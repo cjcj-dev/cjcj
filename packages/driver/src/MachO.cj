@@ -191,7 +191,7 @@ public open class MachO <: ToolChain {
     // Upstream e392f089, MachO.cpp:141: native LTO archives only collect bitcode.
     protected func AppendLTOBcInputs(objFiles: ArrayList<TempFileInfo>, tool: Tool): Unit {
         SortInputlibraryFileAndAppend(tool, objFiles)
-        let skipStd = !(driverOptions.linkStaticStd ?? true)
+        let skipStd = !driverOptions.IsStaticStdLink()
         if (skipStd) {
             return
         }
@@ -249,8 +249,12 @@ public open class MachO <: ToolChain {
         let staticLibraries = ArrayList<String>()
         let ltoBuiltInDependencies = ArrayList<String>()
         let dyDependencies = HashSet<String>()
-        GatherMachOAlwaysDynamicStdDependencies(driverOptions.directBuiltinDependencies, dyDependencies)
-        GatherMachOAlwaysDynamicStdDependencies(driverOptions.indirectBuiltinDependencies, dyDependencies)
+        // The Darwin SDK ships std.ast as a dylib for normal links. iOS
+        // must honor the static std selection and link the companion archive.
+        if (driverOptions.target.os == OSType.DARWIN) {
+            GatherMachOAlwaysDynamicStdDependencies(driverOptions.directBuiltinDependencies, dyDependencies)
+            GatherMachOAlwaysDynamicStdDependencies(driverOptions.indirectBuiltinDependencies, dyDependencies)
+        }
         for (pkg in driverOptions.directBuiltinDependencies) {
             AppendMachOStaticBuiltinLibrary(pkg, dynamicLibraries, staticLibraries, ltoBuiltInDependencies,
                 dyDependencies)
@@ -319,51 +323,9 @@ public open class MachO <: ToolChain {
                 AddLinkOrderedSetValue(ltoBuiltInDependencies,
                     FileUtil.ConvertFilenameToLtoLibCangjieFormat(pkg))
             } else {
-                if (driverOptions.linkStaticStd ?? true) {
-                    AddLinkOrderedSetValue(staticLibraries, FileUtil.JoinPath(cangjieLibPath, staticLib))
-                } else if (let Some(base) <- MachOLibCangjieBaseFormat(pkg)) {
-                    AddLinkOrderedSetValue(staticLibraries, "-l" + base)
-                }
+                AddLinkOrderedSetValue(staticLibraries, FileUtil.JoinPath(cangjieLibPath, staticLib))
             }
-            CheckMachOOtherDependenciesOfStaticLib(staticLib, dynamicLibraries, staticLibraries)
-        }
-    }
-
-    private func CheckMachOOtherDependenciesOfStaticLib(
-        libName: String,
-        dynamicLibraries: ArrayList<String>,
-        staticLibraries: ArrayList<String>
-    ): Unit {
-        if (libName == "libcangjie-std-net.a") {
-            if (driverOptions.target.IsMinGW()) {
-                AddLinkOrderedSetValue(staticLibraries, "-l:libws2_32.a")
-            }
-        } else if (libName == "cangjie-dynamicLoader-openssl.a") {
-            if (!driverOptions.target.IsMinGW()) {
-                AddLinkOrderedSetValue(dynamicLibraries, "-ldl")
-            } else {
-                AddLinkOrderedSetValue(dynamicLibraries, "-lcrypt32")
-            }
-        } else if (libName == "libcangjie-std-ffi.python.a") {
-            AddLinkOrderedSetValue(dynamicLibraries, "-ldl")
-        } else if (libName == "libcangjie-std-ast.a") {
-            if (driverOptions.target.os == OSType.DARWIN) {
-                AddLinkOrderedSetValue(staticLibraries, "-lcangjie-std-astFFI")
-            } else {
-                AddLinkOrderedSetValue(staticLibraries, "-l:libcangjie-std-astFFI.a")
-            }
-            if (driverOptions.target.arch != ArchType.AARCH64 && driverOptions.target.os == OSType.LINUX &&
-                driverOptions.target.env != EnvironmentType.OHOS &&
-                driverOptions.target.env != EnvironmentType.ANDROID) {
-                AddLinkOrderedSetValue(staticLibraries, "-lclang_rt-builtins")
-            }
-            if (driverOptions.target.os == OSType.LINUX &&
-                driverOptions.target.env == EnvironmentType.ANDROID) {
-                AddLinkOrderedSetValue(staticLibraries, "-lc++")
-                AddLinkOrderedSetValue(staticLibraries, "-lunwind")
-            } else if (!driverOptions.target.IsMacOS() && !driverOptions.target.IsMinGW()) {
-                AddLinkOrderedSetValue(dynamicLibraries, "-lgcc_s")
-            }
+            CheckOtherDependenciesOfStaticLib(staticLib, dynamicLibraries, staticLibraries)
         }
     }
 }

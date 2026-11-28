@@ -2,12 +2,17 @@ package cjcj::driver
 
 import std.collection.*
 import cjcj::basic.{DEFAULT_POSITION, DiagnosticEngine, DiagKindRefactor}
-import cjcj::option.{Errorln, GlobalOptions, ID, OptionArgInstance, Warningln}
+import cjcj::option.{Errorln, GlobalOptions, ID, OptionArgInstance, OutputMode, Warningln}
 
 public let OBFUCATION_LEVEL_MIN: Int64 = 1
 public let OBFUCATION_LEVEL_MAX: Int64 = 9
 
 public class DriverOptions <: GlobalOptions {
+    // Explicit --static-std / --dy-std takes precedence over the output default.
+    public func IsStaticStdLink(): Bool {
+        return linkStaticStd ?? (outputMode != OutputMode.SHARED_LIB)
+    }
+
     public var optArg: String = ""
     public var llcArg: String = ""
     public var targetCPU: Option<String> = None

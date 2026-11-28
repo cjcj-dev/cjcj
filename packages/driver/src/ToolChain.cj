@@ -133,8 +133,7 @@ public open class ToolChain {
     }
 
     protected func GenerateLinkOptionsOfBuiltinLibs(tool: Tool): Unit {
-        let notOutputDylib = driverOptions.outputMode != OutputMode.SHARED_LIB
-        if (driverOptions.linkStaticStd ?? notOutputDylib) {
+        if (driverOptions.IsStaticStdLink()) {
             GenerateLinkOptionsOfBuiltinLibsForStaticLink(tool)
         } else {
             GenerateLinkOptionsOfBuiltinLibsForDyLink(tool)
@@ -225,11 +224,11 @@ public open class ToolChain {
             } else {
                 AddLinkOrderedSetValue(staticLibraries, "-l:" + staticLib)
             }
-            CheckOtherDependeniesOfStaticLib(staticLib, dynamicLibraries, staticLibraries)
+            CheckOtherDependenciesOfStaticLib(staticLib, dynamicLibraries, staticLibraries)
         }
     }
 
-    private func CheckOtherDependeniesOfStaticLib(
+    protected func CheckOtherDependenciesOfStaticLib(
         libName: String,
         dynamicLibraries: ArrayList<String>,
         staticLibraries: ArrayList<String>
@@ -247,8 +246,12 @@ public open class ToolChain {
         } else if (libName == "libcangjie-std-ffi.python.a") {
             AddLinkOrderedSetValue(dynamicLibraries, "-ldl")
         } else if (libName == "libcangjie-std-ast.a") {
-            if (driverOptions.target.os == OSType.DARWIN) {
+            if (driverOptions.target.os == OSType.DARWIN || driverOptions.target.os == OSType.IOS) {
                 AddLinkOrderedSetValue(staticLibraries, "-lcangjie-std-astFFI")
+                // Darwin's all-static runtime path already emits libc++.
+                if (driverOptions.target.os != OSType.DARWIN || !driverOptions.linkStatic) {
+                    AddLinkOrderedSetValue(dynamicLibraries, "-lc++")
+                }
             } else {
                 AddLinkOrderedSetValue(staticLibraries, "-l:libcangjie-std-astFFI.a")
             }
