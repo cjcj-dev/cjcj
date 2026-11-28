@@ -93,7 +93,7 @@ private func GetEntryBlock(oldBG: BlockGroup, blocks: ArrayList<Block>): Block {
 }
 
 
-private func CreateInstFuncMangleName(identifier: String, fn: Function, context: FuncCallContext,
+internal func CreateInstFuncMangleName(identifier: String, fn: Function, context: FuncCallContext,
     builder: CHIRBuilder): String {
     let types = ArrayList<Type>()
     if (let Some(def) <- fn.GetParentCustomTypeDef()) {

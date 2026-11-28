@@ -1,0 +1,100 @@
+package cjcj::compiler_unittest
+
+import cjcj::ast.*
+import cjcj::basic.{DiagCategory, DiagKind, DiagKindRefactor}
+import cjcj::frontend.CompileStage
+import cjcj::sema.{Collector, TypeManager}
+import cjcj::sema.CJMP.MPTypeCheckerImpl
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class BackportCore1129Test {
+    @TestCase
+    func patternAnnotationGetsDeclarationScope(): Unit {
+        let pkg = CreatePackage("collector_pattern")
+        let ctx = ASTContext(pkg)
+        ctx.currentScopeName = "inner"
+        ctx.currentScopeLevel = 2u32
+        let pattern = VarWithPatternDecl()
+        let annotation = Annotation()
+        pattern.annotations.add(annotation)
+        Collector().BuildSymbolTable(ctx, pattern, None, buildTrie: false)
+        @Expect(annotation.scopeName, "inner")
+        @Expect(annotation.scopeLevel, 2u32)
+    }
+
+    @TestCase
+    func propertyAnnotationGetsDeclarationScope(): Unit {
+        let pkg = CreatePackage("collector_property")
+        let ctx = ASTContext(pkg)
+        ctx.currentScopeName = "inner"
+        ctx.currentScopeLevel = 2u32
+        let property = PropDecl()
+        let annotation = Annotation()
+        property.annotations.add(annotation)
+        Collector().BuildSymbolTable(ctx, property, None, buildTrie: false)
+        @Expect(annotation.scopeName, "inner")
+        @Expect(annotation.scopeLevel, 2u32)
+    }
+
+    private func Nominal(name: String, count: Int64, attr: Attribute): ClassDecl {
+        let cls = ClassDecl()
+        cls.identifier = SrcIdentifier(name)
+        cls.body = Some(ClassBody())
+        cls.EnableAttr(attr)
+        if (count > 0) {
+            let generic = Generic()
+            for (_ in 0..count) { generic.typeParameters.add(GenericParamDecl()) }
+            cls.generic = Some(generic)
+            cls.EnableAttr(Attribute.GENERIC)
+        }
+        return cls
+    }
+
+    @TestCase
+    func cjmpReportsArityBeforeChangingNominalMembers(): Unit {
+        let pkg = CreatePackage("cjmp_arity")
+        let file = CreateFile("cjmp_arity.cj")
+        pkg.files.add(file)
+        let common = Nominal("Pair", 2, Attribute.COMMON)
+        let specific = Nominal("Pair", 1, Attribute.SPECIFIC)
+        let member = VarDecl()
+        member.identifier = SrcIdentifier("value")
+        member.outerDecl = Some(common)
+        common.body.getOrThrow().decls.add(member)
+        file.decls.add(common)
+        file.decls.add(specific)
+        let diag = DiagnosticEngine()
+        let checker = MPTypeCheckerImpl(TypeManager(), diag)
+        checker.compilePlatform = true
+        checker.PrepareTypeCheck4CJMP(pkg)
+        let diagnostics = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].kind, DiagKind.sema_generic_member_type_argument_different)
+        @Expect(common.TestAttr(Attribute.IS_BROKEN), true)
+        @Expect(specific.TestAttr(Attribute.IS_BROKEN), true)
+        @Expect(refEq(member.outerDecl.getOrThrow(), common), true)
+    }
+
+    @TestCase
+    func unconstrainedGenericTrailingLambdaGetsAnInferenceDiagnostic(): Unit {
+        let result = CompileSource("""
+            package trailing_inference
+            func consume<T>(_: (T) -> Unit): Unit {}
+            public func probe(): Unit {
+                consume { _ => () }
+            }
+            """, stage: CompileStage.SEMA)
+        @Expect(result.ok, false)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        var inferenceCount = 0
+        for (diagnostic in diagnostics) {
+            if (diagnostic.rKind == DiagKindRefactor.sema_unable_to_infer_generic_func) {
+                inferenceCount++
+            }
+        }
+        @Expect(inferenceCount, 1)
+    }
+}

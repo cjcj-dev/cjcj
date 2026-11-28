@@ -1303,7 +1303,7 @@ public class Translator {
         return Some(funcDef)
     }
 
-    private func TranslateVarInit(varDecl: AstVarDecl): Option<Function> {
+    internal func TranslateVarInit(varDecl: AstVarDecl): Option<Function> {
         let initializer = varDecl.initializer ?? return None
         let funcDef = ClearOrCreateVarInitFunc(varDecl) ?? return None
         let loc = TranslateLocationWithoutScope(builder.context, varDecl.begin, varDecl.end)

@@ -1,0 +1,143 @@
+package cjcj::chir
+
+import std.collection.*
+import cjcj::ast.{ClassDecl as AstClassDecl, VarDecl as AstVarDecl, Attribute as AstAttribute,
+    TypeKind as AstTypeKind, PrimitiveTy as AstPrimitiveTy, CreateLitConstExpr, LitConstKind, SrcIdentifier}
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class BackportCHIR1129Test {
+    @TestCase
+    func joinDropsARelationMissingFromOnePredecessor(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let symbol = builder.CreateLocalVar(context.GetInt64Ty(), "bound", None)
+        let numeric = ConstantRange(SInt(IntWidth.I64, 4), SInt(IntWidth.I64, 9))
+        let bound = SymbolicBound(symbol, ConstantRange(SInt.Zero(IntWidth.I64)))
+        let left = SIntRange(SIntDomain(numeric, ArrayList<SymbolicBound>([bound]), false))
+        let right = SIntRange(SIntDomain(numeric, false))
+
+        let changed = left.Join(right)
+        @Assert(changed.isSome())
+        let joined = (changed.getOrThrow().getOrThrow() as SIntRange).getOrThrow().GetVal()
+        @Expect(joined.NumericBound().IsSame(numeric), true)
+        @Expect(joined.FindSymbolicBound(symbol).isNone(), true)
+    }
+
+    @TestCase
+    func joinConvergesWithIdenticalNumericBounds(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let symbol = builder.CreateLocalVar(context.GetInt64Ty(), "bound", None)
+        let top = ConstantRange.Full(IntWidth.I64)
+        let bound = SymbolicBound(symbol, ConstantRange(SInt.Zero(IntWidth.I64)))
+        let constrained = SIntRange(SIntDomain(top, ArrayList<SymbolicBound>([bound]), false))
+        let unconstrained = SIntRange(SIntDomain(top, false))
+        @Expect(unconstrained.Join(constrained).isNone(), true)
+    }
+
+    @TestCase
+    func invokeStaticSpecializationSeparatesReceivers(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetInt64Ty()), "_CNdispatch")
+        let commonArgs = ArrayList<Type>([context.GetInt64Ty()])
+        let first = builder.CreateClassDef("dispatch", "First")
+        let second = builder.CreateClassDef("dispatch", "Second")
+        let firstType = context.GetClassTy(first, ArrayList<Type>())
+        first.SetType(firstType)
+        let secondType = context.GetClassTy(second, ArrayList<Type>())
+        second.SetType(secondType)
+        let a = FuncCallContext(instTypeArgs: commonArgs, thisType: Some(firstType))
+        let b = FuncCallContext(instTypeArgs: commonArgs, thisType: Some(secondType))
+        let id = fn.GetIdentifierWithoutPrefix()
+        @Expect(CreateInstFuncMangleName(id, fn, a, builder) != CreateInstFuncMangleName(id, fn, b, builder), true)
+    }
+
+    private func lambdaOpensRegion(exclave: Bool): Bool {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("exclave_fixture")
+        let hostType = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
+        let host = builder.CreateFunction(hostType, "host")
+        pkg.AddGlobalFunc(host)
+        let group = builder.CreateBlockGroup(host)
+        host.InitBody(group)
+        let block = builder.CreateBlock(group)
+        group.SetEntryBlock(block)
+        let cls = builder.CreateClassDef("exclave_fixture", "Value")
+        let ty = context.GetClassTy(cls, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST))
+        cls.SetType(ty)
+        let allocTy = context.GetFuncTy(ArrayList<Type>(), ty)
+        let alloc = builder.CreateFunction(allocTy, "new_local")
+        let lambda = builder.CreateLambda(hostType, hostType, block, isLocalFunc: true)
+        if (exclave) { lambda.EnableAttr(Attribute.EXCLAVE) }
+        block.AppendExpression(lambda)
+        block.AppendExpression(builder.CreateExit(None, block))
+        let nested = builder.CreateBlockGroup(host)
+        lambda.InitBody(nested)
+        let nestedBlock = builder.CreateBlock(nested)
+        nested.SetEntryBlock(nestedBlock)
+        nestedBlock.AppendExpression(builder.CreateApply(ty, alloc, FuncCallContext(), nestedBlock))
+        nestedBlock.AppendExpression(builder.CreateExit(None, nestedBlock))
+
+        SetMemRegion(builder).RunOnPackage(pkg)
+        for (expr in nestedBlock.GetExpressions()) {
+            if (expr.GetExprKind() == ExprKind.START_REGION) { return true }
+        }
+        return false
+    }
+
+    @TestCase
+    func exclaveLambdaUsesTheCallersRegion(): Unit {
+        @Expect(lambdaOpensRegion(true), false)
+    }
+
+    @TestCase
+    func ordinaryLambdaOwnsItsRegion(): Unit {
+        @Expect(lambdaOpensRegion(false), true)
+    }
+
+    private func fieldInitializerReturnsItsActualType(cached: Bool): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let owner = AstClassDecl()
+        owner.identifier = SrcIdentifier("Owner")
+        owner.EnableAttr(AstAttribute.SPECIFIC)
+        let field = AstVarDecl()
+        field.identifier = SrcIdentifier("value")
+        field.mangledName = "_CNvalue"
+        field.outerDecl = Some(owner)
+        let sourceType = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
+        field.SetTy(sourceType)
+        field.initializer = Some(CreateLitConstExpr(LitConstKind.INTEGER, "42", sourceType))
+        let def = builder.CreateClassDef("cjmp", "Owner")
+        let receiverType = context.GetClassTy(def, ArrayList<Type>())
+        def.SetType(receiverType)
+        let chirTypes = CHIRType(builder, CHIRTypeCache())
+        chirTypes.SetGlobalNominalCache(owner, def)
+        let deserialized = HashMap<String, Value>()
+        if (cached) {
+            let staleType = context.GetFuncTy(ArrayList<Type>([receiverType]), context.GetBoolTy())
+            let stale = builder.CreateFunction(staleType, "_CNvalue$varInit")
+            let _ = builder.CreateParameter(receiverType, DebugLocation(), stale)
+            deserialized[GLOBAL_VALUE_PREFIX + "_CNvalue$varInit"] = stale
+        }
+        let translator = Translator(builder, chirTypes, FaithfulAST2CHIRNodeMap(), deserializedVals: deserialized)
+        let result = translator.TranslateVarInit(field).getOrThrow()
+        @Expect(result.GetReturnType().getOrThrow() == context.GetInt64Ty(), true)
+        @Expect(result.GetReturnValue().getOrThrow().GetType().getOrThrow().StripAllRefs() == context.GetInt64Ty(),
+            true)
+    }
+
+    @TestCase
+    func cachedCJMPInitializerUpdatesItsReturnSlot(): Unit {
+        fieldInitializerReturnsItsActualType(true)
+    }
+
+    @TestCase
+    func newCJMPInitializerUsesItsOwnReturnSlot(): Unit {
+        fieldInitializerReturnsItsActualType(false)
+    }
+}
