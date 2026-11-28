@@ -88,4 +88,48 @@ class BackportCodeGen1129Test {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    @TestCase
+    func repeatedOuterTypeInfoSlotsReferToTheSameHelper(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let module = NewModule(builder)
+        try {
+            let def = builder.CreateClassDef("ti_guard", "$outer_fixture")
+            let intTy = context.GetInt64Ty()
+            let inst = context.GetClassTy(def, ArrayList<Type>([intTy]))
+            def.SetType(inst)
+            let unitTy = context.GetUnitTy()
+            let sig = context.GetFuncTy(ArrayList<Type>(), unitTy)
+            let dispatch = builder.CreateFunction(sig, "outer_dispatch", packageName: "ti_guard")
+            dispatch.EnableAttr(Attribute.STATIC)
+            let first = VirtualMethodInfo(FuncSigInfo(sig, funcName: "first"), dispatch,
+                AttributeInfo(), sig, inst, unitTy)
+            let second = VirtualMethodInfo(FuncSigInfo(sig, funcName: "second"), dispatch,
+                AttributeInfo(), sig, inst, unitTy)
+            def.GetModifiableDefVTable().AddNewItemToTypeVTable(inst, ArrayList<VirtualMethodInfo>([first, second]))
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
+
+            GenerateInterfaceExtensionDefs(module)
+
+            let name = GetTypeQualifiedName(inst)
+            let fnTable = unsafe {
+                try (cName = LibC.mallocCString(name + "_ed_" + name + ".ft").asResource()) {
+                    LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value)
+                }
+            }
+            @Assert(fnTable.isNull(), false)
+            let (a, b) = unsafe {
+                let data = LLVMGetInitializer(fnTable)
+                (LLVMGetOperand(data, 2u32), LLVMGetOperand(data, 3u32))
+            }
+            @Assert(a.isNull(), false)
+            @Expect(unsafe { LLVMIsNull(a) }, 0)
+            @Expect(a.toUIntNative(), b.toUIntNative())
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }
