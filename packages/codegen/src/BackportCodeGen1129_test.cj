@@ -113,10 +113,9 @@ class BackportCodeGen1129Test {
             GenerateInterfaceExtensionDefs(module)
 
             let name = GetTypeQualifiedName(inst)
-            let fnTable = unsafe {
-                try (cName = LibC.mallocCString(name + "_ed_" + name + ".ft").asResource()) {
-                    LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value)
-                }
+            var fnTable = LLVMNullValue()
+            try (cName = unsafe { LibC.mallocCString(name + "_ed_" + name + ".ft") }.asResource()) {
+                fnTable = unsafe { LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, cName.value) }
             }
             @Assert(fnTable.isNull(), false)
             let (a, b) = unsafe {
