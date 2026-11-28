@@ -3,6 +3,7 @@ package cjcj::parse
 import std.collection.*
 import cjcj::ast.{ASTModalInfo, ASTMode}
 import cjcj::ast.INVALID_IDENTIFIER
+import cjcj::lex.IsModalSpecifierPair
 
 @When[env == "ohos"]
 private func SupportsLocalModeSyntax(): Bool { return false }
@@ -65,21 +66,11 @@ extend ParserImpl {
         }
         let first = ahead[atOffset]
         let second = ahead[atOffset + 1]
-        if (!ModalTokensAdjacent(first, second)) {
+        if (!IsModalSpecifierPair(first, second) || !ModalTokensAdjacent(first, second)) {
             return None
         }
-        if (first.kind == TokenKind.BITNOT &&
-            second.kind == TokenKind.IDENTIFIER && second.Value() == "local") {
-            return Some(ASTMode.NOT)
-        }
-        if (first.kind == TokenKind.IDENTIFIER && first.Value() == "local") {
-            return match (second.kind) {
-                case TokenKind.NOT | TokenKind.NOTEQ => Some(ASTMode.FULL)
-                case TokenKind.QUEST => Some(ASTMode.HALF)
-                case _ => None
-            }
-        }
-        return None
+        if (first.kind == TokenKind.BITNOT) { return Some(ASTMode.NOT) }
+        return Some(if (second.kind == TokenKind.QUEST) { ASTMode.HALF } else { ASTMode.FULL })
     }
 
     internal func ParseLocalModeSuffix(receiverOrCall!: Bool = false): Option<ASTModalInfo> {

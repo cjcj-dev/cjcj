@@ -2084,14 +2084,6 @@ extend InstCtxScope {
     }
 }
 
-private func AllCallArgsHaveCorrectTy(ce: CallExpr): Bool {
-    for (arg in ce.args) {
-        if (!Ty.IsTyCorrect(arg.GetTy())) {
-            return false
-        }
-    }
-    return true
-}
 
 // Mirrors C++ TypeArgumentInference.cpp:28-37.
 private func GetUnivTyVarsToSolve(maps: SubstPack): TyVars {
@@ -2691,25 +2683,39 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
     }
     let typeMappings = ArrayList<SubstPack>()
     let realCtx = ctx ?? return typeMappings
-    var diagInfo = SolvingErrInfo()
-    let combinationSize = candidate.argCombinations.size
-    var cbIndex: Int64 = 0
-    while (cbIndex < combinationSize) {
-        let curCandidate = candidate.Clone()
-        curCandidate.argCombinations[0] = candidate.argCombinations[cbIndex]
-        cbIndex++
-        let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, curCandidate, target, argChecker,
-            argSynthesizer, declSynthesizer)
-        if (let Some(newSubst) <- errOrSubst.subst) {
-            let currentSubst = typeManager.GetInstMapping()
-            typeManager.PackMapping(currentSubst, newSubst)
-            typeMappings.add(currentSubst)
-        } else if (let Some(error) <- errOrSubst.error) {
-            diagInfo = error
+    var hasInvalidArg = false
+    for (args in candidate.argCombinations) {
+        for (ty in args) {
+            // Initial is an unresolved placeholder (e.g. a contextual lambda), not a diagnosed error.
+            if (!Ty.IsTyCorrect(Some(ty)) && !Ty.IsInitialTy(Some(ty))) {
+                hasInvalidArg = true
+                break
+            }
         }
+        if (hasInvalidArg) { break }
     }
-    if (typeMappings.isEmpty() && AllCallArgsHaveCorrectTy(ce)) {
-        DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
+    try (ds = DiagSuppressor(diag)) {
+        var diagInfo = SolvingErrInfo()
+        let combinationSize = candidate.argCombinations.size
+        var cbIndex: Int64 = 0
+        while (cbIndex < combinationSize) {
+            let curCandidate = candidate.Clone()
+            curCandidate.argCombinations[0] = candidate.argCombinations[cbIndex]
+            cbIndex++
+            let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, curCandidate, target, argChecker,
+                argSynthesizer, declSynthesizer)
+            if (let Some(newSubst) <- errOrSubst.subst) {
+                let currentSubst = typeManager.GetInstMapping()
+                typeManager.PackMapping(currentSubst, newSubst)
+                typeMappings.add(currentSubst)
+            } else if (let Some(error) <- errOrSubst.error) {
+                diagInfo = error
+            }
+        }
+        if (typeMappings.isEmpty() && !hasInvalidArg && !ds.HasError()) {
+            DiagnoseForCallInference(diag, ce, fd, typeManager.GetInstMapping(), diagInfo)
+        }
+        ds.ReportDiag()
     }
     return typeMappings
 }

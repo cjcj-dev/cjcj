@@ -75,7 +75,7 @@ private func isEscapedAt(pos: Position, escapePosVec: ArrayList<Position>): Bool
 }
 
 private func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token>, curIndex: Int64,
-    escapePosVec: ArrayList<Position>): Bool {
+    escapePosVec: ArrayList<Position>, requireAdjacent: Bool): Bool {
     if (curIndex >= inputTokens.size - 1 || inputTokens[curIndex].Value() != "@") {
         return false
     }
@@ -85,7 +85,8 @@ private func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token
     if (ParseIsBuiltinAnnotation(moduleName, inputTokens[curIndex + 1].Value())) {
         return false
     }
-    return IsIdentifierOrContextualKeyword(inputTokens[curIndex + 1].kind)
+    return !isModalAfterAt(inputTokens, curIndex, requireAdjacent) &&
+        IsIdentifierOrContextualKeyword(inputTokens[curIndex + 1].kind)
 }
 
 private func hasChildMacroCall(macCall: MacroCall): Bool {
@@ -105,7 +106,8 @@ private func hasChildMacroCall(macCall: MacroCall): Bool {
 private func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String): Bool {
     var idx: Int64 = 0
     while (idx + 1 < tokens.size) {
-        if (tokens[idx].Value() == "@" && IsIdentifierOrContextualKeyword(tokens[idx + 1].kind) &&
+        if (tokens[idx].Value() == "@" && !isModalAfterAt(tokens, idx, false) &&
+            IsIdentifierOrContextualKeyword(tokens[idx + 1].kind) &&
             !ParseIsBuiltinAnnotation(moduleName, tokens[idx + 1].Value()) &&
             tokens[idx + 1].Value() != currentIdentifier) {
             return true
@@ -662,7 +664,10 @@ private func refreshNewTokensPosition(originPos: ArrayList<Position>, tokensToPa
     while (idx < tokensToParse.size) {
         var begin = tokensToParse[idx - 1].End() + 1
         var end = begin + tokensToParse[idx].Value().size
-        if (tokensToParse[idx].kind == TokenKind.QUEST && tokensToParse[idx - 1].kind == TokenKind.QUEST) {
+        var at = idx - 2
+        while (at >= 0 && isMacroModalTrivia(tokensToParse[at].kind)) { at-- }
+        if ((tokensToParse[idx].kind == TokenKind.QUEST && tokensToParse[idx - 1].kind == TokenKind.QUEST) ||
+            (at >= 0 && isMacroModalPair(tokensToParse[at].kind, tokensToParse[idx - 1], tokensToParse[idx]))) {
             begin = tokensToParse[idx - 1].End()
             end = begin + tokensToParse[idx].Value().size
         }
@@ -1231,6 +1236,7 @@ public class MacroEvaluation {
         while (curIndex.value < inputTokens.size) {
             let currentToken = inputTokens[curIndex.value]
             if (currentToken.kind == TokenKind.AT && !isEscapedAt(currentToken.Begin(), escapePosVec) &&
+                !isModalAfterAt(inputTokens, curIndex.value, !reEval) &&
                 (curIndex.value == inputTokens.size - 1 || !IsIdentifierOrContextualKeyword(inputTokens[curIndex.value + 1].kind))) {
                 ci.GetDiag().Diagnose(currentToken.Begin(), DiagKind.macro_expand_invalid_input_tokens).Emit()
             }
@@ -1245,7 +1251,7 @@ public class MacroEvaluation {
                 startIndex.value = curIndex.value
                 continue
             }
-            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec)) {
+            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec, !reEval)) {
                 curIndex.value++
                 continue
             }

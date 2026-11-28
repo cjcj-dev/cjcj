@@ -4,6 +4,13 @@ import cjcj::basic.*
 import cjcj::utils.CJC_ASSERT
 import std.collection.*
 
+// The pair following '@' in a local modal. NOTEQ carries the following '=' as well.
+public func IsModalSpecifierPair(first: Token, second: Token): Bool {
+    return (first.kind == TokenKind.BITNOT && second.kind == TokenKind.IDENTIFIER && second.Value() == "local") ||
+        (first.kind == TokenKind.IDENTIFIER && first.Value() == "local" &&
+        (second.kind == TokenKind.NOT || second.kind == TokenKind.QUEST || second.kind == TokenKind.NOTEQ))
+}
+
 public struct Token <: Comparable<Token> & Hashable {
     public var kind: TokenKind = TokenKind.ILLEGAL
     public var delimiterNum: UInt32 = 1u32

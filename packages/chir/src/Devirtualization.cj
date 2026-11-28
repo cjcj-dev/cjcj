@@ -103,6 +103,8 @@ private func CreateInstFuncMangleName(identifier: String, fn: Function, context:
         }
     }
     types.add(all: context.instTypeArgs)
+    // The receiver also substitutes This, even when the generic arguments are identical.
+    types.add(context.thisType.getOrThrow())
     return GenerateInstantiateFuncMangleName(identifier, types)
 }
 

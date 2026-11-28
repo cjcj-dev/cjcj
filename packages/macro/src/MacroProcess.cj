@@ -189,6 +189,8 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
         putPosition64(invocation.origin2newPosMap, mcPos.Hash64(), mcPos)
         var lastColumn = sm.GetLineEnd(mcPos) + 1
         var prevTokenKind = TokenKind.END
+        var prevNonTrivia = Token(TokenKind.END)
+        var beforePrevNonTrivia = TokenKind.END
         invocation.macroAtPosition.add(mcPos)
         let taskQueue = TaskQueue(Int64(GetHardwareConcurrency()))
         let results = ArrayList<TaskResult<Unit>>()
@@ -228,7 +230,9 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
         tokenIdx = 0
         while (tokenIdx < invocation.newTokens.size) {
             var token = invocation.newTokens[tokenIdx]
-            if (!isSpecialToken(prevTokenKind, token.kind)) {
+            if (!isSpecialToken(prevTokenKind, token.kind) && prevNonTrivia.kind != TokenKind.AT &&
+                !(prevTokenKind == prevNonTrivia.kind &&
+                isMacroModalPair(beforePrevNonTrivia, prevNonTrivia, token))) {
                 lastColumn++
             }
             if (ci.GetGlobalOptions().enableCompileDebug || ci.GetGlobalOptions().displayLineInfo) {
@@ -251,6 +255,10 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
             }
             lastColumn = end.column
             prevTokenKind = token.kind
+            if (!isMacroModalTrivia(token.kind)) {
+                beforePrevNonTrivia = prevNonTrivia.kind
+                prevNonTrivia = token
+            }
             invocation.newTokens[tokenIdx] = token
             tokenIdx++
         }

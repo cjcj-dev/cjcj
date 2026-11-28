@@ -3,6 +3,7 @@ package cjcj::macro_pkg
 import cjcj::basic.GetLineTerminator
 import cjcj::lex.GetContextualKeyword
 import cjcj::lex.Lexer as RealLexer
+import cjcj::lex.IsModalSpecifierPair
 import std.collection.*
 
 public let SOURCE_PACKAGE: String = "sourcePackage"
@@ -158,6 +159,29 @@ private func getMultiRawStringValue(token: Token): String {
     return delimiter + "\"" + token.Value() + "\"" + delimiter
 }
 
+@When[env == "ohos"]
+private func supportsMacroModal(): Bool { return false }
+
+@When[env != "ohos"]
+private func supportsMacroModal(): Bool { return true }
+
+internal func isMacroModalTrivia(kind: TokenKind): Bool {
+    return kind == TokenKind.NL || kind == TokenKind.COMMENT
+}
+
+internal func isMacroModalPair(at: TokenKind, first: Token, second: Token): Bool {
+    return supportsMacroModal() && at == TokenKind.AT && IsModalSpecifierPair(first, second)
+}
+
+internal func isModalAfterAt(tokens: ArrayList<Token>, at: Int64, requireAdjacent: Bool): Bool {
+    var pair = at + 1
+    while (pair < tokens.size && isMacroModalTrivia(tokens[pair].kind)) { pair++ }
+    if (pair + 1 >= tokens.size || !isMacroModalPair(tokens[at].kind, tokens[pair], tokens[pair + 1])) {
+        return false
+    }
+    return !requireAdjacent || tokens[pair].End() == tokens[pair + 1].Begin()
+}
+
 public func CheckAddSpace(curToken: Token, nextToken: Token): Bool {
     let noSpaceAfter = ArrayList<TokenKind>()
     noSpaceAfter.add(TokenKind.DOT)
@@ -216,6 +240,13 @@ public func CheckAddSpace(curToken: Token, nextToken: Token): Bool {
 private func addSpace(line: ArrayList<Token>, column: Int64): Bool {
     if (line.isEmpty() || column >= line.size - 1) {
         return false
+    }
+    if (column > 0) {
+        var at = column - 1
+        while (at >= 0 && isMacroModalTrivia(line[at].kind)) { at-- }
+        if (at >= 0 && isMacroModalPair(line[at].kind, line[column], line[column + 1])) {
+            return false
+        }
     }
     return CheckAddSpace(line[column], line[column + 1])
 }

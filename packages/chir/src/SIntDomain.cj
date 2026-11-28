@@ -68,13 +68,14 @@ public class SIntDomain {
         return SIntDomain(ConstantRange.From(rel, value, !isUnsigned), isUnsigned)
     }
 
-    public static func FromSymbolic(rel: RelationalOperation, symbol: Value, width: IntWidth,
-        isUnsigned: Bool): SIntDomain {
+    public static func FromSymbolic(rel: RelationalOperation, symbol: Value, width: IntWidth): SIntDomain {
         if (rel == RelationalOperation.NE) {
-            return SIntDomain.Top(width, isUnsigned)
+            return SIntDomain.Top(width, false)
         }
-        let symbolicRange = ConstantRange.From(rel, SInt.Zero(width), !isUnsigned)
-        return SIntDomain(ConstantRange.Full(width), symbol, symbolicRange)
+        // Symbolic differences are signed, regardless of the operands' representation.
+        let symbolicRange = ConstantRange.From(rel, SInt.Zero(width), true)
+        return SIntDomain(ConstantRange.Full(width), ArrayList<SymbolicBound>([SymbolicBound(symbol, symbolicRange)]),
+            false)
     }
 
     public static func ToWidth(ty: Type): IntWidth {
@@ -136,6 +137,15 @@ public class SIntDomain {
 
     public func IsSame(domain: SIntDomain): Bool {
         return numeric.IsSame(domain.numeric)
+    }
+
+    public func HasSameSymbolicBounds(other: SIntDomain): Bool {
+        if (symbolics.size != other.symbolics.size) { return false }
+        for (bound in symbolics) {
+            let otherBound = other.FindSymbolicBound(bound.symbol) ?? return false
+            if (!bound.bound.IsSame(otherBound)) { return false }
+        }
+        return true
     }
 
     public func Intersect(rhs: SIntDomain): SIntDomain {

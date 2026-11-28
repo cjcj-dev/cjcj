@@ -322,13 +322,11 @@ private class CGExtensionDef {
         let realTypeTemplate = irBuilder.CreateLoad(i8PtrType, realTypeTemplatePtr, name: prefix + "_tt")
         let typeCmp = irBuilder.CreateICmp(LLVMIntPredicate.EQ, realTypeTemplate, GetTargetType(cgMod, derefType))
         HandleShortcutBranch(irBuilder, typeCmp, prefix + "_tt")
-        let backupBB = irBuilder.GetInsertBlock()
-        irBuilder.SetInsertPointForPreparingTypeInfo()
+        // The argument array is only valid on the matching template edge.
         let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, UInt32(TypeInfoLayout.typeArgsIndex))
         let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
         let typeInfos = irBuilder.CreateBitCast(typeInfosRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) })
-        irBuilder.SetInsertPoint(backupBB)
         return CreateCompareArgs(irBuilder, typeInfos, derefType.GetTypeArgs(), prefix: prefix)
     }
 
@@ -339,20 +337,15 @@ private class CGExtensionDef {
         var retVal = LLVMNullValue()
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
-            let backupBB = irBuilder.GetInsertBlock()
-            irBuilder.SetInsertPointForPreparingTypeInfo()
+            let idxStr = prefix + "_" + idx.toString()
+            if (idx != 0) {
+                HandleShortcutBranch(irBuilder, retVal, idxStr)
+            }
             let tiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeInfos, UInt32(idx))
             let ti = irBuilder.CreateLoad(typeInfoPtrType, tiPtr, name: idx.toString() + "ti")
             let chirType = typeArgs[idx]
             innerTypeMap[chirType.objectId] = InnerTiInfo(ti, true)
-            irBuilder.SetInsertPoint(backupBB)
-            let idxStr = prefix + "_" + idx.toString()
-            if (idx == 0) {
-                retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
-            } else {
-                HandleShortcutBranch(irBuilder, retVal, idxStr)
-                retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
-            }
+            retVal = CreateTypeComparison(irBuilder, ti, chirType, idxStr)
             idx++
         }
         return retVal
@@ -426,16 +419,12 @@ private class CGExtensionDef {
         var pathIdx: Int64 = 0
         while (pathIdx < remainPath.size) {
             let idx = remainPath[pathIdx]
-            let backupBB = irBuilder.GetInsertBlock()
-            let backupIt = unsafe { LLVMSelfhostGetInsertPointInstruction(irBuilder.GetBuilder().raw) }
-            irBuilder.SetInsertPointForPreparingTypeInfo()
             let indices = ArrayList<LLVMValueRef>()
             indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(irBuilder.GetLLVMContext().raw), UInt64(idx), 0) })
             let curTiPtr = irBuilder.CreateGEP(typeInfoPtrType, typeArgs, indices)
             let curTi = irBuilder.CreateLoad(typeInfoPtrType, curTiPtr)
             curType = DeRef(curType).GetTypeArgs()[idx]
             innerTypeMap[curType.objectId] = InnerTiInfo(curTi, true)
-            irBuilder.SetInsertPoint(backupBB, backupIt)
             if (pathIdx + 1 < remainPath.size) {
                 let typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, UInt32(TypeInfoLayout.typeArgsIndex))
                 let typeInfosRaw = irBuilder.CreateLoad(i8PtrType, typeInfosPtr)

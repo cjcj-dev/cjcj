@@ -348,7 +348,7 @@ public class LexerImpl {
     public func LookAheadSkipNL(num: Int64): ArrayList<Token> {
         let ret = ArrayList<Token>()
         for (token in lookAheadCache) {
-            if (token.kind != TokenKind.NL) {
+            if (token.kind != TokenKind.NL && token.kind != TokenKind.COMMENT) {
                 ret.add(token)
             }
             if (ret.size >= num) {

@@ -6656,7 +6656,7 @@ public class IRBuilder2 <: Resource {
                 if (canChangeBB) {
                     SetInsertPointForPreparingTypeInfo()
                 }
-                let typeArgsArray = CreateTypeInfoArray(genericArgs, typeInfoProviders)
+                let typeArgsArray = CreateTypeInfoArray(genericArgs, typeInfoProviders, canChangeBB: canChangeBB)
                 result = CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>([
                     typeTemplate,
                     unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(genericArgs.size), 0) },
@@ -6760,7 +6760,15 @@ public class IRBuilder2 <: Resource {
         try (nameCString = unsafe { LibC.mallocCString("ti") }.asResource()) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
-        return typeInfo
+        if (GetCGContext().GetCompileOptions().target.arch == ArchType.ARM32) {
+            return typeInfo
+        }
+        // The loaded word is metadata in AS0, not a colored reference. Heap headers can
+        // also carry state bits during relocation, so receiver modal alone cannot elide this mask.
+        let rawTypeInfo = CreatePtrToInt(typeInfo,
+            unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }, name: "ti.state")
+        return CreateIntToPtr(CreateAnd(rawTypeInfo, GetInt64(0x0000FFFFFFFFFFFF)),
+            typeInfoPtrType, name: "ti.addr")
     }
 
     public func CallIntrinsicGetTypeInfo(args: ArrayList<LLVMValueRef>): LLVMValueRef {
@@ -6784,7 +6792,7 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateTypeInfoArray(typeArgs: ArrayList<Type>,
-        typeInfoProviders: HashMap<Int64, (IRBuilder2) -> LLVMValueRef>): LLVMValueRef {
+        typeInfoProviders: HashMap<Int64, (IRBuilder2) -> LLVMValueRef>, canChangeBB!: Bool = true): LLVMValueRef {
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let arrayType = unsafe { LLVMArrayType(typeInfoPtrType, UInt32(typeArgs.size)) }
         let slot = CreateEntryAlloca(arrayType, name: "ti.args")
@@ -6798,7 +6806,7 @@ public class IRBuilder2 <: Resource {
             let argCGType = CGType.GetOrCreate(cgMod, argTy)
             if (argCGType.IsDynamicGI()) {
                 typeInfoElements.add(unsafe { LLVMConstNull(typeInfoPtrType) })
-                let rawTypeInfo = CreateTypeInfo(argTy, typeInfoProviders)
+                let rawTypeInfo = CreateTypeInfo(argTy, typeInfoProviders, canChangeBB: canChangeBB)
                 let argTypeInfo = CreateBitCast(rawTypeInfo, typeInfoPtrType, name: "ti.arg.cast")
                 let indices = ArrayList<LLVMValueRef>()
                 indices.add(unsafe { LLVMConstInt(i32Type, 0u64, 0) })

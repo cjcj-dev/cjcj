@@ -192,6 +192,13 @@ public class Collector {
                 if (macroDecl.desugarDecl.isNone()) {
                     return VisitAction.SKIP_CHILDREN
                 }
+            } else if (node is VarWithPatternDecl || node is PropDecl) {
+                let annotatedDecl = (node as Decl).getOrThrow()
+                let currentWalker = walkerBox.value.getOrThrow()
+                for (annotation in annotatedDecl.annotations) {
+                    if (currentWalker.WalkNode(annotation).isStopNow()) { return VisitAction.STOP_NOW }
+                }
+                collector.AddSymbol(ctx, node, buildTrie: buildTrie)
             } else if (let Some(syncExpr) <- (node as SynchronizedExpr)) {
                 collector.AddSymbol(ctx, node, buildTrie: buildTrie)
                 if (let Some(currentWalker2) <- walkerBox.value) {
@@ -693,6 +700,7 @@ public class Collector {
 
     private func AssignPropDecl(ctx: ASTContext, pd: PropDecl): Unit {
         AssignVarDecl(ctx, pd)
+        for (annotation in pd.annotations) { AssignNode(ctx, annotation) }
         for (setter in pd.setters) {
             SetPropAccessorContext(pd, setter)
             AssignNode(ctx, setter)
@@ -715,6 +723,7 @@ public class Collector {
 
     private func AssignVarWithPatternDecl(ctx: ASTContext, vpd: VarWithPatternDecl): Unit {
         SetCurrentScope(ctx, vpd)
+        for (annotation in vpd.annotations) { AssignNode(ctx, annotation) }
         if (let Some(pattern) <- vpd.irrefutablePattern) {
             AssignNode(ctx, pattern)
         }

@@ -126,12 +126,18 @@ public class RangePropagation {
                     let intrinsic = (expr as Intrinsic).getOrThrow()
                     if (intrinsic.GetIntrinsicKind() == IntrinsicKind.VARRAY_SET ||
                         intrinsic.GetIntrinsicKind() == IntrinsicKind.VARRAY_GET) {
-                        CheckVarrayIndex(intrinsic, state)
+                        CheckVarrayIndex(intrinsic, intrinsic.GetIntrinsicKind(), intrinsic.GetArgs(), state)
                     }
                 }
             },
-            { _: RangeDomain, terminator: Expression, targetSucc: Option<Block> =>
+            { state: RangeDomain, terminator: Expression, targetSucc: Option<Block> =>
                 match (terminator.GetExprKind()) {
+                    case ExprKind.TRY_INTRINSIC =>
+                        let intrinsic = (terminator as TryIntrinsic).getOrThrow()
+                        let kind = intrinsic.GetIntrinsicKind()
+                        if (kind == IntrinsicKind.VARRAY_SET || kind == IntrinsicKind.VARRAY_GET) {
+                            CheckVarrayIndex(intrinsic, kind, intrinsic.GetArgs(), state)
+                        }
                     case ExprKind.BRANCH | ExprKind.MULTIBRANCH =>
                         if (let Some(target) <- targetSucc) {
                             doBlockElimination.value = true
@@ -213,12 +219,10 @@ public class RangePropagation {
 
     // C++ RangePropagation.cpp:246-275.
     @OverflowWrapping
-    private func CheckVarrayIndex(intrinsic: Intrinsic, state: RangeDomain): Unit {
-        CJC_ASSERT(intrinsic.GetIntrinsicKind() == IntrinsicKind.VARRAY_GET ||
-            intrinsic.GetIntrinsicKind() == IntrinsicKind.VARRAY_SET)
-        let args = intrinsic.GetArgs()
+    private func CheckVarrayIndex(intrinsic: Expression, kind: IntrinsicKind, args: ArrayList<Value>,
+        state: RangeDomain): Unit {
         CJC_ASSERT(args.size >= 2)
-        let begin: Int64 = if (intrinsic.GetIntrinsicKind() == IntrinsicKind.VARRAY_GET) { 1 } else { 2 }
+        let begin: Int64 = if (kind == IntrinsicKind.VARRAY_GET) { 1 } else { 2 }
         let sizes = GetVArraySizeList(args[0].GetType().getOrThrow())
         CJC_ASSERT(sizes.size >= args.size - begin)
         var indexPosition = begin

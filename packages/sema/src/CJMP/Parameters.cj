@@ -141,26 +141,24 @@ extend MPTypeCheckerImpl {
     }
 
     public func MapCJMPGenericTypeArgs(genericTyMap: TypeSubst, commonDecl: Decl, specificDecl: Decl): Unit {
-        if (!(commonDecl.TestAttr(Attribute.GENERIC) && specificDecl.TestAttr(Attribute.GENERIC))) {
+        if (commonDecl.GetGenericsCount() != specificDecl.GetGenericsCount() ||
+            !(commonDecl.TestAttr(Attribute.GENERIC) && specificDecl.TestAttr(Attribute.GENERIC))) {
             return
         }
         if (commonDecl.IsNominalDecl()) {
-            if (let Some(commonTy) <- commonDecl.GetTy()) {
-                if (let Some(specificTy) <- specificDecl.GetTy()) {
-                    if (commonTy.typeArgs.size == specificTy.typeArgs.size) {
-                        for (idx in 0..commonTy.typeArgs.size) {
-                            if (let Some(commonGeneric) <- (commonTy.typeArgs[idx] as GenericsTy)) {
-                                genericTyMap.Put(commonGeneric, specificTy.typeArgs[idx])
-                            }
-                        }
-                    }
+            let commonTy = commonDecl.GetTy() ?? return
+            let specificTy = specificDecl.GetTy() ?? return
+            if (!Ty.IsTyCorrect(commonTy) || !Ty.IsTyCorrect(specificTy) ||
+                commonTy.typeArgs.size != specificTy.typeArgs.size) {
+                return
+            }
+            for (idx in 0..commonTy.typeArgs.size) {
+                if (let Some(commonGeneric) <- (commonTy.typeArgs[idx] as GenericsTy)) {
+                    genericTyMap.Put(commonGeneric, specificTy.typeArgs[idx])
                 }
             }
         }
         CheckCommonSpecificGenericMatch(specificDecl, commonDecl)
-        if (commonDecl.GetGenericsCount() != specificDecl.GetGenericsCount()) {
-            return
-        }
         let mapping = typeManager.GenerateGenericMappingFromGeneric(commonDecl, specificDecl)
         var mapIdx: Int64 = 0
         while (mapIdx < mapping.entries.size) {

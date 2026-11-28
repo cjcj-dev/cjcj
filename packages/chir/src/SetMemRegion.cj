@@ -37,6 +37,24 @@ private func CallNeedsRegion(expr: Expression): Bool {
     return false
 }
 
+private func IsExclaveBody(group: BlockGroup): Bool {
+    if (let Some(owner) <- group.GetOwnerExpression()) {
+        return owner is Exclave || (owner is Lambda && owner.TestAttr(Attribute.EXCLAVE))
+    }
+    return group.GetOwnerFunc().map({ fn => fn.TestAttr(Attribute.EXCLAVE) }) ?? false
+}
+
+private func IsInExclave(expr: Expression): Bool {
+    var group = expr.GetParentBlockGroup().getOrThrow()
+    while (true) {
+        if (IsExclaveBody(group)) { return true }
+        let owner = group.GetOwnerExpression() ?? return false
+        if (owner is Lambda) { return false }
+        group = owner.GetParentBlockGroup().getOrThrow()
+    }
+    return false
+}
+
 private func AllReturnsInExclave(result: LocalVar): Bool {
     if (!result.IsRetValue()) { return false }
     for (user in result.GetUsers()) {
@@ -63,7 +81,8 @@ public class SetMemRegion {
             if (fn.GetWrappedRawMethod().isNone()) {
                 let owners = HashMap<Int64, BlockGroup>()
                 Visitor.Visit(body, { expr: Expression =>
-                    if (expr is Exclave) { return VisitResult.SKIP }
+                    // Continue into exclaves so nested functions get their own region analysis.
+                    if (!(expr is Lambda) && IsInExclave(expr)) { return VisitResult.CONTINUE }
                     let enclosing = expr.GetParentBlockGroup().getOrThrow().GetFuncOrLambdaBody().getOrThrow()
                     var needed = false
                     if (expr is FuncCall || expr is FuncCallWithException) {
@@ -80,7 +99,7 @@ public class SetMemRegion {
                             }
                             owners[outer.nodeId] = outer
                         }
-                        needed = lambda.GetFuncType().getOrThrow().IsLocalRegion()
+                        needed = lambda.GetFuncType().getOrThrow().IsLocalRegion() && !IsInExclave(expr)
                     } else if (expr is RawArrayAllocateBase || expr is Box) {
                         // This frontend can lower constructors directly to allocation/box instructions.
                         // There is no Apply left to establish the caller's region in that case.
@@ -98,7 +117,7 @@ public class SetMemRegion {
                     return VisitResult.CONTINUE
                 })
                 for ((_, owner) in owners) {
-                    if (!refEq(owner, body) || !fn.TestAttr(Attribute.EXCLAVE)) { SetRegion(owner) }
+                    if (!IsExclaveBody(owner)) { SetRegion(owner) }
                 }
             }
             Visitor.Visit(body, { _: Expression => VisitResult.CONTINUE }, { expr: Expression =>
@@ -108,6 +127,8 @@ public class SetMemRegion {
                     let outer = expr.GetParentBlockGroup().getOrThrow()
                     for (block in group.GetBlocks()) { block.MoveTo(outer) }
                     expr.ReplaceWith(builder.CreateGoTo(entry, expr.GetParentBlock().getOrThrow()))
+                } else if (expr is Lambda) {
+                    expr.DisableAttr(Attribute.EXCLAVE)
                 }
                 return VisitResult.CONTINUE
             })

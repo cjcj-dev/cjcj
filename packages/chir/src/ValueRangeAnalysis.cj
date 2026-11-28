@@ -102,12 +102,14 @@ public class SIntRange <: ValueRange {
             throw IllegalArgumentException("SIntRange can only join another SIntRange")
         }
         if (let Some(rhsRange) <- (rhs as SIntRange)) {
-            if (!domain.IsSame(rhsRange.domain) ||
-                (domain.NumericBound().IsFullSet() && !domain.SymbolicBounds().isEmpty())) {
-                let joined: ValueRange = SIntRange(SIntDomain.Unions(domain, rhsRange.domain))
-                return Some(Some(joined))
+            if (domain.IsSame(rhsRange.domain) && domain.HasSameSymbolicBounds(rhsRange.domain)) {
+                return None
             }
-            return None
+            let joined = SIntDomain.Unions(domain, rhsRange.domain)
+            if (domain.IsSame(joined) && domain.HasSameSymbolicBounds(joined)) {
+                return None
+            }
+            return Some(Some(SIntRange(joined)))
         }
         return None
     }
@@ -351,7 +353,7 @@ public class RangeAnalysis <: ValueAnalysis<RangeValueDomain, RangeStatePool> {
         if (IntWidthBits(dstSize) < IntWidthBits(valueRange.Width()) || valueRange.IsUnsigned() || !dstUnsigned ||
             overflowStrategy == OverflowStrategy.SATURATING ||
             numericRange.SMinValue().Slt(SInt(dstSize, 0))) {
-            return SIntDomain(numericRange, valueRange.IsUnsigned())
+            return SIntDomain(numericRange, dstUnsigned)
         }
         let bounds = ArrayList<SymbolicBound>()
         for (bound in valueRange.SymbolicBounds()) {
@@ -368,7 +370,7 @@ public class RangeAnalysis <: ValueAnalysis<RangeValueDomain, RangeStatePool> {
             }
         }
         bounds.add(SymbolicBound(oldSymbol, ConstantRange(SInt(dstSize, 0))))
-        return SIntDomain(numericRange, bounds, valueRange.IsUnsigned())
+        return SIntDomain(numericRange, bounds, dstUnsigned)
     }
 
     public func HandleTypeCastExpression(state: RangeDomain, castExpr: Expression): Unit {

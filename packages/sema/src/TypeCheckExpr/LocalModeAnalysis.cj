@@ -109,7 +109,7 @@ class LocalModeAnalysis {
             if ((let Some(block) <- ex.body) && (let Some(ft) <- Signature(body)) && !ft.retTy.IsUnit()) {
                 if ((let Some(last) <- block.GetLastExprOrDecl()) && (let Some(value) <- (last as Expr))) {
                     if (!(value is ReturnExpr) && !(value.GetTy().map({ t => t.IsNothing() }) ?? false)) {
-                        Check(value, ft.retMode)
+                        CheckReturn(value, ft.retMode)
                     }
                 }
             }
@@ -241,7 +241,22 @@ class LocalModeAnalysis {
 
     private func External(value: Expr): Bool { return (RegionOrigins(value) & 2u8) != 0u8 }
 
-    private func CheckReturn(value: Expr, expected: ASTMode): Unit {
+    private func UnwrapReturnedExpr(original: Expr): Expr {
+        var value = original
+        while (true) {
+            if ((let Some(paren) <- (value as ParenExpr)) && (let Some(inner) <- paren.expr)) {
+                value = inner
+            } else if (let Some(lowered) <- value.desugarExpr) {
+                value = lowered
+            } else {
+                return value
+            }
+        }
+        return value
+    }
+
+    private func CheckReturn(original: Expr, expected: ASTMode): Unit {
+        let value = UnwrapReturnedExpr(original)
         let parts = ResultBranches(value)
         if (!parts.isEmpty()) {
             for (part in parts) {

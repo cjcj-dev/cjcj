@@ -6,6 +6,7 @@ import cjcj::sema.*
 import cjcj::sema.InheritanceChecker.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
+import cjcj::basic.{DiagKind as BasicDiagKind, DiagArgument as BasicDiagArgument}
 import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_ASSERT_WITH_MSG
 
@@ -229,6 +230,20 @@ private func MatchNominativeDecl(checker: MPTypeCheckerImpl, commonDecl: Decl, s
         builder.Emit()
         return false
     }
+    let commonCount = commonDecl.GetGenericsCount()
+    let specificCount = specificDecl.GetGenericsCount()
+    if (commonCount != specificCount) {
+        let diagnostic = Diagnose(checker.diag, specificDecl, BasicDiagKind.sema_generic_member_type_argument_different,
+            args: [BasicDiagArgument(specificDecl.identifier.Val())])
+        AddNote(diagnostic, specificDecl, MakeRangeForDeclIdentifier(specificDecl),
+            "'specific' ${DeclKindToString(specificDecl)} declares ${specificCount} type parameters")
+        AddNote(diagnostic, commonDecl, MakeRangeForDeclIdentifier(commonDecl),
+            "'common' declaration requires ${commonCount} type parameters")
+        diagnostic.Emit()
+        commonDecl.EnableAttr(Attribute.IS_BROKEN)
+        specificDecl.EnableAttr(Attribute.IS_BROKEN)
+        return false
+    }
     if (let Some(commonEnum) <- (commonDecl as EnumDecl)) {
         if (let Some(specificEnum) <- (specificDecl as EnumDecl)) {
             if (commonEnum.hasEllipsis) {
@@ -352,14 +367,10 @@ private func MergeCJMPNominalsExceptExtension(checker: MPTypeCheckerImpl, pkg: P
             if (decl.IsNominalDecl() && decl.astKind != ASTKind.EXTEND_DECL) {
                 let id = decl.identifier.Val()
                 if (let Some(matchedDecl) <- matchedDecls.get(id)) {
-                    let hasGenericMismatch = (decl.generic.isSome() && matchedDecl.generic.isNone()) ||
-                        (decl.generic.isNone() && matchedDecl.generic.isSome())
-                    if (!hasGenericMismatch) {
-                        if (decl.TestAttr(Attribute.SPECIFIC) && matchedDecl.TestAttr(Attribute.COMMON)) {
-                            MergeCommonIntoSpecific(checker, matchedDecl, decl)
-                        } else if (decl.TestAttr(Attribute.COMMON) && matchedDecl.TestAttr(Attribute.SPECIFIC)) {
-                            MergeCommonIntoSpecific(checker, decl, matchedDecl)
-                        }
+                    if (decl.TestAttr(Attribute.SPECIFIC) && matchedDecl.TestAttr(Attribute.COMMON)) {
+                        MergeCommonIntoSpecific(checker, matchedDecl, decl)
+                    } else if (decl.TestAttr(Attribute.COMMON) && matchedDecl.TestAttr(Attribute.SPECIFIC)) {
+                        MergeCommonIntoSpecific(checker, decl, matchedDecl)
                     }
                 } else if (decl.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC)) {
                     matchedDecls[id] = decl
@@ -381,6 +392,7 @@ private func CollectDecl(decl: Decl, commonDecls: ArrayList<Decl>, specificDecls
 
 private func CollectCJMPDecls(pkg: Package, commonDecls: ArrayList<Decl>, specificDecls: ArrayList<Decl>): Unit {
     let walker = Walker(pkg, visitPre: { node: Node =>
+        if (node.IsDecl() && node.TestAttr(Attribute.IS_BROKEN)) { return VisitAction.SKIP_CHILDREN }
         if (node.IsDecl() && node.astKind != ASTKind.PRIMARY_CTOR_DECL) {
             if (let Some(decl) <- (node as Decl)) {
                 CollectDecl(decl, commonDecls, specificDecls)

@@ -922,7 +922,7 @@ public class ConstAnalysis<Pool> <: ValueAnalysis<ConstValueDomain, Pool> where 
         CJC_ASSERT(arrType.IsVArray())
         let len = (arrType as VArrayType).getOrThrow().GetSize()
         let res = RaiseOutOfBoundError(intrinsic, len, index)
-        if (res == ConstExceptionKind.SUCCESS) {
+        if (isStable && res == ConstExceptionKind.SUCCESS) {
             intrinsic.SetNeedCheckArrayBound(false)
         }
         return res

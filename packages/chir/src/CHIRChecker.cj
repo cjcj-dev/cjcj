@@ -822,7 +822,8 @@ public class CHIRChecker {
     // join and back edge, and an exit cannot carry an open frame into its caller.
     private func CheckRegionPaths(group: BlockGroup, fn: Function): Unit {
         let forbidden = (group.GetOwnerFunc().map({ f => f.TestAttr(Attribute.EXCLAVE) }) ?? false) ||
-            (group.GetOwnerExpression().map({ e => e is Exclave }) ?? false)
+            (group.GetOwnerExpression().map({ e => e is Exclave || (e is Lambda && e.TestAttr(Attribute.EXCLAVE)) }) ??
+                false)
         if (forbidden) {
             for (block in group.GetBlocks()) {
                 for (expr in block.GetExpressions()) {

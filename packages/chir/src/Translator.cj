@@ -92,6 +92,7 @@ import cjcj::ast.TryExpr as AstTryExpr
 import cjcj::ast.TypePattern as AstTypePattern
 import cjcj::ast.TypeConvExpr as AstTypeConvExpr
 import cjcj::ast.ExclaveExpr as AstExclaveExpr
+import cjcj::ast.HasLocalModifier
 import cjcj::ast.ThrowExpr as AstThrowExpr
 import cjcj::ast.UnaryExpr as AstUnaryExpr
 import cjcj::ast.VarDecl as AstVarDecl
@@ -1246,8 +1247,20 @@ public class Translator {
         }
 
         let mangledName = decl.mangledName + postfix
+        let returnType = if (refEq(decl, outerDecl)) {
+            builder.context.GetUnitTy()
+        } else if ((let Some(varDecl) <- (decl as AstVarDecl)) &&
+            (let Some(initializer) <- varDecl.initializer)) {
+            TranslateType(RequireAstTy(initializer))
+        } else {
+            TranslateType(RequireAstTy(decl))
+        }
         let (funcDef, body) = if (let Some(cachedFunc) <-
             TryGetFromCache<Function>(GLOBAL_VALUE_PREFIX + mangledName, deserializedVals)) {
+            // The specific initializer can have a different concrete type from the common initializer.
+            let oldType = RequireFuncType(cachedFunc.GetType().getOrThrow())
+            cachedFunc.SetType(builder.context.GetFuncTy(oldType.GetParamTypes(), returnType,
+                hasVarLenParam: oldType.HasVarArg(), isCFunc: oldType.IsCFunc(), modal: oldType.GetModalInfo()))
             let newBody = builder.CreateBlockGroup(cachedFunc)
             cachedFunc.ReplaceBody(newBody)
             cachedFunc.SetDebugLocation(DebugLocation())
@@ -1257,17 +1270,6 @@ public class Translator {
             let rawMangledName = decl.rawMangleName + postfix
             let packageName = outerDecl.fullPackageName
             let params = ArrayList<Type>()
-            var returnTy = RequireAstTy(decl)
-            if (let Some(varDecl) <- (decl as AstVarDecl)) {
-                if (let Some(initializer) <- varDecl.initializer) {
-                    returnTy = RequireAstTy(initializer)
-                }
-            }
-            let returnType = if (refEq(decl, outerDecl)) {
-                builder.context.GetUnitTy()
-            } else {
-                TranslateType(returnTy)
-            }
             var funcType = builder.context.GetFuncTy(params, returnType)
             funcType = AdjustVarInitType(funcType, outerDecl, builder, chirTy)
             let loc = TranslateLocationWithoutScope(builder.context, decl.begin, decl.end)
@@ -4048,6 +4050,9 @@ public class Translator {
         CurrentBlock().AppendExpression(lambda)
         lambda.SetDebugLocation(TranslateLocation(funcDecl))
         lambda.InitBody(body)
+        if (HasLocalModifier(funcDecl, AstTokenKind.EXCLAVE)) {
+            lambda.EnableAttr(Attribute.EXCLAVE)
+        }
         if (funcDecl.isConst) {
             lambda.SetCompileTimeValue()
         }
@@ -8012,10 +8017,7 @@ public class Translator {
             args.add(GetDerefedValue(indexValue))
         }
         let callContext = IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET, args: args)
-        let intrinsic = builder.CreateIntrinsic(chirTy.TranslateType(expr), callContext, CurrentBlock())
-        CurrentBlock().AppendExpression(intrinsic)
-        intrinsic.SetDebugLocation(TranslateLocation(expr))
-        return RequireResult(intrinsic)
+        return CreateIntrinsicMaybeWithException(chirTy.TranslateType(expr), callContext, loc: TranslateLocation(expr))
     }
 
     private func TranslateEnumCtorCall(expr: AstCallExpr, calleeDecl: AstFuncDecl): Value {
@@ -9899,10 +9901,7 @@ public class Translator {
         args.add(loadedBase)
         args.add(index)
         let callContext = IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET, args: args)
-        let createdIntrinsic9170 = builder.CreateIntrinsic(elementTy, callContext, CurrentBlock())
-        CurrentBlock().AppendExpression(createdIntrinsic9170)
-        createdIntrinsic9170.SetDebugLocation(loc)
-        let lhsValue = RequireResult(createdIntrinsic9170)
+        let lhsValue = CreateIntrinsicMaybeWithException(elementTy, callContext, loc: loc)
         var compoundValue: Value
         if (assign.op == AstTokenKind.AND_ASSIGN) {
             compoundValue = TransShortCircuitAnd(lhsValue, rightExpr, loc, false) ??
@@ -9948,9 +9947,7 @@ public class Translator {
         args.add(CastValueIfNeeded(rhs, elementTy))
         args.add(index)
         let callContext = IntrisicCallContext(kind: IntrinsicKind.VARRAY_SET, args: args)
-        let intrinsic = builder.CreateIntrinsic(builder.context.GetUnitTy(), callContext, CurrentBlock())
-        CurrentBlock().AppendExpression(intrinsic)
-        intrinsic.SetDebugLocation(loc)
+        let _ = CreateIntrinsicMaybeWithException(builder.context.GetUnitTy(), callContext, loc: loc)
     }
 
     private func TranslateExprAsLeftValue(expr: AstExpr): FaithfulLeftValueInfo {
