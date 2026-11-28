@@ -6760,15 +6760,7 @@ public class IRBuilder2 <: Resource {
         try (nameCString = unsafe { LibC.mallocCString("ti") }.asResource()) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
-        if (GetCGContext().GetCompileOptions().target.arch == ArchType.ARM32) {
-            return typeInfo
-        }
-        // The loaded word is metadata in AS0, not a colored reference. Heap headers can
-        // also carry state bits during relocation, so receiver modal alone cannot elide this mask.
-        let rawTypeInfo = CreatePtrToInt(typeInfo,
-            unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }, name: "ti.state")
-        return CreateIntToPtr(CreateAnd(rawTypeInfo, GetInt64(0x0000FFFFFFFFFFFF)),
-            typeInfoPtrType, name: "ti.addr")
+        return typeInfo
     }
 
     public func CallIntrinsicGetTypeInfo(args: ArrayList<LLVMValueRef>): LLVMValueRef {

@@ -5,6 +5,7 @@ import cjcj::chir.*
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 import std.collection.*
+import std.core.Box as CoreBox
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -51,8 +52,8 @@ class BackportCodeGen1129Test {
             let inner = context.GetTupleTy(ArrayList<Type>([t, context.GetInt64Ty()]))
             let outer = context.GetTupleTy(ArrayList<Type>([inner, context.GetInt64Ty()]))
             let providers = HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
-            let observed = Box<LLVMBasicBlockRef>(LLVMNullBasicBlock())
-            providers[t.objectId] = { current =>
+            let observed = CoreBox<LLVMBasicBlockRef>(LLVMNullBasicBlock())
+            providers[t.objectId] = { current: IRBuilder2 =>
                 observed.value = current.GetInsertBlock()
                 unsafe { LLVMGetParam(predicate, 0u32) }
             }
@@ -67,7 +68,7 @@ class BackportCodeGen1129Test {
     }
 
     @TestCase
-    func runtimeHeaderDecodeKeepsTheMetadataInAS0(): Unit {
+    func runtimeHeaderLoadPreservesTheExistingAS1Slot(): Unit {
         let module = NewModule(CHIRBuilder(CHIRContext()))
         try (ir = IRBuilder2(module)) {
             let ti = CGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
@@ -77,8 +78,7 @@ class BackportCodeGen1129Test {
             ir.CreateRet(ir.GetTypeInfoFromObject(unsafe { LLVMGetParam(method, 0u32) }))
             let llvm = module.GetLLVMModule().getOrThrow().PrintToString()
             @Expect(llvm.contains("addrspace(1)"), true)
-            @Expect(llvm.contains("281474976710655"), true)
-            @Expect(llvm.contains("inttoptr"), true)
+            @Expect(llvm.contains("inttoptr"), false)
             @Expect(module.Verify(), true)
         } finally {
             module.Clear()
