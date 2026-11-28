@@ -2,7 +2,8 @@ package cjcj::chir
 
 import std.collection.*
 import cjcj::basic.{DiagCategory, DiagnosticEngine, DiagKindRefactor}
-import cjcj::ast.{ClassDecl as AstClassDecl, VarDecl as AstVarDecl, Attribute as AstAttribute,
+import cjcj::ast.{ClassDecl as AstClassDecl, ClassTy as AstClassTy, Ty as AstTy,
+    VarDecl as AstVarDecl, Attribute as AstAttribute,
     TypeKind as AstTypeKind, PrimitiveTy as AstPrimitiveTy, CreateLitConstExpr, LitConstKind, SrcIdentifier}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -45,7 +46,6 @@ class BackportCHIR1129Test {
         let element = context.GetInt64Ty()
         let array = context.GetVArrayTy(element, 4u64)
         let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([array]), context.GetUnitTy()), "probe")
-        pkg.AddGlobalFunc(fn)
         let arg = builder.CreateParameter(array, DebugLocation(), fn)
         let body = builder.CreateBlockGroup(fn)
         fn.InitBody(body)
@@ -57,11 +57,14 @@ class BackportCHIR1129Test {
         entry.AppendExpression(indexValue)
         let call = IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET,
             args: ArrayList<Value>([arg, indexValue.GetResult().getOrThrow()]))
-        entry.AppendExpression(builder.CreateTryIntrinsic(element, call, normal, exceptional, entry))
+        let probe = builder.CreateTryIntrinsic(element, call, normal, exceptional, entry)
+        probe.SetDebugLocation(DebugLocation("varray_bounds.cj", 1u32, Position(1u32, 1u32), Position(1u32, 2u32)))
+        entry.AppendExpression(probe)
         normal.AppendExpression(builder.CreateExit(None, normal))
         exceptional.AppendExpression(builder.CreateExit(None, exceptional))
 
         let diag = DiagnosticEngine()
+        diag.SetIsEmitter(false)
         let analysis = AnalysisWrapper<RangeAnalysis, RangeDomain>(builder)
         analysis.RunOnPackage(pkg, false, 1, { f, b, _ => RangeAnalysis(f, b, diag) })
         @Assert(analysis.CheckFuncResult(fn).isSome())
@@ -107,7 +110,6 @@ class BackportCHIR1129Test {
         let pkg = builder.CreatePackage("exclave_fixture")
         let hostType = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
         let host = builder.CreateFunction(hostType, "host")
-        pkg.AddGlobalFunc(host)
         let group = builder.CreateBlockGroup(host)
         host.InitBody(group)
         let block = builder.CreateBlock(group)
@@ -151,6 +153,7 @@ class BackportCHIR1129Test {
         let owner = AstClassDecl()
         owner.identifier = SrcIdentifier("Owner")
         owner.EnableAttr(AstAttribute.SPECIFIC)
+        owner.SetTy(AstClassTy("Owner", owner, Array<AstTy>()))
         let field = AstVarDecl()
         field.identifier = SrcIdentifier("value")
         field.mangledName = "_CNvalue"
