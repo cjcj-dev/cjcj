@@ -524,9 +524,6 @@ private class CGExtensionDef {
             innerTypeMap.clear()
             entry.CreateRet(entry.CreateBitCast(outerTi, typeInfoPtrType))
             entry.close()
-        } else {
-            CJC_ASSERT_WITH_MSG(false,
-                "GenerateOuterTiFn should not be called multiple times for the same function. Something is wrong.")
         }
         return unsafe { LLVMConstBitCast(fn, i8PtrType) }
     }
