@@ -127,4 +127,19 @@ class BackportCore1129Test {
             """, stage: CompileStage.SEMA)
         @Expect(result.ok, true)
     }
+
+    @TestCase
+    func parenthesizedExternalLocalReturnKeepsOrigin(): Unit {
+        let result = CompileSource("""
+            package trailing_return_origin
+            public class Holder {}
+            public func explicitReturn(value: Holder @local?): Holder @local? {
+                return (value)
+            }
+            public func implicitReturn(value: Holder @local?): Holder @local? {
+                (value)
+            }
+            """, stage: CompileStage.SEMA, localMode: true)
+        @Expect(result.ok, true)
+    }
 }
