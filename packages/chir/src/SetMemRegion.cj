@@ -60,12 +60,7 @@ private func AllReturnsInExclave(result: LocalVar): Bool {
     for (user in result.GetUsers()) {
         let store = (user as Store) ?? continue
         if (!refEq(store.GetLocation(), result) || store.GetValue().GetType().getOrThrow().IsNothing()) { continue }
-        var bg = user.GetParentBlockGroup().getOrThrow()
-        while (true) {
-            let owner = bg.GetOwnerExpression() ?? return false
-            if (owner is Exclave) { break }
-            bg = owner.GetParentBlockGroup().getOrThrow()
-        }
+        if (!IsInExclave(user)) { return false }
     }
     return true
 }

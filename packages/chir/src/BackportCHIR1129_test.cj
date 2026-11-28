@@ -147,6 +147,53 @@ class BackportCHIR1129Test {
         @Expect(lambdaOpensRegion(false), true)
     }
 
+    @TestCase
+    func ordinaryLambdaReturningLocalEnumInsideExclaveOwnsRegion(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("nested_enum_fixture")
+        let hostType = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
+        let host = builder.CreateFunction(hostType, "host")
+        let hostBody = builder.CreateBlockGroup(host)
+        host.InitBody(hostBody)
+        let hostEntry = builder.CreateBlock(hostBody)
+        hostBody.SetEntryBlock(hostEntry)
+        let exclave = builder.CreateExclave(hostEntry)
+        hostEntry.AppendExpression(exclave)
+        let exclaveBody = builder.CreateBlockGroup(host)
+        exclave.AppendBlockGroup(exclaveBody)
+        let exclaveEntry = builder.CreateBlock(exclaveBody)
+        exclaveBody.SetEntryBlock(exclaveEntry)
+
+        let enumDef = builder.CreateEnumDef("nested_enum_fixture", "Payload")
+        let enumTy = context.GetEnumTy(enumDef, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST))
+        enumDef.SetType(enumTy)
+        let payload = ArrayList<Type>([context.GetInt64Ty()])
+        enumDef.AddCtor(EnumCtorInfo("Value", payload, funcType: Some(context.GetFuncTy(payload, enumTy))))
+        let lambdaTy = context.GetFuncTy(ArrayList<Type>([enumTy]), enumTy)
+        let lambda = builder.CreateLambda(lambdaTy, lambdaTy, exclaveEntry, isLocalFunc: true)
+        exclaveEntry.AppendExpression(lambda)
+        exclaveEntry.AppendExpression(builder.CreateExit(None, exclaveEntry))
+
+        let lambdaBody = builder.CreateBlockGroup(host)
+        lambda.InitBody(lambdaBody)
+        let lambdaEntry = builder.CreateBlock(lambdaBody)
+        lambdaBody.SetEntryBlock(lambdaEntry)
+        let arg = builder.CreateParameter(enumTy, DebugLocation(), lambda)
+        lambda.AddParam(arg)
+        let result = builder.CreateAllocate(context.GetRefTy(enumTy), enumTy, lambdaEntry)
+        lambdaEntry.AppendExpression(result)
+        let slot = result.GetResult().getOrThrow()
+        lambda.SetReturnValue(slot)
+        lambdaEntry.AppendExpression(builder.CreateStore(arg, slot, lambdaEntry))
+        lambdaEntry.AppendExpression(builder.CreateExit(None, lambdaEntry))
+
+        SetMemRegion(builder).RunOnPackage(pkg)
+        let expressions = lambdaEntry.GetExpressions()
+        @Expect(expressions[0].GetExprKind(), ExprKind.START_REGION)
+        @Expect(expressions[expressions.size - 2].GetExprKind(), ExprKind.END_REGION)
+    }
+
     private func fieldInitializerReturnsItsActualType(cached: Bool): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

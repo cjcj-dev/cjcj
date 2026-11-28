@@ -234,7 +234,7 @@ public func CheckAddSpace(curToken: Token, nextToken: Token): Bool {
     if (curToken.kind == TokenKind.BITNOT && nextToken.kind == TokenKind.INIT) {
         return false
     }
-    return true
+    return !supportsMacroModal() || !IsModalSpecifierPair(curToken, nextToken)
 }
 
 private func addSpace(line: ArrayList<Token>, column: Int64): Bool {
