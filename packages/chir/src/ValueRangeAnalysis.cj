@@ -109,7 +109,8 @@ public class SIntRange <: ValueRange {
             if (domain.IsSame(joined) && domain.HasSameSymbolicBounds(joined)) {
                 return None
             }
-            return Some(Some(SIntRange(joined)))
+            let result: ValueRange = SIntRange(joined)
+            return Some(Some(result))
         }
         return None
     }
