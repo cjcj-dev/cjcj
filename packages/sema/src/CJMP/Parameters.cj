@@ -146,8 +146,8 @@ extend MPTypeCheckerImpl {
             return
         }
         if (commonDecl.IsNominalDecl()) {
-            let commonTy = commonDecl.GetTy() ?? return
-            let specificTy = specificDecl.GetTy() ?? return
+            let commonTy = commonDecl.GetTy() ?? return ()
+            let specificTy = specificDecl.GetTy() ?? return ()
             if (!Ty.IsTyCorrect(commonTy) || !Ty.IsTyCorrect(specificTy) ||
                 commonTy.typeArgs.size != specificTy.typeArgs.size) {
                 return
