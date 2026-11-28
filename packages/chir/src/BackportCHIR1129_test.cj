@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import cjcj::basic.{DiagCategory, DiagnosticEngine, DiagKindRefactor}
 import cjcj::ast.{ClassDecl as AstClassDecl, VarDecl as AstVarDecl, Attribute as AstAttribute,
     TypeKind as AstTypeKind, PrimitiveTy as AstPrimitiveTy, CreateLitConstExpr, LitConstKind, SrcIdentifier}
 import std.unittest.*
@@ -35,6 +36,51 @@ class BackportCHIR1129Test {
         let constrained = SIntRange(SIntDomain(top, ArrayList<SymbolicBound>([bound]), false))
         let unconstrained = SIntRange(SIntDomain(top, false))
         @Expect(unconstrained.Join(constrained).isNone(), true)
+    }
+
+    private func VArrayBoundsErrors(index: Int64): Int64 {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("varray_bounds")
+        let element = context.GetInt64Ty()
+        let array = context.GetVArrayTy(element, 4u64)
+        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([array]), context.GetUnitTy()), "probe")
+        pkg.AddGlobalFunc(fn)
+        let arg = builder.CreateParameter(array, DebugLocation(), fn)
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let normal = builder.CreateBlock(body)
+        let exceptional = builder.CreateBlock(body)
+        let indexValue = builder.CreateConstant(element, IntLiteral(index), entry)
+        entry.AppendExpression(indexValue)
+        let call = IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET,
+            args: ArrayList<Value>([arg, indexValue.GetResult().getOrThrow()]))
+        entry.AppendExpression(builder.CreateTryIntrinsic(element, call, normal, exceptional, entry))
+        normal.AppendExpression(builder.CreateExit(None, normal))
+        exceptional.AppendExpression(builder.CreateExit(None, exceptional))
+
+        let diag = DiagnosticEngine()
+        let analysis = AnalysisWrapper<RangeAnalysis, RangeDomain>(builder)
+        analysis.RunOnPackage(pkg, false, 1, { f, b, _ => RangeAnalysis(f, b, diag) })
+        @Assert(analysis.CheckFuncResult(fn).isSome())
+        RangePropagation(builder, analysis, diag, false).RunOnPackage(pkg, false)
+        var errors = 0
+        for (diagnostic in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
+            if (diagnostic.rKind == DiagKindRefactor.chir_idx_out_of_bounds) { errors++ }
+        }
+        return errors
+    }
+
+    @TestCase
+    func throwingVArrayReadStillReportsUnreachableIndex(): Unit {
+        @Expect(VArrayBoundsErrors(4), 1)
+    }
+
+    @TestCase
+    func throwingVArrayReadAcceptsHighestValidIndex(): Unit {
+        @Expect(VArrayBoundsErrors(3), 0)
     }
 
     @TestCase
