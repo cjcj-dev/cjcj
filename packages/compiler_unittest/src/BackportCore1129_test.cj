@@ -82,23 +82,49 @@ class BackportCore1129Test {
     }
 
     @TestCase
-    func unconstrainedGenericTrailingLambdaGetsAnInferenceDiagnostic(): Unit {
+    func incompatibleGenericTrailingLambdaReportsInferenceFailure(): Unit {
         let result = CompileSource("""
             package trailing_inference
-            func consume<T>(f: (T) -> Unit): Unit {}
+            class Value {}
+            class Other {}
+            func consume<T>(value: T, f: (T) -> Unit): Unit {}
             public func probe(): Unit {
-                consume { x => () }
+                consume(Value()) { x: Other => () }
             }
             """, stage: CompileStage.SEMA)
-        @Expect(result.ok, false)
         let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
             .GetCategoryDiagnostic(DiagCategory.SEMA)
-        var inferenceCount = 0
-        for (diagnostic in diagnostics) {
-            if (diagnostic.rKind == DiagKindRefactor.sema_unable_to_infer_generic_func) {
-                inferenceCount++
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind, DiagKindRefactor.sema_unable_to_infer_generic_func)
+    }
+
+    @TestCase
+    func genericTrailingLambdaPreservesPrimaryArgumentFailure(): Unit {
+        let result = CompileSource("""
+            package trailing_primary
+            class Value {}
+            func consume<T>(value: T, f: () -> T): Unit {}
+            public func probe(): Unit {
+                consume(Value().missing) { => Value() }
             }
-        }
-        @Expect(inferenceCount, 1)
+            """, stage: CompileStage.SEMA)
+        let diagnostics = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+            .GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Expect(result.ok, false)
+        @Assert(diagnostics.size, 1)
+        @Expect(diagnostics[0].rKind != DiagKindRefactor.sema_unable_to_infer_generic_func, true)
+    }
+
+    @TestCase
+    func compatibleGenericTrailingLambdaStillInfersType(): Unit {
+        let result = CompileSource("""
+            package trailing_control
+            func consume<T>(value: T, f: (T) -> Unit): Unit {}
+            public func probe(): Unit {
+                consume(1) { x => () }
+            }
+            """, stage: CompileStage.SEMA)
+        @Expect(result.ok, true)
     }
 }
