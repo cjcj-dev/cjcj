@@ -1,7 +1,7 @@
 package cjcj::driver
 
 import cjcj::frontend.DiagnosticEngine
-import cjcj::option.*
+import cjcj::option.{ArchType, EnvironmentType, OSType, OutputMode, Vendor}
 import cjcj::option.TempFileInfo as AppleTempFileInfo
 import std.collection.*
 import std.fs.{File, removeIfExists}
@@ -46,8 +46,8 @@ private func AppleLinkArgs(os: OSType, mode: OutputMode, staticStd: Option<Bool>
             }
             @Assert(chain.ProcessGeneration(ArrayList<AppleTempFileInfo>()))
             @Assert(!commands.isEmpty())
-            return commands[0][0].GetArgs()
         }
+        return commands[0][0].GetArgs()
     } finally {
         manager.DeleteTempFiles()
         let _ = removeIfExists(root, recursive: true)

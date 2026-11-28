@@ -4,9 +4,8 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
-import cjcj::frontend.{DiagnosticEngine, ImportManager}
+import cjcj::frontend.{DiagnosticEngine, GlobalOptions, ImportManager}
 import cjcj::mangle.BaseMangler
-import cjcj::option.GlobalOptions
 import cjcj::sema.TypeManager
 import cjcj::sema.NativeFFI.{InteropLibBridge, Utils, WithinFile}
 import cjcj::sema.NativeFFI.Java.*
@@ -28,7 +27,7 @@ private class JavaArrayFixture {
         let cfg = FuncTyConfig()
         cfg.isC = true
         let iface = StructDecl()
-        iface.identifier = Identifier("JNINativeInterface_")
+        iface.identifier = SrcIdentifier("JNINativeInterface_")
         let ifaceBody = StructBody()
         iface.body = Some(ifaceBody)
         let ifaceTy = tm.GetStructTy(iface, [])
@@ -47,7 +46,7 @@ private class JavaArrayFixture {
             tm.GetFunctionTy([envTy, jobject, intTy, jobject], unitTy, cfg: cfg)))
 
         let entity = StructDecl()
-        entity.identifier = Identifier("Java_CFFI_JavaEntity")
+        entity.identifier = SrcIdentifier("Java_CFFI_JavaEntity")
         let entityBody = StructBody()
         entity.body = Some(entityBody)
         entityBody.decls.add(CreateFuncDecl("asJObject", None, Some(tm.GetFunctionTy([], jobject))))
@@ -55,7 +54,7 @@ private class JavaArrayFixture {
         entity.SetTy(entityTy)
 
         let objc = ClassDecl()
-        objc.identifier = Identifier("JObject")
+        objc.identifier = SrcIdentifier("JObject")
         objc.fullPackageName = "java.lang"
         objc.EnableAttr(Attribute.JAVA_FOREIGN)
         let objcBody = ClassBody()
