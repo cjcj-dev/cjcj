@@ -270,6 +270,25 @@ public class JniBridge {
         return CallInterface("SetStatic${JniTypeTag(ty)}Field", env, args, None)
     }
 
+    public func CreateArrayRegionCall(elementTy: Ty, env: Expr, array: Expr, start: Expr, length: Expr,
+        buffer: FuncArg, write: Bool): Option<Expr> {
+        let tag = JniTypeTag(elementTy)
+        if (tag == "Void" || tag == "Object") {
+            return None
+        }
+        let operation = if (write) { "Set" } else { "Get" }
+        return CallInterface("${operation}${tag}ArrayRegion", env,
+            ArrayList<Expr>([array, start, length]), Some(ArrayList<FuncArg>([buffer])))
+    }
+
+    public func CreateGetObjectArrayElementCall(env: Expr, array: Expr, index: Expr): Option<Expr> {
+        return CallInterface("GetObjectArrayElement", env, ArrayList<Expr>([array, index]), None)
+    }
+
+    public func CreateSetObjectArrayElementCall(env: Expr, array: Expr, index: Expr, value: Expr): Option<Expr> {
+        return CallInterface("SetObjectArrayElement", env, ArrayList<Expr>([array, index, value]), None)
+    }
+
     private func CallInterface(name: String, env: Expr, args: ArrayList<Expr>,
         extra: Option<ArrayList<FuncArg>>): Option<Expr> {
         if (let Some(iface) <- nativeInterface) {
@@ -306,10 +325,11 @@ public class JniNativeInterfaceBridge {
 
     public func CreateMemberCallByName(name: String, envPtr: Expr, args: ArrayList<Expr>,
         extra: Option<ArrayList<FuncArg>>): Option<Expr> {
-        if (let None <- FindMember(name)) {
+        let jniMember = FindMember(name)
+        if (let None <- jniMember) {
             return None
         }
-        let member = FindMember(name).getOrThrow()
+        let member = jniMember.getOrThrow()
         let callArgs = ArrayList<FuncArg>()
         callArgs.add(CreateFuncArg((ASTCloner.Clone(envPtr) as Expr).getOrThrow()))
         for (arg in args) {

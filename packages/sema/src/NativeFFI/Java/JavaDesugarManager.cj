@@ -376,7 +376,7 @@ public class JavaDesugarManager {
 
     public func ProcessCallSiteDesugarStages(ctx: AfterTypeCheckContext): Unit {
         Ensure(ctx)
-        DesugarJArray(typeManager, importManager, BridgeLib()).Process(ctx)
+        DesugarJArray(typeManager, importManager, BridgeLib(), Factory()).Process(ctx)
         ctx.FlushGeneratedDecls()
         DesugarTypeCheckingAndCasting(BridgeLib(), diag, BridgeUtils()).Process(ctx)
         ctx.FlushGeneratedDecls()

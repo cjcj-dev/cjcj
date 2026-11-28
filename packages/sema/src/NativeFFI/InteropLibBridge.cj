@@ -31,6 +31,7 @@ private let INTEROPLIB_JNI_GET_ENV_ID: String = "Java_CFFI_get_env"
 private let INTEROPLIB_CFFI_NEW_GLOBAL_REF_ID: String = "Java_CFFI_newGlobalReference"
 private let INTEROPLIB_CFFI_DELETE_GLOBAL_REF_ID: String = "Java_CFFI_deleteGlobalReference"
 private let INTEROPLIB_CFFI_SWAP_LOCAL_WITH_GLOBAL_REF_ID: String = "Java_CFFI_swapLocalWithGlobalRef"
+private let INTEROPLIB_JNI_CHECK_EXCEPTION_DECL_ID: String = "checkException"
 private let INTEROPLIB_JNI_HANDLE_PENDING_EXCEPTION_DECL_ID: String = "handlePendingException"
 private let INTEROPLIB_CFFI_NEW_JAVA_OBJECT_ID: String = "Java_CFFI_newJavaObject"
 private let INTEROPLIB_CFFI_NEW_JAVA_ARRAY_ID: String = "Java_CFFI_newJavaArray"
@@ -305,6 +306,11 @@ public class InteropLibBridge {
 
     public func GetJNIHandlePendingExceptionDecl(): Option<FuncDecl> {
         return GetInteropLibDecl<FuncDecl>(INTEROPLIB_JNI_HANDLE_PENDING_EXCEPTION_DECL_ID, silent: true)
+    }
+
+    public func CreateJNICheckExceptionCall(env: Expr): Option<CallExpr> {
+        let decl = GetInteropLibDecl<FuncDecl>(INTEROPLIB_JNI_CHECK_EXCEPTION_DECL_ID, silent: true)
+        return CreateCall(decl, env.curFile, args: ArrayList<FuncArg>([CreateFuncArg(env)]))
     }
 
     public func GetGetJniEnvDecl(): Option<FuncDecl> {
@@ -1865,11 +1871,16 @@ public class InteropLibBridge {
         let classDecl = classTy.decl.getOrThrow()
         CJC_ASSERT(IsImplReferenceWrapper(classDecl))
         let ctor = GetJavaImplWrappingConstructor(classDecl)
-        let args = ArrayList<FuncArg>()
-        args.add(CreateFuncArg((ASTCloner.Clone(entity) as Expr).getOrThrow()))
-        args.add(CreateFuncArg(CreateGetRegistryIdCall(env, entity).getOrThrow()))
-        return CreateCallExpr(WithinFile<RefExpr>(CreateRefExpr(ctor), entity.curFile),
-            args, Some(ctor), ty, CallKind.CALL_OBJECT_CREATION)
+        let entityVar = WithinFile<VarDecl>(CreateTmpVarDecl(None, Some(entity)), entity.curFile)
+        entityVar.SetTy(entity.GetTy().getOrThrow())
+        let receiver = WithinFile<RefExpr>(CreateRefExpr(entityVar), entity.curFile)
+        let registryEntity = WithinFile<RefExpr>(CreateRefExpr(entityVar), entity.curFile)
+        let args = ArrayList<FuncArg>([CreateFuncArg(receiver),
+            CreateFuncArg(CreateGetRegistryIdCall(env, registryEntity).getOrThrow())])
+        let wrapped = WithinFile<CallExpr>(CreateCallExpr(WithinFile<RefExpr>(CreateRefExpr(ctor), entity.curFile),
+            args, Some(ctor), ty, CallKind.CALL_OBJECT_CREATION), entity.curFile)
+        return WithinFile<CallExpr>(WrapReturningLambdaCall(typeManager, ArrayList<Node>([entityVar, wrapped])),
+            entity.curFile)
     }
 
     public func UnwrapJavaArrayEntity(entity: Expr, ty: Ty, mirror: ClassLikeDecl): Expr {

@@ -3,7 +3,7 @@ package cjcj::sema.NativeFFI.Java
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.TypeManager
-import cjcj::sema.NativeFFI.{InteropLibBridge, WithinFile}
+import cjcj::sema.NativeFFI.{CreateJavaRefCall, InteropLibBridge, WithinFile}
 import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, CJC_NULLPTR_CHECK}
 
 public class ASTFactory {
@@ -92,14 +92,147 @@ public class ASTFactory {
         return argsVar
     }
 
-    private func CreateInoutVArrayArg(expr: Expr): FuncArg {
-        CJC_ASSERT(expr.GetTy().getOrThrow().kind == TypeKind.TYPE_VARRAY)
+    private func CreateInoutArg(expr: Expr): FuncArg {
         let arg = CreateFuncArg(expr)
-        let varrayTy = (arg.GetTy().getOrThrow() as VArrayTy).getOrThrow()
-        CJC_ASSERT_WITH_MSG(!varrayTy.typeArgs.isEmpty(), "VArray must be generic")
+        let ty = arg.GetTy().getOrThrow()
+        let elementTy = if (ty.kind == TypeKind.TYPE_VARRAY) {
+            CJC_ASSERT_WITH_MSG(!ty.typeArgs.isEmpty(), "VArray must be generic")
+            ty.typeArgs[0]
+        } else {
+            ty
+        }
         arg.withInout = true
-        arg.SetTy(typeManager.GetPointerTy(varrayTy.typeArgs[0]))
+        arg.SetTy(typeManager.GetPointerTy(elementTy))
         return arg
+    }
+
+    private func CreateHandlePendingException(env: Expr): Option<Expr> {
+        let handler = ilib.CreateJNIHandlePendingExceptionCall(CloneExpr(env))
+        if (let Some(pending) <- handler) {
+            if (let Some(condition) <- ilib.CreateJNICheckExceptionCall(CloneExpr(env))) {
+                let unit = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
+                let body = CreateBlock(ArrayList<Node>([pending]), Some(unit))
+                return Some(WithinFile<IfExpr>(CreateIfExpr(condition, body, None, Some(unit)), env.curFile))
+            }
+            return Some(pending)
+        }
+        return None
+    }
+
+    private func ArrayTemp(value: Expr, env: Expr, mutable!: Bool = false): VarDecl {
+        let tmp = WithinFile<VarDecl>(CreateTmpVarDecl(None, Some(value)), env.curFile)
+        tmp.SetTy(value.GetTy().getOrThrow())
+        tmp.isVar = mutable
+        return tmp
+    }
+
+    private func ArrayTempRef(tmp: VarDecl): RefExpr {
+        return WithinFile<RefExpr>(CreateRefExpr(tmp), tmp.curFile)
+    }
+
+    private func CreatePrimitiveArrayAccess(env: Expr, array: Expr, index: Expr, value: Option<Expr>,
+        elementTy: Ty): Option<Block> {
+        let unit = TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
+        let isBoolean = elementTy.kind == TypeKind.TYPE_BOOLEAN
+        let bufferTy = if (isBoolean) { TypeManager.GetPrimitiveTy(TypeKind.TYPE_UINT8) } else { elementTy }
+        let zero = if (elementTy.kind == TypeKind.TYPE_FLOAT32 || elementTy.kind == TypeKind.TYPE_FLOAT64) {
+            CreateLitConstExpr(LitConstKind.FLOAT, "0.0", bufferTy)
+        } else {
+            CreateLitConstExpr(LitConstKind.INTEGER, "0", bufferTy)
+        }
+        let nodes = ArrayList<Node>()
+        var arrayArg = array
+        var indexArg = index
+        var initialValue: Expr = zero
+        if (let Some(rhs) <- value) {
+            // Materialize receiver and index ahead of the inout value's initializer.
+            let receiver = ArrayTemp(array, env)
+            let offset = ArrayTemp(index, env)
+            nodes.add(receiver)
+            nodes.add(offset)
+            arrayArg = ArrayTempRef(receiver)
+            indexArg = ArrayTempRef(offset)
+            initialValue = if (isBoolean) { ilib.CreateJValueExpr(rhs).getOrThrow() } else { rhs }
+        }
+        let buffer = ArrayTemp(initialValue, env, mutable: true)
+        nodes.add(buffer)
+        let length = CreateLitConstExpr(LitConstKind.INTEGER, "1", TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT32))
+        let access = jni.CreateArrayRegionCall(elementTy, env, arrayArg, indexArg, length,
+            CreateInoutArg(ArrayTempRef(buffer)), value.isSome())
+        if (let Some(call) <- access) {
+            nodes.add(call)
+        } else {
+            return None
+        }
+        if (let Some(pending) <- CreateHandlePendingException(env)) {
+            nodes.add(pending)
+        }
+        if (value.isNone()) {
+            if (isBoolean) {
+                let result = CreateBinaryExpr(ArrayTempRef(buffer),
+                    CreateLitConstExpr(LitConstKind.INTEGER, "0", bufferTy), TokenKind.NOTEQ)
+                result.SetTy(elementTy)
+                nodes.add(result)
+            } else {
+                nodes.add(ArrayTempRef(buffer))
+            }
+        }
+        return Some(CreateBlock(nodes, Some(if (value.isSome()) { unit } else { elementTy })))
+    }
+
+    private func CreateObjectArrayAccess(env: Expr, array: Expr, index: Expr, value: Option<Expr>,
+        elementTy: Ty, owner: Decl): Option<Block> {
+        let nodes = ArrayList<Node>()
+        if (let Some(rhs) <- value) {
+            if (let Some(objectValue) <- ilib.CreateJObjectExpr(rhs)) {
+                if (let Some(call) <- jni.CreateSetObjectArrayElementCall(env, array, index, objectValue)) {
+                    nodes.add(call)
+                    if (let Some(pending) <- CreateHandlePendingException(env)) {
+                        nodes.add(pending)
+                    }
+                    return Some(CreateBlock(nodes, Some(TypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT))))
+                }
+            }
+            return None
+        }
+        let access = jni.CreateGetObjectArrayElementCall(env, array, index)
+        if (let None <- access) {
+            return None
+        }
+        let result = ArrayTemp(access.getOrThrow(), env)
+        nodes.add(result)
+        if (let Some(pending) <- CreateHandlePendingException(env)) {
+            nodes.add(pending)
+        }
+        var objectRef: Expr = ArrayTempRef(result)
+        if (IsMirror(elementTy) || IsImpl(elementTy) || elementTy.IsCoreOptionType()) {
+            if (let Some(globalRef) <- ilib.CreateSwapLocalWithGlobalRefCall(CloneExpr(env), objectRef)) {
+                objectRef = globalRef
+            } else {
+                return None
+            }
+        }
+        if (let Some(entity) <- ilib.CreateJavaEntityJobjectCall(objectRef)) {
+            if (let Some(unwrapped) <- ilib.UnwrapJavaEntity(entity, elementTy, owner)) {
+                nodes.add(unwrapped)
+                return Some(CreateBlock(nodes, Some(elementTy)))
+            }
+        }
+        return None
+    }
+
+    public func CreateArrayAccess(curFile: File, array: Expr, index: Expr, value: Option<Expr>,
+        elementTy: Ty, owner: Decl): Option<Block> {
+        return WithLocalJniEnvPtr(curFile, { env: Expr =>
+            let jobject = ilib.CreateAsJniJobjectCall(CreateJavaRefCall(array))
+            if (let Some(receiver) <- jobject) {
+                if (elementTy.IsPrimitive()) {
+                    return CreatePrimitiveArrayAccess(env, receiver, index, value, elementTy)
+                }
+                return CreateObjectArrayAccess(env, receiver, index, value, elementTy, owner)
+            }
+            return None
+        })
     }
 
     private func ConvertJniValue(jniValue: Expr, expectedTy: Ty, env: Expr, block: Block,
@@ -164,7 +297,7 @@ public class ASTFactory {
             if (let Some(ty) <- jniArgs.GetTy()) {
                 argRef.SetTy(ty)
             }
-            let inoutArg = CreateInoutVArrayArg(argRef)
+            let inoutArg = CreateInoutArg(argRef)
             callInit = jni.CreateNewObjectACall(jniEnvPtr, classArg, methodArg, inoutArg)
         }
         if (let None <- callInit) {
@@ -259,7 +392,7 @@ public class ASTFactory {
             if (let Some(ty) <- argVar.GetTy()) {
                 argRef.SetTy(ty)
             }
-            jniArgs = Some(CreateInoutVArrayArg(argRef))
+            jniArgs = Some(CreateInoutArg(argRef))
         }
         var callInit: Option<Expr> = None
         if (method.isStatic) {
@@ -281,7 +414,7 @@ public class ASTFactory {
             callRes.SetTy(ty)
         }
         block.body.add(callRes)
-        if (let Some(pending) <- ilib.CreateJNIHandlePendingExceptionCall(CloneExpr(jniEnvPtr))) {
+        if (let Some(pending) <- CreateHandlePendingException(jniEnvPtr)) {
             block.body.add(pending)
         }
         let resultRef = WithinFile<RefExpr>(CreateRefExpr(callRes), curFile)
@@ -384,8 +517,10 @@ public class ASTFactory {
         if (let None <- jfield) {
             return None
         }
-        let jniValue = if (ty.IsPrimitive()) {
+        let jniValue = if (ty.kind == TypeKind.TYPE_BOOLEAN) {
             ilib.CreateJValueExpr(value)
+        } else if (ty.IsPrimitive()) {
+            Some(value)
         } else {
             ilib.CreateJObjectExpr(value)
         }

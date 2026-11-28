@@ -11,11 +11,14 @@ public class DesugarJArray {
     private let typeManager: TypeManager
     private let importManager: SemaImportManager
     private let ilib: InteropLibBridge
+    private let factory: ASTFactory
 
-    public init(typeManager: TypeManager, importManager: SemaImportManager, ilib: InteropLibBridge) {
+    public init(typeManager: TypeManager, importManager: SemaImportManager, ilib: InteropLibBridge,
+        factory: ASTFactory) {
         this.typeManager = typeManager
         this.importManager = importManager
         this.ilib = ilib
+        this.factory = factory
     }
 
     private func InFilePackage(node: Node, file: File): Bool {
@@ -240,38 +243,75 @@ public class DesugarJArray {
         }).Walk()
     }
 
-    private func ReplaceCallsWithArrayJavaEntityGet(file: File): Unit {
-        Walker(file, visitPre: { node: Node =>
-            if (!InFilePackage(node, file)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            if (let Some(callExpr) <- (node as CallExpr)) {
-                if (let Some(funcDecl) <- callExpr.resolvedFunction) {
-                    if (let Some(outer) <- funcDecl.outerDecl) {
-                        if (IsJArray(outer) && funcDecl.identifier.Val() == "[]" && callExpr.args.size == 1) {
-                            if (let Some(baseNode) <- callExpr.baseFunc) {
-                            if (let Some(ma) <- (baseNode as MemberAccess)) {
-                                if (let Some(baseExpr) <- ma.baseExpr) {
-                                    if (let Some(baseTy) <- baseExpr.GetTy()) {
-                                        if (!baseTy.typeArgs.isEmpty()) {
-                                            ReplaceGet(callExpr, outer, baseTy.typeArgs[0])
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
+    private func ReplaceArrayAccesses(ctx: AfterTypeCheckContext, file: File): Unit {
+        // Finish nested accesses first so cloned receivers, indices and values
+        // already carry their own desugaring.
+        Walker(file, visitPost: { node: Node =>
+            if (InFilePackage(node, file)) {
+                if (let Some(call) <- (node as CallExpr)) {
+                    ReplaceArrayAccess(ctx, file, call)
                 }
             }
             VisitAction.WALK_CHILDREN
         }).Walk()
     }
 
-    private func ReplaceGet(callExpr: CallExpr, outer: Decl, elementTy: Ty): Unit {
-        if (!elementTy.IsClass() && !elementTy.IsCoreOptionType() && !elementTy.IsString()) {
+    private func ReplaceArrayAccess(ctx: AfterTypeCheckContext, file: File, call: CallExpr): Unit {
+        let resolved = call.resolvedFunction
+        let owner = resolved.flatMap({ d => d.outerDecl })
+        if (let None <- owner) {
             return
         }
+        let outer = owner.getOrThrow()
+        if (!IsJArray(outer) || resolved.getOrThrow().identifier.Val() != "[]" ||
+            (call.args.size != 1 && call.args.size != 2)) {
+            return
+        }
+        let receiver = call.baseFunc.flatMap({ expr => expr as MemberAccess })
+            .flatMap({ member => member.baseExpr })
+        if (let None <- receiver) {
+            return
+        }
+        let array = receiver.getOrThrow()
+        if (let None <- array.GetTy()) {
+            return
+        }
+        let typeArgs = array.GetTy().getOrThrow().typeArgs
+        if (typeArgs.isEmpty()) {
+            return
+        }
+        let elementTy = typeArgs[0]
+        if (!elementTy.IsPrimitive() && !elementTy.IsClass() &&
+            !elementTy.IsCoreOptionType() && !elementTy.IsString()) {
+            return
+        }
+        let index = (ASTCloner.Clone(call.args[0].expr.getOrThrow()) as Expr).getOrThrow()
+        let value: Option<Expr> = if (call.args.size == 2) {
+            ASTCloner.Clone(call.args[1].expr.getOrThrow()) as Expr
+        } else {
+            None
+        }
+        let arrayExpr = WithinFile<Expr>((ASTCloner.Clone(array) as Expr).getOrThrow(), file)
+        if (let Some(body) <- factory.CreateArrayAccess(file, arrayExpr, index, value, elementTy, outer)) {
+            if (let Some(wrapped) <- WrapWithExclusiveScope(ctx, body, body.GetTy().getOrThrow())) {
+                call.desugarExpr = Some(wrapped)
+                call.desugarArgs = None
+            }
+            return
+        }
+
+        // Imports built without the specialized JNI entries still use the
+        // original Java array operators and reference conversion.
+        if (!elementTy.IsPrimitive()) {
+            if (value.isSome()) {
+                ReplaceSet(call, outer)
+            } else {
+                ReplaceGet(call, outer, elementTy)
+            }
+        }
+    }
+
+    private func ReplaceGet(callExpr: CallExpr, outer: Decl, elementTy: Ty): Unit {
         if (let Some(jarray) <- (outer as ClassDecl)) {
             if (let Some(getDecl) <- ilib.FindArrayJavaEntityGetDecl(jarray)) {
                 if (let Some(newCall) <- (ASTCloner.Clone(callExpr) as CallExpr)) {
@@ -324,38 +364,7 @@ public class DesugarJArray {
         }
     }
 
-    private func ReplaceCallsWithArrayJavaEntitySet(file: File): Unit {
-        Walker(file, visitPre: { node: Node =>
-            if (!InFilePackage(node, file)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            if (let Some(callExpr) <- (node as CallExpr)) {
-                if (let Some(funcDecl) <- callExpr.resolvedFunction) {
-                    if (let Some(outer) <- funcDecl.outerDecl) {
-                        if (IsJArray(outer) && funcDecl.identifier.Val() == "[]" && callExpr.args.size == 2) {
-                            if (let Some(baseNode) <- callExpr.baseFunc) {
-                            if (let Some(ma) <- (baseNode as MemberAccess)) {
-                                if (let Some(baseExpr) <- ma.baseExpr) {
-                                    if (let Some(baseTy) <- baseExpr.GetTy()) {
-                                        if (!baseTy.typeArgs.isEmpty()) {
-                                            ReplaceSet(callExpr, outer, baseTy.typeArgs[0])
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
-                }
-            }
-            VisitAction.WALK_CHILDREN
-        }).Walk()
-    }
-
-    private func ReplaceSet(callExpr: CallExpr, outer: Decl, elementTy: Ty): Unit {
-        if (!elementTy.IsClass() && !elementTy.IsCoreOptionType() && !elementTy.IsString()) {
-            return
-        }
+    private func ReplaceSet(callExpr: CallExpr, outer: Decl): Unit {
         if (let Some(jarray) <- (outer as ClassDecl)) {
             if (let Some(setDecl) <- ilib.FindArrayJavaEntitySetDecl(jarray)) {
                 if (let Some(newCall) <- (ASTCloner.Clone(callExpr) as CallExpr)) {
@@ -407,8 +416,7 @@ public class DesugarJArray {
             }
         }
         for (file in ctx.pkg.files) {
-            ReplaceCallsWithArrayJavaEntityGet(file)
-            ReplaceCallsWithArrayJavaEntitySet(file)
+            ReplaceArrayAccesses(ctx, file)
             TransformConstructorCallsToPassJNIParam(file)
         }
     }
