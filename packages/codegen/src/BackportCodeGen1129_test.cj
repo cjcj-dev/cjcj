@@ -39,12 +39,15 @@ class BackportCodeGen1129Test {
         let module = NewModule(builder)
         try (ir = IRBuilder2(module)) {
             let ti = CGType.GetOrCreateTypeInfoPtrType(module.GetLLVMContext())
-            let predicate = module.GetOrInsertFunction("predicate", OneParamFunction(ti, ti))
+            let slotTy = unsafe { LLVMPointerType(ti, 0u32) }
+            let predicate = module.GetOrInsertFunction("predicate", OneParamFunction(ti, slotTy))
+            let slot = unsafe { LLVMGetParam(predicate, 0u32) }
             let entry = ir.CreateEntryBasicBlock(predicate, "entry")
             let guarded = ir.CreateBasicBlockAtEnd(predicate, "guarded")
             let miss = ir.CreateBasicBlockAtEnd(predicate, "miss")
             ir.SetInsertPoint(entry)
-            ir.CreateCondBr(ir.GetTrue(), guarded, miss)
+            let hasSlot = ir.CreateICmp(LLVMIntPredicate.NE, slot, unsafe { LLVMConstNull(slotTy) })
+            ir.CreateCondBr(hasSlot, guarded, miss)
             ir.SetInsertPoint(miss)
             ir.CreateRet(unsafe { LLVMConstNull(ti) })
             ir.SetInsertPoint(guarded)
@@ -55,10 +58,10 @@ class BackportCodeGen1129Test {
             let observed = CoreBox<LLVMBasicBlockRef>(LLVMNullBasicBlock())
             providers[t.objectId] = { current: IRBuilder2 =>
                 observed.value = current.GetInsertBlock()
-                unsafe { LLVMGetParam(predicate, 0u32) }
+                current.CreateLoad(ti, slot, name: "child.ti")
             }
             let generated = ir.CreateTypeInfo(outer, providers, canChangeBB: false)
-            ir.CreateRet(generated)
+            ir.CreateRet(ir.CreateBitCast(generated, ti))
             @Expect(observed.value.toUIntNative(), guarded.toUIntNative())
             @Expect(module.Verify(), true)
         } finally {
