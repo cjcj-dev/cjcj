@@ -17,7 +17,7 @@ import cjcj::chir.Type
 import cjcj::chir.VirtualMethodInfo
 import cjcj::chir.VTableInType
 import cjcj::chir.GetTypeQualifiedName
-import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
+import cjcj::utils.CJC_ASSERT
 
 private let EXTENSION_DEFS_NAME: String = "NonExternalExtensionDefs"
 private let EXTERNAL_EXTENSION_DEFS_NAME: String = "ExternalExtensionDefs"
