@@ -13,6 +13,6 @@ class BackportLocalParse1129Test {
         options.enableLocalMode = true
         let parser = Parser("Int64 @/* trivia */\nlocal!=", DiagnosticEngine(), SourceManager())
         parser.SetCompileOptions(options)
-        @Expect(parser.ParseType().resolvedMode, ASTMode.FULL)
+        @Expect(parser.ParseType().modal.getOrThrow().local, ASTMode.FULL)
     }
 }

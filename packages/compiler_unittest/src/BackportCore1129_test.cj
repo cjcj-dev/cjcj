@@ -81,9 +81,9 @@ class BackportCore1129Test {
     func unconstrainedGenericTrailingLambdaGetsAnInferenceDiagnostic(): Unit {
         let result = CompileSource("""
             package trailing_inference
-            func consume<T>(_: (T) -> Unit): Unit {}
+            func consume<T>(f: (T) -> Unit): Unit {}
             public func probe(): Unit {
-                consume { _ => () }
+                consume { x => () }
             }
             """, stage: CompileStage.SEMA)
         @Expect(result.ok, false)
