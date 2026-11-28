@@ -21,12 +21,14 @@ class BackportCodeGen1129Test {
     }
 
     private func OneParamFunction(result: LLVMTypeRef, param: LLVMTypeRef): LLVMTypeRef {
+        var functionType = LLVMNullType()
         try (storage = LibC.malloc<LLVMTypeRef>(count: 1).asResource()) {
-            return unsafe {
+            functionType = unsafe {
                 storage.value.write(param)
                 LLVMFunctionType(result, storage.value, 1u32, 0)
             }
         }
+        return functionType
     }
 
     @TestCase
@@ -49,14 +51,15 @@ class BackportCodeGen1129Test {
             let inner = context.GetTupleTy(ArrayList<Type>([t, context.GetInt64Ty()]))
             let outer = context.GetTupleTy(ArrayList<Type>([inner, context.GetInt64Ty()]))
             let providers = HashMap<Int64, (IRBuilder2) -> LLVMValueRef>()
-            var observed = LLVMNullBasicBlock()
+            let observed = Box<LLVMBasicBlockRef>(LLVMNullBasicBlock())
             providers[t.objectId] = { current =>
-                observed = current.GetInsertBlock()
+                observed.value = current.GetInsertBlock()
                 unsafe { LLVMGetParam(predicate, 0u32) }
             }
             let generated = ir.CreateTypeInfo(outer, providers, canChangeBB: false)
             ir.CreateRet(generated)
-            @Expect(observed.toUIntNative(), guarded.toUIntNative())
+            @Expect(observed.value.toUIntNative(), guarded.toUIntNative())
+            @Expect(module.Verify(), true)
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -76,6 +79,7 @@ class BackportCodeGen1129Test {
             @Expect(llvm.contains("addrspace(1)"), true)
             @Expect(llvm.contains("281474976710655"), true)
             @Expect(llvm.contains("inttoptr"), true)
+            @Expect(module.Verify(), true)
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
