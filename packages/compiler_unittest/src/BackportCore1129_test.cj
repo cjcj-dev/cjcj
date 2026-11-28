@@ -1,7 +1,7 @@
 package cjcj::compiler_unittest
 
 import cjcj::ast.*
-import cjcj::basic.{DiagCategory, DiagKind, DiagKindRefactor}
+import cjcj::basic.{DiagCategory, DiagKind, DiagKindRefactor, DiagnosticEngine, Position}
 import cjcj::frontend.CompileStage
 import cjcj::sema.{Collector, TypeManager}
 import cjcj::sema.CJMP.MPTypeCheckerImpl
@@ -40,7 +40,10 @@ class BackportCore1129Test {
 
     private func Nominal(name: String, count: Int64, attr: Attribute): ClassDecl {
         let cls = ClassDecl()
-        cls.identifier = SrcIdentifier(name)
+        let line = if (attr == Attribute.COMMON) { 1 } else { 2 }
+        cls.begin = Position(1u64, line, 1)
+        cls.end = Position(1u64, line, name.size + 7)
+        cls.identifier = SrcIdentifier(name, cls.begin + 6, cls.end - 1, false)
         cls.body = Some(ClassBody())
         cls.EnableAttr(attr)
         if (count > 0) {
@@ -66,6 +69,7 @@ class BackportCore1129Test {
         file.decls.add(common)
         file.decls.add(specific)
         let diag = DiagnosticEngine()
+        diag.SetIsEmitter(false)
         let checker = MPTypeCheckerImpl(TypeManager(), diag)
         checker.compilePlatform = true
         checker.PrepareTypeCheck4CJMP(pkg)
