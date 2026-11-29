@@ -822,6 +822,8 @@ public class TypeManager {
     private static func NeedsInstantiation(ty: Ty): Bool {
         // Set types keep their elements in tys and historically do not set HasGeneric().
         if (ty.HasGeneric() || ty.IsUnion() || ty.IsIntersection()) { return true }
+        // The public ArrayTy constructor does not fold nested dimensions.
+        if (ty.IsArray() && ty.typeArgs.size == 1 && ty.typeArgs[0] is ArrayTy) { return true }
         for (arg in ty.typeArgs) {
             if (NeedsInstantiation(arg)) { return true }
         }
@@ -1180,18 +1182,19 @@ public class TypeManager {
     }
 
     public func GetAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
-        return TySet(ReadAllSuperTys(ty, typeMapping: typeMapping, withExtended: withExtended).values.toArray())
+        return ReadAllSuperTys(ty, typeMapping: typeMapping, withExtended: withExtended).Clone()
     }
 
+    // Internal callers borrow the cached set and must not change it.
     private func ReadAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
-        let out = TySet()
         if (!Ty.IsTyCorrect(ty)) {
-            return out
+            return TySet()
         }
         let cacheKey = SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended)
         if (let Some(cached) <- tyToSuperTysMap.get(cacheKey)) {
             return cached
         }
+        let out = TySet()
         let maybeInstTy = ApplyTypeSubstForTy(typeMapping, ty)
         if (maybeInstTy.IsClassLike() || maybeInstTy.IsStruct()) {
             out.Add(maybeInstTy)
@@ -1833,9 +1836,10 @@ public class TypeManager {
     }
 
     public func GetAllExtendInterfaceTy(ty: Ty): TySet {
-        return TySet(ReadAllExtendInterfaceTy(ty).values.toArray())
+        return ReadAllExtendInterfaceTy(ty).Clone()
     }
 
+    // Internal callers borrow the cached set and must not change it.
     private func ReadAllExtendInterfaceTy(ty: Ty): TySet {
         if (!Ty.IsTyCorrect(ty)) {
             return TySet()

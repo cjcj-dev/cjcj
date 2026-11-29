@@ -37,7 +37,7 @@ private func GenerateHandleWrapperClassStub(handleWrapper: ClassDecl, member: De
 // Upstream a51ced71, AfterTypeCheck/Interop/GenerateInMirrorInterfaceHandleWrappers.cpp:49-70.
 public func GenerateMirrorInterfaceHandleWrapperAbstractMemberImplStubs(
     handleWrapper: ClassDecl, members: MemberMap): Unit {
-    for (entry in members.entries) {
+    for (entry in members.OrderedEntries()) {
         let decl = entry.signature.decl.getOrThrow()
         if (!decl.TestAttr(Attribute.ABSTRACT)) {
             continue

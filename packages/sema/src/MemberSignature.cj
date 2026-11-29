@@ -76,20 +76,57 @@ public class MemberMapEntry {
     }
 }
 
+private class OrderedMemberIterator <: Iterator<MemberMapEntry> {
+    private let names: ArrayList<String>
+    private let byName: HashMap<String, ArrayList<MemberMapEntry>>
+    private var nextName: Int64 = 0
+    private var bucket: Option<ArrayList<MemberMapEntry>> = None
+    private var index: Int64 = 0
+
+    init(names: ArrayList<String>, byName: HashMap<String, ArrayList<MemberMapEntry>>) {
+        this.names = names
+        this.byName = byName
+    }
+
+    public override func next(): Option<MemberMapEntry> {
+        if (let Some(current) <- bucket) {
+            if (index < current.size) {
+                let entry = current[index]
+                index++
+                return Some(entry)
+            }
+        }
+        if (nextName == names.size) { return None }
+        let current = byName[names[nextName]]
+        nextName++
+        bucket = current
+        index = 1
+        return Some(current[0])
+    }
+}
+
 public class MemberMap {
     private let byName = HashMap<String, ArrayList<MemberMapEntry>>()
     private var orderedNames: Option<ArrayList<String>> = None
     private var count: Int64 = 0
 
-    // Whole-map iteration preserves lexicographic order for diagnostics.
+    // Ordered snapshot of the list and entry records; signatures are shared.
+    // Use Add/Remove/Clear for structural changes. Renaming or replacing a
+    // snapshot entry does not change the map.
     public prop entries: ArrayList<MemberMapEntry> {
         get() {
             let result = ArrayList<MemberMapEntry>(count)
-            for (name in SortedNames()) {
-                for (entry in byName[name]) { result.add(entry) }
+            for (entry in OrderedEntries()) {
+                result.add(MemberMapEntry(entry.name, entry.signature))
             }
             return result
         }
+    }
+
+    // Borrow entries without copying; do not change the map's structure or
+    // entry names during iteration. Signatures may be updated in place.
+    internal func OrderedEntries(): Iterator<MemberMapEntry> {
+        return OrderedMemberIterator(SortedNames(), byName)
     }
 
     private func SortedNames(): ArrayList<String> {
@@ -154,12 +191,18 @@ public class MemberMap {
     }
 
     internal func RemoveIf(remove: (MemberSignature) -> Bool): Unit {
+        RemoveEntriesIf({ entry => remove(entry.signature) })
+    }
+
+    // Inspect each original entry once, in diagnostic order. Compact each
+    // bucket stably, allowing the predicate to collect entries for a second pass.
+    internal func RemoveEntriesIf(remove: (MemberMapEntry) -> Bool): Unit {
         for (name in SortedNames()) {
             let bucket = byName[name]
             var keep: Int64 = 0
             for (index in 0..bucket.size) {
                 let entry = bucket[index]
-                if (!remove(entry.signature)) {
+                if (!remove(entry)) {
                     if (keep != index) { bucket[keep] = entry }
                     keep++
                 }

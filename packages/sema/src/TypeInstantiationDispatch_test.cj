@@ -88,6 +88,26 @@ class TypeInstantiationDispatchTest {
     }
 
     @TestCase
+    func closedNestedArraysNormalizeDimensionsThroughTupleAndFunction(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let mapping = TypeSubst([(tm.GetGenericsTy(GenericParamDecl()), TypeManager.GetBoolTy())])
+        let raw = ArrayTy(ArrayTy(ArrayTy(integer, 2u64), 3u64), 4u64)
+        let tuple = TupleTy([raw])
+        let fn = FuncTy([raw], tuple)
+        let actualFunc = (tm.GetInstantiatedTy(fn, mapping) as FuncTy).getOrThrow()
+        let actualTuple = (actualFunc.retTy as TupleTy).getOrThrow()
+        for (ty in [tm.GetInstantiatedTy(raw, mapping), actualFunc.paramTys[0], actualTuple.typeArgs[0]]) {
+            let array = (ty as ArrayTy).getOrThrow()
+            @Expect(array.dims, 9u64)
+            @Assert(array.typeArgs.size, 1)
+            @Expect(refEq(array.typeArgs[0], integer))
+        }
+        let normalized = tm.GetArrayTy(integer, 9u64)
+        @Expect(refEq(tm.GetInstantiatedTy(normalized, mapping), normalized))
+    }
+
+    @TestCase
     func constraintGraphDistinguishesSameSpelledTyVars(): Unit {
         let tm = TypeManager()
         let first = tm.GetGenericsTy(GenericParamDecl())

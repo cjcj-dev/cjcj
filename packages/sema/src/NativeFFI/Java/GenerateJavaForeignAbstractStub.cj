@@ -11,7 +11,7 @@ public func GenerateJavaForeignAbstractStub(memberMap: HashMap<InheritableDecl, 
     for ((decl, members) in memberMap) {
         if (let Some(wrapper) <- (decl as ClassDecl)) {
             if (!IsSynthetic(wrapper)) { continue }
-            for (entry in members.entries) {
+            for (entry in members.OrderedEntries()) {
                 let member = entry.signature.decl.getOrThrow()
                 if (!member.TestAttr(Attribute.ABSTRACT) || IsJavaRefGetter(member)) { continue }
                 if (let Some(fd) <- (member as FuncDecl)) {

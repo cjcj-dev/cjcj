@@ -78,6 +78,29 @@ public class InstantiatedMemberDiagnosticsTest {
     }
 
     @TestCase
+    public func InstantiatedOverloadDiagnosticsPreserveCandidateOrder(): Unit {
+        let result = CompileSource("class Box<A, B> {\n" +
+            "    public func pick(x: A): Unit {}\n" +
+            "    public func pick(x: Int64): Unit {}\n" +
+            "    public func pick(x: B): Unit {}\n" +
+            "    public prop extra: Int64 { get() { 0 } }\n" +
+            "}\nfunc use(x: Box<Int64, Int64>): Unit {}",
+            stage: CompileStage.SEMA)
+        let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Assert(errors.size, 3)
+        let candidates: Array<(Int64, Int64)> = [(2, 3), (3, 4), (2, 4)]
+        for (i in 0..errors.size) {
+            let error = errors[i]
+            @Expect(error.rKind, DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+            @Expect(error.mainHint.range.begin.line, 7)
+            @Assert(error.subDiags.size, 2)
+            @Expect(error.subDiags[0].mainHint.range.begin.line, candidates[i][0])
+            @Expect(error.subDiags[1].mainHint.range.begin.line, candidates[i][1])
+        }
+    }
+
+    @TestCase
     public func RepeatedExtendScanKeepsOneConflict(): Unit {
         // Instantiate explicitly so the checker and its cache remain observable after each use.
         let result = CompileSource("""

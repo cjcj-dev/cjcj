@@ -586,7 +586,7 @@ public class StructInheritanceChecker {
         if (let Some(declTy) <- decl.GetTy()) {
             MergeInheritedMembers(visibleExtendMembers, instanceMembers, declTy)
         }
-        for (entry in interfaceMembers.entries) {
+        for (entry in interfaceMembers.OrderedEntries()) {
             CheckExtendExportDependence(decl, entry.signature, visibleExtendMembers)
         }
         for (member in decl.GetMemberDecls()) {
@@ -612,20 +612,20 @@ public class StructInheritanceChecker {
             let updatedSig = UpdateInheritedMemberIfNeeded(visibleExtendMembers, memberSig)
             let _ = updatedSig
         }
-        for (entry in interfaceMembers.entries) {
+        for (entry in interfaceMembers.OrderedEntries()) {
             entry.signature.isInheritedInterface = true
             DiagnoseForInheritedInterfaces(entry.signature, visibleExtendMembers)
         }
         if (let Some(declTy) <- decl.GetTy()) {
             MergeInheritedMembers(interfaceMembers, visibleExtendMembers, declTy)
         }
-        for (entry in interfaceMembers.entries) {
+        for (entry in interfaceMembers.OrderedEntries()) {
             DiagnoseForOverriddenMember(entry.signature)
         }
         DiagnoseForUnimplementedInterfaces(interfaceMembers, decl)
         RemoveMembersShouldNotInherit(interfaceMembers)
         checkingDecls.remove(at: checkingDecls.size - 1)
-        for (entry in interfaceMembers.entries) {
+        for (entry in interfaceMembers.OrderedEntries()) {
             entry.signature.isInheritedInterface = false
             entry.signature.extendDecl = None
         }
@@ -1030,7 +1030,7 @@ public class StructInheritanceChecker {
                         let targetInterfaceMap = if (visible) { interfaceMembers } else { invisibleInterfaceMembers }
                         let targetExtendMap = if (visible) { extendMembers } else { invisibleExtendMembers }
                         let curInterfaceMap = GetAndCheckInheritedInterfaces(otherExtend)
-                        for (entry in curInterfaceMap.entries) {
+                        for (entry in curInterfaceMap.OrderedEntries()) {
                             entry.signature.extendDecl = otherExtend
                         }
                         MergeInheritedMembers(targetInterfaceMap, curInterfaceMap, extendedTy)
@@ -1295,7 +1295,12 @@ public class StructInheritanceChecker {
         let mts = MultiTypeSubst()
         typeManager.GenerateGenericMapping(mts, structTy)
         let typeMapping = MultiTypeSubstToTypeSubst(mts)
-        for (entry in otherMembers.entries) {
+        let source: Iterable<MemberMapEntry> = if (refEq(members, otherMembers)) {
+            otherMembers.entries
+        } else {
+            otherMembers.OrderedEntries()
+        }
+        for (entry in source) {
             if (typeMapping.IsEmpty() && !inheritedInterfaces) {
                 let _ = UpdateInheritedMemberIfNeeded(members, entry.signature, inheritedInterfaces: false)
                 continue
@@ -1564,7 +1569,7 @@ public class StructInheritanceChecker {
         let prefix = if (structDecl.astKind == ASTKind.EXTEND_DECL) { "extend " } else { "" }
         let structName = prefix + InheritedDisplayName(structDecl)
         let unimplementedMembers = ArrayList<MemberSignature>()
-        for (entry in members.entries) {
+        for (entry in members.OrderedEntries()) {
             let member = entry.signature
             if (let None <- member.decl) {
                 continue
@@ -2229,7 +2234,7 @@ public class StructInheritanceChecker {
                             }
                         }
                     }
-                    for (entry in inheritedMembers.entries) {
+                    for (entry in inheritedMembers.OrderedEntries()) {
                         if (!entry.signature.inconsistentTypes.IsEmpty()) {
                             DiagnoseInheritedInsconsistType(entry.signature, gc)
                         }
