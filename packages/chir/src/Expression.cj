@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy, StaticCast}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, IsDebugAssertEnabled, OverflowStrategy, StaticCast}
 import std.sync.AtomicInt64
 
 private let gLambdaClonedIdx = AtomicInt64(0)
@@ -26,8 +26,10 @@ private func GetAllSuperClassDefs(def: ClassDef, allSuperDefs: HashSet<CustomTyp
 public open class Expression <: Base & Hashable & Equatable<Expression> {
     private let kind: ExprKind
     protected let operands: ArrayList<Value> = ArrayList<Value>(0)
+    private var firstSuccessorIdx: Int64 = 0
     private var blockGroupsOpt: Option<ArrayList<BlockGroup>> = None
     private var parent: Option<Block> = None
+    private var inBlock: Bool = false
     private var result: Option<LocalVar> = None
     private var operandsAndGroupsConnected: Bool = false
 
@@ -35,9 +37,19 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         parent: Option<Block>) {
         super()
         this.kind = kind
+        var seenBlock = false
+        var firstSucc: Int64 = 0
         for (operand in operands) {
+            if (!seenBlock) {
+                if (operand.IsBlock()) {
+                    seenBlock = true
+                } else {
+                    firstSucc++
+                }
+            }
             this.operands.add(operand)
         }
+        this.firstSuccessorIdx = firstSucc
         if (!blockGroups.isEmpty()) {
             blockGroupsOpt = Some(ArrayList<BlockGroup>(blockGroups))
         }
@@ -47,9 +59,19 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     public init(kind: ExprKind, operands: ArrayList<Value>, parent: Option<Block>) {
         super()
         this.kind = kind
+        var seenBlock = false
+        var firstSucc: Int64 = 0
         for (operand in operands) {
+            if (!seenBlock) {
+                if (operand.IsBlock()) {
+                    seenBlock = true
+                } else {
+                    firstSucc++
+                }
+            }
             this.operands.add(operand)
         }
+        this.firstSuccessorIdx = firstSucc
         this.parent = parent
     }
 
@@ -158,6 +180,10 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         return None
     }
 
+    internal func GetBlockGroupsRef(): Option<ArrayList<BlockGroup>> {
+        return blockGroupsOpt
+    }
+
     public func GetBlockGroup(idx: Int64): BlockGroup {
         if (let Some(groups) <- blockGroupsOpt) {
             return groups[idx]
@@ -233,6 +259,22 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         parent = None
     }
 
+    internal func IsInBlock(): Bool {
+        return inBlock
+    }
+
+    internal func SetInBlock(attached: Bool): Unit {
+        inBlock = attached
+    }
+
+    private func RecomputeFirstSuccessorIdx(): Unit {
+        var first: Int64 = 0
+        while (first < operands.size && !operands[first].IsBlock()) {
+            first++
+        }
+        firstSuccessorIdx = first
+    }
+
     public func GetParentBlockGroup(): Option<BlockGroup> {
         if (let Some(parentBlock) <- parent) {
             return parentBlock.GetParentBlockGroup()
@@ -258,22 +300,24 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public func GetSuccessorIndex(index: Int64): Int64 {
-        var first: Int64 = 0
-        while (first < operands.size && !operands[first].IsBlock()) { first++ }
-        return first + index
+        return firstSuccessorIdx + index
     }
 
-    public func GetNumOfNonSuccessorOperands(): Int64 { return GetSuccessorIndex(0) }
+    public func GetNumOfNonSuccessorOperands(): Int64 { return firstSuccessorIdx }
 
     public func GetNonSuccessorOperands(): ArrayList<Value> {
-        let out = ArrayList<Value>()
-        for (i in 0..GetNumOfNonSuccessorOperands()) { out.add(operands[i]) }
+        let out = ArrayList<Value>(firstSuccessorIdx)
+        for (i in 0..firstSuccessorIdx) { out.add(operands[i]) }
         return out
     }
 
     public func GetSuccessors(): ArrayList<Block> {
-        let out = ArrayList<Block>()
-        var index: Int64 = 0
+        let succCount = operands.size - firstSuccessorIdx
+        if (succCount <= 0) {
+            return ArrayList<Block>(0)
+        }
+        let out = ArrayList<Block>(succCount)
+        var index: Int64 = firstSuccessorIdx
         while (index < operands.size) {
             if (let Some(block) <- operands[index].AsBlock()) { out.add(block) }
             index++
@@ -281,8 +325,8 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         return out
     }
 
-    public func GetNumOfSuccessor(): Int64 { return operands.size - GetSuccessorIndex(0) }
-    public func GetSuccessor(index: Int64): Block { return operands[GetSuccessorIndex(index)].AsBlock().getOrThrow() }
+    public func GetNumOfSuccessor(): Int64 { return operands.size - firstSuccessorIdx }
+    public func GetSuccessor(index: Int64): Block { return operands[firstSuccessorIdx + index].AsBlock().getOrThrow() }
 
     public func ReplaceSuccessor(oldBlock: Block, newBlock: Block): Unit {
         for (index in 0..GetNumOfSuccessor()) {
@@ -291,12 +335,14 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public func ReplaceSuccessor(index: Int64, newBlock: Block): Unit {
-        ReplaceOperand(GetSuccessorIndex(index), newBlock)
+        ReplaceOperand(firstSuccessorIdx + index, newBlock)
     }
 
     public func SyncSuccessorPredecessors(): Unit {
         if (let Some(parentBlock) <- parent) {
-            for (successor in GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+            if (GetNumOfSuccessor() > 0) {
+                for (successor in GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+            }
         }
     }
 
@@ -305,7 +351,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public open func GetOperand(idx: Int64): Value {
-        CJC_ASSERT(idx < GetNumOfNonSuccessorOperands())
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(idx < firstSuccessorIdx)
+        }
         return operands[idx]
     }
 
@@ -313,12 +361,25 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         return operands.clone()
     }
 
+    internal func GetOperandsRef(): ArrayList<Value> {
+        return operands
+    }
+
+    internal func ClearOperandsOnly(): Unit {
+        operands.clear()
+        firstSuccessorIdx = 0
+    }
+
     public open func ReplaceOperand(idx: Int64, newOperand: Value): Unit {
         let oldOperand = operands[idx]
         if (oldOperand.nodeId == newOperand.nodeId) {
             return
         }
+        let blockChanged = oldOperand.IsBlock() != newOperand.IsBlock()
         operands[idx] = newOperand
+        if (blockChanged) {
+            RecomputeFirstSuccessorIdx()
+        }
         if (let Some(newBlock) <- newOperand.AsBlock()) {
             newBlock.AddPredecessor(parent.getOrThrow())
         } else {
@@ -348,6 +409,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         if (oldOperand.nodeId == newOperand.nodeId) {
             return
         }
+        let blockChanged = oldOperand.IsBlock() != newOperand.IsBlock()
         var found = false
         var replacedCount: Int64 = 0
         var idx: Int64 = 0
@@ -361,6 +423,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         }
         if (!found) {
             return
+        }
+        if (blockChanged) {
+            RecomputeFirstSuccessorIdx()
         }
         if (let Some(oldBlock) <- oldOperand.AsBlock()) {
             oldBlock.RemovePredecessor(parent.getOrThrow())
@@ -383,6 +448,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public func AppendOperand(op: Value): Unit {
+        if (firstSuccessorIdx == operands.size && !op.IsBlock()) {
+            firstSuccessorIdx++
+        }
         operands.add(op)
         op.AddUserOnly(this)
     }
@@ -398,6 +466,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             }
         }
         operands.clear()
+        firstSuccessorIdx = 0
     }
 
     public func MoveAfter(expr: Expression): Unit {
@@ -409,6 +478,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
                 if (exprList[idx].nodeId == expr.nodeId) {
                     exprList.add(this, at: idx + 1)
                     SetParent(targetBlock)
+                    SetInBlock(true)
                     if (let Some(terminator) <- (this as Terminator)) {
                         for (successor in terminator.GetSuccessors()) { successor.AddPredecessor(targetBlock) }
                     }
@@ -429,6 +499,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
                 if (exprList[idx].nodeId == expr.nodeId) {
                     exprList.add(this, at: idx)
                     SetParent(targetBlock)
+                    SetInBlock(true)
                     return
                 }
                 idx++
@@ -439,7 +510,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
 
     public func MoveTo(block: Block): Unit {
         let parentBlock = parent ?? throw IllegalStateException("expression has no parent block")
-        CJC_ASSERT(refEq(GetParentBlockGroup().getOrThrow(), block.GetParentBlockGroup().getOrThrow()))
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(refEq(GetParentBlockGroup().getOrThrow(), block.GetParentBlockGroup().getOrThrow()))
+        }
         parentBlock.RemoveExprOnly(this)
         if (let Some(term) <- AsTerminator()) {
             for (successor in term.GetSuccessors()) {
@@ -451,10 +524,15 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
 
     public open func DetachFromBlockOnly(): Unit {
         if (let Some(parentBlock) <- parent) {
-            for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
-            parentBlock.RemoveExprOnly(this)
+            if (GetNumOfSuccessor() > 0) {
+                for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
+            }
+            if (inBlock) {
+                parentBlock.RemoveExprOnly(this)
+            }
         }
         parent = None
+        inBlock = false
     }
 
     public open func RemoveSelfFromBlock(): Unit {
@@ -464,19 +542,27 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
 
     public open func ReplaceWith(newExpr: Expression): Unit {
         if (let Some(newParent) <- newExpr.GetParentBlock()) {
-            newParent.RemoveExprOnly(newExpr)
+            if (newExpr.IsInBlock()) {
+                newParent.RemoveExprOnly(newExpr)
+            }
             newExpr.ClearParent()
         }
         let oldParent = parent
         if (let Some(parentBlock) <- oldParent) {
-            for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
-            for (successor in newExpr.GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+            if (GetNumOfSuccessor() > 0) {
+                for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
+            }
+            if (newExpr.GetNumOfSuccessor() > 0) {
+                for (successor in newExpr.GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+            }
             let exprList = parentBlock.GetExpressionsRef()
             var idx: Int64 = 0
             while (idx < exprList.size) {
                 if (exprList[idx].nodeId == nodeId) {
                     exprList[idx] = newExpr
+                    inBlock = false
                     newExpr.SetParent(parentBlock)
+                    newExpr.SetInBlock(true)
                     break
                 }
                 idx++
@@ -488,6 +574,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             }
         }
         parent = None
+        inBlock = false
         EraseOperands()
     }
 
@@ -1085,10 +1172,14 @@ public class Apply <: FuncCall {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let out = ArrayList<Value>()
+        let count = operands.size - 1
+        if (count <= 0) {
+            return ArrayList<Value>(0)
+        }
+        let out = ArrayList<Value>(count)
         var idx: Int64 = 1
-        while (idx < GetNumOfOperands()) {
-            out.add(GetOperand(idx))
+        while (idx < operands.size) {
+            out.add(operands[idx])
             idx++
         }
         return out
@@ -1308,10 +1399,14 @@ public class InvokeStatic <: DynamicDispatch {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let out = ArrayList<Value>()
+        let count = operands.size - 2
+        if (count <= 0) {
+            return ArrayList<Value>(0)
+        }
+        let out = ArrayList<Value>(count)
         var idx: Int64 = 2
-        while (idx < GetNumOfOperands()) {
-            out.add(GetOperand(idx))
+        while (idx < operands.size) {
+            out.add(operands[idx])
             idx++
         }
         return out
@@ -1684,10 +1779,14 @@ public class RawArrayLiteralInit <: Expression {
     }
 
     public func GetElements(): ArrayList<Value> {
-        let out = ArrayList<Value>()
+        let count = operands.size - 1
+        if (count <= 0) {
+            return ArrayList<Value>(0)
+        }
+        let out = ArrayList<Value>(count)
         var idx: Int64 = 1
-        while (idx < GetNumOfOperands()) {
-            out.add(GetOperand(idx))
+        while (idx < operands.size) {
+            out.add(operands[idx])
             idx++
         }
         return out

@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::utils.CJC_ASSERT
+import cjcj::utils.{CJC_ASSERT, IsDebugAssertEnabled}
 import std.collection.*
 import std.sort.*
 import std.sync.Mutex
@@ -225,6 +225,37 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         if (let Some(mutex) <- GetUserMutex()) {
             synchronized(mutex) { users.clear() }
         } else { users.clear() }
+    }
+
+    internal func RemoveUsersByIds(deadIds: HashSet<Int64>): Unit {
+        if (deadIds.isEmpty()) {
+            return
+        }
+        if (let Some(mutex) <- GetUserMutex()) {
+            synchronized(mutex) { RemoveUsersByIdsUnderOwner(deadIds) }
+        } else { RemoveUsersByIdsUnderOwner(deadIds) }
+    }
+
+    private func RemoveUsersByIdsUnderOwner(deadIds: HashSet<Int64>): Unit {
+        let size = users.size
+        if (size == 0) {
+            return
+        }
+        var next: Int64 = 0
+        var idx: Int64 = 0
+        while (idx < size) {
+            let user = users[idx]
+            if (!deadIds.contains(user.nodeId)) {
+                if (next != idx) {
+                    users[next] = user
+                }
+                next++
+            }
+            idx++
+        }
+        if (next < size) {
+            users.remove(next..size)
+        }
     }
 
     public func ReplaceWith(newValue: Value): Unit {
@@ -593,14 +624,23 @@ public class Block <: Value & Hashable & Equatable<Block> {
     }
 
     public func AppendExprOnly(expr: Expression): Unit {
-        CJC_ASSERT(refEq(expr.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(refEq(expr.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+        }
         exprs.add(expr)
+        expr.SetInBlock(true)
     }
 
     public func AppendNonTerminatorExpression(expression: Expression): Unit {
-        CJC_ASSERT(!expression.IsTerminator())
-        CJC_ASSERT(refEq(expression.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
-        expression.GetParentBlock().getOrThrow().RemoveExprOnly(expression)
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(!expression.IsTerminator())
+            CJC_ASSERT(refEq(expression.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+        }
+        if (expression.IsInBlock()) {
+            if (let Some(parentBlock) <- expression.GetParentBlock()) {
+                parentBlock.RemoveExprOnly(expression)
+            }
+        }
         expression.SetParent(this)
         AppendExprOnly(expression)
     }
@@ -614,7 +654,14 @@ public class Block <: Value & Hashable & Equatable<Block> {
     }
 
     public func AppendTerminator(term: Expression): Unit {
-        CJC_ASSERT(refEq(term.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(refEq(term.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+        }
+        if (term.IsInBlock()) {
+            if (let Some(parentBlock) <- term.GetParentBlock()) {
+                parentBlock.RemoveExprOnly(term)
+            }
+        }
         AppendExprOnly(term)
         term.SetParent(this)
         for (successor in term.GetSuccessors()) {
@@ -623,13 +670,18 @@ public class Block <: Value & Hashable & Equatable<Block> {
     }
 
     public func InsertExprIntoHead(expr: Expression): Unit {
-        CJC_ASSERT(refEq(expr.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
-        CJC_ASSERT(!expr.IsTerminator())
-        if (let Some(parentBlock) <- expr.GetParentBlock()) {
-            parentBlock.RemoveExprOnly(expr)
+        if (IsDebugAssertEnabled()) {
+            CJC_ASSERT(refEq(expr.GetParentBlockGroup().getOrThrow(), GetParentBlockGroup().getOrThrow()))
+            CJC_ASSERT(!expr.IsTerminator())
+        }
+        if (expr.IsInBlock()) {
+            if (let Some(parentBlock) <- expr.GetParentBlock()) {
+                parentBlock.RemoveExprOnly(expr)
+            }
         }
         exprs.add(expr, at: 0)
         expr.SetParent(this)
+        expr.SetInBlock(true)
     }
 
     public func GetExpressionByIdx(idx: Int64): Expression {
@@ -719,17 +771,31 @@ public class Block <: Value & Hashable & Equatable<Block> {
         parentGroup = None
         ClearPredecessorsOnly()
         ClearUsersOnly()
-        for (expr in GetExpressions()) {
+        if (let Some(term) <- GetTerminator()) {
+            term.RemoveSelfFromBlock()
+        }
+        let detachedExprs = exprs.clone()
+        ClearExprsOnly()
+        for (expr in detachedExprs) {
             expr.RemoveSelfFromBlock()
         }
-        ClearExprsOnly()
     }
 
     public func RemoveExprOnly(expr: Expression): Unit {
+        if (!expr.IsInBlock()) {
+            return
+        }
+        let size = exprs.size
+        if (size > 0 && refEq(exprs[size - 1], expr)) {
+            exprs.remove(at: size - 1)
+            expr.SetInBlock(false)
+            return
+        }
         var idx: Int64 = 0
-        while (idx < exprs.size) {
+        while (idx < size) {
             if (refEq(exprs[idx], expr)) {
                 exprs.remove(at: idx)
+                expr.SetInBlock(false)
                 break
             }
             idx++
@@ -777,6 +843,9 @@ public class Block <: Value & Hashable & Equatable<Block> {
     }
 
     public func ClearExprsOnly(): Unit {
+        for (expr in exprs) {
+            expr.SetInBlock(false)
+        }
         exprs.clear()
     }
 

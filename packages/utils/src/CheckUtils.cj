@@ -5,6 +5,16 @@ foreign {
 }
 
 @When[debug]
+public func IsDebugAssertEnabled(): Bool {
+    return true
+}
+
+@When[!debug]
+public func IsDebugAssertEnabled(): Bool {
+    return false
+}
+
+@When[debug]
 public func CJC_ASSERT(condition: Bool): Unit {
     if (!condition) {
         unsafe { abort() }

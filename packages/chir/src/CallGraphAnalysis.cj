@@ -50,6 +50,7 @@ public class CallGraphNode {
     public let id: Int64
     public let functionValue: Option<Function>
     public let callees: ArrayList<Function> = ArrayList<Function>()
+    private let calleeIds: HashSet<Int64> = HashSet<Int64>()
     private let calledEdges: ArrayList<CallGraphEdge> = ArrayList<CallGraphEdge>()
 
     public init(id: Int64, functionValue: Option<Function>) {
@@ -64,7 +65,8 @@ public class CallGraphNode {
     public func AddCalledEdge(edge: CallGraphEdge): Unit {
         calledEdges.add(edge)
         if (let Some(calleeFunc) <- edge.GetNode().GetFunction()) {
-            if (!ContainsFunction(callees, calleeFunc)) {
+            if (!calleeIds.contains(calleeFunc.nodeId)) {
+                calleeIds.add(calleeFunc.nodeId)
                 callees.add(calleeFunc)
             }
         }
@@ -96,9 +98,11 @@ public class CallGraphNode {
 
     private func RebuildCallees(): Unit {
         callees.clear()
+        calleeIds.clear()
         for (edge in calledEdges) {
             if (let Some(calleeFunc) <- edge.GetNode().GetFunction()) {
-                if (!ContainsFunction(callees, calleeFunc)) {
+                if (!calleeIds.contains(calleeFunc.nodeId)) {
+                    calleeIds.add(calleeFunc.nodeId)
                     callees.add(calleeFunc)
                 }
             }
@@ -438,13 +442,4 @@ public class CallGraphAnalysis {
             postOrderSCCFunctionlist.add(node.GetFunction())
         }
     }
-}
-
-private func ContainsFunction(functions: ArrayList<Function>, target: Function): Bool {
-    for (fn in functions) {
-        if (fn.nodeId == target.nodeId) {
-            return true
-        }
-    }
-    return false
 }

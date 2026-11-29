@@ -239,7 +239,7 @@ public class FunctionInline {
         if (parentBlock.GetTerminator().getOrThrow().GetExprKind() == ExprKind.RAISE_EXCEPTION) {
             return false
         }
-        if (parentBlock.GetExpressions().size >= INLINED_BLOCKSIZE_THRESHOLD) {
+        if (parentBlock.GetExpressionsRef().size >= INLINED_BLOCKSIZE_THRESHOLD) {
             return false
         }
         if (let Some(currentGlobalFunc) <- globalFunc) {
@@ -437,7 +437,7 @@ private func InWhiteList(fn: Function): Bool {
 
 private func OnlyCalledOnce(fn: Function): Bool {
     var alreadyHasUser = false
-    for (user in fn.GetUsers()) {
+    for (user in fn.GetUsersRef()) {
         if (user.GetExprKind() == ExprKind.APPLY || user.GetExprKind() == ExprKind.TRY_APPLY) {
             if (alreadyHasUser) {
                 return false
@@ -497,11 +497,11 @@ private func GetExprSize(expr: Expression): Int64 {
 
 private func CountFuncSize(fn: Function): Int64 {
     var funcSize: Int64 = 0
-    for (block in fn.GetBody().getOrThrow().GetBlocks()) {
-        for (expr in block.GetExpressions()) {
+    for (block in fn.GetBody().getOrThrow().GetBlocksRef()) {
+        for (expr in block.GetExpressionsRef()) {
             funcSize += GetExprSize(expr)
             if (funcSize >= SEARCH_THRESHOLD) {
-                break
+                return funcSize
             }
         }
     }

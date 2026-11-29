@@ -10,15 +10,18 @@ func RunFunctionLocalPass<T>(funcs: Collection<Function>, threadNum: Int64, pass
     passName!: String = "function-local"): ArrayList<T> {
     let taskQueue = TaskQueue(threadNum)
     let results = ArrayList<TaskResult<T>>()
+    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
     for (fn in funcs) {
         results.add(taskQueue.AddTask<T>({ =>
-            let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-            let worker = Thread.currentThread.id
-            if (trace) { eprintln("CHIR_FUNCTION_TASK begin pass=${passName} function=${fn.GetIdentifier()} worker=${worker}") }
-            try { return pass(fn) } finally {
-                if (trace) { eprintln("CHIR_FUNCTION_TASK end pass=${passName} function=${fn.GetIdentifier()} worker=${worker}") }
+            if (trace) {
+                let worker = Thread.currentThread.id
+                eprintln("CHIR_FUNCTION_TASK begin pass=${passName} function=${fn.GetIdentifier()} worker=${worker}")
+                try { return pass(fn) } finally {
+                    eprintln("CHIR_FUNCTION_TASK end pass=${passName} function=${fn.GetIdentifier()} worker=${worker}")
+                }
             }
-        }, priority: UInt64(fn.GetBody().getOrThrow().GetBlocks().size)))
+            return pass(fn)
+        }, priority: UInt64(fn.GetBody().getOrThrow().GetBlocksRef().size)))
     }
     taskQueue.RunAndWaitForAllTasksCompleted()
     let completed = ArrayList<T>()

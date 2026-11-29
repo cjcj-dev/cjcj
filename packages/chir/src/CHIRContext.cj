@@ -29,7 +29,7 @@ public class CHIRContext {
     private var curPackage: Option<Package> = None
     private var fileNameMap: HashMap<UInt32, String> = HashMap<UInt32, String>()
     private var threadsNum: UIntNative = 1
-    private static let dynamicAllocatedTysMtx: Mutex = Mutex()
+    private let dynamicAllocatedTysMtx: Mutex = Mutex()
     public let constAllocatedTys: HashMap<Int64, ArrayList<Type>> = HashMap<Int64, ArrayList<Type>>()
     public let dynamicAllocatedTys: HashMap<Int64, ArrayList<Type>> = HashMap<Int64, ArrayList<Type>>()
     private let allocatedValues: ArrayList<Value> = ArrayList<Value>()
@@ -88,12 +88,24 @@ public class CHIRContext {
         RegisterBuiltin(float16Ty)
         RegisterBuiltin(float32Ty)
         RegisterBuiltin(float64Ty)
+        MergeTypes()
     }
 
     private func RegisterBuiltin(ty: Type): Unit {
         let _ = GetType(TypePtrHash(Some(ty)), { allocatedTy: Type =>
             TypePtrEqual(Some(allocatedTy), Some(ty))
         }, { => ty })
+    }
+
+    private func InsertDynamicTypeLocked(ty: Type): Unit {
+        let tyHash = TypePtrHash(Some(ty))
+        if (let Some(bucket) <- dynamicAllocatedTys.get(tyHash)) {
+            bucket.add(ty)
+        } else {
+            let bucket = ArrayList<Type>()
+            bucket.add(ty)
+            dynamicAllocatedTys[tyHash] = bucket
+        }
     }
 
     private func GetType(hashValue: Int64, typeEqual: (Type) -> Bool, createType: () -> Type): Type {
@@ -104,7 +116,7 @@ public class CHIRContext {
                 }
             }
         }
-        synchronized(CHIRContext.dynamicAllocatedTysMtx) {
+        synchronized(dynamicAllocatedTysMtx) {
             if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
                 for (allocatedTy in bucket) {
                     if (typeEqual(allocatedTy)) {
@@ -113,14 +125,7 @@ public class CHIRContext {
                 }
             }
             let ty = createType()
-            let tyHash = TypePtrHash(Some(ty))
-            if (let Some(bucket) <- dynamicAllocatedTys.get(tyHash)) {
-                bucket.add(ty)
-            } else {
-                let bucket = ArrayList<Type>()
-                bucket.add(ty)
-                dynamicAllocatedTys[tyHash] = bucket
-            }
+            InsertDynamicTypeLocked(ty)
             return ty
         }
     }
@@ -128,7 +133,7 @@ public class CHIRContext {
     public func MergeTypes(): Unit {
         // C++ CHIRContext.cpp:249-252 merges dynamic types into the stable set. The parallel range-propagation
         // call site is ported at CodeGenBridge.cj:307-332; serial constant propagation is performance-equivalent.
-        synchronized(CHIRContext.dynamicAllocatedTysMtx) {
+        synchronized(dynamicAllocatedTysMtx) {
             for ((_, bucket) in dynamicAllocatedTys) {
                 for (ty in bucket) {
                     let tyHash = TypePtrHash(Some(ty))
@@ -314,79 +319,154 @@ public class CHIRContext {
     }
 
     public func GetRawArrayTy(elementTy: Type, dims!: UInt64 = 1u64, modal!: ModalInfo = ModalInfo()): RawArrayType {
-        let argTys = ArrayList<Type>()
-        argTys.add(elementTy)
-        var hashValue = HashArgTypes(argTys)
+        var hashValue = HashCombine(0, elementTy.objectId)
         hashValue = HashValue(hashValue, dims)
         hashValue = HashValue(hashValue, TypeKind.TYPE_RAWARRAY)
         hashValue = HashModal(hashValue, modal)
-        let ty = GetType(hashValue, { allocatedTy: Type =>
-            if (let Some(rawArrayTy) <- (allocatedTy as RawArrayType)) {
-                return TypeArgsAreEqual(rawArrayTy.argTys, argTys) && rawArrayTy.GetDims() == dims &&
-                    rawArrayTy.modal == modal
+        if (let Some(bucket) <- constAllocatedTys.get(hashValue)) {
+            for (allocatedTy in bucket) {
+                if (let Some(rawArrayTy) <- (allocatedTy as RawArrayType)) {
+                    if (rawArrayTy.argTys.size == 1 && refEq(rawArrayTy.argTys[0], elementTy) &&
+                        rawArrayTy.GetDims() == dims && rawArrayTy.modal == modal) {
+                        return rawArrayTy
+                    }
+                }
             }
-            return false
-        }, { => RawArrayType(elementTy, dims: dims, modal: modal) })
-        return (ty as RawArrayType).getOrThrow()
+        }
+        synchronized(dynamicAllocatedTysMtx) {
+            if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
+                for (allocatedTy in bucket) {
+                    if (let Some(rawArrayTy) <- (allocatedTy as RawArrayType)) {
+                        if (rawArrayTy.argTys.size == 1 && refEq(rawArrayTy.argTys[0], elementTy) &&
+                            rawArrayTy.GetDims() == dims && rawArrayTy.modal == modal) {
+                            return rawArrayTy
+                        }
+                    }
+                }
+            }
+            let ty = RawArrayType(elementTy, dims: dims, modal: modal)
+            InsertDynamicTypeLocked(ty)
+            return ty
+        }
     }
 
     public func GetCPointerTy(elementTy: Type, modal!: ModalInfo = ModalInfo()): CPointerType {
-        let argTys = ArrayList<Type>()
-        argTys.add(elementTy)
-        var hashValue = HashArgTypes(argTys)
+        var hashValue = HashCombine(0, elementTy.objectId)
         hashValue = HashValue(hashValue, TypeKind.TYPE_CPOINTER)
         hashValue = HashModal(hashValue, modal)
-        let ty = GetType(hashValue, { allocatedTy: Type =>
-            if (let Some(pointerTy) <- (allocatedTy as CPointerType)) {
-                return TypeArgsAreEqual(pointerTy.argTys, argTys) && pointerTy.modal == modal
+        if (let Some(bucket) <- constAllocatedTys.get(hashValue)) {
+            for (allocatedTy in bucket) {
+                if (let Some(pointerTy) <- (allocatedTy as CPointerType)) {
+                    if (pointerTy.argTys.size == 1 && refEq(pointerTy.argTys[0], elementTy) &&
+                        pointerTy.modal == modal) {
+                        return pointerTy
+                    }
+                }
             }
-            return false
-        }, { => CPointerType(elementTy, modal: modal) })
-        return (ty as CPointerType).getOrThrow()
+        }
+        synchronized(dynamicAllocatedTysMtx) {
+            if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
+                for (allocatedTy in bucket) {
+                    if (let Some(pointerTy) <- (allocatedTy as CPointerType)) {
+                        if (pointerTy.argTys.size == 1 && refEq(pointerTy.argTys[0], elementTy) &&
+                            pointerTy.modal == modal) {
+                            return pointerTy
+                        }
+                    }
+                }
+            }
+            let ty = CPointerType(elementTy, modal: modal)
+            InsertDynamicTypeLocked(ty)
+            return ty
+        }
     }
 
     public func GetVArrayTy(elementTy: Type, size: UInt64, modal!: ModalInfo = ModalInfo()): VArrayType {
-        let argTys = ArrayList<Type>()
-        argTys.add(elementTy)
-        var hashValue = HashArgTypes(argTys)
+        var hashValue = HashCombine(0, elementTy.objectId)
         hashValue = HashValue(hashValue, size)
         hashValue = HashValue(hashValue, TypeKind.TYPE_VARRAY)
         hashValue = HashModal(hashValue, modal)
-        let ty = GetType(hashValue, { allocatedTy: Type =>
-            if (let Some(varrayTy) <- (allocatedTy as VArrayType)) {
-                return TypeArgsAreEqual(varrayTy.argTys, argTys) && varrayTy.size == size && varrayTy.modal == modal
+        if (let Some(bucket) <- constAllocatedTys.get(hashValue)) {
+            for (allocatedTy in bucket) {
+                if (let Some(varrayTy) <- (allocatedTy as VArrayType)) {
+                    if (varrayTy.argTys.size == 1 && refEq(varrayTy.argTys[0], elementTy) &&
+                        varrayTy.size == size && varrayTy.modal == modal) {
+                        return varrayTy
+                    }
+                }
             }
-            return false
-        }, { => VArrayType(elementTy, size, modal: modal) })
-        return (ty as VArrayType).getOrThrow()
+        }
+        synchronized(dynamicAllocatedTysMtx) {
+            if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
+                for (allocatedTy in bucket) {
+                    if (let Some(varrayTy) <- (allocatedTy as VArrayType)) {
+                        if (varrayTy.argTys.size == 1 && refEq(varrayTy.argTys[0], elementTy) &&
+                            varrayTy.size == size && varrayTy.modal == modal) {
+                            return varrayTy
+                        }
+                    }
+                }
+            }
+            let ty = VArrayType(elementTy, size, modal: modal)
+            InsertDynamicTypeLocked(ty)
+            return ty
+        }
     }
 
     public func GetRefTy(baseTy: Type): RefType {
-        let argTys = ArrayList<Type>()
-        argTys.add(baseTy)
-        var hashValue = HashArgTypes(argTys)
+        var hashValue = HashCombine(0, baseTy.objectId)
         hashValue = HashValue(hashValue, TypeKind.TYPE_REFTYPE)
-        let ty = GetType(hashValue, { allocatedTy: Type =>
-            if (let Some(refTy) <- (allocatedTy as RefType)) {
-                return TypeArgsAreEqual(refTy.argTys, argTys)
+        if (let Some(bucket) <- constAllocatedTys.get(hashValue)) {
+            for (allocatedTy in bucket) {
+                if (let Some(refTy) <- (allocatedTy as RefType)) {
+                    if (refTy.argTys.size == 1 && refEq(refTy.argTys[0], baseTy)) {
+                        return refTy
+                    }
+                }
             }
-            return false
-        }, { => RefType(baseTy) })
-        return (ty as RefType).getOrThrow()
+        }
+        synchronized(dynamicAllocatedTysMtx) {
+            if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
+                for (allocatedTy in bucket) {
+                    if (let Some(refTy) <- (allocatedTy as RefType)) {
+                        if (refTy.argTys.size == 1 && refEq(refTy.argTys[0], baseTy)) {
+                            return refTy
+                        }
+                    }
+                }
+            }
+            let ty = RefType(baseTy)
+            InsertDynamicTypeLocked(ty)
+            return ty
+        }
     }
 
     public func GetBoxTy(baseTy: Type): BoxType {
-        let argTys = ArrayList<Type>()
-        argTys.add(baseTy)
-        var hashValue = HashArgTypes(argTys)
+        var hashValue = HashCombine(0, baseTy.objectId)
         hashValue = HashValue(hashValue, TypeKind.TYPE_BOXTYPE)
-        let ty = GetType(hashValue, { allocatedTy: Type =>
-            if (let Some(boxTy) <- (allocatedTy as BoxType)) {
-                return TypeArgsAreEqual(boxTy.argTys, argTys)
+        if (let Some(bucket) <- constAllocatedTys.get(hashValue)) {
+            for (allocatedTy in bucket) {
+                if (let Some(boxTy) <- (allocatedTy as BoxType)) {
+                    if (boxTy.argTys.size == 1 && refEq(boxTy.argTys[0], baseTy)) {
+                        return boxTy
+                    }
+                }
             }
-            return false
-        }, { => BoxType(baseTy) })
-        return (ty as BoxType).getOrThrow()
+        }
+        synchronized(dynamicAllocatedTysMtx) {
+            if (let Some(bucket) <- dynamicAllocatedTys.get(hashValue)) {
+                for (allocatedTy in bucket) {
+                    if (let Some(boxTy) <- (allocatedTy as BoxType)) {
+                        if (boxTy.argTys.size == 1 && refEq(boxTy.argTys[0], baseTy)) {
+                            return boxTy
+                        }
+                    }
+                }
+            }
+            let ty = BoxType(baseTy)
+            InsertDynamicTypeLocked(ty)
+            return ty
+        }
     }
 
     public func GetThisTy(modal!: ModalInfo = ModalInfo()): ThisType {
@@ -646,11 +726,84 @@ public class CHIRContext {
         }
     }
 
+    private func ClearBlocksInFuncFast(bg: BlockGroup): Unit {
+        for (block in bg.GetBlocksRef()) {
+            for (expr in block.GetExpressionsRef()) {
+                if (let Some(groups) <- expr.GetBlockGroupsRef()) {
+                    for (group in groups) {
+                        ClearBlocksInFuncFast(group)
+                    }
+                }
+                expr.ClearParent()
+                expr.SetInBlock(false)
+            }
+            block.ClearPredecessorsOnly()
+            block.ClearUsersOnly()
+            block.ClearExprsOnly()
+        }
+    }
+
     public func FreeMemoryInFunc(funcBody: BlockGroup): Unit {
+        ClearBlocksInFuncFast(funcBody)
         if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.get(funcBody.nodeId)) {
             for (ptr in ptrs) {
+                if (let Some(localVal) <- (ptr as Value)) {
+                    if (localVal.IsLocalVar() || localVal.IsBlock() || localVal.IsBlockGroup()) {
+                        localVal.ClearUsersOnly()
+                    }
+                }
+            }
+            let useBatchExternalCleanup = ptrs.size >= 64
+            let deadExprIds = if (useBatchExternalCleanup) { HashSet<Int64>() } else { HashSet<Int64>(0) }
+            let externalOperands = ArrayList<Value>()
+            let externalOperandIds = if (useBatchExternalCleanup) { HashSet<Int64>() } else { HashSet<Int64>(0) }
+            for (ptr in ptrs) {
                 if (let Some(expr) <- (ptr as Expression)) {
-                    expr.RemoveSelfFromBlock()
+                    if (let Some(lambdaExpr) <- (expr as Lambda)) {
+                        if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
+                            FreeMemoryInFunc(lambdaBody)
+                        }
+                        lambdaExpr.RemoveBody()
+                        lambdaExpr.ClearBlockGroups()
+                    }
+                    if (expr.IsInBlock()) {
+                        expr.DetachFromBlockOnly()
+                    } else {
+                        expr.ClearParent()
+                    }
+                    let exprOperands = expr.GetOperandsRef()
+                    if (useBatchExternalCleanup) {
+                        var addedExpr = false
+                        for (operand in exprOperands) {
+                            if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
+                                operand.GetUsersRef().isEmpty()) {
+                                continue
+                            }
+                            if (!addedExpr) {
+                                deadExprIds.add(expr.nodeId)
+                                addedExpr = true
+                            }
+                            if (!externalOperandIds.contains(operand.nodeId)) {
+                                externalOperandIds.add(operand.nodeId)
+                                externalOperands.add(operand)
+                            }
+                        }
+                        expr.ClearOperandsOnly()
+                    } else {
+                        for (operand in exprOperands) {
+                            if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
+                                operand.GetUsersRef().isEmpty()) {
+                                continue
+                            }
+                            operand.RemoveUserOccurrenceOnly(expr)
+                        }
+                        expr.ClearOperandsOnly()
+                    }
+                }
+            }
+            if (useBatchExternalCleanup && !deadExprIds.isEmpty()) {
+                for (operand in externalOperands) {
+                    operand.RemoveUsersByIds(deadExprIds)
                 }
             }
             ptrs.clear()

@@ -665,17 +665,11 @@ public class DeadCodeElimination {
 
     public func UnreachableBlockEliminationForFunc(body: BlockGroup, isDebug!: Bool = false): Unit {
         let entryBlock = body.GetEntryBlock().getOrThrow()
-        let unreachable = body.GetBlocks()
-        let workList = ArrayList<Block>()
+        let allBlocks = body.GetBlocks()
+        let reachableIds = HashSet<Int64>(allBlocks.size)
+        let workList = ArrayList<Block>(allBlocks.size)
+        reachableIds.add(entryBlock.nodeId)
         workList.add(entryBlock)
-        var entryIdx: Int64 = 0
-        while (entryIdx < unreachable.size) {
-            if (refEq(unreachable[entryIdx], entryBlock)) {
-                unreachable.remove(at: entryIdx)
-                break
-            }
-            entryIdx++
-        }
 
         var workIdx: Int64 = 0
         while (workIdx < workList.size) {
@@ -711,28 +705,22 @@ public class DeadCodeElimination {
             }
 
             let updatedTerminator = block.GetTerminator().getOrThrow()
+            let succCount = updatedTerminator.GetNumOfSuccessor()
             var succIdx: Int64 = 0
-            while (succIdx < updatedTerminator.GetNumOfSuccessor()) {
+            while (succIdx < succCount) {
                 let successor = updatedTerminator.GetSuccessor(succIdx)
-                var removed = false
-                var idx: Int64 = 0
-                while (idx < unreachable.size) {
-                    if (refEq(unreachable[idx], successor)) {
-                        unreachable.remove(at: idx)
-                        removed = true
-                        break
-                    }
-                    idx++
-                }
-                if (removed) {
+                if (!reachableIds.contains(successor.nodeId)) {
+                    reachableIds.add(successor.nodeId)
                     workList.add(successor)
                 }
                 succIdx++
             }
         }
 
-        for (block in unreachable) {
-            block.RemoveSelfFromBlockGroup()
+        for (block in allBlocks) {
+            if (!reachableIds.contains(block.nodeId)) {
+                block.RemoveSelfFromBlockGroup()
+            }
         }
     }
 

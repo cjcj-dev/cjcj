@@ -233,6 +233,7 @@ public class CHIRBuilder {
         var idx = separatorIdx + 1
         while (idx < expressions.size) {
             let expr = expressions[idx]
+            expr.SetInBlock(false)
             if (let Some(term) <- expr.AsTerminator()) {
                 for (successor in term.GetSuccessors()) {
                     successor.RemovePredecessor(block1)

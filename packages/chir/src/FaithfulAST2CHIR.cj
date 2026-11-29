@@ -67,7 +67,6 @@ import cjcj::incremental_compilation.{CompilationCache, IncreKind}
 import cjcj::sema.GenericInstantiation.GenericInstantiationManager
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASSERT, FileUtil,
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_FUNC, STATIC_INIT_VAR, TaskQueue, TaskResult}
-import std.runtime.gc
 import std.env.getVariable
 
 foreign {
@@ -1128,8 +1127,9 @@ public class FaithfulAST2CHIR {
         CacheTopLevelDeclToGlobalSymbolTable()
         AliasDuplicateInstantiatedDecls()
         TranslateNominalDecls(node)
-        gc(heavy: true)
+        builder.context.MergeTypes()
         TranslateInitOfGlobalVars(initOrder)
+        builder.context.MergeTypes()
         for ((decl, def) in classDeclWithAnnotation) {
             SetAnnotationTargets(def, decl)
         }
@@ -2331,10 +2331,12 @@ public class FaithfulAST2CHIR {
     private func LowerIndependentBodies(decls: ArrayList<AstDecl>): Unit {
         if (decls.isEmpty()) { return }
         if (decls.size == 1) { TranslateFunctionBody(decls[0]); return }
+        builder.context.MergeTypes()
         let originalUsers = CaptureLoweringUserPrefixes(CurrentPackage())
         let queue = TaskQueue(Int64(opts.GetJobs()))
         let works = ArrayList<BodyLoweringWork>()
         let results = ArrayList<TaskResult<Unit>>()
+        let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
         var index: Int64 = 0
         for (decl in decls) {
             let workerBuilder = CHIRBuilder(builder.context, threadIdx: index, deferPackagePublication: true)
@@ -2350,13 +2352,16 @@ public class FaithfulAST2CHIR {
                     maybeUnreachable: work.unreachable, isComputingAnnos: isComputingAnnos,
                     initFuncsForAnnoFactory: work.annotationInits)
                 trans.SetTopLevel(work.decl)
-                let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-                let workerId = Thread.currentThread.id
-                if (trace) { eprintln("lowering-worker begin ${work.decl.mangledName} thread=${workerId}") }
-                try {
+                if (trace) {
+                    let workerId = Thread.currentThread.id
+                    eprintln("lowering-worker begin ${work.decl.mangledName} thread=${workerId}")
+                    try {
+                        let _ = Translator.TranslateASTNode(work.decl, trans)
+                    } finally {
+                        eprintln("lowering-worker end ${work.decl.mangledName} thread=${workerId}")
+                    }
+                } else {
                     let _ = Translator.TranslateASTNode(work.decl, trans)
-                } finally {
-                    if (trace) { eprintln("lowering-worker end ${work.decl.mangledName} thread=${workerId}") }
                 }
             }))
             index++
