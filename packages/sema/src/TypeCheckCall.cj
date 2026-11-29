@@ -694,16 +694,12 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
     if (targetLevel >= currentLevel) {
         return
     }
-    let paramTys = if (let Some(funcTy) <- (fd.GetTy() as FuncTy)) { funcTy.paramTys } else { GetParamTys(fd) }
+    let paramTys = GetParamTys(fd)
     var idx: Int64 = 0
     while (idx < funcs.size) {
         let target = funcs[idx]
         let sameGeneric = fd.TestAttr(Attribute.GENERIC) == target.TestAttr(Attribute.GENERIC)
-        let targetParamTys = if (let Some(funcTy) <- (target.GetTy() as FuncTy)) {
-            funcTy.paramTys
-        } else {
-            GetParamTys(target)
-        }
+        let targetParamTys = GetParamTys(target)
         if (sameGeneric && typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys)) {
             funcs.remove(at: idx)
         } else {
