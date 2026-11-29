@@ -38,10 +38,8 @@ private func TypeCheckReferenceAllFuncDecl(values: ArrayList<Option<Decl>>): Boo
         return false
     }
     for (value in values) {
-        if (let Some(decl) <- value) {
-            if (decl.astKind != ASTKind.FUNC_DECL) {
-                return false
-            }
+        if (!(value.map({ decl => decl is FuncDecl && decl.IsFunc() }) ?? false)) {
+            return false
         }
     }
     return true
@@ -649,6 +647,13 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
     return true
 }
 
+private func BoundMethodEnclosingMode(ctx: ASTContext, scopeName: String): ASTMode {
+    // FUNC follows the lexical scope gates past anonymous lambda bodies.
+    return ScopeManager.GetCurSymbolByKind(SymbolKind.FUNC, ctx, scopeName)
+        .flatMap({ sym => sym.node }).flatMap({ node => node as FuncDecl })
+        .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
+}
+
 // Rank bound methods only after generic/type matching has established which
 // signatures are viable. Equal receiver modes never break an overload tie.
 internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr: NameReferenceExpr,
@@ -662,10 +667,11 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
         }
     }
     if (!hasMethod) { return }
-    let enclosing = GetCurFuncBody(ctx, expr.scopeName).flatMap({ b => b.funcDecl })
-        .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
+    let enclosing = BoundMethodEnclosingMode(ctx, expr.scopeName)
     let base = (expr as MemberAccess).flatMap({ ma => ma.baseExpr })
-    let actual = base.map({ obj => CallSiteMode(tm, obj, enclosing, HashSet<Decl>()) ?? ASTMode.NOT }) ?? enclosing
+    let actual: Option<ASTMode> = if (let Some(obj) <- base) {
+        CallSiteMode(tm, obj, enclosing, HashSet<Decl>())
+    } else { Some(enclosing) }
     let receiverTy = if (let Some(obj) <- base) { obj.GetTy() }
         else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
     let copy = receiverTy.map({ ty => tm.IsModalCopyType(ty) }) ?? false
@@ -675,7 +681,13 @@ internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr:
         let mode = GetReceiverMode(fd)
         let rank: Int64 = if (!IsInstanceMember(fd) || fd.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR)) {
             -1 // No bound receiver to compare.
-        } else if (actual == mode) { 3 } else if (actual.IsSubMode(mode)) { 2 } else if (copy) { 1 } else { 0 }
+        } else if (let Some(m) <- actual) {
+            if (m == mode) { 3 } else if (m.IsSubMode(mode)) { 2 } else if (copy) { 1 } else { 0 }
+        } else {
+            // Without a known mode, preserve viable signatures. Prefer HALF on a
+            // non-copy receiver only when it actually competes with another mode.
+            if (!copy && mode == ASTMode.HALF) { 2 } else { 1 }
+        }
         ranks.add(rank)
         if (rank > best) { best = rank }
     }
@@ -692,51 +704,43 @@ public func TypeCheckReferenceFilterTargetsForFuncReference(
     targets: ArrayList<Option<Decl>>,
     importManager: SemaImportManager
 ): Bool {
+    var idx: Int64 = 0
+    while (idx < targets.size) {
+        if (targets[idx].isNone()) { targets.remove(at: idx) } else { idx++ }
+    }
     let typeArgs = expr.GetTypeArgs()
     if (typeArgs.isEmpty() && !targets.isEmpty()) {
-        var idx: Int64 = 0
+        idx = 0
         while (idx < targets.size) {
-            if (let None <- targets[idx]) {
-                idx++
-                continue
-            }
-            let target = targets[idx].getOrThrow()
-            var hasGeneric = false
-            if (let Some(_) <- target.GetGeneric()) {
-                hasGeneric = true
-            }
-            if (target.IsFunc() && hasGeneric) {
+            if ((let Some(target) <- targets[idx]) && target.IsFunc() && target.GetGeneric().isSome()) {
                 targets.remove(at: idx)
-            } else {
-                idx++
-            }
+            } else { idx++ }
         }
         if (targets.isEmpty()) {
             DiagGenericFuncWithoutTypeArg(diag, expr)
             return false
         }
     }
-    if (!targets.isEmpty() && TypeCheckReferenceAllFuncDecl(targets)) {
+    if (TypeCheckReferenceAllFuncDecl(targets)) {
         let methods = ArrayList<FuncDecl>()
-        for (target in targets) { methods.add((target.getOrThrow() as FuncDecl).getOrThrow()) }
+        for (target in targets) {
+            if (let Some(fd) <- target.flatMap({ d => d as FuncDecl })) { methods.add(fd) }
+        }
+        let name = methods[0].identifier.Val()
         FilterBoundMethodReceivers(tm, ctx, expr, methods)
+        targets.clear()
         if (methods.isEmpty()) {
             Diagnose(diag, expr, BasicDiagKind.sema_no_match_function_declaration_for_ref,
-                args: [BasicDiagArgument(targets[0].getOrThrow().identifier.Val())]).Emit()
-            targets.clear()
+                args: [BasicDiagArgument(name)]).Emit()
             return false
         }
-        targets.clear()
-        for (fd in methods) { targets.add(Some<Decl>(fd)) }
-    }
-    if (targets.size > 1 && TypeCheckReferenceAllFuncDecl(targets)) {
-        let candidateDecls = ArrayList<Decl>()
-        for (target in targets) {
-            candidateDecls.add(target.getOrThrow())
+        if (methods.size > 1) {
+            let candidates = ArrayList<Decl>()
+            for (fd in methods) { candidates.add(fd) }
+            DiagAmbiguousUse(diag, expr, name, candidates, importManager)
+            return false
         }
-        DiagAmbiguousUse(diag, expr, candidateDecls[0].identifier.Val(), candidateDecls, importManager)
-        targets.clear()
-        return false
+        targets.add(Some<Decl>(methods[0]))
     }
     return true
 }

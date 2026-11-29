@@ -1,5 +1,7 @@
 package cjcj::sema.resolver_tests
 
+import std.collection.HashSet
+import cjcj::sema.CallSiteMode
 import std.fs.{Directory, removeIfExists}
 import std.fs.File as FSFile
 import std.unittest.*
@@ -132,5 +134,76 @@ public class BoundMethodReferenceTest {
             if (d.isRefactor && d.rKind == DiagKindRefactor.sema_ambiguous_use) { matches++ }
         }
         @Expect(matches, 1)
+    }
+
+    private func CheckUnknownReceiver(source: String, expected: ASTMode): Unit {
+        let result = CompileResolverSource(source, localMode: true, stage: CompileStage.SEMA)
+        let tm = result.instance.faithfulSemaInstance.getOrThrow().typeManager
+        let seen = [0]
+        Walker(RequireFirstPackage(result), visitPre: { node: Node =>
+            if ((let Some(ma) <- (node as MemberAccess)) && ma.field.Val() == "probe") {
+                @Expect(CallSiteMode(tm, ma.baseExpr.getOrThrow(), ASTMode.NOT, HashSet<Decl>()).isNone())
+                let fd = ma.GetTarget().flatMap({ d => d as FuncDecl })
+                @Expect(fd.map({ d => GetReceiverMode(d) == expected }) ?? false)
+                seen[0]++
+            }
+            return VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Expect(seen[0], 1)
+    }
+
+    @TestCase
+    public func unknownReceiverPreservesOnlyMatchingFull(): Unit {
+        CheckUnknownReceiver("""
+            public class MethodRefBox {
+                public func probe(this @local!): Bool { true }
+                public func probe(x: Int64): Bool { false }
+            }
+            public func check(opt: ?MethodRefBox, fallback: MethodRefBox @local!): Unit {
+                let f: () -> Bool = (opt ?? fallback).probe
+            }
+            """, ASTMode.FULL)
+    }
+
+    @TestCase
+    public func unknownReceiverPrefersApplicableHalf(): Unit {
+        CheckUnknownReceiver("""
+            public class MethodRefBox {
+                public func probe(): Bool { false }
+                public func probe(this @local?): Bool { true }
+            }
+            public func check(opt: ?MethodRefBox, fallback: MethodRefBox @local!): Unit {
+                let f = (opt ?? fallback).probe
+            }
+            """, ASTMode.HALF)
+    }
+
+    @TestCase
+    public func nestedLambdaUsesOuterThis(): Unit {
+        let result = CompileResolverSource("""
+            public class MethodRefBox {
+                public func probe(): Bool { false }
+                public func probe(this @local!): Bool { true }
+                public func check(this @local!): Unit {
+                    let outer = { => let inner = { => let f: () -> Bool = probe; f() }; inner() }
+                }
+            }
+            """, localMode: true, stage: CompileStage.SEMA)
+        @Expect(!result.ok)
+        let diag = result.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow()
+        var rejected = 0
+        for (d in diag.GetCategoryDiagnostic(DiagCategory.SEMA)) {
+            if (d.isRefactor && d.rKind == DiagKindRefactor.sema_mismatched_types) { rejected++ }
+        }
+        @Expect(rejected, 1)
+        let seen = [0]
+        Walker(RequireFirstPackage(result), visitPre: { node: Node =>
+            if ((let Some(ref) <- (node as RefExpr)) && ref.ref.identifier.Val() == "probe") {
+                @Expect(ref.GetTarget().flatMap({ d => d as FuncDecl }).map({ fd => GetReceiverMode(fd) == ASTMode.FULL }) ?? false)
+                seen[0]++
+            }
+            return VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Expect(seen[0], 1)
     }
 }

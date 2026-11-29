@@ -334,9 +334,15 @@ class LocalModeAnalysis {
             return
         }
         ref.resolvedMode = decl.resolvedMode
-        if (decl is FuncDecl && IsInstanceMember(decl) && !IsCallTarget(ref) && !scopes.isEmpty() &&
-            (let Some(owner) <- scopes[scopes.size - 1].funcDecl) && GetReceiverMode(owner) != ASTMode.NOT) {
-            DiagMismatchedTypesWithFoundTy(diag, ref, "an unbound method or non-local receiver", "bound local receiver")
+        if (decl is FuncDecl && IsInstanceMember(decl) && !IsCallTarget(ref)) {
+            for (i in 0..scopes.size) {
+                if (let Some(owner) <- scopes[scopes.size - 1 - i].funcDecl) {
+                    if (GetReceiverMode(owner) != ASTMode.NOT) {
+                        DiagMismatchedTypesWithFoundTy(diag, ref, "an unbound method or non-local receiver", "bound local receiver")
+                    }
+                    break
+                }
+            }
         }
         if (let Some(pd) <- (decl as PropDecl)) {
             ref.resolvedMode = PropertyMode(pd)
