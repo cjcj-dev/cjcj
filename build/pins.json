@@ -106,6 +106,13 @@
   "toolchains": {
     "node": "24.22.1",
     "sccache": "v0.18.0",
+    "lombok": {
+      "version": "1.18.36",
+      "file": "lombok-1.18.36.jar",
+      "url": "https://repo1.maven.org/maven2/org/projectlombok/lombok/1.18.36/lombok-1.18.36.jar",
+      "size": 2054266,
+      "sha256": "73b6b05b6a2d365b700bab08d30f94de9d336490bc0acce5b6181fef48cbf18e"
+    },
     "cmakeMacos": {
       "version": "3.31.12",
       "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",

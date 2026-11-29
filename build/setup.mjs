@@ -113,6 +113,8 @@ async function setup(a) {
     for(const name of Object.keys(overrides)) if(!keys.includes(name))throw Error('unused source override '+name);
     for(const name of keys){const pin=repos[name];if(!pin)throw Error('unknown repo '+name);
       gitFetchCommit(pin.url,overrides[name]||pin.sha,path.join(out,name),{sparseNoZoneId:name==='flatbuffers'});}
+  }else if(sub==='lombok'){
+    const pin=t.lombok;await downloadFile(pin.url,path.join(out,pin.file),pin);
   }else if(sub==='host-sdk'){
     await unpack(hostSdk.platforms[p.key],out,true);fs.accessSync(out+'/bin/cjc'+p.exe);
   }else if(sub==='windows-toolchain'){

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,46 @@ test('source pins select Darwin cross stdx',()=>{
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
   assert.equal(pins.repos.llvm.sha,'a2f82a3d69e5b5464d1d1306a4ae9833f2775fb7');
+});
+
+test('Lombok pin identifies the annotation processor jar',()=>{
+  const pin=loadPins().toolchains.lombok;
+  assert.equal(pin.version,'1.18.36');
+  assert.equal(pin.file,'lombok-'+pin.version+'.jar');
+  assert.equal(pin.url,'https://repo1.maven.org/maven2/org/projectlombok/lombok/'+pin.version+'/'+pin.file);
+  assert.equal(pin.size,2054266);
+  assert.equal(pin.sha256,'73b6b05b6a2d365b700bab08d30f94de9d336490bc0acce5b6181fef48cbf18e');
+});
+
+for(const workflow of ['prepare','release']){
+  test(workflow+' downloads the pinned Lombok jar for interop',()=>{
+    const yaml=fs.readFileSync(path.join(repo,'.github/workflows',workflow+'.yml'),'utf8');
+    assert.match(yaml,/^\s*run: node build\/setup\.mjs lombok --out \.\.\/jars\s*$/m);
+    assert.doesNotMatch(yaml,/\bmvn\b/);
+    assert.ok(yaml.includes('--lombok ../jars/'+loadPins().toolchains.lombok.file));
+  });
+}
+
+test('setup lombok writes verified bytes and rejects incorrect pins',t=>{
+  const dir=fixture(t),out=path.join(dir,'jars'),body=Buffer.from('offline jar fixture');
+  for(const name of ['common.mjs','setup.mjs'])fs.copyFileSync(path.join(repo,'build',name),path.join(dir,name));
+  const pin={...loadPins().toolchains.lombok,url:'data:application/octet-stream;base64,'+body.toString('base64'),
+    size:body.length,sha256:createHash('sha256').update(body).digest('hex')};
+  const file=path.join(out,pin.file);
+  function setup(overrides){
+    put(path.join(dir,'pins.json'),JSON.stringify({toolchains:{lombok:{...pin,...overrides}}}));
+    return spawnSync(process.execPath,[path.join(dir,'setup.mjs'),'lombok','--out',out],{encoding:'utf8'});
+  }
+  const ok=setup({});
+  assert.equal(ok.status,0,ok.stderr);
+  assert.deepEqual(fs.readFileSync(file),body);
+  fs.unlinkSync(file);
+  for(const overrides of [{sha256:'0'.repeat(64)},{size:body.length+1}]){
+    const bad=setup(overrides);
+    assert.equal(bad.status,1,bad.stderr);
+    assert.match(bad.stderr,/size or sha256 mismatch/);
+    assert.deepEqual(fs.readdirSync(out),[]);
+  }
 });
 
 for(const workflow of ['prepare','release','ci']){

@@ -134,7 +134,7 @@ jobs:
         node build/build-compiler.mjs --stage stage3 --sdk ../stage2 --std ../final-std --native ../base/native --host-sdk ../base/host --out ../host-sdk --version "$VERSION"
         rm -rf ../stage2 ../final-std
     - name: Prepare the Java annotation processor
-      run: mvn -q dependency:copy -Dartifact=org.projectlombok:lombok:1.18.36 -DoutputDirectory=../jars
+      run: node build/setup.mjs lombok --out ../jars
       if: env.PLATFORM == 'linux-x64' || env.PLATFORM == 'windows-x64'
     - name: Build stdx, SDK tools and applicable interop libraries
       run: |-
