@@ -1,11 +1,13 @@
 package cjcj::chir
 
 import std.collection.*
+@When[test]
 import std.convert.*
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::flatbuffers.{FlatBufferString, Offset, Vector}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
 
+@When[test]
 private func IsExceptionIntOpKind(kind: ExprKind): Bool {
     if (kind == ExprKind.TRY_NEG) {
         return true
@@ -117,9 +119,16 @@ private func CHIRExprKindToExprKind(kind: UInt8): (ExprKind, Bool) {
     }
 }
 
-class CHIRDeserializerImpl {
+private func GetMangleNameFromIdentifier(identifier: String): String {
+    if (identifier.startsWith(GLOBAL_VALUE_PREFIX)) {
+        return identifier[GLOBAL_VALUE_PREFIX.size..]
+    }
+    return identifier
+}
+
+@When[test]
+private class CHIRTextReader {
     private let builder: CHIRBuilder
-    private let compilePlatform: Bool
     private let customDefs: HashMap<String, CustomTypeDef> = HashMap<String, CustomTypeDef>()
     private let customDefsById: HashMap<String, CustomTypeDef> = HashMap<String, CustomTypeDef>()
     private let valuesById: HashMap<String, Value> = HashMap<String, Value>()
@@ -133,108 +142,13 @@ class CHIRDeserializerImpl {
     private let expressionRecords: ArrayList<ArrayList<String>> = ArrayList<ArrayList<String>>()
     private let sourceFileRecords: ArrayList<ArrayList<String>> = ArrayList<ArrayList<String>>()
     private var packageRecord: Option<ArrayList<String>> = None
-    private var pool: Option<PackageFormat_CHIRPackage> = None
-    private let id2Type: HashMap<UInt32, Type> = HashMap<UInt32, Type>()
-    private let id2Value: HashMap<UInt32, Value> = HashMap<UInt32, Value>()
-    private let id2Expression: HashMap<UInt32, Expression> = HashMap<UInt32, Expression>()
-    private let id2CustomTypeDef: HashMap<UInt32, CustomTypeDef> = HashMap<UInt32, CustomTypeDef>()
-    private let parameterDefaults = ArrayList<(Parameter, UInt32)>()
     private let textParameterDefaults = ArrayList<(Parameter, String)>()
-    private let genericTypeConfig: ArrayList<(GenericType, PackageFormat_GenericType)> =
-        ArrayList<(GenericType, PackageFormat_GenericType)>()
 
-    public init(builder: CHIRBuilder, compilePlatform!: Bool = false) {
+    private let compilePlatform: Bool
+
+    init(builder: CHIRBuilder, compilePlatform: Bool) {
         this.builder = builder
         this.compilePlatform = compilePlatform
-    }
-
-    public func Run(pkg: PackageFormat_CHIRPackage): Unit {
-        pool = pkg
-        if (builder.context.GetCurPackage().isNone()) {
-            let currentPackage = builder.CreatePackage(pkg.GetName().getOrThrow().str())
-            currentPackage.SetPackageAccessLevel(CHIRAccessLevelFromIndex(Int64(pkg.GetPkgAccessLevel())))
-        }
-        let defs = pkg.GetDefs().getOrThrow()
-        var id = 1u32
-        while (id <= defs.size()) {
-            GetCustomTypeDef<CustomTypeDef>(id)
-            id++
-        }
-        let values = pkg.GetValues().getOrThrow()
-        let valueKinds = pkg.GetValues_type().getOrThrow()
-        id = 1u32
-        while (id <= values.size()) {
-            let kind = valueKinds.Get(id - 1u32, 0u8)
-            if (kind == CHIRFB_VALUE_ELEM_FUNCTION || kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
-                GetValue<Value>(id)
-            }
-            id++
-        }
-        let defKinds = pkg.GetDefs_type().getOrThrow()
-        id = 1u32
-        while (id <= defs.size()) {
-            let kind = defKinds.Get(id - 1u32, 0u8)
-            let position = (defs.Get(id - 1u32) as Int64).getOrThrow()
-            if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_ENUM_DEF) {
-                Config(PackageFormat_EnumDef(defs.data, position), GetCustomTypeDef<EnumDef>(id).getOrThrow())
-            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_STRUCT_DEF) {
-                Config(PackageFormat_StructDef(defs.data, position), GetCustomTypeDef<StructDef>(id).getOrThrow())
-            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_CLASS_DEF) {
-                Config(PackageFormat_ClassDef(defs.data, position), GetCustomTypeDef<ClassDef>(id).getOrThrow())
-            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF) {
-                Config(PackageFormat_ExtendDef(defs.data, position), GetCustomTypeDef<ExtendDef>(id).getOrThrow())
-            }
-            id++
-        }
-        id = 1u32
-        while (id <= values.size()) {
-            let kind = valueKinds.Get(id - 1u32, 0u8)
-            let position = (values.Get(id - 1u32) as Int64).getOrThrow()
-            if (kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
-                Config(PackageFormat_GlobalVar(values.data, position), GetValue<GlobalVar>(id).getOrThrow())
-            } else if (kind == CHIRFB_VALUE_ELEM_FUNCTION) {
-                Config(PackageFormat_Function(values.data, position), GetValue<Function>(id).getOrThrow())
-            } else if (kind == CHIRFB_VALUE_ELEM_BLOCK) {
-                Config(PackageFormat_Block(values.data, position), GetValue<Block>(id).getOrThrow())
-            } else if (kind == CHIRFB_VALUE_ELEM_BLOCK_GROUP) {
-                Config(PackageFormat_BlockGroup(values.data, position), GetValue<BlockGroup>(id).getOrThrow())
-            }
-            id++
-        }
-        id = 1u32
-        while (id <= values.size()) {
-            let kind = valueKinds.Get(id - 1u32, 0u8)
-            if (kind == CHIRFB_VALUE_ELEM_LOCAL_VAR) {
-                GetValue<Value>(id)
-            } else if (kind == CHIRFB_VALUE_ELEM_FUNCTION) {
-                let position = (values.Get(id - 1u32) as Int64).getOrThrow()
-                let rawFunction = PackageFormat_Function(values.data, position)
-                let function = GetValue<Function>(id).getOrThrow()
-                function.SetLocalId(rawFunction.GetLocalId())
-                function.SetBlockId(rawFunction.GetBlockId())
-                function.SetBlockGroupId(rawFunction.GetBlockGroupId())
-            }
-            id++
-        }
-        for ((param, id) in parameterDefaults) { param.paramDftValFunc = GetValue<Value>(id).getOrThrow() }
-        var genericIndex: Int64 = 0
-        while (genericIndex < genericTypeConfig.size) {
-            let (genericType, rawGenericType) = genericTypeConfig[genericIndex]
-            genericType.SetUpperBounds(GetType<Type>(rawGenericType.GetUpperBounds()))
-            genericIndex++
-        }
-        let currentPackage = builder.context.GetCurPackage().getOrThrow()
-        currentPackage.SetPackageInitFunc(GetValue<Function>(pkg.GetPackageInitFunc()))
-        let reInitFunc = GetValue<Function>(pkg.GetPackageLiteralInitFunc())
-        CJC_ASSERT(reInitFunc.isSome())
-        currentPackage.SetPackageLiteralInitFunc(reInitFunc.getOrThrow())
-    }
-
-    private func GetMangleNameFromIdentifier(identifier: String): String {
-        if (identifier.startsWith(GLOBAL_VALUE_PREFIX)) {
-            return identifier[GLOBAL_VALUE_PREFIX.size..]
-        }
-        return identifier
     }
 
     public func DeserializePackage(text: String): Package {
@@ -1424,6 +1338,121 @@ class CHIRDeserializerImpl {
             return Rune.parse("\\0")
         }
         return Rune.parse(value)
+    }
+}
+
+class CHIRDeserializerImpl {
+    private let builder: CHIRBuilder
+    @When[test]
+    private let textReader: CHIRTextReader
+    private let compilePlatform: Bool
+    private var pool: Option<PackageFormat_CHIRPackage> = None
+    private let id2Type: HashMap<UInt32, Type> = HashMap<UInt32, Type>()
+    private let id2Value: HashMap<UInt32, Value> = HashMap<UInt32, Value>()
+    private let id2Expression: HashMap<UInt32, Expression> = HashMap<UInt32, Expression>()
+    private let id2CustomTypeDef: HashMap<UInt32, CustomTypeDef> = HashMap<UInt32, CustomTypeDef>()
+    private let parameterDefaults = ArrayList<(Parameter, UInt32)>()
+    private let genericTypeConfig: ArrayList<(GenericType, PackageFormat_GenericType)> =
+        ArrayList<(GenericType, PackageFormat_GenericType)>()
+
+    @When[test]
+    public init(builder: CHIRBuilder, compilePlatform!: Bool = false) {
+        textReader = CHIRTextReader(builder, compilePlatform)
+        this.builder = builder
+        this.compilePlatform = compilePlatform
+    }
+
+    @When[!test]
+    public init(builder: CHIRBuilder, compilePlatform!: Bool = false) {
+        this.builder = builder
+        this.compilePlatform = compilePlatform
+    }
+
+    public func Run(pkg: PackageFormat_CHIRPackage): Unit {
+        pool = pkg
+        if (builder.context.GetCurPackage().isNone()) {
+            let currentPackage = builder.CreatePackage(pkg.GetName().getOrThrow().str())
+            currentPackage.SetPackageAccessLevel(CHIRAccessLevelFromIndex(Int64(pkg.GetPkgAccessLevel())))
+        }
+        let defs = pkg.GetDefs().getOrThrow()
+        var id = 1u32
+        while (id <= defs.size()) {
+            GetCustomTypeDef<CustomTypeDef>(id)
+            id++
+        }
+        let values = pkg.GetValues().getOrThrow()
+        let valueKinds = pkg.GetValues_type().getOrThrow()
+        id = 1u32
+        while (id <= values.size()) {
+            let kind = valueKinds.Get(id - 1u32, 0u8)
+            if (kind == CHIRFB_VALUE_ELEM_FUNCTION || kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
+                GetValue<Value>(id)
+            }
+            id++
+        }
+        let defKinds = pkg.GetDefs_type().getOrThrow()
+        id = 1u32
+        while (id <= defs.size()) {
+            let kind = defKinds.Get(id - 1u32, 0u8)
+            let position = (defs.Get(id - 1u32) as Int64).getOrThrow()
+            if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_ENUM_DEF) {
+                Config(PackageFormat_EnumDef(defs.data, position), GetCustomTypeDef<EnumDef>(id).getOrThrow())
+            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_STRUCT_DEF) {
+                Config(PackageFormat_StructDef(defs.data, position), GetCustomTypeDef<StructDef>(id).getOrThrow())
+            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_CLASS_DEF) {
+                Config(PackageFormat_ClassDef(defs.data, position), GetCustomTypeDef<ClassDef>(id).getOrThrow())
+            } else if (kind == CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF) {
+                Config(PackageFormat_ExtendDef(defs.data, position), GetCustomTypeDef<ExtendDef>(id).getOrThrow())
+            }
+            id++
+        }
+        id = 1u32
+        while (id <= values.size()) {
+            let kind = valueKinds.Get(id - 1u32, 0u8)
+            let position = (values.Get(id - 1u32) as Int64).getOrThrow()
+            if (kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
+                Config(PackageFormat_GlobalVar(values.data, position), GetValue<GlobalVar>(id).getOrThrow())
+            } else if (kind == CHIRFB_VALUE_ELEM_FUNCTION) {
+                Config(PackageFormat_Function(values.data, position), GetValue<Function>(id).getOrThrow())
+            } else if (kind == CHIRFB_VALUE_ELEM_BLOCK) {
+                Config(PackageFormat_Block(values.data, position), GetValue<Block>(id).getOrThrow())
+            } else if (kind == CHIRFB_VALUE_ELEM_BLOCK_GROUP) {
+                Config(PackageFormat_BlockGroup(values.data, position), GetValue<BlockGroup>(id).getOrThrow())
+            }
+            id++
+        }
+        id = 1u32
+        while (id <= values.size()) {
+            let kind = valueKinds.Get(id - 1u32, 0u8)
+            if (kind == CHIRFB_VALUE_ELEM_LOCAL_VAR) {
+                GetValue<Value>(id)
+            } else if (kind == CHIRFB_VALUE_ELEM_FUNCTION) {
+                let position = (values.Get(id - 1u32) as Int64).getOrThrow()
+                let rawFunction = PackageFormat_Function(values.data, position)
+                let function = GetValue<Function>(id).getOrThrow()
+                function.SetLocalId(rawFunction.GetLocalId())
+                function.SetBlockId(rawFunction.GetBlockId())
+                function.SetBlockGroupId(rawFunction.GetBlockGroupId())
+            }
+            id++
+        }
+        for ((param, id) in parameterDefaults) { param.paramDftValFunc = GetValue<Value>(id).getOrThrow() }
+        var genericIndex: Int64 = 0
+        while (genericIndex < genericTypeConfig.size) {
+            let (genericType, rawGenericType) = genericTypeConfig[genericIndex]
+            genericType.SetUpperBounds(GetType<Type>(rawGenericType.GetUpperBounds()))
+            genericIndex++
+        }
+        let currentPackage = builder.context.GetCurPackage().getOrThrow()
+        currentPackage.SetPackageInitFunc(GetValue<Function>(pkg.GetPackageInitFunc()))
+        let reInitFunc = GetValue<Function>(pkg.GetPackageLiteralInitFunc())
+        CJC_ASSERT(reInitFunc.isSome())
+        currentPackage.SetPackageLiteralInitFunc(reInitFunc.getOrThrow())
+    }
+
+    @When[test]
+    public func DeserializePackage(text: String): Package {
+        return textReader.DeserializePackage(text)
     }
 
     private func GetType<T>(ids: Option<Vector<UInt32>>): ArrayList<T> {

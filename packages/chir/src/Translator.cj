@@ -2570,17 +2570,9 @@ public class Translator {
 
     private func TranslateLetPatternAsTable(letPattern: AstLetPatternDestructor, isRightmost: Bool,
         impl: TranslateCondCtrlExpr): DanglingBlock {
-        let selectorTy = RequireAstTy(RequireExpr(letPattern.initializer, "if-let initializer"))
+        let _ = RequireAstTy(RequireExpr(letPattern.initializer, "if-let initializer"))
         let selectorValue = TranslateExprArg(RequireExpr(letPattern.initializer, "if-let initializer"))
-        let enumDecl = AstTy.GetDeclOfTy(Some(selectorTy)) as AstEnumDecl
-        let result = if (let None <- enumDecl) {
-            TranslateTrivialPatternAsTable(letPattern, selectorValue, 0, impl)
-        } else if (!enumDecl.getOrThrow().hasArguments || DoesNotHaveEnumSubpattern(letPattern)) {
-            TranslateTrivialPatternAsTable(letPattern, GetEnumIDValue(selectorTy, selectorValue),
-                enumDecl.getOrThrow().constructors.size, impl)
-        } else {
-            TranslateEnumPatternMatchAsTable(letPattern, selectorValue, GetSourceExpr(impl))
-        }
+        let result = TranslateTrivialPatternAsTable(letPattern, selectorValue, 0, impl)
         if (isRightmost) {
             let trueBlock = TranslateTrueBlock(impl)
             let falseBlock = TranslateFalseBlock(impl)
@@ -2595,47 +2587,6 @@ public class Translator {
             return DanglingBlock()
         }
         return result
-    }
-
-    private func TranslateEnumPatternMatchAsTable(letPattern: AstLetPatternDestructor,
-        enumValue: Value, sourceExpr: SourceExpr): DanglingBlock {
-        var isStillReachable = true
-        let baseBlock = CurrentBlock()
-        let trueBlock = CreateBlock()
-        let falseBlock = CreateBlock()
-        var firstDefaultBlock = falseBlock
-        let firstSelectorValue = GetEnumIDValue(
-            RequireAstTy(RequireExpr(letPattern.initializer, "if-let initializer")), enumValue)
-        let matchInfo = EnumMatchInfo()
-        try (context = ScopeContext(scopeInfo)) {
-            context.ScopePlus()
-            if (letPattern.patterns[0].astKind == ASTKind.WILDCARD_PATTERN) {
-                isStillReachable = false
-                firstDefaultBlock = trueBlock
-                firstDefaultBlock.SetDebugLocation(TranslateLocation(letPattern.patterns[0]))
-            }
-            for (pattern in letPattern.patterns) {
-                CollectEnumPatternInfo(pattern, matchInfo, 0)
-            }
-        }
-        let indexes = ArrayList<UInt64>()
-        let blocks = ArrayList<Block>()
-        for (key in matchInfo.firstSwitchBlocks.keys()) {
-            indexes.add(key)
-            blocks.add(matchInfo.firstSwitchBlocks.get(key).getOrThrow())
-        }
-        let createdExpression2598 = builder.CreateMultiBranch(firstSelectorValue, firstDefaultBlock, indexes, blocks, baseBlock)
-        baseBlock.AppendExpression(createdExpression2598)
-        createdExpression2598.SetSourceExpr(sourceExpr)
-        let branchInfos = TranslateSecondLevelAsTable(matchInfo, enumValue, firstDefaultBlock, sourceExpr: sourceExpr)
-        if (let Some(branchBlocks) <- branchInfos.get(0)) {
-            for (block in branchBlocks) {
-                let _ = CreateGoto(trueBlock, block)
-            }
-        }
-        currentBlock = falseBlock
-        return DanglingBlock(tb: Some(trueBlock),
-            fb: if (isStillReachable) { Some(falseBlock) } else { None })
     }
 
     private func TranslateTrivialPatternAsTable(letPattern: AstLetPatternDestructor, value: Value,
@@ -5924,9 +5875,6 @@ public class Translator {
         }
         let exceptPattern = (pattern as AstExceptTypePattern).getOrThrow()
         CJC_ASSERT(exceptPattern.pattern.isSome())
-        if (let Some(varPattern) <- (exceptPattern.pattern as AstVarPattern)) {
-            HandleVarPattern(varPattern, exceptionValue, trueBlock)
-        }
         for (typeNode in exceptPattern.types) {
             let falseBlock = builder.CreateBlock(group)
             let targetTy = chirTy.TranslateType(typeNode.GetTy() ??
@@ -9782,13 +9730,6 @@ public class Translator {
         if (let Some(desugar) <- subscriptExpr.desugarExpr) {
             if (let Some(callExpr) <- (desugar as AstCallExpr)) {
                 if (let Some(baseFunc) <- callExpr.baseFunc) {
-                    for (target in baseFunc.GetTargets()) {
-                        if (let Some(funcDecl) <- (target as AstFuncDecl)) {
-                            if (IsSubscriptSetterCandidate(funcDecl, subscriptExpr, rightExpr)) {
-                                return Some(funcDecl)
-                            }
-                        }
-                    }
                     if (let Some(target) <- baseFunc.GetTarget()) {
                         if (let Some(funcDecl2) <- (target as AstFuncDecl)) {
                             if (IsSubscriptSetterCandidate(funcDecl2, subscriptExpr, rightExpr)) {

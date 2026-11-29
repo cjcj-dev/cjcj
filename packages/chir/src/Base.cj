@@ -140,6 +140,7 @@ public open class Base <: Hashable & Equatable<Base> {
         return None
     }
 
+    @When[test]
     func ClearAnnotations(): Unit {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) { ClearAnnotationMap() }

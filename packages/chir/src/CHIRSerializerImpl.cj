@@ -510,12 +510,13 @@ class CHIRSerializerImpl {
     private let allExpression: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allCustomTypeDef: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
 
-    private let serializedBlockGroups: HashSet<Int64> = HashSet<Int64>()
-    private let serializedLiteralValues: HashSet<Int64> = HashSet<Int64>()
+    @When[test]
+    private let text = CHIRTextWriter()
 
     private var packageInitFunc: UInt32 = 0u32
     private var packageLiteralInitFunc: UInt32 = 0u32
 
+    @When[test]
     public init() {}
 
     public init(pkg: Package) {
@@ -1573,15 +1574,24 @@ class CHIRSerializerImpl {
         }
     }
 
+    @When[test]
     public func SerializePackage(pkg: Package): String {
-        return serializePackage(pkg, None)
+        return text.SerializePackage(pkg, None)
     }
 
+    @When[test]
     public func SerializePackage(pkg: Package, context: CHIRContext): String {
-        return serializePackage(pkg, context)
+        return text.SerializePackage(pkg, context)
     }
+}
 
-    private func serializePackage(pkg: Package, context: Option<CHIRContext>): String {
+// The text representation is used by CHIR round-trip tests.
+@When[test]
+private class CHIRTextWriter {
+    private let serializedBlockGroups: HashSet<Int64> = HashSet<Int64>()
+    private let serializedLiteralValues: HashSet<Int64> = HashSet<Int64>()
+
+    func SerializePackage(pkg: Package, context: Option<CHIRContext>): String {
         let lines = ArrayList<String>()
         lines.add(CHIR_TEXT_HEADER_V2)
         appendPackage(lines, pkg)

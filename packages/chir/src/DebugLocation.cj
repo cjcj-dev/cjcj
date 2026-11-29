@@ -104,6 +104,7 @@ public struct DebugLocation <: Equatable<DebugLocation> {
     }
 
     // The stored scope exposes only indexed reads to other package consumers.
+    @When[test]
     func GetStoredScope(): Option<DebugScope> {
         return scopeInfo
     }

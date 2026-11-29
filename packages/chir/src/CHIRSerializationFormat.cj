@@ -1,18 +1,26 @@
 package cjcj::chir
 
+@When[test]
 import cjcj::basic.Linkage as BasicLinkage
+@When[test]
 import std.collection.*
+@When[test]
 import std.convert.*
 
+@When[test]
 let CHIR_TEXT_HEADER_V2: String = "CHIR-TEXT\t4-CR01"
+@When[test]
 let CHIR_FIELD_SEPARATOR: String = "|"
+@When[test]
 let CHIR_LIST_SEPARATOR: String = ","
 
+@When[test]
 func CHIRWireEncodeField(value: String): String {
     return value.replace("\\", "\\\\").replace("|", "\\p").replace("\n", "\\n").replace("\r", "\\r")
         .replace(",", "\\c").replace("\t", "\\t")
 }
 
+@When[test]
 func CHIRWireDecodeField(value: String): String {
     var builder = StringBuilder()
     let bytes = value.toArray()
@@ -42,6 +50,7 @@ func CHIRWireDecodeField(value: String): String {
     return builder.toString()
 }
 
+@When[test]
 func CHIRWireJoinFields(fields: ArrayList<String>): String {
     let encoded = ArrayList<String>()
     for (field in fields) {
@@ -50,10 +59,12 @@ func CHIRWireJoinFields(fields: ArrayList<String>): String {
     return JoinStrings(encoded, CHIR_FIELD_SEPARATOR)
 }
 
+@When[test]
 func CHIRWireSplitFields(line: String): ArrayList<String> {
     return CHIRWireSplit(line, b'|')
 }
 
+@When[test]
 func CHIRWireJoinList(values: ArrayList<String>): String {
     let encoded = ArrayList<String>()
     for (value in values) {
@@ -62,6 +73,7 @@ func CHIRWireJoinList(values: ArrayList<String>): String {
     return JoinStrings(encoded, CHIR_LIST_SEPARATOR)
 }
 
+@When[test]
 func CHIRWireSplitList(value: String): ArrayList<String> {
     if (value.isEmpty()) {
         return ArrayList<String>()
@@ -69,6 +81,7 @@ func CHIRWireSplitList(value: String): ArrayList<String> {
     return CHIRWireSplit(value, b',')
 }
 
+@When[test]
 func CHIRWireSplit(value: String, separator: UInt8): ArrayList<String> {
     let out = ArrayList<String>()
     var builder = StringBuilder()
@@ -98,14 +111,17 @@ func CHIRWireSplit(value: String, separator: UInt8): ArrayList<String> {
     return out
 }
 
+@When[test]
 func CHIRBoolToWire(value: Bool): String {
     return if (value) { "1" } else { "0" }
 }
 
+@When[test]
 func CHIRWireToBool(value: String): Bool {
     return value == "1" || value == "true"
 }
 
+@When[test]
 func CHIRSafeI64(value: String): Int64 {
     if (value.isEmpty()) {
         return 0
@@ -113,6 +129,7 @@ func CHIRSafeI64(value: String): Int64 {
     return Int64.parse(value)
 }
 
+@When[test]
 func CHIRSafeU64(value: String): UInt64 {
     if (value.isEmpty()) {
         return 0u64
@@ -120,6 +137,7 @@ func CHIRSafeU64(value: String): UInt64 {
     return UInt64.parse(value)
 }
 
+@When[test]
 func CHIRSafeU64(value: String, defaultValue: UInt64): UInt64 {
     if (value.isEmpty()) {
         return defaultValue
@@ -127,6 +145,7 @@ func CHIRSafeU64(value: String, defaultValue: UInt64): UInt64 {
     return UInt64.parse(value)
 }
 
+@When[test]
 func CHIRSafeU32(value: String): UInt32 {
     if (value.isEmpty()) {
         return 0u32
@@ -134,20 +153,24 @@ func CHIRSafeU32(value: String): UInt32 {
     return UInt32.parse(value)
 }
 
+@When[test]
 func CHIRLineFields(tag: String): ArrayList<String> {
     let fields = ArrayList<String>()
     fields.add(tag)
     return fields
 }
 
+@When[test]
 func CHIRValueId(value: Value): String {
     return value.nodeId.toString()
 }
 
+@When[test]
 func CHIRBaseId(base: Base): String {
     return base.nodeId.toString()
 }
 
+@When[test]
 func CHIRSerializeDebugLocation(loc: DebugLocation): String {
     let fields = ArrayList<String>()
     let beginPos = loc.GetBeginPos()
@@ -166,6 +189,7 @@ func CHIRSerializeDebugLocation(loc: DebugLocation): String {
     return CHIRWireJoinFields(fields)
 }
 
+@When[test]
 func CHIRParseDebugLocation(value: String): DebugLocation {
     let fields = CHIRWireSplitFields(value)
     if (fields.size < 7) {
@@ -180,6 +204,7 @@ func CHIRParseDebugLocation(value: String): DebugLocation {
     return DebugLocation(fields[0], CHIRSafeU32(fields[1]), beginPos, endPos, scopeInfo: scopeInfo)
 }
 
+@When[test]
 func CHIRSerializeAttributes(base: Base): String {
     let parts = ArrayList<String>()
     for (attr in CHIRKnownAttributes()) {
@@ -190,6 +215,7 @@ func CHIRSerializeAttributes(base: Base): String {
     return CHIRWireJoinList(parts)
 }
 
+@When[test]
 func CHIRApplyBaseInfo(base: Base, locText: String, attrText: String, annotationText!: String = ""): Unit {
     if (!locText.isEmpty()) {
         base.SetDebugLocation(CHIRParseDebugLocation(locText))
@@ -203,6 +229,7 @@ func CHIRApplyBaseInfo(base: Base, locText: String, attrText: String, annotation
     }
 }
 
+@When[test]
 func CHIRSerializeAttributeInfo(info: AttributeInfo): String {
     let parts = ArrayList<String>()
     for (attr in CHIRKnownAttributes()) {
@@ -213,6 +240,7 @@ func CHIRSerializeAttributeInfo(info: AttributeInfo): String {
     return CHIRWireJoinList(parts)
 }
 
+@When[test]
 func CHIRApplyAttributeInfo(info: AttributeInfo, value: String): Unit {
     info.Clear()
     for (attrIndex in CHIRWireSplitList(value)) {
@@ -223,10 +251,12 @@ func CHIRApplyAttributeInfo(info: AttributeInfo, value: String): Unit {
     }
 }
 
+@When[test]
 func CHIRSerializeBaseAnnotations(base: Base): String {
     return base.AnnotationsToString()
 }
 
+@When[test]
 func CHIRApplyBaseAnnotations(base: Base, value: String): Unit {
     if (value.isEmpty()) {
         return
@@ -271,6 +301,7 @@ func CHIRApplyBaseAnnotations(base: Base, value: String): Unit {
     }
 }
 
+@When[test]
 func CHIRKnownAttributes(): ArrayList<Attribute> {
     let attrs = ArrayList<Attribute>()
     attrs.add(Attribute.STATIC)
@@ -326,6 +357,7 @@ func CHIRKnownAttributes(): ArrayList<Attribute> {
     return attrs
 }
 
+@When[test]
 func CHIRAttributeFromIndex(index: Int64): Attribute {
     return match (index) {
         case 0 => Attribute.STATIC
@@ -411,6 +443,7 @@ func CHIRFuncKindFromIndex(index: Int64): FuncKind {
     }
 }
 
+@When[test]
 func CHIRExprKindFromIndex(index: Int64): ExprKind {
     return match (index) {
         case 1 => ExprKind.GOTO
@@ -517,6 +550,7 @@ func CHIRSourceExprFromIndex(index: Int64): SourceExpr {
     }
 }
 
+@When[test]
 func CHIRSerializeAnnoInfo(info: AnnoInfo): String {
     let fields = ArrayList<String>()
     fields.add(info.GetAnnoFactoryFuncMangledName())
@@ -532,6 +566,7 @@ func CHIRSerializeAnnoInfo(info: AnnoInfo): String {
     return CHIRWireJoinFields(fields)
 }
 
+@When[test]
 func CHIRApplyAnnoInfo(info: AnnoInfo, value: String): Unit {
     info.Clear()
     if (value.isEmpty()) {
@@ -558,16 +593,19 @@ func CHIRApplyAnnoInfo(info: AnnoInfo, value: String): Unit {
     }
 }
 
+@When[test]
 func CHIRSerializeType(ty: Type): String {
     return CHIRSerializeType(ty, HashSet<Int64>())
 }
 
+@When[test]
 private func CHIRSerializeType(ty: Type, visiting: HashSet<Int64>): String {
     let body = CHIRSerializeTypeBody(ty, visiting)
     if (!ty.IsModal()) { return body }
     return CHIRWireJoinFields(ArrayList<String>(["modal", ty.modal.HashIndex().toString(), body]))
 }
 
+@When[test]
 private func CHIRSerializeTypeBody(ty: Type, visiting: HashSet<Int64>): String {
     if (ty.IsTuple()) {
         if (let Some(tupleTy) <- (ty as TupleType)) {
@@ -670,6 +708,7 @@ private func CHIRSerializeTypeBody(ty: Type, visiting: HashSet<Int64>): String {
     return CHIRWireJoinFields(fields)
 }
 
+@When[test]
 func CHIRParseType(value: String, builder: CHIRBuilder, customDefs: HashMap<String, CustomTypeDef>): Type {
     if (value.isEmpty()) {
         return builder.context.GetInvalidTy()
@@ -690,6 +729,7 @@ func CHIRParseType(value: String, builder: CHIRBuilder, customDefs: HashMap<Stri
     return CHIRParseTypeBody(value, builder, customDefs, ModalInfo())
 }
 
+@When[test]
 private func CHIRParseTypeBody(value: String, builder: CHIRBuilder, customDefs: HashMap<String, CustomTypeDef>,
     modal: ModalInfo): Type {
     let fields = CHIRWireSplitFields(value)
@@ -719,6 +759,7 @@ private func CHIRParseTypeBody(value: String, builder: CHIRBuilder, customDefs: 
     return builder.context.WithModal(ty, modal)
 }
 
+@When[test]
 func CHIRParseFuncType(fields: ArrayList<String>, builder: CHIRBuilder,
     customDefs: HashMap<String, CustomTypeDef>): FuncType {
     let returnTy = CHIRParseType(CHIRFieldAt(fields, 3), builder, customDefs)
@@ -727,6 +768,7 @@ func CHIRParseFuncType(fields: ArrayList<String>, builder: CHIRBuilder,
         isCFunc: CHIRWireToBool(CHIRFieldAt(fields, 1)))
 }
 
+@When[test]
 func CHIRParseGenericType(fields: ArrayList<String>, builder: CHIRBuilder,
     customDefs: HashMap<String, CustomTypeDef>, modal: ModalInfo): GenericType {
     let genericTy = builder.context.GetGenericTy(CHIRFieldAt(fields, 1), CHIRFieldAt(fields, 2), modal: modal)
@@ -737,6 +779,7 @@ func CHIRParseGenericType(fields: ArrayList<String>, builder: CHIRBuilder,
     return genericTy
 }
 
+@When[test]
 func CHIRParseCustomType(fields: ArrayList<String>, builder: CHIRBuilder,
     customDefs: HashMap<String, CustomTypeDef>): Type {
     let kind = CHIRFieldAt(fields, 0)
@@ -765,6 +808,7 @@ func CHIRParseCustomType(fields: ArrayList<String>, builder: CHIRBuilder,
     return builder.context.GetInvalidTy()
 }
 
+@When[test]
 func CHIRParseTypeList(value: String, builder: CHIRBuilder, customDefs: HashMap<String, CustomTypeDef>): ArrayList<Type> {
     let out = ArrayList<Type>()
     for (item in CHIRWireSplitList(value)) {
@@ -775,6 +819,7 @@ func CHIRParseTypeList(value: String, builder: CHIRBuilder, customDefs: HashMap<
     return out
 }
 
+@When[test]
 func CHIRSerializeTypeList(values: ArrayList<Type>): String {
     let out = ArrayList<String>()
     for (value in values) {
@@ -783,6 +828,7 @@ func CHIRSerializeTypeList(values: ArrayList<Type>): String {
     return CHIRWireJoinList(out)
 }
 
+@When[test]
 func CHIRSerializeGenericTypeList(values: ArrayList<GenericType>): String {
     let out = ArrayList<String>()
     for (value in values) {
@@ -791,6 +837,7 @@ func CHIRSerializeGenericTypeList(values: ArrayList<GenericType>): String {
     return CHIRWireJoinList(out)
 }
 
+@When[test]
 func CHIRParseGenericTypeList(value: String, builder: CHIRBuilder,
     customDefs: HashMap<String, CustomTypeDef>): ArrayList<GenericType> {
     let out = ArrayList<GenericType>()
@@ -802,6 +849,7 @@ func CHIRParseGenericTypeList(value: String, builder: CHIRBuilder,
     return out
 }
 
+@When[test]
 func CHIRSerializeUInt64List(values: ArrayList<UInt64>): String {
     let out = ArrayList<String>()
     for (value in values) {
@@ -810,6 +858,7 @@ func CHIRSerializeUInt64List(values: ArrayList<UInt64>): String {
     return CHIRWireJoinList(out)
 }
 
+@When[test]
 func CHIRParseUInt64List(value: String): ArrayList<UInt64> {
     let out = ArrayList<UInt64>()
     for (item in CHIRWireSplitList(value)) {
@@ -820,6 +869,7 @@ func CHIRParseUInt64List(value: String): ArrayList<UInt64> {
     return out
 }
 
+@When[test]
 func CHIRBuiltinTypeFromIndex(index: Int64, builder: CHIRBuilder): Type {
     return match (index) {
         case 1 => builder.context.GetInt8Ty()
@@ -845,6 +895,7 @@ func CHIRBuiltinTypeFromIndex(index: Int64, builder: CHIRBuilder): Type {
     }
 }
 
+@When[test]
 func CHIRParseLegacyType(text: String, builder: CHIRBuilder): Type {
     return match (text) {
         case "Invalid" => builder.context.GetInvalidTy()
@@ -871,10 +922,12 @@ func CHIRParseLegacyType(text: String, builder: CHIRBuilder): Type {
     }
 }
 
+@When[test]
 func CHIRCustomDefKey(kind: String, packageName: String, identifier: String): String {
     return kind + ":" + packageName + ":" + identifier
 }
 
+@When[test]
 func CHIRCustomTypeKindName(def: CustomTypeDef): String {
     if ((def as StructDef).isSome()) {
         return "struct"
@@ -888,6 +941,7 @@ func CHIRCustomTypeKindName(def: CustomTypeDef): String {
     return "extend"
 }
 
+@When[test]
 func CHIRCreateDetachedCustomDef(kind: String, packageName: String, identifier: String, builder: CHIRBuilder,
     customDefs: HashMap<String, CustomTypeDef>): CustomTypeDef {
     let def = if (kind == "struct") {
@@ -904,6 +958,7 @@ func CHIRCreateDetachedCustomDef(kind: String, packageName: String, identifier: 
 }
 
 
+@When[test]
 func CHIRIntrinsicKindFromName(name: String): IntrinsicKind {
     return match (name) {
         case "NOT_INTRINSIC" => IntrinsicKind.NOT_INTRINSIC
@@ -1278,6 +1333,7 @@ func CHIRIntrinsicKindFromName(name: String): IntrinsicKind {
     }
 }
 
+@When[test]
 func CHIRFieldAt(fields: ArrayList<String>, index: Int64): String {
     if (index < fields.size) {
         return fields[index]
