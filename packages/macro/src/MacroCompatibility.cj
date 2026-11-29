@@ -88,16 +88,6 @@ extend DiagnosticEngine {
         let builder = DiagnoseRefactor(DiagKindRefactor.parse_diag_error, pos, arguments: [message])
         builder.Emit()
     }
-
-    public func Diagnose(range: Range, message: String): Unit {
-        let builder = DiagnoseRefactor(DiagKindRefactor.parse_diag_error, range, arguments: [message])
-        builder.Emit()
-    }
-
-    public func Warn(range: Range, message: String): Unit {
-        let builder = DiagnoseRefactor(DiagKindRefactor.parse_diag_warning, range, arguments: [message])
-        builder.Emit()
-    }
 }
 
 public func TokenKindText(kind: TokenKind): String {

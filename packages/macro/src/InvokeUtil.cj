@@ -64,17 +64,9 @@ foreign {
     func GetLastError(): UInt32
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 private func FD_ZERO(set: CPointer<FdSet>): Unit {
-    var idx: Int64 = 0
-    unsafe {
-        var value = set.read()
-        while (idx < 16) {
-            value.bits[idx] = UIntNative(0)
-            idx++
-        }
-        set.write(value)
-    }
+    unsafe { set.write(FdSet()) }
 }
 
 @When[os == "Linux"]
@@ -95,19 +87,6 @@ private func FD_ISSET(fd: Int32, set: CPointer<FdSet>): Bool {
         let word = Int64(fd) / 64
         let bit = UIntNative(Int64(fd) % 64)
         return (value.bits[word] & (UIntNative(1) << bit)) != UIntNative(0)
-    }
-}
-
-@When[os == "macOS" || os == "iOS"]
-private func FD_ZERO(set: CPointer<FdSet>): Unit {
-    var idx: Int64 = 0
-    unsafe {
-        var value = set.read()
-        while (idx < 32) {
-            value.bits[idx] = 0u32
-            idx++
-        }
-        set.write(value)
     }
 }
 
