@@ -32,9 +32,10 @@ private class TyVarTable<V> {
         return None
     }
 
-    public func Append(tyVar: GenericsTy, value: V): Unit {
+    public func Append(entry: (GenericsTy, V)): Unit {
         let index = entries.size
-        entries.add((tyVar, value))
+        entries.add(entry)
+        let tyVar = entry[0]
         if (let Some(decl) <- tyVar.decl) {
             if (!byDecl.contains(decl.objectId)) { byDecl[decl.objectId] = index }
         } else if (let Some(indices) <- withoutDecl.get(tyVar.name)) {
@@ -48,7 +49,7 @@ private class TyVarTable<V> {
 
     public func Add(tyVar: GenericsTy, value: V): Bool {
         if (FindIndex(tyVar).isSome()) { return false }
-        Append(tyVar, value)
+        Append((tyVar, value))
         return true
     }
 
@@ -56,7 +57,7 @@ private class TyVarTable<V> {
         if (let Some(index) <- FindIndex(tyVar)) {
             entries[index] = (entries[index][0], value)
         } else {
-            Append(tyVar, value)
+            Append((tyVar, value))
         }
     }
 
@@ -182,7 +183,7 @@ public class TyVarConstraintGraph {
         usedTyVars.Clear()
         hasNext = true
         let allowed = TyVarTable<Unit>()
-        for (tyVar in mayUsedTyVars) { allowed.Append(tyVar, ()) }
+        for (tyVar in mayUsedTyVars) { allowed.Append((tyVar, ())) }
         for (constraint in m.entries) {
             if (allowed.Get(constraint.tyVar).isNone()) { continue }
             usedTyVars.Add(constraint.tyVar, ())
@@ -200,7 +201,7 @@ public class TyVarConstraintGraph {
         let solvedConstraints = Constraint()
         if (!hasNext) { return solvedConstraints }
         let constraints = TyVarTable<ConstraintEntry>()
-        for (entry in m.entries) { constraints.Append(entry.tyVar, entry) }
+        for (entry in m.entries) { constraints.Append((entry.tyVar, entry)) }
         let appended = TyVarTable<Unit>()
         for ((tyVar, entry) in indegree.entries) {
             if (entry.degree == 0 && solvedTyVars.Add(tyVar, ())) {
