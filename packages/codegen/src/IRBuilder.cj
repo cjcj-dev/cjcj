@@ -479,8 +479,7 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
     }
     irBuilder.GetCGContext().SetBasePtr(fieldAddr, arrPtr)
     if (irBuilder.IsStaticHeapClassOrRawArrayType(arrTy) &&
-        !irBuilder.IsPlainLocalReferenceAddress(arrPtr) &&
-        !irBuilder.IsLocalAllocationOrigin(arrPtr) &&
+        irBuilder.IsProvenManagedHeapBase(arrPtr) &&
         (irBuilder.GetPointerAddressSpace(fieldAddr) ?? 0u32) == 1u32) {
         irBuilder.GetCGContext().MarkProvenHeapSlot(fieldAddr)
     }
@@ -493,7 +492,7 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
 }
 
 private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen: LLVMValueRef,
-    value: LLVMValueRef, arrayType: LLVMTypeRef, writeKind: ModalWriteKind): Unit {
+    value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: RawArrayType, writeKind: ModalWriteKind): Unit {
     let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.start"),
         GenNameForBB("arr.init.body"), GenNameForBB("arr.init.end")]))
     CJC_ASSERT(blocks.size >= 3)
@@ -525,8 +524,8 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
         case ModalWriteKind.ORDINARY => true
         case _ => false
     }
-    if (isOrdinaryWrite && !irBuilder.IsPlainLocalReferenceAddress(arrPtr) &&
-        !irBuilder.IsLocalAllocationOrigin(arrPtr) &&
+    if (isOrdinaryWrite && irBuilder.IsStaticHeapClassOrRawArrayType(arrTy) &&
+        irBuilder.IsProvenManagedHeapBase(arrPtr) &&
         (irBuilder.GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
         irBuilder.GetCGContext().MarkProvenHeapSlot(elemPtr)
     }
@@ -1632,25 +1631,105 @@ public class IRBuilder2 <: Resource {
         return Some(unsafe { LLVMGetPointerAddressSpace(valueType) })
     }
 
-    internal func IsLocalAllocationOrigin(value: LLVMValueRef): Bool {
-        var cur = value
-        var depth: Int64 = 0
-        while (!cur.isNull() && depth < 16) {
-            let calleeName = DirectCalleeName(cur)
-            if (!calleeName.isEmpty()) {
-                return calleeName.startsWith("llvm.cj.malloc.local.") ||
-                    calleeName == "llvm.cj.alloca.local.generic"
+    private func DirectCallOrInvokeCalleeName(value: LLVMValueRef): String {
+        if (value.isNull()) {
+            return ""
+        }
+        if (unsafe { LLVMIsACallInst(value) }.isNull() && unsafe { LLVMIsAInvokeInst(value) }.isNull()) {
+            return ""
+        }
+        let callee = unsafe { LLVMGetCalledValue(value) }
+        if (callee.isNull()) {
+            return ""
+        }
+        return LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
+    }
+
+    private func IsHeaderlessThisParam(value: LLVMValueRef): Bool {
+        if (value.isNull() || unsafe { LLVMIsAArgument(value) }.isNull()) {
+            return false
+        }
+        var rawFunction = LLVMNullValue()
+        if (let Some(currentFunction) <- cgFunction) {
+            rawFunction = currentFunction.GetRawFunction()
+        } else {
+            let curBlock = GetInsertBlock()
+            if (!curBlock.isNull()) {
+                rawFunction = unsafe { LLVMGetBasicBlockParent(curBlock) }
             }
-            if (!unsafe { LLVMIsABitCastInst(cur) }.isNull() ||
-                !unsafe { LLVMIsAGetElementPtrInst(cur) }.isNull() ||
-                !unsafe { LLVMIsAAddrSpaceCastInst(cur) }.isNull()) {
-                cur = unsafe { LLVMGetOperand(cur, 0u32) }
-                depth++
-            } else {
-                return false
+        }
+        if (!rawFunction.isNull() &&
+            (HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR) ||
+                HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP))) {
+            let firstParam = unsafe { LLVMGetParam(rawFunction, 0u32) }
+            if (!firstParam.isNull() && firstParam.toUIntNative() == value.toUIntNative()) {
+                return true
             }
         }
         return false
+    }
+
+    // Positive, fail-closed proof that `value` addresses a GC-managed heap object
+    // (ZGC zBarrierSetC2.cpp:342,362; LLVM CJBarrierLowering.cpp:877,920).
+    // Any unknown, opaque, constant/global, local-region, alloca, addrspacecast, or mixed phi/select fails closed.
+    internal func IsProvenManagedHeapBase(value: LLVMValueRef): Bool {
+        let active = HashSet<UIntNative>()
+        let memo = HashMap<UIntNative, Bool>()
+        return IsProvenManagedHeapBaseRec(value, active, memo)
+    }
+
+    private func IsProvenManagedHeapBaseRec(value: LLVMValueRef, active: HashSet<UIntNative>,
+        memo: HashMap<UIntNative, Bool>): Bool {
+        if (value.isNull() || (GetPointerAddressSpace(value) ?? 0u32) != 1u32) {
+            return false
+        }
+        let key = value.toUIntNative()
+        if (let Some(cached) <- memo.get(key)) {
+            return cached
+        }
+        if (active.size >= 32 || memo.size >= 64 || !active.add(key)) {
+            return false
+        }
+        var proven = false
+        if (!unsafe { LLVMIsAConstant(value) }.isNull() ||
+            !unsafe { LLVMIsAAllocaInst(value) }.isNull() ||
+            !unsafe { LLVMIsAAddrSpaceCastInst(value) }.isNull() ||
+            (!unsafe { LLVMIsAInstruction(value) }.isNull() &&
+                unsafe { LLVMGetInstructionOpcode(value) } == 40)) {
+            proven = false
+        } else if (!unsafe { LLVMIsAArgument(value) }.isNull()) {
+            proven = !IsHeaderlessThisParam(value)
+        } else if (!unsafe { LLVMIsACallInst(value) }.isNull() || !unsafe { LLVMIsAInvokeInst(value) }.isNull()) {
+            let calleeName = DirectCallOrInvokeCalleeName(value)
+            proven = calleeName == MALLOC_OBJECT_INTRINSIC_NAME ||
+                calleeName == MALLOC_ARRAY_INTRINSIC_NAME ||
+                calleeName == MALLOC_ARRAY_GENERIC_INTRINSIC_NAME ||
+                calleeName == "llvm.cj.gcread.ref" ||
+                calleeName == GCREAD_STATIC_REF_INTRINSIC_NAME ||
+                calleeName == GCREAD_WEAK_REF_INTRINSIC_NAME
+        } else if (!unsafe { LLVMIsABitCastInst(value) }.isNull()) {
+            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo)
+        } else if (!unsafe { LLVMIsASelectInst(value) }.isNull()) {
+            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 1u32) }, active, memo) &&
+                IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 2u32) }, active, memo)
+        } else if (!unsafe { LLVMIsAPHINode(value) }.isNull()) {
+            let count = unsafe { LLVMCountIncoming(value) }
+            if (count > 0u32) {
+                var allProven = true
+                var idx: UInt32 = 0u32
+                while (idx < count) {
+                    if (!IsProvenManagedHeapBaseRec(unsafe { LLVMGetIncomingValue(value, idx) }, active, memo)) {
+                        allProven = false
+                        break
+                    }
+                    idx++
+                }
+                proven = allProven
+            }
+        }
+        active.remove(key)
+        memo[key] = proven
+        return proven
     }
 
     internal func IsStaticHeapClassOrRawArrayType(chirTy: Type): Bool {
@@ -4122,7 +4201,7 @@ public class IRBuilder2 <: Resource {
         CheckNoWriteBarrierRec()
         let call = CreateIntrinsicCallNoInvoke(name, ArrayList<LLVMTypeRef>(), args)
         if (isOrdinary && !call.isNull() && GetCGContext().IsProvenHeapSlot(fieldPtr) &&
-            !IsPlainLocalReferenceAddress(fieldPtr) && !IsLocalAllocationOrigin(baseObj)) {
+            (GetPointerAddressSpace(fieldPtr) ?? 0u32) == 1u32 && IsProvenManagedHeapBase(baseObj)) {
             LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
         }
         return call
@@ -4356,7 +4435,7 @@ public class IRBuilder2 <: Resource {
         args.add(CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
         if (!call.isNull() && GetCGContext().IsProvenHeapSlot(place) &&
-            !IsPlainLocalReferenceAddress(place) && !IsLocalAllocationOrigin(baseObject)) {
+            (GetPointerAddressSpace(place) ?? 0u32) == 1u32 && IsProvenManagedHeapBase(baseObject)) {
             LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
         }
         return call
@@ -4683,7 +4762,8 @@ public class IRBuilder2 <: Resource {
             }
         }
         PropagateBasePtr(pointer, result)
-        if (GetCGContext().IsProvenHeapSlot(pointer) && !IsPlainLocalReferenceAddress(result) &&
+        if (GetCGContext().IsProvenHeapSlot(pointer) &&
+            (GetPointerAddressSpace(pointer) ?? 0u32) == 1u32 &&
             (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
             GetCGContext().MarkProvenHeapSlot(result)
         }
@@ -4696,7 +4776,8 @@ public class IRBuilder2 <: Resource {
         var eleType = pointerCGType.GetPointerElementType() ?? throw IllegalArgumentException("expected pointer CGType")
         var basePtr = GetTrackedBasePtr(ret)
         var hasSkippedTypeInfo = basePtr.isSome() && !eleType.IsReference()
-        var provenHeapSlot = GetCGContext().IsProvenHeapSlot(ret)
+        var provenHeapSlot = GetCGContext().IsProvenHeapSlot(ret) &&
+            (GetPointerAddressSpace(ret) ?? 0u32) == 1u32
         let retType = unsafe { LLVMTypeOf(ret) }
         if (basePtr.isNone() && eleType.GetSize().isNone() && !retType.isNull() &&
             unsafe { LLVMGetTypeKind(retType) } == LLVM_POINTER_TYPE_KIND &&
@@ -4708,7 +4789,7 @@ public class IRBuilder2 <: Resource {
                 basePtr = Some(ret)
             }
             let stepEleIsStaticHeap = IsStaticHeapClassOrRawArrayType(eleType.GetOriginal()) &&
-                !IsPlainLocalReferenceAddress(ret) && !IsLocalAllocationOrigin(ret)
+                IsProvenManagedHeapBase(ret)
             var stepSkippedHeader = false
             let offsetForAutoEnv = if (IsAutoEnvType(eleType.GetOriginal())) { 2u64 } else { 0u64 }
             if (chirExpr.isSome() && eleType.GetSize().isNone()) {
@@ -4793,10 +4874,9 @@ public class IRBuilder2 <: Resource {
                 TrackBasePtr(ret, trackedBase)
             }
         }
-        if (provenHeapSlot && !IsPlainLocalReferenceAddress(ret) &&
-            (GetPointerAddressSpace(ret) ?? 0u32) == 1u32) {
+        if (provenHeapSlot && (GetPointerAddressSpace(ret) ?? 0u32) == 1u32) {
             if (let Some(trackedBase) <- GetTrackedManagedBase(ret)) {
-                if (!IsLocalAllocationOrigin(trackedBase)) {
+                if (IsProvenManagedHeapBase(trackedBase)) {
                     GetCGContext().MarkProvenHeapSlot(ret)
                 }
             }
@@ -5143,8 +5223,8 @@ public class IRBuilder2 <: Resource {
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 1u64, 0) })
         indices.add(CastIntegerToInt64(index))
         let elemPtr = CreateInBoundsGEP(arrayLayoutType, typedPayload, indices, name: "arr.idx.get.gep")
-        if (IsStaticHeapClassOrRawArrayType(rawArrayTy) && !IsPlainLocalReferenceAddress(array) &&
-            !IsLocalAllocationOrigin(array) && (GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
+        if (IsStaticHeapClassOrRawArrayType(rawArrayTy) && IsProvenManagedHeapBase(array) &&
+            (GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
             GetCGContext().MarkProvenHeapSlot(elemPtr)
         }
         return elemPtr
@@ -5166,7 +5246,7 @@ public class IRBuilder2 <: Resource {
             elementPtr = CreateBitCast(elementPtr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
             GetCGContext().SetBasePtr(elementPtr, array)
             if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
-                !IsPlainLocalReferenceAddress(array) && !IsLocalAllocationOrigin(array)) {
+                IsProvenManagedHeapBase(array)) {
                 GetCGContext().MarkProvenHeapSlot(elementPtr)
             }
         } else {
@@ -5194,7 +5274,7 @@ public class IRBuilder2 <: Resource {
             fieldAddr = CreateBitCast(fieldAddr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
             GetCGContext().SetBasePtr(fieldAddr, array)
             if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
-                !IsPlainLocalReferenceAddress(array) && !IsLocalAllocationOrigin(array)) {
+                IsProvenManagedHeapBase(array)) {
                 GetCGContext().MarkProvenHeapSlot(fieldAddr)
             }
             let fieldAddrCGType = CGType.GetOrCreate(cgMod,
@@ -5324,7 +5404,7 @@ public class IRBuilder2 <: Resource {
             SetInsertPoint(optBB)
             return
         }
-        InitArrayData(this, arrPtr, arrayLen, elemValue, arrayType, RegionWriteKind(arrTy))
+        InitArrayData(this, arrPtr, arrayLen, elemValue, arrayType, arrTy, RegionWriteKind(arrTy))
         CreateBr(optBB)
         SetInsertPoint(optBB)
     }
@@ -5517,7 +5597,10 @@ public class IRBuilder2 <: Resource {
             }
             GetCGContext().SetBasePtr(result, basePtr)
         }
-        if (GetCGContext().IsProvenHeapSlot(value) && (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
+        if (GetCGContext().IsProvenHeapSlot(value) &&
+            (GetPointerAddressSpace(value) ?? 0u32) == 1u32 &&
+            (GetPointerAddressSpace(result) ?? 0u32) == 1u32 &&
+            unsafe { LLVMIsAAddrSpaceCastInst(result) }.isNull()) {
             GetCGContext().MarkProvenHeapSlot(result)
         }
         return result
@@ -5675,7 +5758,10 @@ public class IRBuilder2 <: Resource {
             }
             GetCGContext().SetBasePtr(result, basePtr)
         }
-        if (GetCGContext().IsProvenHeapSlot(value) && (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
+        if (GetCGContext().IsProvenHeapSlot(value) &&
+            (GetPointerAddressSpace(value) ?? 0u32) == 1u32 &&
+            (GetPointerAddressSpace(result) ?? 0u32) == 1u32 &&
+            unsafe { LLVMIsAAddrSpaceCastInst(result) }.isNull()) {
             GetCGContext().MarkProvenHeapSlot(result)
         }
         return result

@@ -420,6 +420,10 @@ foreign {
     func LLVMIsAFunction(value: LLVMValueRef): LLVMValueRef
     func LLVMIsAArgument(value: LLVMValueRef): LLVMValueRef
     func LLVMIsAInstruction(value: LLVMValueRef): LLVMValueRef
+    func LLVMIsAConstant(value: LLVMValueRef): LLVMValueRef
+    func LLVMIsACallInst(value: LLVMValueRef): LLVMValueRef
+    func LLVMIsAInvokeInst(value: LLVMValueRef): LLVMValueRef
+    func LLVMIsASelectInst(value: LLVMValueRef): LLVMValueRef
     func LLVMIsALoadInst(value: LLVMValueRef): LLVMValueRef
     func LLVMIsAConstantPointerNull(value: LLVMValueRef): LLVMValueRef
     func LLVMIsAGetElementPtrInst(value: LLVMValueRef): LLVMValueRef
