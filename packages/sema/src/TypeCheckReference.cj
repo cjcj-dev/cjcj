@@ -649,9 +649,46 @@ public func TypeCheckReferenceFilterInvalidEnumTargets(
     return true
 }
 
+// Rank bound methods only after generic/type matching has established which
+// signatures are viable. Equal receiver modes never break an overload tie.
+internal func FilterBoundMethodReceivers(tm: TypeManager, ctx: ASTContext, expr: NameReferenceExpr,
+    targets: ArrayList<FuncDecl>): Unit {
+    if (expr.callOrPattern.isSome()) { return }
+    var hasMethod = false
+    for (fd in targets) {
+        if (IsInstanceMember(fd) && !fd.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR)) {
+            hasMethod = true
+            break
+        }
+    }
+    if (!hasMethod) { return }
+    let enclosing = GetCurFuncBody(ctx, expr.scopeName).flatMap({ b => b.funcDecl })
+        .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
+    let base = (expr as MemberAccess).flatMap({ ma => ma.baseExpr })
+    let actual = base.map({ obj => CallSiteMode(tm, obj, enclosing, HashSet<Decl>()) ?? ASTMode.NOT }) ?? enclosing
+    let receiverTy = if (let Some(obj) <- base) { obj.GetTy() }
+        else { GetCurInheritableDecl(ctx, expr.scopeName).flatMap({ d => d.GetTy() }) }
+    let copy = receiverTy.map({ ty => tm.IsModalCopyType(ty) }) ?? false
+    var best = 0
+    let ranks = ArrayList<Int64>()
+    for (fd in targets) {
+        let mode = GetReceiverMode(fd)
+        let rank: Int64 = if (!IsInstanceMember(fd) || fd.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR)) {
+            -1 // No bound receiver to compare.
+        } else if (actual == mode) { 3 } else if (actual.IsSubMode(mode)) { 2 } else if (copy) { 1 } else { 0 }
+        ranks.add(rank)
+        if (rank > best) { best = rank }
+    }
+    var i = targets.size
+    while (i > 0) {
+        i--
+        if (ranks[i] >= 0 && (ranks[i] == 0 || ranks[i] < best)) { targets.remove(at: i) }
+    }
+}
+
 public func TypeCheckReferenceFilterTargetsForFuncReference(
-    diag: BasicDiagnosticEngine,
-    expr: Expr,
+    diag: BasicDiagnosticEngine, tm: TypeManager, ctx: ASTContext,
+    expr: NameReferenceExpr,
     targets: ArrayList<Option<Decl>>,
     importManager: SemaImportManager
 ): Bool {
@@ -678,6 +715,19 @@ public func TypeCheckReferenceFilterTargetsForFuncReference(
             DiagGenericFuncWithoutTypeArg(diag, expr)
             return false
         }
+    }
+    if (!targets.isEmpty() && TypeCheckReferenceAllFuncDecl(targets)) {
+        let methods = ArrayList<FuncDecl>()
+        for (target in targets) { methods.add((target.getOrThrow() as FuncDecl).getOrThrow()) }
+        FilterBoundMethodReceivers(tm, ctx, expr, methods)
+        if (methods.isEmpty()) {
+            Diagnose(diag, expr, BasicDiagKind.sema_no_match_function_declaration_for_ref,
+                args: [BasicDiagArgument(targets[0].getOrThrow().identifier.Val())]).Emit()
+            targets.clear()
+            return false
+        }
+        targets.clear()
+        for (fd in methods) { targets.add(Some<Decl>(fd)) }
     }
     if (targets.size > 1 && TypeCheckReferenceAllFuncDecl(targets)) {
         let candidateDecls = ArrayList<Decl>()
@@ -841,7 +891,7 @@ public func FilterAndCheckTargetsOfRef(
     }
     let hasTargetTy = ctx.HasTargetTy(re) || re.isInFlowExpr
     if (!hasTargetTy && re.isAlone) {
-        return TypeCheckReferenceFilterTargetsForFuncReference(diag, re, targets, importManager)
+        return TypeCheckReferenceFilterTargetsForFuncReference(diag, tm, ctx, re, targets, importManager)
     }
     let hasTarget = hasTargetTy || hasCallOrPattern
     if (targets.isEmpty()) {
@@ -929,7 +979,7 @@ public func FilterAndCheckTargetsOfNameAccess(
         nullableTargets.clear()
         for (candidate in targets) { nullableTargets.add(Some(candidate)) }
         let valid = TypeCheckReferenceFilterTargetsForFuncReference(
-            diag, ma, nullableTargets, importManager.getOrThrow())
+            diag, tm, ctx, ma, nullableTargets, importManager.getOrThrow())
         targets.clear()
         for (candidate in nullableTargets) { targets.add(candidate.getOrThrow()) }
         return valid
@@ -997,7 +1047,7 @@ public func TypeCheckReferenceFilterAndGetTargetsOfObjAccess(
             let nullableAccessibleDecls = ArrayList<Option<Decl>>()
             for (candidate in accessibleDecls) { nullableAccessibleDecls.add(Some(candidate)) }
             if (!TypeCheckReferenceFilterTargetsForFuncReference(
-                diag, ma, nullableAccessibleDecls, importManager.getOrThrow())) {
+                diag, tm, ctx, ma, nullableAccessibleDecls, importManager.getOrThrow())) {
                 return None
             }
             accessibleDecls.clear()

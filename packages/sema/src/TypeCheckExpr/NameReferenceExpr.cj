@@ -443,7 +443,10 @@ extend TypeChecker {
         var resultMapping = TypeSubst()
         var matchedFd: Option<FuncDecl> = None
         var validCandidateTy: Option<Ty> = None
-        for ((fd, fdTy, mapping) in pair.candidates) {
+        let viable = ArrayList<FuncDecl>()
+        let matches = ArrayList<(FuncDecl, Ty, TypeSubst)>()
+        for (candidate in pair.candidates) {
+            let (fd, fdTy, _) = candidate
             if (!impl.typeManager.IsSubtype(fdTy, target)) {
                 if (validCandidateTy.isNone() && Ty.IsTyCorrect(fdTy) &&
                     !(fdTy as FuncTy).getOrThrow().retTy.IsQuest()) {
@@ -451,6 +454,12 @@ extend TypeChecker {
                 }
                 continue
             }
+            viable.add(fd)
+            matches.add(candidate)
+        }
+        FilterBoundMethodReceivers(impl.typeManager, ctx, nre, viable)
+        for ((fd, fdTy, mapping) in matches) {
+            if (!viable.contains(fd)) { continue }
             if (matched != 0u32) {
                 matched++
                 break

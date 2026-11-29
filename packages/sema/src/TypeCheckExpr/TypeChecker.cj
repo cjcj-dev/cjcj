@@ -6802,17 +6802,25 @@ extend TypeChecker {
                 Ordering.EQ
             }
         })
-        if (let Some(target) <- ma.baseExpr.getOrThrow().GetTarget()) {
-            if (target.astKind == ASTKind.GENERIC_PARAM_DECL) {
-                let _ = FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
-                    ctx, ma, functionTargets, importManager: impl.importManager)
-            } else {
-                let _ = TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
-                    ctx, ma, functionTargets, importManager: impl.importManager)
-            }
-        } else {
-            let _ = TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+        let base = ma.baseExpr.getOrThrow()
+        if (base.GetTarget().map({ d => d.astKind == ASTKind.GENERIC_PARAM_DECL }) ?? false) {
+            let _ = FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
                 ctx, ma, functionTargets, importManager: impl.importManager)
+        } else {
+            let selected = TypeCheckReferenceFilterAndGetTargetsOfObjAccess(impl.diag.getOrThrow(), impl.typeManager,
+                ctx, ma, functionTargets, importManager: impl.importManager)
+            // For an inferred bound reference the object lookup already chose the
+            // declaration. Keep its upper bound instead of reverting to lookup order.
+            if (ma.callOrPattern.isNone() && !ctx.HasTargetTy(ma) && !ma.isInFlowExpr) {
+                if (let Some(fd) <- selected) {
+                    ma.targets.clear()
+                    ma.targets.add(fd as FuncDecl)
+                    for ((candidate, bounds) in ma.foundUpperBoundMap) {
+                        if (candidate == fd) { ma.matchedParentTy = Some(bounds[0]); break }
+                    }
+                }
+                return selected
+            }
         }
         if (functionTargets.isEmpty()) {
             return None
