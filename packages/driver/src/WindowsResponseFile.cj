@@ -1,12 +1,18 @@
 package cjcj::driver
 
+@When[os == "Windows" || test]
 import std.collection.ArrayList
+@When[os == "Windows" || test]
 import cjcj::option.TempFileManager
 
+@When[os == "Windows" || test]
 private let WINDOWS_LINKER_RSP_THRESHOLD: Int64 = 32000
+@When[os == "Windows" || test]
 private let WINDOWS_QUOTE: UInt8 = 0x22u8
+@When[os == "Windows" || test]
 private let WINDOWS_BACKSLASH: UInt8 = 0x5cu8
 
+@When[os == "Windows" || test]
 func WindowsLinkerNeedsResponseFile(program: String, commandLength: Int64): Bool {
     // Policy is selected by the host launch path, not by the target triple.
     let normalized = program.replace("\\", "/")
@@ -18,6 +24,7 @@ func WindowsLinkerNeedsResponseFile(program: String, commandLength: Int64): Bool
 // The Windows CRT treats a backslash literally unless it precedes a quote.
 // Double those runs and escape literal quotes; also double the trailing run
 // before the closing quote. Use the same encoding in argv and in the rsp.
+@When[os == "Windows" || test]
 private func AppendWindowsQuotedArgument(out: ArrayList<UInt8>, argument: String): Unit {
     out.add(WINDOWS_QUOTE)
     var backslashes: Int64 = 0
@@ -35,6 +42,7 @@ private func AppendWindowsQuotedArgument(out: ArrayList<UInt8>, argument: String
     out.add(WINDOWS_QUOTE)
 }
 
+@When[os == "Windows" || test]
 func BuildWindowsCommandLine(arguments: Array<String>): String {
     let bytes = ArrayList<UInt8>()
     for (i in 0..arguments.size) {
@@ -44,6 +52,7 @@ func BuildWindowsCommandLine(arguments: Array<String>): String {
     return String.fromUtf8(bytes.toArray())
 }
 
+@When[os == "Windows" || test]
 func SerializeWindowsResponseFile(arguments: Array<String>): String {
     if (arguments.size < 2) { return "" }
     let bytes = ArrayList<UInt8>()
@@ -55,6 +64,7 @@ func SerializeWindowsResponseFile(arguments: Array<String>): String {
     return String.fromUtf8(bytes.toArray())
 }
 
+@When[os == "Windows" || test]
 func PrepareWindowsToolCommandLine(arguments: Array<String>): String {
     let direct = BuildWindowsCommandLine(arguments)
     if (!arguments.isEmpty() && WindowsLinkerNeedsResponseFile(arguments[0], direct.size)) {
