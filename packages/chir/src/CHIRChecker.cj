@@ -838,7 +838,10 @@ public class CHIRChecker {
         let seen = HashMap<Int64, Int64>()
         pending.add((entry, 0))
         while (!pending.isEmpty()) {
-            let (block, incoming) = pending.remove(at: pending.size - 1)
+            // Read the tuple before remove clears its slot when inlined by the host SDK at -O2.
+            let lastIdx = pending.size - 1
+            let (block, incoming) = pending[lastIdx]
+            pending.remove(at: lastIdx)
             if (let Some(first) <- seen.get(block.nodeId)) {
                 if (first != incoming) {
                     ErrorInFunc(fn, "inconsistent region depth at block " + block.GetIdentifier())

@@ -1044,7 +1044,10 @@ private func EndRegionAtNewExit(builder: CHIRBuilder, dest: Block, body: BlockGr
     let seen = HashSet<Int64>()
     pending.add((entry, 0))
     while (!pending.isEmpty()) {
-        let (block, incoming) = pending.remove(at: pending.size - 1)
+        // Read the tuple before remove clears its slot when inlined by the host SDK at -O2.
+        let lastIdx = pending.size - 1
+        let (block, incoming) = pending[lastIdx]
+        pending.remove(at: lastIdx)
         if (seen.contains(block.nodeId) || !refEq(block.GetParentBlockGroup().getOrThrow(), body)) { continue }
         seen.add(block.nodeId)
         var depth = incoming
