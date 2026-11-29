@@ -54,17 +54,9 @@ foreign {
         exceptFds: CPointer<JobserverFdSet>, timeout: CPointer<JobserverTimeval>): Int32
 }
 
-@When[os == "Linux"]
+@When[os == "Linux" || os == "macOS" || os == "iOS"]
 private func JobserverFdZero(set: CPointer<JobserverFdSet>): Unit {
-    unsafe {
-        var value = set.read()
-        var index: Int64 = 0
-        while (index < 16) {
-            value.bits[index] = UIntNative(0)
-            index++
-        }
-        set.write(value)
-    }
+    unsafe { set.write(JobserverFdSet()) }
 }
 
 @When[os == "Linux"]
@@ -80,19 +72,6 @@ private func JobserverFdAdd(fd: Int32, set: CPointer<JobserverFdSet>): Bool {
         set.write(value)
     }
     return true
-}
-
-@When[os == "macOS" || os == "iOS"]
-private func JobserverFdZero(set: CPointer<JobserverFdSet>): Unit {
-    unsafe {
-        var value = set.read()
-        var index: Int64 = 0
-        while (index < 32) {
-            value.bits[index] = 0u32
-            index++
-        }
-        set.write(value)
-    }
 }
 
 @When[os == "macOS" || os == "iOS"]

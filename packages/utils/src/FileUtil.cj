@@ -1,6 +1,5 @@
 package cjcj::utils
 
-import cjcj::basic.Errorln
 import std.collection.*
 import std.fs.Directory as FSDirectory
 import std.fs.File
@@ -611,24 +610,6 @@ private func isAbsolutePathAboveLengthLimit(path: String): Bool {
 @When[os != "Windows"]
 private func isAbsolutePathAboveLengthLimit(path: String): Bool {
     return path.size > FILE_PATH_MAX_LENGTH
-}
-
-extend Option<String> {
-    public operator func |(function: (String) -> String): String {
-        if (let Some(value) <- this) {
-            return function(value)
-        }
-        Errorln("fail to invoke system api")
-        return ""
-    }
-
-    public operator func |(function: (String) -> Option<String>): Option<String> {
-        if (let Some(value) <- this) {
-            return function(value)
-        }
-        Errorln("fail to invoke system api")
-        return None
-    }
 }
 
 public class FileUtil {
