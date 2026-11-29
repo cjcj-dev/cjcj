@@ -509,6 +509,104 @@ public class PerfWave1CodeGenTest {
     }
 
     @TestCase
+    public func indirectNamedCalleeAndSRetHeaderlessThisFailClosed(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let module = NewModule(builder, pkgName: "heap_slot_indirect_sret_test")
+        try (ir = IRBuilder2(module)) {
+            let classDef = builder.CreateClassDef("heap_slot_indirect_sret_test", "HeapNode")
+            let classTy = context.GetClassTy(classDef, ArrayList<Type>())
+            classDef.SetType(classTy)
+            let classRefTy = context.GetRefTy(classTy)
+            classDef.AddInstanceVar(MemberVarInfo("next", classRefTy))
+            let heapArrTy = context.GetRawArrayTy(classRefTy)
+
+            let llvmCtx = module.GetLLVMContext().raw
+            let refLLVM = CGType.GetRefType(module.GetLLVMContext())
+            let i8Ty = unsafe { LLVMInt8TypeInContext(llvmCtx) }
+            let i32Ty = unsafe { LLVMInt32TypeInContext(llvmCtx) }
+            let i64Ty = unsafe { LLVMInt64TypeInContext(llvmCtx) }
+            let i8Ptr0 = unsafe { LLVMPointerType(i8Ty, 0u32) }
+            let voidLLVM = unsafe { LLVMVoidTypeInContext(llvmCtx) }
+            let nullI8Ptr0 = unsafe { LLVMConstNull(i8Ptr0) }
+
+            // 1) Negative: Indirect call & invoke through local SSA function pointers named identically to
+            // heap allocation intrinsics (`llvm.cj.malloc.object` / `llvm.cj.malloc.array`) MUST fail closed.
+            let mallocObjCalleeTy = TwoParamFunction(refLLVM, i8Ptr0, i32Ty)
+            let mallocObjFnPtrTy = unsafe { LLVMPointerType(mallocObjCalleeTy, 0u32) }
+            let mallocArrCalleeTy = ThreeParamFunction(refLLVM, i8Ptr0, i64Ty, i64Ty)
+            let mallocArrFnPtrTy = unsafe { LLVMPointerType(mallocArrCalleeTy, 0u32) }
+
+            let indCallFn = module.GetOrInsertFunction("indirect_named_callee_fail_closed",
+                ThreeParamFunction(voidLLVM, mallocObjFnPtrTy, mallocArrFnPtrTy, refLLVM))
+            SetCangjieGC(indCallFn)
+            module.SetExceptionIntrinsicPersonality(indCallFn)
+            let indEntry = ir.CreateEntryBasicBlock(indCallFn, "entry")
+            let indUnwind = ir.CreateBasicBlockAtEnd(indCallFn, "unwind")
+            let indNormal = ir.CreateBasicBlockAtEnd(indCallFn, "normal")
+            ir.SetInsertPoint(indEntry)
+            let objCalleeParam = unsafe { LLVMGetParam(indCallFn, 0u32) }
+            let arrCalleeParam = unsafe { LLVMGetParam(indCallFn, 1u32) }
+            let indValParam = unsafe { LLVMGetParam(indCallFn, 2u32) }
+            try (objName = unsafe { LibC.mallocCString(MALLOC_OBJECT_INTRINSIC_NAME) }.asResource(),
+                arrName = unsafe { LibC.mallocCString(MALLOC_ARRAY_INTRINSIC_NAME) }.asResource()) {
+                unsafe {
+                    LLVMSetValueName2(objCalleeParam, objName.value, UIntNative(MALLOC_OBJECT_INTRINSIC_NAME.size))
+                    LLVMSetValueName2(arrCalleeParam, arrName.value, UIntNative(MALLOC_ARRAY_INTRINSIC_NAME.size))
+                }
+            }
+            let indObj = ir.CreateCall(objCalleeParam, mallocObjCalleeTy,
+                ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt32(24)]), name: "ind.obj")
+            let indObjField = ir.CreateGEP(CGValue(indObj, CGType.GetOrCreate(module, classRefTy)),
+                ArrayList<UInt64>([0u64]), name: "ind.obj.next")
+            let _ = ir.CallGCReadRef(indObj, indObjField.GetRawValue())
+            let _ = ir.CallGCWrite(indValParam, indObj, indObjField.GetRawValue(), GCWriteStrength.STRONG)
+
+            let indArr = ir.CreateInvoke(arrCalleeParam, mallocArrCalleeTy, indNormal, indUnwind,
+                ArrayList<LLVMValueRef>([nullI8Ptr0, ir.GetInt64(4), ir.GetInt64(8)]), name: "ind.arr")
+            ir.SetInsertPoint(indNormal)
+            let indElemVal = CGValue(indValParam, CGType.GetOrCreate(module, classRefTy))
+            let _ = ir.CallArrayIntrinsicGet(heapArrTy, indArr, ir.GetInt64(0), false)
+            let _ = ir.CallArrayIntrinsicSet(heapArrTy, indArr, ir.GetInt64(0), indElemVal, false)
+            let _ = ir.CreateRetVoid()
+            ir.SetInsertPoint(indUnwind)
+            let indLp = ir.CreateLandingPad(0u32, name: "lp")
+            ir.SetLandingPadCleanup(indLp, true)
+            let _ = ir.CreateResume(indLp)
+
+            // 2) Negative + positive control: Function with `sret` at param 0 + headerless `this` at ABI
+            // receiver index 1 (`hasWithTIWrapper`): param 1 MUST fail closed, while regular ClassType
+            // param 2 MUST still be proven as a managed heap base.
+            let sretFn = module.GetOrInsertFunction("sret_headerless_this_fail_closed",
+                ThreeParamFunction(voidLLVM, i8Ptr0, refLLVM, refLLVM))
+            SetCangjieGC(sretFn)
+            AddSRetAttribute(sretFn, i8Ty)
+            AddFnStringAttr(sretFn, HAS_WITH_TI_WRAPPER_ATTR)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(sretFn, "entry"))
+            let sretThis = unsafe { LLVMGetParam(sretFn, 1u32) }
+            let sretOtherObj = unsafe { LLVMGetParam(sretFn, 2u32) }
+            let sretThisField = ir.CreateGEP(CGValue(sretThis, CGType.GetOrCreate(module, classRefTy)),
+                ArrayList<UInt64>([0u64]), name: "sret.this.next")
+            let _ = ir.CallGCReadRef(sretThis, sretThisField.GetRawValue())
+            let _ = ir.CallGCWrite(sretOtherObj, sretThis, sretThisField.GetRawValue(), GCWriteStrength.STRONG)
+
+            // Positive sibling control on non-receiver param 2 (1 proven read).
+            let sretOtherField = ir.CreateGEP(CGValue(sretOtherObj, CGType.GetOrCreate(module, classRefTy)),
+                ArrayList<UInt64>([0u64]), name: "sret.other.next")
+            let _ = ir.CallGCReadRef(sretOtherObj, sretOtherField.GetRawValue())
+            let _ = ir.CreateRetVoid()
+
+            let irText = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(CountOccurrences(ExtractFunctionIR(irText, "indirect_named_callee_fail_closed"), "!cj.heap.slot"), 0)
+            @Expect(CountOccurrences(ExtractFunctionIR(irText, "sret_headerless_this_fail_closed"), "!cj.heap.slot"), 1)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func coldBranchWeightsAndColdAttrEmittedOnChecks(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

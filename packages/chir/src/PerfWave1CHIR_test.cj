@@ -158,24 +158,52 @@ public class PerfWave1CHIRTest {
         @Expect(refEq(succsAfterAppend[1], excSucc), true)
         @Expect(term.GetDebugLocation() == expectedLoc, true)
 
-        // Replacing another block's terminator with an already-attached terminator must drop blockB's edges too.
+        // Replacing another block's terminator with an already-attached terminator must drop blockB's edges
+        // AND register `term` (not old `placeholder`) in both normal and exception successors' user lists.
         let placeholder = builder.CreateGoTo(fallbackSucc, blockC)
         blockC.AppendTerminator(placeholder)
         @Assert(fallbackSucc.GetPredecessors().size, 1)
         placeholder.ReplaceWith(term)
         @Expect(blockB.GetTerminator().isNone(), true)
         @Expect(fallbackSucc.GetPredecessors().isEmpty(), true)
+        @Expect(fallbackSucc.GetUsers().isEmpty(), true)
         @Expect(refEq(blockC.GetTerminator().getOrThrow(), term), true)
         @Expect(refEq(term.GetParentBlock().getOrThrow(), blockC), true)
         @Assert(normalSucc.GetPredecessors().size, 1)
         @Expect(refEq(normalSucc.GetPredecessors()[0], blockC), true)
+        @Assert(normalSucc.GetUsers().size, 1)
+        @Expect(refEq(normalSucc.GetUsers()[0], term), true)
         @Assert(excSucc.GetPredecessors().size, 1)
         @Expect(refEq(excSucc.GetPredecessors()[0], blockC), true)
+        @Assert(excSucc.GetUsers().size, 1)
+        @Expect(refEq(excSucc.GetUsers()[0], term), true)
         let succsAfterReplace = term.GetSuccessors()
         @Assert(succsAfterReplace.size, 2)
         @Expect(refEq(succsAfterReplace[0], normalSucc), true)
         @Expect(refEq(succsAfterReplace[1], excSucc), true)
         @Expect(term.GetDebugLocation() == expectedLoc, true)
+
+        // Downstream Value.ReplaceWith on both successors must rewrite real `term`'s operands via GetUsers().
+        let newNormalSucc = builder.CreateBlock(body)
+        let newExcSucc = builder.CreateBlock(body)
+        normalSucc.ReplaceWith(newNormalSucc)
+        excSucc.ReplaceWith(newExcSucc)
+        let succsAfterValueReplace = term.GetSuccessors()
+        @Assert(succsAfterValueReplace.size, 2)
+        @Expect(refEq(succsAfterValueReplace[0], newNormalSucc), true)
+        @Expect(refEq(succsAfterValueReplace[1], newExcSucc), true)
+        @Expect(normalSucc.GetPredecessors().isEmpty(), true)
+        @Expect(normalSucc.GetUsers().isEmpty(), true)
+        @Expect(excSucc.GetPredecessors().isEmpty(), true)
+        @Expect(excSucc.GetUsers().isEmpty(), true)
+        @Assert(newNormalSucc.GetPredecessors().size, 1)
+        @Expect(refEq(newNormalSucc.GetPredecessors()[0], blockC), true)
+        @Assert(newNormalSucc.GetUsers().size, 1)
+        @Expect(refEq(newNormalSucc.GetUsers()[0], term), true)
+        @Assert(newExcSucc.GetPredecessors().size, 1)
+        @Expect(refEq(newExcSucc.GetPredecessors()[0], blockC), true)
+        @Assert(newExcSucc.GetUsers().size, 1)
+        @Expect(refEq(newExcSucc.GetUsers()[0], term), true)
     }
 
     @TestCase

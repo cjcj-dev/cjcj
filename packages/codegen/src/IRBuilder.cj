@@ -1639,7 +1639,7 @@ public class IRBuilder2 <: Resource {
             return ""
         }
         let callee = unsafe { LLVMGetCalledValue(value) }
-        if (callee.isNull()) {
+        if (callee.isNull() || unsafe { LLVMIsAFunction(callee) }.isNull()) {
             return ""
         }
         return LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
@@ -1650,20 +1650,46 @@ public class IRBuilder2 <: Resource {
             return false
         }
         var rawFunction = LLVMNullValue()
+        var hasSRet = false
         if (let Some(currentFunction) <- cgFunction) {
             rawFunction = currentFunction.GetRawFunction()
+            if (let Some(fnType) <- currentFunction.GetCGFunctionType()) {
+                hasSRet = fnType.HasSRet()
+            }
         } else {
             let curBlock = GetInsertBlock()
             if (!curBlock.isNull()) {
                 rawFunction = unsafe { LLVMGetBasicBlockParent(curBlock) }
             }
         }
-        if (!rawFunction.isNull() &&
-            (HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR) ||
-                HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP))) {
-            let firstParam = unsafe { LLVMGetParam(rawFunction, 0u32) }
-            if (!firstParam.isNull() && firstParam.toUIntNative() == value.toUIntNative()) {
+        if (rawFunction.isNull()) {
+            return false
+        }
+        let paramCount = unsafe { LLVMCountParams(rawFunction) }
+        if (!hasSRet && paramCount > 0u32 && HasAttributeAtIndex(rawFunction, 1u32, "sret")) {
+            hasSRet = true
+        }
+        if (hasSRet && paramCount > 0u32) {
+            let sretParam = unsafe { LLVMGetParam(rawFunction, 0u32) }
+            if (!sretParam.isNull() && sretParam.toUIntNative() == value.toUIntNative()) {
                 return true
+            }
+        }
+        let hasWithTIWrapper = HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)
+        let hasThisBP = HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP)
+        if (hasWithTIWrapper || hasThisBP) {
+            let receiverIdx: UInt32 = if (hasSRet) { 1u32 } else { 0u32 }
+            if (receiverIdx < paramCount) {
+                let recvParam = unsafe { LLVMGetParam(rawFunction, receiverIdx) }
+                if (!recvParam.isNull() && recvParam.toUIntNative() == value.toUIntNative()) {
+                    return true
+                }
+            }
+            if (hasThisBP && (receiverIdx + 1u32) < paramCount) {
+                let bpParam = unsafe { LLVMGetParam(rawFunction, receiverIdx + 1u32) }
+                if (!bpParam.isNull() && bpParam.toUIntNative() == value.toUIntNative()) {
+                    return true
+                }
             }
         }
         return false

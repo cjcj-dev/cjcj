@@ -557,9 +557,6 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             if (GetNumOfSuccessor() > 0) {
                 for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
             }
-            if (newExpr.GetNumOfSuccessor() > 0) {
-                for (successor in newExpr.GetSuccessors()) { successor.AddPredecessor(parentBlock) }
-            }
             let exprList = parentBlock.GetExpressionsRef()
             var idx: Int64 = 0
             while (idx < exprList.size) {
@@ -571,6 +568,11 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
                     break
                 }
                 idx++
+            }
+            // Register new successor predecessors after installing newExpr into parentBlock
+            // so Block.AddPredecessor reads newExpr from parentBlock.GetTerminator() for users.
+            if (newExpr.GetNumOfSuccessor() > 0) {
+                for (successor in newExpr.GetSuccessors()) { successor.AddPredecessor(parentBlock) }
             }
         }
         if (let Some(oldResult) <- result) {
