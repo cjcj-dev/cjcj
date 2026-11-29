@@ -7049,12 +7049,7 @@ extend TypeChecker {
                 targets.add(target)
             }
             var hasRemovedMacros = !targets.isEmpty()
-            let isCustomAnnotation = if (let Some(callExpr) <- (ma.callOrPattern as CallExpr)) {
-                callExpr.callKind == CallKind.CALL_ANNOTATION
-            } else {
-                false
-            }
-            if (!isCustomAnnotation && targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL &&
+            if (targetOfBaseExpr.astKind == ASTKind.PACKAGE_DECL &&
                 !ma.TestAttr(Attribute.MACRO_INVOKE_BODY)) {
                 var idx: Int64 = 0
                 while (idx < targets.size) {

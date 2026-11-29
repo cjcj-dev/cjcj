@@ -393,18 +393,6 @@ public func GetJavaMirrorWrappingConstructor(mirror: ClassDecl): Option<FuncDecl
 
 public func GetJavaMirrorWrappingConstructor(mirrorLike: ClassLikeDecl): Option<FuncDecl> {
     if (IsImpl(mirrorLike)) {
-        for (superType in mirrorLike.inheritedTypes) {
-            if (superType.TyKind() != TypeKind.TYPE_CLASS) {
-                continue
-            }
-            if (let Some(superTy) <- (superType.GetTy() as ClassLikeTy)) {
-                if (let Some(superDecl) <- superTy.commonDecl) {
-                    if (IsMirror(superDecl) || IsImpl(superDecl)) {
-                        return GetJavaMirrorWrappingConstructor(superDecl)
-                    }
-                }
-            }
-        }
         return None
     }
     if (let Some(mirrorClass) <- (mirrorLike as ClassDecl)) {

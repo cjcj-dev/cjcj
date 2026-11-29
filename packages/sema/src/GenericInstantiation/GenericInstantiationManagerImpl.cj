@@ -421,6 +421,7 @@ class GenericInstantiationManagerImpl {
     }
 
     public func GenericInstantiatePackage(pkg: Package, resetGlobalState!: Bool = true): Unit {
+        let _ = resetGlobalState
         SetOptLevel(ci.globalOptions)
         PartialInstantiation.ResetGlobalMap()
         curPkg = pkg
@@ -835,31 +836,6 @@ class GenericInstantiationManagerImpl {
         }
     }
 
-    private func WalkImportedInstantiations(processFunc: (Decl) -> Unit, skipChecker: (Package) -> Bool): Unit {
-        for (packageDecl in ci.importedPackageDecls) {
-            let srcPkg = packageDecl.srcPackage
-            if (skipChecker(srcPkg)) {
-                continue
-            }
-            for (decl in srcPkg.genericInstantiatedDecls) {
-                if (let Some(genericDecl) <- decl.genericDecl) {
-                    if (IsMacroRelatedPackageName(genericDecl.fullPackageName)) {
-                        continue
-                    }
-                }
-                processFunc(decl)
-            }
-        }
-    }
-
-    private func RestoreInstantiatedDeclTy(): Unit {
-        WalkImportedInstantiations({ decl: Decl =>
-            RestoreInstantiatedDeclTy(decl)
-        }, { pkg: Package =>
-            IsMacroRelatedPackageName(pkg.fullPackageName)
-        })
-    }
-
     private func RestoreInstantiatedDeclTy(decl: Decl): Unit {
         if (Ty.IsInitialTy(decl.GetTy()) || !decl.IsNominalDecl() || decl.astKind == ASTKind.EXTEND_DECL) {
             return
@@ -1010,20 +986,6 @@ class GenericInstantiationManagerImpl {
             removedDecls.clear()
         }
         updateInstantiatedExtendMap(ci.typeManager, currentPkg)
-    }
-
-    private func IsMacroRelatedPackageName(fullPackageName: String): Bool {
-        for (packageDecl in ci.importedPackageDecls) {
-            if (packageDecl.srcPackage.fullPackageName == fullPackageName) {
-                return packageDecl.srcPackage.isMacroPackage
-            }
-        }
-        for (pkg in ci.sourcePackages) {
-            if (pkg.fullPackageName == fullPackageName) {
-                return pkg.isMacroPackage
-            }
-        }
-        return false
     }
 
     public func GetAllGenericToInsDecls(): ArrayList<(Decl, ArrayList<Decl>)> {
@@ -1231,14 +1193,6 @@ class GenericInstantiationManagerImpl {
             }
         }
         return VisitAction.WALK_CHILDREN
-    }
-
-    func PushStructContext(node: Node): Unit {
-        if (let Some(decl) <- (node as Decl)) {
-            if (NeedSwitchContext(decl)) {
-                structContext.add(decl)
-            }
-        }
     }
 
     func CheckVisitedNode(node: Node, checkGeneric!: Bool = false): VisitAction {

@@ -837,13 +837,6 @@ public func PreCheckPackage(ctx: ASTContext, pkg: Package, typeManager!: TypeMan
 // C2e[A]: function overload-conflict detection. C++ src/Sema/PreCheck.cpp:1597-1689 +
 // src/Sema/Diags.cpp:217 DiagOverloadConflict + src/Sema/PreCheck.cpp:69 GetSubstituteMap.
 
-private func preCheckFuncParamTys(fd: FuncDecl): ArrayList<Ty> {
-    if (let Some(funcTy) <- (fd.GetTy() as FuncTy)) {
-        return funcTy.paramTys
-    }
-    return GetParamTys(fd)
-}
-
 // C++ src/Sema/PreCheck.cpp:69 GetSubstituteMap.
 private func preCheckGetSubstituteMap(typeManager: TypeManager, decl1: FuncDecl, decl2: FuncDecl): TypeSubst {
     let substituteMap = typeManager.GenerateGenericMappingFromGeneric(decl1, decl2)
@@ -862,8 +855,8 @@ private func preCheckGetSubstituteMap(typeManager: TypeManager, decl1: FuncDecl,
 
 // C++ src/Sema/PreCheck.cpp:1603-1627 same-signature predicate.
 private func preCheckFuncSameSignature(typeManager: TypeManager, left: FuncDecl, fd: FuncDecl): Bool {
-    let paramTys1 = preCheckFuncParamTys(left)
-    let paramTys2 = preCheckFuncParamTys(fd)
+    let paramTys1 = GetParamTys(left)
+    let paramTys2 = GetParamTys(fd)
     let substituteMap = preCheckGetSubstituteMap(typeManager, left, fd)
     var visibilityMatch = true
     // Private functions in different files are not considered redefinitions.
@@ -999,7 +992,7 @@ private func preCheckFuncRedefinitionForEnum(diag: BasicDiagnosticEngine, funcs:
             }
             continue
         }
-        let paramTys = preCheckFuncParamTys(funcDecl)
+        let paramTys = GetParamTys(funcDecl)
         let arity = UInt64(paramTys.size)
         if (paramNum.contains(arity)) {
             let builder = diag.Diagnose(funcDecl.begin, funcDecl.end,

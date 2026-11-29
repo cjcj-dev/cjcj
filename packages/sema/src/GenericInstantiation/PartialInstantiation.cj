@@ -398,10 +398,6 @@ public class PartialInstantiation {
         }
     }
 
-    private func TargetAddrMapInsert(from: Decl, target: (Decl) -> Unit): Unit {
-        targetAddr2targetAddr.add((from, { cloned: Node => target((cloned as Decl).getOrThrow()) }))
-    }
-
     private func TargetAddrMapInsert(from: Option<FuncDecl>, target: (FuncDecl) -> Unit): Unit {
         if (let Some(value) <- from) {
             targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as FuncDecl).getOrThrow()) }))
@@ -1410,12 +1406,6 @@ public class PartialInstantiation {
             case ASTKind.EXCLAVE_EXPR =>
                 let ex = ExclaveExpr()
                 if (let Some(body) <- (source as ExclaveExpr).getOrThrow().body) { ex.body = InstantiateBlock(body, visitor) }
-                ex
-            case ASTKind.EXCLAVE_EXPR =>
-                let ex = ExclaveExpr()
-                if (let Some(block) <- (source as ExclaveExpr).getOrThrow().body) {
-                    ex.body = InstantiateExpr(block, visitor) as Block
-                }
                 ex
             case ASTKind.THROW_EXPR => InstantiateThrowExpr((source as ThrowExpr).getOrThrow(), visitor)
             case ASTKind.RETURN_EXPR => InstantiateReturnExpr((source as ReturnExpr).getOrThrow(), visitor)
