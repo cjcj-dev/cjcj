@@ -3,50 +3,77 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 
-private class TyVarIndegreeEntry {
-    public var tyVar: GenericsTy
-    public var degree: Int64
+// Preserve first-match order even for a decl-less TyVar. SameTy compares named
+// variables by declaration when both have one, and falls back to name otherwise.
+private class TyVarTable<V> {
+    public let entries = ArrayList<(GenericsTy, V)>()
+    private let byDecl = HashMap<Int64, Int64>()
+    private let withoutDecl = HashMap<String, ArrayList<Int64>>()
 
-    public init(tyVar: GenericsTy, degree: Int64) {
-        this.tyVar = tyVar
-        this.degree = degree
+    private func FindIndex(tyVar: GenericsTy): Option<Int64> {
+        if (let Some(decl) <- tyVar.decl) {
+            let byOwner = byDecl.get(decl.objectId)
+            if (let Some(indices) <- withoutDecl.get(tyVar.name)) {
+                for (index in indices) {
+                    if (index >= (byOwner ?? entries.size)) { break }
+                    if (SameTy(entries[index][0], tyVar)) { return index }
+                }
+            }
+            return byOwner
+        }
+        for (index in 0..entries.size) {
+            if (SameTy(entries[index][0], tyVar)) { return index }
+        }
+        return None
     }
-}
 
-private class TyVarEdgeEntry {
-    public var tyVar: GenericsTy
-    public let outs: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
-
-    public init(tyVar: GenericsTy) {
-        this.tyVar = tyVar
+    public func Get(tyVar: GenericsTy): Option<V> {
+        if (let Some(index) <- FindIndex(tyVar)) { return Some(entries[index][1]) }
+        return None
     }
-}
 
-private class TyVarVisitedEntry {
-    public var tyVar: GenericsTy
-    public var visited: Bool
-
-    public init(tyVar: GenericsTy, visited: Bool) {
-        this.tyVar = tyVar
-        this.visited = visited
-    }
-}
-
-private func ContainsTyVar(values: ArrayList<GenericsTy>, tyVar: GenericsTy): Bool {
-    for (value in values) {
-        if (SameTy(value, tyVar)) {
-            return true
+    public func Append(entry: (GenericsTy, V)): Unit {
+        let index = entries.size
+        entries.add(entry)
+        let tyVar = entry[0]
+        if (let Some(decl) <- tyVar.decl) {
+            if (!byDecl.contains(decl.objectId)) { byDecl[decl.objectId] = index }
+        } else if (let Some(indices) <- withoutDecl.get(tyVar.name)) {
+            indices.add(index)
+        } else {
+            let indices = ArrayList<Int64>()
+            indices.add(index)
+            withoutDecl[tyVar.name] = indices
         }
     }
-    return false
+
+    public func Add(entry: (GenericsTy, V)): Bool {
+        if (FindIndex(entry[0]).isSome()) { return false }
+        Append(entry)
+        return true
+    }
+
+    public func Set(entry: (GenericsTy, V)): Unit {
+        if (let Some(index) <- FindIndex(entry[0])) {
+            entries[index] = (entries[index][0], entry[1])
+        } else {
+            Append(entry)
+        }
+    }
+
+    public func Clear(): Unit {
+        entries.clear()
+        byDecl.clear()
+        withoutDecl.clear()
+    }
 }
 
-private func AddTyVar(values: ArrayList<GenericsTy>, tyVar: GenericsTy): Bool {
-    if (ContainsTyVar(values, tyVar)) {
-        return false
+private class TyVarIndegreeEntry {
+    public var degree: Int64
+
+    public init(degree: Int64) {
+        this.degree = degree
     }
-    values.add(tyVar)
-    return true
 }
 
 private func CloneTyBlameEntries(entries: ArrayList<TyBlameEntry>): ArrayList<TyBlameEntry> {
@@ -72,26 +99,14 @@ private func CloneTyVarBounds(bounds: TyVarBounds): TyVarBounds {
     return out
 }
 
-private func FindConstraintEntry(m: Constraint, tyVar: GenericsTy): Option<ConstraintEntry> {
-    for (entry in m.entries) {
-        if (SameTy(entry.tyVar, tyVar)) {
-            return entry
-        }
-    }
-    return None
-}
-
 private func AddConstraintEntry(out: Constraint, entry: ConstraintEntry): Unit {
-    if (let Some(_) <- FindConstraintEntry(out, entry.tyVar)) {
-        return
-    }
     out.entries.add(ConstraintEntry(entry.tyVar, bounds: CloneTyVarBounds(entry.bounds)))
 }
 
-private func CollectGenericTyArgs(ty: Ty, mayUsedTyVars: ArrayList<GenericsTy>, out: ArrayList<GenericsTy>): Unit {
+private func CollectGenericTyArgs(ty: Ty, mayUsedTyVars: TyVarTable<Bool>, out: TyVarTable<Bool>): Unit {
     if (let Some(gen) <- (ty as GenericsTy)) {
-        if (ContainsTyVar(mayUsedTyVars, gen)) {
-            let _ = AddTyVar(out, gen)
+        if (mayUsedTyVars.Get(gen).isSome()) {
+            out.Add((gen, true))
         }
     }
     for (arg in ty.typeArgs) {
@@ -117,231 +132,143 @@ private func SubstituteTyVar(typeManager: TypeManager, tyVar: GenericsTy, subst:
 }
 
 public class TyVarConstraintGraph {
-    private let indegree: ArrayList<TyVarIndegreeEntry> = ArrayList<TyVarIndegreeEntry>()
-    private let edges: ArrayList<TyVarEdgeEntry> = ArrayList<TyVarEdgeEntry>()
-    private let isVisited: ArrayList<TyVarVisitedEntry> = ArrayList<TyVarVisitedEntry>()
-    private let solvedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
-    private let usedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
+    private var indegree = TyVarTable<TyVarIndegreeEntry>()
+    // Set-only tables store true; the same ordered table also holds visited state.
+    private var edges = TyVarTable<TyVarTable<Bool>>()
+    private let isVisited = TyVarTable<Bool>()
+    private var solvedTyVars = TyVarTable<Bool>()
+    private var usedTyVars = TyVarTable<Bool>()
     private var hasNext: Bool = true
-    private var typeManager: TypeManager
+    private let typeManager: TypeManager
 
     public init(m: Constraint, mayUsedTyVars: ArrayList<GenericsTy>, typeManager: TypeManager) {
         this.typeManager = typeManager
         PreProcessConstraintGraph(m, mayUsedTyVars)
     }
 
-    private func FindIndegreeIndex(tyVar: GenericsTy): Option<Int64> {
-        var idx: Int64 = 0
-        for (entry in indegree) {
-            if (SameTy(entry.tyVar, tyVar)) {
-                return idx
-            }
-            idx++
-        }
-        return None
-    }
-
     private func EnsureIndegree(tyVar: GenericsTy): TyVarIndegreeEntry {
-        if (let Some(idx) <- FindIndegreeIndex(tyVar)) {
-            return indegree[idx]
-        }
-        let entry = TyVarIndegreeEntry(tyVar, 0)
-        indegree.add(entry)
+        if (let Some(entry) <- indegree.Get(tyVar)) { return entry }
+        let entry = TyVarIndegreeEntry(0)
+        indegree.Add((tyVar, entry))
         return entry
     }
 
-    private func FindEdgeEntry(tyVar: GenericsTy): Option<TyVarEdgeEntry> {
-        for (entry in edges) {
-            if (SameTy(entry.tyVar, tyVar)) {
-                return entry
-            }
-        }
-        return None
-    }
-
-    private func EnsureEdgeEntry(tyVar: GenericsTy): TyVarEdgeEntry {
-        if (let Some(entry) <- FindEdgeEntry(tyVar)) {
-            return entry
-        }
-        let entry = TyVarEdgeEntry(tyVar)
-        edges.add(entry)
+    private func EnsureEdges(tyVar: GenericsTy): TyVarTable<Bool> {
+        if (let Some(entry) <- edges.Get(tyVar)) { return entry }
+        let entry = TyVarTable<Bool>()
+        edges.Add((tyVar, entry))
         return entry
     }
 
     private func AddEdge(from: GenericsTy, to: GenericsTy): Unit {
-        let edgeEntry = EnsureEdgeEntry(from)
-        if (!ContainsTyVar(edgeEntry.outs, to)) {
-            edgeEntry.outs.add(to)
-            EnsureIndegree(to).degree++
-        }
+        if (EnsureEdges(from).Add((to, true))) { EnsureIndegree(to).degree++ }
         let _ = EnsureIndegree(from)
     }
 
-    private func SetVisited(tyVar: GenericsTy, visited: Bool): Unit {
-        for (entry in isVisited) {
-            if (SameTy(entry.tyVar, tyVar)) {
-                entry.visited = visited
-                return
-            }
-        }
-        isVisited.add(TyVarVisitedEntry(tyVar, visited))
-    }
-
-    private func IsVisited(tyVar: GenericsTy): Bool {
-        for (entry in isVisited) {
-            if (SameTy(entry.tyVar, tyVar)) {
-                return entry.visited
-            }
-        }
-        return false
-    }
-
-    private func OutEdges(tyVar: GenericsTy): ArrayList<GenericsTy> {
-        if (let Some(edgeEntry) <- FindEdgeEntry(tyVar)) {
-            return edgeEntry.outs
-        }
-        return ArrayList<GenericsTy>()
-    }
-
-    private func BuildEdgesFromBounds(owner: GenericsTy, bounds: TySet, mayUsedTyVars: ArrayList<GenericsTy>): Unit {
+    private func BuildEdgesFromBounds(owner: GenericsTy, bounds: TySet, mayUsedTyVars: TyVarTable<Bool>): Unit {
         for (bound in bounds.values) {
-            let gens = ArrayList<GenericsTy>()
+            let gens = TyVarTable<Bool>()
             CollectGenericTyArgs(bound, mayUsedTyVars, gens)
-            for (gen in gens) {
-                let _ = AddTyVar(usedTyVars, gen)
+            for ((gen, _) in gens.entries) {
+                usedTyVars.Add((gen, true))
                 AddEdge(gen, owner)
             }
         }
     }
 
     public func PreProcessConstraintGraph(m: Constraint, mayUsedTyVars: ArrayList<GenericsTy>): Unit {
-        indegree.clear()
-        edges.clear()
-        isVisited.clear()
-        solvedTyVars.clear()
-        usedTyVars.clear()
+        indegree.Clear()
+        edges.Clear()
+        isVisited.Clear()
+        solvedTyVars.Clear()
+        usedTyVars.Clear()
         hasNext = true
+        let allowed = TyVarTable<Bool>()
+        for (tyVar in mayUsedTyVars) { allowed.Append((tyVar, true)) }
         for (constraint in m.entries) {
-            if (!ContainsTyVar(mayUsedTyVars, constraint.tyVar)) {
-                continue
-            }
-            let _ = AddTyVar(usedTyVars, constraint.tyVar)
-            BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.lbs, mayUsedTyVars)
-            BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.ubs, mayUsedTyVars)
+            if (allowed.Get(constraint.tyVar).isNone()) { continue }
+            usedTyVars.Add((constraint.tyVar, true))
+            BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.lbs, allowed)
+            BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.ubs, allowed)
         }
-        for (usedKey in usedTyVars) {
+        for ((usedKey, _) in usedTyVars.entries) {
             let _ = EnsureIndegree(usedKey)
-            SetVisited(usedKey, false)
-            let _ = EnsureEdgeEntry(usedKey)
+            isVisited.Set((usedKey, false))
+            let _ = EnsureEdges(usedKey)
         }
     }
 
     public func TopoOnce(m: Constraint): Constraint {
         let solvedConstraints = Constraint()
-        if (!hasNext) {
-            return solvedConstraints
-        }
-        for (entry in indegree) {
-            if (entry.degree == 0 && !ContainsTyVar(solvedTyVars, entry.tyVar)) {
-                let _ = AddTyVar(solvedTyVars, entry.tyVar)
-                if (let Some(found) <- FindConstraintEntry(m, entry.tyVar)) {
+        if (!hasNext) { return solvedConstraints }
+        let constraints = TyVarTable<ConstraintEntry>()
+        for (entry in m.entries) { constraints.Append((entry.tyVar, entry)) }
+        let appended = TyVarTable<Bool>()
+        for ((tyVar, entry) in indegree.entries) {
+            if (entry.degree == 0 && solvedTyVars.Add((tyVar, true))) {
+                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add((found.tyVar, true))) {
                     AddConstraintEntry(solvedConstraints, found)
                 }
-                SetVisited(entry.tyVar, true)
+                isVisited.Set((tyVar, true))
             }
         }
-        if (solvedTyVars.size == usedTyVars.size) {
+        if (solvedTyVars.entries.size == usedTyVars.entries.size) {
             hasNext = false
             return solvedConstraints
         }
         if (solvedConstraints.entries.isEmpty()) {
-            for (entry in indegree) {
+            for ((tyVar, entry) in indegree.entries) {
                 if (entry.degree == 1) {
-                    FindLoopConstraints(m, entry.tyVar, solvedConstraints)
-                    if (!solvedConstraints.entries.isEmpty()) {
-                        break
-                    }
+                    FindLoopConstraints(constraints, tyVar, solvedConstraints, appended)
+                    if (!solvedConstraints.entries.isEmpty()) { break }
                 }
             }
         }
         for (solved in solvedConstraints.entries) {
-            for (out in OutEdges(solved.tyVar)) {
-                EnsureIndegree(out).degree--
+            if (let Some(outs) <- edges.Get(solved.tyVar)) {
+                for ((out, _) in outs.entries) { EnsureIndegree(out).degree-- }
             }
         }
         return solvedConstraints
     }
 
     public func ApplyTypeSubst(subst: TypeSubst): Unit {
-        let newIndegree = ArrayList<TyVarIndegreeEntry>()
-        for (entry in indegree) {
-            if (let Some(tyVar) <- SubstituteTyVar(typeManager, entry.tyVar, subst)) {
-                var hasEntry = false
-                for (newEntry in newIndegree) {
-                    if (SameTy(newEntry.tyVar, tyVar)) {
-                        hasEntry = true
-                    }
-                }
-                if (!hasEntry) {
-                    newIndegree.add(TyVarIndegreeEntry(tyVar, entry.degree))
-                }
+        let newIndegree = TyVarTable<TyVarIndegreeEntry>()
+        for ((old, entry) in indegree.entries) {
+            if (let Some(tyVar) <- SubstituteTyVar(typeManager, old, subst)) {
+                newIndegree.Add((tyVar, TyVarIndegreeEntry(entry.degree)))
             }
         }
-        indegree.clear()
-        for (entry in newIndegree) {
-            indegree.add(entry)
-        }
+        indegree = newIndegree
 
-        let newEdges = ArrayList<TyVarEdgeEntry>()
-        for (entry in edges) {
-            if (let Some(tyVar) <- SubstituteTyVar(typeManager, entry.tyVar, subst)) {
-                var hasEntry = false
-                for (existing in newEdges) {
-                    if (SameTy(existing.tyVar, tyVar)) {
-                        hasEntry = true
-                    }
-                }
-                if (!hasEntry) {
-                    let created = TyVarEdgeEntry(tyVar)
-                    for (out in entry.outs) {
-                        if (let Some(newOut) <- SubstituteTyVar(typeManager, out, subst)) {
-                            let _ = AddTyVar(created.outs, newOut)
-                        }
-                    }
-                    newEdges.add(created)
-                }
+        let newEdges = TyVarTable<TyVarTable<Bool>>()
+        for ((old, outs) in edges.entries) {
+            if ((let Some(tyVar) <- SubstituteTyVar(typeManager, old, subst)) && newEdges.Get(tyVar).isNone()) {
+                newEdges.Add((tyVar, SubstituteTyVars(outs, subst)))
             }
         }
-        edges.clear()
-        for (entry in newEdges) {
-            edges.add(entry)
-        }
-
-        ApplyTypeSubstForTyVarList(usedTyVars, subst)
-        ApplyTypeSubstForTyVarList(solvedTyVars, subst)
+        edges = newEdges
+        usedTyVars = SubstituteTyVars(usedTyVars, subst)
+        solvedTyVars = SubstituteTyVars(solvedTyVars, subst)
     }
 
-    private func ApplyTypeSubstForTyVarList(values: ArrayList<GenericsTy>, subst: TypeSubst): Unit {
-        let substituted = ArrayList<GenericsTy>()
-        for (tyVar in values) {
-            if (let Some(newTyVar) <- SubstituteTyVar(typeManager, tyVar, subst)) {
-                let _ = AddTyVar(substituted, newTyVar)
-            }
+    private func SubstituteTyVars(values: TyVarTable<Bool>, subst: TypeSubst): TyVarTable<Bool> {
+        let substituted = TyVarTable<Bool>()
+        for ((tyVar, _) in values.entries) {
+            if (let Some(newTyVar) <- SubstituteTyVar(typeManager, tyVar, subst)) { substituted.Add((newTyVar, true)) }
         }
-        values.clear()
-        for (tyVar in substituted) {
-            values.add(tyVar)
-        }
+        return substituted
     }
 
-    private func FindLoopConstraints(m: Constraint, start: GenericsTy, tyVarsInLoop: Constraint): Unit {
+    private func FindLoopConstraints(constraints: TyVarTable<ConstraintEntry>, start: GenericsTy,
+        tyVarsInLoop: Constraint, appended: TyVarTable<Bool>): Unit {
         let loopPath = ArrayList<GenericsTy>()
         if (HasLoop(start, loopPath)) {
             var idx = loopPath.size - 1
             while (idx >= 0) {
                 let tyVar = loopPath[idx]
-                let _ = AddTyVar(solvedTyVars, tyVar)
-                if (let Some(found) <- FindConstraintEntry(m, tyVar)) {
+                solvedTyVars.Add((tyVar, true))
+                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add((found.tyVar, true))) {
                     AddConstraintEntry(tyVarsInLoop, found)
                 }
                 idx--
@@ -350,17 +277,15 @@ public class TyVarConstraintGraph {
     }
 
     private func HasLoop(start: GenericsTy, loopPath: ArrayList<GenericsTy>): Bool {
-        if (IsVisited(start)) {
-            return true
-        }
+        if (isVisited.Get(start) ?? false) { return true }
         loopPath.add(start)
-        SetVisited(start, true)
-        for (out in OutEdges(start)) {
-            if (HasLoop(out, loopPath)) {
-                return true
+        isVisited.Set((start, true))
+        if (let Some(outs) <- edges.Get(start)) {
+            for ((out, _) in outs.entries) {
+                if (HasLoop(out, loopPath)) { return true }
             }
         }
-        SetVisited(start, false)
+        isVisited.Set((start, false))
         loopPath.remove(at: loopPath.size - 1)
         return false
     }

@@ -1196,119 +1196,147 @@ private func FilterOverriden(typeManager: TypeManager, candidates: ArrayList<Fun
 // declared slot or a local initializer without changing the shared semantic data type.
 public func CallSiteMode(typeManager: TypeManager, expr: Expr, receiver: ASTMode,
     seen: HashSet<Decl>): Option<ASTMode> {
-    if (let Some(array) <- (expr as ArrayLit)) {
-        if (let Some(expected) <- array.expectedLocalMode) { return expected }
-        return JoinKnownResultModes(typeManager, array.children, { e => CallSiteMode(typeManager, e, receiver, seen) })
+    return CallSiteModeQuery(typeManager, receiver, seen).Evaluate(expr)
+}
+
+// One query observes one speculative typing state and one enclosing receiver.
+// A result reached through a cycle can depend on which initializer is active.
+private class CallSiteModeQuery {
+    private let typeManager: TypeManager
+    private let receiver: ASTMode
+    private let seen: HashSet<Decl>
+    private let initializers = HashMap<Decl, Option<ASTMode>>()
+    private var cycleCount: Int64 = 0
+
+    public init(typeManager: TypeManager, receiver: ASTMode, seen: HashSet<Decl>) {
+        this.typeManager = typeManager
+        this.receiver = receiver
+        this.seen = seen
     }
-    if (let Some(tuple) <- (expr as TupleLit)) {
-        return JoinKnownResultModes(typeManager, tuple.children, { e => CallSiteMode(typeManager, e, receiver, seen) })
-    }
-    if (let Some(paren) <- (expr as ParenExpr)) {
-        if (let Some(inner) <- paren.expr) { return CallSiteMode(typeManager, inner, receiver, seen) }
-    }
-    if (let Some(block) <- (expr as Block)) {
-        if ((let Some(last) <- block.GetLastExprOrDecl()) && (let Some(value) <- (last as Expr))) {
-            return CallSiteMode(typeManager, value, receiver, seen)
+
+    public func Evaluate(expr: Expr): Option<ASTMode> {
+        if (let Some(array) <- (expr as ArrayLit)) {
+            if (let Some(expected) <- array.expectedLocalMode) { return expected }
+            return JoinKnownResultModes(typeManager, array.children, { e => Evaluate(e) })
         }
-    }
-    if (let Some(index) <- (expr as SubscriptExpr)) {
-        if (index.isTupleAccess || index.IsVArrayAccess()) {
-            if (let Some(base) <- index.baseExpr) { return CallSiteMode(typeManager, base, receiver, seen) }
+        if (let Some(tuple) <- (expr as TupleLit)) {
+            return JoinKnownResultModes(typeManager, tuple.children, { e => Evaluate(e) })
         }
-        if (let Some(lowered) <- index.desugarExpr) { return CallSiteMode(typeManager, lowered, receiver, seen) }
-        if ((let Some(target) <- index.GetTarget()) && (let Some(fd) <- (target as FuncDecl)) &&
-            (let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy))) { return ft.retMode }
-    }
-    if (let Some(call) <- (expr as CallExpr)) {
-        if (let Some(m) <- call.modal) { return m.local }
-        if (let Some(fd) <- call.resolvedFunction) {
-            if (fd.TestAttr(Attribute.CONSTRUCTOR)) { return GetReceiverMode(fd) }
-            if ((let Some(t) <- fd.GetTy()) && (let Some(ft) <- (t as FuncTy))) { return ft.retMode }
-        } else if ((let Some(callee) <- call.baseFunc) && (let Some(t) <- callee.GetTy()) &&
-            (let Some(ft) <- (t as FuncTy))) {
-            // A call through a function-typed value has the result mode of that function type.
-            return ft.retMode
+        if (let Some(paren) <- (expr as ParenExpr)) {
+            if (let Some(inner) <- paren.expr) { return Evaluate(inner) }
         }
-        return None
-    }
-    if (let Some(ma) <- (expr as MemberAccess)) {
-        let target = ma.GetTarget() ?? return None;
-        if (let Some(pd) <- (target as PropDecl)) { return PropertyMode(pd) }
-        if (target is VarDecl && IsInstanceMember(target) && !HasLocalModifier(target, TokenKind.DEMODE)) {
-            let base = ma.baseExpr ?? return None;
-            return CallSiteMode(typeManager, base, receiver, seen)
-        }
-        return target.resolvedMode
-    }
-    if (let Some(ref) <- (expr as RefExpr)) {
-        if (ref.isThis || ref.isSuper) { return receiver }
-        let target = ref.GetTarget() ?? return None;
-        if (let Some(pd) <- (target as PropDecl)) { return PropertyMode(pd) }
-        if (let Some(vd) <- (target as VarDeclAbstract)) {
-            if (IsInstanceMember(vd) && !HasLocalModifier(vd, TokenKind.DEMODE)) { return receiver }
-            // A setter value without a written modal has the property mode bound by the collector.
-            if ((let Some(fp) <- (vd as FuncParam)) && fp.isPropSetterValue && fp.resolvedMode != ASTMode.NOT &&
-                (fp.typeNode.map({ t => t.modal.isNone() }) ?? true)) {
-                return fp.resolvedMode
-            }
-            if (let Some(t) <- vd.typeNode) { return t.modal.map({ m => m.local }) ?? t.resolvedMode }
-            if (let Some(initValue) <- vd.initializer) {
-                if (seen.contains(vd)) { return None }
-                seen.add(vd)
-                let mode = CallSiteMode(typeManager, initValue, receiver, seen)
-                seen.remove(vd)
-                return mode
+        if (let Some(block) <- (expr as Block)) {
+            if ((let Some(last) <- block.GetLastExprOrDecl()) && (let Some(value) <- (last as Expr))) {
+                return Evaluate(value)
             }
         }
-        return target.resolvedMode
-    }
-    if (let Some(be) <- (expr as BinaryExpr)) {
-        // `a ?? b` yields the content of `a`, or `b`. A right side that cannot complete normally
-        // (throw/return, type Nothing) contributes no value, so the result has the mode of `a`.
-        if (be.op == TokenKind.COALESCING) {
-            let left = be.leftExpr ?? return None;
-            let leftMode = CallSiteMode(typeManager, left, receiver, seen)
-            let rightMode = if (let Some(right) <- be.rightExpr) {
-                if ((let Some(rt) <- right.GetTy()) && rt.IsNothing()) { leftMode } else { CallSiteMode(typeManager, right, receiver, seen) }
-            } else { leftMode }
-            if ((let Some(l) <- leftMode) && (let Some(r) <- rightMode) && l == r) { return l }
+        if (let Some(index) <- (expr as SubscriptExpr)) {
+            if (index.isTupleAccess || index.IsVArrayAccess()) {
+                if (let Some(base) <- index.baseExpr) { return Evaluate(base) }
+            }
+            if (let Some(lowered) <- index.desugarExpr) { return Evaluate(lowered) }
+            if ((let Some(target) <- index.GetTarget()) && (let Some(fd) <- (target as FuncDecl)) &&
+                (let Some(ty) <- fd.GetTy()) && (let Some(ft) <- (ty as FuncTy))) { return ft.retMode }
+        }
+        if (let Some(call) <- (expr as CallExpr)) {
+            if (let Some(m) <- call.modal) { return m.local }
+            if (let Some(fd) <- call.resolvedFunction) {
+                if (fd.TestAttr(Attribute.CONSTRUCTOR)) { return GetReceiverMode(fd) }
+                if ((let Some(t) <- fd.GetTy()) && (let Some(ft) <- (t as FuncTy))) { return ft.retMode }
+            } else if ((let Some(callee) <- call.baseFunc) && (let Some(t) <- callee.GetTy()) &&
+                (let Some(ft) <- (t as FuncTy))) {
+                // A call through a function-typed value has the result mode of that function type.
+                return ft.retMode
+            }
             return None
         }
-    }
-    // An if/match/try yields one of its branches; a branch that cannot complete normally (type
-    // Nothing) contributes no value. Differing branch modes join to HALF, as in
-    // LocalModeAnalysis.MergeBranchModes (std.fs file_info.cj:245 `let pathStr = if ...`,
-    // std.ast parse_node.cj:695 `let macroNode = match ...`, ffi.cj:206 `try { ... } finally`).
-    let branches = ArrayList<Expr>()
-    if (let Some(ie) <- (expr as IfExpr)) {
-        branches.add(ie.thenBody ?? return None)
-        branches.add(ie.elseBody ?? return None)
-    } else if (let Some(me) <- (expr as MatchExpr)) {
-        for (c in me.matchCases) { branches.add(c.exprOrDecls ?? return None) }
-        for (c in me.matchCaseOthers) { branches.add(c.exprOrDecls ?? return None) }
-    } else if (let Some(te) <- (expr as TryExpr)) {
-        branches.add(te.tryBlock ?? return None)
-        for (c in te.catchBlocks) { branches.add(c) }
-    }
-    if (!branches.isEmpty()) {
-        var joined: Option<ASTMode> = None
-        for (branch in branches) {
-            if ((let Some(bt) <- branch.GetTy()) && bt.IsNothing()) { continue }
-            let m = CallSiteMode(typeManager, branch, receiver, seen) ?? return None;
-            joined = if (let Some(j) <- joined) { if (j == m) { j } else { ASTMode.HALF } } else { m }
+        if (let Some(ma) <- (expr as MemberAccess)) {
+            let target = ma.GetTarget() ?? return None;
+            if (let Some(pd) <- (target as PropDecl)) { return PropertyMode(pd) }
+            if (target is VarDecl && IsInstanceMember(target) && !HasLocalModifier(target, TokenKind.DEMODE)) {
+                let base = ma.baseExpr ?? return None;
+                return Evaluate(base)
+            }
+            return target.resolvedMode
         }
-        return joined
+        if (let Some(ref) <- (expr as RefExpr)) {
+            if (ref.isThis || ref.isSuper) { return receiver }
+            let target = ref.GetTarget() ?? return None;
+            if (let Some(pd) <- (target as PropDecl)) { return PropertyMode(pd) }
+            if (let Some(vd) <- (target as VarDeclAbstract)) {
+                if (IsInstanceMember(vd) && !HasLocalModifier(vd, TokenKind.DEMODE)) { return receiver }
+                // A setter value without a written modal has the property mode bound by the collector.
+                if ((let Some(fp) <- (vd as FuncParam)) && fp.isPropSetterValue && fp.resolvedMode != ASTMode.NOT &&
+                    (fp.typeNode.map({ t => t.modal.isNone() }) ?? true)) {
+                    return fp.resolvedMode
+                }
+                if (let Some(t) <- vd.typeNode) { return t.modal.map({ m => m.local }) ?? t.resolvedMode }
+                if (let Some(initValue) <- vd.initializer) {
+                    if (seen.contains(vd)) {
+                        cycleCount++
+                        return None
+                    }
+                    if (let Some(cached) <- initializers.get(vd)) { return cached }
+                    seen.add(vd)
+                    let before = cycleCount
+                    let mode = Evaluate(initValue)
+                    seen.remove(vd)
+                    if (cycleCount == before) { initializers[vd] = mode }
+                    return mode
+                }
+            }
+            return target.resolvedMode
+        }
+        if (let Some(be) <- (expr as BinaryExpr)) {
+            // `a ?? b` yields the content of `a`, or `b`. A right side that cannot complete normally
+            // (throw/return, type Nothing) contributes no value, so the result has the mode of `a`.
+            if (be.op == TokenKind.COALESCING) {
+                let left = be.leftExpr ?? return None;
+                let leftMode = Evaluate(left)
+                let rightMode = if (let Some(right) <- be.rightExpr) {
+                    if ((let Some(rt) <- right.GetTy()) && rt.IsNothing()) { leftMode } else { Evaluate(right) }
+                } else { leftMode }
+                if ((let Some(l) <- leftMode) && (let Some(r) <- rightMode) && l == r) { return l }
+                return None
+            }
+        }
+        // An if/match/try yields one of its branches; a branch that cannot complete normally (type
+        // Nothing) contributes no value. Differing branch modes join to HALF, as in
+        // LocalModeAnalysis.MergeBranchModes (std.fs file_info.cj:245 `let pathStr = if ...`,
+        // std.ast parse_node.cj:695 `let macroNode = match ...`, ffi.cj:206 `try { ... } finally`).
+        if (expr is IfExpr || expr is MatchExpr || expr is TryExpr) {
+            let branches = ArrayList<Expr>()
+            if (let Some(ie) <- (expr as IfExpr)) {
+                branches.add(ie.thenBody ?? return None)
+                branches.add(ie.elseBody ?? return None)
+            } else if (let Some(me) <- (expr as MatchExpr)) {
+                for (c in me.matchCases) { branches.add(c.exprOrDecls ?? return None) }
+                for (c in me.matchCaseOthers) { branches.add(c.exprOrDecls ?? return None) }
+            } else if (let Some(te) <- (expr as TryExpr)) {
+                branches.add(te.tryBlock ?? return None)
+                for (c in te.catchBlocks) { branches.add(c) }
+            }
+            if (!branches.isEmpty()) {
+                var joined: Option<ASTMode> = None
+                for (branch in branches) {
+                    if ((let Some(bt) <- branch.GetTy()) && bt.IsNothing()) { continue }
+                    let m = Evaluate(branch) ?? return None;
+                    joined = if (let Some(j) <- joined) { if (j == m) { j } else { ASTMode.HALF } } else { m }
+                }
+                return joined
+            }
+        }
+        // `x as T` is a view of x itself (socket_util.cj:77 `(socketAddress as IPSocketAddress) ?? return`).
+        if (let Some(ae) <- (expr as AsExpr)) {
+            if (let Some(inner) <- ae.leftExpr) { return Evaluate(inner) }
+        }
+        if (expr is LitConstExpr || expr.resolvedMode != ASTMode.NOT) { return expr.resolvedMode }
+        // Sugar lowered before or during type checking (a trailing closure, `|>`/`~>`, `quote(...)`,
+        // `?.`) has the mode of its lowering: std.unittest entry_main.cj:48 `Framework.launch(...) { }`,
+        // testmacro instrumentation.cj:690 `... |> collectHashSet`, macro_state.cj:23 `quote(@Attribute[)`.
+        if (let Some(lowered) <- expr.desugarExpr) { return Evaluate(lowered) }
+        return None
     }
-    // `x as T` is a view of x itself (socket_util.cj:77 `(socketAddress as IPSocketAddress) ?? return`).
-    if (let Some(ae) <- (expr as AsExpr)) {
-        if (let Some(inner) <- ae.leftExpr) { return CallSiteMode(typeManager, inner, receiver, seen) }
-    }
-    if (expr is LitConstExpr || expr.resolvedMode != ASTMode.NOT) { return expr.resolvedMode }
-    // Sugar lowered before or during type checking (a trailing closure, `|>`/`~>`, `quote(...)`,
-    // `?.`) has the mode of its lowering: std.unittest entry_main.cj:48 `Framework.launch(...) { }`,
-    // testmacro instrumentation.cj:690 `... |> collectHashSet`, macro_state.cj:23 `quote(@Attribute[)`.
-    if (let Some(lowered) <- expr.desugarExpr) { return CallSiteMode(typeManager, lowered, receiver, seen) }
-    return None
 }
 
 private func ModeArgumentIndex(fd: FuncDecl, call: CallExpr, i: Int64): Int64 {

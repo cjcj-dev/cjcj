@@ -1,5 +1,6 @@
 package cjcj::sema
 
+import std.collection.ArrayList
 import cjcj::ast.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -70,5 +71,56 @@ class MemberSignatureTest {
         @Expect(members.Names().toArray(), ["mid"])
         @Assert(members.Get("mid").size, 1)
         @Expect(refEq(members.Get("mid")[0], second))
+    }
+
+    @TestCase
+    func orderedFilterVisitsEachEntryOnceAndKeepsOverloadOrder(): Unit {
+        let members = MemberMap()
+        let signatures = Array<MemberSignature>(6, { _ => MemberSignature(ty: None) })
+        for (i in [5, 1, 0, 2, 3, 4]) {
+            members.Add(if (i == 0) { "a" } else if (i == 5) { "z" } else { "overload" }, signatures[i])
+        }
+        let borrowed = ArrayList<MemberMapEntry>()
+        for (entry in members.OrderedEntries()) { borrowed.add(entry) }
+        let visited = [0i64]
+        members.RemoveEntriesIf({ entry =>
+            @Expect(refEq(entry, borrowed[visited[0]]))
+            @Expect(refEq(entry.signature, signatures[visited[0]]))
+            visited[0]++
+            false
+        })
+        @Expect(visited[0], 6)
+        @Expect(members.Size(), 6)
+        visited[0] = 0
+        members.RemoveEntriesIf({ entry =>
+            @Expect(refEq(entry, borrowed[visited[0]]))
+            visited[0]++
+            visited[0] == 3 || visited[0] == 4 || entry.name == "z"
+        })
+        @Expect(visited[0], 6)
+        @Expect(members.Size(), 3)
+        @Expect(members.Names().toArray(), ["a", "overload"])
+        let left = ArrayList<MemberMapEntry>()
+        for (entry in members.OrderedEntries()) { left.add(entry) }
+        @Assert(left.size, 3)
+        for (i in 0..3) {
+            @Expect(refEq(left[i], borrowed[[0, 1, 4][i]]))
+        }
+    }
+
+    @TestCase
+    func publicEntriesSnapshotCannotChangeMapStructure(): Unit {
+        let members = MemberMap()
+        let signature = MemberSignature(ty: None)
+        members.Add("original", signature)
+        let snapshot = members.entries
+        snapshot[0].name = "renamed"
+        snapshot[0].signature = MemberSignature(ty: None)
+        snapshot.clear()
+        @Expect(members.Size(), 1)
+        @Expect(members.Names().toArray(), ["original"])
+        @Expect(members.entries[0].name, "original")
+        @Expect(refEq(members.Get("original")[0], signature))
+        @Expect(members.Get("renamed").isEmpty())
     }
 }

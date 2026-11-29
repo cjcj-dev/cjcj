@@ -74,38 +74,6 @@ private func sameSubst(lhs: TypeSubst, rhs: TypeSubst): Bool {
     return true
 }
 
-private func insertGenericInfoKeyPair(pairs: ArrayList<(Int64, Int64)>, pair: (Int64, Int64)): Unit {
-    var idx: Int64 = 0
-    while (idx < pairs.size) {
-        let current = pairs[idx]
-        if (pair[0] < current[0] || (pair[0] == current[0] && pair[1] < current[1])) {
-            pairs.add(pair, at: idx)
-            return
-        }
-        idx++
-    }
-    pairs.add(pair)
-}
-
-private func genericInfoKey(decl: Decl, subst: TypeSubst): String {
-    let builder = StringBuilder()
-    builder.append(decl.objectId.toString())
-    let pairs = ArrayList<(Int64, Int64)>()
-    var mapIdx: Int64 = 0
-    while (mapIdx < subst.entries.size) {
-        insertGenericInfoKeyPair(pairs, (subst.entries.KeyAt(mapIdx).value.objectId,
-            subst.entries.ValueAt(mapIdx).objectId))
-        mapIdx++
-    }
-    for (pair in pairs) {
-        builder.append("|")
-        builder.append(pair[0].toString())
-        builder.append("=")
-        builder.append(pair[1].toString())
-    }
-    return builder.toString()
-}
-
 private func copyTypeArgs(ty: Option<Ty>): ArrayList<Ty> {
     let out = ArrayList<Ty>()
     if (let Some(value) <- ty) {
@@ -393,8 +361,8 @@ private func ignoredInstantiationKind(decl: Decl): Bool {
 class GenericInstantiationManagerImpl {
     private var ci: CompilerInstance
     private let instantiations: ArrayList<GenericInstantiationRecord> = ArrayList<GenericInstantiationRecord>()
-    private let declInstantiationByTypeMap: HashMap<String, ArrayList<GenericInstantiationRecord>> =
-        HashMap<String, ArrayList<GenericInstantiationRecord>>()
+    private let declInstantiationByTypeMap: HashMap<SubstitutionCacheKey, ArrayList<GenericInstantiationRecord>> =
+        HashMap<SubstitutionCacheKey, ArrayList<GenericInstantiationRecord>>()
     private let instantiatedDeclsMap: HashMap<Int64, ArrayList<Decl>> = HashMap<Int64, ArrayList<Decl>>()
     private let membersIndexMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let structContext: ArrayList<Decl> = ArrayList<Decl>()
@@ -1031,7 +999,7 @@ class GenericInstantiationManagerImpl {
 
     private func FindInCache(info: GenericInfo, pkg: Option<Package>): Option<Decl> {
         if (let Some(genericDecl) <- info.decl) {
-            let key = genericInfoKey(genericDecl, info.gTyToTyMap)
+            let key = SubstitutionCacheKey(genericDecl.objectId, info.gTyToTyMap)
             if (let Some(entries) <- declInstantiationByTypeMap.get(key)) {
                 for (entry in entries) {
                     if (!SameDecl(entry.genericDecl, genericDecl) || !sameSubst(entry.subst, info.gTyToTyMap)) {
@@ -1050,18 +1018,7 @@ class GenericInstantiationManagerImpl {
         return None
     }
 
-    private func hasInstantiation(genericDecl: Decl, instantiatedDecl: Decl, subst: TypeSubst): Bool {
-        let key = genericInfoKey(genericDecl, subst)
-        if (let Some(entries) <- declInstantiationByTypeMap.get(key)) {
-            for (entry in entries) {
-                if (SameDecl(entry.genericDecl, genericDecl) && SameDecl(entry.instantiatedDecl, instantiatedDecl) &&
-                    sameSubst(entry.subst, subst)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
+
 
     public func InstantiateGenericDecl(decl: Decl, typeMapping: TypeSubst, pkg: Package): Decl {
         if (typeMapping.IsEmpty()) {
@@ -1070,10 +1027,6 @@ class GenericInstantiationManagerImpl {
         let g2gTyMap = buildCloneGenericToGenericMap(decl)
         let cloned = PartialInstantiation.Instantiate(decl, { source: Node, target: Node =>
             updateClonedNode(source, target, ci.typeManager, typeMapping, g2gTyMap, pkg)
-        }, threadNum: if (ci.globalOptions.disableGenericConcurrency || ci.globalOptions.codegenDebugMode) {
-            1
-        } else {
-            Int64(ci.globalOptions.GetJobs())
         })
         if (let Some(clonedDecl) <- (cloned as Decl)) {
             clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
@@ -1090,22 +1043,29 @@ class GenericInstantiationManagerImpl {
     }
 
     private func addInstantiationRecord(genericDecl: Decl, instantiatedDecl: Decl, subst: TypeSubst): Unit {
-        if (!hasInstantiation(genericDecl, instantiatedDecl, subst)) {
-            let record = GenericInstantiationRecord(genericDecl, instantiatedDecl, subst.Clone())
-            instantiations.add(record)
-            let infoKey = genericInfoKey(genericDecl, record.subst)
-            if (!declInstantiationByTypeMap.contains(infoKey)) {
-                declInstantiationByTypeMap[infoKey] = ArrayList<GenericInstantiationRecord>()
+        let key = SubstitutionCacheKey(genericDecl.objectId, subst)
+        let existing = declInstantiationByTypeMap.get(key)
+        if (let Some(entries) <- existing) {
+            for (entry in entries) {
+                if (SameDecl(entry.instantiatedDecl, instantiatedDecl)) { return }
             }
-            declInstantiationByTypeMap.get(infoKey).getOrThrow().add(record)
-            let declKey = genericDecl.objectId
-            if (!instantiatedDeclsMap.contains(declKey)) {
-                instantiatedDeclsMap[declKey] = ArrayList<Decl>()
-            }
-            let instantiatedDecls = instantiatedDeclsMap.get(declKey).getOrThrow()
-            if (!containsDecl(instantiatedDecls, instantiatedDecl)) {
-                instantiatedDecls.add(instantiatedDecl)
-            }
+        }
+        let record = GenericInstantiationRecord(genericDecl, instantiatedDecl, subst.Clone())
+        instantiations.add(record)
+        if (let Some(entries) <- existing) {
+            entries.add(record)
+        } else {
+            let entries = ArrayList<GenericInstantiationRecord>()
+            entries.add(record)
+            declInstantiationByTypeMap[SubstitutionCacheKey(genericDecl.objectId, record.subst)] = entries
+        }
+        let declKey = genericDecl.objectId
+        if (!instantiatedDeclsMap.contains(declKey)) {
+            instantiatedDeclsMap[declKey] = ArrayList<Decl>()
+        }
+        let instantiatedDecls = instantiatedDeclsMap.get(declKey).getOrThrow()
+        if (!containsDecl(instantiatedDecls, instantiatedDecl)) {
+            instantiatedDecls.add(instantiatedDecl)
         }
     }
 

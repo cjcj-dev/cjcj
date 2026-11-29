@@ -57,6 +57,19 @@ private func ExpectInitializationAccepted(code: String): Unit {
 @Test
 public class InitializationControlFlowTest {
     @TestCase
+    public func LogicalAndShiftChainsRetainTheirOperandTypes(): Unit {
+        ExpectInitializationAccepted("""
+            func combine(left: UInt32, count: Int64, a: Bool, b: Bool, c: Bool): UInt32 {
+                if ((a && b && c) || (a && (b || c))) {
+                    let shifted: UInt32 = left << count << (count >> 1) >> count
+                    return shifted
+                }
+                return left
+            }
+            """)
+    }
+
+    @TestCase
     public func PrimaryMembersSurviveEarlierGlobalInitializer(): Unit {
         ExpectInitializationAccepted("""
             let observed = Pair(0, 1).second + 1

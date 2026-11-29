@@ -8,8 +8,7 @@ import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::option.OptimizationLevel
 import cjcj::option.OutputMode
 import cjcj::option.enumIndex
-import cjcj::utils.{CJC_ASSERT, TaskQueue, TaskResult}
-import std.env.getVariable
+import cjcj::utils.CJC_ASSERT
 
 private var currentOptLevel: OptimizationLevel = OptimizationLevel.O0
 private var currentOutputMode: OutputMode = OutputMode.EXECUTABLE
@@ -360,16 +359,8 @@ public class PartialInstantiation {
         ArrayList<(Node, (Node) -> Unit)>()
     private let source2cloned: HashMap<Node, Node> = HashMap<Node, Node>()
 
-    private let threadNum: Int64
-    private let deferRegistration: Bool
-
-    public init(threadNum!: Int64 = 1, deferRegistration!: Bool = false) {
-        this.threadNum = threadNum
-        this.deferRegistration = deferRegistration
-    }
-
     private func InstantiateNested(node: Node, visitor: (Node, Node) -> Unit): Node {
-        return PartialInstantiation(deferRegistration: deferRegistration).InstantiateWithRearrange(node, visitor)
+        return PartialInstantiation().InstantiateWithRearrange(node, visitor)
     }
 
     private func CloneGeneric(generic: Generic, visitor: (Node, Node) -> Unit): Generic {
@@ -450,8 +441,8 @@ public class PartialInstantiation {
         return Instantiate(node, DefaultVisitFunc)
     }
 
-    public static func Instantiate(node: Node, visitFunc: (Node, Node) -> Unit, threadNum!: Int64 = 1): Node {
-        return PartialInstantiation(threadNum: threadNum).InstantiateWithRearrange(node, visitFunc)
+    public static func Instantiate(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        return PartialInstantiation().InstantiateWithRearrange(node, visitFunc)
     }
 
     private func InstantiateGenericParamDecl(source: GenericParamDecl): Decl {
@@ -1670,41 +1661,8 @@ public class PartialInstantiation {
         CopyNodeField(source, target)
         target.unsafePos = source.unsafePos
         target.leftCurlPos = source.leftCurlPos
-        if (threadNum > 1 && source.body.size > 1) {
-            // Only the allocation/copy phase is concurrent. Callback replay is ordered: it owns
-            // TypeManager substitution, registration and the enclosing cross-node address map.
-            let queue = TaskQueue(threadNum)
-            let results = ArrayList<TaskResult<(Node, ArrayList<(Node, Node)>)>>()
-            for (node in source.body) {
-                results.add(queue.AddTask<(Node, ArrayList<(Node, Node)>)>({ =>
-                    let pairs = ArrayList<(Node, Node)>()
-                    let worker = PartialInstantiation(deferRegistration: true)
-                    let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-                    let id = Thread.currentThread.id
-                    if (trace) { eprintln("generic-clone-worker begin thread=${id}") }
-                    try {
-                        let cloned = worker.InstantiateNode(node, { from: Node, to: Node => pairs.add((from, to)) })
-                        return (cloned, pairs)
-                    } finally {
-                        if (trace) { eprintln("generic-clone-worker end thread=${id}") }
-                    }
-                }))
-            }
-            queue.RunAndWaitForAllTasksCompleted()
-            let completed = ArrayList<(Node, ArrayList<(Node, Node)>)>()
-            var failure: Option<Exception> = None
-            for (result in results) {
-                try { completed.add(result.get()) } catch (e: Exception) {
-                    if (failure.isNone()) { failure = Some(e) }
-                }
-            }
-            if (let Some(e) <- failure) { throw e }
-            for ((cloned, pairs) in completed) {
-                for ((from, to) in pairs) { visitor(from, to) }
-                target.body.add(cloned)
-            }
-        } else {
-            for (node in source.body) { target.body.add(InstantiateNode(node, visitor)) }
+        for (node in source.body) {
+            target.body.add(InstantiateNode(node, visitor))
         }
         target.rightCurlPos = source.rightCurlPos
         target.EnableAttr(Attribute.COMPILER_ADD)
@@ -1995,7 +1953,7 @@ public class PartialInstantiation {
             if (let Some(sourceDecl) <- (from as Decl)) {
                 if (let Some(targetDecl) <- (target as Decl)) {
                     source2cloned[sourceDecl] = targetDecl
-                    if (!deferRegistration) { registerInstantiation(sourceDecl, targetDecl) }
+                    registerInstantiation(sourceDecl, targetDecl)
                     TargetAddrMapInsert(sourceDecl.outerDecl,
                         { value: Decl => targetDecl.outerDecl = value })
                     TargetAddrMapInsert(sourceDecl.genericDecl,

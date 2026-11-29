@@ -23,45 +23,6 @@ private func TypeCompatibilityIndex(value: TypeCompatibility): Int64 {
     }
 }
 
-private func insertTypeManagerCacheKeyPair(pairs: ArrayList<(Int64, Int64)>, pair: (Int64, Int64)): Unit {
-    var idx: Int64 = 0
-    while (idx < pairs.size) {
-        let current = pairs[idx]
-        if (pair[0] < current[0] || (pair[0] == current[0] && pair[1] < current[1])) {
-            pairs.add(pair, at: idx)
-            return
-        }
-        idx++
-    }
-    pairs.add(pair)
-}
-
-private func typeSubstCacheKey(mapping: TypeSubst): String {
-    let builder = StringBuilder()
-    let pairs = ArrayList<(Int64, Int64)>()
-    var mapIdx: Int64 = 0
-    while (mapIdx < mapping.entries.size) {
-        insertTypeManagerCacheKeyPair(pairs, (mapping.entries.KeyAt(mapIdx).value.objectId,
-            mapping.entries.ValueAt(mapIdx).objectId))
-        mapIdx++
-    }
-    for (pair in pairs) {
-        builder.append("|")
-        builder.append(pair[0].toString())
-        builder.append("=")
-        builder.append(pair[1].toString())
-    }
-    return builder.toString()
-}
-
-private func superTysCacheKey(ty: Ty, mapping: TypeSubst, withExtended: Bool): String {
-    let builder = StringBuilder()
-    builder.append(ty.objectId.toString())
-    builder.append(if (withExtended) { ":1" } else { ":0" })
-    builder.append(typeSubstCacheKey(mapping))
-    return builder.toString()
-}
-
 extend TypeCompatibility <: Equatable<TypeCompatibility> {
     public operator func ==(right: TypeCompatibility): Bool {
         return TypeCompatibilityIndex(this) == TypeCompatibilityIndex(right)
@@ -483,7 +444,7 @@ public class TypeManager {
     private let tyUsedExtendsAnyLike: ArrayList<Int64> = ArrayList<Int64>()
     private let checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
     private let tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
-    private let tyToSuperTysMap: HashMap<String, TySet> = HashMap<String, TySet>()
+    private let tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
     private let subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
     private let declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
@@ -858,8 +819,19 @@ public class TypeManager {
         return instTys.values[0]
     }
 
+    private static func NeedsInstantiation(ty: Ty): Bool {
+        // Set types keep their elements in tys and historically do not set HasGeneric().
+        if (ty.HasGeneric() || ty.IsUnion() || ty.IsIntersection()) { return true }
+        // The public ArrayTy constructor does not fold nested dimensions.
+        if (ty.IsArray() && ty.typeArgs.size == 1 && ty.typeArgs[0] is ArrayTy) { return true }
+        for (arg in ty.typeArgs) {
+            if (NeedsInstantiation(arg)) { return true }
+        }
+        return false
+    }
+
     public func GetInstantiatedTy(ty: Ty, typeMapping: TypeSubst): Ty {
-        if (typeMapping.IsEmpty() || !Ty.IsTyCorrect(ty)) {
+        if (typeMapping.IsEmpty() || !Ty.IsTyCorrect(ty) || !NeedsInstantiation(ty)) {
             return ty
         }
         // C++ TypeManager.cpp:309-358 TyInstantiator::Instantiate dispatches by kind.
@@ -1210,14 +1182,19 @@ public class TypeManager {
     }
 
     public func GetAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
-        let out = TySet()
+        return ReadAllSuperTys(ty, typeMapping: typeMapping, withExtended: withExtended).Clone()
+    }
+
+    // Internal callers borrow the cached set and must not change it.
+    private func ReadAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
         if (!Ty.IsTyCorrect(ty)) {
-            return out
+            return TySet()
         }
-        let cacheKey = superTysCacheKey(ty, typeMapping, withExtended)
+        let cacheKey = SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended)
         if (let Some(cached) <- tyToSuperTysMap.get(cacheKey)) {
-            return cached.Clone()
+            return cached
         }
+        let out = TySet()
         let maybeInstTy = ApplyTypeSubstForTy(typeMapping, ty)
         if (maybeInstTy.IsClassLike() || maybeInstTy.IsStruct()) {
             out.Add(maybeInstTy)
@@ -1226,7 +1203,7 @@ public class TypeManager {
             out.Add(genTy)
         } else if (let Some(intersectionTy) <- (maybeInstTy as IntersectionTy)) {
             for (item in intersectionTy.tys) {
-                out.AddAll(GetAllSuperTys(item, typeMapping: typeMapping, withExtended: withExtended))
+                out.AddAll(ReadAllSuperTys(item, typeMapping: typeMapping, withExtended: withExtended))
             }
             out.Add(intersectionTy)
         }
@@ -1234,12 +1211,12 @@ public class TypeManager {
             collectNominalSuperTys(ty, typeMapping, withExtended, out)
         }
         if (withExtended) {
-            for (extendInterfaceTy in GetAllExtendInterfaceTy(ty).values) {
+            for (extendInterfaceTy in ReadAllExtendInterfaceTy(ty).values) {
                 out.Add(GetInstantiatedTy(extendInterfaceTy, typeMapping))
             }
         }
         if (!ty.HasPlaceholder()) {
-            tyToSuperTysMap[cacheKey] = out.Clone()
+            tyToSuperTysMap[SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended, snapshot: true)] = out
         }
         return out
     }
@@ -1282,7 +1259,7 @@ public class TypeManager {
         for (ty in tys.values) {
             let supersCur = TySet()
             if (Ty.IsTyCorrect(ty)) {
-                supersCur.AddAll(GetAllSuperTys(ty))
+                supersCur.AddAll(ReadAllSuperTys(ty))
                 supersCur.Add(ty)
             }
             for (candidate in supersCur.values) {
@@ -1405,7 +1382,7 @@ public class TypeManager {
         if (!Ty.IsTyCorrect(leaf) || !Ty.IsTyCorrect(root)) {
             return false
         }
-        if (leaf.IsQuest() || root.IsQuest()) {
+        if (refEq(leaf, root) || leaf.IsQuest() || root.IsQuest()) {
             return true
         }
         let ffiFastCheck = Ty.IsMetCType(leaf) && root.IsCType()
@@ -1446,7 +1423,7 @@ public class TypeManager {
         } else if (isPrimitiveSubtype(leaf, root)) {
             result = true
         } else if (implicitBoxed && !leaf.IsGeneric() && root.IsInterface()) {
-            if (GetAllExtendInterfaceTy(leaf).Contains(root)) {
+            if (ReadAllExtendInterfaceTy(leaf).Contains(root)) {
                 result = true
             } else if ((leaf.HasPlaceholder() || root.HasPlaceholder()) &&
                 LocalTypeArgumentSynthesis.Unify(this, constraints, leaf, root)) {
@@ -1549,9 +1526,9 @@ public class TypeManager {
             return true
         }
         if (!childTy.IsClass()) {
-            return GetAllSuperTys(childTy, typeMapping: TypeSubst(), withExtended: true).Contains(interfaceTy)
+            return ReadAllSuperTys(childTy, typeMapping: TypeSubst(), withExtended: true).Contains(interfaceTy)
         }
-        return GetAllExtendInterfaceTy(childTy).Contains(interfaceTy)
+        return ReadAllExtendInterfaceTy(childTy).Contains(interfaceTy)
     }
 
     public func IsFuncParameterTypesIdentical(t1: FuncTy, t2: FuncTy): Bool {
@@ -1859,15 +1836,20 @@ public class TypeManager {
     }
 
     public func GetAllExtendInterfaceTy(ty: Ty): TySet {
+        return ReadAllExtendInterfaceTy(ty).Clone()
+    }
+
+    // Internal callers borrow the cached set and must not change it.
+    private func ReadAllExtendInterfaceTy(ty: Ty): TySet {
         if (!Ty.IsTyCorrect(ty)) {
             return TySet()
         }
         if (let Some(cached) <- tyExtendInterfaceTyMap.get(ty.objectId)) {
-            return cached.Clone()
+            return cached
         }
         let out = getAllExtendInterfaceTyHelper(GetAllExtendsByTy(ty), GetTypeArgs(ty))
         if (ty.IsClass()) {
-            let directSupers = GetAllSuperTys(ty, typeMapping: TypeSubst(), withExtended: false)
+            let directSupers = ReadAllSuperTys(ty, typeMapping: TypeSubst(), withExtended: false)
             for (superTy in directSupers.values) {
                 if (SameTy(superTy, ty)) {
                     continue
@@ -1880,7 +1862,7 @@ public class TypeManager {
             }
         }
         if (!ty.HasPlaceholder()) {
-            tyExtendInterfaceTyMap[ty.objectId] = out.Clone()
+            tyExtendInterfaceTyMap[ty.objectId] = out
         }
         return out
     }
@@ -3076,7 +3058,7 @@ public class TypeManager {
             }
         }
         if (leaf.IsClassLike() && root.IsClassLike()) {
-            let superTys = GetAllSuperTys(leaf, typeMapping: TypeSubst(), withExtended: true)
+            let superTys = ReadAllSuperTys(leaf, typeMapping: TypeSubst(), withExtended: true)
             for (superTy in superTys.values) {
                 if (isClassTyEqual(superTy, root)) {
                     return true
@@ -3434,7 +3416,7 @@ public class TypeManager {
             if (!g.isUpperBoundLegal) { return false }
             for (upper in GetAllUpperBounds(g).values) { if (IsCopyInterface(upper)) { return true } }
         } else if (ty.IsStruct()) {
-            for (upper in GetAllSuperTys(ty).values) { if (IsCopyInterface(upper)) { return true } }
+            for (upper in ReadAllSuperTys(ty).values) { if (IsCopyInterface(upper)) { return true } }
         }
         return false
     }
@@ -3468,7 +3450,7 @@ public class TypeManager {
             for (inheritedType in decl.inheritedTypes) {
                 if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                     if (IsInheritableType(inheritedTy)) {
-                        out.AddAll(GetAllSuperTys(inheritedTy, typeMapping: substituteMapping))
+                        out.AddAll(ReadAllSuperTys(inheritedTy, typeMapping: substituteMapping))
                     }
                 }
             }
@@ -3523,7 +3505,7 @@ public class TypeManager {
                 if (let Some(inheritedTy) <- superInterfaceTy.GetTy()) {
                     if (IsInheritableType(inheritedTy)) {
                         let instTy = GetInstantiatedTy(inheritedTy, typeMapping)
-                        out.AddAll(GetAllSuperTys(instTy, typeMapping: TypeSubst(), withExtended: true))
+                        out.AddAll(ReadAllSuperTys(instTy, typeMapping: TypeSubst(), withExtended: true))
                     }
                 }
             }

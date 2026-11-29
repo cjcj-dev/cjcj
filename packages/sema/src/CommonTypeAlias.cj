@@ -569,6 +569,52 @@ public class TypeSubst {
     }
 }
 
+// Keys stored in a cache use a snapshot; an ephemeral key may read the lookup
+// mapping directly. SubstOrderedMap already orders entries by generic identity.
+public struct SubstitutionCacheKey <: Hashable & Equatable<SubstitutionCacheKey> {
+    private let ownerId: Int64
+    private let variant: Bool
+    private let mapping: Option<TypeSubst>
+    private let hash: Int64
+
+    public init(ownerId: Int64, subst: TypeSubst, variant!: Bool = false, snapshot!: Bool = false) {
+        this.ownerId = ownerId
+        this.variant = variant
+        this.mapping = if (subst.IsEmpty()) { None } else {
+            Some(if (snapshot) { subst.Clone() } else { subst })
+        }
+        this.hash = ComputeHash(ownerId, subst, variant)
+    }
+
+    @OverflowWrapping
+    private static func ComputeHash(ownerId: Int64, subst: TypeSubst, variant: Bool): Int64 {
+        var hash = ownerId * 31 + (if (variant) { 1 } else { 0 })
+        for (i in 0..subst.entries.size) {
+            hash = hash * 1315423911 + subst.entries.KeyAt(i).value.objectId
+            hash = hash * 1315423911 + subst.entries.ValueAt(i).objectId
+        }
+        return hash
+    }
+
+    public func hashCode(): Int64 { return hash }
+
+    public operator func ==(right: SubstitutionCacheKey): Bool {
+        if (hash != right.hash || ownerId != right.ownerId || variant != right.variant) { return false }
+        if (let Some(leftSubst) <- mapping) {
+            let rightSubst = right.mapping ?? return false
+            if (leftSubst.entries.size != rightSubst.entries.size) { return false }
+            for (i in 0..leftSubst.entries.size) {
+                if (leftSubst.entries.KeyAt(i) != rightSubst.entries.KeyAt(i) ||
+                    !refEq(leftSubst.entries.ValueAt(i), rightSubst.entries.ValueAt(i))) {
+                    return false
+                }
+            }
+            return true
+        }
+        return right.mapping.isNone()
+    }
+}
+
 public class MultiTypeSubst {
     public let entries: SubstOrderedMap<SubstTySet> = SubstOrderedMap<SubstTySet>()
 

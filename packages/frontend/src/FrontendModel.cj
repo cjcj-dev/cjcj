@@ -751,20 +751,15 @@ private class CjoFlatBuffer {
         if (data.isEmpty()) {
             return false
         }
-        var result = false
-        try (buffer = LibC.malloc<UInt8>(count: data.size).asResource()) {
-            if (!buffer.value.isNull()) {
-                var idx: Int64 = 0
-                unsafe {
-                    while (idx < data.size) {
-                        (buffer.value + idx).write(data[idx])
-                        idx++
-                    }
-                    result = CJOFVerifyPackageBuffer(buffer.value, UIntNative(data.size)) != 0
-                }
+        let result = try {
+            let handle = unsafe { acquireArrayRawData(data) }
+            try {
+                unsafe { CJOFVerifyPackageBuffer(handle.pointer, UIntNative(data.size)) != 0 }
+            } finally {
+                unsafe { releaseArrayRawData(handle) }
             }
-        } catch (e: Exception) {
-            result = false
+        } catch (_: Exception) {
+            false
         }
         // The native header predates field 9. It verifies the surrounding
         // vectors/tables, but cannot validate the new slot before U8Field reads it.
@@ -1014,28 +1009,17 @@ private class CjoFlatDecl {
     public let table: Int64
     public let kind: UInt16
     public let isTopLevel: Bool
-    public let identifier: String
-    public let fullPackageName: String
-    public let exportId: String
-    public let mangledName: String
-    public let mangledBeforeSema: String
     public let genericArity: Int64
     public let typeIndex: UInt32
     public let infoType: UInt8
     public var decl: Option<Decl> = None
 
-    public init(index: UInt32, table: Int64, kind: UInt16, isTopLevel: Bool, identifier: String,
-        fullPackageName: String, exportId: String, mangledName: String, mangledBeforeSema: String,
+    public init(index: UInt32, table: Int64, kind: UInt16, isTopLevel: Bool,
         genericArity: Int64, typeIndex: UInt32, infoType: UInt8) {
         this.index = index
         this.table = table
         this.kind = kind
         this.isTopLevel = isTopLevel
-        this.identifier = identifier
-        this.fullPackageName = fullPackageName
-        this.exportId = exportId
-        this.mangledName = mangledName
-        this.mangledBeforeSema = mangledBeforeSema
         this.genericArity = genericArity
         this.typeIndex = typeIndex
         this.infoType = infoType
@@ -1243,7 +1227,6 @@ public class CjoSignatureMaterializer {
     private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
         HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit>()
     private var flatDecls: Array<Option<CjoFlatDecl>> = Array<Option<CjoFlatDecl>>()
-    private let flatNominalKinds: HashMap<String, UInt8> = HashMap<String, UInt8>()
     private let flatTypeCache: HashMap<UInt32, Ty> = HashMap<UInt32, Ty>()
     private let flatGenericParamDecls: HashMap<UInt32, GenericParamDecl> = HashMap<UInt32, GenericParamDecl>()
     private let allLoadedDecls: HashMap<UInt32, Decl> = HashMap<UInt32, Decl>()
@@ -1305,7 +1288,7 @@ public class CjoSignatureMaterializer {
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
             importedFullPackageNames.add(
-                FlatBufferString(newData, (importTables.Get(importIndex) as Int64).getOrThrow()).str())
+                FlatBufferString(newData, importTables.GetOffset(importIndex)).str())
             importIndex++
         }
         PreLoadImportedPackageNode(newData)
@@ -1313,6 +1296,7 @@ public class CjoSignatureMaterializer {
     }
 
     public func LoadPackageDecls(): Unit {
+        pkg.importedAliasesNormalized = false
         LoadSerializedDeclRecords()
         MaterializeSerializedDecls()
     }
@@ -1438,7 +1422,7 @@ public class CjoSignatureMaterializer {
         let rawAttrs = decl.GetAttributes().getOrThrow()
         var wordIndex: UInt32 = 0u32
         while (wordIndex < rawAttrs.size()) {
-            let word = (rawAttrs.Get(wordIndex) as UInt64).getOrThrow()
+            let word = rawAttrs.GetUInt64(wordIndex)
             var bit: Int64 = 0
             while (bit < 64) {
                 if ((word & (1u64 << UInt64(bit))) != 0u64) {
@@ -1475,13 +1459,13 @@ public class CjoSignatureMaterializer {
                     let info = decl.GetInfoAsFuncInfo().getOrThrow()
                     let rawParamLists = info.GetFuncBody().getOrThrow().GetParamLists().getOrThrow()
                     let paramList = PackageFormat_FuncParamList(data.getOrThrow(),
-                        (rawParamLists.Get(0u32) as Int64).getOrThrow())
+                        rawParamLists.GetOffset(0u32))
                     let params = paramList.GetParams().getOrThrow()
                     let length = params.size()
                     CJC_ASSERT(UInt32(funcBody.paramLists[0].params.size) == length)
                     var offset: UInt32 = 0u32
                     while (offset < length) {
-                        let index = (params.Get(offset) as UInt32).getOrThrow()
+                        let index = params.GetUInt32(offset)
                         if (!allLoadedDecls.contains(index)) {
                             allLoadedDecls.add(index, funcBody.paramLists[0].params[Int64(offset)])
                         }
@@ -1513,7 +1497,7 @@ public class CjoSignatureMaterializer {
                 CJC_ASSERT(UInt32(generic.typeParameters.size) == length)
                 var index: UInt32 = 0u32
                 while (index < length) {
-                    let genericParamIndex = (typeParameters.Get(index) as UInt32).getOrThrow()
+                    let genericParamIndex = typeParameters.GetUInt32(index)
                     CJC_ASSERT(genericParamIndex != 0u32)
                     let genericParamDecl = generic.typeParameters[Int64(index)]
                     genericParamDecl.exportId =
@@ -1536,7 +1520,7 @@ public class CjoSignatureMaterializer {
         var importIndex: UInt32 = 0u32
         while (importIndex < imports.size()) {
             importedFullPackageNames.add(FlatBufferString(data.getOrThrow(),
-                (imports.Get(importIndex) as Int64).getOrThrow()).str())
+                imports.GetOffset(importIndex)).str())
             importIndex++
         }
         var fileCount = sourcePackage.files.size
@@ -1574,7 +1558,7 @@ public class CjoSignatureMaterializer {
         let members = body.getOrThrow()
         var offset: UInt32 = 0u32
         while (offset < members.size()) {
-            let member = GetFormatDeclByIndex((members.Get(offset) as UInt32).getOrThrow())
+            let member = GetFormatDeclByIndex(members.GetUInt32(offset))
             if (member.GetMangledBeforeSema().getOrThrow().str().isEmpty() &&
                 GetAttributes(member).TestAttr(Attribute.DEFAULT)) {
                 CollectRemovedDecls(member, needRemoved)
@@ -1592,11 +1576,11 @@ public class CjoSignatureMaterializer {
             var paramListIndex: UInt32 = 0u32
             while (paramListIndex < paramLists.size()) {
                 let paramList = PackageFormat_FuncParamList(data.getOrThrow(),
-                    (paramLists.Get(paramListIndex) as Int64).getOrThrow())
+                    paramLists.GetOffset(paramListIndex))
                 let desugars = paramList.GetDesugars().getOrThrow()
                 var desugarOffset: UInt32 = 0u32
                 while (desugarOffset < desugars.size()) {
-                    let desugarIndex = (desugars.Get(desugarOffset) as UInt32).getOrThrow()
+                    let desugarIndex = desugars.GetUInt32(desugarOffset)
                     if (desugarIndex != 0u32) {
                         let member = GetFormatDeclByIndex(desugarIndex)
                         CollectRemovedDecl(member.GetMangledName().getOrThrow().str(), needRemoved)
@@ -1610,14 +1594,14 @@ public class CjoSignatureMaterializer {
             let setters = info.GetSetters().getOrThrow()
             var setterIndex: UInt32 = 0u32
             while (setterIndex < setters.size()) {
-                let setter = GetFormatDeclByIndex((setters.Get(setterIndex) as UInt32).getOrThrow())
+                let setter = GetFormatDeclByIndex(setters.GetUInt32(setterIndex))
                 CollectRemovedDecl(setter.GetMangledName().getOrThrow().str(), needRemoved)
                 setterIndex++
             }
             let getters = info.GetGetters().getOrThrow()
             var getterIndex: UInt32 = 0u32
             while (getterIndex < getters.size()) {
-                let getter = GetFormatDeclByIndex((getters.Get(getterIndex) as UInt32).getOrThrow())
+                let getter = GetFormatDeclByIndex(getters.GetUInt32(getterIndex))
                 CollectRemovedDecl(getter.GetMangledName().getOrThrow().str(), needRemoved)
                 getterIndex++
             }
@@ -1650,7 +1634,7 @@ public class CjoSignatureMaterializer {
             var memberIndex: UInt32 = 0u32
             while (memberIndex < members.size()) {
                 CollectRemovedDecls(
-                    GetFormatDeclByIndex((members.Get(memberIndex) as UInt32).getOrThrow()), needRemoved)
+                    GetFormatDeclByIndex(members.GetUInt32(memberIndex)), needRemoved)
                 memberIndex++
             }
         }
@@ -1700,11 +1684,11 @@ public class CjoSignatureMaterializer {
             var paramListIndex: UInt32 = 0u32
             while (paramListIndex < paramLists.size()) {
                 let paramList = PackageFormat_FuncParamList(data.getOrThrow(),
-                    (paramLists.Get(paramListIndex) as Int64).getOrThrow())
+                    paramLists.GetOffset(paramListIndex))
                 let desugars = paramList.GetDesugars().getOrThrow()
                 var desugarOffset: UInt32 = 0u32
                 while (desugarOffset < desugars.size()) {
-                    let desugarIndex = (desugars.Get(desugarOffset) as UInt32).getOrThrow()
+                    let desugarIndex = desugars.GetUInt32(desugarOffset)
                     if (desugarIndex != 0u32) {
                         let desugarDecl = GetFormatDeclByIndex(desugarIndex)
                         let attrs = GetAttributes(desugarDecl)
@@ -1861,14 +1845,14 @@ public class CjoSignatureMaterializer {
     private func GetFormatDeclByIndex(declIndex: UInt32): PackageFormat_Decl {
         CJC_ASSERT(declIndex != 0u32)
         let tables = packageTable.getOrThrow().GetAllDecls().getOrThrow()
-        return PackageFormat_Decl(data.getOrThrow(), (tables.Get(declIndex - 1u32) as Int64).getOrThrow())
+        return PackageFormat_Decl(data.getOrThrow(), tables.GetOffset(declIndex - 1u32))
     }
 
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
     private func GetFormatExprByIndex(exprIndex: UInt32): PackageFormat_Expr {
         CJC_ASSERT(exprIndex != 0u32)
         let tables = packageTable.getOrThrow().GetAllExprs().getOrThrow()
-        return PackageFormat_Expr(data.getOrThrow(), (tables.Get(exprIndex - 1u32) as Int64).getOrThrow())
+        return PackageFormat_Expr(data.getOrThrow(), tables.GetOffset(exprIndex - 1u32))
     }
 
     // ASTLoaderImpl.h:347-351 GetExprByIndex.
@@ -1952,7 +1936,7 @@ public class CjoSignatureMaterializer {
         let index = tyIndex - 1u32
         if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
         let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
-        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), (typeTables.Get(index) as Int64).getOrThrow())
+        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
         if (GetPrimitiveTy(index, typeObj)) { return allTypes[Int64(index)].getOrThrow() }
         if (let Some(handler) <- tyLoaderMap.get(typeObj.GetKind())) {
             handler(index, typeObj)
@@ -1986,7 +1970,7 @@ public class CjoSignatureMaterializer {
         for (existing in genericTy.upperBounds) { upperBoundIdentities.add(Ptr<Ty>(existing)) }
         var index: UInt32 = 0u32
         while (index < upperBounds.size()) {
-            let upperTy = LoadType((upperBounds.Get(index) as UInt32).getOrThrow())
+            let upperTy = LoadType(upperBounds.GetUInt32(index))
             let upperKey = Ptr<Ty>(upperTy)
             if (!upperBoundIdentities.contains(upperKey)) {
                 upperBoundIdentities.add(upperKey)
@@ -2009,7 +1993,7 @@ public class CjoSignatureMaterializer {
         let rawArgs = typeObj.GetTypeArgs().getOrThrow()
         var index: UInt32 = 0u32
         while (index < rawArgs.size()) {
-            typeArgs.add(LoadType((rawArgs.Get(index) as UInt32).getOrThrow()))
+            typeArgs.add(LoadType(rawArgs.GetUInt32(index)))
             index++
         }
         return typeArgs.toArray()
@@ -2024,17 +2008,17 @@ public class CjoSignatureMaterializer {
         } else if (kind == MF_TYPE_KIND_C_POINTER) {
             let args = typeObj.GetTypeArgs().getOrThrow()
             CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetPointerTy(LoadType((args.Get(0u32) as UInt32).getOrThrow()))
+            ty = typeManager.GetPointerTy(LoadType(args.GetUInt32(0u32)))
         } else if (kind == MF_TYPE_KIND_ARRAY) {
             let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
             let args = typeObj.GetTypeArgs().getOrThrow()
             CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetArrayTy(LoadType((args.Get(0u32) as UInt32).getOrThrow()), UInt64(info.GetDimsOrSize()))
+            ty = typeManager.GetArrayTy(LoadType(args.GetUInt32(0u32)), UInt64(info.GetDimsOrSize()))
         } else if (kind == MF_TYPE_KIND_V_ARRAY) {
             let info = typeObj.GetInfoAsArrayTyInfo().getOrThrow()
             let args = typeObj.GetTypeArgs().getOrThrow()
             CJC_ASSERT(args.size() == 1u32)
-            ty = typeManager.GetVArrayTy(LoadType((args.Get(0u32) as UInt32).getOrThrow()), info.GetDimsOrSize())
+            ty = typeManager.GetVArrayTy(LoadType(args.GetUInt32(0u32)), info.GetDimsOrSize())
         } else if (kind == MF_TYPE_KIND_TUPLE) {
             ty = typeManager.GetTupleTy(LoadTypeArgs(typeObj))
         } else if (kind == MF_TYPE_KIND_FUNC) {
@@ -2083,7 +2067,7 @@ public class CjoSignatureMaterializer {
         let loadedTypes = ArrayList<Type>()
         var index: UInt32 = 0u32
         while (index < inheritedTypes.size()) {
-            let serializedIndex = (inheritedTypes.Get(index) as UInt32).getOrThrow()
+            let serializedIndex = inheritedTypes.GetUInt32(index)
             if (serializedIndex != 0u32) {
                 let loadedType = WrapType(Some(LoadType(serializedIndex))).getOrThrow()
                 if (!Ty.IsTyCorrect(loadedType.GetTy()) && isLoadCache) { return }
@@ -2115,7 +2099,7 @@ public class CjoSignatureMaterializer {
         var index: UInt32 = 0u32
         while (index < constraints.size()) {
             let rawConstraint = PackageFormat_Constraint(
-                data.getOrThrow(), (constraints.Get(index) as Int64).getOrThrow())
+                data.getOrThrow(), constraints.GetOffset(index))
             let constraint = GenericConstraint()
             constraint.begin = LoadPos(rawConstraint.GetBegin().getOrThrow())
             constraint.end = LoadPos(rawConstraint.GetEnd().getOrThrow())
@@ -2124,7 +2108,7 @@ public class CjoSignatureMaterializer {
             var upperIndex: UInt32 = 0u32
             while (upperIndex < upperBounds.size()) {
                 constraint.upperBounds.add(WrapType(Some(
-                    LoadType((upperBounds.Get(upperIndex) as UInt32).getOrThrow()))).getOrThrow())
+                    LoadType(upperBounds.GetUInt32(upperIndex)))).getOrThrow())
                 upperIndex++
             }
             constraint.isImplicitlyIntroduced = rawConstraint.GetIsImplicitlyIntroduced()
@@ -2183,7 +2167,7 @@ public class CjoSignatureMaterializer {
         let rawDeps = declObj.GetDependencies() ?? return
         var index: UInt32 = 0u32
         while (index < rawDeps.size()) {
-            let fullId = PackageFormat_FullId(data.getOrThrow(), (rawDeps.Get(index) as Int64).getOrThrow())
+            let fullId = PackageFormat_FullId(data.getOrThrow(), rawDeps.GetOffset(index))
             astDecl.dependencies.add(GetDeclFromIndex(Some(fullId)))
             index++
         }
@@ -2200,7 +2184,7 @@ public class CjoSignatureMaterializer {
         var annotationIndex: UInt32 = 0u32
         while (annotationIndex < rawAnnotations.size()) {
             LoadAnnotationBaseExpr(PackageFormat_Anno(data.getOrThrow(),
-                (rawAnnotations.Get(annotationIndex) as Int64).getOrThrow()), astDecl.annotations[Int64(annotationIndex)])
+                rawAnnotations.GetOffset(annotationIndex)), astDecl.annotations[Int64(annotationIndex)])
             annotationIndex++
         }
         let kind = declObj.GetKind()
@@ -2236,7 +2220,7 @@ public class CjoSignatureMaterializer {
             let instTys = info.GetInstTys().getOrThrow()
             var index: UInt32 = 0u32
             while (index < instTys.size()) {
-                member.instTys.add(LoadType((instTys.Get(index) as UInt32).getOrThrow()))
+                member.instTys.add(LoadType(instTys.GetUInt32(index)))
                 index++
             }
             member.matchedParentTy = Some(LoadType(info.GetMatchedParentTy()))
@@ -2247,7 +2231,7 @@ public class CjoSignatureMaterializer {
             let instTys = info.GetInstTys().getOrThrow()
             var index: UInt32 = 0u32
             while (index < instTys.size()) {
-                refExpr.instTys.add(LoadType((instTys.Get(index) as UInt32).getOrThrow()))
+                refExpr.instTys.add(LoadType(instTys.GetUInt32(index)))
                 index++
             }
             refExpr.matchedParentTy = Some(LoadType(info.GetMatchedParentTy()))
@@ -2293,7 +2277,7 @@ public class CjoSignatureMaterializer {
             CJC_ASSERT(operands.size() - 1u32 == UInt32(callExpr.args.size))
             var index: UInt32 = 1u32
             while (index < operands.size()) {
-                let exprIndex = (operands.Get(index) as UInt32).getOrThrow()
+                let exprIndex = operands.GetUInt32(index)
                 CJC_ASSERT(exprIndex != 0u32)
                 let arg = callExpr.args[Int64(index - 1u32)]
                 arg.SetTy(LoadType(GetFormatExprByIndex(exprIndex).GetType()))
@@ -2309,7 +2293,7 @@ public class CjoSignatureMaterializer {
             var index: UInt32 = 0u32
             while (index < patterns.size()) {
                 LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                    (patterns.Get(index) as Int64).getOrThrow()), tryExpr.catchPatterns[Int64(index)])
+                    patterns.GetOffset(index)), tryExpr.catchPatterns[Int64(index)])
                 index++
             }
         } else if (kind == MF_EXPR_KIND_MATCH_EXPR) {
@@ -2319,14 +2303,14 @@ public class CjoSignatureMaterializer {
                 CJC_ASSERT(operands.size() - 1u32 == UInt32(matchExpr.matchCases.size))
                 var index: UInt32 = 1u32
                 while (index < operands.size()) {
-                    LoadMatchCaseRef((operands.Get(index) as UInt32).getOrThrow(),
+                    LoadMatchCaseRef(operands.GetUInt32(index),
                         matchExpr.matchCases[Int64(index - 1u32)], matchExpr.selector.getOrThrow())
                     index++
                 }
             } else {
                 var index: UInt32 = 0u32
                 while (index < operands.size()) {
-                    let matchCaseObj = GetFormatExprByIndex((operands.Get(index) as UInt32).getOrThrow())
+                    let matchCaseObj = GetFormatExprByIndex(operands.GetUInt32(index))
                     matchExpr.matchCaseOthers[Int64(index)].SetTy(LoadType(matchCaseObj.GetType()))
                     index++
                 }
@@ -2346,12 +2330,12 @@ public class CjoSignatureMaterializer {
         var index: UInt32 = 0u32
         while (index < patterns.size()) {
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                (patterns.Get(index) as Int64).getOrThrow()), letPattern.patterns[Int64(index)])
+                patterns.GetOffset(index)), letPattern.patterns[Int64(index)])
             index++
         }
         let operands = exprObj.GetOperands().getOrThrow()
         letPattern.initializer.getOrThrow().SetTy(LoadType(GetFormatExprByIndex(
-            (operands.Get(0u32) as UInt32).getOrThrow()).GetType()))
+            operands.GetUInt32(0u32)).GetType()))
     }
 
     // ReferenceLoader.cpp:730-743 LoadMatchCaseRef.
@@ -2364,7 +2348,7 @@ public class CjoSignatureMaterializer {
         while (patternIndex < patterns.size()) {
             let pattern = matchCase.patterns[Int64(patternIndex)]
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                (patterns.Get(patternIndex) as Int64).getOrThrow()), pattern)
+                patterns.GetOffset(patternIndex)), pattern)
             pattern.ctxExpr = Some(selector)
             patternIndex++
         }
@@ -2374,7 +2358,7 @@ public class CjoSignatureMaterializer {
     private func LoadPatternRefs(patternObj: PackageFormat_Pattern, pattern: Pattern): Unit {
         let types = patternObj.GetTypes().getOrThrow()
         CJC_ASSERT(types.size() >= 1u32)
-        pattern.SetTy(LoadType((types.Get(0u32) as UInt32).getOrThrow()))
+        pattern.SetTy(LoadType(types.GetUInt32(0u32)))
         let kind = patternObj.GetKind()
         if (kind == MF_PATTERN_KIND_TUPLE_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
@@ -2382,14 +2366,14 @@ public class CjoSignatureMaterializer {
             var index: UInt32 = 0u32
             while (index < subPatterns.size()) {
                 LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                    (subPatterns.Get(index) as Int64).getOrThrow()), tuplePattern.patterns[Int64(index)])
+                    subPatterns.GetOffset(index)), tuplePattern.patterns[Int64(index)])
                 index++
             }
         } else if (kind == MF_PATTERN_KIND_TYPE_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
             let typePattern = (pattern as TypePattern).getOrThrow()
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                (subPatterns.Get(0u32) as Int64).getOrThrow()), typePattern.pattern.getOrThrow())
+                subPatterns.GetOffset(0u32)), typePattern.pattern.getOrThrow())
             typePattern.typeNode = WrapType(pattern.GetTy())
         } else if (kind == MF_PATTERN_KIND_ENUM_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
@@ -2397,31 +2381,31 @@ public class CjoSignatureMaterializer {
             var index: UInt32 = 0u32
             while (index < subPatterns.size()) {
                 LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                    (subPatterns.Get(index) as Int64).getOrThrow()), enumPattern.patterns[Int64(index)])
+                    subPatterns.GetOffset(index)), enumPattern.patterns[Int64(index)])
                 index++
             }
         } else if (kind == MF_PATTERN_KIND_EXCEPT_TYPE_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
             let exceptPattern = (pattern as ExceptTypePattern).getOrThrow()
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                (subPatterns.Get(0u32) as Int64).getOrThrow()), exceptPattern.pattern.getOrThrow())
+                subPatterns.GetOffset(0u32)), exceptPattern.pattern.getOrThrow())
             exceptPattern.types.clear()
             var index: UInt32 = 1u32
             while (index < types.size()) {
                 exceptPattern.types.add(WrapType(Some(LoadType(
-                    (types.Get(index) as UInt32).getOrThrow()))).getOrThrow())
+                    types.GetUInt32(index)))).getOrThrow())
                 index++
             }
         } else if (kind == MF_PATTERN_KIND_COMMAND_TYPE_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
             let commandPattern = (pattern as CommandTypePattern).getOrThrow()
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
-                (subPatterns.Get(0u32) as Int64).getOrThrow()), commandPattern.pattern.getOrThrow())
+                subPatterns.GetOffset(0u32)), commandPattern.pattern.getOrThrow())
             commandPattern.types.clear()
             var index: UInt32 = 1u32
             while (index < types.size()) {
                 commandPattern.types.add(WrapType(Some(LoadType(
-                    (types.Get(index) as UInt32).getOrThrow()))).getOrThrow())
+                    types.GetUInt32(index)))).getOrThrow())
                 index++
             }
         }
@@ -2462,7 +2446,7 @@ public class CjoSignatureMaterializer {
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
             importedFullPackageNames.add(
-                FlatBufferString(rawData, (importTables.Get(importIndex) as Int64).getOrThrow()).str())
+                FlatBufferString(rawData, importTables.GetOffset(importIndex)).str())
             importIndex++
         }
         flat = Some(CjoFlatBuffer(rawData))
@@ -2471,7 +2455,6 @@ public class CjoSignatureMaterializer {
         flatAllExprs = -1
         flatImports = -1
         flatDecls = Array<Option<CjoFlatDecl>>()
-        flatNominalKinds.clear()
         flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
@@ -2719,7 +2702,6 @@ public class CjoSignatureMaterializer {
         flatAllExprs = -1
         flatImports = -1
         flatDecls = Array<Option<CjoFlatDecl>>()
-        flatNominalKinds.clear()
         flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
@@ -2860,7 +2842,6 @@ public class CjoSignatureMaterializer {
 
     private func LoadSerializedDeclRecords(): Unit {
         flatDecls = Array<Option<CjoFlatDecl>>()
-        flatNominalKinds.clear()
         flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
@@ -2913,9 +2894,6 @@ public class CjoSignatureMaterializer {
         for (batch in batches) {
             for (record in batch) {
                 flatDecls[Int64(record.index)] = Some(record)
-                if (let Some(nominalKind) <- FlatNominalKind(record.kind)) {
-                    flatNominalKinds[record.identifier] = nominalKind
-                }
             }
         }
     }
@@ -3052,11 +3030,6 @@ public class CjoSignatureMaterializer {
             declTable,
             reader.U16Field(declTable, 4, 0u16),
             reader.U8Field(declTable, 6, 0u8) != 0u8,
-            reader.StringField(declTable, 18),
-            reader.StringField(declTable, 8),
-            reader.StringField(declTable, 30),
-            reader.StringField(declTable, 28),
-            reader.StringField(declTable, 32),
             genericArity,
             reader.U32Field(declTable, 26, 0u32),
             reader.U8Field(declTable, 36, 0u8)
@@ -3206,18 +3179,21 @@ public class CjoSignatureMaterializer {
     private func ApplyFlatDeclBasicInfo(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
         decl.begin = LoadFlatPosition(reader, reader.TableField(record.table, 14))
         decl.end = LoadFlatPosition(reader, reader.TableField(record.table, 16))
+        // Read strings only when this indexed record is actually materialized.
+        let identifier = reader.StringField(record.table, 18)
         let identifierPos = LoadFlatPosition(reader, reader.TableField(record.table, 20))
         let identifierEnd = if (identifierPos == INVALID_POSITION || identifierPos == DEFAULT_POSITION) {
             identifierPos
         } else {
-            identifierPos + record.identifier.size
+            identifierPos + identifier.size
         }
-        decl.identifier = SrcIdentifier(record.identifier, identifierPos, identifierEnd, false)
-        decl.exportId = record.exportId
-        decl.mangledName = record.mangledName
-        decl.rawMangleName = record.mangledBeforeSema
+        decl.identifier = SrcIdentifier(identifier, identifierPos, identifierEnd, false)
+        decl.exportId = reader.StringField(record.table, 30)
+        decl.mangledName = reader.StringField(record.table, 28)
+        decl.rawMangleName = reader.StringField(record.table, 32)
         decl.resolvedMode = FlatMode(reader, record.table, 42)
-        decl.fullPackageName = if (record.fullPackageName.isEmpty()) { packageName } else { record.fullPackageName }
+        let serializedPackage = reader.StringField(record.table, 8)
+        decl.fullPackageName = if (serializedPackage.isEmpty()) { packageName } else { serializedPackage }
         decl.moduleName = RootPackageName(decl.fullPackageName)
         decl.toBeCompiled = false
         ApplyFlatAttributes(reader, record, decl)
@@ -3543,7 +3519,7 @@ public class CjoSignatureMaterializer {
     private func FlatBuiltInType(reader: CjoFlatBuffer, record: CjoFlatDecl): BuiltInType {
         let infoTable = reader.OffsetField(record.table, 38)
         if (infoTable < 0) {
-            throw IllegalStateException("FlatBuffer BuiltInDecl '${record.identifier}' has no BuiltInInfo")
+            throw IllegalStateException("FlatBuffer BuiltInDecl '${reader.StringField(record.table, 18)}' has no BuiltInInfo")
         }
         let kind = reader.U8Field(infoTable, 4, 0u8)
         if (kind == 0u8) { return BuiltInType.ARRAY }
@@ -3650,13 +3626,6 @@ public class CjoSignatureMaterializer {
         return kind == 1u16 || kind == 2u16 || kind == 8u16 || kind == 9u16 || kind == 10u16
     }
 
-    private func FlatNominalKind(kind: UInt16): Option<UInt8> {
-        if (kind == 1u16) { return Some(b'C') }
-        if (kind == 2u16) { return Some(b'I') }
-        if (kind == 8u16) { return Some(b'S') }
-        if (kind == 9u16) { return Some(b'U') }
-        return None
-    }
 
     private func EnsureFlatDecl(record: CjoFlatDecl): Option<Decl> {
         if (let Some(existing) <- record.decl) {
@@ -3719,7 +3688,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatFuncDeclAdvancedInfo(reader: CjoFlatBuffer, record: CjoFlatDecl, funcDecl: FuncDecl): Unit {
         let infoTable = reader.OffsetField(record.table, 38)
         if (infoTable < 0) {
-            throw IllegalStateException("FlatBuffer FuncDecl '${record.identifier}' has no FuncInfo")
+            throw IllegalStateException("FlatBuffer FuncDecl '${reader.StringField(record.table, 18)}' has no FuncInfo")
         }
         funcDecl.overflowStrategy = FlatOverflowStrategy(reader.U8Field(infoTable, 6, 0u8))
         funcDecl.op = FlatOperatorKind(reader.U8Field(infoTable, 8, 0u8))
@@ -3734,7 +3703,7 @@ public class CjoSignatureMaterializer {
         funcDecl.isFrozen = funcDecl.HasAnno(AstAnnotationKind.FROZEN)
         let bodyTable = reader.OffsetField(infoTable, 4)
         if (bodyTable < 0) {
-            throw IllegalStateException("FlatBuffer FuncDecl '${record.identifier}' has no FuncBody")
+            throw IllegalStateException("FlatBuffer FuncDecl '${reader.StringField(record.table, 18)}' has no FuncBody")
         }
         let body = LoadFlatFuncBody(reader, bodyTable, Some(funcDecl), funcDecl.isInline, true)
         body.funcDecl = Some(funcDecl)
@@ -7665,7 +7634,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             (left.begin.fileID == right.begin.fileID && left.begin == right.begin && left.objectId < right.objectId)
     }
 
-    private func ReplaceTypeAliasInNode(node: Node): Unit {
+    private func ReplaceTypeAliasInNode(node: Node): Bool {
+        let remaining = Box<Bool>(false)
         let walker = Walker(node, visitPre: { current: Node =>
             if (current.astKind == ASTKind.TYPE_ALIAS_DECL) {
                 return VisitAction.WALK_CHILDREN
@@ -7683,9 +7653,11 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                 current.SetTy(typeManager.SubstituteTypeAliasInTy(key))
                 typeAliasCache[key.objectId] = current.GetTy().getOrThrow()
             }
+            if (current.GetTy().getOrThrow().HasAliasTy()) { remaining.value = true }
             return VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
+        return !remaining.value
     }
 
     private func SubstituteImportedTypeAliasTy(srcPackages: ArrayList<Package>, opts: GlobalOptions): Unit {
@@ -7715,12 +7687,14 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         if (isSrcPackage && opts.commonPartCjos.isEmpty()) {
             return
         }
+        var complete = !isSrcPackage
         for (file in pkg.files) {
             if (isSrcPackage && !file.TestAttr(Attribute.FROM_COMMON_PART)) {
                 continue
             }
-            ReplaceTypeAliasInNode(file)
+            complete = ReplaceTypeAliasInNode(file) && complete
         }
+        pkg.importedAliasesNormalized = complete
     }
 
     public func GetPackage(name: String): Option<Package> {
@@ -8266,7 +8240,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         }
         let result = loader.getOrThrow().LoadCachedTypeForPackage(pkg, mangledName2DeclMap)
         for (file in pkg.files) {
-            ReplaceTypeAliasInNode(file)
+            let _ = ReplaceTypeAliasInNode(file)
         }
         return result
     }

@@ -1,5 +1,6 @@
 package cjcj::sema
 
+import std.collection.ArrayList
 import cjcj::ast.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -69,6 +70,62 @@ class TypeInstantiationDispatchTest {
         @Expect(refEq(tm.GetInstantiatedTy(union, mapping), tm.GetUnionTy([integer, boolean])))
         @Expect(refEq(tm.GetInstantiatedTy(intersection, mapping), tm.GetIntersectionTy([integer, boolean])))
         println("TYPE_DISPATCH_ASSERT set_substitution")
+    }
+
+    @TestCase
+    func closedFunctionKeepsIdentityWhileNestedSetStillSubstitutes(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let mapping = TypeSubst([(t, integer)])
+        let closed = FuncTy([integer], boolean)
+        println("TYPE_DISPATCH_ASSERT closed_identity")
+        @Expect(refEq(tm.GetInstantiatedTy(closed, mapping), closed))
+        let nested = tm.GetTupleTy([tm.GetUnionTy([t, boolean])])
+        @Expect(refEq(tm.GetInstantiatedTy(nested, mapping),
+            tm.GetTupleTy([tm.GetUnionTy([integer, boolean])])))
+    }
+
+    @TestCase
+    func closedNestedArraysNormalizeDimensionsThroughTupleAndFunction(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let mapping = TypeSubst([(tm.GetGenericsTy(GenericParamDecl()), TypeManager.GetBoolTy())])
+        let raw = ArrayTy(ArrayTy(ArrayTy(integer, 2u64), 3u64), 4u64)
+        let tuple = TupleTy([raw])
+        let fn = FuncTy([raw], tuple)
+        let actualFunc = (tm.GetInstantiatedTy(fn, mapping) as FuncTy).getOrThrow()
+        let actualTuple = (actualFunc.retTy as TupleTy).getOrThrow()
+        for (ty in [tm.GetInstantiatedTy(raw, mapping), actualFunc.paramTys[0], actualTuple.typeArgs[0]]) {
+            let array = (ty as ArrayTy).getOrThrow()
+            @Expect(array.dims, 9u64)
+            @Assert(array.typeArgs.size, 1)
+            @Expect(refEq(array.typeArgs[0], integer))
+        }
+        let normalized = tm.GetArrayTy(integer, 9u64)
+        @Expect(refEq(tm.GetInstantiatedTy(normalized, mapping), normalized))
+    }
+
+    @TestCase
+    func constraintGraphDistinguishesSameSpelledTyVars(): Unit {
+        let tm = TypeManager()
+        let first = tm.GetGenericsTy(GenericParamDecl())
+        let second = tm.GetGenericsTy(GenericParamDecl())
+        let unrelated = tm.GetGenericsTy(GenericParamDecl())
+        let constraints = Constraint()
+        let _ = constraints.GetOrCreate(first)
+        constraints.GetOrCreate(second).ubs.Add(first)
+        let _ = constraints.GetOrCreate(unrelated)
+        let allowed = ArrayList<GenericsTy>([first, second, unrelated])
+        let graph = TyVarConstraintGraph(constraints, allowed, tm)
+        let leaves = graph.TopoOnce(constraints)
+        @Assert(leaves.entries.size, 2)
+        @Expect(SameTy(leaves.entries[0].tyVar, first))
+        @Expect(SameTy(leaves.entries[1].tyVar, unrelated))
+        let remaining = graph.TopoOnce(constraints)
+        @Assert(remaining.entries.size, 1)
+        @Expect(SameTy(remaining.entries[0].tyVar, second))
     }
 
     @TestCase

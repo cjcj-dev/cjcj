@@ -375,6 +375,18 @@ public open class Vector<T> {
         return IndirectHelper<T>.Read(data, Data(), i)
     }
 
+    // Offsets are relative to their own slot, not the vector header.
+    public func GetOffset(i: UInt32): Int64 {
+        CJC_ASSERT(i < size())
+        let elementPos = Data() + Int64(i) * 4
+        return elementPos + Int64(ReadScalar(data, elementPos, 0u32))
+    }
+
+    public func GetUInt8(i: UInt32): UInt8 { return Get(i, 0u8) }
+    public func GetInt32(i: UInt32): Int32 { return Get(i, 0i32) }
+    public func GetUInt32(i: UInt32): UInt32 { return Get(i, 0u32) }
+    public func GetUInt64(i: UInt32): UInt64 { return Get(i, 0u64) }
+
     public func Get(i: UInt32, defaultval: UInt8): UInt8 {
         CJC_ASSERT(i < size())
         return ReadScalar(data, Data() + Int64(i), defaultval)

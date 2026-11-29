@@ -177,29 +177,30 @@ func CheckInstMemberSignatures(
             let _ = checker.UpdateInheritedMemberIfNeeded(members, sig)
         }
     }
-    let genericTyMembers = MemberMap()
-    var idx: Int64 = 0
-    while (idx < members.entries.size) {
-        let memberSig = members.entries[idx].signature
+    let genericTyMembers = ArrayList<MemberMapEntry>()
+    members.RemoveEntriesIf({ entry =>
+        let memberSig = entry.signature
         if (let Some(memberDecl) <- memberSig.decl) {
             if (memberDecl.TestAttr(Attribute.GENERIC) || memberDecl.astKind != ASTKind.FUNC_DECL) {
-                members.Remove(idx)
-                continue
+                return true
             }
             if (let Some(memberTy) <- memberSig.ty) {
                 if (memberTy.HasGeneric()) {
-                    genericTyMembers.Add(members.entries[idx].name, memberSig)
-                    members.Remove(idx)
-                    continue
+                    genericTyMembers.add(entry)
+                    return true
                 }
             }
         }
-        idx++
+        return false
+    })
+    if (genericTyMembers.isEmpty()) {
+        checker.checkedInstantiatedMemberKeys.add(key)
+        return
     }
     // These signatures already belong to our private clone of the member map.
     // Only the substituted function type is used when comparing later overloads.
     let instantiatedTypes = HashMap<Ptr<Ty>, Ty>()
-    for (entry in genericTyMembers.entries) {
+    for (entry in genericTyMembers) {
         let memberSig = entry.signature
         let ty = memberSig.ty.getOrThrow()
         let tyKey = Ptr<Ty>(ty)

@@ -924,7 +924,8 @@ private func replaceTypeAliasInNode(typeManager: TypeManager, node: Node): Unit 
     let _ = walker.Walk()
 }
 
-private func substituteImportedTypeAliasTy(typeManager: TypeManager, packageDecls: ArrayList<PackageDecl>): Unit {
+private func substituteImportedTypeAliasTy(typeManager: TypeManager, packageDecls: ArrayList<PackageDecl>,
+    checkedPackages: HashSet<String>): Unit {
     let seen = HashSet<String>()
     for (packageDecl in packageDecls) {
         let pkg = packageDecl.srcPackage
@@ -932,6 +933,7 @@ private func substituteImportedTypeAliasTy(typeManager: TypeManager, packageDecl
             continue
         }
         seen.add(pkg.fullPackageName)
+        if (pkg.importedAliasesNormalized && !checkedPackages.contains(pkg.fullPackageName)) { continue }
         for (file in pkg.files) {
             replaceTypeAliasInNode(typeManager, file)
         }
@@ -1058,11 +1060,13 @@ private func GetUnqualifiedCallBaseName(ce: CallExpr): Option<String> {
 public class TypeChecker {
     internal var impl: TypeCheckerImpl = TypeCheckerImpl()
     internal let contexts: ArrayList<ASTContext> = ArrayList<ASTContext>()
+    internal let localModeEnabled: Bool
     internal var currentFuncBody: Option<FuncBody> = None
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
 
     public init(ci: Option<CompilerInstance>) {
+        localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
         let tm = if (let Some(instance) <- ci) { instance.typeManager } else { TypeManager() }
         if (let Some(instance) <- ci) {
             tm.compileTestsOnly = instance.globalOptions.compileTestsOnly
@@ -2637,8 +2641,10 @@ extend TypeChecker {
     private func PostTypeCheck(activeContexts: ArrayList<ASTContext>): Unit {
         let recursivePkgs = BuildRecursiveEliminationPackages(activeContexts)
         let _ = GetImplicitUsedCoreDecls()
+        let checkedPackages = HashSet<String>()
         for (ctx in activeContexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
+                checkedPackages.add(pkg.fullPackageName)
                 CheckOverflow(pkg)
                 let manager = impl.importManager.getOrThrow()
                 if (let Some(diagValue) <- impl.diag) {
@@ -2664,7 +2670,7 @@ extend TypeChecker {
                     instance, impl.diag.getOrThrow(), impl.importManager.getOrThrow()).Check(pkg)
             }
         }
-        substituteImportedTypeAliasTy(impl.typeManager, recursivePkgs)
+        substituteImportedTypeAliasTy(impl.typeManager, recursivePkgs, checkedPackages)
         CheckWhetherHasProgramEntry()
     }
 
@@ -2850,24 +2856,16 @@ extend TypeChecker {
 
     private func BuildRecursiveEliminationPackages(activeContexts: ArrayList<ASTContext>): ArrayList<PackageDecl> {
         let out = ArrayList<PackageDecl>()
+        let seen = HashSet<String>()
         for (ctx in activeContexts) {
-            if (let Some(pkg) <- contextPackage(ctx)) {
-                AddRecursiveEliminationPackage(out, PackageDecl(pkg))
+            if ((let Some(pkg) <- contextPackage(ctx)) && seen.add(pkg.fullPackageName)) {
+                out.add(PackageDecl(pkg))
             }
             for (packageDecl in ctx.packageDecls) {
-                AddRecursiveEliminationPackage(out, packageDecl)
+                if (seen.add(packageDecl.fullPackageName)) { out.add(packageDecl) }
             }
         }
         return out
-    }
-
-    private func AddRecursiveEliminationPackage(values: ArrayList<PackageDecl>, packageDecl: PackageDecl): Unit {
-        for (value in values) {
-            if (value.fullPackageName == packageDecl.fullPackageName) {
-                return
-            }
-        }
-        values.add(packageDecl)
     }
 
     private func GlobalOptions(): OptionGlobalOptions {
@@ -3352,6 +3350,7 @@ extend TypeChecker {
     // Pass the contextual mode only along value-producing edges. A condition, earlier statement
     // or nested function body never inherits the result slot of its enclosing expression.
     private func SetExpectedResultMode(expr: Expr, mode: ASTMode): Unit {
+        if (!localModeEnabled) { return }
         expr.expectedLocalMode = Some(mode)
         if (let Some(b) <- (expr as Block)) {
             if ((let Some(last) <- b.GetLastExprOrDecl()) && (let Some(value) <- (last as Expr))) {
@@ -4099,7 +4098,7 @@ extend TypeChecker {
                 }
             }
             if (patternMatches && isIrrefutable) {
-                if (let Some(initValue) <- vpd.initializer) {
+                if (localModeEnabled && (let Some(initValue) <- vpd.initializer)) {
                     let receiver = GetCurFuncBody(ctx, vpd.scopeName).flatMap({ b => b.funcDecl })
                         .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
                     let mode = if (let Some(t) <- vpd.typeNode) { t.modal.map({ m => m.local }) ?? t.resolvedMode }
@@ -5931,9 +5930,11 @@ extend TypeChecker {
                 exprChecker: Some({ target: Ty, expr: Expr =>
                     Check(ctx, target, expr)
                 }), refInferer: Some({ refExpr: RefExpr => InferRefExpr(ctx, refExpr) })) && subpatternsGood
-            let receiver = GetCurFuncBody(ctx, initializer.scopeName).flatMap({ b => b.funcDecl })
-                .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
-            BindPatternMode(pattern, BindingResultMode(impl.typeManager, initializer, receiver) ?? ASTMode.NOT)
+            if (localModeEnabled) {
+                let receiver = GetCurFuncBody(ctx, initializer.scopeName).flatMap({ b => b.funcDecl })
+                    .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
+                BindPatternMode(pattern, BindingResultMode(impl.typeManager, initializer, receiver) ?? ASTMode.NOT)
+            }
         }
         if (Ty.IsTyCorrect(selectorTy) && subpatternsGood) {
             letPattern.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN))
@@ -6306,7 +6307,7 @@ extend TypeChecker {
             isWellTyped = patternOk && isWellTyped
             // Bind the loop variables before the body is checked, so calls in the body see the mode of
             // the iterated value (an element of a `@local!` collection is `@local!`).
-            if (patternOk && (let Some(inExpression) <- forInExpr.inExpression)) {
+            if (localModeEnabled && patternOk && (let Some(inExpression) <- forInExpr.inExpression)) {
                 let receiver = GetCurFuncBody(ctx, inExpression.scopeName).flatMap({ b => b.funcDecl })
                     .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
                 BindPatternMode(pattern, BindingResultMode(impl.typeManager, inExpression, receiver) ?? ASTMode.NOT)
@@ -7533,6 +7534,7 @@ extend TypeChecker {
     }
 
     private func CacheResultMode(ctx: ASTContext, node: Node): Option<ASTMode> {
+        if (!localModeEnabled) { return None }
         let value = if (let Some(arg) <- (node as FuncArg)) { arg.expr } else { node as Expr }
         if (let Some(e) <- value) {
             let receiver = GetCurFuncBody(ctx, e.scopeName).flatMap({ b => b.funcDecl })
@@ -8149,7 +8151,7 @@ extend TypeChecker {
             ae.SetTy(TypeManager.GetInvalidTy())
             return TypeManager.GetInvalidTy()
         }
-        if (!ae.isCompound) {
+        if (localModeEnabled && !ae.isCompound) {
             let receiver = GetCurFuncBody(ctx, ae.scopeName).flatMap({ b => b.funcDecl })
                 .map({ fd => GetReceiverMode(fd) }) ?? ASTMode.NOT
             if (let Some(mode) <- CallSiteMode(impl.typeManager, leftExpr, receiver, HashSet<Decl>())) {

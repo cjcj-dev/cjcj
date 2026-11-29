@@ -78,6 +78,76 @@ public class InstantiatedMemberDiagnosticsTest {
     }
 
     @TestCase
+    public func InstantiatedOverloadDiagnosticsPreserveCandidateOrder(): Unit {
+        let result = CompileSource("class OrderedProbe<A, B> {\n" +
+            "    public func pick(x: A): Unit {}\n" +
+            "    public func pick(x: Int64): Unit {}\n" +
+            "    public func pick(x: B): Unit {}\n" +
+            "    public prop extra: Int64 { get() { 0 } }\n" +
+            "}\nfunc use(): Unit {}",
+            stage: CompileStage.SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let ci = result.instance.faithfulSemaInstance.getOrThrow()
+        let diag = ci.diag.getOrThrow()
+        let checker = StructInheritanceChecker(diag, ci.typeManager, pkg, ci.importManager.getOrThrow(),
+            opts: ci.globalOptions)
+        let decl = (pkg.files[0].decls[0] as ClassDecl).getOrThrow()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let args = ArrayList<Ty>([integer, integer])
+        let key = DeclTySeqKey(decl, args.toArray())
+        checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "use"), decl, args)
+        CheckInstMemberSignatures(checker, decl, args)
+        checker.PopInstantiationTrigger()
+        let pairs = checker.instantiatedMemberDiagnostics.get(key).getOrThrow()
+        @Assert(pairs.size, 3)
+        let candidates: Array<(Int64, Int64)> = [(3, 2), (3, 4), (2, 4)]
+        for (i in 0..pairs.size) {
+            @Expect(pairs[i].parentDecl.begin.line, candidates[i][0])
+            @Expect(pairs[i].childDecl.begin.line, candidates[i][1])
+        }
+        // Diagnostics at the same use site deduplicate. The first pair is observable.
+        let errors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Assert(errors.size, 1)
+        let error = errors[0]
+        @Expect(error.rKind, DiagKindRefactor.sema_generic_instantiation_causes_ambiguous_functions)
+        @Expect(error.mainHint.range.begin.line, 7)
+        @Assert(error.subDiags.size, 2)
+        @Expect(error.subDiags[0].mainHint.range.begin.line, 2)
+        @Expect(error.subDiags[1].mainHint.range.begin.line, 3)
+    }
+
+    @TestCase
+    public func InstantiationRetainsAllClosedMembers(): Unit {
+        let result = CompileSource("""
+            class RetainProbe<T> {
+                public func a(): Unit {}
+                public func b(): Unit {}
+                public func c(): Unit {}
+                public func d(): Unit {}
+                public func overload(x: Bool): Unit {}
+                public func overload(x: Int64): Unit {}
+                public func y(): Unit {}
+                public func z(): Unit {}
+            }
+            func use(x: RetainProbe<Int64>): Unit {}
+            """, stage: CompileStage.SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let ci = result.instance.faithfulSemaInstance.getOrThrow()
+        let checker = StructInheritanceChecker(ci.diag.getOrThrow(), ci.typeManager, pkg, ci.importManager.getOrThrow(),
+            opts: ci.globalOptions)
+        checker.Check()
+        let decl = (pkg.files[0].decls[0] as ClassDecl).getOrThrow()
+        let members = checker.GetStoredMembersForDecl(decl)
+        @Expect(members.Size(), 8)
+        @Expect(members.Get("overload").size, 2)
+        let key = DeclTySeqKey(decl, [TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)])
+        @Expect(checker.checkedInstantiatedMemberKeys.contains(key))
+        @Expect(!checker.instantiatedMemberDiagnostics.contains(key))
+    }
+
+    @TestCase
     public func RepeatedExtendScanKeepsOneConflict(): Unit {
         // Instantiate explicitly so the checker and its cache remain observable after each use.
         let result = CompileSource("""

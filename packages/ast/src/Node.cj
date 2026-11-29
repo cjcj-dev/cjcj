@@ -56,6 +56,36 @@ private class AstObjectIdAllocator {
     }
 }
 
+private let nodeKindBUILTIN_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.BUILTIN_DECL))
+private let nodeKindCLASS_BODY: UInt8 = UInt8(ASTKindIndex(ASTKind.CLASS_BODY))
+private let nodeKindCLASS_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.CLASS_DECL))
+private let nodeKindDECL: UInt8 = UInt8(ASTKindIndex(ASTKind.DECL))
+private let nodeKindDO_WHILE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.DO_WHILE_EXPR))
+private let nodeKindDUMMY_BODY: UInt8 = UInt8(ASTKindIndex(ASTKind.DUMMY_BODY))
+private let nodeKindENUM_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.ENUM_DECL))
+private let nodeKindEXCLAVE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.EXCLAVE_EXPR))
+private let nodeKindEXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.EXPR))
+private let nodeKindEXTEND_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.EXTEND_DECL))
+private let nodeKindFOR_IN_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.FOR_IN_EXPR))
+private let nodeKindFUNC_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_DECL))
+private let nodeKindGENERIC_PARAM_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.GENERIC_PARAM_DECL))
+private let nodeKindINTERFACE_BODY: UInt8 = UInt8(ASTKindIndex(ASTKind.INTERFACE_BODY))
+private let nodeKindINTERFACE_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.INTERFACE_DECL))
+private let nodeKindINVALID_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_DECL))
+private let nodeKindINVALID_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_EXPR))
+private let nodeKindINVALID_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
+private let nodeKindLAMBDA_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.LAMBDA_EXPR))
+private let nodeKindMACRO_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_DECL))
+private let nodeKindMACRO_EXPAND_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_DECL))
+private let nodeKindMACRO_EXPAND_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_EXPR))
+private let nodeKindMACRO_EXPAND_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_PARAM))
+private let nodeKindPRIMARY_CTOR_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.PRIMARY_CTOR_DECL))
+private let nodeKindPROP_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.PROP_DECL))
+private let nodeKindSTRUCT_BODY: UInt8 = UInt8(ASTKindIndex(ASTKind.STRUCT_BODY))
+private let nodeKindSTRUCT_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.STRUCT_DECL))
+private let nodeKindTYPE_ALIAS_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE_ALIAS_DECL))
+private let nodeKindWHILE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.WHILE_EXPR))
+
 public open class Node <: Hashable & Equatable<Node> {
     public var begin: Position = INVALID_POSITION
     public var end: Position = INVALID_POSITION
@@ -71,6 +101,7 @@ public open class Node <: Hashable & Equatable<Node> {
     public var isInMacroCall: Bool = false
     public let objectId: Int64
     public let astKind: ASTKind
+    public let astKindIndex: UInt8
     private var attributes: ASTAttributeBits = ASTAttributeBits()
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
     public var resolvedMode: ASTMode = ASTMode.NOT
@@ -79,11 +110,13 @@ public open class Node <: Hashable & Equatable<Node> {
     public init() {
         objectId = AstObjectIdAllocator.Next()
         astKind = ASTKind.NODE
+        astKindIndex = UInt8(ASTKindIndex(ASTKind.NODE))
     }
 
     public init(kind: ASTKind) {
         objectId = AstObjectIdAllocator.Next()
         astKind = kind
+        astKindIndex = UInt8(ASTKindIndex(kind))
     }
 
     // Attachment uses the mutable property. Readers and cloners inspect the
@@ -198,64 +231,64 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func IsStructOrClassDecl(): Bool {
-        return astKind == ASTKind.CLASS_DECL || astKind == ASTKind.STRUCT_DECL
+        return astKindIndex == nodeKindCLASS_DECL || astKindIndex == nodeKindSTRUCT_DECL
     }
 
     public func IsNominalDecl(): Bool {
-        return astKind == ASTKind.CLASS_DECL || astKind == ASTKind.INTERFACE_DECL ||
-            astKind == ASTKind.STRUCT_DECL || astKind == ASTKind.EXTEND_DECL || astKind == ASTKind.ENUM_DECL
+        return astKindIndex == nodeKindCLASS_DECL || astKindIndex == nodeKindINTERFACE_DECL ||
+            astKindIndex == nodeKindSTRUCT_DECL || astKindIndex == nodeKindEXTEND_DECL || astKindIndex == nodeKindENUM_DECL
     }
 
     public func IsNominalDeclBody(): Bool {
-        return astKind == ASTKind.CLASS_BODY || astKind == ASTKind.INTERFACE_BODY ||
-            astKind == ASTKind.STRUCT_BODY || astKind == ASTKind.DUMMY_BODY
+        return astKindIndex == nodeKindCLASS_BODY || astKindIndex == nodeKindINTERFACE_BODY ||
+            astKindIndex == nodeKindSTRUCT_BODY || astKindIndex == nodeKindDUMMY_BODY
     }
 
     public func IsClassLikeDecl(): Bool {
-        return astKind == ASTKind.CLASS_DECL || astKind == ASTKind.INTERFACE_DECL
+        return astKindIndex == nodeKindCLASS_DECL || astKindIndex == nodeKindINTERFACE_DECL
     }
 
     public func IsInterfaceDecl(): Bool {
-        return astKind == ASTKind.INTERFACE_DECL
+        return astKindIndex == nodeKindINTERFACE_DECL
     }
 
     public func IsAbstractClass(): Bool {
-        return astKind == ASTKind.CLASS_DECL && TestAttr(Attribute.ABSTRACT)
+        return astKindIndex == nodeKindCLASS_DECL && TestAttr(Attribute.ABSTRACT)
     }
 
     public func IsClassLikeDeclBody(): Bool {
-        return astKind == ASTKind.CLASS_BODY || astKind == ASTKind.INTERFACE_BODY
+        return astKindIndex == nodeKindCLASS_BODY || astKindIndex == nodeKindINTERFACE_BODY
     }
 
     public func IsFuncLike(): Bool {
-        return astKind == ASTKind.FUNC_DECL || astKind == ASTKind.LAMBDA_EXPR ||
-            astKind == ASTKind.PRIMARY_CTOR_DECL || astKind == ASTKind.MACRO_DECL
+        return astKindIndex == nodeKindFUNC_DECL || astKindIndex == nodeKindLAMBDA_EXPR ||
+            astKindIndex == nodeKindPRIMARY_CTOR_DECL || astKindIndex == nodeKindMACRO_DECL
     }
 
     public func IsFunc(): Bool {
-        return astKind == ASTKind.FUNC_DECL
+        return astKindIndex == nodeKindFUNC_DECL
     }
 
     public func IsFuncOrProp(): Bool {
-        return astKind == ASTKind.FUNC_DECL || astKind == ASTKind.PROP_DECL
+        return astKindIndex == nodeKindFUNC_DECL || astKindIndex == nodeKindPROP_DECL
     }
 
     public func IsDecl(): Bool {
-        return ASTKindIndex(astKind) >= ASTKindIndex(ASTKind.DECL) &&
-            ASTKindIndex(astKind) <= ASTKindIndex(ASTKind.INVALID_DECL)
+        return astKindIndex >= nodeKindDECL &&
+            astKindIndex <= nodeKindINVALID_DECL
     }
 
     public func IsExpr(): Bool {
-        return astKind == ASTKind.EXCLAVE_EXPR || ASTKindIndex(astKind) >= ASTKindIndex(ASTKind.EXPR) &&
-            ASTKindIndex(astKind) <= ASTKindIndex(ASTKind.INVALID_EXPR)
+        return astKindIndex == nodeKindEXCLAVE_EXPR || astKindIndex >= nodeKindEXPR &&
+            astKindIndex <= nodeKindINVALID_EXPR
     }
 
     public func IsInvalid(): Bool {
-        return astKind == ASTKind.INVALID_DECL || astKind == ASTKind.INVALID_EXPR || astKind == ASTKind.INVALID_TYPE
+        return astKindIndex == nodeKindINVALID_DECL || astKindIndex == nodeKindINVALID_EXPR || astKindIndex == nodeKindINVALID_TYPE
     }
 
     public func IsLoopExpr(): Bool {
-        return astKind == ASTKind.FOR_IN_EXPR || astKind == ASTKind.WHILE_EXPR || astKind == ASTKind.DO_WHILE_EXPR
+        return astKindIndex == nodeKindFOR_IN_EXPR || astKindIndex == nodeKindWHILE_EXPR || astKindIndex == nodeKindDO_WHILE_EXPR
     }
 
     public func IsStaticOrGlobal(): Bool {
@@ -263,14 +296,14 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func IsTypeDecl(): Bool {
-        return astKind == ASTKind.CLASS_DECL || astKind == ASTKind.INTERFACE_DECL ||
-            astKind == ASTKind.STRUCT_DECL || astKind == ASTKind.ENUM_DECL || astKind == ASTKind.TYPE_ALIAS_DECL ||
-            astKind == ASTKind.GENERIC_PARAM_DECL || astKind == ASTKind.BUILTIN_DECL
+        return astKindIndex == nodeKindCLASS_DECL || astKindIndex == nodeKindINTERFACE_DECL ||
+            astKindIndex == nodeKindSTRUCT_DECL || astKindIndex == nodeKindENUM_DECL || astKindIndex == nodeKindTYPE_ALIAS_DECL ||
+            astKindIndex == nodeKindGENERIC_PARAM_DECL || astKindIndex == nodeKindBUILTIN_DECL
     }
 
     public func IsMacroCallNode(): Bool {
-        return astKind == ASTKind.MACRO_EXPAND_DECL || astKind == ASTKind.MACRO_EXPAND_EXPR ||
-            astKind == ASTKind.MACRO_EXPAND_PARAM
+        return astKindIndex == nodeKindMACRO_EXPAND_DECL || astKindIndex == nodeKindMACRO_EXPAND_EXPR ||
+            astKindIndex == nodeKindMACRO_EXPAND_PARAM
     }
 
     public open func IsOpen(): Bool {

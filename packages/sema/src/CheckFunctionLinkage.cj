@@ -3,7 +3,7 @@ package cjcj::sema
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, MakeRange, Position}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 
 private let CORE_PACKAGE_NAME: String = "std.core"
@@ -177,20 +177,48 @@ public func AnalyzeLinkageBasedOnModifier(pkg: Package, opt: OptionGlobalOptions
     }
 }
 
-private func GetDeclKey(decl: Decl): String {
-    return "${ASTKindIndex(decl.astKind)}:${decl.fullPackageName}:${decl.identifier.Val()}:" +
-        "${decl.begin.ToString()}:${decl.end.ToString()}"
-}
+private struct LinkageSourceKey <: Hashable & Equatable<LinkageSourceKey> {
+    private let kind: UInt8
+    private let start: Position
+    private let end: Position
+    private let name: String
+    private let pkg: String
+    private let isDecl: Bool
 
-private func TyKey(ty: Ty): String {
-    return "${TypeKindIndex(ty.kind)}:${ty.String()}:${ty.Hash()}"
-}
-
-private func ExprKey(expr: Expr): String {
-    if (let Some(target) <- expr.GetTarget()) {
-        return "target:" + GetDeclKey(target)
+    public init(node: Node, isDecl: Bool, pkg: String, name: String) {
+        this.kind = node.astKindIndex
+        this.start = node.begin
+        this.end = node.end
+        this.name = name
+        this.pkg = pkg
+        this.isDecl = isDecl
     }
-    return "${ASTKindIndex(expr.astKind)}:${expr.begin.ToString()}:${expr.end.ToString()}"
+
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        var hash = Int64(kind) * 31 + (if (isDecl) { 1 } else { 0 })
+        hash = hash * 31 + start.fileID.hashCode()
+        hash = hash * 31 + start.hashCode()
+        hash = hash * 31 + end.fileID.hashCode()
+        hash = hash * 31 + end.hashCode()
+        hash = hash * 31 + pkg.hashCode()
+        return hash * 31 + name.hashCode()
+    }
+
+    public operator func ==(other: LinkageSourceKey): Bool {
+        return kind == other.kind && isDecl == other.isDecl && start.fileID == other.start.fileID &&
+            start == other.start && end.fileID == other.end.fileID && end == other.end &&
+            pkg == other.pkg && name == other.name
+    }
+}
+
+private func GetDeclKey(decl: Decl): LinkageSourceKey {
+    return LinkageSourceKey(decl, true, decl.fullPackageName, decl.identifier.Val())
+}
+
+private func ExprKey(expr: Expr): LinkageSourceKey {
+    if (let Some(target) <- expr.GetTarget()) { return GetDeclKey(target) }
+    return LinkageSourceKey(expr, false, "", "")
 }
 
 private func DeclOfTy(ty: Ty): Option<Decl> {
@@ -234,12 +262,10 @@ private class ExternalLinkageAnalyzer {
     private let pkg: Package
     private let srcExportedDecls: ArrayList<Decl> = ArrayList<Decl>()
     private let exportedTys: ArrayList<Ty> = ArrayList<Ty>()
-    private let srcExportedExprs: ArrayList<Expr> = ArrayList<Expr>()
-    private let queuedSrcDeclKeys: HashSet<String> = HashSet<String>()
-    private let visitedSrcDeclKeys: HashSet<String> = HashSet<String>()
-    private let queuedTyKeys: HashSet<String> = HashSet<String>()
-    private let visitedTyKeys: HashSet<String> = HashSet<String>()
-    private let queuedExprKeys: HashSet<String> = HashSet<String>()
+    private let srcExportedExprs = ArrayList<(Expr, LinkageSourceKey)>()
+    private let scheduledDecls = HashSet<LinkageSourceKey>()
+    private let scheduledTys = HashSet<Ptr<Ty>>()
+    private let queuedExprKeys = HashSet<LinkageSourceKey>()
 
     public init(pkg: Package) {
         this.pkg = pkg
@@ -255,30 +281,16 @@ private class ExternalLinkageAnalyzer {
     }
 
     private func AddSrcExportedDecl(decl: Decl): Unit {
-        let key = GetDeclKey(decl)
-        if (visitedSrcDeclKeys.contains(key) || queuedSrcDeclKeys.contains(key)) {
-            return
-        }
-        queuedSrcDeclKeys.add(key)
-        srcExportedDecls.add(decl)
+        if (scheduledDecls.add(GetDeclKey(decl))) { srcExportedDecls.add(decl) }
     }
 
     private func AddSrcExportedExpr(expr: Expr): Unit {
         let key = ExprKey(expr)
-        if (queuedExprKeys.contains(key)) {
-            return
-        }
-        queuedExprKeys.add(key)
-        srcExportedExprs.add(expr)
+        if (queuedExprKeys.add(key)) { srcExportedExprs.add((expr, key)) }
     }
 
     private func AddExportedTy(ty: Ty): Unit {
-        let key = TyKey(ty)
-        if (visitedTyKeys.contains(key) || queuedTyKeys.contains(key)) {
-            return
-        }
-        queuedTyKeys.add(key)
-        exportedTys.add(ty)
+        if (scheduledTys.add(Ptr<Ty>(ty))) { exportedTys.add(ty) }
     }
 
     private func AddExportedTy(ty: Option<Ty>): Unit {
@@ -414,34 +426,33 @@ private class ExternalLinkageAnalyzer {
     }
 
     private func AnalyzeExternalLinkageBySrcExportedDecl(): Unit {
-        while (!srcExportedDecls.isEmpty()) {
-            let decl = srcExportedDecls[0]
-            srcExportedDecls.remove(at: 0)
-            let key = GetDeclKey(decl)
-            queuedSrcDeclKeys.remove(key)
-            visitedSrcDeclKeys.add(key)
+        var index: Int64 = 0
+        while (index < srcExportedDecls.size) {
+            let decl = srcExportedDecls[index]
+            index++
             let walker = Walker(decl, visitPre: { curNode: Node => VisitSrcExportedNode(curNode) })
             let _ = walker.Walk()
         }
+        srcExportedDecls.clear()
     }
 
     private func AnalyzeExternalLinkageBySrcExportedExpr(): Unit {
-        while (!srcExportedExprs.isEmpty()) {
-            let expr = srcExportedExprs[0]
-            srcExportedExprs.remove(at: 0)
-            queuedExprKeys.remove(ExprKey(expr))
+        var index: Int64 = 0
+        while (index < srcExportedExprs.size) {
+            let (expr, key) = srcExportedExprs[index]
+            index++
+            queuedExprKeys.remove(key)
             let walker = Walker(expr, visitPre: { curNode: Node => VisitSrcExportedNode(curNode) })
             let _ = walker.Walk()
         }
+        srcExportedExprs.clear()
     }
 
     private func AnalyzeExternalLinkageByExportedTy(): Unit {
-        while (!exportedTys.isEmpty()) {
-            let ty = exportedTys[0]
-            exportedTys.remove(at: 0)
-            let key = TyKey(ty)
-            queuedTyKeys.remove(key)
-            visitedTyKeys.add(key)
+        var index: Int64 = 0
+        while (index < exportedTys.size) {
+            let ty = exportedTys[index]
+            index++
             if (!Ty.IsTyCorrect(ty)) {
                 continue
             }
@@ -478,6 +489,7 @@ private class ExternalLinkageAnalyzer {
                 }
             }
         }
+        exportedTys.clear()
     }
 
     private func HandleMemberDeclsByTy(inheritable: InheritableDecl): Unit {

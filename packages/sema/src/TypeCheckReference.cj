@@ -1666,6 +1666,7 @@ private func TypeCheckReferenceCheckLegalityIsSkip(node: Node): Bool {
 
 // Function types carry their parameter and return types in typeArgs.
 public func HasLocalSignature(ty: Ty): Bool {
+    if (ty.typeArgs.isEmpty() && !ty.IsFunc()) { return false }
     return HasLocalSignature(ty, HashSet<Ptr<Ty>>())
 }
 
@@ -1683,6 +1684,15 @@ private func HasLocalSignature(ty: Ty, seen: HashSet<Ptr<Ty>>): Bool {
     return false
 }
 
+private func HasLocalSignatureCached(ty: Ty, signatures: HashMap<Ptr<Ty>, Bool>): Bool {
+    if (ty.typeArgs.isEmpty() && !ty.IsFunc()) { return false }
+    let key = Ptr<Ty>(ty)
+    if (let Some(found) <- signatures.get(key)) { return found }
+    let found = HasLocalSignature(ty)
+    signatures[key] = found
+    return found
+}
+
 private func LocalModeEnabled(impl: TypeCheckerImpl): Bool {
     return if (let Some(instance) <- impl.ci) { instance.globalOptions.enableLocalMode } else { false }
 }
@@ -1692,10 +1702,11 @@ private func LocalModeEnabled(impl: TypeCheckerImpl): Bool {
 // or expression references (and children skipped by expression legality).
 public func CheckLocalTypeReferences(diag: BasicDiagnosticEngine, impl: TypeCheckerImpl, pkg: Package): Unit {
     if (LocalModeEnabled(impl)) { return }
+    let signatures = HashMap<Ptr<Ty>, Bool>()
     for (file in pkg.files) {
         let _ = Walker(file, visitPre: { node: Node =>
             if (node.astKind == ASTKind.REF_TYPE || node.astKind == ASTKind.QUALIFIED_TYPE) {
-                if ((let Some(ty) <- node.GetTy()) && HasLocalSignature(ty)) {
+                if ((let Some(ty) <- node.GetTy()) && HasLocalSignatureCached(ty, signatures)) {
                     DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_local_api_disabled, node,
                         arguments: [node.ToString()]).Emit()
                     return VisitAction.SKIP_CHILDREN
