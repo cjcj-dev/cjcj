@@ -28,7 +28,7 @@ private class TyVarTable<V> {
     }
 
     public func Get(tyVar: GenericsTy): Option<V> {
-        if (let Some(index) <- FindIndex(tyVar)) { return entries[index][1] }
+        if (let Some(index) <- FindIndex(tyVar)) { return Some(entries[index][1]) }
         return None
     }
 
@@ -47,17 +47,17 @@ private class TyVarTable<V> {
         }
     }
 
-    public func Add(tyVar: GenericsTy, value: V): Bool {
-        if (FindIndex(tyVar).isSome()) { return false }
-        Append((tyVar, value))
+    public func Add(entry: (GenericsTy, V)): Bool {
+        if (FindIndex(entry[0]).isSome()) { return false }
+        Append(entry)
         return true
     }
 
-    public func Set(tyVar: GenericsTy, value: V): Unit {
-        if (let Some(index) <- FindIndex(tyVar)) {
-            entries[index] = (entries[index][0], value)
+    public func Set(entry: (GenericsTy, V)): Unit {
+        if (let Some(index) <- FindIndex(entry[0])) {
+            entries[index] = (entries[index][0], entry[1])
         } else {
-            Append((tyVar, value))
+            Append(entry)
         }
     }
 
@@ -103,10 +103,10 @@ private func AddConstraintEntry(out: Constraint, entry: ConstraintEntry): Unit {
     out.entries.add(ConstraintEntry(entry.tyVar, bounds: CloneTyVarBounds(entry.bounds)))
 }
 
-private func CollectGenericTyArgs(ty: Ty, mayUsedTyVars: TyVarTable<Unit>, out: TyVarTable<Unit>): Unit {
+private func CollectGenericTyArgs(ty: Ty, mayUsedTyVars: TyVarTable<Bool>, out: TyVarTable<Bool>): Unit {
     if (let Some(gen) <- (ty as GenericsTy)) {
         if (mayUsedTyVars.Get(gen).isSome()) {
-            out.Add(gen, ())
+            out.Add((gen, true))
         }
     }
     for (arg in ty.typeArgs) {
@@ -133,10 +133,11 @@ private func SubstituteTyVar(typeManager: TypeManager, tyVar: GenericsTy, subst:
 
 public class TyVarConstraintGraph {
     private var indegree = TyVarTable<TyVarIndegreeEntry>()
-    private var edges = TyVarTable<TyVarTable<Unit>>()
+    // Set-only tables store true; the same ordered table also holds visited state.
+    private var edges = TyVarTable<TyVarTable<Bool>>()
     private let isVisited = TyVarTable<Bool>()
-    private var solvedTyVars = TyVarTable<Unit>()
-    private var usedTyVars = TyVarTable<Unit>()
+    private var solvedTyVars = TyVarTable<Bool>()
+    private var usedTyVars = TyVarTable<Bool>()
     private var hasNext: Bool = true
     private let typeManager: TypeManager
 
@@ -148,28 +149,28 @@ public class TyVarConstraintGraph {
     private func EnsureIndegree(tyVar: GenericsTy): TyVarIndegreeEntry {
         if (let Some(entry) <- indegree.Get(tyVar)) { return entry }
         let entry = TyVarIndegreeEntry(0)
-        indegree.Add(tyVar, entry)
+        indegree.Add((tyVar, entry))
         return entry
     }
 
-    private func EnsureEdges(tyVar: GenericsTy): TyVarTable<Unit> {
+    private func EnsureEdges(tyVar: GenericsTy): TyVarTable<Bool> {
         if (let Some(entry) <- edges.Get(tyVar)) { return entry }
-        let entry = TyVarTable<Unit>()
-        edges.Add(tyVar, entry)
+        let entry = TyVarTable<Bool>()
+        edges.Add((tyVar, entry))
         return entry
     }
 
     private func AddEdge(from: GenericsTy, to: GenericsTy): Unit {
-        if (EnsureEdges(from).Add(to, ())) { EnsureIndegree(to).degree++ }
+        if (EnsureEdges(from).Add((to, true))) { EnsureIndegree(to).degree++ }
         let _ = EnsureIndegree(from)
     }
 
-    private func BuildEdgesFromBounds(owner: GenericsTy, bounds: TySet, mayUsedTyVars: TyVarTable<Unit>): Unit {
+    private func BuildEdgesFromBounds(owner: GenericsTy, bounds: TySet, mayUsedTyVars: TyVarTable<Bool>): Unit {
         for (bound in bounds.values) {
-            let gens = TyVarTable<Unit>()
+            let gens = TyVarTable<Bool>()
             CollectGenericTyArgs(bound, mayUsedTyVars, gens)
             for ((gen, _) in gens.entries) {
-                usedTyVars.Add(gen, ())
+                usedTyVars.Add((gen, true))
                 AddEdge(gen, owner)
             }
         }
@@ -182,17 +183,17 @@ public class TyVarConstraintGraph {
         solvedTyVars.Clear()
         usedTyVars.Clear()
         hasNext = true
-        let allowed = TyVarTable<Unit>()
-        for (tyVar in mayUsedTyVars) { allowed.Append((tyVar, ())) }
+        let allowed = TyVarTable<Bool>()
+        for (tyVar in mayUsedTyVars) { allowed.Append((tyVar, true)) }
         for (constraint in m.entries) {
             if (allowed.Get(constraint.tyVar).isNone()) { continue }
-            usedTyVars.Add(constraint.tyVar, ())
+            usedTyVars.Add((constraint.tyVar, true))
             BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.lbs, allowed)
             BuildEdgesFromBounds(constraint.tyVar, constraint.bounds.ubs, allowed)
         }
         for ((usedKey, _) in usedTyVars.entries) {
             let _ = EnsureIndegree(usedKey)
-            isVisited.Set(usedKey, false)
+            isVisited.Set((usedKey, false))
             let _ = EnsureEdges(usedKey)
         }
     }
@@ -202,13 +203,13 @@ public class TyVarConstraintGraph {
         if (!hasNext) { return solvedConstraints }
         let constraints = TyVarTable<ConstraintEntry>()
         for (entry in m.entries) { constraints.Append((entry.tyVar, entry)) }
-        let appended = TyVarTable<Unit>()
+        let appended = TyVarTable<Bool>()
         for ((tyVar, entry) in indegree.entries) {
-            if (entry.degree == 0 && solvedTyVars.Add(tyVar, ())) {
-                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add(found.tyVar, ())) {
+            if (entry.degree == 0 && solvedTyVars.Add((tyVar, true))) {
+                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add((found.tyVar, true))) {
                     AddConstraintEntry(solvedConstraints, found)
                 }
-                isVisited.Set(tyVar, true)
+                isVisited.Set((tyVar, true))
             }
         }
         if (solvedTyVars.entries.size == usedTyVars.entries.size) {
@@ -235,15 +236,15 @@ public class TyVarConstraintGraph {
         let newIndegree = TyVarTable<TyVarIndegreeEntry>()
         for ((old, entry) in indegree.entries) {
             if (let Some(tyVar) <- SubstituteTyVar(typeManager, old, subst)) {
-                newIndegree.Add(tyVar, TyVarIndegreeEntry(entry.degree))
+                newIndegree.Add((tyVar, TyVarIndegreeEntry(entry.degree)))
             }
         }
         indegree = newIndegree
 
-        let newEdges = TyVarTable<TyVarTable<Unit>>()
+        let newEdges = TyVarTable<TyVarTable<Bool>>()
         for ((old, outs) in edges.entries) {
             if ((let Some(tyVar) <- SubstituteTyVar(typeManager, old, subst)) && newEdges.Get(tyVar).isNone()) {
-                newEdges.Add(tyVar, SubstituteTyVars(outs, subst))
+                newEdges.Add((tyVar, SubstituteTyVars(outs, subst)))
             }
         }
         edges = newEdges
@@ -251,23 +252,23 @@ public class TyVarConstraintGraph {
         solvedTyVars = SubstituteTyVars(solvedTyVars, subst)
     }
 
-    private func SubstituteTyVars(values: TyVarTable<Unit>, subst: TypeSubst): TyVarTable<Unit> {
-        let substituted = TyVarTable<Unit>()
+    private func SubstituteTyVars(values: TyVarTable<Bool>, subst: TypeSubst): TyVarTable<Bool> {
+        let substituted = TyVarTable<Bool>()
         for ((tyVar, _) in values.entries) {
-            if (let Some(newTyVar) <- SubstituteTyVar(typeManager, tyVar, subst)) { substituted.Add(newTyVar, ()) }
+            if (let Some(newTyVar) <- SubstituteTyVar(typeManager, tyVar, subst)) { substituted.Add((newTyVar, true)) }
         }
         return substituted
     }
 
     private func FindLoopConstraints(constraints: TyVarTable<ConstraintEntry>, start: GenericsTy,
-        tyVarsInLoop: Constraint, appended: TyVarTable<Unit>): Unit {
+        tyVarsInLoop: Constraint, appended: TyVarTable<Bool>): Unit {
         let loopPath = ArrayList<GenericsTy>()
         if (HasLoop(start, loopPath)) {
             var idx = loopPath.size - 1
             while (idx >= 0) {
                 let tyVar = loopPath[idx]
-                solvedTyVars.Add(tyVar, ())
-                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add(found.tyVar, ())) {
+                solvedTyVars.Add((tyVar, true))
+                if ((let Some(found) <- constraints.Get(tyVar)) && appended.Add((found.tyVar, true))) {
                     AddConstraintEntry(tyVarsInLoop, found)
                 }
                 idx--
@@ -278,13 +279,13 @@ public class TyVarConstraintGraph {
     private func HasLoop(start: GenericsTy, loopPath: ArrayList<GenericsTy>): Bool {
         if (isVisited.Get(start) ?? false) { return true }
         loopPath.add(start)
-        isVisited.Set(start, true)
+        isVisited.Set((start, true))
         if (let Some(outs) <- edges.Get(start)) {
             for ((out, _) in outs.entries) {
                 if (HasLoop(out, loopPath)) { return true }
             }
         }
-        isVisited.Set(start, false)
+        isVisited.Set((start, false))
         loopPath.remove(at: loopPath.size - 1)
         return false
     }
