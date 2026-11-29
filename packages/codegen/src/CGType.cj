@@ -2,7 +2,6 @@ package cjcj::codegen
 
 import std.collection.*
 import cjcj::basic.Linkage
-import cjcj::chir.Attribute
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.CustomType
 import cjcj::chir.EnumType
@@ -420,12 +419,6 @@ public open class CGType {
         if (hasGenericTypeArg) {
             return CGGenericKind.DYNAMIC_GI
         } else if (chirType.GetTypeArgs().isEmpty()) {
-            if (let Some(customTy) <- (chirType as CustomType)) {
-                if (!customTy.GetGenericArgs().isEmpty()) {
-                    CJC_ASSERT(customTy.GetCustomTypeDef().TestAttr(Attribute.GENERIC_INSTANTIATED))
-                    return CGGenericKind.STATIC_GI
-                }
-            }
             return CGGenericKind.CONCRETE
         } else {
             return CGGenericKind.STATIC_GI

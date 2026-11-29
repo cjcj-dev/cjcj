@@ -101,10 +101,8 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         lookupCall = rawPtr
         rawPtr
     }
-    if (introType.GetTypeArgs().size <= 1) {
-        LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), lookupCall, "objType",
-            GenObjTyMetaForVirtualCall(irBuilder, introType))
-    }
+    let ctx = irBuilder.GetLLVMContext()
+    LLVMSetInstructionMetadata(ctx, lookupCall, "objType", LLVMCreateMDTuple(ctx, UnwindGenericRelateType(ctx, introType)))
     let prepForVirtualCallBB = invokeExpr.GetPrepForVirtualCallBB()
     if (!prepForVirtualCallBB.isNull()) {
         cgCtx.AddVirtualCallInfo4LICM(irBuilder.GetInsertCGFunction().getOrThrow(),
@@ -162,14 +160,6 @@ private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: CHIRInvoke
     LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), loadInst, "invariant.load",
         LLVMCreateMDTuple(irBuilder.GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
     return loadInst
-}
-
-private func GenObjTyMetaForVirtualCall(irBuilder: IRBuilder2, ty: Type): LLVMMetadataRef {
-    CJC_ASSERT(ty.GetTypeArgs().size <= 1)
-    if (ty.GetTypeArgs().size == 1) {
-        return LLVMCreateMDTuple(irBuilder.GetLLVMContext(), UnwindGenericRelateType(irBuilder.GetLLVMContext(), ty))
-    }
-    return LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), CGType.GetNameOfTypeInfoGV(ty))
 }
 
 private func GenIRToUnboxResult(irBuilder: IRBuilder2, thisValue: LLVMValueRef, isMut: Bool): Unit {

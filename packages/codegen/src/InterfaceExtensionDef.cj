@@ -628,14 +628,8 @@ private func CreateExtensionDefForType(cgMod: CGModule, extensionDefName: String
         LLVMSetLinkage(extensionDef, LLVMLinkageValue(LLVMLinkage.Private))
     }
     addAttribute(extensionDef, GC_MTABLE_ATTR)
-    let typeArgs = inheritedType.GetTypeArgs()
-    if (typeArgs.size == 1) {
-        LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), extensionDef, "inheritedType",
-            LLVMCreateMDTuple(cgMod.GetLLVMContext(), UnwindGenericRelateType(cgMod.GetLLVMContext(), inheritedType)))
-    } else if (typeArgs.isEmpty()) {
-        LLVMSetGlobalStringMetadata(cgMod.GetLLVMContext(), extensionDef, "inheritedType",
-            CGType.GetNameOfTypeInfoGV(inheritedType))
-    }
+    let ctx = cgMod.GetLLVMContext()
+    LLVMSetGlobalMetadata(ctx, extensionDef, "inheritedType", LLVMCreateMDTuple(ctx, UnwindGenericRelateType(ctx, inheritedType)))
     if (isForExternalType) {
         cgMod.AddExternalExtensionDef(extensionDef)
     } else {

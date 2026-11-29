@@ -95,25 +95,27 @@ public func IsFPType(ty: LLVMTypeRef): Bool {
     return kind == 1 || kind == 2 || kind == 3 || kind == 4 || kind == 5 || kind == 6
 }
 
+// GlobalDCE decodes one node per instantiation. Keep unknown arguments in
+// position: a wildcard in one dimension must not shift its later siblings.
 public func UnwindGenericRelateType(llvmCtx: LLVMContextHandle, ty: Type): ArrayList<LLVMMetadataRef> {
-    let tyArgMeta = ArrayList<LLVMMetadataRef>()
-    if (ty.IsGeneric()) {
-        return tyArgMeta
-    }
-    let typeArgs = ty.GetTypeArgs()
-    if (!typeArgs.isEmpty()) {
-        tyArgMeta.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeTemplateGV(ty)))
-        let tyArg = typeArgs[0]
-        if (CGType.GetCGGenericKind(tyArg) == CGGenericKind.CONCRETE) {
-            tyArgMeta.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeInfoGV(tyArg)))
-        } else {
-            let nestedTyArgMeta = UnwindGenericRelateType(llvmCtx, tyArg.StripAllRefs())
-            if (!nestedTyArgMeta.isEmpty()) {
-                tyArgMeta.add(LLVMCreateMDTuple(llvmCtx, nestedTyArgMeta))
+    let base = ty.StripAllRefs()
+    let operands = ArrayList<LLVMMetadataRef>()
+    if (base.IsGeneric() || base.IsThis()) {
+        operands.add(LLVMCreateMDString(llvmCtx, "$g"))
+    } else if (CGType.GetCGGenericKind(base) == CGGenericKind.CONCRETE) {
+        operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeInfoGV(base)))
+    } else {
+        operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeTemplateGV(base)))
+        for (arg in base.GetTypeArgs()) {
+            let child = arg.StripAllRefs()
+            if (CGType.GetCGGenericKind(child) == CGGenericKind.CONCRETE) {
+                operands.add(LLVMCreateMDString(llvmCtx, CGType.GetNameOfTypeInfoGV(child)))
+            } else {
+                operands.add(LLVMCreateMDTuple(llvmCtx, UnwindGenericRelateType(llvmCtx, child)))
             }
         }
     }
-    return tyArgMeta
+    return operands
 }
 
 public func GetClassObjLayoutName(className: String): String {
