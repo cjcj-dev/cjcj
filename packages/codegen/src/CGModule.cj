@@ -31,9 +31,7 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
     if (rawFunction.isNull()) {
         return
     }
-    try (gcName = unsafe { LibC.mallocCString("cangjie") }.asResource()) {
-        unsafe { LLVMSetGC(rawFunction, gcName.value) }
-    }
+    unsafe { LLVMSetGC(rawFunction, CANGJIE_GC_CSTRING) }
 }
 
 private func SetCFFIStub(funcValue: Value, rawFunction: LLVMValueRef): Unit {
@@ -280,6 +278,8 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
+    private var cachedTargetData: Option<LLVMTargetDataHandle> = None
+    private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
     private let functions: HashMap<UIntNative, CGFunction> = HashMap<UIntNative, CGFunction>()
     private let globalVariables: HashMap<String, CGValue> = HashMap<String, CGValue>()
     private let localValueMapping: HashMap<Value, CGValue> = HashMap<Value, CGValue>()
@@ -588,6 +588,8 @@ public class CGModule {
         FinalizeDebugInfo()
         let released = module
         module = None
+        cachedTargetData = None
+        cachedUnitTypeValue = LLVMNullValue()
         if (let Some(moduleHandle) <- released) {
             moduleHandle.EnableContextDisposalOnClose()
         }
@@ -599,9 +601,13 @@ public class CGModule {
             oldModule.close()
         }
         module = newModule
+        cachedTargetData = None
+        cachedUnitTypeValue = LLVMNullValue()
     }
 
     public func Clear(): Unit {
+        cachedTargetData = None
+        cachedUnitTypeValue = LLVMNullValue()
         var failure: Option<Exception> = None
         try {
             FinalizeDebugInfo()
@@ -643,10 +649,10 @@ public class CGModule {
 
     public func GetOrInsertCGFunction(chirValue: Value, forWrapper!: Bool = false,
         forWithTIWrapper!: Bool = false): CGFunction {
-        let name = GetCodeGenGlobalName(chirValue)
-        if (localValueMapping.contains(chirValue)) {
-            return (localValueMapping[chirValue] as CGFunction).getOrThrow()
+        if (let Some(mapped) <- localValueMapping.get(chirValue)) {
+            return (mapped as CGFunction).getOrThrow()
         }
+        let name = GetCodeGenGlobalName(chirValue)
         let cgFuncType = CGType.GetOrCreateWithNode(this, chirValue, allowBasePtr: true,
             forWrapper: forWrapper, forWithTIWrapper: forWithTIWrapper)
         let functionType = if (let Some(chirType) <- chirValue.GetType()) {
@@ -1000,10 +1006,10 @@ public class CGModule {
     }
 
     public func GetOrInsertGlobalVariable(chirGV: GlobalVar): CGValue {
-        let name = GetCodeGenGlobalName(chirGV)
         if (let Some(mappedValue) <- GetMappedValue(chirGV)) {
             return mappedValue
         }
+        let name = GetCodeGenGlobalName(chirGV)
         let chirType = if (let Some(valueType) <- chirGV.GetType()) {
             valueType
         } else {
@@ -1321,6 +1327,9 @@ public class CGModule {
     }
 
     public func GenerateUnitTypeValue(): LLVMValueRef {
+        if (!cachedUnitTypeValue.isNull()) {
+            return cachedUnitTypeValue
+        }
         let unitType = CGType.GetUnitType(GetLLVMContext())
         if (let Some(moduleHandle) <- module) {
             var unitValue = LLVMNullValue()
@@ -1340,14 +1349,20 @@ public class CGModule {
                     }
                 }
             }
+            cachedUnitTypeValue = unitValue
             return unitValue
         }
         return unsafe { LLVMConstNull(unitType) }
     }
 
     public func GetModuleTargetData(): LLVMTargetDataHandle {
+        if (let Some(cached) <- cachedTargetData) {
+            return cached
+        }
         if (let Some(moduleHandle) <- module) {
-            return LLVMTargetDataHandle.FromModule(moduleHandle)
+            let td = LLVMTargetDataHandle.FromModule(moduleHandle)
+            cachedTargetData = Some(td)
+            return td
         }
         return LLVMTargetDataHandle(LLVMNullTargetData(), owned: false)
     }

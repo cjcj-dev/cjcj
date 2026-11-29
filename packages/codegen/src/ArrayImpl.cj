@@ -19,7 +19,7 @@ import cjcj::chir.StoreElementRef
 import cjcj::chir.Type
 import cjcj::chir.Value
 import cjcj::option.OptimizationLevel
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG, IsDebugAssertEnabled}
 
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
 private let LLVM_ARRAY_TYPE_KIND: Int32 = 11
@@ -51,7 +51,8 @@ public func GenerateRawArrayAllocate(irBuilder: IRBuilder2, chirExpr: RawArrayAl
     let isValidLength = irBuilder.CreateICmp(LLVMIntPredicate.SGE, lengthValue, zeroValue,
         name: "arr.alloc.size.valid")
     let expectedValidLength = irBuilder.GenerateCallExpectFunction(isValidLength, irBuilder.GetTrue())
-    irBuilder.CreateCondBr(expectedValidLength, bodyBlock, throwBlock)
+    let sizeCheckBr = irBuilder.CreateCondBr(expectedValidLength, bodyBlock, throwBlock)
+    irBuilder.AttachColdBranchWeights(sizeCheckBr, false)
 
     irBuilder.SetInsertPoint(throwBlock)
     irBuilder.CreateNegativeArraySizeException()
@@ -90,10 +91,11 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
     let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(arrayLiteralInit.GetRawArray())
     CJC_ASSERT(GetRawArrayType(rawArrayValue).isSome())
     if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
-        let constantArray = IsConstantArray(arrayLiteralInit)
+        let elements = arrayLiteralInit.GetElements()
+        let constantArray = IsConstantArrayElements(elements)
         if (constantArray[0]) {
-            let params = ArrayList<CGValue>()
-            for (element in arrayLiteralInit.GetElements()) {
+            let params = ArrayList<CGValue>(elements.size)
+            for (element in elements) {
                 params.add(irBuilder.GetCGModule().GetMappedCGValue(element))
             }
             return CallArrayIntrinsicAllocWithConstantContent(irBuilder, rawArrayValue.GetRawValue(), params,
@@ -101,7 +103,6 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
         }
         let elementCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rawArrayTy.GetElementType())
         var elementIdx: Int64 = 0
-        let elements = arrayLiteralInit.GetElements()
         while (elementIdx < elements.size) {
             let elementValue = irBuilder.GetCGModule().GetMappedCGValue(elements[elementIdx])
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(elementIdx)]),
@@ -116,7 +117,9 @@ private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
 
 private func CallArrayIntrinsicAllocWithConstantContent(irBuilder: IRBuilder2, array: LLVMValueRef,
     args: ArrayList<CGValue>, arrTy: RawArrayType, serialized: String): LLVMValueRef {
-    CJC_ASSERT(IsAllConstantValue(args))
+    if (IsDebugAssertEnabled()) {
+        CJC_ASSERT(IsAllConstantValue(args))
+    }
     let constants = ArrayList<LLVMValueRef>()
     for (arg in args) {
         let raw = arg.GetRawValue()

@@ -459,7 +459,8 @@ private func GenerateCheckedDivOrMod(irBuilder: IRBuilder2, kind: ExprKind, lhs:
     }
     let zeroValue = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), 0u64, 0) }
     let divisorIsZero = irBuilder.CreateICmp(LLVMIntPredicate.EQ, rhsValue, zeroValue, name: "div.zero")
-    irBuilder.CreateCondBr(divisorIsZero, blocks[0], blocks[1])
+    let divBr = irBuilder.CreateCondBr(divisorIsZero, blocks[0], blocks[1])
+    irBuilder.AttachColdBranchWeights(divBr, true)
     irBuilder.SetInsertPoint(blocks[0])
     irBuilder.CreateOverflowOrArithmeticException("Divided by zero!", isOverflow: false)
     irBuilder.SetInsertPoint(blocks[1])
@@ -503,7 +504,8 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Va
     }
     let zeroValue = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), 0u64, 0) }
     let isNegative = irBuilder.CreateICmp(LLVMIntPredicate.SLT, rhsValue, zeroValue, name: "shift.negative.check")
-    irBuilder.CreateCondBr(isNegative, blocks[0], blocks[1])
+    let negBr = irBuilder.CreateCondBr(isNegative, blocks[0], blocks[1])
+    irBuilder.AttachColdBranchWeights(negBr, true)
 
     irBuilder.SetInsertPoint(blocks[0])
     irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", isOverflow: false)
@@ -516,7 +518,8 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Va
     let bitWidth = UInt64(unsafe { LLVMGetIntTypeWidth(LLVMTypeOf(lhsValue)) })
     let widthValue = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), bitWidth, 0) }
     let tooLarge = irBuilder.CreateICmp(LLVMIntPredicate.SGE, rhsValue, widthValue, name: "shift.width.check")
-    irBuilder.CreateCondBr(tooLarge, widthBlocks[0], widthBlocks[1])
+    let widthBr = irBuilder.CreateCondBr(tooLarge, widthBlocks[0], widthBlocks[1])
+    irBuilder.AttachColdBranchWeights(widthBr, true)
 
     irBuilder.SetInsertPoint(widthBlocks[0])
     irBuilder.CreateOverflowOrArithmeticException(
@@ -552,7 +555,10 @@ private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowS
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
     let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow", "end"))
     CJC_ASSERT(blocks.size == 3)
-    irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
+    let divOverflowBr = irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
+    if (strategy == OverflowStrategy.THROWING) {
+        irBuilder.AttachColdBranchWeights(divOverflowBr, true)
+    }
     let ifType = if (strategy == OverflowStrategy.CHECKED) {
         if (let Some(retTy) <- resultType) {
             CGType.GetOrCreate(irBuilder.GetCGModule(), retTy).GetLLVMType()
@@ -766,7 +772,10 @@ private func EmitOverflowCheck(irBuilder: IRBuilder2, overflowFlag: LLVMValueRef
     let expectedFlag = irBuilder.GenerateCallExpectFunction(overflowFlag, irBuilder.GetFalse())
     let blocks = irBuilder.CreateAndInsertBasicBlocks(MakeBlockNameList("normal", "overflow", "end"))
     CJC_ASSERT(blocks.size == 3)
-    irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
+    let overflowBr = irBuilder.CreateCondBr(expectedFlag, blocks[1], blocks[0])
+    if (strategy != OverflowStrategy.CHECKED && strategy != OverflowStrategy.SATURATING) {
+        irBuilder.AttachColdBranchWeights(overflowBr, true)
+    }
 
     let ifValue = irBuilder.CreateEntryAlloca(ifType)
     irBuilder.SetInsertPoint(blocks[0])

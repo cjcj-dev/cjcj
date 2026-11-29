@@ -1,7 +1,5 @@
 package cjcj::codegen
 
-import std.collection.*
-
 public type LLVMContextRef = CPointer<Unit>
 public type LLVMModuleRef = CPointer<Unit>
 public type LLVMTypeRef = CPointer<Unit>
@@ -732,6 +730,11 @@ public func LLVMNullDIBuilder(): LLVMDIBuilderRef { return CPointer<Unit>() }
 public func LLVMSelfhostNullLoopInfo(): LLVMSelfhostLoopInfoRef { return CPointer<Unit>() }
 public func LLVMSelfhostNullLoop(): LLVMSelfhostLoopRef { return CPointer<Unit>() }
 
+// Process-lifetime read-only CStrings for the highest-frequency LLVM-C calls.
+internal let EMPTY_CSTRING: CString = unsafe { LibC.mallocCString("") }
+internal let ALLOCAS_CSTRING: CString = unsafe { LibC.mallocCString("allocas") }
+internal let CANGJIE_GC_CSTRING: CString = unsafe { LibC.mallocCString("cangjie") }
+
 public func LLVMCStringToString(raw: CString): Option<String> {
     if (raw.isNull()) {
         return None
@@ -746,21 +749,14 @@ public func LLVMCStringToString(raw: CString, len: UIntNative): Option<String> {
     if (len == 0) {
         return Some("")
     }
-    var converted: Option<String> = None
-    try (buffer = LibC.malloc<UInt8>(count: Int64(len)).asResource()) {
-        if (buffer.value.isNull()) {
-            return None
-        }
-        unsafe { memcpy(buffer.value, raw, len) }
-        let bytes = ArrayList<UInt8>()
-        var idx: Int64 = 0
-        while (idx < Int64(len)) {
-            bytes.add(unsafe { (buffer.value + idx).read() })
-            idx++
-        }
-        converted = String.fromUtf8(bytes.toArray())
+    let bytes = Array<UInt8>(Int64(len), repeat: 0u8)
+    let handle = unsafe { acquireArrayRawData(bytes) }
+    try {
+        unsafe { memcpy(handle.pointer, raw, len) }
+    } finally {
+        unsafe { releaseArrayRawData(handle) }
     }
-    return converted
+    return String.fromUtf8(bytes)
 }
 
 public func LLVMConsumeMessage(message: CString): String {

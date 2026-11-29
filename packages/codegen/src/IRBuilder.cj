@@ -38,7 +38,7 @@ import cjcj::chir.Value
 import cjcj::chir.VArrayBuilder
 import cjcj::chir.VArrayType
 import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel}
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, InternalError, StaticCast}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, IsDebugAssertEnabled, InternalError, StaticCast}
 
 private let CREATE_OVERFLOW_EXCEPTION_FUNC_NAME: String = "rt$CreateOverflowException_msg"
 private let CREATE_ARITHMETIC_EXCEPTION_FUNC_NAME: String = "rt$CreateArithmeticException_msg"
@@ -478,6 +478,12 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
         fieldAddr = irBuilder.CreateBitCast(fieldAddr, unsafe { LLVMPointerType(fieldCGType.GetLLVMType(), 1u32) })
     }
     irBuilder.GetCGContext().SetBasePtr(fieldAddr, arrPtr)
+    if (irBuilder.IsStaticHeapClassOrRawArrayType(arrTy) &&
+        !irBuilder.IsPlainLocalReferenceAddress(arrPtr) &&
+        !irBuilder.IsLocalAllocationOrigin(arrPtr) &&
+        (irBuilder.GetPointerAddressSpace(fieldAddr) ?? 0u32) == 1u32) {
+        irBuilder.GetCGContext().MarkProvenHeapSlot(fieldAddr)
+    }
     irBuilder.CreateStore(CGValue(value, fieldCGType), CGValue(fieldAddr, fieldAddrCGType))
     let incremented = irBuilder.CreateBinary(ExprKind.ADD, index, irBuilder.GetInt64(1))
     irBuilder.CreateStore(incremented, iterator)
@@ -515,6 +521,15 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
         elemType = unsafe { LLVMGetElementType((elementTypes.value + 1).read()) }
     }
     let elemPtr = irBuilder.CreateGEP(elemType, dataPtr, ArrayList<LLVMValueRef>([index]))
+    let isOrdinaryWrite = match (writeKind) {
+        case ModalWriteKind.ORDINARY => true
+        case _ => false
+    }
+    if (isOrdinaryWrite && !irBuilder.IsPlainLocalReferenceAddress(arrPtr) &&
+        !irBuilder.IsLocalAllocationOrigin(arrPtr) &&
+        (irBuilder.GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
+        irBuilder.GetCGContext().MarkProvenHeapSlot(elemPtr)
+    }
     let elemKind = unsafe { LLVMGetTypeKind(elemType) }
     if (elemKind == LLVM_STRUCT_TYPE_KIND) {
         let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(elemType)))
@@ -963,8 +978,12 @@ public class IRBuilder2 <: Resource {
 
     internal func CreateAllocaAtCurrentPoint(valueType: LLVMTypeRef, name: String): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMBuildAlloca(builder.raw, valueType, nameCString.value) }
+        if (name.isEmpty()) {
+            result = unsafe { LLVMBuildAlloca(builder.raw, valueType, EMPTY_CSTRING) }
+        } else {
+            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = unsafe { LLVMBuildAlloca(builder.raw, valueType, nameCString.value) }
+            }
         }
         if (let Some(requestedAlign) <- cgMod.GetCGContext().GetLLVMTypeAlignment(valueType)) {
             if (requestedAlign > cgMod.GetABITypeAlignment(valueType)) {
@@ -1102,15 +1121,20 @@ public class IRBuilder2 <: Resource {
         unsafe { LLVMSetAlignment(instruction, GetAddressAlignment(address)) }
     }
 
-    public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = ""): LLVMValueRef {
-        let buildLoad = { rawElementType: LLVMTypeRef, rawAddr: LLVMValueRef, rawName: String =>
-            var loadResult = LLVMNullValue()
+    private func BuildPlainLoad(rawElementType: LLVMTypeRef, rawAddr: LLVMValueRef, rawName: String): LLVMValueRef {
+        var loadResult = LLVMNullValue()
+        if (rawName.isEmpty()) {
+            loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, EMPTY_CSTRING) }
+        } else {
             try (nameCString = unsafe { LibC.mallocCString(rawName) }.asResource()) {
                 loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, nameCString.value) }
             }
-            SetMemoryAlignment(loadResult, rawAddr)
-            loadResult
         }
+        SetMemoryAlignment(loadResult, rawAddr)
+        return loadResult
+    }
+
+    public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = ""): LLVMValueRef {
         let elementKind = unsafe { LLVMGetTypeKind(elementType) }
         let isAggregate = elementKind == LLVM_STRUCT_TYPE_KIND || elementKind == LLVM_ARRAY_TYPE_KIND
         let globalBase = unsafe { LLVMSelfhostStripInBoundsOffsets(addr) }
@@ -1124,7 +1148,7 @@ public class IRBuilder2 <: Resource {
                 CopyNativeAggregate(elementType, addr, tempVal)
                 return tempVal
             }
-            let loaded = buildLoad(elementType, addr, name)
+            let loaded = BuildPlainLoad(elementType, addr, name)
             if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
                 TrackBasePtr(loaded, loaded)
             }
@@ -1204,7 +1228,7 @@ public class IRBuilder2 <: Resource {
                 let baseElemTy = DeRef(elemCHIRType)
                 if (baseElemTy.IsGeneric()) {
                     if (IsLoadExprForAllocatedGenericRef(expr)) {
-                        return buildLoad(elementType, addr, name)
+                        return BuildPlainLoad(elementType, addr, name)
                     }
                     let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(
                         ["handle_load_ref", "handle_load_non_ref", "load_exit"]))
@@ -1217,7 +1241,7 @@ public class IRBuilder2 <: Resource {
                             // type, not the ownership of the argument/local slot.
                             let refType = CGType.GetRefType(GetLLVMContext())
                             let slotType = unsafe { LLVMPointerType(refType, GetPointerAddressSpace(addr) ?? 0u32) }
-                            let loaded = buildLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
+                            let loaded = BuildPlainLoad(refType, CreateBitCast(addr, slotType), "generic.plain.root")
                             TrackBasePtr(loaded, loaded)
                             loaded
                         } else if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
@@ -1241,7 +1265,7 @@ public class IRBuilder2 <: Resource {
                                     LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32)
                                 }
                                 CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
-                                    [valueVal, buildLoad(i8PtrTy1, addr, ""), typeInfo]), isLocal: elemCHIRType.IsLocalRegion())
+                                    [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfo]), isLocal: elemCHIRType.IsLocalRegion())
                             }
                         }
                         CreateBr(blocks[2])
@@ -1266,7 +1290,7 @@ public class IRBuilder2 <: Resource {
                         } else {
                             let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
                             CallIntrinsicAssignGeneric(ArrayList<LLVMValueRef>(
-                                [valueVal, buildLoad(i8PtrTy1, addr, ""), typeInfoOfElement]), isLocal: elemCHIRType.IsLocalRegion())
+                                [valueVal, BuildPlainLoad(i8PtrTy1, addr, ""), typeInfoOfElement]), isLocal: elemCHIRType.IsLocalRegion())
                         }
                     }
                     return valueVal
@@ -1275,7 +1299,7 @@ public class IRBuilder2 <: Resource {
         }
         if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             if (IsPlainLocalReferenceAddress(addr)) {
-                let loaded = buildLoad(elementType, addr, name)
+                let loaded = BuildPlainLoad(elementType, addr, name)
                 TrackBasePtr(loaded, GetTrackedBasePtr(loaded) ?? loaded)
                 return loaded
             }
@@ -1303,7 +1327,7 @@ public class IRBuilder2 <: Resource {
             if (!isUntaggedLocalRefLoad) {
                 return CallGCReadStaticRef(addr)
             }
-            let loaded = buildLoad(elementType, addr, name)
+            let loaded = BuildPlainLoad(elementType, addr, name)
             // Local reference slots contain plain addresses. Heap/static field
             // values go through their GC read intrinsics, whose lowering owns uncolor.
             // Preserve the base fact formerly attached to the redundant ptrmask result.
@@ -1312,7 +1336,7 @@ public class IRBuilder2 <: Resource {
             return loaded
         }
         // Non-reference loads use the plain slot or derived address directly.
-        return buildLoad(elementType, addr, name)
+        return BuildPlainLoad(elementType, addr, name)
     }
 
     public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name: CString): LLVMValueRef {
@@ -1600,12 +1624,47 @@ public class IRBuilder2 <: Resource {
         return None
     }
 
-    private func GetPointerAddressSpace(value: LLVMValueRef): Option<UInt32> {
+    internal func GetPointerAddressSpace(value: LLVMValueRef): Option<UInt32> {
         let valueType = unsafe { LLVMTypeOf(value) }
         if (valueType.isNull() || unsafe { LLVMGetTypeKind(valueType) } != 12) {
             return None
         }
         return Some(unsafe { LLVMGetPointerAddressSpace(valueType) })
+    }
+
+    internal func IsLocalAllocationOrigin(value: LLVMValueRef): Bool {
+        var cur = value
+        var depth: Int64 = 0
+        while (!cur.isNull() && depth < 16) {
+            let calleeName = DirectCalleeName(cur)
+            if (!calleeName.isEmpty()) {
+                return calleeName.startsWith("llvm.cj.malloc.local.") ||
+                    calleeName == "llvm.cj.alloca.local.generic"
+            }
+            if (!unsafe { LLVMIsABitCastInst(cur) }.isNull() ||
+                !unsafe { LLVMIsAGetElementPtrInst(cur) }.isNull() ||
+                !unsafe { LLVMIsAAddrSpaceCastInst(cur) }.isNull()) {
+                cur = unsafe { LLVMGetOperand(cur, 0u32) }
+                depth++
+            } else {
+                return false
+            }
+        }
+        return false
+    }
+
+    internal func IsStaticHeapClassOrRawArrayType(chirTy: Type): Bool {
+        if (chirTy.IsModal()) {
+            return false
+        }
+        let baseTy = DeRef(chirTy)
+        if (baseTy.IsModal()) {
+            return false
+        }
+        if (let Some(classTy) <- (baseTy as ClassType)) {
+            return !classTy.GetClassDef().IsInterface()
+        }
+        return baseTy.IsRawArray()
     }
 
     private func IsConstantOwner(value: LLVMValueRef, bits: UInt64): Bool {
@@ -1979,6 +2038,18 @@ public class IRBuilder2 <: Resource {
         return unsafe { LLVMBuildCondBr(builder.raw, cond, trueBranch, falseBranch) }
     }
 
+    public func AttachColdBranchWeights(branchInst: LLVMValueRef, trueIsCold: Bool): Unit {
+        if (branchInst.isNull()) {
+            return
+        }
+        let md = if (trueIsCold) {
+            GetCGContext().GetColdTrueBranchWeightsMD()
+        } else {
+            GetCGContext().GetColdFalseBranchWeightsMD()
+        }
+        LLVMSetInstructionMetadata(GetLLVMContext(), branchInst, "prof", md)
+    }
+
     public func CreateSwitch(cond: LLVMValueRef, defaultDest: LLVMBasicBlockRef, caseCountHint: UInt32): LLVMValueRef {
         return unsafe { LLVMBuildSwitch(builder.raw, cond, defaultDest, caseCountHint) }
     }
@@ -1989,6 +2060,9 @@ public class IRBuilder2 <: Resource {
 
     public func CreateICmp(predicate: LLVMIntPredicate, left: LLVMValueRef, right: LLVMValueRef,
         name!: String = ""): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildICmp(builder.raw, LLVMIntPredicateValue(predicate), left, right, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildICmp(builder.raw, LLVMIntPredicateValue(predicate), left, right, nameCString.value) }
@@ -1997,22 +2071,19 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateAnd(left: LLVMValueRef, right: LLVMValueRef): LLVMValueRef {
-        var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-            result = unsafe { LLVMBuildAnd(builder.raw, left, right, nameCString.value) }
-        }
-        return result
+        return unsafe { LLVMBuildAnd(builder.raw, left, right, EMPTY_CSTRING) }
     }
 
     public func CreateOr(left: LLVMValueRef, right: LLVMValueRef): LLVMValueRef {
-        var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-            result = unsafe { LLVMBuildOr(builder.raw, left, right, nameCString.value) }
-        }
-        return result
+        return unsafe { LLVMBuildOr(builder.raw, left, right, EMPTY_CSTRING) }
     }
 
     public func CreateFCmpOLT(left: LLVMValueRef, right: LLVMValueRef, name!: String = ""): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe {
+                LLVMBuildFCmp(builder.raw, LLVMRealPredicateValue(LLVMRealPredicate.OLT), left, right, EMPTY_CSTRING)
+            }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe {
@@ -2024,6 +2095,11 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateFCmpUNE(left: LLVMValueRef, right: LLVMValueRef, name!: String = ""): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe {
+                LLVMBuildFCmp(builder.raw, LLVMRealPredicateValue(LLVMRealPredicate.UNE), left, right, EMPTY_CSTRING)
+            }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe {
@@ -2069,7 +2145,7 @@ public class IRBuilder2 <: Resource {
 
     private func SetInsertPointToAllocas(currentFunction: LLVMValueRef): Unit {
         var entryBlock = unsafe { LLVMGetEntryBasicBlock(currentFunction) }
-        if (!IsBasicBlockNamed(entryBlock, "allocas")) {
+        if (!IsBasicBlockNamedAllocas(entryBlock)) {
             let allocaBlock = CreateEntryBasicBlock(currentFunction, "allocas")
             SetInsertPoint(allocaBlock)
             let savedLocation = unsafe { LLVMGetCurrentDebugLocation2(builder.raw) }
@@ -2374,6 +2450,26 @@ public class IRBuilder2 <: Resource {
     public func CreateCall(callee: LLVMValueRef, calleeType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
+        if (name.isEmpty()) {
+            if (args.isEmpty()) {
+                return unsafe {
+                    LLVMSelfhostCreateCall(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
+                        EMPTY_CSTRING)
+                }
+            }
+            try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
+                var idx: Int64 = 0
+                while (idx < args.size) {
+                    unsafe { (argPtr.value + idx).write(args[idx]) }
+                    idx++
+                }
+                result = unsafe {
+                    LLVMSelfhostCreateCall(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
+                        EMPTY_CSTRING)
+                }
+            }
+            return result
+        }
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             if (args.isEmpty()) {
                 result = unsafe {
@@ -2400,6 +2496,26 @@ public class IRBuilder2 <: Resource {
     public func CreateInvoke(callee: LLVMValueRef, calleeType: LLVMTypeRef, normalDest: LLVMBasicBlockRef,
         unwindDest: LLVMBasicBlockRef, args: ArrayList<LLVMValueRef>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
+        if (name.isEmpty()) {
+            if (args.isEmpty()) {
+                return unsafe {
+                    LLVMBuildInvoke2(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
+                        normalDest, unwindDest, EMPTY_CSTRING)
+                }
+            }
+            try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
+                var idx: Int64 = 0
+                while (idx < args.size) {
+                    unsafe { (argPtr.value + idx).write(args[idx]) }
+                    idx++
+                }
+                result = unsafe {
+                    LLVMBuildInvoke2(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
+                        normalDest, unwindDest, EMPTY_CSTRING)
+                }
+            }
+            return result
+        }
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             if (args.isEmpty()) {
                 result = unsafe {
@@ -3908,10 +4024,8 @@ public class IRBuilder2 <: Resource {
             return LLVMNullValue()
         }
         if (kind == IntrinsicKind.ATOMIC_LOAD) {
-            try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-                return unsafe {
-                    LLVMSelfhostCreateAtomicLoad(builder.raw, fieldType, plainFieldPtr, align, nameCString.value)
-                }
+            return unsafe {
+                LLVMSelfhostCreateAtomicLoad(builder.raw, fieldType, plainFieldPtr, align, EMPTY_CSTRING)
             }
         }
         return LLVMNullValue()
@@ -3994,6 +4108,10 @@ public class IRBuilder2 <: Resource {
         args.add(CreatePointerCast(value, gcRefType, name: "gcwrite.val"))
         args.add(CreatePointerCast(baseObj, gcRefType, name: "gcwrite.base"))
         args.add(CreatePointerCast(fieldPtr, gcRefPtrType, name: "gcwrite.field"))
+        let isOrdinary = match (writeKind) {
+            case ModalWriteKind.ORDINARY => true
+            case _ => false
+        }
         let name = match (writeKind) {
             case ModalWriteKind.ORDINARY =>
                 args.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), strength.Encode(), 0) })
@@ -4002,7 +4120,12 @@ public class IRBuilder2 <: Resource {
             case ModalWriteKind.DEMODE => "llvm.cj.demode.write.ref"
         }
         CheckNoWriteBarrierRec()
-        return CreateIntrinsicCallNoInvoke(name, ArrayList<LLVMTypeRef>(), args)
+        let call = CreateIntrinsicCallNoInvoke(name, ArrayList<LLVMTypeRef>(), args)
+        if (isOrdinary && !call.isNull() && GetCGContext().IsProvenHeapSlot(fieldPtr) &&
+            !IsPlainLocalReferenceAddress(fieldPtr) && !IsLocalAllocationOrigin(baseObj)) {
+            LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
+        }
+        return call
     }
 
     public func CallGCWriteStaticRef(value: LLVMValueRef, place: LLVMValueRef): LLVMValueRef {
@@ -4231,7 +4354,12 @@ public class IRBuilder2 <: Resource {
         let args = ArrayList<LLVMValueRef>()
         args.add(CreatePointerCast(baseObject, refTy, name: "gcread.ref.base"))
         args.add(CreatePointerCast(place, refPlaceTy, name: "gcread.ref.place"))
-        return CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
+        let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.ref", ArrayList<LLVMTypeRef>(), args, name: "gcread.ref")
+        if (!call.isNull() && GetCGContext().IsProvenHeapSlot(place) &&
+            !IsPlainLocalReferenceAddress(place) && !IsLocalAllocationOrigin(baseObject)) {
+            LLVMSetInstructionMetadata(GetLLVMContext(), call, "cj.heap.slot", GetCGContext().GetEmptyMDTuple())
+        }
+        return call
     }
 
     public func CallGCRead(args: ArrayList<LLVMValueRef>): LLVMValueRef {
@@ -4487,18 +4615,27 @@ public class IRBuilder2 <: Resource {
 
     public func CreateGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
+        if (indices.isEmpty()) {
+            return pointer
+        }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            if (indices.isEmpty()) {
-                return pointer
+        try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
+            var idx: Int64 = 0
+            while (idx < indices.size) {
+                unsafe { (idxPtr.value + idx).write(indices[idx]) }
+                idx++
             }
-            try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < indices.size) {
-                    unsafe { (idxPtr.value + idx).write(indices[idx]) }
-                    idx++
+            if (name.isEmpty()) {
+                result = unsafe {
+                    LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size), EMPTY_CSTRING)
                 }
-                result = unsafe { LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size), nameCString.value) }
+            } else {
+                try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                    result = unsafe {
+                        LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
+                            nameCString.value)
+                    }
+                }
             }
         }
         PropagateBasePtr(pointer, result)
@@ -4507,20 +4644,27 @@ public class IRBuilder2 <: Resource {
 
     public func CreateInBoundsGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
+        if (indices.isEmpty()) {
+            return pointer
+        }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            if (indices.isEmpty()) {
-                return pointer
+        try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
+            var idx: Int64 = 0
+            while (idx < indices.size) {
+                unsafe { (idxPtr.value + idx).write(indices[idx]) }
+                idx++
             }
-            try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < indices.size) {
-                    unsafe { (idxPtr.value + idx).write(indices[idx]) }
-                    idx++
-                }
+            if (name.isEmpty()) {
                 result = unsafe {
                     LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
-                        nameCString.value)
+                        EMPTY_CSTRING)
+                }
+            } else {
+                try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                    result = unsafe {
+                        LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
+                            nameCString.value)
+                    }
                 }
             }
         }
@@ -4531,10 +4675,18 @@ public class IRBuilder2 <: Resource {
     public func CreateStructGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, index: UInt32,
         name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMBuildStructGEP2(builder.raw, elementType, pointer, index, nameCString.value) }
+        if (name.isEmpty()) {
+            result = unsafe { LLVMBuildStructGEP2(builder.raw, elementType, pointer, index, EMPTY_CSTRING) }
+        } else {
+            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = unsafe { LLVMBuildStructGEP2(builder.raw, elementType, pointer, index, nameCString.value) }
+            }
         }
         PropagateBasePtr(pointer, result)
+        if (GetCGContext().IsProvenHeapSlot(pointer) && !IsPlainLocalReferenceAddress(result) &&
+            (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
+            GetCGContext().MarkProvenHeapSlot(result)
+        }
         return result
     }
 
@@ -4544,6 +4696,7 @@ public class IRBuilder2 <: Resource {
         var eleType = pointerCGType.GetPointerElementType() ?? throw IllegalArgumentException("expected pointer CGType")
         var basePtr = GetTrackedBasePtr(ret)
         var hasSkippedTypeInfo = basePtr.isSome() && !eleType.IsReference()
+        var provenHeapSlot = GetCGContext().IsProvenHeapSlot(ret)
         let retType = unsafe { LLVMTypeOf(ret) }
         if (basePtr.isNone() && eleType.GetSize().isNone() && !retType.isNull() &&
             unsafe { LLVMGetTypeKind(retType) } == LLVM_POINTER_TYPE_KIND &&
@@ -4554,6 +4707,9 @@ public class IRBuilder2 <: Resource {
             if (eleType.IsReference() || eleType.IsOptionLikeRef()) {
                 basePtr = Some(ret)
             }
+            let stepEleIsStaticHeap = IsStaticHeapClassOrRawArrayType(eleType.GetOriginal()) &&
+                !IsPlainLocalReferenceAddress(ret) && !IsLocalAllocationOrigin(ret)
+            var stepSkippedHeader = false
             let offsetForAutoEnv = if (IsAutoEnvType(eleType.GetOriginal())) { 2u64 } else { 0u64 }
             if (chirExpr.isSome() && eleType.GetSize().isNone()) {
                 let typeInfo = CreateTypeInfo(eleType.GetOriginal())
@@ -4580,6 +4736,7 @@ public class IRBuilder2 <: Resource {
                 if (skipPayloadOffset) {
                     // CJNativeIRBuilder.cpp:1256: headerless this consumes the one-header budget.
                     hasSkippedTypeInfo = true
+                    stepSkippedHeader = true
                 } else if (!hasSkippedTypeInfo) {
                     let payloadOffset = unsafe {
                         LLVMConstInt(LLVMTypeOf(offset), GetPayloadOffset(), 0)
@@ -4612,6 +4769,9 @@ public class IRBuilder2 <: Resource {
                     name: name + ".base")
                 ret = CreateStructGEP(eleType.GetLLVMType(), ret, UInt32(idx), name: name)
             }
+            if (stepEleIsStaticHeap && !stepSkippedHeader) {
+                provenHeapSlot = true
+            }
             if (let Some(arrayCGTypeForUpdate) <- (eleType as CGArrayType)) {
                 eleType = arrayCGTypeForUpdate.GetElementCGType() ??
                     throw IllegalArgumentException("expected array element CGType")
@@ -4631,6 +4791,14 @@ public class IRBuilder2 <: Resource {
             }
             if (let Some(trackedBase) <- basePtr) {
                 TrackBasePtr(ret, trackedBase)
+            }
+        }
+        if (provenHeapSlot && !IsPlainLocalReferenceAddress(ret) &&
+            (GetPointerAddressSpace(ret) ?? 0u32) == 1u32) {
+            if (let Some(trackedBase) <- GetTrackedManagedBase(ret)) {
+                if (!IsLocalAllocationOrigin(trackedBase)) {
+                    GetCGContext().MarkProvenHeapSlot(ret)
+                }
             }
         }
         let refTy = GetCGContext().GetCHIRBuilder().context.GetRefTy(eleType.GetOriginal())
@@ -4953,7 +5121,8 @@ public class IRBuilder2 <: Resource {
         if (blocks.size < 2) {
             return
         }
-        CreateCondBr(isThrow, blocks[0], blocks[1])
+        let idxCheckBr = CreateCondBr(isThrow, blocks[0], blocks[1])
+        AttachColdBranchWeights(idxCheckBr, true)
         SetInsertPoint(blocks[0])
         CreateOutOfBoundException()
         let _ = CreateUnreachable()
@@ -4973,7 +5142,12 @@ public class IRBuilder2 <: Resource {
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 0u64, 0) })
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), 1u64, 0) })
         indices.add(CastIntegerToInt64(index))
-        return CreateInBoundsGEP(arrayLayoutType, typedPayload, indices, name: "arr.idx.get.gep")
+        let elemPtr = CreateInBoundsGEP(arrayLayoutType, typedPayload, indices, name: "arr.idx.get.gep")
+        if (IsStaticHeapClassOrRawArrayType(rawArrayTy) && !IsPlainLocalReferenceAddress(array) &&
+            !IsLocalAllocationOrigin(array) && (GetPointerAddressSpace(elemPtr) ?? 0u32) == 1u32) {
+            GetCGContext().MarkProvenHeapSlot(elemPtr)
+        }
+        return elemPtr
     }
 
     public func CallArrayIntrinsicGet(rawArrayTy: RawArrayType, array: LLVMValueRef, index: LLVMValueRef,
@@ -4991,13 +5165,16 @@ public class IRBuilder2 <: Resource {
             let arrayAddressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(array)) }
             elementPtr = CreateBitCast(elementPtr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
             GetCGContext().SetBasePtr(elementPtr, array)
+            if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
+                !IsPlainLocalReferenceAddress(array) && !IsLocalAllocationOrigin(array)) {
+                GetCGContext().MarkProvenHeapSlot(elementPtr)
+            }
         } else {
             elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
         }
         let loaded = CreateLoad(elementType, elementPtr, name: "arr.idx.get")
         if (elementCHIRType.IsEnum()) {
-            LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref",
-                LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
+            LLVMSetInstructionMetadata(GetLLVMContext(), loaded, "untrusted_ref", GetCGContext().GetEmptyMDTuple())
         }
         return loaded
     }
@@ -5016,6 +5193,10 @@ public class IRBuilder2 <: Resource {
             let arrayAddressSpace = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(array)) }
             fieldAddr = CreateBitCast(fieldAddr, unsafe { LLVMPointerType(elementType, arrayAddressSpace) })
             GetCGContext().SetBasePtr(fieldAddr, array)
+            if (arrayAddressSpace == 1u32 && IsStaticHeapClassOrRawArrayType(rawArrayTy) &&
+                !IsPlainLocalReferenceAddress(array) && !IsLocalAllocationOrigin(array)) {
+                GetCGContext().MarkProvenHeapSlot(fieldAddr)
+            }
             let fieldAddrCGType = CGType.GetOrCreate(cgMod,
                 GetCGContext().GetCHIRBuilder().context.GetRefTy(elementCHIRType))
             return CreateTypedStoreForAddress(this, elementValue, CGValue(fieldAddr, fieldAddrCGType),
@@ -5272,6 +5453,9 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreatePHI(valueType: LLVMTypeRef, name!: String = ""): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildPhi(builder.raw, valueType, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildPhi(builder.raw, valueType, nameCString.value) }
@@ -5306,8 +5490,12 @@ public class IRBuilder2 <: Resource {
     public func CreateSelect(cond: LLVMValueRef, trueValue: LLVMValueRef, falseValue: LLVMValueRef,
         name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMBuildSelect(builder.raw, cond, trueValue, falseValue, nameCString.value) }
+        if (name.isEmpty()) {
+            result = unsafe { LLVMBuildSelect(builder.raw, cond, trueValue, falseValue, EMPTY_CSTRING) }
+        } else {
+            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = unsafe { LLVMBuildSelect(builder.raw, cond, trueValue, falseValue, nameCString.value) }
+            }
         }
         // baseprop: same invariant as BitCast (IRBuilder.h:183-191) for multi-arm join.
         PropagateBasePtrFromOperands(result, ArrayList<LLVMValueRef>([trueValue, falseValue]))
@@ -5316,17 +5504,29 @@ public class IRBuilder2 <: Resource {
 
     public func CreateBitCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "bitcast"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, nameCString.value) }
+        if (name.isEmpty()) {
+            result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, EMPTY_CSTRING) }
+        } else {
+            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, nameCString.value) }
+            }
         }
         if (let Some(basePtr) <- GetCGContext().GetBasePtrOf(value)) {
-            CJC_ASSERT((GetPointerAddressSpace(value) ?? 0u32) == 1u32)
+            if (IsDebugAssertEnabled()) {
+                CJC_ASSERT((GetPointerAddressSpace(value) ?? 0u32) == 1u32)
+            }
             GetCGContext().SetBasePtr(result, basePtr)
+        }
+        if (GetCGContext().IsProvenHeapSlot(value) && (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
+            GetCGContext().MarkProvenHeapSlot(result)
         }
         return result
     }
 
     public func CreateTrunc(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "trunc"): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildTrunc(builder.raw, value, destType, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildTrunc(builder.raw, value, destType, nameCString.value) }
@@ -5335,6 +5535,9 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateZExt(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "zext"): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildZExt(builder.raw, value, destType, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildZExt(builder.raw, value, destType, nameCString.value) }
@@ -5356,6 +5559,9 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateSExt(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "sext"): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildSExt(builder.raw, value, destType, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildSExt(builder.raw, value, destType, nameCString.value) }
@@ -5456,12 +5662,21 @@ public class IRBuilder2 <: Resource {
 
     public func CreatePointerCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "ptrcast"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            result = unsafe { LLVMSelfhostCreatePointerCast(builder.raw, value, destType, nameCString.value) }
+        if (name.isEmpty()) {
+            result = unsafe { LLVMSelfhostCreatePointerCast(builder.raw, value, destType, EMPTY_CSTRING) }
+        } else {
+            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = unsafe { LLVMSelfhostCreatePointerCast(builder.raw, value, destType, nameCString.value) }
+            }
         }
         if (let Some(basePtr) <- GetCGContext().GetBasePtrOf(value)) {
-            CJC_ASSERT((GetPointerAddressSpace(value) ?? 0u32) == 1u32)
+            if (IsDebugAssertEnabled()) {
+                CJC_ASSERT((GetPointerAddressSpace(value) ?? 0u32) == 1u32)
+            }
             GetCGContext().SetBasePtr(result, basePtr)
+        }
+        if (GetCGContext().IsProvenHeapSlot(value) && (GetPointerAddressSpace(result) ?? 0u32) == 1u32) {
+            GetCGContext().MarkProvenHeapSlot(result)
         }
         return result
     }
@@ -5630,6 +5845,9 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CreateExtractValue(aggregate: LLVMValueRef, index: UInt32, name!: String = ""): LLVMValueRef {
+        if (name.isEmpty()) {
+            return unsafe { LLVMBuildExtractValue(builder.raw, aggregate, index, EMPTY_CSTRING) }
+        }
         var result = LLVMNullValue()
         try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
             result = unsafe { LLVMBuildExtractValue(builder.raw, aggregate, index, nameCString.value) }
@@ -5727,6 +5945,7 @@ public class IRBuilder2 <: Resource {
             cgMod.SetExceptionIntrinsicPersonality(function)
             AddFnAttr(function, "noinline")
             AddFnAttr(function, "noreturn")
+            AddFnAttr(function, "cold")
             try (body = IRBuilder2(cgMod),
                 unwindScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
                 body.SetInsertPoint(body.CreateEntryBasicBlock(function, "entry"))
@@ -5781,7 +6000,7 @@ public class IRBuilder2 <: Resource {
     public func CreateStringLiteral(value: String): LLVMValueRef {
         let baseName = GetCjStringLiteralName(value)
         var cjStringName = baseName
-        let cjStrings = GetCGContext().GetCJStrings()
+        let cgCtx = GetCGContext()
         var collisionId: UIntNative = 1
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             while (true) {
@@ -5805,28 +6024,31 @@ public class IRBuilder2 <: Resource {
                 if (namedValue.isNull()) {
                     break
                 }
-                if (!unsafe { LLVMIsAGlobalVariable(namedValue) }.isNull() && cjStrings.contains(cjStringName) &&
-                    cjStrings[cjStringName] == value) {
-                    return ReadStringLiteralCache(namedValue)
+                if (!unsafe { LLVMIsAGlobalVariable(namedValue) }.isNull()) {
+                    if (let Some(existing) <- cgCtx.GetCJString(cjStringName)) {
+                        if (existing == value) {
+                            return ReadStringLiteralCache(namedValue)
+                        }
+                    }
                 }
                 cjStringName = baseName + "." + collisionId.toString()
                 collisionId++
             }
 
-            let _ = CGArrayType.GenerateArrayLayoutTypeInfo(GetCGContext(), ARRAY_LAYOUT_PREFIX + "UInt8",
+            let _ = CGArrayType.GenerateArrayLayoutTypeInfo(cgCtx, ARRAY_LAYOUT_PREFIX + "UInt8",
                 unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) })
             var result = LLVMNullValue()
             try (nameCString = unsafe { LibC.mallocCString(cjStringName) }.asResource()) {
-                result = unsafe { LLVMAddGlobal(moduleHandle.raw, GetCGContext().GetCjStringType(), nameCString.value) }
+                result = unsafe { LLVMAddGlobal(moduleHandle.raw, cgCtx.GetCjStringType(), nameCString.value) }
             }
             unsafe {
-                LLVMSetInitializer(result, LLVMConstNull(GetCGContext().GetCjStringType()))
+                LLVMSetInitializer(result, LLVMConstNull(cgCtx.GetCjStringType()))
                 LLVMSetGlobalConstant(result, 0)
                 addAttribute(result, CJSTRING_LITERAL_ATTR)
                 addAttribute(result, CJGLOBAL_VALUE_ATTR)
                 LLVMSetLinkage(result, LLVMLinkageValue(LLVMLinkage.Private))
             }
-            GetCGContext().AddCJString(cjStringName, value)
+            cgCtx.AddCJString(cjStringName, value)
             return ReadStringLiteralCache(result)
         }
         throw IllegalStateException("cannot create string literal without an LLVM module")
@@ -7025,25 +7247,33 @@ public class IRBuilder2 <: Resource {
         if (llvmTy.isNull()) {
             return false
         }
-        let kind = unsafe { LLVMGetTypeKind(llvmTy) }
-        if (kind == LLVM_POINTER_TYPE_KIND) {
-            return unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
+        let cgCtx = GetCGContext()
+        if (let Some(cached) <- cgCtx.GetTypeContainsRef(llvmTy)) {
+            return cached
         }
-        if (kind == LLVM_STRUCT_TYPE_KIND) {
+        let kind = unsafe { LLVMGetTypeKind(llvmTy) }
+        if (kind == LLVM_STRUCT_TYPE_KIND && unsafe { LLVMIsOpaqueStruct(llvmTy) } != 0) {
+            return false
+        }
+        var result = false
+        if (kind == LLVM_POINTER_TYPE_KIND) {
+            result = unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
+        } else if (kind == LLVM_STRUCT_TYPE_KIND) {
             let elementCount = unsafe { LLVMCountStructElementTypes(llvmTy) }
             var idx: UInt32 = 0
             while (idx < elementCount) {
                 if (IsTypeContainsRef(unsafe { LLVMStructGetTypeAtIndex(llvmTy, idx) })) {
-                    return true
+                    result = true
+                    break
                 }
                 idx++
             }
-            return false
+        } else if (kind == LLVM_ARRAY_TYPE_KIND || kind == LLVM_VECTOR_TYPE_KIND ||
+            kind == LLVM_SCALABLE_VECTOR_TYPE_KIND) {
+            result = IsTypeContainsRef(unsafe { LLVMGetElementType(llvmTy) })
         }
-        if (kind == LLVM_ARRAY_TYPE_KIND || kind == LLVM_VECTOR_TYPE_KIND || kind == LLVM_SCALABLE_VECTOR_TYPE_KIND) {
-            return IsTypeContainsRef(unsafe { LLVMGetElementType(llvmTy) })
-        }
-        return false
+        cgCtx.SetTypeContainsRef(llvmTy, result)
+        return result
     }
 
     private func LookupIntrinsicID(intrinsicName: String): UInt32 {
@@ -7052,6 +7282,17 @@ public class IRBuilder2 <: Resource {
             intrinsicID = unsafe { LLVMLookupIntrinsicID(nameCString.value, UIntNative(intrinsicName.size)) }
         }
         return intrinsicID
+    }
+
+    private func IsBasicBlockNamedAllocas(block: LLVMBasicBlockRef): Bool {
+        if (block.isNull()) {
+            return false
+        }
+        let blockName = unsafe { LLVMGetBasicBlockName(block) }
+        if (blockName.isNull()) {
+            return false
+        }
+        return unsafe { strcmp(blockName, ALLOCAS_CSTRING) } == 0
     }
 
     private func IsBasicBlockNamed(block: LLVMBasicBlockRef, name: String): Bool {

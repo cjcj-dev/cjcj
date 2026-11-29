@@ -33,14 +33,14 @@ private func GetOrInsertGlobal(moduleHandle: LLVMModuleHandle, globalName: Strin
 }
 
 private func BuildPackedRawStringData(cjStrings: HashMap<String, String>,
-    moduleHandle: LLVMModuleHandle): String {
+    moduleHandle: LLVMModuleHandle): (String, HashMap<String, Int64>) {
     let uniqueContents = HashSet<String>()
     for ((cjStringName, cjStringContent) in cjStrings) {
         if (NamedGlobalExists(moduleHandle, cjStringName)) {
             uniqueContents.add(cjStringContent)
         }
     }
-    let sortedContents = ArrayList<String>()
+    let sortedContents = ArrayList<String>(uniqueContents.size)
     for (content in uniqueContents) {
         sortedContents.add(content)
     }
@@ -54,16 +54,27 @@ private func BuildPackedRawStringData(cjStrings: HashMap<String, String>,
         }
     }, stable: true)
 
-    var rawData = ""
+    let sb = StringBuilder()
+    let offsets = HashMap<String, Int64>(sortedContents.size)
+    var lastEmitted = ""
+    var lastOffset: Int64 = 0
     var contentIdx = sortedContents.size - 1
     while (contentIdx >= 0) {
         let content = sortedContents[contentIdx]
-        if (rawData.indexOf(content).isNone()) {
-            rawData += content
+        if (content.isEmpty()) {
+            offsets[content] = 0
+        } else if (lastEmitted.size >= content.size && lastEmitted.startsWith(content)) {
+            offsets[content] = lastOffset
+        } else {
+            let offset = sb.size
+            sb.append(content)
+            offsets[content] = offset
+            lastEmitted = content
+            lastOffset = offset
         }
         contentIdx--
     }
-    return rawData
+    return (sb.toString(), offsets)
 }
 
 // Native bytes are only a copy source. The allocator owns the managed header and length.
@@ -98,11 +109,11 @@ public func GetCjStringMaterializeFunction(cgMod: CGModule, moduleIndex: Int64):
 }
 
 private func InitializeOneCjStringLiteral(irBuilder: IRBuilder2, moduleHandle: LLVMModuleHandle,
-    array: LLVMValueRef, rawArrayTy: RawArrayType, rawData: String,
+    array: LLVMValueRef, rawArrayTy: RawArrayType, offsets: HashMap<String, Int64>,
     cjStringName: String, cjStringContent: String): Unit {
     let globalValue = GetNamedGlobal(moduleHandle, cjStringName)
     if (globalValue.isNull()) { return }
-    let pos = rawData.indexOf(cjStringContent).getOrThrow()
+    let pos = offsets.get(cjStringContent).getOrThrow()
     let stringType = irBuilder.GetCGContext().GetCjStringType()
     // Publish only a complete slice; the reference leaf uses the normal global barrier.
     irBuilder.CreateStore(irBuilder.GetInt32(pos),
@@ -140,9 +151,9 @@ private func GetCacheRuntimeFunction(cgMod: CGModule, suffix: String, result: LL
 
 private func EmitCjStringMaterializationBody(cgMod: CGModule, irBuilder: IRBuilder2): Unit {
     let moduleHandle = cgMod.GetLLVMModule().getOrThrow()
-    let cjStrings = cgMod.GetCGContext().GetCJStrings()
+    let cjStrings = cgMod.GetCGContext().GetCJStringsRef()
     if (cjStrings.isEmpty()) { return }
-    let rawData = BuildPackedRawStringData(cjStrings, moduleHandle)
+    let (rawData, offsets) = BuildPackedRawStringData(cjStrings, moduleHandle)
     let bytes = CreateStringBytesGlobal(cgMod, moduleHandle, rawData)
     let chirContext = cgMod.GetCGContext().GetCHIRBuilder().context
     let rawArrayTy = chirContext.GetRawArrayTy(chirContext.GetUInt8Ty())
@@ -155,7 +166,7 @@ private func EmitCjStringMaterializationBody(cgMod: CGModule, irBuilder: IRBuild
     // The AS1 SSA value stays live through all stores; statepoint lowering relocates it.
     // No derived payload address survives a call that may collect.
     for ((name, content) in cjStrings) {
-        InitializeOneCjStringLiteral(irBuilder, moduleHandle, array, rawArrayTy, rawData, name, content)
+        InitializeOneCjStringLiteral(irBuilder, moduleHandle, array, rawArrayTy, offsets, name, content)
     }
 }
 

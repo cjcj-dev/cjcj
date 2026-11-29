@@ -361,55 +361,62 @@ public func ConstantValueToString(expr: Constant): String {
     }
 }
 
-private func IsAllConstantNode(args: ArrayList<Value>): (Bool, String) {
+private func AppendConstantNodeSerialized(args: ArrayList<Value>, sb: StringBuilder): Bool {
     if (args.isEmpty()) {
-        return (false, "")
+        return false
     }
-    var isAllConstantNode = true
-    var serialized = ""
     for (node in args) {
         if (!node.IsLocalVar()) {
-            isAllConstantNode = false
-            break
+            return false
         }
         let localVar = (node as LocalVar).getOrThrow()
         let maybeExpr = localVar.GetExpr()
         if (let Some(localExpr) <- maybeExpr) {
             if (let Some(constant) <- (localExpr as Constant)) {
                 if (constant.IsBoolLit() || constant.IsIntLit() || constant.IsFloatLit() || constant.IsRuneLit()) {
-                    serialized += "{" + ConstantValueToString(constant) +
-                        localVar.GetType().getOrThrow().ToString() + "}"
+                    sb.append("{")
+                    sb.append(ConstantValueToString(constant))
+                    sb.append(localVar.GetType().getOrThrow().ToString())
+                    sb.append("}")
                     continue
                 }
             }
         }
         let localExpr = maybeExpr.getOrThrow()
-        var isEleConstant = false
-        var serializedEle = ""
         if (localExpr.GetExprKind() == ExprKind.TUPLE && localVar.GetType().getOrThrow().IsTuple()) {
-            let result = IsConstantTuple((localExpr as Tuple).getOrThrow())
-            isEleConstant = result[0]
-            serializedEle = result[1] + "Tuple"
+            sb.append("{")
+            if (!AppendConstantNodeSerialized((localExpr as Tuple).getOrThrow().GetOperands(), sb)) {
+                return false
+            }
+            sb.append("Tuple}")
+            continue
         } else if (localExpr.GetExprKind() == ExprKind.VARRAY) {
-            let result = IsConstantVArray((localExpr as CHIRVArray).getOrThrow())
-            isEleConstant = result[0]
-            serializedEle = result[1] + "VArray"
-        } else {
-            isAllConstantNode = false
-            break
-        }
-        if (isEleConstant) {
-            serialized += "{" + serializedEle + "}"
+            sb.append("{")
+            if (!AppendConstantNodeSerialized((localExpr as CHIRVArray).getOrThrow().GetOperands(), sb)) {
+                return false
+            }
+            sb.append("VArray}")
             continue
         } else {
-            isAllConstantNode = false
-            break
+            return false
         }
     }
-    if (!isAllConstantNode) {
-        serialized = ""
+    return true
+}
+
+private func IsAllConstantNode(args: ArrayList<Value>): (Bool, String) {
+    if (args.isEmpty()) {
+        return (false, "")
     }
-    return (isAllConstantNode, serialized)
+    let sb = StringBuilder()
+    if (!AppendConstantNodeSerialized(args, sb)) {
+        return (false, "")
+    }
+    return (true, sb.toString())
+}
+
+public func IsConstantArrayElements(elements: ArrayList<Value>): (Bool, String) {
+    return IsAllConstantNode(elements)
 }
 
 public func IsConstantArray(arrayLiteralInit: RawArrayLiteralInit): (Bool, String) {

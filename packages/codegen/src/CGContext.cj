@@ -95,6 +95,9 @@ public class CGContext {
     private let nonRefBox2RefMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private let vtableSizeMap: HashMap<CustomTypeDef, UInt16> = HashMap<CustomTypeDef, UInt16>()
     private var cjStringType: LLVMTypeRef = LLVMNullType()
+    private var emptyMDTuple: LLVMMetadataRef = LLVMNullMetadata()
+    private var coldTrueBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
+    private var coldFalseBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
 
     public var debugValue: LLVMValueRef = LLVMNullValue()
     public let genericParamsCacheMap: HashMap<UIntNative, HashMap<Int64, LLVMValueRef>> =
@@ -126,6 +129,10 @@ public class CGContext {
         debugLocOfRetExpr.clear()
         nonRefBox2RefMap.clear()
         vtableSizeMap.clear()
+        cjStringType = LLVMNullType()
+        emptyMDTuple = LLVMNullMetadata()
+        coldTrueBranchWeightsMD = LLVMNullMetadata()
+        coldFalseBranchWeightsMD = LLVMNullMetadata()
         genericParamsCacheMap.clear()
         genericParamsSizeBlockLevelCacheMap.clear()
         subCHIRPackage.Clear()
@@ -320,10 +327,64 @@ public class CGContext {
         cjStrings[cjStringName] = cjStringContent
     }
 
+    public func GetCJString(cjStringName: String): Option<String> {
+        return cjStrings.get(cjStringName)
+    }
+
+    public func GetCJStringsRef(): HashMap<String, String> {
+        return cjStrings
+    }
+
     public func GetCJStrings(): HashMap<String, String> {
         let out = HashMap<String, String>()
         for ((key, value) in cjStrings) { out[key] = value }
         return out
+    }
+
+    public func MarkProvenHeapSlot(addr: LLVMValueRef): Unit {
+        impl.MarkProvenHeapSlot(addr)
+    }
+
+    public func IsProvenHeapSlot(addr: LLVMValueRef): Bool {
+        return impl.IsProvenHeapSlot(addr)
+    }
+
+    public func GetTypeContainsRef(llvmTy: LLVMTypeRef): Option<Bool> {
+        return impl.GetTypeContainsRef(llvmTy)
+    }
+
+    public func SetTypeContainsRef(llvmTy: LLVMTypeRef, containsRef: Bool): Unit {
+        impl.SetTypeContainsRef(llvmTy, containsRef)
+    }
+
+    public func GetEmptyMDTuple(): LLVMMetadataRef {
+        if (emptyMDTuple.isNull()) {
+            emptyMDTuple = LLVMCreateMDTuple(llvmContext, ArrayList<LLVMMetadataRef>(0))
+        }
+        return emptyMDTuple
+    }
+
+    private func BuildBranchWeightsMD(trueWeight: UInt64, falseWeight: UInt64): LLVMMetadataRef {
+        let i32Ty = unsafe { LLVMInt32TypeInContext(llvmContext.raw) }
+        let operands = ArrayList<LLVMMetadataRef>(3)
+        operands.add(LLVMCreateMDString(llvmContext, "branch_weights"))
+        operands.add(LLVMValueToMetadata(unsafe { LLVMConstInt(i32Ty, trueWeight, 0) }))
+        operands.add(LLVMValueToMetadata(unsafe { LLVMConstInt(i32Ty, falseWeight, 0) }))
+        return LLVMCreateMDTuple(llvmContext, operands)
+    }
+
+    public func GetColdTrueBranchWeightsMD(): LLVMMetadataRef {
+        if (coldTrueBranchWeightsMD.isNull()) {
+            coldTrueBranchWeightsMD = BuildBranchWeightsMD(1u64, 2000u64)
+        }
+        return coldTrueBranchWeightsMD
+    }
+
+    public func GetColdFalseBranchWeightsMD(): LLVMMetadataRef {
+        if (coldFalseBranchWeightsMD.isNull()) {
+            coldFalseBranchWeightsMD = BuildBranchWeightsMD(2000u64, 1u64)
+        }
+        return coldFalseBranchWeightsMD
     }
 
     public func AddCodeGenAddedFuncsOrVars(ty: Type, codegenAddedName: String): Unit {
@@ -541,6 +602,35 @@ public class CGContext {
 
     public func GetLLVMTypeAlignment(llvmType: LLVMTypeRef): Option<UInt32> {
         return impl.GetLLVMTypeAlignment(llvmType)
+    }
+
+    public func GetOrCreateDefaultCGType(cgMod: CGModule, chirTy: Type): CGType {
+        var normalizedTy = chirTy
+        let classTyOpt = DynamicCast<ClassType>(normalizedTy)
+        if (classTyOpt.isSome() && IsAutoEnvInstBaseType(normalizedTy)) {
+            let classTy = classTyOpt.getOrThrow()
+            normalizedTy = classTy.GetSuperClassTy(builder: Some(cgMod.GetCGContext().GetCHIRBuilder())).getOrThrow()
+            CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
+        }
+        if (let Some(cached) <- impl.FindDefaultCGType(normalizedTy)) {
+            let cachedType = if (let Some(rawType) <- cached.llvmType) { rawType } else { LLVMNullType() }
+            if (!IsLitStructPtrType(cachedType)) {
+                return cached
+            }
+        }
+        let defaultExtraInfo = TypeExtraInfo()
+        if (let Some(cached) <- impl.FindCGType(defaultExtraInfo, normalizedTy)) {
+            let cachedType = if (let Some(rawType) <- cached.llvmType) { rawType } else { LLVMNullType() }
+            if (!IsLitStructPtrType(cachedType)) {
+                impl.SetDefaultCGType(normalizedTy, cached)
+                return cached
+            }
+        }
+        let created = CGTypeMgr.GetConcreteCGTypeFor(cgMod, normalizedTy, extraInfo: defaultExtraInfo)
+        impl.SetCGType(defaultExtraInfo, normalizedTy, created)
+        impl.SetDefaultCGType(normalizedTy, created)
+        created.Complete()
+        return created
     }
 
     public func GetOrCreateCGType(cgMod: CGModule, chirTy: Type, extraInfo: TypeExtraInfo): CGType {

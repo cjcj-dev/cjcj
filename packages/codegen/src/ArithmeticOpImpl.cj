@@ -271,7 +271,8 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: CHIRBinaryExpr
     let thenBB = blocks[0]
     let elseBB = blocks[1]
     let endBB = blocks[2]
-    irBuilder.CreateCondBr(cmpResult, thenBB, elseBB)
+    let negShiftBr = irBuilder.CreateCondBr(cmpResult, thenBB, elseBB)
+    irBuilder.AttachColdBranchWeights(negShiftBr, true)
 
     // then: throw ArithmeticException("Overshift: Negative shift count!")
     irBuilder.SetInsertPoint(thenBB)
@@ -292,7 +293,8 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: CHIRBinaryExpr
     CJC_ASSERT(blocks1.size == 2)
     let then1BB = blocks1[0]
     let else1BB = blocks1[1]
-    irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB)
+    let widthShiftBr = irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB)
+    irBuilder.AttachColdBranchWeights(widthShiftBr, true)
 
     // then1: throw ArithmeticException("Overshift: Value of right operand is greater than or equal to the width of left operand!")
     irBuilder.SetInsertPoint(then1BB)
