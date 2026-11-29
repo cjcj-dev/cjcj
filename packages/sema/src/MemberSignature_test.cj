@@ -82,22 +82,22 @@ class MemberSignatureTest {
         }
         let borrowed = ArrayList<MemberMapEntry>()
         for (entry in members.OrderedEntries()) { borrowed.add(entry) }
-        var visited: Int64 = 0
+        let visited = [0i64]
         members.RemoveEntriesIf({ entry =>
-            @Expect(refEq(entry, borrowed[visited]))
-            @Expect(refEq(entry.signature, signatures[visited]))
-            visited++
+            @Expect(refEq(entry, borrowed[visited[0]]))
+            @Expect(refEq(entry.signature, signatures[visited[0]]))
+            visited[0]++
             false
         })
-        @Expect(visited, 6)
+        @Expect(visited[0], 6)
         @Expect(members.Size(), 6)
-        visited = 0
+        visited[0] = 0
         members.RemoveEntriesIf({ entry =>
-            @Expect(refEq(entry, borrowed[visited]))
-            visited++
-            visited == 3 || visited == 4 || entry.name == "z"
+            @Expect(refEq(entry, borrowed[visited[0]]))
+            visited[0]++
+            visited[0] == 3 || visited[0] == 4 || entry.name == "z"
         })
-        @Expect(visited, 6)
+        @Expect(visited[0], 6)
         @Expect(members.Size(), 3)
         @Expect(members.Names().toArray(), ["a", "overload"])
         let left = ArrayList<MemberMapEntry>()

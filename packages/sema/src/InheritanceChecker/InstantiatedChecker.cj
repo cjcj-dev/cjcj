@@ -193,6 +193,10 @@ func CheckInstMemberSignatures(
         }
         return false
     })
+    if (genericTyMembers.isEmpty()) {
+        checker.checkedInstantiatedMemberKeys.add(key)
+        return
+    }
     // These signatures already belong to our private clone of the member map.
     // Only the substituted function type is used when comparing later overloads.
     let instantiatedTypes = HashMap<Ptr<Ty>, Ty>()

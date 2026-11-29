@@ -1296,7 +1296,11 @@ public class StructInheritanceChecker {
         typeManager.GenerateGenericMapping(mts, structTy)
         let typeMapping = MultiTypeSubstToTypeSubst(mts)
         let source: Iterable<MemberMapEntry> = if (refEq(members, otherMembers)) {
-            otherMembers.entries
+            // The destination can grow during the merge. Freeze the traversal
+            // for callers that pass the same map as source and destination.
+            let snapshot = ArrayList<MemberMapEntry>(otherMembers.Size())
+            for (entry in otherMembers.OrderedEntries()) { snapshot.add(entry) }
+            snapshot
         } else {
             otherMembers.OrderedEntries()
         }
