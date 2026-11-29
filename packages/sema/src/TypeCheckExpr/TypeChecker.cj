@@ -1060,7 +1060,7 @@ private func GetUnqualifiedCallBaseName(ce: CallExpr): Option<String> {
 public class TypeChecker {
     internal var impl: TypeCheckerImpl = TypeCheckerImpl()
     internal let contexts: ArrayList<ASTContext> = ArrayList<ASTContext>()
-    private let localModeEnabled: Bool
+    internal let localModeEnabled: Bool
     internal var currentFuncBody: Option<FuncBody> = None
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
