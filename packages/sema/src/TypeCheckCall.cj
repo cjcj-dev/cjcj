@@ -597,7 +597,7 @@ private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl
                 continue
             }
             if (arg.TestAttr(Attribute.IMPLICIT_ADD)) {
-                definitelyMismatch = paramTys.isEmpty() || !GetRealNonOptionTy(paramTys[paramTys.size - 1]).IsFunc()
+                definitelyMismatch = paramTys.isEmpty() || !IsTrailingClosureParam(paramTys[paramTys.size - 1])
                 break
             }
             if (arg.name.Empty() && paramTys.size <= idx) {
@@ -4937,8 +4937,9 @@ private func CheckGenericCallCompatible(typeManager: TypeManager, diag: Option<B
     return None
 }
 
-// C++ src/Sema/TypeCheckCall.cpp:596 IsFunctionalType.
-private func IsFunctionalType(ty: Ty): Bool {
+// Syntax filtering and final argument checking must agree on the callable parameter.
+private func IsTrailingClosureParam(param: Ty): Bool {
+    let ty = GetRealNonOptionTy(param)
     if (let Some(genericTy) <- (ty as GenericsTy)) {
         for (upper in genericTy.upperBounds) {
             if (upper.IsFunc()) {
@@ -4954,7 +4955,7 @@ private func IsFunctionalType(ty: Ty): Bool {
 private func CheckUseTrailingClosureWithFunctionType(diag: Option<BasicDiagnosticEngine>, arg: FuncArg,
     originalTy: Ty, candidate: FuncDecl): Bool {
     // Implicit added func argument is added by trailing closure.
-    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || IsFunctionalType(originalTy)) {
+    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || IsTrailingClosureParam(originalTy)) {
         return true
     }
     arg.SetTy(TypeManager.GetInvalidTy())
