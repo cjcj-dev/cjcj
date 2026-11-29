@@ -1,80 +1,40 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sort.sort
 import cjcj::ast.*
 import cjcj::utils.CJC_ASSERT
 
-private class RecursiveEdgeEntry {
-    public var decl: Decl
-    public let targets: ArrayList<Decl> = ArrayList<Decl>()
+private class RecursiveEdges {
+    public let values = ArrayList<Decl>()
+    public let members = HashSet<Decl>()
 
-    public init(decl: Decl) {
-        this.decl = decl
+    public func Add(decl: Decl): Unit {
+        if (members.add(decl)) { values.add(decl) }
     }
-}
 
-private class RecursiveEnumInEdgeEntry {
-    public var enumDecl: EnumDecl
-    public let inEdges: ArrayList<Decl> = ArrayList<Decl>()
-
-    public init(enumDecl: EnumDecl) {
-        this.enumDecl = enumDecl
+    public func Remove(decl: Decl): Unit {
+        if (!members.remove(decl)) { return }
+        for (i in 0..values.size) {
+            if (SameDecl(values[i], decl)) {
+                values.remove(at: i)
+                return
+            }
+        }
     }
 }
 
 private class TarjanState {
-    public var decl: Decl
     public var index: Int64 = -1
     public var lowlink: Int64 = -1
     public var onStack: Bool = false
-
-    public init(decl: Decl) {
-        this.decl = decl
-    }
 }
 
 private class TarjanContext {
     public var index: Int64 = 0
-    public let stack: ArrayList<Decl> = ArrayList<Decl>()
-    public let states: ArrayList<TarjanState> = ArrayList<TarjanState>()
-    public let sccs: ArrayList<RecursiveTypeGraph> = ArrayList<RecursiveTypeGraph>()
-
-    public init() {}
-
-    public func GetState(decl: Decl): Option<TarjanState> {
-        for (state in states) {
-            if (SameDecl(state.decl, decl)) {
-                return state
-            }
-        }
-        return None
-    }
-
-    public func EnsureState(decl: Decl): TarjanState {
-        if (let Some(state) <- GetState(decl)) {
-            return state
-        }
-        let state = TarjanState(decl)
-        states.add(state)
-        return state
-    }
-}
-
-private func containsDecl(values: ArrayList<Decl>, decl: Decl): Bool {
-    for (value in values) {
-        if (SameDecl(value, decl)) {
-            return true
-        }
-    }
-    return false
-}
-
-private func addDeclUnique(values: ArrayList<Decl>, decl: Decl): Bool {
-    if (containsDecl(values, decl)) {
-        return false
-    }
-    values.add(decl)
-    return true
+    public let stack = ArrayList<Decl>()
+    public let states = HashMap<Decl, TarjanState>()
+    public let sccs = ArrayList<RecursiveTypeGraph>()
 }
 
 private func isNonGenericValueDecl(decl: Decl): Bool {
@@ -88,9 +48,11 @@ private func isNonGenericValueDecl(decl: Decl): Bool {
 }
 
 private class RecursiveTypeGraph {
-    private let vertices: ArrayList<Decl> = ArrayList<Decl>()
-    private let outEdges: ArrayList<RecursiveEdgeEntry> = ArrayList<RecursiveEdgeEntry>()
-    private let enumInEdges: ArrayList<RecursiveEnumInEdgeEntry> = ArrayList<RecursiveEnumInEdgeEntry>()
+    private let vertices = ArrayList<Decl>()
+    private let vertexOrder = HashMap<Decl, Int64>()
+    private let outEdges = HashMap<Decl, RecursiveEdges>()
+    private let enumInEdges = HashMap<Decl, RecursiveEdges>()
+    private var nextVertex: Int64 = 0
 
     public init() {}
 
@@ -101,8 +63,8 @@ private class RecursiveTypeGraph {
     }
 
     public func InEdges(enumDecl: EnumDecl): ArrayList<Decl> {
-        if (let Some(entry) <- FindEnumInEdgeEntry(enumDecl)) {
-            return entry.inEdges
+        if (let Some(entry) <- enumInEdges.get(enumDecl)) {
+            return entry.values
         }
         return ArrayList<Decl>()
     }
@@ -110,7 +72,7 @@ private class RecursiveTypeGraph {
     public func StronglyConnectedComponents(): ArrayList<RecursiveTypeGraph> {
         let ctx = TarjanContext()
         for (vertex in vertices) {
-            if (let None <- ctx.GetState(vertex)) {
+            if (vertexOrder.contains(vertex) && !ctx.states.contains(vertex)) {
                 TarjanSCC(ctx, vertex)
             }
         }
@@ -120,36 +82,33 @@ private class RecursiveTypeGraph {
     public func PeekEnumToBox(): Option<EnumDecl> {
         var candidate: Option<EnumDecl> = None
         var maxInDegree: Int64 = 0
-        for (entry in enumInEdges) {
-            let inDegree = entry.inEdges.size
-            if (inDegree > maxInDegree) {
-                candidate = entry.enumDecl
-                maxInDegree = inDegree
+        for (vertex in vertices) {
+            if ((let Some(edges) <- enumInEdges.get(vertex)) && edges.values.size > maxInDegree) {
+                candidate = vertex as EnumDecl
+                maxInDegree = edges.values.size
             }
         }
         return candidate
     }
 
     public func RemoveVertex(enumDecl: EnumDecl): Unit {
-        removeDecl(vertices, enumDecl)
+        vertexOrder.remove(enumDecl)
         for (inEdge in InEdges(enumDecl)) {
-            if (let Some(edgeEntry) <- FindOutEdgeEntry(inEdge)) {
-                removeDecl(edgeEntry.targets, enumDecl)
+            if (let Some(edges) <- outEdges.get(inEdge)) {
+                edges.Remove(enumDecl)
             }
         }
-        removeOutEdgeEntry(enumDecl)
-        removeEnumInEdgeEntry(enumDecl)
+        outEdges.remove(enumDecl)
+        enumInEdges.remove(enumDecl)
     }
 
     private func AddVertex(decl: Decl): Unit {
-        if (!isNonGenericValueDecl(decl)) {
-            return
-        }
-        let _ = addDeclUnique(vertices, decl)
-        let _ = EnsureOutEdgeEntry(decl)
-        if (let Some(enumDecl) <- (decl as EnumDecl)) {
-            let _ = EnsureEnumInEdgeEntry(enumDecl)
-        }
+        if (vertexOrder.contains(decl)) { return }
+        vertexOrder[decl] = nextVertex
+        nextVertex++
+        vertices.add(decl)
+        outEdges[decl] = RecursiveEdges()
+        if (decl is EnumDecl) { enumInEdges[decl] = RecursiveEdges() }
     }
 
     private func AddArc(u: Decl, v: Decl): Unit {
@@ -158,12 +117,8 @@ private class RecursiveTypeGraph {
         }
         AddVertex(u)
         AddVertex(v)
-        let edgeEntry = EnsureOutEdgeEntry(u)
-        let _ = addDeclUnique(edgeEntry.targets, v)
-        if (let Some(enumDecl) <- (v as EnumDecl)) {
-            let enumEntry = EnsureEnumInEdgeEntry(enumDecl)
-            let _ = addDeclUnique(enumEntry.inEdges, u)
-        }
+        outEdges[u].Add(v)
+        if (let Some(inEdges) <- enumInEdges.get(v)) { inEdges.Add(u) }
     }
 
     private func AddArcs(decl: Decl, fieldTy: Ty): Unit {
@@ -226,132 +181,64 @@ private class RecursiveTypeGraph {
     }
 
     private func SubGraph(subVertices: ArrayList<Decl>): RecursiveTypeGraph {
+        // Keep the original insertion order, including enum boxing ties.
+        sort(subVertices, by: { left: Decl, right: Decl =>
+            vertexOrder[left].compare(vertexOrder[right])
+        })
+        let isMember = HashSet<Decl>()
+        for (vertex in subVertices) { isMember.add(vertex) }
         let subGraph = RecursiveTypeGraph()
-        for (u in vertices) {
-            if (!containsDecl(subVertices, u)) {
-                continue
-            }
+        for (u in subVertices) {
             subGraph.AddVertex(u)
-            if (let Some(edgeEntry) <- FindOutEdgeEntry(u)) {
-                for (v in edgeEntry.targets) {
-                    if (containsDecl(subVertices, v)) {
-                        subGraph.AddArc(u, v)
-                    }
-                }
+            for (v in outEdges[u].values) {
+                if (isMember.contains(v)) { subGraph.AddArc(u, v) }
             }
         }
         return subGraph
     }
 
     private func TarjanSCC(ctx: TarjanContext, u: Decl): Unit {
-        let uState = ctx.EnsureState(u)
+        let uState = TarjanState()
+        ctx.states[u] = uState
         uState.index = ctx.index
         uState.lowlink = ctx.index
         ctx.index++
         ctx.stack.add(u)
         uState.onStack = true
 
-        if (let Some(edgeEntry) <- FindOutEdgeEntry(u)) {
-            for (v in edgeEntry.targets) {
-                if (let Some(vState) <- ctx.GetState(v)) {
-                    if (vState.onStack && vState.index < uState.lowlink) {
-                        uState.lowlink = vState.index
-                    }
-                } else {
-                    TarjanSCC(ctx, v)
-                    if (let Some(updatedVState) <- ctx.GetState(v)) {
-                        if (updatedVState.lowlink < uState.lowlink) {
-                            uState.lowlink = updatedVState.lowlink
-                        }
-                    }
+        let edges = outEdges[u]
+        for (v in edges.values) {
+            if (let Some(vState) <- ctx.states.get(v)) {
+                if (vState.onStack && vState.index < uState.lowlink) {
+                    uState.lowlink = vState.index
                 }
+            } else {
+                TarjanSCC(ctx, v)
+                let lowlink = ctx.states[v].lowlink
+                if (lowlink < uState.lowlink) { uState.lowlink = lowlink }
             }
         }
 
         if (uState.lowlink == uState.index) {
+            // An acyclic singleton has no incoming edge within its own component.
+            let last = ctx.stack.size - 1
+            if (SameDecl(ctx.stack[last], u) && !edges.members.contains(u)) {
+                ctx.stack.remove(at: last)
+                uState.onStack = false
+                return
+            }
             let subVertices = ArrayList<Decl>()
-            var done = false
-            while (!done && !ctx.stack.isEmpty()) {
+            while (true) {
                 let w = ctx.stack[ctx.stack.size - 1]
                 ctx.stack.remove(at: ctx.stack.size - 1)
-                if (let Some(wState) <- ctx.GetState(w)) {
-                    wState.onStack = false
-                }
+                ctx.states[w].onStack = false
                 subVertices.add(w)
-                done = SameDecl(w, u)
+                if (SameDecl(w, u)) { break }
             }
             ctx.sccs.add(SubGraph(subVertices))
         }
     }
 
-    private func EnsureOutEdgeEntry(decl: Decl): RecursiveEdgeEntry {
-        if (let Some(entry) <- FindOutEdgeEntry(decl)) {
-            return entry
-        }
-        let entry = RecursiveEdgeEntry(decl)
-        outEdges.add(entry)
-        return entry
-    }
-
-    private func FindOutEdgeEntry(decl: Decl): Option<RecursiveEdgeEntry> {
-        for (entry in outEdges) {
-            if (SameDecl(entry.decl, decl)) {
-                return entry
-            }
-        }
-        return None
-    }
-
-    private func EnsureEnumInEdgeEntry(enumDecl: EnumDecl): RecursiveEnumInEdgeEntry {
-        if (let Some(entry) <- FindEnumInEdgeEntry(enumDecl)) {
-            return entry
-        }
-        let entry = RecursiveEnumInEdgeEntry(enumDecl)
-        enumInEdges.add(entry)
-        return entry
-    }
-
-    private func FindEnumInEdgeEntry(enumDecl: EnumDecl): Option<RecursiveEnumInEdgeEntry> {
-        for (entry in enumInEdges) {
-            if (SameDecl(entry.enumDecl, enumDecl)) {
-                return entry
-            }
-        }
-        return None
-    }
-
-    private func removeOutEdgeEntry(decl: Decl): Unit {
-        var idx: Int64 = 0
-        while (idx < outEdges.size) {
-            if (SameDecl(outEdges[idx].decl, decl)) {
-                outEdges.remove(at: idx)
-                return
-            }
-            idx++
-        }
-    }
-
-    private func removeEnumInEdgeEntry(enumDecl: EnumDecl): Unit {
-        var idx: Int64 = 0
-        while (idx < enumInEdges.size) {
-            if (SameDecl(enumInEdges[idx].enumDecl, enumDecl)) {
-                enumInEdges.remove(at: idx)
-                return
-            }
-            idx++
-        }
-    }
-
-    private func removeDecl(values: ArrayList<Decl>, decl: Decl): Unit {
-        var idx: Int64 = 0
-        while (idx < values.size) {
-            if (SameDecl(values[idx], decl)) {
-                values.remove(at: idx)
-                return
-            }
-            idx++
-        }
-    }
 }
 
 private func checkAndUpdateDeclTyWithNewTy(decl: Decl, specifiedTy: EnumTy, typeManager: TypeManager): Unit {

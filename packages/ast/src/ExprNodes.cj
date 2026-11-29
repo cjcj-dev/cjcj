@@ -709,9 +709,13 @@ public class BinaryExpr <: OverloadableExpr {
         return out
     }
 
-    public override func Clear(): Unit {
+    public func ClearForOperandCheck(): Unit {
         RecoverToBinaryExpr(this)
         super.Clear()
+    }
+
+    public override func Clear(): Unit {
+        ClearForOperandCheck()
         if (let Some(left) <- leftExpr) {
             left.Clear()
         }

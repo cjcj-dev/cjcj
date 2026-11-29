@@ -1290,6 +1290,17 @@ private func ChkRelationalExpr(typeManager: TypeManager, target: Ty, be: BinaryE
     return false
 }
 
+private func ClearCheckedChainOperand(operand: Expr, logical: Bool): Unit {
+    if (let Some(binary) <- (operand as BinaryExpr)) {
+        let sameFamily = if (logical) { IsLogicalOperator(binary.op) } else { IsShiftOperator(binary.op) }
+        if (sameFamily && binary.desugarExpr.isNone()) {
+            binary.ClearForOperandCheck()
+            return
+        }
+    }
+    operand.Clear()
+}
+
 private func ChkLogicalExpr(typeManager: TypeManager, target: Ty, be: BinaryExpr,
     ctx!: Option<ASTContext> = None, checker!: Option<BinaryOperandChecker> = None): Bool {
     if (!TargetAcceptsBool(typeManager, target)) {
@@ -1303,8 +1314,8 @@ private func ChkLogicalExpr(typeManager: TypeManager, target: Ty, be: BinaryExpr
     let boolTy = TcBoolTy()
     let leftExpr = be.leftExpr.getOrThrow()
     let rightExpr = be.rightExpr.getOrThrow()
-    leftExpr.Clear()
-    rightExpr.Clear()
+    ClearCheckedChainOperand(leftExpr, true)
+    ClearCheckedChainOperand(rightExpr, true)
     let leftOk = ChkBinaryOperand(typeManager, boolTy, leftExpr, ctx, checker)
     let rightOk = ChkBinaryOperand(typeManager, boolTy, rightExpr, ctx, checker)
     if (leftOk && rightOk) {
@@ -1324,7 +1335,7 @@ private func ChkShiftExpr(typeManager: TypeManager, target: Ty, be: BinaryExpr,
     }
     let leftExpr = be.leftExpr.getOrThrow()
     let rightExpr = be.rightExpr.getOrThrow()
-    leftExpr.Clear()
+    ClearCheckedChainOperand(leftExpr, false)
     rightExpr.Clear()
     let leftOk = ChkBinaryOperand(typeManager, target, leftExpr, ctx, checker)
     let leftTy = leftExpr.GetTy() ?? TypeManager.GetInvalidTy()
@@ -1795,7 +1806,9 @@ extend TypeChecker {
             }
         }
         if (be.TestAttr(Attribute.IS_OUTERMOST)) {
-            SynBinaryLeafs(impl.typeManager, be, Some(synthesizer))
+            SynBinaryLeafs(impl.typeManager, be, Some({ operand: Expr =>
+                Synthesize(ctx, SynPos.EXPR_ARG, operand)
+            }))
         }
         if (HasInvalidChild(be)) {
             if (be.TestAttr(Attribute.IS_OUTERMOST)) {

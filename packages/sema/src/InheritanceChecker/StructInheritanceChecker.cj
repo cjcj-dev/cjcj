@@ -165,29 +165,11 @@ private func IsInvisibleMember(member: Decl, currentPkg: String): Bool {
 }
 
 private func RemoveMembersShouldNotInherit(members: MemberMap): Unit {
-    var idx: Int64 = 0
-    while (idx < members.entries.size) {
-        if (let Some(decl) <- members.entries[idx].signature.decl) {
-            if (decl.TestAttr(Attribute.PRIVATE)) {
-                members.Remove(idx)
-                continue
-            }
-        }
-        idx++
-    }
+    members.RemoveIf({ signature => signature.decl.map({ decl => decl.TestAttr(Attribute.PRIVATE) }) ?? false })
 }
 
 private func RemoveInvisibleMember(members: MemberMap, currentPkg: String): Unit {
-    var idx: Int64 = 0
-    while (idx < members.entries.size) {
-        if (let Some(decl) <- members.entries[idx].signature.decl) {
-            if (IsInvisibleMember(decl, currentPkg)) {
-                members.Remove(idx)
-                continue
-            }
-        }
-        idx++
-    }
+    members.RemoveIf({ signature => signature.decl.map({ decl => IsInvisibleMember(decl, currentPkg) }) ?? false })
 }
 
 private func AreFuncParameterNameIdentical(parent: FuncDecl, child: FuncDecl): Bool {
@@ -1147,16 +1129,7 @@ public class StructInheritanceChecker {
     }
 
     private func RemoveAbstractMembers(members: MemberMap): Unit {
-        var idx: Int64 = 0
-        while (idx < members.entries.size) {
-            if (let Some(decl) <- members.entries[idx].signature.decl) {
-                if (decl.TestAttr(Attribute.ABSTRACT)) {
-                    members.Remove(idx)
-                    continue
-                }
-            }
-            idx++
-        }
+        members.RemoveIf({ signature => signature.decl.map({ decl => decl.TestAttr(Attribute.ABSTRACT) }) ?? false })
     }
 
     public func ComputeInconsistentTypes(
@@ -1225,10 +1198,7 @@ public class StructInheritanceChecker {
             needImplement = needImplement || outer.astKind == ASTKind.INTERFACE_DECL
         }
         let inconsistentTypes = TySet()
-        for (entry in inheritedMembers.entries) {
-            if (entry.name != childDecl.identifier.Val()) {
-                continue
-            }
+        for (entry in inheritedMembers.GetEntries(childDecl.identifier.Val())) {
             let parent = entry.signature.Clone()
             if (let None <- parent.decl) {
                 continue

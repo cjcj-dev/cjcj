@@ -215,6 +215,43 @@ private func HashNominalTy(name: String, typeArgs: ArrayList<Ty>, declHash: Int6
     return out
 }
 
+private let tyKindIndexANY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_ANY))
+private let tyKindIndexARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_ARRAY))
+private let tyKindIndexBOOLEAN: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_BOOLEAN))
+private let tyKindIndexCLASS: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+private let tyKindIndexCSTRING: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_CSTRING))
+private let tyKindIndexENUM: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_ENUM))
+private let tyKindIndexFLOAT16: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_FLOAT16))
+private let tyKindIndexFLOAT32: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_FLOAT32))
+private let tyKindIndexFLOAT64: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_FLOAT64))
+private let tyKindIndexFUNC: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+private let tyKindIndexGENERICS: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_GENERICS))
+private let tyKindIndexIDEAL_FLOAT: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_IDEAL_FLOAT))
+private let tyKindIndexIDEAL_INT: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_IDEAL_INT))
+private let tyKindIndexINITIAL: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INITIAL))
+private let tyKindIndexINT16: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INT16))
+private let tyKindIndexINT32: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INT32))
+private let tyKindIndexINT64: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INT64))
+private let tyKindIndexINT8: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INT8))
+private let tyKindIndexINTERFACE: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INTERFACE))
+private let tyKindIndexINTERSECTION: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INTERSECTION))
+private let tyKindIndexINT_NATIVE: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INT_NATIVE))
+private let tyKindIndexINVALID: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_INVALID))
+private let tyKindIndexNOTHING: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))
+private let tyKindIndexPOINTER: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_POINTER))
+private let tyKindIndexQUEST: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_QUEST))
+private let tyKindIndexRUNE: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_RUNE))
+private let tyKindIndexSTRUCT: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))
+private let tyKindIndexTUPLE: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE))
+private let tyKindIndexUINT16: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UINT16))
+private let tyKindIndexUINT32: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UINT32))
+private let tyKindIndexUINT64: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UINT64))
+private let tyKindIndexUINT8: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UINT8))
+private let tyKindIndexUINT_NATIVE: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UINT_NATIVE))
+private let tyKindIndexUNION: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UNION))
+private let tyKindIndexUNIT: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UNIT))
+private let tyKindIndexVARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+
 public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     private static let nextObjectId = AtomicInt64(1)
     private static let initialTy: Ty = InitialTy()
@@ -224,6 +261,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         get() { objectIdValue }
     }
     public let kind: TypeKind
+    public let kindIndex: UInt8
     public var name: String = ""
     public let typeArgs: ArrayList<Ty> = ArrayList<Ty>()
     public var mangleAdapterId: Int64 = -1
@@ -233,6 +271,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public init(kind: TypeKind) {
         objectIdValue = nextObjectId.fetchAdd(1)
         this.kind = kind
+        this.kindIndex = UInt8(TypeKindIndex(kind))
     }
 
     public open func IsCFunc(): Bool {
@@ -240,7 +279,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsInteger(): Bool {
-        return IsSignedInteger() || IsUnsignedInteger() || kind == TypeKind.TYPE_IDEAL_INT
+        return IsSignedInteger() || IsUnsignedInteger() || kindIndex == tyKindIndexIDEAL_INT
     }
 
     public func IsIntegerSubType(): Bool {
@@ -254,16 +293,16 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsSignedInteger(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_INT8, TypeKind.TYPE_INT_NATIVE)
+        return (kindIndex >= tyKindIndexINT8 && kindIndex <= tyKindIndexINT_NATIVE)
     }
 
     public func IsUnsignedInteger(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_UINT8, TypeKind.TYPE_UINT_NATIVE)
+        return (kindIndex >= tyKindIndexUINT8 && kindIndex <= tyKindIndexUINT_NATIVE)
     }
 
     public func IsFloating(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_FLOAT16, TypeKind.TYPE_FLOAT64) ||
-            kind == TypeKind.TYPE_IDEAL_FLOAT
+        return (kindIndex >= tyKindIndexFLOAT16 && kindIndex <= tyKindIndexFLOAT64) ||
+            kindIndex == tyKindIndexIDEAL_FLOAT
     }
 
     public func IsFloatingSubType(): Bool {
@@ -277,7 +316,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsBoolean(): Bool {
-        return kind == TypeKind.TYPE_BOOLEAN
+        return kindIndex == tyKindIndexBOOLEAN
     }
 
     public func IsBooleanSubType(): Bool {
@@ -291,31 +330,31 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsRune(): Bool {
-        return kind == TypeKind.TYPE_RUNE
+        return kindIndex == tyKindIndexRUNE
     }
 
     public func IsIdeal(): Bool {
-        return kind == TypeKind.TYPE_IDEAL_INT || kind == TypeKind.TYPE_IDEAL_FLOAT
+        return kindIndex == tyKindIndexIDEAL_INT || kindIndex == tyKindIndexIDEAL_FLOAT
     }
 
     public func IsInvalid(): Bool {
-        return kind == TypeKind.TYPE_INVALID || kind == TypeKind.TYPE_INITIAL
+        return kindIndex == tyKindIndexINVALID || kindIndex == tyKindIndexINITIAL
     }
 
     public func IsUnit(): Bool {
-        return kind == TypeKind.TYPE_UNIT
+        return kindIndex == tyKindIndexUNIT
     }
 
     public func IsUnitOrNothing(): Bool {
-        return kind == TypeKind.TYPE_UNIT || kind == TypeKind.TYPE_NOTHING
+        return kindIndex == tyKindIndexUNIT || kindIndex == tyKindIndexNOTHING
     }
 
     public func IsQuest(): Bool {
-        return kind == TypeKind.TYPE_QUEST
+        return kindIndex == tyKindIndexQUEST
     }
 
     public func IsPrimitive(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_UNIT, TypeKind.TYPE_BOOLEAN)
+        return (kindIndex >= tyKindIndexUNIT && kindIndex <= tyKindIndexBOOLEAN)
     }
 
     public func IsPrimitiveSubType(): Bool {
@@ -342,29 +381,29 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
             }
             return false
         }
-        return kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_ENUM || kind == TypeKind.TYPE_STRUCT ||
+        return kindIndex == tyKindIndexCLASS || kindIndex == tyKindIndexENUM || kindIndex == tyKindIndexSTRUCT ||
             IsArray() || IsPointer() || IsPrimitive() || IsCString()
     }
 
     public func IsNumeric(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_INT8, TypeKind.TYPE_IDEAL_FLOAT)
+        return (kindIndex >= tyKindIndexINT8 && kindIndex <= tyKindIndexIDEAL_FLOAT)
     }
 
     public func IsNative(): Bool {
-        return kind == TypeKind.TYPE_INT_NATIVE || kind == TypeKind.TYPE_UINT_NATIVE
+        return kindIndex == tyKindIndexINT_NATIVE || kindIndex == tyKindIndexUINT_NATIVE
     }
 
     public func IsBuiltin(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_UNIT, TypeKind.TYPE_BOOLEAN) || kind == TypeKind.TYPE_ARRAY ||
-            kind == TypeKind.TYPE_POINTER || kind == TypeKind.TYPE_CSTRING || kind == TypeKind.TYPE_VARRAY
+        return (kindIndex >= tyKindIndexUNIT && kindIndex <= tyKindIndexBOOLEAN) || kindIndex == tyKindIndexARRAY ||
+            kindIndex == tyKindIndexPOINTER || kindIndex == tyKindIndexCSTRING || kindIndex == tyKindIndexVARRAY
     }
 
     public func IsImmutableType(): Bool {
-        return TypeKindInRange(kind, TypeKind.TYPE_UNIT, TypeKind.TYPE_FUNC) || IsString() || IsRange()
+        return (kindIndex >= tyKindIndexUNIT && kindIndex <= tyKindIndexFUNC) || IsString() || IsRange()
     }
 
     public func IsGeneric(): Bool {
-        return kind == TypeKind.TYPE_GENERICS
+        return kindIndex == tyKindIndexGENERICS
     }
 
     public func IsPlaceholder(): Bool {
@@ -375,11 +414,11 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsStruct(): Bool {
-        return kind == TypeKind.TYPE_STRUCT
+        return kindIndex == tyKindIndexSTRUCT
     }
 
     public func IsEnum(): Bool {
-        return kind == TypeKind.TYPE_ENUM
+        return kindIndex == tyKindIndexENUM
     }
 
     public func IsCoreOptionType(): Bool {
@@ -392,28 +431,28 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsClass(): Bool {
-        return kind == TypeKind.TYPE_CLASS
+        return kindIndex == tyKindIndexCLASS
     }
 
     public func IsInterface(): Bool {
-        return kind == TypeKind.TYPE_INTERFACE
+        return kindIndex == tyKindIndexINTERFACE
     }
 
     public func IsIntersection(): Bool {
-        return kind == TypeKind.TYPE_INTERSECTION
+        return kindIndex == tyKindIndexINTERSECTION
     }
 
     public func IsUnion(): Bool {
-        return kind == TypeKind.TYPE_UNION
+        return kindIndex == tyKindIndexUNION
     }
 
     public func IsNominal(): Bool {
-        return kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_INTERFACE || kind == TypeKind.TYPE_STRUCT ||
-            kind == TypeKind.TYPE_ENUM
+        return kindIndex == tyKindIndexCLASS || kindIndex == tyKindIndexINTERFACE || kindIndex == tyKindIndexSTRUCT ||
+            kindIndex == tyKindIndexENUM
     }
 
     public func IsArray(): Bool {
-        return kind == TypeKind.TYPE_ARRAY
+        return kindIndex == tyKindIndexARRAY
     }
 
     public func IsStructArray(): Bool {
@@ -422,27 +461,27 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_STRUCT && name == "Array"
+        return kindIndex == tyKindIndexSTRUCT && name == "Array"
     }
 
     public func IsPointer(): Bool {
-        return kind == TypeKind.TYPE_POINTER
+        return kindIndex == tyKindIndexPOINTER
     }
 
     public func IsCString(): Bool {
-        return kind == TypeKind.TYPE_CSTRING
+        return kindIndex == tyKindIndexCSTRING
     }
 
     public func IsClassLike(): Bool {
-        return kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_INTERFACE
+        return kindIndex == tyKindIndexCLASS || kindIndex == tyKindIndexINTERFACE
     }
 
     public func IsFunc(): Bool {
-        return kind == TypeKind.TYPE_FUNC
+        return kindIndex == tyKindIndexFUNC
     }
 
     public func IsTuple(): Bool {
-        return kind == TypeKind.TYPE_TUPLE
+        return kindIndex == tyKindIndexTUPLE
     }
 
     public func IsClosureType(): Bool {
@@ -458,7 +497,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_CLASS && name == "Object"
+        return kindIndex == tyKindIndexCLASS && name == "Object"
     }
 
     public func IsAny(): Bool {
@@ -467,7 +506,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_ANY || (kind == TypeKind.TYPE_INTERFACE && name == "Any")
+        return kindIndex == tyKindIndexANY || (kindIndex == tyKindIndexINTERFACE && name == "Any")
     }
 
     public func IsCType(): Bool {
@@ -476,11 +515,11 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_INTERFACE && name == CTYPE_NAME
+        return kindIndex == tyKindIndexINTERFACE && name == CTYPE_NAME
     }
 
     public func IsNothing(): Bool {
-        return kind == TypeKind.TYPE_NOTHING
+        return kindIndex == tyKindIndexNOTHING
     }
 
     public func IsString(): Bool {
@@ -489,7 +528,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_STRUCT && name == "String"
+        return kindIndex == tyKindIndexSTRUCT && name == "String"
     }
 
     public func IsRange(): Bool {
@@ -498,7 +537,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
                 return true
             }
         }
-        return kind == TypeKind.TYPE_STRUCT && name == "Range" && typeArgs.size == 1
+        return kindIndex == tyKindIndexSTRUCT && name == "Range" && typeArgs.size == 1
     }
 
     public func Contains(ty: Ty): Bool {
@@ -644,13 +683,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public static func IsPrimitiveCType(ty: Ty): Bool {
-        return ty.kind == TypeKind.TYPE_UNIT || ty.kind == TypeKind.TYPE_BOOLEAN ||
-            ty.kind == TypeKind.TYPE_INT8 || ty.kind == TypeKind.TYPE_UINT8 ||
-            ty.kind == TypeKind.TYPE_INT16 || ty.kind == TypeKind.TYPE_UINT16 ||
-            ty.kind == TypeKind.TYPE_INT32 || ty.kind == TypeKind.TYPE_UINT32 ||
-            ty.kind == TypeKind.TYPE_INT64 || ty.kind == TypeKind.TYPE_UINT64 ||
-            ty.kind == TypeKind.TYPE_INT_NATIVE || ty.kind == TypeKind.TYPE_UINT_NATIVE ||
-            ty.kind == TypeKind.TYPE_FLOAT32 || ty.kind == TypeKind.TYPE_FLOAT64
+        return ty.kindIndex == tyKindIndexUNIT || ty.kindIndex == tyKindIndexBOOLEAN ||
+            ty.kindIndex == tyKindIndexINT8 || ty.kindIndex == tyKindIndexUINT8 ||
+            ty.kindIndex == tyKindIndexINT16 || ty.kindIndex == tyKindIndexUINT16 ||
+            ty.kindIndex == tyKindIndexINT32 || ty.kindIndex == tyKindIndexUINT32 ||
+            ty.kindIndex == tyKindIndexINT64 || ty.kindIndex == tyKindIndexUINT64 ||
+            ty.kindIndex == tyKindIndexINT_NATIVE || ty.kindIndex == tyKindIndexUINT_NATIVE ||
+            ty.kindIndex == tyKindIndexFLOAT32 || ty.kindIndex == tyKindIndexFLOAT64
     }
 
     public static func IsCStructType(ty: Ty): Bool {
@@ -671,7 +710,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         }
         let isCType = Ty.IsPrimitiveCType(ty) || ty.IsPointer() || ty.IsCString() ||
             ty.IsCFunc() || Ty.IsCStructType(ty)
-        return isCType || ty.kind == TypeKind.TYPE_QUEST
+        return isCType || ty.kindIndex == tyKindIndexQUEST
     }
 
     public static func IsCTypeBasePointer(ty: Ty): Bool {
@@ -800,7 +839,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public static func IsInitialTy(ty: Option<Ty>): Bool {
         if (let Some(value) <- ty) {
-            return value.kind == TypeKind.TYPE_INITIAL
+            return value.kindIndex == tyKindIndexINITIAL
         }
         return true
     }

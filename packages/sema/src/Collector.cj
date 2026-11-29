@@ -29,7 +29,7 @@ public class Collector {
         buildTrie!: Bool = true): Unit {
         ctx.curPackage = pkg
         ctx.fullPackageName = pkg.fullPackageName
-        UpdatePosLimit(pkg)
+        if (buildTrie) { UpdatePosLimit(pkg) }
         scopeManager.Reset()
         ctx.currentScopeLevel = 0u32
         ctx.currentMaxDepth = 0u32
@@ -421,7 +421,7 @@ public class Collector {
 
     private func AssignPlainSubtree(ctx: ASTContext, root: Node): Unit {
         let walker = Walker(root, visitPre: { node: Node =>
-            if (AssignDispatchedNode(ctx, node)) {
+            if (!refEq(node, root) && AssignDispatchedNode(ctx, node)) {
                 return VisitAction.SKIP_CHILDREN
             }
             SetCurrentScope(ctx, node)
@@ -971,155 +971,156 @@ public class Collector {
     }
 
     private func AssignDispatchedNode(ctx: ASTContext, node: Node): Bool {
-        if (let Some(macroDecl) <- (node as MacroExpandDecl)) {
-            for (annotation in macroDecl.annotations) {
-                AssignNode(ctx, annotation)
-            }
-            SetCurrentScope(ctx, macroDecl)
-            if (let Some(decl) <- macroDecl.invocation.decl) {
+        match (node.astKind) {
+            case ASTKind.MACRO_EXPAND_DECL =>
+                let macroDecl = (node as MacroExpandDecl) ?? return false;
+                for (annotation in macroDecl.annotations) {
+                    AssignNode(ctx, annotation)
+                }
+                SetCurrentScope(ctx, macroDecl)
+                if (let Some(decl) <- macroDecl.invocation.decl) {
+                    scopeManager.InitializeScope(ctx)
+                    AssignNode(ctx, decl)
+                    scopeManager.FinalizeScope(ctx)
+                }
+                return true
+            case ASTKind.MACRO_EXPAND_EXPR =>
+                let macroExpr = (node as MacroExpandExpr) ?? return false;
+                SetCurrentScope(ctx, macroExpr)
+                if (let Some(decl) <- macroExpr.invocation.decl) {
+                    scopeManager.InitializeScope(ctx)
+                    AssignNode(ctx, decl)
+                    scopeManager.FinalizeScope(ctx)
+                }
+                return true
+            case ASTKind.MACRO_EXPAND_PARAM =>
+                let macroParam = (node as MacroExpandParam) ?? return false;
+                SetCurrentScope(ctx, macroParam)
+                if (let Some(decl) <- macroParam.invocation.decl) {
+                    scopeManager.InitializeScope(ctx)
+                    AssignNode(ctx, decl)
+                    scopeManager.FinalizeScope(ctx)
+                }
+                return true
+            case ASTKind.BUILTIN_DECL =>
+                let builtInDecl = (node as BuiltInDecl) ?? return false;
+                SetScopeGate(ctx, builtInDecl)
+                if (let Some(generic) <- builtInDecl.generic) {
+                    scopeManager.InitializeScope(ctx)
+                    AssignGeneric(ctx, generic)
+                    scopeManager.FinalizeScope(ctx)
+                }
+                return true
+            case ASTKind.CLASS_DECL =>
+                let classDecl = (node as ClassDecl) ?? return false;
+                AssignClassDecl(ctx, classDecl)
+                return true
+            case ASTKind.STRUCT_DECL =>
+                let structDecl = (node as StructDecl) ?? return false;
+                AssignStructDecl(ctx, structDecl)
+                return true
+            case ASTKind.INTERFACE_DECL =>
+                let interfaceDecl = (node as InterfaceDecl) ?? return false;
+                AssignInterfaceDecl(ctx, interfaceDecl)
+                return true
+            case ASTKind.ENUM_DECL =>
+                let enumDecl = (node as EnumDecl) ?? return false;
+                AssignEnumDecl(ctx, enumDecl)
+                return true
+            case ASTKind.EXTEND_DECL =>
+                let extendDecl = (node as ExtendDecl) ?? return false;
+                AssignExtendDecl(ctx, extendDecl)
+                return true
+            case ASTKind.TYPE_ALIAS_DECL =>
+                let typeAlias = (node as TypeAliasDecl) ?? return false;
+                AssignTypeAliasDecl(ctx, typeAlias)
+                return true
+            case ASTKind.PRIMARY_CTOR_DECL =>
+                let primaryCtorDecl = (node as PrimaryCtorDecl) ?? return false;
+                for (annotation in primaryCtorDecl.annotations) {
+                    AssignNode(ctx, annotation)
+                }
+                SetScopeGate(ctx, primaryCtorDecl)
                 scopeManager.InitializeScope(ctx)
-                AssignNode(ctx, decl)
+                if (let Some(funcBody) <- primaryCtorDecl.funcBody) {
+                    AssignFuncBody(ctx, funcBody)
+                }
                 scopeManager.FinalizeScope(ctx)
-            }
-            return true
-        }
-        if (let Some(macroExpr) <- (node as MacroExpandExpr)) {
-            SetCurrentScope(ctx, macroExpr)
-            if (let Some(decl) <- macroExpr.invocation.decl) {
-                scopeManager.InitializeScope(ctx)
-                AssignNode(ctx, decl)
-                scopeManager.FinalizeScope(ctx)
-            }
-            return true
-        }
-        if (let Some(macroParam) <- (node as MacroExpandParam)) {
-            SetCurrentScope(ctx, macroParam)
-            if (let Some(decl) <- macroParam.invocation.decl) {
-                scopeManager.InitializeScope(ctx)
-                AssignNode(ctx, decl)
-                scopeManager.FinalizeScope(ctx)
-            }
-            return true
-        }
-        // C++ src/Sema/Collector.cpp:704-712 Collector::BuildSymbolTable BUILTIN_DECL.
-        if (let Some(builtInDecl) <- (node as BuiltInDecl)) {
-            SetScopeGate(ctx, builtInDecl)
-            if (let Some(generic) <- builtInDecl.generic) {
-                scopeManager.InitializeScope(ctx)
-                AssignGeneric(ctx, generic)
-                scopeManager.FinalizeScope(ctx)
-            }
-            return true
-        }
-        if (let Some(classDecl) <- (node as ClassDecl)) {
-            AssignClassDecl(ctx, classDecl)
-            return true
-        }
-        if (let Some(structDecl) <- (node as StructDecl)) {
-            AssignStructDecl(ctx, structDecl)
-            return true
-        }
-        if (let Some(interfaceDecl) <- (node as InterfaceDecl)) {
-            AssignInterfaceDecl(ctx, interfaceDecl)
-            return true
-        }
-        if (let Some(enumDecl) <- (node as EnumDecl)) {
-            AssignEnumDecl(ctx, enumDecl)
-            return true
-        }
-        if (let Some(extendDecl) <- (node as ExtendDecl)) {
-            AssignExtendDecl(ctx, extendDecl)
-            return true
-        }
-        if (let Some(typeAlias) <- (node as TypeAliasDecl)) {
-            AssignTypeAliasDecl(ctx, typeAlias)
-            return true
-        }
-        if (let Some(primaryCtorDecl) <- (node as PrimaryCtorDecl)) {
-            for (annotation in primaryCtorDecl.annotations) {
-                AssignNode(ctx, annotation)
-            }
-            SetScopeGate(ctx, primaryCtorDecl)
-            scopeManager.InitializeScope(ctx)
-            if (let Some(funcBody) <- primaryCtorDecl.funcBody) {
+                return true
+            case ASTKind.FUNC_DECL =>
+                let funcDecl = (node as FuncDecl) ?? return false;
+                AssignFuncDecl(ctx, funcDecl)
+                return true
+            case ASTKind.MAIN_DECL =>
+                let mainDecl = (node as MainDecl) ?? return false;
+                AssignMainDecl(ctx, mainDecl)
+                return true
+            case ASTKind.FUNC_BODY =>
+                let funcBody = (node as FuncBody) ?? return false;
                 AssignFuncBody(ctx, funcBody)
-            }
-            scopeManager.FinalizeScope(ctx)
-            return true
+                return true
+            case ASTKind.FUNC_PARAM =>
+                let funcParam = (node as FuncParam) ?? return false;
+                AssignFuncParam(ctx, funcParam)
+                return true
+            case ASTKind.VAR_WITH_PATTERN_DECL =>
+                let varWithPattern = (node as VarWithPatternDecl) ?? return false;
+                AssignVarWithPatternDecl(ctx, varWithPattern)
+                return true
+            case ASTKind.PROP_DECL =>
+                let propDecl = (node as PropDecl) ?? return false;
+                AssignPropDecl(ctx, propDecl)
+                return true
+            case ASTKind.VAR_DECL =>
+                let varDecl = (node as VarDeclAbstract) ?? return false;
+                AssignVarDecl(ctx, varDecl)
+                return true
+            case ASTKind.BLOCK =>
+                let block = (node as Block) ?? return false;
+                AssignBlock(ctx, block)
+                return true
+            case ASTKind.IF_EXPR =>
+                let ifExpr = (node as IfExpr) ?? return false;
+                AssignIfExpr(ctx, ifExpr)
+                return true
+            case ASTKind.FOR_IN_EXPR =>
+                let forInExpr = (node as ForInExpr) ?? return false;
+                AssignForInExpr(ctx, forInExpr)
+                return true
+            case ASTKind.WHILE_EXPR =>
+                let whileExpr = (node as WhileExpr) ?? return false;
+                AssignWhileExpr(ctx, whileExpr)
+                return true
+            case ASTKind.DO_WHILE_EXPR =>
+                let doWhileExpr = (node as DoWhileExpr) ?? return false;
+                AssignDoWhileExpr(ctx, doWhileExpr)
+                return true
+            case ASTKind.LAMBDA_EXPR =>
+                let lambdaExpr = (node as LambdaExpr) ?? return false;
+                AssignLambdaExpr(ctx, lambdaExpr)
+                return true
+            case ASTKind.MATCH_EXPR =>
+                let matchExpr = (node as MatchExpr) ?? return false;
+                AssignMatchExpr(ctx, matchExpr)
+                return true
+            case ASTKind.MATCH_CASE =>
+                let matchCase = (node as MatchCase) ?? return false;
+                AssignMatchCase(ctx, matchCase)
+                return true
+            case ASTKind.MATCH_CASE_OTHER =>
+                let matchCaseOther = (node as MatchCaseOther) ?? return false;
+                AssignMatchCaseOther(ctx, matchCaseOther)
+                return true
+            case ASTKind.TRY_EXPR =>
+                let tryExpr = (node as TryExpr) ?? return false;
+                AssignTryExpr(ctx, tryExpr)
+                return true
+            case ASTKind.SYNCHRONIZED_EXPR =>
+                let syncExpr = (node as SynchronizedExpr) ?? return false;
+                AssignSynchronizedExpr(ctx, syncExpr)
+                return true
+            case _ => return false
         }
-        if (let Some(funcDecl) <- (node as FuncDecl)) {
-            AssignFuncDecl(ctx, funcDecl)
-            return true
-        }
-        if (let Some(mainDecl) <- (node as MainDecl)) {
-            AssignMainDecl(ctx, mainDecl)
-            return true
-        }
-        if (let Some(funcBody) <- (node as FuncBody)) {
-            AssignFuncBody(ctx, funcBody)
-            return true
-        }
-        if (let Some(funcParam) <- (node as FuncParam)) {
-            AssignFuncParam(ctx, funcParam)
-            return true
-        }
-        if (let Some(varWithPattern) <- (node as VarWithPatternDecl)) {
-            AssignVarWithPatternDecl(ctx, varWithPattern)
-            return true
-        }
-        if (let Some(propDecl) <- (node as PropDecl)) {
-            AssignPropDecl(ctx, propDecl)
-            return true
-        }
-        if (let Some(varDecl) <- (node as VarDeclAbstract)) {
-            AssignVarDecl(ctx, varDecl)
-            return true
-        }
-        if (let Some(block) <- (node as Block)) {
-            AssignBlock(ctx, block)
-            return true
-        }
-        if (let Some(ifExpr) <- (node as IfExpr)) {
-            AssignIfExpr(ctx, ifExpr)
-            return true
-        }
-        if (let Some(forInExpr) <- (node as ForInExpr)) {
-            AssignForInExpr(ctx, forInExpr)
-            return true
-        }
-        if (let Some(whileExpr) <- (node as WhileExpr)) {
-            AssignWhileExpr(ctx, whileExpr)
-            return true
-        }
-        if (let Some(doWhileExpr) <- (node as DoWhileExpr)) {
-            AssignDoWhileExpr(ctx, doWhileExpr)
-            return true
-        }
-        if (let Some(lambdaExpr) <- (node as LambdaExpr)) {
-            AssignLambdaExpr(ctx, lambdaExpr)
-            return true
-        }
-        if (let Some(matchExpr) <- (node as MatchExpr)) {
-            AssignMatchExpr(ctx, matchExpr)
-            return true
-        }
-        if (let Some(matchCase) <- (node as MatchCase)) {
-            AssignMatchCase(ctx, matchCase)
-            return true
-        }
-        if (let Some(matchCaseOther) <- (node as MatchCaseOther)) {
-            AssignMatchCaseOther(ctx, matchCaseOther)
-            return true
-        }
-        if (let Some(tryExpr) <- (node as TryExpr)) {
-            AssignTryExpr(ctx, tryExpr)
-            return true
-        }
-        if (let Some(syncExpr) <- (node as SynchronizedExpr)) {
-            AssignSynchronizedExpr(ctx, syncExpr)
-            return true
-        }
-        return false
     }
 
     private func AssignNode(ctx: ASTContext, node: Node): Unit {

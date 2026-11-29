@@ -405,6 +405,8 @@ public enum AccessLevel {
 }
 
 public class Package <: Node {
+    // Set after the imported CJO's references and type aliases are resolved.
+    public var importedAliasesNormalized: Bool = false
     public var fullPackageName: String = "default"
     public let files: ArrayList<File> = ArrayList<File>()
     public let genericInstantiatedDecls: ArrayList<Decl> = ArrayList<Decl>()

@@ -27,6 +27,24 @@ private class Root <: Table {
 @Test
 class FlatBufferBuilderTest {
     @TestCase
+    func typedVectorUsesEachOffsetSlotAsItsBase(): Unit {
+        let bytes: Array<UInt8> = [2u8, 0u8, 0u8, 0u8, 20u8, 0u8, 0u8, 0u8, 32u8, 0u8, 0u8, 0u8]
+        let offsets = Vector<Offset<Item>>(bytes, 0)
+        println("FLATBUFFER_TYPED_OFFSET_ASSERT second_slot")
+        @Expect(offsets.GetOffset(0u32), 24)
+        @Expect(offsets.GetOffset(1u32), 40)
+    }
+
+    @TestCase
+    func typedVectorPreservesSignednessAndWidth(): Unit {
+        let bytes: Array<UInt8> = [1u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 1u8, 0u8, 0u8, 0u8]
+        @Expect(Vector<UInt8>(bytes, 0).GetUInt8(0u32), 255u8)
+        @Expect(Vector<Int32>(bytes, 0).GetInt32(0u32), -1i32)
+        @Expect(Vector<UInt32>(bytes, 0).GetUInt32(0u32), 4294967295u32)
+        @Expect(Vector<UInt64>(bytes, 0).GetUInt64(0u32), 8589934591u64)
+    }
+
+    @TestCase
     func roundTripStringVectorUnionAndMatchOfficialBytes(): Unit {
         let builder = FlatBufferBuilder()
         let title = builder.CreateSharedString("same")

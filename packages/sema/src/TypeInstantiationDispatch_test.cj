@@ -1,5 +1,6 @@
 package cjcj::sema
 
+import std.collection.ArrayList
 import cjcj::ast.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -69,6 +70,42 @@ class TypeInstantiationDispatchTest {
         @Expect(refEq(tm.GetInstantiatedTy(union, mapping), tm.GetUnionTy([integer, boolean])))
         @Expect(refEq(tm.GetInstantiatedTy(intersection, mapping), tm.GetIntersectionTy([integer, boolean])))
         println("TYPE_DISPATCH_ASSERT set_substitution")
+    }
+
+    @TestCase
+    func closedFunctionKeepsIdentityWhileNestedSetStillSubstitutes(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let mapping = TypeSubst([(t, integer)])
+        let closed = FuncTy([integer], boolean)
+        println("TYPE_DISPATCH_ASSERT closed_identity")
+        @Expect(refEq(tm.GetInstantiatedTy(closed, mapping), closed))
+        let nested = tm.GetTupleTy([tm.GetUnionTy([t, boolean])])
+        @Expect(refEq(tm.GetInstantiatedTy(nested, mapping),
+            tm.GetTupleTy([tm.GetUnionTy([integer, boolean])])))
+    }
+
+    @TestCase
+    func constraintGraphDistinguishesSameSpelledTyVars(): Unit {
+        let tm = TypeManager()
+        let first = tm.GetGenericsTy(GenericParamDecl())
+        let second = tm.GetGenericsTy(GenericParamDecl())
+        let unrelated = tm.GetGenericsTy(GenericParamDecl())
+        let constraints = Constraint()
+        let _ = constraints.GetOrCreate(first)
+        constraints.GetOrCreate(second).ubs.Add(first)
+        let _ = constraints.GetOrCreate(unrelated)
+        let allowed = ArrayList<GenericsTy>([first, second, unrelated])
+        let graph = TyVarConstraintGraph(constraints, allowed, tm)
+        let leaves = graph.TopoOnce(constraints)
+        @Assert(leaves.entries.size, 2)
+        @Expect(SameTy(leaves.entries[0].tyVar, first))
+        @Expect(SameTy(leaves.entries[1].tyVar, unrelated))
+        let remaining = graph.TopoOnce(constraints)
+        @Assert(remaining.entries.size, 1)
+        @Expect(SameTy(remaining.entries[0].tyVar, second))
     }
 
     @TestCase

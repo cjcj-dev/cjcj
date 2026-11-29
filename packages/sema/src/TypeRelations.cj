@@ -128,7 +128,8 @@ private func SameNominalTy(lhs: Ty, rhs: Ty): Bool {
 }
 
 public func SameTy(lhs: Ty, rhs: Ty): Bool {
-    if (lhs.kind != rhs.kind) {
+    if (refEq(lhs, rhs)) { return true }
+    if (lhs.kindIndex != rhs.kindIndex) {
         if (lhs.IsAny() && rhs.IsAny()) {
             return true
         }
@@ -162,15 +163,6 @@ public func SameTy(lhs: Ty, rhs: Ty): Bool {
         }
         return false
     }
-    if (lhs.Hash() == rhs.Hash() && lhs.String() == rhs.String()) {
-        return true
-    }
-    if (lhs.name != rhs.name) {
-        return false
-    }
-    if (!SameTypeArgs(lhs.typeArgs, rhs.typeArgs)) {
-        return false
-    }
     if (let Some(leftFunc) <- (lhs as FuncTy)) {
         if (let Some(rightFunc) <- (rhs as FuncTy)) {
             return leftFunc.SameModes(rightFunc) && leftFunc.isC == rightFunc.isC &&
@@ -200,7 +192,13 @@ public func SameTy(lhs: Ty, rhs: Ty): Bool {
         }
         return false
     }
-    return true
+    if (lhs is PointerTy && rhs is PointerTy) {
+        return SameTypeArgs(lhs.typeArgs, rhs.typeArgs)
+    }
+    if (lhs.Hash() == rhs.Hash() && lhs.String() == rhs.String()) {
+        return true
+    }
+    return lhs.name == rhs.name && SameTypeArgs(lhs.typeArgs, rhs.typeArgs)
 }
 
 public func SameTy(lhs: Option<Ty>, rhs: Option<Ty>): Bool {

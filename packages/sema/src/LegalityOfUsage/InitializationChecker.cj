@@ -31,9 +31,9 @@ private class InitBoolBox {
 
 private class InitFlowState {
     public var reachable: Bool
-    public let definite: ArrayList<Decl> = ArrayList<Decl>()
-    public let possible: ArrayList<Decl> = ArrayList<Decl>()
-    public let writes: ArrayList<Decl> = ArrayList<Decl>()
+    public let definite: HashSet<Decl> = HashSet<Decl>()
+    public let possible: HashSet<Decl> = HashSet<Decl>()
+    public let writes: HashSet<Decl> = HashSet<Decl>()
 
     public init(reachable: Bool) {
         this.reachable = reachable
@@ -158,22 +158,9 @@ private func IsRelatedTypeDecl(curComposite: Decl, outerDeclOfTarget: Decl): Boo
     return SameDecl(curComposite, outerDeclOfTarget)
 }
 
-private func CopyDeclList(dst: ArrayList<Decl>, src: ArrayList<Decl>): Unit {
+private func CopyFlowSet(dst: HashSet<Decl>, src: HashSet<Decl>): Unit {
     dst.clear()
-    for (decl in src) {
-        AddUniqueDecl(dst, decl)
-    }
-}
-
-private func RetainDeclIntersection(values: ArrayList<Decl>, other: ArrayList<Decl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (ContainsInitDecl(other, values[idx])) {
-            idx++
-        } else {
-            values.remove(at: idx)
-        }
-    }
+    for (decl in src) { dst.add(decl) }
 }
 
 private func IsInitializedButUnreachable(vd: VarDecl): Bool {
@@ -415,13 +402,13 @@ private func FromCommonPart(decl: Decl): Bool {
     return false
 }
 
-private func GetUnInitsInExpr(node: Node, unInitedNodes: ArrayList<Decl>): Unit {
+private func GetUnInitsInExpr(node: Node, unInitedNodes: HashSet<Decl>): Unit {
     let walker = Walker(node, visitPre: { current: Node =>
         if (let Some(expr) <- (current as Expr)) {
             if (expr.IsReferenceExpr()) {
                 if (let Some(target) <- expr.GetTarget()) {
                     if (!target.TestAttr(Attribute.INITIALIZED)) {
-                        AddUniqueDecl(unInitedNodes, target)
+                        unInitedNodes.add(target)
                     }
                 }
             }
@@ -497,10 +484,10 @@ public class InitializationChecker {
     // Both sets describe paths reaching the current point, not all writes
     // encountered while visiting the function. Abrupt edges are kept separately.
     private var flowReachable: Bool = true
-    private var flowDecls: ArrayList<Decl> = ArrayList<Decl>()
+    private var flowDecls: HashSet<Decl> = HashSet<Decl>()
     private var flowExits: ArrayList<InitFlowExit> = ArrayList<InitFlowExit>()
-    private let possibleReassignments: ArrayList<Decl> = ArrayList<Decl>()
-    private let flowWrites: ArrayList<Decl> = ArrayList<Decl>()
+    private let possibleReassignments: HashSet<Decl> = HashSet<Decl>()
+    private let flowWrites: HashSet<Decl> = HashSet<Decl>()
 
     private func TrackFlowDecls(node: Node): Unit {
         GetUnInitsInExpr(node, flowDecls)
@@ -513,34 +500,37 @@ public class InitializationChecker {
                 state.definite.add(decl)
             }
         }
-        CopyDeclList(state.possible, possibleReassignments)
-        CopyDeclList(state.writes, flowWrites)
+        CopyFlowSet(state.possible, possibleReassignments)
+        CopyFlowSet(state.writes, flowWrites)
         return state
     }
 
     private func RestoreFlow(state: InitFlowState): Unit {
         flowReachable = state.reachable
         for (decl in flowDecls) {
-            if (ContainsInitDecl(state.definite, decl)) {
+            if (state.definite.contains(decl)) {
                 decl.EnableAttr(Attribute.INITIALIZED)
             } else {
                 decl.DisableAttr(Attribute.INITIALIZED)
             }
         }
-        CopyDeclList(possibleReassignments, state.possible)
-        CopyDeclList(flowWrites, state.writes)
+        CopyFlowSet(possibleReassignments, state.possible)
+        CopyFlowSet(flowWrites, state.writes)
     }
 
     private func MergeFlow(left: InitFlowState, right: InitFlowState): InitFlowState {
         let result = InitFlowState(left.reachable || right.reachable)
         let first = if (left.reachable) { left } else { right }
-        CopyDeclList(result.definite, first.definite)
-        CopyDeclList(result.possible, first.possible)
-        CopyDeclList(result.writes, first.writes)
+        for (decl in first.definite) {
+            if (!left.reachable || !right.reachable || right.definite.contains(decl)) {
+                result.definite.add(decl)
+            }
+        }
+        CopyFlowSet(result.possible, first.possible)
+        CopyFlowSet(result.writes, first.writes)
         if (left.reachable && right.reachable) {
-            RetainDeclIntersection(result.definite, right.definite)
-            for (decl in right.possible) { AddUniqueDecl(result.possible, decl) }
-            for (decl in right.writes) { AddUniqueDecl(result.writes, decl) }
+            for (decl in right.possible) { result.possible.add(decl) }
+            for (decl in right.writes) { result.writes.add(decl) }
         }
         return result
     }
@@ -852,7 +842,7 @@ public class InitializationChecker {
         let outerScopeTryDepth = tryDepth
         flowTryDepth = 0
         tryDepth = 0
-        flowDecls = ArrayList<Decl>()
+        flowDecls = HashSet<Decl>()
         flowExits = ArrayList<InitFlowExit>()
         flowReachable = true
         // Captured lets retain the enclosing point's possible assignments;
@@ -864,7 +854,7 @@ public class InitializationChecker {
                 if (let Some(owner) <- funcDecl.outerDecl) {
                     for (member in owner.GetMemberDeclPtrs()) {
                         if (member.astKind == ASTKind.VAR_DECL && !member.TestAttr(Attribute.INITIALIZED)) {
-                            AddUniqueDecl(flowDecls, member)
+                            flowDecls.add(member)
                         }
                     }
                 }
@@ -918,10 +908,10 @@ public class InitializationChecker {
                 if (let Some(owner) <- funcDecl.outerDecl) {
                     for (member in owner.GetMemberDeclPtrs()) {
                         if (member.astKind != ASTKind.VAR_DECL || member.TestAttr(Attribute.STATIC)) { continue }
-                        if (!completion.reachable || ContainsInitDecl(completion.definite, member)) {
+                        if (!completion.reachable || completion.definite.contains(member)) {
                             member.EnableAttr(Attribute.INITIALIZED)
                             uninitialized.initializedDecls.add(member)
-                        } else if (ContainsInitDecl(flowDecls, member)) {
+                        } else if (flowDecls.contains(member)) {
                             member.DisableAttr(Attribute.INITIALIZED)
                             uninitialized.decls.add(member)
                         }
@@ -1000,7 +990,7 @@ public class InitializationChecker {
             if (let Some(target) <- refExpr.GetTarget()) {
                 if (let Some(varDecl) <- (target as VarDecl)) {
                     if (NotAssignableVariable(varDecl, inInitFunction) ||
-                        (!varDecl.isVar && ContainsInitDecl(possibleReassignments, varDecl)) ||
+                        (!varDecl.isVar && possibleReassignments.contains(varDecl)) ||
                         IsAssignLetDefinedOuterLoop(ctx, varDecl, assignOrInc)) {
                         if (varDecl.TestAttr(Attribute.COMMON) && inInitFunction) {
                             DiagCJMPCannotAssignToImmutableCommonInCtor(diag, assignOrInc, refExpr)
@@ -1049,7 +1039,7 @@ public class InitializationChecker {
         if (let Some(target) <- member.target) {
             if (let Some(varDecl) <- (target as VarDecl)) {
                 if (NotAssignableVariable(varDecl, inInitFunction) ||
-                    (!varDecl.isVar && ContainsInitDecl(possibleReassignments, varDecl))) {
+                    (!varDecl.isVar && possibleReassignments.contains(varDecl))) {
                     DiagCannotAssignToImmutable(diag, assignExpr, member)
                 }
                 let realBase = GetRealExpr(memberBase)
@@ -1304,8 +1294,8 @@ public class InitializationChecker {
         // scope-wide record of an earlier transfer, owns this assignment.
         if (!flowReachable) { return }
         decl.EnableAttr(Attribute.INITIALIZED)
-        AddUniqueDecl(possibleReassignments, decl)
-        AddUniqueDecl(flowWrites, decl)
+        possibleReassignments.add(decl)
+        flowWrites.add(decl)
     }
 
     private func IsOrderRelated(checkNode: Node, targetNode: Node, isClassLikeOrStruct: Bool): Bool {
@@ -1976,15 +1966,15 @@ public class InitializationChecker {
     private func ApplyFinallyState(input: InitFlowState, entry: InitFlowState,
         output: InitFlowState): InitFlowState {
         let result = InitFlowState(input.reachable && output.reachable)
-        CopyDeclList(result.definite, input.definite)
-        CopyDeclList(result.possible, input.possible)
+        CopyFlowSet(result.definite, input.definite)
+        CopyFlowSet(result.possible, input.possible)
         for (decl in output.definite) {
-            if (!ContainsInitDecl(entry.definite, decl)) { AddUniqueDecl(result.definite, decl) }
+            if (!entry.definite.contains(decl)) { result.definite.add(decl) }
         }
-        CopyDeclList(result.writes, input.writes)
+        CopyFlowSet(result.writes, input.writes)
         for (decl in output.writes) {
-            AddUniqueDecl(result.possible, decl)
-            AddUniqueDecl(result.writes, decl)
+            result.possible.add(decl)
+            result.writes.add(decl)
         }
         return result
     }
@@ -2271,7 +2261,7 @@ public class InitializationChecker {
 
     private func CheckInitInLoop(block: Option<Block>): Unit {
         if (let Some(loopBlock) <- block) {
-            let uninitedDecls = ArrayList<Decl>()
+            let uninitedDecls = HashSet<Decl>()
             GetUnInitsInExpr(loopBlock, uninitedDecls)
             CheckInitialization(loopBlock)
             for (decl in uninitedDecls) { decl.DisableAttr(Attribute.INITIALIZED) }

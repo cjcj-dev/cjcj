@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sort.sort
 import cjcj::ast.*
 
 public class MemberSignature {
@@ -76,80 +77,117 @@ public class MemberMapEntry {
 }
 
 public class MemberMap {
-    public let entries: ArrayList<MemberMapEntry>
+    private let byName = HashMap<String, ArrayList<MemberMapEntry>>()
+    private var orderedNames: Option<ArrayList<String>> = None
+    private var count: Int64 = 0
 
-    public init() {
-        entries = ArrayList<MemberMapEntry>()
+    // Whole-map iteration preserves lexicographic order for diagnostics.
+    public prop entries: ArrayList<MemberMapEntry> {
+        get() {
+            let result = ArrayList<MemberMapEntry>(count)
+            for (name in SortedNames()) {
+                for (entry in byName[name]) { result.add(entry) }
+            }
+            return result
+        }
     }
 
-    private init(capacity: Int64) {
-        entries = ArrayList<MemberMapEntry>(capacity)
+    private func SortedNames(): ArrayList<String> {
+        if (let Some(names) <- orderedNames) { return names }
+        let names = ArrayList<String>(byName.size)
+        for ((name, _) in byName) { names.add(name) }
+        sort(names)
+        orderedNames = Some(names)
+        return names
     }
 
     public func Add(name: String, signature: MemberSignature): Unit {
-        entries.add(MemberMapEntry(name, signature), at: NameBound(name, afterEqual: true))
+        if (let Some(bucket) <- byName.get(name)) {
+            bucket.add(MemberMapEntry(name, signature))
+        } else {
+            let bucket = ArrayList<MemberMapEntry>()
+            bucket.add(MemberMapEntry(name, signature))
+            byName[name] = bucket
+            orderedNames = None
+        }
+        count++
     }
 
     public func Add(signature: MemberSignature): Unit {
         Add(signature.Name(), signature)
     }
 
-    private func NameBound(name: String, afterEqual!: Bool = false): Int64 {
-        var lo: Int64 = 0
-        var hi = entries.size
-        while (lo < hi) {
-            let mid = lo + (hi - lo) / 2
-            let current = entries[mid].name
-            if (current < name || (afterEqual && current == name)) {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        return lo
+    internal func GetEntries(name: String): ArrayList<MemberMapEntry> {
+        return byName.get(name) ?? ArrayList<MemberMapEntry>()
     }
 
     public func Get(name: String): ArrayList<MemberSignature> {
         let out = ArrayList<MemberSignature>()
-        var idx = NameBound(name)
-        while (idx < entries.size && entries[idx].name == name) {
-            out.add(entries[idx].signature)
-            idx++
+        if (let Some(bucket) <- byName.get(name)) {
+            for (entry in bucket) { out.add(entry.signature) }
         }
         return out
     }
 
     public func Clear(): Unit {
-        entries.clear()
+        byName.clear()
+        orderedNames = None
+        count = 0
     }
 
     public func Remove(index: Int64): Unit {
-        entries.remove(at: index)
+        var remaining = index
+        for (name in SortedNames()) {
+            let bucket = byName[name]
+            if (remaining < bucket.size) {
+                bucket.remove(at: remaining)
+                count--
+                if (bucket.isEmpty()) {
+                    byName.remove(name)
+                    orderedNames = None
+                }
+                return
+            }
+            remaining -= bucket.size
+        }
+        throw IndexOutOfBoundsException("member index out of range")
+    }
+
+    internal func RemoveIf(remove: (MemberSignature) -> Bool): Unit {
+        for (name in SortedNames()) {
+            let bucket = byName[name]
+            var keep: Int64 = 0
+            for (index in 0..bucket.size) {
+                let entry = bucket[index]
+                if (!remove(entry.signature)) {
+                    if (keep != index) { bucket[keep] = entry }
+                    keep++
+                }
+            }
+            count -= bucket.size - keep
+            while (bucket.size > keep) { bucket.remove(at: bucket.size - 1) }
+            if (bucket.isEmpty()) {
+                byName.remove(name)
+                orderedNames = None
+            }
+        }
     }
 
     public func Clone(): MemberMap {
-        let out = MemberMap(entries.size)
-        for (entry in entries) {
-            out.entries.add(MemberMapEntry(entry.name, entry.signature.Clone()))
+        let out = MemberMap()
+        for ((name, bucket) in byName) {
+            for (entry in bucket) { out.Add(name, entry.signature.Clone()) }
         }
         return out
     }
 
-    public func Size(): Int64 {
-        return entries.size
-    }
+    public func Size(): Int64 { return count }
 
-    public func IsEmpty(): Bool {
-        return entries.isEmpty()
-    }
+    public func IsEmpty(): Bool { return count == 0 }
 
     public func Names(): ArrayList<String> {
-        let out = ArrayList<String>()
-        for (entry in entries) {
-            if (out.isEmpty() || out[out.size - 1] != entry.name) {
-                out.add(entry.name)
-            }
-        }
-        return out
+        let result = ArrayList<String>(byName.size)
+        for (name in SortedNames()) { result.add(name) }
+        return result
     }
 }
