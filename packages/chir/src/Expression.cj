@@ -543,6 +543,11 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     public open func ReplaceWith(newExpr: Expression): Unit {
         if (let Some(newParent) <- newExpr.GetParentBlock()) {
             if (newExpr.IsInBlock()) {
+                if (newExpr.GetNumOfSuccessor() > 0) {
+                    for (successor in newExpr.GetSuccessors()) {
+                        successor.RemovePredecessor(newParent)
+                    }
+                }
                 newParent.RemoveExprOnly(newExpr)
             }
             newExpr.ClearParent()

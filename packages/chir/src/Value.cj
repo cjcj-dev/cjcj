@@ -659,11 +659,14 @@ public class Block <: Value & Hashable & Equatable<Block> {
         }
         if (term.IsInBlock()) {
             if (let Some(parentBlock) <- term.GetParentBlock()) {
+                for (successor in term.GetSuccessors()) {
+                    successor.RemovePredecessor(parentBlock)
+                }
                 parentBlock.RemoveExprOnly(term)
             }
         }
-        AppendExprOnly(term)
         term.SetParent(this)
+        AppendExprOnly(term)
         for (successor in term.GetSuccessors()) {
             successor.AddPredecessor(this)
         }
@@ -731,6 +734,10 @@ public class Block <: Value & Hashable & Equatable<Block> {
 
     public func SetParentBlockGroup(parent: BlockGroup): Unit {
         parentGroup = parent
+    }
+
+    public func ClearParentBlockGroup(): Unit {
+        parentGroup = None
     }
 
     public func GetTopLevelFunc(): Option<Function> {
@@ -1082,6 +1089,20 @@ public class BlockGroup <: Value & Hashable & Equatable<BlockGroup> {
 
     public func ClearBlocksOnly(): Unit {
         blocks.clear()
+    }
+
+    public func ClearOwnedGroupFast(): Unit {
+        for (block in blocks) {
+            block.ClearParentBlockGroup()
+        }
+        blocks.clear()
+        entryBlock = None
+        ownerFunc = None
+        if (let Some(expr) <- ownerExpression) {
+            RemoveUserOnly(expr)
+            ownerExpression = None
+        }
+        ClearUsersOnly()
     }
 
     public func SetOwnedFuncOnly(newFunc: Option<Function>): Unit {

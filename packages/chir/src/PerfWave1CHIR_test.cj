@@ -97,6 +97,12 @@ public class PerfWave1CHIRTest {
 
         @Expect(victimBlock.GetExpressionsRef().isEmpty(), true)
         @Expect(nestedBlock.GetExpressionsRef().isEmpty(), true)
+        @Expect(nestedGroup.GetBlocksRef().isEmpty(), true)
+        @Expect(nestedGroup.GetEntryBlock().isNone(), true)
+        @Expect(nestedGroup.GetOwnerFunc().isNone(), true)
+        @Expect(nestedGroup.GetOwnerExpression().isNone(), true)
+        @Expect(nestedBlock.GetParentBlockGroup().isNone(), true)
+        @Expect(lambda.GetBody().isNone(), true)
         @Expect(victimExprs[0].GetParentBlock().isNone(), true)
         @Expect(victimExprs[0].IsInBlock(), false)
         @Expect(nestedUse.GetParentBlock().isNone(), true)
@@ -106,6 +112,70 @@ public class PerfWave1CHIRTest {
         @Expect(refEq(externalGlobal.GetUsers()[0], survivorUse), true)
         @Expect(survivorFn.GetBody().isSome(), true)
         @Expect(victimFn.GetIdentifierWithoutPrefix(), "victim")
+    }
+
+    @TestCase
+    public func moveAttachedTerminatorWithNormalAndExceptionSuccessorsUpdatesPredecessors(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let _ = builder.CreatePackage("perf_wave1_move_term")
+        let ctx = builder.context
+        let intTy = ctx.GetInt64Ty()
+        let (_, body, blockA) = MakePerfTestFunction(builder, "move_term")
+        let blockB = builder.CreateBlock(body)
+        let blockC = builder.CreateBlock(body)
+        let normalSucc = builder.CreateBlock(body)
+        let excSucc = builder.CreateBlock(body)
+        let fallbackSucc = builder.CreateBlock(body)
+
+        let lhs = builder.CreateConstant(intTy, IntLiteral(intTy, 10u64), blockA)
+        let rhs = builder.CreateConstant(intTy, IntLiteral(intTy, 20u64), blockA)
+        blockA.AppendNonTerminatorExpression(lhs)
+        blockA.AppendNonTerminatorExpression(rhs)
+
+        let expectedLoc = DebugLocation("move_term_test.cj", 7u32, Position(42u32, 9u32), Position(42u32, 18u32))
+        let term = builder.CreateTryBinaryExpression(intTy, ExprKind.ADD,
+            lhs.GetResult().getOrThrow(), rhs.GetResult().getOrThrow(), normalSucc, excSucc, blockA)
+        term.SetDebugLocation(expectedLoc)
+        blockA.AppendTerminator(term)
+
+        @Assert(normalSucc.GetPredecessors().size, 1)
+        @Expect(refEq(normalSucc.GetPredecessors()[0], blockA), true)
+        @Assert(excSucc.GetPredecessors().size, 1)
+        @Expect(refEq(excSucc.GetPredecessors()[0], blockA), true)
+
+        // Direct cross-block move via AppendTerminator must drop blockA from both normal & exception predecessors.
+        blockB.AppendTerminator(term)
+        @Expect(blockA.GetTerminator().isNone(), true)
+        @Expect(refEq(blockB.GetTerminator().getOrThrow(), term), true)
+        @Expect(refEq(term.GetParentBlock().getOrThrow(), blockB), true)
+        @Assert(normalSucc.GetPredecessors().size, 1)
+        @Expect(refEq(normalSucc.GetPredecessors()[0], blockB), true)
+        @Assert(excSucc.GetPredecessors().size, 1)
+        @Expect(refEq(excSucc.GetPredecessors()[0], blockB), true)
+        let succsAfterAppend = term.GetSuccessors()
+        @Assert(succsAfterAppend.size, 2)
+        @Expect(refEq(succsAfterAppend[0], normalSucc), true)
+        @Expect(refEq(succsAfterAppend[1], excSucc), true)
+        @Expect(term.GetDebugLocation() == expectedLoc, true)
+
+        // Replacing another block's terminator with an already-attached terminator must drop blockB's edges too.
+        let placeholder = builder.CreateGoTo(fallbackSucc, blockC)
+        blockC.AppendTerminator(placeholder)
+        @Assert(fallbackSucc.GetPredecessors().size, 1)
+        placeholder.ReplaceWith(term)
+        @Expect(blockB.GetTerminator().isNone(), true)
+        @Expect(fallbackSucc.GetPredecessors().isEmpty(), true)
+        @Expect(refEq(blockC.GetTerminator().getOrThrow(), term), true)
+        @Expect(refEq(term.GetParentBlock().getOrThrow(), blockC), true)
+        @Assert(normalSucc.GetPredecessors().size, 1)
+        @Expect(refEq(normalSucc.GetPredecessors()[0], blockC), true)
+        @Assert(excSucc.GetPredecessors().size, 1)
+        @Expect(refEq(excSucc.GetPredecessors()[0], blockC), true)
+        let succsAfterReplace = term.GetSuccessors()
+        @Assert(succsAfterReplace.size, 2)
+        @Expect(refEq(succsAfterReplace[0], normalSucc), true)
+        @Expect(refEq(succsAfterReplace[1], excSucc), true)
+        @Expect(term.GetDebugLocation() == expectedLoc, true)
     }
 
     @TestCase

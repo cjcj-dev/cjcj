@@ -762,6 +762,7 @@ public class CHIRContext {
                     if (let Some(lambdaExpr) <- (expr as Lambda)) {
                         if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
                             FreeMemoryInFunc(lambdaBody)
+                            lambdaBody.ClearOwnedGroupFast()
                         }
                         lambdaExpr.RemoveBody()
                         lambdaExpr.ClearBlockGroups()
