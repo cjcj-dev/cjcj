@@ -1,4 +1,4 @@
-package cjcj::sema.InheritanceChecker
+package cjcj::sema.InheritanceChecker.tests
 
 import std.collection.*
 import std.unittest.*
@@ -7,6 +7,7 @@ import cjcj::ast.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
+import cjcj::sema.InheritanceChecker.{CheckInstMemberSignatures, DeclTySeqKey, StructInheritanceChecker}
 import cjcj::sema.TypeManager
 
 private func CheckAmbiguitySites(extended: Bool): Unit {
