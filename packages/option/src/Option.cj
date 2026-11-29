@@ -426,6 +426,7 @@ public open class GlobalOptions <: Option {
     public var aggressiveParallelCompile: MaybeUInt64 = MaybeUInt64()
     public var aggressiveParallelCompileWithoutArg: Bool = false
     public var aggressiveParallelCompileSplitNum: MaybeUInt64 = MaybeUInt64()
+    public var adaptiveOptimizedAPC: Bool = false
     public let bitcodeFilesName: ArrayList<String> = ArrayList<String>()
     public let symbolsNeedLocalized: ArrayList<String> = ArrayList<String>()
     public let symbolsNeedLocalizedPerPkg: HashMap<String, ArrayList<String>> =
@@ -620,6 +621,7 @@ public open class GlobalOptions <: Option {
         aggressiveParallelCompileWithoutArg = other.aggressiveParallelCompileWithoutArg
         aggressiveParallelCompileSplitNum.hasValue = other.aggressiveParallelCompileSplitNum.hasValue
         aggressiveParallelCompileSplitNum.value = other.aggressiveParallelCompileSplitNum.value
+        adaptiveOptimizedAPC = other.adaptiveOptimizedAPC
         for (value in other.bitcodeFilesName) { bitcodeFilesName.add(value) }
         for (value in other.symbolsNeedLocalized) { symbolsNeedLocalized.add(value) }
         for ((key, values) in other.symbolsNeedLocalizedPerPkg) {
@@ -1575,6 +1577,7 @@ public open class GlobalOptions <: Option {
     }
 
     private func RefactAggressiveParallelCompileOption(): Unit {
+        adaptiveOptimizedAPC = false
         if (target.os == OSType.WINDOWS || target.os == OSType.DARWIN || target.os == OSType.IOS) {
             if (aggressiveParallelCompile.hasValue || aggressiveParallelCompileWithoutArg) {
                 Warningln("'--apc' is not supported when targeting " + target.OSToString() + ".")
@@ -1605,9 +1608,15 @@ public open class GlobalOptions <: Option {
             aggressiveParallelCompile = aggressiveParallelCompileSplitNum
             UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
         } else if (enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2)) {
-            // Each partition is a separate LLVM module. Keep optimized builds in one module
-            // so generic and package-internal functions can be inlined into their callers.
+            // Keep option normalization compatible with single-partition defaults while allowing
+            // CHIRSplitter to adaptively partition very large packages in non-incremental native -O2 builds.
             aggressiveParallelCompile = MaybeUInt64(1u64)
+            if (!enIncrementalCompilation && !target.IsWasm()) {
+                adaptiveOptimizedAPC = true
+                if (jobs.hasValue && jobs.value > 1u64) {
+                    UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+                }
+            }
         } else {
             // Keep four partitions regardless of -j, as with explicit --apc-split-num 4.
             aggressiveParallelCompile = MaybeUInt64(4u64)
