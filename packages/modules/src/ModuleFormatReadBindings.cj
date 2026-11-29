@@ -1133,10 +1133,13 @@ public func VerifySemaTyContracts(data: Array<UInt8>): Bool {
 class PackageFormat_ImportSpec <: Table {
     init(data: Array<UInt8>, pos: Int64) { super(data, pos) }
 
+    @When[test]
     func GetIdentifier(): Option<FlatBufferString> {
         return if (let Some(p) <- GetPointer(MF_IMPORT_SPEC_VT_IDENTIFIER)) { Some(FlatBufferString(data, p)) } else { None }
     }
+    @When[test]
     func GetWithImplicitExport(): Bool { return GetField(MF_IMPORT_SPEC_VT_WITHIMPLICITEXPORT, true) }
+    @When[test]
     func GetIsImplicitAdd(): Bool { return GetField(MF_IMPORT_SPEC_VT_ISIMPLICITADD, false) }
 
     func Verify(verifier: VerifierTemplate): Bool {

@@ -271,6 +271,7 @@ public func CreateSemaTy(builder: FlatBufferBuilder, kind: UInt16, typeArgs: Fla
 
 // ModuleFormat_generated.h (CreateImportSpec). reExport default AccessModifier.Private;
 // withImplicitExport default true.
+@When[test]
 func CreateImportSpec(builder: FlatBufferBuilder, begin: ArrayList<UInt8>, end: ArrayList<UInt8>, prefixPaths: FlatBufferOffset,
     identifier: FlatBufferOffset, asIdentifier: FlatBufferOffset, reExport: UInt8, isDecl: Bool, hasDoubleColon: Bool,
     withImplicitExport: Bool, isImplicitAdd: Bool): FlatBufferOffset {

@@ -1,5 +1,6 @@
 package cjcj::modules
 
+@When[test]
 import std.collection.ArrayList
 import cjcj::flatbuffers.ReadScalar
 
@@ -10,16 +11,19 @@ import cjcj::flatbuffers.ReadScalar
 // producing the byte image consumed by FlatBufferBuilder.AddStruct.
 
 // Little-endian scalar appenders. flatbuffers/base.h:416-422 (little-endian target).
+@When[test]
 func MFAppendU8(bytes: ArrayList<UInt8>, value: UInt8): Unit {
     bytes.add(value)
 }
 
+@When[test]
 @OverflowWrapping
 func MFAppendU16(bytes: ArrayList<UInt8>, value: UInt16): Unit {
     bytes.add(UInt8(value & 0xFFu16))
     bytes.add(UInt8((value >> 8) & 0xFFu16))
 }
 
+@When[test]
 @OverflowWrapping
 func MFAppendU32(bytes: ArrayList<UInt8>, value: UInt32): Unit {
     bytes.add(UInt8(value & 0xFFu32))
@@ -28,6 +32,7 @@ func MFAppendU32(bytes: ArrayList<UInt8>, value: UInt32): Unit {
     bytes.add(UInt8((value >> 24) & 0xFFu32))
 }
 
+@When[test]
 func MFAppendI32(bytes: ArrayList<UInt8>, value: Int32): Unit {
     MFAppendU32(bytes, UInt32(value))
 }
@@ -63,6 +68,7 @@ public class PackageFormat_Position {
     }
 }
 
+@When[test]
 func PackPosition(file: UInt32, pkgId: UInt32, line: Int32, column: Int32, ignore: Bool): ArrayList<UInt8> {
     let bytes = ArrayList<UInt8>()
     MFAppendU32(bytes, file)
