@@ -140,10 +140,6 @@ public class ASTCloner {
         }
     }
 
-    private func TargetAddrMapInsert(from: Decl, target: (Decl) -> Unit): Unit {
-        targetAddr2targetAddr.add((from, { cloned: Node => target((cloned as Decl).getOrThrow()) }))
-    }
-
     private func TargetAddrMapInsert(from: Option<FuncDecl>, target: (FuncDecl) -> Unit): Unit {
         if (let Some(value) <- from) {
             targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as FuncDecl).getOrThrow()) }))
