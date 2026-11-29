@@ -103,10 +103,6 @@ private class ASTHasherImpl {
         let _ = CombineTwoHashes(SipHash.GetHashValue(v))
     }
 
-    public func CombineHash(v: UInt16): Unit {
-        let _ = CombineTwoHashes(SipHash.GetHashValue(v))
-    }
-
     public func CombineHash(v: UInt32): Unit {
         let _ = CombineTwoHashes(SipHash.GetHashValue(v))
     }
@@ -141,12 +137,6 @@ private class ASTHasherImpl {
     public func CombineHash(id: SrcIdentifier): Unit {
         CombineHash((id as Identifier).getOrThrow())
         CombineHash(id.IsRaw())
-    }
-
-    public func CombineHash(attrs: AttributePack): Unit {
-        for (attr in attrs.GetRawAttrs()) {
-            CombineHash(attr)
-        }
     }
 
     public func CombineHash(modifiers: ArrayList<Modifier>): Unit {
@@ -251,12 +241,6 @@ private class ASTHasherImpl {
         }
     }
 
-    public func SuperHash(v: UInt16, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash != ONLY_POSITION) {
-            CombineHash(v)
-        }
-    }
-
     public func SuperHash(v: UInt32, whatTypeToHash!: Int64 = ALL): Unit {
         if (whatTypeToHash != ONLY_POSITION) {
             CombineHash(v)
@@ -329,21 +313,9 @@ private class ASTHasherImpl {
         }
     }
 
-    public func SuperHash(attrs: AttributePack, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash != ONLY_POSITION) {
-            CombineHash(attrs)
-        }
-    }
-
     public func SuperHash(modifiers: ArrayList<Modifier>, whatTypeToHash!: Int64 = ALL): Unit {
         if (whatTypeToHash != ONLY_POSITION) {
             CombineHash(modifiers)
-        }
-    }
-
-    public func SuperHash(tok: Token, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash != ONLY_POSITION) {
-            CombineHash(tok, whatTypeToHash: whatTypeToHash)
         }
     }
 
@@ -401,15 +373,6 @@ private class ASTHasherImpl {
         }
         for (part in values) {
             SuperHash(part, whatTypeToHash: whatTypeToHash)
-        }
-    }
-
-    public func SuperHash(values: ArrayList<Token>, whatTypeToHash!: Int64 = ALL): Unit {
-        if (whatTypeToHash == ONLY_POSITION) {
-            return
-        }
-        for (tok in values) {
-            SuperHash(tok, whatTypeToHash: whatTypeToHash)
         }
     }
 
@@ -1152,23 +1115,6 @@ private class ASTHasherImpl {
         return value
     }
 
-    public static func IsConsideredInSignatureHash(anno: Annotation): Bool {
-        match (anno.kind) {
-            case AnnotationKind.C | AnnotationKind.CALLING_CONV | AnnotationKind.INTRINSIC |
-                AnnotationKind.JAVA | AnnotationKind.OBJ_C | AnnotationKind.JAVA_MIRROR | AnnotationKind.JAVA_IMPL |
-                AnnotationKind.OBJ_C_MIRROR | AnnotationKind.OBJ_C_IMPL | AnnotationKind.FOREIGN_NAME |
-                AnnotationKind.WHEN | AnnotationKind.DEPRECATED => return true
-            case AnnotationKind.ATTRIBUTE | AnnotationKind.NUMERIC_OVERFLOW | AnnotationKind.FASTNATIVE |
-                AnnotationKind.ANNOTATION | AnnotationKind.CUSTOM | AnnotationKind.FROZEN |
-                AnnotationKind.NO_HEAP_ALLOC | AnnotationKind.NO_WRITE_BARRIER |
-                AnnotationKind.NO_WRITE_BARRIER_REC | AnnotationKind.NO_STACK_GROW |
-                AnnotationKind.SYSTEM_STACK => return false
-            case _ =>
-                CJC_ASSERT(false)
-                return false
-        }
-    }
-
     public static func IsConsideredInBodyHash(anno: Annotation): Bool {
         match (anno.kind) {
             case AnnotationKind.ATTRIBUTE => return false
@@ -1337,21 +1283,6 @@ private class ASTHasherImpl {
         for (mod in mods) {
             CombineHash(mod)
         }
-    }
-
-    public func HashVirtual(decl: Decl): Unit {
-        if (let None <- decl.outerDecl) {
-            return
-        }
-        if (let Some(outer) <- decl.outerDecl) {
-            if (let None <- (outer as InheritableDecl)) {
-                return
-            }
-            if (!outer.IsOpen()) {
-                return
-            }
-        }
-        HashSpecificModifiers(decl, [TokenKind.OPEN, TokenKind.ABSTRACT])
     }
 
     public func HashBodyOfFuncLike(funcBody: FuncBody, srcInfo: (Bool, Bool)): Unit {
