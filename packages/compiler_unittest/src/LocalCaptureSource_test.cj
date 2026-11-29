@@ -1,6 +1,6 @@
 package cjcj::compiler_unittest
 
-import cjcj::ast.{ASTMode, CallExpr, FuncParam, RefExpr, VarDecl, VisitAction, Walker}
+import cjcj::ast.{ASTMode, CallExpr, FuncParam, FuncTy, RefExpr, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::chir.{Allocate, CHIRMode, ClassType, IsCapturedClassInCC, RefType}
 import cjcj::frontend.CompileStage
@@ -110,7 +110,14 @@ public class LocalCaptureSourceTest {
         Reject("public func probe(v: Holder @local?): Holder @local? {\nvar x = v\nreturn x\n}", 5)
     }
 
-    @TestCase func genericStaysClosed(): Unit {
-        Reject("public func probe<T>(v: T @local?): Unit {}", 3)
+    @TestCase func genericParameterKeepsItsLocalMode(): Unit {
+        let result = CompileSource("public func probe<T>(v: T @local?): Unit {}",
+            stage: CompileStage.SEMA, localMode: true)
+        @Assert(result.ok)
+        @Expect(result.diag.GetErrorCount(), 0u64)
+        let probe = RequireTopLevelFunc(RequireFirstPackage(result), "probe")
+        let signature = (probe.GetTy().getOrThrow() as FuncTy).getOrThrow()
+        @Expect(signature.paramTys[0].IsGeneric(), true)
+        @Expect(signature.ParamMode(0), ASTMode.HALF)
     }
 }

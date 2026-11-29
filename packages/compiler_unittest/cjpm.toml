@@ -29,3 +29,6 @@
   "cjcj::parse" = { path = "../parse" }
   "cjcj::sema" = { path = "../sema" }
   "cjcj::utils" = { path = "../utils" }
+
+[test-dependencies]
+  "cjcj::mangle" = { path = "../mangle" }

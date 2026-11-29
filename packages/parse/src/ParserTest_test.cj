@@ -207,11 +207,26 @@ class LocalModeSyntaxTest {
 
     @TestCase
     func enabledParameterAndOuterSlotsFollowTheirOwnType(): Unit {
-        for (source in ["(String @local?) -> Int64", "(Int8 @local!) -> Int64",
-            "(Int64) -> Int64 @local!", "VArray<Int64, $2> @local?", "(Int64, String) @local!",
-            "((Int64) -> Int64) @~local", "((Int64) @local!) -> Int64"]) {
+        for ((source, mode) in [("(String @local?) -> Int64", ASTMode.HALF),
+            ("(Int8 @local!) -> Int64", ASTMode.FULL), ("((Int64) @local!) -> Int64", ASTMode.FULL)]) {
             let (ty, diag) = parseTypeNode(source, enabled: true)
-            @Expect(ty.modal.isSome() || ty.astKind == ASTKind.FUNC_TYPE, true)
+            let fnType = (ty as FuncType).getOrThrow()
+            @Expect(fnType.paramTypes[0].modal.getOrThrow().local, mode)
+            @Expect(fnType.retType.getOrThrow().modal.isNone(), true)
+            @Expect(fnType.modal.isNone(), true)
+            @Expect(countErrors(diag), 0)
+        }
+        let (returnTy, returnDiag) = parseTypeNode("(Int64) -> Int64 @local!", enabled: true)
+        let fnType = (returnTy as FuncType).getOrThrow()
+        @Expect(fnType.paramTypes[0].modal.isNone(), true)
+        @Expect(fnType.retType.getOrThrow().modal.getOrThrow().local, ASTMode.FULL)
+        @Expect(fnType.modal.isNone(), true)
+        @Expect(countErrors(returnDiag), 0)
+
+        for ((source, mode) in [("VArray<Int64, $2> @local?", ASTMode.HALF),
+            ("(Int64, String) @local!", ASTMode.FULL), ("((Int64) -> Int64) @~local", ASTMode.NOT)]) {
+            let (ty, diag) = parseTypeNode(source, enabled: true)
+            @Expect(ty.modal.getOrThrow().local, mode)
             expectUnexpectedAtEachSuffix(source, diag)
         }
         let (ty, diag) = parseTypeNode("((Int64 @local?) -> String, Int64 @local!) -> Int64", enabled: true)
