@@ -308,9 +308,11 @@ public class CHIRSplitter {
                 maxFuncExprs = exprCount
             }
         }
-        // Amdahl-aware: exclude the single largest function because a single function cannot be split across modules.
+        // Amdahl-aware: exclude the single largest function because a single function cannot be split across modules,
+        // and require remaining parallelizable expressions to be at least 15% of total expressions so a giant
+        // monolithic function plus tiny helpers avoids partial-link overhead.
         let parallelizableExprs = totalExprs - maxFuncExprs
-        if (parallelizableExprs < 6000) {
+        if (parallelizableExprs < 6000 || parallelizableExprs * 100 < totalExprs * 15) {
             return 1
         }
         var target: Int64 = if (bodyFuncCount >= 256 && parallelizableExprs >= 30000) {

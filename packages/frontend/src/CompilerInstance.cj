@@ -26,6 +26,7 @@ import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationC
     VirtualWrapperDepMap, WriteCache}
 import cjcj::macro_pkg.{GetMethodPointer, MacroExpansion, OpenSymbolTable, OpenSymbolTableSafely, RuntimeInit}
 import cjcj::parse.ASTHasher
+import cjcj::utils.FreeIdleMemoryToOS
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
@@ -366,6 +367,7 @@ public class CompilerInstance {
             info.gim = None
             info.srcPkgs.clear()
             info.pkgCtxMap.clear()
+            FreeIdleMemoryToOS()
         }
     }
 
@@ -900,6 +902,7 @@ public class CompilerInstance {
             }
         }
         chirData.getOrThrow().ClearRealPackages()
+        FreeIdleMemoryToOS()
         var ret = true
         let sourcePackagesCHIR = GetSourcePackages()
         let pkgsOrderedCHIR = packageManager.getOrThrow().GetBuildOrders()
