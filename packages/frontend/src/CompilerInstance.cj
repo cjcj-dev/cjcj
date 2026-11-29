@@ -1572,17 +1572,6 @@ public class CompilerInstance {
     }
 }
 
-private func appendGenericParamList(builder: StringBuilder, values: ArrayList<GenericParamDecl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (idx > 0) {
-            builder.append(",")
-        }
-        builder.append(values[idx].identifier.Val())
-        idx++
-    }
-}
-
 private func IsNeedSaveIncrCompilationLogFile(globalOpts: GlobalOptions, frontOpts: FrontendOptions): Bool {
     if (!globalOpts.enIncrementalCompilation) {
         return false

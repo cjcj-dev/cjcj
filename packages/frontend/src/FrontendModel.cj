@@ -2081,22 +2081,12 @@ public class CjoSignatureMaterializer {
             declObj.GetInfoAsExtendInfo().getOrThrow().GetInheritedTypes().getOrThrow()
         }
         let loadedTypes = ArrayList<Type>()
-        let directSubtypeIdentities = HashSet<Ptr<Ty>>()
         var index: UInt32 = 0u32
         while (index < inheritedTypes.size()) {
             let serializedIndex = (inheritedTypes.Get(index) as UInt32).getOrThrow()
             if (serializedIndex != 0u32) {
                 let loadedType = WrapType(Some(LoadType(serializedIndex))).getOrThrow()
                 if (!Ty.IsTyCorrect(loadedType.GetTy()) && isLoadCache) { return }
-                if (let Some(classLikeTy) <- (loadedType.GetTy() as ClassLikeTy)) {
-                    let subtype = inheritableDecl.GetTy().getOrThrow()
-                    directSubtypeIdentities.clear()
-                    for (existing in classLikeTy.directSubtypes) {
-                        directSubtypeIdentities.add(Ptr<Ty>(existing))
-                    }
-                    let subtypeKey = Ptr<Ty>(subtype)
-                    if (!directSubtypeIdentities.contains(subtypeKey)) { classLikeTy.directSubtypes.add(subtype) }
-                }
                 loadedTypes.add(loadedType)
             }
             index++
