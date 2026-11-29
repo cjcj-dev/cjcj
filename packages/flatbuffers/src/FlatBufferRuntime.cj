@@ -209,27 +209,35 @@ public struct Offset<T> {
 // elements and const T* for Offset<T>; Any carries that type-dependent return
 // in Cangjie, with byte-array positions representing C++ byte pointers.
 public class IndirectHelper<T> {
-    public static func element_stride(): Int64 {
-        if (UInt8(0) is T || Int8(0) is T || false is T) {
-            return 1
-        } else if (UInt16(0) is T || Int16(0) is T || Float16(0.0) is T) {
-            return 2
-        } else if (UInt32(0) is T || Int32(0) is T || Float32(0.0) is T || Rune(0) is T) {
-            return 4
-        } else if (UInt64(0) is T || Int64(0) is T || Float64(0.0) is T) {
-            return 8
+    private static func acceptsScalar(sample: Any): Bool {
+        return sample is T
+    }
+
+    private static func scalarStride(): Option<Int64> {
+        if (acceptsScalar(UInt8(0)) || acceptsScalar(Int8(0)) || acceptsScalar(false)) {
+            return Some(1)
         }
-        return 4
+        if (acceptsScalar(UInt16(0)) || acceptsScalar(Int16(0)) || acceptsScalar(Float16(0.0))) {
+            return Some(2)
+        }
+        if (acceptsScalar(UInt32(0)) || acceptsScalar(Int32(0)) || acceptsScalar(Float32(0.0)) || acceptsScalar(Rune(0))) {
+            return Some(4)
+        }
+        if (acceptsScalar(UInt64(0)) || acceptsScalar(Int64(0)) || acceptsScalar(Float64(0.0))) {
+            return Some(8)
+        }
+        return None
+    }
+
+    public static func element_stride(): Int64 {
+        return scalarStride() ?? 4
     }
 
     public static func Read(data: Array<UInt8>, p: Int64, i: UInt32): Any {
-        let stride = element_stride()
-        let elementPos = p + Int64(i) * stride
-        if (UInt8(0) is T || Int8(0) is T || false is T || UInt16(0) is T || Int16(0) is T ||
-            Float16(0.0) is T || UInt32(0) is T || Int32(0) is T || Float32(0.0) is T || Rune(0) is T ||
-            UInt64(0) is T || Int64(0) is T || Float64(0.0) is T) {
-            return ReadScalar<T>(data, elementPos)
+        if (let Some(width) <- scalarStride()) {
+            return ReadScalar<T>(data, p + Int64(i) * width)
         }
+        let elementPos = p + Int64(i) * 4
         return elementPos + Int64(ReadScalar(data, elementPos, 0u32))
     }
 }
