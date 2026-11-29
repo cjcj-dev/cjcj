@@ -21,6 +21,7 @@ import std.unittest.testmacro.*
 @Test
 class TestA {}
 "#, stage: CompileStage.MACRO_EXPAND)
+        @Assert(result.ok)
         let pkg = RequireFirstPackage(result)
         let ptrs = ArrayList<Node>()
         let cmgNum = ArrayList<Int64>()

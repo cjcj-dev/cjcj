@@ -13,6 +13,13 @@
   link-option = "runtime_shim/cjselfhost_llvmshim.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
   package-configuration = {}
 
+# The macro library calls back into the test executable, just as it does into cjc.
+[target.x86_64-unknown-linux-gnu]
+  link-option = "--export-dynamic"
+
+[target.aarch64-unknown-linux-gnu]
+  link-option = "--export-dynamic"
+
 [dependencies]
   "cjcj::modules" = { path = "../modules" }
   "cjcj::ast" = { path = "../ast" }
