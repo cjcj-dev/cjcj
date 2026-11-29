@@ -31,14 +31,13 @@ import cjcj::utils.ProfileRecorder
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
 import cjcj::utils.CJC_ABORT
-import cjcj::utils.{ConcurrencyBudget, TaskQueue, TaskResult}
+import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::chir.CHIRBuilder as ChirBuilder
 import cjcj::chir.CHIRDeserializer as ChirDeserializer
 import cjcj::chir.CHIRPrinter as ChirPrinter
 import cjcj::chir.ToCHIRPhase as ChirToCHIRPhase
 import std.collection.*
 import std.core.Box as CoreBox
-import std.runtime.gc
 
 // Faithful port of C++ RegisterMacroCallDiagInfos (Frontend/CompilerInstance.cpp:935-947).
 func RegisterMacroCallDiagInfos(diag: DiagnosticEngine, pkg: Package): Unit {
@@ -237,8 +236,6 @@ public class CompilerInstance {
     private let pkgCtxMap: HashMap<String, ASTContext> = HashMap<String, ASTContext>()
     private let depPackageInfo: ArrayList<String> = ArrayList<String>()
     private var astResourcesDestroyed: Bool = false
-    // C++ CompilerInstance.h:583 — std::future<void> destroyFut; joined in ~CompilerInstance.
-    private var destroyFut: Option<Future<Unit>> = None
     private var compileStrategy: Option<CompileStrategy> = None
     private var hasTypeCheckerFlag: Bool = false
     private let fileNameMap: HashMap<UInt64, String> = HashMap<UInt64, String>()
@@ -359,38 +356,23 @@ public class CompilerInstance {
             cachedInfo.semaInfo.usages.clear()
             cachedInfo.varAndFuncDep.clear()
 
-            // C++: std::async destroyFunc (CompilerInstance.cpp:173-185).
-            // CJ: drop held roots then gc (delete ≡ GC reclaim) + FreeIdleMemoryToOS.
-            // Future stored for JoinDestroyASTResources ≡ dtor destroyFut.get() (cpp:87-91).
-            let destroyFunc = { =>
-                info.typeChecker = None
-                info.sema = None
-                info.testManager = None
-                info.packageManager = None
-                info.importManager = None
-                info.typeManager = None
-                info.gim = None
-                info.srcPkgs.clear()
-                info.pkgCtxMap.clear()
-                gc(heavy: true)
-                FreeIdleMemoryToOS()
-            }
-            if (let Some(future) <- ConcurrencyBudget.Get().SpawnBudgeted(destroyFunc)) {
-                destroyFut = Some(future)
-            } else {
-                destroyFunc()
-            }
+            // Drop held roots synchronously so concurrent ZGC reclaims AST objects naturally
+            // without forcing synchronous heavy GC or blocking process exit.
+            info.typeChecker = None
+            info.sema = None
+            info.testManager = None
+            info.packageManager = None
+            info.importManager = None
+            info.typeManager = None
+            info.gim = None
+            info.srcPkgs.clear()
+            info.pkgCtxMap.clear()
+            FreeIdleMemoryToOS()
         }
     }
 
-    // C++ ~CompilerInstance (CompilerInstance.cpp:84-97): if Destroyed, destroyFut.get().
-    // CJ has no dtor; callers (FrontendBridge / FrontendTool) must join before instance dies.
-    public func JoinDestroyASTResources(): Unit {
-        if (let Some(fut) <- destroyFut) {
-            destroyFut = None
-            fut.get()
-        }
-    }
+    // Roots are already cleared synchronously in DestroyASTResources; never block exit.
+    public func JoinDestroyASTResources(): Unit {}
 
     public func SetCompileStrategy(newCompileStrategy: CompileStrategy): Unit {
         compileStrategy = Some(newCompileStrategy)
@@ -678,7 +660,6 @@ public class CompilerInstance {
         let semaInstance = faithfulSemaInstance.getOrThrow()
         semaInstance.mangler.ClearManglerCtxTable()
         semaInstance.typeManager.ReleaseSemaQueryCaches()
-        gc(heavy: true)
         if (!invocation.globalOptions.enIncrementalCompilation) {
             if (let Some(genericInstantiationManager) <- gim) {
                 genericInstantiationManager.ResetGenericInstantiationStage()
@@ -921,7 +902,6 @@ public class CompilerInstance {
             }
         }
         chirData.getOrThrow().ClearRealPackages()
-        gc(heavy: true)
         FreeIdleMemoryToOS()
         var ret = true
         let sourcePackagesCHIR = GetSourcePackages()

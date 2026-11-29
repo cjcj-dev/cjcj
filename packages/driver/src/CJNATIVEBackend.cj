@@ -155,12 +155,20 @@ public class CJNATIVEBackend <: Backend {
         }
         let objFiles = GenerateCompileTool(preprocessedFiles)
         ChainCompileAfterPreprocess(driverOptions.saveTemps)
+        var nonForeignObjCount: Int64 = 0
+        for (objFile in objFiles) {
+            if (!objFile.isForeignInput) {
+                nonForeignObjCount++
+            }
+        }
+        let hasParallelModules = (driverOptions.aggressiveParallelCompile.hasValue &&
+            driverOptions.aggressiveParallelCompile.value > 1u64) ||
+            (driverOptions.adaptiveOptimizedAPC && nonForeignObjCount > 1)
         let batch = ArrayList<Tool>()
         for (objFile in objFiles) {
             let srcFile = objFile.filePath
             let destFile = driverOptions.GetHashedObjFileName(FileUtil.GetFileNameWithoutExtension(srcFile)) + ".o"
-            if (driverOptions.aggressiveParallelCompile.hasValue &&
-                driverOptions.aggressiveParallelCompile.value > 1u64) {
+            if (hasParallelModules) {
                 let isParallelCompileObjFile = { =>
                     let fileName = FileUtil.GetFileNameWithoutExtension(srcFile)
                     let extension = FileUtil.GetFileExtension(srcFile)

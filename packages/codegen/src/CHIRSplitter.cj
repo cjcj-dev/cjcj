@@ -7,6 +7,8 @@ import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.Function
 import cjcj::chir.GlobalVar
+import cjcj::chir.Package
+import cjcj::option.GlobalOptions
 @When[os == "Windows"]
 import cjcj::basic.StringConvertor
 import cjcj::utils.{CJC_ASSERT, FileUtil, REFLECT_PACKAGE_NAME}
@@ -68,6 +70,11 @@ public class SubCHIRPackage {
     public let chirFuncs: ArrayList<Function> = ArrayList<Function>()
     public let chirForeigns: ArrayList<Function> = ArrayList<Function>()
     public let chirImportedCFuncs: ArrayList<Function> = ArrayList<Function>()
+    private let ownedCustomDefNames: HashSet<String> = HashSet<String>()
+    private let ownedGlobalVarNames: HashSet<String> = HashSet<String>()
+    private let ownedFuncNames: HashSet<String> = HashSet<String>()
+    private let ownedForeignNames: HashSet<String> = HashSet<String>()
+    private let ownedImportedCFuncNames: HashSet<String> = HashSet<String>()
     private let ownedTypeTemplateNames: HashSet<String> = HashSet<String>()
 
     public init(splitNum: Int64) {
@@ -81,11 +88,19 @@ public class SubCHIRPackage {
         chirFuncs.clear()
         chirForeigns.clear()
         chirImportedCFuncs.clear()
+        ownedCustomDefNames.clear()
+        ownedGlobalVarNames.clear()
+        ownedFuncNames.clear()
+        ownedForeignNames.clear()
+        ownedImportedCFuncNames.clear()
         ownedTypeTemplateNames.clear()
     }
 
     public func OwnsCustomDef(def: CustomTypeDef): Bool {
         let name = def.GetIdentifierWithoutPrefix()
+        if (ownedCustomDefNames.size == chirCustomDefs.size) {
+            return ownedCustomDefNames.contains(name)
+        }
         for (ownedDef in chirCustomDefs) {
             if (ownedDef.GetIdentifierWithoutPrefix() == name) {
                 return true
@@ -96,6 +111,9 @@ public class SubCHIRPackage {
 
     public func OwnsGlobalVar(globalVar: GlobalVar): Bool {
         let name = globalVar.GetIdentifierWithoutPrefix()
+        if (ownedGlobalVarNames.size == chirGVs.size) {
+            return ownedGlobalVarNames.contains(name)
+        }
         for (ownedGV in chirGVs) {
             if (ownedGV.GetIdentifierWithoutPrefix() == name) {
                 return true
@@ -106,42 +124,29 @@ public class SubCHIRPackage {
 
     public func AddGlobalVar(globalVar: GlobalVar): Bool {
         let name = globalVar.GetIdentifierWithoutPrefix()
-        var idx: Int64 = 0
-        while (idx < chirGVs.size) {
-            let ownedName = chirGVs[idx].GetIdentifierWithoutPrefix()
-            if (ownedName == name) {
-                return false
-            }
-            if (name < ownedName) {
-                chirGVs.add(globalVar, at: idx)
-                return true
-            }
-            idx++
+        if (ownedGlobalVarNames.contains(name)) {
+            return false
         }
+        ownedGlobalVarNames.add(name)
         chirGVs.add(globalVar)
         return true
     }
 
     public func AddCustomDef(def: CustomTypeDef): Bool {
         let name = def.GetIdentifierWithoutPrefix()
-        var idx: Int64 = 0
-        while (idx < chirCustomDefs.size) {
-            let ownedName = chirCustomDefs[idx].GetIdentifierWithoutPrefix()
-            if (ownedName == name) {
-                return false
-            }
-            if (name < ownedName) {
-                chirCustomDefs.add(def, at: idx)
-                return true
-            }
-            idx++
+        if (ownedCustomDefNames.contains(name)) {
+            return false
         }
+        ownedCustomDefNames.add(name)
         chirCustomDefs.add(def)
         return true
     }
 
     public func OwnsFunction(fn: Function): Bool {
         let name = fn.GetIdentifierWithoutPrefix()
+        if (ownedFuncNames.size == chirFuncs.size) {
+            return ownedFuncNames.contains(name)
+        }
         for (ownedFn in chirFuncs) {
             if (ownedFn.GetIdentifierWithoutPrefix() == name) {
                 return true
@@ -151,33 +156,33 @@ public class SubCHIRPackage {
     }
 
     public func AddFunction(fn: Function): Bool {
-        return AddFunctionTo(chirFuncs, fn)
+        return AddFunctionTo(chirFuncs, ownedFuncNames, fn)
     }
 
-    private func AddFunctionTo(functions: ArrayList<Function>, fn: Function): Bool {
+    private func AddFunctionTo(functions: ArrayList<Function>, names: HashSet<String>, fn: Function): Bool {
         let name = fn.GetIdentifierWithoutPrefix()
-        var idx: Int64 = 0
-        while (idx < functions.size) {
-            let ownedName = functions[idx].GetIdentifierWithoutPrefix()
-            if (ownedName == name) {
-                return false
-            }
-            if (name < ownedName) {
-                functions.add(fn, at: idx)
-                return true
-            }
-            idx++
+        if (names.contains(name)) {
+            return false
         }
+        names.add(name)
         functions.add(fn)
         return true
     }
 
     public func AddForeign(fn: Function): Bool {
-        return AddFunctionTo(chirForeigns, fn)
+        return AddFunctionTo(chirForeigns, ownedForeignNames, fn)
     }
 
     public func AddImportedCFunc(fn: Function): Bool {
-        return AddFunctionTo(chirImportedCFuncs, fn)
+        return AddFunctionTo(chirImportedCFuncs, ownedImportedCFuncNames, fn)
+    }
+
+    public func SortOwnedLists(): Unit {
+        SortCustomDefsByIdentifier(chirCustomDefs)
+        SortGlobalVarsByIdentifier(chirGVs)
+        SortFunctionsByIdentifier(chirFuncs)
+        SortFunctionsByIdentifier(chirForeigns)
+        SortFunctionsByIdentifier(chirImportedCFuncs)
     }
 
     public func AddOwnedTypeTemplateName(name: String): Unit {
@@ -187,6 +192,36 @@ public class SubCHIRPackage {
     public func OwnsTypeTemplateName(name: String): Bool {
         return ownedTypeTemplateNames.contains(name)
     }
+}
+
+private func CompareIdentifiers(left: String, right: String): Ordering {
+    if (left < right) {
+        return Ordering.LT
+    } else if (left > right) {
+        return Ordering.GT
+    }
+    return Ordering.EQ
+}
+
+private func SortCustomDefsByIdentifier(items: ArrayList<CustomTypeDef>): Unit {
+    if (items.size <= 1) { return }
+    sort(items, by: { left: CustomTypeDef, right: CustomTypeDef =>
+        CompareIdentifiers(left.GetIdentifierWithoutPrefix(), right.GetIdentifierWithoutPrefix())
+    }, stable: true)
+}
+
+private func SortGlobalVarsByIdentifier(items: ArrayList<GlobalVar>): Unit {
+    if (items.size <= 1) { return }
+    sort(items, by: { left: GlobalVar, right: GlobalVar =>
+        CompareIdentifiers(left.GetIdentifierWithoutPrefix(), right.GetIdentifierWithoutPrefix())
+    }, stable: true)
+}
+
+private func SortFunctionsByIdentifier(items: ArrayList<Function>): Unit {
+    if (items.size <= 1) { return }
+    sort(items, by: { left: Function, right: Function =>
+        CompareIdentifiers(left.GetIdentifierWithoutPrefix(), right.GetIdentifierWithoutPrefix())
+    }, stable: true)
 }
 
 private class FunctionSplitItem {
@@ -239,9 +274,61 @@ public class CHIRSplitter {
         SplitCHIRExtends(packages)
         SplitCHIRGlobalVars(packages)
         SplitCHIRImportedCFuncs(packages)
+        for (subPackage in packages) {
+            subPackage.SortOwnedLists()
+        }
         SaveSubCHIRPackagesInfo()
         RegisterOwnedTypeTemplates(packages)
         return packages
+    }
+
+    public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package): Int64 {
+        if (!options.adaptiveOptimizedAPC) {
+            return 1
+        }
+        let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
+            Int64(options.jobs.value)
+        } else {
+            1
+        }
+        if (availJobs <= 1) {
+            return 1
+        }
+        let funcs = chirPkg.GetGlobalFuncsWithBody()
+        let bodyFuncCount = funcs.size
+        if (bodyFuncCount < 64) {
+            return 1
+        }
+        var totalExprs: Int64 = 0
+        var maxFuncExprs: Int64 = 0
+        for (fn in funcs) {
+            let exprCount = if (let Some(body) <- fn.GetBody()) { body.GetExpressionsNum() } else { 0 }
+            totalExprs += exprCount
+            if (exprCount > maxFuncExprs) {
+                maxFuncExprs = exprCount
+            }
+        }
+        // Amdahl-aware: exclude the single largest function because a single function cannot be split across modules,
+        // and require remaining parallelizable expressions to be at least 15% of total expressions so a giant
+        // monolithic function plus tiny helpers avoids partial-link overhead.
+        let parallelizableExprs = totalExprs - maxFuncExprs
+        if (parallelizableExprs < 6000 || parallelizableExprs * 100 < totalExprs * 15) {
+            return 1
+        }
+        var target: Int64 = if (bodyFuncCount >= 256 && parallelizableExprs >= 30000) {
+            8
+        } else if (bodyFuncCount >= 128 && parallelizableExprs >= 12000) {
+            4
+        } else {
+            2
+        }
+        if (target > availJobs) {
+            target = availJobs
+        }
+        if (target > bodyFuncCount) {
+            target = bodyFuncCount
+        }
+        return if (target < 1) { 1 } else { target }
     }
 
     private func CalcSplitsNum(): Unit {
@@ -251,7 +338,9 @@ public class CHIRSplitter {
         }
         let options = cgPkgCtx.GetGlobalOptions()
         let chirPkg = cgPkgCtx.GetCHIRPackage()
-        splitNum = if (options.aggressiveParallelCompile.hasValue) {
+        splitNum = if (options.adaptiveOptimizedAPC) {
+            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg)
+        } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {
             1

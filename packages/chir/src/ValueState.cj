@@ -585,15 +585,19 @@ public class RefMap {
     }
 }
 
+private let SMALL_NODE_MAP_LIMIT: Int64 = 16
+
 public class ChildrenMap {
     private let keys: ArrayList<Value> = ArrayList<Value>()
     private let values: ArrayList<ArrayList<AbstractObject>> = ArrayList<ArrayList<AbstractObject>>()
+    private var slots: Option<HashMap<Int64, Int64>> = None
 
     public init() {}
 
     public func Clear(): Unit {
         keys.clear()
         values.clear()
+        slots = None
     }
 
     public func Size(): Int64 {
@@ -601,6 +605,9 @@ public class ChildrenMap {
     }
 
     public func Find(key: Value): Option<Int64> {
+        if (let Some(map) <- slots) {
+            return map.get(key.nodeId)
+        }
         var idx: Int64 = 0
         while (idx < keys.size) {
             if (refEq(keys[idx], key)) {
@@ -623,23 +630,43 @@ public class ChildrenMap {
             values[idx] = value
             return
         }
+        let newIdx = keys.size
         keys.add(key)
         values.add(value)
+        if (let Some(map) <- slots) {
+            map[key.nodeId] = newIdx
+        } else if (keys.size > SMALL_NODE_MAP_LIMIT) {
+            let map = HashMap<Int64, Int64>(keys.size * 2)
+            var idx: Int64 = 0
+            while (idx < keys.size) {
+                map[keys[idx].nodeId] = idx
+                idx++
+            }
+            slots = Some(map)
+        }
     }
 }
 
 public class AllocatedRefMap {
     private let keys: ArrayList<Expression> = ArrayList<Expression>()
     private let values: ArrayList<Ref> = ArrayList<Ref>()
+    private var slots: Option<HashMap<Int64, Int64>> = None
 
     public init() {}
 
     public func Clear(): Unit {
         keys.clear()
         values.clear()
+        slots = None
     }
 
     public func Find(key: Expression): Option<Ref> {
+        if (let Some(map) <- slots) {
+            if (let Some(idx) <- map.get(key.nodeId)) {
+                return values[idx]
+            }
+            return None
+        }
         var idx: Int64 = 0
         while (idx < keys.size) {
             if (refEq(keys[idx], key)) {
@@ -651,6 +678,17 @@ public class AllocatedRefMap {
     }
 
     public func Set(key: Expression, value: Ref): Unit {
+        if (let Some(map) <- slots) {
+            if (let Some(idx) <- map.get(key.nodeId)) {
+                values[idx] = value
+                return
+            }
+            let newIdx = keys.size
+            keys.add(key)
+            values.add(value)
+            map[key.nodeId] = newIdx
+            return
+        }
         var idx: Int64 = 0
         while (idx < keys.size) {
             if (refEq(keys[idx], key)) {
@@ -661,18 +699,29 @@ public class AllocatedRefMap {
         }
         keys.add(key)
         values.add(value)
+        if (keys.size > SMALL_NODE_MAP_LIMIT) {
+            let map = HashMap<Int64, Int64>(keys.size * 2)
+            var fillIdx: Int64 = 0
+            while (fillIdx < keys.size) {
+                map[keys[fillIdx].nodeId] = fillIdx
+                fillIdx++
+            }
+            slots = Some(map)
+        }
     }
 }
 
 public class AllocatedObjMap {
     private let keys: ArrayList<Expression> = ArrayList<Expression>()
     private let values: ArrayList<AbstractObject> = ArrayList<AbstractObject>()
+    private var slots: Option<HashMap<Int64, Int64>> = None
 
     public init() {}
 
     public func Clear(): Unit {
         keys.clear()
         values.clear()
+        slots = None
     }
 
     public func Size(): Int64 {
@@ -680,6 +729,12 @@ public class AllocatedObjMap {
     }
 
     public func Find(key: Expression): Option<AbstractObject> {
+        if (let Some(map) <- slots) {
+            if (let Some(idx) <- map.get(key.nodeId)) {
+                return values[idx]
+            }
+            return None
+        }
         var idx: Int64 = 0
         while (idx < keys.size) {
             if (refEq(keys[idx], key)) {
@@ -691,6 +746,17 @@ public class AllocatedObjMap {
     }
 
     public func Set(key: Expression, value: AbstractObject): Unit {
+        if (let Some(map) <- slots) {
+            if (let Some(idx) <- map.get(key.nodeId)) {
+                values[idx] = value
+                return
+            }
+            let newIdx = keys.size
+            keys.add(key)
+            values.add(value)
+            map[key.nodeId] = newIdx
+            return
+        }
         var idx: Int64 = 0
         while (idx < keys.size) {
             if (refEq(keys[idx], key)) {
@@ -701,6 +767,15 @@ public class AllocatedObjMap {
         }
         keys.add(key)
         values.add(value)
+        if (keys.size > SMALL_NODE_MAP_LIMIT) {
+            let map = HashMap<Int64, Int64>(keys.size * 2)
+            var fillIdx: Int64 = 0
+            while (fillIdx < keys.size) {
+                map[keys[fillIdx].nodeId] = fillIdx
+                fillIdx++
+            }
+            slots = Some(map)
+        }
     }
 }
 

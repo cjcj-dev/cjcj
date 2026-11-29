@@ -1,6 +1,6 @@
 package cjcj::chir
 
-import std.sync.{AtomicInt64, Mutex}
+import std.sync.{AtomicInt64, AtomicUInt64, Mutex}
 
 private class BaseIdAllocator {
     private static let nextId = AtomicInt64(1)
@@ -15,11 +15,21 @@ public open class Base <: Hashable & Equatable<Base> {
     private var annotationMap: Option<AnnotationMap> = None
     var loc: DebugLocation = DebugLocation()
     private var attributes: AttributeInfoBits = AttributeInfoBits(0u64)
+    private let sharedAttrLo: Option<AtomicUInt64>
+    private let sharedAttrHi: Option<AtomicUInt64>
     private let attributeMutex: Option<Mutex>
 
     public init(sharedAttributes!: Bool = false) {
         nodeId = BaseIdAllocator.Next()
-        attributeMutex = if (sharedAttributes) { Some(Mutex()) } else { None }
+        if (sharedAttributes) {
+            sharedAttrLo = Some(AtomicUInt64(0u64))
+            sharedAttrHi = Some(AtomicUInt64(0u64))
+            attributeMutex = Some(Mutex())
+        } else {
+            sharedAttrLo = None
+            sharedAttrHi = None
+            attributeMutex = None
+        }
     }
 
     public operator func ==(right: Base): Bool {
@@ -186,27 +196,47 @@ public open class Base <: Hashable & Equatable<Base> {
         return AttributeInfo(attributes)
     }
 
+    private func PublishSharedAttrsLocked(): Unit {
+        if (let Some(lo) <- sharedAttrLo) {
+            lo.store(attributes.GetRawAttrs())
+        }
+        if (let Some(hi) <- sharedAttrHi) {
+            hi.store(attributes.GetHiAttrs())
+        }
+    }
+
     public func AppendAttributeInfo(info: AttributeInfo): Unit {
         if (let Some(mutex) <- attributeMutex) {
-            synchronized(mutex) { attributes.Append(info.GetBits()) }
+            synchronized(mutex) {
+                attributes.Append(info.GetBits())
+                PublishSharedAttrsLocked()
+            }
         } else { attributes.Append(info.GetBits()) }
     }
 
     public func DisableAttr(attr: Attribute): Unit {
         if (let Some(mutex) <- attributeMutex) {
-            synchronized(mutex) { attributes.Disable(attr) }
+            synchronized(mutex) {
+                attributes.Disable(attr)
+                PublishSharedAttrsLocked()
+            }
         } else { attributes.Disable(attr) }
     }
 
     public func EnableAttr(attr: Attribute): Unit {
         if (let Some(mutex) <- attributeMutex) {
-            synchronized(mutex) { attributes.Enable(attr) }
+            synchronized(mutex) {
+                attributes.Enable(attr)
+                PublishSharedAttrsLocked()
+            }
         } else { attributes.Enable(attr) }
     }
 
     public func TestAttr(attr: Attribute): Bool {
-        if (let Some(mutex) <- attributeMutex) {
-            synchronized(mutex) { return attributes.Test(attr) }
+        if (let Some(lo) <- sharedAttrLo) {
+            let index = AttributeIndex(attr)
+            let word = if (index < 64) { lo.load() } else { sharedAttrHi.getOrThrow().load() }
+            return (word & (1u64 << UInt64(index % 64))) != 0u64
         }
         return attributes.Test(attr)
     }

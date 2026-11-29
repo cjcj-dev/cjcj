@@ -452,6 +452,25 @@ public open class Type <: Hashable & Equatable<Type> {
 
     public func IsEqualOrSubTypeOf(parentType: Type, builder: CHIRBuilder,
         visited!: Option<HashSet<String>> = None): Bool {
+        if (visited.isNone()) {
+            var cur = this
+            var par = parentType
+            while (cur.IsRef() && par.IsRef()) {
+                cur = (cur as RefType).getOrThrow().GetBaseType()
+                par = (par as RefType).getOrThrow().GetBaseType()
+            }
+            let curDeref = cur.StripAllRefs()
+            let parDeref = par.StripAllRefs()
+            if ((cur.IsRef() || par.IsRef()) && curDeref.IsEqual(parDeref)) {
+                return false
+            }
+            if (curDeref.IsEqual(parDeref) || curDeref.IsNothing() || parDeref.IsAny()) {
+                return true
+            }
+            if (curDeref.IsInvalid() || parDeref.IsInvalid() || parDeref.IsGeneric()) {
+                return false
+            }
+        }
         let activeVisited = match (visited) {
             case Some(values) => values
             case None => HashSet<String>()
@@ -1904,9 +1923,20 @@ public func ReplaceRawGenericArgType(ty: Type, replaceTable: HashMap<Type, Type>
         }
         return ty
     }
-    let newArgs = ArrayList<Type>()
-    for (argTy in ty.GetTypeArgs()) {
-        newArgs.add(ReplaceRawGenericArgType(argTy, replaceTable, builder))
+    if (ty.argTys.isEmpty()) {
+        return ty
+    }
+    let newArgs = ArrayList<Type>(ty.argTys.size)
+    var changed = false
+    for (argTy in ty.argTys) {
+        let replaced = ReplaceRawGenericArgType(argTy, replaceTable, builder)
+        if (!refEq(replaced, argTy)) {
+            changed = true
+        }
+        newArgs.add(replaced)
+    }
+    if (!changed) {
+        return ty
     }
     return CreateNewTypeWithArgs(ty, newArgs, builder)
 }
@@ -1922,9 +1952,20 @@ public func ReplaceRawGenericArgType(ty: Type, replaceTable: HashMap<Int64, Type
         }
         return ty
     }
-    let newArgs = ArrayList<Type>()
-    for (argTy in ty.GetTypeArgs()) {
-        newArgs.add(ReplaceRawGenericArgType(argTy, replaceTable, builder))
+    if (ty.argTys.isEmpty()) {
+        return ty
+    }
+    let newArgs = ArrayList<Type>(ty.argTys.size)
+    var changed = false
+    for (argTy in ty.argTys) {
+        let replaced = ReplaceRawGenericArgType(argTy, replaceTable, builder)
+        if (!refEq(replaced, argTy)) {
+            changed = true
+        }
+        newArgs.add(replaced)
+    }
+    if (!changed) {
+        return ty
     }
     return CreateNewTypeWithArgs(ty, newArgs, builder)
 }

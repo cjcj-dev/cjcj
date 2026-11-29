@@ -65,9 +65,13 @@ public class Ref {
     // refEq even when the GC moves the object. Not part of GetUniqueID or any printed text.
     private let identity: Int64
     private let roots: ArrayList<Ref> = ArrayList<Ref>()
+    private var rootIds: Option<HashSet<Int64>> = None
     private let cacheKeys: ArrayList<Ref> = ArrayList<Ref>()
     private let cacheValues: ArrayList<Bool> = ArrayList<Bool>()
+    private var cacheMap: Option<HashMap<Int64, Bool>> = None
     private let cacheMtx: Mutex = Mutex()
+
+    private static let SMALL_SET_LIMIT: Int64 = 8
 
     public init(uniqueID: String, isStatic: Bool) {
         this.uniqueID = uniqueID
@@ -93,12 +97,24 @@ public class Ref {
         AddRootSet(right)
     }
 
+    private func ContainsRootFast(ref: Ref): Bool {
+        if (let Some(ids) <- rootIds) {
+            return ids.contains(ref.identity)
+        }
+        for (root in roots) {
+            if (refEq(root, ref)) {
+                return true
+            }
+        }
+        return false
+    }
+
     public func IsEquivalent(ref: Ref): Bool {
         if (roots.isEmpty() || roots.size != ref.roots.size) {
             return false
         }
         for (root in roots) {
-            if (!ContainsRoot(ref.roots, root)) {
+            if (!ref.ContainsRootFast(root)) {
                 return false
             }
         }
@@ -112,26 +128,26 @@ public class Ref {
         let result = if (roots.isEmpty()) {
             false
         } else if (ref.roots.isEmpty()) {
-            ContainsRoot(roots, ref)
+            ContainsRootFast(ref)
+        } else if (ref.roots.size > roots.size) {
+            false
         } else {
-            RootsContainAll(roots, ref.roots)
+            var allContained = true
+            for (root in ref.roots) {
+                if (!ContainsRootFast(root)) {
+                    allContained = false
+                    break
+                }
+            }
+            allContained
         }
         WriteCache(ref, result)
         return result
     }
 
-    public func CheckCache(ref: Ref): Option<Bool> {
-        if (isStaticRef) {
-            synchronized(cacheMtx) {
-                var idx: Int64 = 0
-                while (idx < cacheKeys.size) {
-                    if (refEq(cacheKeys[idx], ref)) {
-                        return cacheValues[idx]
-                    }
-                    idx++
-                }
-            }
-            return None
+    private func CheckCacheUnlocked(ref: Ref): Option<Bool> {
+        if (let Some(map) <- cacheMap) {
+            return map.get(ref.identity)
         }
         var idx: Int64 = 0
         while (idx < cacheKeys.size) {
@@ -143,18 +159,10 @@ public class Ref {
         return None
     }
 
-    public func WriteCache(ref: Ref, result: Bool): Unit {
-        if (isStaticRef) {
-            synchronized(cacheMtx) {
-                var idx: Int64 = 0
-                while (idx < cacheKeys.size) {
-                    if (refEq(cacheKeys[idx], ref)) {
-                        return
-                    }
-                    idx++
-                }
-                cacheKeys.add(ref)
-                cacheValues.add(result)
+    private func WriteCacheUnlocked(ref: Ref, result: Bool): Unit {
+        if (let Some(map) <- cacheMap) {
+            if (!map.contains(ref.identity)) {
+                map[ref.identity] = result
             }
             return
         }
@@ -167,6 +175,36 @@ public class Ref {
         }
         cacheKeys.add(ref)
         cacheValues.add(result)
+        if (cacheKeys.size > SMALL_SET_LIMIT) {
+            let map = HashMap<Int64, Bool>(cacheKeys.size * 2)
+            var fillIdx: Int64 = 0
+            while (fillIdx < cacheKeys.size) {
+                map[cacheKeys[fillIdx].identity] = cacheValues[fillIdx]
+                fillIdx++
+            }
+            cacheMap = Some(map)
+            cacheKeys.clear()
+            cacheValues.clear()
+        }
+    }
+
+    public func CheckCache(ref: Ref): Option<Bool> {
+        if (isStaticRef) {
+            synchronized(cacheMtx) {
+                return CheckCacheUnlocked(ref)
+            }
+        }
+        return CheckCacheUnlocked(ref)
+    }
+
+    public func WriteCache(ref: Ref, result: Bool): Unit {
+        if (isStaticRef) {
+            synchronized(cacheMtx) {
+                WriteCacheUnlocked(ref, result)
+            }
+            return
+        }
+        WriteCacheUnlocked(ref, result)
     }
 
     public static func GetTopRefInstance(): Ref {
@@ -188,8 +226,17 @@ public class Ref {
     }
 
     private func AddRoot(ref: Ref): Unit {
-        if (!ContainsRoot(roots, ref)) {
+        if (!ContainsRootFast(ref)) {
             roots.add(ref)
+            if (let Some(ids) <- rootIds) {
+                ids.add(ref.identity)
+            } else if (roots.size > SMALL_SET_LIMIT) {
+                let ids = HashSet<Int64>(roots.size * 2)
+                for (existing in roots) {
+                    ids.add(existing.identity)
+                }
+                rootIds = Some(ids)
+            }
         }
     }
 }
@@ -391,25 +438,4 @@ public class ValueDomain<AV> <: AbstractDomain<ValueDomain<AV>> & ValueDomainAcc
     private func CloneAbsVal(value: AV): AV {
         return value.Clone()
     }
-}
-
-private func ContainsRoot(roots: ArrayList<Ref>, ref: Ref): Bool {
-    for (root in roots) {
-        if (refEq(root, ref)) {
-            return true
-        }
-    }
-    return false
-}
-
-private func RootsContainAll(roots: ArrayList<Ref>, subset: ArrayList<Ref>): Bool {
-    if (subset.size > roots.size) {
-        return false
-    }
-    for (root in subset) {
-        if (!ContainsRoot(roots, root)) {
-            return false
-        }
-    }
-    return true
 }

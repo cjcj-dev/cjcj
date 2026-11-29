@@ -180,6 +180,34 @@ class OptionTest {
     }
 
     @TestCase
+    func AdaptiveApcFlagEnabledOnlyForDefaultOptimizedNonIncremental(): Unit {
+        let parsedO2 = parseArgs(iosLtoArgs(srcFile, ["-O2", "-j", "7"]))
+        @Expect(parsedO2[0], true)
+        let optsO2 = GlobalOptions()
+        @Expect(optsO2.ParseFromArgs(parsedO2[1]), true)
+        @Expect(optsO2.adaptiveOptimizedAPC, true)
+        @Expect(optsO2.aggressiveParallelCompile.value, 1u64)
+
+        let parsedExplicit = parseArgs(iosLtoArgs(srcFile, ["-O2", "--apc=4", "-j", "7"]))
+        @Expect(parsedExplicit[0], true)
+        let optsExplicit = GlobalOptions()
+        @Expect(optsExplicit.ParseFromArgs(parsedExplicit[1]), true)
+        @Expect(optsExplicit.adaptiveOptimizedAPC, false)
+
+        let parsedO0 = parseArgs(iosLtoArgs(srcFile, ["-O0", "-j", "7"]))
+        @Expect(parsedO0[0], true)
+        let optsO0 = GlobalOptions()
+        @Expect(optsO0.ParseFromArgs(parsedO0[1]), true)
+        @Expect(optsO0.adaptiveOptimizedAPC, false)
+
+        let parsedInc = parseArgs(iosLtoArgs(srcFile, ["--experimental", "-O2", "--incremental-compile", "-j", "7"]))
+        @Expect(parsedInc[0], true)
+        let optsInc = GlobalOptions()
+        @Expect(optsInc.ParseFromArgs(parsedInc[1]), true)
+        @Expect(optsInc.adaptiveOptimizedAPC, false)
+    }
+
+    @TestCase
     func ApcPlatformNormalization(): Unit {
         for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32", "aarch64-apple-darwin", "aarch64-apple-ios"]) {
             for (apc in [Array<String>(), ["--apc"], ["--apc=3"], ["--apc-split-num", "5"]]) {

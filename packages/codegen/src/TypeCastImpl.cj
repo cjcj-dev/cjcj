@@ -657,7 +657,8 @@ private func GenerateOverflowThrowingBasicBlock(irBuilder: IRBuilder2,
     let infOrNaN = blocks[5]
     let end = blocks[6]
     if (let Some(check) <- checkInfOrNaN) {
-        irBuilder.CreateCondBr(check(), notInfOrNaN, infOrNaN)
+        let infNanBr = irBuilder.CreateCondBr(check(), notInfOrNaN, infOrNaN)
+        irBuilder.AttachColdBranchWeights(infNanBr, false)
         irBuilder.SetInsertPoint(infOrNaN)
         irBuilder.CreateOverflowOrArithmeticException("Casting Infinite or NaN value to integer.")
         irBuilder.CreateUnreachable()
@@ -666,12 +667,14 @@ private func GenerateOverflowThrowingBasicBlock(irBuilder: IRBuilder2,
         unsafe { LLVMDeleteBasicBlock(notInfOrNaN) }
         unsafe { LLVMDeleteBasicBlock(infOrNaN) }
     }
-    irBuilder.CreateCondBr(checkLowerBound(), lowerBoundOK, lowerBoundOverflow)
+    let lowerBr = irBuilder.CreateCondBr(checkLowerBound(), lowerBoundOK, lowerBoundOverflow)
+    irBuilder.AttachColdBranchWeights(lowerBr, false)
     irBuilder.SetInsertPoint(lowerBoundOverflow)
     irBuilder.CreateOverflowOrArithmeticException("The result would be less than " + targetTyName + ".Min.")
     irBuilder.CreateUnreachable()
     irBuilder.SetInsertPoint(lowerBoundOK)
-    irBuilder.CreateCondBr(checkUpperBound(), upperBoundOK, upperBoundOverflow)
+    let upperBr = irBuilder.CreateCondBr(checkUpperBound(), upperBoundOK, upperBoundOverflow)
+    irBuilder.AttachColdBranchWeights(upperBr, false)
     irBuilder.SetInsertPoint(upperBoundOverflow)
     irBuilder.CreateOverflowOrArithmeticException("The result would be greater than " + targetTyName + ".Max.")
     irBuilder.CreateUnreachable()
@@ -934,7 +937,8 @@ private func GenerateUnicodeScalarValueCheck(irBuilder: IRBuilder2, sourceValue:
         ArrayList<String>([GenNameForBB("if.else"), GenNameForBB("if.end")]))
     let throwBlock = blocks[0]
     let endBlock = blocks[1]
-    irBuilder.CreateCondBr(compareResult, throwBlock, endBlock)
+    let runeThrowBr = irBuilder.CreateCondBr(compareResult, throwBlock, endBlock)
+    irBuilder.AttachColdBranchWeights(runeThrowBr, true)
     irBuilder.SetInsertPoint(throwBlock)
     irBuilder.CreateOverflowOrArithmeticException(
         "in Rune(num), num is not a valid Unicode scalar value!", isOverflow: true)

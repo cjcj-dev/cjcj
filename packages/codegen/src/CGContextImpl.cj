@@ -84,10 +84,13 @@ public struct CGTypeCacheKey <: Hashable & Equatable<CGTypeCacheKey> {
 
 public class CGContextImpl {
     private let cgTypePool: ArrayList<CGType> = ArrayList<CGType>()
+    private let defaultChirType2CGTypeMap: HashMap<Type, CGType> = HashMap<Type, CGType>()
     private let chirType2CGTypeMap:
         HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>> =
         HashMap<Int64, ArrayList<(CGTypeCacheKey, HashMap<Type, CGType>)>>()
     private let valueAndBasePtrMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
+    private let provenHeapSlotAddrs: HashSet<UIntNative> = HashSet<UIntNative>()
+    private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
     private let nullableReferences: HashSet<UIntNative> = HashSet<UIntNative>()
     private let llvmTypeAlignments: HashMap<UIntNative, UInt32> = HashMap<UIntNative, UInt32>()
 
@@ -95,10 +98,42 @@ public class CGContextImpl {
 
     public func Clear(): Unit {
         cgTypePool.clear()
+        defaultChirType2CGTypeMap.clear()
         chirType2CGTypeMap.clear()
         valueAndBasePtrMap.clear()
+        provenHeapSlotAddrs.clear()
+        isTypeContainsRefCache.clear()
         nullableReferences.clear()
         llvmTypeAlignments.clear()
+    }
+
+    public func FindDefaultCGType(chirTy: Type): Option<CGType> {
+        return defaultChirType2CGTypeMap.get(chirTy)
+    }
+
+    public func SetDefaultCGType(chirTy: Type, cgType: CGType): Unit {
+        defaultChirType2CGTypeMap[chirTy] = cgType
+    }
+
+    public func MarkProvenHeapSlot(addr: LLVMValueRef): Unit {
+        if (!addr.isNull()) {
+            provenHeapSlotAddrs.add(addr.toUIntNative())
+        }
+    }
+
+    public func IsProvenHeapSlot(addr: LLVMValueRef): Bool {
+        if (addr.isNull()) {
+            return false
+        }
+        return provenHeapSlotAddrs.contains(addr.toUIntNative())
+    }
+
+    public func GetTypeContainsRef(llvmTy: LLVMTypeRef): Option<Bool> {
+        return isTypeContainsRefCache.get(llvmTy.toUIntNative())
+    }
+
+    public func SetTypeContainsRef(llvmTy: LLVMTypeRef, containsRef: Bool): Unit {
+        isTypeContainsRefCache[llvmTy.toUIntNative()] = containsRef
     }
 
     public func AddCGType(cgType: CGType): Unit {

@@ -425,7 +425,11 @@ public open class CGType {
         }
     }
 
-    public static func GetOrCreate(cgModule: CGModule, chirTy: Type, extraInfo!: TypeExtraInfo = TypeExtraInfo()): CGType {
+    public static func GetOrCreate(cgModule: CGModule, chirTy: Type): CGType {
+        return cgModule.GetCGContext().GetOrCreateDefaultCGType(cgModule, chirTy)
+    }
+
+    public static func GetOrCreate(cgModule: CGModule, chirTy: Type, extraInfo!: TypeExtraInfo): CGType {
         return cgModule.GetCGContext().GetOrCreateCGType(cgModule, chirTy, extraInfo)
     }
 

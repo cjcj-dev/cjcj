@@ -19,8 +19,17 @@ public interface Iterator {
     static func Iterate(block: Block): ArrayList<Expression>
 }
 
+private let EMPTY_BLOCK_GROUPS: ArrayList<BlockGroup> = ArrayList<BlockGroup>(0)
+private let SIMPLE_ITERATOR: SimpleIterator = SimpleIterator()
+private let NOOP_EXPR_POST: VisitExprActionFunc = { _: Expression => VisitResult.CONTINUE }
+private let NOOP_BLOCK_POST: VisitBlockActionFunc = { _: Block => VisitResult.CONTINUE }
+private let NOOP_BLOCKGROUP_POST: VisitBlockGroupActionFunc = { _: BlockGroup => VisitResult.CONTINUE }
+
 public class SimpleIterator <: Iterator {
     public static func Iterate(expr: Expression): ArrayList<BlockGroup> {
+        if (expr.GetNumOfBlockGroups() == 0) {
+            return EMPTY_BLOCK_GROUPS
+        }
         return expr.GetBlockGroups()
     }
 
@@ -151,32 +160,29 @@ public class Visitor {
 
     public static func Visit<I>(iterator: I, root: Expression,
         pre: VisitExprActionFunc): Unit where I <: Iterator {
-        let post = { _: Expression => VisitResult.CONTINUE }
-        let _ = Walk(iterator, root, pre, post)
+        let _ = Walk(iterator, root, pre, NOOP_EXPR_POST)
     }
 
     public static func Visit(root: Expression, pre: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Expression,
         pre: VisitBlockActionFunc): Unit where I <: Iterator {
-        let post = { _: Block => VisitResult.CONTINUE }
-        let _ = Walk(iterator, root, pre, post)
+        let _ = Walk(iterator, root, pre, NOOP_BLOCK_POST)
     }
 
     public static func Visit(root: Expression, pre: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Expression,
         pre: VisitBlockGroupActionFunc): Unit where I <: Iterator {
-        let post = { _: BlockGroup => VisitResult.CONTINUE }
-        let _ = Walk(iterator, root, pre, post)
+        let _ = Walk(iterator, root, pre, NOOP_BLOCKGROUP_POST)
     }
 
     public static func Visit<T>(root: Expression, pre: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I, T>(iterator: I, root: Expression,
@@ -187,8 +193,7 @@ public class Visitor {
             }
             return VisitResult.CONTINUE
         }
-        let post = { _: Expression => VisitResult.CONTINUE }
-        let _ = Walk(iterator, root, wrapperPre, post)
+        let _ = Walk(iterator, root, wrapperPre, NOOP_EXPR_POST)
     }
 
     public static func Visit<T>(root: Expression, pre: (T) -> VisitResult,

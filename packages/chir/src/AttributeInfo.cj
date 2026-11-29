@@ -32,6 +32,10 @@ struct AttributeInfoBits {
         return lo
     }
 
+    func GetHiAttrs(): UInt64 {
+        return hi
+    }
+
     mut func Append(other: AttributeInfoBits): Unit {
         lo = lo | other.lo
         hi = hi | other.hi

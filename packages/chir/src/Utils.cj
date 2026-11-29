@@ -1196,11 +1196,12 @@ public func TopologicalSort(entryBlock: Block): ArrayList<Block> {
 
         var shouldContinue = true
         while (shouldContinue && !visitStack.isEmpty()) {
-            result.add(visitStack[visitStack.size - 1].block, at: 0)
+            result.add(visitStack[visitStack.size - 1].block)
             visitStack.remove(at: visitStack.size - 1)
             shouldContinue = !visitStack.isEmpty() && visitStack[visitStack.size - 1].successors.isEmpty()
         }
     }
+    result.reverse()
     return result
 }
 
