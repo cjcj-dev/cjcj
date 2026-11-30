@@ -1185,6 +1185,13 @@ public class TypeManager {
         return ReadAllSuperTys(ty, typeMapping: typeMapping, withExtended: withExtended).Clone()
     }
 
+    // Read-only view of the (possibly cached) super type set: no Clone(). Cached sets are never
+    // mutated after insertion, so callers that only read or iterate the result may use this
+    // instead of GetAllSuperTys. Callers must not mutate the returned set.
+    public func BorrowAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
+        return ReadAllSuperTys(ty, typeMapping: typeMapping, withExtended: withExtended)
+    }
+
     // Internal callers borrow the cached set and must not change it.
     private func ReadAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
         if (!Ty.IsTyCorrect(ty)) {

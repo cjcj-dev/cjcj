@@ -403,7 +403,7 @@ public func CheckExtendOrphanRule(
     let otherPackageExtendInterfaceTy = TySet()
     if (let Some(target) <- extendedTypeTarget) {
         if (let Some(targetTy) <- target.GetTy()) {
-            otherPackageExtendInterfaceTy.AddAll(tm.GetAllSuperTys(targetTy, withExtended: false))
+            otherPackageExtendInterfaceTy.AddAll(tm.BorrowAllSuperTys(targetTy, withExtended: false))
         }
     }
     let extends = if (let Some(target) <- extendedTypeTarget) {
@@ -589,7 +589,7 @@ private func TypeCheckExtendCheckSpecializationExtendDupInstantiation(
         for (inheritedType in beComparedDecl.inheritedTypes) {
             if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                 if (checkParent) {
-                    allSuperTys.AddAll(tm.GetAllSuperTys(inheritedTy))
+                    allSuperTys.AddAll(tm.BorrowAllSuperTys(inheritedTy))
                 } else {
                     allSuperTys.Add(inheritedTy)
                 }
@@ -1192,7 +1192,7 @@ extend TypeCheckerImpl {
             if (let Some(extendedDecl) <- (extendedDeclValue as InheritableDecl)) {
                 for (inheritedType in extendedDecl.inheritedTypes) {
                     if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                        for (superTy in typeManager.GetAllSuperTys(inheritedTy).values) {
+                        for (superTy in typeManager.BorrowAllSuperTys(inheritedTy).values) {
                             if (superTy.IsInterface()) {
                                 inheritInterfaces.add(superTy)
                             }
@@ -1273,7 +1273,7 @@ extend TypeCheckerImpl {
             for (inheritedType in beComparedDecl.inheritedTypes) {
                 if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                     if (checkParent) {
-                        for (superTy in typeManager.GetAllSuperTys(inheritedTy).values) {
+                        for (superTy in typeManager.BorrowAllSuperTys(inheritedTy).values) {
                             allSuperTys.add(superTy)
                         }
                     } else {

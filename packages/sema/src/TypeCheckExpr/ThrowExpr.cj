@@ -40,7 +40,7 @@ private func isCoreThrowableTy(typeManager: TypeManager, ty: Ty): Bool {
             }
         }
     }
-    for (superTy in typeManager.GetAllSuperTys(ty).values) {
+    for (superTy in typeManager.BorrowAllSuperTys(ty).values) {
         if (isCoreNamedTy(superTy, CLASS_EXCEPTION_NAME) || isCoreNamedTy(superTy, CLASS_ERROR_NAME)) {
             return true
         }
