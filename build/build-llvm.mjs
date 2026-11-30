@@ -2,8 +2,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {repo,loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,checkDarwinX64,nativeBuildEnvironment,pathEnvironment,resolveHostPython,run,runCapture,downloadFile,extractArchive,ensureDir,copySource,copyTree,jobs} from './common.mjs';
+import {DEFAULT_VENDOR_DIR as mimallocDir} from '../runtime_shim/verify_mimalloc_vendor.mjs';
 
 const a=parseCliArgs(),p=sdkPlatform(a.platform),win=p.os==='win32',mac=p.os==='darwin';
+// cjcj-llvm links the vendored mimalloc privately into opt/llc/lld on Unix; libLLVM and MinGW stay untouched.
+const useMimalloc=!win&&process.env.CJCJ_DISABLE_MIMALLOC!=='1',mimallocStatic=path.join(mimallocDir,'src','static.c');
+if(useMimalloc&&mimallocDir.includes(';'))throw Error('mimalloc source path must not contain ";": '+mimallocDir);
+// The CMake configure call rewrites '\' to '/' for Windows paths, which would silently change a Unix path.
+if(useMimalloc&&mimallocDir.includes('\\'))throw Error('mimalloc source path must not contain "\\" on Unix: '+mimallocDir);
+if(useMimalloc&&!fs.existsSync(mimallocStatic))throw Error('missing vendored mimalloc source: '+mimallocStatic);
 const sources=path.resolve(a.sources),out=path.resolve(a.out),work=path.resolve(a.work||out+'.build');
 const compiler=sources+'/compiler',llvm=sources+'/llvm',runtime=sources+'/runtime',build=work+'/compiler';
 const native=out+'/third_party/llvm',llvmBuild=build+'/third_party/cjnative-prefix/src/cjnative-build';
@@ -59,7 +66,9 @@ if(intelMac){
   fs.writeFileSync(wrapper,'set(CMAKE_OSX_ARCHITECTURES "x86_64" CACHE STRING "" FORCE)\ninclude("'+toolchain+'")\nset(CMAKE_CROSSCOMPILING OFF)\n');
   toolchain=wrapper;
 }
-const child=[...targetArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DCJ_LLVM_COMMIT='+sha,'-DCANGJIE_RUNTIME_SOURCE_DIR='+runtime,...(win?['-DCOMPILER_RT_INCLUDE_TESTS=OFF','-DLLVM_SPLIT_LLVM_DYLIB=ON']:[])];
+const child=[...targetArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DCJ_LLVM_COMMIT='+sha,'-DCANGJIE_RUNTIME_SOURCE_DIR='+runtime,...(win?['-DCOMPILER_RT_INCLUDE_TESTS=OFF','-DLLVM_SPLIT_LLVM_DYLIB=ON']:[]),
+  // An empty value clears a CJ_MIMALLOC_SOURCE_DIR cached by an earlier enabled build in the same --work.
+  ...(win?[]:['-DCJ_MIMALLOC_SOURCE_DIR='+(useMimalloc?mimallocDir:'')])];
 const lldb=[...targetArgs,...ar,...pyArgs,...launch,'-DLLVM_PARALLEL_LINK_JOBS=1','-DLLDB_PYTHON_EXT_SUFFIX='+conf,'-DClang_DIR='+llvmBuild+'/lib/cmake/clang',
   '-DLLVM_TABLEGEN='+llvmBuild+'/bin/llvm-tblgen'+p.exe,'-DLIBXML2_INCLUDE_DIR='+build+'/third_party/xml2/include/libxml2','-DLIBXML2_LIBRARY='+build+'/third_party/xml2/lib/libxml2'+(win?'.dll.a':p.shared)];
 const args=['-G','Ninja','-S',compiler,'-B',build,'-DCMAKE_BUILD_TYPE=Release','-DCMAKE_TOOLCHAIN_FILE='+toolchain,
@@ -117,8 +126,28 @@ run(launcher||cxx,[...(launcher?[cxx]:[]),...(intelMac?['-arch','x86_64']:[]),'-
   ...[llvm+'/llvm/include',llvmBuild+'/include',sources+'/flatbuffers/include',headers].map(dir=>'-I'+dir),'-c',repo+'/runtime_shim/cjselfhost_llvmshim.cpp','-o',object],{env:clean});
 const tool=name=>llvmBuild+'/bin/'+name+p.exe,library=native+'/'+p.llvmDirectory+'/'+p.llvmLibrary;
 if(intelMac)for(const file of [out+'/third_party/flatbuffers/bin/flatc',library,native+'/lib/liblldb.dylib',native+'/bin/llc',native+'/lib/libxml2.dylib',object])checkDarwinX64(file);
-const symbols=runCapture(tool(win?'llvm-readobj':'llvm-nm'),win?['--coff-exports',library]:[...(!mac?['--dynamic']:[]),'--defined-only','--extern-only',library]);
-if(!symbols.includes('LLVMInitializeX86TargetInfo'))throw Error('missing libLLVM X86 target export');
+// Mach-O nlist prints N_EXT|N_PEXT private externals with an uppercase type as well, so read the dyld export
+// trie instead: --defined-only drops bound imports (U) and --format=just-symbols prints one bare name per line,
+// public re-exports included, without the "(indirect for ...)" tail. Mach-O names are matched as whole lines.
+const symbols=runCapture(tool(win?'llvm-readobj':'llvm-nm'),win?['--coff-exports',library]:mac?['--dyldinfo-only','--defined-only','--format=just-symbols',library]:['--dynamic','--defined-only','--extern-only',library]);
+const dyldExports=mac?new Set(symbols.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)):null;
+if(mac?!dyldExports.has('_LLVMInitializeX86TargetInfo'):!symbols.includes('LLVMInitializeX86TargetInfo'))throw Error('missing libLLVM X86 target export');
+// llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
+// C names with '_'. Any defined (non-U) entry with exactly that name matches.
+const hasMimalloc=text=>text.split(/\r?\n/).some(line=>{
+  const field=line.trim().split(/\s+/);if(field.length<2||field.at(-2)==='U')return false;
+  const name=field.at(-1);
+  return mac?name==='_mi_malloc':name.replace(/@.*$/,'')==='mi_malloc';
+});
+if(mac?dyldExports.has('_mi_malloc'):!win&&hasMimalloc(symbols))throw Error('libLLVM must not export mimalloc symbol mi_malloc: '+library);
+if(useMimalloc){
+  const tools=['opt','llc','lld'].map(name=>native+'/bin/'+name+p.exe);for(const file of tools)fs.accessSync(file);
+  // Only an LLVM checkout with CJMimalloc.cmake consumes CJ_MIMALLOC_SOURCE_DIR. mimalloc is linked
+  // privately into the executables, so read the static symbol table, not .dynsym or the export trie.
+  // Mach-O linkers keep it as a private external or localize it (type t), so skip --extern-only there.
+  if(fs.existsSync(llvm+'/llvm/cmake/modules/CJMimalloc.cmake'))for(const file of tools)
+    if(!hasMimalloc(runCapture(tool('llvm-nm'),mac?['--defined-only',file]:['--defined-only','--extern-only',file])))throw Error('mimalloc is not linked into '+file);
+}
 const exports=runCapture(tool('llvm-nm'),['--defined-only','--extern-only',object]);
 const defined=new Set(exports.trim().split(/\r?\n/).map(line=>line.trim().split(/\s+/).at(-1).replace(/^_/,'')));
 const declarations=fs.readFileSync(repo+'/runtime_shim/cjselfhost_llvmshim.cpp','utf8').matchAll(/^extern "C" [^\n(]*?\b(LLVMSelfhost\w+|CJOF\w+|LLVMGlobalObjectAddStringAttribute)\s*\(/gm);

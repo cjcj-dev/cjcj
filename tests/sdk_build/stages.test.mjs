@@ -652,6 +652,158 @@ cp.spawnSync=(cmd,args,opts)=>{
   return {child,calls:fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse)};
 }
 
+// Drive build-llvm.mjs to its first failing subprocess and return the recorded calls.
+// The loader also hides host /usr/lib/<arch>-linux-gnu so Linux runs do not depend on the host.
+function llvmStage(t,platform,extra={},respond="if(cmd==='lipo')return {status:0,stdout:'arm64 x86_64'}; if(cmd.endsWith('/llvm-nm'))return {status:42};",{hideStatic=false,cjMimalloc=false,vendor=null}={}){
+  const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out',llvm=out+'/third_party/llvm';
+  put(src+'/bounds/header');put(src+'/flatbuffers/header');
+  for(const name of ['llvm-ar','llvm-ranlib','llvm-nm','wasm-ld','opt','llc','lld'])put(llvm+'/bin/'+name);
+  for(const rel of ['lldb/__init__.py','six.py'])put(llvm+'/lib/python3.11/site-packages/'+rel);
+  put(work+'/compiler/third_party/cjnative-prefix/src/cjnative-build/CMakeCache.txt');
+  if(cjMimalloc)put(src+'/llvm/llvm/cmake/modules/CJMimalloc.cmake');
+  // `vendor` replaces DEFAULT_VENDOR_DIR with <fixture>/<vendor>/mimalloc (src/static.c present).
+  const vendorDir=vendor===null?null:dir+'/'+vendor+'/mimalloc';
+  if(vendorDir){put(vendorDir+'/src/static.c');put(dir+'/fixture-vendor.mjs',`export const DEFAULT_VENDOR_DIR=${JSON.stringify(vendorDir)};`);}
+  // Seed the call log so a run that fails before its first subprocess still parses.
+  put(dir+'/calls',JSON.stringify({cmd:'<seed>',args:[]})+'\n');
+  const loader=dir+'/archives.mjs',common=pathToFileURL(path.join(repo,'build/common.mjs')).href;
+  put(dir+'/fixture-common.mjs',`export * from ${JSON.stringify(common)}; export const downloadFile=async()=>{};`);
+  put(loader,`import {registerHooks} from 'node:module';
+import fs from 'node:fs';
+const readdir=fs.readdirSync,exists=fs.existsSync;
+fs.readdirSync=(dir,...rest)=>/^\\/usr\\/lib\\/[^/]+-linux-gnu$/.test(String(dir))?[]:readdir(dir,...rest);
+${hideStatic?"fs.existsSync=file=>String(file).endsWith('/mimalloc/src/static.c')?false:exists(file);":''}
+registerHooks({resolve(specifier,ctx,next){
+  const fixtures={'./common.mjs':'./fixture-common.mjs',${vendorDir?"'../runtime_shim/verify_mimalloc_vendor.mjs':'./fixture-vendor.mjs'":''}};
+  return next(fixtures[specifier] && ctx.parentURL?.endsWith('/build/build-llvm.mjs')
+    ? new URL(fixtures[specifier],import.meta.url).href : specifier,ctx);
+}});`);
+  const result=darwinStage(dir,'build-llvm',['--platform',platform,'--sources',src,'--work',work,'--out',out],respond,
+    {CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw',...extra},['--import',loader]);
+  result.calls=result.calls.filter(c=>c.cmd!=='<seed>');
+  const configure=result.calls.find(c=>c.cmd==='cmake');
+  const childArgs=configure?configure.args.find(a=>a.startsWith('-DCANGJIE_LLVM_BUILD_ARGS=')).slice(26).split(';'):null;
+  return {...result,childArgs,vendorDir};
+}
+// llvm-nm mock: libLLVM gets `library` normally and the full --dyldinfo-only listing `dyld` under --dyldinfo-only,
+// where --defined-only drops U lines and --format=just-symbols keeps only the name (no "(indirect for ...)" tail); bin/<tool> gets
+// tools[tool] ('' if absent) minus local (lowercase) entries under --extern-only; the shim object gets ''.
+const nmRespond=(library,tools={},dyld=library)=>`if(cmd.endsWith('/llvm-nm')){const file=args.at(-1),data=${JSON.stringify({library,tools,dyld})};
+  const dyldinfo=text=>text.split('\\n').filter(Boolean).map(l=>/^\\s*(?:[0-9a-f]+\\s+)?(\\S) (.*?)(?: \\(indirect for [^)]*\\))?$/.exec(l))
+    .filter(m=>m&&!(args.includes('--defined-only')&&m[1]==='U')).map(m=>args.includes('--format=just-symbols')?m[2]:m[0]).join('\\n')+'\\n';
+  const scope=text=>args.includes('--extern-only')?text.split('\\n').filter(l=>!/^[a-z]$/.test(l.trim().split(/\\s+/).at(-2)??'')).join('\\n'):text;
+  for(const name of ['opt','llc','lld'])if(file.endsWith('/bin/'+name))return {status:0,stdout:scope(data.tools[name]??'')};
+  return {status:0,stdout:file.endsWith('.o')?'':args.includes('--dyldinfo-only')?dyldinfo(data.dyld):data.library};}`;
+const nmArgs=(calls,pattern)=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&pattern.test(c.args.at(-1))).map(c=>c.args.slice(0,-1));
+const mimallocFlag='-DCJ_MIMALLOC_SOURCE_DIR=';
+const vendoredMimalloc=path.join(repo,'runtime_shim','third_party','mimalloc');
+for(const platform of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
+  test('build-llvm passes vendored mimalloc to cjcj-llvm on Unix: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''});
+    assert.ok(childArgs,'cmake configure was not reached');
+    assert.deepEqual(childArgs.filter(a=>a.startsWith(mimallocFlag)),[mimallocFlag+vendoredMimalloc]);
+  });
+  test('build-llvm clears cached mimalloc with CJCJ_DISABLE_MIMALLOC=1: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:'1'},undefined,{hideStatic:true});
+    assert.ok(childArgs,'cmake configure was not reached without src/static.c');
+    assert.deepEqual(childArgs.filter(a=>a.startsWith(mimallocFlag)),[mimallocFlag]);
+  });
+  test('build-llvm requires vendored src/static.c when mimalloc is enabled: '+platform,{skip:process.platform==='win32'},t=>{
+    const {child,childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},undefined,{hideStatic:true});
+    assert.equal(child.status,1);assert.equal(childArgs,null);
+    assert.match(child.stderr,/missing vendored mimalloc source: .*src\/static\.c/);
+  });
+}
+for(const disable of ['','1']){
+  test('build-llvm never passes mimalloc to Windows/MinGW cjcj-llvm: disable='+JSON.stringify(disable),{skip:process.platform==='win32'},t=>{
+    const {childArgs}=llvmStage(t,'windows-x64',{CJCJ_DISABLE_MIMALLOC:disable},undefined,{hideStatic:true});
+    assert.ok(childArgs,'cmake configure was not reached');
+    assert.ok(!childArgs.some(a=>a.startsWith('-DCJ_MIMALLOC')),childArgs.join(' '));
+  });
+}
+for(const platform of ['linux-x64','darwin-arm64']){
+  for(const [label,vendor,error] of [['a backslash','in\\name',/mimalloc source path must not contain "\\" on Unix: \S*\/in\\name\/mimalloc/],
+    ['a semicolon','in;name',/mimalloc source path must not contain ";": \S*\/in;name\/mimalloc/]]){
+    test(`build-llvm rejects ${label} in the Unix mimalloc path: ${platform}`,{skip:process.platform==='win32'},t=>{
+      const {child,childArgs}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},undefined,{vendor});
+      assert.equal(child.status,1);assert.equal(childArgs,null);assert.match(child.stderr,error);
+    });
+  }
+  test('build-llvm keeps a space in the Unix mimalloc path: '+platform,{skip:process.platform==='win32'},t=>{
+    const {childArgs,vendorDir}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},undefined,{vendor:'with space'});
+    assert.ok(childArgs,'cmake configure was not reached');
+    assert.deepEqual(childArgs.filter(a=>a.startsWith(mimallocFlag)),[mimallocFlag+vendorDir]);
+  });
+}
+// Verbatim llvm-nm-15 output for ld64.lld-20 arm64 images built from C (/tmp/w2bl_r3_macho). `pext` marks the
+// localized _mi_malloc N_SECT|N_PEXT|N_EXT, the private-external form: nlist prints it as T, the export trie omits it.
+const machoX86='00000000000002a8 T _LLVMInitializeX86TargetInfo\n';
+const machoTrieWithoutMimalloc='00000000000002a0 t <redacted function 0>\n'+machoX86;
+const leakCases={
+  'linux-x64':[['mi_malloc',true],['mi_malloc@VER',true],['mi_malloc@@LLVM_15',true],
+    ['_mi_malloc',false],['mi_malloc_helper',false],['my_mi_malloc',false]].map(([name,leaked])=>
+    ({label:name,library:'0000 T LLVMInitializeX86TargetInfo\n0000 T '+name+'\n',leaked})),
+  'darwin-arm64':[
+    {label:'public _mi_malloc',leaked:true,
+      library:machoX86+'0000000000000298 T _mi_malloc\n00000000000002a0 T _mi_malloc_helper\n',
+      dyld:machoX86+'0000000000000298 T _mi_malloc\n00000000000002a0 T _mi_malloc_helper\n'},
+    {label:'private external _mi_malloc',leaked:false,library:machoX86+'00000000000002a0 T _mi_malloc\n',dyld:machoTrieWithoutMimalloc},
+    {label:'localized _mi_malloc',leaked:false,library:machoX86,dyld:machoTrieWithoutMimalloc},
+    {label:'near names',leaked:false,library:machoX86+'0000 T _mi_malloc_helper\n0000 T _my_mi_malloc\n0000 T mi_malloc\n',
+      dyld:machoX86+'0000 T _mi_malloc_helper\n0000 T _my_mi_malloc\n0000 T mi_malloc\n'},
+    // Re-export and import lines are verbatim llvm-nm-15 --dyldinfo-only output for a yaml2obj Mach-O whose trie
+    // re-exports _mi_malloc and which binds _LLVMInitializeX86TargetInfo (/tmp/w2bl_r4_macho/control.txt).
+    // The first row combines them with the defined X86 export so the mimalloc check is reached.
+    {label:'public re-export _mi_malloc',leaked:true,library:machoX86,
+      dyld:machoX86+'                 I _mi_malloc (indirect for _mi_malloc)\n                 U _mi_malloc\n                 U dyld_stub_binder\n'},
+    {label:'re-export dylib with undefined X86',missingX86:true,library:machoX86,
+      dyld:'0000000000000518 t <redacted function 0>\n                 U _LLVMInitializeX86TargetInfo\n                 I _mi_malloc (indirect for _mi_malloc)\n                 U _mi_malloc\n                 U dyld_stub_binder\n'},
+    {label:'undefined-only X86',missingX86:true,library:machoX86,
+      dyld:'0000000000000518 t <redacted function 0>\n                 U _LLVMInitializeX86TargetInfo\n                 U dyld_stub_binder\n'},
+    {label:'near X86 name',missingX86:true,library:machoX86,dyld:'0000 T _LLVMInitializeX86TargetInfo2\n0000 T __LLVMInitializeX86TargetInfo\n'}]
+};
+for(const [platform,cases] of Object.entries(leakCases))for(const {label,library,dyld,leaked=false,missingX86=false} of cases){
+  test(`build-llvm libLLVM mimalloc export guard: ${platform} ${label} leaked=${leaked}`,{skip:process.platform==='win32'},t=>{
+    const {child,calls}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},nmRespond(library,{},dyld));
+    assert.equal(child.status,1);
+    if(missingX86)assert.match(child.stderr,/missing libLLVM X86 target export/);
+    else if(leaked)assert.match(child.stderr,/libLLVM must not export mimalloc symbol mi_malloc/);
+    else{assert.doesNotMatch(child.stderr,/must not export mimalloc|mimalloc is not linked|missing libLLVM X86/);assert.match(child.stderr,/missing shim export/);}
+    assert.deepEqual(nmArgs(calls,/\/libLLVM[^/]*$/),[platform.startsWith('darwin')?['--dyldinfo-only','--defined-only','--format=just-symbols']:['--dynamic','--defined-only','--extern-only']]);
+  });
+}
+// Verbatim llvm-nm-15 --defined-only output for ld64.lld-20 arm64 executables linking a hidden mi_malloc.
+const machoTool={localized:'0000000100000000 T __mh_execute_header\n00000001000002f8 T _main\n00000001000002f0 t _mi_malloc\n',
+  'private external':'0000000100000000 T __mh_execute_header\n00000001000002f8 T _main\n00000001000002f0 T _mi_malloc\n'};
+for(const [platform,linkedForms,unlinked] of [['linux-x64',{global:'0000 T mi_malloc'},'0000 T main\n0000 T mi_malloc_helper'],
+  ['darwin-arm64',machoTool,'0000000100000000 T __mh_execute_header\n00000001000002f8 T _main\n00000001000002f0 t _mi_malloc_helper\n']]){
+  const library=(platform.startsWith('darwin')?machoX86:'0000 T LLVMInitializeX86TargetInfo\n');
+  const scanArgs=platform.startsWith('darwin')?['--defined-only']:['--defined-only','--extern-only'];
+  const toolScans=calls=>calls.filter(c=>c.cmd.endsWith('/llvm-nm')&&/\/bin\/(opt|llc|lld)$/.test(c.args.at(-1))).map(c=>c.args.at(-1).split('/').at(-1));
+  for(const [form,symbol] of Object.entries(linkedForms)){
+    test(`build-llvm verifies opt/llc/lld link mimalloc with CJMimalloc.cmake: ${platform} ${form}`,{skip:process.platform==='win32'},t=>{
+      const {child,calls}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},nmRespond(library,{opt:symbol,llc:symbol,lld:symbol}),{cjMimalloc:true});
+      assert.deepEqual(toolScans(calls),['opt','llc','lld']);
+      assert.deepEqual(nmArgs(calls,/\/bin\/(opt|llc|lld)$/),[scanArgs,scanArgs,scanArgs]);
+      assert.doesNotMatch(child.stderr,/mimalloc is not linked/);assert.match(child.stderr,/missing shim export/);
+    });
+  }
+  const linked=Object.fromEntries(['opt','llc','lld'].map(n=>[n,Object.values(linkedForms)[0]]));
+  for(const missing of ['opt','llc','lld']){
+    test(`build-llvm rejects ${missing} without mimalloc under CJMimalloc.cmake: ${platform}`,{skip:process.platform==='win32'},t=>{
+      const {child}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:''},nmRespond(library,{...linked,[missing]:unlinked}),{cjMimalloc:true});
+      assert.equal(child.status,1);
+      assert.match(child.stderr,new RegExp('mimalloc is not linked into \\S*/bin/'+missing+'\\b'));
+    });
+  }
+  for(const [label,disable,cjMimalloc] of [['without CJMimalloc.cmake','',false],['with CJCJ_DISABLE_MIMALLOC=1','1',true]]){
+    test(`build-llvm skips opt/llc/lld mimalloc scan ${label}: ${platform}`,{skip:process.platform==='win32'},t=>{
+      const {child,calls}=llvmStage(t,platform,{CJCJ_DISABLE_MIMALLOC:disable},nmRespond(library),{cjMimalloc});
+      assert.deepEqual(toolScans(calls),[]);assert.match(child.stderr,/missing shim export/);
+    });
+  }
+}
+
 for(const platform of ['darwin-arm64','darwin-x64']){
   test('Apple Silicon LLVM stages: '+platform,{skip:process.platform==='win32'},t=>{
     const dir=fixture(t),src=dir+'/sources',work=dir+'/work',out=dir+'/out';
