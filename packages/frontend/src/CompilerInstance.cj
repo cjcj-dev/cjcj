@@ -1422,7 +1422,14 @@ public class CompilerInstance {
             let pkgName = decls[idx][0]
             let decl = decls[idx][1]
             let pre = { node: Node =>
-                let filteredPrefix = getMangleFilteredPrefix(prefix)
+                // Only the Decl (Mangle) and LambdaExpr (MangleLambda) branches below read the filtered
+                // prefix, so skip the O(depth) filter + ArrayList allocation for every other visited node.
+                // `prefix` is a placeholder in that case and is never read.
+                let filteredPrefix = if (MangleNeedsFilteredPrefix(node)) {
+                    getMangleFilteredPrefix(prefix)
+                } else {
+                    prefix
+                }
                 let action = if (let Some(curDecl) <- (node as Decl)) {
                     curDecl.fullPackageName = pkgName
                     if (curDecl.astKind == ASTKind.MAIN_DECL) {
@@ -1626,4 +1633,11 @@ private func DumpAST(srcPkgs: ArrayList<Package>, outputOfProduct: String, prefi
     if (WriteFileContent(dumpPath, rendered)) {
         astDumpFileNum++
     }
+}
+
+// DoNewMangling consumes the filtered walk prefix only for Decl nodes (BaseMangler.Mangle) and LambdaExpr
+// nodes (BaseMangler.MangleLambda); every other node kind (exprs, patterns, types, annotations, ...) never
+// reads it, so the prefix is filtered lazily for those two kinds only.
+func MangleNeedsFilteredPrefix(node: Node): Bool {
+    return (node is Decl) || (node is LambdaExpr)
 }
