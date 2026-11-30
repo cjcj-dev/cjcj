@@ -403,7 +403,7 @@ public func CheckExtendOrphanRule(
     let otherPackageExtendInterfaceTy = TySet()
     if (let Some(target) <- extendedTypeTarget) {
         if (let Some(targetTy) <- target.GetTy()) {
-            otherPackageExtendInterfaceTy.AddAll(tm.BorrowAllSuperTys(targetTy, withExtended: false))
+            tm.CopyAllSuperTysTo(targetTy, otherPackageExtendInterfaceTy, withExtended: false)
         }
     }
     let extends = if (let Some(target) <- extendedTypeTarget) {
@@ -589,7 +589,7 @@ private func TypeCheckExtendCheckSpecializationExtendDupInstantiation(
         for (inheritedType in beComparedDecl.inheritedTypes) {
             if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                 if (checkParent) {
-                    allSuperTys.AddAll(tm.BorrowAllSuperTys(inheritedTy))
+                    tm.CopyAllSuperTysTo(inheritedTy, allSuperTys)
                 } else {
                     allSuperTys.Add(inheritedTy)
                 }
@@ -1192,11 +1192,11 @@ extend TypeCheckerImpl {
             if (let Some(extendedDecl) <- (extendedDeclValue as InheritableDecl)) {
                 for (inheritedType in extendedDecl.inheritedTypes) {
                     if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                        for (superTy in typeManager.BorrowAllSuperTys(inheritedTy).values) {
+                        typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty =>
                             if (superTy.IsInterface()) {
                                 inheritInterfaces.add(superTy)
                             }
-                        }
+                        })
                     }
                 }
             }
@@ -1273,9 +1273,7 @@ extend TypeCheckerImpl {
             for (inheritedType in beComparedDecl.inheritedTypes) {
                 if (let Some(inheritedTy) <- inheritedType.GetTy()) {
                     if (checkParent) {
-                        for (superTy in typeManager.BorrowAllSuperTys(inheritedTy).values) {
-                            allSuperTys.add(superTy)
-                        }
+                        typeManager.ForEachSuperTy(inheritedTy, {superTy: Ty => allSuperTys.add(superTy); ()})
                     } else {
                         allSuperTys.add(inheritedTy)
                     }

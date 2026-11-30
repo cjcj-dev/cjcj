@@ -53,4 +53,24 @@ class SuperTypeQueryTest {
         tm.AddDeclExtendsEntry(entry)
         CheckQueryCopy({ => tm.GetAllExtendInterfaceTy(ty) }, iface)
     }
+
+    // Clearing the set returned by GetAllSuperTys must not reach the cached set that the read-only
+    // queries use.
+    @TestCase
+    func clearingReturnedCopyLeavesCacheIntact(): Unit {
+        let tm = TypeManager()
+        let ty = tm.GetStructTy(StructDecl(), [])
+        @Assert(tm.GetAllSuperTys(ty).Contains(ty))
+        tm.GetAllSuperTys(ty).Clear()
+        @Expect(tm.GetAllSuperTys(ty).Contains(ty))
+        @Expect(tm.AnySuperTy(ty, { t: Ty => refEq(t, ty) }))
+        let seen = TySet()
+        tm.ForEachSuperTy(ty, { t: Ty => seen.Add(t); () })
+        @Expect(seen.Contains(ty))
+        let dst = TySet()
+        tm.CopyAllSuperTysTo(ty, dst)
+        @Expect(dst.Contains(ty))
+        dst.Clear()
+        @Expect(tm.GetAllSuperTys(ty).Contains(ty))
+    }
 }
