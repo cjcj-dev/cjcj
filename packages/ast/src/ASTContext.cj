@@ -108,10 +108,19 @@ public class InvertedIndex {
         }
         removeLevel(scopeLevelIndexes, symbol.scopeLevel, symbol)
         removeString(astKindIndexes, ASTKindName(symbol.astKind), symbol)
-        nameTrie.Delete(symbol.name, symbol)
+        // Trie.Delete returns before touching any node when root.next is empty (Searcher.cj Trie.Delete),
+        // and the tries stay empty when symbols are indexed with withTrie=false (buildTrie=false in normal
+        // compiles). Skip the call there so Delete does not build two PosToStr keys per deleted symbol.
+        if (!nameTrie.root.next.isEmpty()) {
+            nameTrie.Delete(symbol.name, symbol)
+        }
         if (let Some(node) <- symbol.node) {
-            posBeginTrie.Delete(PosSearchApi.PosToStr(node.begin), symbol)
-            posEndTrie.Delete(PosSearchApi.PosToStr(node.end), symbol)
+            if (!posBeginTrie.root.next.isEmpty()) {
+                posBeginTrie.Delete(PosSearchApi.PosToStr(node.begin), symbol)
+            }
+            if (!posEndTrie.root.next.isEmpty()) {
+                posEndTrie.Delete(PosSearchApi.PosToStr(node.end), symbol)
+            }
         }
         deletedSymbols.add(Ptr<Symbol>(symbol))
     }
