@@ -360,20 +360,7 @@ public class ClosureConversion {
     }
 
     private func CollectNestedFunctionsInBlockGroup(group: BlockGroup, nestedFuncs: ArrayList<Lambda>): Unit {
-        for (block in group.GetBlocks()) {
-            for (expr in block.GetExpressions()) {
-                if (let Some(lambdaExpr) <- (expr as Lambda)) {
-                    if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
-                        CollectNestedFunctionsInBlockGroup(lambdaBody, nestedFuncs)
-                    }
-                    nestedFuncs.add(lambdaExpr)
-                } else {
-                    for (subGroup in expr.GetBlockGroups()) {
-                        CollectNestedFunctionsInBlockGroup(subGroup, nestedFuncs)
-                    }
-                }
-            }
-        }
+        CollectNestedLambdasNoCopy(group, nestedFuncs)
     }
 
     private func CreateVTableForAutoEnvDef(): Unit {
@@ -3016,5 +3003,29 @@ public class ClosureConversion {
 
     private func GenericTypeKey(ty: GenericType): String {
         return ty.GetIdentifier() + "#" + ty.GetSrcCodeIdentifier()
+    }
+}
+
+// Read-only walk used by ClosureConversion.CollectNestedFunctions (runs twice per
+// package, over every global function body).  Lambda bodies are visited before the
+// lambda itself is recorded, exactly like the previous implementation.  It iterates
+// the live block / expression / sub-group lists instead of the defensive snapshot
+// copies returned by GetBlocks() / GetExpressions() / GetBlockGroups(); the walk
+// never mutates the IR, so the visit order and the collected list are identical
+// while the per-block ArrayList clones disappear.
+func CollectNestedLambdasNoCopy(group: BlockGroup, nestedFuncs: ArrayList<Lambda>): Unit {
+    for (block in group.GetBlocksRef()) {
+        for (expr in block.GetExpressionsRef()) {
+            if (let Some(lambdaExpr) <- (expr as Lambda)) {
+                if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
+                    CollectNestedLambdasNoCopy(lambdaBody, nestedFuncs)
+                }
+                nestedFuncs.add(lambdaExpr)
+            } else if (let Some(subGroups) <- expr.GetBlockGroupsRef()) {
+                for (subGroup in subGroups) {
+                    CollectNestedLambdasNoCopy(subGroup, nestedFuncs)
+                }
+            }
+        }
     }
 }
