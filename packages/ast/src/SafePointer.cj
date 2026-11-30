@@ -10,7 +10,11 @@ public struct Ptr<T> <: Comparable<Ptr<T>> & Hashable where T <: Object & Identi
 
     public init(v: T) {
         value = v
-        id = v.objectId
+        id = if (let Some(symbol) <- (v as Symbol)) {
+            symbol.GetPtrSortKey()
+        } else {
+            v.objectId
+        }
     }
 
     public operator func ==(right: Ptr<T>): Bool {

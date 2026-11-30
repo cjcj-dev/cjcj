@@ -42,6 +42,18 @@ public class Symbol <: Identifiable {
     public var astKind: ASTKind = ASTKind.NODE
     public var target: Option<Decl> = None
     public let children: ArrayList<Symbol> = ArrayList<Symbol>()
+    private var ptrSortKeyLocked = false
+    private var lockedPtrSortKey: UInt32 = 0
+
+    // All Ptr wrappers for this reference must share the first observed key.
+    internal func GetPtrSortKey(): Int64 {
+        if (!ptrSortKeyLocked) {
+            lockedPtrSortKey = UInt32(objectId)
+            ptrSortKeyLocked = true
+        }
+        return Int64(lockedPtrSortKey)
+    }
+
     public prop objectId: Int64 {
         get() { Int64(hashID.fieldID) }
     }

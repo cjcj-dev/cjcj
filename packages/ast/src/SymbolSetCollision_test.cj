@@ -176,4 +176,52 @@ class SymbolSetCollisionTest {
         values.add(Ptr<Symbol>(a))
         @Expect(d(collFromList(values)), collExpect("a,b,a|0", "a,b|0"))
     }
+
+    @TestCase
+    func indexDedupsSameRefAfterHashIdMutation(): Unit {
+        let sym = Symbol("x")
+        let index = InvertedIndex()
+        index.Index(sym, withTrie: false)
+        let bucket = index.nameIndexes.get("x").getOrThrow()
+        @Expect(bucket.size, 1)
+        sym.hashID = HashID(0u64, 1u32)
+        @Expect(sym.objectId, 1)
+        @Expect(bucket.contains(Ptr<Symbol>(sym)), true)
+        index.Index(sym, withTrie: false)
+        @Expect(index.nameIndexes.get("x").getOrThrow().size, 1)
+    }
+
+    @TestCase
+    func setOperationsMatchSameRefAfterHashIdMutation(): Unit {
+        let sym = Symbol("x")
+        let p0 = Ptr<Symbol>(sym)
+        sym.hashID = HashID(0u64, 1u32)
+        let p1 = Ptr<Symbol>(sym)
+        let left = SymbolSet()
+        let right = SymbolSet()
+        let largeLeft = SymbolSet()
+        let largeRight = SymbolSet()
+        left.add(p0)
+        right.add(p1)
+        largeLeft.add(p0)
+        largeRight.add(p1)
+        // 18 vs 1 forces the binary-search branches, with no other shared refs.
+        for (id in 2u32..19u32) {
+            let filler = Symbol("f")
+            filler.hashID = HashID(0u64, id)
+            let ptr = Ptr<Symbol>(filler)
+            largeLeft.add(ptr)
+            largeRight.add(ptr)
+        }
+        @Expect(SymbolSet.Union(left, right).size, 1)
+        @Expect(SymbolSet.Intersection(left, right).size, 1)
+        @Expect(SymbolSet.Intersection(largeLeft, right).size, 1)
+        @Expect(SymbolSet.Intersection(left, largeRight).size, 1)
+        @Expect(SymbolSet.Difference(left, right).isEmpty(), true)
+        @Expect(SymbolSet.Difference(left, largeRight).isEmpty(), true)
+        let values = ArrayList<Ptr<Symbol>>()
+        values.add(p0)
+        values.add(p1)
+        @Expect(SymbolSet.FromList(values).size, 1)
+    }
 }
