@@ -197,11 +197,14 @@ private func isQuote(value: Int64): Bool {
  */
 func lineIndexForOffset(lineOffsets: ArrayList<Int64>, offset: Int64, hint: Int64): Int64 {
     let size = lineOffsets.size
-    if (hint >= 0 && hint + 1 < size && lineOffsets[hint] <= offset) {
+    // Bounds are compared against `size - 1` / `size - 2` (cannot overflow: size >= 0)
+    // instead of computing `hint + 1` first, so any Int64 hint (e.g. Int64.Max) is safe.
+    // Inside the branch 0 <= hint <= size - 2, hence `hint + 1` and `hint + 2` are <= size.
+    if (hint >= 0 && hint < size - 1 && lineOffsets[hint] <= offset) {
         if (lineOffsets[hint + 1] > offset) {
             return hint
         }
-        if (hint + 2 >= size || lineOffsets[hint + 2] > offset) {
+        if (hint >= size - 2 || lineOffsets[hint + 2] > offset) {
             return hint + 1
         }
     }
@@ -209,6 +212,7 @@ func lineIndexForOffset(lineOffsets: ArrayList<Int64>, offset: Int64, hint: Int6
     var lo: Int64 = 1
     var hi: Int64 = size
     while (lo < hi) {
+        // 1 <= lo < hi <= size: overflow-safe midpoint (no `lo + hi` intermediate)
         let mid = lo + (hi - lo) / 2
         if (lineOffsets[mid] <= offset) {
             lo = mid + 1

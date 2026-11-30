@@ -55,6 +55,59 @@ private func checkQuery(offsets: ArrayList<Int64>, offset: Int64, hint: Int64): 
 
 @Test
 public class LexerGetPosTest {
+    // Extreme cursor values must never overflow (`hint + 1` with hint = Int64.Max) and must
+    // always agree with the linear-scan oracle, on empty, 1-, 2- ([0, 4]) and multi-element tables.
+    @TestCase
+    func extremeHintsMatchOracle(): Unit {
+        let two = ArrayList<Int64>()
+        two.add(0)
+        two.add(4)
+        @Expect(lineIndexForOffset(two, 0, Int64.Max), 0)
+        @Expect(lineIndexForOffset(two, 4, Int64.Max), 1)
+        @Expect(lineIndexForOffset(two, 3, Int64.Max - 1), 0)
+        @Expect(lineIndexForOffset(two, 5, Int64.Min), 1)
+        @Expect(lineIndexForOffset(two, 0, -1), 0)
+        @Expect(lineIndexForOffset(two, 4, 2), 1)
+        @Expect(lineIndexForOffset(two, 3, 1), 0)
+        let tables = ArrayList<ArrayList<Int64>>()
+        tables.add(ArrayList<Int64>())
+        let one = ArrayList<Int64>()
+        one.add(0)
+        tables.add(one)
+        tables.add(two)
+        let multi = ArrayList<Int64>()
+        for (v in [0, 4, 9, 10, 25, 26, 40]) {
+            multi.add(v)
+        }
+        tables.add(multi)
+        let dense = ArrayList<Int64>()
+        for (v in 0..20) {
+            dense.add(v)
+        }
+        tables.add(dense)
+        for (t in tables) {
+            let n = t.size
+            let hints: Array<Int64> = [Int64.Max, Int64.Max - 1, Int64.Max - 2, Int64.Min, Int64.Min + 1,
+                -2, -1, 0, 1, n - 2, n - 1, n, n + 1]
+            let offsets = ArrayList<Int64>()
+            offsets.add(Int64.Min)
+            offsets.add(-1)
+            offsets.add(Int64.Max - 1)
+            offsets.add(Int64.Max)
+            for (v in t) {
+                offsets.add(v - 1)
+                offsets.add(v)
+                offsets.add(v + 1)
+            }
+            for (off in offsets) {
+                let expected = lineIndexOracle(t, off)
+                for (h in hints) {
+                    @Expect(lineIndexForOffset(t, off, h), expected)
+                }
+            }
+        }
+    }
+
     @TestCase
     func monotonicForwardEveryOffset(): Unit {
         let rng = GetPosLcg(12345)
