@@ -79,7 +79,7 @@ export function h1PackageLinkOptions(text,{platform,source,linkFile,llvmLibraryF
   // configuration object). Any other token fails closed, whichever shape.
   if(darwin) {
     const expected=['runtime_shim/cjselfhost_llvmshim.o','-headerpad_max_install_names','-export_dynamic',link,'-lc++',
-      '-rpath',nativeDirectory,...(fromElf?['runtime_shim/cjc_runtime_config.o']:[])];
+      '-rpath',nativeDirectory,...(fromElf?['runtime_shim/cjc_runtime_config.o']:['runtime_shim/cjc_mimalloc.o'])];
     const sorted=tokens=>[...tokens].sort().join('\n');
     if(sorted(effective)!==sorted(expected))
       throw Error('H1_PACKAGE_DARWIN_LINK_SET '+effective.filter(token=>!expected.includes(token)).join(' '));
@@ -98,6 +98,13 @@ export function h1HeapDefaultsBuild({workspaceText,packageText,platform,sourcePr
   if(named&&!sourcePresent)throw Error('H1_HEAP_DEFAULTS_SOURCE_MISSING runtime_shim/cjc_heap_defaults.c');
   return named;
 }
+export const H1_MIMALLOC_OBJECT='runtime_shim/cjc_mimalloc.o';
+export function h1MimallocBuild({workspaceText,packageText,platform,sourcePresent}) {
+  const named=effectiveLinkOptions(packageText,platform).includes(H1_MIMALLOC_OBJECT)
+    ||linkOptionLines(workspaceText).some(row=>row.value.split(/\s+/).includes(H1_MIMALLOC_OBJECT));
+  if(named&&!sourcePresent)throw Error('H1_MIMALLOC_SOURCE_MISSING runtime_shim/cjc_mimalloc.c');
+  return named;
+}
 const ELF_SECTION='target.x86_64-unknown-linux-gnu', ELF_FLAGS=new Set(['--export-dynamic']);
 function windowsValue(text,old) {
   const rows=linkOptionLines(text), pkg=rows.find(row=>row.section==='package');
@@ -109,10 +116,28 @@ function windowsValue(text,old) {
   const libraries=tokens.filter(token=>token===old||token==='-lstdc++');
   return {row:pkg,value:[...tokens.filter(token=>ELF_FLAGS.has(token)),...own,...libraries].join(' ')};
 }
+// Windows wraps the CRT allocator into mimalloc only when the import library
+// AND the runtime DLL it binds to are both present in the SDK: the DLL is the
+// exact file copied next to cjc.exe (third_party/llvm/bin/libmimalloc.dll).
+// Either one missing fails closed (no shim, no --wrap), so a cjc.exe that would
+// fail to load at runtime is never linked.
+export const WINDOWS_MIMALLOC_DLL='third_party/llvm/bin/libmimalloc.dll';
+async function windowsMimallocImportLib(sdk) {
+  if(!sync.existsSync(path.join(sdk,WINDOWS_MIMALLOC_DLL)))return null;
+  for(const rel of ['third_party/llvm/lib/libmimalloc.dll.a','third_party/llvm/bin/libmimalloc.dll.a']) {
+    const candidate=path.join(sdk,rel);
+    if(sync.existsSync(candidate))return fs.realpath(candidate);
+  }
+  return null;
+}
 export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
   const packages=path.join(source,'packages'), saved=[], changes={};
   const libraries=(await compilerLlvmLibraries(sdk,sdkPlatform('windows_x86_64'))).map(row=>row.file);
   const cxx=await fs.realpath(path.join(mingw,'x86_64-w64-mingw32/lib'));
+  const disableMimalloc=process.env.CJCJ_DISABLE_MIMALLOC==='1';
+  const mimallocLib=disableMimalloc?null:await windowsMimallocImportLib(sdk);
+  const winMimallocShim=path.join(source,'runtime_shim/cjc_mimalloc_win_shim.o');
+  const useWindowsMimalloc=Boolean(mimallocLib&&sync.existsSync(winMimallocShim));
   const old='${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so';
   const temp=await fs.mkdtemp(path.join(source,'native-link-'));
   try {
@@ -126,8 +151,10 @@ export async function withWindowsCompilerLinks(source,sdk,mingw,build) {
       if(!selected)throw Error('WINDOWS_LINK_INPUT '+rel);
       const after=before.slice(0,selected.row.start)+(()=>{
         const {prefix}=selected.row, value=selected.value;
-        const args=value.split(/\s+/).flatMap(arg=>arg===old?libraries:arg==='-lstdc++'?['-L'+cxx,'-lc++','-lunwind']:
-          arg==='--export-dynamic'?['--stack=0x4000000']:arg.startsWith('runtime_shim/')?[path.join(source,arg)]:[arg]);
+        const extra=rel==='packages/cjc/cjpm.toml'&&useWindowsMimalloc
+          ?[winMimallocShim,mimallocLib,'--wrap=malloc','--wrap=calloc','--wrap=realloc','--wrap=free','--wrap=_heapmin']:[];
+        const args=[...value.split(/\s+/).flatMap(arg=>arg===old?libraries:arg==='-lstdc++'?['-L'+cxx,'-lc++','-lunwind']:
+          arg==='--export-dynamic'?['--stack=0x4000000']:arg.startsWith('runtime_shim/')?[path.join(source,arg)]:[arg]),...extra];
         if(args.some(a=>/["\r\n]/.test(a)))throw Error('WINDOWS_LINK_ARGUMENT '+rel);
         changes[rel]={args,rsp:path.relative(source,rsp).split(path.sep).join('/')};
         return prefix+JSON.stringify('@'+changes[rel].rsp);
@@ -246,7 +273,7 @@ async function compilerLlvmLibraries(sdk,p) {
 
 export function copyHost(host,out,p) {
   const owned=['cjdb','chir-dis','LSPMacroServer'].map(n=>n+p.exe);
-  if(p.os==='win32')owned.push(p.llvmLibrary,p.llvmFoundationLibrary,'libLTO.dll','libclang.dll','libclang-cpp.dll','liblldb.dll','libxml2.dll','libcangjie-frontend.dll','libcangjie-lsp.dll');
+  if(p.os==='win32')owned.push(p.llvmLibrary,p.llvmFoundationLibrary,'libmimalloc.dll','libLTO.dll','libclang.dll','libclang-cpp.dll','liblldb.dll','libxml2.dll','libcangjie-frontend.dll','libcangjie-lsp.dll');
   const skip=new Set(['bin/cjc'+p.exe,'bin/cjc-frontend'+p.exe,'tools/lib','schema','third_party/python','third_party/llvm','third_party/flatbuffers',...owned.map(n=>'tools/bin/'+n)]);
   copyTree(host,out,{filter:file=>!skip.has(path.relative(host,file).split(path.sep).join('/'))});
 }
@@ -317,7 +344,7 @@ async function assembleStage(a,darwinSdk){
   let link;
   try{
     if(seed){
-      for(const name of ['cjselfhost_llvmshim.o','cjc_runtime_config.o','cjc_heap_defaults.o']){
+      for(const name of ['cjselfhost_llvmshim.o','cjc_runtime_config.o','cjc_heap_defaults.o','cjc_mimalloc.o','cjc_mimalloc_win_shim.o']){
         const file=path.join(shimDir,name),prior=path.join(backup,name);
         try{await fs.rename(file,prior);objects.push([file,prior]);}
         catch(e){if(e.code!=='ENOENT')throw e;objects.push([file,null]);}
@@ -337,6 +364,19 @@ async function assembleStage(a,darwinSdk){
       for(const name of ['cjc_runtime_config',...(h1HeapDefaultsBuild({workspaceText:rootText,packageText:pkgText,platform,sourcePresent:sync.existsSync(heap)})?['cjc_heap_defaults']:[])]){
         const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
         run(cache||cc,[...(cache?[cc]:[]),'-std=c11','-O2','-fPIC','-D_POSIX_C_SOURCE=200809L','-DCJCJ_COMMIT="'+commit+'"',...(!supports?['-DCJCJ_LEGACY_HOST_RUNTIME']:[]),'-c','runtime_shim/'+name+'.c','-o','runtime_shim/'+name+'.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+      }
+      const mimallocSrc=source+'/runtime_shim/cjc_mimalloc.c';
+      const disableMimalloc=process.env.CJCJ_DISABLE_MIMALLOC==='1';
+      if(h1MimallocBuild({workspaceText:rootText,packageText:pkgText,platform,sourcePresent:sync.existsSync(mimallocSrc)})){
+        const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
+        const mimallocFlags=disableMimalloc?['-DCJCJ_DISABLE_MIMALLOC=1']
+          :p.os==='darwin'?['-DMI_MALLOC_OVERRIDE=1','-DMI_OSX_ZONE=1','-DMI_OSX_INTERPOSE=0','-Iruntime_shim/third_party/mimalloc/include']
+          :['-DMI_MALLOC_OVERRIDE=1','-Iruntime_shim/third_party/mimalloc/include'];
+        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2','-fPIC',...mimallocFlags,'-c','runtime_shim/cjc_mimalloc.c','-o','runtime_shim/cjc_mimalloc.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+      }
+      if(win&&!disableMimalloc&&sync.existsSync(source+'/runtime_shim/cjc_mimalloc_win_shim.c')&&await windowsMimallocImportLib(native)){
+        const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
+        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2','-DMI_SHARED_LIB=1','-Iruntime_shim/third_party/mimalloc/include','-c','runtime_shim/cjc_mimalloc_win_shim.c','-o','runtime_shim/cjc_mimalloc_win_shim.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
       }
     }else{
       // Stamp the checkout before the build edits tracked version metadata.
@@ -375,6 +415,8 @@ async function assembleStage(a,darwinSdk){
   const body='libexec/compiler/cjcj-stage1'+p.exe,execRoot=out+'/.compiler-exec';rmrf(execRoot);copyTree(product,out+'/'+body);
   for(const rel of ['runtime/lib/'+p.tuple,'lib/'+p.tuple])copyTree(runtime+'/'+rel,execRoot+'/'+rel);
   for(const row of await compilerLlvmLibraries(native,p))copyTree(row.file,path.join(execRoot,row.relative));
+  if(win&&sync.existsSync(path.join(native,WINDOWS_MIMALLOC_DLL)))
+    copyTree(path.join(native,WINDOWS_MIMALLOC_DLL),path.join(execRoot,WINDOWS_MIMALLOC_DLL));
   linkCompilerRuntime(out);
   if(a.runtime){
     const rt=path.resolve(a.runtime);for(const rel of ['lib','runtime'])copyTree(rt+'/'+rel,out+'/'+rel);
@@ -386,8 +428,8 @@ async function assembleStage(a,darwinSdk){
   if(!seed){
     const cjo=out+'/share/cjcj/cjo';rmrf(cjo);
     copyTree(release,cjo,{filter:file=>!['bin','runtime'].includes(path.relative(release,file).split(path.sep)[0])});
-    for(const name of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults'])copyTree(source+'/runtime_shim/'+name+'.o',out+'/share/cjcj/runtime_shim/'+name+'.o');
-    if(darwinSdk)for(const rel of [body,'bin/cjc',...['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults'].map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
+    for(const name of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])copyTree(source+'/runtime_shim/'+name+'.o',out+'/share/cjcj/runtime_shim/'+name+'.o');
+    if(darwinSdk)for(const rel of [body,'bin/cjc',...['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
       checkDarwinX64(out+'/'+rel,{thin:true});
     const schema='schema/StdxChirFormat.fbs',header=out+'/include/cangjie/CHIR/IR/AttributeInfo.h';
     copyTree(source+'/'+schema,out+'/'+schema);ensureDir(path.dirname(header));

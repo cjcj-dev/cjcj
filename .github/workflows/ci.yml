@@ -29,7 +29,8 @@ jobs:
         node-version: ${{ steps.pins.outputs.node }}
     - name: Check Node, pins and Python
       run: |-
-        for file in build/*.mjs runtime_shim/build_shim.mjs; do node --check "$file"; done
+        for file in build/*.mjs runtime_shim/*.mjs; do node --check "$file"; done
+        node runtime_shim/verify_mimalloc_vendor.mjs
         node --input-type=module <<'NODE'
         import assert from 'node:assert/strict';
         import {loadPins,PLATFORMS} from './build/common.mjs';
@@ -40,7 +41,7 @@ jobs:
         for(const name of 'node sccache cmakeMacos libxml2 windowsLlvmMingw linuxCrossMingw staticLibs python cjbind'.split(' ')) assert.ok(toolchains[name]);
         NODE
         python3 -m py_compile scripts/objc_preamble_unit.py test/store_strength/test_checker.py
-        node --test runtime_shim/tests/compiler_heap_defaults.test.mjs tests/sdk_build/stages.test.mjs
+        node --test runtime_shim/tests/compiler_heap_defaults.test.mjs runtime_shim/tests/mimalloc_vendor.test.mjs tests/sdk_build/stages.test.mjs
     - name: Lint workflows
       run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
   build-and-smoke:

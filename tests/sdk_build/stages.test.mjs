@@ -7,7 +7,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1PackageLinkOptions,wireAttributeHeader} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
@@ -137,10 +137,14 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
         llvmLibraryFile,hostRuntimeSupportsConfigV1:supports});
       const flags=effectiveLinkOptions(rewritten,platform);
       assert.ok(flags.includes(path.normalize(link)));
+      assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),os==='linux'&&supports);
     }
     const sourcePresent=fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c'));
     assert.equal(h1HeapDefaultsBuild({platform,workspaceText,packageText,sourcePresent}),os==='linux');
+    const mimallocPresent=fs.existsSync(path.join(repo,'runtime_shim/cjc_mimalloc.c'));
+    assert.equal(h1MimallocBuild({platform,workspaceText,packageText,sourcePresent:mimallocPresent}),true);
+    assert.ok(!workspaceText.includes('cjc_mimalloc.o'),'workspace cjpm.toml must not link cjc_mimalloc.o');
   });
 }
 
@@ -165,7 +169,7 @@ function compilerFixture(t){
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
-    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c'])
+    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
   const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_C_COMPILER_LAUNCHER:'',
     PATH:dir+'/bin:'+process.env.PATH};
@@ -195,6 +199,7 @@ set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
 test -f runtime_shim/h1-libLLVM-15.so
 test -s runtime_shim/cjc_heap_defaults.o
+test -s runtime_shim/cjc_mimalloc.o
 grep -q -- '-DCJCJ_LEGACY_HOST_RUNTIME' runtime_shim/cjc_runtime_config.o
 echo changed > cjpm.lock
 [ "$FAIL_CJPM" = no ] || exit 42
@@ -209,6 +214,7 @@ echo stage0 > "$3/release/bin/cjc"
     assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'existing shim');
     assert.equal(fs.readFileSync(src+'/runtime_shim/cjc_runtime_config.o','utf8'),'existing config');
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_heap_defaults.o'));
+    assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_mimalloc.o'));
     assert.deepEqual(fs.readdirSync(src+'/runtime_shim').filter(f=>f.startsWith('h1-')),[]);
     assert.equal(exec('git',['status','--porcelain']),'');
   }
@@ -230,6 +236,7 @@ echo stage2 > "$3/release/bin/cjc"
   assert.match(config,new RegExp('-DCJCJ_COMMIT="'+commit+'"'));
   assert.ok(!config.includes('-DCJCJ_LEGACY_HOST_RUNTIME'));
   assert.ok(fs.readFileSync(src+'/runtime_shim/cjc_heap_defaults.o','utf8').includes(src+'/runtime_shim/cjc_heap_defaults.c'));
+  assert.ok(fs.readFileSync(src+'/runtime_shim/cjc_mimalloc.o','utf8').includes(src+'/runtime_shim/cjc_mimalloc.c'));
 });
 
 const cmcDefaults={cjRegionSize:'2048KB',cjExemptionThreshold:'1.0',cjGarbageThreshold:'0.1'};
@@ -294,7 +301,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM-15.so','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
-  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/.compiler-exec/runtime/lib/'+tuple+'/previous','official private');
   put(parent+'/libexec/compiler/cjcj-stage1','old compiler');
@@ -1109,7 +1116,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
       put(native+'/'+rel,'intel');
     for(const dir of ['lib/'+macTuple,'runtime/lib/'+macTuple,'modules/'+macTuple,'third_party/flatbuffers/modules'])
       put(std+'/'+dir+'/current','final');
-    const objects=['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults'];
+    const objects=['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'];
     const {child,calls}=darwinStage(dir,'build-compiler',['--platform','darwin-x64','--stage','stage3','--sdk',parent,
       '--native',native,'--std',std,'--source',source,'--out',out,'--host-sdk',host],`
       const put=(p,s)=>{fs.mkdirSync(p.slice(0,p.lastIndexOf('/')),{recursive:true});fs.writeFileSync(p,s)};
@@ -1144,21 +1151,74 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
   }
 });
 
-test('Darwin shim passes -arch to both target C compiles',linux,t=>{
-  const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
-  put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
-  put(dir+'/prebuilt','intel');
-  put(cc,'#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\n',0o755);
-  put(dir+'/darwin.mjs',"Object.defineProperty(process,'platform',{value:'darwin'});");
-  const child=spawnSync(process.execPath,['--import',dir+'/darwin.mjs',src+'/build_shim.mjs'],{encoding:'utf8',
-    env:{...process.env,CC:cc,CC_LOG:dir+'/log',CMAKE_C_COMPILER_LAUNCHER:'',CANGJIE_HOME:'',CJCJ_COMMIT:'fixture',
-      CJCJ_TARGET_ARCH:'x86_64',CJCJ_LLVM_SHIM_O:dir+'/prebuilt'}});
-  assert.equal(child.status,0,child.stderr);
-  const lines=fs.readFileSync(dir+'/log','utf8').trim().split('\n');
-  assert.equal(lines.length,2);
-  for(const [i,name] of ['cjc_runtime_config','cjc_heap_defaults'].entries()){
-    assert.ok(lines[i].includes('-arch x86_64'));assert.ok(lines[i].includes(name+'.c'));
+test('Darwin shim passes -arch to all target C compiles and selects zone override or disabled stub',linux,t=>{
+  for(const disabled of [false,true]){
+    const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
+    put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
+    put(dir+'/prebuilt','intel');
+    put(cc,'#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\n',0o755);
+    put(dir+'/darwin.mjs',"Object.defineProperty(process,'platform',{value:'darwin'});");
+    const child=spawnSync(process.execPath,['--import',dir+'/darwin.mjs',src+'/build_shim.mjs'],{encoding:'utf8',
+      env:{...process.env,CC:cc,CC_LOG:dir+'/log',CMAKE_C_COMPILER_LAUNCHER:'',CANGJIE_HOME:'',CJCJ_COMMIT:'fixture',
+        CJCJ_TARGET_ARCH:'x86_64',CJCJ_LLVM_SHIM_O:dir+'/prebuilt',
+        ...(disabled?{CJCJ_DISABLE_MIMALLOC:'1'}:{CJCJ_DISABLE_MIMALLOC:''})}});
+    assert.equal(child.status,0,child.stderr);
+    const lines=fs.readFileSync(dir+'/log','utf8').trim().split('\n');
+    assert.equal(lines.length,3);
+    for(const [i,name] of ['cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].entries()){
+      assert.ok(lines[i].includes('-arch x86_64'));assert.ok(lines[i].includes(name+'.c'));
+    }
+    if(disabled){
+      assert.ok(lines[2].includes('-DCJCJ_DISABLE_MIMALLOC=1'));
+      assert.ok(!lines[2].includes('-DMI_OSX_ZONE=1'));
+    }else{
+      assert.ok(lines[2].includes('-DMI_MALLOC_OVERRIDE=1'));
+      assert.ok(lines[2].includes('-DMI_OSX_ZONE=1'));
+      assert.ok(lines[2].includes('-DMI_OSX_INTERPOSE=0'));
+    }
   }
+});
+
+// Windows mimalloc wrapping needs the paired import library AND runtime DLL;
+// each case is its own test so a cut guard reports exactly which case turned red.
+async function windowsMimallocLinkArgs(t,{importLib,dll,disable}) {
+  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw';
+  put(source+'/packages/cjc/cjpm.toml',fs.readFileSync(repo+'/packages/cjc/cjpm.toml','utf8'));
+  put(source+'/runtime_shim/cjselfhost_llvmshim.o','shim');
+  put(source+'/runtime_shim/cjc_mimalloc_win_shim.o','win-shim');
+  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','llvm');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','llvm-f');
+  if(importLib)put(sdk+'/third_party/llvm/lib/libmimalloc.dll.a','mimalloc-imp');
+  if(dll)put(sdk+'/third_party/llvm/bin/libmimalloc.dll','mimalloc-dll');
+  fs.mkdirSync(mingw+'/x86_64-w64-mingw32/lib',{recursive:true});
+  const prev=process.env.CJCJ_DISABLE_MIMALLOC;
+  if(disable)process.env.CJCJ_DISABLE_MIMALLOC='1';else delete process.env.CJCJ_DISABLE_MIMALLOC;
+  try{
+    return (await withWindowsCompilerLinks(source,sdk,mingw,async()=>{}))['packages/cjc/cjpm.toml'].args;
+  }finally{
+    if(prev===undefined)delete process.env.CJCJ_DISABLE_MIMALLOC;else process.env.CJCJ_DISABLE_MIMALLOC=prev;
+  }
+}
+function assertWindowsMimallocWrap(args,active) {
+  assert.equal(args.includes('--wrap=malloc'),active);
+  assert.equal(args.includes('--wrap=calloc'),active);
+  assert.equal(args.includes('--wrap=realloc'),active);
+  assert.equal(args.includes('--wrap=free'),active);
+  assert.equal(args.includes('--wrap=_heapmin'),active);
+  assert.equal(args.some(a=>a.endsWith('cjc_mimalloc_win_shim.o')),active);
+  assert.equal(args.some(a=>a.endsWith('libmimalloc.dll.a')),active);
+}
+test('windows mimalloc: import lib and DLL both missing disables wrapping',linux,async t=>{
+  assertWindowsMimallocWrap(await windowsMimallocLinkArgs(t,{importLib:false,dll:false}),false);
+});
+test('windows mimalloc: import lib present but runtime DLL missing fails closed (no wrap)',linux,async t=>{
+  assertWindowsMimallocWrap(await windowsMimallocLinkArgs(t,{importLib:true,dll:false}),false);
+});
+test('windows mimalloc: import lib and runtime DLL both present enables wrapping',linux,async t=>{
+  assertWindowsMimallocWrap(await windowsMimallocLinkArgs(t,{importLib:true,dll:true}),true);
+});
+test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapping',linux,async t=>{
+  assertWindowsMimallocWrap(await windowsMimallocLinkArgs(t,{importLib:true,dll:true,disable:true}),false);
 });
 
 test('Rosetta tools validate the copied Node and all six installed executables',linux,t=>{

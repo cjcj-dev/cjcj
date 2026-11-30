@@ -61,6 +61,17 @@ async function isFile(target) {
 
 compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', '-fPIC', '-D_POSIX_C_SOURCE=200809L', commitDefine, '-c', here+'/cjc_runtime_config.c', '-o', here+'/cjc_runtime_config.o']);
 compile([...ccLauncher, cc, ...archArgs, '-std=c11','-O2','-fPIC','-c',here+'/cjc_heap_defaults.c','-o',here+'/cjc_heap_defaults.o']);
+const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
+const mimallocInc = `${here}/third_party/mimalloc/include`;
+const mimallocArgs = disableMimalloc || process.platform === 'win32'
+  ? ['-DCJCJ_DISABLE_MIMALLOC=1']
+  : process.platform === 'darwin'
+    ? ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', `-I${mimallocInc}`]
+    : ['-DMI_MALLOC_OVERRIDE=1', `-I${mimallocInc}`];
+compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', '-fPIC', ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);
+if (process.platform === 'win32' && !disableMimalloc) {
+  compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', '-DMI_SHARED_LIB=1', `-I${mimallocInc}`, '-c', here+'/cjc_mimalloc_win_shim.c', '-o', here+'/cjc_mimalloc_win_shim.o']);
+}
 console.log(`CJCJ_COMMIT=${cjcjCommit}`);
 
 // The caller validates an explicitly selected installed object. Without one,
