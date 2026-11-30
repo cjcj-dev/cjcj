@@ -58,6 +58,7 @@ class OptionTest {
 
     @TestCase
     func ApcFrontendOutputNormalization(): Unit {
+        let hardware = GetHardwareConcurrency()
         for (frontend in [false, true]) {
             for (outputPath in ["packages/option/testdata", "frontend-output.bc"]) {
                 for (apc in [Array<String>(), ["--apc"], ["--apc=4"], ["--apc=1"],
@@ -75,8 +76,13 @@ class OptionTest {
                     } else if (apc[0] == "--apc=1") { 1u64 } else if (apc[0] == "--apc=4") {
                         4u64
                     } else { 5u64 }
-                    let expected = if (frontend && outputPath == "frontend-output.bc") { 1u64 } else {
+                    let effective = if (!apc.isEmpty() && apc[0] != "--apc-split-num" && requested > hardware) {
+                        hardware
+                    } else {
                         requested
+                    }
+                    let expected = if (frontend && outputPath == "frontend-output.bc") { 1u64 } else {
+                        effective
                     }
                     println("NORMALIZED frontend=${frontend} output=${outputPath} apc=${apc} value=${opts.aggressiveParallelCompile.value} expected=${expected}")
                     @Expect(opts.aggressiveParallelCompile.hasValue, true)
@@ -98,6 +104,7 @@ class OptionTest {
 
     @TestCase
     func JobsNormalization(): Unit {
+        let hardware = GetHardwareConcurrency()
         for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32", "aarch64-apple-darwin", "aarch64-apple-ios"]) {
             for (extra in [Array<String>(), ["-j", "7"]]) {
                 println("INPUT jobs target=${target} extra=${extra}")
@@ -108,7 +115,7 @@ class OptionTest {
                 @Expect(parsed[0], true)
                 let opts = GlobalOptions()
                 @Expect(opts.ParseFromArgs(parsed[1]), true)
-                let expected = if (extra.isEmpty()) { GetHardwareConcurrency() } else { 7u64 }
+                let expected = if (extra.isEmpty() || 7u64 > hardware) { hardware } else { 7u64 }
                 println("NORMALIZED jobs present=${opts.jobs.hasValue} value=${opts.jobs.value} expected=${expected}")
                 @Expect(opts.jobs.hasValue, true)
                 @Expect(opts.jobs.value, expected)
@@ -209,6 +216,7 @@ class OptionTest {
 
     @TestCase
     func ApcPlatformNormalization(): Unit {
+        let hardware = GetHardwareConcurrency()
         for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32", "aarch64-apple-darwin", "aarch64-apple-ios"]) {
             for (apc in [Array<String>(), ["--apc"], ["--apc=3"], ["--apc-split-num", "5"]]) {
                 println("INPUT platform target=${target} apc=${apc}")
@@ -219,9 +227,15 @@ class OptionTest {
                 @Expect(parsed[0], true)
                 let opts = GlobalOptions()
                 @Expect(opts.ParseFromArgs(parsed[1]), true)
-                let expected = if (target == "x86_64-unknown-linux-gnu") {
-                    if (apc.isEmpty()) { 4u64 } else if (apc[0] == "--apc") { 7u64 } else if (apc[0] == "--apc=3") { 3u64 } else { 5u64 }
-                } else { 1u64 }
+                let requested = if (apc.isEmpty()) { 4u64 } else if (apc[0] == "--apc") {
+                    7u64
+                } else if (apc[0] == "--apc=3") { 3u64 } else { 5u64 }
+                let clamped = if (!apc.isEmpty() && apc[0] != "--apc-split-num" && requested > hardware) {
+                    hardware
+                } else {
+                    requested
+                }
+                let expected = if (target == "x86_64-unknown-linux-gnu") { clamped } else { 1u64 }
                 println("NORMALIZED target=${target} apc=${apc} present=${opts.aggressiveParallelCompile.hasValue} value=${opts.aggressiveParallelCompile.value} expected=${expected}")
                 @Expect(opts.aggressiveParallelCompile.hasValue, true)
                 @Expect(opts.aggressiveParallelCompile.value, expected)

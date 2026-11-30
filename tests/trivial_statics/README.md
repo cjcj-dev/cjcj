@@ -16,7 +16,7 @@ a generic receiver, dynamic RTTI, and an ordinary constant-folded return.
 Two independent product mutations must fail only
 `actual_types_choose_nonrecursive_raw_callee`:
 
-* Remove `devirtStatics.RunOnPackage` in `CodeGenBridge.cj`.
+* Remove `RunOnFuncForInvokeStatic(fn)` in `packages/chir/src/Devirtualization.cj`.
 * Replace `ResolveStaticCallee` at its call site with the pre-d1f7107d
   `GetExpectedFunc(invoke.GetMethodName(), invoke.GetMethodType(), true,
   ArrayList<Type>(), builder, false)` query.

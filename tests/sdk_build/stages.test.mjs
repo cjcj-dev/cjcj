@@ -348,14 +348,20 @@ if sys.argv[1]=='install':
   return {dir,src,sdk,rt,out,lib,run,bounds};
 }
 
-for(const [platform,tuple,suffix] of [['linux-x64','linux_x86_64_cjnative','.so'],['windows-x64','windows_x86_64_cjnative','.dll'],['darwin-arm64','darwin_aarch64_cjnative','.dylib']]){
+for(const [platform,tuple,suffix,osName,arch] of [
+  ['linux-x64','linux_x86_64_cjnative','.so','linux','x86_64'],
+  ['windows-x64','windows_x86_64_cjnative','.dll','windows','x86_64'],
+  ['darwin-arm64','darwin_aarch64_cjnative','.dylib','darwin','aarch64'],
+]){
   test('stdlib preserves runtime bytes and native inputs: '+platform,linux,t=>{
     const {src,sdk,rt,out,lib,run,bounds}=stdlibFixture(t,tuple,suffix);
     cli('build-stdlib',['--stage','stage1-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {cjHeapSize:' ',CJCJ_HEAP_SIZE:''},hardware(path.dirname(src),16,4));
     assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),'4096MB');
     const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    assert.equal(build[build.indexOf('-t')+1],'relwithdebinfo');
     assert.equal(build[build.indexOf('--jobs')+1],'3');
+    assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch+'/'+lib+'/rt.a'));
     assert.equal(fs.readFileSync(out+'/'+run+'/'+bounds,'utf8'),'validated R',platform+' std overwrote R');
     assert.equal(fs.readFileSync(out+'/third_party/flatbuffers/modules/current','utf8'),'std');
     for(const f of [lib+'/libcangjie-ast-support.a','schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old'])
@@ -363,15 +369,28 @@ for(const [platform,tuple,suffix] of [['linux-x64','linux_x86_64_cjnative','.so'
     if(platform==='linux-x64')assert.equal(fs.readlinkSync(out+'/'+lib+'/'+bounds),'../../'+run+'/'+bounds,'relative boundscheck link');
     else assert.equal(fs.existsSync(out+'/'+lib+'/'+bounds),false);
   });
+
+  test('final std uses release build type and runtime-input layout: '+platform,linux,t=>{
+    const {src,sdk,rt,out,lib}=stdlibFixture(t,tuple,suffix);
+    cli('build-stdlib',['--stage','stage3-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+      noHeap,hardware(path.dirname(src),16,4));
+    const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    assert.equal(build[build.indexOf('-t')+1],'release',platform);
+    assert.ok(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_release_'+arch+'/'+lib+'/rt.a'),platform+' release runtime-input');
+    assert.equal(fs.existsSync(out+'.work/runtime-input/common/'+osName+'_relwithdebinfo_'+arch),false,platform+' stale relwithdebinfo runtime-input');
+  });
 }
 
 test('bootstrap and final std pass the host budget to build.py',linux,t=>{
   for(const stage of ['std-bootstrap','stage3-std']){
+    const expectedType=stage==='stage3-std'?'release':'relwithdebinfo';
     for(const [gib,cpus,jobs,heap] of [[7,3,'2','2688MB'],[16,4,'3','4096MB'],[128,32,'24','4096MB']]){
       const {dir,src,sdk,rt,out}=stdlibFixture(t,tuple,'.so');
       cli('build-stdlib',['--stage',stage,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],noHeap,hardware(dir,gib,cpus));
       const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+      assert.equal(build[build.indexOf('-t')+1],expectedType,stage);
       assert.equal(build[build.indexOf('--jobs')+1],jobs,stage);
+      assert.ok(fs.existsSync(out+'.work/runtime-input/common/linux_'+expectedType+'_x86_64/lib/'+tuple+'/rt.a'),stage);
       assert.equal(fs.readFileSync(src+'/runtime/stdlib/build.heap','utf8'),heap,stage);
     }
   }
@@ -1036,7 +1055,8 @@ test('ARM64 final std consumes prepared Intel AST, installs the target macros an
     assert.deepEqual(py[2].args.slice(2,-1),['install','--prefix']);
     const b=py[1];assert.equal(b.heap,'2688MB');assert.equal(b.args[b.args.indexOf('--jobs')+1],'2');
     assert.equal(b.args.includes('--local_mode_api'),localApi);
-    for(const arg of ['relwithdebinfo','--include='+native+'/include'])assert.ok(b.args.includes(arg));
+    assert.equal(b.args[b.args.indexOf('-t')+1],'release');
+    for(const arg of ['release','--include='+native+'/include'])assert.ok(b.args.includes(arg));
     assert.deepEqual(b.args.slice(b.args.indexOf('--target'),b.args.indexOf('--target')+6),
       ['--target','darwin-x86_64','--target-toolchain','/usr/bin','--target-sysroot','/fixture/MacOSX.sdk']);
     assert.ok(!calls.some(c=>c.cmd==='cmake'));assert.ok(!fs.existsSync(parent+'/lib/'+macTuple));

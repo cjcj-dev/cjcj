@@ -32,7 +32,7 @@ def check_outputs(outputs):
     multi = outputs.get('multiple_instantiations', '')
     entry = function(multi, 'entry')
     calls = re.findall(r'= Apply\([^\n]*->@([^,()\n]+), (%\d+)\)', entry)
-    constants = re.findall(r'(%\d+): Int64 = Constant\(\)[^\n]*, 35i$', entry, re.M)
+    constants = re.findall(r'(%\d+): Int64 = Constant\(35i\)(?:\s*//[^\n]*)?$', entry, re.M)
     expected = '_CN24trivial_statics_multiple1C2f1Hl'
     target = (len(calls) == 1 and calls[0][0] == expected and calls[0][1] in constants
               and 'InvokeStatic(' not in entry and 'TypeCast(' not in entry and 'Box(' not in entry)
@@ -40,8 +40,13 @@ def check_outputs(outputs):
     generic_this = function(multi, 'dispatch')
     dynamic = function(multi, 'fromInstance')
     control = function(outputs.get('control', ''), 'entry')
-    zero_values = re.findall(r'(%\d+): Int64 = Constant\(\)[^\n]*, 0i$', control, re.M)
-    control_ok = any('Store(' + value + ', ' in control for value in zero_values)
+    zero_values = re.findall(r'(%\d+): Int64 = Constant\(0i\)(?:\s*//[^\n]*)?$', control, re.M)
+    ret_slots = re.findall(r'\[ret\]\s+(%\d+): Int64& = Allocate\(Int64\)', control)
+    ret_stores = ([src.strip() for src in re.findall(
+        r'\bStore\(([^,)\n]+),\s*' + re.escape(ret_slots[0]) + r'\)', control)]
+                  if len(ret_slots) == 1 else [])
+    control_ok = (len(ret_slots) == 1 and len(ret_stores) == 1 and ret_stores[0] in zero_values
+                  and 'Apply(' not in control and 'Invoke(' not in control and 'InvokeStatic(' not in control)
     return [
         ('actual_types_choose_nonrecursive_raw_callee', target,
          {'body': entry, 'calls': calls, 'argument_constants': constants, 'expected': expected}),
@@ -50,7 +55,7 @@ def check_outputs(outputs):
         ('generic_receiver_preserved', 'InvokeStatic(Generic-' in generic_this, {'body': generic_this}),
         ('dynamic_rtti_preserved', 'GetRTTI(' in dynamic and 'InvokeStatic(' in dynamic, {'body': dynamic}),
         ('ordinary_call_control', control_ok,
-         {'body': control}),
+         {'body': control, 'ret_slots': ret_slots, 'ret_stores': ret_stores, 'zero_values': zero_values}),
     ]
 
 

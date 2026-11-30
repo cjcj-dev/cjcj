@@ -471,6 +471,9 @@ async function buildStd(a){
     return withDarwinWorkSdk(path.resolve(a.sdk),path.resolve(a.out)+'.stage2-',sdk=>buildStdPass(a,sdk));
   return buildStdPass(a);
 }
+export function stdlibBuildType(stage,cross){
+  return cross||stage==='stage3-std'?'release':'relwithdebinfo';
+}
 export function stdlibBuildFlags(stage,cross){
   return !cross&&(stage==='std-bootstrap'||stage==='stage1-std')
     ? ['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'] : [];
@@ -524,7 +527,7 @@ async function buildStdPass(a,darwinSdk){
     for(const rel of [...roots,'modules/'+tuple,SYSROOT_DIR])copyTree(sdk+'/'+rel,out+'/'+rel);
     ensureDir(out+'/tools/wasm');fs.writeFileSync(out+'/tools/wasm/run_wasi.mjs',wasiRunner,{mode:0o755});return;
   }
-  const install=fs.mkdtempSync(work+'/install-'),buildArgs=['build','-t',cross?'release':'relwithdebinfo','--jobs',j];
+  const buildType=stdlibBuildType(a.stage,cross),install=fs.mkdtempSync(work+'/install-'),buildArgs=['build','-t',buildType,'--jobs',j];
   const buildPy=(...args)=>run(py,['-I','build.py',...args],{cwd:stdlib,env});
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
@@ -543,7 +546,7 @@ async function buildStdPass(a,darwinSdk){
         '--target-lib='+homebrewPrefix()+'/opt/openssl@3/lib',...roots.map(rel=>'--target-lib='+sdk+'/'+rel));
     }else{
       const snap=work+'/runtime-input',arch=p.arch==='arm64'?'aarch64':'x86_64';
-      for(const rel of roots)copyTree(runtime+'/'+rel,snap+'/common/'+(p.os==='win32'?'windows':p.os)+'_relwithdebinfo_'+arch+'/'+rel);
+      for(const rel of roots)copyTree(runtime+'/'+rel,snap+'/common/'+(p.os==='win32'?'windows':p.os)+'_'+buildType+'_'+arch+'/'+rel);
       buildArgs.push('--target-lib='+stdlib+'/build/build/lib','--target-lib='+snap);
     }
     if(a['local-mode-api'])buildArgs.push('--local_mode_api');
