@@ -35,10 +35,12 @@ class InvertedIndexOrderTest {
     @TestCase
     func putKeepsAllSymbolsPerKeyInPtrOrder(): Unit {
         let index = InvertedIndex()
-        let s1 = Symbol("x")
-        let s2 = Symbol("y")
-        let s3 = Symbol("x")
-        let s4 = Symbol("x")
+        // A node gives each symbol a distinct hashID (objectId); node-less symbols all share id 0.
+        let s1 = Symbol("x", node: Some(CreateRefExpr("x")))
+        let s2 = Symbol("y", node: Some(CreateRefExpr("y")))
+        let s3 = Symbol("x", node: Some(CreateRefExpr("x")))
+        let s4 = Symbol("x", node: Some(CreateRefExpr("x")))
+        @Expect(s1.objectId != s3.objectId && s3.objectId != s4.objectId && s1.objectId != s4.objectId, true)
         // Insert out of objectId order and re-insert one symbol (set semantics).
         index.Index(s4, withTrie: false)
         index.Index(s1, withTrie: false)
