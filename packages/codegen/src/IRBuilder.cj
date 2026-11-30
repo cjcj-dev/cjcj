@@ -1645,66 +1645,56 @@ public class IRBuilder2 <: Resource {
         return LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
     }
 
-    private func IsHeaderlessThisParam(value: LLVMValueRef): Bool {
-        if (value.isNull() || unsafe { LLVMIsAArgument(value) }.isNull()) {
-            return false
-        }
-        var rawFunction = LLVMNullValue()
-        var hasSRet = false
-        if (let Some(currentFunction) <- cgFunction) {
-            rawFunction = currentFunction.GetRawFunction()
-            if (let Some(fnType) <- currentFunction.GetCGFunctionType()) {
-                hasSRet = fnType.HasSRet()
+    // Strip same-address-space BitCast/GEP pointer offsets without ever crossing AddrSpaceCast or IntToPtr.
+    private func StripSameAddrSpacePointerOffsets(value: LLVMValueRef, expectedAS: UInt32): LLVMValueRef {
+        var current = value
+        var steps: Int64 = 0
+        while (!current.isNull() && steps < 32) {
+            if ((GetPointerAddressSpace(current) ?? UInt32.Max) != expectedAS) {
+                return LLVMNullValue()
             }
-        } else {
-            let curBlock = GetInsertBlock()
-            if (!curBlock.isNull()) {
-                rawFunction = unsafe { LLVMGetBasicBlockParent(curBlock) }
+            if (!unsafe { LLVMIsAGlobalVariable(current) }.isNull()) {
+                return current
             }
-        }
-        if (rawFunction.isNull()) {
-            return false
-        }
-        let paramCount = unsafe { LLVMCountParams(rawFunction) }
-        if (!hasSRet && paramCount > 0u32 && HasAttributeAtIndex(rawFunction, 1u32, "sret")) {
-            hasSRet = true
-        }
-        if (hasSRet && paramCount > 0u32) {
-            let sretParam = unsafe { LLVMGetParam(rawFunction, 0u32) }
-            if (!sretParam.isNull() && sretParam.toUIntNative() == value.toUIntNative()) {
-                return true
+            if (!unsafe { LLVMIsABitCastInst(current) }.isNull() ||
+                !unsafe { LLVMIsAGetElementPtrInst(current) }.isNull()) {
+                current = unsafe { LLVMGetOperand(current, 0u32) }
+                steps++
+                continue
             }
-        }
-        let hasWithTIWrapper = HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)
-        let hasThisBP = HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP)
-        if (hasWithTIWrapper || hasThisBP) {
-            let receiverIdx: UInt32 = if (hasSRet) { 1u32 } else { 0u32 }
-            if (receiverIdx < paramCount) {
-                let recvParam = unsafe { LLVMGetParam(rawFunction, receiverIdx) }
-                if (!recvParam.isNull() && recvParam.toUIntNative() == value.toUIntNative()) {
-                    return true
+            if (!unsafe { LLVMIsAConstant(current) }.isNull() && unsafe { LLVMGetNumOperands(current) } >= 1) {
+                let op0 = unsafe { LLVMGetOperand(current, 0u32) }
+                if (!op0.isNull() && (GetPointerAddressSpace(op0) ?? UInt32.Max) == expectedAS) {
+                    let curStripped = unsafe { LLVMSelfhostStripInBoundsOffsets(current) }
+                    let op0Stripped = unsafe { LLVMSelfhostStripInBoundsOffsets(op0) }
+                    if (!curStripped.isNull() && curStripped.toUIntNative() == op0Stripped.toUIntNative()) {
+                        current = op0
+                        steps++
+                        continue
+                    }
                 }
             }
-            if (hasThisBP && (receiverIdx + 1u32) < paramCount) {
-                let bpParam = unsafe { LLVMGetParam(rawFunction, receiverIdx + 1u32) }
-                if (!bpParam.isNull() && bpParam.toUIntNative() == value.toUIntNative()) {
-                    return true
-                }
-            }
+            break
         }
-        return false
+        if (current.isNull() || (GetPointerAddressSpace(current) ?? UInt32.Max) != expectedAS) {
+            return LLVMNullValue()
+        }
+        return current
     }
 
-    // Positive, fail-closed proof that `value` addresses a GC-managed heap object
-    // (ZGC zBarrierSetC2.cpp:342,362; LLVM CJBarrierLowering.cpp:877,920).
-    // Any unknown, opaque, constant/global, local-region, alloca, addrspacecast, or mixed phi/select fails closed.
-    internal func IsProvenManagedHeapBase(value: LLVMValueRef): Bool {
-        let active = HashSet<UIntNative>()
-        let memo = HashMap<UIntNative, Bool>()
-        return IsProvenManagedHeapBaseRec(value, active, memo)
+    // Prove that a `llvm.cj.gcread.static.ref(slotPtr)` slot originates from an actual AS0 GlobalVariable
+    // (rejecting arbitrary fallback pointers from generic loads such as IRBuilder.cj:1249).
+    private func IsProvenGlobalStaticSlot(slotPtr: LLVMValueRef): Bool {
+        let base = StripSameAddrSpacePointerOffsets(slotPtr, 0u32)
+        return !base.isNull() && !unsafe { LLVMIsAGlobalVariable(base) }.isNull()
     }
 
-    private func IsProvenManagedHeapBaseRec(value: LLVMValueRef, active: HashSet<UIntNative>,
+    // Tier A: Positive, fail-closed proof that `value` is a globally escaped GC-managed heap root
+    // (static global ref from a proven GlobalVariable slot, or weakref/gcread.ref where BOTH owner
+    // operand 0 and the stripped field slot base of operand 1 are proven Tier A). Such references cannot
+    // hold stack-promoted PEA objects (CJPartialEscapeAnalysis.cpp:594-609) or @local! objects,
+    // so chaining gcread.ref through them preserves managed-heap provenance.
+    private func IsProvenGlobalEscapedHeapBaseRec(value: LLVMValueRef, active: HashSet<UIntNative>,
         memo: HashMap<UIntNative, Bool>): Bool {
         if (value.isNull() || (GetPointerAddressSpace(value) ?? 0u32) != 1u32) {
             return false
@@ -1720,31 +1710,116 @@ public class IRBuilder2 <: Resource {
         if (!unsafe { LLVMIsAConstant(value) }.isNull() ||
             !unsafe { LLVMIsAAllocaInst(value) }.isNull() ||
             !unsafe { LLVMIsAAddrSpaceCastInst(value) }.isNull() ||
+            !unsafe { LLVMIsAArgument(value) }.isNull() ||
             (!unsafe { LLVMIsAInstruction(value) }.isNull() &&
                 unsafe { LLVMGetInstructionOpcode(value) } == 40)) {
             proven = false
-        } else if (!unsafe { LLVMIsAArgument(value) }.isNull()) {
-            proven = !IsHeaderlessThisParam(value)
         } else if (!unsafe { LLVMIsACallInst(value) }.isNull() || !unsafe { LLVMIsAInvokeInst(value) }.isNull()) {
             let calleeName = DirectCallOrInvokeCalleeName(value)
-            proven = calleeName == MALLOC_OBJECT_INTRINSIC_NAME ||
-                calleeName == MALLOC_ARRAY_INTRINSIC_NAME ||
-                calleeName == MALLOC_ARRAY_GENERIC_INTRINSIC_NAME ||
-                calleeName == "llvm.cj.gcread.ref" ||
-                calleeName == GCREAD_STATIC_REF_INTRINSIC_NAME ||
-                calleeName == GCREAD_WEAK_REF_INTRINSIC_NAME
+            if (calleeName == GCREAD_STATIC_REF_INTRINSIC_NAME) {
+                proven = unsafe { LLVMGetNumOperands(value) } >= 1 &&
+                    IsProvenGlobalStaticSlot(unsafe { LLVMGetOperand(value, 0u32) })
+            } else if (calleeName == "llvm.cj.gcread.ref" ||
+                calleeName == GCREAD_WEAK_REF_INTRINSIC_NAME) {
+                if (unsafe { LLVMGetNumOperands(value) } >= 2) {
+                    let ownerOp = unsafe { LLVMGetOperand(value, 0u32) }
+                    let slotBase = StripSameAddrSpacePointerOffsets(unsafe { LLVMGetOperand(value, 1u32) }, 1u32)
+                    proven = !slotBase.isNull() &&
+                        IsProvenGlobalEscapedHeapBaseRec(ownerOp, active, memo) &&
+                        IsProvenGlobalEscapedHeapBaseRec(slotBase, active, memo)
+                }
+            }
         } else if (!unsafe { LLVMIsABitCastInst(value) }.isNull()) {
-            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo)
+            proven = IsProvenGlobalEscapedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo)
         } else if (!unsafe { LLVMIsASelectInst(value) }.isNull()) {
-            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 1u32) }, active, memo) &&
-                IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 2u32) }, active, memo)
+            proven = IsProvenGlobalEscapedHeapBaseRec(unsafe { LLVMGetOperand(value, 1u32) }, active, memo) &&
+                IsProvenGlobalEscapedHeapBaseRec(unsafe { LLVMGetOperand(value, 2u32) }, active, memo)
         } else if (!unsafe { LLVMIsAPHINode(value) }.isNull()) {
             let count = unsafe { LLVMCountIncoming(value) }
             if (count > 0u32) {
                 var allProven = true
                 var idx: UInt32 = 0u32
                 while (idx < count) {
-                    if (!IsProvenManagedHeapBaseRec(unsafe { LLVMGetIncomingValue(value, idx) }, active, memo)) {
+                    if (!IsProvenGlobalEscapedHeapBaseRec(unsafe { LLVMGetIncomingValue(value, idx) }, active, memo)) {
+                        allProven = false
+                        break
+                    }
+                    idx++
+                }
+                proven = allProven
+            }
+        }
+        active.remove(key)
+        memo[key] = proven
+        return proven
+    }
+
+    // Tier B: Positive, fail-closed proof that `value` addresses a GC-managed heap object for direct
+    // slot metadata `!cj.heap.slot` (ZGC zBarrierSetC2.cpp:342,362; LLVM CJBarrierLowering.cpp:877,920-928;
+    // CJPartialEscapeAnalysis.cpp:594-609).
+    // - Function `Argument` values ALWAYS fail closed: callers may pass PEA stack-promoted closures/objects
+    //   (`alloca + addrspacecast`), `@local!` allocations, or globals across the call boundary where callee
+    //   `CJBarrierLowering` cannot see the caller's `AllocaInst`.
+    // - Same-function `MALLOC_*` allocations are proven for direct field accesses only (if PEA later stack-promotes
+    //   them in the same function, `CJBarrierLowering.cpp:925` `hasProvenNonHeapDestination` intercepts the
+    //   `AllocaInst`); `gcread.ref`/`gcread.weakref`/`gcread.static.ref` delegate to Tier A (single source of truth),
+    //   requiring proven global static slots and matching owner+slot provenance.
+    internal func IsProvenManagedHeapBase(value: LLVMValueRef): Bool {
+        let managedActive = HashSet<UIntNative>()
+        let managedMemo = HashMap<UIntNative, Bool>()
+        let globalActive = HashSet<UIntNative>()
+        let globalMemo = HashMap<UIntNative, Bool>()
+        return IsProvenManagedHeapBaseRec(value, managedActive, managedMemo, globalActive, globalMemo)
+    }
+
+    private func IsProvenManagedHeapBaseRec(value: LLVMValueRef, active: HashSet<UIntNative>,
+        memo: HashMap<UIntNative, Bool>, globalActive: HashSet<UIntNative>,
+        globalMemo: HashMap<UIntNative, Bool>): Bool {
+        if (value.isNull() || (GetPointerAddressSpace(value) ?? 0u32) != 1u32) {
+            return false
+        }
+        let key = value.toUIntNative()
+        if (let Some(cached) <- memo.get(key)) {
+            return cached
+        }
+        if (active.size >= 32 || memo.size >= 64 || !active.add(key)) {
+            return false
+        }
+        var proven = false
+        if (!unsafe { LLVMIsAConstant(value) }.isNull() ||
+            !unsafe { LLVMIsAAllocaInst(value) }.isNull() ||
+            !unsafe { LLVMIsAAddrSpaceCastInst(value) }.isNull() ||
+            !unsafe { LLVMIsAArgument(value) }.isNull() ||
+            (!unsafe { LLVMIsAInstruction(value) }.isNull() &&
+                unsafe { LLVMGetInstructionOpcode(value) } == 40)) {
+            proven = false
+        } else if (!unsafe { LLVMIsACallInst(value) }.isNull() || !unsafe { LLVMIsAInvokeInst(value) }.isNull()) {
+            let calleeName = DirectCallOrInvokeCalleeName(value)
+            if (calleeName == MALLOC_OBJECT_INTRINSIC_NAME ||
+                calleeName == MALLOC_ARRAY_INTRINSIC_NAME ||
+                calleeName == MALLOC_ARRAY_GENERIC_INTRINSIC_NAME) {
+                proven = true
+            } else if (calleeName == GCREAD_STATIC_REF_INTRINSIC_NAME ||
+                calleeName == GCREAD_WEAK_REF_INTRINSIC_NAME ||
+                calleeName == "llvm.cj.gcread.ref") {
+                proven = IsProvenGlobalEscapedHeapBaseRec(value, globalActive, globalMemo)
+            }
+        } else if (!unsafe { LLVMIsABitCastInst(value) }.isNull()) {
+            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 0u32) }, active, memo,
+                globalActive, globalMemo)
+        } else if (!unsafe { LLVMIsASelectInst(value) }.isNull()) {
+            proven = IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 1u32) }, active, memo,
+                globalActive, globalMemo) &&
+                IsProvenManagedHeapBaseRec(unsafe { LLVMGetOperand(value, 2u32) }, active, memo,
+                    globalActive, globalMemo)
+        } else if (!unsafe { LLVMIsAPHINode(value) }.isNull()) {
+            let count = unsafe { LLVMCountIncoming(value) }
+            if (count > 0u32) {
+                var allProven = true
+                var idx: UInt32 = 0u32
+                while (idx < count) {
+                    if (!IsProvenManagedHeapBaseRec(unsafe { LLVMGetIncomingValue(value, idx) }, active, memo,
+                        globalActive, globalMemo)) {
                         allProven = false
                         break
                     }
