@@ -94,4 +94,43 @@ class WalkerOrderTest {
         }
         @Expect(actual, WALKER_ORDER_GOLDEN)
     }
+
+    // A callback that changes the size of the decl list being walked must make the walk fail with
+    // ConcurrentModificationException, as the ArrayList iterator of the original for-in loop did.
+    @TestCase
+    func removingActiveSiblingFailsFast(): Unit {
+        @Expect(walkerMutationThrows(true, false))
+    }
+
+    @TestCase
+    func appendingOnLastSiblingFailsFast(): Unit {
+        @Expect(walkerMutationThrows(false, true))
+    }
+
+    @TestCase
+    func unmodifiedListDoesNotThrow(): Unit {
+        @Expect(!walkerMutationThrows(false, false))
+    }
+}
+
+private func walkerMutationThrows(removeFirst: Bool, appendOnLast: Bool): Bool {
+    let file = File()
+    let first = CreateVarDecl("x", CreateLitConstExpr(LitConstKind.INTEGER, "1"), None)
+    let last = CreateVarDecl("y", CreateLitConstExpr(LitConstKind.INTEGER, "2"), None)
+    file.decls.add(first)
+    file.decls.add(last)
+    try {
+        Walker(file, visitPre: { node: Node =>
+            if (removeFirst && refEq(node, first)) {
+                file.decls.remove(at: 0)
+            }
+            if (appendOnLast && refEq(node, last)) {
+                file.decls.add(CreateVarDecl("z", CreateLitConstExpr(LitConstKind.INTEGER, "3"), None))
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    } catch (e: ConcurrentModificationException) {
+        return true
+    }
+    return false
 }
