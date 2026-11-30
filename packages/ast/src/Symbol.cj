@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sync.AtomicInt64
 import std.sync.AtomicUInt32
 import cjcj::utils.Identifiable
 
@@ -42,16 +43,19 @@ public class Symbol <: Identifiable {
     public var astKind: ASTKind = ASTKind.NODE
     public var target: Option<Decl> = None
     public let children: ArrayList<Symbol> = ArrayList<Symbol>()
-    private var ptrSortKeyLocked = false
-    private var lockedPtrSortKey: UInt32 = 0
+    private let lockedPtrSortKey: AtomicInt64 = AtomicInt64(-1)
 
-    // All Ptr wrappers for this reference must share the first observed key.
+    // All Ptr wrappers for this reference share the first atomically published key.
     internal func GetPtrSortKey(): Int64 {
-        if (!ptrSortKeyLocked) {
-            lockedPtrSortKey = UInt32(objectId)
-            ptrSortKeyLocked = true
+        let existing = lockedPtrSortKey.load()
+        if (existing >= 0) {
+            return existing
         }
-        return Int64(lockedPtrSortKey)
+        let candidate = objectId
+        if (lockedPtrSortKey.compareAndSwap(-1, candidate)) {
+            return candidate
+        }
+        return lockedPtrSortKey.load()
     }
 
     public prop objectId: Int64 {

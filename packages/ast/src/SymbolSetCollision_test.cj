@@ -224,4 +224,19 @@ class SymbolSetCollisionTest {
         values.add(p1)
         @Expect(SymbolSet.FromList(values).size, 1)
     }
+
+    @TestCase
+    func concurrentFirstWrapPublishesStableNonZeroKey(): Unit {
+        let sym = Symbol("x")
+        sym.hashID = HashID(0u64, 42u32)
+        let first = spawn { Ptr<Symbol>(sym) }
+        let second = spawn { Ptr<Symbol>(sym) }
+        let third = spawn { Ptr<Symbol>(sym) }
+        let fourth = spawn { Ptr<Symbol>(sym) }
+        for (future in [first, second, third, fourth]) {
+            @Expect(future.get().hashCode(), 42)
+        }
+        sym.hashID = HashID(0u64, 99u32)
+        @Expect(Ptr<Symbol>(sym).hashCode(), 42)
+    }
 }
