@@ -186,6 +186,39 @@ private func isQuote(value: Int64): Bool {
     return value == Int64(b'\'') || value == Int64(b'"')
 }
 
+/**
+ * Returns the line index that contains `offset`, i.e. the largest `idx` such that
+ * every `lineOffsets[1..idx]` is `<= offset` (0 when `lineOffsets[1] > offset`).
+ * This is exactly what the former linear scan from index 0 computed, given that
+ * `lineOffsets` is non-decreasing (TryRegisterLineOffset only appends strictly
+ * larger offsets; Reset restores a saved copy). `hint` is a previous result used as
+ * a monotonic cursor (O(1) for in-order queries); any hint value is accepted and
+ * a miss falls back to an O(log N) binary search.
+ */
+func lineIndexForOffset(lineOffsets: ArrayList<Int64>, offset: Int64, hint: Int64): Int64 {
+    let size = lineOffsets.size
+    if (hint >= 0 && hint + 1 < size && lineOffsets[hint] <= offset) {
+        if (lineOffsets[hint + 1] > offset) {
+            return hint
+        }
+        if (hint + 2 >= size || lineOffsets[hint + 2] > offset) {
+            return hint + 1
+        }
+    }
+    // First index in [1, size) whose line offset is > offset; the answer is one before it.
+    var lo: Int64 = 1
+    var hi: Int64 = size
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2
+        if (lineOffsets[mid] <= offset) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo - 1
+}
+
 public class LexerImpl {
     private let diag: DiagnosticEngine
     private let source: Source
@@ -205,6 +238,9 @@ public class LexerImpl {
     private let splitAmbiguousToken: Bool
     private let lineOffsetsFromBase: ArrayList<Int64> = ArrayList<Int64>()
     private var resetLineOffsetsFromBase: ArrayList<Int64> = ArrayList<Int64>()
+    // Monotonic cursor for GetPos: the line index returned by the previous lookup.
+    // Only a hint; lineIndexForOffset validates it, so Reset() needs no fix-up.
+    private var lastLineIdx: Int64 = 0
     private let lookAheadCache: ArrayList<Token> = ArrayList<Token>()
     private var resetLookAheadCache: ArrayList<Token> = ArrayList<Token>()
     // Each cached fragment retains its original input-token index. Lookahead may
@@ -1030,11 +1066,8 @@ public class LexerImpl {
         }
         var loc = lineOffsetsFromBase.size - 1
         if (offset < lineOffsetsFromBase[lineOffsetsFromBase.size - 1]) {
-            var idx: Int64 = 0
-            while (idx + 1 < lineOffsetsFromBase.size && lineOffsetsFromBase[idx + 1] <= offset) {
-                idx++
-            }
-            loc = idx
+            loc = lineIndexForOffset(lineOffsetsFromBase, offset, lastLineIdx)
+            lastLineIdx = loc
         }
         if (bytes.size > 0 && current == bytes.size && loc != 0) {
             if (bytes[current - 1] == b'\n') {
