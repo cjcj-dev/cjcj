@@ -117,20 +117,24 @@ public class InvertedIndex {
     }
 
     private func putString(map: HashMap<String, TreeSet<Ptr<Symbol>>>, key: String, symbol: Symbol): Unit {
-        if (!map.contains(key)) {
-            map[key] = TreeSet<Ptr<Symbol>>()
-        }
+        // One hash lookup on the hit path instead of contains + get (+ insert on miss).
         if (let Some(values) <- map.get(key)) {
             values.add(Ptr<Symbol>(symbol))
+        } else {
+            let values = TreeSet<Ptr<Symbol>>()
+            values.add(Ptr<Symbol>(symbol))
+            map[key] = values
         }
     }
 
     private func putLevel(map: HashMap<UInt32, TreeSet<Ptr<Symbol>>>, key: UInt32, symbol: Symbol): Unit {
-        if (!map.contains(key)) {
-            map[key] = TreeSet<Ptr<Symbol>>()
-        }
+        // One hash lookup on the hit path instead of contains + get (+ insert on miss).
         if (let Some(values) <- map.get(key)) {
             values.add(Ptr<Symbol>(symbol))
+        } else {
+            let values = TreeSet<Ptr<Symbol>>()
+            values.add(Ptr<Symbol>(symbol))
+            map[key] = values
         }
     }
 
