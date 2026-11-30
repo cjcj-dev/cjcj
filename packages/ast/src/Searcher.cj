@@ -12,7 +12,7 @@ public class TrieNode {
     public var parent: Option<TrieNode> = None
     public let next: TreeMap<UInt8, TrieNode> = TreeMap<UInt8, TrieNode>()
     public let suffixes: HashSet<String> = HashSet<String>()
-    public let ids: TreeSet<Ptr<Symbol>> = TreeSet<Ptr<Symbol>>()
+    public let ids: SymbolSet = SymbolSet()
     public init() {}
 
     public init(c: UInt8) {
@@ -205,8 +205,8 @@ public class PosSearchApi {
     }
 
     public static func GetIDsWithinPosXByRange(posTrie: Trie, startPos: Position, endPos: Position,
-        isLeftClose!: Bool = true, isRightClose!: Bool = false): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
+        isLeftClose!: Bool = true, isRightClose!: Bool = false): SymbolSet {
+        let out = SymbolSet()
         if (endPos <= startPos) {
             return out
         }
@@ -221,10 +221,10 @@ public class PosSearchApi {
     }
 
     public static func GetIDsGreaterThanPos(posTrie: Trie, pos: Position,
-        isClose!: Bool = true): TreeSet<Ptr<Symbol>> {
+        isClose!: Bool = true): SymbolSet {
         let posStr = PosToStr(pos)
         var node = FindCommonRootInPosTrie(posTrie, posStr)
-        let out = TreeSet<Ptr<Symbol>>()
+        let out = SymbolSet()
         var close = isClose
         while (Int64(node.depth) > MAX_DIGITS_FILE) {
             if (Int64(node.depth) == GetMaxDigitsPostion()) {
@@ -254,10 +254,10 @@ public class PosSearchApi {
     }
 
     public static func GetIDsLessThanPos(posTrie: Trie, pos: Position,
-        isClose!: Bool = true): TreeSet<Ptr<Symbol>> {
+        isClose!: Bool = true): SymbolSet {
         let posStr = PosToStr(pos)
         var node = FindCommonRootInPosTrie(posTrie, posStr)
-        let out = TreeSet<Ptr<Symbol>>()
+        let out = SymbolSet()
         let close = Box<Bool>(isClose)
         while (Int64(node.depth) > MAX_DIGITS_FILE) {
             if (Int64(node.depth) == GetMaxDigitsPostion()) {
@@ -279,7 +279,7 @@ public class PosSearchApi {
     }
 
     public static func GetIDsLessThanPosOfDepth(
-        n: TrieNode, posStr: String, ids: TreeSet<Ptr<Symbol>>, isClose: Box<Bool>): Unit {
+        n: TrieNode, posStr: String, ids: SymbolSet, isClose: Box<Bool>): Unit {
         let target = posStr.toArray()[Int64(n.depth)]
         var endIter = 0u8
         var foundEndIter = false
@@ -515,7 +515,7 @@ public class Searcher {
         return (results, false)
     }
 
-    private func FilterAndSortSearchResult(ctx: ASTContext, ids: TreeSet<Ptr<Symbol>>, query: Query,
+    private func FilterAndSortSearchResult(ctx: ASTContext, ids: SymbolSet, query: Query,
         order!: SearchOrder = SearchOrder.POS_DESC): ArrayList<Symbol> {
         let out = ArrayList<Symbol>()
         for (id in ids) {
@@ -548,7 +548,7 @@ public class Searcher {
         return !query.HasFileHashFilter() || query.fileHashes.contains(symbol.hashID.hash64)
     }
 
-    private func PerformSearch(ctx: ASTContext, query: Query): TreeSet<Ptr<Symbol>> {
+    private func PerformSearch(ctx: ASTContext, query: Query): SymbolSet {
         if (let Some(compound) <- (query as CompoundQuery)) {
             if (compound.children.isEmpty()) {
                 return AllLiveSymbols(ctx)
@@ -563,7 +563,7 @@ public class Searcher {
                 return out
             }
             if (compound.kind == QueryKind.OR) {
-                var out = TreeSet<Ptr<Symbol>>()
+                var out = SymbolSet()
                 for (child in compound.children) {
                     out = Union(out, PerformSearch(ctx, child))
                 }
@@ -581,7 +581,7 @@ public class Searcher {
     }
 
     // Mirrors AST/Searcher.cpp:634-656 Searcher::GetIDs.
-    private func GetIDs(ctx: ASTContext, query: Query): TreeSet<Ptr<Symbol>> {
+    private func GetIDs(ctx: ASTContext, query: Query): SymbolSet {
         if (let Some(nameQuery) <- (query as NameQuery)) {
             return GetIDsByName(ctx, nameQuery)
         }
@@ -600,7 +600,7 @@ public class Searcher {
         return FilterByMatcher(ctx, query)
     }
 
-    private func GetIDsByName(ctx: ASTContext, query: NameQuery): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByName(ctx: ASTContext, query: NameQuery): SymbolSet {
         if (ctx.invertedIndex.nameIndexes.isEmpty()) {
             return FilterByMatcher(ctx, query)
         }
@@ -617,21 +617,21 @@ public class Searcher {
     }
 
     // Mirrors AST/Searcher.cpp:384-392 Searcher::GetIDsByNamePrefix.
-    private func GetIDsByNamePrefix(ctx: ASTContext, prefix: String): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByNamePrefix(ctx: ASTContext, prefix: String): SymbolSet {
         return SymbolsForKeys(ctx.invertedIndex.nameIndexes, ctx.invertedIndex.nameTrie.PrefixMatch(prefix))
     }
 
     // Mirrors AST/Searcher.cpp:394-402 Searcher::GetIDsByNameSuffix.
-    private func GetIDsByNameSuffix(ctx: ASTContext, suffix: String): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByNameSuffix(ctx: ASTContext, suffix: String): SymbolSet {
         return SymbolsForKeys(ctx.invertedIndex.nameIndexes, ctx.invertedIndex.nameTrie.SuffixMatch(suffix))
     }
 
-    private func GetIDsByScopeName(ctx: ASTContext, query: ScopeQuery): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByScopeName(ctx: ASTContext, query: ScopeQuery): SymbolSet {
         if (ctx.invertedIndex.scopeNameIndexes.isEmpty()) {
             return FilterByMatcher(ctx, query)
         }
         if (query.matchKind == MatchKind.SUFFIX) {
-            return TreeSet<Ptr<Symbol>>()
+            return SymbolSet()
         }
         if (query.value.isEmpty()) {
             return ValuesFromStringIndex(ctx.invertedIndex.scopeNameIndexes)
@@ -639,18 +639,18 @@ public class Searcher {
         if (query.matchKind == MatchKind.PRECISE) {
             return SymbolsForKey(ctx.invertedIndex.scopeNameIndexes, query.value)
         }
-        var out = TreeSet<Ptr<Symbol>>()
+        var out = SymbolSet()
         for (scopeName in ctx.invertedIndex.scopeNameTrie.PrefixMatch(query.value)) {
             out = Union(out, SymbolsForKey(ctx.invertedIndex.scopeNameIndexes, scopeName))
         }
         return out
     }
 
-    private func GetIDsByScopeLevel(ctx: ASTContext, query: ScopeLevelQuery): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByScopeLevel(ctx: ASTContext, query: ScopeLevelQuery): SymbolSet {
         if (ctx.invertedIndex.scopeLevelIndexes.isEmpty()) {
             return FilterByMatcher(ctx, query)
         }
-        var out = TreeSet<Ptr<Symbol>>()
+        var out = SymbolSet()
         if (query.comparator == PositionCompare.EQ) {
             if (let Some(values) <- ctx.invertedIndex.scopeLevelIndexes.get(query.level)) {
                 out = Union(out, values)
@@ -672,12 +672,12 @@ public class Searcher {
         return out
     }
 
-    private func GetIDsByASTKind(ctx: ASTContext, query: ASTKindQuery): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByASTKind(ctx: ASTContext, query: ASTKindQuery): SymbolSet {
         if (ctx.invertedIndex.astKindIndexes.isEmpty()) {
             return FilterByMatcher(ctx, query)
         }
         if (query.matchKind == MatchKind.PREFIX) {
-            return TreeSet<Ptr<Symbol>>()
+            return SymbolSet()
         }
         if (query.valueText.isEmpty()) {
             return ValuesFromStringIndex(ctx.invertedIndex.astKindIndexes)
@@ -693,7 +693,7 @@ public class Searcher {
         return ctx.invertedIndex.astKindTrie.SuffixMatch(suffix)
     }
 
-    private func GetIDsByPos(ctx: ASTContext, query: PositionQuery): TreeSet<Ptr<Symbol>> {
+    private func GetIDsByPos(ctx: ASTContext, query: PositionQuery): SymbolSet {
         if (ctx.invertedIndex.posBeginTrie.root.next.isEmpty() || ctx.invertedIndex.posEndTrie.root.next.isEmpty()) {
             return FilterByMatcher(ctx, query)
         }
@@ -713,16 +713,16 @@ public class Searcher {
     }
 
     private func GetIDsByPosEQ(ctx: ASTContext, pos: Position, isLeftClose!: Bool = true,
-        isRightClose!: Bool = true): TreeSet<Ptr<Symbol>> {
+        isRightClose!: Bool = true): SymbolSet {
         let beginIDs = PosSearchApi.GetIDsLessThanPos(ctx.invertedIndex.posBeginTrie, pos, isClose: isLeftClose)
         let endIDs = PosSearchApi.GetIDsGreaterThanPos(ctx.invertedIndex.posEndTrie, pos, isClose: isRightClose)
         if (!endIDs.isEmpty()) {
             return Intersection(beginIDs, endIDs)
         }
         if (beginIDs.isEmpty()) {
-            return TreeSet<Ptr<Symbol>>()
+            return SymbolSet()
         }
-        let out = TreeSet<Ptr<Symbol>>()
+        let out = SymbolSet()
         var remaining: Int64 = -1
         var initialized = false
         for (symbol in beginIDs) {
@@ -741,7 +741,7 @@ public class Searcher {
     }
 
     private func GetIDsByPosLT(ctx: ASTContext, pos: Position,
-        contain!: Bool = false): TreeSet<Ptr<Symbol>> {
+        contain!: Bool = false): SymbolSet {
         let out = PosSearchApi.GetIDsLessThanPos(ctx.invertedIndex.posEndTrie, pos, isClose: false)
         if (contain) {
             return Union(out, GetIDsByPosEQ(ctx, pos))
@@ -750,7 +750,7 @@ public class Searcher {
     }
 
     private func GetIDsByPosGT(ctx: ASTContext, pos: Position,
-        contain!: Bool = false): TreeSet<Ptr<Symbol>> {
+        contain!: Bool = false): SymbolSet {
         let out = PosSearchApi.GetIDsGreaterThanPos(ctx.invertedIndex.posBeginTrie, pos, isClose: false)
         if (contain) {
             return Union(out, GetIDsByPosEQ(ctx, pos))
@@ -758,89 +758,64 @@ public class Searcher {
         return out
     }
 
-    private func SymbolsForKeys(map: HashMap<String, TreeSet<Ptr<Symbol>>>,
-        keys: ArrayList<String>): TreeSet<Ptr<Symbol>> {
-        var out = TreeSet<Ptr<Symbol>>()
+    private func SymbolsForKeys(map: HashMap<String, SymbolSet>,
+        keys: ArrayList<String>): SymbolSet {
+        var out = SymbolSet()
         for (key in keys) {
             out = Union(out, SymbolsForKey(map, key))
         }
         return out
     }
 
-    private func SymbolsForKey(map: HashMap<String, TreeSet<Ptr<Symbol>>>,
-        key: String): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
+    private func SymbolsForKey(map: HashMap<String, SymbolSet>,
+        key: String): SymbolSet {
         if (let Some(values) <- map.get(key)) {
-            for (value in values) {
-                out.add(value)
-            }
+            return values.Copy()
         }
-        return out
+        return SymbolSet()
     }
 
     private func ValuesFromStringIndex(
-        map: HashMap<String, TreeSet<Ptr<Symbol>>>): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
+        map: HashMap<String, SymbolSet>): SymbolSet {
+        let all = ArrayList<Ptr<Symbol>>()
         for ((_, values) in map) {
             for (value in values) {
-                out.add(value)
+                all.add(value)
             }
         }
-        return out
+        return SymbolSet.FromList(all)
     }
 
-    private func FilterByMatcher(ctx: ASTContext, query: Query): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
+    private func FilterByMatcher(ctx: ASTContext, query: Query): SymbolSet {
+        let all = ArrayList<Ptr<Symbol>>()
         for (symbol in ctx.symbolTable) {
             if (!ctx.invertedIndex.IsDeleted(symbol) && query.Match(symbol)) {
-                out.add(Ptr<Symbol>(symbol))
+                all.add(Ptr<Symbol>(symbol))
             }
         }
-        return out
+        return SymbolSet.FromList(all)
     }
 
-    private func AllLiveSymbols(ctx: ASTContext): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
+    private func AllLiveSymbols(ctx: ASTContext): SymbolSet {
+        let all = ArrayList<Ptr<Symbol>>()
         for (symbol in ctx.symbolTable) {
             if (!ctx.invertedIndex.IsDeleted(symbol)) {
-                out.add(Ptr<Symbol>(symbol))
+                all.add(Ptr<Symbol>(symbol))
             }
         }
-        return out
+        return SymbolSet.FromList(all)
     }
 
-    private func Intersection(left: TreeSet<Ptr<Symbol>>,
-        right: TreeSet<Ptr<Symbol>>): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
-        for (item in right) {
-            if (left.contains(item)) {
-                out.add(item)
-            }
-        }
-        return out
+    private func Intersection(left: SymbolSet, right: SymbolSet): SymbolSet {
+        return SymbolSet.Intersection(left, right)
     }
 
-    private func Union(left: TreeSet<Ptr<Symbol>>,
-        right: TreeSet<Ptr<Symbol>>): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
-        for (item in left) {
-            out.add(item)
-        }
-        for (item in right) {
-            out.add(item)
-        }
-        return out
+    private func Union(left: SymbolSet, right: SymbolSet): SymbolSet {
+        return SymbolSet.Union(left, right)
     }
 
-    private func Difference(left: TreeSet<Ptr<Symbol>>,
-        right: TreeSet<Ptr<Symbol>>): TreeSet<Ptr<Symbol>> {
-        let out = TreeSet<Ptr<Symbol>>()
-        for (item in left) {
-            if (!right.contains(item)) {
-                out.add(item)
-            }
-        }
-        return out
+    private func Difference(left: SymbolSet, right: SymbolSet): SymbolSet {
+        return SymbolSet.Difference(left, right)
     }
 
     private func AddUniqueString(out: ArrayList<String>, value: String): Unit {

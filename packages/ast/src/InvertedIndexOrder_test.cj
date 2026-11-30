@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 
 // The symbol index must keep every symbol indexed under a key, in ascending Ptr (objectId)
 // order, with no duplicates, independently of the insertion order.
-private func indexedIdsInOrder(values: TreeSet<Ptr<Symbol>>, expected: Array<Symbol>): Bool {
+private func indexedIdsInOrder(values: SymbolSet, expected: Array<Symbol>): Bool {
     if (values.size != expected.size) {
         return false
     }
