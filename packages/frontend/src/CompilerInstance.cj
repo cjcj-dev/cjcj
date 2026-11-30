@@ -37,6 +37,7 @@ import cjcj::chir.CHIRDeserializer as ChirDeserializer
 import cjcj::chir.CHIRPrinter as ChirPrinter
 import cjcj::chir.ToCHIRPhase as ChirToCHIRPhase
 import std.collection.*
+import std.sync.AtomicInt64
 import std.core.Box as CoreBox
 
 // Faithful port of C++ RegisterMacroCallDiagInfos (Frontend/CompilerInstance.cpp:935-947).
@@ -227,6 +228,9 @@ public class CompilerInstance {
     public var needToOptGenericDecl: Bool = false
     public var isCJLint: Bool = false
     public var buildTrie: Bool = true
+    // Number of getMangleFilteredPrefix calls made by DoNewMangling (one relaxed atomic add per consuming
+    // Decl/LambdaExpr node); read by MangleFilteredPrefix_test to pin the lazy filter at the production entry.
+    let mangleFilteredPrefixCalls: AtomicInt64 = AtomicInt64(0)
     public let srcPkgs: ArrayList<Package> = ArrayList<Package>()
     public let realASTPkgs: HashMap<Node, RealASTPackage> = HashMap<Node, RealASTPackage>()
     public var chirData: Option<CHIRData> = Some(CHIRData())
@@ -1522,6 +1526,7 @@ public class CompilerInstance {
     }
 
     private func getMangleFilteredPrefix(prefix: ArrayList<Node>): ArrayList<Node> {
+        mangleFilteredPrefixCalls.fetchAdd(1)
         let filteredPrefix = ArrayList<Node>()
         for (node in prefix) {
             if (filteredPrefix.size != 0) {
