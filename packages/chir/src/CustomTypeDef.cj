@@ -376,10 +376,12 @@ public class VTableInDef {
     public init() {}
 
     public func GetExpectedTypeVTable(srcParentType: ClassType): VTableInType {
-        if ((let Some(indices) <- srcParentIndex) && (let Some(index) <- indices.get(srcParentType.objectId))) {
-            return vtables[index]
+        synchronized(metadataInitMutex) {
+            if ((let Some(indices) <- srcParentIndex) && (let Some(index) <- indices.get(srcParentType.objectId))) {
+                return vtables[index]
+            }
+            return VTableInType.empty
         }
-        return VTableInType.empty
     }
 
     public func GetModifiableTypeVTables(): ArrayList<VTableInType> {
@@ -413,6 +415,9 @@ public class VTableInDef {
         print(ToString(0))
     }
 
+    // Both Add overloads hold metadataInitMutex through publication AND the
+    // corresponding index/list update. GenerateVTable builds an unpublished
+    // table; operations on a borrowed mutable list require exclusive access.
     private func EnsureParentIndex(): HashMap<Int64, Int64> {
         if (let Some(indices) <- srcParentIndex) { return indices }
         let indices = HashMap<Int64, Int64>()
@@ -421,24 +426,28 @@ public class VTableInDef {
     }
 
     @When[test]
-    func HasParentIndex(): Bool { return srcParentIndex.isSome() }
+    func HasParentIndex(): Bool { synchronized(metadataInitMutex) { return srcParentIndex.isSome() } }
 
     public func AddNewItemToTypeVTable(srcParent: ClassType, funcInfo: VirtualMethodInfo): Unit {
-        let indices = EnsureParentIndex()
-        if (let Some(index) <- indices.get(srcParent.objectId)) {
-            vtables[index].AppendNewMethod(funcInfo)
-        } else {
-            vtables.add(VTableInType(srcParent))
-            indices[srcParent.objectId] = vtables.size - 1
-            vtables[vtables.size - 1].AppendNewMethod(funcInfo)
+        synchronized(metadataInitMutex) {
+            let indices = EnsureParentIndex()
+            if (let Some(index) <- indices.get(srcParent.objectId)) {
+                vtables[index].AppendNewMethod(funcInfo)
+            } else {
+                vtables.add(VTableInType(srcParent))
+                indices[srcParent.objectId] = vtables.size - 1
+                vtables[vtables.size - 1].AppendNewMethod(funcInfo)
+            }
         }
     }
 
     public func AddNewItemToTypeVTable(srcParent: ClassType, funcInfos: ArrayList<VirtualMethodInfo>): Unit {
-        let indices = EnsureParentIndex()
-        CJC_ASSERT(!indices.contains(srcParent.objectId))
-        vtables.add(VTableInType(srcParent, funcInfos))
-        indices[srcParent.objectId] = vtables.size - 1
+        synchronized(metadataInitMutex) {
+            let indices = EnsureParentIndex()
+            CJC_ASSERT(!indices.contains(srcParent.objectId))
+            vtables.add(VTableInType(srcParent, funcInfos))
+            indices[srcParent.objectId] = vtables.size - 1
+        }
     }
 
     public func UpdateItemInTypeVTable(srcClassTy: ClassType, index: Int64, newFunc: Option<Function>,
@@ -464,6 +473,7 @@ public class VTableInDef {
 
     public func ConvertPrivateType(convertFuncParamsAndRetType: (FuncType) -> FuncType,
         convertType: (Type) -> Type): Unit {
+        // Exclusive conversion phase: the callback also rewrites the table contents.
         for (vtable in vtables) {
             vtable.ConvertPrivateType(convertFuncParamsAndRetType, convertType)
         }

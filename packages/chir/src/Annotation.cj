@@ -3,6 +3,7 @@ package cjcj::chir
 import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 import std.sync.AtomicInt64
+import std.sync.Mutex
 
 // C++ ConstAnalysis.h:242-247 producer is ported by ConstAnalysis.MarkExpressionAsMustNotOverflow.
 
@@ -773,14 +774,19 @@ public class CustomAnnoInstance {
 public class AnnoInfo {
     var mangledName: String = "none"
     private var instancesOpt: Option<ArrayList<CustomAnnoInstance>> = None
-    // Only mutation (including deserialization) needs a backing list.
+    private static let instancesMutex = Mutex()
+
+    // The wire decoder alone borrows this list while populating its result.
     prop annoInstances: ArrayList<CustomAnnoInstance> {
-        get() {
-            if (let Some(items) <- instancesOpt) { return items }
-            let items = ArrayList<CustomAnnoInstance>(0)
-            instancesOpt = Some(items)
-            return items
-        }
+        get() { synchronized(instancesMutex) { return EnsureInstances() } }
+    }
+
+    // Caller holds instancesMutex through both publication and Add's append.
+    private func EnsureInstances(): ArrayList<CustomAnnoInstance> {
+        if (let Some(items) <- instancesOpt) { return items }
+        let items = ArrayList<CustomAnnoInstance>(0)
+        instancesOpt = Some(items)
+        return items
     }
 
     public init() {}
@@ -791,37 +797,47 @@ public class AnnoInfo {
     }
 
     public func Add(annotation: String): Unit {
-        annoInstances.add(CustomAnnoInstance(annotation, ArrayList<String>(0), DebugLocation()))
+        synchronized(instancesMutex) {
+            EnsureInstances().add(CustomAnnoInstance(annotation, ArrayList<String>(0), DebugLocation()))
+        }
     }
 
     public func Clear(): Unit {
-        mangledName = "none"
-        instancesOpt = None
+        synchronized(instancesMutex) {
+            mangledName = "none"
+            instancesOpt = None
+        }
     }
 
     public func IsAvailable(): Bool {
-        return mangledName != "none"
+        synchronized(instancesMutex) {
+            return mangledName != "none"
+        }
     }
 
     public func GetAnnotations(): ArrayList<String> {
-        let items = instancesOpt ?? return ArrayList<String>(0)
-        let out = ArrayList<String>(items.size)
-        for (instance in items) {
-            out.add(instance.GetAnnoClassName())
+        synchronized(instancesMutex) {
+            let items = instancesOpt ?? return ArrayList<String>(0)
+            let out = ArrayList<String>(items.size)
+            for (instance in items) {
+                out.add(instance.GetAnnoClassName())
+            }
+            return out
         }
-        return out
     }
 
     public func ToString(indent!: Int64 = 0): String {
-        if (!IsAvailable()) {
-            return ""
+        synchronized(instancesMutex) {
+            if (mangledName == "none") {
+                return ""
+            }
+            let lines = ArrayList<String>()
+            lines.add("${IndentToString(indent)}@AnnoFactoryFunc: ${mangledName}")
+            if (let Some(items) <- instancesOpt) {
+                for (instance in items) { lines.add(instance.ToString(indent)) }
+            }
+            return JoinStrings(lines, "\n")
         }
-        let lines = ArrayList<String>()
-        lines.add("${IndentToString(indent)}@AnnoFactoryFunc: ${mangledName}")
-        if (let Some(items) <- instancesOpt) {
-            for (instance in items) { lines.add(instance.ToString(indent)) }
-        }
-        return JoinStrings(lines, "\n")
     }
 
     public func Dump(): Unit {
@@ -829,12 +845,16 @@ public class AnnoInfo {
     }
 
     public func GetAnnoFactoryFuncMangledName(): String {
-        return mangledName
+        synchronized(instancesMutex) {
+            return mangledName
+        }
     }
 
     public func GetCustomAnnoInstances(): ArrayList<CustomAnnoInstance> {
-        if (let Some(items) <- instancesOpt) { return items.clone() }
-        return ArrayList<CustomAnnoInstance>(0)
+        synchronized(instancesMutex) {
+            if (let Some(items) <- instancesOpt) { return items.clone() }
+            return ArrayList<CustomAnnoInstance>(0)
+        }
     }
 }
 

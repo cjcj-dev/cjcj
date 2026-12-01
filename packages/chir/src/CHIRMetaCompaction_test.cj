@@ -55,6 +55,26 @@ public class CHIRMetaCompactionTest {
     }
 
     @TestCase
+    public func concurrentMetadataAddsKeepBothWriters(): Unit {
+        let info = AnnoInfo()
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        let first = ctx.GetClassTy(builder.CreateClassDef("test", "First"), ArrayList<Type>(0))
+        let second = ctx.GetClassTy(builder.CreateClassDef("test", "Second"), ArrayList<Type>(0))
+        let table = VTableInDef()
+        let write = { ty: ClassType =>
+            table.AddNewItemToTypeVTable(ty, ArrayList<VirtualMethodInfo>(0))
+            for (_ in 0..64) { info.Add("Marker") }
+        }
+        let worker = spawn { write(first) }
+        write(second)
+        worker.get()
+        @Expect(info.GetAnnotations().size, 128)
+        @Expect(refEq(table.GetExpectedTypeVTable(first).GetSrcParentType().getOrThrow(), first), true)
+        @Expect(refEq(table.GetExpectedTypeVTable(second).GetSrcParentType().getOrThrow(), second), true)
+    }
+
+    @TestCase
     public func missingVTableIsSharedWithoutAnIndex(): Unit {
         let ctx = CHIRContext()
         let def = CHIRBuilder(ctx).CreateClassDef("test", "Owner")
@@ -73,6 +93,31 @@ public class CHIRMetaCompactionTest {
         @Expect(refEq(a.GetExpectedTypeVTable(ty).GetSrcParentType().getOrThrow(), ty), true)
         @Expect(b.GetExpectedTypeVTable(ty).IsEmpty(), true)
         @Expect(b.HasParentIndex(), false)
+    }
+
+    @TestCase
+    public func emptyIteratorResultsAreIndependent(): Unit {
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        let _ = builder.CreatePackage("test")
+        let fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(0), ctx.GetUnitTy()), "f", packageName: "test")
+        let group = builder.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let block = builder.CreateBlock(group)
+        let leaf = builder.CreateExit(None, block)
+        let empty = ReadOnlyIterator.Iterate(leaf)
+        empty.add(group)
+        let nextSize = ReadOnlyIterator.Iterate(leaf).size
+        let snapshotSize = SimpleIterator.Iterate(leaf).size
+        empty.clear()
+        @Expect(nextSize, 0)
+        @Expect(snapshotSize, 0)
+
+        let emptyGroup = builder.CreateBlockGroup(fn)
+        ReadOnlyIterator.Iterate(emptyGroup).add(block)
+        ReadOnlyIterator.Iterate(block).add(leaf)
+        @Expect(ReadOnlyIterator.Iterate(emptyGroup).size, 0)
+        @Expect(ReadOnlyIterator.Iterate(block).size, 0)
     }
 
     @TestCase
@@ -115,6 +160,16 @@ public class CHIRMetaCompactionTest {
             @Expect(borrowed[i], expected[i])
             @Expect(borrowed[i], snapshot[i])
         }
+
+        var rejected = false
+        try {
+            Visitor.ReadOnlyVisit(fn, { e =>
+                if (refEq(e, a)) { inner.AppendExpression(builder.CreateExit(None, inner)) }
+                VisitResult.CONTINUE
+            })
+        } catch (_: IllegalStateException) { rejected = true }
+        @Expect(rejected, true)
+        inner.GetExpressionsRef()[1].RemoveSelfFromBlock()
 
         // A rewrite callback on the default policy can append to the current
         // block. The appended sibling is not part of the active snapshot.
