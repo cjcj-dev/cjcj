@@ -205,6 +205,84 @@ class TyArenaTest {
     }
 
     @TestCase
+    func workerPlaceholdersAndTheirCompoundsStayLocal(): Unit {
+        let parent = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let marker = parent.GetTupleTy([integer])
+        let worker = parent.ForkForBodyLight(1)
+        let outer = TyVarScope(worker)
+        let outerVar = worker.AllocTyVar(needSolving: true)
+        let outerTuple = worker.GetTupleTy([outerVar])
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let decl = v.decl.getOrThrow()
+        let tuple = worker.GetTupleTy([v])
+        let union = worker.GetUnionTy([tuple, integer])
+        let nested = worker.GetTupleTy([union])
+        let fn = worker.GetFunctionTy([integer], nested)
+        @Expect(v.IsPlaceholder() && v.tyId == TyId.INVALID)
+        @Expect(tuple.tyId == TyId.INVALID && nested.tyId == TyId.INVALID && fn.tyId == TyId.INVALID)
+        @Expect(refEq(tuple, worker.GetTupleTy([v])))
+        @Expect(refEq(fn, worker.GetFunctionTy([integer], nested)))
+        scope.Close()
+        @Expect(refEq(outerTuple, worker.GetTupleTy([outerVar])))
+
+        let generic = parent.GetGenericsTy(decl)
+        @Expect(!refEq(generic, v) && !generic.IsPlaceholder())
+        @Expect(generic.tyId.raw, marker.tyId.raw + 1u32)
+        @Expect(!refEq(tuple, parent.GetTupleTy([v])))
+
+        let nextScope = TyVarScope(worker)
+        let reused = worker.AllocTyVar(needSolving: true)
+        @Expect(refEq(reused, v))
+        @Expect(!refEq(tuple, worker.GetTupleTy([reused])))
+        @Expect(!refEq(fn, worker.GetFunctionTy([integer], nested)))
+        nextScope.Close()
+        outer.Close()
+        worker.Clear()
+    }
+
+    @TestCase
+    func functionHitRejectsPostPublicationMutation(): Unit {
+        let manager = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let original = manager.GetFunctionTy([integer], integer)
+        original.isC = true
+        let native = manager.GetFunctionTy([integer], integer)
+        @Expect(!refEq(native, original) && !native.IsCFunc())
+        @Expect(refEq(native, manager.GetFunctionTy([integer], integer)))
+
+        native.hasVariableLenArg = true
+        let fixedLength = manager.GetFunctionTy([integer], integer)
+        @Expect(!refEq(fixedLength, native) && !fixedLength.hasVariableLenArg)
+        fixedLength.isClosureTy = true
+        let plain = manager.GetFunctionTy([integer], integer)
+        @Expect(!refEq(plain, fixedLength) && !plain.isClosureTy)
+        plain.noCast = true
+        let castable = manager.GetFunctionTy([integer], integer)
+        @Expect(!refEq(castable, plain) && !castable.noCast)
+    }
+
+    @TestCase
+    func validationExceptionLeavesArenaReadyForNextMiss(): Unit {
+        let manager = TypeManager(true)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        var overflowed = false
+        try {
+            let _ = manager.GetArrayTy(integer, UInt64.Max)
+        } catch (_: OverflowException) {
+            overflowed = true
+        }
+        @Expect(overflowed)
+
+        let first = manager.GetTupleTy([integer, integer])
+        let second = manager.GetTupleTy([integer, integer])
+        @Expect(refEq(first, second))
+        @Expect(first.tyId == second.tyId)
+        @Expect(first.tyId.raw, UInt32(TyArena.BuiltinCount()))
+    }
+
+    @TestCase
     func nominalOwnersAndBindersRoundTrip(): Unit {
         let tm = TypeManager()
         let a = ClassDecl()

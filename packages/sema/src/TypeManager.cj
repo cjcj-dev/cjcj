@@ -326,6 +326,20 @@ private struct TypeDescriptor {
         return args[index]
     }
 
+    public func HasPlaceholder(): Bool {
+        if ((let Some(ty) <- ret) && ContainsPlaceholder(ty)) { return true }
+        for (i in 0..ArgCount()) {
+            if (ContainsPlaceholder(Argument(i))) { return true }
+        }
+        return false
+    }
+
+    private static func ContainsPlaceholder(ty: Ty): Bool {
+        // Union and intersection types do not propagate HasGeneric. Inspect
+        // uninterned inputs too, including compounds containing either set type.
+        return (ty.HasGeneric() || ty.tyId == TyId.INVALID) && ty.HasPlaceholder()
+    }
+
     // A zero-length slice represents all NOT. Otherwise the return mode
     // follows the ordered parameter modes in the same slice.
     public func ModeCount(): Int64 {
@@ -343,6 +357,18 @@ private struct TypeDescriptor {
 
     public func IsSet(): Bool {
         return kind == TypeKind.TYPE_UNION || kind == TypeKind.TYPE_INTERSECTION
+    }
+
+    public func MatchesFunction(ty: FuncTy): Bool {
+        if (ty.isC != config.isC || ty.hasVariableLenArg != config.hasVariableLenArg ||
+            ty.isClosureTy != config.isClosureTy || ty.noCast != config.noCast ||
+            !refEq(ty.retTy, ret.getOrThrow()) || ty.paramTys.size != args.size) {
+            return false
+        }
+        for (i in 0..args.size) {
+            if (!refEq(ty.paramTys[i], args[i])) { return false }
+        }
+        return true
     }
 
     public func Construct(): Ty {
@@ -384,8 +410,7 @@ private func MixDescriptorHash(seed: UInt64, value: UInt64): UInt64 {
     return (seed ^ value) * 1099511628211u64
 }
 
-// Body workers share this store while keeping private inference state. The
-// lock spans the descriptor probe, object construction and publication.
+// The lock spans the descriptor probe, object construction and publication.
 private class CanonicalTypeStore {
     private let mutex = Mutex()
     private var arena = TyArena()
@@ -393,9 +418,11 @@ private class CanonicalTypeStore {
     private let entries = ArrayList<CanonicalTyEntry>(0)
     private let externalIds = HashMap<Int64, UInt32>(0)
     private let traces: Option<HashMap<Int64, String>>
+    private let publishIds: Bool
 
-    public init(validate: Bool) {
+    public init(validate: Bool, publishIds!: Bool = true) {
         traces = if (validate) { Some(HashMap<Int64, String>()) } else { None }
+        this.publishIds = publishIds
     }
 
     private func IdOf(ty: Ty): TyId {
@@ -404,6 +431,7 @@ private class CanonicalTypeStore {
         if (let Some(raw) <- externalIds.get(ty.objectId)) { return TyId(raw) }
         // Public constructors and foreign stores preserve object identity via
         // local proxies, without retaining the other store in the arena.
+        entries.reserve(1)
         let id = arena.Append(TySlot(ty.kindIndex, flags: TySlot.EXTERNAL, payload: UInt64(ty.objectId)))
         entries.add(CanonicalTyEntry(None))
         externalIds[ty.objectId] = id.raw
@@ -471,27 +499,48 @@ private class CanonicalTypeStore {
             var raw = head
             while (raw != TyId.INVALID.raw) {
                 let entry = entries[Int64(raw) - TyArena.BuiltinCount()]
-                let ty = entry.ty.getOrThrow()
-                if (Matches(desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
-                    (desc.decl.isNone() || desc.kind == TypeKind.TYPE_GENERICS || ty.name == desc.name)) {
+                if ((let Some(ty) <- entry.ty) && Matches(desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
+                    (desc.decl.isNone() || desc.kind == TypeKind.TYPE_GENERICS || ty.name == desc.name) &&
+                    (desc.kind != TypeKind.TYPE_FUNC || desc.MatchesFunction((ty as FuncTy).getOrThrow()))) {
                     return ty
                 }
                 raw = entry.next
             }
 
             let ty = desc.Construct()
+            // Validation can throw. Finish it before assigning a slot or entry.
+            if ((let Some(stacks) <- traces) && ty.Hash() % 16 == 0) {
+                stacks[ty.objectId] = ThreadSnapshot.dumpCurrentThread().toString()
+            }
+            entries.reserve(1)
             let id = arena.Append(TySlot(desc.kindIndex, flags: desc.flags, returnTyId: ret, payload: desc.payload),
                 argLen: argLen, modeLen: modeLen)
             let slot = arena.Get(id)
             for (i in 0..argLen) { arena.SetArgument(slot, i, IdOf(desc.Argument(i))) }
             for (i in 0..modeLen) { arena.SetMode(slot, i, desc.Mode(i)) }
-            arena.Attach(ty, id)
-            if ((let Some(stacks) <- traces) && ty.Hash() % 16 == 0) {
-                stacks[ty.objectId] = ThreadSnapshot.dumpCurrentThread().toString()
-            }
+            if (publishIds) { arena.Attach(ty, id) }
             entries.add(CanonicalTyEntry(Some(ty), next: head))
             heads[hash] = id.raw
             return ty
+        }
+    }
+
+    public func ForgetPlaceholder(placeholder: GenericsTy): Unit {
+        synchronized(mutex) {
+            if (entries.isEmpty()) { return }
+            var retained = false
+            for (i in 0..entries.size) {
+                let entry = entries[i]
+                let ty = entry.ty ?? continue
+                if (ty.Contains(placeholder)) {
+                    // Keep the links and slot indices of live types intact.
+                    entries[i] = CanonicalTyEntry(None, next: entry.next)
+                } else {
+                    retained = true
+                }
+            }
+            externalIds.remove(placeholder.objectId)
+            if (!retained) { ClearLocked() }
         }
     }
 
@@ -545,13 +594,15 @@ private class CanonicalTypeStore {
     }
 
     public func Clear(): Unit {
-        synchronized(mutex) {
-            heads.clear()
-            entries.clear()
-            externalIds.clear()
-            if (let Some(stacks) <- traces) { stacks.clear() }
-            arena = TyArena()
-        }
+        synchronized(mutex) { ClearLocked() }
+    }
+
+    private func ClearLocked(): Unit {
+        heads.clear()
+        entries.clear()
+        externalIds.clear()
+        if (let Some(stacks) <- traces) { stacks.clear() }
+        arena = TyArena()
     }
 }
 
@@ -590,6 +641,7 @@ public class TypeManager {
     private let declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
     private let canonicalTypes: CanonicalTypeStore
+    private let ephemeralTypes = CanonicalTypeStore(false, publishIds: false)
     private let ownsCanonicalTypes: Bool
     private let borrowsBodyTables: Bool
     private var bodyNamespace: String
@@ -608,15 +660,17 @@ public class TypeManager {
     public var compileTestsOnly: Bool = false
 
     public init() {
+        this((getVariable("CJC_VALIDATE_TY_INTERNING") ?? "") == "1")
+    }
+
+    internal init(validateInterning: Bool) {
         builtinTyToExtendMap = ArrayList<TyExtendsEntry>()
         declToExtendMap = ArrayList<DeclExtendsEntry>()
         declToExtendIndex = HashMap<Int64, DeclExtendsEntry>()
         resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
         declToTypeAlias = HashMap<Int64, HashSet<String>>()
         tyVarScopes.add(TyVarScope())
-        if (let Some(value) <- getVariable("CJC_VALIDATE_TY_INTERNING")) {
-            validateTypeManagerInterning = value == "1"
-        }
+        validateTypeManagerInterning = validateInterning
         canonicalTypes = CanonicalTypeStore(validateTypeManagerInterning)
         ownsCanonicalTypes = true
         borrowsBodyTables = false
@@ -861,6 +915,11 @@ public class TypeManager {
         return false
     }
 
+    private func InternType(desc: TypeDescriptor): Ty {
+        if (desc.HasPlaceholder()) { return ephemeralTypes.Intern(desc) }
+        return canonicalTypes.Intern(desc)
+    }
+
     public func GetGenericsTy(gpd: GenericParamDecl): GenericsTy {
         let raw = gpd.identifier.Val()
         let name = if (raw.isEmpty()) { "T" } else { raw }
@@ -870,24 +929,24 @@ public class TypeManager {
 
     public func GetEnumTy(ed: EnumDecl, typeArgs!: Array<Ty> = noDescriptorArgs): EnumTy {
         let desc = TypeDescriptor(TypeKind.TYPE_ENUM, args: typeArgs, decl: Some(ed), name: declName(ed))
-        return (canonicalTypes.Intern(desc) as EnumTy).getOrThrow()
+        return (InternType(desc) as EnumTy).getOrThrow()
     }
 
     public func GetRefEnumTy(ed: EnumDecl, typeArgs: Array<Ty>): RefEnumTy {
         let desc = TypeDescriptor(TypeKind.TYPE_ENUM, args: typeArgs, decl: Some(ed), name: declName(ed),
             flags: TySlot.REF_ENUM)
-        return (canonicalTypes.Intern(desc) as RefEnumTy).getOrThrow()
+        return (InternType(desc) as RefEnumTy).getOrThrow()
     }
 
     public func GetStructTy(sd: StructDecl, typeArgs: Array<Ty>): StructTy {
         let desc = TypeDescriptor(TypeKind.TYPE_STRUCT, args: typeArgs, decl: Some(sd), name: declName(sd))
-        return (canonicalTypes.Intern(desc) as StructTy).getOrThrow()
+        return (InternType(desc) as StructTy).getOrThrow()
     }
 
     public func GetTupleTy(typeArgs: Array<Ty>, isClosureTy!: Bool = false): TupleTy {
         let flags = if (isClosureTy) { TySlot.CLOSURE } else { 0u16 }
         let desc = TypeDescriptor(TypeKind.TYPE_TUPLE, args: typeArgs, flags: flags, payload: UInt64(typeArgs.size))
-        return (canonicalTypes.Intern(desc) as TupleTy).getOrThrow()
+        return (InternType(desc) as TupleTy).getOrThrow()
     }
 
     public func GetFunctionTy(paramTys: Array<Ty>, retTy: Ty, cfg!: FuncTyConfig = defaultFunctionConfig): FuncTy {
@@ -900,7 +959,7 @@ public class TypeManager {
         if (cfg.hasVariableLenArg) { flags |= TySlot.VARIADIC }
         if (cfg.noCast) { flags |= TySlot.NO_CAST }
         let desc = TypeDescriptor(TypeKind.TYPE_FUNC, args: paramTys, ret: Some(retTy), config: cfg, flags: flags)
-        return (canonicalTypes.Intern(desc) as FuncTy).getOrThrow()
+        return (InternType(desc) as FuncTy).getOrThrow()
     }
 
     public func GetArrayTy(elemTy: Ty, dims: UInt64): ArrayTy {
@@ -917,19 +976,19 @@ public class TypeManager {
             realElemTy = GetInvalidTy()
         }
         let desc = TypeDescriptor(TypeKind.TYPE_ARRAY, element: Some(realElemTy), payload: realDims)
-        return (canonicalTypes.Intern(desc) as ArrayTy).getOrThrow()
+        return (InternType(desc) as ArrayTy).getOrThrow()
     }
 
     @OverflowWrapping
     public func GetVArrayTy(elemTy: Ty, size: Int64): VArrayTy {
         let desc = TypeDescriptor(TypeKind.TYPE_VARRAY, element: Some(elemTy), payload: UInt64(size))
-        return (canonicalTypes.Intern(desc) as VArrayTy).getOrThrow()
+        return (InternType(desc) as VArrayTy).getOrThrow()
     }
 
     public func GetPointerTy(elemTy: Ty): PointerTy {
         let realElemTy = if (Ty.IsTyCorrect(elemTy)) { elemTy } else { GetInvalidTy() }
         let desc = TypeDescriptor(TypeKind.TYPE_POINTER, element: Some(realElemTy))
-        return (canonicalTypes.Intern(desc) as PointerTy).getOrThrow()
+        return (InternType(desc) as PointerTy).getOrThrow()
     }
 
     public func GetArrayTy(): ArrayTy {
@@ -938,33 +997,33 @@ public class TypeManager {
 
     public func GetClassTy(cd: ClassDecl, typeArgs: Array<Ty>): ClassTy {
         let desc = TypeDescriptor(TypeKind.TYPE_CLASS, args: typeArgs, decl: Some(cd), name: declName(cd))
-        return (canonicalTypes.Intern(desc) as ClassTy).getOrThrow()
+        return (InternType(desc) as ClassTy).getOrThrow()
     }
 
     public func GetClassThisTy(cd: ClassDecl, typeArgs: Array<Ty>): ClassThisTy {
         let desc = TypeDescriptor(TypeKind.TYPE_CLASS, args: typeArgs, decl: Some(cd), name: declName(cd),
             flags: TySlot.CLASS_THIS)
-        return (canonicalTypes.Intern(desc) as ClassThisTy).getOrThrow()
+        return (InternType(desc) as ClassThisTy).getOrThrow()
     }
 
     public func GetInterfaceTy(id: InterfaceDecl, typeArgs: Array<Ty>): InterfaceTy {
         let desc = TypeDescriptor(TypeKind.TYPE_INTERFACE, args: typeArgs, decl: Some(id), name: declName(id))
-        return (canonicalTypes.Intern(desc) as InterfaceTy).getOrThrow()
+        return (InternType(desc) as InterfaceTy).getOrThrow()
     }
 
     public func GetTypeAliasTy(tad: TypeAliasDecl, typeArgs: Array<Ty>): TypeAliasTy {
         let desc = TypeDescriptor(TypeKind.TYPE, args: typeArgs, decl: Some(tad), name: declName(tad))
-        return (canonicalTypes.Intern(desc) as TypeAliasTy).getOrThrow()
+        return (InternType(desc) as TypeAliasTy).getOrThrow()
     }
 
     public func GetIntersectionTy(tys: Array<Ty>): Ty {
-        return canonicalTypes.Intern(TypeDescriptor(TypeKind.TYPE_INTERSECTION, args: tys))
+        return InternType(TypeDescriptor(TypeKind.TYPE_INTERSECTION, args: tys))
     }
 
     public func GetUnionTy(tys: Array<Ty>): Ty {
         if (tys.size == 0) { return GetInvalidTy() }
         if (tys.size == 1) { return tys[0] }
-        return canonicalTypes.Intern(TypeDescriptor(TypeKind.TYPE_UNION, args: tys))
+        return InternType(TypeDescriptor(TypeKind.TYPE_UNION, args: tys))
     }
 
     internal func GetTySlot(ty: Ty): TySlot { return canonicalTypes.Slot(ty) }
@@ -2308,6 +2367,7 @@ public class TypeManager {
     public func Clear(): Unit {
         constraints.Clear()
         ClearMapCache()
+        ephemeralTypes.Clear()
         if (ownsCanonicalTypes) { canonicalTypes.Clear() }
         unsolvedTyVars.clear()
         subtypeCache.clear()
@@ -2808,13 +2868,12 @@ public class TypeManager {
         derivedFrom!: Option<GenericsTy> = None): GenericsTy {
         let tv = if (tyVarPool.isEmpty()) {
             let decl = GenericParamDecl()
-            let newVar = GetGenericsTy(decl)
             dummyGenDecls.add(decl)
-            newVar.isPlaceholder = true
             nextUniqId++
             let name = "${bodyNamespace}${srcId}-${nextUniqId}"
             decl.identifier = SrcIdentifier(name)
-            newVar.name = name
+            let newVar = GenericsTy(name, decl)
+            newVar.isPlaceholder = true
             newVar
         } else {
             let pooled = tyVarPool.iterator().next().getOrThrow()
@@ -2863,6 +2922,7 @@ public class TypeManager {
     public func ReleaseTyVar(tv: GenericsTy): Unit {
         let pooled = Ptr<GenericsTy>(tv)
         CJC_ASSERT(!tyVarPool.contains(pooled))
+        ephemeralTypes.ForgetPlaceholder(tv)
         tv.upperBounds.clear()
         tyVarPool.add(pooled)
         removeTyVarScopeDepth(tv)
