@@ -124,6 +124,35 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func namedOverloadUsesParameterIndexAcrossWorkerCounts(): Unit {
+        let source = """
+            package bodynamedoverload
+            open class Base {}
+            class Derived <: Base {}
+            func pick(x!: Base): Int64 { 1 }
+            func pick(x!: Derived): Int64 { 2 }
+            func caller(value: Derived): Int64 { pick(x: value) }
+            """
+        let serial = CompileResolverSource(source, jobs: 1u64, stage: CompileStage.SEMA)
+        let parallel = CompileResolverSource(source, jobs: 8u64, stage: CompileStage.SEMA)
+        @Assert(serial.ok && parallel.ok)
+        for (result in [serial, parallel]) {
+            let call = BodyCall(result, "caller")
+            @Assert(call.resolvedFunction.isSome())
+            let selected = call.resolvedFunction.getOrThrow()
+            let signature = selected.GetTy().flatMap({ ty => ty as FuncTy })
+            @Assert(signature.isSome())
+            let params = signature.getOrThrow().paramTys
+            @Assert(params.size, 1)
+            @Expect(selected.identifier.Val(), "pick")
+            @Expect(Ty.GetDeclOfTy(Some(params[0])), Some(FindResolverDecl(result, "Derived")))
+            @Expect(call.args[0].name.Val(), "x")
+        }
+        ExpectSame(Snapshot(parallel), Snapshot(serial))
+        ExpectSame(Trash(parallel), Trash(serial))
+    }
+
+    @TestCase
     public func wrongArityUsesFrozenCalleeParameterType(): Unit {
         let source = """
             package bodywrongarity

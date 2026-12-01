@@ -1344,7 +1344,14 @@ private class CallSiteModeQuery {
 private func ModeArgumentIndex(fd: FuncDecl, call: CallExpr, i: Int64): Int64 {
     if (i >= call.args.size) { return i }
     let name = GetArgName(fd, call.args[i])
-    return GetParamTyAccordingToArgName(fd, name).map({ p => p.index }) ?? i
+    if (name.isEmpty()) { return i }
+    let body = fd.funcBody ?? return i
+    if (body.paramLists.isEmpty()) { return i }
+    let params = body.paramLists[0].params
+    for (index in 0..params.size) {
+        if (params[index].identifier.Val() == name) { return index }
+    }
+    return i
 }
 
 private func ReceiverAtCall(call: CallExpr, ctx: Option<ASTContext>): ASTMode {
