@@ -469,6 +469,7 @@ internal func RecommendImportForMemberAccess(
         for (decl in ed.members) {
             if (decl.identifier == ma.field.Val()) {
                 if (let Some(curFile) <- ma.curFile) {
+                    if (tm.IsBodyWorker()) { throw DeferBodyToSerialException() }
                     manager.IsExtendMemberAccessible(curFile, decl, baseTy, Some(builder))
                 }
             }

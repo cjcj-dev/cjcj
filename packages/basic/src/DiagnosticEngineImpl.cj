@@ -53,6 +53,7 @@ public class DiagnosticEngineImpl {
     public init() {}
 
     func InitBodyBuffer(parent: DiagnosticEngineImpl): Unit {
+        closed = true
         bodyEmissions = Some(ArrayList<Diagnostic>())
         sourceManager = parent.sourceManager
         hardDisable = parent.hardDisable

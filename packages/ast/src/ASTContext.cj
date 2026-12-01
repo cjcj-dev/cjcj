@@ -230,43 +230,53 @@ private class OuterVarWithPatternDecl {
 public class ASTContext {
     public var curPackage: Option<Package> = None
     public var fullPackageName: String = ""
-    public let symbolTable: ArrayList<Symbol> = ArrayList<Symbol>()
+    public let symbolTable: ArrayList<Symbol>
     public var invertedIndex: InvertedIndex = InvertedIndex()
     public var currentScopeLevel: UInt32 = 0u32
     public var currentMaxDepth: UInt32 = 0u32
     public var currentScopeName: String = TOPLEVEL_SCOPE_NAME
     public let currentCheckingNodes: ArrayList<Node> = ArrayList<Node>()
     public let targetTypeMap: HashMap<Node, Ty> = HashMap<Node, Ty>()
-    public let lastTargetTypeMap: HashMap<Node, Ty> = HashMap<Node, Ty>()
+    private var bodyLastTargetTypes = HashMap<Node, Ty>()
+    public prop lastTargetTypeMap: HashMap<Node, Ty> { get() { bodyLastTargetTypes } }
     private var nodeTypeCheckCache = HashMap<Node, TypeCheckCache>()
     public prop typeCheckCache: HashMap<Node, TypeCheckCache> {
         get() { return nodeTypeCheckCache }
     }
-    public let gcBlames: GCBlames = GCBlames()
-    public let funcArgReachable: HashMap<Node, Bool> = HashMap<Node, Bool>()
+    public let gcBlames: GCBlames
+    private var bodyFuncArgReachable = HashMap<Node, Bool>()
+    public prop funcArgReachable: HashMap<Node, Bool> { get() { bodyFuncArgReachable } }
     public var searcher: Searcher = Searcher()
-    public let packageDecls: ArrayList<PackageDecl> = ArrayList<PackageDecl>()
-    public let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>> =
-        HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
-    public let resolvedPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>> =
-        HashMap<String, HashMap<String, ArrayList<Decl>>>()
-    public let resolvedImplicitPackageMemberDeclsMap: HashMap<String, HashMap<String, Decl>> =
-        HashMap<String, HashMap<String, Decl>>()
-    public let resolvedImportPackageNameMap: HashMap<Node, (String, Bool)> =
-        HashMap<Node, (String, Bool)>()
-    public let resolvedPackageDeclMap: HashMap<String, PackageDecl> = HashMap<String, PackageDecl>()
-    public let resolvedCjoPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>> =
-        HashMap<String, HashMap<String, ArrayList<Decl>>>()
-    public let resolvedUsedMacroDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>> =
-        HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
-    public let mem2Decls: HashMap<MemSig, ArrayList<Decl>> = HashMap<MemSig, ArrayList<Decl>>()
-    public let subtypeDeclsMap: HashMap<Node, ArrayList<Decl>> = HashMap<Node, ArrayList<Decl>>()
-    public let declMap: HashMap<Names, ArrayList<Decl>> = HashMap<Names, ArrayList<Decl>>()
-    public let enumConstructors: HashMap<String, HashMap<UInt64, ArrayList<Decl>>> =
-        HashMap<String, HashMap<UInt64, ArrayList<Decl>>>()
-    private let varDeclToVarWithPatternDeclMap: ArrayList<OuterVarWithPatternDecl> = ArrayList<OuterVarWithPatternDecl>()
+    public let packageDecls: ArrayList<PackageDecl>
+    public let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
+    public let resolvedPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>>
+    public let resolvedImplicitPackageMemberDeclsMap: HashMap<String, HashMap<String, Decl>>
+    public let resolvedImportPackageNameMap: HashMap<Node, (String, Bool)>
+    public let resolvedPackageDeclMap: HashMap<String, PackageDecl>
+    public let resolvedCjoPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>>
+    public let resolvedUsedMacroDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
+    public let mem2Decls: HashMap<MemSig, ArrayList<Decl>>
+    public let subtypeDeclsMap: HashMap<Node, ArrayList<Decl>>
+    public let declMap: HashMap<Names, ArrayList<Decl>>
+    public let enumConstructors: HashMap<String, HashMap<UInt64, ArrayList<Decl>>>
+    private let varDeclToVarWithPatternDeclMap: ArrayList<OuterVarWithPatternDecl>
 
     public init(pkg: Package) {
+        symbolTable = ArrayList<Symbol>()
+        packageDecls = ArrayList<PackageDecl>()
+        gcBlames = GCBlames()
+        resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+        resolvedPackageMemberDeclsMap = HashMap<String, HashMap<String, ArrayList<Decl>>>()
+        resolvedImplicitPackageMemberDeclsMap = HashMap<String, HashMap<String, Decl>>()
+        resolvedImportPackageNameMap = HashMap<Node, (String, Bool)>()
+        resolvedPackageDeclMap = HashMap<String, PackageDecl>()
+        resolvedCjoPackageMemberDeclsMap = HashMap<String, HashMap<String, ArrayList<Decl>>>()
+        resolvedUsedMacroDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+        mem2Decls = HashMap<MemSig, ArrayList<Decl>>()
+        subtypeDeclsMap = HashMap<Node, ArrayList<Decl>>()
+        declMap = HashMap<Names, ArrayList<Decl>>()
+        enumConstructors = HashMap<String, HashMap<UInt64, ArrayList<Decl>>>()
+        varDeclToVarWithPatternDeclMap = ArrayList<OuterVarWithPatternDecl>()
         curPackage = pkg
         fullPackageName = pkg.fullPackageName
         Reset()
@@ -275,15 +285,32 @@ public class ASTContext {
     // Create at a declaration barrier. This does not copy the AST: callers must
     // own the body/dependency component before mutating its nodes or symbols.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
-    private init(parent: ASTContext, closedBody!: Bool = false) {
+    private init(parent: ASTContext, overlay!: Bool = false) {
+        symbolTable = if (overlay) { parent.symbolTable } else { ArrayList<Symbol>() }
+        packageDecls = if (overlay) { parent.packageDecls } else { ArrayList<PackageDecl>() }
+        gcBlames = if (overlay) { parent.gcBlames } else { GCBlames() }
+        resolvedImportedDeclsMap = if (overlay) { parent.resolvedImportedDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
+        resolvedPackageMemberDeclsMap = if (overlay) { parent.resolvedPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
+        resolvedImplicitPackageMemberDeclsMap = if (overlay) { parent.resolvedImplicitPackageMemberDeclsMap } else { HashMap<String, HashMap<String, Decl>>() }
+        resolvedImportPackageNameMap = if (overlay) { parent.resolvedImportPackageNameMap } else { HashMap<Node, (String, Bool)>() }
+        resolvedPackageDeclMap = if (overlay) { parent.resolvedPackageDeclMap } else { HashMap<String, PackageDecl>() }
+        resolvedCjoPackageMemberDeclsMap = if (overlay) { parent.resolvedCjoPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
+        resolvedUsedMacroDeclsMap = if (overlay) { parent.resolvedUsedMacroDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
+        mem2Decls = if (overlay) { parent.mem2Decls } else { HashMap<MemSig, ArrayList<Decl>>() }
+        subtypeDeclsMap = if (overlay) { parent.subtypeDeclsMap } else { HashMap<Node, ArrayList<Decl>>() }
+        declMap = if (overlay) { parent.declMap } else { HashMap<Names, ArrayList<Decl>>() }
+        enumConstructors = if (overlay) { parent.enumConstructors } else { HashMap<String, HashMap<UInt64, ArrayList<Decl>>>() }
+        varDeclToVarWithPatternDeclMap = if (overlay) { parent.varDeclToVarWithPatternDeclMap } else { ArrayList<OuterVarWithPatternDecl>() }
         curPackage = parent.curPackage
         fullPackageName = parent.fullPackageName
         currentScopeLevel = parent.currentScopeLevel
         currentMaxDepth = parent.currentMaxDepth
         currentScopeName = parent.currentScopeName
-        // A closed expression cannot search or edit the package index. Its worker
-        // needs only fresh expression caches; constructing it must not reset IDs.
-        if (closedBody) { return }
+        if (overlay) {
+            bodyParent = Some(parent)
+            invertedIndex = parent.invertedIndex
+            return
+        }
         invertedIndex = parent.invertedIndex.Clone()
         for (symbol in parent.symbolTable) { symbolTable.add(symbol) }
         for (decl in parent.packageDecls) { packageDecls.add(decl) }
@@ -371,8 +398,84 @@ public class ASTContext {
         }
     }
 
-    public func ForkForClosedBody(): ASTContext {
-        return ASTContext(this, closedBody: true)
+    public func ForkForBodyOverlay(): ASTContext {
+        return ASTContext(this, overlay: true)
+    }
+
+    private var bodyParent: Option<ASTContext> = None
+    private let localDeletedSymbols = HashSet<Ptr<Symbol>>()
+    private var bodyDeletedSymbols = ArrayList<Symbol>()
+    private let localDeclMap = HashMap<Names, ArrayList<Decl>>()
+    private var localDeclEdits = ArrayList<(Bool, Names, Decl)>()
+
+    public func IsSymbolDeleted(symbol: Symbol): Bool {
+        return localDeletedSymbols.contains(Ptr<Symbol>(symbol)) || invertedIndex.IsDeleted(symbol)
+    }
+
+    private func DeleteSymbol(symbol: Symbol): Unit {
+        if (bodyParent.isNone()) {
+            invertedIndex.Delete(symbol)
+        } else if (localDeletedSymbols.add(Ptr<Symbol>(symbol))) {
+            bodyDeletedSymbols.add(symbol)
+            searcher.InvalidateCache()
+        }
+    }
+
+    public func TakeBodyEdits(): (ASTContext) -> Unit {
+        let deleted = bodyDeletedSymbols
+        let declEdits = localDeclEdits
+        let caches = nodeTypeCheckCache
+        let reachable = funcArgReachable
+        let lastTargets = lastTargetTypeMap
+        bodyDeletedSymbols = ArrayList<Symbol>()
+        localDeclEdits = ArrayList<(Bool, Names, Decl)>()
+        ReleaseTypeCheckCache()
+        bodyFuncArgReachable = HashMap<Node, Bool>()
+        bodyLastTargetTypes = HashMap<Node, Ty>()
+        targetTypeMap.clear()
+        if (!localDeletedSymbols.isEmpty()) { searcher.InvalidateCache() }
+        localDeletedSymbols.clear()
+        localDeclMap.clear()
+        return { parent: ASTContext =>
+            for (symbol in deleted) { parent.DeleteSymbol(symbol) }
+            if (!deleted.isEmpty()) { parent.searcher.InvalidateCache() }
+            for ((add, name, decl) in declEdits) {
+                if (add) { parent.AddDeclName(name, decl) } else { parent.RemoveDeclByName(name, decl) }
+            }
+            for ((node, cache) in caches) { parent.typeCheckCache[node] = cache }
+            for ((node, value) in reachable) { parent.funcArgReachable[node] = value }
+            for ((node, ty) in lastTargets) { parent.lastTargetTypeMap[node] = ty }
+        }
+    }
+
+    private func EditDecls(names: Names): ArrayList<Decl> {
+        if (let Some(parent) <- bodyParent) {
+            if (let Some(values) <- localDeclMap.get(names)) { return values }
+            let values = ArrayList<Decl>()
+            for (decl in parent.GetDeclsByName(names)) { values.add(decl) }
+            localDeclMap[names] = values
+            return values
+        }
+        if (let Some(values) <- declMap.get(names)) { return values }
+        let values = ArrayList<Decl>()
+        declMap[names] = values
+        return values
+    }
+
+    // A deferred body can replace its local syntax nodes without changing the
+    // name or source position of any existing binding.
+    public func RestoreBodyBinding(old: Node, replacement: Node): Unit {
+        if (let Some(symbol) <- old.symbol) {
+            if (symbol.node == Some(old)) { symbol.node = Some(replacement) }
+        }
+        if ((let Some(decl) <- (old as Decl)) && (let Some(copy) <- (replacement as Decl))) {
+            let names = Names(decl.identifier.Val(), GetScopeNameWithoutTail(decl.scopeName))
+            if (let Some(values) <- declMap.get(names)) {
+                for (idx in 0..values.size) {
+                    if (values[idx] == decl) { values[idx] = copy }
+                }
+            }
+        }
     }
 
     public func ForkForBody(): ASTContext {
@@ -430,7 +533,7 @@ public class ASTContext {
     public func DeleteInvertedIndexes(root: Node): Unit {
         let walker = Walker(root, visitPre: { node: Node =>
             if (let Some(symbol) <- node.symbol) {
-                invertedIndex.Delete(symbol)
+                DeleteSymbol(symbol)
             }
             VisitAction.WALK_CHILDREN
         })
@@ -440,7 +543,7 @@ public class ASTContext {
 
     public func DeleteCurrentInvertedIndexes(node: Node): Unit {
         if (let Some(symbol) <- node.symbol) {
-            invertedIndex.Delete(symbol)
+            DeleteSymbol(symbol)
         }
     }
 
@@ -504,32 +607,24 @@ public class ASTContext {
     }
 
     public func AddDeclName(names: Names, decl: Decl): Unit {
-        if (!declMap.contains(names)) {
-            declMap[names] = ArrayList<Decl>()
-        }
-        if (let Some(values) <- declMap.get(names)) {
-            values.add(decl)
-        }
+        if (bodyParent.isSome()) { localDeclEdits.add((true, names, decl)) }
+        EditDecls(names).add(decl)
     }
 
     public func RemoveDeclByName(names: Names, decl: Decl): Unit {
-        if (let Some(values) <- declMap.get(names)) {
+        if (bodyParent.isSome()) { localDeclEdits.add((false, names, decl)) }
+        let values = if (bodyParent.isSome()) { Some(EditDecls(names)) } else { declMap.get(names) }
+        if (let Some(decls) <- values) {
             var idx: Int64 = 0
-            while (idx < values.size) {
-                if (values[idx] == decl) {
-                    values.remove(at: idx)
-                } else {
-                    idx++
-                }
+            while (idx < decls.size) {
+                if (decls[idx] == decl) { decls.remove(at: idx) } else { idx++ }
             }
         }
     }
 
     public func GetDeclsByName(names: Names): ArrayList<Decl> {
-        if (let Some(values) <- declMap.get(names)) {
-            return values
-        }
-        return ArrayList<Decl>()
+        if (let Some(values) <- localDeclMap.get(names)) { return values }
+        return declMap.get(names) ?? ArrayList<Decl>()
     }
 
     public func StoreOuterVarWithPatternDecl(vd: VarDecl, vpd: VarWithPatternDecl): Unit {
@@ -580,7 +675,7 @@ public class ASTContext {
                 argSizeToDecls[argSize] = ArrayList<Decl>()
             }
             if (let Some(values) <- argSizeToDecls.get(argSize)) {
-                values.add(decl)
+                addDeclUnique(values, decl)
             }
         }
     }

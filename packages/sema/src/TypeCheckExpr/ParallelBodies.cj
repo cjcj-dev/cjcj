@@ -1,139 +1,312 @@
 package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
+import std.env.getVariable
+import std.sort.*
+import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::basic.Diagnostic
+import cjcj::basic.DiagnosticEngine
 import cjcj::sema.*
 import cjcj::utils.{TaskQueue, TaskResult}
 
-// A signature being resolved does not make its body independent: name and
-// overload lookup can still synthesize a target or rewrite an enum constructor.
-// Admit only closed expressions, before making any change to the declaration.
-private func IsClosedFunction(ctx: ASTContext, decl: Decl, owned: HashSet<Node>,
-    constants: ArrayList<ConstNumValue>): Bool {
-    let fd = (decl as FuncDecl) ?? return false
+internal class BodyWork {
+    let decl: FuncDecl
+    let slot: Int64
+    let owned = HashSet<Int64>()
+    var serial = false
+    var delta: Option<BodyDelta> = None
+    var restore: Option<(ASTContext) -> Unit> = None
+
+    init(decl: FuncDecl, slot: Int64) {
+        this.decl = decl
+        this.slot = slot
+    }
+}
+
+internal class BodyDelta {
+    let diags: Array<Diagnostic>
+    let trashBin: ArrayList<(File, Node)>
+    let contextEdits: (ASTContext) -> Unit
+    let typeUsage: (TypeManager) -> Unit
+    let threadId: Int64
+
+    init(diags: Array<Diagnostic>, trashBin: ArrayList<(File, Node)>,
+        contextEdits: (ASTContext) -> Unit, typeUsage: (TypeManager) -> Unit) {
+        this.diags = diags
+        this.trashBin = trashBin
+        this.contextEdits = contextEdits
+        this.typeUsage = typeUsage
+        threadId = Thread.currentThread.id
+    }
+}
+
+internal class PackageBodyPlan {
+    let work = ArrayList<BodyWork>()
+    let replay = ArrayList<() -> Unit>()
+    let buffer: DiagnosticEngine
+    let diagnostics: DiagnosticEngine
+    let trashBin = ArrayList<(File, Node)>()
+
+    init(diagnostics: DiagnosticEngine) {
+        this.diagnostics = diagnostics
+        buffer = diagnostics.ForkForBody()
+    }
+
+    func AddReplay(action: () -> Unit): Unit {
+        FlushDiagnostics()
+        replay.add(action)
+    }
+
+    func FlushDiagnostics(): Unit {
+        let emissions = buffer.TakeBodyEmissions()
+        let trash = trashBin.toArray()
+        trashBin.clear()
+        if (!emissions.isEmpty() || !trash.isEmpty()) {
+            replay.add({ =>
+                for ((file, node) in trash) { AddToFileTrash(file, node) }
+                for (diag in emissions) { diagnostics.HandleDiagnostic(diag) }
+            })
+        }
+    }
+}
+
+private func CanScheduleBody(fd: FuncDecl): Bool {
     let fb = fd.funcBody ?? return false
-    let ret = fb.retType ?? return false
-    if (fd.astKind != ASTKind.FUNC_DECL || !Ty.IsTyCorrect(fd.GetTy()) || fd.GetTy().getOrThrow().HasQuestTy() ||
-        fd.symbol.isNone() || fd.ownerFunc.isSome() || fd.propDecl.isSome() || fd.IsFinalizer() ||
-        fd.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.ENUM_CONSTRUCTOR, Attribute.IS_CHECK_VISITED) ||
-        fd.TestAnyAttr(Attribute.MAIN_ENTRY, Attribute.OPERATOR, Attribute.IMPORTED) ||
-        fd.TestAnyAttr(Attribute.IS_BROKEN, Attribute.FOREIGN, Attribute.C) ||
-        (ret as PrimitiveType).isNone() || fb.body.isNone() || fb.generic.isSome() ||
-        !fd.annotations.isEmpty() || fd.annotationsArray.isSome()) { return false }
-    let nodes = ArrayList<Node>()
-    let cells = ArrayList<ConstNumValue>()
-    let outcome = Walker(fd, localVisits: true, visitPre: { node: Node =>
-        if (owned.contains(node) || ctx.typeCheckCache.contains(node) || ctx.HasTargetTy(node) ||
-            node.TestAttr(Attribute.IS_BROKEN)) { return VisitAction.STOP_NOW }
-        nodes.add(node)
-        match (node.astKind) {
-            case ASTKind.FUNC_DECL | ASTKind.FUNC_BODY | ASTKind.FUNC_PARAM_LIST | ASTKind.MODIFIER => ()
-            case ASTKind.FUNC_PARAM =>
-                let param = (node as FuncParam).getOrThrow()
-                if (param.typeNode.isNone() || param.desugarDecl.isSome() || param.assignment.isSome() || !param.annotations.isEmpty() ||
-                    (param.typeNode.getOrThrow() as PrimitiveType).isNone()) { return VisitAction.STOP_NOW }
-            case ASTKind.PRIMITIVE_TYPE =>
-                if (node.GetTarget().isSome() || !(node.GetTy().map({ t => t.IsPrimitive() }) ?? false)) {
-                    return VisitAction.STOP_NOW
-                }
-            case ASTKind.BLOCK | ASTKind.PAREN_EXPR => ()
-            case ASTKind.RETURN_EXPR =>
-                // ChkBlock unwraps only the compiler-added final return.
-                let block = fb.body.getOrThrow()
-                if (!node.TestAttr(Attribute.COMPILER_ADD) || block.TestAttr(Attribute.COMPILER_ADD) ||
-                    block.body.isEmpty() || block.body[block.body.size - 1] != node ||
-                    ret.GetTy().getOrThrow().IsUnit()) { return VisitAction.STOP_NOW }
-            case ASTKind.LIT_CONST_EXPR =>
-                let lit = (node as LitConstExpr).getOrThrow()
-                if (lit.siExpr.isSome() || lit.ref.isSome() || lit.kind == LitConstKind.STRING ||
-                    lit.kind == LitConstKind.JSTRING) { return VisitAction.STOP_NOW }
-                // Constant folding can share the mutable numeric payload separately
-                // from the literal node. An alias crossing this batch is a barrier.
-                for (cell in constants) {
-                    if (refEq(cell, lit.constNumValue) || refEq(cell.asInt, lit.constNumValue.asInt) ||
-                        refEq(cell.asFloat, lit.constNumValue.asFloat)) { return VisitAction.STOP_NOW }
-                }
-                cells.add(lit.constNumValue)
-            case _ => return VisitAction.STOP_NOW
+    if (fb.body.isNone() || (fb.retType.isNone() && !fd.TestAttr(Attribute.CONSTRUCTOR)) || fd.symbol.isNone() ||
+        !Ty.IsTyCorrect(fd.GetTy()) || fd.GetTy().getOrThrow().HasQuestTy() ||
+        fd.ownerFunc.isSome() || fd.IsFinalizer() || !fd.annotations.isEmpty() || fd.annotationsArray.isSome() ||
+        fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.IS_CHECK_VISITED, Attribute.MAIN_ENTRY) ||
+        fd.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_BROKEN, Attribute.HAS_BROKEN) ||
+        fd.TestAnyAttr(Attribute.FOREIGN, Attribute.C) ||
+        fb.TestAttr(Attribute.IS_BROKEN)) {
+        return false
+    }
+    for (params in fb.paramLists) {
+        for (param in params.params) {
+            if (param.assignment.isSome() || !Ty.IsTyCorrect(param.GetTy())) { return false }
         }
-        if (let Some(expr) <- (node as Expr)) {
-            if (expr.desugarExpr.isSome() || expr.sourceExpr.isSome() || expr.mapExpr.isSome() ||
-                !Ty.IsInitialTy(expr.GetTy())) { return VisitAction.STOP_NOW }
-        }
-        VisitAction.WALK_CHILDREN
-    }).Walk()
-    if (outcome.isStopNow()) { return false }
-    for (node in nodes) { owned.add(node) }
-    for (cell in cells) { constants.add(cell) }
+    }
     return true
 }
 
+// If two roots share syntax, neither can be checked while the other worker
+// might read or write it. Default values and other serial roots are checked
+// before this pass, so cached or visited declarations also stay on the caller.
+private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Unit {
+    let owners = HashMap<Int64, BodyWork>()
+    for (item in work) {
+        if (!CanScheduleBody(item.decl)) {
+            item.serial = true
+            continue
+        }
+        let _ = Walker(item.decl, localVisits: true, visitPre: { node: Node =>
+            item.owned.add(node.objectId)
+            if (let Some(other) <- owners.get(node.objectId)) {
+                other.serial = true
+                item.serial = true
+            } else {
+                owners[node.objectId] = item
+            }
+            if (node.TestAttr(Attribute.IS_BROKEN) || ctx.HasTargetTy(node) ||
+                ctx.typeCheckCache.contains(node)) {
+                item.serial = true
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+}
+
 extend TypeChecker {
-    internal func CheckBodySiblings(ctx: ASTContext, decls: ArrayList<Decl>, serial: (Decl) -> Unit): Unit {
+    internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
-        if (jobs <= 1 || decls.size <= 1 || currentFuncBody.isSome() || impl.importManager.isNone() ||
-            impl.ci.getOrThrow().sourcePackages.size > 1 || !impl.typeManager.CanForkForBody() ||
-            !impl.diag.getOrThrow().GetEnableDiagnose() || impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
-            for (decl in decls) { serial(decl) }
+        let trace = (getVariable("CJCJ_TRACE_PAR_SEMA") ?? "") == "1"
+        if (jobs <= 1 || decls.isEmpty() || impl.importManager.isNone() || impl.ci.isNone() ||
+            impl.ci.getOrThrow().sourcePackages.size > 1 || localModeEnabled || pkg.TestAttr(Attribute.IMPORTED) ||
+            !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
+            impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
+            for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
+            if (trace) { TracePackageBodies(pkg, 0, 0, 0) }
             return
         }
-        var start = 0
-        while (start < decls.size) {
-            let owned = HashSet<Node>()
-            let constants = ArrayList<ConstNumValue>()
-            var end = start
-            while (end < decls.size && IsClosedFunction(ctx, decls[end], owned, constants)) { end++ }
-            if (end - start > 1) {
-                RunClosedFunctions(ctx, decls, start, end, jobs, serial)
-            } else if (end > start) {
-                serial(decls[start])
+
+        let plan = PackageBodyPlan(impl.diag.getOrThrow())
+        let planner = TypeChecker(this, impl.typeManager, plan.buffer)
+        planner.bodyPlan = Some(plan)
+        SetBodyTrashBuffer(Some(plan.trashBin))
+        try {
+            planner.PreparePackageEnums(ctx, pkg, decls)
+            for (decl in decls) {
+                if (!planner.ScheduleBody(ctx, decl)) { planner.TypeCheckTopLevelDecl(ctx, decl) }
             }
-            // A shared node, unknown expression, incomplete signature or nominal
-            // header must finish on the parent before the next snapshot.
-            if (end < decls.size) { serial(decls[end]); end++ }
-            start = end
+            plan.FlushDiagnostics()
+        } finally {
+            SetBodyTrashBuffer(None)
+        }
+        FindBodyOwners(ctx, plan.work)
+        RunPackageBodyWorkers(ctx, plan, jobs)
+        for (action in plan.replay) { action() }
+        if (trace) {
+            let threads = HashSet<Int64>()
+            var checked = 0
+            var deferred = 0
+            for (item in plan.work) {
+                if (let Some(delta) <- item.delta) {
+                    checked++
+                    threads.add(delta.threadId)
+                } else if (item.restore.isSome()) {
+                    deferred++
+                }
+            }
+            TracePackageBodies(pkg, checked, deferred, threads.size)
         }
     }
 
-    private func RunClosedFunctions(ctx: ASTContext, decls: ArrayList<Decl>, first: Int64, end: Int64,
-        jobs: Int64, finish: (Decl) -> Unit): Unit {
-        let count = end - first
-        let width = if (count < jobs) { count } else { jobs }
+    private func TracePackageBodies(pkg: Package, checked: Int64, deferred: Int64, threads: Int64): Unit {
+        let total = [0]
+        let _ = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+            if ((let Some(fd) <- (node as FuncDecl)) && !fd.TestAttr(Attribute.IMPORTED) &&
+                fd.ownerFunc.isNone() && (let Some(fb) <- fd.funcBody) && fb.body.isSome()) {
+                total[0]++
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        eprintln("parallel_sema package=${pkg.fullPackageName} total_bodies=${total[0]} " +
+            "worker_bodies=${checked} deferred_bodies=${deferred} distinct_threads=${threads}")
+    }
+
+    internal func ScheduleBody(ctx: ASTContext, decl: Decl): Bool {
+        let plan = bodyPlan ?? return false
+        if (currentFuncBody.isSome()) { return false }
+        let fd = (decl as FuncDecl) ?? return false
+        if (!CanScheduleBody(fd)) { return false }
+        if (fd.TestAttr(Attribute.CONSTRUCTOR)) { PrepareParallelConstructor(fd) }
+        let item = BodyWork(fd, plan.work.size)
+        plan.work.add(item)
+        plan.AddReplay({ =>
+            if (let Some(delta) <- item.delta) {
+                item.decl.EnableAttr(Attribute.IS_CHECK_VISITED)
+                delta.contextEdits(ctx)
+                for ((file, node) in delta.trashBin) { AddToFileTrash(file, node) }
+                delta.typeUsage(impl.typeManager)
+                for (diag in delta.diags) { plan.diagnostics.HandleDiagnostic(diag) }
+            } else {
+                if (let Some(restore) <- item.restore) { restore(ctx) }
+                let buffer = impl.diag.getOrThrow()
+                TypeCheckTopLevelDecl(ctx, item.decl)
+                for (diag in buffer.TakeBodyEmissions()) { plan.diagnostics.HandleDiagnostic(diag) }
+            }
+        })
+        return true
+    }
+
+    internal func SynthesizeBodyMember(ctx: ASTContext, decl: Decl): Ty {
+        if (ScheduleBody(ctx, decl)) { return decl.GetTy().getOrThrow() }
+        return SynthesizeDecl(ctx, decl)
+    }
+
+    internal func AfterPackageBodies(action: () -> Unit): Unit {
+        if (let Some(plan) <- bodyPlan) {
+            plan.AddReplay({ =>
+                action()
+                for (diag in plan.buffer.TakeBodyEmissions()) { plan.diagnostics.HandleDiagnostic(diag) }
+            })
+        } else {
+            action()
+        }
+    }
+
+    private func RunPackageBodyWorkers(ctx: ASTContext, plan: PackageBodyPlan, jobs: Int64): Unit {
+        let order = ArrayList<BodyWork>()
+        for (item in plan.work) {
+            if (!item.serial) { order.add(item) }
+        }
+        if (order.isEmpty() || !impl.typeManager.CanForkForBody()) { return }
+        sort(order, by: { left: BodyWork, right: BodyWork =>
+            if (left.owned.size > right.owned.size || (left.owned.size == right.owned.size && left.slot < right.slot)) {
+                Ordering.LT
+            } else {
+                Ordering.GT
+            }
+        })
+        let width = if (order.size < jobs) { order.size } else { jobs }
+        let cursor = AtomicInt64(0)
         let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Unit>>()
-        let contexts = ArrayList<ASTContext>()
-        let managers = ArrayList<TypeManager>()
-        let diags = Array<Array<Diagnostic>>(count, { _ => Array<Diagnostic>() })
-        let parentDiag = impl.diag.getOrThrow()
-        for (w in 0..width) {
-            let tm = impl.typeManager.ForkForBody(UInt64(w))
-            let workerCtx = ctx.ForkForClosedBody()
-            let buffer = parentDiag.ForkForBody()
-            let worker = TypeChecker(this, tm, buffer)
-            contexts.add(workerCtx)
-            managers.add(tm)
-            // Contiguous slices also preserve declaration order in each usage log.
-            let lo = count * w / width
-            let hi = count * (w + 1) / width
+        for (ordinal in 0..width) {
             results.add(queue.AddTask<Unit>({ =>
-                for (i in lo..hi) {
-                    worker.TypeCheckTopLevelDecl(workerCtx, decls[first + i])
-                    diags[i] = buffer.TakeBodyEmissions()
+                var workerCtx = ctx.ForkForBodyOverlay()
+                var buffer = plan.diagnostics.ForkForBody()
+                var worker = NewBodyWorker(UInt64(ordinal), buffer)
+                while (true) {
+                    let index = cursor.fetchAdd(1)
+                    if (index >= order.size) { break }
+                    if (!worker.CheckBodyTask(workerCtx, order[index], buffer)) {
+                        // A defer may unwind an incomplete overload or inference session.
+                        workerCtx = ctx.ForkForBodyOverlay()
+                        buffer = plan.diagnostics.ForkForBody()
+                        worker = NewBodyWorker(UInt64(ordinal), buffer)
+                    }
                 }
             }))
         }
         queue.RunAndWaitForAllTasksCompleted()
         for (result in results) { result.get() }
-        for (w in 0..width) {
-            impl.typeManager.MergeBodyUsage(managers[w])
-            for ((node, cache) in contexts[w].typeCheckCache) { ctx.typeCheckCache[node] = cache }
+    }
+
+    private func NewBodyWorker(ordinal: UInt64, buffer: DiagnosticEngine): TypeChecker {
+        let tm = impl.typeManager.ForkForBodyLight(ordinal)
+        tm.enumConstructorsFrozen = true
+        return TypeChecker(this, tm, buffer)
+    }
+
+    private func CheckBodyTask(ctx: ASTContext, item: BodyWork, buffer: DiagnosticEngine): Bool {
+        let restore = SnapshotBody(item.decl)
+        let trash = ArrayList<(File, Node)>()
+        SetBodyTrashBuffer(Some(trash))
+        currentBodyOwnedNodes = Some(item.owned)
+        currentWorkDecl = Some(item.decl)
+        impl.typeManager.BeginBodySlot(item.slot)
+        try {
+            TypeCheckTopLevelDecl(ctx, item.decl)
+        } catch (_: DeferBodyToSerialException) {
+            item.restore = Some(restore)
+        } finally {
+            SetBodyTrashBuffer(None)
+            currentBodyOwnedNodes = None
+            currentWorkDecl = None
+            bodyRootStarted = false
+            currentFuncBody = None
         }
-        for (i in 0..count) {
-            for (diag in diags[i]) { parentDiag.HandleDiagnostic(diag) }
-            // Synthesis sees the completed declaration. Run the enclosing class,
-            // enum or extend checks at their original position in the stream.
-            finish(decls[first + i])
+        if (item.restore.isSome()) { return false }
+        item.delta = Some(BodyDelta(buffer.TakeBodyEmissions(), trash, ctx.TakeBodyEdits(),
+            impl.typeManager.TakeBodyUsage()))
+        return true
+    }
+}
+
+// Keep the original declaration identity. On fallback the unchecked function
+// syntax and its local symbol bindings are reattached after all workers join.
+private func SnapshotBody(decl: FuncDecl): (ASTContext) -> Unit {
+    let original = decl.funcBody.getOrThrow()
+    let attrs = decl.GetAttrs()
+    let ty = decl.GetTy().getOrThrow()
+    let constructorCall = decl.constructorCall
+    let bindings = ArrayList<(Node, Node, Symbol, Option<Decl>)>()
+    let snapshot = (ASTCloner.Clone(original, { from: Node, copy: Node =>
+        copy.CopyAttrs(from.GetAttrs())
+        copy.symbol = from.symbol
+        if (let Some(symbol) <- from.symbol) { bindings.add((from, copy, symbol, symbol.target)) }
+    }) as FuncBody).getOrThrow()
+    snapshot.generic = original.generic
+    return { ctx: ASTContext =>
+        decl.CopyAttrs(attrs)
+        decl.SetTy(ty)
+        decl.constructorCall = constructorCall
+        decl.funcBody = Some(snapshot)
+        for ((old, replacement, symbol, target) in bindings) {
+            ctx.RestoreBodyBinding(old, replacement)
+            symbol.target = target
         }
     }
 }

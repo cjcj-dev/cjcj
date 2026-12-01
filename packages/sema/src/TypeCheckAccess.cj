@@ -343,7 +343,7 @@ public func IsLegalAccess(typeManager: TypeManager, curComposite: Option<Symbol>
             if (let Some(memberAccess) <- (accessSite as MemberAccess)) {
                 if (let Some(baseExpr) <- memberAccess.baseExpr) {
                     if (let Some(baseTy) <- baseExpr.GetTy()) {
-                        let accessible = if (let Some(manager) <- importManager) {
+                        let accessible = if (!typeManager.IsBodyWorker() && (let Some(manager) <- importManager)) {
                             manager.IsExtendMemberAccessible(file, target, baseTy, None)
                         } else {
                             AccessIsExtendMemberAccessible(typeManager, file, target, baseTy)

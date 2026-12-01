@@ -478,7 +478,7 @@ public class Searcher {
         }
         let out = ArrayList<String>()
         for (symbol in ctx.symbolTable) {
-            if (!ctx.invertedIndex.IsDeleted(symbol) && symbol.scopeName.startsWith(prefix)) {
+            if (!ctx.IsSymbolDeleted(symbol) && symbol.scopeName.startsWith(prefix)) {
                 AddUniqueString(out, symbol.scopeName)
             }
         }
@@ -520,7 +520,7 @@ public class Searcher {
         let out = ArrayList<Symbol>()
         for (id in ids) {
             let symbol = id.value
-            if (!ctx.invertedIndex.IsDeleted(symbol) && InFiles(query, symbol)) {
+            if (!ctx.IsSymbolDeleted(symbol) && InFiles(query, symbol)) {
                 out.add(symbol)
             }
         }
@@ -789,7 +789,7 @@ public class Searcher {
     private func FilterByMatcher(ctx: ASTContext, query: Query): SymbolSet {
         let all = ArrayList<Ptr<Symbol>>()
         for (symbol in ctx.symbolTable) {
-            if (!ctx.invertedIndex.IsDeleted(symbol) && query.Match(symbol)) {
+            if (!ctx.IsSymbolDeleted(symbol) && query.Match(symbol)) {
                 all.add(Ptr<Symbol>(symbol))
             }
         }
@@ -799,7 +799,7 @@ public class Searcher {
     private func AllLiveSymbols(ctx: ASTContext): SymbolSet {
         let all = ArrayList<Ptr<Symbol>>()
         for (symbol in ctx.symbolTable) {
-            if (!ctx.invertedIndex.IsDeleted(symbol)) {
+            if (!ctx.IsSymbolDeleted(symbol)) {
                 all.add(Ptr<Symbol>(symbol))
             }
         }

@@ -273,7 +273,7 @@ public func SubstituteTypeArguments(tm: TypeManager, typeArguments: ArrayList<Ty
     if (!typeArguments.isEmpty()) {
         let file = typeArguments[0].curFile.getOrThrow()
         for (typeArgument in typeArguments) {
-            file.trashBin.add(typeArgument)
+            AddToFileTrash(file, typeArgument)
         }
         typeArguments.clear()
     }

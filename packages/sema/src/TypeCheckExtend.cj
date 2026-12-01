@@ -972,7 +972,7 @@ public func CheckExtendDecl(
     extendDecl: ExtendDecl,
     synthesizeType: (Type) -> Ty,
     synthesizeMember: (Decl) -> Ty,
-    checkMembers!: (ArrayList<Decl>, (Decl) -> Unit) -> Unit = CheckMembersInOrder
+    afterBodies!: (() -> Unit) -> Unit = CheckAfterBodies
 ): Bool {
     if (extendDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
         return true
@@ -1008,40 +1008,43 @@ public func CheckExtendDecl(
         idx++
     }
     let membersValid = [true]
-    checkMembers(extendDecl.members, { member: Decl =>
+    for (member in extendDecl.members) {
         let _ = synthesizeMember(member)
-        if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
-            if (let Some(funcDecl) <- (member as FuncDecl)) {
-                if (!extendDecl.GetTy().getOrThrow().IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
-                    DiagnoseRefactor(diag,
-                        BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
-                        funcDecl,
-                        TypeCheckExtendIdentifierRange(funcDecl)).Emit()
-                    membersValid[0] = false
+        afterBodies({ =>
+            if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
+                if (let Some(funcDecl) <- (member as FuncDecl)) {
+                    if (!extendDecl.GetTy().getOrThrow().IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
+                        DiagnoseRefactor(diag,
+                            BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
+                            funcDecl,
+                            TypeCheckExtendIdentifierRange(funcDecl)).Emit()
+                        membersValid[0] = false
+                    }
+                }
+                if (let Some(propDecl) <- (member as PropDecl)) {
+                    if (propDecl.isVar) {
+                        if (let Some(modifier) <- FindModifier(propDecl, TokenKind.MUT)) {
+                            DiagnoseRefactor(diag,
+                                BasicDiagKindRefactor.sema_immutable_type_illegal_property,
+                                modifier).Emit()
+                        }
+                        membersValid[0] = false
+                    }
                 }
             }
-            if (let Some(propDecl) <- (member as PropDecl)) {
-                if (propDecl.isVar) {
-                    if (let Some(modifier) <- FindModifier(propDecl, TokenKind.MUT)) {
-                        DiagnoseRefactor(diag,
-                            BasicDiagKindRefactor.sema_immutable_type_illegal_property,
-                            modifier).Emit()
-                    }
+        })
+    }
+    afterBodies({ =>
+        if (let Some(decl) <- extendedDecl) {
+            if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
+                let extends = tm.GetDeclExtends(inheritableDecl)
+                if (!TypeCheckExtendCheckDupDefImplByDiffTypArgs(diag, extends, extendDecl)) {
                     membersValid[0] = false
                 }
             }
         }
     })
-    valid = valid && membersValid[0]
-    if (let Some(decl) <- extendedDecl) {
-        if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
-            let extends = tm.GetDeclExtends(inheritableDecl)
-            if (!TypeCheckExtendCheckDupDefImplByDiffTypArgs(diag, extends, extendDecl)) {
-                valid = false
-            }
-        }
-    }
-    return valid
+    return valid && membersValid[0]
 }
 
 public func TypeCheckExtendCheckDecl(
