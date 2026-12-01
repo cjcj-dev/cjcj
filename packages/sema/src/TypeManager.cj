@@ -535,11 +535,11 @@ private class CanonicalTypeStore {
         if (!MatchesSlot(desc, argLen, modeLen, ret, slot)) { return false }
         if (let Some(fn) <- (ty as FuncTy)) { return desc.MatchesFunction(fn) }
         if (desc.IsSet()) {
-            // Matching members already passed input routing. Only extra typeArgs can hide a placeholder.
-            if (publishIds && !ty.typeArgs.isEmpty() && ty.HasPlaceholder()) { return false }
+            if (!ty.typeArgs.isEmpty()) { return false }
             if (let Some(union) <- (ty as UnionTy)) { return MatchesArguments(desc, union.tys, argLen) }
             return MatchesArguments(desc, (ty as IntersectionTy).getOrThrow().tys, argLen)
         }
+        if (let Some(tupleTy) <- (ty as TupleTy)) { return tupleTy.isClosureTy == (desc.flags == TySlot.CLOSURE) && MatchesArguments(desc, tupleTy.typeArgs, argLen) }
         return MatchesArguments(desc, ty.typeArgs, argLen)
     }
 

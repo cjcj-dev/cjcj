@@ -468,6 +468,29 @@ class TyArenaTest {
     }
 
     @TestCase
+    func mutatedCanonicalTupleClosureIsNotReused(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let t = worker.GetTupleTy([integer])
+        t.isClosureTy = true
+        let p = parent.GetTupleTy([integer])
+        @Expect(!refEq(p, t) && !p.isClosureTy)
+    }
+
+    @TestCase
+    func mutatedCanonicalUnionWithQuestTyIsNotReused(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let u = worker.GetUnionTy([integer, boolean])
+        u.typeArgs.add(QuestTy())
+        let p = parent.GetUnionTy([integer, boolean])
+        @Expect(!refEq(p, u) && !p.HasQuestTy())
+    }
+
+    @TestCase
     func hasIdealTyTerminatesOnSelfReferentialUnion(): Unit {
         let u = UnionTy([TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), TypeManager.GetBoolTy()])
         u.typeArgs.add(u)
