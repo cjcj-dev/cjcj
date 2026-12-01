@@ -9,7 +9,17 @@ public import cjcj::utils.{
     OverflowStrategy, OverflowStrategyName
 }
 
-public open class GlobalOptions <: OptionBaseGlobalOptions {
+import cjcj::codegen.{FinalizedModuleWriter, ModuleEmission}
+import cjcj::option.TempFileInfo
+
+public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission {
+    public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
+    var finalizedModuleWriter: Option<FinalizedModuleWriter> = None
+
+    public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> {
+        return finalizedModuleWriter
+    }
+
     public init() {
         super()
     }

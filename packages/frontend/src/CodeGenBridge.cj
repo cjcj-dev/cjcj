@@ -1321,7 +1321,31 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
         return true
     }
     let fullPackageName = curPackage.getOrThrow().GetName()
-    let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)
+    let options = instance.invocation.globalOptions
+    let streamResult = Box<Option<Bool>>(None)
+    if (let Some(ready) <- options.bitcodeReady && instance.GetAllCHIRPackages().size <= 1) {
+        options.finalizedModuleWriter = Some({ module: LLVMModuleHandle, index: Int64, count: Int64 =>
+            if (streamResult.value ?? true) {
+                let suffix = if (count == 1) { "" } else { index.toString() }
+                let path = GenerateBCFilePathAndUpdateToInvocation(options, TempFileKind.T_BC, fullPackageName, suffix)
+                var savedAll = false
+                try (recorder = ProfileRecorder("CodeGen", "Save bc file")) {
+                    savedAll = !path.isEmpty() && SavePackageModule(module, path)
+                }
+                streamResult.value = Some(savedAll)
+                if (savedAll) {
+                    streamResult.value = Some(ready(options.frontendOutputFiles[options.frontendOutputFiles.size - 1]))
+                } else if (!path.isEmpty()) {
+                    eprintln("error: failed to write LLVM bitcode file: " + path)
+                }
+            }
+        })
+    }
+    let llvmModules = try {
+        GenPackageModules(instance, enableIncrement, cachedMangleMap)
+    } finally {
+        options.finalizedModuleWriter = None
+    }
     var failed = false
     // This scope owns every generated module, including diagnostic, path and
     // native-writer exception exits. The recorder is closed during unwinding
@@ -1330,6 +1354,7 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
         if (instance.diag.GetErrorCount() != 0) {
             return false
         }
+        if (let Some(saved) <- streamResult.value) { return saved }
         let recorder = ProfileRecorder("CodeGen", "Save bc file")
         try {
             instance.invocation.globalOptions.UpdateCachedDirName(fullPackageName)

@@ -77,6 +77,39 @@ private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<St
     }
 }
 
+@When[os == "Linux"]
+@Test
+class PartitionCommandTest {
+    @TestCase
+    func FailedPartitionDoesNotStartItsSuccessor(): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let output = FileUtil.JoinPath(root, "successor")
+        let options = DriverOptions()
+        options.tempFolderPath = root
+        let manager = TempFileManager.Instance()
+        try {
+            @Assert(manager.Init(options, false), true)
+            let env = HashMap<String, String>()
+            let opt = Tool("/bin/false", ToolType.BACKEND, env)
+            let next = Tool("/usr/bin/touch", ToolType.BACKEND, env)
+            next.AppendArg(output)
+            opt.successors.add(next)
+            let batch = ToolBatch()
+            batch.add(opt)
+            @Expect(Job().ExecuteBatch(batch, false), false)
+            @Expect(FileUtil.FileExist(output), false)
+            let succeeding = Tool("/bin/true", ToolType.BACKEND, env)
+            succeeding.successors.add(next)
+            batch[0] = succeeding
+            @Expect(Job().ExecuteBatch(batch, false), true)
+            @Expect(FileUtil.FileExist(output), true)
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+}
+
 @Test
 class PartialLinkOutputTest {
     @TestCase

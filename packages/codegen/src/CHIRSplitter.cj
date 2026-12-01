@@ -11,15 +11,7 @@ import cjcj::chir.Package
 import cjcj::option.GlobalOptions
 @When[os == "Windows"]
 import cjcj::basic.StringConvertor
-import cjcj::utils.{CJC_ASSERT, FileUtil, REFLECT_PACKAGE_NAME}
-
-private var counter: Int64 = 0
-
-private func GetSubCHIRPackageIdx(splitNum: Int64): Int64 {
-    let idx = counter % splitNum
-    counter++
-    return idx
-}
+import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME}
 
 public func DumpIR(llvmModule: LLVMModuleHandle, filePath: String): Unit {
     if (filePath.isEmpty()) {
@@ -77,9 +69,9 @@ public class SubCHIRPackage {
     private let ownedImportedCFuncNames: HashSet<String> = HashSet<String>()
     private let ownedTypeTemplateNames: HashSet<String> = HashSet<String>()
 
-    public init(splitNum: Int64) {
+    public init(splitNum: Int64, index!: Int64 = 0) {
         this.splitNum = splitNum
-        subCHIRPackageIdx = GetSubCHIRPackageIdx(splitNum)
+        subCHIRPackageIdx = index
     }
 
     public func Clear(): Unit {
@@ -263,7 +255,7 @@ public class CHIRSplitter {
         let packages = ArrayList<SubCHIRPackage>()
         var idx: Int64 = 0
         while (idx < splitNum) {
-            let subPackage = SubCHIRPackage(splitNum)
+            let subPackage = SubCHIRPackage(splitNum, index: idx)
             packages.add(subPackage)
             idx++
         }
@@ -296,7 +288,9 @@ public class CHIRSplitter {
         }
         let funcs = chirPkg.GetGlobalFuncsWithBody()
         let bodyFuncCount = funcs.size
+        if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
         if (bodyFuncCount < 64) {
+            if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split modules", 1) }
             return 1
         }
         var totalExprs: Int64 = 0
@@ -308,27 +302,25 @@ public class CHIRSplitter {
                 maxFuncExprs = exprCount
             }
         }
-        // Amdahl-aware: exclude the single largest function because a single function cannot be split across modules,
-        // and require remaining parallelizable expressions to be at least 15% of total expressions so a giant
-        // monolithic function plus tiny helpers avoids partial-link overhead.
-        let parallelizableExprs = totalExprs - maxFuncExprs
-        if (parallelizableExprs < 6000 || parallelizableExprs * 100 < totalExprs * 15) {
-            return 1
-        }
-        var target: Int64 = if (bodyFuncCount >= 256 && parallelizableExprs >= 30000) {
+        // Split width affects package metadata and the functions retained by
+        // LLVM. Keep the existing partition boundaries when streaming bitcode.
+        let rest = totalExprs - maxFuncExprs
+        let target = if (rest < 6000 || rest * 100 < totalExprs * 15) {
+            1
+        } else if (bodyFuncCount >= 256 && rest >= 30000) {
             8
-        } else if (bodyFuncCount >= 128 && parallelizableExprs >= 12000) {
+        } else if (bodyFuncCount >= 128 && rest >= 12000) {
             4
         } else {
             2
         }
-        if (target > availJobs) {
-            target = availJobs
+        let count = if (target < availJobs) { target } else { availJobs }
+        if (options.enableTimer) {
+            ProfileRecorder.RecordCodeInfo("CHIR split total expressions", totalExprs)
+            ProfileRecorder.RecordCodeInfo("CHIR split remaining expressions", rest)
+            ProfileRecorder.RecordCodeInfo("CHIR split modules", count)
         }
-        if (target > bodyFuncCount) {
-            target = bodyFuncCount
-        }
-        return if (target < 1) { 1 } else { target }
+        return count
     }
 
     private func CalcSplitsNum(): Unit {

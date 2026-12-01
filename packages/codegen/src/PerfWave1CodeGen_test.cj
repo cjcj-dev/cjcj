@@ -50,8 +50,7 @@ public class PerfWave1CodeGenTest {
         return unsafe { LLVMFunctionType(result, CPointer<LLVMTypeRef>(), 0u32, 0) }
     }
 
-    private func MakeSyntheticPackage(funcCount: Int64, exprsPerFunc: Int64): Package {
-        let context = CHIRContext()
+    private func MakeSyntheticPackage(funcCount: Int64, exprsPerFunc: Int64, context!: CHIRContext = CHIRContext()): Package {
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("adaptive_apc_test")
         let fnTy = context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy())
@@ -177,6 +176,9 @@ public class PerfWave1CodeGenTest {
         let veryLargePkg = MakeSyntheticPackage(300, 120)
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 8)
 
+        opts.jobs = MaybeUInt64(32u64)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 8)
+
         // Respects jobs cap.
         opts.jobs = MaybeUInt64(3u64)
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 3)
@@ -184,6 +186,35 @@ public class PerfWave1CodeGenTest {
         // Disabled when adaptiveOptimizedAPC is false.
         opts.adaptiveOptimizedAPC = false
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 1)
+    }
+
+    @TestCase
+    public func adaptiveSplitAssignmentIsIndependentOfPreviousPackageWidth(): Unit {
+        let context = CHIRContext()
+        let pkg = MakeSyntheticPackage(100, 80, context: context)
+        let opts = GlobalOptions()
+        opts.adaptiveOptimizedAPC = true
+        opts.jobs = MaybeUInt64(32u64)
+        let diag = DiagnosticEngine()
+        let ctx = CGPkgContext(CHIRData(context, pkg), opts, false, NoHeapAllocChecker(diag),
+            NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        let snapshot = { =>
+            let parts = CHIRSplitter(ctx).SplitCHIRPackage()
+            @Expect(parts.size, 2)
+            let names = ArrayList<String>()
+            for (part in parts) {
+                @Expect(part.chirFuncs.size, 50)
+                for (fn in part.chirFuncs) {
+                    names.add(part.subCHIRPackageIdx.toString() + ":" + fn.GetIdentifierWithoutPrefix())
+                }
+            }
+            names.toArray()
+        }
+        let first = snapshot()
+        opts.jobs = MaybeUInt64(1u64)
+        @Expect(CHIRSplitter(ctx).SplitCHIRPackage().size, 1)
+        opts.jobs = MaybeUInt64(32u64)
+        @Expect(first, snapshot())
     }
 
     @TestCase

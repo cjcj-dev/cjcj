@@ -1,6 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
+import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::frontend.{CompilerInvocation, DumpAction, GlobalOptions}
 import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
@@ -14,6 +15,12 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     }
     let compilerInvocation = CompilerInvocation()
     compilerInvocation.globalOptions = GlobalOptions(driver.driverOptions)
+    let opts = driver.driverOptions
+    if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
+        opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
+        let stream = CJNATIVEBackend(Job(), opts, driver)
+        compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })
+    }
     compilerInvocation.globalOptions.executablePath = driver.executableName
     if (compilerInvocation.globalOptions.scanDepPkg) {
         compilerInvocation.frontendOptions.dumpAction = DumpAction.DUMP_DEP_PKG

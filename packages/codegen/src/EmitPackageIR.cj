@@ -180,6 +180,14 @@ private func RunModuleGenerationTask(cgModule: CGModule, finalize: Bool): Unit {
     }
 }
 
+// The consumer borrows a module only for the duration of the call. Its bitcode
+// can outlive CodeGen and be consumed while subsequent modules finish linkage.
+public type FinalizedModuleWriter = (LLVMModuleHandle, Int64, Int64) -> Unit
+
+public interface ModuleEmission {
+    func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
+}
+
 // Mirrors EmitPackageIR.cpp:467-492.
 private func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
@@ -226,9 +234,23 @@ private func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
             ConsumeModuleGenerationResults(results)
         }
         cgPkgContext.CollectCrossModuleReferences()
-        for (cgModule in cgModules) {
+        // A singleton has no subsequent module to overlap. Keep its direct
+        // writer and avoid starting a separate driver worker for it.
+        let writer: Option<FinalizedModuleWriter> = if (cgModules.size > 1 &&
+            let Some(emission) <- (options as ModuleEmission)) {
+            emission.GetFinalizedModuleWriter()
+        } else {
+            None
+        }
+        for (index in 0..cgModules.size) {
+            let cgModule = cgModules[index]
             SetSymbolLinkageType(cgModule)
             cgModule.EraseUselessGVAndFunctions()
+            if (let Some(write) <- writer) {
+                // ReleaseLLVMModule normally does this immediately before writing.
+                cgModule.FinalizeDebugInfo()
+                write(cgModule.GetLLVMModule().getOrThrow(), index, cgModules.size)
+            }
         }
         if (options.target.IsWasm()) {
             EmitWasmRoots(cgModules, cgPkgContext.GetLocalizedSymbols())
