@@ -82,6 +82,10 @@ private struct CookedStrSlot {
     }
 }
 
+private func copySpelling(bytes: Array<UInt8>): String {
+    return unsafe { String.withRawData(bytes.clone()) }
+}
+
 private func grow<T>(array: Array<T>, needed: Int64, fill: T): Array<T> {
     let doubled = if (array.size == 0) { 8 } else { array.size * 2 }
     let result = Array<T>(if (needed > doubled) { needed } else { doubled }, repeat: fill)
@@ -121,8 +125,13 @@ struct ScannedToken {
 
 public class TokenStream {
     private let source: String
+    private let borrowSource: Bool
     private let sourceBytes: Array<UInt8>
     private let fileID: UInt64
+    // Token-input rows are immutable across scratch generations. Views bind to
+    // the generation which produced their ID and can outlive a lexer reset.
+    private let prefix: ?TokenStream
+    private let prefixSize: Int64
     private var tokens = Array<PackedToken>()
     private var count: Int64 = 0
     private var cookedPoolBytes = Array<UInt8>()
@@ -133,13 +142,38 @@ public class TokenStream {
     private var extSpans = Array<ExtTokenSpan>()
     private var spanCount: Int64 = 0
 
-    public init(source: String, fileID: UInt64) {
+    public init(source: String, fileID: UInt64, borrowSource!: Bool = true) {
+        this(source, fileID, borrowSource, None)
+    }
+
+    private init(source: String, fileID: UInt64, borrowSource: Bool, prefix: ?TokenStream) {
+        this.borrowSource = borrowSource
+        this.prefix = prefix
+        this.prefixSize = if (let Some(base) <- prefix) { base.size } else { 0 }
         this.source = source
         this.sourceBytes = unsafe { source.rawData() }
         this.fileID = fileID
     }
 
-    public prop size: Int64 { get() { count } }
+    func withInputPrefix(): TokenStream { TokenStream(source, fileID, borrowSource, this) }
+    func emptyScratch(): TokenStream { TokenStream(source, fileID, borrowSource, prefix) }
+
+    public prop size: Int64 { get() { prefixSize + count } }
+
+    // Both generations have the same immutable source and input prefix.
+    func copyLive(previous: TokenStream, id: TokenId): TokenId {
+        var row = previous.row(id)
+        if ((row.flags & EXTENDED_SPAN) != 0) {
+            row.extSpanIdx = appendSpan(previous.extSpans[Int64(row.extSpanIdx)])
+        }
+        if ((row.flags & COOKED_TEXT) != 0) { row.endOffOrStrId = intern(previous.textOf(id)) }
+        return appendRow(row)
+    }
+
+    private func row(id: TokenId): PackedToken {
+        if (Int64(id.raw) < prefixSize) { return prefix.getOrThrow().row(id) }
+        return tokens[Int64(id.raw) - prefixSize]
+    }
 
     private func intern(value: String): UInt32 {
         let hash = value.hashCode()
@@ -169,7 +203,6 @@ public class TokenStream {
     }
 
     func append(t: ScannedToken, origin: UInt32): TokenId {
-        if (count >= Int64(NO_INDEX)) { throw IllegalArgumentException("token stream exceeds TokenId range") }
         var row = PackedToken()
         row.kind = UInt16(TokenKindIndex(t.kind))
         row.origOrdinal = origin
@@ -195,16 +228,24 @@ public class TokenStream {
         if (begin.fits(fileID) && end.fits(fileID)) {
             row.packedSpan = (begin.compact() << 32) | end.compact()
         } else {
-            let span = ExtTokenSpan(begin, end)
-            if (spanCount == extSpans.size) { extSpans = grow(extSpans, spanCount + 1, span) }
-            extSpans[spanCount] = span
             row.flags |= EXTENDED_SPAN
-            row.extSpanIdx = UInt32(spanCount)
-            spanCount++
+            row.extSpanIdx = appendSpan(ExtTokenSpan(begin, end))
         }
+        return appendRow(row)
+    }
+
+    private func appendSpan(span: ExtTokenSpan): UInt32 {
+        if (spanCount == extSpans.size) { extSpans = grow(extSpans, spanCount + 1, span) }
+        extSpans[spanCount] = span
+        spanCount++
+        return UInt32(spanCount - 1)
+    }
+
+    private func appendRow(row: PackedToken): TokenId {
+        if (size >= Int64(NO_INDEX)) { throw IllegalArgumentException("token stream exceeds TokenId range") }
         if (count == tokens.size) { tokens = grow(tokens, count + 1, row) }
         tokens[count] = row
-        let id = TokenId(UInt32(count))
+        let id = TokenId(UInt32(size))
         count++
         return id
     }
@@ -218,17 +259,19 @@ public class TokenStream {
     }
 
     public func view(id: TokenId): TokenView {
+        if (Int64(id.raw) < prefixSize) { return prefix.getOrThrow().view(id) }
         return TokenView(this, id, if (id.raw == NO_INDEX) { TokenKind.SENTINEL } else { kindOf(id) })
     }
 
-    func kindOf(id: TokenId): TokenKind { TokenKindFromIndex(tokens[Int64(id.raw)].kind) }
-    func origin(id: TokenId): Int64 { Int64(tokens[Int64(id.raw)].origOrdinal) }
-    func flags(id: TokenId): UInt16 { tokens[Int64(id.raw)].flags }
-    func delimiter(id: TokenId): UInt32 { tokens[Int64(id.raw)].delimiterNum }
+    func kindOf(id: TokenId): TokenKind { TokenKindFromIndex(row(id).kind) }
+    func origin(id: TokenId): Int64 { Int64(row(id).origOrdinal) }
+    func flags(id: TokenId): UInt16 { row(id).flags }
+    func delimiter(id: TokenId): UInt32 { row(id).delimiterNum }
 
     func position(id: TokenId, begin: Bool): Position {
         if (id.raw == NO_INDEX) { return BEGIN_POSITION }
-        let row = tokens[Int64(id.raw)]
+        if (Int64(id.raw) < prefixSize) { return prefix.getOrThrow().position(id, begin) }
+        let row = row(id)
         if ((row.flags & EXTENDED_SPAN) != 0) {
             let span = extSpans[Int64(row.extSpanIdx)]
             return if (begin) { span.begin.position() } else { span.end.position() }
@@ -239,18 +282,20 @@ public class TokenStream {
 
     func textOf(id: TokenId): String {
         if (id.raw == NO_INDEX) { return "" }
-        let row = tokens[Int64(id.raw)]
+        if (Int64(id.raw) < prefixSize) { return prefix.getOrThrow().textOf(id) }
+        let row = row(id)
         if ((row.flags & SOURCE_TEXT) != 0) {
             return slice(Int64(row.beginOff), Int64(row.endOffOrStrId))
         }
         if ((row.flags & COOKED_TEXT) != 0) {
             let slot = cookedEntries[Int64(row.endOffOrStrId)]
-            return unsafe { String.fromUtf8Unchecked(cookedPoolBytes[slot.offset..slot.offset + slot.length]) }
+            return copySpelling(cookedPoolBytes[slot.offset..slot.offset + slot.length])
         }
         return TOKENS[Int64(row.kind)]
     }
 
     func slice(begin: Int64, end: Int64): String {
+        if (!borrowSource) { return copySpelling(sourceBytes[begin..end]) }
         // Error recovery can split an ill-formed UTF-8 sequence. Preserve its
         // bytes even when String's checked range operator rejects the boundary.
         if ((begin < sourceBytes.size && (sourceBytes[begin] & 0xc0) == 0x80) ||

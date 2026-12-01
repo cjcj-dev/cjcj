@@ -101,8 +101,7 @@ public struct LexerConfig {
     }
 }
 
-// Token-input callers supply spellings and independent positions. Give their
-// variable spellings one immutable backing so subsequent reads can borrow them.
+// Offsets into this lexer-owned buffer are copied out when a spelling escapes.
 private func inputSpellings(tokens: Array<Token>): String {
     let text = StringBuilder()
     for (token in tokens) {
@@ -241,7 +240,9 @@ public class LexerImpl {
     // Monotonic cursor for GetPos: the line index returned by the previous lookup.
     // Only a hint; lineIndexForOffset validates it, so Reset() needs no fix-up.
     private var lastLineIdx: Int64 = 0
-    public let stream: TokenStream
+    private var activeStream: TokenStream
+    public prop stream: TokenStream { get() { activeStream } }
+    private var eofId = TokenId()
     private var lookAheadCache = ArrayList<TokenId>()
     private var resetLookAheadCache = ArrayList<TokenId>()
     private var enableScan: Bool = true
@@ -270,8 +271,8 @@ public class LexerImpl {
         this.diag = diag
         this.source = sm.GetSource(args.fileID)
         this.input = input
-        this.stream = TokenStream(input, args.posBase.fileID)
-        this.bytes = stream.bytes()
+        this.activeStream = TokenStream(input, args.posBase.fileID)
+        this.bytes = activeStream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -284,8 +285,8 @@ public class LexerImpl {
         this.diag = diag
         this.source = source
         this.input = input
-        this.stream = TokenStream(input, args.posBase.fileID)
-        this.bytes = stream.bytes()
+        this.activeStream = TokenStream(input, args.posBase.fileID)
+        this.bytes = activeStream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -299,8 +300,9 @@ public class LexerImpl {
         this.source = sm.GetSource(args.fileID)
         this.input = ""
         let spellings = inputSpellings(inputTokens)
-        this.stream = TokenStream(spellings, if (inputTokens.isEmpty()) { args.fileID } else { inputTokens[0].Begin().fileID })
-        this.bytes = stream.bytes()
+        let inputFile = if (inputTokens.isEmpty()) { args.fileID } else { inputTokens[0].Begin().fileID }
+        this.activeStream = TokenStream(spellings, inputFile, borrowSource: false)
+        this.bytes = activeStream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -327,6 +329,7 @@ public class LexerImpl {
             if (token.Value() != TokenKindLiteral(token.kind)) { spellingOffset += token.Value().size }
         }
         inputEnd = stream.size
+        if (!enableCollectTokenStream) { activeStream = stream.withInputPrefix() }
         if (!inputTokens.isEmpty()) {
             pos = inputTokens[inputTokens.size - 1].End()
         } else {
@@ -337,6 +340,7 @@ public class LexerImpl {
     public func Next(): Token { NextView().materialize() }
 
     public func NextView(): TokenView {
+        reclaimScratch()
         let id = if (lookAheadCache.isEmpty()) { Scan() } else { lookAheadCache.remove(at: 0) }
         lastTokenStart = stream.origin(id)
         if (enableCollect) {
@@ -349,6 +353,7 @@ public class LexerImpl {
     public func LookAhead(num: Int64): ArrayList<Token> { LookAheadViews(num).materialize() }
 
     public func LookAheadViews(num: Int64): TokenWindow {
+        reclaimScratch()
         while (lookAheadCache.size < num) {
             let id = Scan()
             let kind = stream.kindOf(id)
@@ -359,6 +364,7 @@ public class LexerImpl {
     }
 
     public func Seeing(kinds: Array<TokenKind>, skipNewline!: Bool = false, skipComments!: Bool = true): Bool {
+        reclaimScratch()
         ReserveToken(kinds.size + 1, skipNewline, skipComments)
         var kindIndex: Int64 = 0
         var cacheIndex: Int64 = 0
@@ -379,6 +385,7 @@ public class LexerImpl {
     public func LookAheadSkipNL(num: Int64): ArrayList<Token> { LookAheadViewsSkipNL(num).materialize() }
 
     public func LookAheadViewsSkipNL(num: Int64): TokenWindow {
+        reclaimScratch()
         let result = ArrayList<TokenId>()
         var i: Int64 = 0
         while (result.size < num) {
@@ -398,6 +405,7 @@ public class LexerImpl {
     public func GetComments(): ArrayList<Token> {
         let ret = TokenWindow(stream, comments).materialize()
         comments.clear()
+        reclaimScratch()
         return ret
     }
 
@@ -450,6 +458,38 @@ public class LexerImpl {
         while (comments.size > resetCommentsSize) {
             comments.remove(at: comments.size - 1)
         }
+        reclaimScratch(force: true)
+    }
+
+    // A returned TokenView (including parser locals and saved ParserScopes)
+    // keeps its old owner. Only lexer-owned IDs move into the new generation.
+    private func reclaimScratch(force!: Bool = false): Unit {
+        if (enableCollectTokenStream || stream.size == inputEnd) { return }
+        let live = lookAheadCache.size + resetLookAheadCache.size + comments.size + collectTokens.size
+        if (!force && stream.size - inputEnd <= 32 + 2 * live) { return }
+        let previous = stream
+        let fresh = previous.emptyScratch()
+        if (live == 0 && eofId.raw == UInt32.Max) {
+            activeStream = fresh
+            return
+        }
+        let moved = HashMap<UInt32, TokenId>()
+        let move = { id: TokenId =>
+            if (Int64(id.raw) < inputEnd) { return id }
+            if (let Some(copy) <- moved.get(id.raw)) { return copy }
+            let copy = fresh.copyLive(previous, id)
+            moved[id.raw] = copy
+            return copy
+        }
+        // A published lookahead window still resolves IDs in its original owner.
+        let ahead = ArrayList<TokenId>(lookAheadCache.size)
+        for (id in lookAheadCache) { ahead.add(move(id)) }
+        lookAheadCache = ahead
+        for (ids in [resetLookAheadCache, comments, collectTokens]) {
+            for (i in 0..ids.size) { ids[i] = move(ids[i]) }
+        }
+        if (eofId.raw != UInt32.Max) { eofId = move(eofId) }
+        activeStream = fresh
     }
 
     public func GetPosBase(): Position {
@@ -2752,7 +2792,7 @@ public class LexerImpl {
 
     private func ScanFromTokens(): TokenId {
         if (Int64(curToken.raw) >= inputEnd) {
-            return stream.append(ScannedToken(TokenKind.END, "", pos, pos), UInt32(inputTokenCount))
+            return implicitEnd(ScannedToken(TokenKind.END, "", pos, pos), UInt32(inputTokenCount))
         }
         let id = curToken
         let token = stream.view(id)
@@ -2782,6 +2822,14 @@ public class LexerImpl {
         return id
     }
 
+    private func implicitEnd(token: ScannedToken, origin: UInt32): TokenId {
+        // Each lexer has one source/file and an implicit END is zero-width.
+        if (eofId.raw == UInt32.Max || stream.position(eofId, true) != token.begin) {
+            eofId = stream.append(token, origin)
+        }
+        return eofId
+    }
+
     private func Scan(): TokenId {
         let id: TokenId
         if (enableScan) {
@@ -2794,7 +2842,7 @@ public class LexerImpl {
                 while (getNextChar(0) == b' ' || getNextChar(0) == b'\t' || getNextChar(0) == b'\f') { pNext++ }
                 token = ScanBase()
             }
-            id = stream.append(token, 0)
+            id = if (token.kind == TokenKind.END) { implicitEnd(token, 0) } else { stream.append(token, 0) }
             if (token.kind == TokenKind.COMMENT) { comments.add(id) }
         } else {
             id = ScanFromTokens()

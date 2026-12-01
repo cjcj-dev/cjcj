@@ -4,6 +4,17 @@ import cjcj::basic.{DiagnosticEngine, SourceManager, Position, PositionStatus}
 import std.unittest.*
 import std.unittest.testmacro.*
 
+private func sameByteAddress(left: Array<UInt8>, right: Array<UInt8>): Bool {
+    unsafe {
+        let a = acquireArrayRawData(left)
+        let b = acquireArrayRawData(right)
+        let same = a.pointer.toUIntNative() == b.pointer.toUIntNative()
+        releaseArrayRawData(b)
+        releaseArrayRawData(a)
+        return same
+    }
+}
+
 @Test
 class TokenStreamTest {
     @TestCase
@@ -56,6 +67,65 @@ class TokenStreamTest {
             @Expect(rawString.materialize().delimiterNum, 1u32)
         }
         @Expect(diag.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
+    func escapedSpellingOwnsItsBytes(): Unit {
+        let p = Position(7, 1, 1)
+        let large = String.fromUtf8(Array<UInt8>(1024 * 1024, repeat: b'c'))
+        let lexer = Lexer([Token(TokenKind.IDENTIFIER, "x", p, p + 1),
+            Token(TokenKind.END, "", p + 1, p + 1),
+            Token(TokenKind.COMMENT, large, p + 2, p + 2 + large.size)],
+            DiagnosticEngine(), SourceManager())
+        let escaped = lexer.Next().Value()
+        @Expect(escaped, "x")
+        @Expect(lexer.stream.bytes().size >= large.size, true)
+        @Expect(sameByteAddress(unsafe { escaped.rawData() }, lexer.stream.bytes()), false)
+
+        let cooked = TokenStream("", 7).synthetic(TokenKind.IDENTIFIER, "x", p, p + 1)
+        let first = cooked.Value()
+        let second = cooked.Value()
+        @Expect(sameByteAddress(unsafe { first.rawData() }, unsafe { second.rawData() }), false)
+    }
+
+    @TestCase
+    func repeatedImplicitEndReusesOneRow(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        let p = Position(7, 2, 3)
+        for (cts in [false, true]) {
+            let input = Lexer([Token(TokenKind.IDENTIFIER, "x", p, p + 1)], diag, sm, cts: cts)
+            let _ = input.Next()
+            for (lexer in [Lexer("", diag, sm, cts: cts), input]) {
+                let end = lexer.NextView()
+                let size = lexer.stream.size
+                for (_ in 0..128) {
+                    @Expect(lexer.Next().kind == TokenKind.END, true)
+                }
+                @Expect(lexer.NextView().id.raw, end.id.raw)
+                @Expect(lexer.stream.size, size)
+            }
+        }
+    }
+
+    @TestCase
+    func uncollectedRowsStayBoundedAcrossLookaheadAndRollback(): Unit {
+        let code = String.fromUtf8(Array<UInt8>(1024, { i => if (i % 2 == 0) { b'x' } else { b' ' } }))
+        let lexer = Lexer(code, DiagnosticEngine(), SourceManager(), Position(7, 3, 70000), cts: false)
+        let saved = lexer.LookAheadViewsSkipNL(2)
+        lexer.SetResetPoint()
+        for (_ in 0..3) {
+            for (_ in 0..400) {
+                let _ = lexer.LookAheadViews(2)
+                let _ = lexer.Next()
+                @Assert(lexer.stream.size < 64)
+            }
+            lexer.Reset()
+            @Expect(lexer.stream.size, 2)
+            @Expect(lexer.LookAheadViews(1)[0].Begin().column, 70000)
+        }
+        @Expect(saved[1].Value(), "x")
+        @Expect(saved[1].Begin().column, 70002)
     }
 
     @TestCase

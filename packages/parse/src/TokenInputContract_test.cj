@@ -125,6 +125,24 @@ class TokenInputContractTest {
     }
 
     @TestCase
+    func relocatedExplicitEndPreservesFlags(): Unit {
+        let begin = Position(7, 2, 3)
+        let literal = Token(TokenKind.INTEGER_LITERAL, "1", begin, begin + 1)
+        var end = Token(TokenKind.END, "end", begin + 9, begin + 10, cmtForMacDebug: true)
+        end.isSingleQuote = true
+        end.delimiterNum = 2
+        let parser = Parser([literal, end], DiagnosticEngine(), SourceManager())
+        @Assert(parser.Skip(TokenKind.INTEGER_LITERAL))
+        let relocated = parser.Peek()
+        @Expect(relocated.Begin() == literal.End(), true)
+        @Expect(relocated.End() == literal.End(), true)
+        @Expect(relocated.Value(), "end")
+        @Expect(relocated.commentForMacroDebug, true)
+        @Expect(relocated.isSingleQuote, true)
+        @Expect(relocated.delimiterNum, 2u32)
+    }
+
+    @TestCase
     func explicitEndIsNotReportedAsConsumedInput(): Unit {
         let sm = SourceManager()
         let diag = DiagnosticEngine()

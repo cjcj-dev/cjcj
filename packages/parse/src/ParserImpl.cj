@@ -207,7 +207,9 @@ public class ParserImpl {
             }
         } while (lookView.kind == TokenKind.COMMENT || (lookView.kind == TokenKind.NL && skipNL))
         if (lookView.kind == TokenKind.END && !lastView.Begin().IsZero()) {
-            lookView = lexer.stream.synthetic(TokenKind.END, lookView.Value(), lastView.End(), lastView.End())
+            var end = lookView.materialize()
+            end.SetValuePos(end.Value(), lastView.End(), lastView.End())
+            lookView = lexer.stream.store(end)
         }
         return lookView
     }
