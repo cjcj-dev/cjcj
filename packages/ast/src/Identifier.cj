@@ -4,41 +4,70 @@ import cjcj::utils.CJC_ASSERT
 
 public let INVALID_IDENTIFIER: String = "<invalid>"
 
+// Position's exceptional-coordinate representation carries a managed reference.
+// Keep the complete coordinates and flags inline for both identifier endpoints.
+private struct IdentifierPosition {
+    var fileID: UInt64
+    let line: Int64
+    let column: Int64
+    let currentFile: Bool
+    let ignore: Bool
+
+    init(pos: Position) {
+        fileID = pos.fileID
+        line = pos.line
+        column = pos.column
+        currentFile = pos.isCurFile
+        ignore = match (pos.GetStatus()) {
+            case PositionStatus.IGNORE => true
+            case PositionStatus.KEEP => false
+        }
+    }
+
+    func Value(): Position {
+        var pos = Position(fileID, line, column, currentFile)
+        if (ignore) { pos.Mark(PositionStatus.IGNORE) }
+        return pos
+    }
+}
+
 public open class Identifier {
-    private var v: String = ""
-    private var beginPos: Position = INVALID_POSITION
-    private var endPos: Position = INVALID_POSITION
+    private var strId: StrId = StrId.EMPTY
+    private var beginPos = IdentifierPosition(INVALID_POSITION)
+    private var endPos = IdentifierPosition(INVALID_POSITION)
 
     public init() {}
 
     public init(value: String) {
-        v = value
+        strId = StringInterner.Global().Intern(value)
     }
 
     public init(value: String, begin: Position, end: Position) {
-        v = value
-        beginPos = begin
-        endPos = end
+        strId = StringInterner.Global().Intern(value)
+        beginPos = IdentifierPosition(begin)
+        endPos = IdentifierPosition(end)
     }
 
     public func Val(): String {
-        return v
+        return StringInterner.Global().Materialize(strId)
     }
 
+    public func StrIdValue(): StrId { strId }
+
     public func Valid(): Bool {
-        return v != INVALID_IDENTIFIER
+        return strId.raw != StrId.INVALID_IDENT.raw
     }
 
     public func Empty(): Bool {
-        return v.isEmpty()
+        return strId.raw == StrId.EMPTY.raw
     }
 
     public func Begin(): Position {
-        return beginPos
+        return beginPos.Value()
     }
 
     public func End(): Position {
-        return endPos
+        return endPos.Value()
     }
 
     public func Length(): Int64 {
@@ -47,16 +76,16 @@ public open class Identifier {
     }
 
     public func ZeroPos(): Bool {
-        return beginPos.IsZero()
+        return beginPos.line == 0 && beginPos.column == 0
     }
 
     public func SetValue(value: String): Unit {
-        v = value
+        strId = StringInterner.Global().Intern(value)
     }
 
     public func SetPos(begin: Position, end: Position): Unit {
-        beginPos = begin
-        endPos = end
+        beginPos = IdentifierPosition(begin)
+        endPos = IdentifierPosition(end)
     }
 
     public func SetFileID(fileID: UInt64): Unit {
@@ -65,13 +94,13 @@ public open class Identifier {
     }
 
     public func Clear(): Unit {
-        v = ""
-        beginPos = INVALID_POSITION
-        endPos = INVALID_POSITION
+        strId = StrId.EMPTY
+        beginPos = IdentifierPosition(INVALID_POSITION)
+        endPos = IdentifierPosition(INVALID_POSITION)
     }
 
     public operator func ==(right: Identifier): Bool {
-        return v == right.v
+        return strId.raw == right.strId.raw
     }
 
     public operator func !=(right: Identifier): Bool {
@@ -79,7 +108,7 @@ public open class Identifier {
     }
 
     public operator func ==(right: String): Bool {
-        return v == right
+        return StringInterner.Global().EqualsString(strId, right)
     }
 
     public operator func !=(right: String): Bool {
@@ -87,19 +116,19 @@ public open class Identifier {
     }
 
     public operator func +(postfix: String): String {
-        return v + postfix
+        return Val() + postfix
     }
 
     public func Append(value: String): Unit {
-        v += value
+        SetValue(Val() + value)
     }
 
     public func ToString(): String {
-        return "${v}, begin = ${beginPos.ToString()}, end = ${endPos.ToString()}"
+        return "${Val()}, begin = ${Begin().ToString()}, end = ${End().ToString()}"
     }
 
     public func toString(): String {
-        return v
+        return Val()
     }
 }
 

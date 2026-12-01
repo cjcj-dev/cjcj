@@ -45,6 +45,8 @@ public class ScopeManager {
                 ctx.currentScopeName += GetLayerName(charIndexes[level], SCOPE_NAME_SPLIT)
             }
         }
+        let arena = ScopeArena.Global()
+        ctx.currentScopeName = arena.ScopeName(arena.LookupOrIntern(ctx.currentScopeName))
         ctx.invertedIndex.scopeNameTrie.Insert(ctx.currentScopeName)
     }
 
@@ -62,7 +64,11 @@ public class ScopeManager {
     public func FinalizeScope(ctx: ASTContext): Unit {
         let level = Int64(ctx.currentScopeLevel)
         let backLength = GetLayerNameLength(charIndexes[level]) + 1
-        ctx.currentScopeName = ctx.currentScopeName[0..(ctx.currentScopeName.size - backLength)]
+        let parent = GetParentScopeName(ctx.currentScopeName)
+        let end = ctx.currentScopeName.size - backLength
+        ctx.currentScopeName = if (parent.size == end && ctx.currentScopeName[end] == b'0') {
+            parent
+        } else { ctx.currentScopeName[0..end] }
         ctx.currentScopeLevel -= 1u32
         if (ctx.currentScopeLevel == 0u32) {
             var i: Int64 = 2
