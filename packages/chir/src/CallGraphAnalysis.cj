@@ -310,6 +310,10 @@ public class CallGraphAnalysis {
     private let onStack: HashMap<Int64, Bool> = HashMap<Int64, Bool>()
     private let sccNodeStack: ArrayList<CallGraphNode> = ArrayList<CallGraphNode>()
     private let currentSCC: ArrayList<CallGraphNode> = ArrayList<CallGraphNode>()
+    private let levels = HashMap<Int64, Int64>()
+    private var previousLevel: Int64 = -1
+    public let orderedWaveRuns = ArrayList<ArrayList<ArrayList<Function>>>()
+    public let waves = ArrayList<ArrayList<ArrayList<Function>>>()
     public let postOrderSCCFunctionlist: ArrayList<Option<Function>> = ArrayList<Option<Function>>()
 
     public init() {}
@@ -387,6 +391,10 @@ public class CallGraphAnalysis {
         onStack.clear()
         sccNodeStack.clear()
         currentSCC.clear()
+        levels.clear()
+        waves.clear()
+        orderedWaveRuns.clear()
+        previousLevel = -1
         postOrderSCCFunctionlist.clear()
     }
 
@@ -438,8 +446,29 @@ public class CallGraphAnalysis {
                 keepPopping = false
             }
         }
+        var level: Int64 = 0
+        let functions = ArrayList<Function>()
         for (node in currentSCC) {
             postOrderSCCFunctionlist.add(node.GetFunction())
+            if (let Some(fn) <- node.GetFunction()) { functions.add(fn) }
+            for (edge in node.GetCalledEdges()) {
+                // Edges inside the component have no rank until it has been popped.
+                if (let Some(childLevel) <- levels.get(edge.GetNode().id)) {
+                    if (childLevel >= level) { level = childLevel + 1 }
+                }
+            }
+        }
+        if (!functions.isEmpty()) {
+            for (node in currentSCC) { levels[node.id] = level }
+            if (level == waves.size) { waves.add(ArrayList<ArrayList<Function>>()) }
+            waves[level].add(functions)
+            // Preserve Tarjan order across levels. Other components can observe an
+            // earlier caller's effect on a callee's user count and on helper names.
+            if (level != previousLevel) {
+                orderedWaveRuns.add(ArrayList<ArrayList<Function>>())
+                previousLevel = level
+            }
+            orderedWaveRuns[orderedWaveRuns.size - 1].add(functions)
         }
     }
 }

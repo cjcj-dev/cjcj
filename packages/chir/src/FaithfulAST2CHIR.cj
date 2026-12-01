@@ -2393,6 +2393,9 @@ public class FaithfulAST2CHIR {
             initFuncsForAnnoFactory.add(all: work.annotationInits)
             for ((block, expr) in work.unreachable) { maybeUnreachable[block] = expr }
         }
+        // Publish the dynamic type table at the worker join.  Subsequent CHIR passes can
+        // use the stable buckets without taking the producer mutex for every lookup.
+        builder.context.MergeTypes()
     }
 
     // C++: CHIR/AST2CHIR/AST2CHIR.cpp:365-390.

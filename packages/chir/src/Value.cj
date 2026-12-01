@@ -158,6 +158,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
                 if (removeAll) {
                     CompactMatchingUsers(expr.nodeId, idx)
                 } else {
+                    RemoveFromUserPrefix(idx, 1)
                     users.remove(at: idx)
                 }
                 return
@@ -169,15 +170,26 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     private func CompactMatchingUsers(id: Int64, first: Int64): Int64 {
         let size = users.size
         var next = first
+        RemoveFromUserPrefix(first, 1)
         for (idx in first + 1..size) {
             let user = users[idx]
-            if (user.nodeId != id) {
+            if (user.nodeId == id) {
+                RemoveFromUserPrefix(next, 1)
+            } else {
                 users[next] = user
                 next++
             }
         }
         users.remove(next..size)
         return size - next
+    }
+
+    // A pass can erase old users as well as append new ones. Track surviving
+    // prefix entries while compacting so replay never reorders an old use.
+    private func RemoveFromUserPrefix(index: Int64, count: Int64): Unit {
+        if (let Some(global) <- (this as GlobalValue)) {
+            if (index < global.passUserPrefix) { global.passUserPrefix -= count }
+        }
     }
 
     // After lowering has joined, restore serial function order without disturbing each worker's
@@ -223,7 +235,12 @@ public open class Value <: Base & Hashable & Equatable<Value> {
 
     public func ClearUsersOnly(): Unit {
         if (let Some(mutex) <- GetUserMutex()) {
-            synchronized(mutex) { users.clear() }
+            synchronized(mutex) {
+                if (let Some(global) <- (this as GlobalValue)) {
+                    if (global.passUserPrefix >= 0) { global.passUserPrefix = 0 }
+                }
+                users.clear()
+            }
         } else { users.clear() }
     }
 
@@ -245,7 +262,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         var idx: Int64 = 0
         while (idx < size) {
             let user = users[idx]
-            if (!deadIds.contains(user.nodeId)) {
+            if (deadIds.contains(user.nodeId)) {
+                RemoveFromUserPrefix(next, 1)
+            } else {
                 if (next != idx) {
                     users[next] = user
                 }
@@ -307,7 +326,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         var next: Int64 = 0
         for (idx in 0..size) {
             let user = users[idx]
-            if (!batch.ConsumeRemoval(user)) {
+            if (batch.ConsumeRemoval(user)) {
+                RemoveFromUserPrefix(next, 1)
+            } else {
                 if (idx != next) { users[next] = user }
                 next++
             }
@@ -1218,6 +1239,7 @@ public class BlockGroup <: Value & Hashable & Equatable<BlockGroup> {
 }
 
 public abstract class GlobalValue <: Value {
+    var passUserPrefix: Int64 = -1
     private var srcCodeIdentifier: String
     private var rawMangledName: String
     private var packageName: String

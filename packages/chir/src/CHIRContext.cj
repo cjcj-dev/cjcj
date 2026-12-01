@@ -131,8 +131,8 @@ public class CHIRContext {
     }
 
     public func MergeTypes(): Unit {
-        // C++ CHIRContext.cpp:249-252 merges dynamic types into the stable set. The parallel range-propagation
-        // call site is ported at CodeGenBridge.cj:307-332; serial constant propagation is performance-equivalent.
+        // GetType reads the stable buckets without locking. Only promote types at a
+        // phase boundary after all producers and readers of this context have joined.
         synchronized(dynamicAllocatedTysMtx) {
             for ((_, bucket) in dynamicAllocatedTys) {
                 for (ty in bucket) {

@@ -84,10 +84,11 @@ public class DeadCodeElimination {
         curPkgName = curPkg.GetName()
     }
 
-    public func RunOnPackage(pkg: Package): Int64 {
+    public func RunOnPackage(pkg: Package, jobs!: Int64 = 1): Int64 {
         var removed: Int64 = 0
-        for (fn in pkg.GetGlobalFuncsWithBody()) {
-            removed += RunOnFunction(fn)
+        for (count in ParallelForFuncs<Int64>(pkg.GetGlobalFuncsWithBody(), builder, jobs,
+            { fn, local => DeadCodeElimination(local).RunOnFunction(fn) })) {
+            removed += count
         }
         return removed
     }
@@ -226,13 +227,13 @@ public class DeadCodeElimination {
         }
     }
 
-    public func NothingTypeExprElimination(pkg: Package, isDebug!: Bool = false): Unit {
-        for (fn in pkg.GetGlobalFunctionsRef()) {
-            if (fn.GetBody().isNone() || fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
-                continue
-            }
-            NothingTypeExprEliminationForFunc(fn.GetBody().getOrThrow(), isDebug)
-        }
+    public func NothingTypeExprElimination(pkg: Package, isDebug!: Bool = false, jobs!: Int64 = 1): Unit {
+        let _ = ParallelForFuncs<Unit>(pkg.GetGlobalFuncsWithBody(), builder, if (isDebug) { 1 } else { jobs },
+            { fn, local =>
+                if (!fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
+                    DeadCodeElimination(local).NothingTypeExprEliminationForFunc(fn.GetBody().getOrThrow(), isDebug)
+                }
+            })
     }
 
     private func TryReportUnusedOnExpr(expr: Expression, opts: GlobalOptions, blockUsed: Bool): Unit {
@@ -581,15 +582,13 @@ public class DeadCodeElimination {
         }
     }
 
-    public func UnreachableBlockEliminationForPackage(pkg: Package, isDebug!: Bool = false): Unit {
-        for (fn in pkg.GetGlobalFunctionsRef()) {
-            if (fn.GetBody().isNone() || fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
-                continue
-            }
-            if (let Some(body) <- fn.GetBody()) {
-                UnreachableBlockEliminationForFunc(body, isDebug: isDebug)
-            }
-        }
+    public func UnreachableBlockEliminationForPackage(pkg: Package, isDebug!: Bool = false, jobs!: Int64 = 1): Unit {
+        let _ = ParallelForFuncs<Unit>(pkg.GetGlobalFuncsWithBody(), builder, if (isDebug) { 1 } else { jobs },
+            { fn, local =>
+                if (!fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
+                    DeadCodeElimination(local).UnreachableBlockEliminationForFunc(fn.GetBody().getOrThrow(), isDebug: isDebug)
+                }
+            })
     }
 
     public func UnreachableBlockElimination(funcsNeedRemoveBlocks: ArrayList<Function>,

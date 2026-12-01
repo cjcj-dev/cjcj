@@ -741,7 +741,9 @@ public class WrapVirtualFunc {
         this.targetIsWin = targetIsWin
     }
 
-    public func CheckAndWrap(customTypeDef: CustomTypeDef): Unit {
+    func PlanWrappers(customTypeDef: CustomTypeDef): ArrayList<() -> Unit> {
+        let plan = ArrayList<() -> Unit>()
+        if (customTypeDef.TestAttr(Attribute.SKIP_ANALYSIS)) { return plan }
         let selfTy = customTypeDef.GetType().getOrThrow()
         for (vtableIt in customTypeDef.GetDefVTable().GetTypeVTables()) {
             let parentTy = vtableIt.GetSrcParentType().getOrThrow()
@@ -761,17 +763,28 @@ public class WrapVirtualFunc {
                     continue
                 }
                 let parentVirMethodInfo = parentVTable.GetVirtualMethods()[idx]
-                let wrapper = CreateVirtualWrapperIfNeeded(curVirMethodInfo, parentVirMethodInfo, selfTy,
-                    customTypeDef, parentTy)
-                if (incrementalKind != IncreKind.INVALID) {
-                    HandleVirtualFuncWrapperForIncrCompilation(wrapper, curVirMethodInfo.GetVirtualMethod().getOrThrow())
-                }
-                if (let Some(wrapperFunc) <- wrapper) {
-                    customTypeDef.UpdateVtableItem(parentTy, idx, wrapperFunc, selfTy, "")
+                let slot = idx
+                let needWrapper = JudgeIfNeedVirtualWrapper(parentVirMethodInfo,
+                    curVirMethodInfo.GetVirtualMethod().getOrThrow(), selfTy, builder)
+                if (needWrapper || incrementalKind != IncreKind.INVALID) {
+                    plan.add({ =>
+                        let wrapper: Option<Function> = if (needWrapper) {
+                            CreateVirtualWrapper(curVirMethodInfo, parentVirMethodInfo, selfTy, customTypeDef, parentTy)
+                        } else { None }
+                        if (incrementalKind != IncreKind.INVALID) {
+                            HandleVirtualFuncWrapperForIncrCompilation(wrapper, curVirMethodInfo.GetVirtualMethod().getOrThrow())
+                        }
+                        if (let Some(fn) <- wrapper) { customTypeDef.UpdateVtableItem(parentTy, slot, fn, selfTy, "") }
+                    })
                 }
                 idx++
             }
         }
+        return plan
+    }
+
+    public func CheckAndWrap(customTypeDef: CustomTypeDef): Unit {
+        for (apply in PlanWrappers(customTypeDef)) { apply() }
     }
 
     private func HandleVirtualFuncWrapperForIncrCompilation(wrapper: Option<Function>, curFunc: Function): Unit {
@@ -938,12 +951,9 @@ public class WrapVirtualFunc {
         return builder.context.GetFuncTy(paramTys, retTy)
     }
 
-    private func CreateVirtualWrapperIfNeeded(funcInfo: VirtualMethodInfo, parentFuncInfo: VirtualMethodInfo,
+    private func CreateVirtualWrapper(funcInfo: VirtualMethodInfo, parentFuncInfo: VirtualMethodInfo,
         selfTy: Type, customTypeDef: CustomTypeDef, parentTy: ClassType): Option<Function> {
         let curFunc = funcInfo.GetVirtualMethod().getOrThrow()
-        if (!JudgeIfNeedVirtualWrapper(parentFuncInfo, curFunc, selfTy, builder)) {
-            return None
-        }
         let isStatic = curFunc.TestAttr(Attribute.STATIC)
         let parentFuncTy = parentFuncInfo.GetOriginalFuncType()
         let parentFuncTyWithoutThisArg = if (!isStatic) { RemoveThisArg(parentFuncTy) } else { parentFuncTy }
@@ -1588,12 +1598,9 @@ public class GenerateVTable {
             let targetIsWin = opts.target.os == OSType.WINDOWS
             let tempKind = if (opts.enIncrementalCompilation) { kind } else { IncreKind.INVALID }
             let wrapper = WrapVirtualFunc(builder, increCachedInfo, tempKind, targetIsWin)
-            for (customDef in candidateDefs) {
-                if (customDef.TestAttr(Attribute.SKIP_ANALYSIS)) {
-                    continue
-                }
-                wrapper.CheckAndWrap(customDef)
-            }
+            let plans = MapPassInputs<CustomTypeDef, ArrayList<() -> Unit>>(candidateDefs, Int64(opts.GetJobs()),
+                { def => wrapper.PlanWrappers(def) })
+            for (plan in plans) { for (apply in plan) { apply() } }
             curVirtFuncWrapDep.clear()
             for ((key, value) in wrapper.GetCurVirtFuncWrapDep()) {
                 curVirtFuncWrapDep[key] = value
@@ -1719,19 +1726,14 @@ public class GenerateVTable {
 
     public func UpdateFuncCall(): Unit {
         try (recorder = ProfileRecorder(passName, "UpdateFuncCall")) {
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (!fn.TestAttr(Attribute.DESERIALIZED)) {
-                    continue
-                }
-                if (let Some(body) <- fn.GetBody()) {
-                    NormalizeDeserializedCallee(body)
-                }
-            }
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (let Some(body) <- fn.GetBody()) {
-                    VisitBlockGroup(body)
-                }
-            }
+            let funcs = pkg.GetGlobalFuncsWithBody()
+            let jobs = Int64(opts.GetJobs())
+            let _ = ParallelForFuncs<Unit>(funcs, builder, jobs, { fn, _ =>
+                if (fn.TestAttr(Attribute.DESERIALIZED)) { NormalizeDeserializedCallee(fn.GetBody().getOrThrow()) }
+            }, orderGlobalUsers: true)
+            let _ = ParallelForFuncs<Unit>(funcs, builder, jobs, { fn, _ =>
+                VisitBlockGroup(fn.GetBody().getOrThrow())
+            }, orderGlobalUsers: true)
         }
     }
 }

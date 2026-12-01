@@ -8,12 +8,12 @@ public class CHIRBuilder {
     private var markAsCompileTimeValue: Bool = false
     private let threadIdx: Int64
     private let deferPackagePublication: Bool
-    private let allocatedValues: ArrayList<Value> = ArrayList<Value>()
+    private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
     private let allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
     private let allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
     private let allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private let allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private let allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
+    private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
     public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false) {
         this.context = context
@@ -292,6 +292,26 @@ public class CHIRBuilder {
             if (let Some(fn) <- (value as Function)) { pkg.AddGlobalFunc(fn) }
             if (let Some(gv) <- (value as GlobalVar)) { pkg.AddGlobalVar(gv) }
         }
+    }
+
+    // Package definitions and their vtables have a single owner. Function passes can
+    // allocate values and body nodes, which the join publishes in input order.
+    func FinishFunction(): Option<() -> Unit> {
+        if (allocatedValues.isEmpty() && allocatedPtrInFuncOrLambda.isEmpty()) { return None }
+        let values = allocatedValues
+        let bodies = allocatedPtrInFuncOrLambda
+        allocatedValues = ArrayList<Value>()
+        allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
+        return Some({ =>
+            if (let Some(pkg) <- context.GetCurPackage()) {
+                for (v in values) {
+                    if (let Some(fn) <- (v as Function)) { pkg.AddGlobalFunc(fn) }
+                    if (let Some(gv) <- (v as GlobalVar)) { pkg.AddGlobalVar(gv) }
+                }
+            }
+            context.GetAllocatedValues().add(all: values)
+            context.MergeAllocatedPtrInFuncOrLambda(bodies)
+        })
     }
 
     public func MergeAllocatedInstance(): Unit {

@@ -52,6 +52,8 @@ import cjcj::chir.NoSideEffectMarker
 import cjcj::chir.NoWriteBarrierRecChecker
 import cjcj::chir.OptFuncRetType
 import cjcj::chir.OptEffectCHIRMap as ChirOptEffectCHIRMap
+import cjcj::chir.ParallelForFuncs
+import cjcj::chir.ParallelForPropagation
 import cjcj::chir.Package as RealCHIRPackage
 import cjcj::chir.MarkClassHasInited
 import cjcj::chir.MatchCaseId
@@ -392,14 +394,20 @@ private class ToCHIR {
                 instance.invocation.globalOptions.NeedDumpCHIR())
             return Some(pluginPackage)
         }
-        if (!RulesChecking(pluginPackage, builder, instance.invocation.globalOptions,
-            instance.diag.AsBasicDiagnosticEngine(), effectMap, maybeUnreachable)) {
+        var rulesPassed = true
+        try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
+            rulesPassed = RulesChecking(pluginPackage, builder, instance.invocation.globalOptions,
+                instance.diag.AsBasicDiagnosticEngine(), effectMap, maybeUnreachable)
+        }
+        if (!rulesPassed) {
             return None
         }
         RunOptimizationPass(pluginPackage)
         let closure = ClosureConversion(builder, opts: instance.invocation.globalOptions,
             srcCodeImportedFuncs: srcCodeImportedFuncs)
-        closure.RunOnPackage(pluginPackage)
+        try (recorder = ProfileRecorder("CHIR", "ClosureConversion")) {
+            closure.RunOnPackage(pluginPackage)
+        }
         // C++: CHIR/CHIR.cpp:253-255.
         ccOutFuncsRawMangle.clear()
         for (rawMangledName in closure.GetCCOutFuncsRawMangle()) {
@@ -407,8 +415,12 @@ private class ToCHIR {
         }
         // C++: CHIR/CHIR.cpp:255 ToCHIR::DoClosureConversion.
         DumpCHIRToFile("ClosureConversion")
-        if (!RunConstantEvaluation(pluginPackage, builder, instance.diag.AsBasicDiagnosticEngine(),
-            instance.invocation.globalOptions, initFuncsForConstVar)) {
+        var constEvalPassed = true
+        try (recorder = ProfileRecorder("CHIR", "ConstEval")) {
+            constEvalPassed = RunConstantEvaluation(pluginPackage, builder,
+                instance.diag.AsBasicDiagnosticEngine(), instance.invocation.globalOptions, initFuncsForConstVar)
+        }
+        if (!constEvalPassed) {
             return None
         }
         ReplaceSrcCodeImportedVal(pluginPackage).Run(srcCodeImportedFuncs, srcCodeImportedVars,
@@ -496,12 +508,14 @@ private class ToCHIR {
             MarkClassHasInited(builder).RunOnPackage(current)
             UpdateMemberVarPath(builder).RunOnPackage(current)
             let _ = NoSideEffectMarker().RunOnPackage(current)
-            BoxRecursionValueType(current, builder).Run()
+            let jobs = Int64(instance.invocation.globalOptions.GetJobs())
+            BoxRecursionValueType(current, builder).Run(jobs: jobs)
             // Run region lowering whether or not --enable-local-mode is set, as upstream does
             // (src/CHIR/CHIR.cpp:1318 SetMemoryRegion @63bf237b): bodies deserialized from a std built with
             // --local-mode-api carry exclave/region constructs even when this package has none.
-            SetMemRegion(builder).RunOnPackage(current)
+            SetMemRegion(builder).RunOnPackage(current, jobs: jobs)
             DumpCHIRToFile("SetMemoryRegion")
+            builder.context.MergeTypes()
             DumpCHIRToFile("Canonicalization")
         }
     }
@@ -738,20 +752,14 @@ private class ToCHIR {
             if (instantiatedOnly) {
                 TypeAnalysis.InitialiseLetGVState(currentPackage, builder, typeAnalysisGlobals,
                     { globalVar => TypeAnalysis.IsTrackedGV(globalVar) })
-                for (fn in funcs) {
-                    let result = typeAnalysisWrapper.RunOnFunc(fn, options.chirDebugOptimizer,
-                        { instantiatedFn: ChirFunction, analysisBuilder: ChirBuilder, isDebug: Bool =>
-                            TypeAnalysis(instantiatedFn, analysisBuilder, isDebug, devirtInfo, globalValues: typeAnalysisGlobals)
-                        })
-                    devirt.AppendFrozenFuncState(fn, result)
-                }
+                devirt.AnalyzeInstantiated(funcs, threadNum, typeAnalysisGlobals)
             } else {
                 typeAnalysisWrapper.RunOnPackage(currentPackage, options.chirDebugOptimizer, threadNum,
                     { fn: ChirFunction, analysisBuilder: ChirBuilder, isDebug: Bool =>
                         TypeAnalysis(fn, analysisBuilder, isDebug, devirtInfo, globalValues: typeAnalysisGlobals)
                     })
             }
-            devirt.RunOnFuncs(funcs)
+            devirt.RunOnFuncs(funcs, jobs: threadNum)
             if (!devirt.GetFrozenInstFuns().isEmpty()) {
                 let frozenFuncs = devirt.GetFrozenInstFuns()
                 for (fn in frozenFuncs) {
@@ -771,32 +779,6 @@ private class ToCHIR {
             }
             DumpCHIRToFile("Devirtualization")
         }
-    }
-
-    // C++ CHIR.h:80-96.
-    private func ConstructSubBuilders(threadNum: Int64, funcNum: Int64): ArrayList<ChirBuilder> {
-        let results = ArrayList<TaskResult<ChirBuilder>>()
-        let builderTaskQueue = TaskQueue(threadNum)
-        var index: Int64 = 0
-        while (index < funcNum) {
-            let builderIndex = index
-            results.add(builderTaskQueue.AddTask<ChirBuilder>({ =>
-                ChirBuilder(builder.context, threadIdx: builderIndex)
-            }))
-            index++
-        }
-        builderTaskQueue.RunAndWaitForAllTasksCompleted()
-        let builderList = ArrayList<ChirBuilder>()
-        var firstFailure: Option<Exception> = None
-        for (result in results) {
-            try {
-                builderList.add(result.get())
-            } catch (e: Exception) {
-                if (firstFailure.isNone()) { firstFailure = Some(e) }
-            }
-        }
-        if (let Some(e) <- firstFailure) { throw e }
-        return builderList
     }
 
     // C++ CHIR.cpp:525-570.
@@ -828,32 +810,19 @@ private class ToCHIR {
                     isDebug: options.chirDebugOptimizer)
             } else {
                 let globalFuncs = currentPackage.GetGlobalFuncsWithBody()
-                let funcNum = globalFuncs.size
-                let builderList = ConstructSubBuilders(threadNum, funcNum)
-                let taskQueue = TaskQueue(threadNum)
-                let propagationList = ArrayList<RangePropagation>()
-                let results = ArrayList<TaskResult<Unit>>()
-                var index: Int64 = 0
-                while (index < funcNum) {
-                    let funcValue = globalFuncs[index]
-                    let rangePropagation = RangePropagation(builderList[index], rangeAnalysisWrapper,
-                        instance.diag.AsBasicDiagnosticEngine(), options.enIncrementalCompilation, deferredReports: true)
-                    results.add(taskQueue.AddTask<Unit>({ =>
+                let runs = ParallelForPropagation<RangePropagation>(globalFuncs, builder, threadNum,
+                    { funcValue: ChirFunction, workerBuilder: ChirBuilder =>
+                        let rangePropagation = RangePropagation(workerBuilder, rangeAnalysisWrapper,
+                            instance.diag.AsBasicDiagnosticEngine(), options.enIncrementalCompilation,
+                            deferredReports: true)
                         rangePropagation.RunOnFunc(funcValue, options.chirDebugOptimizer)
-                    }))
-                    propagationList.add(rangePropagation)
-                    index++
-                }
-                taskQueue.RunAndWaitForAllTasksCompleted()
-                ConsumeCHIRPassResults(results)
-                for (rangePropagation in propagationList) {
+                        rangePropagation
+                    })
+                for (rangePropagation in runs) {
                     rangePropagation.FlushReports()
                     MergeEffectMap(rangePropagation.GetEffectMap(), effectMap)
                     dce.UnreachableBlockElimination(rangePropagation.GetFuncsNeedRemoveBlocks(),
                         isDebug: options.chirDebugOptimizer)
-                }
-                for (subBuilder in builderList) {
-                    subBuilder.MergeAllocatedInstance()
                 }
                 builder.context.MergeTypes()
             }
@@ -886,16 +855,10 @@ private class ToCHIR {
             let callGraphAnalysis = CallGraphAnalysis(currentPackage)
             callGraphAnalysis.DoCallGraphAnalysis(options.chirDebugOptimizer)
             let pass = FunctionInline(builder, options.optimizationLevel, options.chirDebugOptimizer)
-            for (functionOption in callGraphAnalysis.postOrderSCCFunctionlist) {
-                if (let Some(fn) <- functionOption) {
-                    if (fn.GetSrcCodeIdentifier() == "$toAny" ||
-                        fn.GetFuncKind() == ChirFuncKind.ANNOFACTORY_FUNC) {
-                        continue
-                    }
-                    pass.Run(fn)
-                }
-            }
+            let jobs = if (options.chirDebugOptimizer) { 1 } else { Int64(options.GetJobs()) }
+            pass.RunWaves(callGraphAnalysis, jobs)
             MergeEffectMap(pass.GetEffectMap(), effectMap)
+            builder.context.MergeTypes()
             DumpCHIRToFile("FunctionInline")
         }
         RunMergingBlocks(currentPackage, "CHIR Opt", "MergingBlockAfterInline")
@@ -1090,7 +1053,8 @@ private func RulesChecking(pkg: RealCHIRPackage, builder: ChirBuilder, options: 
     DeadCodeElimination(builder).ClearUnreachableMarkBlock(pkg)
     MergeBlocks().RunOnPackage(pkg, builder, enableCompileDebug: options.enableCompileDebug,
         enableCoverage: options.enableCoverage, threadNum: Int64(options.GetJobs()))
-    DeadCodeElimination(builder).NothingTypeExprElimination(pkg, isDebug: options.chirDebugOptimizer)
+    DeadCodeElimination(builder).NothingTypeExprElimination(pkg, isDebug: options.chirDebugOptimizer,
+        jobs: Int64(options.GetJobs()))
     let wrapper = ConstAnalysisWrapper(builder,
         deferredReports: options.GetJobs() > 1 && !options.chirDebugOptimizer)
     // C++ CHIR.cpp:475-480 ToCHIR::RunConstantAnalysis.
@@ -1101,8 +1065,9 @@ private func RulesChecking(pkg: RealCHIRPackage, builder: ChirBuilder, options: 
     UnreachableBranchCheck(wrapper, diag, pkg.GetName()).RunOnPackage(pkg,
         if (options.chirDebugOptimizer) { 1 } else { Int64(options.GetJobs()) })
     wrapper.FlushReports()
-    ClearMatchMetadata(pkg)
-    DeadCodeElimination(builder).UnreachableBlockEliminationForPackage(pkg, isDebug: options.chirDebugOptimizer)
+    ClearMatchMetadata(pkg, builder, Int64(options.GetJobs()))
+    DeadCodeElimination(builder).UnreachableBlockEliminationForPackage(pkg, isDebug: options.chirDebugOptimizer,
+        jobs: Int64(options.GetJobs()))
     MergeBlocks().RunOnPackage(pkg, builder, enableCompileDebug: options.enableCompileDebug,
         enableCoverage: options.enableCoverage, threadNum: Int64(options.GetJobs()))
     if (ShouldReportUnusedCodeWarnings()) {
@@ -1113,37 +1078,10 @@ private func RulesChecking(pkg: RealCHIRPackage, builder: ChirBuilder, options: 
         DeadCodeElimination(builder, diag, pkg).UselessFuncElimination(pkg, options)
     }
     if (options.IsCHIROptimizationLevelOverO2()) {
-        DeadCodeElimination(builder).RunOnPackage(pkg)
+        DeadCodeElimination(builder).RunOnPackage(pkg, jobs: Int64(options.GetJobs()))
     }
     RunConstantPropagation(pkg, builder, options, wrapper, effectMap)
     return diag.GetErrorCount() == 0
-}
-
-// C++ CHIR.h:80-96 ToCHIR::ConstructSubBuilders.
-private func ConstructSubBuilders(builder: ChirBuilder, threadNum: Int64,
-    funcNum: Int64): ArrayList<ChirBuilder> {
-    let results = ArrayList<TaskResult<ChirBuilder>>()
-    let builderTaskQueue = TaskQueue(threadNum)
-    var index: Int64 = 0
-    while (index < funcNum) {
-        let builderIndex = index
-        results.add(builderTaskQueue.AddTask<ChirBuilder>({ =>
-            ChirBuilder(builder.context, threadIdx: builderIndex)
-        }))
-        index++
-    }
-    builderTaskQueue.RunAndWaitForAllTasksCompleted()
-    let builderList = ArrayList<ChirBuilder>()
-    var firstFailure: Option<Exception> = None
-    for (result in results) {
-        try {
-            builderList.add(result.get())
-        } catch (e: Exception) {
-            if (firstFailure.isNone()) { firstFailure = Some(e) }
-        }
-    }
-    if (let Some(e) <- firstFailure) { throw e }
-    return builderList
 }
 
 // C++ CHIR.cpp:481-519 ToCHIR::RunConstantPropagation.
@@ -1160,48 +1098,20 @@ private func RunConstantPropagation(pkg: RealCHIRPackage, builder: ChirBuilder, 
             isDebug: options.chirDebugOptimizer)
     } else {
         let globalFuncs = pkg.GetGlobalFuncsWithBody()
-        let funcNum = globalFuncs.size
-        let builderList = ConstructSubBuilders(builder, threadNum, funcNum)
-        let taskQueue = TaskQueue(threadNum)
-        let cpList = ArrayList<ConstPropagation>()
-        let results = ArrayList<TaskResult<Unit>>()
-        var index: Int64 = 0
-        while (index < funcNum) {
-            let funcValue = globalFuncs[index]
-            let cp = ConstPropagation(builder: Some(builderList[index]), wrapper: wrapper, opts: options)
-            results.add(taskQueue.AddTask<Unit>({ =>
+        let runs = ParallelForPropagation<ConstPropagation>(globalFuncs, builder, threadNum,
+            { funcValue: ChirFunction, workerBuilder: ChirBuilder =>
+                let cp = ConstPropagation(builder: Some(workerBuilder), wrapper: wrapper, opts: options)
                 cp.RunOnFunc(funcValue, isDebug: options.chirDebugOptimizer, isCJLint: false)
-            }))
-            cpList.add(cp)
-            index++
-        }
-        taskQueue.RunAndWaitForAllTasksCompleted()
-        ConsumeCHIRPassResults(results)
+                cp
+            })
         wrapper.FlushReports()
-        for (cp in cpList) {
+        for (cp in runs) {
             MergeEffectMap(cp.GetEffectMap(), effectMap)
             dce.UnreachableBlockElimination(cp.GetFuncsNeedRemoveBlocks(),
                 isDebug: options.chirDebugOptimizer)
         }
-        for (subBuilder in builderList) {
-            subBuilder.MergeAllocatedInstance()
-        }
         builder.context.MergeTypes()
     }
-}
-
-// Workers are joined by each caller. On failure, do not merge partial pass
-// effects or start the next phase; the compiler owner releases its CHIR graph.
-private func ConsumeCHIRPassResults(results: ArrayList<TaskResult<Unit>>): Unit {
-    var firstFailure: Option<Exception> = None
-    for (result in results) {
-        try {
-            result.get()
-        } catch (e: Exception) {
-            if (firstFailure.isNone()) { firstFailure = Some(e) }
-        }
-    }
-    if (let Some(e) <- firstFailure) { throw e }
 }
 
 private func RunVarInitChecking(pkg: RealCHIRPackage, diag: BasicDiagnosticEngine, jobs: UInt64): Bool {
@@ -1474,12 +1384,12 @@ private func GenerateBCFilePathAndUpdateToInvocation(options: GlobalOptions, kin
     return bcFilePath
 }
 
-private func ClearMatchMetadata(pkg: RealCHIRPackage): Unit {
-    for (fn in pkg.GetGlobalFuncsWithBody()) {
+private func ClearMatchMetadata(pkg: RealCHIRPackage, builder: ChirBuilder, jobs: Int64): Unit {
+    let _ = ParallelForFuncs<Unit>(pkg.GetGlobalFuncsWithBody(), builder, jobs, { fn, _ =>
         for (block in fn.GetBody().getOrThrow().GetAllBlocks()) {
             block.DisableAttr(ChirAttribute.MATCH_PATTERN)
             block.Remove<MatchCaseId>()
             for (expr in block.GetExpressions()) { expr.DisableAttr(ChirAttribute.MATCH_PATTERN) }
         }
-    }
+    })
 }
