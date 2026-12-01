@@ -24,7 +24,7 @@ public class UpdateMemberVarPath {
 
 private class MemberPathRewrite {
     private let builder: CHIRBuilder
-    // A definition alone does not identify the substitutions used by a nested path.
+    // Only the layout lookup is reusable: substitution refreshes interned modal generic bounds.
     private let fields = HashMap<Int64, HashMap<String, (Type, UInt64)>>()
 
     init(builder: CHIRBuilder) { this.builder = builder }
@@ -106,6 +106,13 @@ private class MemberPathRewrite {
     }
 
     private func GetIndexByName(baseType: CustomType, name: String): (Type, UInt64) {
+        let instMap = HashMap<Int64, (GenericType, Type)>()
+        baseType.GetInstMap(instMap, builder)
+        let (rawType, index) = GetRawField(baseType, name)
+        return (ReplaceRawGenericArgType(rawType, instMap, builder), index)
+    }
+
+    private func GetRawField(baseType: CustomType, name: String): (Type, UInt64) {
         let layout = if (let Some(cached) <- fields.get(baseType.objectId)) {
             cached
         } else {
@@ -114,20 +121,18 @@ private class MemberPathRewrite {
             fresh
         }
         if (let Some(result) <- layout.get(name)) { return result }
-        var memberVarInstType: Option<Type> = None
-        let instMap = HashMap<Int64, (GenericType, Type)>()
-        baseType.GetInstMap(instMap, builder)
+        var rawType: Option<Type> = None
         let allMemberVars = baseType.GetCustomTypeDef().GetAllInstanceVars()
         var index = allMemberVars.size
         while (index > 0) {
             index--
             if (allMemberVars[index].name == name) {
-                memberVarInstType = ReplaceRawGenericArgType(allMemberVars[index].ty, instMap, builder)
+                rawType = allMemberVars[index].ty
                 break
             }
         }
-        CJC_NULLPTR_CHECK(memberVarInstType)
-        let result = (memberVarInstType.getOrThrow(), UInt64(index))
+        CJC_NULLPTR_CHECK(rawType)
+        let result = (rawType.getOrThrow(), UInt64(index))
         layout[name] = result
         return result
     }
