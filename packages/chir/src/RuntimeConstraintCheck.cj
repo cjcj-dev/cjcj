@@ -6,17 +6,41 @@ import std.sort.*
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 
+private struct ConstraintExpressionKey <: Hashable & Equatable<ConstraintExpressionKey> {
+    private let owner: Int64
+    private let expression: Int64
+
+    init(fn: Function, expr: Expression, arenaExpr: Option<ExprId>) {
+        // The function declaration is shared by the owner and every inline importer.
+        if (let Some(id) <- arenaExpr) {
+            owner = fn.nodeId
+            expression = Int64(id)
+        } else {
+            owner = 0
+            expression = expr.nodeId
+        }
+    }
+
+    public operator func ==(other: ConstraintExpressionKey): Bool {
+        return owner == other.owner && expression == other.expression
+    }
+
+    public func hashCode(): Int64 { return owner.hashCode() ^ expression.hashCode() }
+}
+
 private class ConstraintReport {
     public let fn: Function
     public let root: Function
     public let expr: Option<Expression>
     public let operation: String
+    public let arenaExpr: Option<ExprId>
 
-    public init(fn: Function, root: Function, expr: Option<Expression>, operation: String) {
+    public init(fn: Function, root: Function, expr: Option<Expression>, operation: String, arenaExpr: Option<ExprId>) {
         this.fn = fn
         this.root = root
         this.expr = expr
         this.operation = operation
+        this.arenaExpr = arenaExpr
     }
 }
 
@@ -43,7 +67,7 @@ public class NoHeapAllocChecker {
     private let constrainedRoots: HashMap<Int64, Function> = HashMap<Int64, Function>()
     private let paths: HashMap<Int64, String> = HashMap<Int64, String>()
     private let visited: HashSet<Int64> = HashSet<Int64>()
-    private let reportedExpressions: HashSet<Int64> = HashSet<Int64>()
+    private let reportedExpressions = HashSet<ConstraintExpressionKey>()
     private let reportedFunctions: HashSet<Int64> = HashSet<Int64>()
     // Module generation workers report concurrently; constrainedRoots and paths are frozen by RunOnPackage.
     private let reportMutex: Mutex = Mutex()
@@ -107,11 +131,12 @@ public class NoHeapAllocChecker {
         }
     }
 
-    public func CheckFunction(fn: Function, expr: Option<Expression>, operation: String): Unit {
+    public func CheckFunction(fn: Function, expr: Option<Expression>, operation: String,
+        arenaExpr!: Option<ExprId> = None): Unit {
         synchronized(reportMutex) {
             if (let Some(root) <- constrainedRoots.get(fn.nodeId)) {
-                if (deferReports) { pendingReports.add(ConstraintReport(fn, root, expr, operation)) }
-                else { ReportFunction(fn, root, expr, operation) }
+                if (deferReports) { pendingReports.add(ConstraintReport(fn, root, expr, operation, arenaExpr)) }
+                else { ReportFunction(fn, root, expr, operation, arenaExpr) }
             }
         }
     }
@@ -126,17 +151,17 @@ public class NoHeapAllocChecker {
     public func FlushDeferredReports(): Unit {
         deferReports = false
         sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.operation) }
+        for (report in pendingReports) {
+            ReportFunction(report.fn, report.root, report.expr, report.operation, report.arenaExpr)
+        }
         pendingReports.clear()
     }
 
-    private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>, operation: String): Unit {
+    private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>, operation: String,
+        arenaExpr: Option<ExprId>): Unit {
         var reportPos = GetDebugPos(fn)
         if (let Some(currentExpr) <- expr) {
-            if (reportedExpressions.contains(currentExpr.nodeId)) {
-                return
-            }
-            reportedExpressions.add(currentExpr.nodeId)
+            if (!reportedExpressions.add(ConstraintExpressionKey(fn, currentExpr, arenaExpr))) { return }
             let exprPos = GetDebugPos(currentExpr)
             if (exprPos[0]) {
                 reportPos = exprPos
@@ -168,7 +193,7 @@ public class NoWriteBarrierRecChecker {
     private let visited: HashSet<Int64> = HashSet<Int64>()
     private let active: HashSet<Int64> = HashSet<Int64>()
     private let cycles: ArrayList<String> = ArrayList<String>()
-    private let reportedExpressions: HashSet<Int64> = HashSet<Int64>()
+    private let reportedExpressions = HashSet<ConstraintExpressionKey>()
     private let reportedFunctions: HashSet<Int64> = HashSet<Int64>()
     // Module generation workers report concurrently; constrainedRoots and paths are frozen by RunOnPackage.
     private let reportMutex: Mutex = Mutex()
@@ -246,13 +271,13 @@ public class NoWriteBarrierRecChecker {
         active.remove(node.id)
     }
 
-    public func CheckFunction(fn: Function, expr: Option<Expression>): Unit {
+    public func CheckFunction(fn: Function, expr: Option<Expression>, arenaExpr!: Option<ExprId> = None): Unit {
         synchronized(reportMutex) {
             if (let Some(root) <- constrainedRoots.get(fn.nodeId)) {
                 if (deferReports) {
                     let operation = if (let Some(e) <- expr) { ExprKindName(e.GetExprKind()) } else { "codegen-generated" }
-                    pendingReports.add(ConstraintReport(fn, root, expr, operation))
-                } else { ReportFunction(fn, root, expr) }
+                    pendingReports.add(ConstraintReport(fn, root, expr, operation, arenaExpr))
+                } else { ReportFunction(fn, root, expr, arenaExpr) }
             }
         }
     }
@@ -267,18 +292,16 @@ public class NoWriteBarrierRecChecker {
     public func FlushDeferredReports(): Unit {
         deferReports = false
         sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr) }
+        for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.arenaExpr) }
         pendingReports.clear()
     }
 
-    private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>): Unit {
+    private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>,
+        arenaExpr: Option<ExprId>): Unit {
         var operation = "codegen-generated"
         var reportPos = GetDebugPos(fn)
         if (let Some(currentExpr) <- expr) {
-            if (reportedExpressions.contains(currentExpr.nodeId)) {
-                return
-            }
-            reportedExpressions.add(currentExpr.nodeId)
+            if (!reportedExpressions.add(ConstraintExpressionKey(fn, currentExpr, arenaExpr))) { return }
             operation = ExprKindName(currentExpr.GetExprKind())
             let exprPos = GetDebugPos(currentExpr)
             if (exprPos[0]) {

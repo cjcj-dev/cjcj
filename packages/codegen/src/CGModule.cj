@@ -333,6 +333,12 @@ public class CGModule {
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
         cffi = CreateCGCFFI()
+        if (let Some(symbols) <- cgPkgCtx.arenaSymbols) {
+            for (fn in subCHIRPackage.chirImportedInlineFuncs) {
+                let owner = symbols.pkg.FindFunctionId(fn).getOrThrow()
+                importedArenaBodies[owner] = symbols.pkg.GetBody(owner).getOrThrow()
+            }
+        }
         } catch (e: Exception) {
             try { Clear() } catch (_: Exception) { () }
             throw e
@@ -632,7 +638,7 @@ public class CGModule {
         valuesToLoad.clear()
         boxedValuesToLoad.clear()
         basicBlocks.clear()
-        ReleaseBorrowedArenaBodies()
+        importedArenaBodies.clear()
         linkNameUsedInMeta.clear()
         linkNameUsedInMetaHasNul = false
         externalExtensionDefs.clear()
@@ -1059,10 +1065,6 @@ public class CGModule {
         return cgValue
     }
 
-    func BorrowArenaBody(owner: FuncId, body: ChirFuncArena): Unit {
-        importedArenaBodies[owner] = body
-    }
-
     func GetFrozenBody(fn: Function): Option<ChirFuncArena> {
         let symbols = cgCtx.GetCGPkgContext().arenaSymbols ?? return None
         let id = symbols.pkg.FindFunctionId(fn) ?? return None
@@ -1070,7 +1072,7 @@ public class CGModule {
         return symbols.pkg.GetBody(id)
     }
 
-    func ReleaseBorrowedArenaBodies(): Unit { importedArenaBodies.clear() }
+    func ReleaseBorrowedArenaBody(owner: FuncId): Unit { importedArenaBodies.remove(owner) }
 
     func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaCodeGenBody) -> T): T {
         let previous = arenaBody
@@ -1104,7 +1106,7 @@ public class CGModule {
         return fn.GetParam(index)
     }
 
-    private func GetCodeGenParamCount(fn: Function): Int64 {
+    func GetCodeGenParamCount(fn: Function): Int64 {
         if (let Some(body) <- ActiveArenaBody(fn)) { return Int64(body.Root().paramLen) }
         return fn.GetNumOfParams()
     }

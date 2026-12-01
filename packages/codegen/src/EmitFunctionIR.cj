@@ -76,12 +76,13 @@ public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool 
     let generator = FunctionGeneratorImpl(cgMod, chirFunc)
     let context = cgMod.GetCGContext().GetCGPkgContext()
     if (let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunc)) {
-        let reader = cgMod.GetFrozenBody(chirFunc).getOrThrow()
         try {
+            let reader = cgMod.GetFrozenBody(chirFunc).getOrThrow()
             cgMod.WithArenaBody(chirFunc, reader, { body => generator.EmitIR(Some(body)) })
             if (arenaOwner) { context.RecordArenaEmission() }
         } finally {
             if (arenaOwner) { symbols.pkg.DetachBody(id) }
+            else { cgMod.ReleaseBorrowedArenaBody(id) }
         }
     } else {
         IRGenerator(generator).EmitIR()

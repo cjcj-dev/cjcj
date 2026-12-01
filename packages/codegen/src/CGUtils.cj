@@ -514,13 +514,13 @@ public func GetTypeInnerType(chirTy: Type, gtAndPath: GenericTypeAndPath): Type 
     return result
 }
 
-public func IsThisArgOfStructMethod(chirValue: Value): Bool {
+public func IsThisArgOfStructMethod(cgMod: CGModule, chirValue: Value): Bool {
     if (!chirValue.IsParameter()) {
         return false
     }
     let chirParam = (chirValue as Parameter) ?? return false
     let chirFunc = chirParam.GetTopLevelFunc() ?? return false
-    if (chirFunc.GetNumOfParams() == 0 || chirFunc.GetParam(0) != chirParam) {
+    if (cgMod.GetCodeGenParamCount(chirFunc) == 0 || cgMod.GetCodeGenParameter(chirFunc, 0) != chirParam) {
         return false
     }
     if (chirFunc.TestAttr(Attribute.STATIC) || !chirFunc.IsStructMethod()) {

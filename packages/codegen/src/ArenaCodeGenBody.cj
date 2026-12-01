@@ -166,9 +166,9 @@ func ArenaCodeGenString(reader: ChirBodyReader, id: StrId): String {
 func ApplyArenaCodeGenAnnotations(node: Base, reader: ChirBodyReader, span: ArenaSpan): Unit {
     for (i in 0..Int64(span.len)) {
         let row = reader.ReadAnnotation(span, UInt32(i))
-        // These two CHIR annotations directly control LLVM lowering.
         match (row.kind) {
             case 1 => node.SetNeedCheckArrayBound(row.bits != 0)
+            case 3 => node.SetDebugLocationInfoForWarning(reader.DecodeLocation(row.bits))
             case 10 =>
                 if (row.present) {
                     let low = Int64(row.bits & UInt64(Int64.Max))

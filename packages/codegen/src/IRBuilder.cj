@@ -12,6 +12,7 @@ import cjcj::chir.CustomType
 import cjcj::chir.Debug
 import cjcj::chir.EnumType
 import cjcj::chir.Expression
+import cjcj::chir.ExprId
 import cjcj::chir.ExprKind
 import cjcj::chir.Field
 import cjcj::chir.FloatLiteral
@@ -578,6 +579,7 @@ public class IRBuilder2 <: Resource {
     private let cgMod: CGModule
     private let builder: LLVMBuilderHandle
     private var chirExpr: Option<CHIRExprWrapper> = None
+    private var arenaExprId: Option<ExprId> = None
     // Outer TypeInfo already produced by a fused interface lookup
     // (llvm.cj.get.mtable.func.outertype) for one Invoke/TryInvoke. It is
     // consumed once, by CreateOuterTypeInfo for that same CHIR expression.
@@ -603,7 +605,14 @@ public class IRBuilder2 <: Resource {
         }
     }
 
-    public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper): Unit {
+    public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper, arenaExpr!: Option<ExprId> = None): Unit {
+        // Call and invoke lowering can replace the wrapper for the same expression.
+        if (arenaExpr.isSome()) {
+            arenaExprId = arenaExpr
+        } else if (arenaExprId.isSome() && let Some(previous) <- chirExpr &&
+            previous.GetExpression().nodeId != chirExprWrapper.GetExpression().nodeId) {
+            arenaExprId = None
+        }
         chirExpr = chirExprWrapper
         if (let Some(topLevelFunc) <- chirExprWrapper.GetTopLevelFunc()) {
             cgFunction = cgMod.GetOrInsertCGFunction(topLevelFunc)
@@ -871,7 +880,7 @@ public class IRBuilder2 <: Resource {
             currentExpression = Some(exprWrapper.GetExpression())
         }
         GetCGContext().GetCGPkgContext().GetNoHeapAllocChecker().CheckFunction(
-            chirFunction, currentExpression, operation)
+            chirFunction, currentExpression, operation, arenaExpr: arenaExprId)
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
@@ -882,7 +891,7 @@ public class IRBuilder2 <: Resource {
             currentExpression = Some(exprWrapper.GetExpression())
         }
         GetCGContext().GetCGPkgContext().GetNoWriteBarrierRecChecker().CheckFunction(
-            chirFunction, currentExpression)
+            chirFunction, currentExpression, arenaExpr: arenaExprId)
     }
 
     public func GetPtrSize(): UInt64 {

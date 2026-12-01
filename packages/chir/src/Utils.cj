@@ -1007,43 +1007,46 @@ public func ConstructorReturnsReceiver(fn: Function): Bool {
 // Reference access-strength checks. This is not a general alias analysis: only
 // the compiler-owned return slot, casts and receiver-forwarding calls are admitted.
 public func IsCurrentReceiver(value: Value, firstParam: Value): Bool {
+    if (refEq(value, firstParam)) { return true }
+    let fn: Option<Function> = if (let Some(param) <- firstParam.AsParameter()) { param.GetOwnerFunc() } else { None }
+    if (let Some(owner) <- fn && owner.GetNumOfParams() > 0 && owner.GetParam(0) == firstParam) {
+        return IsCurrentReceiver(value, firstParam, owner, owner.GetReturnValue())
+    }
+    return IsCurrentReceiver(value, firstParam, None, None)
+}
+
+public func IsCurrentReceiver(value: Value, firstParam: Parameter, fn: Function, returnSlot: Option<LocalVar>): Bool {
+    return IsCurrentReceiver(value, firstParam, Some(fn), returnSlot)
+}
+
+private func IsCurrentReceiver(value: Value, firstParam: Value, fn: Option<Function>,
+    returnSlot: Option<LocalVar>): Bool {
     if (refEq(value, firstParam)) {
         return true
     }
+    let local = value.AsLocalVar() ?? return false
+    let expr = local.GetExpr() ?? return false
     // A delegated `this(...)` passes the receiver through CastValueIfNeeded; for an exclave struct
     // constructor (`this @local!`) the parameter type differs from the plain RefTy, so the receiver
     // arrives as a CLASS_STATIC_CAST of the parameter (Translator.TranslateStructOrClassCtorCall).
-    if (let Some(castLocal) <- value.AsLocalVar()) {
-        if (let Some(castExpr) <- castLocal.GetExpr()) {
-            if (castExpr.GetExprKind() == ExprKind.CLASS_STATIC_CAST &&
-                IsCurrentReceiver(castExpr.GetOperand(0), firstParam)) {
-                return true
-            }
-        }
-    }
-    let param = (firstParam as Parameter) ?? return false
-    let fn = param.GetOwnerFunc() ?? return false
-    if (!ConstructorReturnsReceiver(fn) || fn.GetParam(0).nodeId != param.nodeId) {
-        return false
-    }
-    let local = value.AsLocalVar() ?? return false
-    let expr = local.GetExpr() ?? return false
     if (expr.GetExprKind() == ExprKind.CLASS_STATIC_CAST) {
-        return IsCurrentReceiver(expr.GetOperand(0), firstParam)
+        return IsCurrentReceiver(expr.GetOperand(0), firstParam, fn, returnSlot)
     }
+    let owner = fn ?? return false
+    if (!ConstructorReturnsReceiver(owner)) { return false }
     if (let Some(load) <- (expr as Load)) {
-        let receiverSlot = fn.GetReturnValue() ?? return false
+        let receiverSlot = returnSlot ?? return false
         return refEq(load.GetLocation(), receiverSlot)
     }
     if (let Some(apply) <- (expr as ApplyBase)) {
         let callee = apply.GetCallee().AsFunction() ?? return false
         let args = apply.GetArgs()
         return ConstructorReturnsReceiver(callee) && !args.isEmpty() &&
-            IsCurrentReceiver(args[0], firstParam)
+            IsCurrentReceiver(args[0], firstParam, fn, returnSlot)
     }
     if (let Some(intrinsic) <- (expr as Intrinsic)) {
         return intrinsic.GetIntrinsicKind() == IntrinsicKind.REGISTER_FINALIZER &&
-            IsCurrentReceiver(intrinsic.GetOperand(0), firstParam)
+            IsCurrentReceiver(intrinsic.GetOperand(0), firstParam, fn, returnSlot)
     }
     return false
 }

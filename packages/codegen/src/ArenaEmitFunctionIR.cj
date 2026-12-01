@@ -46,7 +46,7 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: 
                 if (exprId != ARENA_INVALID_ID) { PrepareExpressionBlock(cgMod, builder, body.function) }
                 while (exprId != ARENA_INVALID_ID) {
                     let expr = body.ExpressionAt(exprId)
-                    let raw = EmitOneExpression(cgMod, builder, expr, frozenBlock: frozenBlock)
+                    let raw = EmitOneExpression(cgMod, builder, expr, frozenBlock: frozenBlock, arenaExpr: Some(exprId))
                     let result = reader.ReadExpr(exprId).result
                     if (!raw.isNull() && result != ARENA_INVALID_ID) {
                         let value = body.ValueAt(result).AsLocalVar().getOrThrow()

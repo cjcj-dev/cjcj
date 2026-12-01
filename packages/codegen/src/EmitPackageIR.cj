@@ -100,7 +100,7 @@ private func InitIncrementalGen(cgPkgContext: CGPkgContext): Bool {
 
 // Mirrors EmitPackageIR.cpp:351-358. All split modules finish definitions before
 // the package entry/reset phase reads their IR.
-private func GenSubCHIRPackage(cgMod: CGModule): Unit {
+internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     let subCHIRPackage = cgMod.GetCGContext().GetSubCHIRPackage()
     EmitTIOrTTForCustomDefs(cgMod)
     EmitGlobalVariableIR(cgMod, subCHIRPackage.chirGVs, subCHIRPackage.splitNum)
@@ -224,9 +224,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
             }
         } finally {
             // Every owner and importer has stopped reading CHIR, including on worker failure.
-            if (cgPkgContext.arenaSymbols.isSome()) {
-                for (cgModule in cgModules) { cgModule.ReleaseBorrowedArenaBodies() }
-            } else {
+            if (cgPkgContext.arenaSymbols.isNone()) {
                 for (fn in cgPkgContext.GetSharedForImportFuncs()) {
                     if (let Some(body) <- fn.GetBody()) { cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body) }
                 }
@@ -311,14 +309,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     let splitter = CHIRSplitter(cgPkgContext)
     let subPackages = splitter.SplitCHIRPackage()
     for (subPackage in subPackages) {
-        let cgModule = CGModule(subPackage, cgPkgContext)
-        if (let Some(pkg) <- arenaPackage) {
-            for (fn in subPackage.chirImportedInlineFuncs) {
-                let owner = pkg.FindFunctionId(fn).getOrThrow()
-                cgModule.BorrowArenaBody(owner, pkg.GetBody(owner).getOrThrow())
-            }
-        }
-        cgPkgContext.AddCGModule(cgModule)
+        cgPkgContext.AddCGModule(CGModule(subPackage, cgPkgContext))
     }
     if (!InitIncrementalGen(cgPkgContext)) {
         return cgPkgContext.ReleaseLLVMModules()

@@ -234,7 +234,9 @@ private func DecodeArenaSpawn(input: ArenaExpressionInput): SpawnBase {
         else { TrySpawn(value, normal, unwind, parent) }
     }
     let fn = UInt32(input.Word(0))
-    if (fn != ARENA_INVALID_ID) { expr.SetExecuteClosure(input.body.symbols.FunctionAt(fn)) }
+    if (fn != ARENA_INVALID_ID) {
+        expr.SetExecuteClosure(input.body.symbols.FunctionReference(fn, UInt32(input.Word(1))))
+    }
     return expr
 }
 

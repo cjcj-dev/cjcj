@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import std.collection.*
 import cjcj::chir.ExprMajorKind
+import cjcj::chir.ExprId
 import cjcj::chir.Expression
 import cjcj::chir.Function
 import cjcj::chir.LocalVar
@@ -55,12 +56,12 @@ func PrepareExpressionBlock(cgMod: CGModule, irBuilder: IRBuilder2, fn: Function
 }
 
 func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
-    frozenBlock!: Option<(LLVMBasicBlockRef, Function)> = None): LLVMValueRef {
+    frozenBlock!: Option<(LLVMBasicBlockRef, Function)> = None, arenaExpr!: Option<ExprId> = None): LLVMValueRef {
     let chirExprWrapper = CHIRExprWrapper(chirExpr)
     if (chirExpr.GetParentBlock().isSome()) {
         EmitExpressionLocation(cgMod, irBuilder, chirExprWrapper, frozenBlock)
     }
-    irBuilder.SetCHIRExpr(chirExprWrapper)
+    irBuilder.SetCHIRExpr(chirExprWrapper, arenaExpr: arenaExpr)
     if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
         irBuilder.CreateLoadInstForParameter(chirExpr)
     }

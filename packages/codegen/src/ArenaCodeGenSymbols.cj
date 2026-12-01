@@ -26,10 +26,6 @@ class ArenaCodeGenSymbols {
         return Some(TypeAt(id))
     }
 
-    func FunctionAt(id: FuncId): Function {
-        return FunctionReference(id, pkg.typeArena.ReadFunction(id).name)
-    }
-
     func FunctionReference(id: FuncId, name: StrId): Function {
         return functionReferences.get(ReferenceKey(id, name)).getOrThrow()
     }
