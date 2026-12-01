@@ -86,7 +86,7 @@ private class IndexFixture {
         for (i in 0..4) { bytes[field + i] = 255 }
     }
 
-    func Loader(): CjoSignatureMaterializer {
+    func Loader(name!: String = "indexed"): CjoSignatureMaterializer {
         let core = producer.importManager.getOrThrow().GetPackage("std.core").getOrThrow()
         let dependencies = HashMap<String, PackageDecl>()
         dependencies["std.core"] = PackageDecl(core)
@@ -95,7 +95,7 @@ private class IndexFixture {
             for (decl in file.decls) { coreDecls[decl.exportId] = decl }
         }
         exports["std.core"] = coreDecls
-        return CjoSignatureMaterializer("indexed", Package("indexed"), HashMap<UInt32, File>(),
+        return CjoSignatureMaterializer(name, Package(name), HashMap<UInt32, File>(),
             HashMap<UInt64, File>(), ArrayList<Package>([core]), dependencies, exports, producer.diag,
             producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: false)
     }
@@ -276,6 +276,49 @@ class CjoPackageIndexTest {
             loader.LoadRefs()
             @Assert(f.producer.diag.GetErrorCount(), 1u64)
             @Expect(Ty.GetDeclPtrOfTy(Some(loader.LoadType(nominal))).isNone())
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func PeerTypeCacheDropsRolledBackShell(): Unit {
+        let f = IndexFixture()
+        try {
+            SourceFile.writeTo(f.root + "/indexed.cjo", f.bytes)
+            let client = IndexCompiler(f.root, "client.cj",
+                "package client\nimport indexed.Left\npublic func echo(x: Left): Left { x }")
+            @Assert(client.Compile(stage: CompileStage.MANGLING))
+            let data = client.ExportAST(false, client.GetSourcePackages()[0])
+            let reader = f.Loader(name: "client")
+            let owner = f.Loader()
+            f.CorruptReturnType("BY")
+            @Assert(reader.LoadPackageDependencies(data))
+            @Assert(owner.LoadPackageDependencies(f.bytes))
+            let peers = HashMap<String, CjoSignatureMaterializer>([("client", reader), ("indexed", owner)])
+            reader.peerLoaders = Some(peers)
+            owner.peerLoaders = Some(peers)
+
+            let index = reader.packageIndex.getOrThrow()
+            let echo = index.Row(index.SlotForWire(index.LookupByName("echo")[0]))
+            let flat = CjoFlatBuffer(data)
+            let body = flat.OffsetField(flat.OffsetField(Int64(echo.tableOffset), 38), 4)
+            let nominal = flat.U32Field(body, 6, 0)
+            let leftKey = CjoFlatBuffer(f.bytes).StringField(f.DeclTable("Left"), 30)
+            let owned = owner.packageIndex.getOrThrow()
+            let slot = Int64(owned.SlotForWire(owned.LookupByName("Left")[0]))
+            owner.ReserveNamedImports(HashSet<String>(["Left", "BY"]))
+            @Assert(owned.state[slot], 1u8)
+            let shell = f.exports.get("indexed").getOrThrow().get(leftKey).getOrThrow()
+            @Assert(Ty.GetDeclPtrOfTy(Some(reader.LoadType(nominal))).getOrThrow(), shell)
+            for (state in index.state) { @Assert(state, 0u8) }
+
+            owner.LoadRefs()
+            @Assert(owned.state[slot], 3u8)
+            @Assert(f.producer.diag.GetErrorCount(), 1u64)
+            var message = ""
+            try {
+                reader.LoadType(nominal)
+            } catch (error: IllegalStateException) { message = error.message }
+            @Expect(message, "failed CJO dependency 'indexed'")
         } finally { f.Close() }
     }
 

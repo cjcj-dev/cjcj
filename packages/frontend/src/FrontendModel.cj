@@ -1220,7 +1220,7 @@ public class CjoSignatureMaterializer {
     var packageIndex: Option<CjoPackageIndex> = None
     private let pendingDecls = ArrayList<UInt32>()
     private let pendingExprs = ArrayList<UInt32>()
-    private let pendingTypes = ArrayList<Int64>()
+    private let pendingTypes = ArrayList<(Array<Option<Ty>>, Int64)>()
     private let pendingCacheExports = ArrayList<String>()
     private let pendingAnnotationBases = ArrayList<RefExpr>()
     private let pendingDummies = ArrayList<Expr>()
@@ -1960,7 +1960,12 @@ public class CjoSignatureMaterializer {
     }
 
     private func CacheType(index: UInt32, ty: Ty): Unit {
-        if (isLoadCache || !pendingDecls.isEmpty()) { pendingTypes.add(Int64(index)) }
+        let slot = (allTypes, Int64(index))
+        if (isLoadCache || !pendingDecls.isEmpty()) {
+            pendingTypes.add(slot)
+        } else if (let Some(peers) <- peerLoaders) {
+            for ((_, peer) in peers where !peer.pendingDecls.isEmpty()) { peer.pendingTypes.add(slot) }
+        }
         allTypes[Int64(index)] = Some(ty)
     }
 
@@ -3144,7 +3149,7 @@ public class CjoSignatureMaterializer {
     }
 
     private func DiscardPendingDecls(): Unit {
-        for (index in pendingTypes) { allTypes[index] = None }
+        for ((types, index) in pendingTypes) { types[index] = None }
         let exports = GetCurrentExportIdDeclMap()
         for (key in pendingCacheExports) { exports.remove(key) }
         if (pendingDecls.isEmpty()) { ClearPending(); return }
