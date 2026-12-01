@@ -60,17 +60,21 @@ private class StringShard {
         return directory.load().blocks[Int64(local) / BLOCK_SIZE]
     }
 
-    private func Matches(block: StringBlock, offset: Int64, hash: UInt64, input: String): Bool {
-        let span = block.spans[offset]
-        // The canonical string views exactly this span in the append-only byte pool.
-        return span.hash == hash && Int64(span.len) == input.size && block.strings[offset] == input
+    private func Matches(block: StringBlock, row: Int64, hash: UInt64, bytes: Array<UInt8>, off: Int64, len: Int64): Bool {
+        let span = block.spans[row]
+        if (span.hash != hash || Int64(span.len) != len) { return false }
+        // The published canonical spelling views chunk[span.offset..span.offset + len].
+        let stored = unsafe { block.strings[row].rawData() }
+        for (i in 0..len) {
+            if (stored[i] != bytes[off + i]) { return false }
+        }
+        return true
     }
 
-    func Intern(bytes: Array<UInt8>, hash: UInt64): UInt32 {
-        let input = unsafe { String.withRawData(bytes) }
+    func Intern(bytes: Array<UInt8>, off: Int64, len: Int64, hash: UInt64): UInt32 {
         let cache = recent[Int64((hash >> 6) & 63)]
         let cached = cache.load()
-        if (cached != 0 && Matches(Block(cached), Int64(cached) % BLOCK_SIZE, hash, input)) { return cached }
+        if (cached != 0 && Matches(Block(cached), Int64(cached) % BLOCK_SIZE, hash, bytes, off, len)) { return cached }
         mutex.lock()
         try {
             var table = directory.load()
@@ -79,7 +83,7 @@ private class StringShard {
             while (local != 0) {
                 let block = table.blocks[Int64(local) / BLOCK_SIZE]
                 let offset = Int64(local) % BLOCK_SIZE
-                if (Matches(block, offset, hash, input)) {
+                if (Matches(block, offset, hash, bytes, off, len)) {
                     cache.store(local)
                     return local
                 }
@@ -87,7 +91,7 @@ private class StringShard {
             }
 
             local = published.load() + 1
-            if (local > LOCAL_MASK || bytes.size > Int64(UInt32.Max)) {
+            if (local > LOCAL_MASK || len > Int64(UInt32.Max)) {
                 throw IllegalStateException("string interner capacity exceeded")
             }
             let blockIndex = Int64(local) / BLOCK_SIZE
@@ -95,18 +99,18 @@ private class StringShard {
                 table = StringDirectory(table.blocks)
                 directory.store(table)
             }
-            if (chunks.isEmpty() || chunks[chunks.size - 1].size - used < bytes.size) {
-                chunks.add(Array<UInt8>(max(4096, bytes.size), repeat: 0))
+            if (chunks.isEmpty() || chunks[chunks.size - 1].size - used < len) {
+                chunks.add(Array<UInt8>(max(4096, len), repeat: 0))
                 used = 0
             }
             let chunkIndex = chunks.size - 1
             let chunk = chunks[chunkIndex]
-            bytes.copyTo(chunk, 0, used, bytes.size)
+            bytes.copyTo(chunk, off, used, len)
             let block = table.blocks[blockIndex]
             let offset = Int64(local) % BLOCK_SIZE
-            block.strings[offset] = unsafe { String.withRawData(chunk[used..used + bytes.size]) }
-            block.spans[offset] = StrSpan(UInt32(chunkIndex), UInt32(used), UInt32(bytes.size), hash, head)
-            used += bytes.size
+            block.strings[offset] = unsafe { String.withRawData(chunk[used..used + len]) }
+            block.spans[offset] = StrSpan(UInt32(chunkIndex), UInt32(used), UInt32(len), hash, head)
+            used += len
             heads[hash] = local
             published.store(local)
             cache.store(local)
@@ -124,8 +128,8 @@ public class StringInterner {
     public init() {
         let invalid = unsafe { INVALID_IDENTIFIER.rawData() }
         invalidHash = HashBytes(invalid)
-        shards[0].Intern([], HashBytes([]))
-        shards[0].Intern(invalid, invalidHash)
+        shards[0].Intern([], 0, 0, HashBytes([]))
+        shards[0].Intern(invalid, 0, invalid.size, invalidHash)
     }
 
     @OverflowWrapping
@@ -136,15 +140,15 @@ public class StringInterner {
     }
 
     // Package-visible injection point for exercising real collision chains.
-    func InternHashed(bytes: Array<UInt8>, hash: UInt64): StrId {
-        let shard = if (hash == invalidHash || bytes.isEmpty()) { 0u32 } else { UInt32(hash & 63) }
-        return StrId((shard << 26) | shards[Int64(shard)].Intern(bytes, hash))
+    func InternHashed(bytes: Array<UInt8>, off: Int64, len: Int64, hash: UInt64): StrId {
+        let shard = if (hash == invalidHash || len == 0) { 0u32 } else { UInt32(hash & 63) }
+        return StrId((shard << 26) | shards[Int64(shard)].Intern(bytes, off, len, hash))
     }
 
     public func Intern(s: String): StrId {
         if (s.isEmpty()) { return StrId.EMPTY }
         let bytes = unsafe { s.rawData() }
-        return InternHashed(bytes, HashBytes(bytes))
+        return InternHashed(bytes, 0, bytes.size, HashBytes(bytes))
     }
 
     public func InternBytes(bytes: Array<UInt8>, off: Int64, len: Int64): StrId {
@@ -154,7 +158,7 @@ public class StringInterner {
         if (len == 0) { return StrId.EMPTY }
         let slice = bytes[off..off + len]
         if (!String.checkUtf8Encoding(slice)) { throw IllegalArgumentException("invalid UTF-8") }
-        return InternHashed(slice, HashBytes(slice))
+        return InternHashed(bytes, off, len, HashBytes(slice))
     }
 
     private func Block(id: StrId): StringBlock { shards[Int64(id.raw >> 26)].Block(id.raw & LOCAL_MASK) }

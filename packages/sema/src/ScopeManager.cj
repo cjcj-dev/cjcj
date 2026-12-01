@@ -11,24 +11,29 @@ public enum SymbolKind {
 }
 
 public class ScopeManager {
-    private let chars: Array<String> = [
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-    ]
+    private static let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     private let charIndexes: ArrayList<Int64> = ArrayList<Int64>()
 
+    private var arena = ScopeArena()
+    private let activeScopes = ArrayList<ScopeId>()
+
     public init() {
-        Reset()
+        activeScopes.add(ScopeId.TOPLEVEL)
+        charIndexes.add(0)
     }
 
     public func Reset(): Unit {
+        arena = ScopeArena()
+        activeScopes.clear()
+        activeScopes.add(ScopeId.TOPLEVEL)
         charIndexes.clear()
         charIndexes.add(0)
     }
 
     public func InitializeScope(ctx: ASTContext): Unit {
+        if (activeScopes.size == 1 && ctx.currentScopeName != TOPLEVEL_SCOPE_NAME) {
+            activeScopes[0] = arena.AppendChild(ScopeId.TOPLEVEL, ctx.currentScopeName)
+        }
         ctx.currentScopeLevel += 1u32
         if (ctx.currentScopeLevel > ctx.currentMaxDepth) {
             ctx.currentMaxDepth = ctx.currentScopeLevel
@@ -45,8 +50,7 @@ public class ScopeManager {
                 ctx.currentScopeName += GetLayerName(charIndexes[level], SCOPE_NAME_SPLIT)
             }
         }
-        let arena = ScopeArena.Global()
-        ctx.currentScopeName = arena.ScopeName(arena.LookupOrIntern(ctx.currentScopeName))
+        activeScopes.add(arena.AppendChild(activeScopes[activeScopes.size - 1], ctx.currentScopeName))
         ctx.invertedIndex.scopeNameTrie.Insert(ctx.currentScopeName)
     }
 
@@ -62,15 +66,13 @@ public class ScopeManager {
     }
 
     public func FinalizeScope(ctx: ASTContext): Unit {
-        let level = Int64(ctx.currentScopeLevel)
-        let backLength = GetLayerNameLength(charIndexes[level]) + 1
-        let parent = GetParentScopeName(ctx.currentScopeName)
-        let end = ctx.currentScopeName.size - backLength
-        ctx.currentScopeName = if (parent.size == end && ctx.currentScopeName[end] == b'0') {
-            parent
-        } else { ctx.currentScopeName[0..end] }
+        ctx.currentScopeName = arena.PopChild(activeScopes.remove(at: activeScopes.size - 1))
         ctx.currentScopeLevel -= 1u32
         if (ctx.currentScopeLevel == 0u32) {
+            if (activeScopes[0].raw != ScopeId.TOPLEVEL.raw) {
+                arena.PopChild(activeScopes[0])
+                activeScopes[0] = ScopeId.TOPLEVEL
+            }
             var i: Int64 = 2
             while (i <= Int64(ctx.currentMaxDepth)) {
                 charIndexes[i] = -1
@@ -181,21 +183,13 @@ public class ScopeManager {
             return TOPLEVEL_SCOPE_NAME
         }
         let length = GetLayerNameLength(layerIndex)
-        let digits = ArrayList<Int64>()
+        let bytes = Array<UInt8>(length + 1, repeat: split[0])
         var value = layerIndex
-        var i: Int64 = 0
-        while (i < length) {
-            digits.add(value % 52)
-            value = value / 52
-            i++
+        for (i in length..=1 : -1) {
+            bytes[i] = chars[value % 52]
+            value /= 52
         }
-        var out = split
-        var idx = digits.size - 1
-        while (idx >= 0) {
-            out += chars[digits[idx]]
-            idx--
-        }
-        return out
+        return unsafe { String.withRawData(bytes) }
     }
 
     private func GetLayerNameLength(layerIndex: Int64): Int64 {

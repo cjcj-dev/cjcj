@@ -51,14 +51,40 @@ class StrScopeArenaTest {
     @TestCase
     func ForcedHashCollision(): Unit {
         let pool = StringInterner()
-        let a = pool.InternHashed("cat".toArray(), 17)
-        let b = pool.InternHashed("bat".toArray(), 17)
+        let a = pool.InternHashed("cat".toArray(), 0, 3, 17)
+        let b = pool.InternHashed("bat".toArray(), 0, 3, 17)
         @Expect(a.raw != b.raw)
         @Expect(pool.Materialize(a), "cat")
         @Expect(pool.Materialize(b), "bat")
         @Expect(pool.HashOf(a), pool.HashOf(b))
-        @Expect(pool.InternHashed("cat".toArray(), 17).raw, a.raw)
-        @Expect(pool.InternHashed("bat".toArray(), 17).raw, b.raw)
+        @Expect(pool.InternHashed("cat".toArray(), 0, 3, 17).raw, a.raw)
+        @Expect(pool.InternHashed("bat".toArray(), 0, 3, 17).raw, b.raw)
+    }
+
+    @TestCase
+    func ByteSliceCollision(): Unit {
+        let pool = StringInterner()
+        let bytes = "cat[bat]cat".toArray()
+        let cat = pool.Intern("cat")
+        let hash = pool.HashOf(cat)
+        let bat = pool.InternHashed(bytes, 4, 3, hash)
+        @Expect(bat.raw != cat.raw)
+        @Expect(pool.Materialize(bat), "bat")
+        @Expect(pool.InternBytes(bytes, 8, 3).raw, cat.raw)
+        @Expect(pool.InternHashed(bytes, 4, 3, hash).raw, bat.raw)
+        @Expect(pool.InternBytes(bytes, 4, 3).raw, pool.Intern("bat").raw)
+    }
+
+    @TestCase
+    func DeepScopeAndUnicodeParent(): Unit {
+        let name = "a" + String.fromUtf8(Array<UInt8>(65535, repeat: b'0'))
+        let parent = GetParentScopeName(name)
+        @Expect(parent.size, 65535)
+        @Expect(parent, name[0..65535])
+        var rejected = false
+        try { let _ = GetParentScopeName("界") }
+        catch (_: IllegalArgumentException) { rejected = true }
+        @Expect(rejected)
     }
 
     @TestCase
@@ -127,7 +153,7 @@ class StrScopeArenaTest {
     @TestCase
     func ScopeNameParityAndPrefixOrder(): Unit {
         let arena = ScopeArena()
-        let names = ["A", "a", "a0b", "a_b", "a0b_c", "a0b0c0d", "a0b0c_d_e", "", "0", "界0名_子"]
+        let names = ["A", "a", "a0b", "a_b", "a0b_c", "a0b0c0d", "a0b0c_d_e", "", "0"]
         for (name in names) {
             let id = arena.LookupOrIntern(name)
             let parent = if (name == "A") { "" } else if (name == "a") { "A" }
@@ -146,10 +172,22 @@ class StrScopeArenaTest {
             @Expect(StringInterner.Global().Materialize(arena.NameId(id)), name)
             @Expect(StringInterner.Global().Materialize(arena.GateNameId(id)), gate)
         }
+        let unicode = arena.LookupOrIntern("界0名_子")
+        @Expect(arena.ScopeName(arena.Parent(unicode)), "界")
+        @Expect(arena.GateName(unicode), "界_名")
+        @Expect(arena.ChildScopeName(unicode), "界0名0子")
         @Expect(arena.LookupOrIntern("A").raw, ScopeId.GLOBAL_A.raw)
         @Expect(arena.LookupOrIntern("a").raw, ScopeId.TOPLEVEL.raw)
+        let active = arena.AppendChild(ScopeId.TOPLEVEL, "a0x")
+        let inner = arena.AppendChild(active, "a0x0y")
+        @Expect(arena.Parent(inner).raw, active.raw)
+        @Expect(arena.PopChild(inner), "a0x")
+        @Expect(arena.PopChild(active), "a")
+        let sibling = arena.AppendChild(ScopeId.TOPLEVEL, "a0z")
+        @Expect(arena.ScopeName(sibling), "a0z")
+        @Expect(arena.PopChild(sibling), "a")
         let nested = arena.LookupOrIntern("a0b0c0d")
-        @Expect(arena.Depth(nested), 4u16)
+        @Expect(arena.Depth(nested), 4u32)
         @Expect(arena.IsAncestor(arena.LookupOrIntern("a0b"), nested))
         @Expect(!arena.IsAncestor(arena.LookupOrIntern("a0b_c"), nested))
         let legacy = Trie()
