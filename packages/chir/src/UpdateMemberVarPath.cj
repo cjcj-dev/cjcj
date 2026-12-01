@@ -60,7 +60,7 @@ private class MemberPathRewrite {
         let rawResult = expr.GetResult().getOrThrow()
         let replacementResult = replacement.GetResult().getOrThrow()
         replacementResult.CopyBaseInfoFrom(rawResult)
-        replacementResult.AppendAttributeInfo(rawResult.GetAttributeInfo())
+        replacementResult.AppendAttrsFrom(rawResult)
         expr.ReplaceWith(replacement)
     }
 
@@ -74,7 +74,7 @@ private class MemberPathRewrite {
         let rawResult = expr.GetResult().getOrThrow()
         let replacementResult = replacement.GetResult().getOrThrow()
         replacementResult.CopyBaseInfoFrom(rawResult)
-        replacementResult.AppendAttributeInfo(rawResult.GetAttributeInfo())
+        replacementResult.AppendAttrsFrom(rawResult)
         expr.ReplaceWith(replacement)
     }
 
@@ -88,7 +88,7 @@ private class MemberPathRewrite {
         let rawResult = expr.GetResult().getOrThrow()
         let replacementResult = replacement.GetResult().getOrThrow()
         replacementResult.CopyBaseInfoFrom(rawResult)
-        replacementResult.AppendAttributeInfo(rawResult.GetAttributeInfo())
+        replacementResult.AppendAttrsFrom(rawResult)
         expr.ReplaceWith(replacement)
     }
 

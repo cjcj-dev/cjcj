@@ -74,7 +74,7 @@ private func TranslateApplyExpression(compiler: CHIR2BCHIR, context: CHIR2BCHIRC
     let operands = apply.GetNonSuccessorOperands()
     let callee = operands[0]
     let calleeName = callee.GetSrcCodeIdentifier()
-    if ((callee.IsImportedFunc() && callee.GetAttributeInfo().Test(Attribute.FOREIGN)) ||
+    if ((callee.IsImportedFunc() && callee.TestAttr(Attribute.FOREIGN)) ||
         calleeName == "std.core:CJ_CORE_CanUseSIMD") {
         if (let Some(intrinsicKind) <- syscall2IntrinsicKind.get(calleeName)) {
             compiler.PushOpCodeWithAnnotations(context, OpCode.INTRINSIC1, apply,

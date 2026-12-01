@@ -1,8 +1,13 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sync.Mutex
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::utils.CJC_ASSERT
+
+// Legacy getters expose mutable objects. Serialize first access so concurrent
+// readers always receive the same object without a mutex allocation per node.
+private let metadataInitMutex = Mutex()
 
 public class MemberVarInfo {
     public var name: String
@@ -10,7 +15,22 @@ public class MemberVarInfo {
     public var ty: Type
     public var attributeInfo: AttributeInfo = AttributeInfo()
     public var loc: DebugLocation = DebugLocation()
-    public var annoInfo: AnnoInfo = AnnoInfo()
+    private var storedAnno: Option<AnnoInfo> = None
+    public mut prop annoInfo: AnnoInfo {
+        get() {
+            synchronized(metadataInitMutex) {
+                if (let Some(info) <- storedAnno) { return info }
+                let info = AnnoInfo()
+                storedAnno = Some(info)
+                return info
+            }
+        }
+        set(value) { synchronized(metadataInitMutex) { storedAnno = Some(value) } }
+    }
+
+    func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
+        synchronized(metadataInitMutex) { return storedAnno }
+    }
     public var initializerFunc: Option<Function> = None
     public var outerDef: Option<CustomTypeDef> = None
     public var isStatic: Bool
@@ -43,7 +63,7 @@ public class MemberVarInfo {
 public class FuncSigInfo {
     public var funcName: String
     public var funcType: FuncType
-    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
+    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
 
     public init(funcType: FuncType, funcName!: String = "",
         genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()) {
@@ -87,7 +107,7 @@ public class FuncSigInfo {
 public class FuncCallType {
     public var funcName: String
     public var funcType: FuncType
-    public let genericTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    public let genericTypeArgs: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(funcType: FuncType, funcName!: String = "",
         genericTypeArgs!: ArrayList<Type> = ArrayList<Type>()) {
@@ -134,9 +154,7 @@ public class VirtualMethodInfo {
     }
 
     public func GetAttributeInfo(): AttributeInfo {
-        let out = AttributeInfo()
-        out.CopyFrom(attr)
-        return out
+        return AttributeInfo(attr)
     }
 
     public func GetCondition(): FuncSigInfo {
@@ -197,7 +215,7 @@ public class VirtualMethodInfo {
     }
 
     public func UpdateInstanceAttributeInfo(): Unit {
-        attr.CopyFrom(instance.getOrThrow().GetAttributeInfo())
+        attr.CopyFrom(instance.getOrThrow())
     }
 
     public func UpdateMethodInfo(newInfo: VirtualMethodInfo): Unit {
@@ -272,10 +290,13 @@ public class VirtualMethodInfo {
 
 public class VTableInType {
     private var srcParentType: Option<ClassType> = None
-    private let genericConstraints: HashMap<Int64, HashSet<Int64>> = HashMap<Int64, HashSet<Int64>>()
-    private let virtualMethods: ArrayList<VirtualMethodInfo> = ArrayList<VirtualMethodInfo>()
+    static let empty = VTableInType(sharedEmpty: true)
+    private var sharedEmpty: Bool = false
+    private let virtualMethods: ArrayList<VirtualMethodInfo> = ArrayList<VirtualMethodInfo>(0)
 
     public init() {}
+
+    private init(sharedEmpty!: Bool) { this.sharedEmpty = sharedEmpty }
 
     public init(parentType: ClassType) {
         srcParentType = parentType
@@ -293,6 +314,7 @@ public class VTableInType {
     }
 
     public func GetModifiableVirtualMethods(): ArrayList<VirtualMethodInfo> {
+        if (sharedEmpty) { throw IllegalStateException("cannot modify a missing vtable") }
         return virtualMethods
     }
 
@@ -309,6 +331,7 @@ public class VTableInType {
     }
 
     public func AppendNewMethod(newMethod: VirtualMethodInfo): Unit {
+        if (sharedEmpty) { throw IllegalStateException("cannot modify a missing vtable") }
         virtualMethods.add(newMethod)
     }
 
@@ -347,17 +370,18 @@ public class VTableInType {
 }
 
 public class VTableInDef {
-    private var srcParentIndex: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
-    private let vtables: ArrayList<VTableInType> = ArrayList<VTableInType>()
-    private let empty: VTableInType = VTableInType()
+    private var srcParentIndex: Option<HashMap<Int64, Int64>> = None
+    private let vtables: ArrayList<VTableInType> = ArrayList<VTableInType>(0)
 
     public init() {}
 
     public func GetExpectedTypeVTable(srcParentType: ClassType): VTableInType {
-        if (let Some(index) <- srcParentIndex.get(srcParentType.objectId)) {
-            return vtables[index]
+        synchronized(metadataInitMutex) {
+            if ((let Some(indices) <- srcParentIndex) && (let Some(index) <- indices.get(srcParentType.objectId))) {
+                return vtables[index]
+            }
+            return VTableInType.empty
         }
-        return empty
     }
 
     public func GetModifiableTypeVTables(): ArrayList<VTableInType> {
@@ -391,20 +415,39 @@ public class VTableInDef {
         print(ToString(0))
     }
 
+    // Both Add overloads hold metadataInitMutex through publication AND the
+    // corresponding index/list update. GenerateVTable builds an unpublished
+    // table; operations on a borrowed mutable list require exclusive access.
+    private func EnsureParentIndex(): HashMap<Int64, Int64> {
+        if (let Some(indices) <- srcParentIndex) { return indices }
+        let indices = HashMap<Int64, Int64>()
+        srcParentIndex = Some(indices)
+        return indices
+    }
+
+    @When[test]
+    func HasParentIndex(): Bool { synchronized(metadataInitMutex) { return srcParentIndex.isSome() } }
+
     public func AddNewItemToTypeVTable(srcParent: ClassType, funcInfo: VirtualMethodInfo): Unit {
-        if (let Some(index) <- srcParentIndex.get(srcParent.objectId)) {
-            vtables[index].AppendNewMethod(funcInfo)
-        } else {
-            vtables.add(VTableInType(srcParent))
-            srcParentIndex[srcParent.objectId] = vtables.size - 1
-            vtables[vtables.size - 1].AppendNewMethod(funcInfo)
+        synchronized(metadataInitMutex) {
+            let indices = EnsureParentIndex()
+            if (let Some(index) <- indices.get(srcParent.objectId)) {
+                vtables[index].AppendNewMethod(funcInfo)
+            } else {
+                vtables.add(VTableInType(srcParent))
+                indices[srcParent.objectId] = vtables.size - 1
+                vtables[vtables.size - 1].AppendNewMethod(funcInfo)
+            }
         }
     }
 
     public func AddNewItemToTypeVTable(srcParent: ClassType, funcInfos: ArrayList<VirtualMethodInfo>): Unit {
-        CJC_ASSERT(!srcParentIndex.contains(srcParent.objectId))
-        vtables.add(VTableInType(srcParent, funcInfos))
-        srcParentIndex[srcParent.objectId] = vtables.size - 1
+        synchronized(metadataInitMutex) {
+            let indices = EnsureParentIndex()
+            CJC_ASSERT(!indices.contains(srcParent.objectId))
+            vtables.add(VTableInType(srcParent, funcInfos))
+            indices[srcParent.objectId] = vtables.size - 1
+        }
     }
 
     public func UpdateItemInTypeVTable(srcClassTy: ClassType, index: Int64, newFunc: Option<Function>,
@@ -430,15 +473,17 @@ public class VTableInDef {
 
     public func ConvertPrivateType(convertFuncParamsAndRetType: (FuncType) -> FuncType,
         convertType: (Type) -> Type): Unit {
+        // Exclusive conversion phase: the callback also rewrites the table contents.
         for (vtable in vtables) {
             vtable.ConvertPrivateType(convertFuncParamsAndRetType, convertType)
         }
+        let indices = srcParentIndex ?? return ()
         let newTypeMap = HashMap<Int64, Int64>()
-        for ((_, value) in srcParentIndex) {
+        for ((_, value) in indices) {
             let srcParentType = vtables[value].GetSrcParentType().getOrThrow()
             newTypeMap[srcParentType.objectId] = value
         }
-        srcParentIndex = newTypeMap
+        srcParentIndex = Some(newTypeMap)
     }
 }
 
@@ -448,7 +493,7 @@ public class VTableSearchRes {
     public var originalFuncType: Option<FuncType> = None
     public var instance: Option<Function> = None
     public var originalDef: Option<CustomTypeDef> = None
-    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
+    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
     public var attr: AttributeInfo = AttributeInfo()
     public var offset: UInt64 = 0u64
 
@@ -460,17 +505,17 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     public let packageName: String
     public let identifier: String
     private var srcCodeIdentifier: String
-    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
+    public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
     public var customType: Option<CustomType> = None
     private var genericDecl: Option<CustomTypeDef> = None
-    private let instanceVars: ArrayList<MemberVarInfo> = ArrayList<MemberVarInfo>()
-    private let staticVars: ArrayList<GlobalVar> = ArrayList<GlobalVar>()
-    private let methods: ArrayList<Function> = ArrayList<Function>()
-    public let implementedInterfaceTys: ArrayList<ClassType> = ArrayList<ClassType>()
-    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private var vtable: VTableInDef = VTableInDef()
+    private let instanceVars: ArrayList<MemberVarInfo> = ArrayList<MemberVarInfo>(0)
+    private let staticVars: ArrayList<GlobalVar> = ArrayList<GlobalVar>(0)
+    private let methods: ArrayList<Function> = ArrayList<Function>(0)
+    public let implementedInterfaceTys: ArrayList<ClassType> = ArrayList<ClassType>(0)
+    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
+    private var vtable: Option<VTableInDef> = None
     private var varInitializationFunc: Option<Function> = None
-    private var annoInfo: AnnoInfo = AnnoInfo()
+    private var annoInfo: Option<AnnoInfo> = None
 
     public init(packageName: String, identifier: String) {
         this(packageName, identifier, identifier, CustomDefKind.TYPE_STRUCT)
@@ -778,24 +823,35 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     }
 
     public func GetDefVTable(): VTableInDef {
-        return vtable
+        synchronized(metadataInitMutex) {
+            if (let Some(table) <- vtable) { return table }
+            let table = VTableInDef()
+            vtable = Some(table)
+            return table
+        }
+    }
+
+    func GetVTableIfPresent(): Option<VTableInDef> {
+        synchronized(metadataInitMutex) { return vtable }
     }
 
     public func GetModifiableDefVTable(): VTableInDef {
-        return vtable
+        return GetDefVTable()
     }
 
     public func SetVTable(table: VTableInDef): Unit {
-        vtable = table
+        synchronized(metadataInitMutex) { vtable = Some(table) }
     }
 
     public func UpdateVtableItem(srcClassTy: ClassType, index: Int64, newFunc: Option<Function>,
         newParentTy: Option<Type>, newName: String): Unit {
-        vtable.UpdateItemInTypeVTable(srcClassTy, index, newFunc, newParentTy, newName)
+        let table = GetVTableIfPresent() ?? return ()
+        table.UpdateItemInTypeVTable(srcClassTy, index, newFunc, newParentTy, newName)
     }
 
     public func AddVtableItem(srcClassTy: ClassType, info: VirtualMethodInfo): Unit {
-        for (vtableIt in vtable.GetModifiableTypeVTables()) {
+        let table = GetVTableIfPresent() ?? return ()
+        for (vtableIt in table.GetModifiableTypeVTables()) {
             let srcParentType = vtableIt.GetSrcParentType() ?? continue
             if (srcParentType == srcClassTy) {
                 vtableIt.AppendNewMethod(info)
@@ -889,7 +945,8 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         builder: CHIRBuilder): ArrayList<VTableSearchRes> {
         let res = ArrayList<VTableSearchRes>()
         let candidateTypes = ArrayList<FuncType>()
-        for (vtableIt in vtable.GetTypeVTables()) {
+        let table = GetVTableIfPresent() ?? return res
+        for (vtableIt in table.GetTypeVTables()) {
             var methodIdx: Int64 = 0
             while (methodIdx < vtableIt.GetMethodNum()) {
                 let funcInfo = vtableIt.GetVirtualMethods()[methodIdx]
@@ -945,11 +1002,20 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     }
 
     public func GetAnnoInfo(): AnnoInfo {
-        return annoInfo
+        synchronized(metadataInitMutex) {
+            if (let Some(info) <- annoInfo) { return info }
+            let info = AnnoInfo()
+            annoInfo = Some(info)
+            return info
+        }
+    }
+
+    func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
+        synchronized(metadataInitMutex) { return annoInfo }
     }
 
     public func SetAnnoInfo(info: AnnoInfo): Unit {
-        annoInfo = info
+        synchronized(metadataInitMutex) { annoInfo = Some(info) }
     }
 
     protected open func AddExtraComment(): String {
@@ -1014,7 +1080,9 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     protected open func LocalVarToString(indent: Int64): String {
         var out = ""
         for (localVar in GetDirectInstanceVars()) {
-            out += AddNewLineOrNot(localVar.annoInfo.ToString(indent: indent))
+            if (let Some(info) <- localVar.GetAnnoInfoIfPresent()) {
+                out += AddNewLineOrNot(info.ToString(indent: indent))
+            }
             out += IndentToString(indent) + localVar.attributeInfo.ToString()
             out += if (localVar.TestAttr(Attribute.READONLY)) { "let " } else { "var " }
             out += localVar.name + ": " + localVar.ty.ToString()
@@ -1036,7 +1104,7 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     private func StaticVarToString(indent: Int64): String {
         var out = ""
         for (staticVar in GetStaticMemberVars()) {
-            out += IndentToString(indent) + staticVar.GetAttributeInfo().ToString()
+            out += IndentToString(indent) + staticVar.SnapshotAttrs().ToString()
             out += if (staticVar.TestAttr(Attribute.READONLY)) { " let " } else { " var " }
             out += staticVar.GetIdentifier() + ": " + staticVar.GetType().getOrThrow().ToString() + "\n"
         }
@@ -1046,7 +1114,7 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     private func MethodToString(indent: Int64): String {
         var out = ""
         for (method in GetMethods()) {
-            out += IndentToString(indent) + method.GetAttributeInfo().ToString()
+            out += IndentToString(indent) + method.SnapshotAttrs().ToString()
             out += " func " + method.GetIdentifier() + ": " + method.GetType().getOrThrow().ToString() + "\n"
         }
         return out
@@ -1054,13 +1122,14 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
 
     public open func ToString(indent: Int64): String {
         let childIndent = indent + 1
-        var out = AddNewLineOrNot(GetAnnoInfo().ToString(indent: indent))
-        out += IndentToString(indent) + GetAttributeInfo().ToString() + CustomTypeDefTitleToString()
+        var out = if (let Some(info) <- GetAnnoInfoIfPresent()) { AddNewLineOrNot(info.ToString(indent: indent)) } else { "" }
+        out += IndentToString(indent) + SnapshotAttrs().ToString() + CustomTypeDefTitleToString()
         out += ParentToString() + " {" + AddNewLineOrNot(CommentToString())
         out += LocalVarToString(childIndent)
         out += StaticVarToString(childIndent)
         out += MethodToString(childIndent)
-        out += vtable.ToString(childIndent) + "\n"
+        if (let Some(table) <- GetVTableIfPresent()) { out += table.ToString(childIndent) }
+        out += "\n"
         out += "}"
         return out
     }

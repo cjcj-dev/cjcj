@@ -139,9 +139,9 @@ public class AnnotationChecker {
     }
 
     private func CheckTargetsOnDef(def: CustomTypeDef, defTarget: String): Unit {
-        CheckTargets(def.GetAnnoInfo(), defTarget)
+        if (let Some(info) <- def.GetAnnoInfoIfPresent()) { CheckTargets(info, defTarget) }
         for (memberVar in def.GetDirectInstanceVars()) {
-            CheckTargets(memberVar.annoInfo, MEMBER_VARIABLE_TARGET)
+            if (let Some(info) <- memberVar.GetAnnoInfoIfPresent()) { CheckTargets(info, MEMBER_VARIABLE_TARGET) }
         }
         if (let Some(enumDef) <- (def as EnumDef)) {
             for (ctor in enumDef.GetCtors()) {
