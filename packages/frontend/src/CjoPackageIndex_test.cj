@@ -1,0 +1,394 @@
+package cjcj::frontend
+
+import cjcj::ast.*
+import cjcj::ast.AnnotationKind as AstAnnotationKind
+import cjcj::basic.DiagCategory
+import cjcj::option.OutputMode
+import std.collection.*
+import std.env.getVariable
+import std.fs.Directory
+import std.fs.File as SourceFile
+import std.fs.removeIfExists
+import std.unittest.*
+import std.unittest.testmacro.*
+
+foreign {
+    func CJ_MCC_GetTypeByMangledName(name: CString): CPointer<CPointer<UInt8>>
+}
+
+// TypeInfo starts with its name pointer, type byte, flag byte and UInt16 field count.
+// Read the same HAS_REF_FIELD bit that the runtime tests before tracing RawArray elements.
+private func SlotLayout(name: String): (Bool, UInt16) {
+    var result = (false, 0u16)
+    try (cName = unsafe { LibC.mallocCString(name) }.asResource()) {
+        let ti = unsafe { CJ_MCC_GetTypeByMangledName(cName.value) }
+        if (ti.isNull()) { throw IllegalStateException("missing runtime TypeInfo for " + name) }
+        unsafe {
+            let header = CPointer<UInt8>(ti + 1)
+            result = (((header + 1).read() & 1u8) != 0, CPointer<UInt16>(header + 2).read())
+        }
+    }
+    return result
+}
+
+private func IndexCompiler(root: String, path: String, source: String): CompilerInstance {
+    let invocation = CompilerInvocation()
+    let opts = invocation.globalOptions
+    opts.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
+    opts.executablePath = opts.cangjieHome + "/bin/cjc"
+    opts.output = root + "/"
+    opts.outputMode = OutputMode.STATIC_LIB
+    opts.disableCodeGen = true
+    opts.importPaths.add(root)
+    opts.SetCompilationCachedPath()
+    opts.UpdateCachedDirName("index")
+    SourceFile.writeTo(root + "/" + path, source.toArray())
+    opts.srcFiles.add(root + "/" + path)
+    let instance = CompilerInstance(invocation, DiagnosticEngine())
+    instance.buildTrie = false
+    return instance
+}
+
+private class IndexFixture {
+    let root = Directory.createTemp(".").toString()
+    let producer: CompilerInstance
+    let bytes: Array<UInt8>
+    let exports = HashMap<String, HashMap<String, Decl>>()
+
+    init(extraSource!: String = "") {
+        producer = IndexCompiler(root, "lib.cj", """
+            package indexed
+            public func Az(x: Int64): Int64 { x }
+            public func BY(x: Int64): Int64 { x }
+            public func Az(x: Bool): Bool { x }
+            public func unused(): Int64 { 77 }
+            public class Left { public func swap(x: Right): Right { x } }
+            public class Right { public func swap(x: Left): Left { x } }
+            """ + "\n" + extraSource)
+        if (!producer.Compile(stage: CompileStage.MANGLING)) { throw IllegalStateException("fixture producer") }
+        bytes = producer.ExportAST(false, producer.GetSourcePackages()[0])
+    }
+
+    func DeclTable(name: String): Int64 {
+        let reader = CjoFlatBuffer(bytes)
+        let vec = reader.VectorField(reader.RootTable(), 20)
+        for (i in 0..reader.VectorLength(vec)) {
+            let table = reader.VectorOffsetElement(vec, i)
+            if (reader.StringField(table, 18) == name) { return table }
+        }
+        throw IllegalStateException("missing fixture declaration ${name}")
+    }
+
+    func CorruptReturnType(name: String): Unit {
+        let reader = CjoFlatBuffer(bytes)
+        let body = reader.OffsetField(reader.OffsetField(DeclTable(name), 38), 4)
+        let field = reader.TableField(body, 6)
+        for (i in 0..4) { bytes[field + i] = 255 }
+    }
+
+    func Loader(name!: String = "indexed"): CjoSignatureMaterializer {
+        let core = producer.importManager.getOrThrow().GetPackage("std.core").getOrThrow()
+        let dependencies = HashMap<String, PackageDecl>()
+        dependencies["std.core"] = PackageDecl(core)
+        let coreDecls = HashMap<String, Decl>()
+        for (file in core.files) {
+            for (decl in file.decls) { coreDecls[decl.exportId] = decl }
+        }
+        exports["std.core"] = coreDecls
+        return CjoSignatureMaterializer(name, Package(name), HashMap<UInt32, File>(),
+            HashMap<UInt64, File>(), ArrayList<Package>([core]), dependencies, exports, producer.diag,
+            producer.typeManager.getOrThrow().AsFaithfulSemaTypeManager(), importSrcCode: false)
+    }
+
+    func Close(): Unit { let _ = removeIfExists(root, recursive: true) }
+}
+
+@Test
+class CjoPackageIndexTest {
+    @TestCase
+    func SlotHasOnlyPrimitiveFields(): Unit {
+        let (hasRef, fields) = SlotLayout("cjcj/frontend:CjoDeclIndexSlot")
+        @Expect(fields, 12u16)
+        @Expect(!hasRef)
+        @Expect(SlotLayout("cjcj/lex:Token")[0])
+    }
+
+    @TestCase
+    func OneBasedWireBoundary(): Unit {
+        let f = IndexFixture()
+        try {
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let index = loader.packageIndex.getOrThrow()
+            @Expect(index.SlotForWire(0), ABSENT_CJO_SLOT)
+            @Expect(index.SlotForWire(1), 0u32)
+            @Expect(index.Row(0).wireDeclIndex, 1u32)
+            @Expect(index.SlotForWire(ABSENT_CJO_SLOT), ABSENT_CJO_SLOT)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func OverloadOrderExactHashAndImmutableSpans(): Unit {
+        let f = IndexFixture()
+        try {
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let index = loader.packageIndex.getOrThrow()
+            let reader = CjoFlatBuffer(f.bytes)
+            let vec = reader.VectorField(reader.RootTable(), 20)
+            let expected = ArrayList<UInt32>()
+            for (i in 0..reader.VectorLength(vec)) {
+                let table = reader.VectorOffsetElement(vec, i)
+                if (reader.StringField(table, 18) == "Az") { expected.add(UInt32(i + 1)) }
+            }
+            let overloads = index.LookupByName("Az")
+            @Assert(overloads.size, 2)
+            @Expect(overloads[0], expected[0])
+            @Expect(overloads[1], expected[1])
+            let other = index.LookupByName("BY")
+            @Assert(other.size, 1)
+            let az = index.Row(index.SlotForWire(overloads[0]))
+            let by = index.Row(index.SlotForWire(other[0]))
+            @Expect(az.nameHash, by.nameHash)
+            @Expect(index.LookupByExportId(reader.StringField(Int64(by.tableOffset), 30)), other[0])
+            @Expect(index.LookupByExportId("missing"), 0u32)
+            f.bytes[Int64(az.nameOff)] = b'X'
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            let unused = index.LookupByName("unused")[0]
+            @Expect(index.state[Int64(index.SlotForWire(unused))], 0u8)
+            @Expect(index.state[Int64(index.SlotForWire(other[0]))], 0u8)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func RecursiveSignaturesReuseReservedShells(): Unit {
+        let f = IndexFixture()
+        try {
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let index = loader.packageIndex.getOrThrow()
+            let left = (loader.MaterializeByName("Left")[0] as ClassDecl).getOrThrow()
+            let right = (loader.MaterializeByName("Right")[0] as ClassDecl).getOrThrow()
+            for ((owner, peer) in [(left, right), (right, left)]) {
+                var found = false
+                for (member in owner.GetMemberDeclPtrs()) {
+                    if (member.identifier.Val() == "swap") {
+                        let ty = (member.GetTy().getOrThrow() as FuncTy).getOrThrow()
+                        @Expect(Ty.GetDeclPtrOfTy(Some(ty.retTy)).getOrThrow(), peer)
+                        found = true
+                    }
+                }
+                @Expect(found)
+                let wire = index.LookupByName(owner.identifier.Val())[0]
+                @Expect(index.state[Int64(index.SlotForWire(wire))], 2u8)
+            }
+            let unused = index.LookupByName("unused")[0]
+            @Expect(index.state[Int64(index.SlotForWire(unused))], 0u8)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func MalformedSignatureRollsBackAndDiagnosesOnce(): Unit {
+        let f = IndexFixture()
+        try {
+            let loader = f.Loader()
+            let reader = CjoFlatBuffer(f.bytes)
+            f.CorruptReturnType("BY")
+            let key = reader.StringField(f.DeclTable("BY"), 30)
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let index = loader.packageIndex.getOrThrow()
+            let wire = index.LookupByName("BY")[0]
+            @Expect(loader.MaterializeDeclByWireIndex(wire).isNone())
+            @Expect(index.state[Int64(index.SlotForWire(wire))], 3u8)
+            @Expect(!f.exports.get("indexed").getOrThrow().contains(key))
+            @Expect(loader.MaterializeDeclByWireIndex(wire).isNone())
+            @Expect(f.producer.diag.GetErrorCount(), 1u64)
+            f.producer.diag.AsBasicDiagnosticEngine().Reset()
+            let invalid = f.Loader()
+            @Expect(!invalid.LoadPackageDependencies([1u8, 2u8]))
+            @Expect(invalid.packageIndex.isNone())
+            @Expect(f.producer.diag.GetErrorCount(), 1u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func NamedImportRejectsUnrelatedInvalidDeclType(): Unit {
+        let f = IndexFixture()
+        try {
+            let field = CjoFlatBuffer(f.bytes).TableField(f.DeclTable("BY"), 26)
+            for (i in 0..4) { f.bytes[field + i] = 255 }
+            SourceFile.writeTo(f.root + "/indexed.cjo", f.bytes)
+            let consumer = IndexCompiler(f.root, "client.cj",
+                "package client\nimport indexed.Az\npublic func call(): Int64 { Az(1) }")
+            @Assert(!consumer.Compile(stage: CompileStage.MANGLING))
+            let diagnostics = consumer.diag.AsBasicDiagnosticEngine().GetCategoryDiagnostic(DiagCategory.IMPORT_PACKAGE)
+            @Assert(diagnostics.size, 1)
+            @Expect(diagnostics[0].errorMessage,
+                "failed to decode imported package 'indexed': FlatBuffer type index 4294967295 exceeds the package type count")
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func SelectiveAnnotationUsesPublishedConstructorType(): Unit {
+        let f = IndexFixture(extraSource: """
+            @Annotation
+            public class Tag { public const init() {} }
+            public func tagged(): Int64 { 1 }
+            """)
+        try {
+            // Serialize a resolved local constructor reference without initializing the process-wide macro runtime.
+            let pkg = f.producer.GetSourcePackages()[0]
+            let decls = HashMap<String, Decl>()
+            for (decl in pkg.files[0].decls) { decls[decl.identifier.Val()] = decl }
+            let tag = (decls.get("Tag").getOrThrow() as ClassDecl).getOrThrow()
+            let target = tag.GetMemberDeclPtrs()[0]
+            @Assert(target.TestAttr(Attribute.CONSTRUCTOR))
+            let annotation = Annotation()
+            annotation.kind = AstAnnotationKind.CUSTOM
+            annotation.identifier = tag.identifier
+            annotation.isCompileTimeVisible = true
+            annotation.baseExpr = Some(CreateRefExpr(target))
+            decls.get("tagged").getOrThrow().annotations.add(annotation)
+            let loader = f.Loader()
+            let data = SerializePackageToCjoFlatBuffer(pkg, "", f.producer.importManager.getOrThrow(), false,
+                f.producer.invocation.globalOptions.optimizationLevel, diag: f.producer.diag)
+            @Assert(loader.LoadPackageDependencies(data))
+            let tagged = loader.MaterializeByName("tagged")[0]
+            let base = tagged.annotations[0].baseExpr.getOrThrow()
+            let ctor = base.GetTarget().getOrThrow()
+            @Expect(ctor.TestAttr(Attribute.CONSTRUCTOR))
+            @Expect(ctor.GetTy().getOrThrow() is FuncTy)
+            @Expect(base.GetTy().getOrThrow() == ctor.GetTy().getOrThrow())
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func RolledBackNominalTypeDropsItsShell(): Unit {
+        let f = IndexFixture()
+        try {
+            f.CorruptReturnType("BY")
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let nominal = CjoFlatBuffer(f.bytes).U32Field(f.DeclTable("Left"), 26, 0)
+            loader.ReserveNamedImports(HashSet<String>(["Left", "BY"]))
+            @Assert(Ty.GetDeclPtrOfTy(Some(loader.LoadType(nominal))).isSome())
+            loader.LoadRefs()
+            @Assert(f.producer.diag.GetErrorCount(), 1u64)
+            @Expect(Ty.GetDeclPtrOfTy(Some(loader.LoadType(nominal))).isNone())
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func PeerTypeCacheDropsRolledBackShell(): Unit {
+        let f = IndexFixture()
+        try {
+            SourceFile.writeTo(f.root + "/indexed.cjo", f.bytes)
+            let client = IndexCompiler(f.root, "client.cj",
+                "package client\nimport indexed.Left\npublic func echo(x: Left): Left { x }")
+            @Assert(client.Compile(stage: CompileStage.MANGLING))
+            let data = client.ExportAST(false, client.GetSourcePackages()[0])
+            let reader = f.Loader(name: "client")
+            let owner = f.Loader()
+            f.CorruptReturnType("BY")
+            @Assert(reader.LoadPackageDependencies(data))
+            @Assert(owner.LoadPackageDependencies(f.bytes))
+            let peers = HashMap<String, CjoSignatureMaterializer>([("client", reader), ("indexed", owner)])
+            reader.peerLoaders = Some(peers)
+            owner.peerLoaders = Some(peers)
+
+            let index = reader.packageIndex.getOrThrow()
+            let echo = index.Row(index.SlotForWire(index.LookupByName("echo")[0]))
+            let flat = CjoFlatBuffer(data)
+            let body = flat.OffsetField(flat.OffsetField(Int64(echo.tableOffset), 38), 4)
+            let nominal = flat.U32Field(body, 6, 0)
+            let leftKey = CjoFlatBuffer(f.bytes).StringField(f.DeclTable("Left"), 30)
+            let owned = owner.packageIndex.getOrThrow()
+            let slot = Int64(owned.SlotForWire(owned.LookupByName("Left")[0]))
+            owner.ReserveNamedImports(HashSet<String>(["Left", "BY"]))
+            @Assert(owned.state[slot], 1u8)
+            let shell = f.exports.get("indexed").getOrThrow().get(leftKey).getOrThrow()
+            @Assert(Ty.GetDeclPtrOfTy(Some(reader.LoadType(nominal))).getOrThrow(), shell)
+            for (state in index.state) { @Assert(state, 0u8) }
+
+            owner.LoadRefs()
+            @Assert(owned.state[slot], 3u8)
+            @Assert(f.producer.diag.GetErrorCount(), 1u64)
+            var message = ""
+            try {
+                reader.LoadType(nominal)
+            } catch (error: IllegalStateException) { message = error.message }
+            @Expect(message, "failed CJO dependency 'indexed'")
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func FailedIncrementalLoadRemovesOnlyNewExports(): Unit {
+        let f = IndexFixture()
+        try {
+            f.CorruptReturnType("BY")
+            let reader = CjoFlatBuffer(f.bytes)
+            let table = f.DeclTable("BY")
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(f.bytes))
+            let pkg = f.producer.GetSourcePackages()[0]
+            let matched = HashMap<String, Decl>()
+            for (decl in pkg.files[0].decls) {
+                if (decl.identifier.Val() == "BY") {
+                    decl.toBeCompiled = false
+                    matched[reader.StringField(table, 32)] = decl
+                }
+            }
+            @Assert(matched.size, 1)
+            let exports = f.exports.get("indexed").getOrThrow()
+            let existing = FuncDecl()
+            exports["existing"] = existing
+            var message = ""
+            try {
+                loader.LoadCachedTypeForPackage(pkg, matched)
+            } catch (error: Exception) { message = error.message }
+            @Expect(message, "FlatBuffer type index 4294967295 exceeds the package type count")
+            @Expect(exports.size, 1)
+            @Expect(exports.get("existing").getOrThrow(), existing)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func RemovePackageReleasesIndexedLoader(): Unit {
+        let f = IndexFixture()
+        try {
+            let manager = f.producer.importManager.getOrThrow()
+            let core = manager.GetPackage("std.core").getOrThrow()
+            @Assert(manager.indexedLoaders.contains("std.core"))
+            manager.RemovePackage("std.core", core)
+            @Expect(!manager.indexedLoaders.contains("std.core"))
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func NamedAndWildcardImportsAgreeThroughMangling(): Unit {
+        let f = IndexFixture()
+        try {
+            SourceFile.writeTo(f.root + "/indexed.cjo", f.bytes)
+            var mangled = ""
+            for (name in ["Az", "*"]) {
+                let consumer = IndexCompiler(f.root, "client.cj", "package client\nimport indexed." + name +
+                    "\npublic func call(): Int64 { Az(1) }\n")
+                @Assert(consumer.Compile(stage: CompileStage.MANGLING))
+                @Expect(consumer.diag.GetErrorCount(), 0u64)
+                let pkg = consumer.GetSourcePackages()[0]
+                let call = pkg.files[0].decls[0]
+                @Assert(!call.mangledName.isEmpty())
+                if (name == "Az") { mangled = call.mangledName } else { @Expect(call.mangledName, mangled) }
+                @Expect(!consumer.ExportAST(false, pkg).isEmpty())
+                let imported = consumer.importManager.getOrThrow().GetPackage("indexed").getOrThrow()
+                var hasUnused = false
+                for (file in imported.files) {
+                    for (decl in file.decls) { if (decl.identifier.Val() == "unused") { hasUnused = true } }
+                }
+                @Expect(hasUnused, name == "*")
+            }
+        } finally { f.Close() }
+    }
+
+}

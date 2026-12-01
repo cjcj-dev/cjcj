@@ -320,6 +320,7 @@ public class CompilerInstance {
 
             // 5.1) ImportManager after PackageManager
             if (let Some(im) <- importManager) {
+                im.DeleteASTLoaders()
                 im.DeleteASTWriters()
             }
             info.importManager = importManager
