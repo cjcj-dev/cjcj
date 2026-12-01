@@ -2,44 +2,53 @@ package cjcj::chir
 
 import std.collection.*
 
-public class LambdaState<Domain> where Domain <: AbstractDomain<Domain> {
-    public let lambda: Lambda
-    public let entrySets: HashMap<Int64, Domain>
+// Blocks from a function and its discovered lambda bodies occupy disjoint contiguous ranges.
+internal class BlockEntryStates<Domain> where Domain <: AbstractDomain<Domain> {
+    private let index = HashMap<Int64, Int64>()
+    var states: Array<Option<Domain>> = []
 
-    public init(lambda: Lambda, entrySets: HashMap<Int64, Domain>) {
-        this.lambda = lambda
-        this.entrySets = entrySets
+    func AddGroup(body: BlockGroup, analysis: Analysis<Domain>): Int64 {
+        let blocks = body.GetBlocksRef()
+        let offset = index.size
+        let end = offset + blocks.size
+        if (end > states.size) {
+            let capacity = if (end > states.size * 2) { end } else { states.size * 2 }
+            let next = Array<Option<Domain>>(capacity, repeat: None)
+            states.copyTo(next, 0, 0, offset)
+            states = next
+        }
+        for (i in 0..blocks.size) {
+            index[blocks[i].nodeId] = offset + i
+            states[offset + i] = analysis.Bottom()
+        }
+        return offset
+    }
+
+    func Index(block: Block): Int64 { return index[block.nodeId] }
+
+    func Get(block: Block): Domain { return states[Index(block)].getOrThrow() }
+
+    func Find(block: Block): Option<Domain> {
+        let slot = index.get(block.nodeId) ?? return None
+        return states[slot]
     }
 }
 
 public class Results<Domain> where Domain <: AbstractDomain<Domain> {
     public let functionValue: Function
     private let analysis: Analysis<Domain>
-    private let entrySets: HashMap<Int64, Domain>
-    private let lambdaResultsMap: HashMap<Int64, HashMap<Int64, Domain>> = HashMap<Int64, HashMap<Int64, Domain>>()
-    private let lambdaResults: ArrayList<LambdaState<Domain>>
+    private let entrySets: BlockEntryStates<Domain>
+    private let lambdas: ArrayList<Lambda>
 
-    public init(
-        functionValue: Function,
-        analysis: Analysis<Domain>,
-        entrySets: HashMap<Int64, Domain>,
-        lambdaResults: ArrayList<LambdaState<Domain>>
-    ) {
+    internal init(functionValue: Function, analysis: Analysis<Domain>, entrySets: BlockEntryStates<Domain>,
+        lambdas: ArrayList<Lambda>) {
         this.functionValue = functionValue
         this.analysis = analysis
         this.entrySets = entrySets
-        this.lambdaResults = lambdaResults
-        for (lambdaResult in this.lambdaResults) {
-            lambdaResultsMap[lambdaResult.lambda.nodeId] = lambdaResult.entrySets
-        }
+        this.lambdas = lambdas
     }
 
-    public func GetEntryState(block: Block): Domain {
-        if (let Some(state) <- entrySets.get(block.nodeId)) { return state }
-        let owner = block.GetParentBlockGroup().getOrThrow().GetOwnerExpression().getOrThrow()
-        let parentLambda = (owner as Lambda).getOrThrow()
-        return lambdaResultsMap.get(parentLambda.nodeId).getOrThrow().get(block.nodeId).getOrThrow()
-    }
+    public func GetEntryState(block: Block): Domain { return entrySets.Get(block) }
 
     public func VisitWith(
         actionBeforeVisitExpr: (Domain, Expression, Int64) -> Unit,
@@ -48,27 +57,17 @@ public class Results<Domain> where Domain <: AbstractDomain<Domain> {
     ): Unit {
         let body = functionValue.GetBody() ??
             throw IllegalStateException("Results VisitWith expected function body")
-        for (block in body.GetBlocks()) {
-            VisitBlockWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, block, Some(entrySets))
+        for (block in body.GetBlocksRef()) {
+            VisitBlockWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, block)
         }
-        for (lambdaUnit in lambdaResults) {
-            if (let Some(lambdaBody) <- lambdaUnit.lambda.GetBody()) {
-                for (block in lambdaBody.GetBlocks()) {
+        for (lambda in lambdas) {
+            if (let Some(lambdaBody) <- lambda.GetBody()) {
+                for (block in lambdaBody.GetBlocksRef()) {
                     VisitBlockWith(
-                        actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, block,
-                        Some(lambdaUnit.entrySets))
+                        actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, block)
                 }
             }
         }
-    }
-
-    private func GetBlocksToAnalyse(expr: Expression): ArrayList<Block> {
-        if (let Some(initVarFunc) <- TryGetInstanceVarInitFromApply(expr)) {
-            let body = initVarFunc.GetBody() ??
-                throw IllegalStateException("Results GetBlocksToAnalyse expected instance var init body")
-            return body.GetBlocks()
-        }
-        return ArrayList<Block>()
     }
 
     private func VisitBlockNonTerminatorExpressionsWith(
@@ -84,9 +83,11 @@ public class Results<Domain> where Domain <: AbstractDomain<Domain> {
             actionBeforeVisitExpr(state, expr, idx)
             SimulatingProcessingSingleExpression(state, expr)
 
-            let blocks = GetBlocksToAnalyse(expr)
-            for (innerBlock in blocks) {
-                VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr, innerBlock, state)
+            if (let Some(initFunc) <- TryGetInstanceVarInitFromApply(expr)) {
+                let inner = initFunc.GetBody().getOrThrow().GetBlocksRef()
+                for (i in 0..inner.size) {
+                    VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr, inner[i], state)
+                }
             }
 
             actionAfterVisitExpr(state, expr, idx)
@@ -98,28 +99,11 @@ public class Results<Domain> where Domain <: AbstractDomain<Domain> {
         actionBeforeVisitExpr: (Domain, Expression, Int64) -> Unit,
         actionAfterVisitExpr: (Domain, Expression, Int64) -> Unit,
         actionOnTerminator: (Domain, Expression, Option<Block>) -> Unit,
-        block: Block,
-        entryStates: Option<HashMap<Int64, Domain>>
+        block: Block
     ): Unit {
-        var entryStatesOpt = entryStates
-        if (entryStatesOpt.isNone()) {
-            if (this.entrySets.contains(block.nodeId)) {
-                entryStatesOpt = this.entrySets
-            } else {
-                let parentGroup = block.GetParentBlockGroup() ??
-                    throw IllegalStateException("Results VisitBlockWith expected parent block group")
-                let ownerExpr = parentGroup.GetOwnerExpression() ??
-                    throw IllegalStateException("Results VisitBlockWith expected owner expression")
-                let parentLambda = (ownerExpr as Lambda) ??
-                    throw IllegalStateException("Results VisitBlockWith expected lambda owner")
-                entryStatesOpt = lambdaResultsMap.get(parentLambda.nodeId)
-            }
-        }
-        let realEntryStates = entryStatesOpt ?? return
-        let state = (realEntryStates.get(block.nodeId) ?? return).Clone()
-        if (state.IsBottom()) {
-            return
-        }
+        let incoming = entrySets.Find(block) ?? return ()
+        if (incoming.IsBottom()) { return }
+        let state = incoming.Clone()
         VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr, block, state)
         let terminator = block.GetTerminator() ??
             throw IllegalStateException("Results VisitBlockWith expected terminator")

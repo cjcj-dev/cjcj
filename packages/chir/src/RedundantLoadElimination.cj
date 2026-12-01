@@ -62,6 +62,32 @@ private func ModifyApplyCalleeInfo(loadResult: LocalVar, storeValue: Value): Uni
 public class RedundantLoadElimination {
     public init() {}
 
+    internal func GetParallelFunctions(funcs: ArrayList<Function>): ArrayList<Function> {
+        let serialFuncIds = HashSet<Int64>()
+        let pending = funcs.clone()
+        let scanned = HashSet<Int64>()
+        while (!pending.isEmpty()) {
+            let fn = pending.remove(at: pending.size - 1)
+            if (!scanned.add(fn.nodeId)) { continue }
+            if (fn.IsInstanceVarInit()) { serialFuncIds.add(fn.nodeId) }
+            Visitor.Visit(fn, { expr: Expression =>
+                // Replacing a load can turn a stored initializer into a direct callee during replay.
+                for (operand in expr.GetOperandsRef()) {
+                    if (let Some(initFunc) <- operand.AsFunction() && initFunc.IsInstanceVarInit()) {
+                        serialFuncIds.add(fn.nodeId)
+                        if (serialFuncIds.add(initFunc.nodeId)) { pending.add(initFunc) }
+                    }
+                }
+                VisitResult.CONTINUE
+            })
+        }
+        let independent = ArrayList<Function>()
+        for (fn in funcs) {
+            if (!serialFuncIds.contains(fn.nodeId)) { independent.add(fn) }
+        }
+        return independent
+    }
+
     public func RunOnPackage(pkg: Package, isDebug!: Bool = false, threadNum!: Int64 = 1): Int64 {
         var changed: Int64 = 0
         if (threadNum <= 1 || isDebug) {
@@ -70,13 +96,20 @@ public class RedundantLoadElimination {
             }
             return changed
         }
-        let runs = RunFunctionLocalPass<(Int64, ArrayList<(Value, Expression)>)>(pkg.GetGlobalFuncsWithBody(), threadNum,
-            { fn =>
-                let globalUsers = ArrayList<(Value, Expression)>()
-                (RunOnFunction(fn, false, globalUsers), globalUsers)
-            }, passName: "redundant-load")
-        // Global users were appended in scheduling order; replay them in function order, as the serial loop does.
-        for ((count, globalUsers) in runs) {
+        let funcs = pkg.GetGlobalFuncsWithBody()
+        let independent = GetParallelFunctions(funcs)
+        let run = { fn: Function =>
+            let globalUsers = ArrayList<(Value, Expression)>()
+            (RunOnFunction(fn, false, globalUsers), globalUsers)
+        }
+        let runs = RunFunctionLocalPass(independent, threadNum, run, passName: "redundant-load")
+        // Workers have joined. Run initializer replays and restore global-user order in package order.
+        var next = 0
+        for (fn in funcs) {
+            let (count, globalUsers) = if (next < independent.size && refEq(fn, independent[next])) {
+                next++
+                runs[next - 1]
+            } else { run(fn) }
             changed += count
             for ((value, user) in globalUsers) {
                 value.MoveUserToTail(user)
