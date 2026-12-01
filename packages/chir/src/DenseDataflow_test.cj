@@ -128,6 +128,62 @@ public class DenseDataflowTest {
     }
 
     @TestCase
+    public func FourLiveEntriesInTwoThousandSlots(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), "sparse")
+        let seed = ConstDomain(ChildrenMap(), AllocatedRefMap(), None, AllocatedObjMap(),
+            ArrayList<Ref>(), ArrayList<AbstractObject>())
+        seed.SetReachable(true)
+        let dense = seed.Clone()
+        let params = ArrayList<Parameter>()
+        let refs = ArrayList<Ref>()
+        let obj = AbstractObject("target")
+        for (i in 0..2000) {
+            let param = b.CreateParameter(c.GetBoolTy(), DebugLocation(), fn)
+            let r = Ref(GetRefName(i), false)
+            params.add(param)
+            refs.add(r)
+            dense.SetToBound(param, false)
+            dense.refMap.Set(r, RefMapValue.ObjectTarget(obj))
+        }
+        let lhs = seed.Clone()
+        let rhs = seed.Clone()
+        for (i in [1999, 127, 1023, 511]) {
+            lhs.Update(params[i], ConstBoolVal(true))
+            lhs.refMap.Set(refs[i], RefMapValue.ObjectTarget(obj))
+        }
+        for (i in [511, 1023, 127, 1999]) {
+            rhs.Update(params[i], ConstBoolVal(i != 127))
+            rhs.refMap.Set(refs[i], RefMapValue.ObjectTarget(obj))
+        }
+        let copy = lhs.Clone()
+        let retained = copy.programState.At(params[127])
+        @Expect(copy.Join(rhs), true)
+        @Expect(copy.Join(rhs), false)
+        @Expect(copy.CheckValueIsTop(params[127]), true)
+        @Expect(lhs.programState.At(params[127]).ToString(), "true")
+        @Expect(copy.programState.At(params[1999]).ToString(), "true")
+        @Expect(copy.refMap.Find(refs[1999]), Some(0))
+        copy.CopyFrom(rhs)
+        @Expect(refEq(retained, copy.programState.At(params[127])), true)
+        @Expect(retained.ToString(), "false")
+        @Expect(copy.programState.Size(), 4)
+        @Expect(copy.refMap.Size(), 4)
+        @Expect(copy.programState.Find(params[0]).isNone(), true)
+        @Expect(copy.refMap.Find(refs[0]).isNone(), true)
+        for (i in 0..4) {
+            @Expect(refEq(copy.programState.GetAt(i)[0], rhs.programState.GetAt(i)[0]), true)
+            @Expect(refEq(copy.refMap.GetAt(i)[0], rhs.refMap.GetAt(i)[0]), true)
+        }
+        // Bound actual backing storage, independently of allocator timing.
+        @Expect(lhs.programState.ValueCapacity() <= 16, true)
+        @Expect(lhs.refMap.ValueCapacity() <= 16, true)
+        @Expect(copy.programState.ValueCapacity() <= 16, true)
+        @Expect(copy.refMap.ValueCapacity() <= 16, true)
+    }
+
+    @TestCase
     public func LocalRefOnlyAllocatesAuxiliaryStorageOnWrite(): Unit {
         let left = Ref("local", false)
         let right = Ref("local", false)

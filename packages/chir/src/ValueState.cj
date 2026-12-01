@@ -38,154 +38,214 @@ public interface ValueStatePool<VD, Pool> where VD <: AbstractDomain<VD> & Value
     func Join(rhs: Pool): Bool
 }
 
-// The analysis owns one numbering for each key type. Global IDs need no special
-// range: the first use in this function gives them the next local slot.
-internal class DenseSlotIndex<K> {
-    private let slots = HashMap<Int64, Int64>()
-    private let keys = ArrayList<K>()
+// Only integers participate in membership tests. Buckets contain positions in
+// insertion order; an unused bucket is -1. Empty and small orders need no buckets.
+private struct SlotPositions {
+    private var ids: Array<Int64> = []
+    private var buckets: Array<Int64> = []
 
-    func Find(id: Int64): Option<Int64> { return slots.get(id) }
-    func Key(slot: Int64): K { return keys[slot] }
-    func Intern(id: Int64, key: K): Int64 {
-        if (let Some(slot) <- slots.get(id)) { return slot }
-        let slot = keys.size
-        slots[id] = slot
-        keys.add(key)
-        return slot
+    func Id(i: Int64): Int64 { return ids[i] }
+
+    @OverflowWrapping
+    private func Bucket(id: Int64): Int64 {
+        let mixed = UInt64(id) * 0x9e3779b97f4a7c15u64
+        return Int64((mixed ^ (mixed >> 32u64)) & UInt64(buckets.size - 1))
+    }
+
+    func Find(id: Int64, count: Int64): Int64 {
+        if (count == 0) { return -1 }
+        if (buckets.size == 0) {
+            for (i in 0..count) { if (ids[i] == id) { return i } }
+            return -1
+        }
+        var b = Bucket(id)
+        while (buckets[b] >= 0) {
+            let pos = buckets[b]
+            if (ids[pos] == id) { return if (pos < count) { pos } else { -1 } }
+            b = (b + 1) & (buckets.size - 1)
+        }
+        return -1
+    }
+
+    private func Index(pos: Int64): Unit {
+        var b = Bucket(ids[pos])
+        while (buckets[b] >= 0) { b = (b + 1) & (buckets.size - 1) }
+        buckets[b] = pos
+    }
+
+    private mut func Reindex(count: Int64): Unit {
+        var cap = 32
+        while (cap < 2 * count) { cap *= 2 }
+        buckets = Array<Int64>(cap, repeat: -1)
+        for (i in 0..count) { Index(i) }
+    }
+
+    mut func Append(id: Int64, pos: Int64): Unit {
+        if (pos == ids.size) {
+            let next = Array<Int64>(if (pos == 0) { 4 } else { 2 * pos }, repeat: 0)
+            ids.copyTo(next, 0, 0, pos)
+            ids = next
+        }
+        ids[pos] = id
+        if (pos >= 8) {
+            if (2 * (pos + 1) > buckets.size) { Reindex(pos + 1) } else { Index(pos) }
+        }
+    }
+
+    mut func CopyPrefix(rhs: SlotPositions, count: Int64): Unit {
+        ids = Array<Int64>(count + 1, repeat: 0)
+        rhs.ids.copyTo(ids, 0, 0, count)
+        if (count > 8) { Reindex(count) }
     }
 }
 
-private func GrowSlots<T>(old: Array<T>, required: Int64, empty: T): Array<T> {
-    if (required <= old.size) { return old }
-    let capacity = if (required > old.size * 2) { required } else { old.size * 2 }
-    let next = Array<T>(capacity, repeat: empty)
-    old.copyTo(next, 0, 0, old.size)
-    return next
+// States on the same path share an append-only order and own only the first
+// values.size entries. A different insertion at a fork copies the live prefix.
+internal class SlotOrder<K> {
+    private var positions = SlotPositions()
+    private var keys: Array<K> = []
+    private var count = 0
+
+    func Key(i: Int64): K { return keys[i] }
+    func Id(i: Int64): Int64 { return positions.Id(i) }
+    func Find(id: Int64, live: Int64): Int64 { return positions.Find(id, live) }
+    func FindAt(id: Int64, i: Int64, live: Int64): Int64 {
+        if (i < live && positions.Id(i) == id) { return i }
+        return positions.Find(id, live)
+    }
+
+    private func Append(id: Int64, key: K): Unit {
+        if (count == keys.size) {
+            let next = Array<K>(if (count == 0) { 4 } else { 2 * count }, repeat: key)
+            keys.copyTo(next, 0, 0, count)
+            keys = next
+        }
+        keys[count] = key
+        positions.Append(id, count)
+        count++
+    }
+
+    func Prefix(n: Int64): SlotOrder<K> {
+        let copy = SlotOrder<K>()
+        if (n > 0) {
+            copy.positions.CopyPrefix(positions, n)
+            copy.keys = Array<K>(n + 1, repeat: keys[0])
+            keys.copyTo(copy.keys, 0, 0, n)
+            copy.count = n
+        }
+        return copy
+    }
+
+    func WithNext(pos: Int64, id: Int64, key: K): SlotOrder<K> {
+        if (pos == count) {
+            Append(id, key)
+            return this
+        }
+        if (positions.Id(pos) == id) { return this }
+        let copy = Prefix(pos)
+        copy.Append(id, key)
+        return copy
+    }
 }
 
 public class FullStatePool<VD> <: ValueStatePool<VD, FullStatePool<VD>>
     where VD <: AbstractDomain<VD> & ValueDomainAccess<VD> {
-    private let index: DenseSlotIndex<Value>
-    private var vals: Array<Option<VD>> = []
-    // Membership and iteration order belong to the state, independently of the numbering.
-    private var order: Array<Int64> = []
-    private var count: Int64 = 0
+    private let owner: SlotOrder<Value>
+    private var order: SlotOrder<Value>
+    private var vals: ArrayList<VD>
 
-    public init() { index = DenseSlotIndex<Value>() }
-    private init(index: DenseSlotIndex<Value>) { this.index = index }
+    public init() { this(SlotOrder<Value>()) }
+    private init(owner: SlotOrder<Value>) {
+        this.owner = owner
+        order = owner
+        vals = ArrayList<VD>(0)
+    }
     public init(other: FullStatePool<VD>) {
-        index = other.index
-        order = other.order.clone()
-        count = other.count
-        vals = Array<Option<VD>>(other.vals.size, repeat: None)
-        for (i in 0..count) {
-            let slot = order[i]
-            vals[slot] = other.vals[slot].getOrThrow().Clone()
-        }
+        owner = other.owner
+        order = other.order
+        vals = ArrayList<VD>(other.Size())
+        for (i in 0..other.Size()) { vals.add(other.vals[i].Clone()) }
     }
 
     public static func IsInstanceOfValue(): Bool { return false }
     public static func Create(): FullStatePool<VD> { return FullStatePool<VD>() }
     public static func Create(owner: ChildrenMap): FullStatePool<VD> { return FullStatePool<VD>(owner.valueSlots) }
     public func Clone(): FullStatePool<VD> { return FullStatePool<VD>(this) }
-    public func Size(): Int64 { return count }
+    public func Size(): Int64 { return vals.size }
+    internal func ValueCapacity(): Int64 { return vals.capacity }
 
     public func Clear(): Unit {
-        for (i in 0..count) { vals[order[i]] = None }
-        count = 0
-    }
-
-    private func ValueAt(slot: Int64): Option<VD> {
-        if (slot < vals.size) { return vals[slot] }
-        return None
+        vals.clear()
+        order = owner
     }
 
     public func Find(value: Value): Option<VD> {
-        let slot = index.Find(value.nodeId) ?? return None
-        return ValueAt(slot)
+        let i = order.Find(value.nodeId, vals.size)
+        return if (i >= 0) { Some(vals[i]) } else { None }
     }
-    public func Contains(value: Value): Bool { return Find(value).isSome() }
+    public func Contains(value: Value): Bool { return order.Find(value.nodeId, vals.size) >= 0 }
     public func At(value: Value): VD {
         return Find(value) ?? throw IllegalStateException("ValueAnalysis state missing value: " + value.GetIdentifier())
     }
-    public func GetAt(i: Int64): (Value, VD) {
-        if (i < 0 || i >= count) { throw IndexOutOfBoundsException() }
-        let slot = order[i]
-        return (index.Key(slot), vals[slot].getOrThrow())
-    }
+    public func GetAt(i: Int64): (Value, VD) { return (order.Key(i), vals[i]) }
 
-    private func Append(slot: Int64, domain: VD): Unit {
-        vals = GrowSlots(vals, slot + 1, Option<VD>.None)
-        order = GrowSlots(order, count + 1, 0)
-        order[count] = slot
-        count++
-        vals[slot] = domain
+    private func Append(value: Value, domain: VD): Unit {
+        order = order.WithNext(vals.size, value.nodeId, value)
+        vals.add(domain)
     }
-
     public func Insert(value: Value, domain: VD): Unit {
-        let slot = index.Intern(value.nodeId, value)
-        if (ValueAt(slot).isNone()) { Append(slot, domain.Clone()) }
+        if (!Contains(value)) { Append(value, domain.Clone()) }
     }
-
     public func SetRef(value: Value, refValue: Ref): Unit {
-        let slot = index.Intern(value.nodeId, value)
-        if (ValueAt(slot).isSome()) {
-            vals[slot] = VD.Create(refValue)
-        } else {
-            Append(slot, VD.Create(refValue))
-        }
+        let i = order.Find(value.nodeId, vals.size)
+        if (i >= 0) { vals[i] = VD.Create(refValue) } else { Append(value, VD.Create(refValue)) }
     }
-
     public func SetBound(value: Value, isTop: Bool): Unit {
-        let slot = index.Intern(value.nodeId, value)
-        if (let Some(domain) <- ValueAt(slot)) {
-            domain.SetSelfToBound(isTop)
-        } else {
-            Append(slot, VD.Create(isTop))
-        }
+        let i = order.Find(value.nodeId, vals.size)
+        if (i >= 0) { vals[i].SetSelfToBound(isTop) } else { Append(value, VD.Create(isTop)) }
     }
 
     public func CopyFrom(rhs: FullStatePool<VD>): Unit {
         if (refEq(this, rhs)) { return }
-        let shared = refEq(index, rhs.index)
-        for (i in 0..count) {
-            let slot = order[i]
-            let present = if (shared) { rhs.ValueAt(slot).isSome() } else { rhs.Contains(index.Key(slot)) }
-            if (!present) { vals[slot] = None }
-        }
-        order = GrowSlots(order, rhs.count, 0)
-        for (i in 0..rhs.count) {
-            let src = rhs.order[i]
-            let slot = if (shared) { src } else {
-                let key = rhs.index.Key(src)
-                index.Intern(key.nodeId, key)
+        let n = rhs.Size()
+        if (refEq(order, rhs.order) || vals.isEmpty()) {
+            let common = if (vals.size < n) { vals.size } else { n }
+            for (i in 0..common) { vals[i].CopyFrom(rhs.vals[i]) }
+            if (vals.capacity < n) { vals.reserve(n) }
+            for (i in common..n) { vals.add(rhs.vals[i].Clone()) }
+            while (vals.size > n) { vals.remove(at: vals.size - 1) }
+        } else {
+            // Reordering must preserve the mutable domain object for each retained key.
+            let next = ArrayList<VD>(n)
+            for (i in 0..n) {
+                let pos = order.FindAt(rhs.order.Id(i), i, vals.size)
+                if (pos >= 0) {
+                    vals[pos].CopyFrom(rhs.vals[i])
+                    next.add(vals[pos])
+                } else {
+                    next.add(rhs.vals[i].Clone())
+                }
             }
-            let incoming = rhs.vals[src].getOrThrow()
-            if (let Some(current) <- ValueAt(slot)) {
-                current.CopyFrom(incoming)
-            } else {
-                vals = GrowSlots(vals, slot + 1, Option<VD>.None)
-                vals[slot] = incoming.Clone()
-            }
-            order[i] = slot
+            vals = next
         }
-        count = rhs.count
+        order = if (refEq(owner, rhs.owner)) { rhs.order } else { rhs.order.Prefix(n) }
     }
 
     public func Join(rhs: FullStatePool<VD>): Bool {
         var changed = false
-        let shared = refEq(index, rhs.index)
-        for (i in 0..rhs.count) {
-            let src = rhs.order[i]
-            let slot = if (shared) { src } else {
-                let key = rhs.index.Key(src)
-                index.Intern(key.nodeId, key)
-            }
-            let incoming = rhs.vals[src].getOrThrow()
-            if (let Some(current) <- ValueAt(slot)) {
-                changed = current.Join(incoming) || changed
+        let n = rhs.Size()
+        if (refEq(order, rhs.order)) {
+            let common = if (vals.size < n) { vals.size } else { n }
+            for (i in 0..common) { changed = vals[i].Join(rhs.vals[i]) || changed }
+            for (i in common..n) { vals.add(rhs.vals[i].Clone()) }
+            return changed || common < n
+        }
+        for (i in 0..n) {
+            let pos = order.FindAt(rhs.order.Id(i), i, vals.size)
+            if (pos >= 0) {
+                changed = vals[pos].Join(rhs.vals[i]) || changed
             } else {
-                Append(slot, incoming.Clone())
+                Append(rhs.order.Key(i), rhs.vals[i].Clone())
                 changed = true
             }
         }
@@ -421,114 +481,74 @@ public enum RefMapValue {
 }
 
 public class RefMap {
-    private let index: DenseSlotIndex<Ref>
-    private var values: Array<Option<RefMapValue>> = []
-    // Find/GetAt expose state-local insertion positions, which can differ even
-    // when the two states share exactly the same function-local slot numbers.
-    private var positions: Array<Int64> = []
-    private var order: Array<Int64> = []
-    private var count: Int64 = 0
+    private let owner: SlotOrder<Ref>
+    private var order: SlotOrder<Ref>
+    private let values: ArrayList<RefMapValue>
 
-    public init() { index = DenseSlotIndex<Ref>() }
-    internal init(index: DenseSlotIndex<Ref>) { this.index = index }
+    public init() { this(SlotOrder<Ref>()) }
+    internal init(owner: SlotOrder<Ref>) {
+        this.owner = owner
+        order = owner
+        values = ArrayList<RefMapValue>(0)
+    }
     public init(other: RefMap) {
-        index = other.index
-        values = other.values.clone()
-        positions = other.positions.clone()
-        order = other.order.clone()
-        count = other.count
+        owner = other.owner
+        order = other.order
+        values = ArrayList<RefMapValue>(other.Size())
+        values.add(all: other.values)
     }
 
     public func Clone(): RefMap { return RefMap(this) }
-    public func Size(): Int64 { return count }
+    public func Size(): Int64 { return values.size }
+    internal func ValueCapacity(): Int64 { return values.capacity }
 
     public func CopyFrom(rhs: RefMap): Unit {
         if (refEq(this, rhs)) { return }
-        Clear()
-        if (refEq(index, rhs.index)) {
-            values = GrowSlots(values, rhs.values.size, Option<RefMapValue>.None)
-            positions = GrowSlots(positions, rhs.positions.size, 0)
-            order = GrowSlots(order, rhs.count, 0)
-            rhs.values.copyTo(values, 0, 0, rhs.values.size)
-            rhs.positions.copyTo(positions, 0, 0, rhs.positions.size)
-            rhs.order.copyTo(order, 0, 0, rhs.count)
-            count = rhs.count
-        } else {
-            for (i in 0..rhs.count) {
-                let (key, value) = rhs.GetAt(i)
-                Set(key, value)
-            }
-        }
+        order = if (refEq(owner, rhs.owner)) { rhs.order } else { rhs.order.Prefix(rhs.Size()) }
+        values.clear()
+        values.add(all: rhs.values)
     }
-
     public func Clear(): Unit {
-        for (i in 0..count) { values[order[i]] = None }
-        count = 0
+        values.clear()
+        order = owner
     }
-
-    private func HasSlot(slot: Int64): Bool {
-        return slot < values.size && values[slot].isSome()
-    }
-
     public func Find(key: Ref): Option<Int64> {
-        let slot = index.Find(key.GetIdentity()) ?? return None
-        if (HasSlot(slot)) { return positions[slot] }
-        return None
+        let i = order.Find(key.GetIdentity(), values.size)
+        return if (i >= 0) { Some(i) } else { None }
     }
-
     public func Get(key: Ref): Option<RefMapValue> {
-        let slot = index.Find(key.GetIdentity()) ?? return None
-        if (slot < values.size) { return values[slot] }
-        return None
+        let i = order.Find(key.GetIdentity(), values.size)
+        return if (i >= 0) { Some(values[i]) } else { None }
     }
-
-    private func SlotAt(i: Int64): Int64 {
-        if (i < 0 || i >= count) { throw IndexOutOfBoundsException() }
-        return order[i]
-    }
-
-    public func GetAt(i: Int64): (Ref, RefMapValue) {
-        let slot = SlotAt(i)
-        return (index.Key(slot), values[slot].getOrThrow())
-    }
+    public func GetAt(i: Int64): (Ref, RefMapValue) { return (order.Key(i), values[i]) }
 
     public func Set(key: Ref, value: RefMapValue): Unit {
-        let slot = index.Intern(key.GetIdentity(), key)
-        if (!HasSlot(slot)) { Append(slot, value) } else { values[slot] = value }
+        if (let Some(i) <- FindOrInsert(key, value)) { values[i] = value }
     }
-
     internal func FindOrInsert(key: Ref, value: RefMapValue): Option<Int64> {
-        let slot = index.Intern(key.GetIdentity(), key)
-        return FindOrInsertSlot(slot, value)
+        let id = key.GetIdentity()
+        let i = order.Find(id, values.size)
+        if (i >= 0) { return Some(i) }
+        order = order.WithNext(values.size, id, key)
+        values.add(value)
+        return None
     }
 
     internal func JoinEntry(rhs: RefMap, i: Int64): (Option<Int64>, RefMapValue) {
-        let src = rhs.order[i]
-        let slot = if (refEq(index, rhs.index)) { src } else {
-            let key = rhs.index.Key(src)
-            index.Intern(key.GetIdentity(), key)
+        let value = rhs.values[i]
+        if (refEq(order, rhs.order)) {
+            if (i < values.size) { return (Some(i), value) }
+            values.add(value)
+            return (None, value)
         }
-        let value = rhs.values[src].getOrThrow()
-        return (FindOrInsertSlot(slot, value), value)
+        let id = rhs.order.Id(i)
+        let pos = order.FindAt(id, i, values.size)
+        if (pos >= 0) { return (Some(pos), value) }
+        order = order.WithNext(values.size, id, rhs.order.Key(i))
+        values.add(value)
+        return (None, value)
     }
-
-    private func FindOrInsertSlot(slot: Int64, value: RefMapValue): Option<Int64> {
-        if (HasSlot(slot)) { return positions[slot] }
-        Append(slot, value)
-        return None
-    }
-
-    public func SetAt(i: Int64, value: RefMapValue): Unit { values[SlotAt(i)] = value }
-
-    private func Append(slot: Int64, value: RefMapValue): Unit {
-        values = GrowSlots(values, slot + 1, Option<RefMapValue>.None)
-        positions = GrowSlots(positions, slot + 1, 0)
-        order = GrowSlots(order, count + 1, 0)
-        positions[slot] = count
-        order[count] = slot
-        count++
-        values[slot] = value
-    }
+    public func SetAt(i: Int64, value: RefMapValue): Unit { values[i] = value }
 }
 
 private let SMALL_NODE_MAP_LIMIT: Int64 = 16
@@ -536,8 +556,8 @@ private let SMALL_NODE_MAP_LIMIT: Int64 = 16
 public class ChildrenMap {
     // ValueAnalysis owns this object and passes it to each Bottom() state. Its
     // global state has a separate owner; copies never adopt another owner's index.
-    internal let valueSlots = DenseSlotIndex<Value>()
-    internal let refSlots = DenseSlotIndex<Ref>()
+    internal let valueSlots = SlotOrder<Value>()
+    internal let refSlots = SlotOrder<Ref>()
     private let keys: ArrayList<Value> = ArrayList<Value>()
     private let values: ArrayList<ArrayList<AbstractObject>> = ArrayList<ArrayList<AbstractObject>>()
     private var slots: Option<HashMap<Int64, Int64>> = None
@@ -833,8 +853,8 @@ public class State<VD, Pool> <: AbstractDomain<State<VD, Pool>> where VD <: Abst
     }
 
     public func Update(dest: Value, domain: VD): Unit {
-        if (programState.Contains(dest)) {
-            programState.At(dest).CopyFrom(domain)
+        if (let Some(current) <- programState.Find(dest)) {
+            current.CopyFrom(domain)
         } else {
             programState.Insert(dest, domain)
         }
@@ -866,12 +886,12 @@ public class State<VD, Pool> <: AbstractDomain<State<VD, Pool>> where VD <: Abst
         if (let Some(domain) <- CheckAbstractValueWithTopBottom(address)) {
             if (let Some(refValue) <- domain.GetRef()) {
                 if (refValue.IsTopRefInstance()) { return }
-                if (let Some(target) <- refMap.Get(refValue)) {
-                    match (target) {
+                if (let Some(pos) <- refMap.Find(refValue)) {
+                    match (refMap.GetAt(pos)[1]) {
                         case RefMapValue.RefTarget(_) =>
-                            refMap.Set(refValue, RefMapValue.RefTarget(Ref.GetTopRefInstance()))
+                            refMap.SetAt(pos, RefMapValue.RefTarget(Ref.GetTopRefInstance()))
                         case RefMapValue.ObjectTarget(_) =>
-                            refMap.Set(refValue, RefMapValue.ObjectTarget(AbstractObject.GetTopObjInstance()))
+                            refMap.SetAt(pos, RefMapValue.ObjectTarget(AbstractObject.GetTopObjInstance()))
                     }
                 }
             }
@@ -1091,8 +1111,8 @@ public class State<VD, Pool> <: AbstractDomain<State<VD, Pool>> where VD <: Abst
         if (IsInstanceOfValue<VD, Pool>() && !state.Contains(src)) {
             return
         }
-        if (state.Contains(dest)) {
-            state.At(dest).CopyFrom(programState.At(src))
+        if (let Some(current) <- state.Find(dest)) {
+            current.CopyFrom(programState.At(src))
         } else {
             state.Insert(dest, programState.At(src))
         }
@@ -1285,8 +1305,8 @@ extend<AV, Pool> State<ValueDomain<AV>, Pool> where AV <: HasEqual<AV>,
     public func Update(dest: Value, absVal: AV): Unit {
         // C++ ValueAnalysis.h:171-178 overwrites an existing abstract value
         // and emplaces only when the destination has not been seen before.
-        if (programState.Contains(dest)) {
-            programState.At(dest).CopyFrom(ValueDomain<AV>(absVal))
+        if (let Some(current) <- programState.Find(dest)) {
+            current.CopyFrom(ValueDomain<AV>(absVal))
         } else {
             programState.Insert(dest, ValueDomain<AV>(absVal))
         }
