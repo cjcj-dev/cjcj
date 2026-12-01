@@ -5,13 +5,38 @@ import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
 public open class Terminator <: Expression {
     public init(kind: ExprKind, operands: ArrayList<Value>, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, operands, parent)
-        for (successor in successors) { this.operands.add(successor) }
+        super(kind, parent, values: operands, successors: successors)
+    }
+
+    public init(kind: ExprKind, parent: Option<Block>) {
+        super(kind, parent)
+    }
+
+    protected init(kind: ExprKind, parent: Option<Block>, operand: Option<Value>) {
+        super(kind, parent, values: None, first: operand)
+    }
+
+    protected init(kind: ExprKind, condition: Value, defaultBlock: Block, successors: ArrayList<Block>,
+        parent: Option<Block>) {
+        super(kind, parent, values: None, first: condition, second: defaultBlock, successors: successors)
+    }
+
+    public init(kind: ExprKind, operand: Value, parent: Option<Block>) {
+        super(kind, operand, parent)
+    }
+
+    public init(kind: ExprKind, operand: Value, successor: Block, parent: Option<Block>) {
+        super(kind, operand, successor, parent)
+    }
+
+    public init(kind: ExprKind, operand: Value, firstSuccessor: Block, secondSuccessor: Block,
+        parent: Option<Block>) {
+        super(kind, operand, firstSuccessor, secondSuccessor, parent)
     }
 }
 
 public class Exclave <: Expression {
-    public init(parent: Block) { super(ExprKind.EXCLAVE, ArrayList<Value>(), parent) }
+    public init(parent: Block) { super(ExprKind.EXCLAVE, parent) }
     public func GetBody(): BlockGroup { return GetBlockGroup(0) }
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
         let expr = builder.CreateExclave(parent)
@@ -22,7 +47,7 @@ public class Exclave <: Expression {
 
 public class GoTo <: Terminator {
     public init(target: Block, parent: Option<Block>) {
-        super(ExprKind.GOTO, ArrayList<Value>(), MakeOneSuccessor(target), parent)
+        super(ExprKind.GOTO, target, parent)
     }
 
     public func GetDestination(): Block {
@@ -39,7 +64,7 @@ public class Branch <: Terminator {
     private var sourceExpr: SourceExpr = SourceExpr.OTHER
 
     public init(cond: Value, trueBlock: Block, falseBlock: Block, parent: Option<Block>) {
-        super(ExprKind.BRANCH, MakeUnaryTermOperands(cond), MakeTwoSuccessors(trueBlock, falseBlock), parent)
+        super(ExprKind.BRANCH, cond, trueBlock, falseBlock, parent)
     }
 
     public func GetCondition(): Value {
@@ -84,11 +109,11 @@ public class MultiBranch <: Terminator {
     private var sourceExpr: SourceExpr = SourceExpr.OTHER
     public func SetSourceExpr(value: SourceExpr): Unit { sourceExpr = value }
     public func GetSourceExpr(): SourceExpr { return sourceExpr }
-    private let caseVals: ArrayList<UInt64> = ArrayList<UInt64>()
+    private let caseVals: ArrayList<UInt64> = ArrayList<UInt64>(0)
 
     public init(cond: Value, defaultBlock: Block, vals: ArrayList<UInt64>, succs: ArrayList<Block>,
         parent: Option<Block>) {
-        super(ExprKind.MULTIBRANCH, MakeUnaryTermOperands(cond), MakeMultiBranchSuccessors(defaultBlock, succs), parent)
+        super(ExprKind.MULTIBRANCH, cond, defaultBlock, succs, parent)
         for (caseValue in vals) {
             caseVals.add(caseValue)
         }
@@ -99,7 +124,7 @@ public class MultiBranch <: Terminator {
     }
 
     public func GetCaseVals(): ArrayList<UInt64> {
-        let out = ArrayList<UInt64>()
+        let out = ArrayList<UInt64>(0)
         for (caseValue in caseVals) {
             out.add(caseValue)
         }
@@ -119,7 +144,7 @@ public class MultiBranch <: Terminator {
     }
 
     public func GetNormalBlocks(): ArrayList<Block> {
-        let out = ArrayList<Block>()
+        let out = ArrayList<Block>(0)
         var idx: Int64 = 1
         while (idx < GetNumOfSuccessor()) {
             out.add(GetSuccessor(idx))
@@ -129,7 +154,7 @@ public class MultiBranch <: Terminator {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetCondition().GetIdentifier())
         parts.add(GetDefaultBlock().GetIdentifier())
         var idx: Int64 = 0
@@ -150,7 +175,7 @@ public class MultiBranch <: Terminator {
 
 public class Exit <: Terminator {
     public init(value: Option<Value>, parent: Option<Block>) {
-        super(ExprKind.EXIT, MakeOptionalTermOperands(value), ArrayList<Block>(), parent)
+        super(ExprKind.EXIT, parent, value)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -165,11 +190,11 @@ public class Exit <: Terminator {
 
 public class RaiseException <: Terminator {
     public init(value: Value, parent: Option<Block>) {
-        super(ExprKind.RAISE_EXCEPTION, MakeUnaryTermOperands(value), ArrayList<Block>(), parent)
+        super(ExprKind.RAISE_EXCEPTION, value, parent)
     }
 
     public init(value: Value, exceptionBlock: Block, parent: Option<Block>) {
-        super(ExprKind.RAISE_EXCEPTION, MakeUnaryTermOperands(value), MakeOneSuccessor(exceptionBlock), parent)
+        super(ExprKind.RAISE_EXCEPTION, value, exceptionBlock, parent)
     }
 
     public func GetExceptionValue(): Value {
@@ -209,7 +234,7 @@ public open class ExpressionWithException <: Terminator {
 }
 
 public open class FuncCallWithException <: ExpressionWithException {
-    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>(0)
     private var thisType: Option<Type> = None
 
     public init(kind: ExprKind, operands: ArrayList<Value>, callContext: FuncCallContext, successBlock: Block,
@@ -222,7 +247,7 @@ public open class FuncCallWithException <: ExpressionWithException {
     }
 
     public open func GetArgs(): ArrayList<Value> {
-        return ArrayList<Value>()
+        return ArrayList<Value>(0)
     }
 
     public func GetThisType(): Option<Type> {
@@ -255,7 +280,7 @@ public open class FuncCallWithException <: ExpressionWithException {
         if (instantiatedTypeArgs.isEmpty()) {
             return ""
         }
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (ty in instantiatedTypeArgs) {
             parts.add(ty.ToString())
         }
@@ -279,7 +304,7 @@ public class TryApply <: FuncCallWithException {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let out = ArrayList<Value>()
+        let out = ArrayList<Value>(0)
         var idx: Int64 = 1
         while (idx < GetNumOfNonSuccessorOperands()) {
             out.add(GetOperand(idx))
@@ -289,7 +314,7 @@ public class TryApply <: FuncCallWithException {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(CallTargetPrefix() + GetCallee().GetIdentifier() + InstantiatedTypeArgsToString())
         parts.add(TerminatorValueIdsToString(GetArgs()))
         return JoinStrings(parts, ", ")
@@ -377,7 +402,7 @@ public open class DynamicDispatchWithException <: FuncCallWithException {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(CallTargetPrefix() + GetCallee().GetIdentifier() + InstantiatedTypeArgsToString())
         let operands = GetNonSuccessorOperands()
         operands.remove(at: 0)
@@ -434,7 +459,7 @@ public class TryInvokeStatic <: DynamicDispatchWithException {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let out = ArrayList<Value>()
+        let out = ArrayList<Value>(0)
         var idx: Int64 = 2
         while (idx < GetNumOfNonSuccessorOperands()) {
             out.add(GetOperand(idx))
@@ -513,7 +538,7 @@ public class TryNumericCast <: NumericCastBase {
 
 public class TryIntrinsic <: ExpressionWithException {
     private let intrinsicKind: IntrinsicKind
-    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(callContext: IntrisicCallContext, successBlock: Block, errorBlock: Block, parent: Option<Block>) {
         super(ExprKind.TRY_INTRINSIC, callContext.args, successBlock, errorBlock, parent)
@@ -543,7 +568,7 @@ public class TryIntrinsic <: ExpressionWithException {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(IntrinsicKindToString(intrinsicKind) + TypeVecToString("<", instantiatedTypeArgs, ">", delimiter: ","))
         parts.add(TerminatorValueIdsToString(GetArgs()))
         return JoinStrings(parts, ", ")
@@ -591,10 +616,10 @@ public class TryRawArrayAllocate <: RawArrayAllocateBase {
 
 public class TrySpawn <: SpawnBase {
     public init(value: Value, successBlock: Block, errorBlock: Block, parent: Option<Block>) {
-        super(ExprKind.TRY_SPAWN, MakeUnaryTermOperands(value), MakeTwoSuccessors(successBlock, errorBlock), parent)
+        super(ExprKind.TRY_SPAWN, value, successBlock, errorBlock, parent)
     }
     public init(value: Value, arg: Value, successBlock: Block, errorBlock: Block, parent: Option<Block>) {
-        super(ExprKind.TRY_SPAWN, MakeBinaryTermOperands(value, arg), MakeTwoSuccessors(successBlock, errorBlock), parent)
+        super(ExprKind.TRY_SPAWN, value, arg, successBlock, errorBlock, parent)
     }
     public func GetSuccessBlock(): Block { return GetSuccessor(0) }
     public func GetErrorBlock(): Block { return GetSuccessor(1) }
@@ -615,51 +640,15 @@ public class TrySpawn <: SpawnBase {
     }
 }
 
-private func MakeOneSuccessor(target: Block): ArrayList<Block> {
-    let successors = ArrayList<Block>()
-    successors.add(target)
-    return successors
-}
-
 private func MakeTwoSuccessors(trueBlock: Block, falseBlock: Block): ArrayList<Block> {
-    let successors = ArrayList<Block>()
+    let successors = ArrayList<Block>(2)
     successors.add(trueBlock)
     successors.add(falseBlock)
     return successors
 }
 
-private func MakeMultiBranchSuccessors(defaultBlock: Block, succs: ArrayList<Block>): ArrayList<Block> {
-    let successors = ArrayList<Block>()
-    successors.add(defaultBlock)
-    for (successor in succs) {
-        successors.add(successor)
-    }
-    return successors
-}
-
-private func MakeUnaryTermOperands(value: Value): ArrayList<Value> {
-    let operands = ArrayList<Value>()
-    operands.add(value)
-    return operands
-}
-
-private func MakeBinaryTermOperands(left: Value, right: Value): ArrayList<Value> {
-    let operands = ArrayList<Value>()
-    operands.add(left)
-    operands.add(right)
-    return operands
-}
-
-private func MakeOptionalTermOperands(value: Option<Value>): ArrayList<Value> {
-    let operands = ArrayList<Value>()
-    if (let Some(retValue) <- value) {
-        operands.add(retValue)
-    }
-    return operands
-}
-
 private func MakeTryApplyOperands(callee: Value, args: ArrayList<Value>): ArrayList<Value> {
-    let operands = ArrayList<Value>()
+    let operands = ArrayList<Value>(1 + args.size)
     operands.add(callee)
     for (arg in args) {
         operands.add(arg)
@@ -669,7 +658,7 @@ private func MakeTryApplyOperands(callee: Value, args: ArrayList<Value>): ArrayL
 
 private func MakeTryInvokeOperands(method: Function, caller: Value,
     args: ArrayList<Value>): ArrayList<Value> {
-    let operands = ArrayList<Value>()
+    let operands = ArrayList<Value>(2 + args.size)
     operands.add(method)
     operands.add(caller)
     for (arg in args) {
@@ -679,7 +668,7 @@ private func MakeTryInvokeOperands(method: Function, caller: Value,
 }
 
 private func TerminatorValueIdsToString(values: ArrayList<Value>): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.GetIdentifier())
     }

@@ -25,7 +25,11 @@ private func GetAllSuperClassDefs(def: ClassDef, allSuperDefs: HashSet<CustomTyp
 
 public open class Expression <: Base & Hashable & Equatable<Expression> {
     private let kind: ExprKind
-    protected let operands: ArrayList<Value> = ArrayList<Value>(0)
+    // Successors share the operand index space. Only indices >= 2 use the spill list.
+    private var op0: Option<Value> = None
+    private var op1: Option<Value> = None
+    private var extraOps: Option<ArrayList<Value>> = None
+    private var opCount: Int64 = 0
     private var firstSuccessorIdx: Int64 = 0
     private var blockGroupsOpt: Option<ArrayList<BlockGroup>> = None
     private var parent: Option<Block> = None
@@ -33,46 +37,108 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     private var result: Option<LocalVar> = None
     private var operandsAndGroupsConnected: Bool = false
 
-    public init(kind: ExprKind, operands: ArrayList<Value>, blockGroups: ArrayList<BlockGroup>,
-        parent: Option<Block>) {
+    public init(kind: ExprKind, parent: Option<Block>) {
         super()
         this.kind = kind
-        var seenBlock = false
-        var firstSucc: Int64 = 0
-        for (operand in operands) {
-            if (!seenBlock) {
-                if (operand.IsBlock()) {
-                    seenBlock = true
-                } else {
-                    firstSucc++
-                }
-            }
-            this.operands.add(operand)
-        }
-        this.firstSuccessorIdx = firstSucc
-        if (!blockGroups.isEmpty()) {
-            blockGroupsOpt = Some(ArrayList<BlockGroup>(blockGroups))
-        }
         this.parent = parent
     }
 
-    public init(kind: ExprKind, operands: ArrayList<Value>, parent: Option<Block>) {
+    public init(kind: ExprKind, operand: Value, parent: Option<Block>) {
+        this(kind, parent)
+        op0 = operand
+        opCount = 1
+        firstSuccessorIdx = if (operand.IsBlock()) { 0 } else { 1 }
+    }
+
+    public init(kind: ExprKind, first: Value, second: Value, parent: Option<Block>) {
+        this(kind, first, parent)
+        op1 = second
+        opCount = 2
+        if (firstSuccessorIdx == 1 && !second.IsBlock()) { firstSuccessorIdx++ }
+    }
+
+    protected init(kind: ExprKind, first: Value, second: Value, third: Value, parent: Option<Block>) {
+        this(kind, first, second, parent)
+        let spill = ArrayList<Value>(1)
+        spill.add(third)
+        extraOps = spill
+        opCount = 3
+        if (firstSuccessorIdx == 2 && !third.IsBlock()) { firstSuccessorIdx++ }
+    }
+
+    protected init(kind: ExprKind, first: Value, second: Value, successBlock: Block, errorBlock: Block,
+        parent: Option<Block>) {
+        this(kind, first, second, parent)
+        let spill = ArrayList<Value>(2)
+        spill.add(successBlock)
+        spill.add(errorBlock)
+        extraOps = spill
+        opCount = 4
+    }
+
+    public init(kind: ExprKind, operands: ArrayList<Value>, blockGroups: ArrayList<BlockGroup>,
+        parent: Option<Block>) {
+        this(kind, operands, parent)
+        if (!blockGroups.isEmpty()) { blockGroupsOpt = ArrayList<BlockGroup>(blockGroups) }
+    }
+
+    // The variable-length forms share one pass and allocate exactly the suffix.
+    protected init(kind: ExprKind, parent: Option<Block>, values!: Option<ArrayList<Value>>, first!: Option<Value> = None,
+        second!: Option<Value> = None,
+        successors!: Option<ArrayList<Block>> = None) {
         super()
         this.kind = kind
-        var seenBlock = false
-        var firstSucc: Int64 = 0
-        for (operand in operands) {
-            if (!seenBlock) {
-                if (operand.IsBlock()) {
-                    seenBlock = true
-                } else {
-                    firstSucc++
-                }
-            }
-            this.operands.add(operand)
-        }
-        this.firstSuccessorIdx = firstSucc
         this.parent = parent
+        let prefix: Int64 = if (second.isSome()) { 2 } else if (first.isSome()) { 1 } else { 0 }
+        let valueEnd = prefix + (values?.size ?? 0)
+        opCount = valueEnd + (successors?.size ?? 0)
+        if (opCount > 2) { extraOps = ArrayList<Value>(opCount - 2) }
+        for (i in 0..opCount) {
+            let operand: Value = if (i < prefix) {
+                if (i == 0) { first.getOrThrow() } else { second.getOrThrow() }
+            } else if (i < valueEnd) {
+                values.getOrThrow()[i - prefix]
+            } else {
+                successors.getOrThrow()[i - valueEnd]
+            }
+            if (i == 0) {
+                op0 = operand
+            } else if (i == 1) {
+                op1 = operand
+            } else {
+                extraOps.getOrThrow().add(operand)
+            }
+            if (firstSuccessorIdx == i && !operand.IsBlock()) { firstSuccessorIdx++ }
+        }
+    }
+
+    public init(kind: ExprKind, operands: ArrayList<Value>, parent: Option<Block>) {
+        this(kind, parent, values: operands)
+    }
+
+    private func StoreOperand(value: Value): Unit {
+        if (opCount == 0) {
+            op0 = Some(value)
+        } else if (opCount == 1) {
+            op1 = Some(value)
+        } else if (let Some(ops) <- extraOps) {
+            ops.add(value)
+        } else {
+            let ops = ArrayList<Value>(1)
+            ops.add(value)
+            extraOps = Some(ops)
+        }
+        opCount++
+    }
+
+    private func SetStoredOperand(index: Int64, value: Value): Unit {
+        if (index == 0) {
+            op0 = Some(value)
+        } else if (index == 1) {
+            op1 = Some(value)
+        } else {
+            extraOps.getOrThrow()[index - 2] = value
+        }
     }
 
     public operator func ==(right: Expression): Bool {
@@ -226,8 +292,10 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             return
         }
         operandsAndGroupsConnected = true
-        for (operand in operands) {
-            operand.AddUserOnly(this)
+        var idx: Int64 = 0
+        while (idx < opCount) {
+            StoredOperand(idx).AddUserOnly(this)
+            idx++
         }
         if (let Some(groups) <- blockGroupsOpt) {
             for (group in groups) {
@@ -269,7 +337,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
 
     private func RecomputeFirstSuccessorIdx(): Unit {
         var first: Int64 = 0
-        while (first < operands.size && !operands[first].IsBlock()) {
+        while (first < opCount && !StoredOperand(first).IsBlock()) {
             first++
         }
         firstSuccessorIdx = first
@@ -307,26 +375,26 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
 
     public func GetNonSuccessorOperands(): ArrayList<Value> {
         let out = ArrayList<Value>(firstSuccessorIdx)
-        for (i in 0..firstSuccessorIdx) { out.add(operands[i]) }
+        for (i in 0..firstSuccessorIdx) { out.add(StoredOperand(i)) }
         return out
     }
 
     public func GetSuccessors(): ArrayList<Block> {
-        let succCount = operands.size - firstSuccessorIdx
+        let succCount = opCount - firstSuccessorIdx
         if (succCount <= 0) {
             return ArrayList<Block>(0)
         }
         let out = ArrayList<Block>(succCount)
         var index: Int64 = firstSuccessorIdx
-        while (index < operands.size) {
-            if (let Some(block) <- operands[index].AsBlock()) { out.add(block) }
+        while (index < opCount) {
+            if (let Some(block) <- StoredOperand(index).AsBlock()) { out.add(block) }
             index++
         }
         return out
     }
 
-    public func GetNumOfSuccessor(): Int64 { return operands.size - firstSuccessorIdx }
-    public func GetSuccessor(index: Int64): Block { return operands[firstSuccessorIdx + index].AsBlock().getOrThrow() }
+    public func GetNumOfSuccessor(): Int64 { return opCount - firstSuccessorIdx }
+    public func GetSuccessor(index: Int64): Block { return StoredOperand(firstSuccessorIdx + index).AsBlock().getOrThrow() }
 
     public func ReplaceSuccessor(oldBlock: Block, newBlock: Block): Unit {
         for (index in 0..GetNumOfSuccessor()) {
@@ -338,45 +406,68 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         ReplaceOperand(firstSuccessorIdx + index, newBlock)
     }
 
-    public func SyncSuccessorPredecessors(): Unit {
-        if (let Some(parentBlock) <- parent) {
-            if (GetNumOfSuccessor() > 0) {
-                for (successor in GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+    private func UpdateSuccessorPredecessors(source: Block, adding: Bool): Unit {
+        for (i in firstSuccessorIdx..opCount) {
+            if (let Some(block) <- StoredOperand(i).AsBlock()) {
+                if (adding) { block.AddPredecessor(source) } else { block.RemovePredecessor(source) }
             }
         }
     }
 
+    public func SyncSuccessorPredecessors(): Unit {
+        if (let Some(parentBlock) <- parent) { UpdateSuccessorPredecessors(parentBlock, true) }
+    }
+
     public open func GetNumOfOperands(): Int64 {
-        return operands.size
+        return opCount
     }
 
     public open func GetOperand(idx: Int64): Value {
-        if (IsDebugAssertEnabled()) {
-            CJC_ASSERT(idx < firstSuccessorIdx)
+        if (IsDebugAssertEnabled()) { CJC_ASSERT(idx < firstSuccessorIdx) }
+        return StoredOperand(idx)
+    }
+
+    internal func StoredOperand(idx: Int64): Value {
+        if (idx < 0 || idx >= opCount) {
+            throw IndexOutOfBoundsException("operand index ${idx} out of bounds (size ${opCount})")
         }
-        return operands[idx]
+        if (idx == 0) {
+            return op0.getOrThrow()
+        }
+        if (idx == 1) {
+            return op1.getOrThrow()
+        }
+        return extraOps.getOrThrow()[idx - 2]
     }
 
     public open func GetOperands(): ArrayList<Value> {
-        return operands.clone()
+        let out = ArrayList<Value>(opCount)
+        var idx: Int64 = 0
+        while (idx < opCount) {
+            out.add(StoredOperand(idx))
+            idx++
+        }
+        return out
     }
 
-    internal func GetOperandsRef(): ArrayList<Value> {
-        return operands
-    }
+    // FreeMemoryInFunc iterates this snapshot before clearing the inline slots.
+    internal func GetOperandsRef(): ArrayList<Value> { return GetOperands() }
 
     internal func ClearOperandsOnly(): Unit {
-        operands.clear()
+        op0 = None
+        op1 = None
+        extraOps = None
+        opCount = 0
         firstSuccessorIdx = 0
     }
 
     public open func ReplaceOperand(idx: Int64, newOperand: Value): Unit {
-        let oldOperand = operands[idx]
+        let oldOperand = StoredOperand(idx)
         if (oldOperand.nodeId == newOperand.nodeId) {
             return
         }
         let blockChanged = oldOperand.IsBlock() != newOperand.IsBlock()
-        operands[idx] = newOperand
+        SetStoredOperand(idx, newOperand)
         if (blockChanged) {
             RecomputeFirstSuccessorIdx()
         }
@@ -386,10 +477,13 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             newOperand.AddUserOnly(this)
         }
         var stillUsed = false
-        for (operand in operands) {
-            if (operand.nodeId == oldOperand.nodeId) {
+        var scanIdx: Int64 = 0
+        while (scanIdx < opCount) {
+            if (StoredOperand(scanIdx).nodeId == oldOperand.nodeId) {
                 stillUsed = true
+                break
             }
+            scanIdx++
         }
         if (stillUsed) {
             if (oldOperand.IsBlock()) {
@@ -413,9 +507,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         var found = false
         var replacedCount: Int64 = 0
         var idx: Int64 = 0
-        while (idx < operands.size) {
-            if (operands[idx].nodeId == oldOperand.nodeId) {
-                operands[idx] = newOperand
+        while (idx < opCount) {
+            if (StoredOperand(idx).nodeId == oldOperand.nodeId) {
+                SetStoredOperand(idx, newOperand)
                 found = true
                 replacedCount++
             }
@@ -448,15 +542,44 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public func AppendOperand(op: Value): Unit {
-        if (firstSuccessorIdx == operands.size && !op.IsBlock()) {
+        if (firstSuccessorIdx == opCount && !op.IsBlock()) {
             firstSuccessorIdx++
         }
-        operands.add(op)
+        StoreOperand(op)
         op.AddUserOnly(this)
     }
 
+    public func RemoveOperand(idx: Int64): Unit {
+        let removed = StoredOperand(idx)
+        for (i in idx..(opCount - 1)) { SetStoredOperand(i, StoredOperand(i + 1)) }
+        opCount--
+        if (opCount == 0) {
+            op0 = None
+        } else if (opCount == 1) {
+            op1 = None
+        } else if (opCount == 2) {
+            extraOps = None
+        } else {
+            extraOps.getOrThrow().remove(at: opCount - 2)
+        }
+        RecomputeFirstSuccessorIdx()
+        if (let Some(block) <- removed.AsBlock()) {
+            for (i in 0..opCount) {
+                if (StoredOperand(i).nodeId == removed.nodeId) { return }
+            }
+            if (inBlock) { block.RemovePredecessor(parent.getOrThrow()) }
+            block.RemoveUserOnly(this)
+        } else {
+            removed.RemoveUserOccurrenceOnly(this)
+        }
+    }
+
+    internal func HasOperandSpill(): Bool { return extraOps.isSome() }
+
     public func EraseOperands(): Unit {
-        for (operand in operands) {
+        var idx: Int64 = 0
+        while (idx < opCount) {
+            let operand = StoredOperand(idx)
             if (operand.IsBlock()) {
                 // DetachFromBlockOnly owns CFG predecessor removal; preserve
                 // the all-match user cleanup for this relation.
@@ -464,9 +587,9 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             } else {
                 operand.RemoveUserOccurrenceOnly(this)
             }
+            idx++
         }
-        operands.clear()
-        firstSuccessorIdx = 0
+        ClearOperandsOnly()
     }
 
     public func MoveAfter(expr: Expression): Unit {
@@ -480,7 +603,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
                     SetParent(targetBlock)
                     SetInBlock(true)
                     if (let Some(terminator) <- (this as Terminator)) {
-                        for (successor in terminator.GetSuccessors()) { successor.AddPredecessor(targetBlock) }
+                        terminator.UpdateSuccessorPredecessors(targetBlock, true)
                     }
                     return
                 }
@@ -515,9 +638,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         }
         parentBlock.RemoveExprOnly(this)
         if (let Some(term) <- AsTerminator()) {
-            for (successor in term.GetSuccessors()) {
-                successor.RemovePredecessor(parentBlock)
-            }
+            term.UpdateSuccessorPredecessors(parentBlock, false)
         }
         block.AppendExpression(this)
     }
@@ -525,7 +646,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     public open func DetachFromBlockOnly(): Unit {
         if (let Some(parentBlock) <- parent) {
             if (GetNumOfSuccessor() > 0) {
-                for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
+                UpdateSuccessorPredecessors(parentBlock, false)
             }
             if (inBlock) {
                 parentBlock.RemoveExprOnly(this)
@@ -544,9 +665,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         if (let Some(newParent) <- newExpr.GetParentBlock()) {
             if (newExpr.IsInBlock()) {
                 if (newExpr.GetNumOfSuccessor() > 0) {
-                    for (successor in newExpr.GetSuccessors()) {
-                        successor.RemovePredecessor(newParent)
-                    }
+                    newExpr.UpdateSuccessorPredecessors(newParent, false)
                 }
                 newParent.RemoveExprOnly(newExpr)
             }
@@ -555,7 +674,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         let oldParent = parent
         if (let Some(parentBlock) <- oldParent) {
             if (GetNumOfSuccessor() > 0) {
-                for (successor in GetSuccessors()) { successor.RemovePredecessor(parentBlock) }
+                UpdateSuccessorPredecessors(parentBlock, false)
             }
             let exprList = parentBlock.GetExpressionsRef()
             var idx: Int64 = 0
@@ -572,7 +691,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
             // Register new successor predecessors after installing newExpr into parentBlock
             // so Block.AddPredecessor reads newExpr from parentBlock.GetTerminator() for users.
             if (newExpr.GetNumOfSuccessor() > 0) {
-                for (successor in newExpr.GetSuccessors()) { successor.AddPredecessor(parentBlock) }
+                newExpr.UpdateSuccessorPredecessors(parentBlock, true)
             }
         }
         if (let Some(oldResult) <- result) {
@@ -586,13 +705,13 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     public open func OperandsToString(): String {
-        return ValueIdVecToString("", operands, "", hasExceptionBranch: HasExceptionBranch())
+        return ValueIdVecToString("", GetOperands(), "", hasExceptionBranch: HasExceptionBranch())
     }
 
     public open func AddExtraComment(): String { return "" }
 
     protected func CommentToString(): String {
-        let comments = ArrayList<String>()
+        let comments = ArrayList<String>(0)
         let baseComment = BaseCommentToString()
         if (!baseComment.isEmpty()) {
             comments.add(baseComment)
@@ -680,11 +799,16 @@ func GetOperands(expression: Expression): ArrayList<Value> {
 }
 
 public open class UnaryExpressionBase <: Expression {
+    protected init(kind: ExprKind, operand: Value, parent: Option<Block>, strategy: OverflowStrategy) {
+        super(kind, operand, parent)
+        this.overflowStrategy = strategy
+    }
+
     protected var overflowStrategy: OverflowStrategy
 
     public init(opKind: UnaryExprKind, operand: Value, successors: ArrayList<Block>, parent: Option<Block>,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA, isTry!: Bool = false) {
-        super(ToExprKind(opKind, isTry), MakeUnaryWithSuccessors(operand, successors), parent)
+        super(ToExprKind(opKind, isTry), parent, values: None, first: operand, successors: successors)
         this.overflowStrategy = overflowStrategy
     }
 
@@ -705,7 +829,7 @@ public open class UnaryExpressionBase <: Expression {
 public class UnaryExpression <: UnaryExpressionBase {
     public init(kind: ExprKind, operand: Value, parent: Option<Block>,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA) {
-        super(ToUnaryExprKind(kind), operand, ArrayList<Block>(), parent, overflowStrategy: overflowStrategy, isTry: false)
+        super(ToExprKind(ToUnaryExprKind(kind), false), operand, parent, overflowStrategy)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -717,11 +841,16 @@ public class UnaryExpression <: UnaryExpressionBase {
 }
 
 public open class BinaryExpressionBase <: Expression {
+    protected init(kind: ExprKind, left: Value, right: Value, parent: Option<Block>, strategy: OverflowStrategy) {
+        super(kind, left, right, parent)
+        this.overflowStrategy = strategy
+    }
+
     protected var overflowStrategy: OverflowStrategy
 
     public init(opKind: BinaryExprKind, left: Value, right: Value, successors: ArrayList<Block>, parent: Option<Block>,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA, isTry!: Bool = false) {
-        super(ToExprKind(opKind, isTry), MakeBinaryWithSuccessors(left, right, successors), parent)
+        super(ToExprKind(opKind, isTry), parent, values: None, first: left, second: right, successors: successors)
         this.overflowStrategy = overflowStrategy
     }
 
@@ -746,7 +875,7 @@ public open class BinaryExpressionBase <: Expression {
 public class BinaryExpression <: BinaryExpressionBase {
     public init(kind: ExprKind, left: Value, right: Value, parent: Option<Block>,
         overflowStrategy!: OverflowStrategy = OverflowStrategy.NA) {
-        super(ToBinaryExprKind(kind), left, right, ArrayList<Block>(), parent, overflowStrategy: overflowStrategy, isTry: false)
+        super(ToExprKind(ToBinaryExprKind(kind), false), left, right, parent, overflowStrategy)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -759,7 +888,7 @@ public class BinaryExpression <: BinaryExpressionBase {
 
 public class Constant <: Expression {
     public init(literal: LiteralValue, parent: Option<Block>) {
-        super(ExprKind.CONSTANT, ArrayList<Value>([literal]), parent)
+        super(ExprKind.CONSTANT, literal, parent)
     }
 
     public func GetValue(): LiteralValue {
@@ -836,12 +965,16 @@ public class Constant <: Expression {
 }
 
 public open class AllocateBase <: Expression {
+    protected init(kind: ExprKind, ty: Type, parent: Option<Block>) {
+        super(kind, parent)
+        allocatedType = ty
+    }
+
     private var allocatedType: Type
 
     protected init(kind: ExprKind, ty: Type, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, ArrayList<Value>(), parent)
+        super(kind, parent, values: None, successors: successors)
         allocatedType = ty
-        for (successor in successors) { this.operands.add(successor) }
     }
 
     public func GetType(): Type {
@@ -860,7 +993,7 @@ public open class AllocateBase <: Expression {
 
 public class Allocate <: AllocateBase {
     public init(ty: Type, parent: Option<Block>) {
-        super(ExprKind.ALLOCATE, ty, ArrayList<Block>(), parent)
+        super(ExprKind.ALLOCATE, ty, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -872,7 +1005,7 @@ public class Allocate <: AllocateBase {
 
 public class Load <: Expression {
     public init(location: Value, parent: Option<Block>) {
-        super(ExprKind.LOAD, MakeUnaryOperands(location), parent)
+        super(ExprKind.LOAD, location, parent)
     }
 
     public func GetLocation(): Value {
@@ -888,7 +1021,7 @@ public class Load <: Expression {
 
 public class Store <: Expression {
     public init(value: Value, location: Value, parent: Option<Block>) {
-        super(ExprKind.STORE, MakeBinaryOperands(value, location), parent)
+        super(ExprKind.STORE, value, location, parent)
     }
 
     public func GetValue(): Value {
@@ -907,10 +1040,10 @@ public class Store <: Expression {
 }
 
 public class GetElementRef <: Expression {
-    private let path: ArrayList<UInt64> = ArrayList<UInt64>()
+    private let path: ArrayList<UInt64> = ArrayList<UInt64>(0)
 
     public init(location: Value, path: ArrayList<UInt64>, parent: Option<Block>) {
-        super(ExprKind.GET_ELEMENT_REF, MakeUnaryOperands(location), parent)
+        super(ExprKind.GET_ELEMENT_REF, location, parent)
         for (item in path) {
             this.path.add(item)
         }
@@ -921,7 +1054,7 @@ public class GetElementRef <: Expression {
     }
 
     public func GetPath(): ArrayList<UInt64> {
-        let out = ArrayList<UInt64>()
+        let out = ArrayList<UInt64>(0)
         for (item in path) {
             out.add(item)
         }
@@ -929,7 +1062,7 @@ public class GetElementRef <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetLocation().GetIdentifier())
         for (item in path) {
             parts.add("${item}")
@@ -945,10 +1078,10 @@ public class GetElementRef <: Expression {
 }
 
 public class GetElementByName <: Expression {
-    private let names: ArrayList<String> = ArrayList<String>()
+    private let names: ArrayList<String> = ArrayList<String>(0)
 
     public init(location: Value, names: ArrayList<String>, parent: Option<Block>) {
-        super(ExprKind.GET_ELEMENT_BY_NAME, MakeUnaryOperands(location), parent)
+        super(ExprKind.GET_ELEMENT_BY_NAME, location, parent)
         for (name in names) {
             this.names.add(name)
         }
@@ -959,7 +1092,7 @@ public class GetElementByName <: Expression {
     }
 
     public func GetNames(): ArrayList<String> {
-        let out = ArrayList<String>()
+        let out = ArrayList<String>(0)
         for (name in names) {
             out.add(name)
         }
@@ -967,7 +1100,7 @@ public class GetElementByName <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetLocation().GetIdentifier())
         for (name in names) {
             parts.add(name)
@@ -983,10 +1116,10 @@ public class GetElementByName <: Expression {
 }
 
 public class StoreElementRef <: Expression {
-    private let path: ArrayList<UInt64> = ArrayList<UInt64>()
+    private let path: ArrayList<UInt64> = ArrayList<UInt64>(0)
 
     public init(value: Value, location: Value, path: ArrayList<UInt64>, parent: Option<Block>) {
-        super(ExprKind.STORE_ELEMENT_REF, MakeBinaryOperands(value, location), parent)
+        super(ExprKind.STORE_ELEMENT_REF, value, location, parent)
         for (item in path) {
             this.path.add(item)
         }
@@ -1001,7 +1134,7 @@ public class StoreElementRef <: Expression {
     }
 
     public func GetPath(): ArrayList<UInt64> {
-        let out = ArrayList<UInt64>()
+        let out = ArrayList<UInt64>(0)
         for (item in path) {
             out.add(item)
         }
@@ -1009,7 +1142,7 @@ public class StoreElementRef <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetValue().GetIdentifier())
         parts.add(GetLocation().GetIdentifier())
         for (item in path) {
@@ -1026,10 +1159,10 @@ public class StoreElementRef <: Expression {
 }
 
 public class StoreElementByName <: Expression {
-    private let names: ArrayList<String> = ArrayList<String>()
+    private let names: ArrayList<String> = ArrayList<String>(0)
 
     public init(value: Value, location: Value, names: ArrayList<String>, parent: Option<Block>) {
-        super(ExprKind.STORE_ELEMENT_BY_NAME, MakeBinaryOperands(value, location), parent)
+        super(ExprKind.STORE_ELEMENT_BY_NAME, value, location, parent)
         for (name in names) {
             this.names.add(name)
         }
@@ -1044,7 +1177,7 @@ public class StoreElementByName <: Expression {
     }
 
     public func GetNames(): ArrayList<String> {
-        let out = ArrayList<String>()
+        let out = ArrayList<String>(0)
         for (name in names) {
             out.add(name)
         }
@@ -1052,7 +1185,7 @@ public class StoreElementByName <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetValue().GetIdentifier())
         parts.add(GetLocation().GetIdentifier())
         for (name in names) {
@@ -1069,23 +1202,19 @@ public class StoreElementByName <: Expression {
 }
 
 public class FuncCallContext {
-    public let args: ArrayList<Value> = ArrayList<Value>()
-    public let instTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    public let args: ArrayList<Value>
+    public let instTypeArgs: ArrayList<Type>
     public var thisType: Option<Type> = None
 
-    public init(args!: ArrayList<Value> = ArrayList<Value>(), instTypeArgs!: ArrayList<Type> = ArrayList<Type>(),
+    public init(args!: ArrayList<Value> = ArrayList<Value>(0), instTypeArgs!: ArrayList<Type> = ArrayList<Type>(0),
         thisType!: Option<Type> = None) {
-        for (arg in args) {
-            this.args.add(arg)
-        }
-        for (ty in instTypeArgs) {
-            this.instTypeArgs.add(ty)
-        }
+        this.args = args.clone()
+        this.instTypeArgs = instTypeArgs.clone()
         this.thisType = thisType
     }
 }
 
-public class InvokeCallContext {
+public struct InvokeCallContext {
     public let method: Function
     public let caller: Value
     public let funcCallCtx: FuncCallContext
@@ -1100,11 +1229,11 @@ public class InvokeCallContext {
 }
 
 public open class FuncCall <: Expression {
-    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>(0)
     private var thisType: Option<Type> = None
 
     public init(kind: ExprKind, funcCallCtx: FuncCallContext, parent: Option<Block>,
-        operands!: ArrayList<Value> = ArrayList<Value>()) {
+        operands!: ArrayList<Value> = ArrayList<Value>(0)) {
         super(kind, operands, parent)
         for (ty in funcCallCtx.instTypeArgs) {
             instantiatedTypeArgs.add(ty)
@@ -1112,8 +1241,14 @@ public open class FuncCall <: Expression {
         thisType = funcCallCtx.thisType
     }
 
+    protected init(kind: ExprKind, ctx: FuncCallContext, callee: Value, parent: Option<Block>) {
+        super(kind, callee, parent)
+        for (ty in ctx.instTypeArgs) { instantiatedTypeArgs.add(ty) }
+        thisType = ctx.thisType
+    }
+
     public open func GetArgs(): ArrayList<Value> {
-        return ArrayList<Value>()
+        return ArrayList<Value>(0)
     }
 
     public func GetThisType(): Option<Type> {
@@ -1150,7 +1285,7 @@ public open class FuncCall <: Expression {
         if (instantiatedTypeArgs.isEmpty()) {
             return ""
         }
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (ty in instantiatedTypeArgs) {
             parts.add(ty.ToString())
         }
@@ -1179,14 +1314,14 @@ public class Apply <: FuncCall {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let count = operands.size - 1
+        let count = GetNumOfOperands() - 1
         if (count <= 0) {
             return ArrayList<Value>(0)
         }
         let out = ArrayList<Value>(count)
         var idx: Int64 = 1
-        while (idx < operands.size) {
-            out.add(operands[idx])
+        while (idx < GetNumOfOperands()) {
+            out.add(GetOperand(idx))
             idx++
         }
         return out
@@ -1201,7 +1336,7 @@ public class Apply <: FuncCall {
     }
 
     public override func OperandsToString(): String {
-        let operandsText = ArrayList<String>()
+        let operandsText = ArrayList<String>(0)
         operandsText.add(CallTargetPrefix() + GetCallee().GetIdentifier() + InstantiatedTypeArgsToString())
         operandsText.add(ValueIdVecToString("", GetArgs(), ""))
         return StringJoin(operandsText, ", ")
@@ -1228,7 +1363,7 @@ public open class DynamicDispatch <: FuncCall {
     private var virtualMethodOffset: Option<UInt64> = None
 
     public init(kind: ExprKind, callContext: InvokeCallContext, parent: Option<Block>) {
-        super(kind, callContext.funcCallCtx, parent, operands: ArrayList<Value>([callContext.method]))
+        super(kind, callContext.funcCallCtx, callContext.method, parent)
         overflowStrategy = callContext.overflowStrategy
         CJC_ASSERT(callContext.overflowStrategy != OverflowStrategy.CHECKED)
     }
@@ -1299,7 +1434,7 @@ public open class DynamicDispatch <: FuncCall {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(DynamicDispatchPrefix() + GetCallee().GetIdentifier() + InstantiatedTypeArgsToString())
         let operands = GetOperands()
         operands.remove(at: 0)
@@ -1406,14 +1541,14 @@ public class InvokeStatic <: DynamicDispatch {
     }
 
     public override func GetArgs(): ArrayList<Value> {
-        let count = operands.size - 2
+        let count = GetNumOfOperands() - 2
         if (count <= 0) {
             return ArrayList<Value>(0)
         }
         let out = ArrayList<Value>(count)
         var idx: Int64 = 2
-        while (idx < operands.size) {
-            out.add(operands[idx])
+        while (idx < GetNumOfOperands()) {
+            out.add(GetOperand(idx))
             idx++
         }
         return out
@@ -1435,7 +1570,7 @@ public class InvokeStatic <: DynamicDispatch {
 
 public class GetRTTI <: Expression {
     public init(value: Value, parent: Option<Block>) {
-        super(ExprKind.GET_RTTI, MakeUnaryOperands(value), parent)
+        super(ExprKind.GET_RTTI, value, parent)
     }
 
     public func GetOperand(): Value {
@@ -1453,7 +1588,7 @@ public class GetRTTIStatic <: Expression {
     private var rttiType: Type
 
     public init(ty: Type, parent: Option<Block>) {
-        super(ExprKind.GET_RTTI_STATIC, ArrayList<Value>(), parent)
+        super(ExprKind.GET_RTTI_STATIC, parent)
         rttiType = ty
     }
 
@@ -1477,9 +1612,12 @@ public class GetRTTIStatic <: Expression {
 }
 
 public open class TypeCast <: Expression {
+    protected init(kind: ExprKind, source: Value, parent: Option<Block>) {
+        super(kind, source, parent)
+    }
+
     protected init(kind: ExprKind, source: Value, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, MakeUnaryOperands(source), parent)
-        for (successor in successors) { this.operands.add(successor) }
+        super(kind, parent, values: None, first: source, successors: successors)
     }
 
     public func GetSourceValue(): Value { return GetOperand(0) }
@@ -1488,6 +1626,11 @@ public open class TypeCast <: Expression {
 }
 
 public open class NumericCastBase <: TypeCast {
+    protected init(kind: ExprKind, source: Value, parent: Option<Block>, strategy: OverflowStrategy) {
+        super(kind, source, parent)
+        overflowStrategy = strategy
+    }
+
     private let overflowStrategy: OverflowStrategy
 
     protected init(kind: ExprKind, source: Value, successors: ArrayList<Block>, parent: Option<Block>, overflowStrategy: OverflowStrategy) {
@@ -1504,7 +1647,7 @@ public open class NumericCastBase <: TypeCast {
 
 public class ClassStaticCast <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.CLASS_STATIC_CAST, source, ArrayList<Block>(), parent)
+        super(ExprKind.CLASS_STATIC_CAST, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1520,7 +1663,7 @@ public class ClassStaticCast <: TypeCast {
 
 public class NumericCast <: NumericCastBase {
     public init(source: Value, parent: Option<Block>, overflowStrategy!: OverflowStrategy) {
-        super(ExprKind.NUMERIC_CAST, source, ArrayList<Block>(), parent, overflowStrategy)
+        super(ExprKind.NUMERIC_CAST, source, parent, overflowStrategy)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1539,7 +1682,7 @@ public class InstanceOf <: Expression {
     private var testedType: Type
 
     public init(value: Value, ty: Type, parent: Option<Block>) {
-        super(ExprKind.INSTANCEOF, MakeUnaryOperands(value), parent)
+        super(ExprKind.INSTANCEOF, value, parent)
         testedType = ty
     }
 
@@ -1568,7 +1711,7 @@ public class InstanceOf <: Expression {
 
 public class Box <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.BOX, source, ArrayList<Block>(), parent)
+        super(ExprKind.BOX, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1580,7 +1723,7 @@ public class Box <: TypeCast {
 
 public class UnBoxToValue <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.UNBOX_TO_VALUE, source, ArrayList<Block>(), parent)
+        super(ExprKind.UNBOX_TO_VALUE, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1592,7 +1735,7 @@ public class UnBoxToValue <: TypeCast {
 
 public class CastToGeneric <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.CAST_TO_GENERIC, source, ArrayList<Block>(), parent)
+        super(ExprKind.CAST_TO_GENERIC, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1604,7 +1747,7 @@ public class CastToGeneric <: TypeCast {
 
 public class CastToConcrete <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.CAST_TO_CONCRETE, source, ArrayList<Block>(), parent)
+        super(ExprKind.CAST_TO_CONCRETE, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1616,7 +1759,7 @@ public class CastToConcrete <: TypeCast {
 
 public class UnBoxToRef <: TypeCast {
     public init(source: Value, parent: Option<Block>) {
-        super(ExprKind.UNBOX_TO_REF, source, ArrayList<Block>(), parent)
+        super(ExprKind.UNBOX_TO_REF, source, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1636,7 +1779,7 @@ public class Tuple <: Expression {
     }
 
     public func GetElementTypes(): ArrayList<Type> {
-        let out = ArrayList<Type>()
+        let out = ArrayList<Type>(0)
         for (value in GetElementValues()) {
             if (let Some(valueTy) <- value.GetType()) {
                 out.add(valueTy)
@@ -1653,10 +1796,10 @@ public class Tuple <: Expression {
 }
 
 public class Field <: Expression {
-    private let path: ArrayList<UInt64> = ArrayList<UInt64>()
+    private let path: ArrayList<UInt64> = ArrayList<UInt64>(0)
 
     public init(value: Value, path: ArrayList<UInt64>, parent: Option<Block>) {
-        super(ExprKind.FIELD, MakeUnaryOperands(value), parent)
+        super(ExprKind.FIELD, value, parent)
         for (item in path) {
             this.path.add(item)
         }
@@ -1667,7 +1810,7 @@ public class Field <: Expression {
     }
 
     public func GetPath(): ArrayList<UInt64> {
-        let out = ArrayList<UInt64>()
+        let out = ArrayList<UInt64>(0)
         for (item in path) {
             out.add(item)
         }
@@ -1675,7 +1818,7 @@ public class Field <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetBase().GetIdentifier())
         for (item in path) {
             parts.add("${item}")
@@ -1691,10 +1834,10 @@ public class Field <: Expression {
 }
 
 public class FieldByName <: Expression {
-    private let names: ArrayList<String> = ArrayList<String>()
+    private let names: ArrayList<String> = ArrayList<String>(0)
 
     public init(value: Value, names: ArrayList<String>, parent: Option<Block>) {
-        super(ExprKind.FIELD_BY_NAME, MakeUnaryOperands(value), parent)
+        super(ExprKind.FIELD_BY_NAME, value, parent)
         for (name in names) {
             this.names.add(name)
         }
@@ -1705,7 +1848,7 @@ public class FieldByName <: Expression {
     }
 
     public func GetNames(): ArrayList<String> {
-        let out = ArrayList<String>()
+        let out = ArrayList<String>(0)
         for (name in names) {
             out.add(name)
         }
@@ -1713,7 +1856,7 @@ public class FieldByName <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetBase().GetIdentifier())
         for (name in names) {
             parts.add(name)
@@ -1729,12 +1872,16 @@ public class FieldByName <: Expression {
 }
 
 public open class RawArrayAllocateBase <: Expression {
+    protected init(kind: ExprKind, elementTy: Type, size: Value, parent: Option<Block>) {
+        super(kind, size, parent)
+        elementType = elementTy
+    }
+
     private var elementType: Type
 
     protected init(kind: ExprKind, elementTy: Type, size: Value, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, MakeUnaryOperands(size), parent)
+        super(kind, parent, values: None, first: size, successors: successors)
         elementType = elementTy
-        for (successor in successors) { this.operands.add(successor) }
     }
 
     public func GetSize(): Value {
@@ -1757,7 +1904,7 @@ public open class RawArrayAllocateBase <: Expression {
 
 public class RawArrayAllocate <: RawArrayAllocateBase {
     public init(elementTy: Type, size: Value, parent: Option<Block>) {
-        super(ExprKind.RAW_ARRAY_ALLOCATE, elementTy, size, ArrayList<Block>(), parent)
+        super(ExprKind.RAW_ARRAY_ALLOCATE, elementTy, size, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1769,7 +1916,7 @@ public class RawArrayAllocate <: RawArrayAllocateBase {
 
 public class RawArrayLiteralInit <: Expression {
     public init(rawArray: Value, elements: ArrayList<Value>, parent: Option<Block>) {
-        super(ExprKind.RAW_ARRAY_LITERAL_INIT, ArrayList<Value>(), parent)
+        super(ExprKind.RAW_ARRAY_LITERAL_INIT, parent)
         AppendOperand(rawArray)
         for (element in elements) {
             AppendOperand(element)
@@ -1786,14 +1933,14 @@ public class RawArrayLiteralInit <: Expression {
     }
 
     public func GetElements(): ArrayList<Value> {
-        let count = operands.size - 1
+        let count = GetNumOfOperands() - 1
         if (count <= 0) {
             return ArrayList<Value>(0)
         }
         let out = ArrayList<Value>(count)
         var idx: Int64 = 1
-        while (idx < operands.size) {
-            out.add(operands[idx])
+        while (idx < GetNumOfOperands()) {
+            out.add(GetOperand(idx))
             idx++
         }
         return out
@@ -1808,7 +1955,7 @@ public class RawArrayLiteralInit <: Expression {
 
 public class RawArrayInitByValue <: Expression {
     public init(rawArray: Value, size: Value, initValue: Value, parent: Option<Block>) {
-        super(ExprKind.RAW_ARRAY_INIT_BY_VALUE, MakeThreeOperands(rawArray, size, initValue), parent)
+        super(ExprKind.RAW_ARRAY_INIT_BY_VALUE, rawArray, size, initValue, parent)
     }
 
     public func GetRawArray(): Value {
@@ -1849,7 +1996,7 @@ public class `VArray` <: Expression {
 
 public class VArrayBuilder <: Expression {
     public init(size: Value, item: Value, initFunc: Value, parent: Option<Block>) {
-        super(ExprKind.VARRAY_BUILDER, MakeVArrayBuilderOperands(size, item, initFunc), parent)
+        super(ExprKind.VARRAY_BUILDER, size, item, initFunc, parent)
     }
 
     public func GetSize(): Value {
@@ -1873,7 +2020,7 @@ public class VArrayBuilder <: Expression {
 
 public class GetException <: Expression {
     public init(parent: Option<Block>) {
-        super(ExprKind.GET_EXCEPTION, ArrayList<Value>(), parent)
+        super(ExprKind.GET_EXCEPTION, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -1883,26 +2030,22 @@ public class GetException <: Expression {
     }
 }
 
-public class IntrisicCallContext {
+public struct IntrisicCallContext {
     public var kind: IntrinsicKind
-    public let args: ArrayList<Value> = ArrayList<Value>()
-    public let instTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    public let args: ArrayList<Value>
+    public let instTypeArgs: ArrayList<Type>
 
     public init(kind!: IntrinsicKind = IntrinsicKind.NOT_INTRINSIC,
-        args!: ArrayList<Value> = ArrayList<Value>(), instTypeArgs!: ArrayList<Type> = ArrayList<Type>()) {
+        args!: ArrayList<Value> = ArrayList<Value>(0), instTypeArgs!: ArrayList<Type> = ArrayList<Type>(0)) {
         this.kind = kind
-        for (arg in args) {
-            this.args.add(arg)
-        }
-        for (ty in instTypeArgs) {
-            this.instTypeArgs.add(ty)
-        }
+        this.args = args.clone()
+        this.instTypeArgs = instTypeArgs.clone()
     }
 }
 
 public class Intrinsic <: Expression {
     private let intrinsicKind: IntrinsicKind
-    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    private let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(callContext: IntrisicCallContext, parent: Option<Block>) {
         super(ExprKind.INTRINSIC, callContext.args, parent)
@@ -1932,7 +2075,7 @@ public class Intrinsic <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(IntrinsicKindToString(intrinsicKind) + TypeVecToString("<", instantiatedTypeArgs, ">", delimiter: ","))
         parts.add(ValueIdsToString(GetArgs()))
         return JoinStrings(parts, ", ")
@@ -1951,7 +2094,7 @@ public class Debug <: Expression {
     private let srcCodeIdentifier: String
 
     public init(value: Value, srcCodeIdentifier: String, parent: Option<Block>) {
-        super(ExprKind.DEBUGEXPR, MakeUnaryOperands(value), parent)
+        super(ExprKind.DEBUGEXPR, value, parent)
         this.srcCodeIdentifier = srcCodeIdentifier
     }
 
@@ -1978,8 +2121,25 @@ public open class SpawnBase <: Expression {
     private var executeClosure: Option<Function> = None
 
     protected init(kind: ExprKind, operands: ArrayList<Value>, successors: ArrayList<Block>, parent: Option<Block>) {
-        super(kind, operands, parent)
-        for (successor in successors) { this.operands.add(successor) }
+        super(kind, parent, values: operands, successors: successors)
+    }
+
+    protected init(kind: ExprKind, value: Value, parent: Option<Block>) {
+        super(kind, value, parent)
+    }
+
+    protected init(kind: ExprKind, value: Value, arg: Value, parent: Option<Block>) {
+        super(kind, value, arg, parent)
+    }
+
+    protected init(kind: ExprKind, value: Value, successBlock: Block, errorBlock: Block,
+        parent: Option<Block>) {
+        super(kind, value, successBlock, errorBlock, parent)
+    }
+
+    protected init(kind: ExprKind, value: Value, arg: Value, successBlock: Block, errorBlock: Block,
+        parent: Option<Block>) {
+        super(kind, value, arg, successBlock, errorBlock, parent)
     }
 
     public func GetObject(): Value { return GetOperand(0) }
@@ -2028,10 +2188,10 @@ public open class SpawnBase <: Expression {
 
 public class Spawn <: SpawnBase {
     public init(value: Value, parent: Option<Block>) {
-        super(ExprKind.SPAWN, MakeUnaryOperands(value), ArrayList<Block>(), parent)
+        super(ExprKind.SPAWN, value, parent)
     }
     public init(value: Value, arg: Value, parent: Option<Block>) {
-        super(ExprKind.SPAWN, MakeBinaryOperands(value, arg), ArrayList<Block>(), parent)
+        super(ExprKind.SPAWN, value, arg, parent)
     }
 
     public override func Clone(builder: CHIRBuilder, parent: Block): Expression {
@@ -2049,10 +2209,10 @@ public class Spawn <: SpawnBase {
 }
 
 public class GetInstantiateValue <: Expression {
-    private let instantiateTys: ArrayList<Type> = ArrayList<Type>()
+    private let instantiateTys: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(value: Value, instantiatedTypes: ArrayList<Type>, parent: Option<Block>) {
-        super(ExprKind.GET_INSTANTIATE_VALUE, MakeUnaryOperands(value), parent)
+        super(ExprKind.GET_INSTANTIATE_VALUE, value, parent)
         for (ty in instantiatedTypes) {
             instantiateTys.add(ty)
         }
@@ -2071,7 +2231,7 @@ public class GetInstantiateValue <: Expression {
     }
 
     public override func OperandsToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         parts.add(GetGenericResult().GetIdentifier())
         for (ty in instantiateTys) {
             parts.add(ty.ToString())
@@ -2102,7 +2262,7 @@ public class GetInstantiateValue <: Expression {
 
 public open class ForIn <: Expression {
     public init(kind: ExprKind, inductionVar: Value, loopCondVar: Value, parent: Option<Block>) {
-        super(kind, MakeBinaryOperands(inductionVar, loopCondVar), parent)
+        super(kind, inductionVar, loopCondVar, parent)
     }
 
     public func GetInductionVar(): Value {
@@ -2135,7 +2295,7 @@ public open class ForIn <: Expression {
     }
 
     public open func GetExecutionOrder(): ArrayList<BlockGroup> {
-        return ArrayList<BlockGroup>()
+        return ArrayList<BlockGroup>(0)
     }
 }
 
@@ -2280,8 +2440,8 @@ public class ForInClosedRange <: ForIn {
 
 public class Lambda <: Expression {
     private var body: Option<BlockGroup> = None
-    private let params: ArrayList<Parameter> = ArrayList<Parameter>()
-    private let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
+    private let params: ArrayList<Parameter> = ArrayList<Parameter>(0)
+    private let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
     private var retValue: Option<LocalVar> = None
     private var funcTy: Option<FuncType> = None
     private var identifier: String = ""
@@ -2297,8 +2457,8 @@ public class Lambda <: Expression {
     }
 
     public init(funcTy: FuncType, parent: Option<Block>, isLocalFunc!: Bool = false, identifier!: String = "",
-        srcCodeIdentifier!: String = "", genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>()) {
-        super(ExprKind.LAMBDA, ArrayList<Value>(), ArrayList<BlockGroup>(), parent)
+        srcCodeIdentifier!: String = "", genericTypeParams!: ArrayList<GenericType> = ArrayList<GenericType>(0)) {
+        super(ExprKind.LAMBDA, parent)
         this.funcTy = funcTy
         this.isLocalFunc = isLocalFunc
         this.identifier = identifier
@@ -2393,7 +2553,7 @@ public class Lambda <: Expression {
     }
 
     public func GetParams(): ArrayList<Parameter> {
-        let out = ArrayList<Parameter>()
+        let out = ArrayList<Parameter>(0)
         for (param in params) {
             out.add(param)
         }
@@ -2401,7 +2561,7 @@ public class Lambda <: Expression {
     }
 
     public func GetGenericTypeParams(): ArrayList<GenericType> {
-        let out = ArrayList<GenericType>()
+        let out = ArrayList<GenericType>(0)
         for (param in genericTypeParams) {
             out.add(param)
         }
@@ -2440,7 +2600,7 @@ public class Lambda <: Expression {
     }
 
     public func GetCapturedVariables(): ArrayList<Value> {
-        let captured = ArrayList<Value>()
+        let captured = ArrayList<Value>(0)
         if (let Some(lambdaBody) <- body) {
             CollectCapturedFromBlockGroup(lambdaBody, this, lambdaBody, captured)
         }
@@ -2448,7 +2608,7 @@ public class Lambda <: Expression {
     }
 
     public func LambdaOperandsToString(indent: Int64): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (param in params) {
             parts.add("\n" + param.ToString(indent + 1))
         }
@@ -2458,7 +2618,7 @@ public class Lambda <: Expression {
     }
 
     public override func AddExtraComment(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         if (isCompileTimeValue) {
             parts.add("compileTimeVal")
         }
@@ -2503,62 +2663,14 @@ public class Lambda <: Expression {
     }
 }
 
-private func MakeUnaryWithSuccessors(operand: Value, successors: ArrayList<Block>): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(operand)
-    for (succ in successors) {
-        ops.add(succ)
-    }
-    return ops
-}
-
-private func MakeBinaryWithSuccessors(left: Value, right: Value, successors: ArrayList<Block>): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(left)
-    ops.add(right)
-    for (succ in successors) {
-        ops.add(succ)
-    }
-    return ops
-}
-
-private func MakeUnaryOperands(operand: Value): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(operand)
-    return ops
-}
-
-private func MakeBinaryOperands(left: Value, right: Value): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(left)
-    ops.add(right)
-    return ops
-}
-
-private func MakeThreeOperands(first: Value, second: Value, third: Value): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(first)
-    ops.add(second)
-    ops.add(third)
-    return ops
-}
-
-private func MakeVArrayBuilderOperands(size: Value, item: Value, initFunc: Value): ArrayList<Value> {
-    let ops = ArrayList<Value>()
-    ops.add(size)
-    ops.add(item)
-    ops.add(initFunc)
-    return ops
-}
-
 private func MakeLambdaGroups(body: BlockGroup): ArrayList<BlockGroup> {
-    let groups = ArrayList<BlockGroup>()
+    let groups = ArrayList<BlockGroup>(0)
     groups.add(body)
     return groups
 }
 
 private func MakeForInExecutionOrder(first: BlockGroup, second: BlockGroup, third: BlockGroup): ArrayList<BlockGroup> {
-    let groups = ArrayList<BlockGroup>()
+    let groups = ArrayList<BlockGroup>(0)
     groups.add(first)
     groups.add(second)
     groups.add(third)
@@ -2610,7 +2722,8 @@ private func CollectCapturedFromBlockGroup(group: BlockGroup, lambdaExpr: Lambda
 
 private func CollectCapturedFromExpressionOperands(expr: Expression, lambdaExpr: Lambda, rootBody: BlockGroup,
     captured: ArrayList<Value>): Unit {
-    for (operand in expr.GetOperands()) {
+    for (i in 0..expr.GetNumOfOperands()) {
+        let operand = expr.StoredOperand(i)
         var shouldCapture = false
         if (let Some(localVar) <- operand.AsLocalVar()) {
             var isLambdaResult = false
@@ -2645,7 +2758,7 @@ private func CollectCapturedFromExpressionOperands(expr: Expression, lambdaExpr:
 }
 
 private func ValueIdsToString(values: ArrayList<Value>): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.GetIdentifier())
     }
