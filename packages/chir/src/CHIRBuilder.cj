@@ -4,9 +4,13 @@ import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
 public class CHIRBuilder {
+    // Pass workers use the shared type interner. The context denies mutable
+    // package access for the duration of their callbacks.
     public let context: CHIRContext
     private var markAsCompileTimeValue: Bool = false
     private let threadIdx: Int64
+    private var canPublish: () -> Bool = { => false }
+    private var workerPackage: Option<Package> = None
     private let functionWorker: Bool
     private let deferPackagePublication: Bool
     private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
@@ -22,6 +26,19 @@ public class CHIRBuilder {
         this.threadIdx = threadIdx
         this.functionWorker = functionWorker
         this.deferPackagePublication = deferPackagePublication || functionWorker
+    }
+
+    // Borrow the publication destination on the owner, before the context closes
+    // mutable package access. Workers receive only the read side of the join gate.
+    func FunctionWorkerFactory(canPublish: () -> Bool): (Int64) -> CHIRBuilder {
+        RequirePackageOwner()
+        let pkg = context.GetCurPackage()
+        return { w =>
+            let worker = CHIRBuilder(context, threadIdx: w, functionWorker: true)
+            worker.workerPackage = pkg
+            worker.canPublish = canPublish
+            worker
+        }
     }
 
     private func RequirePackageOwner(): Unit {
@@ -183,8 +200,8 @@ public class CHIRBuilder {
         let fn = Function(funcType, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName,
             genericTypeParams: genericTypeParams)
         allocatedValues.add(fn)
-        if (let Some(pkg) <- context.GetCurPackage()) {
-            if (!deferPackagePublication) { pkg.AddGlobalFunc(fn) }
+        if (!deferPackagePublication) {
+            if (let Some(pkg) <- context.GetCurPackage()) { pkg.AddGlobalFunc(fn) }
         }
         return fn
     }
@@ -322,7 +339,11 @@ public class CHIRBuilder {
         allocatedValues = ArrayList<Value>()
         allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
         return Some({ =>
-            if (let Some(pkg) <- context.GetCurPackage()) {
+            if (functionWorker && !canPublish()) {
+                throw IllegalStateException("worker builder cannot publish to Package before parallel join")
+            }
+            let destination = if (functionWorker) { workerPackage } else { context.GetCurPackage() }
+            if (let Some(pkg) <- destination) {
                 for (v in values) {
                     if (let Some(fn) <- (v as Function)) { pkg.AddGlobalFunc(fn) }
                     if (let Some(gv) <- (v as GlobalVar)) { pkg.AddGlobalVar(gv) }

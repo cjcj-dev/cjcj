@@ -159,11 +159,26 @@ public class CHIRContext {
         }
     }
 
+    // GetCurPackage returns mutable lists. Keep that capability closed on all
+    // threads (including nested callbacks) while function workers share this context.
+    private let functionBatches = AtomicInt64(0)
+
+    func WithFunctionWorkers(pass: () -> Unit): Unit {
+        functionBatches.fetchAdd(1)
+        try { pass() } finally { functionBatches.fetchAdd(-1) }
+    }
+
+    private func RequirePackageAccess(): Unit {
+        if (functionBatches.load() != 0) { throw IllegalStateException("function worker cannot access mutable Package") }
+    }
+
     public func GetCurPackage(): Option<Package> {
+        RequirePackageAccess()
         return curPackage
     }
 
     public func SetCurPackage(pkg: Package): Unit {
+        RequirePackageAccess()
         curPackage = pkg
     }
 
@@ -812,6 +827,7 @@ public class CHIRContext {
     }
 
     public func FreeWholePackage(): Unit {
+        RequirePackageAccess()
         curPackage = None
         allocatedValues.clear()
         allocatedExpressions.clear()

@@ -2,7 +2,7 @@ package cjcj::chir
 
 import std.collection.*
 import std.core.Box as CoreBox
-import std.sync.AtomicInt64
+import std.sync.{AtomicBool, AtomicInt64}
 import cjcj::utils.{TaskQueue, TaskResult}
 
 private class FunctionPassSlot<T> {
@@ -43,19 +43,24 @@ public func ParallelForFuncs<T>(funcs: ArrayList<Function>, builder: CHIRBuilder
     }
     let slots = Array<FunctionPassSlot<T>>(funcs.size, { _ => FunctionPassSlot<T>() })
     let logs = Array<ArrayList<Value>>(if (jobs < funcs.size) { jobs } else { funcs.size }, { _ => ArrayList<Value>() })
+    let publishArmed = AtomicBool(false)
+    let owner = Thread.currentThread.id
+    let newWorker = builder.FunctionWorkerFactory({ => publishArmed.load() && Thread.currentThread.id == owner })
     try {
-        RunPassWorkers(funcs.size, jobs, { w =>
-            let local = CHIRBuilder(builder.context, threadIdx: w, functionWorker: true)
-            { i: Int64 =>
-                local.SetCompileTimeValueMark(builder.GetCompileTimeValueMark())
-                slots[i].result = Some(if (orderGlobalUsers) {
-                    WithOrderedUsers<T>(logs[w], { => pass(funcs[i], local) })
-                } else { pass(funcs[i], local) })
-                if (orderGlobalUsers && !local.GetUnpublishedValues().isEmpty()) {
-                    slots[i].allocations = Some(local.GetUnpublishedValues())
+        builder.context.WithFunctionWorkers({ =>
+            RunPassWorkers(funcs.size, jobs, { w =>
+                let local = newWorker(w)
+                { i: Int64 =>
+                    local.SetCompileTimeValueMark(builder.GetCompileTimeValueMark())
+                    slots[i].result = Some(if (orderGlobalUsers) {
+                        WithOrderedUsers<T>(logs[w], { => pass(funcs[i], local) })
+                    } else { pass(funcs[i], local) })
+                    if (orderGlobalUsers && !local.GetUnpublishedValues().isEmpty()) {
+                        slots[i].allocations = Some(local.GetUnpublishedValues())
+                    }
+                    slots[i].publish = local.FinishFunction()
                 }
-                slots[i].publish = local.FinishFunction()
-            }
+            })
         })
         for (i in 0..funcs.size) {
             if (let Some(values) <- slots[i].allocations) {
@@ -67,6 +72,7 @@ public func ParallelForFuncs<T>(funcs: ArrayList<Function>, builder: CHIRBuilder
         for (changed in logs) {
             for (v in changed) { v.OrderNewUsers(v.passUserPrefix, owners) }
         }
+        publishArmed.store(true)
         for (slot in slots) {
             if (let Some(publish) <- slot.publish) { publish() }
             completed.add(slot.result.getOrThrow())

@@ -54,6 +54,34 @@ class ParallelForFuncsTest {
     }
 
     @TestCase
+    func rejectsPublicationBeforeJoin(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage("gate")
+        let ty = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy())
+        let owners = ArrayList<Function>([Body(b, ty, "first"), Body(b, ty, "second")])
+        // Only one callback creates a helper, so even the guard mutation is race-free.
+        let results = ParallelForFuncs<Option<(() -> Unit, String, String)>>(owners, b, 2, { fn, local =>
+            if (fn.nodeId != owners[0].nodeId) { return None }
+            let _ = local.CreateFunction(ty, "helper")
+            let publish = local.FinishFunction().getOrThrow()
+            let reason = try { publish(); "" } catch (e: IllegalStateException) { e.message }
+            let access = try { local.context.GetCurPackage(); "" } catch (e: IllegalStateException) { e.message }
+            Some((publish, reason, access))
+        })
+        let (publish, reason, access) = results[0].getOrThrow()
+        @Assert(access, "function worker cannot access mutable Package")
+        @Assert(pkg.GetGlobalFunctionsRef().size, owners.size)
+        @Assert(b.context.GetAllocatedValues().isEmpty())
+        @Assert(reason, "worker builder cannot publish to Package before parallel join")
+        publish()
+        @Assert(pkg.GetGlobalFunctionsRef().size, owners.size + 1)
+        let helper = pkg.GetGlobalFunctionsRef()[owners.size]
+        @Expect(helper.GetIdentifierWithoutPrefix(), "helper")
+        @Expect(pkg.TryGetGlobalFunc(helper.GetIdentifier()).getOrThrow().nodeId, helper.nodeId)
+        @Expect(b.context.GetAllocatedValues()[0].nodeId, helper.nodeId)
+    }
+
+    @TestCase
     func ordersNewUsersWithoutPublishingFunctions(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let pkg = b.CreatePackage("order")
