@@ -150,6 +150,90 @@ public class DenseDataflowTest {
     }
 
     @TestCase
+    public func ParallelRLEIsolatesInitializerReplay(): Unit {
+        let (serialCount, serialIR, serialUsers) = RunInitializerPackage(1)
+        for (_ in 0..8) {
+            let (count, ir, users) = RunInitializerPackage(8)
+            @Expect(count, serialCount)
+            @Expect(ir == serialIR, true)
+            @Expect(users, serialUsers)
+        }
+    }
+
+    private func RunInitializerPackage(threads: Int64): (Int64, Array<UInt8>, Array<String>) {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage("rle")
+        let refTy = c.GetRefTy(c.GetInt64Ty())
+        let global = b.CreateGlobalVar(refTy, "shared")
+        let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
+        let make = { name: String => b.CreateFunction(ty, name) }
+        // Interleave workers with serial functions, including callers on both sides of the initializer.
+        let first = make("ctorBefore")
+        let workerA = make("independentA")
+        let leaf = make("leafInit")
+        let initFn = make("instanceInit")
+        let workerB = make("independentB")
+        let last = make("ctorAfter")
+        let host = make("lambdaCaller")
+        first.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        last.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        leaf.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
+        initFn.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
+        let loads = ArrayList<Load>()
+        for (fn in pkg.GetGlobalFunctions()) {
+            let body = b.CreateBlockGroup(fn)
+            fn.InitBody(body)
+            let block = b.CreateBlock(body)
+            body.SetEntryBlock(block)
+            let alloc = b.CreateAllocate(c.GetRefTy(refTy), refTy, block)
+            let slot = alloc.GetResult().getOrThrow()
+            let store = b.CreateStore(global, slot, block)
+            let firstLoad = b.CreateLoad(refTy, slot, block)
+            let secondLoad = b.CreateLoad(refTy, slot, block)
+            let use = b.CreateStore(secondLoad.GetResult().getOrThrow(), slot, block)
+            loads.add(firstLoad)
+            loads.add(secondLoad)
+            block.AppendExpressions(ArrayList<Expression>([alloc, store, firstLoad, secondLoad, use]))
+            if (refEq(fn, host)) {
+                let lambda = b.CreateLambda(ty, ty, block)
+                block.AppendExpression(lambda)
+                let nestedBody = b.CreateBlockGroup(fn)
+                lambda.InitBody(nestedBody)
+                let nested = b.CreateBlock(nestedBody)
+                nestedBody.SetEntryBlock(nested)
+                nested.AppendExpression(b.CreateApply(c.GetUnitTy(), initFn, FuncCallContext(), nested))
+                nested.AppendExpression(b.CreateExit(None, nested))
+            } else if (refEq(fn, first) || refEq(fn, last) || refEq(fn, initFn)) {
+                let callee = if (refEq(fn, initFn)) { leaf } else { initFn }
+                block.AppendExpression(b.CreateApply(c.GetUnitTy(), callee, FuncCallContext(), block))
+            }
+            block.AppendExpression(b.CreateExit(None, block))
+        }
+
+        let rle = RedundantLoadElimination()
+        let workers = rle.GetParallelFunctions(pkg.GetGlobalFuncsWithBody())
+        @Expect(workers.toArray() == [workerA, workerB], true)
+        let count = rle.RunOnPackage(pkg, threadNum: threads)
+        @Expect(count, loads.size)
+        for (load in loads) {
+            @Expect(load.GetParentBlock().isNone(), true)
+            @Expect(load.GetNumOfOperands(), 0)
+        }
+        let users = ArrayList<String>()
+        for (user in global.GetUsers()) {
+            let owner = user.GetTopLevelFunc().getOrThrow().GetIdentifier()
+            users.add(owner + "/" + user.GetResult().getOrThrow().GetIdentifier())
+        }
+        @Expect(users.size, loads.size)
+        var ir: Array<UInt8> = []
+        try (buf = CHIRSerializer.Serialize(pkg)) {
+            ir = Array<UInt8>(buf.size, { i => unsafe { buf.GetBufferPointer().read(i) } })
+        }
+        return (count, ir, users.toArray())
+    }
+
+    @TestCase
     public func StateCopiesKeepLocalMembershipAndExternalValues(): Unit {
         let c = CHIRContext()
         let builder = CHIRBuilder(c)
