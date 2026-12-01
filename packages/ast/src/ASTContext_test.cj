@@ -188,6 +188,26 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
+    public func packageAssignmentPromotesFactsBeforeVisiting(): Unit {
+        let pkg = Package("source")
+        let file = File()
+        let node = VarDecl()
+        file.decls.add(node)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.funcArgReachable[node] = false
+
+        ctx.AssignPackageNodeIds(pkg, visit: { current: Node =>
+            if (current.objectId == node.objectId) {
+                @Expect(ctx.funcArgReachable.get(node), Some(false))
+                ctx.funcArgReachable[node] = true
+            }
+        })
+
+        @Expect(ctx.funcArgReachable.get(node), Some(true))
+    }
+
+    @TestCase
     public func bodyOverlaysKeepFarApartEditsSparse(): Unit {
         let parent = ASTContext(Package())
         let first = Node()

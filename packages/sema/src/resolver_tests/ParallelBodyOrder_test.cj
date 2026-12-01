@@ -89,6 +89,24 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func sourceDeclIdsAreValidAcrossWorkerCounts(): Unit {
+        let source = """
+            package bodydeclids
+            public let value: Int64 = 1
+            public func first(): Int64 { value }
+            public func second(): Int64 { first() }
+            """
+        for (jobs in [1u64, 8u64]) {
+            let result = CompileResolverSource(source, jobs: jobs, stage: CompileStage.SEMA)
+            @Assert(result.ok)
+            let pkg = RequireFirstPackage(result)
+            let ctx = result.instance.GetASTContextByPackage(pkg).getOrThrow()
+            let decl = (FindResolverDecl(result, "value") as VarDecl).getOrThrow()
+            @Expect(ctx.GetDeclId(decl).raw != DeclId.INVALID.raw)
+        }
+    }
+
+    @TestCase
     public func concurrentCandidateFilteringDoesNotWriteCalleeParams(): Unit {
         let source = """
             package bodyparamfreeze

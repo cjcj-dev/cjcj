@@ -145,6 +145,7 @@ extend TypeChecker {
             impl.ci.getOrThrow().sourcePackages.size > 1 || localModeEnabled || pkg.TestAttr(Attribute.IMPORTED) ||
             !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
             impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
+            if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }
             for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
             if (trace) { TracePackageBodies(pkg, 0, 0, 0) }
             return

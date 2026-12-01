@@ -793,23 +793,28 @@ public class ASTContext {
     }
 
     // Run at the package declaration barrier, before any body workers start.
-    // Reuse the syntax walk for callers with other coordinator preparation.
-    public func AssignPackageNodeIds(pkg: Package, visit!: (Node) -> Unit = { _ => () }): Unit {
+    // Callers can inspect and update facts after the IDs and fact tables are ready.
+    public func AssignPackageNodeIds(pkg: Package, visit!: Option<(Node) -> Unit> = None): Unit {
         if (isBodyFork || pkg.objectId != curPackage.getOrThrow().objectId) {
             throw IllegalStateException("Only the package coordinator can assign node IDs")
         }
-        let seeding = !nodeIds.seeded
-        let _ = Walker(pkg, visitPre: { node: Node =>
-            if (seeding && !node.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, node)) { AssignNodeId(node) }
-            visit(node)
-            VisitAction.WALK_CHILDREN
-        }).Walk()
-        if (!seeding) { return }
-        targetTypeMap.PromoteLocalFacts()
-        bodyLastTargetTypes.PromoteLocalFacts()
-        nodeTypeCheckCache.PromoteLocalFacts()
-        bodyFuncArgReachable.PromoteLocalFacts()
-        nodeIds.seeded = true
+        if (!nodeIds.seeded) {
+            let _ = Walker(pkg, visitPre: { node: Node =>
+                if (!node.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, node)) { AssignNodeId(node) }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+            targetTypeMap.PromoteLocalFacts()
+            bodyLastTargetTypes.PromoteLocalFacts()
+            nodeTypeCheckCache.PromoteLocalFacts()
+            bodyFuncArgReachable.PromoteLocalFacts()
+            nodeIds.seeded = true
+        }
+        if (let Some(callback) <- visit) {
+            let _ = Walker(pkg, visitPre: { node: Node =>
+                callback(node)
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
     }
 
     private func IsForeignSyntax(pkg: Package, node: Node): Bool {
