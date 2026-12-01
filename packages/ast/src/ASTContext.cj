@@ -194,6 +194,7 @@ public class Names <: Hashable & Equatable<Names> {
     }
 }
 
+// Diagnostic blame remains a sparse relation between types and source nodes.
 public type GCBlames = HashMap<Ptr<Ty>, HashMap<Ptr<Ty>, HashSet<Node>>>
 
 public class Candidate {
@@ -227,6 +228,258 @@ private class OuterVarWithPatternDecl {
     }
 }
 
+// Each fact table owns its page directory. The directory starts at its first
+// populated page so a body can write a few high package IDs without allocating
+// storage for the preceding bodies.
+private class NodeFactPages<P> {
+    private var firstPage: Int64 = 0
+    private var pages = Array<Option<P>>()
+
+    prop capacity: Int64 { get() { pages.size * 64 } }
+
+    func Get(page: Int64): Option<P> {
+        let offset = page - firstPage
+        if (offset < 0 || offset >= pages.size) { return None }
+        return pages[offset]
+    }
+
+    func Create(page: Int64, make: () -> P): P {
+        if (let Some(values) <- Get(page)) { return values }
+        if (pages.isEmpty()) {
+            firstPage = page
+            pages = Array<Option<P>>(1, repeat: None)
+        } else if (page < firstPage || page - firstPage >= pages.size) {
+            let pageLimit = (Int64(NodeId.INVALID.raw) + 63) / 64
+            let startNeeded = min(page, firstPage)
+            let end = max(page + 1, firstPage + pages.size)
+            let size = min(pageLimit, max(end - startNeeded, pages.size * 2))
+            // Reserve the growth in the direction of the write.
+            let start = if (page < firstPage) { max(0, end - size) } else { firstPage }
+            let grown = Array<Option<P>>(min(size, pageLimit - start), repeat: None)
+            pages.copyTo(grown, 0, firstPage - start, pages.size)
+            firstPage = start
+            pages = grown
+        }
+        let values = make()
+        pages[page - firstPage] = Some(values)
+        return values
+    }
+
+    func ForEach(visit: (Int64, P) -> Unit): Unit {
+        for (offset in 0..pages.size) {
+            if (let Some(values) <- pages[offset]) {
+                visit((firstPage + offset) * 64, values)
+            }
+        }
+    }
+
+    func Clear(): Unit {
+        pages = Array<Option<P>>()
+        firstPage = 0
+    }
+}
+
+public class NodeFactMap<T> {
+    private let owner: ASTNodeIdOwner
+    private let local = NodeFactPages<Array<Option<T>>>()
+    private var foreignFacts: Option<HashMap<UInt64, T>> = None
+
+    init(owner: ASTNodeIdOwner) {
+        this.owner = owner
+    }
+
+    public prop capacity: Int64 { get() { local.capacity } }
+
+    public func get(node: Node): Option<T> {
+        let identity = node.GetASTIdentity()
+        if (owner.Owns(identity)) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            if (let Some(page) <- local.Get(index / 64)) { return page[index % 64] }
+        } else if (let Some(values) <- foreignFacts) {
+            return values.get(identity)
+        }
+        return None
+    }
+
+    public func contains(node: Node): Bool {
+        return get(node).isSome()
+    }
+
+    public operator func [](node: Node): T {
+        return match (get(node)) {
+            case Some(value) => value
+            case None => throw NoneValueException("Value does not exist.")
+        }
+    }
+
+    public operator func [](node: Node, value!: T): Unit {
+        SetIdentity(node.RegisterASTIdentity(owner), value)
+    }
+
+    public func remove(node: Node): Option<T> {
+        let identity = node.GetASTIdentity()
+        if (owner.Owns(identity)) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            if (let Some(page) <- local.Get(index / 64)) {
+                let old = page[index % 64]
+                page[index % 64] = None
+                return old
+            }
+        } else if (let Some(values) <- foreignFacts) {
+            return values.remove(identity)
+        }
+        return None
+    }
+
+    public func clear(): Unit {
+        local.Clear()
+        foreignFacts = None
+    }
+
+    private func SetLocal(index: Int64, value: T): Unit {
+        let page = local.Create(index / 64, { => Array<Option<T>>(64, repeat: None) })
+        page[index % 64] = Some(value)
+    }
+
+    private func SetIdentity(identity: UInt64, value: T): Unit {
+        if (owner.Owns(identity)) {
+            SetLocal(ASTNodeIdOwner.LocalIndex(identity), value)
+            return
+        }
+        if (let Some(values) <- foreignFacts) {
+            values[identity] = value
+        } else {
+            let values = HashMap<UInt64, T>()
+            values[identity] = value
+            foreignFacts = Some(values)
+        }
+    }
+
+    func CopyTo(target: NodeFactMap<T>, copy: (T) -> T): Unit {
+        let sameOwner = owner.id == target.owner.id
+        local.ForEach({ start, page =>
+            for (slot in 0..page.size) {
+                if (let Some(value) <- page[slot]) {
+                    if (sameOwner) {
+                        target.SetLocal(start + slot, copy(value))
+                    } else {
+                        target.SetIdentity(owner.Identity(start + slot), copy(value))
+                    }
+                }
+            }
+        })
+        if (let Some(values) <- foreignFacts) {
+            for ((key, value) in values) {
+                target.SetIdentity(key, copy(value))
+            }
+        }
+    }
+}
+
+public class NodeReachabilityMap {
+    private let owner: ASTNodeIdOwner
+    private let local = NodeFactPages<Array<UInt64>>()
+    private var foreignFacts: Option<HashMap<UInt64, Bool>> = None
+
+    init(owner: ASTNodeIdOwner) {
+        this.owner = owner
+    }
+
+    public func get(node: Node): Option<Bool> {
+        let identity = node.GetASTIdentity()
+        if (owner.Owns(identity)) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            if (let Some(words) <- local.Get(index / 64)) {
+                let bit = 1u64 << (index % 64)
+                if ((words[0] & bit) != 0) { return Some((words[1] & bit) != 0) }
+            }
+        } else if (let Some(values) <- foreignFacts) {
+            return values.get(identity)
+        }
+        return None
+    }
+
+    public func contains(node: Node): Bool {
+        return get(node).isSome()
+    }
+
+    public operator func [](node: Node): Bool {
+        return match (get(node)) {
+            case Some(value) => value
+            case None => throw NoneValueException("Value does not exist.")
+        }
+    }
+
+    public operator func [](node: Node, value!: Bool): Unit {
+        SetIdentity(node.RegisterASTIdentity(owner), value)
+    }
+
+    public func remove(node: Node): Option<Bool> {
+        let identity = node.GetASTIdentity()
+        if (owner.Owns(identity)) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            if (let Some(words) <- local.Get(index / 64)) {
+                let bit = 1u64 << (index % 64)
+                if ((words[0] & bit) != 0) {
+                    words[0] &= UInt64.Max ^ bit
+                    return Some((words[1] & bit) != 0)
+                }
+            }
+        } else if (let Some(values) <- foreignFacts) {
+            return values.remove(identity)
+        }
+        return None
+    }
+
+    public func clear(): Unit {
+        local.Clear()
+        foreignFacts = None
+    }
+
+    private func SetIdentity(identity: UInt64, value: Bool): Unit {
+        if (owner.Owns(identity)) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            let bit = 1u64 << (index % 64)
+            let words = local.Create(index / 64, { => Array<UInt64>(2, repeat: 0u64) })
+            words[0] |= bit
+            words[1] = if (value) { words[1] | bit } else { words[1] & (UInt64.Max ^ bit) }
+            return
+        }
+        if (let Some(values) <- foreignFacts) {
+            values[identity] = value
+        } else {
+            let values = HashMap<UInt64, Bool>()
+            values[identity] = value
+            foreignFacts = Some(values)
+        }
+    }
+
+    func CopyTo(target: NodeReachabilityMap): Unit {
+        let sameOwner = owner.id == target.owner.id
+        local.ForEach({ start, words =>
+            if (words[0] != 0) {
+                if (sameOwner) {
+                    let dest = target.local.Create(start / 64, { => Array<UInt64>(2, repeat: 0u64) })
+                    dest[1] = (dest[1] & (UInt64.Max ^ words[0])) | (words[1] & words[0])
+                    dest[0] |= words[0]
+                } else {
+                    for (slot in 0..64) {
+                        let bit = 1u64 << slot
+                        if ((words[0] & bit) != 0) {
+                            target.SetIdentity(owner.Identity(start + slot), (words[1] & bit) != 0)
+                        }
+                    }
+                }
+            }
+        })
+        if (let Some(values) <- foreignFacts) {
+            for ((key, value) in values) {
+                target.SetIdentity(key, value)
+            }
+        }
+    }
+}
+
 public class ASTContext {
     public var curPackage: Option<Package> = None
     public var fullPackageName: String = ""
@@ -236,44 +489,48 @@ public class ASTContext {
     public var currentMaxDepth: UInt32 = 0u32
     public var currentScopeName: String = TOPLEVEL_SCOPE_NAME
     public let currentCheckingNodes: ArrayList<Node> = ArrayList<Node>()
-    public let targetTypeMap: HashMap<Node, Ty> = HashMap<Node, Ty>()
-    private var bodyLastTargetTypes = HashMap<Node, Ty>()
-    public prop lastTargetTypeMap: HashMap<Node, Ty> { get() { bodyLastTargetTypes } }
-    private var nodeTypeCheckCache = HashMap<Node, TypeCheckCache>()
-    public prop typeCheckCache: HashMap<Node, TypeCheckCache> {
-        get() { return nodeTypeCheckCache }
-    }
+    private let nodeIds: ASTNodeIdOwner
+    public let targetTypeMap: NodeFactMap<Ty>
+    private var bodyLastTargetTypes: NodeFactMap<Ty>
+    public prop lastTargetTypeMap: NodeFactMap<Ty> { get() { bodyLastTargetTypes } }
+    private var nodeTypeCheckCache: NodeFactMap<TypeCheckCache>
+    public prop typeCheckCache: NodeFactMap<TypeCheckCache> { get() { nodeTypeCheckCache } }
     public let gcBlames: GCBlames
-    private var bodyFuncArgReachable = HashMap<Node, Bool>()
-    public prop funcArgReachable: HashMap<Node, Bool> { get() { bodyFuncArgReachable } }
+    private var bodyFuncArgReachable: NodeReachabilityMap
+    public prop funcArgReachable: NodeReachabilityMap { get() { bodyFuncArgReachable } }
     public var searcher: Searcher = Searcher()
     public let packageDecls: ArrayList<PackageDecl>
     public let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
     public let resolvedPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>>
     public let resolvedImplicitPackageMemberDeclsMap: HashMap<String, HashMap<String, Decl>>
-    public let resolvedImportPackageNameMap: HashMap<Node, (String, Bool)>
+    public let resolvedImportPackageNameMap: NodeFactMap<(String, Bool)>
     public let resolvedPackageDeclMap: HashMap<String, PackageDecl>
     public let resolvedCjoPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>>
     public let resolvedUsedMacroDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
     public let mem2Decls: HashMap<MemSig, ArrayList<Decl>>
-    public let subtypeDeclsMap: HashMap<Node, ArrayList<Decl>>
+    public let subtypeDeclsMap: NodeFactMap<ArrayList<Decl>>
     public let declMap: HashMap<Names, ArrayList<Decl>>
     public let enumConstructors: HashMap<String, HashMap<UInt64, ArrayList<Decl>>>
     private let varDeclToVarWithPatternDeclMap: ArrayList<OuterVarWithPatternDecl>
 
     public init(pkg: Package) {
+        nodeIds = ASTNodeIdOwner()
+        targetTypeMap = NodeFactMap<Ty>(nodeIds)
+        bodyLastTargetTypes = NodeFactMap<Ty>(nodeIds)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(nodeIds)
+        bodyFuncArgReachable = NodeReachabilityMap(nodeIds)
         symbolTable = ArrayList<Symbol>()
         packageDecls = ArrayList<PackageDecl>()
         gcBlames = GCBlames()
         resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
         resolvedPackageMemberDeclsMap = HashMap<String, HashMap<String, ArrayList<Decl>>>()
         resolvedImplicitPackageMemberDeclsMap = HashMap<String, HashMap<String, Decl>>()
-        resolvedImportPackageNameMap = HashMap<Node, (String, Bool)>()
+        resolvedImportPackageNameMap = NodeFactMap<(String, Bool)>(nodeIds)
         resolvedPackageDeclMap = HashMap<String, PackageDecl>()
         resolvedCjoPackageMemberDeclsMap = HashMap<String, HashMap<String, ArrayList<Decl>>>()
         resolvedUsedMacroDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
         mem2Decls = HashMap<MemSig, ArrayList<Decl>>()
-        subtypeDeclsMap = HashMap<Node, ArrayList<Decl>>()
+        subtypeDeclsMap = NodeFactMap<ArrayList<Decl>>(nodeIds)
         declMap = HashMap<Names, ArrayList<Decl>>()
         enumConstructors = HashMap<String, HashMap<UInt64, ArrayList<Decl>>>()
         varDeclToVarWithPatternDeclMap = ArrayList<OuterVarWithPatternDecl>()
@@ -286,18 +543,23 @@ public class ASTContext {
     // own the body/dependency component before mutating its nodes or symbols.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
     private init(parent: ASTContext, overlay!: Bool = false) {
+        nodeIds = parent.nodeIds
+        targetTypeMap = NodeFactMap<Ty>(nodeIds)
+        bodyLastTargetTypes = NodeFactMap<Ty>(nodeIds)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(nodeIds)
+        bodyFuncArgReachable = NodeReachabilityMap(nodeIds)
         symbolTable = if (overlay) { parent.symbolTable } else { ArrayList<Symbol>() }
         packageDecls = if (overlay) { parent.packageDecls } else { ArrayList<PackageDecl>() }
         gcBlames = if (overlay) { parent.gcBlames } else { GCBlames() }
         resolvedImportedDeclsMap = if (overlay) { parent.resolvedImportedDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
         resolvedPackageMemberDeclsMap = if (overlay) { parent.resolvedPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
         resolvedImplicitPackageMemberDeclsMap = if (overlay) { parent.resolvedImplicitPackageMemberDeclsMap } else { HashMap<String, HashMap<String, Decl>>() }
-        resolvedImportPackageNameMap = if (overlay) { parent.resolvedImportPackageNameMap } else { HashMap<Node, (String, Bool)>() }
+        resolvedImportPackageNameMap = if (overlay) { parent.resolvedImportPackageNameMap } else { NodeFactMap<(String, Bool)>(nodeIds) }
         resolvedPackageDeclMap = if (overlay) { parent.resolvedPackageDeclMap } else { HashMap<String, PackageDecl>() }
         resolvedCjoPackageMemberDeclsMap = if (overlay) { parent.resolvedCjoPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
         resolvedUsedMacroDeclsMap = if (overlay) { parent.resolvedUsedMacroDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
         mem2Decls = if (overlay) { parent.mem2Decls } else { HashMap<MemSig, ArrayList<Decl>>() }
-        subtypeDeclsMap = if (overlay) { parent.subtypeDeclsMap } else { HashMap<Node, ArrayList<Decl>>() }
+        subtypeDeclsMap = if (overlay) { parent.subtypeDeclsMap } else { NodeFactMap<ArrayList<Decl>>(nodeIds) }
         declMap = if (overlay) { parent.declMap } else { HashMap<Names, ArrayList<Decl>>() }
         enumConstructors = if (overlay) { parent.enumConstructors } else { HashMap<String, HashMap<UInt64, ArrayList<Decl>>>() }
         varDeclToVarWithPatternDeclMap = if (overlay) { parent.varDeclToVarWithPatternDeclMap } else { ArrayList<OuterVarWithPatternDecl>() }
@@ -314,10 +576,10 @@ public class ASTContext {
         invertedIndex = parent.invertedIndex.Clone()
         for (symbol in parent.symbolTable) { symbolTable.add(symbol) }
         for (decl in parent.packageDecls) { packageDecls.add(decl) }
-        for ((key, value) in parent.targetTypeMap) { targetTypeMap[key] = value }
-        for ((key, value) in parent.lastTargetTypeMap) { lastTargetTypeMap[key] = value }
-        for ((key, value) in parent.funcArgReachable) { funcArgReachable[key] = value }
-        for ((key, value) in parent.resolvedImportPackageNameMap) { resolvedImportPackageNameMap[key] = value }
+        parent.targetTypeMap.CopyTo(targetTypeMap, { ty => ty })
+        parent.lastTargetTypeMap.CopyTo(lastTargetTypeMap, { ty => ty })
+        parent.funcArgReachable.CopyTo(funcArgReachable)
+        parent.resolvedImportPackageNameMap.CopyTo(resolvedImportPackageNameMap, { value => value })
         for ((key, value) in parent.resolvedPackageDeclMap) { resolvedPackageDeclMap[key] = value }
         for ((key, values) in parent.resolvedImportedDeclsMap) {
             let copied = HashMap<String, ArrayList<Decl>>()
@@ -374,11 +636,11 @@ public class ASTContext {
             for (decl in decls) { copied.add(decl) }
             mem2Decls[key] = copied
         }
-        for ((key, decls) in parent.subtypeDeclsMap) {
+        parent.subtypeDeclsMap.CopyTo(subtypeDeclsMap, { decls =>
             let copied = ArrayList<Decl>()
             for (decl in decls) { copied.add(decl) }
-            subtypeDeclsMap[key] = copied
-        }
+            copied
+        })
         for ((key, decls) in parent.declMap) {
             let copied = ArrayList<Decl>()
             for (decl in decls) { copied.add(decl) }
@@ -430,8 +692,8 @@ public class ASTContext {
         bodyDeletedSymbols = ArrayList<Symbol>()
         localDeclEdits = ArrayList<(Bool, Names, Decl)>()
         ReleaseTypeCheckCache()
-        bodyFuncArgReachable = HashMap<Node, Bool>()
-        bodyLastTargetTypes = HashMap<Node, Ty>()
+        bodyFuncArgReachable = NodeReachabilityMap(nodeIds)
+        bodyLastTargetTypes = NodeFactMap<Ty>(nodeIds)
         targetTypeMap.clear()
         if (!localDeletedSymbols.isEmpty()) { searcher.InvalidateCache() }
         localDeletedSymbols.clear()
@@ -442,9 +704,9 @@ public class ASTContext {
             for ((add, name, decl) in declEdits) {
                 if (add) { parent.AddDeclName(name, decl) } else { parent.RemoveDeclByName(name, decl) }
             }
-            for ((node, cache) in caches) { parent.typeCheckCache[node] = cache }
-            for ((node, value) in reachable) { parent.funcArgReachable[node] = value }
-            for ((node, ty) in lastTargets) { parent.lastTargetTypeMap[node] = ty }
+            caches.CopyTo(parent.typeCheckCache, { cache => cache })
+            reachable.CopyTo(parent.funcArgReachable)
+            lastTargets.CopyTo(parent.lastTargetTypeMap, { ty => ty })
         }
     }
 
@@ -547,9 +809,19 @@ public class ASTContext {
         }
     }
 
-    // Replacing the map drops the Sema buckets and entries. clear() retains both.
+    public func GetNodeId(node: Node): NodeId {
+        let identity = node.GetASTIdentity()
+        if (nodeIds.Owns(identity)) { return NodeId(UInt32(ASTNodeIdOwner.LocalIndex(identity))) }
+        return NodeId.INVALID
+    }
+
+    public func GetDeclId(decl: Decl): DeclId {
+        return DeclId(GetNodeId(decl).raw)
+    }
+
+    // Retire all cache pages and foreign rows together.
     public func ReleaseTypeCheckCache(): Unit {
-        nodeTypeCheckCache = HashMap<Node, TypeCheckCache>(0)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(nodeIds)
     }
 
     public func ClearTypeCheckCache(root: Node): Unit {

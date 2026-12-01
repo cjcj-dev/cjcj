@@ -100,6 +100,7 @@ public open class Node <: Hashable & Equatable<Node> {
     public var mangleAdapterId: Int64 = -1
     public var isInMacroCall: Bool = false
     public let objectId: Int64
+    private var astIdentity: UInt64 = 0
     public let astKind: ASTKind
     public let astKindIndex: UInt8
     private var attributes: ASTAttributeBits = ASTAttributeBits()
@@ -117,6 +118,21 @@ public open class Node <: Hashable & Equatable<Node> {
         objectId = AstObjectIdAllocator.Next()
         astKind = kind
         astKindIndex = UInt8(ASTKindIndex(kind))
+    }
+
+    func GetASTIdentity(): UInt64 {
+        synchronized (ASTNodeIdentityLocks.ForNode(objectId)) {
+            return astIdentity
+        }
+    }
+
+    func RegisterASTIdentity(owner: ASTNodeIdOwner): UInt64 {
+        synchronized (ASTNodeIdentityLocks.ForNode(objectId)) {
+            if (astIdentity == 0) {
+                astIdentity = owner.Register()
+            }
+            return astIdentity
+        }
     }
 
     // Attachment uses the mutable property. Readers and cloners inspect the

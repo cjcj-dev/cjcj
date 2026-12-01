@@ -1,5 +1,7 @@
 package cjcj::ast
 
+import std.collection.ArrayList
+import std.sync.Barrier
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -23,5 +25,202 @@ public class TypeCheckCacheRetirementTest {
         @Expect(context.typeCheckCache.contains(key), false)
         context.typeCheckCache[key] = TypeCheckCache()
         @Expect(context.typeCheckCache.contains(key), true)
+    }
+
+    @TestCase
+    public func clearsIndividualCacheEntriesAndLeavesOtherFacts(): Unit {
+        let context = ASTContext(Package())
+        let node = Node()
+        let other = Node()
+        context.typeCheckCache[node] = TypeCheckCache()
+        context.typeCheckCache[other] = TypeCheckCache()
+        context.targetTypeMap[node] = Ty.GetInitialTy()
+        context.ClearTypeCheckCache(node)
+        @Expect(context.typeCheckCache.contains(node), false)
+        @Expect(context.typeCheckCache.contains(other), true)
+        @Expect(context.HasTargetTy(node), true)
+        context.RemoveTypeCheckCache(other)
+        @Expect(context.typeCheckCache.contains(other), false)
+        context.typeCheckCache[other] = TypeCheckCache()
+        @Expect(context.typeCheckCache.contains(other), true)
+    }
+}
+
+@Test
+public class ASTContextNodeFactsTest {
+    @TestCase
+    public func reachabilityDistinguishesAbsentFalseAndTrueAcrossWords(): Unit {
+        let context = ASTContext(Package())
+        let first = Node()
+        let facts = context.funcArgReachable
+        @Expect(context.GetNodeId(first).raw, NodeId.INVALID.raw)
+        @Expect(facts.get(first).isNone(), true)
+        facts[first] = false
+        @Expect(context.GetNodeId(first).raw, 0u32)
+        @Expect(facts.get(first).getOrThrow(), false)
+        @Expect(facts.contains(first), true)
+
+        for (_ in 1..63) {
+            context.targetTypeMap[Node()] = Ty.GetInitialTy()
+        }
+        let lastInWord = Node()
+        let nextWord = Node()
+        facts[lastInWord] = false
+        facts[nextWord] = true
+        @Expect(context.GetNodeId(lastInWord).raw, 63u32)
+        @Expect(context.GetNodeId(nextWord).raw, 64u32)
+        facts[first] = true
+        @Expect(facts[first], true)
+        facts[first] = false
+        @Expect(facts.remove(first).getOrThrow(), false)
+        @Expect(facts.get(first).isNone(), true)
+        @Expect(facts[lastInWord], false)
+        @Expect(facts[nextWord], true)
+        facts.clear()
+        @Expect(facts.contains(nextWord), false)
+        facts[nextWord] = false
+        @Expect(facts[nextWord], false)
+    }
+
+    @TestCase
+    public func descendingWritesGrowPageDirectoryGeometrically(): Unit {
+        let context = ASTContext(Package())
+        let keys = Array<Node>(12, { _ =>
+            let first = Node()
+            context.funcArgReachable[first] = true
+            for (_ in 1..64) {
+                context.funcArgReachable[Node()] = true
+            }
+            first
+        })
+        let cache = context.typeCheckCache
+        for (offset in 1..=keys.size) {
+            cache[keys[keys.size - offset]] = TypeCheckCache()
+        }
+        @Expect(cache.capacity <= 16 * 64, true)
+        for (key in keys) {
+            @Expect(cache.contains(key), true)
+        }
+    }
+
+    @TestCase
+    public func identicalLocalIdsStayIsolatedAcrossOwners(): Unit {
+        let left = ASTContext(Package())
+        let right = ASTContext(Package())
+        let local = VarDecl()
+        let foreignNode = VarDecl()
+        let localCache = TypeCheckCache()
+        let foreignCache = TypeCheckCache()
+        left.typeCheckCache[local] = localCache
+        right.typeCheckCache[foreignNode] = foreignCache
+        @Assert(left.GetDeclId(local).raw, 0u32)
+        @Assert(right.GetDeclId(foreignNode).raw, 0u32)
+        @Expect(left.GetDeclId(foreignNode).raw, DeclId.INVALID.raw)
+        @Expect(left.typeCheckCache.contains(foreignNode), false)
+        left.typeCheckCache[foreignNode] = foreignCache
+        @Expect(refEq(left.typeCheckCache[foreignNode], foreignCache), true)
+        @Expect(refEq(left.typeCheckCache[local], localCache), true)
+        left.RemoveTypeCheckCache(foreignNode)
+        @Expect(left.typeCheckCache.contains(foreignNode), false)
+        @Expect(right.typeCheckCache.contains(foreignNode), true)
+
+        left.funcArgReachable[local] = false
+        @Assert(left.funcArgReachable.contains(foreignNode), false)
+        left.funcArgReachable[foreignNode] = true
+        @Expect(left.funcArgReachable[local], false)
+        @Expect(left.funcArgReachable[foreignNode], true)
+        @Expect(right.funcArgReachable.contains(foreignNode), false)
+
+        let body = left.ForkForBodyOverlay()
+        body.typeCheckCache[local] = localCache
+        body.funcArgReachable[local] = true
+        body.TakeBodyEdits()(right)
+        @Expect(refEq(right.typeCheckCache[foreignNode], foreignCache), true)
+        @Expect(refEq(right.typeCheckCache[local], localCache), true)
+        @Expect(right.funcArgReachable[local], true)
+        @Expect(right.funcArgReachable.contains(foreignNode), false)
+        right.ReleaseTypeCheckCache()
+        @Expect(right.typeCheckCache.contains(local), false)
+        @Expect(right.typeCheckCache.contains(foreignNode), false)
+    }
+
+    @TestCase
+    public func bodyWorkersWritePrivateWordsAndReplayInOrder(): Unit {
+        let parent = ASTContext(Package())
+        let left = parent.ForkForBodyOverlay()
+        let right = parent.ForkForBodyOverlay()
+        let leftNode = Node()
+        let rightNode = Node()
+        let shared = Node()
+        let ty = Ty.GetInitialTy()
+        let start = Barrier(2)
+
+        let leftTask = spawn {
+            start.wait()
+            left.funcArgReachable[shared] = true
+            left.funcArgReachable[leftNode] = false
+            left.typeCheckCache[leftNode] = TypeCheckCache()
+            left.lastTargetTypeMap[leftNode] = ty
+            left.targetTypeMap[leftNode] = ty
+        }
+        let rightTask = spawn {
+            start.wait()
+            right.funcArgReachable[shared] = false
+            right.funcArgReachable[rightNode] = true
+            right.typeCheckCache[rightNode] = TypeCheckCache()
+        }
+        leftTask.get()
+        rightTask.get()
+
+        @Assert(parent.GetNodeId(shared).raw < 64u32)
+        @Assert(parent.GetNodeId(leftNode).raw < 64u32)
+        @Assert(parent.GetNodeId(rightNode).raw < 64u32)
+        @Expect(left.funcArgReachable[shared], true)
+        @Expect(right.funcArgReachable[shared], false)
+        @Expect(left.funcArgReachable.contains(rightNode), false)
+        @Expect(right.funcArgReachable.contains(leftNode), false)
+        @Expect(parent.funcArgReachable.contains(shared), false)
+        @Expect(parent.typeCheckCache.contains(leftNode), false)
+
+        let publishLeft = left.TakeBodyEdits()
+        let publishRight = right.TakeBodyEdits()
+        @Expect(left.funcArgReachable.contains(shared), false)
+        @Expect(left.typeCheckCache.contains(leftNode), false)
+        @Expect(left.lastTargetTypeMap.contains(leftNode), false)
+        @Expect(left.targetTypeMap.contains(leftNode), false)
+        left.funcArgReachable[leftNode] = true
+        publishLeft(parent)
+        @Expect(parent.funcArgReachable[shared], true)
+        publishRight(parent)
+        @Expect(parent.funcArgReachable[shared], false)
+        @Expect(parent.funcArgReachable[leftNode], false)
+        @Expect(parent.funcArgReachable[rightNode], true)
+        @Expect(parent.typeCheckCache.contains(leftNode), true)
+        @Expect(parent.typeCheckCache.contains(rightNode), true)
+        @Expect(parent.lastTargetTypeMap.contains(leftNode), true)
+        @Expect(parent.targetTypeMap.contains(leftNode), false)
+    }
+
+    @TestCase
+    public func fullForkCopiesFactsAndSubtypeLists(): Unit {
+        let parent = ASTContext(Package())
+        let decl = VarDecl()
+        parent.resolvedImportPackageNameMap[decl] = ("example", false)
+        let subtypes = ArrayList<Decl>()
+        subtypes.add(VarDecl())
+        parent.subtypeDeclsMap[decl] = subtypes
+        parent.funcArgReachable[decl] = false
+        parent.targetTypeMap[decl] = Ty.GetInitialTy()
+        let fork = parent.ForkForBody()
+        @Expect(fork.resolvedImportPackageNameMap[decl][0], "example")
+        @Expect(fork.resolvedImportPackageNameMap[decl][1], false)
+        @Expect(fork.funcArgReachable[decl], false)
+        @Expect(fork.targetTypeMap.contains(decl), true)
+        fork.subtypeDeclsMap[decl].add(VarDecl())
+        @Expect(fork.subtypeDeclsMap[decl].size, 2)
+        @Expect(parent.subtypeDeclsMap[decl].size, 1)
+        fork.resolvedImportPackageNameMap.clear()
+        @Expect(fork.resolvedImportPackageNameMap.contains(decl), false)
+        @Expect(parent.resolvedImportPackageNameMap.contains(decl), true)
     }
 }
