@@ -235,11 +235,11 @@ extend ParserImpl {
         var expectedMsg = expectedName
         var otherHintMsg = afterName
         var otherHintRange = range
-        if (lookahead.kind == TokenKind.WILDCARD) {
-            let ahead = lexer.LookAheadSkipNL(1)
+        if (lookView.kind == TokenKind.WILDCARD) {
+            let ahead = lexer.LookAheadViewsSkipNL(1)
             if (!ahead.isEmpty()) {
-                if (lookahead.Begin().line == ahead[0].Begin().line &&
-                    lookahead.Begin().column + 1 == ahead[0].Begin().column) {
+                if (lookView.Begin().line == ahead[0].Begin().line &&
+                    lookView.Begin().column + 1 == ahead[0].Begin().column) {
                     expectedMsg = "identifier"
                     otherHintMsg = "expected a Unicode XID_Continue after '_'"
                     otherHintRange = MakeRange(ahead[0].Begin(), ahead[0].Begin() + 1)
@@ -252,7 +252,7 @@ extend ParserImpl {
         builder.AddHint(otherHintRange, arguments: [otherHintMsg])
         if (IsKeyWord(lookahead) && callHelp) {
             let help = DiagHelp("you could escape keyword as " + expectedName + " using '`'")
-            help.AddSubstitution(MakeRange(lookahead.Begin(), lookahead.End()), "`" + lookahead.Value() + "`")
+            help.AddSubstitution(MakeRange(lookView.Begin(), lookView.End()), "`" + lookView.Value() + "`")
             builder.AddHelp(help)
         }
         builder.Emit()
@@ -331,23 +331,23 @@ extend ParserImpl {
                     DiagExpectedIdentifier(MakeRange(param.commaPos, param.commaPos + "(".size),
                         "a argument name", "after ',' in parameter list")
                 } else {
-                    DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()))
+                    DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
                 }
             }
         } else {
-            DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()))
+            DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
         }
     }
 
     public func DiagExpectedIdentifierRefType(_: Node): Unit {
         let toGenericLen: Int64 = 2
         if (chainedAST.size <= toGenericLen) {
-            DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()))
+            DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
             return
         }
         let parent = chainedAST[chainedAST.size - 2]
         if (parent.astKind != ASTKind.GENERIC_CONSTRAINT) {
-            DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()))
+            DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
             return
         }
         let genericConstraint = (parent as GenericConstraint).getOrThrow()
@@ -355,8 +355,8 @@ extend ParserImpl {
             DiagExpectedIdentifier(
                 MakeRange(genericConstraint.wherePos, genericConstraint.wherePos + "where".size),
                 "a generic type name", "after 'where' in generic constraint")
-        } else if (lastToken.kind == TokenKind.COMMA && !lastToken.Begin().IsZero()) {
-            DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.Begin() + ",".size),
+        } else if (lastView.kind == TokenKind.COMMA && !lastView.Begin().IsZero()) {
+            DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.Begin() + ",".size),
                 "a generic type name", "after ',' in generic constraint")
         } else {
             CJC_ABORT()
@@ -377,24 +377,24 @@ extend ParserImpl {
                     "after keyword 'package'")
             } else {
                 let dotPos = ps.prefixDotPoses[ps.prefixDotPoses.size - 1]
-                DiagExpectedIdentifier(MakeRange(dotPos, dotPos + lastToken.Value().size), "a package name",
-                    "after '" + lastToken.Value() + "' in qualified name")
+                DiagExpectedIdentifier(MakeRange(dotPos, dotPos + lastView.Value().size), "a package name",
+                    "after '" + lastView.Value() + "' in qualified name")
             }
         }
     }
 
     public func DiagExpectedIdentifierImportContent(node: Node): Unit {
         if (let Some(ic) <- (node as ImportContent)) {
-            if (lastToken.kind == TokenKind.IMPORT) {
-                DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()), "a package name",
+            if (lastView.kind == TokenKind.IMPORT) {
+                DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()), "a package name",
                     "after keyword 'import'")
             } else if (!ic.prefixDotPoses.isEmpty()) {
-                let expectedName = if (lastToken.Value() == ".") { "a '*' or identifier" } else { "an identifier" }
+                let expectedName = if (lastView.Value() == ".") { "a '*' or identifier" } else { "an identifier" }
                 let dotPos = ic.prefixDotPoses[ic.prefixDotPoses.size - 1]
-                DiagExpectedIdentifier(MakeRange(dotPos, dotPos + lastToken.Value().size), expectedName,
-                    "after '" + lastToken.Value() + "' in qualified name")
+                DiagExpectedIdentifier(MakeRange(dotPos, dotPos + lastView.Value().size), expectedName,
+                    "after '" + lastView.Value() + "' in qualified name")
             } else {
-                DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()))
+                DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()))
             }
         }
     }
@@ -442,7 +442,7 @@ extend ParserImpl {
                 DiagExpectedIdentifier(MakeRange(enumDecl.begin, enumDecl.begin + "enum".size), "a enum name",
                     "after keyword 'enum'")
             } else if (enumDecl.constructors.isEmpty()) {
-                if (lastToken.kind == TokenKind.ELLIPSIS) {
+                if (lastView.kind == TokenKind.ELLIPSIS) {
                     let db = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lastToken, "an enum name",
                         "at beginning of enum body", ConvertToken(lastToken))
                     db.AddMainHintArguments("an enum constructor name")
@@ -482,7 +482,7 @@ extend ParserImpl {
         else if (handlerName == "DiagExpectedIdentifierTypeAliasDecl") { DiagExpectedIdentifierTypeAliasDecl(node) }
         else if (handlerName == "DiagExpectedIdentifierMacroExpandDecl") { DiagExpectedIdentifierMacroExpandDecl(node) }
         else if (handlerName == "DiagExpectedIdentifierMacroExpandExpr") { DiagExpectedIdentifierMacroExpandExpr(node) }
-        else { DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End())) }
+        else { DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End())) }
         node.EnableAttr(Attribute.HAS_BROKEN)
     }
 
@@ -747,16 +747,16 @@ extend ParserImpl {
         let modStr = TokenKindLiteral(mod.modifier)
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_no_modifier,
             MakeRange(mod.begin, mod.end), str, modStr)
-        let tokens = lexer.LookAheadSkipNL(1)
-        let endPos = if (tokens.isEmpty()) { lookahead.End() } else { tokens[0].End() }
-        builder.AddHint(MakeRange(lookahead.Begin(), endPos), arguments: [str])
+        let tokens = lexer.LookAheadViewsSkipNL(1)
+        let endPos = if (tokens.isEmpty()) { lookView.End() } else { tokens[0].End() }
+        builder.AddHint(MakeRange(lookView.Begin(), endPos), arguments: [str])
         builder.Emit()
     }
 
     public func DiagUnexpectedWhenON(annos: ArrayList<Annotation>): Unit {
         for (anno in annos) {
             if (anno.kind == AnnotationKind.WHEN) {
-                DiagUnexpectedAnnoOn(anno, lookahead.Begin(), anno.identifier.Val(), lookahead.Value())
+                DiagUnexpectedAnnoOn(anno, lookView.Begin(), anno.identifier.Val(), lookView.Value())
                 return
             }
         }
@@ -808,7 +808,7 @@ extend ParserImpl {
     public func DiagExpectedTypeName(): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookahead, ConvertToken(lastToken),
             ConvertToken(lookahead))
-        builder.AddHint(MakeRange(lastToken.Begin(), lastToken.End()), arguments: [ConvertToken(lastToken)])
+        builder.AddHint(MakeRange(lastView.Begin(), lastView.End()), arguments: [ConvertToken(lastToken)])
         builder.Emit()
     }
 
@@ -821,8 +821,10 @@ extend ParserImpl {
         builder.Emit()
     }
 
-    public func IsNoneAssociative(tok: Token): Bool {
-        let prec = Precedence(tok.kind)
+    public func IsNoneAssociative(tok: Token): Bool { IsNoneAssociative(tok.kind) }
+
+    func IsNoneAssociative(kind: TokenKind): Bool {
+        let prec = Precedence(kind)
         return prec == Precedence(TokenKind.ASSIGN) || prec == Precedence(TokenKind.RANGEOP) ||
             prec == Precedence(TokenKind.EQUAL) || prec == Precedence(TokenKind.LT)
     }
@@ -854,10 +856,10 @@ extend ParserImpl {
     }
 
     public func DiagExpectedRightDelimiter(del: String, pos: Position): Unit {
-        let builder = if (lookahead.kind == TokenKind.NL) {
+        let builder = if (lookView.kind == TokenKind.NL) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken, del)
         } else {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken.End(), del)
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView.End(), del)
         }
         let expected = match (del) {
             case "{" => "}"
@@ -872,7 +874,7 @@ extend ParserImpl {
     }
 
     public func DiagInvalidIncreExpr(expr: Expr): Unit {
-        let name = if (lookahead.kind == TokenKind.INCR) { "increment" } else { "decrement" }
+        let name = if (lookView.kind == TokenKind.INCR) { "increment" } else { "decrement" }
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_incre_expr, lookahead, name)
         builder.AddHint(MakeRange(expr.begin, expr.end))
         builder.Emit()
@@ -929,7 +931,7 @@ extend ParserImpl {
     }
 
     public func DiagOrPattern(): Unit {
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_illegal_or_pattern, lookahead.Begin()).Emit()
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_illegal_or_pattern, lookView.Begin()).Emit()
     }
 
     public func DiagDeclarationInMacroPackage(decl: Decl): Unit {
@@ -981,7 +983,7 @@ extend ParserImpl {
     public func DiagParseExpectedParenthis(postType: Type): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_parentheses, lastToken)
         let help = DiagHelp("should be surrounded by '(' and ')'")
-        help.AddSubstitution(MakeRange(postType.begin, postType.end), "(" + lastToken.Value() + ")")
+        help.AddSubstitution(MakeRange(postType.begin, postType.end), "(" + lastView.Value() + ")")
         builder.AddHelp(help)
         builder.Emit()
     }
@@ -1163,7 +1165,7 @@ extend ParserImpl {
             builder.AddNote(note)
         }
         if (Seeing(TokenKind.IDENTIFIER)) {
-            let ident = lookahead.Value()
+            let ident = lookView.Value()
             for (keyword in keywords) {
                 if (LevenshteinDistance(ident, keyword) <= minLevDis) {
                     builder.AddHelp(DiagHelp("did you mean '" + keyword + "'?"))
@@ -1221,9 +1223,9 @@ extend ParserImpl {
             lookahead, s, ConvertToken(lookahead))
         builder.AddHint(MakeRange(pos, s))
         if (IsKeyWord(lookahead)) {
-            let helpMes = "escape the keyword `" + lookahead.Value() + "` to use it as an identifier"
+            let helpMes = "escape the keyword `" + lookView.Value() + "` to use it as an identifier"
             let help = DiagHelp(helpMes)
-            help.AddSubstitution(MakeRange(lookahead.Begin(), lookahead.End()), "`" + lookahead.Value() + "`")
+            help.AddSubstitution(MakeRange(lookView.Begin(), lookView.End()), "`" + lookView.Value() + "`")
             builder.AddHelp(help)
         }
         builder.Emit()
@@ -1238,8 +1240,8 @@ extend ParserImpl {
 
     public func DiagDuplicatedGetOrSet(node: Node, pd: PropDecl): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_get_or_set, lookahead,
-            lookahead.Value())
-        builder.AddMainHintArguments(lookahead.Value())
+            lookView.Value())
+        builder.AddMainHintArguments(lookView.Value())
         builder.AddHint(MakeRange(node.begin, node.end))
         builder.AddHint(MakeRange(pd.begin, "prop"))
         builder.Emit()

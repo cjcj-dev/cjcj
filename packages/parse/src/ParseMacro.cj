@@ -20,7 +20,7 @@ extend ParserImpl {
 
     public func SeeingParamInMacroCallExpr(): Bool {
         if (SeeingContextualKeyword() || Seeing(TokenKind.IDENTIFIER) || Seeing(TokenKind.WILDCARD)) {
-            let tokens = lexer.LookAheadSkipNL(1)
+            let tokens = lexer.LookAheadViewsSkipNL(1)
             if (tokens[0].kind == TokenKind.COLON || tokens[0].kind == TokenKind.NOT) {
                 return true
             }
@@ -32,7 +32,7 @@ extend ParserImpl {
         if (!Seeing(TokenKind.AT)) {
             return false
         }
-        let ahead = lexer.LookAheadSkipNL(1)
+        let ahead = lexer.LookAheadViewsSkipNL(1)
         let kind = ahead[0].kind
         let idx = TokenKindIndex(kind)
         if (kind != TokenKind.IDENTIFIER &&
@@ -46,7 +46,7 @@ extend ParserImpl {
         if (!Seeing(TokenKind.AT) && !Seeing(TokenKind.AT_EXCL)) {
             return false
         }
-        let ahead = lexer.LookAheadSkipNL(1)
+        let ahead = lexer.LookAheadViewsSkipNL(1)
         let kind = ahead[0].kind
         let idx = TokenKindIndex(kind)
         if (kind != TokenKind.IDENTIFIER &&
@@ -86,7 +86,7 @@ extend ParserImpl {
         }
         if (SeeingBuiltinAnnotation()) {
             DiagExpectedExpression()
-            return InvalidExpr(lastToken.End())
+            return InvalidExpr(lastView.End())
         }
         CJC_ASSERT(SeeingMacroCall())
         let expr = MacroExpandExpr()
@@ -95,10 +95,10 @@ extend ParserImpl {
                 expr.curFile = file
                 file.hasMacro = true
             }
-            expr.begin = Peek().Begin()
+            expr.begin = PeekView().Begin()
             if (!ParseMacroCallIdentifier(expr.invocation, expr)) {
                 expr.EnableAttr(Attribute.IS_BROKEN)
-                expr.end = lastToken.End()
+                expr.end = lastView.End()
                 return expr
             }
             expr.identifier = AstIdentifier(
@@ -106,7 +106,7 @@ extend ParserImpl {
                 expr.invocation.macroCallDiagInfo.identifierPos,
                 expr.invocation.macroCallDiagInfo.identifierPos + expr.invocation.macroCallDiagInfo.identifier.size)
             ParseMacroInvocation(ScopeKind.UNKNOWN_SCOPE, ArrayList<Modifier>(), expr.invocation)
-            expr.end = if (let Some(inputDecl) <- expr.invocation.decl) { inputDecl.end } else { lastToken.End() }
+            expr.end = if (let Some(inputDecl) <- expr.invocation.decl) { inputDecl.end } else { lastView.End() }
         }
         return expr
     }
@@ -119,10 +119,10 @@ extend ParserImpl {
                 macroCall.curFile = file
                 file.hasMacro = true
             }
-            macroCall.begin = Peek().Begin()
+            macroCall.begin = PeekView().Begin()
             if (!ParseMacroCallIdentifier(macroCall.invocation, macroCall)) {
                 macroCall.EnableAttr(Attribute.IS_BROKEN)
-                macroCall.end = lastToken.End()
+                macroCall.end = lastView.End()
                 return macroCall
             }
             macroCall.identifier = SrcIdentifier(
@@ -132,7 +132,7 @@ extend ParserImpl {
                 macroCall.invocation.macroCallDiagInfo.identifierPos + macroCall.invocation.macroCallDiagInfo.identifier.size,
                 false)
             ParseMacroInvocation(scopeKind, ArrayList<Modifier>(), macroCall.invocation)
-            macroCall.end = if (let Some(inputDecl) <- macroCall.invocation.decl) { inputDecl.end } else { lastToken.End() }
+            macroCall.end = if (let Some(inputDecl) <- macroCall.invocation.decl) { inputDecl.end } else { lastView.End() }
             let inputIsEnumConstructor = if (let Some(inputDecl) <- macroCall.invocation.decl) {
                 inputDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)
             } else {
@@ -174,7 +174,7 @@ extend ParserImpl {
                 decl.curFile = file
                 file.hasMacro = true
             }
-            decl.begin = Peek().Begin()
+            decl.begin = PeekView().Begin()
             let explicitModifiers = ArrayList<Modifier>()
             for (modifier in modifiers) {
                 if (IsInheritedForeignBlockModifier(modifier)) {
@@ -190,7 +190,7 @@ extend ParserImpl {
             }
             if (!ParseMacroCallIdentifier(decl.invocation, decl)) {
                 decl.EnableAttr(Attribute.IS_BROKEN)
-                decl.end = lastToken.End()
+                decl.end = lastView.End()
                 return decl
             }
             decl.identifier = SrcIdentifier(
@@ -213,7 +213,7 @@ extend ParserImpl {
             if (let Some(innerDecl) <- decl.invocation.decl) {
                 CheckAnnotationAnno(decl.annotations, innerDecl)
             }
-            decl.end = if (let Some(inputDecl) <- decl.invocation.decl) { inputDecl.end } else { lastToken.End() }
+            decl.end = if (let Some(inputDecl) <- decl.invocation.decl) { inputDecl.end } else { lastView.End() }
             let inputIsEnumConstructor = if (let Some(inputDecl) <- decl.invocation.decl) {
                 inputDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)
             } else {
@@ -250,7 +250,7 @@ extend ParserImpl {
             invocation.outerDeclIdent = curPrimaryDeclIdent
         }
         PopulateMacroOriginPositions(invocation)
-        invocation.macroCallDiagInfo.macroCallEnd = lastToken.End()
+        invocation.macroCallDiagInfo.macroCallEnd = lastView.End()
     }
 
     private func ParseMacroCallArg(
@@ -378,26 +378,26 @@ extend ParserImpl {
     }
 
     public func ParseMacroCallIdentifier(invocation: MacroInvocation, node: Node): Bool {
-        let atToken = Peek()
+        let atToken = PeekView()
         if (!Skip(TokenKind.AT)) {
             Skip(TokenKind.AT_EXCL)
             invocation.isCompileTimeVisible = true
         }
-        invocation.macroCallDiagInfo.fullName = Peek().Value()
+        invocation.macroCallDiagInfo.fullName = PeekView().Value()
         invocation.atPos = atToken.Begin()
         if (newlineSkipped) {
             ParseDiagnoseRefactor(
                 DiagKindRefactor.parse_unexpected_newline_between_at_and_mc,
                 atToken.Begin(),
-                Peek().Value()).Emit()
+                PeekView().Value()).Emit()
         }
-        var item = ParseIdentifierFromName(invocation.macroCallDiagInfo.fullName, lookahead.Begin(), lookahead.End(),
+        var item = ParseIdentifierFromName(invocation.macroCallDiagInfo.fullName, lookView.Begin(), lookView.End(),
             invocation.macroCallDiagInfo.fullName.size)
         invocation.macroCallDiagInfo.identifierPos = item.Begin()
         Next()
         while (Skip(TokenKind.DOT)) {
             invocation.macroCallDiagInfo.fullName += "."
-            invocation.fullNameDotPos.add(lastToken.Begin())
+            invocation.fullNameDotPos.add(lastView.Begin())
             item = ExpectIdentifierWithPos(node)
             if (item.Val() == INVALID_IDENTIFIER) {
                 if (node.astKind == ASTKind.MACRO_EXPAND_EXPR) {
@@ -409,14 +409,14 @@ extend ParserImpl {
             }
             invocation.macroCallDiagInfo.fullName += item.Val()
         }
-        invocation.macroNamePos = lastToken.Begin()
+        invocation.macroNamePos = lastView.Begin()
         invocation.macroCallDiagInfo.identifier = item.Val()
         return true
     }
 
     private func ParseMacroCallAttr(invocation: MacroInvocation): Unit {
-        invocation.leftSquarePos = lookahead.Begin()
-        let leftSquarePos = lookahead.Begin()
+        invocation.leftSquarePos = lookView.Begin()
+        let leftSquarePos = lookView.Begin()
         if (!ParseMacroCallTokens(TokenKind.LSQUARE, TokenKind.RSQUARE, invocation.attrs, true)) {
             return
         }
@@ -425,29 +425,29 @@ extend ParserImpl {
             invocation.attrs.clear()
             return
         }
-        invocation.rightSquarePos = lookahead.Begin()
+        invocation.rightSquarePos = lookView.Begin()
     }
 
     private func ParseMacroCallArgsWithParen(invocation: MacroInvocation): Unit {
-        invocation.leftParenPos = lastToken.Begin()
+        invocation.leftParenPos = lastView.Begin()
         if (ParseMacroCallTokens(TokenKind.LPAREN, TokenKind.RPAREN, invocation.args, false)) {
-            invocation.rightParenPos = Expect(TokenKind.RPAREN, "expected ')' after macro call input").Begin()
+            invocation.rightParenPos = ExpectView(TokenKind.RPAREN, "expected ')' after macro call input").Begin()
         }
         invocation.hasParenthesis = true
         SyncMacroArgTokens(invocation)
     }
 
     private func ParseMacroCallEscapeTokens(left: TokenKind, tokens: ArrayList<Token>, isAttr: Bool): Bool {
-        let slashToken = Peek()
+        let slashToken = PeekView()
         Next()
         if ((Seeing(TokenKind.LSQUARE, TokenKind.RSQUARE) && left == TokenKind.LSQUARE) ||
             (Seeing(TokenKind.LPAREN, TokenKind.RPAREN) && left == TokenKind.LPAREN)) {
-            let bracketToken = Peek()
+            let bracketToken = PeekView()
             tokens.add(Token(bracketToken.kind, bracketToken.Value(), bracketToken.Begin(), bracketToken.End()))
             return true
         }
         if (Seeing(TokenKind.AT) && (left == TokenKind.LPAREN || left == TokenKind.LSQUARE)) {
-            let atToken = Peek()
+            let atToken = PeekView()
             tokens.add(Token(slashToken.kind, slashToken.Value(), slashToken.Begin(), slashToken.End()))
             tokens.add(Token(atToken.kind, atToken.Value(), atToken.Begin(), atToken.End()))
             return true

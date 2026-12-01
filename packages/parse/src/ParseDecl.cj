@@ -13,6 +13,7 @@ import cjcj::ast.Walker
 import cjcj::ast.ConstructorCall
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, FileUtil}
 import std.collection.*
+import cjcj::lex.TokenView
 
 extend ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1913-1921
@@ -28,7 +29,7 @@ extend ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:141-164
     private func ParseIrrefutablePattern(attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): Pattern {
         if (Skip(TokenKind.WILDCARD)) {
-            return WildcardPattern(lastToken.Begin())
+            return WildcardPattern(lastView.Begin())
         }
         if (Seeing(TokenKind.LPAREN)) {
             return ParseTuplePattern(false, attributes, isVar, inDecl)
@@ -37,18 +38,18 @@ extend ParserImpl {
             return ParseEnumPattern(attributes, isVar, inDecl)
         }
         if (Seeing(TokenKind.IDENTIFIER) || SeeingContextualKeyword()) {
-            let begin = Peek().Begin()
-            let identifier = ParseIdentifierFromToken(Peek())
+            let begin = PeekView().Begin()
+            let identifier = ParseIdentifierFromToken(PeekView())
             return ParseVarPattern(attributes, identifier, begin, isVar)
         }
         CJC_ABORT()
-        return InvalidPattern(Peek().Begin())
+        return InvalidPattern(PeekView().Begin())
     }
 
     public func ParseTopLevel(): File {
         let file = File()
         currentFile = file
-        Peek()
+        PeekView()
         file.begin = Position(lexer.GetFileID(), 1, 1)
         let source = sourceManager.GetSource(file.begin.fileID)
         file.fileName = FileUtil.GetFileName(source.path)
@@ -74,7 +75,7 @@ extend ParserImpl {
         if (SeeingPackage() || SeeingMacroPackage()) {
             file.packageSpec = ParsePackageHeader(modifiers)
             if (ParsePackageHeaderEnd()) {
-                file.end = lastToken.End()
+                file.end = lastView.End()
                 file.curFile = file
                 return file
             }
@@ -93,7 +94,7 @@ extend ParserImpl {
         if (!scanDepPkg) {
             ParseTopLevelDecls(file, annos)
         }
-        file.end = lookahead.End()
+        file.end = lookView.End()
         if (file.end.IsZero()) {
             file.end = file.begin
         }
@@ -176,7 +177,7 @@ extend ParserImpl {
             return ret
         }
         CheckNoDeprecatedAnno(annos, "foreign block")
-        let leftCurlPos = lastToken.Begin()
+        let leftCurlPos = lastView.Begin()
         SkipBlank(TokenKind.SEMI)
         SetForeignBlockModifiers(modifiers)
         while (true) {
@@ -493,13 +494,13 @@ extend ParserImpl {
             return decl
         }
         if (SeeingFinalizer()) { return ParseFinalizer(scopeKind, modifiers, annos) }
-        let ret = InvalidDecl(lookahead.Begin())
+        let ret = InvalidDecl(lookView.Begin())
         DiagExpectedDeclaration(scopeKind)
 
         ret.EnableAttr(Attribute.IS_BROKEN)
         ImplementConsumeStrategy(scopeKind)
         SetBeginToAnnotationsBegin(ret, annos)
-        ret.end = lastToken.End()
+        ret.end = lastView.End()
         return ret
     }
 
@@ -515,7 +516,7 @@ extend ParserImpl {
         }
         for (anno in annos) {
             if (anno.kind == AnnotationKind.NUMERIC_OVERFLOW) {
-                DiagUnexpectedAnnoOn(anno, Peek().Begin(), anno.identifier.Val(), Peek().Value())
+                DiagUnexpectedAnnoOn(anno, PeekView().Begin(), anno.identifier.Val(), PeekView().Value())
                 anno.isBroken = true
                 break
             }
@@ -555,7 +556,7 @@ extend ParserImpl {
                 continue
             }
             if (!Seeing(TokenKind.CLASS) && !Seeing(TokenKind.AT)) {
-                DiagUnexpectedAnnoOn(anno, Peek().Begin(), anno.identifier.Val(), Peek().Value())
+                DiagUnexpectedAnnoOn(anno, PeekView().Begin(), anno.identifier.Val(), PeekView().Value())
                 return
             }
             for (modifier in modifiers) {
@@ -571,8 +572,8 @@ extend ParserImpl {
     public func ParseFuncDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): FuncDecl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
-            ret.keywordPos = Peek().Begin()
-            ret.begin = Peek().Begin()
+            ret.keywordPos = PeekView().Begin()
+            ret.begin = PeekView().Begin()
             Next()
             var funcScopeKind = scopeKind
             if (forImport && ScopeKindEquals(funcScopeKind, ScopeKind.CLASS_BODY) &&
@@ -586,7 +587,7 @@ extend ParserImpl {
                 ret.identifier = ExpectIdentifierWithPos(ret)
             }
             if (ret.identifier.Begin() == INVALID_POSITION) {
-                ret.identifier.SetPos(Peek().Begin(), Peek().End())
+                ret.identifier.SetPos(PeekView().Begin(), PeekView().End())
             }
             for (modifier in modifiers) {
                 ret.modifiers.add(modifier)
@@ -667,7 +668,7 @@ extend ParserImpl {
         let ret = MacroDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let keywordToken = Expect(TokenKind.MACRO, "expected 'macro'")
+            let keywordToken = ExpectView(TokenKind.MACRO, "expected 'macro'")
             ret.keywordPos = keywordToken.Begin()
             ret.begin = keywordToken.Begin()
             CheckDeclarationInScope(scopeKind, DefKind.MACRO)
@@ -695,7 +696,7 @@ extend ParserImpl {
                     if (ret.identifier.Begin().IsZero()) {
                         ParseDiagnoseRefactor(
                             DiagKindRefactor.parse_expected_macro_decl_define_in_macro_package,
-                            MakeRange(ret.begin, lastToken.End())).Emit()
+                            MakeRange(ret.begin, lastView.End())).Emit()
                     } else {
                         ParseDiagnoseRefactor(
                             DiagKindRefactor.parse_expected_macro_decl_define_in_macro_package,
@@ -709,10 +710,10 @@ extend ParserImpl {
 
     private func ParseMacroBody(macroDecl: MacroDecl): FuncBody {
         let body = FuncBody()
-        body.begin = Peek().Begin()
+        body.begin = PeekView().Begin()
         body.paramLists.add(ParseMacroParameterList(macroDecl))
         if (Skip(TokenKind.COLON)) {
-            body.colonPos = lastToken.Begin()
+            body.colonPos = lastView.Begin()
             body.retType = ParseType()
             if (let Some(retType) <- body.retType) {
                 CheckMacroParamType(macroDecl, retType, true)
@@ -720,7 +721,7 @@ extend ParserImpl {
             }
         }
         if (body.retType.isNone()) {
-            let retPos = if (lastToken.Begin() == INVALID_POSITION) { Peek().Begin() } else { lastToken.Begin() }
+            let retPos = if (lastView.Begin() == INVALID_POSITION) { PeekView().Begin() } else { lastView.Begin() }
             body.retType = MakeTokensRefType(retPos)
         }
         if (Seeing(TokenKind.LCURL)) {
@@ -730,13 +731,13 @@ extend ParserImpl {
             }
         } else {
             let invalidBlock = Block()
-            invalidBlock.begin = lastToken.End()
-            invalidBlock.end = lastToken.End()
+            invalidBlock.begin = lastView.End()
+            invalidBlock.end = lastView.End()
             invalidBlock.isBroken = true
             body.body = invalidBlock
             body.end = invalidBlock.end
             DiagMissingBody("macro", if (!macroDecl.identifier.Valid()) { "" } else { " '" + macroDecl.identifier.Val() + "'" },
-                Peek().End())
+                PeekView().End())
         }
         return body
     }
@@ -812,7 +813,7 @@ extend ParserImpl {
         try (cs = ChainScope(this, ret)) {
             CheckNoDeprecatedAnno(annos, "main")
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let keywordToken = Expect(TokenKind.MAIN, "expected function keyword")
+            let keywordToken = ExpectView(TokenKind.MAIN, "expected function keyword")
             ret.keywordPos = keywordToken.Begin()
             ret.begin = keywordToken.Begin()
             ret.identifier = SrcIdentifier("main", "main", ret.keywordPos, ret.keywordPos + 4, false)
@@ -832,7 +833,7 @@ extend ParserImpl {
                 }
             }
             if (let None <- body.body) {
-                DiagMissingBody("main function", "", lastToken.End())
+                DiagMissingBody("main function", "", lastView.End())
             }
             ParseFuncDeclAnnos(annos, ret)
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.MAIN))
@@ -849,7 +850,7 @@ extend ParserImpl {
         if (HasModifier(modifiers, TokenKind.CONST)) {
             ret.isConst = true
         }
-        let keywordToken = Expect(keyword, "expected function keyword")
+        let keywordToken = ExpectView(keyword, "expected function keyword")
         ret.keywordPos = keywordToken.Begin()
         if (ret.begin.IsZero()) { ret.begin = keywordToken.Begin() }
         if (keyword != TokenKind.MAIN) {
@@ -881,7 +882,7 @@ extend ParserImpl {
             if (!ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && !ScopeKindEquals(scopeKind, ScopeKind.UNKNOWN_SCOPE)) {
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_intrinsic_function_must_be_toplevel,
-                    MakeRange(decl.begin, lastToken.End())).Emit()
+                    MakeRange(decl.begin, lastView.End())).Emit()
             }
             if (let Some(funcBody) <- decl.funcBody) {
                 if (let Some(block) <- funcBody.body) {
@@ -903,7 +904,7 @@ extend ParserImpl {
                     DiagMissingBody(
                         "function",
                         if (!decl.identifier.Valid()) { "" } else { " '${decl.identifier.Val()}'" },
-                        lastToken.End())
+                        lastView.End())
                 }
             }
         }
@@ -1443,7 +1444,7 @@ extend ParserImpl {
         if (operatorToken.kind == TokenKind.ILLEGAL) {
             DiagInvalidOverloadedOperator()
             Next()
-            return SrcIdentifier("", "", Peek().Begin(), Peek().Begin(), false)
+            return SrcIdentifier("", "", PeekView().Begin(), PeekView().Begin(), false)
         }
         if (!Seeing(TokenKind.LPAREN) && !Seeing(TokenKind.LT)) {
             DiagExpectCharacter("'('")
@@ -1461,26 +1462,26 @@ extend ParserImpl {
             return lastToken
         }
         if (SeeingCombinator([TokenKind.GT, TokenKind.GT])) {
-            let start = Peek().Begin()
+            let start = PeekView().Begin()
             SkipCombinator([TokenKind.GT, TokenKind.GT])
-            return Token(TokenKind.RSHIFT, ">>", start, lastToken.End())
+            return Token(TokenKind.RSHIFT, ">>", start, lastView.End())
         }
         if (SeeingCombinator([TokenKind.GT, TokenKind.ASSIGN])) {
-            let start = Peek().Begin()
+            let start = PeekView().Begin()
             SkipCombinator([TokenKind.GT, TokenKind.ASSIGN])
-            return Token(TokenKind.GE, ">=", start, lastToken.End())
+            return Token(TokenKind.GE, ">=", start, lastView.End())
         }
         if (Seeing([TokenKind.LSQUARE, TokenKind.RSQUARE])) {
-            let start = Peek().Begin()
+            let start = PeekView().Begin()
             Skip(TokenKind.LSQUARE)
             Skip(TokenKind.RSQUARE)
-            return Token(TokenKind.LSQUARE, "[]", start, lastToken.End())
+            return Token(TokenKind.LSQUARE, "[]", start, lastView.End())
         }
         if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
-            let start = Peek().Begin()
+            let start = PeekView().Begin()
             Skip(TokenKind.LPAREN)
             Skip(TokenKind.RPAREN)
-            return Token(TokenKind.LPAREN, "()", start, lastToken.End())
+            return Token(TokenKind.LPAREN, "()", start, lastView.End())
         }
         if (SkipOperator()) {
             return lastToken
@@ -1497,21 +1498,21 @@ extend ParserImpl {
 
     public func ParseFuncBody(scopeKind: ScopeKind): FuncBody {
         let body = FuncBody()
-        body.begin = lastToken.Begin()
+        body.begin = lastView.Begin()
         try (cs = ChainScope(this, body)) {
             // C++: Parse/ParseDecl.cpp:2304-2307 ParserImpl::ParseFuncBody.
             if (!ScopeKindEquals(scopeKind, ScopeKind.MAIN_BODY) && Skip(TokenKind.LT)) {
                 body.generic = ParseGeneric()
             }
             ParseFuncParameters(scopeKind, body)
-            let paramsEnd = lastToken.End()
+            let paramsEnd = lastView.End()
             if (ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_SETTER_BODY) ||
                 ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_GETTER_BODY)) {
                 ParsePropMemberBody(scopeKind, body)
                 return body
             }
             if (Skip(TokenKind.COLON)) {
-                body.colonPos = lastToken.Begin()
+                body.colonPos = lastView.Begin()
                 // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:2327-2341
                 if (ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) && Seeing(TokenKind.THISTYPE)) {
                     enableThis = true
@@ -1573,8 +1574,8 @@ extend ParserImpl {
         } else {
             let invalid = FuncParamList()
             invalid.EnableAttr(Attribute.IS_BROKEN)
-            invalid.begin = Peek().Begin()
-            invalid.end = Peek().Begin()
+            invalid.begin = PeekView().Begin()
+            invalid.end = PeekView().Begin()
             body.paramLists.add(invalid)
             let kind = if (ScopeKindEquals(scopeKind, ScopeKind.MAIN_BODY)) {
                 DiagKindRefactor.parse_expected_left_paren
@@ -1592,14 +1593,14 @@ extend ParserImpl {
                 ConvertToken(lookahead)).Emit()
             let invalid = FuncParamList()
             invalid.EnableAttr(Attribute.IS_BROKEN)
-            invalid.begin = lookahead.Begin()
-            invalid.end = lookahead.Begin()
+            invalid.begin = lookView.Begin()
+            invalid.end = lookView.Begin()
             return invalid
         }
         let list = FuncParamList()
         try (cs = ChainScope(this, list)) {
-            list.begin = lastToken.Begin()
-            list.leftParenPos = lastToken.Begin()
+            list.begin = lastView.Begin()
+            list.leftParenPos = lastView.Begin()
             if (!ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_GETTER_BODY) &&
                 !ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_SETTER_BODY) &&
                 Seeing(TokenKind.THIS) && PeekLocalMode(1).isSome()) {
@@ -1607,7 +1608,7 @@ extend ParserImpl {
                 list.receiverModal = ParseLocalModeSuffix(receiverOrCall: true)
                 if (!Skip(TokenKind.COMMA) && !Seeing(TokenKind.RPAREN)) {
                     DiagExpectedRightDelimiter("(", list.leftParenPos)
-                    list.end = lastToken.End()
+                    list.end = lastView.End()
                     list.EnableAttr(Attribute.IS_BROKEN)
                     return list
                 }
@@ -1638,7 +1639,7 @@ extend ParserImpl {
                 TokenKind.RPAREN)
             if (!Skip(TokenKind.RPAREN)) {
                 DiagExpectedRightDelimiter("(", list.leftParenPos)
-                list.end = lookahead.End()
+                list.end = lookView.End()
                 list.EnableAttr(Attribute.IS_BROKEN)
                 return list
             }
@@ -1650,8 +1651,8 @@ extend ParserImpl {
                         list.params[1].begin).Emit()
                 }
             }
-            list.rightParenPos = lastToken.Begin()
-            list.end = lastToken.End()
+            list.rightParenPos = lastView.Begin()
+            list.end = lastView.End()
         }
         return list
     }
@@ -1665,7 +1666,7 @@ extend ParserImpl {
         let param = FuncParam()
         try (cs = ChainScope(this, param)) {
             if (Skip(TokenKind.WILDCARD)) {
-                param.identifier = SrcIdentifier("_", lookahead.Begin(), lookahead.End(), false)
+                param.identifier = SrcIdentifier("_", lookView.Begin(), lookView.End(), false)
             } else {
                 param.identifier = ExpectIdentifierWithPos(param)
             }
@@ -1674,9 +1675,9 @@ extend ParserImpl {
                 ConsumeUntilAny(consumeTarget, targetTokenConsumed: false)
             }
             param.isVar = false
-            param.begin = lookahead.Begin()
+            param.begin = lookView.Begin()
             if (Skip(TokenKind.COLON)) {
-                param.colonPos = lastToken.Begin()
+                param.colonPos = lastView.Begin()
                 // A lambda parameter is a parameter slot: Sema checks its mode like a function parameter's.
                 param.typeNode = ParseType(compileOptions.IsLocalModeAnalysis())
                 if (let Some(typeNode) <- param.typeNode) {
@@ -1695,7 +1696,7 @@ extend ParserImpl {
         var memberStartPos = INVALID_POSITION
         if (Skip(TokenKind.LET) || Skip(TokenKind.VAR)) {
             fp.hasLetOrVar = true
-            fp.keywordPos = lastToken.Begin()
+            fp.keywordPos = lastView.Begin()
             if (!isPrimaryConstructor) {
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_expected_parameter_rp,
@@ -1703,11 +1704,11 @@ extend ParserImpl {
                     ConvertToken(lastToken)).Emit()
             } else {
                 fp.isMemberParam = true
-                fp.isVar = lastToken.kind == TokenKind.VAR
-                memberStartPos = lastToken.Begin()
+                fp.isVar = lastView.kind == TokenKind.VAR
+                memberStartPos = lastView.Begin()
                 fp.begin = memberStartPos
             }
-        } else if (HasModifier(fp.modifiers, TokenKind.CONST) && lastToken.kind == TokenKind.CONST) {
+        } else if (HasModifier(fp.modifiers, TokenKind.CONST) && lastView.kind == TokenKind.CONST) {
             let scope = if (isPrimaryConstructor) { "primary constructor paramlist" } else { "paramlist" }
             let decl = if (isPrimaryConstructor) {
                 "const member variable declaration"
@@ -1715,7 +1716,7 @@ extend ParserImpl {
                 "const variable declaration"
             }
             let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_declaration_in_scope,
-                MakeRange(lastToken.Begin(), lastToken.Begin() + "const".size), decl, scope)
+                MakeRange(lastView.Begin(), lastView.Begin() + "const".size), decl, scope)
             builder.AddMainHintArguments(decl)
             builder.Emit()
         }
@@ -1731,7 +1732,7 @@ extend ParserImpl {
             for (modifier in mods) { param.modifiers.add(modifier) }
         let memberStart = ParseLetOrVarInParamList(scopeKind, param)
         if (Skip(TokenKind.ELLIPSIS)) {
-            param.identifier = SrcIdentifier("...", "...", lastToken.Begin(), lastToken.End(), false)
+            param.identifier = SrcIdentifier("...", "...", lastView.Begin(), lastView.End(), false)
             param.begin = if (!param.modifiers.isEmpty()) { param.modifiers[0].begin } else { param.identifier.Begin() }
             param.end = param.identifier.End()
             return param
@@ -1741,16 +1742,16 @@ extend ParserImpl {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_wildcard_can_not_be_used_as_member_name, lastToken).Emit()
                 param.EnableAttr(Attribute.IS_BROKEN)
             }
-            param.identifier = SrcIdentifier("_", "_", lastToken.Begin(), lastToken.End(), false)
+            param.identifier = SrcIdentifier("_", "_", lastView.Begin(), lastView.End(), false)
         } else {
             param.identifier = ExpectIdentifierWithPos(param)
         }
-        param.begin = lookahead.Begin()
+        param.begin = lookView.Begin()
         if (param.identifier.Val() == INVALID_IDENTIFIER) {
-            param.begin = Peek().Begin()
-            param.typeNode = InvalidType(Peek().Begin())
-            param.assignment = InvalidExpr(Peek().Begin())
-            param.end = Peek().End()
+            param.begin = PeekView().Begin()
+            param.typeNode = InvalidType(PeekView().Begin())
+            param.assignment = InvalidExpr(PeekView().Begin())
+            param.end = PeekView().End()
             param.EnableAttr(Attribute.HAS_BROKEN)
             param.EnableAttr(Attribute.IS_BROKEN)
             return param
@@ -1762,12 +1763,12 @@ extend ParserImpl {
                     DiagKindRefactor.parse_expected_character,
                     lastToken,
                     "':'",
-                    lastToken.Value())
+                    lastView.Value())
                 builder.AddMainHintArguments("':'")
                 param.EnableAttr(Attribute.IS_BROKEN)
                 builder.Emit()
             }
-            param.notMarkPos = lastToken.Begin()
+            param.notMarkPos = lastView.Begin()
             param.isNamedParam = true
         }
         if (ScopeKindEquals(scopeKind, ScopeKind.PROP_MEMBER_SETTER_BODY) ||
@@ -1777,7 +1778,7 @@ extend ParserImpl {
         }
         if (!Skip(TokenKind.COLON)) {
             DiagExpectCharacter("':'")
-            let invalidType = InvalidType(Peek().Begin())
+            let invalidType = InvalidType(PeekView().Begin())
             invalidType.isBroken = true
             param.typeNode = invalidType
             param.end = invalidType.end
@@ -1785,7 +1786,7 @@ extend ParserImpl {
             param.EnableAttr(Attribute.IS_BROKEN)
             return param
         } else {
-            param.colonPos = lastToken.Begin()
+            param.colonPos = lastView.Begin()
             param.typeNode = ParseType(ScopeKindEquals(scopeKind, ScopeKind.UNKNOWN_SCOPE))
         }
         if (Skip(TokenKind.ASSIGN)) {
@@ -1793,11 +1794,11 @@ extend ParserImpl {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_dot_lparen, lastToken, ConvertToken(lastToken)).Emit()
                 param.EnableAttr(Attribute.IS_BROKEN)
             }
-            param.assignPos = lastToken.Begin()
+            param.assignPos = lastView.Begin()
             param.assignment = ParseExpr()
         }
         if (Skip(TokenKind.ELLIPSIS)) {
-            param.identifier = SrcIdentifier("...", "...", lastToken.Begin(), lastToken.End(), false)
+            param.identifier = SrcIdentifier("...", "...", lastView.Begin(), lastView.End(), false)
         }
         param.end = if (let Some(expr) <- param.assignment) {
             expr.end
@@ -1843,7 +1844,7 @@ extend ParserImpl {
             }
             CheckModifierInParamList(scopeKind, param.modifiers, param.isMemberParam, param)
             if (Seeing(TokenKind.COMMA)) {
-                param.commaPos = Peek().Begin()
+                param.commaPos = PeekView().Begin()
             }
             SetDeclBeginPos(param)
             CheckDeprecationOfFuncParam(param)
@@ -1852,7 +1853,7 @@ extend ParserImpl {
     }
 
     public func ParseVarOrLet(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
-        let key = Peek()
+        let key = PeekView()
         let isVar = key.kind == TokenKind.VAR
         let isConst = key.kind == TokenKind.CONST
         Next()
@@ -1872,7 +1873,7 @@ extend ParserImpl {
         modifiers: ArrayList<Modifier>,
         annos: ArrayList<Annotation>
     ): Decl {
-        let key = lastToken
+        let key = lastView
         let ret: Decl
         if (SeeingVarWithPatternStart()) {
             ret = ParseVarWithPatternDecl(scopeKind, modifiers, annos, key, false, true)
@@ -1910,7 +1911,7 @@ extend ParserImpl {
         scopeKind: ScopeKind,
         modifiers: ArrayList<Modifier>,
         annos: ArrayList<Annotation>,
-        key: Token,
+        key: TokenView,
         isVar: Bool,
         isConst: Bool
     ): VarDecl {
@@ -1942,7 +1943,7 @@ extend ParserImpl {
         scopeKind: ScopeKind,
         modifiers: ArrayList<Modifier>,
         annos: ArrayList<Annotation>,
-        key: Token,
+        key: TokenView,
         isVar: Bool,
         isConst: Bool
     ): VarWithPatternDecl {
@@ -1996,7 +1997,7 @@ extend ParserImpl {
 
     public func ParseTypeAndExpr(ret: VarDeclAbstract): Unit {
         if (Skip(TokenKind.COLON)) {
-            ret.colonPos = lastToken.Begin()
+            ret.colonPos = lastView.Begin()
             ret.typeNode = ParseType(compileOptions.IsLocalModeAnalysis())
             if (let Some(typeNode) <- ret.typeNode) {
                 if (typeNode.TestAttr(Attribute.IS_BROKEN) || typeNode.TestAttr(Attribute.HAS_BROKEN)) {
@@ -2005,7 +2006,7 @@ extend ParserImpl {
             }
         }
         if (Skip(TokenKind.ASSIGN)) {
-            ret.assignPos = lastToken.Begin()
+            ret.assignPos = lastView.Begin()
             ret.initializer = ParseExpr(ExprKind.VAR_INIT)
         }
         ret.end = if (let Some(expr) <- ret.initializer) {
@@ -2023,7 +2024,7 @@ extend ParserImpl {
         modifiers: ArrayList<Modifier>,
         varDecl: VarDecl,
         scopeKind: ScopeKind,
-        keyToken: Token
+        keyToken: TokenView
     ): Unit {
         if (HasModifier(modifiers, TokenKind.UNSAFE) || HasModifier(modifiers, TokenKind.FOREIGN)) {
             SetUnsafe(varDecl, modifiers: modifiers)
@@ -2033,7 +2034,7 @@ extend ParserImpl {
         } else if (varDecl.isConst &&
             (ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) || ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY)) &&
             !HasModifier(modifiers, TokenKind.STATIC)) {
-            DiagConstVariableExpectedStatic(keyToken)
+            DiagConstVariableExpectedStatic(keyToken.materialize())
         } else if ((let None <- varDecl.initializer) && !varDecl.TestAttr(Attribute.HAS_BROKEN)) {
             if (varDecl.isConst) {
                 DiagConstVariableExpectedInitializer(varDecl)
@@ -2060,14 +2061,14 @@ extend ParserImpl {
     }
 
     private func SeeingConsumedConstModifier(modifiers: ArrayList<Modifier>): Bool {
-        return HasModifier(modifiers, TokenKind.CONST) && lastToken.kind == TokenKind.CONST
+        return HasModifier(modifiers, TokenKind.CONST) && lastView.kind == TokenKind.CONST
     }
 
     public func ParseClassDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): ClassDecl {
         let ret = ClassDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let key = Expect(TokenKind.CLASS, "expected declaration keyword")
+            let key = ExpectView(TokenKind.CLASS, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             ret.identifier = ExpectIdentifierWithPos(ret)
@@ -2078,7 +2079,7 @@ extend ParserImpl {
             SetPrimaryDecl(ret.identifier.Val(), isRawId: ret.identifier.IsRaw())
             ret.body = ParseClassBody(ret)
             RevertPrimaryDecl()
-            ret.end = lastToken.End()
+            ret.end = lastView.End()
         }
         return ret
     }
@@ -2087,7 +2088,7 @@ extend ParserImpl {
         let ret = InterfaceDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let key = Expect(TokenKind.INTERFACE, "expected declaration keyword")
+            let key = ExpectView(TokenKind.INTERFACE, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             ret.identifier = ExpectIdentifierWithPos(ret)
@@ -2096,7 +2097,7 @@ extend ParserImpl {
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.INTERFACE))
             FFIParserImpl(this).CheckClassLikeSignature(ret, annos)
             ParseClassLikeBody(ret, ScopeKind.INTERFACE_BODY)
-            ret.end = lastToken.End()
+            ret.end = lastView.End()
         }
         return ret
     }
@@ -2107,7 +2108,7 @@ extend ParserImpl {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
             // C++ src/Parse/ParseDecl.cpp:1646 moves annos into ret, leaving the caller's vector empty.
             annos.clear()
-            let key = Expect(TokenKind.STRUCT, "expected declaration keyword")
+            let key = ExpectView(TokenKind.STRUCT, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             CheckDeclarationInScope(scopeKind, DefKind.STRUCT)
@@ -2118,7 +2119,7 @@ extend ParserImpl {
                 ret.EnableAttr(Attribute.GENERIC)
             }
             if (Skip(TokenKind.UPPERBOUND)) {
-                ret.upperBoundPos = lastToken.Begin()
+                ret.upperBoundPos = lastView.Begin()
                 ParseStructInheritedTypes(ret)
             }
             if (Skip(TokenKind.WHERE)) {
@@ -2127,7 +2128,7 @@ extend ParserImpl {
             SetPrimaryDecl(ret.identifier.Val(), isRawId: ret.identifier.IsRaw())
             ParseClassLikeBody(ret, ScopeKind.STRUCT_BODY)
             RevertPrimaryDecl()
-            ret.end = lastToken.End()
+            ret.end = lastView.End()
         }
         return ret
     }
@@ -2136,7 +2137,7 @@ extend ParserImpl {
         let ret = EnumDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let key = Expect(TokenKind.ENUM, "expected declaration keyword")
+            let key = ExpectView(TokenKind.ENUM, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             CheckDeclarationInScope(scopeKind, DefKind.ENUM)
@@ -2159,11 +2160,11 @@ extend ParserImpl {
                 if (!Skip(TokenKind.LCURL)) {
                     ret.EnableAttr(Attribute.IS_BROKEN)
                     ret.bodyScope = DummyBody()
-                    ret.end = lastToken.End()
+                    ret.end = lastView.End()
                     return ret
                 }
             }
-            ret.leftCurlPos = lastToken.Begin()
+            ret.leftCurlPos = lastView.Begin()
             ret.bodyScope = DummyBody()
             if (let Some(bodyScope) <- ret.bodyScope) {
                 bodyScope.begin = ret.leftCurlPos
@@ -2172,8 +2173,8 @@ extend ParserImpl {
                 Next()
             }
             do {
-                if (lastToken.kind == TokenKind.BITOR) {
-                    ret.bitOrPosVector.add(lastToken.Begin())
+                if (lastView.kind == TokenKind.BITOR) {
+                    ret.bitOrPosVector.add(lastView.Begin())
                 }
                 let seeingEllipse = Seeing(TokenKind.ELLIPSIS)
                 if ((!seeingEllipse && !Seeing(TokenKind.IDENTIFIER) && !SeeingMacroCallDecl() &&
@@ -2189,7 +2190,7 @@ extend ParserImpl {
                         DiagExpectedIdentifierEnumDecl(ret)
                     }
                     ret.hasEllipsis = true
-                    ret.ellipsisPos = lastToken.Begin()
+                    ret.ellipsisPos = lastView.Begin()
                     break
                 } else {
                     ParseCaseBody(ret)
@@ -2199,7 +2200,7 @@ extend ParserImpl {
             while (true) {
                 SkipBlank(TokenKind.SEMI)
                 if (Skip(TokenKind.RCURL)) {
-                    ret.rightCurlPos = lastToken.Begin()
+                    ret.rightCurlPos = lastView.Begin()
                     break
                 }
                 if (DetectPrematureEnd()) {
@@ -2278,7 +2279,7 @@ extend ParserImpl {
             funcDecl.identifier = identifier
             funcDecl.begin = if (funcDecl.begin.IsZero()) { identifier.Begin() } else { funcDecl.begin }
             let paramList = FuncParamList()
-            paramList.leftParenPos = lastToken.Begin()
+            paramList.leftParenPos = lastView.Begin()
             paramList.begin = paramList.leftParenPos
             let index = Box<Int64>(1)
             // C++: Parse/ParseDecl.cpp:1227-1250 ParserImpl::ParseEnumConstructorWithArgs.
@@ -2302,7 +2303,7 @@ extend ParserImpl {
             if (!Skip(TokenKind.RPAREN)) {
                 DiagExpectedRightDelimiter("(", paramList.leftParenPos)
             }
-            paramList.rightParenPos = lastToken.Begin()
+            paramList.rightParenPos = lastView.Begin()
             paramList.end = paramList.rightParenPos + 1
             let body = FuncBody()
             body.begin = paramList.begin
@@ -2366,7 +2367,7 @@ extend ParserImpl {
     }
 
     public func ParseInheritedTypes(decl: InheritableDecl): Unit {
-        decl.upperBoundPos = lastToken.Begin()
+        decl.upperBoundPos = lastView.Begin()
         while (true) {
             let inheritedType = ParseNonModalBound(decl)
             // C++: Parse/ParseDecl.cpp:1295-1304 ParserImpl::ParseInheritedTypes.
@@ -2382,7 +2383,7 @@ extend ParserImpl {
                 break
             }
             if (!decl.inheritedTypes.isEmpty()) {
-                decl.inheritedTypes[decl.inheritedTypes.size - 1].bitAndPos = lastToken.Begin()
+                decl.inheritedTypes[decl.inheritedTypes.size - 1].bitAndPos = lastView.Begin()
             }
         }
     }
@@ -2399,7 +2400,7 @@ extend ParserImpl {
                 break
             }
             if (!structDecl.inheritedTypes.isEmpty()) {
-                structDecl.inheritedTypes[structDecl.inheritedTypes.size - 1].bitAndPos = lastToken.Begin()
+                structDecl.inheritedTypes[structDecl.inheritedTypes.size - 1].bitAndPos = lastView.Begin()
             }
         }
     }
@@ -2423,8 +2424,8 @@ extend ParserImpl {
             }
         }
         // Parse a recovered body in class scope, including its matching closing brace.
-        ret.leftCurlPos = lastToken.Begin()
-        ret.begin = lookahead.Begin()
+        ret.leftCurlPos = lastView.Begin()
+        ret.begin = lookView.Begin()
         while (true) {
             let hasNLorSEMI = SkipNLOrSemi()
             if (CheckSkipRcurOrPrematureEnd(ret)) {
@@ -2467,7 +2468,7 @@ extend ParserImpl {
             ret.EnableAttr(Attribute.HAS_BROKEN)
             ret.EnableAttr(Attribute.IS_BROKEN)
         }
-        ret.end = lastToken.End()
+        ret.end = lastView.End()
         return ret
     }
 
@@ -2478,16 +2479,16 @@ extend ParserImpl {
                     ConvertToken(lookahead)).Emit()
                 let body = InterfaceBody()
                 body.EnableAttr(Attribute.IS_BROKEN)
-                body.begin = lastToken.End()
-                body.end = lastToken.End()
+                body.begin = lastView.End()
+                body.end = lastView.End()
                 interfaceDecl.body = body
             } else if (let Some(structDecl) <- (ret as StructDecl)) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
                     ConvertToken(lookahead)).Emit()
                 let body = StructBody()
                 body.EnableAttr(Attribute.IS_BROKEN)
-                body.begin = lastToken.End()
-                body.end = lastToken.End()
+                body.begin = lastView.End()
+                body.end = lastView.End()
                 structDecl.body = body
             } else if (let Some(extendDecl) <- (ret as ExtendDecl)) {
                 DiagExpectCharacter("'{'", noteStr: "extend declaration must have body")
@@ -2495,7 +2496,7 @@ extend ParserImpl {
             }
             return
         }
-        let leftCurl = lastToken.Begin()
+        let leftCurl = lastView.Begin()
         SetDeclBodyLeftCurl(ret, leftCurl)
         while (true) {
             if (let Some(interfaceDecl) <- (ret as InterfaceDecl)) {
@@ -2510,7 +2511,7 @@ extend ParserImpl {
                 }
             } else if (let Some(extendDecl) <- (ret as ExtendDecl)) {
                 if (Skip(TokenKind.RCURL)) {
-                    extendDecl.rightCurlPos = lastToken.Begin()
+                    extendDecl.rightCurlPos = lastView.Begin()
                     break
                 }
                 if (DetectPrematureEnd()) {
@@ -2558,16 +2559,16 @@ extend ParserImpl {
             body.end = body.rightCurlPos + 1
         } else if (let Some(structDecl) <- (ret as StructDecl)) {
             let body = structDecl.body.getOrThrow()
-            body.rightCurlPos = lastToken.Begin()
-            body.end = lastToken.End()
+            body.rightCurlPos = lastView.Begin()
+            body.end = lastView.End()
         } else if (let Some(extendDecl) <- (ret as ExtendDecl)) {
-            extendDecl.end = lastToken.End()
+            extendDecl.end = lastView.End()
         }
     }
 
     private func CheckSkipRcurOrPrematureEnd(ret: ClassBody): Bool {
         if (Skip(TokenKind.RCURL)) {
-            ret.rightCurlPos = lastToken.Begin()
+            ret.rightCurlPos = lastView.Begin()
             return true
         }
         if (DetectPrematureEnd() && !ret.TestAttr(Attribute.HAS_BROKEN)) {
@@ -2580,7 +2581,7 @@ extend ParserImpl {
 
     private func CheckSkipRcurOrPrematureEnd(ret: InterfaceBody): Bool {
         if (Skip(TokenKind.RCURL)) {
-            ret.rightCurlPos = lastToken.Begin()
+            ret.rightCurlPos = lastView.Begin()
             return true
         }
         if (DetectPrematureEnd() && !ret.TestAttr(Attribute.HAS_BROKEN)) {
@@ -2593,7 +2594,7 @@ extend ParserImpl {
 
     private func CheckSkipRcurOrPrematureEnd(ret: StructBody): Bool {
         if (Skip(TokenKind.RCURL)) {
-            ret.rightCurlPos = lastToken.Begin()
+            ret.rightCurlPos = lastView.Begin()
             return true
         }
         if (DetectPrematureEnd() && !ret.TestAttr(Attribute.HAS_BROKEN)) {
@@ -2641,10 +2642,10 @@ extend ParserImpl {
             for (anno in annos) {
                 ret.annotations.add(anno)
             }
-            let key = Expect(TokenKind.EXTEND, "expected 'extend'")
+            let key = ExpectView(TokenKind.EXTEND, "expected 'extend'")
             ret.keywordPos = key.Begin()
-            ret.begin = lookahead.Begin()
-            ret.identifier.SetPos(lookahead.Begin(), lookahead.Begin())
+            ret.begin = lookView.Begin()
+            ret.identifier.SetPos(lookView.Begin(), lookView.Begin())
             CheckDeclarationInScope(scopeKind, DefKind.EXTEND)
             var hasOneModifierKind = !modifiers.isEmpty()
             for (modifier in modifiers) {
@@ -2661,10 +2662,10 @@ extend ParserImpl {
             }
             ParseExtendedType(ret)
             if (Skip(TokenKind.UPPERBOUND)) {
-                ret.upperBoundPos = lastToken.Begin()
+                ret.upperBoundPos = lastView.Begin()
                 while (true) {
-                    if (lastToken.kind == TokenKind.BITAND && !ret.inheritedTypes.isEmpty()) {
-                        ret.inheritedTypes[ret.inheritedTypes.size - 1].bitAndPos = lastToken.Begin()
+                    if (lastView.kind == TokenKind.BITAND && !ret.inheritedTypes.isEmpty()) {
+                        ret.inheritedTypes[ret.inheritedTypes.size - 1].bitAndPos = lastView.Begin()
                     }
                     ret.inheritedTypes.add(ParseNonModalBound(ret))
                     if (!Skip(TokenKind.BITAND)) {
@@ -2676,7 +2677,7 @@ extend ParserImpl {
                 ParseConstraints(ret)
             }
             ParseExtendBody(ret)
-            ret.end = lastToken.End()
+            ret.end = lastView.End()
             ret.bodyScope.getOrThrow().end = ret.end
         }
         return ret
@@ -2690,14 +2691,14 @@ extend ParserImpl {
             ed.EnableAttr(Attribute.HAS_BROKEN)
             return
         } else {
-            ed.leftCurlPos = lookahead.Begin()
-            ed.bodyScope.getOrThrow().begin = lookahead.Begin()
+            ed.leftCurlPos = lookView.Begin()
+            ed.bodyScope.getOrThrow().begin = lookView.Begin()
         }
         SkipBlank(TokenKind.SEMI)
         while (true) {
             SkipBlank(TokenKind.SEMI)
             if (Skip(TokenKind.RCURL)) {
-                ed.rightCurlPos = lastToken.Begin()
+                ed.rightCurlPos = lastView.Begin()
                 break
             }
             if (DetectPrematureEnd()) {
@@ -2732,7 +2733,7 @@ extend ParserImpl {
         let ret = TypeAliasDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let key = Expect(TokenKind.TYPE, "expected 'type'")
+            let key = ExpectView(TokenKind.TYPE, "expected 'type'")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             CheckDeclarationInScope(scopeKind, DefKind.TYPE)
@@ -2744,7 +2745,7 @@ extend ParserImpl {
             ret.identifier = ExpectIdentifierWithPos(ret)
             if (let Some(generic) <- ParseOptionalGeneric()) { ret.generic = generic }
             if (Skip(TokenKind.ASSIGN)) {
-                ret.assignPos = lookahead.Begin()
+                ret.assignPos = lookView.Begin()
             } else {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_assignment,
                     lookahead, ConvertToken(lookahead)).Emit()
@@ -2759,7 +2760,7 @@ extend ParserImpl {
     public func ParsePropDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): PropDecl {
         let ret = PropDecl()
         try (cs = ChainScope(this, ret)) {
-            let key = Expect(TokenKind.PROP, "expected 'prop'")
+            let key = ExpectView(TokenKind.PROP, "expected 'prop'")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             CheckDeclarationInScope(scopeKind, DefKind.PROPERTY)
@@ -2767,11 +2768,11 @@ extend ParserImpl {
             ret.begin = key.Begin()
             ret.identifier = ExpectIdentifierWithPos(ret)
             if (Skip(TokenKind.COLON)) {
-                ret.colonPos = lastToken.Begin()
+                ret.colonPos = lastView.Begin()
                 ret.typeNode = ParseType(compileOptions.IsLocalModeAnalysis())
             } else {
                 // C++ anchor: cangjie_compiler/src/Parse/Parser.cpp:416-419
-                ret.typeNode = InvalidType(Peek().Begin())
+                ret.typeNode = InvalidType(PeekView().Begin())
                 DiagExpectCharacter("':'", noteStr: "property declaration must declare type explicitly")
             }
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.PROPERTY))
@@ -2853,7 +2854,7 @@ extend ParserImpl {
                 DiagMissingBody(
                     "function",
                     if (!decl.identifier.Valid()) { "" } else { " '${decl.identifier.Val()}'" },
-                    lastToken.End())
+                    lastView.End())
             }
             decl.DisableAttr(Attribute.ABSTRACT)
         }
@@ -2902,14 +2903,14 @@ extend ParserImpl {
             (funcBody.body.isNone() && !decl.TestAttr(Attribute.FINALIZER))) {
             if (funcBody.retType.isNone()) {
                 ParseDiagnoseRefactor(
-                    DiagKindRefactor.parse_abstract_func_must_have_return_type, lastToken.End()).Emit()
+                    DiagKindRefactor.parse_abstract_func_must_have_return_type, lastView.End()).Emit()
             }
         } else if (!isCommon) {
             decl.DisableAttr(Attribute.ABSTRACT)
             DiagMissingBody(
                 "function",
                 if (!decl.identifier.Valid()) { "" } else { " '${decl.identifier.Val()}'" },
-                lastToken.End())
+                lastView.End())
         }
     }
 
@@ -2936,7 +2937,7 @@ extend ParserImpl {
             !isJavaMirrorOrJavaMirrorSubtype) {
             ParseDiagnoseRefactor(
                 DiagKindRefactor.parse_explicitly_abstract_only_for_cjmp_abstract_class,
-                lastToken.End(), "property").Emit()
+                lastView.End(), "property").Emit()
         }
         if (inObjCMirror) {
             property.DisableAttr(Attribute.ABSTRACT)
@@ -2977,16 +2978,16 @@ extend ParserImpl {
     }
 
     private func SeeingPropMember(): Bool {
-        return Seeing(TokenKind.IDENTIFIER) && (Peek().Value() == "get" || Peek().Value() == "set")
+        return Seeing(TokenKind.IDENTIFIER) && (PeekView().Value() == "get" || PeekView().Value() == "set")
     }
 
     private func ParsePropBody(modifiers: ArrayList<Modifier>, propDecl: PropDecl): Unit {
-        propDecl.leftCurlPos = lastToken.Begin()
+        propDecl.leftCurlPos = lastView.Begin()
         var setter: Option<Node> = None
         var getter: Option<Node> = None
         while (true) {
             if (Skip(TokenKind.RCURL)) {
-                propDecl.rightCurlPos = lastToken.Begin()
+                propDecl.rightCurlPos = lastView.Begin()
                 break
             }
             if (DetectPrematureEnd()) {
@@ -2998,7 +2999,7 @@ extend ParserImpl {
             let modis = ArrayList<Modifier>()
             ParseModifiers(modis)
             if (SeeingPropMember()) {
-                if (Peek().Value() == "get") {
+                if (PeekView().Value() == "get") {
                     if (let Some(prevGetter) <- getter) {
                         DiagDuplicatedGetOrSet(prevGetter, propDecl)
                     }
@@ -3028,29 +3029,29 @@ extend ParserImpl {
                 ConsumeUntilAny([TokenKind.NL, TokenKind.SEMI])
             }
         }
-        propDecl.rightCurlPos = lastToken.Begin()
+        propDecl.rightCurlPos = lastView.Begin()
         for (modifier in modifiers) {
             if (!HasModifier(propDecl.modifiers, modifier.modifier)) {
                 propDecl.modifiers.add(modifier)
             }
         }
-        propDecl.end = lastToken.End()
+        propDecl.end = lastView.End()
     }
 
     private func ParsePropMemberDecl(modifiers: ArrayList<Modifier>): FuncDecl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
-            ret.identifier = ParseIdentifierFromToken(Peek())
-            ret.keywordPos = Peek().Begin()
-            ret.begin = Peek().Begin()
-            let isGetter = Peek().Value() == "get"
+            ret.identifier = ParseIdentifierFromToken(PeekView())
+            ret.keywordPos = PeekView().Begin()
+            ret.begin = PeekView().Begin()
+            let isGetter = PeekView().Value() == "get"
             if (isGetter) {
                 ret.isGetter = true
             } else {
                 ret.isSetter = true
             }
             Next()
-            ret.begin = lastToken.Begin()
+            ret.begin = lastView.Begin()
             if (!modifiers.isEmpty()) {
                 var firstModifier = modifiers[0]
                 for (modifier in modifiers) {
@@ -3069,7 +3070,7 @@ extend ParserImpl {
             if (let Some(funcBody) <- ret.funcBody) {
                 if (let None <- funcBody.body) {
                     DiagMissingBody(if (!ret.identifier.Valid()) { "" } else { "function" },
-                        " '" + ret.identifier.Val() + "'", lastToken.End())
+                        " '" + ret.identifier.Val() + "'", lastView.End())
                 }
                 ret.end = funcBody.end
             }
@@ -3106,7 +3107,7 @@ extend ParserImpl {
                 CheckNoDeprecatedAnno(annos, "static constructor")
             }
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let key = Expect(TokenKind.INIT, "expected 'init'")
+            let key = ExpectView(TokenKind.INIT, "expected 'init'")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             ret.identifier = SrcIdentifier("init", "init", key.Begin(), key.End(), false)
@@ -3138,8 +3139,8 @@ extend ParserImpl {
         let ret = FuncDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let tilde = Expect(TokenKind.BITNOT, "expected '~' before finalizer")
-            let initTok = Expect(TokenKind.INIT, "expected 'init' after '~'")
+            let tilde = ExpectView(TokenKind.BITNOT, "expected '~' before finalizer")
+            let initTok = ExpectView(TokenKind.INIT, "expected 'init' after '~'")
             ret.keywordPos = initTok.Begin()
             ret.identifier = SrcIdentifier("~init", "~init", tilde.Begin(), initTok.End(), false)
             ret.EnableAttr(Attribute.FINALIZER)
@@ -3185,7 +3186,7 @@ extend ParserImpl {
         let ret = PrimaryCtorDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
-            let id = ParseIdentifierFromToken(Peek())
+            let id = ParseIdentifierFromToken(PeekView())
             ret.keywordPos = id.Begin()
             ret.begin = if (ret.begin.IsZero()) { id.Begin() } else { ret.begin }
             if (!curPrimaryDeclIdent.isEmpty() && id.Val() != curPrimaryDeclIdent) {
@@ -3220,7 +3221,7 @@ extend ParserImpl {
                 DiagMissingBody(
                     "main constructor",
                     if (!ret.identifier.Valid()) { "" } else { " '${ret.identifier.Val()}'" },
-                    lastToken.End())
+                    lastView.End())
             }
             ParseFuncDeclAnnos(annos, ret)
             if (let Some(body) <- ret.funcBody) {

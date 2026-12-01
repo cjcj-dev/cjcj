@@ -43,7 +43,7 @@ public open class FFIParserImpl {
         while (index < candidates.size) {
             let current = candidates[index]
             if (first.identifier.Val() != current.identifier.Val()) {
-                DiagConflictingAnnos(parser.diag, first, current, parser.lookahead.Value())
+                DiagConflictingAnnos(parser.diag, first, current, parser.lookView.Value())
             }
             index++
         }
@@ -174,7 +174,7 @@ public open class FFIParserImpl {
         }
         if (anno.kind == AnnotationKind.FOREIGN_NAME) {
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         }
     }
 
@@ -191,7 +191,7 @@ public open class FFIParserImpl {
         if (anno.kind == AnnotationKind.FOREIGN_GETTER_NAME ||
             anno.kind == AnnotationKind.FOREIGN_SETTER_NAME) {
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         }
     }
 }

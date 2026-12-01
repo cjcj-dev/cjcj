@@ -6,9 +6,9 @@ extend ParserImpl {
     // Leave ordinary identifiers alone unless a declaration modifier follows.
     private func LocalModifier(): Option<TokenKind> {
         if (!compileOptions.IsLocalModeAnalysis() || !Seeing(TokenKind.IDENTIFIER)) { return None }
-        let spelling = Peek().Value()
+        let spelling = PeekView().Value()
         if (spelling != "demode" && spelling != "exclave") { return None }
-        let next = lexer.LookAheadSkipNL(1)
+        let next = lexer.LookAheadViewsSkipNL(1)
         if (next.isEmpty()) { return None }
         let k = next[0].kind
         if (!(k == TokenKind.VAR || k == TokenKind.LET || k == TokenKind.FUNC || k == TokenKind.INIT ||
@@ -24,7 +24,7 @@ extend ParserImpl {
 
     public func ParseModifiers(modifiers: ArrayList<Modifier>): Unit {
         while (SeeingModifier() && !SeeingKeywordAndOperater()) {
-            let token = Peek()
+            let token = PeekView()
             let modifier = Modifier(LocalModifier() ?? token.kind, token.Begin())
             modifier.curFile = currentFile
             for (existing in modifiers) {

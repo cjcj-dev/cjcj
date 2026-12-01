@@ -32,15 +32,15 @@ extend ParserImpl {
     private func ParseQuoteEscapeToken(tokens: ArrayList<Token>): Unit {
         Skip(TokenKind.ILLEGAL)
         if (SeeingAny(GetEscapeTokenKinds())) {
-            let begin = lastToken.Begin()
-            let token = Peek()
+            let begin = lastView.Begin()
+            let token = PeekView()
             tokens.add(Token(token.kind, token.Value(), begin, token.End()))
         } else if (SeeingAny([TokenKind.LSQUARE, TokenKind.RSQUARE])) {
             let builder = diag.DiagnoseRefactor(
                 DiagKindRefactor.lex_unknown_start_of_token,
-                lastToken.Begin(),
-                lastToken.Value())
-            builder.AddMainHintArguments(lastToken.Value())
+                lastView.Begin(),
+                lastView.Value())
+            builder.AddMainHintArguments(lastView.Value())
             builder.Emit()
             tokens.add(lastToken)
         } else {
@@ -49,7 +49,7 @@ extend ParserImpl {
     }
 
     private func ParseQuoteDollarInterpolation(qe: QuoteExpr): Unit {
-        let token = Peek()
+        let token = PeekView()
         let rawText = token.Value()
         let rawIdentifier = if (rawText.size > 1) { rawText[1..] } else { "" }
         let isRaw = IsRawIdentifier(rawIdentifier)
@@ -63,21 +63,21 @@ extend ParserImpl {
     }
 
     private func ParseQuoteDollarInterpolationWithParen(qe: QuoteExpr): Unit {
-        let dollar = Peek()
+        let dollar = PeekView()
         Skip(TokenKind.DOLLAR)
-        let dollarPos = lastToken.Begin()
+        let dollarPos = lastView.Begin()
         Skip(TokenKind.LPAREN)
-        let leftParenPos = lastToken.Begin()
+        let leftParenPos = lastView.Begin()
         skipNL = true
         let parsedExpr = ParseExpr()
-        CheckMacroExprRules(dollar, Token(TokenKind.DOT), parsedExpr)
+        CheckMacroExprRules(dollar, INITIAL_DOT, parsedExpr)
         skipNL = false
         for (kind in [
             ASTKind.INVALID_EXPR, ASTKind.RETURN_EXPR, ASTKind.WHILE_EXPR, ASTKind.DO_WHILE_EXPR,
             ASTKind.FOR_IN_EXPR, ASTKind.THROW_EXPR, ASTKind.TRY_EXPR, ASTKind.JUMP_EXPR
         ]) {
             if (parsedExpr.astKind == kind) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_quote_dollar_expr, dollar).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_quote_dollar_expr, dollar.materialize()).Emit()
                 break
             }
         }
@@ -85,8 +85,8 @@ extend ParserImpl {
         wrapper.expr = parsedExpr
         wrapper.begin = dollarPos
         wrapper.leftParenPos = leftParenPos
-        wrapper.rightParenPos = Peek().Begin()
-        wrapper.end = Peek().End()
+        wrapper.rightParenPos = PeekView().Begin()
+        wrapper.end = PeekView().End()
         qe.exprs.add(wrapper)
         if (!Seeing(TokenKind.RPAREN)) {
             DiagExpectedRightDelimiter("(", dollar.Begin())
@@ -100,7 +100,7 @@ extend ParserImpl {
             if (Seeing(TokenKind.END)) {
                 break
             }
-            if (Seeing(TokenKind.ILLEGAL) && Peek().Value() == "\\") {
+            if (Seeing(TokenKind.ILLEGAL) && PeekView().Value() == "\\") {
                 ParseQuoteEscapeToken(tokens)
             } else if (Seeing([TokenKind.DOLLAR, TokenKind.LPAREN])) {
                 GenerateTokenPart(qe, tokens)
@@ -112,7 +112,7 @@ extend ParserImpl {
                 if (Seeing(TokenKind.LPAREN)) {
                     depth++
                 } else if (Seeing(TokenKind.DOLLAR)) {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expect_escape_dollar_token, Peek().Begin()).Emit()
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expect_escape_dollar_token, PeekView().Begin()).Emit()
                 }
                 if (SkipAmbiguousToken() || SkipCombinedDoubleArrow()) {
                     tokens.add(lastToken)
@@ -134,8 +134,8 @@ extend ParserImpl {
 
     public func ParseQuoteExpr(): QuoteExpr {
         let ret = QuoteExpr()
-        ret.begin = lastToken.Begin()
-        ret.quotePos = lastToken.Begin()
+        ret.begin = lastView.Begin()
+        ret.quotePos = lastView.Begin()
         skipNL = false
         if (Skip(TokenKind.NL) || newlineSkipped) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_line_break, lastToken).Emit()
@@ -143,19 +143,19 @@ extend ParserImpl {
         }
         SkipBlank(TokenKind.NL)
         if (Skip(TokenKind.LPAREN)) {
-            ret.leftParenPos = lastToken.Begin()
+            ret.leftParenPos = lastView.Begin()
             ParseQuoteTokens(ret)
             if (!Skip(TokenKind.RPAREN)) {
                 DiagExpectedRightDelimiter("(", ret.leftParenPos)
             }
-            ret.rightParenPos = lastToken.Begin()
+            ret.rightParenPos = lastView.Begin()
         } else {
             if (!ret.hasBroken) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, Peek(), ConvertToken(Peek())).Emit()
             }
         }
         skipNL = true
-        ret.end = lastToken.End()
+        ret.end = lastView.End()
         return ret
     }
 }

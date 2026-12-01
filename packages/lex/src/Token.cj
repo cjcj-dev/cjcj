@@ -6,9 +6,17 @@ import std.collection.*
 
 // The pair following '@' in a local modal. NOTEQ carries the following '=' as well.
 public func IsModalSpecifierPair(first: Token, second: Token): Bool {
-    return (first.kind == TokenKind.BITNOT && second.kind == TokenKind.IDENTIFIER && second.Value() == "local") ||
-        (first.kind == TokenKind.IDENTIFIER && first.Value() == "local" &&
-        (second.kind == TokenKind.NOT || second.kind == TokenKind.QUEST || second.kind == TokenKind.NOTEQ))
+    return modalPair(first.kind, first.Value(), second.kind, second.Value())
+}
+
+public func IsModalSpecifierPair(first: TokenView, second: TokenView): Bool {
+    return modalPair(first.kind, first.Value(), second.kind, second.Value())
+}
+
+private func modalPair(first: TokenKind, firstText: String, second: TokenKind, secondText: String): Bool {
+    return (first == TokenKind.BITNOT && second == TokenKind.IDENTIFIER && secondText == "local") ||
+        (first == TokenKind.IDENTIFIER && firstText == "local" &&
+        (second == TokenKind.NOT || second == TokenKind.QUEST || second == TokenKind.NOTEQ))
 }
 
 public struct Token <: Comparable<Token> & Hashable {

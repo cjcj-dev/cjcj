@@ -8,7 +8,7 @@ extend ParserImpl {
         if (!Seeing(TokenKind.AT)) {
             return false
         }
-        let ahead = lexer.LookAheadSkipNL(1)
+        let ahead = lexer.LookAheadViewsSkipNL(1)
         if (ahead.isEmpty()) {
             return false
         }
@@ -16,14 +16,7 @@ extend ParserImpl {
     }
 
     public func SeeingAtWhen(): Bool {
-        if (!SeeingCombinator([TokenKind.AT, TokenKind.IDENTIFIER])) {
-            return false
-        }
-        let tokens = lexer.LookAheadSkipNL(1)
-        var token = tokens[0]
-        token.SetValue("When")
-        tokens[0] = token
-        return true
+        return SeeingCombinator([TokenKind.AT, TokenKind.IDENTIFIER])
     }
 
     public func SeeingAnnotationLambdaExpr(): Bool {
@@ -50,7 +43,7 @@ extend ParserImpl {
             return ParseCustomAnnotation()
         }
         let anno = Annotation()
-        let atToken = Peek()
+        let atToken = PeekView()
         if (!Skip(TokenKind.AT)) {
             DiagExpectCharacter("'@'")
             anno.isBroken = true
@@ -80,7 +73,7 @@ extend ParserImpl {
 
     public func ParseCustomAnnotation(): Annotation {
         let anno = Annotation()
-        let atToken = Peek()
+        let atToken = PeekView()
         if (!Skip(TokenKind.AT)) {
             if (Skip(TokenKind.AT_EXCL)) {
                 anno.isCompileTimeVisible = true
@@ -108,7 +101,7 @@ extend ParserImpl {
         if (!Skip(TokenKind.LSQUARE)) {
             return
         }
-        let pos = lastToken.Begin()
+        let pos = lastView.Begin()
         anno.lsquarePos = pos
         var backArgsIsInvalid = false
         while (true) {
@@ -118,7 +111,7 @@ extend ParserImpl {
                 break
             }
             if (Skip(TokenKind.RSQUARE)) {
-                anno.rsquarePos = lastToken.Begin()
+                anno.rsquarePos = lastView.Begin()
                 break
             }
             let arg = ParseAnnotationArgument()
@@ -127,7 +120,7 @@ extend ParserImpl {
                 backArgsIsInvalid = expr.astKind == ASTKind.INVALID_EXPR
             }
             if (Skip(TokenKind.COMMA)) {
-                arg.commaPos = lastToken.Begin()
+                arg.commaPos = lastView.Begin()
                 if (Seeing(TokenKind.RSQUARE)) {
                     DiagExpectCharacter("identifier")
                 }
@@ -135,10 +128,10 @@ extend ParserImpl {
                 if (backArgsIsInvalid) {
                     break
                 }
-                let builder = if (lookahead.kind == TokenKind.NL) {
+                let builder = if (lookView.kind == TokenKind.NL) {
                     ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken, "[")
                 } else {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken.End(), "[")
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView.End(), "[")
                 }
                 builder.AddMainHintArguments("]")
                 builder.AddHint(pos, arguments: ["["])
@@ -154,11 +147,11 @@ extend ParserImpl {
 
     public func ParseAnnotationArgument(): FuncArg {
         let arg = FuncArg()
-        let start = Peek()
+        let start = PeekView()
         if (SeeingNamedFuncArgs()) {
             arg.name = ParseIdentifierFromToken(start)
             Next()
-            arg.colonPos = Expect(TokenKind.COLON, "expected ':' after annotation argument name").Begin()
+            arg.colonPos = ExpectView(TokenKind.COLON, "expected ':' after annotation argument name").Begin()
         }
         arg.expr = ParseExpr(ExprKind.EXPR_IN_ANNOTATION)
         arg.begin = start.Begin()
@@ -170,15 +163,15 @@ extend ParserImpl {
         if (!Skip(TokenKind.LSQUARE)) {
             return
         }
-        let pos = lastToken.Begin()
+        let pos = lastView.Begin()
         anno.lsquarePos = pos
         while (true) {
-            if (Seeing(TokenKind.IDENTIFIER) || Seeing(TokenKind.STRING_LITERAL) || IsContextualKeyword(Peek().Value())) {
+            if (Seeing(TokenKind.IDENTIFIER) || Seeing(TokenKind.STRING_LITERAL) || IsContextualKeyword(PeekView().Value())) {
                 anno.attrs.add(Peek())
                 Next()
             }
             if (Skip(TokenKind.COMMA)) {
-                anno.attrCommas.add(lastToken.Begin())
+                anno.attrCommas.add(lastView.Begin())
                 continue
             }
             break
@@ -188,16 +181,16 @@ extend ParserImpl {
             ConsumeUntil(TokenKind.NL)
             anno.isBroken = true
         } else {
-            anno.rsquarePos = lastToken.Begin()
+            anno.rsquarePos = lastView.Begin()
         }
     }
 
     public func ParseOverflowAnnotation(anno: Annotation): Unit {
         if (Skip(TokenKind.LSQUARE)) {
-            let pos = lastToken.Begin()
+            let pos = lastView.Begin()
             anno.lsquarePos = pos
             if (Seeing(TokenKind.IDENTIFIER)) {
-                anno.overflowStrategy = StringToOverflowStrategy(StrToLower(Peek().Value()))
+                anno.overflowStrategy = StringToOverflowStrategy(StrToLower(PeekView().Value()))
                 Next()
             }
             if (!Skip(TokenKind.RSQUARE)) {
@@ -205,7 +198,7 @@ extend ParserImpl {
                 ConsumeUntil(TokenKind.NL)
                 anno.isBroken = true
             } else {
-                anno.rsquarePos = lastToken.Begin()
+                anno.rsquarePos = lastView.Begin()
             }
             return
         }
@@ -222,7 +215,7 @@ extend ParserImpl {
             DiagExpectedLsquareAfter(anno, "@When", "when annotation must have condition")
             return
         }
-        let pos = lastToken.Begin()
+        let pos = lastView.Begin()
         anno.lsquarePos = pos
         anno.condExpr = ParseExpr()
         if (let Some(expr) <- anno.condExpr) {
@@ -237,7 +230,7 @@ extend ParserImpl {
             ConsumeUntil(TokenKind.NL)
             anno.isBroken = true
         } else {
-            anno.rsquarePos = lastToken.Begin()
+            anno.rsquarePos = lastView.Begin()
         }
     }
 

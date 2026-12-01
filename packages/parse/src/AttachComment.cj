@@ -3,6 +3,7 @@ package cjcj::parse
 import cjcj::ast.{Comment, CommentGroup, CommentKind, CommentStyle, PointerExpr}
 import cjcj::utils.CJC_ASSERT
 import std.collection.*
+import cjcj::lex.TokenWindow
 import std.sort.*
 
 private class CNode {
@@ -1141,14 +1142,15 @@ private func GetCommentKind(token: Token): CommentKind {
 
 private func UpdateCommentGroups(
     tk: Token,
-    preTokenIgnoreNL: Token,
+    previousKind: TokenKind,
+    previousLine: Int64,
     preTkIdxIgnTrivialStuff: Option<Int64>,
     commentGroups: ArrayList<CommentGroup>,
     cgPreInfo: HashMap<Int64, Int64>
 ): Bool {
     let commentKind = GetCommentKind(tk)
-    let diffLine = tk.Begin().line - preTokenIgnoreNL.Begin().line
-    if (preTokenIgnoreNL.kind == TokenKind.COMMENT) {
+    let diffLine = tk.Begin().line - previousLine
+    if (previousKind == TokenKind.COMMENT) {
         if (diffLine == 0) {
             AddCommentToBackGroup(Comment(CommentStyle.OTHER, commentKind, tk), commentGroups)
         } else if (diffLine == 1) {
@@ -1183,7 +1185,7 @@ private func IsTrailCommentsInRuleOne(
     cgIdx: Int64,
     node: Node,
     cgFollowInfo: HashMap<Int64, Int64>,
-    tkStream: ArrayList<Token>
+    tkStream: TokenWindow
 ): Bool {
     CJC_ASSERT(!cg.cms.isEmpty())
     let diffline = cg.cms[0].info.Begin().line - node.GetEnd().line
@@ -1267,13 +1269,8 @@ private class CommentGroupsLocInfo {
     public let cgs: ArrayList<CommentGroup> = ArrayList<CommentGroup>()
     public let cgPreInfo: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     public let cgFollowInfo: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
-    public let tkStream: ArrayList<Token> = ArrayList<Token>()
-
-    public init(tokens: TreeSet<Token>) {
-        for (token in tokens) {
-            tkStream.add(token)
-        }
-    }
+    public let tkStream: TokenWindow
+    public init(tokens: TokenWindow) { tkStream = tokens }
 }
 
 private func AttachCommentToOuterNode(
@@ -1386,9 +1383,10 @@ private func AttachCommentToNode(
     return currentCgIdx
 }
 
-private func CollectCommentGroups(tokens: TreeSet<Token>): CommentGroupsLocInfo {
+private func CollectCommentGroups(tokens: TokenWindow): CommentGroupsLocInfo {
     let cgInfo = CommentGroupsLocInfo(tokens)
-    var preTokenIgnoreNL = Token(TokenKind.SENTINEL, "", Position(0u64, 1, 1), Position(0u64, 1, 1))
+    var previousKind = TokenKind.SENTINEL
+    var previousLine: Int64 = 1
     var needUpdateFollowInfo = false
     var preTkIdxIgnTrivialStuff: Option<Int64> = None
     var idx: Int64 = 0
@@ -1402,7 +1400,8 @@ private func CollectCommentGroups(tokens: TreeSet<Token>): CommentGroupsLocInfo 
             if (tk.kind != TokenKind.SEMI) {
                 preTkIdxIgnTrivialStuff = idx
             }
-            preTokenIgnoreNL = tk
+            previousKind = tk.kind
+            previousLine = tk.Begin().line
             if (needUpdateFollowInfo && tk.kind != TokenKind.END) {
                 CJC_ASSERT(cgInfo.cgs.size > 0)
                 cgInfo.cgFollowInfo[cgInfo.cgs.size - 1] = idx
@@ -1411,10 +1410,11 @@ private func CollectCommentGroups(tokens: TreeSet<Token>): CommentGroupsLocInfo 
             idx++
             continue
         }
-        if (UpdateCommentGroups(tk, preTokenIgnoreNL, preTkIdxIgnTrivialStuff, cgInfo.cgs, cgInfo.cgPreInfo)) {
+        if (UpdateCommentGroups(tk.materialize(), previousKind, previousLine, preTkIdxIgnTrivialStuff, cgInfo.cgs, cgInfo.cgPreInfo)) {
             needUpdateFollowInfo = true
         }
-        preTokenIgnoreNL = tk
+        previousKind = tk.kind
+        previousLine = tk.Begin().line
         idx++
     }
     return cgInfo
@@ -1474,13 +1474,13 @@ extend ParserImpl {
             nps.add(CNode(node))
         }
         SortNodesByRange(nps)
-        let cgInfo = CollectCommentGroups(lexer.GetTokenStream())
+        let cgInfo = CollectCommentGroups(lexer.OrderedTokens())
         AttachCommentToSortedNodes(nps, cgInfo, 0)
     }
 
     public func AttachCommentToFile(file: File): Unit {
         let nodes = CollectPtrsOfASTNodes(file)
-        let cgInfo = CollectCommentGroups(lexer.GetTokenStream())
+        let cgInfo = CollectCommentGroups(lexer.OrderedTokens())
         let cgIdx = CollectFileCG(nodes, cgInfo, file)
         AttachCommentToSortedNodes(nodes, cgInfo, cgIdx)
     }

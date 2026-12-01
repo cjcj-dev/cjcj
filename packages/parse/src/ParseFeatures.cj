@@ -5,7 +5,7 @@ import std.collection.*
 extend ParserImpl {
     public func ParseTopLvlFeatures(annos: ArrayList<Annotation>): FeaturesDirective {
         let directive = FeaturesDirective()
-        let token = Expect(TokenKind.FEATURES, "expected 'features'")
+        let token = ExpectView(TokenKind.FEATURES, "expected 'features'")
         directive.featuresPos = token.Begin()
         directive.begin = token.Begin()
         directive.end = token.End()
@@ -32,23 +32,23 @@ extend ParserImpl {
         features.featuresSet = set
         var isBroken = false
         if (!Skip(TokenKind.LCURL)) {
-            DiagExpectCharacter(lastToken.End(), "{")
+            DiagExpectCharacter(lastView.End(), "{")
             isBroken = true
         } else {
-            set.lCurlPos = lastToken.Begin()
-            set.begin = lastToken.Begin()
+            set.lCurlPos = lastView.Begin()
+            set.begin = lastView.Begin()
         }
         ParseFeaturesSet(set)
         if (!Skip(TokenKind.RCURL)) {
             if (!set.lCurlPos.IsZero()) {
                 DiagExpectedRightDelimiter("{", set.lCurlPos)
             } else {
-                DiagExpectCharacter(lastToken.End(), "}")
+                DiagExpectCharacter(lastView.End(), "}")
             }
             isBroken = true
         } else {
-            set.rCurlPos = lastToken.Begin()
-            set.end = lastToken.End()
+            set.rCurlPos = lastView.Begin()
+            set.end = lastView.End()
         }
         if (isBroken) {
             features.isBroken = true
@@ -63,23 +63,23 @@ extend ParserImpl {
                 break
             }
             if (Seeing(TokenKind.IDENTIFIER)) {
-                if (lastToken.kind == TokenKind.IDENTIFIER) {
-                    DiagExpectCharacter(lastToken.End(), "'.' or ','")
+                if (lastView.kind == TokenKind.IDENTIFIER) {
+                    DiagExpectCharacter(lastView.End(), "'.' or ','")
                     ConsumeUntilAny([TokenKind.NL, TokenKind.COMMA, TokenKind.RCURL], targetTokenConsumed: false)
                     isBroken = true
                 } else {
                     ParseFeatureId(features)
                 }
                 if (Skip(TokenKind.COMMA)) {
-                    features.commaPoses.add(lastToken.Begin())
+                    features.commaPoses.add(lastView.Begin())
                 }
             } else {
-                DiagExpectedIdentifier(MakeRange(lastToken.Begin(), lastToken.End()), "an identifier", "after this", false)
+                DiagExpectedIdentifier(MakeRange(lastView.Begin(), lastView.End()), "an identifier", "after this", false)
                 ConsumeUntilAny([TokenKind.NL, TokenKind.COMMA, TokenKind.RCURL], targetTokenConsumed: false)
                 isBroken = true
             }
         }
-        features.end = lastToken.End()
+        features.end = lastView.End()
         if (isBroken) {
             features.isBroken = true
         }
@@ -90,7 +90,7 @@ extend ParserImpl {
         var first = true
         var isBroken = false
         while (Skip(TokenKind.IDENTIFIER) || Skip(TokenKind.DOT)) {
-            let token = lastToken
+            let token = lastView
             if (first) {
                 content.begin = token.Begin()
                 content.end = token.End()
@@ -114,7 +114,7 @@ extend ParserImpl {
                 break
             }
         }
-        if (lastToken.kind != TokenKind.IDENTIFIER) {
+        if (lastView.kind != TokenKind.IDENTIFIER) {
             DiagExpectedIdentifier(MakeRange(content.begin, content.end), "an identifier", "after this", false)
             isBroken = true
         }
