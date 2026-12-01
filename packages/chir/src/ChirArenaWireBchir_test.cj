@@ -2,7 +2,7 @@ package cjcj::chir
 
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
-import cjcj::flatbuffers.DetachedBuffer
+import cjcj::flatbuffers.{DetachedBuffer, VerifierTemplate}
 import cjcj::utils.{FileUtil, OverflowStrategy}
 import std.collection.*
 import std.unittest.*
@@ -12,6 +12,26 @@ private func WireBytes(buffer: DetachedBuffer): Array<UInt8> {
     try {
         return Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
     } finally { buffer.close() }
+}
+
+private func WireValuePos(pkg: PackageFormat_CHIRPackage, tag: UInt8): Int64 {
+    let tags = pkg.GetValues_type().getOrThrow()
+    for (i in 0..tags.size()) {
+        if (tags.Get(i, 0u8) == tag) { return (pkg.GetValues().getOrThrow().Get(i) as Int64).getOrThrow() }
+    }
+    throw IllegalStateException("missing fixture value")
+}
+
+private func WireAllocateCount(pkg: BCHIR, name: String): Int64 {
+    for (fn in pkg.GetFunctions()) {
+        let code = fn.definition
+        for (i in 0..code.Size()) {
+            if (code.Get(i) == OpCodeIndex(OpCode.ALLOCATE_CLASS) && code.GetMangledNameAnnotation(i) == name) {
+                return code.Get(i + 2)
+            }
+        }
+    }
+    throw IllegalStateException("missing class allocation")
 }
 
 private class WireFixture {
@@ -107,7 +127,7 @@ private class WireFixture {
         return (Execute(legacy), Execute(direct))
     }
 
-    private func Execute(code: BCHIR): Int64 {
+    func Execute(code: BCHIR): Int64 {
         let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
         let cells = linked.GetLinkedByteCode()
         for (i in 0..cells.Size()) {
@@ -286,6 +306,253 @@ class ChirArenaWireBchirTest {
         let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
         for (i in 0..4) { bytes[i] = 0xffu8 }
         @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+    }
+
+    @TestCase
+    func MatchCaseIdBounds(): Unit {
+        let f = WireFixture()
+        f.entry.Set<MatchCaseId, Option<Int64>>(Some(321))
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let pkg = GetCHIRPackage(bytes)
+        let block = PackageFormat_Block(bytes, WireValuePos(pkg, CHIRFB_VALUE_ELEM_BLOCK))
+        let base = block.GetBase().getOrThrow().GetBase().getOrThrow()
+        let pos = (base.GetAnnos().getOrThrow().Get(0) as Int64).getOrThrow()
+        let table = PackageFormat_MatchCaseId(bytes, pos)
+        let field = pos + Int64(table.GetOptionalFieldOffset(CHIRFB_MATCH_CASE_ID_VT_ID))
+        @Expect(VerifyWireMatchCaseId(bytes, pos, VerifierTemplate(bytes)))
+        for (end in [pos, field + 7]) {
+            let truncated = bytes[0..end]
+            @Expect(VerifyWireMatchCaseId(truncated, pos, VerifierTemplate(truncated)), false)
+            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(truncated))
+        }
+        let restored = f.Back(ChirArenaDeserializer.Deserialize(bytes)).GetGlobalFunctions()[0]
+        @Expect(restored.GetEntryBlock().getOrThrow().Get<MatchCaseId, Option<Int64>>().getOrThrow(), 321)
+    }
+
+    @TestCase
+    func UnknownDirectoryTagsRejected(): Unit {
+        let f = WireFixture()
+        let def = f.b.CreateStruct(INVALID_LOCATION, "S", "S", "wire", false)
+        def.SetType(f.b.context.GetStructTy(def, ArrayList<Type>()))
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let pkg = GetCHIRPackage(bytes)
+        for (tags in [pkg.GetTypes_type().getOrThrow(), pkg.GetDefs_type().getOrThrow()]) {
+            let unknown = bytes.clone()
+            unknown[tags.Data()] = 255
+            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(unknown))
+        }
+    }
+
+    @TestCase
+    func InvalidFunctionTypeArgumentsRejected(): Unit {
+        let f = WireFixture()
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let pkg = GetCHIRPackage(bytes)
+        let tags = pkg.GetTypes_type().getOrThrow()
+        for (i in 0..tags.size()) {
+            if (tags.Get(i, 0u8) == CHIRFB_TYPE_ELEM_FUNC_TYPE) {
+                let pos = (pkg.GetTypes().getOrThrow().Get(i) as Int64).getOrThrow()
+                let base = PackageFormat_FuncType(bytes, pos).GetBase().getOrThrow()
+                let length = base.GetPointer(CHIRFB_TYPE_VT_ARGTYS).getOrThrow()
+                for ((at, value) in [(length, 0u8), (length + 4, 0u8), (length + 4, 255u8)]) {
+                    let invalid = bytes.clone()
+                    for (j in 0..4) { invalid[at + j] = value }
+                    @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(invalid))
+                }
+                return
+            }
+        }
+        throw IllegalStateException("missing fixture signature")
+    }
+
+    @TestCase
+    func PredecessorReferencesAndOrder(): Unit {
+        let f = WireFixture()
+        let left = f.b.CreateBlock(f.group)
+        let right = f.b.CreateBlock(f.group)
+        let join = f.b.CreateBlock(f.group)
+        let condition = f.b.CreateConstant(f.b.context.GetBoolTy(), BoolLiteral(true), f.entry)
+        f.entry.AppendExpression(condition)
+        f.entry.AppendExpression(f.b.CreateBranch(condition.GetResult().getOrThrow(), left, right, f.entry))
+        // Insert the edges in the opposite order from the block directory.
+        right.AppendExpression(f.b.CreateGoTo(join, right))
+        left.AppendExpression(f.b.CreateGoTo(join, left))
+        join.AppendExpression(f.b.CreateExit(None, join))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let decoded = ChirArenaDeserializer.Deserialize(bytes)
+        let reencoded = WireBytes(ChirArenaSerializer.Serialize(decoded))
+        for (data in [bytes, reencoded]) {
+            let pkg = GetCHIRPackage(data)
+            let raw = PackageFormat_Function(data, WireValuePos(pkg, CHIRFB_VALUE_ELEM_FUNCTION))
+            let values = pkg.GetValues().getOrThrow()
+            let group = PackageFormat_BlockGroup(data, (values.Get(raw.GetBody() - 1) as Int64).getOrThrow())
+            let blocks = group.GetBlocks().getOrThrow()
+            let block = PackageFormat_Block(data, (values.Get(blocks.Get(3, 0u32) - 1) as Int64).getOrThrow())
+            let preds = block.GetPredecessors().getOrThrow()
+            @Expect(preds.Get(0, 0u32), blocks.Get(2, 0u32))
+            @Expect(preds.Get(1, 0u32), blocks.Get(1, 0u32))
+            for (j in 0..4) { data[preds.Data() + j] = 255 }
+            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(data))
+        }
+    }
+
+    @TestCase
+    func ParameterAndLambdaOwnersRejected(): Unit {
+        let f = WireFixture()
+        let sig = f.b.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.intTy)
+        let lambda = f.b.CreateLambda(sig, sig, f.entry, identifier: "nested")
+        f.b.CreateParameter(f.intTy, INVALID_LOCATION, lambda)
+        let group = f.b.CreateBlockGroup(f.fn)
+        lambda.InitBody(group)
+        let inner = f.b.CreateBlock(group)
+        group.SetEntryBlock(inner)
+        inner.AppendExpression(f.b.CreateExit(None, inner))
+        f.entry.AppendExpression(lambda)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        ChirArenaDeserializer.Deserialize(bytes)
+        let pkg = GetCHIRPackage(bytes)
+        let paramPos = WireValuePos(pkg, CHIRFB_VALUE_ELEM_PARAMETER)
+        let param = PackageFormat_Parameter(bytes, paramPos)
+        let lambdaPos = (pkg.GetExprs().getOrThrow().Get(param.GetOwnedLambda() - 1) as Int64).getOrThrow()
+        let raw = PackageFormat_Lambda(bytes, lambdaPos)
+        for (at in [paramPos + Int64(param.GetOptionalFieldOffset(CHIRFB_PARAMETER_VT_OWNEDLAMBDA)),
+            lambdaPos + Int64(raw.GetOptionalFieldOffset(CHIRFB_LAMBDA_VT_BODY))]) {
+            let invalid = bytes.clone()
+            for (i in 0..4) { invalid[at + i] = 0 }
+            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(invalid))
+        }
+    }
+
+    @TestCase
+    func DerivedClassAllocateParity(): Unit {
+        let f = WireFixture()
+        let parent = f.b.CreateClass(INVALID_LOCATION, "Parent", "Parent", "wire", true, false)
+        let baseTy = f.b.context.GetClassTy(parent, ArrayList<Type>())
+        parent.SetType(baseTy)
+        parent.AddInstanceVar(MemberVarInfo("inherited", f.intTy))
+        let child = f.b.CreateClass(INVALID_LOCATION, "Child", "Child", "wire", true, false)
+        let childTy = f.b.context.GetClassTy(child, ArrayList<Type>())
+        child.SetType(childTy)
+        child.SetSuperClassTy(baseTy)
+        child.AddInstanceVar(MemberVarInfo("own", f.intTy))
+        let ret = f.RetSlot()
+        let alloc = f.b.CreateAllocate(f.b.context.GetRefTy(childTy), childTy, f.entry)
+        f.entry.AppendExpression(alloc)
+        let field = f.b.CreateGetElementRef(f.b.context.GetRefTy(f.intTy), alloc.GetResult().getOrThrow(),
+            ArrayList<UInt64>([1]), f.entry)
+        f.entry.AppendExpression(field)
+        let slot = field.GetResult().getOrThrow()
+        f.entry.AppendExpression(f.b.CreateStore(f.Number(f.entry, 58), slot, f.entry))
+        let load = f.b.CreateLoad(f.intTy, slot, f.entry)
+        f.entry.AppendExpression(load)
+        f.Return(f.entry, load.GetResult().getOrThrow(), ret)
+        let sm = BasicSourceManager()
+        let legacy = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
+        let count = WireAllocateCount(legacy, "Child")
+        @Assert(count, 2)
+        let expected = f.Execute(legacy)
+        @Expect(expected, 58)
+        for (arena in [f.Native(), f.Decode()]) {
+            let restored = f.Back(arena).GetAllClassDef()
+            let derived = restored[1]
+            @Expect(derived.GetSuperClassDef().getOrThrow().GetSrcCodeIdentifier(), "Parent")
+            @Expect(derived.GetImplementedInterfaceTys().size, 0)
+            @Expect(derived.GetAllInstanceVarNum(), 2)
+            let direct = BCHIR()
+            CHIR2BCHIR.CompilePackage(arena, direct, sm)
+            @Assert(WireAllocateCount(direct, "Child"), count)
+            @Expect(f.Execute(direct), expected)
+        }
+    }
+
+    @TestCase
+    func NominalLinkerKeyParity(): Unit {
+        let f = WireFixture()
+        let cls = ClassDef("wire", "_Closure", "Closure", isClass: true)
+        f.pkg.AddClass(cls)
+        cls.SetType(f.b.context.GetClassTy(cls, ArrayList<Type>()))
+        let def = StructDef("wire", "$Record", "Record")
+        f.pkg.AddStruct(def)
+        def.SetType(f.b.context.GetStructTy(def, ArrayList<Type>()))
+        let variant = EnumDef("wire", "_Choice", "Choice")
+        f.pkg.AddEnum(variant)
+        variant.SetType(f.b.context.GetEnumTy(variant, ArrayList<Type>()))
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let sm = BasicSourceManager()
+        let legacy = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
+        for (arena in [f.Native(), f.Decode()]) {
+            let direct = BCHIR()
+            CHIR2BCHIR.CompilePackage(arena, direct, sm)
+            for (key in ["Closure", "$Record", "Choice"]) {
+                @Expect(legacy.GetSClass(key).isSome())
+                @Expect(direct.GetSClass(key).isSome())
+            }
+        }
+    }
+
+    @TestCase
+    func InterfaceAndExtensionParity(): Unit {
+        let f = WireFixture()
+        let iface = f.b.CreateClass(INVALID_LOCATION, "Protocol", "Protocol", "wire", false, false)
+        let ifaceTy = f.b.context.GetClassTy(iface, ArrayList<Type>())
+        iface.SetType(ifaceTy)
+        let impl = f.b.CreateClass(INVALID_LOCATION, "Impl", "Impl", "wire", true, false)
+        impl.SetType(f.b.context.GetClassTy(impl, ArrayList<Type>()))
+        impl.AddImplementedInterfaceTy(ifaceTy)
+        let ext = f.b.CreateExtend(INVALID_LOCATION, "Ext", "wire", false, ArrayList<GenericType>())
+        ext.SetExtendedType(f.intTy)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let legacy = BCHIR()
+        let sm = BasicSourceManager()
+        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
+        for (arena in [f.Native(), f.Decode()]) {
+            let restored = f.Back(arena)
+            @Expect(restored.GetAllClassDef()[0].IsInterface())
+            @Expect(restored.GetAllClassDef()[1].GetImplementedInterfaceTys().size, 1)
+            @Expect(restored.GetAllClassDef()[1].GetSuperClassTy().isNone())
+            @Expect(restored.GetAllExtendDef()[0].GetExtendedType().getOrThrow().GetTypeKind(), TypeKind.TYPE_INT64)
+            let direct = BCHIR()
+            CHIR2BCHIR.CompilePackage(arena, direct, sm)
+            @Expect(legacy.GetSClass(f.intTy.ToString()).isSome() && direct.GetSClass(f.intTy.ToString()).isSome())
+        }
+    }
+
+    @TestCase
+    func NativeOverrideSignatureParity(): Unit {
+        let f = WireFixture()
+        let sig = f.b.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.b.context.GetBoolTy())
+        f.fn.SetOverrideSrcFuncType(sig)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        for (arena in [f.Native(), f.Decode()]) {
+            let restored = f.Back(arena).GetGlobalFunctions()[0].GetOverrideSrcFuncType().getOrThrow()
+            @Expect(restored.ToString(), sig.ToString())
+        }
+    }
+
+    @TestCase
+    func DecodedEnumConstructorPayloadTypes(): Unit {
+        let f = WireFixture()
+        let def = f.b.CreateEnum(INVALID_LOCATION, "Variant", "Variant", "wire", false, false)
+        let ty = f.b.context.GetEnumTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let params = ArrayList<Type>([f.intTy, f.b.context.GetBoolTy()])
+        def.AddCtor(EnumCtorInfo("Pair", params, funcType: f.b.context.GetFuncTy(params, ty)))
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let arena = f.Decode()
+        let types = arena.types
+        let row = types.ReadDefinition(arena.definitions[0])
+        let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(row.constructors, 0))
+        @Assert(ctor.payloadTypes.len, UInt32(params.size))
+        for (i in 0..params.size) {
+            let payload = types.ReadType(types.DeclarationIdAt(ctor.payloadTypes, UInt32(i)))
+            @Expect(ArenaWireTypeKind(payload.kind), params[i].GetTypeKind())
+        }
     }
 
     @TestCase

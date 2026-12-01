@@ -56,11 +56,10 @@ public class ChirArena2BCHIR {
         }
         let types = pkg.types
         let table = Types(types)
-        table.metadata = pkg.metadata
         let methods = HashMap<DefId, ArrayList<FuncId>>()
         for (id in pkg.definitions) {
             let row = types.ReadDefinition(id)
-            let target = pkg.metadata.defs.get(id)?.extendedType ?? ARENA_INVALID_ID
+            let target = row.extendedType
             let receiver = if (row.kind == 3 && target != ARENA_INVALID_ID) { types.ReadType(target).defId } else { id }
             let all = methods.get(receiver) ?? ArrayList<FuncId>()
             for (i in 0..row.methods.len) { all.add(types.DeclarationIdAt(row.methods, i)) }
@@ -69,17 +68,16 @@ public class ChirArena2BCHIR {
         for (id in pkg.definitions) {
             let row = types.ReadDefinition(id)
             if (row.kind == 3) { continue }
-            let extra = pkg.metadata.defs.get(id) ?? WireDeclExtra()
             let all = methods[id]
-            if (forConstEval && row.kind == 2 && extra.classFlag && !AttributeInfoBits(row.attrBits).Test(Attribute.COMPILER_ADD) &&
+            if (forConstEval && row.kind == 2 && !row.isInterface && !AttributeInfoBits(row.attrBits).Test(Attribute.COMPILER_ADD) &&
                 !all.isEmpty() && !all.any({ m => AttributeInfoBits(types.ReadFunction(m).attrBits).Test(Attribute.CONST) }) &&
                 !constClasses.contains(types.ReadString(row.name))) { continue }
             let info = BCHIRSClassInfo()
             if (row.kind == 2) {
                 info.finalizerKnown = true
-                if (extra.superType != ARENA_INVALID_ID) {
-                    let parent = types.ReadDefinition(types.ReadType(extra.superType).defId)
-                    info.superClasses.add(ArenaBchirName(types, parent.name))
+                if (row.superClass != ARENA_INVALID_ID) {
+                    let parent = types.ReadDefinition(types.ReadType(row.superClass).defId)
+                    info.superClasses.add(ArenaBchirNominalName(types, parent.name))
                 }
                 for (i in 0..row.methods.len) {
                     let fn = types.ReadFunction(types.DeclarationIdAt(row.methods, i))
@@ -87,18 +85,18 @@ public class ChirArena2BCHIR {
                 }
             }
             CollectMethods(types, table, row, info)
-            let name = ArenaBchirName(types, row.name)
+            let name = ArenaBchirNominalName(types, row.name)
             if (incremental) { dest.RemoveClass(name) }
             dest.AddSClass(name, info)
         }
         for (id in pkg.definitions) {
             let row = types.ReadDefinition(id)
             if (row.kind != 3) { continue }
-            let target = pkg.metadata.defs.get(id)?.extendedType ?? ARENA_INVALID_ID
+            let target = row.extendedType
             ArenaRequire(target != ARENA_INVALID_ID, "BCHIR extension requires its extended type")
             let nominal = types.ReadType(target).defId
             let name = if (nominal == ARENA_INVALID_ID) { table.Get(target).ToString() }
-                else { ArenaBchirName(types, types.ReadDefinition(nominal).name) }
+                else { ArenaBchirNominalName(types, types.ReadDefinition(nominal).name) }
             if (let Some(info) <- dest.GetSClass(name)) { CollectMethods(types, table, row, info) }
             else if (nominal == ARENA_INVALID_ID) {
                 let info = BCHIRSClassInfo()
@@ -164,6 +162,12 @@ public class ChirArena2BCHIR {
         }
         return code
     }
+}
+
+private func ArenaBchirNominalName(types: ChirTypeReader, id: StrId): String {
+    let name = types.ReadString(id)
+    if (name.startsWith("_") || name.startsWith("@")) { return name[1..] }
+    return name
 }
 
 private func ArenaBchirName(types: ChirTypeReader, id: StrId): String {
@@ -338,17 +342,16 @@ private class ArenaBytecodeBody {
             case TypeKind.TYPE_CLASS =>
                 let index = code.NextIndex()
                 WithPosition(if (throwing) { OpCode.ALLOCATE_CLASS_EXC } else { OpCode.ALLOCATE_CLASS }, id)
-                code.AddMangledNameAnnotation(index, ArenaBchirName(types, types.ReadDefinition(row.defId).name))
+                code.AddMangledNameAnnotation(index, ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name))
                 var memberCount: Int64 = 0
                 var def = row.defId
                 let seen = HashSet<DefId>()
                 while (def != ARENA_INVALID_ID) {
                     ArenaRequire(seen.add(def), "cyclic BCHIR superclass")
-                    let currentDef = def
                     let cls = types.ReadDefinition(def)
                     memberCount += Int64(cls.members.len)
                     def = ARENA_INVALID_ID
-                    let parent = table.metadata.defs.get(currentDef)?.superType ?? ARENA_INVALID_ID
+                    let parent = cls.superClass
                     if (parent != ARENA_INVALID_ID) { def = types.ReadType(parent).defId }
                 }
                 code.PushCell(0)
@@ -477,7 +480,7 @@ private class ArenaBytecodeBody {
                 } else { ty }
                 let row = types.ReadType(src)
                 let name = if (row.defId == ARENA_INVALID_ID) { table.Get(src).ToString() }
-                    else { ArenaBchirName(types, types.ReadDefinition(row.defId).name) }
+                    else { ArenaBchirNominalName(types, types.ReadDefinition(row.defId).name) }
                 BCHIRPushOpWithName(code, if (kind == ExprKind.INSTANCEOF) { OpCode.INSTANCEOF } else { OpCode.BOX }, name)
                 code.PushCell(0)
             case ExprKind.TRY_NUMERIC_CAST | ExprKind.TRY_INTRINSIC | ExprKind.TRY_RAW_ARRAY_ALLOCATE |
@@ -552,7 +555,6 @@ private func ArenaBchirLiteral(compiler: CHIR2BCHIR, code: BCHIRDefinition, type
 // used by those operations are projected, once per package and arena type ID.
 private class ArenaBchirTypes {
     let arena: ChirTypeArena
-    var metadata = WireMetadata()
     private let cache = HashMap<ChirTypeId, Type>()
     private let defs = HashMap<DefId, CustomTypeDef>()
 
@@ -618,7 +620,7 @@ private class ArenaBchirTypes {
                 if (row.hasAlignment) { def.SetAlignment(Some(row.alignment)) }
                 def
             case 1 => EnumDef(pkg, name, src)
-            case 2 => ClassDef(pkg, name, src, isClass: metadata.defs.get(id)?.classFlag ?? true)
+            case 2 => ClassDef(pkg, name, src, isClass: !row.isInterface)
             case _ => throw IllegalArgumentException("invalid nominal type")
         }
         defs[id] = result

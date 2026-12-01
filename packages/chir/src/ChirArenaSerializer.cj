@@ -58,10 +58,7 @@ struct WireDeclExtra {
     var originalGenerics = ArenaSpan()
     var hostFunc: FuncId = ARENA_INVALID_ID
     var hostParam: ValId = ARENA_INVALID_ID
-    var superType: ChirTypeId = ARENA_INVALID_ID
-    var extendedType: ChirTypeId = ARENA_INVALID_ID
     var annotationTargets = ArenaSpan()
-    var classFlag = true
     var annotationFlag = false
 }
 
@@ -78,6 +75,7 @@ class WireMetadata {
     let members = HashMap<UInt32, WireDeclExtra>()
     let params = HashMap<UInt64, WireDeclExtra>()
     let ctors = HashMap<UInt32, WireDeclExtra>()
+    let predecessorOrder = HashMap<UInt64, Array<BlockId>>()
     // CR01 stores the local value's own Base.loc independently of its defining expression.
     let localLocations = HashMap<UInt64, UInt64>()
     let instances = ArenaBuffer<WireAnnoInstance>(WireAnnoInstance())
@@ -297,14 +295,15 @@ private class ArenaWireWriter {
             { l => body.DecodeLocation(l) })
     }
 
-    private func DeclBase(attrs: UInt64, extra: WireDeclExtra): UInt32 {
+    private func DeclBase(attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
         let pool = pkg.metadata.annotations
         return BaseAnnotations(attrs, Location(types.DecodeFunctionLocation(extra.loc)), extra.annotations.len,
-            { i => pool[ArenaSpanIndex(extra.annotations, i, pool.size)] }, { l => types.DecodeFunctionLocation(l) })
+            { i => pool[ArenaSpanIndex(extra.annotations, i, pool.size)] }, { l => types.DecodeFunctionLocation(l) },
+            sourceSignature: sourceSignature)
     }
 
     private func BaseAnnotations(attrs: UInt64, loc: UInt32, count: UInt32, read: (UInt32) -> ArenaAnnotationSlot,
-        location: (UInt64) -> DebugLocation): UInt32 {
+        location: (UInt64) -> DebugLocation, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
         let tags = ArrayList<UInt8>()
         let annos = ArrayList<UInt32>()
         for (i in 0..count) {
@@ -331,12 +330,16 @@ private class ArenaWireWriter {
             tags.add(a.kind)
             annos.add(offset)
         }
+        if (sourceSignature != ARENA_INVALID_ID && !tags.contains(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE)) {
+            tags.add(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE)
+            annos.add(CreateOverrideSrcFuncType(b, T(sourceSignature)))
+        }
         return CreateBaseDirect(b, Some(tags), Some(annos), loc, attrs)
     }
 
     private func GlobalBase(kind: UInt8, name: StrId, source: StrId, linkage: StrId, packageName: StrId,
-        ty: ChirTypeId, owner: DefId, attrs: UInt64, extra: WireDeclExtra): UInt32 {
-        let base = CreateValueDirect(b, DeclBase(attrs, extra), T(ty), Some(S(name)), kind)
+        ty: ChirTypeId, owner: DefId, attrs: UInt64, extra: WireDeclExtra, sourceSignature!: ChirTypeId = ARENA_INVALID_ID): UInt32 {
+        let base = CreateValueDirect(b, DeclBase(attrs, extra, sourceSignature: sourceSignature), T(ty), Some(S(name)), kind)
         return CreateGlobalValueDirect(b, base, Some(S(source)), Some(S(linkage)), Some(S(packageName)), D(owner),
             Some(Decl(extra.features, { v => b.CreateSharedString(S(v)) })), Anno(pkg.metadata.Anno(types, extra)))
     }
@@ -380,7 +383,8 @@ private class ArenaWireWriter {
         let row = types.ReadFunction(body.FunctionId())
         let stored = pkg.metadata.funcs.get(body.FunctionId())
         let extra = stored ?? WireDeclExtra()
-        let base = GlobalBase(4, row.name, row.sourceName, row.linkageName, row.packageName, row.signature, row.owner, row.attrBits, extra)
+        let base = GlobalBase(4, row.name, row.sourceName, row.linkageName, row.packageName, row.signature, row.owner, row.attrBits, extra,
+            sourceSignature: row.sourceSignature)
         let root = body.RootGroup()
         let group = if (root == ARENA_INVALID_ID) { GroupSlot() } else { body.ReadGroup(root) }
         let params = ids.Span(ArenaSpan(start: group.paramStart, len: group.paramLen), { v => ids.V(v) })
@@ -428,7 +432,10 @@ private class ArenaWireWriter {
                 let instrs = ArrayList<UInt32>()
                 var e = block.firstExpr
                 while (e != ARENA_INVALID_ID) { instrs.add(ids.E(e)); e = body.ReadLink(e).next }
-                let preds = WireList<UInt32>(block.predLen, { i => ids.Block(body.Predecessor(row.meta, i)) })
+                let order = pkg.metadata.predecessorOrder.get((UInt64(body.FunctionId()) << 32) | UInt64(row.meta))
+                let preds = WireList<UInt32>(block.predLen, { i =>
+                    ids.Block(if (let Some(saved) <- order) { saved[Int64(i)] } else { body.Predecessor(row.meta, i) })
+                })
                 (CHIRFB_VALUE_ELEM_BLOCK, CreateBlockDirect(b, base, ids.Group(block.group), Some(instrs), Some(preds),
                     (block.flags & ARENA_LANDING_PAD) != 0, Some(ids.Span(body.CatchTypes(row.meta), { t => T(t) }))))
             case 6 =>
@@ -460,10 +467,10 @@ private class ArenaWireWriter {
             CreateVTableInTypeDirect(b, T(table.parent), Some(methods))
         })
         let interfaces = ArrayList<UInt32>()
-        let superClass = T(extra.superType)
+        let superClass = T(row.superClass)
         for (i in 0..row.parents.len) {
             let parent = types.DeclarationIdAt(row.parents, i)
-            if (parent != extra.superType) { interfaces.add(T(parent)) }
+            if (parent != row.superClass) { interfaces.add(T(parent)) }
         }
         let base = CreateCustomTypeDefDirect(b, DeclBase(row.attrBits, extra), row.kind, D(id), Some(S(row.sourceName)),
             Some(S(row.name)), Some(S(row.packageName)), T(row.typeId), D(row.genericDecl), Some(Decl(row.methods, { v => F(v) })),
@@ -478,9 +485,9 @@ private class ArenaWireWriter {
                         Anno(pkg.EnumConstructorAnnoInfo(c)))
                 })
                 (CHIRFB_CUSTOM_TYPE_DEF_ELEM_ENUM_DEF, CreateEnumDefDirect(b, base, Some(ctors), !row.isExhaustive))
-            case 2 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_CLASS_DEF, CreateClassDefDirect(b, base, extra.classFlag, extra.annotationFlag,
+            case 2 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_CLASS_DEF, CreateClassDefDirect(b, base, !row.isInterface, extra.annotationFlag,
                 if (extra.annotationFlag) { Some(Decl(extra.annotationTargets, { v => WireId(globals, v) })) } else { None }, superClass))
-            case 3 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF, CreateExtendDefDirect(b, base, T(extra.extendedType),
+            case 3 => (CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF, CreateExtendDefDirect(b, base, T(row.extendedType),
                 Some(Decl(row.genericParams, { t => T(t) }))))
             case _ => throw IllegalArgumentException("invalid arena definition kind")
         }
