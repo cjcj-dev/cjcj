@@ -168,6 +168,9 @@ public class PerfWave1CodeGenTest {
         monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
         monoPkg.AddGlobalFunc(monoFn)
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, monoPkg), 2)
+        let manyHelpers = MakeSyntheticPackage(130, 50)
+        manyHelpers.AddGlobalFunc(monoFn)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, manyHelpers), 2)
 
         // Each synthetic body also has one exit expression.
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 47)), 1)
@@ -333,6 +336,100 @@ public class PerfWave1CodeGenTest {
         let diag = DiagnosticEngine()
         return GenPackageModules(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
             NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag))
+    }
+
+    @TestCase
+    public func importedGenericChainEmitsVerifiedOptimizationBodies(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage("split_test")
+        let outer = SplitFunction(b, "upstream_instance", 85)
+        outer.EnableAttr(Attribute.IMPORTED)
+        outer.EnableAttr(Attribute.GENERIC_INSTANTIATED)
+        let middle = SplitFunction(b, "middle", 36)
+        middle.EnableAttr(Attribute.IMPORTED)
+        middle.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        let leaf = SplitFunction(b, "frozen_leaf", 25)
+        leaf.EnableAttr(Attribute.IMPORTED)
+        leaf.SetLinkTypeInfo(BasicLinkage.WEAK_ODR)
+        Call(b, Entry(outer), middle)
+        Call(b, Entry(middle), leaf)
+        for (fn in [outer, middle, leaf]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (i in 0..4) {
+            let caller = SplitFunction(b, "caller_" + i.toString(), 320)
+            Call(b, Entry(caller), outer)
+            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+        }
+        let mods = EmitFixture(b, SplitOptions(4u64))
+        try {
+            var completeChains: Int64 = 0
+            for (mod in mods) {
+                let checked = VerifyModule(mod)
+                if (!checked.ok) { eprintln(checked.message) }
+                @Assert(checked.ok)
+                var copies: Int64 = 0
+                for (fn in [outer, middle, leaf]) {
+                    try (name = unsafe { LibC.mallocCString(fn.GetIdentifierWithoutPrefix()) }.asResource()) {
+                        let raw = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
+                        if (!raw.isNull() && unsafe { LLVMIsDeclaration(raw) } == 0 &&
+                            unsafe { LLVMGetLinkage(raw) } == LLVMLinkageValue(LLVMLinkage.AvailableExternally)) {
+                            copies++
+                        }
+                    }
+                }
+                if (copies == 3) { completeChains++ }
+            }
+            @Expect(completeChains > 0, true)
+        } finally { ClearPackageModules(mods) }
+    }
+
+    @TestCase
+    public func sharedGenericOverlapChoosesTheHeavierFeasiblePartition(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage("split_test")
+        let first = SplitFunction(b, "first", 350)
+        let filler = SplitFunction(b, "unrelated", 310)
+        let second = SplitFunction(b, "second", 300)
+        let shared = SplitFunction(b, "shared", 74)
+        shared.EnableAttr(Attribute.GENERIC_INSTANTIATED)
+        for (caller in [first, second]) { Call(b, Entry(caller), shared) }
+        for (fn in [first, second, filler, shared]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
+        @Expect(parts[0].OwnsFunction(first) && parts[0].OwnsFunction(second), true)
+        @Expect(parts[1].OwnsFunction(filler), true)
+    }
+
+    @TestCase
+    public func streamingOrderRanksWorkAndKeepsInitWithItsOwner(): Unit {
+        for (reverse in [false, true]) {
+            let b = CHIRBuilder(CHIRContext())
+            b.CreatePackage("split_test")
+            let initFn = SplitFunction(b, "init", 0)
+            b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
+            Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+            let parent = b.CreateStructDef("split_test", "Record")
+            parent.SetType(b.context.GetStructTy(parent, ArrayList<Type>()))
+            let ctor = SplitFunction(b, "new_record", 60)
+            ctor.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
+            ctor.SetOuterDeclaredOrExtendedDef(parent)
+            Entry(ctor).AppendTerminator(b.CreateExit(None, Entry(ctor)))
+            for (size in if (reverse) { [320, 350] } else { [350, 320] }) {
+                let fn = SplitFunction(b, "f" + size.toString(), size)
+                Call(b, Entry(fn), ctor)
+                Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+            }
+            let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
+            for (i in 0..parts.size) {
+                @Expect(parts[i].subCHIRPackageIdx, i)
+                @Expect(parts[i].mainModule, parts[i].OwnsFunction(initFn))
+            }
+            @Expect(parts[0].exprNumInChirFuncs + parts[0].importedExprNum >
+                parts[1].exprNumInChirFuncs + parts[1].importedExprNum, true)
+            // The initializer and constructor are owned by the second partition.
+            // Ranking by owned expressions alone would put it first.
+            @Expect(parts[1].OwnsFunction(initFn) && parts[1].OwnsFunction(ctor), true)
+            @Expect(parts[0].exprNumInChirFuncs < parts[1].exprNumInChirFuncs, true)
+            @Expect(parts[0].importedExprNum, ctor.GetExpressionsNum())
+        }
     }
 
     @TestCase

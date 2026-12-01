@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import std.collection.*
 import std.sort.*
+import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
 import cjcj::chir.{ApplyBase, Block, BlockGroup, DynamicDispatch, DynamicDispatchWithException, ExprKind, FuncKind, GetInstantiateValue}
 import cjcj::option.{OptimizationLevel, enumIndex}
@@ -58,6 +59,7 @@ public class SubCHIRPackage {
     public var mainModule: Bool = false
     public var subCHIRPackageIdx: Int64 = 0
     public var exprNumInChirFuncs: Int64 = 0
+    internal var importedExprNum: Int64 = 0
     public var splitNum: Int64
     public let chirCustomDefs: ArrayList<CustomTypeDef> = ArrayList<CustomTypeDef>()
     public let chirGVs: ArrayList<GlobalVar> = ArrayList<GlobalVar>()
@@ -82,6 +84,7 @@ public class SubCHIRPackage {
         chirCustomDefs.clear()
         chirGVs.clear()
         chirFuncs.clear()
+        importedExprNum = 0
         chirImportedInlineFuncs.clear()
         importedInlineFuncNames.clear()
         chirForeigns.clear()
@@ -282,6 +285,20 @@ public class CHIRSplitter {
         }
         SaveSubCHIRPackagesInfo()
         RegisterOwnedTypeTemplates(packages)
+        // An initial incremental build may write a cache even without an old one.
+        // Keep its indices stable. mainModule stays with the package initializer.
+        if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled() && !cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
+            sort(packages, by: { a: SubCHIRPackage, b: SubCHIRPackage =>
+                let loadA = a.exprNumInChirFuncs + a.importedExprNum
+                let loadB = b.exprNumInChirFuncs + b.importedExprNum
+                if (loadA != loadB) { loadB.compare(loadA) }
+                else if (!a.chirFuncs.isEmpty() && !b.chirFuncs.isEmpty()) {
+                    CompareIdentifiers(a.chirFuncs[0].GetIdentifierWithoutPrefix(), b.chirFuncs[0].GetIdentifierWithoutPrefix())
+                } else if (a.chirFuncs.isEmpty() != b.chirFuncs.isEmpty()) { b.chirFuncs.size.compare(a.chirFuncs.size) }
+                else { a.subCHIRPackageIdx.compare(b.subCHIRPackageIdx) }
+            })
+            for (i in 0..packages.size) { packages[i].subCHIRPackageIdx = i }
+        }
         return packages
     }
 
@@ -330,7 +347,10 @@ public class CHIRSplitter {
         } else {
             2
         }
-        let count = if (target < availJobs) { target } else { availJobs }
+        // When one indivisible function holds over 85% of the work, additional
+        // modules mostly separate the much smaller callers from their callees.
+        let width = if (rest * 100 < totalExprs * 15) { SplitMin(target, 2) } else { target }
+        let count = SplitMin(width, availJobs)
         if (options.enableTimer) {
             ProfileRecorder.RecordCodeInfo("CHIR split total expressions", totalExprs)
             ProfileRecorder.RecordCodeInfo("CHIR split remaining expressions", rest)
@@ -428,24 +448,13 @@ public class CHIRSplitter {
             for (item in normalFuncs) { nodes.add(SplitGraphNode(item.exprNum, item.fn)) }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
             let graph = SplitCallGraph(nodes, total - largest)
-            graph.Assign(packages, subCHIRPackagesCache.funcsCache)
-            if (MayImport(cgPkgCtx.GetGlobalOptions())) { graph.SelectImports(packages, cgPkgCtx) }
+            let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
+            let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
+            if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
         } else {
             SplitNormalFuncs(packages, normalFuncs)
         }
         SplitForeigns(packages)
-        let orderedPackages = ArrayList<SubCHIRPackage>()
-        for (subPackage in packages) {
-            orderedPackages.add(subPackage)
-        }
-        for (subPackage in packages) {
-            orderedPackages[subPackage.subCHIRPackageIdx] = subPackage
-        }
-        var packageIdx: Int64 = 0
-        while (packageIdx < packages.size) {
-            packages[packageIdx] = orderedPackages[packageIdx]
-            packageIdx++
-        }
     }
 
     private func MayImport(options: GlobalOptions): Bool {
@@ -936,34 +945,38 @@ private class SplitGraphNode <: FunctionSplitItem {
     let calls = HashMap<Int64, Int64>()
     let affinity = HashMap<Int64, Int64>()
     var eligible: Bool
+    var loopCalled: Bool = false
     var owner: Int64 = -1
 
     init(exprNum: Int64, fn: Function) {
         super(exprNum, fn)
         name = fn.GetIdentifierWithoutPrefix()
         parentDef = fn.GetParentCustomTypeDef()?.nodeId
-        eligible = exprNum >= 1 && exprNum <= 60 && InlineCandidate(fn)
+        eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(fn)
     }
 }
 
 private func InlineCandidate(fn: Function): Bool {
     let kind = fn.GetFuncKind()
-    let isInit = match (kind) {
-        case FuncKind.CLASS_CONSTRUCTOR | FuncKind.PRIMAL_CLASS_CONSTRUCTOR |
-            FuncKind.STRUCT_CONSTRUCTOR | FuncKind.PRIMAL_STRUCT_CONSTRUCTOR |
-            FuncKind.GLOBALVAR_INIT | FuncKind.INSTANCEVAR_INIT => true
-        case _ => false
+    // A source-imported body may be a private specialization made by CHIR
+    // devirtualization, even without GENERIC_INSTANTIATED on the function.
+    // Local and ODR definitions are safe to copy; an interposable body is not.
+    if (fn.TestAttr(Attribute.IMPORTED) && !fn.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
+        fn.GetLinkTypeInfo() != CHIRLinkage.INTERNAL && fn.GetLinkTypeInfo() != CHIRLinkage.LINKONCE_ODR &&
+        fn.GetLinkTypeInfo() != CHIRLinkage.WEAK_ODR) {
+        return false
     }
-    if (isInit || fn.TestAttr(Attribute.INITIALIZER) ||
+    if (fn.IsGVInit() || fn.IsInstanceVarInit() || fn.IsStaticInit() || fn.TestAttr(Attribute.INITIALIZER) ||
         kind == FuncKind.MAIN_ENTRY || kind == FuncKind.MACRO_FUNC || kind == FuncKind.ANNOFACTORY_FUNC ||
-        fn.TestAttr(Attribute.NO_INLINE) || fn.TestAttr(Attribute.FOREIGN) || fn.TestAttr(Attribute.IMPORTED) ||
+        fn.TestAttr(Attribute.NO_INLINE) || fn.TestAttr(Attribute.FOREIGN) ||
         fn.TestAttr(Attribute.NON_RECOMPILE) || fn.TestAttr(Attribute.GENERIC) || fn.IsCFunc() ||
         fn.IsCFFIWrapper() || IsCHIRWrapper(fn.GetIdentifierWithoutPrefix()) ||
         !fn.GetGenericTypeParamsRef().isEmpty() || fn.GetWrappedRawMethod().isSome()) {
         return false
     }
+    if (let Some(outer) <- fn.GetParentCustomTypeOrExtendedType() && IsDynamicStruct(outer)) { return false }
     if (let Some(def) <- fn.GetParentCustomTypeDef()) { return def.GetGenericTypeParamsRef().isEmpty() }
-    return true
+    return !fn.IsConstructor() && !fn.IsPrimalConstructor()
 }
 
 private class BlockVisit {
@@ -1052,6 +1065,9 @@ private class SplitCallGraph {
             ids[items[i].fn.nodeId] = i
         }
         for (i in 0..items.size) { Scan(i, ids) }
+        for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+            item.eligible = false
+        }
     }
 
     private func Scan(u: Int64, ids: HashMap<Int64, Int64>): Unit {
@@ -1085,7 +1101,10 @@ private class SplitCallGraph {
                         continue
                     }
                     let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
-                    if (direct) { item.calls[v] = (item.calls.get(v) ?? 0) + w }
+                    if (direct) {
+                        item.calls[v] = (item.calls.get(v) ?? 0) + w
+                        if (weight == LOOP_CALL_WEIGHT) { items[v].loopCalled = true }
+                    }
                     item.affinity[v] = (item.affinity.get(v) ?? 0) + w
                     items[v].affinity[u] = (items[v].affinity.get(u) ?? 0) + w
                 }
@@ -1126,8 +1145,30 @@ private class SplitCallGraph {
         }
     }
 
-    func Assign(parts: ArrayList<SubCHIRPackage>, cache: HashMap<String, Int64>): Unit {
-        Coalesce(SplitMax(256, rest / (parts.size * 2)))
+    // Each owned root contributes once per reachable callee, using its strongest
+    // path. Limit the path, not a global visited set: a shorter second path
+    // can reach a descendant that would exceed the first path's size bound.
+    private func CollectRefs(u: Int64, parentWeight: Int64, remaining: Int64, depth: Int64,
+        path: HashSet<Int64>, best: HashMap<Int64, Int64>): Unit {
+        for ((v, edge) in items[u].calls where items[v].eligible && !path.contains(v)) {
+            let cost = items[v].exprNum
+            if (cost > remaining) { continue }
+            let weight = if (depth == 1) { edge * 4 } else { SplitMin(parentWeight / 2, edge * 4) }
+            best[v] = SplitMax(best.get(v) ?? 0, weight)
+            if (depth < 3 && remaining > cost) {
+                path.add(v)
+                CollectRefs(v, weight, remaining - cost, depth + 1, path, best)
+                path.remove(v)
+            }
+        }
+    }
+
+    func Assign(parts: ArrayList<SubCHIRPackage>, cache: HashMap<String, Int64>,
+        importsEnabled: Bool): Array<HashMap<Int64, Int64>> {
+        // Wide splits need several movable clusters per module to balance
+        // expensive LLVM work after accounting for shared inline bodies.
+        let clustersPerPart = if (parts.size >= 16) { 4 } else { 2 }
+        Coalesce(SplitMax(256, rest / (parts.size * clustersPerPart)))
         let members = HashMap<Int64, ArrayList<Int64>>()
         let clusters = ArrayList<Int64>()
         for (u in 0..items.size) {
@@ -1142,9 +1183,16 @@ private class SplitCallGraph {
             if (sizes[a] != sizes[b]) { sizes[b].compare(sizes[a]) } else { a.compare(b) }
         })
         let slack = SplitMax(128, rest / (parts.size * 10))
+        let partRefs = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
         for (r in clusters) {
+            let clusterRefs = HashMap<Int64, Int64>()
             let weights = Array<Int64>(parts.size, repeat: 0)
             for (u in members[r]) {
+                if (importsEnabled && !items[u].calls.isEmpty()) {
+                    let refs = HashMap<Int64, Int64>()
+                    CollectRefs(u, 0, 160, 1, HashSet<Int64>([u]), refs)
+                    for ((v, weight) in refs) { clusterRefs[v] = (clusterRefs.get(v) ?? 0) + weight }
+                }
                 for ((v, weight) in items[u].affinity where items[v].owner >= 0) {
                     weights[items[v].owner] += weight
                 }
@@ -1153,10 +1201,14 @@ private class SplitCallGraph {
             for (p in 1..parts.size where parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs) { best = p }
             let limit = parts[best].exprNumInChirFuncs + slack
             for (p in 0..parts.size where parts[p].exprNumInChirFuncs <= limit) {
+                for (v in clusterRefs.keys() where partRefs[p].contains(v)) { weights[p] += items[v].exprNum }
+            }
+            for (p in 0..parts.size where parts[p].exprNumInChirFuncs <= limit) {
                 if (weights[p] > weights[best] || (weights[p] == weights[best] &&
                     (parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs ||
                     (parts[p].exprNumInChirFuncs == parts[best].exprNumInChirFuncs && p < best)))) { best = p }
             }
+            for ((v, weight) in clusterRefs) { partRefs[best][v] = (partRefs[best].get(v) ?? 0) + weight }
             for (u in members[r]) {
                 let item = items[u]
                 item.owner = best
@@ -1164,38 +1216,36 @@ private class SplitCallGraph {
                 if (parts[best].AddFunction(item.fn)) { parts[best].exprNumInChirFuncs += item.exprNum }
             }
         }
+        return partRefs
     }
 
-    func SelectImports(parts: ArrayList<SubCHIRPackage>, ctx: CGPkgContext): Unit {
-        let direct = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
-        for (item in items) {
-            let weights = direct[item.owner]
-            for ((v, weight) in item.calls where items[v].eligible && items[v].owner != item.owner) {
-                weights[v] = (weights.get(v) ?? 0) + weight
-            }
-        }
+    func SelectImports(parts: ArrayList<SubCHIRPackage>, ctx: CGPkgContext, refs: Array<HashMap<Int64, Int64>>): Unit {
+        var genericCopies: Int64 = 0
+        var ordinaryCopies: Int64 = 0
         for (part in parts) {
             let p = part.subCHIRPackageIdx
-            let weights = direct[p].clone()
-            for ((v, weight) in direct[p]) {
-                for ((w, inner) in items[v].calls where items[w].eligible && items[w].owner != p &&
-                    items[v].exprNum + items[w].exprNum <= 60) {
-                    weights[w] = (weights.get(w) ?? 0) + SplitMin(weight, inner)
-                }
-            }
-            let candidates = ArrayList<Int64>(weights.keys())
+            let weights = refs[p]
+            let candidates = ArrayList<Int64>()
+            for (v in weights.keys() where items[v].owner != p) { candidates.add(v) }
             sort(candidates, by: { a: Int64, b: Int64 =>
                 if (weights[a] != weights[b]) { weights[b].compare(weights[a]) }
                 else if (items[a].exprNum != items[b].exprNum) { items[a].exprNum.compare(items[b].exprNum) }
                 else { a.compare(b) }
             })
             var budget = SplitMin(1500, SplitMax(400, part.exprNumInChirFuncs / 4))
+            if (parts.size >= 16) { budget = SplitMin(budget, SplitMax(192, part.exprNumInChirFuncs / 12)) }
             for (v in candidates where items[v].exprNum <= budget) {
                 if (part.AddImportedInlineFunc(items[v].fn)) {
                     ctx.RegisterSharedForImport(items[v].fn)
+                    if (items[v].fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) { genericCopies++ } else { ordinaryCopies++ }
+                    part.importedExprNum += items[v].exprNum
                     budget -= items[v].exprNum
                 }
             }
+        }
+        if (ctx.GetGlobalOptions().enableTimer) {
+            ProfileRecorder.RecordCodeInfo("CHIR imported generic instances", genericCopies)
+            ProfileRecorder.RecordCodeInfo("CHIR imported ordinary bodies", ordinaryCopies)
         }
     }
 }
