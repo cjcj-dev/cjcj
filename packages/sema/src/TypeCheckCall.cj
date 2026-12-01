@@ -576,12 +576,12 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
 }
 
 
-private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
+private func SyntaxFilterCandidates(typeManager: TypeManager, ce: CallExpr, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
     let definitelyMismatched = ArrayList<FuncDecl>()
     let mismatched = ArrayList<FuncDecl>()
     let matched = ArrayList<FuncDecl>()
     for (fd in candidates) {
-        let paramTys = GetParamTys(fd)
+        let paramTys = GetParamTys(fd, typeManager: Some(typeManager))
         var mismatch = false
         var definitelyMismatch = false
         var idx: Int64 = 0
@@ -607,7 +607,8 @@ private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl
             var paramTy: Option<Ty> = None
             if (arg.name.Empty()) {
                 paramTy = Some(GetRealNonOptionTy(paramTys[idx]))
-            } else if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, arg.name.Val())) {
+            } else if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, arg.name.Val(),
+                typeManager: Some(typeManager))) {
                 paramTy = Some(GetRealNonOptionTy(paramInfo.ty))
             }
             if (let Some(realParamTy) <- paramTy) {
@@ -636,12 +637,12 @@ private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl
     return definitelyMismatched
 }
 
-private func FilterIncompatibleCandidatesForCall(diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
+private func FilterIncompatibleCandidatesForCall(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
     candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
     if (candidates.isEmpty()) {
         return candidates
     }
-    let filtered = SyntaxFilterCandidates(ce, candidates)
+    let filtered = SyntaxFilterCandidates(typeManager, ce, candidates)
     var badCandidate: Option<FuncDecl> = None
     var idx: Int64 = 0
     while (idx < filtered.size) {
@@ -694,12 +695,12 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
     if (targetLevel >= currentLevel) {
         return
     }
-    let paramTys = GetParamTys(fd)
+    let paramTys = GetParamTys(fd, typeManager: Some(typeManager))
     var idx: Int64 = 0
     while (idx < funcs.size) {
         let target = funcs[idx]
         let sameGeneric = fd.TestAttr(Attribute.GENERIC) == target.TestAttr(Attribute.GENERIC)
-        let targetParamTys = GetParamTys(target)
+        let targetParamTys = GetParamTys(target, typeManager: Some(typeManager))
         if (sameGeneric && typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys)) {
             funcs.remove(at: idx)
         } else {
@@ -876,7 +877,7 @@ internal func FilterCandidates(typeManager: TypeManager, diag: Option<BasicDiagn
             idx++
         }
     }
-    let filtered = FilterIncompatibleCandidatesForCall(diag, ce, candidates)
+    let filtered = FilterIncompatibleCandidatesForCall(typeManager, diag, ce, candidates)
     idx = 0
     while (idx < filtered.size) {
         if (FuncParamTysValid(filtered[idx])) {
@@ -2969,7 +2970,8 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
             }
             return false
         }
-        if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg && idx >= GetParamTys(fd).size) {
+        if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg &&
+            idx >= GetParamTys(fd, typeManager: Some(typeManager)).size) {
             unit.matchedArgs++
             idx++
             continue

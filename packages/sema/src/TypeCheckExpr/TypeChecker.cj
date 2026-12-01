@@ -3115,11 +3115,7 @@ extend TypeChecker {
 
     private func PrepareParamSignature(ctx: ASTContext, param: FuncParam): Unit {
         SynthesizeTypeNode(ctx, param.typeNode)
-        if (let Some(typeNode) <- param.typeNode) {
-            if (let Some(paramTy) <- typeNode.GetTy()) {
-                param.SetTy(paramTy)
-            }
-        }
+        InitializeFuncParamTy(param)
         if (let Some(desugarDecl) <- param.desugarDecl) {
             PrepareDeclSignature(ctx, desugarDecl)
         }
@@ -3172,13 +3168,12 @@ extend TypeChecker {
         }
     }
 
-    internal func PreparePackageEnums(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
+    internal func PreparePackageEnumLookups(ctx: ASTContext, pkg: Package): Unit {
+        // Index names before dispatch. Source signatures are checked in their
+        // declaration slots so member diagnostics and trash follow source order.
         TypeCheckDeclBuildEnumConstructorMap(ctx)
         TypeCheckDeclBuildImportedEnumConstructorMap(ctx)
         let seen = HashSet<Node>()
-        for (decl in decls) {
-            if ((let Some(ed) <- (decl as EnumDecl)) && seen.add(ed)) { PrepareEnumDeclSignature(ctx, ed) }
-        }
         for (file in pkg.files) {
             if (let Some(imports) <- ctx.resolvedImportedDeclsMap.get(file.fileHash)) {
                 for ((_, candidates) in imports) {
@@ -3519,6 +3514,13 @@ extend TypeChecker {
         return currentWorkDecl.map({ root => root == decl }) ?? false
     }
 
+    private func CheckedBodyParamTys(body: FuncBody): ArrayList<Ty> {
+        if (let Some(decl) <- body.funcDecl) {
+            if (IsCurrentWorkDecl(decl)) { return GetFuncBodyParamTys(body, typeManager: Some(impl.typeManager)) }
+        }
+        return GetFuncBodyParamTys(body)
+    }
+
     private func SetCheckedFunctionTy(decl: FuncDecl, ty: Ty): Unit {
         if (IsCurrentWorkDecl(decl)) {
             // Callers in other workers read the signature seeded by PreCheck.
@@ -3624,7 +3626,7 @@ extend TypeChecker {
         }
         CheckFuncParamList(ctx, fb.paramLists[0])
         paramTys.clear()
-        let funcBodyParamTys = GetFuncBodyParamTys(fb)
+        let funcBodyParamTys = CheckedBodyParamTys(fb)
         for (paramTy in funcBodyParamTys) {
             paramTys.add(paramTy)
         }
@@ -3753,7 +3755,7 @@ extend TypeChecker {
             return
         }
         CheckFuncParamList(ctx, fb.paramLists[0])
-        let paramTys = GetFuncBodyParamTys(fb)
+        let paramTys = CheckedBodyParamTys(fb)
         let funcTy = impl.typeManager.GetFunctionTy(paramTys.toArray(), ctorTy, cfg: FunctionTyConfigForFuncBody(fb))
         fb.SetTy(funcTy)
         SetCheckedFunctionTy(funcDecl, funcTy)
@@ -3821,6 +3823,18 @@ extend TypeChecker {
         fpl.SetTy(impl.typeManager.GetTupleTy(paramTys.toArray()))
     }
 
+    private func IsCurrentWorkDeclForParam(param: FuncParam): Bool {
+        if (let Some(root) <- currentWorkDecl) {
+            let lists = root.funcBody.getOrThrow().paramLists
+            if (!lists.isEmpty()) {
+                for (rootParam in lists[0].params) {
+                    if (rootParam == param) { return true }
+                }
+            }
+        }
+        return false
+    }
+
     private func SynthesizeFuncParam(ctx: ASTContext, fp: FuncParam): Ty {
         if (let Some(typeNode) <- fp.typeNode) {
             SynthesizeTypeNode(ctx, Some(typeNode))
@@ -3828,10 +3842,15 @@ extend TypeChecker {
                 if (let Some(assignment) <- fp.assignment) {
                     let _ = Synthesize(ctx, assignment)
                 }
+                if (IsCurrentWorkDeclForParam(fp)) { throw DeferBodyToSerialException() }
                 fp.SetTy(TypeManager.GetInvalidTy())
                 return TypeManager.GetInvalidTy()
             }
-            fp.SetTy(typeNode.GetTy() ?? TypeManager.GetInvalidTy())
+            let paramTy = typeNode.GetTy().getOrThrow()
+            if (!(fp.GetTy().map({ current => current.objectId == paramTy.objectId }) ?? false)) {
+                if (IsCurrentWorkDeclForParam(fp)) { throw DeferBodyToSerialException() }
+                fp.SetTy(paramTy)
+            }
         } else if (!Ty.IsTyCorrect(fp.GetTy())) {
             fp.SetTy(TypeManager.GetInvalidTy())
             return TypeManager.GetInvalidTy()
@@ -4098,7 +4117,7 @@ extend TypeChecker {
         }
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
             if (let Some(diagValue) <- impl.diag) {
-                let _ = CheckExtendDecl(
+                CheckExtendDeclAfterBodies(
                     diagValue,
                     impl.typeManager,
                     ctx,
@@ -4108,7 +4127,7 @@ extend TypeChecker {
                     },
                     { member: Decl =>
                         SynthesizeBodyMember(ctx, member)
-                    }, afterBodies: { action => AfterPackageBodies(action) })
+                    }, { action => AfterPackageBodies(action) })
             } else {
                 SynthesizeTypeNode(ctx, extendDecl.extendedType)
                 for (inheritedType in extendDecl.inheritedTypes) {

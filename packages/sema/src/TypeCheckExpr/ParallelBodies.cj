@@ -117,6 +117,25 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Unit {
     }
 }
 
+// Freeze every source function's parameter declaration before workers start.
+// Candidate filtering can then read signatures without mutating a callee AST.
+private func FreezePackageFuncParams(pkg: Package): Unit {
+    let _ = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+        if (let Some(fd) <- (node as FuncDecl)) {
+            if (!fd.TestAttr(Attribute.IMPORTED)) {
+                if (let Some(body) <- fd.funcBody) {
+                    for (paramList in body.paramLists) {
+                        for (param in paramList.params) {
+                            InitializeFuncParamTy(param)
+                        }
+                    }
+                }
+            }
+        }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+}
+
 extend TypeChecker {
     internal func CheckPackageBodies(ctx: ASTContext, pkg: Package, decls: ArrayList<Decl>): Unit {
         let jobs = impl.ci.map({ ci => Int64(ci.globalOptions.GetJobs()) }) ?? 1
@@ -135,7 +154,8 @@ extend TypeChecker {
         planner.bodyPlan = Some(plan)
         SetBodyTrashBuffer(Some(plan.trashBin))
         try {
-            planner.PreparePackageEnums(ctx, pkg, decls)
+            planner.PreparePackageEnumLookups(ctx, pkg)
+            FreezePackageFuncParams(pkg)
             for (decl in decls) {
                 if (!planner.ScheduleBody(ctx, decl)) { planner.TypeCheckTopLevelDecl(ctx, decl) }
             }
@@ -285,28 +305,48 @@ extend TypeChecker {
     }
 }
 
-// Keep the original declaration identity. On fallback the unchecked function
-// syntax and its local symbol bindings are reattached after all workers join.
+// Keep the function body, parameter, and generic declaration identities. On
+// fallback only the mutable inner block is replaced after all workers join.
 private func SnapshotBody(decl: FuncDecl): (ASTContext) -> Unit {
     let original = decl.funcBody.getOrThrow()
-    let attrs = decl.GetAttrs()
-    let ty = decl.GetTy().getOrThrow()
+    let originalBlock = original.body.getOrThrow()
+    let declAttrs = decl.GetAttrs()
+    let bodyAttrs = original.GetAttrs()
+    let declTy = decl.GetTy().getOrThrow()
+    let bodyTy = original.GetTy().getOrThrow()
+    let retType = original.retType
+    let retTy = retType.map({ node => node.GetTy().getOrThrow() })
+    let captures = original.capturedVars.toArray()
+    let captureKind = original.captureKind
     let constructorCall = decl.constructorCall
     let bindings = ArrayList<(Node, Node, Symbol, Option<Decl>)>()
-    let snapshot = (ASTCloner.Clone(original, { from: Node, copy: Node =>
-        copy.CopyAttrs(from.GetAttrs())
+    let attrs = ArrayList<(Node, AttributePack)>()
+    let snapshot = (ASTCloner.Clone(originalBlock, { from: Node, copy: Node =>
+        attrs.add((copy, from.GetAttrs()))
         copy.symbol = from.symbol
         if (let Some(symbol) <- from.symbol) { bindings.add((from, copy, symbol, symbol.target)) }
-    }) as FuncBody).getOrThrow()
-    snapshot.generic = original.generic
+    }) as Block).getOrThrow()
     return { ctx: ASTContext =>
-        decl.CopyAttrs(attrs)
-        decl.SetTy(ty)
+        // ASTCloner also adds COMPILER_ADD after the callback.
+        for ((copy, savedAttrs) in attrs) { copy.CopyAttrs(savedAttrs) }
+        decl.CopyAttrs(declAttrs)
+        original.CopyAttrs(bodyAttrs)
+        decl.SetTy(declTy)
+        original.SetTy(bodyTy)
+        original.retType = retType
+        if ((let Some(node) <- retType) && (let Some(ty) <- retTy)) { node.SetTy(ty) }
+        original.capturedVars.clear()
+        original.capturedVars.add(all: captures)
+        original.captureKind = captureKind
         decl.constructorCall = constructorCall
-        decl.funcBody = Some(snapshot)
+        original.body = Some(snapshot)
+        let restoredDecls = HashMap<Node, Decl>()
+        for ((old, replacement, _, _) in bindings) {
+            if (let Some(local) <- (replacement as Decl)) { restoredDecls[old] = local }
+        }
         for ((old, replacement, symbol, target) in bindings) {
             ctx.RestoreBodyBinding(old, replacement)
-            symbol.target = target
+            symbol.target = target.map({ value => restoredDecls.get(value) ?? value })
         }
     }
 }

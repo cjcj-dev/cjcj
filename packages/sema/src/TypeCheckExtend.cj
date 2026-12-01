@@ -971,15 +971,32 @@ public func CheckExtendDecl(
     ctx: ASTContext,
     extendDecl: ExtendDecl,
     synthesizeType: (Type) -> Ty,
-    synthesizeMember: (Decl) -> Ty,
-    afterBodies!: (() -> Unit) -> Unit = CheckAfterBodies
+    synthesizeMember: (Decl) -> Ty
 ): Bool {
+    let checked = [true]
+    CheckExtendDeclAfterBodies(diag, tm, ctx, extendDecl, synthesizeType, synthesizeMember,
+        CheckAfterBodies, onChecked: { valid => checked[0] = valid })
+    return checked[0]
+}
+
+public func CheckExtendDeclAfterBodies(
+    diag: BasicDiagnosticEngine,
+    tm: TypeManager,
+    ctx: ASTContext,
+    extendDecl: ExtendDecl,
+    synthesizeType: (Type) -> Ty,
+    synthesizeMember: (Decl) -> Ty,
+    afterBodies: (() -> Unit) -> Unit,
+    onChecked!: (Bool) -> Unit = { _ => }
+): Unit {
     if (extendDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
-        return true
+        onChecked(true)
+        return
     }
     extendDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
     if (let None <- extendDecl.extendedType) {
-        return true
+        onChecked(true)
+        return
     }
     let extendedType = extendDecl.extendedType.getOrThrow()
     let _ = synthesizeType(extendedType)
@@ -1034,6 +1051,7 @@ public func CheckExtendDecl(
             }
         })
     }
+    let inheritedTypesValid = valid
     afterBodies({ =>
         if (let Some(decl) <- extendedDecl) {
             if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
@@ -1043,8 +1061,8 @@ public func CheckExtendDecl(
                 }
             }
         }
+        onChecked(inheritedTypesValid && membersValid[0])
     })
-    return valid && membersValid[0]
 }
 
 public func TypeCheckExtendCheckDecl(

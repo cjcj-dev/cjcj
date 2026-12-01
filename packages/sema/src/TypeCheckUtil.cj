@@ -459,27 +459,32 @@ public func IsFieldOperator(field: String): Bool {
         field == "<<=" || field == ">>=" || field == "&=" || field == "^=" || field == "|="
 }
 
-public func GetFuncBodyParamTys(fb: FuncBody): ArrayList<Ty> {
+public func InitializeFuncParamTy(param: FuncParam): Unit {
+    if ((let Some(typeNode) <- param.typeNode) && (let Some(paramTy) <- typeNode.GetTy())) {
+        param.SetTy(paramTy)
+    }
+}
+
+private func GetFrozenParamTy(param: FuncParam): Ty {
+    let ty = param.GetTy()
+    if (Ty.IsInitialTy(ty)) { throw DeferBodyToSerialException() }
+    return ty.getOrThrow()
+}
+
+public func GetFuncBodyParamTys(fb: FuncBody, typeManager!: Option<TypeManager> = None): ArrayList<Ty> {
     let out = ArrayList<Ty>()
     if (fb.paramLists.isEmpty()) {
         return out
     }
+    let readOnly = typeManager.map({ tm => tm.IsBodyWorker() }) ?? false
     for (param in fb.paramLists[0].params) {
-        if (let Some(typeNode) <- param.typeNode) {
-            if (let Some(paramTy) <- typeNode.GetTy()) {
-                param.SetTy(paramTy)
-            }
-        }
-        if (let Some(ty) <- param.GetTy()) {
-            out.add(ty)
-        } else {
-            out.add(TypeManager.GetInvalidTy())
-        }
+        if (!readOnly) { InitializeFuncParamTy(param) }
+        out.add(if (readOnly) { GetFrozenParamTy(param) } else { param.GetTy() ?? TypeManager.GetInvalidTy() })
     }
     return out
 }
 
-public func GetParamTys(fd: FuncDecl): ArrayList<Ty> {
+public func GetParamTys(fd: FuncDecl, typeManager!: Option<TypeManager> = None): ArrayList<Ty> {
     if (fd.TestAttr(Attribute.IMPORTED)) {
         if (let Some(fdTy) <- fd.GetTy()) {
             if (let Some(funcTy) <- (fdTy as FuncTy)) {
@@ -492,7 +497,7 @@ public func GetParamTys(fd: FuncDecl): ArrayList<Ty> {
         }
     }
     if (let Some(body) <- fd.funcBody) {
-        return GetFuncBodyParamTys(body)
+        return GetFuncBodyParamTys(body, typeManager: typeManager)
     }
     return ArrayList<Ty>()
 }
@@ -874,7 +879,8 @@ public func FindFirstAnnotation(decl: Decl, kind: AstAnnotationKind): Option<Ann
     return None
 }
 
-public func GetParamTyAccordingToArgName(fd: FuncDecl, argName: String): Option<ParamTyAtIndex> {
+public func GetParamTyAccordingToArgName(fd: FuncDecl, argName: String,
+    typeManager!: Option<TypeManager> = None): Option<ParamTyAtIndex> {
     if (argName.isEmpty()) {
         return None
     }
@@ -884,6 +890,9 @@ public func GetParamTyAccordingToArgName(fd: FuncDecl, argName: String): Option<
             while (idx < body.paramLists[0].params.size) {
                 let param = body.paramLists[0].params[idx]
                 if (param.identifier.Val() == argName) {
+                    if (!fd.TestAttr(Attribute.IMPORTED) && (typeManager.map({ tm => tm.IsBodyWorker() }) ?? false)) {
+                        return Some(ParamTyAtIndex(GetFrozenParamTy(param), idx))
+                    }
                     if (let Some(typeNode) <- param.typeNode) {
                         if (let Some(typeTy) <- typeNode.GetTy()) {
                             return Some(ParamTyAtIndex(typeTy, idx))
@@ -1001,7 +1010,7 @@ public func GetParamTysInArgsOrder(typeManager: TypeManager, ce: CallExpr, fd: F
             }
         } else {
             namedArgFound = true
-            if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, argName)) {
+            if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, argName, typeManager: Some(typeManager))) {
                 tyInArgOrder.add(paramInfo.ty)
                 if (paramInfo.index < paramHasTy.size) {
                     paramHasTy[paramInfo.index] = true

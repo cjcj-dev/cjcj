@@ -5,6 +5,9 @@ import cjcj::basic.DiagCategory
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
 import cjcj::option.OutputMode
+import cjcj::sema.{FilterCandidates, TypeManager}
+import cjcj::utils.{TaskQueue, TaskResult}
+import std.sync.SyncCounter
 import std.fs.{Directory, removeIfExists}
 import std.fs.File as FSFile
 import std.collection.ArrayList
@@ -85,6 +88,71 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func concurrentCandidateFilteringDoesNotWriteCalleeParams(): Unit {
+        let source = """
+            package bodyparamfreeze
+            public func f(x: Int64): Int64 { x }
+            public func left(): Int64 { f(1) }
+            public func right(): Int64 { f(2) }
+            """
+        let parsed = CompileResolverSource(source, jobs: 1u64, stage: CompileStage.SEMA)
+        @Assert(parsed.ok)
+        let callee = (FindResolverDecl(parsed, "f") as FuncDecl).getOrThrow()
+        let param = callee.funcBody.getOrThrow().paramLists[0].params[0]
+        // Use a separate Int64 instance to make even an equal-type write observable.
+        let frozen = PrimitiveTy(TypeKind.TYPE_INT64)
+        param.SetTy(frozen)
+        let parent = TypeManager()
+        let queue = TaskQueue(2)
+        let ready = SyncCounter(2)
+        let results = ArrayList<TaskResult<Int64>>()
+        for ((ordinal, name) in [(0u64, "left"), (1u64, "right")]) {
+            let call = BodyCall(parsed, name)
+            let worker = parent.ForkForBodyLight(ordinal)
+            results.add(queue.AddTask<Int64>({ =>
+                let candidates = ArrayList<FuncDecl>()
+                candidates.add(callee)
+                ready.dec()
+                ready.waitUntilZero()
+                FilterCandidates(worker, None, None, call, candidates).size
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) { @Expect(result.get(), 1) }
+        @Expect(param.GetTy().getOrThrow().objectId, frozen.objectId)
+    }
+
+    private func BodyCall(result: TestCompileResult, name: String): CallExpr {
+        let decl = (FindResolverDecl(result, name) as FuncDecl).getOrThrow()
+        return (decl.funcBody.getOrThrow().body.getOrThrow().body[0] as CallExpr).getOrThrow()
+    }
+
+    private func SignatureAttributes(body: FuncBody): ArrayList<String> {
+        let out = ArrayList<String>()
+        let _ = Walker(body, localVisits: true, visitPre: { node: Node =>
+            if (node is Type || node is FuncBody) {
+                var row = ASTKindName(node.astKind) + ":"
+                for (word in node.GetAttrs().GetRawAttrs()) { row += "${word}:" }
+                out.add(row)
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        return out
+    }
+
+    private func CheckNamedCalleeBindings(result: TestCompileResult): ArrayList<String> {
+        let callee = (FindResolverDecl(result, "callee") as FuncDecl).getOrThrow()
+        let body = callee.funcBody.getOrThrow()
+        let param = body.paramLists[0].params[0]
+        let generic = body.generic.getOrThrow().typeParameters[0]
+        @Assert(param.symbol.getOrThrow().node == Some<Node>(param))
+        @Assert(generic.symbol.getOrThrow().node == Some<Node>(generic))
+        let namedArg = BodyCall(result, "caller").args[0]
+        @Assert(namedArg.symbol.getOrThrow().target == Some<Decl>(param))
+        return SignatureAttributes(body)
+    }
+
+    @TestCase
     public func diagnosticsFollowSourceOrderAcrossContainers(): Unit {
         let invalid = """
 
@@ -111,6 +179,15 @@ public class ParallelBodyOrderTest {
 
     @TestCase
     public func inaccessibleExtensionRechecksAfterPartialBody(): Unit {
+        CheckInaccessibleExtensionRollback(genericCallee: false)
+    }
+
+    @TestCase
+    public func deferredGenericNamedCalleeKeepsIdentityAndAttributes(): Unit {
+        CheckInaccessibleExtensionRollback(genericCallee: true)
+    }
+
+    private func CheckInaccessibleExtensionRollback(genericCallee!: Bool): Unit {
         let root = Directory.createTemp(".").toString()
         try {
             let provider = CompileResolverSource("""
@@ -138,15 +215,27 @@ public class ParallelBodyOrderTest {
             FSFile.writeTo(root + "/rollbackextension.cjo",
                 extension.instance.ExportAST(false, RequireFirstPackage(extension)))
 
-            let client = """
+            let imports = """
                 package rollbackclient
                 import rollbackprovider.Counter
                 import rollbackextension.sentinel
+
+                """
+            let client = imports + if (genericCallee) { """
+                public func caller(): Int64 { callee<Int64>(value: 1) }
+                public func callee<T>(value!: T): Int64 {
+                    let identity = { n: Int64 => n }
+                    let counter: Counter = Counter(identity(sentinel()) + 1)
+                    counter.hiddenRead()
+                }
+                """
+            } else { """
                 public func probe(): Int64 {
                     let counter = Counter(sentinel() + 1)
                     counter.hiddenRead()
                 }
                 """
+            }
             let serial = CompileResolverSource(client, jobs: 1u64, importPath: root, stage: CompileStage.SEMA)
             let parallel = CompileResolverSource(client, jobs: 8u64, importPath: root, stage: CompileStage.SEMA)
             let expected = Diagnostics(serial)
@@ -154,6 +243,9 @@ public class ParallelBodyOrderTest {
             @Expect(expected[0].contains("must import"))
             ExpectSame(Diagnostics(parallel), expected)
             ExpectSame(Snapshot(parallel), Snapshot(serial))
+            if (genericCallee) {
+                ExpectSame(CheckNamedCalleeBindings(parallel), CheckNamedCalleeBindings(serial))
+            }
         } finally {
             let _ = removeIfExists(root, recursive: true)
         }

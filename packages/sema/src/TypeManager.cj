@@ -2438,14 +2438,14 @@ public class TypeManager {
         if (let Some(srcTy) <- srcFuncTy) {
             usefulTys.Add(srcTy)
         } else {
-            for (ty in GetParamTys(src)) {
+            for (ty in GetParamTys(src, typeManager: Some(this))) {
                 usefulTys.Add(ty)
             }
         }
         if (let Some(targetTy) <- targetFuncTy) {
             usefulTys.Add(targetTy)
         } else {
-            for (ty in GetParamTys(target)) {
+            for (ty in GetParamTys(target, typeManager: Some(this))) {
                 usefulTys.Add(ty)
             }
         }
@@ -2456,7 +2456,7 @@ public class TypeManager {
         if (let Some(value) <- funcTy) {
             return CopyTyList(value.paramTys)
         }
-        return GetParamTys(fd)
+        return GetParamTys(fd, typeManager: Some(this))
     }
 
     private func GetFuncTyForOverride(fd: FuncDecl): Option<FuncTy> {
