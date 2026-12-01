@@ -3,6 +3,7 @@ package cjcj::sema
 import cjcj::ast.*
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.collection.ArrayList
+import std.time.MonoTime
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -260,7 +261,50 @@ class TyArenaTest {
         let paramTuple = worker.GetTupleTy([fn])
         @Expect(paramTuple.tyId == TyId.INVALID)
         @Expect(!refEq(parent.GetTupleTy([fn]), paramTuple))
+
+        let replaced = FuncTy([integer], v)
+        replaced.retTy = integer
+        let snapshotTuple = worker.GetTupleTy([replaced])
+        @Expect(snapshotTuple.tyId == TyId.INVALID)
+        @Expect(!refEq(parent.GetTupleTy([replaced]), snapshotTuple))
         scope.Close()
+    }
+
+    @TestCase
+    func sharedFunctionDagStaysCanonical(): Unit {
+        let manager = TypeManager()
+        let start = MonoTime.now()
+        var ty: Ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        for (_ in 0..30) {
+            ty = manager.GetFunctionTy([ty], ty)
+        }
+        let tuple = manager.GetTupleTy([ty])
+        @Expect(tuple.tyId != TyId.INVALID)
+        @Expect(refEq(manager.GetTupleTy([ty]), tuple))
+        @Expect((MonoTime.now() - start).toNanoseconds() < 1_000_000_000)
+    }
+
+    @TestCase
+    func nestedFunctionTupleMissesAfterPlaceholderReuse(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([integer], integer)
+        fn.retTy = v
+        let w1 = worker.GetTupleTy([fn])
+        let p1 = parent.GetTupleTy([fn])
+        @Expect(w1.Contains(v))
+        @Expect(refEq(worker.GetTupleTy([fn]), w1) && refEq(parent.GetTupleTy([fn]), p1))
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        let reused = worker.AllocTyVar(needSolving: true)
+        @Expect(refEq(reused, v))
+        @Expect(!refEq(worker.GetTupleTy([fn]), w1))
+        @Expect(!refEq(parent.GetTupleTy([fn]), p1))
+        nextScope.Close()
     }
 
     @TestCase

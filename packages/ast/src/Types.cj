@@ -151,6 +151,20 @@ private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
     return false
 }
 
+private func anyTypeMatches(ty: Ty, visited: HashSet<Int64>, pred: (Ty) -> Bool, skipCanonical!: Bool = false): Bool {
+    if ((skipCanonical && ty.tyId != TyId.INVALID && !ty.IsFunc()) || !visited.add(ty.objectId)) { return false }
+    if (pred(ty)) { return true }
+    let visit = { child: Ty => anyTypeMatches(child, visited, pred, skipCanonical: skipCanonical) }
+    if (let Some(fn) <- (ty as FuncTy)) {
+        if (visit(fn.retTy)) { return true }
+        for (param in fn.paramTys) {
+            if (visit(param)) { return true }
+        }
+        // The constructor's typeArgs can still retain a replaced signature component.
+    }
+    return anyChildTypeMatches(ty, visit)
+}
+
 private func sameGenericArg(left: Ty, right: Ty): Bool {
     return Ptr<Ty>(left) == Ptr<Ty>(right)
 }
@@ -559,10 +573,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func Contains(ty: Ty): Bool {
-        if (refEq(this, ty)) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.Contains(ty) })
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => refEq(child, ty) })
     }
 
     public func HasInvalidTy(): Bool {
@@ -594,18 +605,23 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         return anyChildTypeMatches(this, { child: Ty => child.HasIntersectionTy() })
     }
 
-    public func HasPlaceholder(): Bool {
-        if (IsPlaceholder()) {
-            return true
-        }
-        if (let Some(fn) <- (this as FuncTy)) {
-            if (fn.retTy.HasPlaceholder()) { return true }
-            for (param in fn.paramTys) {
-                if (param.HasPlaceholder()) { return true }
+    public func HasPlaceholder(visited!: Option<HashSet<Int64>> = None): Bool {
+        if (IsPlaceholder()) { return true }
+        if (tyId != TyId.INVALID && !IsFunc()) { return false }
+        return anyTypeMatches(this, visited ?? HashSet<Int64>(), { child: Ty => child.IsPlaceholder() },
+            skipCanonical: true)
+    }
+
+    @OverflowWrapping
+    public func PlaceholderGenerationFingerprint(): UInt64 {
+        let hash: Array<Int64> = [0]
+        anyTypeMatches(this, HashSet<Int64>(), { child: Ty =>
+            if ((let Some(gen) <- (child as GenericsTy)) && gen.isPlaceholder) {
+                hash[0] = hashCombine(hashCombine(hash[0], gen.objectId), Int64(gen.placeholderGeneration))
             }
-            return false
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasPlaceholder() })
+            false
+        })
+        return UInt64(hash[0])
     }
 
     public func HasAliasTy(): Bool {

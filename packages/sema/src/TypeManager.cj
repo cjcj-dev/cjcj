@@ -327,17 +327,16 @@ private struct TypeDescriptor {
     }
 
     public func HasPlaceholder(): Bool {
-        if ((let Some(ty) <- ret) && ContainsPlaceholder(ty)) { return true }
-        for (i in 0..ArgCount()) {
-            if (ContainsPlaceholder(Argument(i))) { return true }
+        var visited: Option<HashSet<Int64>> = None
+        let start = if (ret.isSome()) { -1 } else { 0 }
+        for (i in start..ArgCount()) {
+            let ty = if (i == -1) { ret.getOrThrow() } else { Argument(i) }
+            if (ty.IsPlaceholder()) { return true }
+            if (ty.tyId != TyId.INVALID && !ty.IsFunc()) { continue }
+            if (visited.isNone()) { visited = Some(HashSet<Int64>()) }
+            if (ty.HasPlaceholder(visited: visited)) { return true }
         }
         return false
-    }
-
-    private static func ContainsPlaceholder(ty: Ty): Bool {
-        // Union and intersection types do not propagate HasGeneric. Inspect
-        // uninterned inputs too, including compounds containing either set type.
-        return (ty.HasGeneric() || ty.tyId == TyId.INVALID || ty.IsFunc()) && ty.HasPlaceholder()
     }
 
     // A zero-length slice represents all NOT. Otherwise the return mode
@@ -428,7 +427,8 @@ private class CanonicalTypeStore {
     private func IdOf(ty: Ty): TyId {
         let local = arena.IdOf(ty)
         if (local != TyId.INVALID) { return local }
-        let generation = if (let Some(gen) <- (ty as GenericsTy)) { gen.placeholderGeneration } else { 0u64 }
+        let generation = if (let Some(gen) <- (ty as GenericsTy)) { gen.placeholderGeneration }
+            else if (!publishIds) { ty.PlaceholderGenerationFingerprint() } else { 0u64 }
         if ((let Some(proxy) <- externalIds.get(ty.objectId)) && proxy[0] == generation) {
             return TyId(proxy[1])
         }
