@@ -2,6 +2,7 @@ package cjcj::mangle
 
 import cjcj::ast.*
 import std.collection.*
+import std.sync.Barrier
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -102,6 +103,101 @@ class ManglerContextTest {
         let name = a.extendedType.getOrThrow().GetTy().getOrThrow().String()
         ctx.file2ExtendDecl[files[2]][name].clear()
         @Expect(ctx.GetIndexOfExtend(files[0], b).getOrThrow(), 1)
+    }
+
+    private func SameNamedFiles(): (File, File) {
+        let pkg = Package("shared")
+        let first = File()
+        let later = File()
+        for (file in [first, later]) {
+            file.fileName = "shared.cj"
+            file.curPackage = pkg
+            pkg.files.add(file)
+        }
+        return (first, later)
+    }
+
+    @TestCase
+    func ParallelMissingExtendKeepsFlatIndex(): Unit {
+        let ctx = ManglerContext()
+        let (first, later) = SameNamedFiles()
+        let decl = Extension()
+        let other = Extension()
+        let absent = File()
+        ctx.SaveExtend2CurFile(first, decl)
+        ctx.SaveExtend2CurFile(later, other)
+        let start = Barrier(8)
+        let workers = Array<Future<Bool>>(8, { i =>
+            spawn {
+                start.wait()
+                var ok = true
+                for (_ in 0..64) {
+                    if (i % 2 == 0) {
+                        try {
+                            let _ = ctx.GetIndexOfExtend(absent, decl)
+                            ok = false
+                        } catch (e: NoneValueException) {
+                            ok = ok && e.message == "Value does not exist."
+                        }
+                    } else {
+                        ok = ok && ctx.GetIndexOfExtend(first, decl).getOrThrow() == 1 &&
+                            ctx.GetIndexOfExtend(later, decl).isNone()
+                    }
+                }
+                ok
+            }
+        })
+        for (worker in workers) { @Expect(worker.get()) }
+        @Expect(!ctx.HasExtendMap())
+    }
+
+    @TestCase
+    func InterleavedSavesAgreeWithRetainedMaps(): Unit {
+        for (_ in 0..16) {
+            let ctx = ManglerContext()
+            let (first, later) = SameNamedFiles()
+            first.fileHash = 1
+            let decls = Array<ExtendDecl>(48, { _ => Extension() })
+            let wildcards = Array<VarWithPatternDecl>(48, { _ => Wildcard() })
+            let name = decls[0].extendedType.getOrThrow().GetTy().getOrThrow().String()
+            ctx.SaveExtend2CurFile(first, decls[0])
+            ctx.SaveExtend2CurFile(later, decls[0])
+            ctx.SaveGlobalWildcardVar(first, wildcards[0])
+            let start = Barrier(2)
+            let saver = spawn {
+                start.wait()
+                for (i in 1..decls.size - 1) {
+                    ctx.SaveExtend2CurFile(later, decls[i])
+                    ctx.SaveGlobalWildcardVar(first, wildcards[i])
+                }
+            }
+            start.wait()
+            let named = ctx.file2ExtendDecl
+            let plain = ctx.file2GlobalWildcardVar
+            saver.get()
+            let last = decls.size - 1
+            ctx.SaveExtend2CurFile(later, decls[last])
+            ctx.SaveGlobalWildcardVar(first, wildcards[last])
+            @Assert(named[later][name].size, decls.size)
+            @Assert(plain[first].size, wildcards.size)
+            for (i in 0..decls.size) {
+                @Expect(refEq(named[later][name][i], decls[i]))
+                @Expect(ctx.GetIndexOfExtend(later, decls[i]).getOrThrow(), i)
+                @Expect(refEq(plain[first][i], wildcards[i]))
+                @Expect(ctx.GetIndexOfGlobalWildcardVar(first, wildcards[i]).getOrThrow(), i)
+            }
+            @Expect(ctx.GetIndexOfExtend(first, decls[0]).getOrThrow(), named[later][name].size)
+        }
+    }
+
+    @TestCase
+    func FailedExtendSaveKeepsEmptyFileEntry(): Unit {
+        let ctx = ManglerContext()
+        let file = File()
+        var threw = false
+        try { ctx.SaveExtend2CurFile(file, ExtendDecl()) } catch (_: NoneValueException) { threw = true }
+        @Assert(threw)
+        @Expect(ctx.file2ExtendDecl[file].isEmpty())
     }
 
     @TestCase

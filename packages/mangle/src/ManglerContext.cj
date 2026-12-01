@@ -17,18 +17,32 @@ private func GetVariableKey(node: Node): Option<Node> {
     return GetDeclKey(node)
 }
 
-// Groups are keyed by (scope.objectId, spelling). One primitive chain resolves
-// group-hash collisions and another links declarations in collection order.
+// Each group's first row records its size. Later rows carry their ordinal.
+// The same probe table indexes first rows by scope/spelling and later rows by
+// group/declaration. Replaying rows in insertion order preserves duplicates.
 public struct MangleEntrySlot {
-    let ownerId: Int64
-    var collision: Int32
-    var head: Int32 = -1
-    var tail: Int32 = -1
-    var count: Int32 = 0
+    let group: Int32
+    let ordinal: Int32
+    var count: Int32
 
-    init(ownerId: Int64, collision: Int32) {
-        this.ownerId = ownerId
-        this.collision = collision
+    init(group: Int32, ordinal: Int32) {
+        this.group = group
+        this.ordinal = ordinal
+        this.count = if (ordinal == 0) { 1 } else { 0 }
+    }
+}
+
+private struct MangleRow<T> where T <: Node {
+    let owner: Node
+    let name: String
+    let value: T
+    var slot: MangleEntrySlot
+
+    init(owner: Node, name: String, value: T, slot: MangleEntrySlot) {
+        this.owner = owner
+        this.name = name
+        this.value = value
+        this.slot = slot
     }
 }
 
@@ -36,89 +50,140 @@ private type PlainGroups<T> = HashMap<Node, ArrayList<T>>
 private type NamedGroups<T> = HashMap<Node, HashMap<String, ArrayList<T>>>
 
 private class FlatGroups<T> where T <: Node {
-    private var buckets = Array<Int32>(8, repeat: -1)
-    let slots = ArrayList<MangleEntrySlot>(0)
-    // Keep the original keys and values for the public mutable map accessors.
-    let owners = ArrayList<Node>(0)
-    let names = ArrayList<String>(0)
-    let values = ArrayList<T>(0)
-    let nextValue = ArrayList<Int32>(0)
+    var rows: Array<MangleRow<T>>
+    var size: Int64 = 1
+    private var buckets: Array<Int32> = []
+    private var indexed: Int64 = 1
 
-    func Find(owner: Node, name: String, hash: Int64): Int32 {
-        var g = buckets[hash & (buckets.size - 1)]
-        while (g >= 0) {
-            let i = Int64(g)
-            if (slots[i].ownerId == owner.objectId && names[i] == name) { return g }
-            g = slots[i].collision
-        }
-        return -1
+    init(owner: Node, name: String, value: T) {
+        rows = [MangleRow<T>(owner, name, value, MangleEntrySlot(0, 0))]
     }
 
-    private func GrowBuckets(): Unit {
-        let grown = Array<Int32>(buckets.size * 2, repeat: -1)
-        for (i in 0..slots.size) {
-            var slot = slots[i]
-            let bucket = (slot.ownerId ^ names[i].hashCode()) & (grown.size - 1)
-            slot.collision = grown[bucket]
-            slots[i] = slot
-            grown[bucket] = Int32(i)
+    private func Append(row: MangleRow<T>): Unit {
+        if (size == rows.size) {
+            let grown = Array<MangleRow<T>>(2 * size, repeat: row)
+            rows.copyTo(grown)
+            rows = grown
+        } else {
+            rows[size] = row
+        }
+        size++
+    }
+
+    private func GroupHash(owner: Node, name: String): Int64 {
+        return if (name.isEmpty()) { owner.objectId } else { owner.objectId ^ name.hashCode() }
+    }
+
+    private func GroupBucket(owner: Node, name: String, hash: Int64): Int64 {
+        let mask = buckets.size - 1
+        var bucket = hash & mask
+        while (buckets[bucket] >= 0) {
+            let row = rows[Int64(buckets[bucket])]
+            if (row.slot.ordinal == 0 && row.owner.objectId == owner.objectId && row.name == name) { break }
+            bucket = (bucket + 1) & mask
+        }
+        return bucket
+    }
+
+    private func ValueHash(group: Int32, value: T): Int64 {
+        return Int64(group) * 2654435761 ^ value.objectId
+    }
+
+    private func ValueBucket(group: Int32, value: T, hash: Int64): Int64 {
+        let mask = buckets.size - 1
+        var bucket = hash & mask
+        while (buckets[bucket] >= 0) {
+            let row = rows[Int64(buckets[bucket])]
+            if (row.slot.group == group && row.value.objectId == value.objectId) { break }
+            bucket = (bucket + 1) & mask
+        }
+        return bucket
+    }
+
+    private func Grow(): Unit {
+        if (buckets.isEmpty()) {
+            buckets = Array<Int32>(4, repeat: -1)
+            buckets[GroupHash(rows[0].owner, rows[0].name) & 3] = 0
+            return
+        }
+        let grown = Array<Int32>(2 * buckets.size, repeat: -1)
+        let mask = grown.size - 1
+        // Only indexed rows need reinsertion. Each key points to its first save.
+        for (i in buckets where i >= 0) {
+            let row = rows[Int64(i)]
+            let hash = if (row.slot.ordinal == 0) {
+                GroupHash(row.owner, row.name)
+            } else {
+                ValueHash(row.slot.group, row.value)
+            }
+            var bucket = hash & mask
+            while (grown[bucket] >= 0) { bucket = (bucket + 1) & mask }
+            grown[bucket] = i
         }
         buckets = grown
     }
 
     func Add(owner: Node, name: String, value: T): Unit {
-        let hash = owner.objectId ^ name.hashCode()
-        var group = Find(owner, name, hash)
-        if (values.size >= Int64(Int32.Max)) { throw IllegalStateException("mangler table is full") }
+        if (size >= Int64(Int32.Max)) { throw IllegalStateException("mangler table is full") }
+        let index = Int32(size)
+        let hash = GroupHash(owner, name)
+        if (indexed >= buckets.size / 2) { Grow() }
+        let bucket = GroupBucket(owner, name, hash)
+        let group = buckets[bucket]
         if (group < 0) {
-            if (slots.size == buckets.size) { GrowBuckets() }
-            let bucket = hash & (buckets.size - 1)
-            group = Int32(slots.size)
-            slots.add(MangleEntrySlot(owner.objectId, buckets[bucket]))
-            owners.add(owner)
-            names.add(name)
-            buckets[bucket] = group
+            Append(MangleRow<T>(owner, name, value, MangleEntrySlot(index, 0)))
+            buckets[bucket] = index
+            indexed++
+        } else {
+            let key = Int64(group)
+            var first = rows[key]
+            let ordinal = first.slot.count
+            let valueHash = ValueHash(group, value)
+            let valueBucket = ValueBucket(group, value, valueHash)
+            Append(MangleRow<T>(owner, name, value, MangleEntrySlot(group, ordinal)))
+            first.slot.count = ordinal + 1
+            rows[key] = first
+            if (first.value.objectId != value.objectId && buckets[valueBucket] < 0) {
+                buckets[valueBucket] = index
+                indexed++
+            }
         }
-        let i = Int64(group)
-        let index = Int32(values.size)
-        values.add(value)
-        nextValue.add(-1)
-        var slot = slots[i]
-        if (slot.tail < 0) { slot.head = index }
-        else { nextValue[Int64(slot.tail)] = index }
-        slot.tail = index
-        slot.count++
-        slots[i] = slot
     }
 
-    func CopyGroup(i: Int64): ArrayList<T> {
-        let result = ArrayList<T>(Int64(slots[i].count))
-        var link = slots[i].head
-        while (link >= 0) {
-            result.add(values[Int64(link)])
-            link = nextValue[Int64(link)]
+    func Find(owner: Node, name: String): Int32 {
+        if (buckets.isEmpty()) {
+            let row = rows[0]
+            return if (row.owner.objectId == owner.objectId && row.name == name) { 0 } else { -1 }
         }
-        return result
+        return buckets[GroupBucket(owner, name, GroupHash(owner, name))]
+    }
+
+    func Index(group: Int32, value: T): Option<Int64> {
+        let first = rows[Int64(group)]
+        if (first.value.objectId == value.objectId) { return 0 }
+        if (first.slot.count > 1) {
+            let i = buckets[ValueBucket(group, value, ValueHash(group, value))]
+            if (i >= 0) { return Int64(rows[Int64(i)].slot.ordinal) }
+        }
+        return None
     }
 }
 
-private let mapAccessMutex = Mutex()
-
-// Collection is single-writer. Export workers only read the finished index.
-// A client can retain and mutate the original HashMap or any nested list, so
-// the first public map access transfers that index to the concrete map.
-
+// A retained public map becomes authoritative. The index lock covers saves,
+// lookups, and the complete copy-and-publish transition. Callers synchronize
+// their own mutations through references returned by the public getters.
 private class MangleIndex<T> where T <: Node {
+    private let mutex = Mutex()
     private var flat: Option<FlatGroups<T>> = None
     private var plain: Option<PlainGroups<T>> = None
     private var named: Option<NamedGroups<T>> = None
 
     func PlainMap(): PlainGroups<T> {
-        synchronized(mapAccessMutex) {
+        synchronized(mutex) {
             if (let Some(map) <- plain) { return map }
             let map = PlainGroups<T>()
             if (let Some(f) <- flat) {
-                for (i in 0..f.slots.size) { map[f.owners[i]] = f.CopyGroup(i) }
+                for (i in 0..f.size) { Append(map, f.rows[i].owner, f.rows[i].value) }
             }
             plain = map
             flat = None
@@ -126,35 +191,60 @@ private class MangleIndex<T> where T <: Node {
         }
     }
 
-    func NamedMap(): NamedGroups<T> {
-        synchronized(mapAccessMutex) {
-            if (let Some(map) <- named) { return map }
-            let map = NamedGroups<T>()
-            if (let Some(f) <- flat) {
-                for (i in 0..f.slots.size) {
-                    let owner = f.owners[i]
-                    if (!map.contains(owner)) { map[owner] = HashMap<String, ArrayList<T>>() }
-                    map[owner][f.names[i]] = f.CopyGroup(i)
-                }
+    private func MaterializeNamed(): NamedGroups<T> {
+        if (let Some(map) <- named) { return map }
+        let map = NamedGroups<T>()
+        if (let Some(f) <- flat) {
+            for (i in 0..f.size) {
+                let row = f.rows[i]
+                Append(Names(map, row.owner), row.name, row.value)
             }
-            named = map
-            flat = None
-            return map
+        }
+        named = map
+        flat = None
+        return map
+    }
+
+    func NamedMap(): NamedGroups<T> {
+        synchronized(mutex) { return MaterializeNamed() }
+    }
+
+    func HasNamedMap(): Bool {
+        synchronized(mutex) { return named.isSome() }
+    }
+
+    func EnsureNamedOwner(owner: Node): Unit {
+        synchronized(mutex) { let _ = Names(MaterializeNamed(), owner) }
+    }
+
+    private func Names(map: NamedGroups<T>, owner: Node): HashMap<String, ArrayList<T>> {
+        if (let Some(names) <- map.get(owner)) { return names }
+        let names = HashMap<String, ArrayList<T>>()
+        map[owner] = names
+        return names
+    }
+
+    private func Append<K>(map: HashMap<K, ArrayList<T>>, key: K, value: T): Unit where K <: Hashable & Equatable<K> {
+        if (let Some(values) <- map.get(key)) {
+            values.add(value)
+        } else {
+            let values = ArrayList<T>()
+            values.add(value)
+            map[key] = values
         }
     }
 
     func Add(owner: Node, name: String, value: T): Unit {
-        if (let Some(map) <- plain) {
-            if (!map.contains(owner)) { map[owner] = ArrayList<T>() }
-            map[owner].add(value)
-        } else if (let Some(map) <- named) {
-            if (!map.contains(owner)) { map[owner] = HashMap<String, ArrayList<T>>() }
-            let groups = map[owner]
-            if (!groups.contains(name)) { groups[name] = ArrayList<T>() }
-            groups[name].add(value)
-        } else {
-            if (flat.isNone()) { flat = FlatGroups<T>() }
-            flat.getOrThrow().Add(owner, name, value)
+        synchronized(mutex) {
+            if (let Some(map) <- plain) {
+                Append(map, owner, value)
+            } else if (let Some(map) <- named) {
+                Append(Names(map, owner), name, value)
+            } else if (let Some(f) <- flat) {
+                f.Add(owner, name, value)
+            } else {
+                flat = FlatGroups<T>(owner, name, value)
+            }
         }
     }
 
@@ -167,30 +257,27 @@ private class MangleIndex<T> where T <: Node {
     }
 
     func Count(owner: Node, name: String): Option<Int64> {
-        if (let Some(f) <- flat) {
-            let g = f.Find(owner, name, owner.objectId ^ name.hashCode())
-            if (g >= 0) { return Int64(f.slots[Int64(g)].count) }
-        } else if (let Some(values) <- ExposedGroup(owner, name)) { return values.size }
-        return None
+        synchronized(mutex) {
+            if (let Some(f) <- flat) {
+                let group = f.Find(owner, name)
+                if (group >= 0) { return Int64(f.rows[Int64(group)].slot.count) }
+            } else if (let Some(values) <- ExposedGroup(owner, name)) { return values.size }
+            return None
+        }
     }
 
     func Index(owner: Node, name: String, target: T): Option<Int64> {
-        if (let Some(f) <- flat) {
-            let g = f.Find(owner, name, owner.objectId ^ name.hashCode())
-            if (g < 0) { return None }
-            var link = f.slots[Int64(g)].head
-            var index: Int64 = 0
-            while (link >= 0) {
-                if (f.values[Int64(link)].objectId == target.objectId) { return index }
-                link = f.nextValue[Int64(link)]
-                index++
+        synchronized(mutex) {
+            if (let Some(f) <- flat) {
+                let group = f.Find(owner, name)
+                if (group >= 0) { return f.Index(group, target) }
+            } else if (let Some(values) <- ExposedGroup(owner, name)) {
+                for (i in 0..values.size) {
+                    if (values[i].objectId == target.objectId) { return i }
+                }
             }
-        } else if (let Some(values) <- ExposedGroup(owner, name)) {
-            for (i in 0..values.size) {
-                if (values[i].objectId == target.objectId) { return i }
-            }
+            return None
         }
-        return None
     }
 }
 
@@ -219,11 +306,13 @@ public class ManglerContext {
     public prop file2ExtendDecl: HashMap<Node, HashMap<String, ArrayList<ExtendDecl>>> {
         get() { extensions.NamedMap() }
     }
+    internal func HasExtendMap(): Bool { extensions.HasNamedMap() }
+
     public let fileIndexes = ArrayList<UInt64>()
 
     public static func ReduceUnitTestPackageName(pkgName: String): String {
         let suffix = "$test"
-        return if (EndsWith(pkgName, suffix)) { pkgName[0..pkgName.size - suffix.size] } else { pkgName }
+        return if (pkgName.endsWith(suffix)) { pkgName[0..pkgName.size - suffix.size] } else { pkgName }
     }
 
     public static func CheckAllElementsWildcard(root: Pattern): Bool {
@@ -294,38 +383,52 @@ public class ManglerContext {
         }
     }
 
-    public func SaveLambda2CurDecl(node: Node): Unit {
-        let keys = ArrayList<Node>()
-        if (let Some(lambda) <- (node as LambdaExpr)) { keys.add(lambda.funcBody.getOrThrow()) }
-        else if (let Some(fd) <- (node as FuncDecl)) {
-            keys.add(fd.funcBody.getOrThrow())
-            if (let Some(array) <- fd.annotationsArray) { keys.add(array) }
-        } else if (let Some(ctor) <- (node as PrimaryCtorDecl)) {
-            keys.add(ctor.funcBody.getOrThrow())
-            if (let Some(array) <- ctor.annotationsArray) { keys.add(array) }
-        } else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL) || (if (let Some(outer) <- vda.outerDecl) {
-                outer.astKind == ASTKind.CLASS_DECL || outer.astKind == ASTKind.INTERFACE_DECL ||
-                outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.ENUM_DECL
-            } else { false })) {
-                keys.add(vda)
-                if (let Some(array) <- vda.annotationsArray) { keys.add(array) }
+    private func HasLambdaScope(decl: VarDeclAbstract): Bool {
+        if (decl.TestAttr(Attribute.GLOBAL)) { return true }
+        if (let Some(outer) <- decl.outerDecl) {
+            return match (outer.astKind) {
+                case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL | ASTKind.STRUCT_DECL | ASTKind.ENUM_DECL => true
+                case _ => false
             }
         }
-        for (key in keys) {
-            Walker(key, visitPre: { child: Node =>
-                if (let Some(lambda) <- (child as LambdaExpr)) {
-                    if (child != key) {
-                        lambdas.Add(key, "", lambda)
-                    }
-                } else if (child is FuncBody && child != key) { return VisitAction.SKIP_CHILDREN }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
+        return false
+    }
+
+    public func SaveLambda2CurDecl(node: Node): Unit {
+        if (let Some(lambda) <- (node as LambdaExpr)) { CollectLambdas(lambda.funcBody.getOrThrow()) }
+        else if (let Some(fd) <- (node as FuncDecl)) {
+            CollectLambdas(fd.funcBody.getOrThrow())
+            if (let Some(array) <- fd.annotationsArray) { CollectLambdas(array) }
+        } else if (let Some(ctor) <- (node as PrimaryCtorDecl)) {
+            CollectLambdas(ctor.funcBody.getOrThrow())
+            if (let Some(array) <- ctor.annotationsArray) { CollectLambdas(array) }
+        } else if (let Some(vda) <- (node as VarDeclAbstract)) {
+            if (HasLambdaScope(vda)) {
+                CollectLambdas(vda)
+                if (let Some(array) <- vda.annotationsArray) { CollectLambdas(array) }
+            }
         }
     }
 
+    private func CollectLambdas(key: Node): Unit {
+        Walker(key, visitPre: { child: Node =>
+            if (let Some(lambda) <- (child as LambdaExpr)) {
+                if (child != key) {
+                    lambdas.Add(key, "", lambda)
+                }
+            } else if (child is FuncBody && child != key) { return VisitAction.SKIP_CHILDREN }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+
     public func SaveExtend2CurFile(file: File, node: ExtendDecl): Unit {
-        extensions.Add(file, node.extendedType.getOrThrow().GetTy().getOrThrow().String(), node)
+        let name = try {
+            node.extendedType.getOrThrow().GetTy().getOrThrow().String()
+        } catch (e: Exception) {
+            extensions.EnsureNamedOwner(file)
+            throw e
+        }
+        extensions.Add(file, name, node)
     }
 
     public func GetIndexOfGlobalWildcardVar(file: File, target: VarWithPatternDecl): Option<Int64> {
@@ -339,7 +442,7 @@ public class ManglerContext {
             return i + CountExtendsInLaterSameNamedFiles(file, extendedTy)
         }
         // The original subscript throws for an unregistered file/type group.
-        if (extensions.Count(file, extendedTy).isNone()) { let _ = file2ExtendDecl[file][extendedTy] }
+        if (extensions.Count(file, extendedTy).isNone()) { throw NoneValueException("Value does not exist.") }
         return None
     }
 
@@ -393,10 +496,7 @@ public class ManglerContext {
         else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body }; annotation = fd.annotationsArray }
         else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body }; annotation = ctor.annotationsArray }
         else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL) || (if (let Some(outer) <- vda.outerDecl) {
-                outer.astKind == ASTKind.CLASS_DECL || outer.astKind == ASTKind.INTERFACE_DECL ||
-                outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.ENUM_DECL
-            } else { false })) { key = vda; annotation = vda.annotationsArray }
+            if (HasLambdaScope(vda)) { key = vda; annotation = vda.annotationsArray }
         }
         var offset: Int64 = 0
         if (let Some(root) <- key) {
