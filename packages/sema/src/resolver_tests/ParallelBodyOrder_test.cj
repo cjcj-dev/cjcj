@@ -89,6 +89,24 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func sourceDeclIdsAreValidAcrossWorkerCounts(): Unit {
+        let source = """
+            package bodydeclids
+            public let value: Int64 = 1
+            public func first(): Int64 { value }
+            public func second(): Int64 { first() }
+            """
+        for (jobs in [1u64, 8u64]) {
+            let result = CompileResolverSource(source, jobs: jobs, stage: CompileStage.SEMA)
+            @Assert(result.ok)
+            let pkg = RequireFirstPackage(result)
+            let ctx = result.instance.GetASTContextByPackage(pkg).getOrThrow()
+            let decl = (FindResolverDecl(result, "value") as VarDecl).getOrThrow()
+            @Expect(ctx.GetDeclId(decl).raw != DeclId.INVALID.raw)
+        }
+    }
+
+    @TestCase
     public func concurrentCandidateFilteringDoesNotWriteCalleeParams(): Unit {
         let source = """
             package bodyparamfreeze
@@ -283,6 +301,11 @@ public class ParallelBodyOrderTest {
     }
 
     @TestCase
+    public func deferredLocalDeclIdsAreValidAcrossWorkerCounts(): Unit {
+        CheckInaccessibleExtensionRollback(genericCallee: false, checkCounterIds: true)
+    }
+
+    @TestCase
     public func deferredGenericNamedCalleeKeepsIdentityAndAttributes(): Unit {
         CheckInaccessibleExtensionRollback(genericCallee: true)
     }
@@ -312,7 +335,17 @@ public class ParallelBodyOrderTest {
         return out
     }
 
-    private func CheckInaccessibleExtensionRollback(genericCallee!: Bool, fullAttrs!: Bool = false): Unit {
+    private func CounterDeclId(result: TestCompileResult): DeclId {
+        let pkg = RequireFirstPackage(result)
+        let ctx = result.instance.GetASTContextByPackage(pkg).getOrThrow()
+        let probe = (FindResolverDecl(result, "probe") as FuncDecl).getOrThrow()
+        let block = probe.funcBody.getOrThrow().body.getOrThrow()
+        let counter = (block.body[0] as VarDecl).getOrThrow()
+        return ctx.GetDeclId(counter)
+    }
+
+    private func CheckInaccessibleExtensionRollback(genericCallee!: Bool, fullAttrs!: Bool = false,
+        checkCounterIds!: Bool = false): Unit {
         let root = Directory.createTemp(".").toString()
         try {
             let provider = CompileResolverSource("""
@@ -370,6 +403,10 @@ public class ParallelBodyOrderTest {
             @Expect(expected[0].contains("must import"))
             ExpectSame(Diagnostics(parallel), expected)
             ExpectSame(Snapshot(parallel), Snapshot(serial))
+            if (checkCounterIds) {
+                @Expect(CounterDeclId(serial).raw != DeclId.INVALID.raw)
+                @Expect(CounterDeclId(parallel).raw != DeclId.INVALID.raw)
+            }
             if (genericCallee) {
                 ExpectSame(CheckNamedCalleeBindings(parallel), CheckNamedCalleeBindings(serial))
             }

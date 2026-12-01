@@ -194,6 +194,7 @@ public class Names <: Hashable & Equatable<Names> {
     }
 }
 
+// Diagnostic blame remains a sparse relation between types and source nodes.
 public type GCBlames = HashMap<Ptr<Ty>, HashMap<Ptr<Ty>, HashSet<Node>>>
 
 public class Candidate {
@@ -227,25 +228,247 @@ private class OuterVarWithPatternDecl {
     }
 }
 
+// The reserved owner lets overlays use the same API with sparse storage only.
+private let SPARSE_FACT_OWNER = UInt32.Max
+
+public class NodeFactMap<T> {
+    private let owner: UInt32
+    private var local = Array<Option<T>>()
+    private var sparse: Option<HashMap<Node, T>> = None
+
+    init(owner: UInt32) {
+        this.owner = owner
+    }
+
+    public prop capacity: Int64 { get() { local.size } }
+
+    public func get(node: Node): Option<T> {
+        if (!local.isEmpty()) {
+            let identity = node.astIdentity
+            if (UInt32(identity >> 32) == owner) {
+                let index = ASTNodeIdOwner.LocalIndex(identity)
+                return if (index < local.size) { local[index] } else { None }
+            }
+        }
+        if (let Some(values) <- sparse) { return values.get(node) }
+        return None
+    }
+
+    public func contains(node: Node): Bool {
+        return get(node).isSome()
+    }
+
+    public operator func [](node: Node): T {
+        return match (get(node)) {
+            case Some(value) => value
+            case None => throw NoneValueException("Value does not exist.")
+        }
+    }
+
+    public operator func [](node: Node, value!: T): Unit {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == owner) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            SetLocal(index, value)
+        } else if (let Some(values) <- sparse) {
+            values[node] = value
+        } else {
+            let values = HashMap<Node, T>()
+            values[node] = value
+            sparse = Some(values)
+        }
+    }
+
+    public func remove(node: Node): Option<T> {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == owner) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            if (index >= local.size) { return None }
+            let old = local[index]
+            if (old.isSome()) { local[index] = None }
+            return old
+        }
+        if (let Some(values) <- sparse) { return values.remove(node) }
+        return None
+    }
+
+    public func clear(): Unit {
+        local = Array<Option<T>>()
+        sparse = None
+    }
+
+    // A worker can reuse its temporary target table for the next body.
+    func ClearBodyTargets(): Unit {
+        if (let Some(values) <- sparse) { values.clear() }
+    }
+
+    func TakeSparse(): Option<HashMap<Node, T>> {
+        let values = sparse
+        sparse = None
+        return values
+    }
+
+    private func SetLocal(index: Int64, value: T): Unit {
+        if (index >= local.size) {
+            let size = min(Int64(NodeId.INVALID.raw), max(index + 1, local.size * 2))
+            let grown = Array<Option<T>>(size, repeat: None)
+            local.copyTo(grown, 0, 0, local.size)
+            local = grown
+        }
+        local[index] = Some(value)
+    }
+
+    func PromoteLocalFacts(): Unit {
+        // Facts recorded before package seeding were keyed by the node itself.
+        if (let Some(values) <- sparse) {
+            sparse = None
+            for ((node, value) in values) { this[node] = value }
+        }
+    }
+
+    func CopyTo(target: NodeFactMap<T>): Unit {
+        // Only full forks copy dense facts. Body deltas have sparse storage.
+        if (!local.isEmpty()) {
+            if (owner != target.owner) { throw IllegalStateException("Cannot copy dense facts between owners") }
+            for (index in 0..local.size) {
+                if (let Some(value) <- local[index]) { target.SetLocal(index, value) }
+            }
+        }
+        if (let Some(values) <- sparse) {
+            for ((node, value) in values) { target[node] = value }
+        }
+    }
+}
+
+public class NodeReachabilityMap {
+    private let owner: UInt32
+    // Each pair holds the presence bits and then the values for 64 node IDs.
+    private var local = Array<UInt64>()
+    private var sparse: Option<HashMap<Node, Bool>> = None
+
+    init(owner: UInt32) {
+        this.owner = owner
+    }
+
+    prop capacity: Int64 { get() { local.size * 32 } }
+
+    public func get(node: Node): Option<Bool> {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == owner) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            let word = (index >> 6) * 2
+            let bit = 1u64 << (index & 63)
+            if (word < local.size && (local[word] & bit) != 0) {
+                return Some((local[word + 1] & bit) != 0)
+            }
+        } else if (let Some(values) <- sparse) { return values.get(node) }
+        return None
+    }
+
+    public func contains(node: Node): Bool {
+        return get(node).isSome()
+    }
+
+    public operator func [](node: Node): Bool {
+        return match (get(node)) {
+            case Some(value) => value
+            case None => throw NoneValueException("Value does not exist.")
+        }
+    }
+
+    public operator func [](node: Node, value!: Bool): Unit {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == owner) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            let bit = 1u64 << (index & 63)
+            MergeWord((index >> 6) * 2, bit, if (value) { bit } else { 0u64 })
+        } else if (let Some(values) <- sparse) {
+            values[node] = value
+        } else {
+            let values = HashMap<Node, Bool>(4)
+            values[node] = value
+            sparse = Some(values)
+        }
+    }
+
+    public func remove(node: Node): Option<Bool> {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == owner) {
+            let index = ASTNodeIdOwner.LocalIndex(identity)
+            let word = (index >> 6) * 2
+            let bit = 1u64 << (index & 63)
+            if (word < local.size && (local[word] & bit) != 0) {
+                local[word] &= UInt64.Max ^ bit
+                return Some((local[word + 1] & bit) != 0)
+            }
+        } else if (let Some(values) <- sparse) { return values.remove(node) }
+        return None
+    }
+
+    public func clear(): Unit {
+        local = Array<UInt64>()
+        sparse = None
+    }
+
+    func TakeSparse(): Option<HashMap<Node, Bool>> {
+        let values = sparse
+        sparse = None
+        return values
+    }
+
+    private func MergeWord(word: Int64, present: UInt64, value: UInt64): Unit {
+        if (word >= local.size) {
+            let limit = ((Int64(NodeId.INVALID.raw) + 63) / 64) * 2
+            let grown = Array<UInt64>(min(limit, max(word + 2, local.size * 2)), repeat: 0u64)
+            local.copyTo(grown, 0, 0, local.size)
+            local = grown
+        }
+        local[word] |= present
+        local[word + 1] = (local[word + 1] & (UInt64.Max ^ present)) | value
+    }
+
+    func PromoteLocalFacts(): Unit {
+        if (let Some(values) <- sparse) {
+            sparse = None
+            for ((node, value) in values) { this[node] = value }
+        }
+    }
+
+    func CopyTo(target: NodeReachabilityMap): Unit {
+        if (!local.isEmpty()) {
+            if (owner != target.owner) { throw IllegalStateException("Cannot copy dense facts between owners") }
+            for (pair in 0..(local.size / 2)) {
+                let word = pair * 2
+                let present = local[word]
+                if (present != 0) { target.MergeWord(word, present, local[word + 1] & present) }
+            }
+        }
+        if (let Some(values) <- sparse) {
+            for ((node, value) in values) { target[node] = value }
+        }
+    }
+}
+
 public class ASTContext {
     public var curPackage: Option<Package> = None
     public var fullPackageName: String = ""
     public let symbolTable: ArrayList<Symbol>
-    public var invertedIndex: InvertedIndex = InvertedIndex()
+    public var invertedIndex: InvertedIndex
     public var currentScopeLevel: UInt32 = 0u32
     public var currentMaxDepth: UInt32 = 0u32
     public var currentScopeName: String = TOPLEVEL_SCOPE_NAME
     public let currentCheckingNodes: ArrayList<Node> = ArrayList<Node>()
-    public let targetTypeMap: HashMap<Node, Ty> = HashMap<Node, Ty>()
-    private var bodyLastTargetTypes = HashMap<Node, Ty>()
-    public prop lastTargetTypeMap: HashMap<Node, Ty> { get() { bodyLastTargetTypes } }
-    private var nodeTypeCheckCache = HashMap<Node, TypeCheckCache>()
-    public prop typeCheckCache: HashMap<Node, TypeCheckCache> {
-        get() { return nodeTypeCheckCache }
-    }
+    private let nodeIds: ASTNodeIdOwner
+    private let factOwner: UInt32
+    private let isBodyFork: Bool
+    public let targetTypeMap: NodeFactMap<Ty>
+    private let bodyLastTargetTypes: NodeFactMap<Ty>
+    public prop lastTargetTypeMap: NodeFactMap<Ty> { get() { bodyLastTargetTypes } }
+    private var nodeTypeCheckCache: NodeFactMap<TypeCheckCache>
+    public prop typeCheckCache: NodeFactMap<TypeCheckCache> { get() { nodeTypeCheckCache } }
     public let gcBlames: GCBlames
-    private var bodyFuncArgReachable = HashMap<Node, Bool>()
-    public prop funcArgReachable: HashMap<Node, Bool> { get() { bodyFuncArgReachable } }
+    private let bodyFuncArgReachable: NodeReachabilityMap
+    public prop funcArgReachable: NodeReachabilityMap { get() { bodyFuncArgReachable } }
     public var searcher: Searcher = Searcher()
     public let packageDecls: ArrayList<PackageDecl>
     public let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
@@ -262,6 +485,14 @@ public class ASTContext {
     private let varDeclToVarWithPatternDeclMap: ArrayList<OuterVarWithPatternDecl>
 
     public init(pkg: Package) {
+        nodeIds = ASTNodeIdOwner()
+        factOwner = nodeIds.id
+        isBodyFork = false
+        invertedIndex = InvertedIndex()
+        targetTypeMap = NodeFactMap<Ty>(factOwner)
+        bodyLastTargetTypes = NodeFactMap<Ty>(factOwner)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
+        bodyFuncArgReachable = NodeReachabilityMap(factOwner)
         symbolTable = ArrayList<Symbol>()
         packageDecls = ArrayList<PackageDecl>()
         gcBlames = GCBlames()
@@ -286,6 +517,16 @@ public class ASTContext {
     // own the body/dependency component before mutating its nodes or symbols.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
     private init(parent: ASTContext, overlay!: Bool = false) {
+        nodeIds = parent.nodeIds
+        // A snapshot made before seeding keeps its rows sparse even if the
+        // coordinator later assigns IDs to the same nodes.
+        factOwner = if (overlay || !nodeIds.seeded) { SPARSE_FACT_OWNER } else { parent.factOwner }
+        isBodyFork = true
+        invertedIndex = if (overlay) { parent.invertedIndex } else { parent.invertedIndex.Clone() }
+        targetTypeMap = NodeFactMap<Ty>(factOwner)
+        bodyLastTargetTypes = NodeFactMap<Ty>(factOwner)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
+        bodyFuncArgReachable = NodeReachabilityMap(factOwner)
         symbolTable = if (overlay) { parent.symbolTable } else { ArrayList<Symbol>() }
         packageDecls = if (overlay) { parent.packageDecls } else { ArrayList<PackageDecl>() }
         gcBlames = if (overlay) { parent.gcBlames } else { GCBlames() }
@@ -308,15 +549,13 @@ public class ASTContext {
         currentScopeName = parent.currentScopeName
         if (overlay) {
             bodyParent = Some(parent)
-            invertedIndex = parent.invertedIndex
             return
         }
-        invertedIndex = parent.invertedIndex.Clone()
         for (symbol in parent.symbolTable) { symbolTable.add(symbol) }
         for (decl in parent.packageDecls) { packageDecls.add(decl) }
-        for ((key, value) in parent.targetTypeMap) { targetTypeMap[key] = value }
-        for ((key, value) in parent.lastTargetTypeMap) { lastTargetTypeMap[key] = value }
-        for ((key, value) in parent.funcArgReachable) { funcArgReachable[key] = value }
+        parent.targetTypeMap.CopyTo(targetTypeMap)
+        parent.lastTargetTypeMap.CopyTo(lastTargetTypeMap)
+        parent.funcArgReachable.CopyTo(funcArgReachable)
         for ((key, value) in parent.resolvedImportPackageNameMap) { resolvedImportPackageNameMap[key] = value }
         for ((key, value) in parent.resolvedPackageDeclMap) { resolvedPackageDeclMap[key] = value }
         for ((key, values) in parent.resolvedImportedDeclsMap) {
@@ -374,10 +613,10 @@ public class ASTContext {
             for (decl in decls) { copied.add(decl) }
             mem2Decls[key] = copied
         }
-        for ((key, decls) in parent.subtypeDeclsMap) {
+        for ((node, decls) in parent.subtypeDeclsMap) {
             let copied = ArrayList<Decl>()
             for (decl in decls) { copied.add(decl) }
-            subtypeDeclsMap[key] = copied
+            subtypeDeclsMap[node] = copied
         }
         for ((key, decls) in parent.declMap) {
             let copied = ArrayList<Decl>()
@@ -404,9 +643,9 @@ public class ASTContext {
 
     private var bodyParent: Option<ASTContext> = None
     private let localDeletedSymbols = HashSet<Ptr<Symbol>>()
-    private var bodyDeletedSymbols = ArrayList<Symbol>()
+    private var bodyDeletedSymbols = ArrayList<Symbol>(0)
     private let localDeclMap = HashMap<Names, ArrayList<Decl>>()
-    private var localDeclEdits = ArrayList<(Bool, Names, Decl)>()
+    private var localDeclEdits = ArrayList<(Bool, Names, Decl)>(0)
 
     public func IsSymbolDeleted(symbol: Symbol): Bool {
         return localDeletedSymbols.contains(Ptr<Symbol>(symbol)) || invertedIndex.IsDeleted(symbol)
@@ -422,17 +661,17 @@ public class ASTContext {
     }
 
     public func TakeBodyEdits(): (ASTContext) -> Unit {
+        if (bodyParent.isNone()) {
+            throw IllegalStateException("Body edits require a body overlay")
+        }
         let deleted = bodyDeletedSymbols
         let declEdits = localDeclEdits
-        let caches = nodeTypeCheckCache
-        let reachable = funcArgReachable
-        let lastTargets = lastTargetTypeMap
-        bodyDeletedSymbols = ArrayList<Symbol>()
-        localDeclEdits = ArrayList<(Bool, Names, Decl)>()
-        ReleaseTypeCheckCache()
-        bodyFuncArgReachable = HashMap<Node, Bool>()
-        bodyLastTargetTypes = HashMap<Node, Ty>()
-        targetTypeMap.clear()
+        let caches = nodeTypeCheckCache.TakeSparse()
+        let reachable = bodyFuncArgReachable.TakeSparse()
+        let lastTargets = bodyLastTargetTypes.TakeSparse()
+        bodyDeletedSymbols = ArrayList<Symbol>(0)
+        localDeclEdits = ArrayList<(Bool, Names, Decl)>(0)
+        targetTypeMap.ClearBodyTargets()
         if (!localDeletedSymbols.isEmpty()) { searcher.InvalidateCache() }
         localDeletedSymbols.clear()
         localDeclMap.clear()
@@ -442,9 +681,15 @@ public class ASTContext {
             for ((add, name, decl) in declEdits) {
                 if (add) { parent.AddDeclName(name, decl) } else { parent.RemoveDeclByName(name, decl) }
             }
-            for ((node, cache) in caches) { parent.typeCheckCache[node] = cache }
-            for ((node, value) in reachable) { parent.funcArgReachable[node] = value }
-            for ((node, ty) in lastTargets) { parent.lastTargetTypeMap[node] = ty }
+            if (let Some(values) <- caches) {
+                for ((node, value) in values) { parent.typeCheckCache[node] = value }
+            }
+            if (let Some(values) <- reachable) {
+                for ((node, value) in values) { parent.funcArgReachable[node] = value }
+            }
+            if (let Some(values) <- lastTargets) {
+                for ((node, value) in values) { parent.lastTargetTypeMap[node] = value }
+            }
         }
     }
 
@@ -547,9 +792,66 @@ public class ASTContext {
         }
     }
 
-    // Replacing the map drops the Sema buckets and entries. clear() retains both.
+    // Run at the package declaration barrier, before any body workers start.
+    // Callers can inspect and update facts after the IDs and fact tables are ready.
+    public func AssignPackageNodeIds(pkg: Package, visit!: Option<(Node) -> Unit> = None): Unit {
+        if (isBodyFork || pkg.objectId != curPackage.getOrThrow().objectId) {
+            throw IllegalStateException("Only the package coordinator can assign node IDs")
+        }
+        if (!nodeIds.seeded) {
+            AssignSyntaxNodeIds(pkg, pkg)
+            nodeIds.seeded = true
+        }
+        if (let Some(callback) <- visit) {
+            let _ = Walker(pkg, visitPre: { node: Node =>
+                callback(node)
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
+    }
+
+    public func AssignOwnedSubtreeNodeIds(owner: Node): Unit {
+        if (isBodyFork || GetNodeId(owner).raw == NodeId.INVALID.raw) { return }
+        let pkg = curPackage ?? return ()
+        AssignSyntaxNodeIds(pkg, owner)
+    }
+
+    private func AssignSyntaxNodeIds(pkg: Package, root: Node): Unit {
+        WalkBodySyntax(root, { node: Node =>
+            if (node.TestAttr(Attribute.IMPORTED) || IsForeignSyntax(pkg, node)) { return VisitAction.SKIP_CHILDREN }
+            AssignNodeId(node)
+            VisitAction.WALK_CHILDREN
+        }, localVisits: false)
+        targetTypeMap.PromoteLocalFacts()
+        bodyLastTargetTypes.PromoteLocalFacts()
+        nodeTypeCheckCache.PromoteLocalFacts()
+        bodyFuncArgReachable.PromoteLocalFacts()
+    }
+
+    private func IsForeignSyntax(pkg: Package, node: Node): Bool {
+        if ((let Some(file) <- node.curFile) && (let Some(filePackage) <- file.curPackage)) {
+            return filePackage.objectId != pkg.objectId
+        }
+        return false
+    }
+
+    func AssignNodeId(node: Node): Unit {
+        if (node.astIdentity == 0) { node.astIdentity = nodeIds.Allocate() }
+    }
+
+    public func GetNodeId(node: Node): NodeId {
+        let identity = node.astIdentity
+        if (UInt32(identity >> 32) == nodeIds.id) { return NodeId(UInt32(ASTNodeIdOwner.LocalIndex(identity))) }
+        return NodeId.INVALID
+    }
+
+    public func GetDeclId(decl: Decl): DeclId {
+        return DeclId(GetNodeId(decl).raw)
+    }
+
+    // Retire the dense cache and its sparse rows together.
     public func ReleaseTypeCheckCache(): Unit {
-        nodeTypeCheckCache = HashMap<Node, TypeCheckCache>(0)
+        nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
     }
 
     public func ClearTypeCheckCache(root: Node): Unit {
@@ -1073,4 +1375,100 @@ public class SymbolSet <: Iterable<Ptr<Symbol>> {
         }
         return out
     }
+}
+
+private func WalkBodyChild<T>(walker: Walker, child: Option<T>): Unit where T <: Node {
+    if (let Some(node) <- child) { let _ = walker.WalkNode(node) }
+}
+
+// Walker already visits direct clones such as while/try blocks and IfAvailable
+// arguments. Add syntax Clone.cj copies that the normal semantic walk can skip.
+private func WalkExtraBodyChildren(walker: Walker, node: Node): VisitAction {
+    if (let Some(decl) <- (node as Decl)) {
+        match (node.astKind) {
+            case ASTKind.FUNC_DECL | ASTKind.MACRO_DECL | ASTKind.PRIMARY_CTOR_DECL | ASTKind.PROP_DECL |
+                ASTKind.VAR_DECL | ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL => ()
+            case _ => for (modifier in decl.modifiers) { let _ = walker.WalkNode(modifier) }
+        }
+        match (node.astKind) {
+            case ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL | ASTKind.ENUM_DECL |
+                ASTKind.EXTEND_DECL | ASTKind.TYPE_ALIAS_DECL | ASTKind.BUILTIN_DECL => ()
+            case _ => WalkBodyChild(walker, decl.generic)
+        }
+    }
+    match (node.astKind) {
+        case ASTKind.OPTION_TYPE =>
+            let option = (node as OptionType).getOrThrow()
+            WalkBodyChild(walker, option.desugarType)
+            WalkBodyChild(walker, option.componentType)
+            return VisitAction.SKIP_CHILDREN
+        case ASTKind.CALL_EXPR =>
+            let call = (node as CallExpr).getOrThrow()
+            if (call.desugarArgs.isSome()) {
+                for (arg in call.args) { let _ = walker.WalkNode(arg) }
+                for (arg in call.defaultArgs) { let _ = walker.WalkNode(arg) }
+            }
+        case ASTKind.IF_EXPR =>
+            let cond = (node as IfExpr).getOrThrow()
+            if (!cond.hasElse) { WalkBodyChild(walker, cond.elseBody) }
+        case ASTKind.LIT_CONST_EXPR =>
+            let lit = (node as LitConstExpr).getOrThrow()
+            if (lit.desugarExpr.isSome()) { WalkBodyChild(walker, lit.siExpr) }
+        case ASTKind.RETURN_EXPR =>
+            let ret = (node as ReturnExpr).getOrThrow()
+            if (ret.desugarExpr.isSome()) { WalkBodyChild(walker, ret.expr) }
+        case ASTKind.OPTIONAL_CHAIN_EXPR =>
+            let chain = (node as OptionalChainExpr).getOrThrow()
+            if (chain.desugarExpr.isSome()) { WalkBodyChild(walker, chain.expr) }
+        case ASTKind.SYNCHRONIZED_EXPR =>
+            let sync = (node as SynchronizedExpr).getOrThrow()
+            if (sync.desugarExpr.isSome()) { WalkBodyChild(walker, sync.body) }
+        case ASTKind.TRY_EXPR =>
+            let attempt = (node as TryExpr).getOrThrow()
+            if (attempt.desugarExpr.isSome()) {
+                for (handler in attempt.handlers) {
+                    WalkBodyChild(walker, handler.commandPattern)
+                    WalkBodyChild(walker, handler.block)
+                    WalkBodyChild(walker, handler.desugaredLambda)
+                }
+            }
+        case ASTKind.MATCH_EXPR =>
+            let matchExpr = (node as MatchExpr).getOrThrow()
+            if (matchExpr.matchMode) {
+                for (other in matchExpr.matchCaseOthers) { let _ = walker.WalkNode(other) }
+            } else {
+                WalkBodyChild(walker, matchExpr.selector)
+                for (branch in matchExpr.matchCases) { let _ = walker.WalkNode(branch) }
+            }
+        case ASTKind.VAR_PATTERN => WalkBodyChild(walker, (node as VarPattern).getOrThrow().desugarExpr)
+        case ASTKind.TYPE_PATTERN =>
+            let pattern = (node as TypePattern).getOrThrow()
+            WalkBodyChild(walker, pattern.desugarExpr)
+            WalkBodyChild(walker, pattern.desugarVarPattern)
+        case ASTKind.FUNC_PARAM_LIST => WalkBodyChild(walker, (node as FuncParamList).getOrThrow().thisParam)
+        case ASTKind.FUNC_PARAM => WalkBodyChild(walker, (node as FuncParam).getOrThrow().initializer)
+        case ASTKind.PROP_DECL => WalkBodyChild(walker, (node as PropDecl).getOrThrow().initializer)
+        case ASTKind.ENUM_DECL => WalkBodyChild(walker, (node as EnumDecl).getOrThrow().bodyScope)
+        case ASTKind.EXTEND_DECL => WalkBodyChild(walker, (node as ExtendDecl).getOrThrow().bodyScope)
+        case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL =>
+            for (decl in (node as ClassLikeDecl).getOrThrow().subDecls) { let _ = walker.WalkNode(decl) }
+        case ASTKind.ANNOTATION => WalkBodyChild(walker, (node as Annotation).getOrThrow().condExpr)
+        case ASTKind.MACRO_EXPAND_EXPR =>
+            let macroExpr = (node as MacroExpandExpr).getOrThrow()
+            for (annotation in macroExpr.annotations) { let _ = walker.WalkNode(annotation) }
+            for (modifier in macroExpr.modifiers) { let _ = walker.WalkNode(modifier) }
+        case _ => ()
+    }
+    return VisitAction.WALK_CHILDREN
+}
+
+public func WalkBodySyntax(root: Node, visit: (Node) -> VisitAction, localVisits!: Bool = true): Unit {
+    let active: Array<Option<Walker>> = [None]
+    let walker = Walker(root, localVisits: localVisits, visitPre: { node: Node =>
+        let action = visit(node)
+        if (action.isWalkChildren()) { WalkExtraBodyChildren(active[0].getOrThrow(), node) } else { action }
+    })
+    active[0] = Some(walker)
+    let _ = walker.Walk()
+    active[0] = None
 }
