@@ -256,7 +256,8 @@ private func ProcessParamToArg(typeManager: TypeManager, atu: LocTyArgSynArgPack
     }
 }
 
-private func CheckArgsWithParamName(diag: Option<BasicDiagnosticEngine>, ce: CallExpr, fd: FuncDecl): Bool {
+private func CheckArgsWithParamName(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
+    fd: FuncDecl): Bool {
     if (let None <- BodyParamList(fd)) {
         return false
     }
@@ -306,7 +307,7 @@ private func CheckArgsWithParamName(diag: Option<BasicDiagnosticEngine>, ce: Cal
         if (!entry) {
             if (let Some(diagValue) <- diag) {
                 if (let None <- ce.sourceExpr) {
-                    DiagWrongNumberOfArguments(diagValue, ce, fd)
+                    DiagWrongNumberOfArguments(typeManager, diagValue, ce, fd)
                 }
             }
             return false
@@ -576,12 +577,12 @@ internal func ChkVariadicCallExpr(ctx: Option<ASTContext>, target: Option<Ty>, c
 }
 
 
-private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
+private func SyntaxFilterCandidates(typeManager: TypeManager, ce: CallExpr, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
     let definitelyMismatched = ArrayList<FuncDecl>()
     let mismatched = ArrayList<FuncDecl>()
     let matched = ArrayList<FuncDecl>()
     for (fd in candidates) {
-        let paramTys = GetParamTys(fd)
+        let paramTys = GetParamTys(fd, typeManager: Some(typeManager))
         var mismatch = false
         var definitelyMismatch = false
         var idx: Int64 = 0
@@ -607,7 +608,8 @@ private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl
             var paramTy: Option<Ty> = None
             if (arg.name.Empty()) {
                 paramTy = Some(GetRealNonOptionTy(paramTys[idx]))
-            } else if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, arg.name.Val())) {
+            } else if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, arg.name.Val(),
+                typeManager: Some(typeManager))) {
                 paramTy = Some(GetRealNonOptionTy(paramInfo.ty))
             }
             if (let Some(realParamTy) <- paramTy) {
@@ -636,12 +638,12 @@ private func SyntaxFilterCandidates(ce: CallExpr, candidates: ArrayList<FuncDecl
     return definitelyMismatched
 }
 
-private func FilterIncompatibleCandidatesForCall(diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
+private func FilterIncompatibleCandidatesForCall(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
     candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
     if (candidates.isEmpty()) {
         return candidates
     }
-    let filtered = SyntaxFilterCandidates(ce, candidates)
+    let filtered = SyntaxFilterCandidates(typeManager, ce, candidates)
     var badCandidate: Option<FuncDecl> = None
     var idx: Int64 = 0
     while (idx < filtered.size) {
@@ -650,7 +652,7 @@ private func FilterIncompatibleCandidatesForCall(diag: Option<BasicDiagnosticEng
             idx++
             continue
         }
-        if (HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(None, ce, fd)) {
+        if (HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(typeManager, None, ce, fd)) {
             idx++
         } else {
             badCandidate = Some(fd)
@@ -666,9 +668,9 @@ private func FilterIncompatibleCandidatesForCall(diag: Option<BasicDiagnosticEng
                 0
             }
             if (ce.args.size >= paramSize - initializedParamSize && ce.args.size <= paramSize) {
-                let _ = CheckArgsWithParamName(diag, ce, bad)
+                let _ = CheckArgsWithParamName(typeManager, diag, ce, bad)
             } else if (let Some(diagValue) <- diag) {
-                DiagWrongNumberOfArguments(diagValue, ce, bad)
+                DiagWrongNumberOfArguments(typeManager, diagValue, ce, bad)
             }
         }
     }
@@ -694,12 +696,12 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
     if (targetLevel >= currentLevel) {
         return
     }
-    let paramTys = GetParamTys(fd)
+    let paramTys = GetParamTys(fd, typeManager: Some(typeManager))
     var idx: Int64 = 0
     while (idx < funcs.size) {
         let target = funcs[idx]
         let sameGeneric = fd.TestAttr(Attribute.GENERIC) == target.TestAttr(Attribute.GENERIC)
-        let targetParamTys = GetParamTys(target)
+        let targetParamTys = GetParamTys(target, typeManager: Some(typeManager))
         if (sameGeneric && typeManager.IsFuncParameterTypesIdentical(targetParamTys, paramTys)) {
             funcs.remove(at: idx)
         } else {
@@ -876,7 +878,7 @@ internal func FilterCandidates(typeManager: TypeManager, diag: Option<BasicDiagn
             idx++
         }
     }
-    let filtered = FilterIncompatibleCandidatesForCall(diag, ce, candidates)
+    let filtered = FilterIncompatibleCandidatesForCall(typeManager, diag, ce, candidates)
     idx = 0
     while (idx < filtered.size) {
         if (FuncParamTysValid(filtered[idx])) {
@@ -1342,7 +1344,14 @@ private class CallSiteModeQuery {
 private func ModeArgumentIndex(fd: FuncDecl, call: CallExpr, i: Int64): Int64 {
     if (i >= call.args.size) { return i }
     let name = GetArgName(fd, call.args[i])
-    return GetParamTyAccordingToArgName(fd, name).map({ p => p.index }) ?? i
+    if (name.isEmpty()) { return i }
+    let body = fd.funcBody ?? return i
+    if (body.paramLists.isEmpty()) { return i }
+    let params = body.paramLists[0].params
+    for (index in 0..params.size) {
+        if (params[index].identifier.Val() == name) { return index }
+    }
+    return i
 }
 
 private func ReceiverAtCall(call: CallExpr, ctx: Option<ASTContext>): ASTMode {
@@ -2969,7 +2978,8 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
             }
             return false
         }
-        if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg && idx >= GetParamTys(fd).size) {
+        if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg &&
+            idx >= GetParamTys(fd, typeManager: Some(typeManager)).size) {
             unit.matchedArgs++
             idx++
             continue
@@ -3285,11 +3295,11 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
     }) && !HasSamePositionalArgsSize(fd, ce)
     if (wrongNormalArgSize) {
         if (let Some(diagValue) <- diag) {
-            DiagWrongNumberOfArguments(diagValue, ce, fd)
+            DiagWrongNumberOfArguments(typeManager, diagValue, ce, fd)
         }
         return None
     }
-    candidate.stat.argNameValid = CheckArgsWithParamName(diag, ce, fd)
+    candidate.stat.argNameValid = CheckArgsWithParamName(typeManager, diag, ce, fd)
     let paramTyInArgOrder = GetParamTysInArgsOrder(typeManager, ce, fd)
     if (paramTyInArgOrder.size != ce.args.size) {
         return None

@@ -973,12 +973,30 @@ public func CheckExtendDecl(
     synthesizeType: (Type) -> Ty,
     synthesizeMember: (Decl) -> Ty
 ): Bool {
+    let checked = [true]
+    CheckExtendDeclAfterBodies(diag, tm, ctx, extendDecl, synthesizeType, synthesizeMember,
+        CheckAfterBodies, onChecked: { valid => checked[0] = valid })
+    return checked[0]
+}
+
+public func CheckExtendDeclAfterBodies(
+    diag: BasicDiagnosticEngine,
+    tm: TypeManager,
+    ctx: ASTContext,
+    extendDecl: ExtendDecl,
+    synthesizeType: (Type) -> Ty,
+    synthesizeMember: (Decl) -> Ty,
+    afterBodies: (() -> Unit) -> Unit,
+    onChecked!: (Bool) -> Unit = { _ => }
+): Unit {
     if (extendDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
-        return true
+        onChecked(true)
+        return
     }
     extendDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
     if (let None <- extendDecl.extendedType) {
-        return true
+        onChecked(true)
+        return
     }
     let extendedType = extendDecl.extendedType.getOrThrow()
     let _ = synthesizeType(extendedType)
@@ -1006,39 +1024,45 @@ public func CheckExtendDecl(
         }
         idx++
     }
+    let membersValid = [true]
     for (member in extendDecl.members) {
         let _ = synthesizeMember(member)
-        if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
-            if (let Some(funcDecl) <- (member as FuncDecl)) {
-                if (!extendDecl.GetTy().getOrThrow().IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
-                    DiagnoseRefactor(diag,
-                        BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
-                        funcDecl,
-                        TypeCheckExtendIdentifierRange(funcDecl)).Emit()
-                    valid = false
-                }
-            }
-            if (let Some(propDecl) <- (member as PropDecl)) {
-                if (propDecl.isVar) {
-                    if (let Some(modifier) <- FindModifier(propDecl, TokenKind.MUT)) {
+        afterBodies({ =>
+            if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
+                if (let Some(funcDecl) <- (member as FuncDecl)) {
+                    if (!extendDecl.GetTy().getOrThrow().IsEnum() && IsIndexAssignmentOperator(funcDecl)) {
                         DiagnoseRefactor(diag,
-                            BasicDiagKindRefactor.sema_immutable_type_illegal_property,
-                            modifier).Emit()
+                            BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
+                            funcDecl,
+                            TypeCheckExtendIdentifierRange(funcDecl)).Emit()
+                        membersValid[0] = false
                     }
-                    valid = false
+                }
+                if (let Some(propDecl) <- (member as PropDecl)) {
+                    if (propDecl.isVar) {
+                        if (let Some(modifier) <- FindModifier(propDecl, TokenKind.MUT)) {
+                            DiagnoseRefactor(diag,
+                                BasicDiagKindRefactor.sema_immutable_type_illegal_property,
+                                modifier).Emit()
+                        }
+                        membersValid[0] = false
+                    }
+                }
+            }
+        })
+    }
+    let inheritedTypesValid = valid
+    afterBodies({ =>
+        if (let Some(decl) <- extendedDecl) {
+            if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
+                let extends = tm.GetDeclExtends(inheritableDecl)
+                if (!TypeCheckExtendCheckDupDefImplByDiffTypArgs(diag, extends, extendDecl)) {
+                    membersValid[0] = false
                 }
             }
         }
-    }
-    if (let Some(decl) <- extendedDecl) {
-        if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
-            let extends = tm.GetDeclExtends(inheritableDecl)
-            if (!TypeCheckExtendCheckDupDefImplByDiffTypArgs(diag, extends, extendDecl)) {
-                valid = false
-            }
-        }
-    }
-    return valid
+        onChecked(inheritedTypesValid && membersValid[0])
+    })
 }
 
 public func TypeCheckExtendCheckDecl(

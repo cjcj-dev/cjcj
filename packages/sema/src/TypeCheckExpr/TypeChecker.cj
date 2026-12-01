@@ -8,6 +8,7 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
+import cjcj::basic.DiagnosticEngine as BodyDiagnosticEngine
 import cjcj::basic.DiagnosticCache
 import cjcj::basic.Diagnostic
 import cjcj::option.GlobalOptions as OptionGlobalOptions
@@ -1062,8 +1063,19 @@ public class TypeChecker {
     internal let contexts: ArrayList<ASTContext> = ArrayList<ASTContext>()
     internal let localModeEnabled: Bool
     internal var currentFuncBody: Option<FuncBody> = None
+    internal var bodyPlan: Option<PackageBodyPlan> = None
+    internal var currentBodyOwnedNodes: Option<HashSet<Int64>> = None
+    internal var currentWorkDecl: Option<FuncDecl> = None
+    internal var bodyRootStarted = false
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
+
+    internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {
+        localModeEnabled = parent.localModeEnabled
+        impl = TypeCheckerImpl(ci: parent.impl.ci, typeManager: tm, diag: Some(diag),
+            importManager: parent.impl.importManager)
+        mpImpl = MPTypeCheckerImpl(tm, diag)
+    }
 
     public init(ci: Option<CompilerInstance>) {
         localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
@@ -1535,8 +1547,8 @@ extend TypeChecker {
                     CheckFinalizer(fd)
                 }
             }
-            let _ = SynthesizeDecl(ctx, decl)
-            CheckCTypeMember(decl, impl.diag.getOrThrow())
+            let _ = SynthesizeBodyMember(ctx, decl)
+            AfterPackageBodies({ => CheckCTypeMember(decl, impl.diag.getOrThrow()) })
         }
     }
 
@@ -2619,13 +2631,11 @@ extend TypeChecker {
     }
 
     private func DoTypeCheck(ctx: ASTContext, pkg: Package): Unit {
+        let decls = ArrayList<Decl>()
         for (sym in impl.GetToplevelDecls(ctx)) {
-            if (let Some(node) <- sym.node) {
-                if (let Some(decl) <- (node as Decl)) {
-                    TypeCheckTopLevelDecl(ctx, decl)
-                }
-            }
+            if ((let Some(node) <- sym.node) && (let Some(decl) <- (node as Decl))) { decls.add(decl) }
         }
+        CheckPackageBodies(ctx, pkg, decls)
         let importedDecls = ArrayList<Decl>()
         for (decl in pkg.srcImportedNonGenericDecls) {
             importedDecls.add(decl)
@@ -2875,10 +2885,13 @@ extend TypeChecker {
         return OptionGlobalOptions()
     }
 
-    private func TypeCheckTopLevelDecl(ctx: ASTContext, decl: Decl): Unit {
+    internal func TypeCheckTopLevelDecl(ctx: ASTContext, decl: Decl): Unit {
         let tyVarScope = BeginTyVarScope(impl.typeManager)
-        SynthesizeTree(ctx, decl)
-        EndTyVarScope(tyVarScope)
+        try {
+            SynthesizeTree(ctx, decl)
+        } finally {
+            EndTyVarScope(tyVarScope)
+        }
     }
 
     private func TypeCheckImportedGenericMember(ctx: ASTContext): Unit {
@@ -3102,11 +3115,7 @@ extend TypeChecker {
 
     private func PrepareParamSignature(ctx: ASTContext, param: FuncParam): Unit {
         SynthesizeTypeNode(ctx, param.typeNode)
-        if (let Some(typeNode) <- param.typeNode) {
-            if (let Some(paramTy) <- typeNode.GetTy()) {
-                param.SetTy(paramTy)
-            }
-        }
+        InitializeFuncParamTy(param)
         if (let Some(desugarDecl) <- param.desugarDecl) {
             PrepareDeclSignature(ctx, desugarDecl)
         }
@@ -3159,7 +3168,36 @@ extend TypeChecker {
         }
     }
 
+    internal func PreparePackageEnumLookups(ctx: ASTContext, pkg: Package): Unit {
+        // Index names before dispatch. Source signatures are checked in their
+        // declaration slots so member diagnostics and trash follow source order.
+        TypeCheckDeclBuildEnumConstructorMap(ctx)
+        TypeCheckDeclBuildImportedEnumConstructorMap(ctx)
+        let seen = HashSet<Node>()
+        for (file in pkg.files) {
+            if (let Some(imports) <- ctx.resolvedImportedDeclsMap.get(file.fileHash)) {
+                for ((_, candidates) in imports) {
+                    for (decl in candidates) {
+                        if ((let Some(ed) <- (decl as EnumDecl)) && seen.add(ed)) {
+                            for (constructor in ed.constructors) {
+                                if (!Ty.IsTyCorrect(constructor.GetTy())) {
+                                    let _ = PrepareEnumConstructorSignature(ctx, ed, constructor)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func RegisterEnumConstructors(ctx: ASTContext, enumDecl: EnumDecl): Unit {
+        if (impl.typeManager.enumConstructorsFrozen) {
+            for (constructor in enumDecl.constructors) {
+                if (!Ty.IsTyCorrect(constructor.GetTy())) { throw DeferBodyToSerialException() }
+            }
+            return
+        }
         TypeCheckDeclInsertEnumConstructors(ctx, enumDecl)
         if (IsRegisteringEnumConstructors(enumDecl)) {
             return
@@ -3466,10 +3504,30 @@ extend TypeChecker {
             refType.SetTy(impl.typeManager.GetClassThisTy(classTy.declPtr.getOrThrow(), classTy.typeArgs.toArray()))
             refType.EnableAttr(Attribute.COMPILER_ADD)
             if (let Some(oldRetType) <- fb.retType) {
-                fb.curFile.getOrThrow().trashBin.add(oldRetType)
+                AddToFileTrash(fb.curFile.getOrThrow(), oldRetType)
             }
             fb.retType = Some(refType)
         }
+    }
+
+    private func IsCurrentWorkDecl(decl: Decl): Bool {
+        return currentWorkDecl.map({ root => root == decl }) ?? false
+    }
+
+    private func CheckedBodyParamTys(body: FuncBody): ArrayList<Ty> {
+        if (let Some(decl) <- body.funcDecl) {
+            if (IsCurrentWorkDecl(decl)) { return GetFuncBodyParamTys(body, typeManager: Some(impl.typeManager)) }
+        }
+        return GetFuncBodyParamTys(body)
+    }
+
+    private func SetCheckedFunctionTy(decl: FuncDecl, ty: Ty): Unit {
+        if (IsCurrentWorkDecl(decl)) {
+            // Callers in other workers read the signature seeded by PreCheck.
+            if (decl.GetTy().map({ expected => expected == ty }) ?? false) { return }
+            throw DeferBodyToSerialException()
+        }
+        decl.SetTy(ty)
     }
 
     private func CheckFuncBody(ctx: ASTContext, fb: FuncBody): Bool {
@@ -3508,7 +3566,11 @@ extend TypeChecker {
         if (fd.TestAttr(Attribute.IS_CHECK_VISITED)) {
             return
         }
-        fd.EnableAttr(Attribute.IS_CHECK_VISITED)
+        if (IsCurrentWorkDecl(fd)) {
+            bodyRootStarted = true
+        } else {
+            fd.EnableAttr(Attribute.IS_CHECK_VISITED)
+        }
         let redefModifier = FindModifier(fd, TokenKind.REDEF)
         let staticModifier = FindModifier(fd, TokenKind.STATIC)
         if ((let Some(redef) <- redefModifier) && (let None <- staticModifier) &&
@@ -3538,6 +3600,16 @@ extend TypeChecker {
         }
     }
 
+    internal func PrepareParallelConstructor(fd: FuncDecl): Unit {
+        let body = fd.funcBody.getOrThrow()
+        if (body.retType.isNone()) {
+            // PreCheck sets the constructor's FuncTy without creating its AST return node.
+            let ty = (fd.GetTy().getOrThrow() as FuncTy).getOrThrow()
+            AddRetTypeNode(body)
+            body.retType.getOrThrow().SetTy(ty.retTy)
+        }
+    }
+
     private func AddRetTypeNode(fb: FuncBody): Unit {
         if (let None <- fb.retType) {
             fb.retType = Some(RefType())
@@ -3554,7 +3626,7 @@ extend TypeChecker {
         }
         CheckFuncParamList(ctx, fb.paramLists[0])
         paramTys.clear()
-        let funcBodyParamTys = GetFuncBodyParamTys(fb)
+        let funcBodyParamTys = CheckedBodyParamTys(fb)
         for (paramTy in funcBodyParamTys) {
             paramTys.add(paramTy)
         }
@@ -3588,7 +3660,7 @@ extend TypeChecker {
 
         var funcTy = impl.typeManager.GetFunctionTy(paramTys.toArray(), retType.GetTy().getOrThrow(), cfg: cfg)
         if (let Some(funcDecl3) <- fb.funcDecl) {
-            funcDecl3.SetTy(funcTy)
+            SetCheckedFunctionTy(funcDecl3, funcTy)
         }
         fb.SetTy(funcTy)
 
@@ -3605,7 +3677,7 @@ extend TypeChecker {
         funcTy = impl.typeManager.GetFunctionTy(
             paramTys.toArray(), fb.retType.getOrThrow().GetTy().getOrThrow(), cfg: cfg)
         if (let Some(funcDecl4) <- fb.funcDecl) {
-            funcDecl4.SetTy(funcTy)
+            SetCheckedFunctionTy(funcDecl4, funcTy)
         }
         fb.SetTy(funcTy)
         return true
@@ -3683,10 +3755,10 @@ extend TypeChecker {
             return
         }
         CheckFuncParamList(ctx, fb.paramLists[0])
-        let paramTys = GetFuncBodyParamTys(fb)
+        let paramTys = CheckedBodyParamTys(fb)
         let funcTy = impl.typeManager.GetFunctionTy(paramTys.toArray(), ctorTy, cfg: FunctionTyConfigForFuncBody(fb))
         fb.SetTy(funcTy)
-        funcDecl.SetTy(funcTy)
+        SetCheckedFunctionTy(funcDecl, funcTy)
         fb.retType.getOrThrow().SetTy(ctorTy)
         let _ = match (fb.body) {
             case Some(body) => SynthesizeBlock(ctx, SynPos.UNUSED, body)
@@ -3751,6 +3823,18 @@ extend TypeChecker {
         fpl.SetTy(impl.typeManager.GetTupleTy(paramTys.toArray()))
     }
 
+    private func IsCurrentWorkDeclForParam(param: FuncParam): Bool {
+        if (let Some(root) <- currentWorkDecl) {
+            let lists = root.funcBody.getOrThrow().paramLists
+            if (!lists.isEmpty()) {
+                for (rootParam in lists[0].params) {
+                    if (rootParam == param) { return true }
+                }
+            }
+        }
+        return false
+    }
+
     private func SynthesizeFuncParam(ctx: ASTContext, fp: FuncParam): Ty {
         if (let Some(typeNode) <- fp.typeNode) {
             SynthesizeTypeNode(ctx, Some(typeNode))
@@ -3758,10 +3842,15 @@ extend TypeChecker {
                 if (let Some(assignment) <- fp.assignment) {
                     let _ = Synthesize(ctx, assignment)
                 }
+                if (IsCurrentWorkDeclForParam(fp)) { throw DeferBodyToSerialException() }
                 fp.SetTy(TypeManager.GetInvalidTy())
                 return TypeManager.GetInvalidTy()
             }
-            fp.SetTy(typeNode.GetTy() ?? TypeManager.GetInvalidTy())
+            let paramTy = typeNode.GetTy().getOrThrow()
+            if (!(fp.GetTy().map({ current => current.objectId == paramTy.objectId }) ?? false)) {
+                if (IsCurrentWorkDeclForParam(fp)) { throw DeferBodyToSerialException() }
+                fp.SetTy(paramTy)
+            }
         } else if (!Ty.IsTyCorrect(fp.GetTy())) {
             fp.SetTy(TypeManager.GetInvalidTy())
             return TypeManager.GetInvalidTy()
@@ -3818,7 +3907,7 @@ extend TypeChecker {
                 SynthesizeTypeNode(ctx, Some(typeNode))
                 typeNode.GetTy() ?? TypeManager.GetInvalidTy()
             },
-            { decl: Decl => SynthesizeDecl(ctx, decl) },
+            { decl: Decl => SynthesizeBodyMember(ctx, decl) },
             diag: impl.diag)
         BindLocalDeclIfNeeded(ctx, pd)
         return propTy
@@ -3873,7 +3962,15 @@ extend TypeChecker {
         return declTy
     }
 
-    private func SynthesizeDecl(ctx: ASTContext, decl: Decl): Ty {
+    internal func SynthesizeDecl(ctx: ASTContext, decl: Decl): Ty {
+        if (bodyRootStarted && IsCurrentWorkDecl(decl)) { return decl.GetTy().getOrThrow() }
+        if ((let Some(owned) <- currentBodyOwnedNodes) && !owned.contains(decl.objectId)) {
+            if ((decl.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_CHECK_VISITED)) &&
+                Ty.IsTyCorrect(decl.GetTy()) && !decl.GetTy().getOrThrow().HasQuestTy()) {
+                return decl.GetTy().getOrThrow()
+            }
+            throw DeferBodyToSerialException()
+        }
         if (let Some(result) <- PerformBasicChecksForSynthesize(ctx, Some(decl))) {
             return result
         }
@@ -3964,7 +4061,7 @@ extend TypeChecker {
             }
             if (let Some(body) <- classDecl.body) {
                 TypeCheckCompositeBody(ctx, classDecl, body.decls)
-                impl.CheckRecursiveConstructorCall(body.decls)
+                AfterPackageBodies({ => impl.CheckRecursiveConstructorCall(body.decls) })
             }
             if (classDecl.TestAnyAttr(
                 Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
@@ -3982,7 +4079,7 @@ extend TypeChecker {
             let _ = TypeCheckDeclCheckStructInheritedTypes(impl.diag.getOrThrow(), structDecl)
             if (let Some(body2) <- structDecl.body) {
                 TypeCheckCompositeBody(ctx, structDecl, body2.decls)
-                impl.CheckRecursiveConstructorCall(body2.decls)
+                AfterPackageBodies({ => impl.CheckRecursiveConstructorCall(body2.decls) })
             }
             return tyOrInvalid(structDecl)
         }
@@ -4003,6 +4100,7 @@ extend TypeChecker {
             return tyOrInvalid(interfaceDecl)
         }
         if (let Some(enumDecl) <- (decl as EnumDecl)) {
+            if (impl.typeManager.IsBodyWorker()) { throw DeferBodyToSerialException() }
             let _ = EnsureEnumDeclTy(enumDecl)
             TypeCheckDeclInsertEnumConstructors(ctx, enumDecl)
             for (constructor in enumDecl.constructors) {
@@ -4013,12 +4111,13 @@ extend TypeChecker {
                     SynthesizeTypeNode(ctx, Some(typeNode))
                     typeNode.GetTy() ?? TypeManager.GetInvalidTy()
                 },
-                { member: Decl => SynthesizeDecl(ctx, member) },
-                { constructor: Decl => CheckAnnotations(ctx, constructor) })
+                { member: Decl => SynthesizeBodyMember(ctx, member) },
+                { constructor: Decl => CheckAnnotations(ctx, constructor) },
+                afterBodies: { action => AfterPackageBodies(action) })
         }
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
             if (let Some(diagValue) <- impl.diag) {
-                let _ = CheckExtendDecl(
+                CheckExtendDeclAfterBodies(
                     diagValue,
                     impl.typeManager,
                     ctx,
@@ -4027,8 +4126,8 @@ extend TypeChecker {
                         SynthesizeNode(ctx, SynPos.NONE, typeNode)
                     },
                     { member: Decl =>
-                        SynthesizeDecl(ctx, member)
-                    })
+                        SynthesizeBodyMember(ctx, member)
+                    }, { action => AfterPackageBodies(action) })
             } else {
                 SynthesizeTypeNode(ctx, extendDecl.extendedType)
                 for (inheritedType in extendDecl.inheritedTypes) {
@@ -6454,7 +6553,7 @@ extend TypeChecker {
         if (!typeArguments.isEmpty()) {
             let file = typeArguments[0].curFile.getOrThrow()
             for (typeArgument in typeArguments) {
-                file.trashBin.add(typeArgument)
+                AddToFileTrash(file, typeArgument)
             }
             typeArguments.clear()
         }
@@ -7162,6 +7261,9 @@ extend TypeChecker {
                 if (targetTy.HasQuestTy()) {
                     be.SetTy(TypeManager.GetInvalidTy())
                     be.EnableAttr(Attribute.IS_BROKEN)
+                    if ((let Some(owned) <- currentBodyOwnedNodes) && !owned.contains(funcDecl.objectId)) {
+                        throw DeferBodyToSerialException()
+                    }
                     funcDecl.EnableAttr(Attribute.IS_BROKEN)
                     DiagUnableToInferReturnType(impl.diag.getOrThrow(), funcDecl, be)
                     return true

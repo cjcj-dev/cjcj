@@ -192,7 +192,7 @@ private func GetParamsType(typeList: Array<Option<Ty>>): String {
 }
 
 private func DiagWrongNumberOfArgumentsCommon(diag: BasicDiagnosticEngine, ce: CallExpr,
-    paramTys: Array<Option<Ty>>, fd: Option<FuncDecl>): Unit {
+    paramTys: Array<Option<Ty>>, fd: Option<FuncDecl>, includeCandidateNote!: Bool = true): Unit {
     let expectedNum = paramTys.size
     let foundNum = ce.args.size
     CJC_ASSERT(expectedNum != foundNum)
@@ -214,6 +214,11 @@ private func DiagWrongNumberOfArgumentsCommon(diag: BasicDiagnosticEngine, ce: C
     let builder = DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_wrong_number_of_arguments,
         ce, MakeRange(beginPos, endPos), arguments: [symptom, lst])
     builder.AddMainHintArguments([expected, foundNum.toString()])
+    // A surviving worker diagnostic is regenerated on serial replay.
+    if (!includeCandidateNote) {
+        builder.Emit()
+        return
+    }
     if (let Some(funcDecl) <- fd) {
         if (funcDecl.ShouldDiagnose()) {
             AddNote(builder, funcDecl,
@@ -268,7 +273,8 @@ public func DiagWrongNumberOfArguments(diag: BasicDiagnosticEngine, ce: CallExpr
     DiagWrongNumberOfArgumentsCommon(diag, ce, optionParamTys.toArray(), None)
 }
 
-public func DiagWrongNumberOfArguments(diag: BasicDiagnosticEngine, ce: CallExpr, fd: FuncDecl): Unit {
+internal func DiagWrongNumberOfArguments(typeManager: TypeManager, diag: BasicDiagnosticEngine, ce: CallExpr,
+    fd: FuncDecl): Unit {
     if (!ce.ShouldDiagnose(allowCompilerAdd: true)) {
         return
     }
@@ -276,15 +282,19 @@ public func DiagWrongNumberOfArguments(diag: BasicDiagnosticEngine, ce: CallExpr
     let body = fd.funcBody.getOrThrow()
     CJC_ASSERT(!body.paramLists.isEmpty())
     let params = body.paramLists[0].params
+    let worker = typeManager.IsBodyWorker()
     let optionParamTys = ArrayList<Option<Ty>>()
     for (param in params) {
-        if (let Some(typeNode) <- param.typeNode) {
+        // The callee's owner may be synthesizing its parameter type nodes.
+        if (worker) {
+            optionParamTys.add(param.GetTy())
+        } else if (let Some(typeNode) <- param.typeNode) {
             optionParamTys.add(typeNode.GetTy())
         } else {
             optionParamTys.add(param.GetTy())
         }
     }
-    DiagWrongNumberOfArgumentsCommon(diag, ce, optionParamTys.toArray(), Some(fd))
+    DiagWrongNumberOfArgumentsCommon(diag, ce, optionParamTys.toArray(), Some(fd), includeCandidateNote: !worker)
 }
 
 public func DiagNeedNamedArgument(

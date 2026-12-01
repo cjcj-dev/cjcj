@@ -1128,6 +1128,15 @@ public class DiagnosticEngine <: Resource {
         RegisterHandler(DiagFormat.DEFAULT)
     }
 
+    public func ForkForBody(): DiagnosticEngine {
+        let worker = DiagnosticEngine()
+        worker.ignoreScopeCheck = ignoreScopeCheck
+        worker.impl.InitBodyBuffer(impl)
+        return worker
+    }
+
+    public func TakeBodyEmissions(): Array<Diagnostic> { return impl.TakeBodyEmissions() }
+
     // C++: src/Basic/DiagnosticEngine.cpp:715-718, DiagnosticEngine::~DiagnosticEngine.
     public func close(): Unit { impl.close() }
 

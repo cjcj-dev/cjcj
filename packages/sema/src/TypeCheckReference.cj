@@ -67,7 +67,7 @@ private func TypeCheckReferenceFuncScopeLevel(funcDecl: FuncDecl): Int64 {
     return Int64(funcDecl.scopeLevel)
 }
 
-private func TypeCheckReferenceParamTys(funcDecl: FuncDecl): ArrayList<Ty> {
+private func TypeCheckReferenceParamTys(tm: TypeManager, funcDecl: FuncDecl): ArrayList<Ty> {
     if (let Some(ty) <- funcDecl.GetTy()) {
         if (let Some(funcTy) <- (ty as FuncTy)) {
             let out = ArrayList<Ty>()
@@ -77,7 +77,7 @@ private func TypeCheckReferenceParamTys(funcDecl: FuncDecl): ArrayList<Ty> {
             return out
         }
     }
-    return GetParamTys(funcDecl)
+    return GetParamTys(funcDecl, typeManager: Some(tm))
 }
 
 private func TypeCheckReferenceSameFuncSignature(tm: TypeManager, leftDecl: FuncDecl, rightDecl: FuncDecl): Bool {
@@ -85,7 +85,7 @@ private func TypeCheckReferenceSameFuncSignature(tm: TypeManager, leftDecl: Func
         return false
     }
     return tm.IsFuncParameterTypesIdentical(
-        TypeCheckReferenceParamTys(leftDecl), TypeCheckReferenceParamTys(rightDecl))
+        TypeCheckReferenceParamTys(tm, leftDecl), TypeCheckReferenceParamTys(tm, rightDecl))
 }
 
 private func TypeCheckReferenceSameFuncTarget(tm: TypeManager, left: FuncDecl, right: FuncDecl): Bool {
@@ -469,6 +469,7 @@ internal func RecommendImportForMemberAccess(
         for (decl in ed.members) {
             if (decl.identifier == ma.field.Val()) {
                 if (let Some(curFile) <- ma.curFile) {
+                    if (tm.IsBodyWorker()) { throw DeferBodyToSerialException() }
                     manager.IsExtendMemberAccessible(curFile, decl, baseTy, Some(builder))
                 }
             }

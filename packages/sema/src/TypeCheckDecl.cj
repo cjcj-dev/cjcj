@@ -623,6 +623,12 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     funcDecl: FuncDecl,
     diag!: Option<BasicDiagnosticEngine> = None
 ): Ty {
+    if (tm.enumConstructorsFrozen) {
+        if (Ty.IsTyCorrect(funcDecl.GetTy()) && (funcDecl.funcBody.map { body => body.retType.isSome() } ?? false)) {
+            return funcDecl.GetTy().getOrThrow()
+        }
+        throw DeferBodyToSerialException()
+    }
     if (let None <- funcDecl.outerDecl) {
         funcDecl.SetTy(TypeManager.GetInvalidTy())
         return TypeManager.GetInvalidTy()
@@ -671,9 +677,16 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     return ctorTy
 }
 
+internal func CheckAfterBodies(action: () -> Unit): Unit { action() }
+
+public class DeferBodyToSerialException <: Exception {
+    public init() { super("body checking requires the package context") }
+}
+
 public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
     typeSynthesizer: (Type) -> Ty, declSynthesizer: (Decl) -> Ty,
-    annotationChecker: (Decl) -> Unit): Ty {
+    annotationChecker: (Decl) -> Unit,
+    afterBodies!: (() -> Unit) -> Unit = CheckAfterBodies): Ty {
     if (enumDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
         return enumDecl.GetTy() ?? TypeManager.GetInvalidTy()
     }
@@ -698,7 +711,8 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
             let _ = declSynthesizer(funcDecl)
         } else if (let Some(propDecl) <- (member as PropDecl)) {
             let _ = declSynthesizer(propDecl)
-            if (propDecl.isVar) {
+            afterBodies({ =>
+                if (!propDecl.isVar) { return }
                 let range = if (let Some(modifier) <- FindModifier(propDecl, TokenKind.MUT)) {
                     MakeRange(modifier.begin, modifier.end)
                 } else {
@@ -708,7 +722,7 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
                     BasicDiagKindRefactor.sema_immutable_type_illegal_property,
                     range)
                 builder.Emit()
-            }
+            })
         }
     }
     return enumDecl.GetTy() ?? TypeManager.GetInvalidTy()

@@ -52,6 +52,8 @@ public class TyVarScope {
         tyVars.add(tyVar)
     }
 
+    internal func IsEmpty(): Bool { return tyVars.isEmpty() }
+
     public func ContainsTyVar(tyVar: GenericsTy): Bool {
         for (value in tyVars) {
             if (Ptr<GenericsTy>(value) == Ptr<GenericsTy>(tyVar)) {
@@ -425,16 +427,16 @@ public class TypeManager {
     ]
 
     public let constraints: Constraint = Constraint()
-    public let builtinTyToExtendMap: ArrayList<TyExtendsEntry> = ArrayList<TyExtendsEntry>()
-    public let declToExtendMap: ArrayList<DeclExtendsEntry> = ArrayList<DeclExtendsEntry>()
+    public let builtinTyToExtendMap: ArrayList<TyExtendsEntry>
+    public let declToExtendMap: ArrayList<DeclExtendsEntry>
 
     private var anyTy: Ty = theAnyTy
     private var ctypeTy: Option<Ty> = None
     private let overrideCache: TreeMap<OverrideOrShadowKey, Bool> = TreeMap<OverrideOrShadowKey, Bool>()
-    private let boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
-    private let boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
-    private let boxedTys: ArrayList<Ty> = ArrayList<Ty>()
-    private let tyUsedExtends: ArrayList<TyUsedExtendsEntry> = ArrayList<TyUsedExtendsEntry>()
+    private var boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
+    private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
+    private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
+    private var tyUsedExtends: ArrayList<TyUsedExtendsEntry> = ArrayList<TyUsedExtendsEntry>()
     // Lookup index over tyUsedExtends (positions in insertion order). SameTy(a, b)
     // implies a.kind == b.kind, or both IsAny(); so an entry matching ty is either in
     // the bucket of ty.kind or, when ty.IsAny(), in tyUsedExtendsAnyLike (every entry
@@ -442,7 +444,7 @@ public class TypeManager {
     // position across both, which is the entry the linear scan would return.
     private let tyUsedExtendsByKind: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
     private let tyUsedExtendsAnyLike: ArrayList<Int64> = ArrayList<Int64>()
-    private let checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
+    private var checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
     private let tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
     private let tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
     private let subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
@@ -450,37 +452,55 @@ public class TypeManager {
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
     private let canonicalTypes: CanonicalTypeStore
     private let ownsCanonicalTypes: Bool
-    private let bodyNamespace: String
+    private let borrowsBodyTables: Bool
+    private var bodyNamespace: String
+    private let localInternCache: HashMap<TypePointer, Ty> = HashMap<TypePointer, Ty>()
+    public var enumConstructorsFrozen = false
     private var validateTypeManagerInterning: Bool = false
     private let unsolvedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     private let tyVarScopes: ArrayList<TyVarScope> = ArrayList<TyVarScope>()
-    private let declToExtendIndex: HashMap<Int64, DeclExtendsEntry> = HashMap<Int64, DeclExtendsEntry>()
+    private let declToExtendIndex: HashMap<Int64, DeclExtendsEntry>
     private let tyVarScopeDepth: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let instCtxScopes: ArrayList<InstCtxScope> = ArrayList<InstCtxScope>()
     private var nextUniqId: UInt64 = 0u64
     private let tyVarPool: HashSet<Ptr<GenericsTy>> = HashSet<Ptr<GenericsTy>>()
     private let dummyGenDecls: ArrayList<GenericParamDecl> = ArrayList<GenericParamDecl>()
-    private let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>> =
-        HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
-    private let declToTypeAlias: HashMap<Int64, HashSet<String>> = HashMap<Int64, HashSet<String>>()
+    private let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
+    private let declToTypeAlias: HashMap<Int64, HashSet<String>>
     public var compileTestsOnly: Bool = false
 
     public init() {
+        builtinTyToExtendMap = ArrayList<TyExtendsEntry>()
+        declToExtendMap = ArrayList<DeclExtendsEntry>()
+        declToExtendIndex = HashMap<Int64, DeclExtendsEntry>()
+        resolvedImportedDeclsMap = HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+        declToTypeAlias = HashMap<Int64, HashSet<String>>()
         tyVarScopes.add(TyVarScope())
         if (let Some(value) <- getVariable("CJC_VALIDATE_TY_INTERNING")) {
             validateTypeManagerInterning = value == "1"
         }
         canonicalTypes = CanonicalTypeStore(validateTypeManagerInterning)
         ownsCanonicalTypes = true
+        borrowsBodyTables = false
         bodyNamespace = ""
     }
 
     // Construct before launching any body workers. Declaration/type shells are
     // shared; all writable inference containers and query caches belong to this
     // manager. The caller must still establish disjoint AST/dependency ownership.
-    private init(parent: TypeManager, ordinal: UInt64) {
+    private init(parent: TypeManager, ordinal: UInt64, light!: Bool = false) {
+        builtinTyToExtendMap = if (light) { parent.builtinTyToExtendMap } else { ArrayList<TyExtendsEntry>() }
+        declToExtendMap = if (light) { parent.declToExtendMap } else { ArrayList<DeclExtendsEntry>() }
+        declToExtendIndex = if (light) { parent.declToExtendIndex } else { HashMap<Int64, DeclExtendsEntry>() }
+        resolvedImportedDeclsMap = if (light) {
+            parent.resolvedImportedDeclsMap
+        } else {
+            HashMap<UInt64, HashMap<String, ArrayList<Decl>>>()
+        }
+        declToTypeAlias = if (light) { parent.declToTypeAlias } else { HashMap<Int64, HashSet<String>>() }
         canonicalTypes = parent.canonicalTypes
         ownsCanonicalTypes = false
+        borrowsBodyTables = light
         bodyNamespace = "${parent.bodyNamespace}body${ordinal}:"
         validateTypeManagerInterning = parent.validateTypeManagerInterning
         anyTy = parent.anyTy
@@ -490,51 +510,93 @@ public class TypeManager {
         for (entry in parent.constraints.entries) {
             constraints.entries.add(ConstraintEntry(entry.tyVar, bounds: entry.bounds.Clone()))
         }
+        enumConstructorsFrozen = parent.enumConstructorsFrozen
+        if (light) { return }
         for (entry in parent.builtinTyToExtendMap) {
             let copy = TyExtendsEntry(entry.ty)
-            for (decl in entry.extends) { copy.extends.add(decl) }
+            copy.extends.add(all: entry.extends)
             builtinTyToExtendMap.add(copy)
         }
         for (entry in parent.declToExtendMap) {
             let copy = DeclExtendsEntry(entry.decl)
-            for (decl in entry.extends) { copy.extends.add(decl) }
-            declToExtendMap.add(copy)
-            declToExtendIndex[copy.decl.objectId] = copy
+            copy.extends.add(all: entry.extends)
+            AddDeclExtendsEntry(copy)
         }
         for ((fileHash, names) in parent.resolvedImportedDeclsMap) {
-            let copiedNames = HashMap<String, ArrayList<Decl>>()
+            let copies = HashMap<String, ArrayList<Decl>>()
             for ((name, decls) in names) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copiedNames[name] = copiedDecls
+                let copy = ArrayList<Decl>()
+                copy.add(all: decls)
+                copies[name] = copy
             }
-            resolvedImportedDeclsMap[fileHash] = copiedNames
+            resolvedImportedDeclsMap[fileHash] = copies
         }
         for ((id, aliases) in parent.declToTypeAlias) {
-            let copiedAliases = HashSet<String>()
-            for (alias in aliases) { copiedAliases.add(alias) }
-            declToTypeAlias[id] = copiedAliases
+            let copy = HashSet<String>()
+            for (alias in aliases) { copy.add(alias) }
+            declToTypeAlias[id] = copy
         }
+    }
+
+    public func IsBodyWorker(): Bool { return borrowsBodyTables }
+
+    public func BeginBodySlot(slot: Int64): Unit {
+        bodyNamespace = "body${slot}:"
+        nextUniqId = 0u64
+    }
+
+    public func CanForkForBody(): Bool {
+        if (!instCtxScopes.isEmpty() || !unsolvedTyVars.isEmpty()) { return false }
+        // A nominal declaration has a top-level frame during member checking.
+        // It is an independent root only if no enclosing frame owns a variable.
+        for (i in 1..tyVarScopes.size) {
+            if (!tyVarScopes[i].IsEmpty()) { return false }
+        }
+        return true
     }
 
     public func ForkForBody(ordinal: UInt64): TypeManager {
-        // A live inference transaction cannot be split into independent roots.
-        CJC_ASSERT(tyVarScopes.size == 1 && instCtxScopes.isEmpty() && unsolvedTyVars.isEmpty())
+        CJC_ASSERT(CanForkForBody())
         return TypeManager(this, ordinal)
     }
 
-    // Invoke after all workers join, in original body order. Query caches and
-    // local constraints never escape; only used-extend publication is merged.
+    public func ForkForBodyLight(ordinal: UInt64): TypeManager {
+        // A live inference transaction cannot be split into independent roots.
+        CJC_ASSERT(CanForkForBody())
+        return TypeManager(this, ordinal, light: true)
+    }
+
     public func MergeBodyUsage(body: TypeManager): Unit {
-        addBoxUsedExtends(body.boxUsedExtends)
-        for (decl in body.boxedNonGenericDecls) { addBoxedNonGenericDecl(decl) }
-        for (ty in body.boxedTys) { addBoxedTy(ty) }
-        for (entry in body.tyUsedExtends) { addTyUsedExtends(entry.ty, entry.extends) }
-        for (entry in body.checkedTyExtendRelation) {
-            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) {
-                checkedTyExtendRelation.add(CheckedTyExtendRelation(entry.child, entry.interfaceTy))
-            }
+        MergeBodyUsageLists(body.boxUsedExtends, body.boxedNonGenericDecls, body.boxedTys,
+            body.tyUsedExtends, body.checkedTyExtendRelation)
+    }
+
+    private func MergeBodyUsageLists(used: ArrayList<ExtendDecl>, decls: ArrayList<InheritableDecl>,
+        tys: ArrayList<Ty>, extends: ArrayList<TyUsedExtendsEntry>, relations: ArrayList<CheckedTyExtendRelation>): Unit {
+        addBoxUsedExtends(used)
+        for (decl in decls) { addBoxedNonGenericDecl(decl) }
+        for (ty in tys) { addBoxedTy(ty) }
+        for (entry in extends) { addTyUsedExtends(entry.ty, entry.extends) }
+        for (entry in relations) {
+            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { checkedTyExtendRelation.add(entry) }
         }
+    }
+
+    // Move the publication lists out of the worker before it checks another body.
+    public func TakeBodyUsage(): (TypeManager) -> Unit {
+        let used = boxUsedExtends
+        let decls = boxedNonGenericDecls
+        let tys = boxedTys
+        let extends = tyUsedExtends
+        let relations = checkedTyExtendRelation
+        boxUsedExtends = ArrayList<ExtendDecl>()
+        boxedNonGenericDecls = ArrayList<InheritableDecl>()
+        boxedTys = ArrayList<Ty>()
+        tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
+        checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
+        tyUsedExtendsByKind.clear()
+        tyUsedExtendsAnyLike.clear()
+        return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
     }
 
     public func AddResolvedImportedDecls(fileHash: UInt64, name: String, decls: ArrayList<Decl>): Unit {
@@ -781,7 +843,12 @@ public class TypeManager {
     }
 
     private func internAllocatedTy(ty: Ty, classLike!: Bool = false): Ty {
-        return canonicalTypes.Intern(ty, classLike: classLike)
+        if (!IsBodyWorker()) { return canonicalTypes.Intern(ty, classLike: classLike) }
+        let key = TypePointer(Some(ty))
+        if (let Some(cached) <- localInternCache.get(key)) { return cached }
+        let interned = canonicalTypes.Intern(ty, classLike: classLike)
+        localInternCache[key] = interned
+        return interned
     }
 
     private func ValidateTypeManagerInterning(): Bool {
@@ -2371,14 +2438,14 @@ public class TypeManager {
         if (let Some(srcTy) <- srcFuncTy) {
             usefulTys.Add(srcTy)
         } else {
-            for (ty in GetParamTys(src)) {
+            for (ty in GetParamTys(src, typeManager: Some(this))) {
                 usefulTys.Add(ty)
             }
         }
         if (let Some(targetTy) <- targetFuncTy) {
             usefulTys.Add(targetTy)
         } else {
-            for (ty in GetParamTys(target)) {
+            for (ty in GetParamTys(target, typeManager: Some(this))) {
                 usefulTys.Add(ty)
             }
         }
@@ -2389,7 +2456,7 @@ public class TypeManager {
         if (let Some(value) <- funcTy) {
             return CopyTyList(value.paramTys)
         }
-        return GetParamTys(fd)
+        return GetParamTys(fd, typeManager: Some(this))
     }
 
     private func GetFuncTyForOverride(fd: FuncDecl): Option<FuncTy> {

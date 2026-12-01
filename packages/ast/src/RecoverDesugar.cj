@@ -2,6 +2,24 @@ package cjcj::ast
 
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK}
 import std.collection.*
+import std.sync.Mutex
+
+// Recovery is also called through Expr methods, which do not take an ASTContext.
+private let bodyTrashMutex = Mutex()
+private let bodyTrashBuffers = HashMap<Int64, ArrayList<(File, Node)>>()
+
+public func SetBodyTrashBuffer(buffer: Option<ArrayList<(File, Node)>>): Unit {
+    synchronized(bodyTrashMutex) {
+        let id = Thread.currentThread.id
+        if (let Some(delta) <- buffer) { bodyTrashBuffers[id] = delta } else { bodyTrashBuffers.remove(id) }
+    }
+}
+
+public func AddToFileTrash(file: File, node: Node): Unit {
+    let buffer = synchronized(bodyTrashMutex) { bodyTrashBuffers.get(Thread.currentThread.id) }
+    if (let Some(delta) <- buffer) { delta.add((file, node)) } else { file.trashBin.add(node) }
+}
+
 
 private func UnsetCallExprOfNode(expr: Expr): Unit {
     if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
@@ -131,7 +149,7 @@ public func RecoverToBinaryExpr(be: BinaryExpr): Unit {
                     }
                     CJC_NULLPTR_CHECK(be.curFile)
                     if (let Some(file) <- be.curFile) {
-                        file.trashBin.add(desugar)
+                        AddToFileTrash(file, desugar)
                     }
                     be.desugarExpr = None
                 }
@@ -237,7 +255,7 @@ public func RecoverToCallExpr(ce: CallExpr): Unit {
                         callExpr.args.clear()
                         CJC_NULLPTR_CHECK(ce.curFile)
                         if (let Some(file) <- ce.curFile) {
-                            file.trashBin.add(desugar)
+                            AddToFileTrash(file, desugar)
                         }
                         ce.desugarExpr = None
                     }
