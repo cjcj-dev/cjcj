@@ -151,6 +151,20 @@ class StrScopeArenaTest {
     }
 
     @TestCase
+    func NewlyInternedScopeSurvivesPop(): Unit {
+        let arena = ScopeArena()
+        let id = arena.LookupOrIntern("a0x")
+        var rejected = false
+        try { arena.PopChild(id) }
+        catch (_: IllegalStateException) { rejected = true }
+        let other = arena.AppendChild(ScopeId.TOPLEVEL, "a0y")
+        @Expect(rejected)
+        @Expect(other.raw != id.raw)
+        @Expect(arena.ScopeName(id), "a0x")
+        @Expect(arena.ScopeName(other), "a0y")
+    }
+
+    @TestCase
     func ScopeNameParityAndPrefixOrder(): Unit {
         let arena = ScopeArena()
         let names = ["A", "a", "a0b", "a_b", "a0b_c", "a0b0c0d", "a0b0c_d_e", "", "0"]

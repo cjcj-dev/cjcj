@@ -115,6 +115,7 @@ public class ScopeArena {
             for (i in 0..missing.size) {
                 depth++
                 parent = Append(missing[missing.size - 1 - i], parent, depth)
+                names[fullNames[indexed]] = parent; indexed++
             }
             return parent
         } finally { mutex.unlock() }
