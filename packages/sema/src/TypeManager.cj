@@ -332,7 +332,7 @@ private struct TypeDescriptor {
         for (i in start..ArgCount()) {
             let ty = if (i == -1) { ret.getOrThrow() } else { Argument(i) }
             if (ty.IsPlaceholder()) { return true }
-            if (ty.tyId != TyId.INVALID && !ty.containsFunc) { continue }
+            if (!ty.HasTypeChildren()) { continue }
             if (visited.isNone()) { visited = Some(HashSet<Int64>()) }
             if (ty.HasPlaceholder(visited: visited)) { return true }
         }
@@ -437,10 +437,12 @@ private class CanonicalTypeStore {
 
     private func IdOf(ty: Ty): TyId {
         let local = arena.IdOf(ty)
-        if (local != TyId.INVALID) { return local }
-        let (generation, snapshot) = if (let Some(gen) <- (ty as GenericsTy)) {
+        let snapshotChildren = !publishIds && ty.HasTypeChildren()
+        if (local != TyId.INVALID && !snapshotChildren) { return local }
+        let (generation, snapshot) = if ((let Some(gen) <- (ty as GenericsTy)) &&
+            gen.IsPlaceholder() && gen.typeArgs.isEmpty()) {
             (gen.placeholderGeneration, noPlaceholderSnapshot)
-        } else if (!publishIds && (ty.tyId == TyId.INVALID || ty.containsFunc)) {
+        } else if (snapshotChildren) {
             ty.PlaceholderGenerationSnapshot()
         } else {
             (0u64, noPlaceholderSnapshot)

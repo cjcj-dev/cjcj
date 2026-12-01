@@ -332,6 +332,31 @@ class TyArenaTest {
     }
 
     @TestCase
+    func canonicalTupleWithMutatedRawChildMissesAfterPlaceholderReuse(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let raw = TupleTy([integer])
+        let inner = worker.GetTupleTy([raw])
+        @Expect(inner.tyId != TyId.INVALID)
+
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        raw.typeArgs[0] = FuncTy([integer], v)
+        let old = worker.GetTupleTy([inner])
+        let pOld = parent.GetTupleTy([inner])
+        @Expect(inner.Contains(v) && inner.HasPlaceholder())
+        @Expect(old.tyId == TyId.INVALID && pOld.tyId == TyId.INVALID)
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        @Expect(refEq(worker.AllocTyVar(needSolving: true), v))
+        @Expect(!refEq(worker.GetTupleTy([inner]), old))
+        @Expect(!refEq(parent.GetTupleTy([inner]), pOld))
+        nextScope.Close()
+    }
+
+    @TestCase
     @OverflowWrapping
     func ephemeralProxyRejectsPlaceholderFingerprintCollision(): Unit {
         let parent = TypeManager()
@@ -358,6 +383,38 @@ class TyArenaTest {
         fn.paramTys[0] = replacement
         @Expect(fn.PlaceholderGenerationSnapshot()[0], fingerprint)
         @Expect(!refEq(parent.GetTupleTy([fn]), p1))
+        nextScope.Close()
+        outer.Close()
+    }
+
+    @TestCase
+    @OverflowWrapping
+    func genericTypeArgsProxyRejectsPlaceholderFingerprintCollision(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let outer = TyVarScope(worker)
+        let original = worker.AllocTyVar()
+        let replacement = worker.AllocTyVar()
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([integer], v)
+        fn.paramTys[0] = original
+        let g = GenericsTy("G", GenericParamDecl())
+        g.typeArgs.add(fn)
+        let fingerprint = g.PlaceholderGenerationSnapshot()[0]
+        let p1 = parent.GetTupleTy([g])
+        @Expect(p1.tyId == TyId.INVALID && refEq(parent.GetTupleTy([g]), p1))
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        @Expect(refEq(worker.AllocTyVar(), v))
+        let factor = 1315423911u64
+        replacement.placeholderGeneration = original.placeholderGeneration - factor * factor +
+            (UInt64(original.objectId) - UInt64(replacement.objectId)) * factor
+        fn.paramTys[0] = replacement
+        @Expect(g.PlaceholderGenerationSnapshot()[0], fingerprint)
+        @Expect(!refEq(parent.GetTupleTy([g]), p1))
         nextScope.Close()
         outer.Close()
     }
