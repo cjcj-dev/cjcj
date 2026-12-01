@@ -38,7 +38,7 @@ private class BasicBlockGeneratorImpl <: IRGeneratorImpl {
             }
             visited.add(currentBlock.nodeId)
             cgMod.CreateOrGetMappedBB(builder, functionToEmitIR, currentBlock)
-            CreateLandingPad(currentBlock)
+            EmitLandingPad(cgMod, currentBlock)
             PushUnvisitedSuccessors(blockStack, visited, currentBlock)
         }
     }
@@ -72,25 +72,7 @@ private class BasicBlockGeneratorImpl <: IRGeneratorImpl {
         }
     }
 
-    private func CreateLandingPad(block: Block): Unit {
-        if (!block.IsLandingPadBlock()) {
-            return
-        }
-        let irBuilder = IRBuilder2(cgMod)
-        try (scope = CodeGenBlockScope(irBuilder, block)) {
-            let landingPad = irBuilder.CreateLandingPad(irBuilder.GetLandingPadType(), 0u32)
-            let exceptions = block.GetExceptions()
-            if (exceptions.isEmpty()) {
-                irBuilder.AddLandingPadCatchAllClause(landingPad)
-                return
-            }
-            let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
-            for (exceptClass in exceptions) {
-                let typeInfo = irBuilder.CreateTypeInfo(exceptClass)
-                irBuilder.AddLandingPadClause(landingPad, unsafe { LLVMConstBitCast(typeInfo, i8PtrType) })
-            }
-        }
-    }
+
 }
 
 public func EmitBasicBlockIR(cgMod: CGModule, entryBlock: Block): Unit {
@@ -100,5 +82,25 @@ public func EmitBasicBlockIR(cgMod: CGModule, entryBlock: Block): Unit {
 public func EmitBasicBlockIR(cgMod: CGModule, builder: IRBuilder2, block: Block): Unit {
     try (scope = CodeGenBlockScope(builder, block)) {
         EmitExpressionIR(cgMod, builder, block.GetExpressions())
+    }
+}
+
+func EmitLandingPad(cgMod: CGModule, block: Block): Unit {
+    if (!block.IsLandingPadBlock()) {
+        return
+    }
+    let irBuilder = IRBuilder2(cgMod)
+    try (scope = CodeGenBlockScope(irBuilder, block)) {
+        let landingPad = irBuilder.CreateLandingPad(irBuilder.GetLandingPadType(), 0u32)
+        let exceptions = block.GetExceptions()
+        if (exceptions.isEmpty()) {
+            irBuilder.AddLandingPadCatchAllClause(landingPad)
+            return
+        }
+        let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
+        for (exceptClass in exceptions) {
+            let typeInfo = irBuilder.CreateTypeInfo(exceptClass)
+            irBuilder.AddLandingPadClause(landingPad, unsafe { LLVMConstBitCast(typeInfo, i8PtrType) })
+        }
     }
 }

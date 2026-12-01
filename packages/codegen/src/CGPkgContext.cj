@@ -1,10 +1,12 @@
 package cjcj::codegen
 
 import std.collection.*
-import std.sync.Mutex
+import std.sync.{AtomicInt64, Mutex}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
+import cjcj::chir.ChirArenaPackage
 import cjcj::chir.Function
+import cjcj::chir.FuncId
 import cjcj::chir.ClassType
 import cjcj::chir.GlobalValue
 import cjcj::chir.LocalLoweringTargetChecker
@@ -59,6 +61,9 @@ public class CHIRData {
 public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
+    let arenaSymbols: Option<ArenaCodeGenSymbols>
+    private let arenaEmissions = AtomicInt64(0)
+    private var arenaExpected: Int64 = 0
     private let chirBuilder: CHIRBuilder
     private let noHeapAllocChecker: NoHeapAllocChecker
     private let noWriteBarrierRecChecker: NoWriteBarrierRecChecker
@@ -78,9 +83,13 @@ public class CGPkgContext {
     public init(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
         noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
         cachedMangleMap: CachedMangleMap,
-        localLoweringChecker!: Option<LocalLoweringTargetChecker> = None) {
+        localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
+        arenaPackage!: Option<ChirArenaPackage> = None) {
         this.chirData = chirData
         this.options = options
+        arenaSymbols = if (let Some(pkg) <- arenaPackage) {
+            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage()))
+        } else { None }
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
         chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
@@ -95,6 +104,42 @@ public class CGPkgContext {
             }
         }
         CollectSubTypeMap()
+    }
+
+    func SetArenaOwners(parts: ArrayList<SubCHIRPackage>): Unit {
+        let symbols = arenaSymbols ?? return
+        let owners = HashSet<FuncId>()
+        let names = HashSet<String>()
+        for (part in parts) {
+            for (fn in part.chirFuncs) {
+                if (let Some(id) <- symbols.pkg.FindFunctionId(fn)) {
+                    if (!owners.add(id)) {
+                        throw IllegalStateException("multiple CodeGen owners for " + fn.GetIdentifier())
+                    }
+                    names.add(fn.GetIdentifier())
+                }
+            }
+        }
+        for (fn in GetCHIRPackage().GetGlobalFuncsWithBody()) {
+            let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
+            if (owners.contains(id)) { continue }
+            // The legacy splitter emits one definition per linker name.
+            if (!names.contains(fn.GetIdentifier())) {
+                throw IllegalStateException("CodeGen has no owner for " + fn.GetIdentifier())
+            }
+            symbols.pkg.DetachBody(id)
+        }
+        arenaExpected = owners.size
+    }
+
+    func RecordArenaEmission(): Unit { arenaEmissions.fetchAdd(1) }
+
+    func CheckArenaEmissions(): Unit {
+        if (arenaSymbols.isSome()) {
+            let actual = arenaEmissions.load()
+            eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
+            if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
+        }
     }
 
     public func Clear(): Unit {
