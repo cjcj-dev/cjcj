@@ -316,6 +316,15 @@ public class PerfWave1CodeGenTest {
         return (b, leaf, callers)
     }
 
+    private func FixturePackageInit(b: CHIRBuilder): Function {
+        let initFn = SplitFunction(b, "_CGP10split_testiiHv", 0)
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        initFn.ReplaceReturnValue(None, b) // Lowered package initializers return void without an sret slot.
+        Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+        b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
+        return initFn
+    }
+
     private func EmitFixture(b: CHIRBuilder, opts: GlobalOptions): ArrayList<LLVMModuleHandle> {
         // Package reset generation expects the implicit std.core declaration.
         let c = b.context
@@ -328,11 +337,7 @@ public class PerfWave1CodeGenTest {
             srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
         report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         report.EnableAttr(Attribute.IMPORTED)
-        let initFn = SplitFunction(b, "_CGP10split_testiiHv", 0)
-        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        initFn.ReplaceReturnValue(None, b) // Lowered package initializers return void without an sret slot.
-        Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
-        b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
+        FixturePackageInit(b)
         let diag = DiagnosticEngine()
         return GenPackageModules(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
             NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag))
@@ -430,6 +435,89 @@ public class PerfWave1CodeGenTest {
             @Expect(parts[0].exprNumInChirFuncs < parts[1].exprNumInChirFuncs, true)
             @Expect(parts[0].importedExprNum, ctor.GetExpressionsNum())
         }
+    }
+
+    @TestCase
+    public func graphSplitKeepsOneOwnerForSameNameNodes(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage("split_test")
+        for (size in [350, 300]) {
+            let fn = SplitFunction(b, "same_name", size)
+            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+        }
+        let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
+        @Assert(parts.size == 2)
+        var owners: Int64 = 0
+        for (part in parts) {
+            for (fn in part.chirFuncs where fn.GetIdentifierWithoutPrefix() == "same_name") { owners++ }
+        }
+        @Expect(owners, 1)
+    }
+
+    @TestCase
+    public func addressTakenLinkOnceOwnerSurvivesPartitionOptimization(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage("split_test")
+        let leaf = SplitFunction(b, "odr_leaf", 0)
+        leaf.SetLinkTypeInfo(BasicLinkage.LINKONCE_ODR)
+        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
+        let caller = SplitFunction(b, "odr_caller", 0)
+        Call(b, Entry(caller), leaf)
+        Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+
+        // Fix the partition boundary: no local uses in the owner, both a direct call
+        // and an escaping function pointer in the module that borrows its body.
+        let ctx = SplitContext(b, SplitOptions(2u64))
+        let owner = SubCHIRPackage(2, index: 0)
+        let consumer = SubCHIRPackage(2, index: 1)
+        owner.AddFunction(FixturePackageInit(b))
+        owner.AddFunction(leaf)
+        consumer.AddFunction(caller)
+        consumer.AddImportedInlineFunc(leaf)
+        ctx.RegisterSharedForImport(leaf)
+        try {
+            let ownerCG = CGModule(owner, ctx)
+            ctx.AddCGModule(ownerCG)
+            let cg = CGModule(consumer, ctx)
+            ctx.AddCGModule(cg)
+            let imported = cg.GetOrInsertCGFunction(leaf).GetRawFunction()
+            let slot = GetOrInsertCodeGenGlobal(cg, "escaped_leaf", unsafe { LLVMTypeOf(imported) })
+            unsafe { LLVMSetInitializer(slot, imported) }
+            // Codegen can set LLVM global linkage directly, without CHIR metadata.
+            let byteTy = unsafe { LLVMInt8TypeInContext(ownerCG.GetLLVMContext().raw) }
+            let data = GetOrInsertCodeGenGlobal(ownerCG, "odr_data", byteTy)
+            let unused = GetOrInsertCodeGenGlobal(ownerCG, "odr_unused", byteTy)
+            for (gv in [data, unused]) {
+                unsafe {
+                    LLVMSetInitializer(gv, LLVMConstNull(byteTy))
+                    LLVMSetLinkage(gv, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+                }
+            }
+            let decl = GetOrInsertCodeGenGlobal(cg, "odr_data", unsafe { LLVMInt8TypeInContext(cg.GetLLVMContext().raw) })
+            let dataSlot = GetOrInsertCodeGenGlobal(cg, "escaped_data", unsafe { LLVMTypeOf(decl) })
+            unsafe { LLVMSetInitializer(dataSlot, decl) }
+            GenSubCHIRPackages(ctx)
+            @Expect(unsafe { LLVMGetLinkage(data) }, LLVMLinkageValue(LLVMLinkage.WeakODR))
+            @Expect(unsafe { LLVMGetLinkage(unused) }, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+            let mods = ctx.ReleaseLLVMModules()
+            try (name = unsafe { LibC.mallocCString("odr_leaf") }.asResource()) {
+                for (i in 0..mods.size) {
+                    let mod = mods[i]
+                    let raw = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
+                    @Assert(!raw.isNull())
+                    @Assert(unsafe { LLVMIsDeclaration(raw) } == 0)
+                    let expected = if (i == 0) { LLVMLinkage.WeakODR } else { LLVMLinkage.AvailableExternally }
+                    @Expect(unsafe { LLVMGetLinkage(raw) }, LLVMLinkageValue(expected))
+                    @Expect(unsafe { LLVMGetFirstUse(raw) }.isNull(), i == 0)
+                    @Assert(VerifyModule(mod).ok)
+                    @Assert(RunLLVMPasses(mod, "default<O2>").ok)
+                    let after = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
+                    @Assert(!after.isNull())
+                    @Expect(unsafe { LLVMIsDeclaration(after) } != 0, i == 1)
+                    if (i == 1) { @Expect(unsafe { LLVMGetInitializer(slot) }.toUIntNative(), after.toUIntNative()) }
+                }
+            } finally { ClearPackageModules(mods) }
+        } finally { ctx.Clear() }
     }
 
     @TestCase

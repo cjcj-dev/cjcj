@@ -1211,6 +1211,12 @@ private class SplitCallGraph {
             for ((v, weight) in clusterRefs) { partRefs[best][v] = (partRefs[best].get(v) ?? 0) + weight }
             for (u in members[r]) {
                 let item = items[u]
+                if (let Some(owner) <- cache.get(item.name)) {
+                    // This symbol already has a body; don't emit or import the discarded node.
+                    item.owner = owner
+                    item.eligible = false
+                    continue
+                }
                 item.owner = best
                 cache[item.name] = best
                 if (parts[best].AddFunction(item.fn)) { parts[best].exprNumInChirFuncs += item.exprNum }
@@ -1226,7 +1232,7 @@ private class SplitCallGraph {
             let p = part.subCHIRPackageIdx
             let weights = refs[p]
             let candidates = ArrayList<Int64>()
-            for (v in weights.keys() where items[v].owner != p) { candidates.add(v) }
+            for (v in weights.keys() where items[v].eligible && items[v].owner != p) { candidates.add(v) }
             sort(candidates, by: { a: Int64, b: Int64 =>
                 if (weights[a] != weights[b]) { weights[b].compare(weights[a]) }
                 else if (items[a].exprNum != items[b].exprNum) { items[a].exprNum.compare(items[b].exprNum) }

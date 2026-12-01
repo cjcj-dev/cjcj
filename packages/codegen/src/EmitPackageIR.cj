@@ -195,7 +195,7 @@ public interface ModuleEmission {
 }
 
 // Mirrors EmitPackageIR.cpp:467-492.
-private func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
+internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
         let cgModules = cgPkgContext.GetCGModules()
         let options = cgPkgContext.GetGlobalOptions()
@@ -383,8 +383,21 @@ private func ModuleSymbolExists(modules: ArrayList<CGModule>, name: String): Boo
     return false
 }
 
+// A linkonce_odr owner with no local uses can disappear during per-module optimization.
+// Inspect the final LLVM linkage: some definitions (e.g. type info) have no CHIR linkage metadata.
+private func RetainCrossModuleODROwner(value: LLVMValueRef, pkgCtx: CGPkgContext): Unit {
+    if (pkgCtx.IsCGParallelEnabled() &&
+        unsafe { LLVMGetLinkage(value) } == LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
+        unsafe { LLVMIsDeclaration(value) } == 0 &&
+        let Some(name) <- LLVMCStringToString(unsafe { LLVMGetValueName(value) }) &&
+        pkgCtx.IsCrossModuleReferenced(name)) {
+        unsafe { LLVMSetLinkage(value, LLVMLinkageValue(LLVMLinkage.WeakODR)) }
+    }
+}
+
 private func SetSymbolLinkageType(cgMod: CGModule): Unit {
     let moduleHandle = cgMod.GetLLVMModule() ?? return
+    let pkgCtx = cgMod.GetCGContext().GetCGPkgContext()
     let linkageTypeKind = LLVMGetMDKindID(cgMod.GetLLVMContext(), "LinkageType")
     var globalObject = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
     while (!globalObject.isNull()) {
@@ -420,7 +433,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Private)) {
                     let symName = LLVMCStringToString(unsafe { LLVMGetValueName(globalObject) }) ?? ""
                     cgMod.GetCGContext().AddLocalizedSymbol(symName)
-                    if (!cgMod.GetCGContext().GetCGPkgContext().IsCrossModuleReferenced(symName)) {
+                    if (!pkgCtx.IsCrossModuleReferenced(symName)) {
                         let curLinkage = unsafe { LLVMGetLinkage(globalObject) }
                         if (curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
                             curLinkage != LLVMLinkageValue(LLVMLinkage.WeakODR) &&
@@ -432,6 +445,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
                 }
             }
         }
+        RetainCrossModuleODROwner(globalObject, pkgCtx)
         globalObject = unsafe { LLVMGetNextGlobal(globalObject) }
     }
     var functionObject = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
@@ -468,7 +482,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Private)) {
                     let symName = LLVMCStringToString(unsafe { LLVMGetValueName(functionObject) }) ?? ""
                     cgMod.GetCGContext().AddLocalizedSymbol(symName)
-                    if (!cgMod.GetCGContext().GetCGPkgContext().IsCrossModuleReferenced(symName)) {
+                    if (!pkgCtx.IsCrossModuleReferenced(symName)) {
                         let curLinkage = unsafe { LLVMGetLinkage(functionObject) }
                         if (curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
                             curLinkage != LLVMLinkageValue(LLVMLinkage.WeakODR) &&
@@ -480,6 +494,7 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
                 }
             }
         }
+        RetainCrossModuleODROwner(functionObject, pkgCtx)
         functionObject = unsafe { LLVMGetNextFunction(functionObject) }
     }
 }
