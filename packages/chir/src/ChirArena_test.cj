@@ -150,7 +150,7 @@ class ChirArenaTest {
         let f = ArenaFixture()
         let original = f.NewValue()
         let replacement = f.NewValue()
-        let expr = f.arena.AppendExpr(f.entry, ExprKind.NEG, [original])
+        let expr = f.arena.AppendExpr(f.entry, ExprKind.NEG, [original], payload: [0u64])
         f.arena.ReplaceOperand(expr, 0, replacement)
         @Expect(f.arena.ReadValue(original).userLen, 0u32)
         @Expect(f.arena.User(replacement, 0), expr)
@@ -182,14 +182,15 @@ class ChirArenaTest {
     func WideOperandsKeepExactCountsAndPayloadOffsets(): Unit {
         let f = ArenaFixture()
         let operand = f.NewValue()
+        let ordinal = UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.SIZE_OF))
         for (n in [65534i64, 65535i64, 65536i64]) {
-            let expr = f.arena.AppendExpr(f.entry, ExprKind.TUPLE, Array<ValId>(n, repeat: operand),
-                payload: [0xCAFEu64])
+            let expr = f.arena.AppendExpr(f.entry, ExprKind.INTRINSIC, Array<ValId>(n, repeat: operand),
+                payload: [ArenaSpan().Pack(), ordinal])
             @Expect(f.arena.OperandCount(expr), UInt32(n))
             @Expect(f.arena.FirstSuccessor(expr), UInt32(n))
             @Expect(f.arena.Operand(expr, UInt32(n - 1)), operand)
             @Expect(f.arena.ReadValue(operand).userLen, UInt32(n))
-            @Expect(f.arena.WordAt(f.arena.Payload(expr), 0), 0xCAFEu64)
+            @Expect(f.arena.WordAt(f.arena.Payload(expr), 1), ordinal)
             @Expect((f.arena.ReadExpr(expr).flags & ARENA_WIDE) != 0, n >= 65535)
             ChirArenaVerifier.Verify(f.arena)
             f.arena.RemoveExpr(expr)
@@ -204,7 +205,7 @@ class ChirArenaTest {
         let destination = f.arena.CreateBlock(f.group)
         let input = f.NewValue()
         let result = f.NewValue()
-        let def = f.arena.AppendExpr(f.entry, ExprKind.NEG, [input], result: result)
+        let def = f.arena.AppendExpr(f.entry, ExprKind.NEG, [input], result: result, payload: [0u64])
         let exit = f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
         let use = f.arena.InsertBefore(exit, ExprKind.TUPLE, [result, result])
         let targetExit = f.arena.AppendExpr(destination, ExprKind.EXIT, [])
@@ -234,7 +235,7 @@ class ChirArenaTest {
     func LocationsAndHighAttributeWordsRoundTrip(): Unit {
         let f = ArenaFixture()
         let value = f.NewValue()
-        let expr = f.arena.AppendExpr(f.entry, ExprKind.NEG, [value])
+        let expr = f.arena.AppendExpr(f.entry, ExprKind.NEG, [value], payload: [0u64])
         let high = 1u64 << UInt64(AttributeIndex(Attribute.SYSTEM_STACK) - 64)
         f.arena.SetValueMetadata(value, f.intType, 2u64, high)
         f.arena.SetExprAttributes(expr, 4u64, high)
@@ -512,6 +513,92 @@ class ChirArenaTest {
     }
 
     @TestCase
+    func EnumConstructorRoundTripsNamedAnnotationFactory(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("arena.enum_annotations")
+        let variants = builder.CreateEnum(INVALID_LOCATION, "Variants", "_Variants", pkg.GetName(), false, false)
+        let location = DebugLocation("annotation.cj", 5, Position(3, 4), Position(4, 9))
+        let args = ArrayList<String>(["first", "second"])
+        let annotations = ArrayList<CustomAnnoInstance>([
+            CustomAnnoInstance("First", args, location),
+            CustomAnnoInstance("Second", ArrayList<String>(), INVALID_LOCATION)
+        ])
+        let info = AnnoInfo("_makeCtorAnnotations", annotations)
+        variants.AddCtor(EnumCtorInfo("Named", ArrayList<Type>(), annoInfo: info))
+        variants.AddCtor(EnumCtorInfo("Default", ArrayList<Type>()))
+        let types = ChirTypeArena()
+        types.ImportPackageDecls(pkg)
+        let reader: ChirTypeReader = types
+        let constructors = reader.ReadDefinition(types.ImportDefinition(variants)).constructors
+        let named = reader.DeclarationIdAt(constructors, 0)
+        let actual = reader.DecodeEnumConstructorAnnoInfo(named)
+        @Expect(actual.GetAnnoFactoryFuncMangledName(), info.GetAnnoFactoryFuncMangledName())
+        @Expect(actual.IsAvailable(), info.IsAvailable())
+        let instances = actual.GetCustomAnnoInstances()
+        @Assert(instances.size, 2)
+        @Expect(instances[0].GetAnnoClassName(), "First")
+        @Expect(instances[0].GetArgValues().toArray(), args.toArray())
+        @Expect(instances[0].GetDebugLocation() == location)
+        @Expect(instances[1].GetAnnoClassName(), "Second")
+        @Expect(instances[1].GetArgValues().isEmpty())
+        @Expect(instances[1].GetDebugLocation() == INVALID_LOCATION)
+        let absent = reader.DecodeEnumConstructorAnnoInfo(reader.DeclarationIdAt(constructors, 1))
+        @Expect(absent.GetAnnoFactoryFuncMangledName(), "none")
+        @Expect(!absent.IsAvailable())
+        @Expect(absent.GetCustomAnnoInstances().isEmpty())
+    }
+
+    @TestCase
+    func LambdaParametersAndReturnSlotFollowGroupEdits(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.lambda_parameters")
+        let intTy = ctx.GetInt64Ty()
+        let unit = ctx.GetUnitTy()
+        let fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), unit), "host", packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let sig = ctx.GetFuncTy(ArrayList<Type>([intTy]), intTy)
+        let lambda = builder.CreateLambda(sig, sig, entry, identifier: "nested")
+        let oldParam = builder.CreateParameter(intTy, INVALID_LOCATION, lambda)
+        lambda.AddParam(oldParam)
+        let oldReturn = builder.CreateLocalVar(intTy, "%return", None)
+        lambda.SetReturnValue(oldReturn)
+        let nested = builder.CreateBlockGroup(fn)
+        lambda.InitBody(nested)
+        let inner = builder.CreateBlock(nested)
+        nested.SetEntryBlock(inner)
+        inner.AppendExpression(builder.CreateDebug(unit, oldParam, "parameter", inner))
+        inner.AppendExpression(builder.CreateExit(None, inner))
+        entry.AppendExpressions(ArrayList<Expression>([lambda, builder.CreateExit(None, entry)]))
+
+        let arena = ChirArenaImporter.ImportFunction(fn, ChirTypeArena())
+        let lambdaId: ExprId = 0
+        let group = arena.IdAt(arena.OwnedGroups(lambdaId), 0)
+        let oldParams = arena.LambdaParameters(lambdaId)
+        @Assert(oldParams.len, 1u32)
+        let oldParamId = arena.IdAt(oldParams, 0)
+        @Expect(arena.Operand(1, 0), oldParamId)
+        let oldReturnId = arena.LambdaReturnValue(lambdaId)
+        @Assert(oldReturnId != ARENA_INVALID_ID)
+        @Expect(arena.GetCapturedVariables(lambdaId).isEmpty())
+
+        let ty = arena.ReadValue(oldParamId).typeId
+        let param = arena.CreateValue(ARENA_PARAMETER, ty)
+        let result = arena.CreateValue(ARENA_LOCAL, ty)
+        arena.SetGroupParameters(group, [param], returnValue: result)
+        let reader = arena.Freeze()
+        let params = reader.LambdaParameters(lambdaId)
+        @Assert(params.len, 1u32)
+        @Expect(reader.IdAt(params, 0), param)
+        @Expect(reader.LambdaReturnValue(lambdaId), result)
+        @Expect(reader.Payload(lambdaId).len, 7u32)
+        @Expect(reader.GetCapturedVariables(lambdaId), [oldParamId])
+    }
+
+    @TestCase
     func LambdaCapturesFollowOperandEdits(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let ctx = builder.context
@@ -584,6 +671,54 @@ class ChirArenaTest {
             payload: [UInt64(SourceExprIndex(SourceExpr.MATCH_EXPR))])
         @Expect(VerificationError(f.arena), "invalid MULTIBRANCH selector or case payload")
         @Expect(FreezeError(f.arena), "invalid MULTIBRANCH selector or case payload")
+    }
+
+    @TestCase
+    func FreezeRejectsMalformedAdd(): Unit {
+        let cases: Array<(UInt32, Array<UInt64>, String)> = [
+            (0, [], "invalid arena opcode operands"),
+            (1, [0u64], "invalid arena opcode operands"),
+            (2, [], "invalid arena overflow payload"),
+            (2, [0u64, 0], "invalid arena overflow payload")
+        ]
+        for ((count, payload, message) in cases) {
+            let f = ArenaFixture()
+            f.arena.AppendExpr(f.entry, ExprKind.ADD, Array<ValId>(Int64(count), { _ => f.NewValue() }),
+                result: f.NewValue(), payload: payload)
+            f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+            @Expect(VerificationError(f.arena), message)
+            @Expect(FreezeError(f.arena), message)
+        }
+    }
+
+    @TestCase
+    func FreezeRejectsMultiBranchWithOnlyDefault(): Unit {
+        let f = ArenaFixture()
+        let fallback = f.arena.CreateBlock(f.group)
+        f.arena.AppendExpr(f.entry, ExprKind.MULTIBRANCH, [f.NewValue(), f.arena.ReadBlock(fallback).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
+        f.arena.AppendExpr(fallback, ExprKind.EXIT, [])
+        @Expect(VerificationError(f.arena), "invalid MULTIBRANCH selector or case payload")
+        @Expect(FreezeError(f.arena), "invalid MULTIBRANCH selector or case payload")
+    }
+
+    @TestCase
+    func FreezeRejectsInvalidUnaryMemoryAndCastShapes(): Unit {
+        let cases: Array<(ExprKind, UInt32, Array<UInt64>, String)> = [
+            (ExprKind.NEG, 1, [], "invalid arena overflow payload"),
+            (ExprKind.NOT, 2, [0u64], "invalid arena opcode operands"),
+            (ExprKind.LOAD, 1, [0u64], "unexpected arena opcode payload"),
+            (ExprKind.STORE, 1, [], "invalid arena opcode operands"),
+            (ExprKind.FIELD, 1, [], "missing arena index path"),
+            (ExprKind.CLASS_STATIC_CAST, 0, [], "invalid arena opcode operands"),
+            (ExprKind.NUMERIC_CAST, 1, [], "invalid arena overflow payload"),
+            (ExprKind.INSTANCEOF, 1, [], "invalid arena type payload")
+        ]
+        for ((kind, count, payload, message) in cases) {
+            let f = ArenaFixture()
+            f.arena.AppendExpr(f.entry, kind, Array<ValId>(Int64(count), { _ => f.NewValue() }), payload: payload)
+            @Expect(FreezeError(f.arena), message)
+        }
     }
 
     @TestCase
@@ -709,7 +844,10 @@ class ChirArenaTest {
         entry.AppendExpression(constant)
         entry.AppendExpression(builder.CreateExit(None, entry))
         let legacyValue = constant.GetResult().getOrThrow()
-        @Expect(GetDebugLocation(legacyValue) == INVALID_LOCATION)
+        let raw = DebugLocation("local.cj", 10, Position(9, 3), Position(9, 6))
+        legacyValue.SetDebugLocation(raw)
+        @Expect(GetDebugLocation(legacyValue) == raw)
+        @Expect(legacyValue.GetDebugLocation() == loc)
         let reader = ChirArenaImporter.ImportFunction(fn, ChirTypeArena()).Freeze()
         let result = reader.ReadExpr(0).result
         @Expect(reader.ValueLocation(result), reader.ReadExpr(0).packedLoc)
@@ -740,6 +878,44 @@ class ChirArenaTest {
         @Expect(reader.ReadValue(removedValue).userLen, 0u32)
         @Expect(reader.ReadBlock(retained).firstExpr, exit)
         @Expect(reader.Predecessor(retained, 0), f.entry)
+    }
+
+    @TestCase
+    func RemoveUnreachableBlockWithLambdaBody(): Unit {
+        let f = ArenaFixture()
+        f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+        let dead = f.arena.CreateBlock(f.group)
+        let child = f.arena.CreateGroup()
+        let inner = f.arena.CreateBlock(child)
+        f.arena.SetGroupEntry(child, inner)
+        let innerExit = f.arena.AppendExpr(inner, ExprKind.EXIT, [])
+        let lambda = f.arena.AppendExpr(dead, ExprKind.LAMBDA, [], result: f.NewValue(),
+            payload: [UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID), 0u64,
+                ArenaSpan().Pack(), UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID)])
+        f.arena.SetOwnedGroups(lambda, [child])
+        let deadExit = f.arena.AppendExpr(dead, ExprKind.EXIT, [])
+        ChirArenaVerifier.Verify(f.arena)
+        @Expect(f.arena.ReadBlock(dead).predLen, 0u32)
+        var rejected = false
+        try { f.arena.RemoveGroup(f.group) } catch (_: IllegalArgumentException) { rejected = true }
+        @Expect(rejected)
+        f.arena.SetOwnedGroups(lambda, [])
+        rejected = false
+        try { f.arena.RemoveGroup(child) } catch (_: IllegalArgumentException) { rejected = true }
+        @Expect(rejected)
+        f.arena.RemoveExpr(innerExit)
+        f.arena.RemoveBlock(inner)
+        f.arena.RemoveGroup(child)
+        f.arena.RemoveExpr(lambda)
+        f.arena.RemoveExpr(deadExit)
+        f.arena.RemoveBlock(dead)
+        ChirArenaVerifier.Verify(f.arena)
+        let reader = f.arena.Freeze()
+        @Expect(reader.GroupCount(), 2u32)
+        @Expect(reader.ReadGroup(child).flags, ARENA_GROUP_FLAG_DELETED)
+        @Expect(reader.ReadGroup(f.group).blockLen, 1u32)
+        @Expect(reader.ReadBlock(dead).group, ARENA_INVALID_ID)
+        @Expect(reader.IsDeleted(lambda))
     }
 
     @TestCase

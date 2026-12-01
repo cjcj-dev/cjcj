@@ -253,18 +253,14 @@ private class ChirLegacyBodyImport {
         let flags = (if (lambda.IsLocalFunc()) { 1u64 } else { 0u64 }) |
             (if (lambda.IsCompileTimeValue()) { 2u64 } else { 0u64 })
         let generics = lambda.GetGenericTypeParams()
-        let params = lambda.GetParams()
         let host = if (let Some(param) <- lambda.GetParamDftValHostParam()) { ImportValue(param) }
             else { ARENA_INVALID_ID }
         let decl = if (let Some(legacy) <- lambda.GetGenericDecl()) { expressions.get(legacy.nodeId).getOrThrow() }
             else { ARENA_INVALID_ID }
-        let result = if (let Some(value) <- lambda.GetReturnValue()) { ImportValue(value) } else { ARENA_INVALID_ID }
         return [UInt64(signature), UInt64(StringOrAbsent(lambda.GetIdentifier())),
             UInt64(StringOrAbsent(lambda.GetSrcCodeIdentifier())), flags,
             arena.StoreIds(Array<ChirTypeId>(generics.size, { i => types.ImportType(generics[i]) })).Pack(),
-            UInt64(host), UInt64(decl),
-            arena.StoreIds(Array<ValId>(params.size, { i => ImportParameter(params[i], UInt32(i)) })).Pack(),
-            UInt64(result)]
+            UInt64(host), UInt64(decl)]
     }
 
     private func DispatchPayload(inst: ArrayList<Type>, thisType: Option<Type>, overflow: UInt64,

@@ -135,6 +135,14 @@ public struct ArenaEnumConstructorSlot {
     public var mangledName: StrId = ARENA_INVALID_ID
     public var signature: ChirTypeId = ARENA_INVALID_ID
     public var payloadTypes: ArenaSpan = ArenaSpan()
+    public var annoFactoryName: StrId = ARENA_INVALID_ID
+    public var annoInstances: ArenaSpan = ArenaSpan()
+}
+
+private struct EnumConstructorAnnoSlot {
+    var loc: UInt64 = 0
+    var className: StrId = ARENA_INVALID_ID
+    var args: ArenaSpan = ArenaSpan()
 }
 
 public struct ConstSlot {
@@ -184,6 +192,7 @@ public class ChirTypeArena <: ChirTypeReader {
     private let globals = ArenaBuffer<GlobalSlot>(GlobalSlot())
     private let defs = ArenaBuffer<DefSlot>(DefSlot())
     private let constructors = ArenaBuffer<ArenaEnumConstructorSlot>(ArenaEnumConstructorSlot())
+    private let enumConstructorAnnos = ArenaBuffer<EnumConstructorAnnoSlot>(EnumConstructorAnnoSlot())
     private let functionLocations: ArenaLocationTable
     private var packageInitFuncId: FuncId = ARENA_INVALID_ID
     private var packageLiteralInitFuncId: FuncId = ARENA_INVALID_ID
@@ -219,6 +228,19 @@ public class ChirTypeArena <: ChirTypeReader {
     public func ReadDefinition(id: DefId): DefSlot { defs[id] }
     public func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot { constructors[id] }
     public func AddEnumConstructor(row: ArenaEnumConstructorSlot): UInt32 { constructors.Add(row) }
+
+    public func DecodeEnumConstructorAnnoInfo(id: UInt32): AnnoInfo {
+        let row = ReadEnumConstructor(id)
+        let factory = if (row.annoFactoryName == ARENA_INVALID_ID) { "none" } else { ReadString(row.annoFactoryName) }
+        let instances = ArrayList<CustomAnnoInstance>(Int64(row.annoInstances.len))
+        for (i in 0..row.annoInstances.len) {
+            let instance = enumConstructorAnnos[ArenaSpanIndex(row.annoInstances, i, enumConstructorAnnos.size)]
+            let args = ArrayList<String>(Int64(instance.args.len))
+            for (j in 0..instance.args.len) { args.add(ReadString(DeclarationIdAt(instance.args, j))) }
+            instances.add(CustomAnnoInstance(ReadString(instance.className), args, functionLocations.Decode(instance.loc)))
+        }
+        return AnnoInfo(factory, instances)
+    }
     public func PackageInitFuncId(): FuncId { packageInitFuncId }
     public func PackageLiteralInitFuncId(): FuncId { packageLiteralInitFuncId }
     public func EncodeFunctionLocation(loc: DebugLocation): UInt64 { functionLocations.Encode(loc) }
@@ -583,6 +605,17 @@ public class ChirTypeArena <: ChirTypeReader {
         if (let Some(signature) <- ctor.funcType) { row.signature = ImportType(signature) }
         let payload = ctor.payloadTypes
         row.payloadTypes = declIds.Append(Array<ChirTypeId>(payload.size, { i => ImportType(payload[i]) }))
+        row.annoFactoryName = strings.Intern(ctor.annoInfo.GetAnnoFactoryFuncMangledName())
+        let instances = ctor.annoInfo.GetCustomAnnoInstances()
+        row.annoInstances = enumConstructorAnnos.Append(Array<EnumConstructorAnnoSlot>(instances.size, { i =>
+            let instance = instances[i]
+            let args = instance.GetArgValues()
+            var annotation = EnumConstructorAnnoSlot()
+            annotation.className = strings.Intern(instance.GetAnnoClassName())
+            annotation.args = declIds.Append(Array<StrId>(args.size, { j => strings.Intern(args[j]) }))
+            annotation.loc = functionLocations.Encode(instance.GetDebugLocation())
+            annotation
+        }))
         return AddEnumConstructor(row)
     }
 

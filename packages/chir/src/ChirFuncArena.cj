@@ -344,11 +344,10 @@ public class ChirFuncArena <: ChirArenaEditor {
         let tag = ArenaValueTag(id)
         if (tag == ARENA_BLOCK) { return blocks[value.meta].loc }
         if (tag == ARENA_GROUP) { return groups[value.meta].loc }
-        let loc = SparseGet(valueLocs, id) ?? 0u64
-        if (loc == 0 && tag == ARENA_LOCAL && value.defExpr != ARENA_INVALID_ID) {
+        if (tag == ARENA_LOCAL && value.defExpr != ARENA_INVALID_ID) {
             return exprs[value.defExpr].packedLoc
         }
-        return loc
+        return SparseGet(valueLocs, id) ?? 0u64
     }
 
     public func GetDebugExpr(id: ValId): ExprId {
@@ -362,19 +361,34 @@ public class ChirFuncArena <: ChirArenaEditor {
         return ARENA_INVALID_ID
     }
 
+    private func LambdaGroup(id: ExprId): GroupId {
+        ArenaRequire(ArenaExprKind(Active(id).kind) == ExprKind.LAMBDA, "expected an arena lambda")
+        let children = OwnedGroups(id)
+        return if (children.len == 0) { ARENA_INVALID_ID } else { IdAt(children, 0) }
+    }
+
+    public func LambdaParameters(id: ExprId): ArenaSpan {
+        let body = LambdaGroup(id)
+        if (body == ARENA_INVALID_ID) { return ArenaSpan() }
+        let group = groups[body]
+        return ArenaSpan(start: group.paramStart, len: group.paramLen)
+    }
+
+    public func LambdaReturnValue(id: ExprId): ValId {
+        let body = LambdaGroup(id)
+        return if (body == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { groups[body].returnValue }
+    }
+
     public func GetCapturedVariables(lambdaExpr: ExprId): Array<ValId> {
-        let lambda = Active(lambdaExpr)
-        ArenaRequire(ArenaExprKind(lambda.kind) == ExprKind.LAMBDA, "expected an arena lambda")
-        let children = OwnedGroups(lambdaExpr)
-        if (children.len == 0) { return [] }
-        let body = IdAt(children, 0)
+        let body = LambdaGroup(lambdaExpr)
+        if (body == ARENA_INVALID_ID) { return [] }
         let parameters = HashSet<ValId>()
         let group = groups[body]
         let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
         for (i in 0..Int64(params.len)) { parameters.add(IdAt(params, UInt32(i))) }
 
         let captured = ArrayList<ValId>()
-        CollectCaptures(body, body, lambda.result, parameters, HashSet<ValId>(), captured)
+        CollectCaptures(body, body, exprs[lambdaExpr].result, parameters, HashSet<ValId>(), captured)
         return captured.toArray()
     }
 
@@ -448,9 +462,15 @@ public class ChirFuncArena <: ChirArenaEditor {
         return id
     }
 
+    private func LiveGroup(id: GroupId): GroupSlot {
+        let row = groups[id]
+        ArenaRequire((row.flags & ARENA_GROUP_FLAG_DELETED) == 0, "arena group is deleted")
+        return row
+    }
+
     public func CreateBlock(group: GroupId): BlockId {
         Mutable()
-        var owner = groups[group]
+        var owner = LiveGroup(group)
         var row = BlockSlot()
         let id = blocks.size
         row.group = group
@@ -488,13 +508,26 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     public func SetRootGroup(group: GroupId): Unit {
         Mutable()
-        ArenaRequire(groups[group].ownerExpr == ARENA_INVALID_ID, "root group has an expression owner")
+        ArenaRequire(LiveGroup(group).ownerExpr == ARENA_INVALID_ID, "root group has an expression owner")
         root = group
+    }
+
+    // Remove the group's blocks and clear its expression owner before deleting it.
+    public func RemoveGroup(group: GroupId): Unit {
+        Mutable()
+        let row = LiveGroup(group)
+        ArenaRequire(group != root && row.ownerExpr == ARENA_INVALID_ID && row.blockLen == 0 &&
+            row.entry == ARENA_INVALID_ID && ReadValue(row.value).userLen == 0,
+            "cannot remove the root or an attached, nonempty or referenced group")
+        var deleted = GroupSlot()
+        deleted.value = row.value
+        deleted.flags = ARENA_GROUP_FLAG_DELETED
+        groups[group] = deleted
     }
 
     public func SetGroupEntry(group: GroupId, block: BlockId): Unit {
         Mutable()
-        var row = groups[group]
+        var row = LiveGroup(group)
         ArenaRequire(block == ARENA_INVALID_ID || blocks[block].group == group, "entry belongs to another group")
         row.entry = block
         groups[group] = row
@@ -503,7 +536,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func SetGroupParameters(group: GroupId, parameters: Array<ValId>,
         returnValue!: ValId = ARENA_INVALID_ID): Unit {
         Mutable()
-        var row = groups[group]
+        var row = LiveGroup(group)
         for (value in parameters) {
             CheckedValueIndex(value)
             ArenaRequire(ArenaValueTag(value) == ARENA_PARAMETER, "expected an arena parameter")
@@ -524,7 +557,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         Active(expr)
         let unique = HashSet<GroupId>()
         for (id in children) {
-            let row = groups[id]
+            let row = LiveGroup(id)
             ArenaRequire(id != root && !unique.contains(id) &&
                 (row.ownerExpr == ARENA_INVALID_ID || row.ownerExpr == expr), "invalid child group")
             var ancestor = blocks[links[expr].parent].group
@@ -560,6 +593,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         Mutable()
         let i = CheckedValueIndex(id)
         var row = vals[i]
+        if (ArenaValueTag(id) == ARENA_GROUP) { LiveGroup(row.meta) }
         if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
         row.typeId = typeId
         row.attrBits = attrs
@@ -832,6 +866,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         for (i in 0..operands.size) {
             let operand = operands[i]
             let value = ReadValue(operand)
+            if (ArenaValueTag(operand) == ARENA_GROUP) { LiveGroup(value.meta) }
             if (ArenaValueTag(operand) == ARENA_BLOCK) {
                 first = min(first, UInt32(i))
                 ArenaRequire(blocks[value.meta].group == group && blocks[value.meta].value == operand,
@@ -906,6 +941,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     private func CheckReplacement(expr: ExprId, old: ValId, value: ValId): Unit {
         let replacement = ReadValue(value)
+        if (ArenaValueTag(value) == ARENA_GROUP) { LiveGroup(replacement.meta) }
         let successor = ArenaValueTag(old) == ARENA_BLOCK
         ArenaRequire(successor == (ArenaValueTag(value) == ARENA_BLOCK), "operand and successor domains differ")
         if (successor) {

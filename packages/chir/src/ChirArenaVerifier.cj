@@ -36,7 +36,16 @@ private class ChirArenaVerification {
             VerifyGroup(groups[i])
             i++
         }
-        ArenaRequire(groups.size == Int64(arena.GroupCount()), "unreachable arena group")
+        for (i in 0..visitedGroups.size) {
+            let row = arena.ReadGroup(UInt32(i))
+            if ((row.flags & ARENA_GROUP_FLAG_DELETED) != 0) {
+                ArenaRequire(!visitedGroups[i] && row.ownerExpr == ARENA_INVALID_ID && row.blockLen == 0 &&
+                    row.entry == ARENA_INVALID_ID && row.paramLen == 0 && row.returnValue == ARENA_INVALID_ID &&
+                    arena.ReadValue(row.value).userLen == 0, "deleted arena group still connected")
+            } else {
+                ArenaRequire(visitedGroups[i], "unreachable arena group")
+            }
+        }
         for (i in 0..visitedBlocks.size) {
             let id = UInt32(i)
             let row = arena.ReadBlock(id)
@@ -77,7 +86,8 @@ private class ChirArenaVerification {
     private func QueueGroup(id: GroupId, owner: ExprId): Unit {
         let group = arena.ReadGroup(id)
         let i = Int64(id)
-        ArenaRequire(group.ownerExpr == owner && !visitedGroups[i], "invalid, shared or cyclic arena group")
+        ArenaRequire((group.flags & ARENA_GROUP_FLAG_DELETED) == 0 && group.ownerExpr == owner && !visitedGroups[i],
+            "invalid, shared or cyclic arena group")
         visitedGroups[i] = true
         groups.add(id)
     }
@@ -183,75 +193,104 @@ private class ChirArenaVerification {
 
     private func VerifyShape(id: ExprId, kind: ExprKind, operands: UInt32, successors: UInt32,
         payload: ArenaSpan, children: ArenaSpan): Unit {
-        match (kind) {
-            case ExprKind.GOTO =>
-                ArenaRequire(operands == 0 && payload.len == 0, "invalid GOTO shape")
-            case ExprKind.EXIT =>
-                ArenaRequire(operands <= 1 && payload.len == 0, "invalid EXIT shape")
-            case ExprKind.RAISE_EXCEPTION =>
-                ArenaRequire(operands == 1 && payload.len == 0, "invalid RAISE_EXCEPTION shape")
-            case ExprKind.BRANCH =>
-                ArenaRequire(operands == 1, "BRANCH requires a condition")
+        let validArity = match (kind) {
+            case ExprKind.INVALID => false
+            case ExprKind.GOTO | ExprKind.EXCLAVE | ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE |
+                ExprKind.GET_EXCEPTION | ExprKind.GET_RTTI_STATIC | ExprKind.START_REGION | ExprKind.END_REGION =>
+                operands == 0
+            case ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.RAISE_EXCEPTION | ExprKind.NEG | ExprKind.NOT |
+                ExprKind.BITNOT | ExprKind.TRY_NEG | ExprKind.NUMERIC_CAST | ExprKind.TRY_NUMERIC_CAST | ExprKind.LOAD |
+                ExprKind.GET_ELEMENT_REF | ExprKind.GET_ELEMENT_BY_NAME | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
+                ExprKind.FIELD | ExprKind.FIELD_BY_NAME | ExprKind.INSTANCEOF | ExprKind.CLASS_STATIC_CAST |
+                ExprKind.RAW_ARRAY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.GET_INSTANTIATE_VALUE |
+                ExprKind.BOX | ExprKind.UNBOX_TO_VALUE | ExprKind.CAST_TO_GENERIC | ExprKind.CAST_TO_CONCRETE |
+                ExprKind.UNBOX_TO_REF | ExprKind.GET_RTTI => operands == 1
+            case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD | ExprKind.EXP |
+                ExprKind.LSHIFT | ExprKind.RSHIFT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
+                ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
+                ExprKind.AND | ExprKind.OR | ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL |
+                ExprKind.TRY_DIV | ExprKind.TRY_MOD | ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT |
+                ExprKind.STORE | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME |
+                ExprKind.FORIN_RANGE | ExprKind.FORIN_ITER | ExprKind.FORIN_CLOSED_RANGE => operands == 2
+            case ExprKind.RAW_ARRAY_INIT_BY_VALUE | ExprKind.VARRAY_BUILDER => operands == 3
+            case ExprKind.EXIT => operands <= 1
+            case ExprKind.SPAWN | ExprKind.TRY_SPAWN => operands == 1 || operands == 2
+            case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.RAW_ARRAY_LITERAL_INIT => operands >= 1
+            case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
+                operands >= 2 && ArenaValueTag(arena.Operand(id, 0)) == ARENA_FUNCTION
+            // The legacy wire constructor also accepts explicit lambda operands.
+            case ExprKind.TUPLE | ExprKind.VARRAY | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC |
+                ExprKind.LAMBDA => true
+        }
+        ArenaRequire(validArity, if (kind == ExprKind.BRANCH) { "BRANCH requires a condition" }
+            else { "invalid arena opcode operands" })
+        let childCount = match (kind) {
+            case ExprKind.FORIN_RANGE | ExprKind.FORIN_ITER | ExprKind.FORIN_CLOSED_RANGE => 3u32
+            case ExprKind.LAMBDA | ExprKind.EXCLAVE => 1u32
+            case _ => 0u32
+        }
+        ArenaRequire(children.len == childCount, "invalid arena opcode owned groups")
+        if (kind == ExprKind.CONSTANT) {
+            ArenaRequire(ArenaValueTag(arena.Operand(id, 0)) == ARENA_LITERAL, "invalid CONSTANT operand")
+        }
+
+        match (ArenaOpcodePayload(kind)) {
+            case ArenaPayloadFormat.Empty =>
+                ArenaRequire(payload.len == 0, "unexpected arena opcode payload")
+            case ArenaPayloadFormat.Overflow =>
+                ArenaRequire(payload.len == 1, "invalid arena overflow payload")
+                VerifyOverflow(arena.WordAt(payload, 0))
+            case ArenaPayloadFormat.Type =>
+                ArenaRequire(payload.len == 1, "invalid arena type payload")
+                arena.Types().ReadType(PayloadId(arena.WordAt(payload, 0)))
+                ()
+            case ArenaPayloadFormat.IndexPath =>
+                ArenaRequire(payload.len > 0, "missing arena index path")
+            case ArenaPayloadFormat.NamePath =>
+                ArenaRequire(payload.len == 1, "invalid arena name path payload")
+                let names = ArenaSpan.Unpack(arena.WordAt(payload, 0))
+                ArenaRequire(names.len > 0, "missing arena name path")
+                for (i in 0..names.len) { arena.Types().ReadString(arena.IdAt(names, i)) }
+            case ArenaPayloadFormat.Branch =>
                 ArenaRequire(payload.len == 1 && IsSourceExpr(arena.WordAt(payload, 0)), "invalid BRANCH payload")
-            case ExprKind.MULTIBRANCH =>
-                ArenaRequire(operands == 1 && payload.len == successors &&
+            case ArenaPayloadFormat.Switch =>
+                ArenaRequire(successors >= 2 && payload.len == successors &&
                     IsSourceExpr(arena.WordAt(payload, 0)), "invalid MULTIBRANCH selector or case payload")
-            case ExprKind.TRY_APPLY | ExprKind.APPLY =>
-                ArenaRequire(operands >= 1 && payload.len == 3, "invalid APPLY shape")
+            case ArenaPayloadFormat.Apply =>
+                ArenaRequire(payload.len == 3, "invalid APPLY payload")
                 VerifyTypeList(arena.WordAt(payload, 0))
                 VerifyOptionalType(arena.WordAt(payload, 1))
                 let superCall = arena.WordAt(payload, 2)
                 ArenaRequire(superCall <= 1 && (kind == ExprKind.APPLY || superCall == 0), "invalid APPLY super-call bit")
-            case ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC | ExprKind.INVOKE | ExprKind.INVOKESTATIC =>
-                ArenaRequire(operands >= 2 && payload.len == 5 &&
-                    ArenaValueTag(arena.Operand(id, 0)) == ARENA_FUNCTION, "invalid INVOKE shape")
+            case ArenaPayloadFormat.Dispatch =>
+                ArenaRequire(payload.len == 5, "invalid INVOKE payload")
                 VerifyTypeList(arena.WordAt(payload, 0))
                 VerifyOptionalType(arena.WordAt(payload, 1))
                 VerifyOverflow(arena.WordAt(payload, 2))
                 let hasOffset = arena.WordAt(payload, 3)
                 ArenaRequire(hasOffset <= 1 && (hasOffset == 1 || arena.WordAt(payload, 4) == 0),
                     "invalid INVOKE virtual offset")
-            case ExprKind.TRY_NEG | ExprKind.TRY_NUMERIC_CAST =>
-                ArenaRequire(operands == 1 && payload.len == 1, "invalid unary TRY shape")
-                VerifyOverflow(arena.WordAt(payload, 0))
-            case ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL | ExprKind.TRY_DIV | ExprKind.TRY_MOD |
-                ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT =>
-                ArenaRequire(operands == 2 && payload.len == 1, "invalid binary TRY shape")
-                VerifyOverflow(arena.WordAt(payload, 0))
-            case ExprKind.TRY_ALLOCATE | ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
-                let expected = if (kind == ExprKind.TRY_ALLOCATE) { 0u32 } else { 1u32 }
-                ArenaRequire(operands == expected && payload.len == 1, "invalid allocation TRY shape")
-                arena.Types().ReadType(PayloadId(arena.WordAt(payload, 0)))
-                ()
-            case ExprKind.TRY_INTRINSIC =>
-                ArenaRequire(payload.len == 2, "invalid TRY_INTRINSIC payload")
+            case ArenaPayloadFormat.Intrinsic =>
+                ArenaRequire(payload.len == 2, "invalid arena intrinsic payload")
                 VerifyTypeList(arena.WordAt(payload, 0))
                 let intrinsic = arena.WordAt(payload, 1)
                 ArenaRequire(intrinsic <= UInt64(UInt16.Max), "invalid arena intrinsic")
                 ArenaIntrinsicKind(UInt16(intrinsic))
                 ()
-            case ExprKind.TRY_SPAWN =>
-                ArenaRequire(operands >= 1 && operands <= 2 && payload.len == 1, "invalid TRY_SPAWN shape")
+            case ArenaPayloadFormat.Spawn =>
+                ArenaRequire(payload.len == 1, "invalid SPAWN payload")
                 let fn = PayloadId(arena.WordAt(payload, 0))
                 if (fn != ARENA_INVALID_ID) { arena.Types().ReadFunction(fn) }
-            case ExprKind.CONSTANT =>
-                ArenaRequire(operands == 1 && payload.len == 0 &&
-                    ArenaValueTag(arena.Operand(id, 0)) == ARENA_LITERAL, "invalid CONSTANT shape")
-            case ExprKind.DEBUGEXPR =>
-                ArenaRequire(operands == 1 && payload.len == 1, "invalid DEBUG shape")
+            case ArenaPayloadFormat.Instantiation =>
+                ArenaRequire(payload.len == 1, "invalid arena instantiation payload")
+                VerifyTypeList(arena.WordAt(payload, 0))
+            case ArenaPayloadFormat.Debug =>
+                ArenaRequire(payload.len == 1, "invalid DEBUG payload")
                 VerifyOptionalString(arena.WordAt(payload, 0))
-            case ExprKind.LAMBDA =>
-                ArenaRequire(children.len == 1 && payload.len == 9, "invalid LAMBDA shape")
+            case ArenaPayloadFormat.Lambda =>
+                ArenaRequire(payload.len == 7, "invalid LAMBDA payload")
                 VerifyLambdaPayload(payload)
-            case ExprKind.FORIN_RANGE | ExprKind.FORIN_ITER | ExprKind.FORIN_CLOSED_RANGE =>
-                ArenaRequire(operands == 2 && children.len == 3 && payload.len == 0, "invalid FORIN shape")
-            case ExprKind.EXCLAVE =>
-                ArenaRequire(operands == 0 && children.len == 1 && payload.len == 0, "invalid EXCLAVE shape")
-            case _ => ()
         }
-        ArenaRequire(children.len == 0 || kind == ExprKind.LAMBDA || kind == ExprKind.EXCLAVE ||
-            kind == ExprKind.FORIN_RANGE || kind == ExprKind.FORIN_ITER || kind == ExprKind.FORIN_CLOSED_RANGE,
-            "unexpected owned arena groups")
     }
 
     private func IsSourceExpr(word: UInt64): Bool { word <= UInt64(SourceExprIndex(SourceExpr.OTHER)) }
@@ -303,12 +342,6 @@ private class ChirArenaVerification {
             ArenaRequire(!arena.IsDeleted(decl) && ArenaExprKind(arena.ReadExpr(decl).kind) == ExprKind.LAMBDA,
                 "invalid LAMBDA generic declaration")
         }
-        let params = ArenaSpan.Unpack(arena.WordAt(payload, 7))
-        for (i in 0..Int64(params.len)) {
-            VerifyTaggedPayloadValue(arena.IdAt(params, UInt32(i)), ARENA_PARAMETER)
-        }
-        let result = PayloadId(arena.WordAt(payload, 8))
-        if (result != ARENA_INVALID_ID) { VerifyTaggedPayloadValue(result, ARENA_LOCAL) }
     }
 
     private func VerifyValue(index: UInt32): Unit {

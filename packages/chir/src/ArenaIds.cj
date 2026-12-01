@@ -20,6 +20,7 @@ public let ARENA_GLOBAL: UInt8 = 3
 public let ARENA_FUNCTION: UInt8 = 4
 public let ARENA_BLOCK: UInt8 = 5
 public let ARENA_GROUP: UInt8 = 6
+public let ARENA_GROUP_FLAG_DELETED: UInt32 = 1
 
 let ARENA_VALUE_LIMIT: UInt32 = 1u32 << 29
 
@@ -68,6 +69,7 @@ public interface ChirTypeReader {
     func ReadGlobal(id: GlobalId): GlobalSlot
     func ReadDefinition(id: DefId): DefSlot
     func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot
+    func DecodeEnumConstructorAnnoInfo(id: UInt32): AnnoInfo
     func PackageInitFuncId(): FuncId
     func PackageLiteralInitFuncId(): FuncId
     func DecodeFunctionLocation(packed: UInt64): DebugLocation
@@ -111,6 +113,8 @@ public interface ChirBodyReader {
     func ReadAnnotation(span: ArenaSpan, index: UInt32): ArenaAnnotationSlot
     func ValueNames(id: ValId): (StrId, StrId)
     func ValueLocation(id: ValId): UInt64
+    func LambdaParameters(id: ExprId): ArenaSpan
+    func LambdaReturnValue(id: ExprId): ValId
     func GetCapturedVariables(lambdaExpr: ExprId): Array<ValId>
     func GetDebugExpr(id: ValId): ExprId
     func ParameterDefault(id: ValId): FuncId
@@ -145,6 +149,7 @@ public interface ChirArenaEditor <: ChirBodyReader {
     func MoveExpr(expr: ExprId, block: BlockId, before!: ExprId): Unit
     func RemoveExpr(expr: ExprId): Unit
     func RemoveBlock(block: BlockId): Unit
+    func RemoveGroup(group: GroupId): Unit
     func Freeze(): ChirBodyReader
 }
 
@@ -240,6 +245,7 @@ public func ArenaOpcodePayload(kind: ExprKind): ArenaPayloadFormat {
             ExprKind.TRY_RSHIFT | ExprKind.NUMERIC_CAST | ExprKind.TRY_NUMERIC_CAST => ArenaPayloadFormat.Overflow
         case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE | ExprKind.RAW_ARRAY_ALLOCATE |
             ExprKind.TRY_RAW_ARRAY_ALLOCATE | ExprKind.INSTANCEOF | ExprKind.GET_RTTI_STATIC => ArenaPayloadFormat.Type
+        // One word per index, with at least one index.
         case ExprKind.FIELD | ExprKind.GET_ELEMENT_REF | ExprKind.STORE_ELEMENT_REF => ArenaPayloadFormat.IndexPath
         case ExprKind.FIELD_BY_NAME | ExprKind.GET_ELEMENT_BY_NAME | ExprKind.STORE_ELEMENT_BY_NAME =>
             ArenaPayloadFormat.NamePath
@@ -256,8 +262,8 @@ public func ArenaOpcodePayload(kind: ExprKind): ArenaPayloadFormat {
         case ExprKind.MULTIBRANCH => ArenaPayloadFormat.Switch
         case ExprKind.GET_INSTANTIATE_VALUE => ArenaPayloadFormat.Instantiation
         case ExprKind.DEBUGEXPR => ArenaPayloadFormat.Debug
-        // Signature, identifier, source name, flags, generics,
-        // default-helper host parameter, generic declaration, parameters, return slot.
+        // Signature, identifier, source name, flags, generics, default-helper host
+        // parameter and generic declaration. The owned group stores parameters and return slot.
         case ExprKind.LAMBDA => ArenaPayloadFormat.Lambda
         case ExprKind.INVALID | ExprKind.GOTO | ExprKind.EXIT | ExprKind.RAISE_EXCEPTION | ExprKind.LOAD |
             ExprKind.STORE | ExprKind.FORIN_RANGE | ExprKind.FORIN_ITER | ExprKind.FORIN_CLOSED_RANGE |
