@@ -452,6 +452,29 @@ class TyArenaTest {
     }
 
     @TestCase
+    func mutatedCanonicalUnionIsNotReused(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let u = (worker.GetUnionTy([integer, boolean]) as UnionTy).getOrThrow()
+        u.tys[0] = v
+        let p = (parent.GetUnionTy([integer, boolean]) as UnionTy).getOrThrow()
+        @Expect(!refEq(p, u) && !p.HasPlaceholder())
+        @Expect(p.tys.size == 2 && refEq(p.tys[0], integer) && refEq(p.tys[1], boolean))
+        scope.Close()
+    }
+
+    @TestCase
+    func hasIdealTyTerminatesOnSelfReferentialUnion(): Unit {
+        let u = UnionTy([TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64), TypeManager.GetBoolTy()])
+        u.typeArgs.add(u)
+        @Expect(!u.HasIdealTy())
+    }
+
+    @TestCase
     func functionHitRejectsPostPublicationMutation(): Unit {
         let manager = TypeManager()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)

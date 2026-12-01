@@ -361,11 +361,12 @@ private struct TypeDescriptor {
     public func MatchesFunction(ty: FuncTy): Bool {
         if (ty.isC != config.isC || ty.hasVariableLenArg != config.hasVariableLenArg ||
             ty.isClosureTy != config.isClosureTy || ty.noCast != config.noCast ||
-            !refEq(ty.retTy, ret.getOrThrow()) || ty.paramTys.size != args.size) {
+            !refEq(ty.retTy, ret.getOrThrow()) || ty.paramTys.size != args.size ||
+            ty.typeArgs.size != args.size + 1 || !refEq(ty.typeArgs[args.size], ty.retTy)) {
             return false
         }
         for (i in 0..args.size) {
-            if (!refEq(ty.paramTys[i], args[i])) { return false }
+            if (!refEq(ty.paramTys[i], args[i]) || !refEq(ty.typeArgs[i], args[i])) { return false }
         }
         return true
     }
@@ -495,7 +496,7 @@ private class CanonicalTypeStore {
         return true
     }
 
-    private func Matches(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
+    private func MatchesSlot(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
         if (slot.kind != desc.kindIndex || slot.flags != desc.flags || slot.payload != desc.payload ||
             slot.returnTyId != ret || Int64(slot.argLen) != argLen || Int64(slot.modeLen) != modeLen) {
             return false
@@ -511,6 +512,37 @@ private class CanonicalTypeStore {
         return true
     }
 
+    private func MatchesArguments(desc: TypeDescriptor, args: ArrayList<Ty>, argLen: Int64): Bool {
+        if (args.size != argLen) { return false }
+        for (i in 0..argLen) {
+            if (!refEq(args[i], desc.Argument(i))) {
+                if (!desc.IsSet()) { return false }
+                for (argument in desc.args) {
+                    var balance: Int64 = 0
+                    for (j in 0..argLen) {
+                        if (refEq(desc.args[j], argument)) { balance++ }
+                        if (refEq(args[j], argument)) { balance-- }
+                    }
+                    if (balance != 0) { return false }
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private func Matches(ty: Ty, desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
+        if (!MatchesSlot(desc, argLen, modeLen, ret, slot)) { return false }
+        if (let Some(fn) <- (ty as FuncTy)) { return desc.MatchesFunction(fn) }
+        if (desc.IsSet()) {
+            // Matching members already passed input routing. Only extra typeArgs can hide a placeholder.
+            if (publishIds && !ty.typeArgs.isEmpty() && ty.HasPlaceholder()) { return false }
+            if (let Some(union) <- (ty as UnionTy)) { return MatchesArguments(desc, union.tys, argLen) }
+            return MatchesArguments(desc, (ty as IntersectionTy).getOrThrow().tys, argLen)
+        }
+        return MatchesArguments(desc, ty.typeArgs, argLen)
+    }
+
     public func Intern(desc: TypeDescriptor): Ty {
         synchronized(mutex) {
             let argLen = desc.ArgCount()
@@ -521,9 +553,8 @@ private class CanonicalTypeStore {
             var raw = head
             while (raw != TyId.INVALID.raw) {
                 let entry = entries[Int64(raw) - TyArena.BuiltinCount()]
-                if ((let Some(ty) <- entry.ty) && Matches(desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
-                    (desc.decl.isNone() || desc.kind == TypeKind.TYPE_GENERICS || ty.name == desc.name) &&
-                    (desc.kind != TypeKind.TYPE_FUNC || desc.MatchesFunction((ty as FuncTy).getOrThrow()))) {
+                if ((let Some(ty) <- entry.ty) && Matches(ty, desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
+                    (desc.decl.isNone() || desc.kind == TypeKind.TYPE_GENERICS || ty.name == desc.name)) {
                     return ty
                 }
                 raw = entry.next

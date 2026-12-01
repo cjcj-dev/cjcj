@@ -579,17 +579,15 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIdealTy(): Bool {
-        if (IsIdeal()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasIdealTy() })
+        if (IsIdeal()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIdeal() })
     }
 
     public func HasQuestTy(): Bool {
-        if (IsQuest()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasQuestTy() })
+        if (IsQuest()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsQuest() })
     }
 
     public func HasGeneric(): Bool {
@@ -597,10 +595,9 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIntersectionTy(): Bool {
-        if (IsIntersection()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasIntersectionTy() })
+        if (IsIntersection()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIntersection() })
     }
 
     public func HasTypeChildren(): Bool {
@@ -632,10 +629,9 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasAliasTy(): Bool {
-        if (kind == TypeKind.TYPE) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasAliasTy() })
+        if (kind == TypeKind.TYPE) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.kind == TypeKind.TYPE })
     }
 
     public func IsTyArgsSingleton(): Bool {
