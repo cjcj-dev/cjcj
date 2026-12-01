@@ -116,6 +116,23 @@ public class DynamicDispatchTest {
         println("DISPATCH_ROUNDTRIP kind=${ExprKindName(kind)} binary=${binary} observed=${observed}")
     }
 
+    @TestCase
+    public func invokeCandidatesAreReclassifiedAfterMutation(): Unit {
+        for (kind in [ExprKind.INVOKE, ExprKind.TRY_INVOKE, ExprKind.INVOKESTATIC, ExprKind.TRY_INVOKESTATIC]) {
+            let (builder, pkg, invoke, _) = MakePackage(kind)
+            let funcs = Devirtualization.CollectContainInvokeExprFuncs(pkg)
+            @Assert(funcs.size, 1)
+            let body = funcs[0].GetBody().getOrThrow()
+            while (body.GetBlocksRef().size < 300) { body.AddBlock(builder.CreateBlock(body)) }
+            @Expect(TypeAnalysis.Filter(funcs[0]))
+            body.AddBlock(builder.CreateBlock(body))
+            @Expect(!TypeAnalysis.Filter(funcs[0]))
+            @Expect(Devirtualization.CollectContainInvokeExprFuncs(pkg).size, 1)
+            invoke.RemoveSelfFromBlock()
+            @Expect(Devirtualization.CollectContainInvokeExprFuncs(pkg).isEmpty())
+        }
+    }
+
     @TestCase public func InvokeCallee(): Unit { CalleeReplacement(ExprKind.INVOKE) }
     @TestCase public func InvokeStaticCallee(): Unit { CalleeReplacement(ExprKind.INVOKESTATIC) }
     @TestCase public func InvokeExceptionCallee(): Unit { CalleeReplacement(ExprKind.TRY_INVOKE) }

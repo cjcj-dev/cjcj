@@ -2271,7 +2271,7 @@ public class FaithfulAST2CHIR {
 
     // Local nominal declarations publish shared member/type shells. Keep those declarations at
     // their original position, while lowering independent stretches on either side concurrently.
-    private func PrepareBodyHeaders(decl: AstDecl): Bool {
+    internal func PrepareBodyHeaders(decl: AstDecl): Bool {
         PrepareLoweringGenericBounds(decl)
         let ownsOnlyBody = [true]
         AstWalker(decl, visitPre: { node: AstNode =>

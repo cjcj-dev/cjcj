@@ -12,15 +12,24 @@ public class UpdateMemberVarPath {
 
     public func RunOnPackage(pkg: Package): Unit {
         try (recorder = ProfileRecorder("Canonicalization", "UpdateMemberVarPath")) {
+            let rewrite = MemberPathRewrite(builder)
             for (fn in pkg.GetGlobalFuncsWithBody()) {
                 if (let Some(body) <- fn.GetBody()) {
-                    UpdateBlockGroup(body)
+                    rewrite.UpdateBlockGroup(body)
                 }
             }
         }
     }
+}
 
-    private func UpdateBlockGroup(group: BlockGroup): Unit {
+private class MemberPathRewrite {
+    private let builder: CHIRBuilder
+    // A definition alone does not identify the substitutions used by a nested path.
+    private let fields = HashMap<Int64, HashMap<String, (Type, UInt64)>>()
+
+    init(builder: CHIRBuilder) { this.builder = builder }
+
+    func UpdateBlockGroup(group: BlockGroup): Unit {
         for (block in group.GetBlocks()) {
             for (expr in block.GetExpressions()) {
                 UpdateExpression(expr)
@@ -97,6 +106,14 @@ public class UpdateMemberVarPath {
     }
 
     private func GetIndexByName(baseType: CustomType, name: String): (Type, UInt64) {
+        let layout = if (let Some(cached) <- fields.get(baseType.objectId)) {
+            cached
+        } else {
+            let fresh = HashMap<String, (Type, UInt64)>()
+            fields[baseType.objectId] = fresh
+            fresh
+        }
+        if (let Some(result) <- layout.get(name)) { return result }
         var memberVarInstType: Option<Type> = None
         let instMap = HashMap<Int64, (GenericType, Type)>()
         baseType.GetInstMap(instMap, builder)
@@ -110,6 +127,8 @@ public class UpdateMemberVarPath {
             }
         }
         CJC_NULLPTR_CHECK(memberVarInstType)
-        return (memberVarInstType.getOrThrow(), UInt64(index))
+        let result = (memberVarInstType.getOrThrow(), UInt64(index))
+        layout[name] = result
+        return result
     }
 }

@@ -3784,6 +3784,16 @@ private func GetArgsCombination(typeManager: TypeManager, diag: Option<BasicDiag
         return ArrayList<ArrayList<Ty>>()
     }
     var combinations = ArrayList<ArrayList<Ty>>()
+    var allSingleton = true
+    for (arg in ceArgs) {
+        if (arg.values.size != 1) { allSingleton = false; break }
+    }
+    if (allSingleton) {
+        let args = ArrayList<Ty>(ceArgs.size)
+        for (arg in ceArgs) { args.add(arg.values[0]) }
+        combinations.add(args)
+        return combinations
+    }
     combinations.add(ArrayList<Ty>())
     for (argCandidates in ceArgs) {
         let nextCombinations = ArrayList<ArrayList<Ty>>()
