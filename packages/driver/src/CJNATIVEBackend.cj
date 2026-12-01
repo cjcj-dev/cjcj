@@ -1,7 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
-import cjcj::utils.CJC_ASSERT_WITH_MSG
+import cjcj::utils.{CJC_ASSERT_WITH_MSG, ConcurrencyBudget, ProfileRecorder}
 
 public class CJNATIVEBackend <: Backend {
     private var optPath: String = ""
@@ -54,6 +54,14 @@ public class CJNATIVEBackend <: Backend {
     }
 
     protected override func PrepareDependencyPath(): Bool {
+        if (!ResolveCompilerTools()) { return false }
+        if (let Some(toolChain) <- TC) {
+            return toolChain.PrepareDependencyPath()
+        }
+        return false
+    }
+
+    private func ResolveCompilerTools(): Bool {
         let cjnativeBinSearchPaths = ArrayList<String>()
         if (driverOptions.environment.cangjieHome.hasValue) {
             cjnativeBinSearchPaths.add(FileUtil.JoinPath(driverOptions.environment.cangjieHome.value,
@@ -70,10 +78,26 @@ public class CJNATIVEBackend <: Backend {
             eprintln("error: not found `llc` in the Cangjie installation, CANGJIE_HOME")
             return false
         }
-        if (let Some(toolChain) <- TC) {
-            return toolChain.PrepareDependencyPath()
+        return true
+    }
+
+    // Plan on the frontend thread: only immutable tool arguments are shared
+    // with a worker. No worker allocates paths in the temporary file manager.
+    func StartBitcode(file: TempFileInfo): Bool {
+        if (optPath.isEmpty() && !ResolveCompilerTools()) { return false }
+        let inputs = ArrayList<TempFileInfo>()
+        inputs.add(file)
+        let objects = PlanObjects(inputs)
+        let commands = backendCmds.remove(at: backendCmds.size - 1)
+        let verbose = driverOptions.enableVerbose
+        if (driver.streamTimer.isNone()) {
+            driver.streamTimer = Some(ProfileRecorder("Main Stage", "Stream opt+llc"))
         }
-        return false
+        driver.streamWorkers.add(ConcurrencyBudget.Get().SpawnUnbudgeted({ =>
+            ownerJob.ExecuteBatch(commands, verbose)
+        }))
+        driver.streamObjects[file.filePath] = objects[0]
+        return true
     }
 
     protected override func ProcessGeneration(): Bool {
@@ -149,12 +173,16 @@ public class CJNATIVEBackend <: Backend {
             }
             return false
         }
-        let preprocessedFiles = GeneratePreprocessTools(bitCodeFiles)
-        if (driverOptions.saveTemps) {
-            let _ = GenerateCompileTool(preprocessedFiles, emitAssembly: true)
+        let objFiles = ArrayList<TempFileInfo>()
+        if (driver.streamObjects.isEmpty()) {
+            objFiles.add(all: PlanObjects(bitCodeFiles))
+        } else {
+            // The stream is installed only for a single package with no foreign
+            // bitcode. Use frontend order even when children finish out of order.
+            for (file in bitCodeFiles) {
+                objFiles.add(driver.streamObjects[file.filePath])
+            }
         }
-        let objFiles = GenerateCompileTool(preprocessedFiles)
-        ChainCompileAfterPreprocess(driverOptions.saveTemps)
         var nonForeignObjCount: Int64 = 0
         for (objFile in objFiles) {
             if (!objFile.isForeignInput) {
@@ -199,6 +227,16 @@ public class CJNATIVEBackend <: Backend {
             return toolChain.ProcessGeneration(objFiles)
         }
         return false
+    }
+
+    private func PlanObjects(bitCodeFiles: ArrayList<TempFileInfo>): ArrayList<TempFileInfo> {
+        let preprocessedFiles = GeneratePreprocessTools(bitCodeFiles)
+        if (driverOptions.saveTemps) {
+            let _ = GenerateCompileTool(preprocessedFiles, emitAssembly: true)
+        }
+        let objFiles = GenerateCompileTool(preprocessedFiles)
+        ChainCompileAfterPreprocess(driverOptions.saveTemps)
+        return objFiles
     }
 
     private func ProcessGenerationOfIncrementalNoChangeCompile(bitCodeFiles: ArrayList<TempFileInfo>): Bool {

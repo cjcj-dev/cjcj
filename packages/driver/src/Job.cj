@@ -77,73 +77,75 @@ public class Job {
                 stage += "+" + FileUtil.GetFileName(cmdBatch[0].successors[0].GetName())
             }
             try (recorder = ProfileRecorder("Main Stage", "Execute " + stage)) {
-                // Numeric task identities retain every child even if two command strings are identical.
-                let childWorkers = TreeMap<Int64, ToolFuture>()
-                let pending = ArrayList<Tool>(cmdBatch)
-                let runningTools = HashMap<Int64, Tool>()
-                let succeeded = ArrayList<Int64>()
-                var next: Int64 = 0
-                var taskId: Int64 = 0
-                var success = true
-                try {
-                    while (true) {
-                        // Publish ready successors before checking for an empty running set. The last
-                        // opt may have completed while admission was waiting for a token.
-                        for (completed in succeeded) {
-                            for (successor in runningTools[completed].successors) {
-                                pending.add(successor, at: next)
-                            }
-                            runningTools.remove(completed)
-                        }
-                        succeeded.clear()
-                        if (!success || (next == pending.size && childWorkers.isEmpty())) {
-                            break
-                        }
-                        if (next == pending.size) {
-                            success = CheckExecuteResult(childWorkers, runningTools, this, returnIfAnyToolFinished: true,
-                                succeeded: succeeded)
-                            continue
-                        }
-                        let budget = ConcurrencyBudget.Get()
-                        let lease = budget.TryAcquire()
-                        if ((budget.IsEnabled() && lease.isNone()) ||
-                            (!budget.IsEnabled() && Semaphore.Get().GetCount() == 0)) {
-                            if (childWorkers.isEmpty()) {
-                                eprintln("error: no execution slot is available for a driver command")
-                                success = false
-                                break
-                            }
-                            success = CheckExecuteResult(childWorkers, runningTools, this, returnIfAnyToolFinished: true,
-                                succeeded: succeeded)
-                            continue
-                        }
-                        let command = pending[next]
-                        next++
-                        let future = if (budget.IsEnabled()) {
-                            command.ExecuteWithLease(verbose, lease.getOrThrow())
-                        } else {
-                            command.Execute(verbose)
-                        }
-                        if (!future.spawnErrorMessage.isEmpty()) {
-                            // The failed spawn already returned its admission; only live children need draining.
-                            Errorln("${command.GetCommandString()}: command failed (${future.spawnErrorMessage})")
-                            success = false
-                            break
-                        }
-                        childWorkers[taskId] = future
-                        runningTools[taskId] = command
-                        taskId++
-                    }
-                } finally {
-                    // On every exit, including a spawn error or exception, join all children before
-                    // temporary-file cleanup and return every acquired token exactly once.
-                    success = CheckExecuteResult(childWorkers, runningTools, this) && success
-                }
-                if (!success) {
-                    return false
-                }
+                if (!ExecuteBatch(cmdBatch, verbose)) { return false }
             }
         }
         return true
+    }
+
+    func ExecuteBatch(cmdBatch: ToolBatch, verbose: Bool): Bool {
+        // Numeric task identities retain every child even if two command strings are identical.
+        let childWorkers = TreeMap<Int64, ToolFuture>()
+        let pending = ArrayList<Tool>(cmdBatch)
+        let runningTools = HashMap<Int64, Tool>()
+        let succeeded = ArrayList<Int64>()
+        var next: Int64 = 0
+        var taskId: Int64 = 0
+        var success = true
+        try {
+            while (true) {
+                // Publish ready successors before checking for an empty running set. The last
+                // opt may have completed while admission was waiting for a token.
+                for (completed in succeeded) {
+                    for (successor in runningTools[completed].successors) {
+                        pending.add(successor, at: next)
+                    }
+                    runningTools.remove(completed)
+                }
+                succeeded.clear()
+                if (!success || (next == pending.size && childWorkers.isEmpty())) {
+                    break
+                }
+                if (next == pending.size) {
+                    success = CheckExecuteResult(childWorkers, runningTools, this, returnIfAnyToolFinished: true,
+                        succeeded: succeeded)
+                    continue
+                }
+                let budget = ConcurrencyBudget.Get()
+                let lease = budget.TryAcquire()
+                if ((budget.IsEnabled() && lease.isNone()) ||
+                    (!budget.IsEnabled() && Semaphore.Get().GetCount() == 0)) {
+                    if (childWorkers.isEmpty()) {
+                        eprintln("error: no execution slot is available for a driver command")
+                        success = false
+                        break
+                    }
+                    success = CheckExecuteResult(childWorkers, runningTools, this, returnIfAnyToolFinished: true,
+                        succeeded: succeeded)
+                    continue
+                }
+                let command = pending[next]
+                next++
+                let future = if (budget.IsEnabled()) {
+                    command.ExecuteWithLease(verbose, lease.getOrThrow())
+                } else {
+                    command.Execute(verbose)
+                }
+                if (!future.spawnErrorMessage.isEmpty()) {
+                    // The failed spawn already returned its admission; only live children need draining.
+                    Errorln("${command.GetCommandString()}: command failed (${future.spawnErrorMessage})")
+                    success = false
+                    break
+                }
+                childWorkers[taskId] = future
+                runningTools[taskId] = command
+                taskId++
+            }
+        } finally {
+            // On every exit, including a spawn error or exception, join all children before
+            // temporary-file cleanup and return every acquired token exactly once.
+            success = CheckExecuteResult(childWorkers, runningTools, this) && success
+        }
+        return success
     }
 }
