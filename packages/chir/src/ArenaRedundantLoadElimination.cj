@@ -35,9 +35,9 @@ abstract class ArenaLocalFlow {
 
     protected open func PrepareLambda(owner: ExprId): Unit { let _ = owner }
 
-    protected open func EdgeFact(term: ExprId, target: BlockId): (Int64, ExprId) {
+    protected open func EdgeFact(term: ExprId, successor: UInt32): (Int64, ExprId) {
         let _ = term
-        let _ = target
+        let _ = successor
         return (-1, ARENA_NO_FACT)
     }
 
@@ -112,10 +112,11 @@ abstract class ArenaLocalFlow {
             Visit(block, false)
             let term = arena.ReadBlock(block).lastExpr
             if (term == ARENA_INVALID_ID) { continue }
-            for (i in Int64(arena.FirstSuccessor(term))..Int64(arena.OperandCount(term))) {
+            let first = arena.FirstSuccessor(term)
+            for (i in Int64(first)..Int64(arena.OperandCount(term))) {
                 let target = arena.ReadValue(arena.Operand(term, UInt32(i))).meta
                 if (Unreachable(target)) { continue }
-                let changed = Join(target, EdgeFact(term, target))
+                let changed = Join(target, EdgeFact(term, UInt32(i) - first))
                 if (changed && !queued[Int64(target)]) {
                     queue[tail % queue.size] = target
                     tail++
@@ -240,23 +241,33 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
     }
 
     private func Escapes(value: ValId): Bool {
-        for (i in 0..Int64(arena.ReadValue(value).userLen)) {
+        let row = arena.ReadValue(value)
+        let group = ExpressionGroup(row.defExpr)
+        for (i in 0..Int64(row.userLen)) {
             let user = arena.User(value, UInt32(i))
+            // A closure can access this slot even when the call's callee is opaque.
+            if (ExpressionGroup(user) != group) { return true }
             let kind = ArenaKind(arena, user)
             if (kind == ExprKind.LOAD || kind == ExprKind.DEBUGEXPR) { continue }
             if ((kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF) && arena.Operand(user, 0) != value) {
                 continue
             }
-            if (kind == ExprKind.GET_ELEMENT_REF && ReadOnlyUsers(arena.ReadExpr(user).result)) { continue }
+            if (kind == ExprKind.GET_ELEMENT_REF && ReadOnlyUsers(arena.ReadExpr(user).result, group)) { continue }
             return true
         }
         return false
     }
 
-    private func ReadOnlyUsers(value: ValId): Bool {
+    private func ExpressionGroup(expr: ExprId): GroupId {
+        arena.ReadBlock(arena.ReadLink(expr).parent).group
+    }
+
+    private func ReadOnlyUsers(value: ValId, group: GroupId): Bool {
         if (value == ARENA_INVALID_ID) { return false }
         for (i in 0..Int64(arena.ReadValue(value).userLen)) {
-            let kind = ArenaKind(arena, arena.User(value, UInt32(i)))
+            let user = arena.User(value, UInt32(i))
+            if (ExpressionGroup(user) != group) { return false }
+            let kind = ArenaKind(arena, user)
             if (kind != ExprKind.LOAD && kind != ExprKind.DEBUGEXPR) { return false }
         }
         return true
@@ -357,7 +368,7 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
                 if (!ImmutablePath(expr)) { KillStruct(arena.Operand(expr, 0)) }
             case ExprKind.STORE_ELEMENT_REF =>
                 InvalidateAliased()
-                KillStruct(arena.Operand(expr, 1))
+                Invalidate(Track(Root(arena.Operand(expr, 1))))
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 InvalidateAliased()
                 let value = arena.Operand(expr, 0)
@@ -435,7 +446,7 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
                         let slot = Track(operand)
                         if (slot >= 0 && operand != lambdaResult) {
                             let def = arena.ReadValue(operand).defExpr
-                            if (arena.ReadBlock(arena.ReadLink(def).parent).group != captureBody) { Invalidate(slot) }
+                            if (ExpressionGroup(def) != captureBody) { Invalidate(slot) }
                         }
                     }
                 }

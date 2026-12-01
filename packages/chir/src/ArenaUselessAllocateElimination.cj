@@ -51,7 +51,8 @@ public class ArenaUselessAllocateElimination {
             let kind = ArenaKind(arena, user)
             if (kind == ExprKind.DEBUGEXPR) { continue }
             if ((kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF) && arena.Operand(user, 1) == value) {
-                continue
+                let result = arena.ReadExpr(user).result
+                if (result == ARENA_INVALID_ID || arena.ReadValue(result).userLen == 0) { continue }
             }
             return false
         }

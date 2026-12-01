@@ -86,9 +86,8 @@ private class ArenaGetOrThrowFlow <: ArenaLocalFlow {
     // The legacy domain keys on the argument's value identity. Stores and
     // unrelated calls do not alter those facts. A TryApply adds a fact only on
     // its normal edge and the error edge keeps the incoming state.
-    protected override func EdgeFact(term: ExprId, target: BlockId): (Int64, ExprId) {
-        if (IsArenaGetOrThrow(arena, term, callee) && arena.IsTerminator(term) &&
-            target == arena.ReadValue(arena.Operand(term, arena.FirstSuccessor(term))).meta) {
+    protected override func EdgeFact(term: ExprId, successor: UInt32): (Int64, ExprId) {
+        if (successor == 0 && IsArenaGetOrThrow(arena, term, callee) && arena.IsTerminator(term)) {
             let slot = slots[ArenaIndexOfValue(arena.Operand(term, 1))]
             if (slot >= 0 && state[slot] == ARENA_NO_FACT) { return (slot, term) }
         }

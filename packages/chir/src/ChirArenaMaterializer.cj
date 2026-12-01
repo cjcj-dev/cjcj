@@ -100,7 +100,17 @@ public class ChirArenaMaterializer {
         arena.localEditJournal = Some(edits)
     }
 
-    public func Body(): ChirFuncArena { arena }
+    public func RunRedundantLoadElimination(): Int64 {
+        ArenaRedundantLoadElimination.Run(ArenaLocalEdits(arena))
+    }
+
+    public func RunRedundantGetOrThrowElimination(): Int64 {
+        ArenaRedundantGetOrThrowElimination.Run(ArenaLocalEdits(arena))
+    }
+
+    public func RunUselessAllocateElimination(): Int64 {
+        ArenaUselessAllocateElimination.Run(ArenaLocalEdits(arena))
+    }
 
     public func Materialize(builder: CHIRBuilder): Unit {
         ChirArenaVerifier.Verify(arena)
@@ -141,24 +151,28 @@ public class ChirArenaMaterializer {
     // initializer functions. Those callers use the legacy path, in package order.
     public static func RunOnPackage(pkg: Package, builder: CHIRBuilder, threadNum: Int64,
         loads!: Bool = false, getOrThrow!: Bool = false, allocates!: Bool = false): Unit {
-        let stages = ArrayList<(String, (ChirFuncArena) -> Int64, (Function) -> Unit)>()
+        if (allocates && (loads || getOrThrow)) {
+            RunOnPackage(pkg, builder, threadNum, loads: loads, getOrThrow: getOrThrow)
+            RunOnPackage(pkg, builder, threadNum, allocates: true)
+            return
+        }
+        let stages = ArrayList<(String, (ChirArenaMaterializer) -> Int64, (Function) -> Unit)>()
         if (loads) {
             let legacy = RedundantLoadElimination()
-            stages.add(("RedundantLoadElimination", ArenaRedundantLoadElimination.Run,
+            stages.add(("RedundantLoadElimination", { body => body.RunRedundantLoadElimination() },
                 { fn => let _ = legacy.RunOnFunction(fn) }))
         }
         if (getOrThrow) {
             let legacy = RedundantGetOrThrowElimination(builder)
-            stages.add(("RedundantGetOrThrowElimination", ArenaRedundantGetOrThrowElimination.Run,
+            stages.add(("RedundantGetOrThrowElimination", { body => body.RunRedundantGetOrThrowElimination() },
                 { fn => let _ = legacy.RunOnFunc(fn) }))
         }
         if (allocates) {
-            stages.add(("UselessAllocateElimination", ArenaUselessAllocateElimination.Run, { _ => () }))
+            stages.add(("UselessAllocateElimination", { body => body.RunUselessAllocateElimination() }, { _ => () }))
         }
         if (stages.isEmpty()) { return }
         let funcs = pkg.GetGlobalFuncsWithBody()
         let independent = if (allocates) { funcs } else { RedundantLoadElimination().GetParallelFunctions(funcs) }
-        let fallback = ArrayList<Function>()
         let types = ChirTypeArena()
         let batchSize = max(1, threadNum) * 4
         let changed = Array<Int64>(stages.size, repeat: 0)
@@ -173,7 +187,6 @@ public class ChirArenaMaterializer {
                 for (i in next..end) {
                     let fn = funcs[i]
                     if (independentIndex == independent.size || !refEq(fn, independent[independentIndex])) {
-                        if (!fn.TestAttr(Attribute.SKIP_ANALYSIS)) { fallback.add(fn) }
                         continue
                     }
                     independentIndex++
@@ -190,10 +203,10 @@ public class ChirArenaMaterializer {
                 let (name, run, _) = stages[i]
                 try (timer = ProfileRecorder("CHIR Opt", name)) {
                     for (count in RunFunctionLocalPass(ready, threadNum, { fn =>
-                        let arena = bodies[fn.nodeId].Body()
-                        let count = run(arena)
+                        let body = bodies[fn.nodeId]
+                        let count = run(body)
                         try {
-                            ChirArenaVerifier.Verify(arena)
+                            ChirArenaVerifier.Verify(body.arena)
                         } catch (e: IllegalArgumentException) {
                             throw IllegalArgumentException("invalid arena body for ${fn.GetIdentifier()} after ${name}: ${e.message}")
                         }
@@ -204,19 +217,25 @@ public class ChirArenaMaterializer {
                 }
             }
             try (timer = ProfileRecorder("CHIR Opt", "ArenaMaterialize")) {
-                // CHIRBuilder and global user ordering are shared by the package.
-                for (fn in ready) { bodies[fn.nodeId].ApplyVerifiedEdits(builder) }
+                // Both replay paths append to shared user lists in package order.
+                for (i in next..end) {
+                    let fn = funcs[i]
+                    if (let Some(body) <- bodies.get(fn.nodeId)) {
+                        body.ApplyVerifiedEdits(builder)
+                    } else if (!fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
+                        for ((_, _, legacy) in stages) {
+                            legacy(fn)
+                        }
+                    }
+                }
             }
             optimized += ready.size
             next = end
         }
         let trace = getVariable("CJCJ_CHIR_ARENA_OPT_TRACE") == Some("1")
-        for (i in 0..stages.size) {
-            let (name, _, legacy) = stages[i]
-            try (timer = ProfileRecorder("CHIR Opt", name)) {
-                for (fn in fallback) { legacy(fn) }
-            }
-            if (trace) {
+        if (trace) {
+            for (i in 0..stages.size) {
+                let (name, _, _) = stages[i]
                 eprintln("CJCJ_CHIR_ARENA_OPT package=${pkg.GetName()} pass=${name} optimized=${optimized} changed=${changed[i]} defined=${funcs.size}")
             }
         }
