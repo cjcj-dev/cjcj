@@ -53,6 +53,12 @@ public class CHIR2BCHIR {
         this.isIncremental = isIncremental
     }
 
+    public static func CompilePackage(pkg: ChirArenaWirePackage, dest: BCHIR, sourceManager: BasicSourceManager,
+        initFuncsForConstVar!: Array<FuncId> = [], forConstEval!: Bool = false, incremental!: Bool = false): Unit {
+        ChirArena2BCHIR(dest, sourceManager).Compile(pkg, initFuncsForConstVar, forConstEval, incremental,
+            CONST_EXCEPTIONS, CONST_FUNCTIONS)
+    }
+
     public static func CompilePackage(chirPkg: Package, destBchir: BCHIR, sourceManager: BasicSourceManager,
         initFuncsForConstVar!: ArrayList<Function> = ArrayList<Function>(), forConstEval!: Bool = false,
         incremental!: Bool = false): Unit {
