@@ -52,6 +52,8 @@ public class TyVarScope {
         tyVars.add(tyVar)
     }
 
+    internal func IsEmpty(): Bool { return tyVars.isEmpty() }
+
     public func ContainsTyVar(tyVar: GenericsTy): Bool {
         for (value in tyVars) {
             if (Ptr<GenericsTy>(value) == Ptr<GenericsTy>(tyVar)) {
@@ -517,9 +519,19 @@ public class TypeManager {
         }
     }
 
+    public func CanForkForBody(): Bool {
+        if (!instCtxScopes.isEmpty() || !unsolvedTyVars.isEmpty()) { return false }
+        // A nominal declaration has a top-level frame during member checking.
+        // It is an independent root only if no enclosing frame owns a variable.
+        for (i in 1..tyVarScopes.size) {
+            if (!tyVarScopes[i].IsEmpty()) { return false }
+        }
+        return true
+    }
+
     public func ForkForBody(ordinal: UInt64): TypeManager {
         // A live inference transaction cannot be split into independent roots.
-        CJC_ASSERT(tyVarScopes.size == 1 && instCtxScopes.isEmpty() && unsolvedTyVars.isEmpty())
+        CJC_ASSERT(CanForkForBody())
         return TypeManager(this, ordinal)
     }
 

@@ -971,7 +971,8 @@ public func CheckExtendDecl(
     ctx: ASTContext,
     extendDecl: ExtendDecl,
     synthesizeType: (Type) -> Ty,
-    synthesizeMember: (Decl) -> Ty
+    synthesizeMember: (Decl) -> Ty,
+    checkMembers!: (ArrayList<Decl>, (Decl) -> Unit) -> Unit = CheckMembersInOrder
 ): Bool {
     if (extendDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
         return true
@@ -1006,7 +1007,8 @@ public func CheckExtendDecl(
         }
         idx++
     }
-    for (member in extendDecl.members) {
+    let membersValid = [true]
+    checkMembers(extendDecl.members, { member: Decl =>
         let _ = synthesizeMember(member)
         if (Ty.IsTyCorrect(extendDecl.GetTy()) && extendDecl.GetTy().getOrThrow().IsImmutableType()) {
             if (let Some(funcDecl) <- (member as FuncDecl)) {
@@ -1015,7 +1017,7 @@ public func CheckExtendDecl(
                         BasicDiagKindRefactor.sema_immutable_type_extend_assignment_index_operator,
                         funcDecl,
                         TypeCheckExtendIdentifierRange(funcDecl)).Emit()
-                    valid = false
+                    membersValid[0] = false
                 }
             }
             if (let Some(propDecl) <- (member as PropDecl)) {
@@ -1025,11 +1027,12 @@ public func CheckExtendDecl(
                             BasicDiagKindRefactor.sema_immutable_type_illegal_property,
                             modifier).Emit()
                     }
-                    valid = false
+                    membersValid[0] = false
                 }
             }
         }
-    }
+    })
+    valid = valid && membersValid[0]
     if (let Some(decl) <- extendedDecl) {
         if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
             let extends = tm.GetDeclExtends(inheritableDecl)

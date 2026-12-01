@@ -8,6 +8,7 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
+import cjcj::basic.DiagnosticEngine as BodyDiagnosticEngine
 import cjcj::basic.DiagnosticCache
 import cjcj::basic.Diagnostic
 import cjcj::option.GlobalOptions as OptionGlobalOptions
@@ -1065,6 +1066,13 @@ public class TypeChecker {
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
 
+    internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {
+        localModeEnabled = parent.localModeEnabled
+        impl = TypeCheckerImpl(ci: parent.impl.ci, typeManager: tm, diag: Some(diag),
+            importManager: parent.impl.importManager)
+        mpImpl = MPTypeCheckerImpl(tm, diag)
+    }
+
     public init(ci: Option<CompilerInstance>) {
         localModeEnabled = ci.map({ instance => instance.globalOptions.enableLocalMode }) ?? false
         let tm = if (let Some(instance) <- ci) { instance.typeManager } else { TypeManager() }
@@ -1526,7 +1534,7 @@ extend TypeChecker {
 
     // C++ src/Sema/TypeChecker.cpp:1632-1646.
     private func TypeCheckCompositeBody(ctx: ASTContext, structDecl: Decl, body: ArrayList<Decl>): Unit {
-        for (decl in body) {
+        CheckBodySiblings(ctx, body, { decl: Decl =>
             if (let Some(fd) <- (decl as FuncDecl)) {
                 if (fd.TestAttr(Attribute.CONSTRUCTOR)) {
                     CheckConstructor(ctx, structDecl, fd)
@@ -1537,7 +1545,7 @@ extend TypeChecker {
             }
             let _ = SynthesizeDecl(ctx, decl)
             CheckCTypeMember(decl, impl.diag.getOrThrow())
-        }
+        })
     }
 
     private func CheckJavaInteropLibImport(decl: Decl): Unit {
@@ -2619,13 +2627,11 @@ extend TypeChecker {
     }
 
     private func DoTypeCheck(ctx: ASTContext, pkg: Package): Unit {
+        let decls = ArrayList<Decl>()
         for (sym in impl.GetToplevelDecls(ctx)) {
-            if (let Some(node) <- sym.node) {
-                if (let Some(decl) <- (node as Decl)) {
-                    TypeCheckTopLevelDecl(ctx, decl)
-                }
-            }
+            if ((let Some(node) <- sym.node) && (let Some(decl) <- (node as Decl))) { decls.add(decl) }
         }
+        CheckBodySiblings(ctx, decls, { decl: Decl => TypeCheckTopLevelDecl(ctx, decl) })
         let importedDecls = ArrayList<Decl>()
         for (decl in pkg.srcImportedNonGenericDecls) {
             importedDecls.add(decl)
@@ -2875,7 +2881,7 @@ extend TypeChecker {
         return OptionGlobalOptions()
     }
 
-    private func TypeCheckTopLevelDecl(ctx: ASTContext, decl: Decl): Unit {
+    internal func TypeCheckTopLevelDecl(ctx: ASTContext, decl: Decl): Unit {
         let tyVarScope = BeginTyVarScope(impl.typeManager)
         SynthesizeTree(ctx, decl)
         EndTyVarScope(tyVarScope)
@@ -4014,7 +4020,8 @@ extend TypeChecker {
                     typeNode.GetTy() ?? TypeManager.GetInvalidTy()
                 },
                 { member: Decl => SynthesizeDecl(ctx, member) },
-                { constructor: Decl => CheckAnnotations(ctx, constructor) })
+                { constructor: Decl => CheckAnnotations(ctx, constructor) },
+                checkMembers: { members, check => CheckBodySiblings(ctx, members, check) })
         }
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
             if (let Some(diagValue) <- impl.diag) {
@@ -4028,7 +4035,7 @@ extend TypeChecker {
                     },
                     { member: Decl =>
                         SynthesizeDecl(ctx, member)
-                    })
+                    }, checkMembers: { members, check => CheckBodySiblings(ctx, members, check) })
             } else {
                 SynthesizeTypeNode(ctx, extendDecl.extendedType)
                 for (inheritedType in extendDecl.inheritedTypes) {

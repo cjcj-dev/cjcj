@@ -10,7 +10,7 @@ import std.env.getVariable
 
 func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: String = "",
     stage!: CompileStage = CompileStage.GENERIC_INSTANTIATION,
-    outputMode!: OutputMode = OutputMode.STATIC_LIB): TestCompileResult {
+    outputMode!: OutputMode = OutputMode.STATIC_LIB, jobs!: UInt64 = 0u64): TestCompileResult {
     let directory = getVariable("TMPDIR").getOrThrow() + "/resolver-" + GenerateRandomHexString()
     let _ = FileUtil.CreateDirs(directory + "/")
     let path = directory + "/input.cj"
@@ -22,6 +22,7 @@ func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: 
     opts.executablePath = home + "/bin/cjc"
     opts.host = HostTripleInfo()
     opts.target = HostTripleInfo()
+    if (jobs > 0u64) { opts.jobs.hasValue = true; opts.jobs.value = jobs }
     opts.srcFiles.add(path)
     opts.enableLocalMode = localMode
     if (!importPath.isEmpty()) { opts.importPaths.add(importPath) }

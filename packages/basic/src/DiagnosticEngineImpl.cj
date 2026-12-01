@@ -46,7 +46,28 @@ public class DiagnosticEngineImpl {
     private let pos2MacroCallDiagInfoMap: ArrayList<(UInt64, Option<MacroCallDiagInfo>)> =
         ArrayList<(UInt64, Option<MacroCallDiagInfo>)>()
 
+    // Body workers collect emissions before warning policy, transactions, duplicate
+    // suppression and output limits. Those are applied once by the parent on replay.
+    private var bodyEmissions: Option<ArrayList<Diagnostic>> = None
+
     public init() {}
+
+    func InitBodyBuffer(parent: DiagnosticEngineImpl): Unit {
+        bodyEmissions = Some(ArrayList<Diagnostic>())
+        sourceManager = parent.sourceManager
+        hardDisable = parent.hardDisable
+        checkRangeErrorCodeRatherICE = parent.checkRangeErrorCodeRatherICE
+        for (entry in parent.pos2MacroCallDiagInfoMap) { pos2MacroCallDiagInfoMap.add(entry) }
+        for (idx in 0..errorByCategory.size) { errorByCategory[idx] = parent.errorByCategory[idx] }
+    }
+
+    func TakeBodyEmissions(): Array<Diagnostic> {
+        let buffer = bodyEmissions.getOrThrow()
+        let batch = buffer.toArray()
+        buffer.clear()
+        return batch
+    }
+
 
     ~init() {
         if (!closed) {
@@ -268,6 +289,10 @@ public class DiagnosticEngineImpl {
 
     public func HandleDiagnostic(diagnostic: Diagnostic): Unit {
         if (!enableDiagnose) {
+            return
+        }
+        if (let Some(buffer) <- bodyEmissions) {
+            buffer.add(diagnostic)
             return
         }
         if (diagnostic.diagSeverity == DiagSeverity.DS_WARNING) {

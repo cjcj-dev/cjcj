@@ -275,12 +275,15 @@ public class ASTContext {
     // Create at a declaration barrier. This does not copy the AST: callers must
     // own the body/dependency component before mutating its nodes or symbols.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
-    private init(parent: ASTContext) {
+    private init(parent: ASTContext, closedBody!: Bool = false) {
         curPackage = parent.curPackage
         fullPackageName = parent.fullPackageName
         currentScopeLevel = parent.currentScopeLevel
         currentMaxDepth = parent.currentMaxDepth
         currentScopeName = parent.currentScopeName
+        // A closed expression cannot search or edit the package index. Its worker
+        // needs only fresh expression caches; constructing it must not reset IDs.
+        if (closedBody) { return }
         invertedIndex = parent.invertedIndex.Clone()
         for (symbol in parent.symbolTable) { symbolTable.add(symbol) }
         for (decl in parent.packageDecls) { packageDecls.add(decl) }
@@ -366,6 +369,10 @@ public class ASTContext {
         for (entry in parent.varDeclToVarWithPatternDeclMap) {
             varDeclToVarWithPatternDeclMap.add(OuterVarWithPatternDecl(entry.varDecl, entry.patternDecl))
         }
+    }
+
+    public func ForkForClosedBody(): ASTContext {
+        return ASTContext(this, closedBody: true)
     }
 
     public func ForkForBody(): ASTContext {

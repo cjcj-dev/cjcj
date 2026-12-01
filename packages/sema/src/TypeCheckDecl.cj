@@ -671,9 +671,14 @@ public func TypeCheckDeclSetEnumElementTyForFunc(
     return ctorTy
 }
 
+internal func CheckMembersInOrder(members: ArrayList<Decl>, check: (Decl) -> Unit): Unit {
+    for (member in members) { check(member) }
+}
+
 public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
     typeSynthesizer: (Type) -> Ty, declSynthesizer: (Decl) -> Ty,
-    annotationChecker: (Decl) -> Unit): Ty {
+    annotationChecker: (Decl) -> Unit,
+    checkMembers!: (ArrayList<Decl>, (Decl) -> Unit) -> Unit = CheckMembersInOrder): Ty {
     if (enumDecl.TestAttr(Attribute.IS_CHECK_VISITED)) {
         return enumDecl.GetTy() ?? TypeManager.GetInvalidTy()
     }
@@ -693,7 +698,7 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
         })
         walker.Walk()
     }
-    for (member in enumDecl.members) {
+    checkMembers(enumDecl.members, { member: Decl =>
         if (let Some(funcDecl) <- (member as FuncDecl)) {
             let _ = declSynthesizer(funcDecl)
         } else if (let Some(propDecl) <- (member as PropDecl)) {
@@ -710,7 +715,7 @@ public func CheckEnumDecl(diag: BasicDiagnosticEngine, enumDecl: EnumDecl,
                 builder.Emit()
             }
         }
-    }
+    })
     return enumDecl.GetTy() ?? TypeManager.GetInvalidTy()
 }
 
