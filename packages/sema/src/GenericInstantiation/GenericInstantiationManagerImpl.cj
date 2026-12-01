@@ -8,9 +8,10 @@ import cjcj::sema.Test.TestManager as RealTestManager
 import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, GetRootPackageName, InternalError, TaskQueue, TaskResult}
 
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
-internal func UnsetBoxStatus(pkg: Package, jobs: Int64): Unit {
+internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit): Unit {
     let count = pkg.genericInstantiatedDecls.size + pkg.files.size + pkg.srcImportedNonGenericDecls.size
-    if (jobs <= 1 || count < 2) {
+    if (jobs <= 1 || pkg.files.size <= 1) {
+        validate()
         let _ = Walker(pkg, visitPre: { node: Node =>
             node.DisableAttr(Attribute.NEED_AUTO_BOX)
             VisitAction.WALK_CHILDREN
@@ -19,28 +20,28 @@ internal func UnsetBoxStatus(pkg: Package, jobs: Int64): Unit {
     }
 
     // These are Walker's PACKAGE children. A file and an instantiation can reach
-    // the same node: neither visitor marks nor attribute words may be written
-    // while a sibling is still reading the tree.
+    // the same node. Only validation writes Walker IDs. Discovery uses its own
+    // visit set, and neither pass writes attributes until validation completes.
     let roots = ArrayList<Node>(count)
     for (decl in pkg.genericInstantiatedDecls) { roots.add(decl) }
     for (file in pkg.files) { roots.add(file) }
     for (decl in pkg.srcImportedNonGenericDecls) { roots.add(decl) }
-    let width = if (jobs < count) { jobs } else { count }
+    let width = if (jobs - 1 < pkg.files.size) { jobs - 1 } else { pkg.files.size }
     let queue = TaskQueue(width)
     let results = ArrayList<TaskResult<ArrayList<Node>>>(width)
     for (worker in 0..width) {
         results.add(queue.AddTask<ArrayList<Node>>({ =>
             let marked = ArrayList<Node>()
-            for (i in worker..count : width) {
-                let _ = Walker(roots[i], localVisits: true, visitPre: { node: Node =>
-                    if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
-                    VisitAction.WALK_CHILDREN
-                }).Walk()
-            }
+            let walker = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+                if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
+                VisitAction.WALK_CHILDREN
+            })
+            for (i in worker..count : width) { let _ = walker.WalkNode(roots[i]) }
             marked
         }))
     }
-    queue.RunAndWaitForAllTasksCompleted()
+    queue.RunInBackground()
+    try { validate() } finally { queue.WaitForAllTasksCompleted() }
     pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
     for (result in results) {
         for (node in result.get()) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
@@ -442,8 +443,8 @@ class GenericInstantiationManagerImpl {
         updateInstantiatedDeclsLinkage(pkg)
         ClearImportedUnusedInstantiatedDecls()
         if (ci.diag.getOrThrow().GetErrorCount() == 0u64) {
-            ValidateUsedNodes(ci.diag.getOrThrow(), pkg)
-            UnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()))
+            ValidateAndUnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()),
+                { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) })
         }
     }
 
