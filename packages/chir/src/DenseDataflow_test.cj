@@ -160,6 +160,65 @@ public class DenseDataflowTest {
         }
     }
 
+    @TestCase
+    public func ParallelRLEIsolatesIndirectInitializerReplay(): Unit {
+        let serialIR = RunIndirectInitializerPackage(1)
+        let parallelIR = RunIndirectInitializerPackage(8)
+        @Expect(parallelIR == serialIR, true)
+    }
+
+    private func RunIndirectInitializerPackage(threads: Int64): Array<UInt8> {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage("rleIndirect")
+        let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
+        let entry = { fn: Function =>
+            let body = b.CreateBlockGroup(fn)
+            fn.InitBody(body)
+            let block = b.CreateBlock(body)
+            body.SetEntryBlock(block)
+            block
+        }
+        let callerBlock = entry(b.CreateFunction(ty, "caller"))
+        let initFn = b.CreateFunction(ty, "init")
+        initFn.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
+        let initBlock = entry(initFn)
+        let intTy = c.GetInt64Ty()
+        let alloc = b.CreateAllocate(c.GetRefTy(intTy), intTy, initBlock)
+        let one = b.CreateConstant(intTy, IntLiteral(1), initBlock)
+        let store = b.CreateStore(one.GetResult().getOrThrow(), alloc.GetResult().getOrThrow(), initBlock)
+        let initLoad = b.CreateLoad(intTy, alloc.GetResult().getOrThrow(), initBlock)
+        initBlock.AppendExpressions(ArrayList<Expression>([alloc, one, store, initLoad, b.CreateExit(None, initBlock)]))
+
+        let slot = b.CreateAllocate(c.GetRefTy(ty), ty, callerBlock)
+        let save = b.CreateStore(initFn, slot.GetResult().getOrThrow(), callerBlock)
+        let load = b.CreateLoad(ty, slot.GetResult().getOrThrow(), callerBlock)
+        let call = b.CreateApply(c.GetUnitTy(), load.GetResult().getOrThrow(), FuncCallContext(), callerBlock)
+        callerBlock.AppendExpressions(ArrayList<Expression>([slot, save, load, call, b.CreateExit(None, callerBlock)]))
+
+        let workerA = b.CreateFunction(ty, "independentA")
+        let workerB = b.CreateFunction(ty, "independentB")
+        for (fn in [workerA, workerB]) {
+            let block = entry(fn)
+            block.AppendExpression(b.CreateExit(None, block))
+        }
+        let rle = RedundantLoadElimination()
+        @Expect(TryGetInstanceVarInitFromApply(call).isNone(), true)
+        let workers = rle.GetParallelFunctions(pkg.GetGlobalFuncsWithBody())
+        @Assert(workers.toArray() == [workerA, workerB])
+        @Expect(rle.GetParallelFunctions(ArrayList<Function>([initFn])).isEmpty(), true)
+        let count = rle.RunOnPackage(pkg, threadNum: threads)
+        @Expect(count, 2)
+        @Expect(refEq(call.GetCallee(), initFn), true)
+        @Expect(load.GetParentBlock().isNone(), true)
+        @Expect(initLoad.GetParentBlock().isNone(), true)
+        var ir: Array<UInt8> = []
+        try (buf = CHIRSerializer.Serialize(pkg)) {
+            ir = Array<UInt8>(buf.size, { i => unsafe { buf.GetBufferPointer().read(i) } })
+        }
+        return ir
+    }
+
     private func RunInitializerPackage(threads: Int64): (Int64, Array<UInt8>, Array<String>) {
         let c = CHIRContext()
         let b = CHIRBuilder(c)
