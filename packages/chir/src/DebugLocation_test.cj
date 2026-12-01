@@ -30,8 +30,8 @@ public class DebugLocationTest {
         let source = ArrayList<Int64>([7, 8])
         loc.SetScopeInfo(source)
         source[0] = 99
-        @Expect(loc == root)
-        @Expect(!(loc != root))
+        @Expect(loc != root)
+        @Expect(!(loc == root))
         @Expect(root.GetScopeInfo()[0], 0)
         @Expect(loc.ToString(), "loc: \"source.cj\"-1-2, scope: 7-8")
         let payload = CHIRSerializeDebugLocation(loc)
