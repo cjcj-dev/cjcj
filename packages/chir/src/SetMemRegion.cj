@@ -70,65 +70,68 @@ public class SetMemRegion {
     private let builder: CHIRBuilder
     public init(builder: CHIRBuilder) { this.builder = builder }
 
-    public func RunOnPackage(pkg: Package): Unit {
-        for (fn in pkg.GetGlobalFuncsWithBody()) {
-            let body = fn.GetBody().getOrThrow()
-            if (fn.GetWrappedRawMethod().isNone()) {
-                let owners = HashMap<Int64, BlockGroup>()
-                Visitor.Visit(body, { expr: Expression =>
-                    // Continue into exclaves so nested functions get their own region analysis.
-                    if (!(expr is Lambda) && IsInExclave(expr)) { return VisitResult.CONTINUE }
-                    let enclosing = expr.GetParentBlockGroup().getOrThrow().GetFuncOrLambdaBody().getOrThrow()
-                    var needed = false
-                    if (expr is FuncCall || expr is FuncCallWithException) {
-                        needed = CallNeedsRegion(expr)
-                    } else if (let Some(lambda) <- (expr as Lambda)) {
-                        for (capture in lambda.GetCapturedVariables()) {
-                            if (!capture.GetType().getOrThrow().StripAllRefs().IsLocalRegion()) { continue }
-                            let outer = CaptureBody(capture)
-                            var bg = lambda.GetBody().getOrThrow()
-                            while (!refEq(bg, outer)) {
-                                owners[bg.nodeId] = bg
-                                bg = bg.GetOwnerExpression().getOrThrow().GetParentBlockGroup().getOrThrow()
-                                    .GetFuncOrLambdaBody().getOrThrow()
-                            }
-                            owners[outer.nodeId] = outer
+    public func RunOnPackage(pkg: Package, jobs!: Int64 = 1): Unit {
+        let _ = ParallelForFuncs<Unit>(pkg.GetGlobalFuncsWithBody(), builder, jobs,
+            { fn, local => SetMemRegion(local).RunOnFunc(fn) })
+    }
+
+    private func RunOnFunc(fn: Function): Unit {
+        let body = fn.GetBody().getOrThrow()
+        if (fn.GetWrappedRawMethod().isNone()) {
+            let owners = HashMap<Int64, BlockGroup>()
+            Visitor.Visit(body, { expr: Expression =>
+                // Continue into exclaves so nested functions get their own region analysis.
+                if (!(expr is Lambda) && IsInExclave(expr)) { return VisitResult.CONTINUE }
+                let enclosing = expr.GetParentBlockGroup().getOrThrow().GetFuncOrLambdaBody().getOrThrow()
+                var needed = false
+                if (expr is FuncCall || expr is FuncCallWithException) {
+                    needed = CallNeedsRegion(expr)
+                } else if (let Some(lambda) <- (expr as Lambda)) {
+                    for (capture in lambda.GetCapturedVariables()) {
+                        if (!capture.GetType().getOrThrow().StripAllRefs().IsLocalRegion()) { continue }
+                        let outer = CaptureBody(capture)
+                        var bg = lambda.GetBody().getOrThrow()
+                        while (!refEq(bg, outer)) {
+                            owners[bg.nodeId] = bg
+                            bg = bg.GetOwnerExpression().getOrThrow().GetParentBlockGroup().getOrThrow()
+                                .GetFuncOrLambdaBody().getOrThrow()
                         }
-                        needed = lambda.GetFuncType().getOrThrow().IsLocalRegion() && !IsInExclave(expr)
-                    } else if (expr is RawArrayAllocateBase || expr is Box) {
-                        // This frontend can lower constructors directly to allocation/box instructions.
-                        // There is no Apply left to establish the caller's region in that case.
-                        needed = expr.GetResultType().getOrThrow().StripAllRefs().IsLocalRegion()
-                    } else if (expr is Allocate || expr is TryAllocate || expr is Tuple) {
-                        let result = expr.GetResult().getOrThrow()
-                        let ty = result.GetType().getOrThrow().StripAllRefs()
-                        if (ty.IsLocalRegion() && (let Some(e) <- (ty as EnumType))) {
-                            needed = !e.GetEnumDef().IsAllCtorsTrivial() && !AllReturnsInExclave(result)
-                        }
-                    } else if (expr is Constant) {
-                        needed = expr.GetResultType().getOrThrow().StripAllRefs().IsMustLocalRegion()
+                        owners[outer.nodeId] = outer
                     }
-                    if (needed) { owners[enclosing.nodeId] = enclosing }
-                    return VisitResult.CONTINUE
-                })
-                for ((_, owner) in owners) {
-                    if (!IsExclaveBody(owner)) { SetRegion(owner) }
+                    needed = lambda.GetFuncType().getOrThrow().IsLocalRegion() && !IsInExclave(expr)
+                } else if (expr is RawArrayAllocateBase || expr is Box) {
+                    // This frontend can lower constructors directly to allocation/box instructions.
+                    // There is no Apply left to establish the caller's region in that case.
+                    needed = expr.GetResultType().getOrThrow().StripAllRefs().IsLocalRegion()
+                } else if (expr is Allocate || expr is TryAllocate || expr is Tuple) {
+                    let result = expr.GetResult().getOrThrow()
+                    let ty = result.GetType().getOrThrow().StripAllRefs()
+                    if (ty.IsLocalRegion() && (let Some(e) <- (ty as EnumType))) {
+                        needed = !e.GetEnumDef().IsAllCtorsTrivial() && !AllReturnsInExclave(result)
+                    }
+                } else if (expr is Constant) {
+                    needed = expr.GetResultType().getOrThrow().StripAllRefs().IsMustLocalRegion()
                 }
-            }
-            Visitor.Visit(body, { _: Expression => VisitResult.CONTINUE }, { expr: Expression =>
-                if (let Some(exclave) <- (expr as Exclave)) {
-                    let group = exclave.GetBody()
-                    let entry = group.GetEntryBlock().getOrThrow()
-                    let outer = expr.GetParentBlockGroup().getOrThrow()
-                    for (block in group.GetBlocks()) { block.MoveTo(outer) }
-                    expr.ReplaceWith(builder.CreateGoTo(entry, expr.GetParentBlock().getOrThrow()))
-                } else if (expr is Lambda) {
-                    expr.DisableAttr(Attribute.EXCLAVE)
-                }
+                if (needed) { owners[enclosing.nodeId] = enclosing }
                 return VisitResult.CONTINUE
             })
-            fn.DisableAttr(Attribute.EXCLAVE)
+            for ((_, owner) in owners) {
+                if (!IsExclaveBody(owner)) { SetRegion(owner) }
+            }
         }
+        Visitor.Visit(body, { _: Expression => VisitResult.CONTINUE }, { expr: Expression =>
+            if (let Some(exclave) <- (expr as Exclave)) {
+                let group = exclave.GetBody()
+                let entry = group.GetEntryBlock().getOrThrow()
+                let outer = expr.GetParentBlockGroup().getOrThrow()
+                for (block in group.GetBlocks()) { block.MoveTo(outer) }
+                expr.ReplaceWith(builder.CreateGoTo(entry, expr.GetParentBlock().getOrThrow()))
+            } else if (expr is Lambda) {
+                expr.DisableAttr(Attribute.EXCLAVE)
+            }
+            return VisitResult.CONTINUE
+        })
+        fn.DisableAttr(Attribute.EXCLAVE)
     }
 
     private func SetRegion(owner: BlockGroup): Unit {

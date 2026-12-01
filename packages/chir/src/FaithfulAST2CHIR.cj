@@ -1006,6 +1006,7 @@ public class FaithfulAST2CHIRBuilder {
 // One body owns allocations, type-cache additions, symbols and deferred diagnostics/annotations.
 // The package/header caches are read-only until every task has completed.
 private class BodyLoweringWork {
+    let changedUsers = ArrayList<Value>()
     public let decl: AstDecl
     public let builder: CHIRBuilder
     public let types: CHIRType
@@ -2332,7 +2333,6 @@ public class FaithfulAST2CHIR {
         if (decls.isEmpty()) { return }
         if (decls.size == 1) { TranslateFunctionBody(decls[0]); return }
         builder.context.MergeTypes()
-        let originalUsers = CaptureLoweringUserPrefixes(CurrentPackage())
         let queue = TaskQueue(Int64(opts.GetJobs()))
         let works = ArrayList<BodyLoweringWork>()
         let results = ArrayList<TaskResult<Unit>>()
@@ -2345,45 +2345,53 @@ public class FaithfulAST2CHIR {
                 FaithfulAST2CHIRNodeMap(parent: Some(globalCache)))
             works.add(work)
             results.add(queue.AddTask<Unit>({ =>
-                let trans = Translator(work.builder, work.types, work.symbols,
-                    localConstVars: localConstVars, localConstFuncs: localConstFuncs,
-                    deserializedVals: deserializedVals, gim: gim, overrideSrcFuncResolver: overrideSrcFuncResolver,
-                    opts: opts, increKind: kind, annoFactoryFuncs: work.annotations,
-                    maybeUnreachable: work.unreachable, isComputingAnnos: isComputingAnnos,
-                    initFuncsForAnnoFactory: work.annotationInits)
-                trans.SetTopLevel(work.decl)
-                if (trace) {
-                    let workerId = Thread.currentThread.id
-                    eprintln("lowering-worker begin ${work.decl.mangledName} thread=${workerId}")
-                    try {
+                WithOrderedUsers<Unit>(work.changedUsers, { =>
+                    let trans = Translator(work.builder, work.types, work.symbols,
+                        localConstVars: localConstVars, localConstFuncs: localConstFuncs,
+                        deserializedVals: deserializedVals, gim: gim, overrideSrcFuncResolver: overrideSrcFuncResolver,
+                        opts: opts, increKind: kind, annoFactoryFuncs: work.annotations,
+                        maybeUnreachable: work.unreachable, isComputingAnnos: isComputingAnnos,
+                        initFuncsForAnnoFactory: work.annotationInits)
+                    trans.SetTopLevel(work.decl)
+                    if (trace) {
+                        let workerId = Thread.currentThread.id
+                        eprintln("lowering-worker begin ${work.decl.mangledName} thread=${workerId}")
+                        try {
+                            let _ = Translator.TranslateASTNode(work.decl, trans)
+                        } finally {
+                            eprintln("lowering-worker end ${work.decl.mangledName} thread=${workerId}")
+                        }
+                    } else {
                         let _ = Translator.TranslateASTNode(work.decl, trans)
-                    } finally {
-                        eprintln("lowering-worker end ${work.decl.mangledName} thread=${workerId}")
                     }
-                } else {
-                    let _ = Translator.TranslateASTNode(work.decl, trans)
-                }
+                })
             }))
             index++
         }
-        queue.RunAndWaitForAllTasksCompleted()
-        var failure: Option<Exception> = None
-        for (result in results) {
-            try { result.get() } catch (e: Exception) {
-                if (failure.isNone()) { failure = Some(e) }
+        try {
+            queue.RunAndWaitForAllTasksCompleted()
+            var failure: Option<Exception> = None
+            for (result in results) {
+                try { result.get() } catch (e: Exception) {
+                    if (failure.isNone()) { failure = Some(e) }
+                }
             }
-        }
-        if (let Some(e) <- failure) { throw e }
-        let ownerOrder = HashMap<Int64, Int64>()
-        index = 0
-        for (work in works) {
-            if (let Some(value) <- globalCache.TryGet(work.decl)) { ownerOrder[value.nodeId] = index }
-            for (value in work.builder.GetUnpublishedValues()) {
-                if (value.IsGlobal()) { originalUsers.add((value, 0)); ownerOrder[value.nodeId] = index }
+            if (let Some(e) <- failure) { throw e }
+            let ownerOrder = HashMap<Int64, Int64>()
+            index = 0
+            for (work in works) {
+                if (let Some(value) <- globalCache.TryGet(work.decl)) { ownerOrder[value.nodeId] = index }
+                for (value in work.builder.GetUnpublishedValues()) {
+                    if (value.IsFunc()) { ownerOrder[value.nodeId] = index }
+                }
+                index++
             }
-            index++
+            for (work in works) {
+                for (value in work.changedUsers) { value.OrderNewUsers(value.passUserPrefix, ownerOrder) }
+            }
+        } finally {
+            for (work in works) { for (v in work.changedUsers) { v.passUserPrefix = -1 } }
         }
-        for ((value, prefix) in originalUsers) { value.OrderNewUsers(prefix, ownerOrder) }
         for (work in works) {
             work.builder.PublishPackageValues()
             work.builder.MergeAllocatedInstance()
@@ -2393,6 +2401,9 @@ public class FaithfulAST2CHIR {
             initFuncsForAnnoFactory.add(all: work.annotationInits)
             for ((block, expr) in work.unreachable) { maybeUnreachable[block] = expr }
         }
+        // Publish the dynamic type table at the worker join.  Subsequent CHIR passes can
+        // use the stable buckets without taking the producer mutex for every lookup.
+        builder.context.MergeTypes()
     }
 
     // C++: CHIR/AST2CHIR/AST2CHIR.cpp:365-390.

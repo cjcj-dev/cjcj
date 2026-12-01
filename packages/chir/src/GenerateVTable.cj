@@ -1719,19 +1719,14 @@ public class GenerateVTable {
 
     public func UpdateFuncCall(): Unit {
         try (recorder = ProfileRecorder(passName, "UpdateFuncCall")) {
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (!fn.TestAttr(Attribute.DESERIALIZED)) {
-                    continue
-                }
-                if (let Some(body) <- fn.GetBody()) {
-                    NormalizeDeserializedCallee(body)
-                }
-            }
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (let Some(body) <- fn.GetBody()) {
-                    VisitBlockGroup(body)
-                }
-            }
+            let funcs = pkg.GetGlobalFuncsWithBody()
+            let jobs = Int64(opts.GetJobs())
+            let _ = ParallelForFuncs<Unit>(funcs, builder, jobs, { fn, _ =>
+                if (fn.TestAttr(Attribute.DESERIALIZED)) { NormalizeDeserializedCallee(fn.GetBody().getOrThrow()) }
+            }, orderGlobalUsers: true)
+            let _ = ParallelForFuncs<Unit>(funcs, builder, jobs, { fn, _ =>
+                VisitBlockGroup(fn.GetBody().getOrThrow())
+            }, orderGlobalUsers: true)
         }
     }
 }

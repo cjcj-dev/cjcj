@@ -4,21 +4,45 @@ import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy}
 
 public class CHIRBuilder {
+    // Pass workers use the shared type interner. The context denies mutable
+    // package access for the duration of their callbacks.
     public let context: CHIRContext
     private var markAsCompileTimeValue: Bool = false
     private let threadIdx: Int64
+    private var canPublish: () -> Bool = { => false }
+    private var workerPackage: Option<Package> = None
+    private let functionWorker: Bool
     private let deferPackagePublication: Bool
-    private let allocatedValues: ArrayList<Value> = ArrayList<Value>()
+    private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
     private let allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
     private let allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
     private let allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private let allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private let allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
+    private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
-    public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false) {
+    public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false,
+        functionWorker!: Bool = false) {
         this.context = context
         this.threadIdx = threadIdx
-        this.deferPackagePublication = deferPackagePublication
+        this.functionWorker = functionWorker
+        this.deferPackagePublication = deferPackagePublication || functionWorker
+    }
+
+    // Borrow the publication destination on the owner, before the context closes
+    // mutable package access. Workers receive only the read side of the join gate.
+    func FunctionWorkerFactory(canPublish: () -> Bool): (Int64) -> CHIRBuilder {
+        RequirePackageOwner()
+        let pkg = context.GetCurPackage()
+        return { w =>
+            let worker = CHIRBuilder(context, threadIdx: w, functionWorker: true)
+            worker.workerPackage = pkg
+            worker.canPublish = canPublish
+            worker
+        }
+    }
+
+    private func RequirePackageOwner(): Unit {
+        if (functionWorker) { throw IllegalStateException("function worker cannot mutate package definitions") }
     }
 
     public func GetChirContext(): CHIRContext {
@@ -54,18 +78,21 @@ public class CHIRBuilder {
     }
 
     public func CreatePackage(name: String): Package {
+        RequirePackageOwner()
         let pkg = Package(name)
         context.SetCurPackage(pkg)
         return pkg
     }
 
     public func CreateStructDef(packageName: String, identifier: String): StructDef {
+        RequirePackageOwner()
         let def = StructDef(packageName, "_" + identifier)
         allocatedStructs.add(def)
         return def
     }
 
     public func CreateClassDef(packageName: String, identifier: String, isClass!: Bool = true): ClassDef {
+        RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, isClass: isClass)
         allocatedClasses.add(def)
@@ -74,6 +101,7 @@ public class CHIRBuilder {
 
     public func CreateClassDef(packageName: String, identifier: String, srcCodeIdentifier: String,
         isClass!: Bool = true): ClassDef {
+        RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, srcCodeIdentifier, isClass: isClass)
         allocatedClasses.add(def)
@@ -81,12 +109,14 @@ public class CHIRBuilder {
     }
 
     public func CreateEnumDef(packageName: String, identifier: String): EnumDef {
+        RequirePackageOwner()
         let def = EnumDef(packageName, "_" + identifier)
         allocatedEnums.add(def)
         return def
     }
 
     public func CreateExtendDef(packageName: String, identifier: String): ExtendDef {
+        RequirePackageOwner()
         let def = ExtendDef(packageName, "_" + identifier)
         allocatedExtends.add(def)
         return def
@@ -94,6 +124,7 @@ public class CHIRBuilder {
 
     public func CreateStruct(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isImported: Bool): StructDef {
+        RequirePackageOwner()
         let def = StructDef(packageName, "@" + mangledName, srcCodeIdentifier)
         allocatedStructs.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
@@ -110,6 +141,7 @@ public class CHIRBuilder {
 
     public func CreateClass(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isClass: Bool, isImported: Bool): ClassDef {
+        RequirePackageOwner()
         let def = ClassDef(packageName, "@" + mangledName, srcCodeIdentifier, isClass: isClass)
         allocatedClasses.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
@@ -126,6 +158,7 @@ public class CHIRBuilder {
 
     public func CreateEnum(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isImported: Bool, isNonExhaustive: Bool): EnumDef {
+        RequirePackageOwner()
         let def = EnumDef(packageName, "@" + mangledName, srcCodeIdentifier)
         def.SetNonExhaustive(isNonExhaustive)
         allocatedEnums.add(def)
@@ -143,6 +176,7 @@ public class CHIRBuilder {
 
     public func CreateExtend(loc: DebugLocation, mangledName: String, packageName: String,
         isImported: Bool, genericParams: ArrayList<GenericType>): ExtendDef {
+        RequirePackageOwner()
         let def = ExtendDef(packageName, "@" + mangledName)
         for (genericParam in genericParams) {
             def.AddGenericTypeParam(genericParam)
@@ -166,8 +200,8 @@ public class CHIRBuilder {
         let fn = Function(funcType, GLOBAL_VALUE_PREFIX + identifier, srcCodeIdentifier, rawMangledName, packageName,
             genericTypeParams: genericTypeParams)
         allocatedValues.add(fn)
-        if (let Some(pkg) <- context.GetCurPackage()) {
-            if (!deferPackagePublication) { pkg.AddGlobalFunc(fn) }
+        if (!deferPackagePublication) {
+            if (let Some(pkg) <- context.GetCurPackage()) { pkg.AddGlobalFunc(fn) }
         }
         return fn
     }
@@ -275,6 +309,7 @@ public class CHIRBuilder {
     }
 
     public func UpdateTypeInCorePackage(): Unit {
+        RequirePackageOwner()
         context.SetObjectTy(context.SearchObjectTyInPackage())
         context.SetAnyTy(context.SearchAnyTyInPackage())
     }
@@ -286,6 +321,7 @@ public class CHIRBuilder {
     }
 
     public func PublishPackageValues(): Unit {
+        RequirePackageOwner()
         if (!deferPackagePublication) { return }
         let pkg = context.GetCurPackage().getOrThrow()
         for (value in allocatedValues) {
@@ -294,7 +330,32 @@ public class CHIRBuilder {
         }
     }
 
+    // Package definitions and their vtables have a single owner. Function passes can
+    // allocate values and body nodes, which the join publishes in input order.
+    func FinishFunction(): Option<() -> Unit> {
+        if (allocatedValues.isEmpty() && allocatedPtrInFuncOrLambda.isEmpty()) { return None }
+        let values = allocatedValues
+        let bodies = allocatedPtrInFuncOrLambda
+        allocatedValues = ArrayList<Value>()
+        allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
+        return Some({ =>
+            if (functionWorker && !canPublish()) {
+                throw IllegalStateException("worker builder cannot publish to Package before parallel join")
+            }
+            let destination = if (functionWorker) { workerPackage } else { context.GetCurPackage() }
+            if (let Some(pkg) <- destination) {
+                for (v in values) {
+                    if (let Some(fn) <- (v as Function)) { pkg.AddGlobalFunc(fn) }
+                    if (let Some(gv) <- (v as GlobalVar)) { pkg.AddGlobalVar(gv) }
+                }
+            }
+            context.GetAllocatedValues().add(all: values)
+            context.MergeAllocatedPtrInFuncOrLambda(bodies)
+        })
+    }
+
     public func MergeAllocatedInstance(): Unit {
+        RequirePackageOwner()
         context.GetAllocatedValues().add(all: allocatedValues)
         context.GetAllocatedStructs().add(all: allocatedStructs)
         context.GetAllocatedClasses().add(all: allocatedClasses)

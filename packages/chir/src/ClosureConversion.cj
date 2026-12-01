@@ -516,15 +516,22 @@ public class ClosureConversion {
             return builder.context.GetRefTy(autoEnvTy)
         }
         let converter = TypeConverterForCC(convertTypeToClosure, convertTypeToInstBase, builder)
-        let preVisit = { expr: Expression =>
-            converter.VisitExpr(expr)
-            return VisitResult.CONTINUE
-        }
-        for (fn in pkg.GetGlobalFunctions(includePureAbstract: true)) {
-            if (fn.GetBody().isSome()) {
-                Visitor.Visit(fn, preVisit)
+        let funcs = pkg.GetGlobalFunctions(includePureAbstract: true)
+        let bodies = CollectExpressions(funcs, { expr =>
+            // These instructions only lift their result, and a primitive type lifts to itself.
+            if ((expr is BinaryExpression || expr is UnaryExpression || expr is Constant) &&
+                (let Some(ty) <- expr.GetResultType()) && ty.IsPrimitive()) {
+                if (let Some(constant) <- (expr as Constant)) {
+                    return !constant.GetValue().GetType().getOrThrow().IsPrimitive()
+                }
+                return false
             }
-            converter.VisitValue(fn)
+            true
+        }, skipMarked: false)
+        for (i in 0..funcs.size) {
+            // The converter can intern AutoEnv definitions and rewrite shared literals.
+            for (expr in bodies[i]) { converter.VisitExpr(expr) }
+            converter.VisitValue(funcs[i])
         }
         for (globalVar in pkg.GetGlobalVars()) {
             converter.VisitValue(globalVar)
@@ -541,84 +548,119 @@ public class ClosureConversion {
         }
     }
 
-    private func ConvertExpressions(pkg: Package): Unit {
-        let funcs = pkg.GetGlobalFuncsWithBody()
-        for (fn in funcs) {
-            if (fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
-                continue
+    private func PassJobs(): Int64 {
+        return if (opts.chirDebugOptimizer) { 1 } else { Int64(opts.GetJobs()) }
+    }
+
+    private func CollectExpressions(funcs: ArrayList<Function>, include: (Expression) -> Bool,
+        skipMarked!: Bool = true): ArrayList<ArrayList<Expression>> {
+        return MapPassInputs<Function, ArrayList<Expression>>(funcs, PassJobs(), { fn =>
+            let selected = ArrayList<Expression>()
+            if (fn.GetBody().isSome() && !(skipMarked && fn.TestAttr(Attribute.SKIP_ANALYSIS))) {
+                CollectExpressionsFromGroup(fn.GetBody().getOrThrow(), selected, include)
             }
-            if (let Some(body) <- fn.GetBody()) {
-                ConvertExpressionsInBlockGroup(body)
+            selected
+        })
+    }
+
+    private func CollectExpressionsFromGroup(group: BlockGroup, result: ArrayList<Expression>,
+        include: (Expression) -> Bool): Unit {
+        for (block in group.GetBlocksRef()) {
+            for (expr in block.GetExpressionsRef()) {
+                if (include(expr)) { result.add(expr) }
+                for (idx in 0..expr.GetNumOfBlockGroups()) {
+                    CollectExpressionsFromGroup(expr.GetBlockGroup(idx), result, include)
+                }
             }
         }
     }
 
-    private func ConvertExpressionsInBlockGroup(group: BlockGroup): Unit {
-        for (block in group.GetBlocks()) {
-            let exprs = block.GetExpressions()
-            for (expr in exprs) {
-                if (expr.GetParentBlock().isNone()) {
-                    continue
+    private func ConvertExpressions(pkg: Package): Unit {
+        let funcs = pkg.GetGlobalFuncsWithBody()
+        // Each replacement below creates a local result of the original result
+        // type. It cannot turn a direct Function callee into an indirect call or
+        // change the source/target type predicates of a later conversion.
+        let batches = CollectExpressions(funcs, { expr =>
+            if (let Some(apply) <- (expr as Apply)) { ApplyNeedConvertToInvoke(apply) }
+            else if (let Some(call) <- (expr as TryApply)) { TryApplyNeedConvertToTryInvoke(call) }
+            else { TypeCastNeedConvertToBox(expr) || TypeCastNeedConvertToUnBox(expr) ||
+                BoxNeedConvertToTypeCast(expr) || UnBoxNeedConvertToTypeCast(expr) }
+        })
+        let parents = HashMap<Int64, ClassType>()
+        let byOwner = HashMap<Int64, ArrayList<Expression>>()
+        let active = ArrayList<Function>()
+        for (i in 0..funcs.size) {
+            if (batches[i].isEmpty()) { continue }
+            active.add(funcs[i])
+            byOwner[funcs[i].nodeId] = batches[i]
+            // Define AutoEnv classes in source order before workers update calls.
+            for (expr in batches[i]) {
+                if (let Some(call) <- (expr as Apply)) {
+                    parents[expr.nodeId] = ResolveAutoEnvCallParentType(call.GetCallee(), expr)
+                } else if (let Some(call) <- (expr as TryApply)) {
+                    parents[expr.nodeId] = ResolveAutoEnvCallParentType(call.GetCallee(), expr)
                 }
-                if (let Some(apply) <- (expr as Apply)) {
-                    if (ApplyNeedConvertToInvoke(apply)) {
-                        ConvertApplyToInvoke(apply)
-                        continue
-                    }
-                }
-                if (let Some(tryApply) <- (expr as TryApply)) {
-                    if (TryApplyNeedConvertToTryInvoke(tryApply)) {
-                        ConvertTryApplyToTryInvoke(tryApply)
-                        continue
-                    }
-                }
-                if (TypeCastNeedConvertToBox(expr)) {
-                    let cast = (expr as TypeCast) ??
-                        throw IllegalStateException("ClosureConversion TypeCast branch is not a TypeCast")
-                    let resultTy = cast.GetResultType() ??
-                        throw IllegalStateException("ClosureConversion TypeCast has no result type")
-                    let parent = cast.GetParentBlock() ??
-                        throw IllegalStateException("ClosureConversion TypeCast has no parent block")
-                    let box = builder.CreateBox(resultTy, cast.GetSourceValue(), parent)
-                    cast.ReplaceWith(box)
-                    continue
-                }
-                if (TypeCastNeedConvertToUnBox(expr)) {
-                    let cast = (expr as TypeCast) ??
-                        throw IllegalStateException("ClosureConversion TypeCast branch is not a TypeCast")
-                    let resultTy = cast.GetResultType() ??
-                        throw IllegalStateException("ClosureConversion TypeCast has no result type")
-                    let parent = cast.GetParentBlock() ??
-                        throw IllegalStateException("ClosureConversion TypeCast has no parent block")
-                    let unbox = builder.CreateUnBoxToValue(resultTy, cast.GetSourceValue(), parent)
-                    cast.ReplaceWith(unbox)
-                    continue
-                }
-                if (BoxNeedConvertToTypeCast(expr)) {
-                    let box = (expr as Box) ??
-                        throw IllegalStateException("ClosureConversion Box branch is not a Box")
-                    let resultTy = box.GetResultType() ??
-                        throw IllegalStateException("ClosureConversion Box has no result type")
-                    let parent = box.GetParentBlock() ??
-                        throw IllegalStateException("ClosureConversion Box has no parent block")
-                    let typecast = builder.CreateClassStaticCast(resultTy, box.GetSourceValue(), parent)
-                    box.ReplaceWith(typecast)
-                    continue
-                }
-                if (UnBoxNeedConvertToTypeCast(expr)) {
-                    let unbox = (expr as UnBoxToValue) ??
-                        throw IllegalStateException("ClosureConversion UnBoxToValue branch is not an UnBoxToValue")
-                    let resultTy = unbox.GetResultType() ??
-                        throw IllegalStateException("ClosureConversion UnBoxToValue has no result type")
-                    let parent = unbox.GetParentBlock() ??
-                        throw IllegalStateException("ClosureConversion UnBoxToValue has no parent block")
-                    let typecast = builder.CreateClassStaticCast(resultTy, unbox.GetSourceValue(), parent)
-                    unbox.ReplaceWith(typecast)
-                    continue
-                }
-                for (subGroup in expr.GetBlockGroups()) {
-                    ConvertExpressionsInBlockGroup(subGroup)
-                }
+            }
+        }
+        ParallelForFuncs<Unit>(active, builder, PassJobs(), { fn, local =>
+            ConvertExpressionsInFunction(byOwner[fn.nodeId], parents, local)
+        }, orderGlobalUsers: true)
+    }
+
+    private func ConvertExpressionsInFunction(exprs: ArrayList<Expression>, parents: HashMap<Int64, ClassType>,
+        local: CHIRBuilder): Unit {
+        for (expr in exprs) {
+            if (let Some(call) <- (expr as Apply)) {
+                ConvertApplyToInvoke(call, parents[expr.nodeId], local)
+                continue
+            }
+            if (let Some(call) <- (expr as TryApply)) {
+                ConvertTryApplyToTryInvoke(call, parents[expr.nodeId], local)
+                continue
+            }
+            if (TypeCastNeedConvertToBox(expr)) {
+                let cast = (expr as TypeCast) ??
+                    throw IllegalStateException("ClosureConversion TypeCast branch is not a TypeCast")
+                let resultTy = cast.GetResultType() ??
+                    throw IllegalStateException("ClosureConversion TypeCast has no result type")
+                let parent = cast.GetParentBlock() ??
+                    throw IllegalStateException("ClosureConversion TypeCast has no parent block")
+                let box = local.CreateBox(resultTy, cast.GetSourceValue(), parent)
+                cast.ReplaceWith(box)
+                continue
+            }
+            if (TypeCastNeedConvertToUnBox(expr)) {
+                let cast = (expr as TypeCast) ??
+                    throw IllegalStateException("ClosureConversion TypeCast branch is not a TypeCast")
+                let resultTy = cast.GetResultType() ??
+                    throw IllegalStateException("ClosureConversion TypeCast has no result type")
+                let parent = cast.GetParentBlock() ??
+                    throw IllegalStateException("ClosureConversion TypeCast has no parent block")
+                let unbox = local.CreateUnBoxToValue(resultTy, cast.GetSourceValue(), parent)
+                cast.ReplaceWith(unbox)
+                continue
+            }
+            if (BoxNeedConvertToTypeCast(expr)) {
+                let box = (expr as Box) ??
+                    throw IllegalStateException("ClosureConversion Box branch is not a Box")
+                let resultTy = box.GetResultType() ??
+                    throw IllegalStateException("ClosureConversion Box has no result type")
+                let parent = box.GetParentBlock() ??
+                    throw IllegalStateException("ClosureConversion Box has no parent block")
+                let typecast = local.CreateClassStaticCast(resultTy, box.GetSourceValue(), parent)
+                box.ReplaceWith(typecast)
+                continue
+            }
+            if (UnBoxNeedConvertToTypeCast(expr)) {
+                let unbox = (expr as UnBoxToValue) ??
+                    throw IllegalStateException("ClosureConversion UnBoxToValue branch is not an UnBoxToValue")
+                let resultTy = unbox.GetResultType() ??
+                    throw IllegalStateException("ClosureConversion UnBoxToValue has no result type")
+                let parent = unbox.GetParentBlock() ??
+                    throw IllegalStateException("ClosureConversion UnBoxToValue has no parent block")
+                let typecast = local.CreateClassStaticCast(resultTy, unbox.GetSourceValue(), parent)
+                unbox.ReplaceWith(typecast)
+                continue
             }
         }
     }
@@ -1935,9 +1977,8 @@ public class ClosureConversion {
         return classDef
     }
 
-    private func ConvertApplyToInvoke(apply: Apply): Unit {
+    private func ConvertApplyToInvoke(apply: Apply, instParentType: ClassType, local: CHIRBuilder): Unit {
         let callee = apply.GetCallee()
-        let instParentType = ResolveAutoEnvCallParentType(callee, apply)
         let methods = instParentType.GetClassDef().GetMethods()
         CJC_ASSERT(methods.size == 1)
         let funcContext = FuncCallContext(args: apply.GetArgs(), thisType: Some(instParentType))
@@ -1946,22 +1987,21 @@ public class ClosureConversion {
             throw IllegalStateException("ClosureConversion apply has no result type")
         let parent = apply.GetParentBlock() ??
             throw IllegalStateException("ClosureConversion apply has no parent block")
-        let invoke = builder.CreateInvoke(retTy, invokeContext, parent)
+        let invoke = local.CreateInvoke(retTy, invokeContext, parent)
         invoke.SetDebugLocation(apply.GetDebugLocation())
         invoke.SetVirtualMethodOffset(0u64)
         apply.ReplaceWith(invoke)
     }
 
-    private func ConvertTryApplyToTryInvoke(apply: TryApply): Unit {
+    private func ConvertTryApplyToTryInvoke(apply: TryApply, instParentType: ClassType, local: CHIRBuilder): Unit {
         let callee = apply.GetCallee()
-        let instParentType = ResolveAutoEnvCallParentType(callee, apply)
         let methods = instParentType.GetClassDef().GetMethods()
         CJC_ASSERT(methods.size == 1)
         let funcContext = FuncCallContext(args: apply.GetArgs(), thisType: Some(instParentType))
         let invokeContext = InvokeCallContext(methods[0], callee, funcContext)
         let retTy = apply.GetResultType() ??
             throw IllegalStateException("ClosureConversion apply-with-exception has no result type")
-        let invoke = builder.CreateTryInvoke(retTy, invokeContext, apply.GetSuccessBlock(),
+        let invoke = local.CreateTryInvoke(retTy, invokeContext, apply.GetSuccessBlock(),
             apply.GetErrorBlock(), apply.GetParentBlock() ??
                 throw IllegalStateException("ClosureConversion apply-with-exception has no parent block"))
         invoke.SetDebugLocation(apply.GetDebugLocation())
@@ -2648,6 +2688,8 @@ public class ClosureConversion {
         }
     }
 
+    // A rewrite may change an operand seen later in the same body. Resolve wrapper
+    // keys on the owner, at the point of use, including during wrapper creation.
     private func ModifyTypeMismatchInExpr(): Unit {
         for (fn in CurrentPackage().GetGlobalFuncsWithBody()) {
             if (fn.TestAttr(Attribute.SKIP_ANALYSIS)) {

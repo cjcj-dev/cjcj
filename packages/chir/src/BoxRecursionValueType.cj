@@ -332,18 +332,20 @@ public class BoxRecursionValueType {
         }
     }
 
-    public func Run(): Unit {
+    public func Run(jobs!: Int64 = 1): Unit {
         try (recorder = ProfileRecorder("Canonicalization", "BoxRecursionValueType")) {
             CreateBoxTypeForRecursionEnum()
             CreateBoxTypeForRecursionStruct()
             for (ty in builder.GetAllCustomTypes()) {
                 (ty as CustomType).getOrThrow().ResetAllInstantiatedType()
             }
-            InsertBoxAndUnboxExprForRecursionValueType()
+            let _ = ParallelForFuncs<Unit>(pkg.GetGlobalFuncsWithBody(), builder, jobs, { fn, local =>
+                BoxRecursionValueType(pkg, local).InsertBoxAndUnboxExprForRecursionValueType(fn)
+            }, orderGlobalUsers: true)
         }
     }
 
-    private func InsertBoxAndUnboxExprForRecursionValueType(): Unit {
+    private func InsertBoxAndUnboxExprForRecursionValueType(fn: Function): Unit {
         let typecasts = HashMap<Expression, ArrayList<Int64>>()
         let visitor: VisitExprActionFunc = { e: Expression =>
             if (let Some(ser) <- (e as StoreElementRef)) {
@@ -360,8 +362,6 @@ public class BoxRecursionValueType {
             }
             return VisitResult.CONTINUE
         }
-        for (funcValue in pkg.GetGlobalFuncsWithBody()) {
-            Visitor.Visit(funcValue, visitor)
-        }
+        Visitor.Visit(fn, visitor)
     }
 }

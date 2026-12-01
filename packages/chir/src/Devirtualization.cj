@@ -142,7 +142,6 @@ public class Devirtualization {
     private let builder: CHIRBuilder
     private let chirPackage: Package
     private let opts: GlobalOptions
-    private let rewriteInfos = ArrayList<DevirtualizationRewriteInfo>()
     private let frozenInstFuns = ArrayList<Function>()
     private let frozenStates = HashMap<Function, Option<Results<TypeDomain>>>()
     private let frozenInstFuncMap = HashMap<String, Function>()
@@ -168,13 +167,57 @@ public class Devirtualization {
         return false
     }
 
-    public func RunOnFuncs(funcs: ArrayList<Function>): Unit {
-        rewriteInfos.clear()
-        for (fn in funcs) {
-            RunOnFuncForInvoke(fn)
-            RunOnFuncForInvokeStatic(fn)
+    public func RunOnFuncs(funcs: ArrayList<Function>, jobs!: Int64 = 1): Unit {
+        let batches = MapPassInputs<Function, ArrayList<DevirtualizationRewriteInfo>>(funcs, jobs, { fn =>
+            let batch = ArrayList<DevirtualizationRewriteInfo>()
+            RunOnFuncForInvoke(fn, batch)
+            RunOnFuncForInvokeStatic(fn, batch)
+            batch
+        })
+        // Rewrite backwards, including across functions, as instantiations become visible here.
+        var i = batches.size
+        while (i > 0) {
+            i--
+            RewriteToApply(batches[i])
         }
-        RewriteToApply(rewriteInfos)
+    }
+
+    public func AnalyzeInstantiated(funcs: ArrayList<Function>, jobs: Int64,
+        globals: ValueAnalysisGlobals<TypeValueDomain, FullStatePool<TypeValueDomain>>): Unit {
+        let readers = ArrayList<Function>()
+        let analyze = { fn: Function, local: CHIRBuilder =>
+            let analysis = TypeAnalysis(fn, local, opts.chirDebugOptimizer, devirtFuncInfo, globalValues: globals)
+            Engine<TypeDomain>(fn, analysis).IterateToFixpoint()
+        }
+        let flush = { =>
+            let states = ParallelForFuncs<Option<Results<TypeDomain>>>(readers, builder, jobs, analyze)
+            for (i in 0..readers.size) { AppendFrozenFuncState(readers[i], states[i]) }
+            readers.clear()
+        }
+        for (fn in funcs) {
+            let writesGlobal = CoreBox<Bool>(false)
+            Visitor.Visit(fn, { expr: Expression =>
+                // The simulator also visits stores inside field initializers.
+                if (TryGetInstanceVarInitFromApply(expr).isSome()) {
+                    writesGlobal.value = true
+                    return VisitResult.STOP
+                }
+                if (let Some(store) <- (expr as Store)) {
+                    let loc = store.GetLocation()
+                    if (loc.IsGlobalVarWithInitializer() && loc.TestAttr(Attribute.READONLY)) {
+                        writesGlobal.value = true
+                    }
+                }
+                VisitResult.CONTINUE
+            })
+            if (writesGlobal.value) {
+                flush()
+                AppendFrozenFuncState(fn, analyze(fn, builder))
+            } else {
+                readers.add(fn)
+            }
+        }
+        flush()
     }
 
     private func ResolveStaticCallee(invoke: InvokeStaticBase): Option<Function> {
@@ -186,7 +229,7 @@ public class Devirtualization {
         return SearchRealCalleeInVtable(thisType, invoke, builder)
     }
 
-    private func RunOnFuncForInvokeStatic(fn: Function): Unit {
+    private func RunOnFuncForInvokeStatic(fn: Function, rewriteInfos: ArrayList<DevirtualizationRewriteInfo>): Unit {
         Visitor.Visit(fn, { expr =>
             if (expr.IsInvokeStaticBase()) {
                 let invoke = InvokeStaticBase(expr)
@@ -199,11 +242,15 @@ public class Devirtualization {
         })
     }
 
-    private func RunOnFuncForInvoke(fn: Function): Unit {
+    private func RunOnFuncForInvoke(fn: Function, rewriteInfos: ArrayList<DevirtualizationRewriteInfo>): Unit {
         var result = analysisWrapper.CheckFuncResult(fn)
         if (result.isNone()) { result = frozenStates.get(fn) ?? None }
         let analysisResult = result ?? return
         let tryCollect = { state: TypeDomain, invoke: InvokeBase =>
+            // A caller-specific state cannot specialize an initializer shared by
+            // other constructors. Only the initializer's own analysis may do so.
+            let owner = invoke.GetRawExpr().GetTopLevelFunc()
+            if (owner.isNone() || owner.getOrThrow().nodeId != fn.nodeId) { return }
             let obj = state.CheckAbstractObjectRefBy(invoke.GetObject()) ?? return
             let value = state.CheckAbstractValue(obj) ?? return
             let found = ResolveNonStaticCalleeAndThisType(value, invoke)
