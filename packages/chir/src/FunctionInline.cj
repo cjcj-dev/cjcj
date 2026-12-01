@@ -45,7 +45,6 @@ public class FunctionInline {
     private let debug: Bool
     private var globalFunc: Option<Function> = None
     private let inlinedCountMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
-    private var priorSizes: Option<HashMap<Int64, Int64>> = None
     private let funcSizeMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let optName: String = "Function Inline"
     private let effectMap: OptEffectCHIRMap = OptEffectCHIRMap()
@@ -75,106 +74,6 @@ public class FunctionInline {
         globalFunc = fn
         InlineImpl(fn.GetBody().getOrThrow())
         OutlineThrowConstructions(fn)
-    }
-
-    private func RunComponent(component: ArrayList<Function>): Unit {
-        for (fn in component) {
-            if (fn.GetSrcCodeIdentifier() != "$toAny" && fn.GetFuncKind() != FuncKind.ANNOFACTORY_FUNC) {
-                Run(fn)
-            }
-        }
-    }
-
-    // Cloning temporarily registers uses on the source parameters. Calls to the
-    // same function also observe its changing user count in CalculateThreshold.
-    private func CollectInlineOperands(group: BlockGroup, touched: HashSet<Int64>, callees: HashSet<Function>,
-        scanCallees: Bool): Bool {
-        for (block in group.GetBlocksRef()) {
-            for (expr in block.GetExpressionsRef()) {
-                if (!scanCallees && expr.IsLambda()) { return false }
-                for (op in expr.GetOperandsRef()) {
-                    if (op.IsGlobal()) { touched.add(op.nodeId) }
-                }
-                if (scanCallees && (let Some(call) <- (expr as Apply)) && call.GetCallee().IsFuncWithBody()) {
-                    callees.add(call.GetCallee().AsFunction().getOrThrow())
-                }
-                for (idx in 0..expr.GetNumOfBlockGroups()) {
-                    if (!CollectInlineOperands(expr.GetBlockGroup(idx), touched, callees, scanCallees)) { return false }
-                }
-            }
-        }
-        return true
-    }
-
-    private func InlineFootprint(component: ArrayList<Function>): (HashSet<Int64>, Bool) {
-        let touched = HashSet<Int64>()
-        let callees = HashSet<Function>()
-        for (fn in component) {
-            touched.add(fn.nodeId)
-            let _ = CollectInlineOperands(fn.GetBody().getOrThrow(), touched, callees, true)
-        }
-        for (callee in callees) {
-            let body = callee.GetBody().getOrThrow()
-            // Large callees take the ordered path. Avoid walking their entire body
-            // each time a caller is considered for a batch.
-            if (body.GetBlocksRef().size > 8 ||
-                !CollectInlineOperands(body, touched, callees, false)) { return (touched, false) }
-        }
-        return (touched, true)
-    }
-
-    public func RunWaves(graph: CallGraphAnalysis, jobs: Int64): Unit {
-        for (wave in graph.orderedWaveRuns) {
-            if (jobs <= 1 || wave.size < 8) {
-                for (component in wave) { RunComponent(component) }
-                continue
-            }
-            let batches = ArrayList<Function>()
-            let components = HashMap<Int64, ArrayList<Function>>()
-            let reserved = HashSet<Int64>()
-            let flush = { =>
-                if (!batches.isEmpty()) {
-                    if (batches.size < 8) {
-                        for (fn in batches) { RunComponent(components[fn.nodeId]) }
-                        batches.clear()
-                        reserved.clear()
-                        return
-                    }
-                    // Different jobs in this batch never append to the same global user list.
-                    let passes = ParallelForFuncs<FunctionInline>(batches, builder, jobs, { fn, local =>
-                        let pass = FunctionInline(local, optLevel, debug)
-                        pass.priorSizes = Some(funcSizeMap)
-                        pass.RunComponent(components[fn.nodeId])
-                        pass
-                    })
-                    for (pass in passes) {
-                        MergeEffectMap(pass.effectMap, effectMap)
-                        for ((id, size) in pass.funcSizeMap) { funcSizeMap[id] = size }
-                    }
-                    batches.clear()
-                    reserved.clear()
-                }
-            }
-            let plans = MapPassInputs<ArrayList<Function>, (HashSet<Int64>, Bool)>(wave, jobs,
-                { component => InlineFootprint(component) })
-            for (i in 0..wave.size) {
-                let component = wave[i]
-                let fn = component[0]
-                if (!plans[i][1]) {
-                    flush()
-                    RunComponent(component)
-                    continue
-                }
-                components[fn.nodeId] = component
-                let touched = plans[i][0]
-                for (id in touched) {
-                    if (reserved.contains(id)) { flush(); break }
-                }
-                for (id in touched) { reserved.add(id) }
-                batches.add(fn)
-            }
-            flush()
-        }
     }
 
     // Outline before LLVM creates aggregate entry slots. Only the complete
@@ -370,8 +269,7 @@ public class FunctionInline {
         }
         let realThreshold = CalculateThreshold(callee, optLevel)
         if (!funcSizeMap.contains(fn.nodeId)) {
-            let known = priorSizes.flatMap({ sizes => sizes.get(fn.nodeId) })
-            funcSizeMap[fn.nodeId] = known ?? CountFuncSize(fn)
+            funcSizeMap[fn.nodeId] = CountFuncSize(fn)
         }
         if (funcSizeMap.get(fn.nodeId).getOrThrow() <= realThreshold) {
             inlinedCountMap[currentGlobalFunc.nodeId] = inlinedCount + 1

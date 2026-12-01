@@ -6,12 +6,17 @@ import std.collection.*
 import std.sort.*
 import std.sync.Mutex
 
+// Most literals have a single Constant user. Stripe their locks by immutable ID
+// instead of allocating a Mutex object for every constant in the package.
+private let literalUserLocks = Array<Mutex>(256, { _ => Mutex() })
+
 public open class Value <: Base & Hashable & Equatable<Value> {
     private var ty: Option<Type>
     private var identifier: String
     private let kind: ValueKind
     private let users: ArrayList<Expression> = ArrayList<Expression>(0)
     private let userMutex: Option<Mutex>
+    var passUserPrefix: Int64 = -1
     private var userRewrite: Option<UserRewrite> = None
 
     public init(ty: Option<Type>, identifier: String, kind: ValueKind) {
@@ -100,19 +105,25 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         return identifier
     }
 
+    // Dedicated per-value mutex (globals only). Literal user lists share stripes.
     func GetUserMutex(): Option<Mutex> {
         return userMutex
     }
 
+    private func UserListLock(): Option<Mutex> {
+        if (IsLiteral()) { return Some(literalUserLocks[nodeId % literalUserLocks.size]) }
+        return userMutex
+    }
+
     public func GetUsers(): ArrayList<Expression> {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { return users.clone() }
         }
         return users.clone()
     }
 
     public func GetUsersCount(): Int64 {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { return users.size }
         }
         return users.size
@@ -124,8 +135,11 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     public func AddUserOnly(expr: Expression): Unit {
-        if (let Some(mutex) <- GetUserMutex()) {
-            synchronized(mutex) { users.add(expr) }
+        if (let Some(mutex) <- UserListLock()) {
+            synchronized(mutex) {
+                TrackFirstAppend()
+                users.add(expr)
+            }
         } else { users.add(expr) }
     }
 
@@ -142,7 +156,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     private func RemoveMatchingUsers(expr: Expression, removeAll: Bool): Unit {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { RemoveMatchingUsersUnderOwner(expr, removeAll) }
         } else { RemoveMatchingUsersUnderOwner(expr, removeAll) }
     }
@@ -187,15 +201,22 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     // A pass can erase old users as well as append new ones. Track surviving
     // prefix entries while compacting so replay never reorders an old use.
     private func RemoveFromUserPrefix(index: Int64, count: Int64): Unit {
-        if (let Some(global) <- (this as GlobalValue)) {
-            if (index < global.passUserPrefix) { global.passUserPrefix -= count }
+        if (index < passUserPrefix) { passUserPrefix -= count }
+    }
+
+    // Called under userMutex; only the first appending worker records this value.
+    // This also covers literals reached by ID, with no package list to enumerate.
+    private func TrackFirstAppend(): Unit {
+        if (passUserPrefix < 0 && (let Some(changed) <- orderedPassUsers.get())) {
+            changed.add(this)
+            passUserPrefix = users.size
         }
     }
 
     // After lowering has joined, restore serial function order without disturbing each worker's
     // append order (including repeated operands and remove/re-add operations).
     public func OrderNewUsers(prefixSize: Int64, ownerOrder: HashMap<Int64, Int64>): Unit {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { OrderNewUsersUnderOwner(prefixSize, ownerOrder) }
         } else { OrderNewUsersUnderOwner(prefixSize, ownerOrder) }
     }
@@ -218,8 +239,11 @@ public open class Value <: Base & Hashable & Equatable<Value> {
 
     // Moves every occurrence of expr to the end of the list, keeping the occurrence count.
     public func MoveUserToTail(expr: Expression): Unit {
-        if (let Some(mutex) <- GetUserMutex()) {
-            synchronized(mutex) { MoveUserToTailUnderOwner(expr) }
+        if (let Some(mutex) <- UserListLock()) {
+            synchronized(mutex) {
+                TrackFirstAppend()
+                MoveUserToTailUnderOwner(expr)
+            }
         } else { MoveUserToTailUnderOwner(expr) }
     }
 
@@ -234,11 +258,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     public func ClearUsersOnly(): Unit {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) {
-                if (let Some(global) <- (this as GlobalValue)) {
-                    if (global.passUserPrefix >= 0) { global.passUserPrefix = 0 }
-                }
+                if (passUserPrefix >= 0) { passUserPrefix = 0 }
                 users.clear()
             }
         } else { users.clear() }
@@ -248,7 +270,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         if (deadIds.isEmpty()) {
             return
         }
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { RemoveUsersByIdsUnderOwner(deadIds) }
         } else { RemoveUsersByIdsUnderOwner(deadIds) }
     }
@@ -299,7 +321,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
             }
         } finally {
             if (let Some(batch) <- rewrite) {
-                if (let Some(mutex) <- GetUserMutex()) {
+                if (let Some(mutex) <- UserListLock()) {
                     synchronized(mutex) { FinishUserRewrite(batch) }
                 } else { FinishUserRewrite(batch) }
             }
@@ -307,7 +329,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     private func BeginUserRewrite(): Option<UserRewrite> {
-        if (let Some(mutex) <- GetUserMutex()) {
+        if (let Some(mutex) <- UserListLock()) {
             synchronized(mutex) { return BeginUserRewriteUnderOwner() }
         }
         return BeginUserRewriteUnderOwner()
@@ -1239,7 +1261,6 @@ public class BlockGroup <: Value & Hashable & Equatable<BlockGroup> {
 }
 
 public abstract class GlobalValue <: Value {
-    var passUserPrefix: Int64 = -1
     private var srcCodeIdentifier: String
     private var rawMangledName: String
     private var packageName: String

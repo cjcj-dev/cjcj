@@ -197,6 +197,11 @@ public class Devirtualization {
         for (fn in funcs) {
             let writesGlobal = CoreBox<Bool>(false)
             Visitor.Visit(fn, { expr: Expression =>
+                // The simulator also visits stores inside field initializers.
+                if (TryGetInstanceVarInitFromApply(expr).isSome()) {
+                    writesGlobal.value = true
+                    return VisitResult.STOP
+                }
                 if (let Some(store) <- (expr as Store)) {
                     let loc = store.GetLocation()
                     if (loc.IsGlobalVarWithInitializer() && loc.TestAttr(Attribute.READONLY)) {
@@ -242,6 +247,10 @@ public class Devirtualization {
         if (result.isNone()) { result = frozenStates.get(fn) ?? None }
         let analysisResult = result ?? return
         let tryCollect = { state: TypeDomain, invoke: InvokeBase =>
+            // A caller-specific state cannot specialize an initializer shared by
+            // other constructors. Only the initializer's own analysis may do so.
+            let owner = invoke.GetRawExpr().GetTopLevelFunc()
+            if (owner.isNone() || owner.getOrThrow().nodeId != fn.nodeId) { return }
             let obj = state.CheckAbstractObjectRefBy(invoke.GetObject()) ?? return
             let value = state.CheckAbstractValue(obj) ?? return
             let found = ResolveNonStaticCalleeAndThisType(value, invoke)

@@ -5,7 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
-class CallGraphWavesTest {
+class CallGraphPostOrderTest {
     @TestCase
     func recursiveDiamond(): Unit {
         let b = CHIRBuilder(CHIRContext())
@@ -22,15 +22,10 @@ class CallGraphWavesTest {
         }
         let analysis = CallGraphAnalysis()
         analysis.BuildSCC(graph)
-        let levels = ArrayList<String>()
-        for (wave in analysis.orderedWaveRuns) {
-            for (component in wave) {
-                var names = ""
-                for (fn in component) { names += fn.GetIdentifierWithoutPrefix() + " " }
-                levels.add(names)
-            }
-            levels.add("|")
+        let names = ArrayList<String>()
+        for (item in analysis.postOrderSCCFunctionlist) {
+            if (let Some(fn) <- item) { names.add(fn.GetIdentifierWithoutPrefix()) }
         }
-        @Expect(levels.toArray(), ["back loop ", "|", "left ", "right ", "|", "root ", "|"])
+        @Expect(names.toArray(), ["back", "loop", "left", "right", "root"])
     }
 }

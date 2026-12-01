@@ -855,8 +855,15 @@ private class ToCHIR {
             let callGraphAnalysis = CallGraphAnalysis(currentPackage)
             callGraphAnalysis.DoCallGraphAnalysis(options.chirDebugOptimizer)
             let pass = FunctionInline(builder, options.optimizationLevel, options.chirDebugOptimizer)
-            let jobs = if (options.chirDebugOptimizer) { 1 } else { Int64(options.GetJobs()) }
-            pass.RunWaves(callGraphAnalysis, jobs)
+            for (functionOption in callGraphAnalysis.postOrderSCCFunctionlist) {
+                if (let Some(fn) <- functionOption) {
+                    if (fn.GetSrcCodeIdentifier() == "$toAny" ||
+                        fn.GetFuncKind() == ChirFuncKind.ANNOFACTORY_FUNC) {
+                        continue
+                    }
+                    pass.Run(fn)
+                }
+            }
             MergeEffectMap(pass.GetEffectMap(), effectMap)
             builder.context.MergeTypes()
             DumpCHIRToFile("FunctionInline")

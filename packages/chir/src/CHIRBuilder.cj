@@ -7,6 +7,7 @@ public class CHIRBuilder {
     public let context: CHIRContext
     private var markAsCompileTimeValue: Bool = false
     private let threadIdx: Int64
+    private let functionWorker: Bool
     private let deferPackagePublication: Bool
     private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
     private let allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
@@ -15,10 +16,16 @@ public class CHIRBuilder {
     private let allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
-    public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false) {
+    public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false,
+        functionWorker!: Bool = false) {
         this.context = context
         this.threadIdx = threadIdx
-        this.deferPackagePublication = deferPackagePublication
+        this.functionWorker = functionWorker
+        this.deferPackagePublication = deferPackagePublication || functionWorker
+    }
+
+    private func RequirePackageOwner(): Unit {
+        if (functionWorker) { throw IllegalStateException("function worker cannot mutate package definitions") }
     }
 
     public func GetChirContext(): CHIRContext {
@@ -54,18 +61,21 @@ public class CHIRBuilder {
     }
 
     public func CreatePackage(name: String): Package {
+        RequirePackageOwner()
         let pkg = Package(name)
         context.SetCurPackage(pkg)
         return pkg
     }
 
     public func CreateStructDef(packageName: String, identifier: String): StructDef {
+        RequirePackageOwner()
         let def = StructDef(packageName, "_" + identifier)
         allocatedStructs.add(def)
         return def
     }
 
     public func CreateClassDef(packageName: String, identifier: String, isClass!: Bool = true): ClassDef {
+        RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, isClass: isClass)
         allocatedClasses.add(def)
@@ -74,6 +84,7 @@ public class CHIRBuilder {
 
     public func CreateClassDef(packageName: String, identifier: String, srcCodeIdentifier: String,
         isClass!: Bool = true): ClassDef {
+        RequirePackageOwner()
         let chirIdentifier = if (identifier.startsWith("$")) { identifier } else { "_" + identifier }
         let def = ClassDef(packageName, chirIdentifier, srcCodeIdentifier, isClass: isClass)
         allocatedClasses.add(def)
@@ -81,12 +92,14 @@ public class CHIRBuilder {
     }
 
     public func CreateEnumDef(packageName: String, identifier: String): EnumDef {
+        RequirePackageOwner()
         let def = EnumDef(packageName, "_" + identifier)
         allocatedEnums.add(def)
         return def
     }
 
     public func CreateExtendDef(packageName: String, identifier: String): ExtendDef {
+        RequirePackageOwner()
         let def = ExtendDef(packageName, "_" + identifier)
         allocatedExtends.add(def)
         return def
@@ -94,6 +107,7 @@ public class CHIRBuilder {
 
     public func CreateStruct(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isImported: Bool): StructDef {
+        RequirePackageOwner()
         let def = StructDef(packageName, "@" + mangledName, srcCodeIdentifier)
         allocatedStructs.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
@@ -110,6 +124,7 @@ public class CHIRBuilder {
 
     public func CreateClass(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isClass: Bool, isImported: Bool): ClassDef {
+        RequirePackageOwner()
         let def = ClassDef(packageName, "@" + mangledName, srcCodeIdentifier, isClass: isClass)
         allocatedClasses.add(def)
         if (let Some(pkg) <- context.GetCurPackage()) {
@@ -126,6 +141,7 @@ public class CHIRBuilder {
 
     public func CreateEnum(loc: DebugLocation, srcCodeIdentifier: String, mangledName: String,
         packageName: String, isImported: Bool, isNonExhaustive: Bool): EnumDef {
+        RequirePackageOwner()
         let def = EnumDef(packageName, "@" + mangledName, srcCodeIdentifier)
         def.SetNonExhaustive(isNonExhaustive)
         allocatedEnums.add(def)
@@ -143,6 +159,7 @@ public class CHIRBuilder {
 
     public func CreateExtend(loc: DebugLocation, mangledName: String, packageName: String,
         isImported: Bool, genericParams: ArrayList<GenericType>): ExtendDef {
+        RequirePackageOwner()
         let def = ExtendDef(packageName, "@" + mangledName)
         for (genericParam in genericParams) {
             def.AddGenericTypeParam(genericParam)
@@ -275,6 +292,7 @@ public class CHIRBuilder {
     }
 
     public func UpdateTypeInCorePackage(): Unit {
+        RequirePackageOwner()
         context.SetObjectTy(context.SearchObjectTyInPackage())
         context.SetAnyTy(context.SearchAnyTyInPackage())
     }
@@ -286,6 +304,7 @@ public class CHIRBuilder {
     }
 
     public func PublishPackageValues(): Unit {
+        RequirePackageOwner()
         if (!deferPackagePublication) { return }
         let pkg = context.GetCurPackage().getOrThrow()
         for (value in allocatedValues) {
@@ -315,6 +334,7 @@ public class CHIRBuilder {
     }
 
     public func MergeAllocatedInstance(): Unit {
+        RequirePackageOwner()
         context.GetAllocatedValues().add(all: allocatedValues)
         context.GetAllocatedStructs().add(all: allocatedStructs)
         context.GetAllocatedClasses().add(all: allocatedClasses)

@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.core.Box as CoreBox
 import std.sync.AtomicInt64
 import cjcj::utils.{TaskQueue, TaskResult}
 
@@ -10,53 +11,68 @@ private class FunctionPassSlot<T> {
     var publish: Option<() -> Unit> = None
 }
 
+// A Cangjie thread owns the log for its active callback. Values register once
+// under their user mutex, so the join only has to visit lists that changed.
+let orderedPassUsers = ThreadLocal<ArrayList<Value>>()
+
+func WithOrderedUsers<T>(changed: ArrayList<Value>, pass: () -> T): T {
+    let outer = orderedPassUsers.get()
+    orderedPassUsers.set(Some(changed))
+    try { return pass() } finally { orderedPassUsers.set(outer) }
+}
+
+private func FunctionOrder(funcs: ArrayList<Function>): HashMap<Int64, Int64> {
+    let owners = HashMap<Int64, Int64>()
+    for (i in 0..funcs.size) {
+        let id = funcs[i].nodeId
+        if (owners.contains(id)) { throw IllegalArgumentException("duplicate CHIR function owner") }
+        owners[id] = i
+    }
+    return owners
+}
+
 // Each task owns its builder. Each input owns its output slot, even when the
 // concurrency budget runs several tasks on one thread. Never publish on failure.
 public func ParallelForFuncs<T>(funcs: ArrayList<Function>, builder: CHIRBuilder, jobs: Int64,
     pass: (Function, CHIRBuilder) -> T, orderGlobalUsers!: Bool = false): ArrayList<T> {
+    let owners = FunctionOrder(funcs)
     let completed = ArrayList<T>(funcs.size)
     if (jobs <= 1 || funcs.size <= 1) {
         for (fn in funcs) { completed.add(pass(fn, builder)) }
         return completed
     }
     let slots = Array<FunctionPassSlot<T>>(funcs.size, { _ => FunctionPassSlot<T>() })
-    let pkg = builder.context.GetCurPackage()
-    let globals = ArrayList<GlobalValue>()
-    if (orderGlobalUsers && (let Some(current) <- pkg)) {
-        for (fn in current.GetGlobalFunctionsRef()) { globals.add(fn) }
-        for (gv in current.GetGlobalVarsRef()) { globals.add(gv) }
-        for (global in globals) { global.passUserPrefix = global.GetUsersCount() }
-    }
+    let logs = Array<ArrayList<Value>>(if (jobs < funcs.size) { jobs } else { funcs.size }, { _ => ArrayList<Value>() })
     try {
         RunPassWorkers(funcs.size, jobs, { w =>
-            let local = CHIRBuilder(builder.context, threadIdx: w, deferPackagePublication: true)
+            let local = CHIRBuilder(builder.context, threadIdx: w, functionWorker: true)
             { i: Int64 =>
                 local.SetCompileTimeValueMark(builder.GetCompileTimeValueMark())
-                slots[i].result = Some(pass(funcs[i], local))
+                slots[i].result = Some(if (orderGlobalUsers) {
+                    WithOrderedUsers<T>(logs[w], { => pass(funcs[i], local) })
+                } else { pass(funcs[i], local) })
                 if (orderGlobalUsers && !local.GetUnpublishedValues().isEmpty()) {
                     slots[i].allocations = Some(local.GetUnpublishedValues())
                 }
                 slots[i].publish = local.FinishFunction()
             }
         })
-        if (!globals.isEmpty()) {
-            let owners = HashMap<Int64, Int64>()
-            for (i in 0..funcs.size) {
-                owners[funcs[i].nodeId] = i
-                if (let Some(values) <- slots[i].allocations) {
-                    for (value in values) {
-                        if (value.IsFunc()) { owners[value.nodeId] = i }
-                    }
+        for (i in 0..funcs.size) {
+            if (let Some(values) <- slots[i].allocations) {
+                for (value in values) {
+                    if (value.IsFunc()) { owners[value.nodeId] = i }
                 }
             }
-            for (global in globals) { global.OrderNewUsers(global.passUserPrefix, owners) }
+        }
+        for (changed in logs) {
+            for (v in changed) { v.OrderNewUsers(v.passUserPrefix, owners) }
         }
         for (slot in slots) {
             if (let Some(publish) <- slot.publish) { publish() }
             completed.add(slot.result.getOrThrow())
         }
     } finally {
-        for (global in globals) { global.passUserPrefix = -1 }
+        for (changed in logs) { for (v in changed) { v.passUserPrefix = -1 } }
     }
     return completed
 }
@@ -65,15 +81,20 @@ public func ParallelForFuncs<T>(funcs: ArrayList<Function>, builder: CHIRBuilder
 // propagation pass can therefore rewrite the initializer from its caller.
 public func ParallelForPropagation<T>(funcs: ArrayList<Function>, builder: CHIRBuilder, jobs: Int64,
     pass: (Function, CHIRBuilder) -> T): ArrayList<T> {
+    let _ = FunctionOrder(funcs)
     let callers = HashSet<Int64>()
-    for (fn in funcs) {
-        if (!fn.IsInstanceVarInit()) { continue }
-        for (user in fn.GetUsersRef()) {
-            if (TryGetInstanceVarInitFromApply(user).isSome()) {
-                if (let Some(owner) <- user.GetTopLevelFunc()) { callers.add(owner.nodeId) }
+    let callsInit = MapPassInputs<Function, Bool>(funcs, jobs, { fn =>
+        let found = CoreBox<Bool>(false)
+        Visitor.Visit(fn, { expr: Expression =>
+            if (TryGetInstanceVarInitFromApply(expr).isSome()) {
+                found.value = true
+                return VisitResult.STOP
             }
-        }
-    }
+            VisitResult.CONTINUE
+        })
+        found.value
+    })
+    for (i in 0..funcs.size) { if (callsInit[i]) { callers.add(funcs[i].nodeId) } }
     if (callers.isEmpty()) { return ParallelForFuncs<T>(funcs, builder, jobs, pass, orderGlobalUsers: true) }
     let runs = ArrayList<T>(funcs.size)
     let independent = ArrayList<Function>()

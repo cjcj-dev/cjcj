@@ -280,7 +280,6 @@ public class ClosureConversion {
     private var pkg: Option<Package> = None
     private let genericAutoEnvBaseDefs: HashMap<String, ClassDef> = HashMap<String, ClassDef>()
     private let instAutoEnvBaseDefs: HashMap<String, ClassDef> = HashMap<String, ClassDef>()
-    private var frozenWrappers: Option<HashMap<String, ClassDef>> = None
     private let instAutoEnvWrapperDefs: HashMap<String, ClassDef> = HashMap<String, ClassDef>()
     private let autoEnvImplDefs: HashMap<String, ClassDef> = HashMap<String, ClassDef>()
     private let boxClassMap: HashMap<Type, ClassDef> = HashMap<Type, ClassDef>()
@@ -578,6 +577,9 @@ public class ClosureConversion {
 
     private func ConvertExpressions(pkg: Package): Unit {
         let funcs = pkg.GetGlobalFuncsWithBody()
+        // Each replacement below creates a local result of the original result
+        // type. It cannot turn a direct Function callee into an indirect call or
+        // change the source/target type predicates of a later conversion.
         let batches = CollectExpressions(funcs, { expr =>
             if (let Some(apply) <- (expr as Apply)) { ApplyNeedConvertToInvoke(apply) }
             else if (let Some(call) <- (expr as TryApply)) { TryApplyNeedConvertToTryInvoke(call) }
@@ -2392,7 +2394,6 @@ public class ClosureConversion {
     private func GetOrCreateAutoEnvWrapper(instAutoEnvBaseType: ClassType): ClassDef {
         let instAutoEnvBaseDef = instAutoEnvBaseType.GetClassDef()
         let wrapperName = GenerateWrapperClassMangleName(instAutoEnvBaseDef)
-        if (let Some(frozen) <- frozenWrappers) { return frozen[wrapperName] }
         if (let Some(found) <- instAutoEnvWrapperDefs.get(wrapperName)) {
             return found
         }
@@ -2687,82 +2688,55 @@ public class ClosureConversion {
         }
     }
 
+    // A rewrite may change an operand seen later in the same body. Resolve wrapper
+    // keys on the owner, at the point of use, including during wrapper creation.
     private func ModifyTypeMismatchInExpr(): Unit {
-        let funcs = CurrentPackage().GetGlobalFuncsWithBody()
-        let batches = CollectExpressions(funcs, { expr =>
-            if (!(expr is Apply || expr is TryApply || expr is Invoke || expr is TryInvoke || expr is Tuple ||
-                expr is GetElementRef || expr is Field || expr is RawArrayInitByValue ||
-                expr is ClassStaticCast || expr is SpawnBase)) { return false }
-            if ((let Some(ty) <- expr.GetResultType()) && ty.StripAllRefs().IsAutoEnvInstBase()) { return true }
-            for (op in expr.GetOperandsRef()) {
-                if ((let Some(ty) <- op.GetType()) && ty.StripAllRefs().IsAutoEnvBase()) { return true }
+        for (fn in CurrentPackage().GetGlobalFuncsWithBody()) {
+            if (fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
+                continue
             }
-            false
-        })
-        let ready = ArrayList<Function>()
-        let byOwner = HashMap<Int64, ArrayList<Expression>>()
-        let flush = { =>
-            let _ = ParallelForFuncs<Unit>(ready, builder, PassJobs(), { fn, local =>
-                let worker = ClosureConversion(local, opts: opts)
-                worker.frozenWrappers = Some(instAutoEnvWrapperDefs)
-                for (expr in byOwner[fn.nodeId]) { worker.ModifyTypeMismatch(expr) }
-            }, orderGlobalUsers: true)
-            ready.clear()
-        }
-        for (i in 0..funcs.size) {
-            let batch = batches[i]
-            if (batch.isEmpty()) { continue }
-            var mayCreateWrapper = false
-            for (expr in batch) {
-                if (let Some(ret) <- expr.GetResultType()) {
-                    let ty = ret.StripAllRefs()
-                    if (ty.IsAutoEnvInstBase() && !instAutoEnvWrapperDefs.contains(
-                        GenerateWrapperClassMangleName((ty as ClassType).getOrThrow().GetClassDef()))) {
-                        mayCreateWrapper = true
-                        break
-                    }
-                }
-            }
-            if (mayCreateWrapper) {
-                flush()
-                for (expr in batch) { ModifyTypeMismatch(expr) }
-            } else {
-                ready.add(funcs[i])
-                byOwner[funcs[i].nodeId] = batch
+            if (let Some(body) <- fn.GetBody()) {
+                ModifyTypeMismatchInBlockGroup(body)
             }
         }
-        flush()
     }
 
-    private func ModifyTypeMismatch(expr: Expression): Unit {
-        if (let Some(apply) <- (expr as Apply)) {
-            CastApplyArgAndRetIfNeed(apply)
-        } else if (let Some(tryApply) <- (expr as TryApply)) {
-            CastTryApplyArgAndRetIfNeed(tryApply)
-        } else if (let Some(invoke) <- (expr as Invoke)) {
-            CastInvokeRetIfNeed(invoke)
-        } else if (let Some(tryInvoke) <- (expr as TryInvoke)) {
-            CastTryInvokeRetIfNeed(tryInvoke)
-        } else {
-            let enumRes = EnumConstructorNeedTypeCast(expr)
-            if (enumRes[0]) {
-                AddTypeCastForOperand(expr, enumRes[1])
-            } else {
-                let tupleRes = TupleNeedTypeCast(expr)
-                if (tupleRes[0]) {
-                    AddTypeCastForOperand(expr, tupleRes[1])
-                } else if (let Some(getElementRef) <- (expr as GetElementRef)) {
-                    CastGetElementRefRetIfNeed(getElementRef)
-                } else if (let Some(field) <- (expr as Field)) {
-                    if (FieldRetValNeedWrapper(field)) {
-                        WrapFieldRetVal(field)
+    private func ModifyTypeMismatchInBlockGroup(group: BlockGroup): Unit {
+        for (block in group.GetBlocks()) {
+            for (expr in block.GetExpressions()) {
+                if (let Some(apply) <- (expr as Apply)) {
+                    CastApplyArgAndRetIfNeed(apply)
+                } else if (let Some(tryApply) <- (expr as TryApply)) {
+                    CastTryApplyArgAndRetIfNeed(tryApply)
+                } else if (let Some(invoke) <- (expr as Invoke)) {
+                    CastInvokeRetIfNeed(invoke)
+                } else if (let Some(tryInvoke) <- (expr as TryInvoke)) {
+                    CastTryInvokeRetIfNeed(tryInvoke)
+                } else {
+                    let enumRes = EnumConstructorNeedTypeCast(expr)
+                    if (enumRes[0]) {
+                        AddTypeCastForOperand(expr, enumRes[1])
+                    } else {
+                        let tupleRes = TupleNeedTypeCast(expr)
+                        if (tupleRes[0]) {
+                            AddTypeCastForOperand(expr, tupleRes[1])
+                        } else if (let Some(getElementRef) <- (expr as GetElementRef)) {
+                            CastGetElementRefRetIfNeed(getElementRef)
+                        } else if (let Some(field) <- (expr as Field)) {
+                            if (FieldRetValNeedWrapper(field)) {
+                                WrapFieldRetVal(field)
+                            }
+                        } else if (let Some(rawArrayInitByValue) <- (expr as RawArrayInitByValue)) {
+                            CastRawArrayInitByValueArgIfNeed(rawArrayInitByValue)
+                        } else if (let Some(typecast) <- (expr as ClassStaticCast)) {
+                            CastTypeCastArgIfNeed(typecast)
+                        } else if (let Some(spawnExpr) <- (expr as SpawnBase)) {
+                            CastSpawnArgIfNeed(spawnExpr)
+                        }
                     }
-                } else if (let Some(rawArrayInitByValue) <- (expr as RawArrayInitByValue)) {
-                    CastRawArrayInitByValueArgIfNeed(rawArrayInitByValue)
-                } else if (let Some(typecast) <- (expr as ClassStaticCast)) {
-                    CastTypeCastArgIfNeed(typecast)
-                } else if (let Some(spawnExpr) <- (expr as SpawnBase)) {
-                    CastSpawnArgIfNeed(spawnExpr)
+                }
+                for (subGroup in expr.GetBlockGroups()) {
+                    ModifyTypeMismatchInBlockGroup(subGroup)
                 }
             }
         }

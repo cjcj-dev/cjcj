@@ -928,8 +928,8 @@ public class DeadCodeElimination {
                 }
                 let target = branch.GetTrueBlock()
                 branch.RemoveSelfFromBlock()
-                if (oprand.GetUsersRef().isEmpty()) {
-                    let expr = (oprand as LocalVar).getOrThrow().GetExpr().getOrThrow()
+                if ((let Some(local) <- oprand.AsLocalVar()) && local.GetUsersRef().isEmpty()) {
+                    let expr = local.GetExpr().getOrThrow()
                     expr.RemoveSelfFromBlock()
                 }
                 let createdGoTo870 = builder.CreateGoTo(target, pred)
