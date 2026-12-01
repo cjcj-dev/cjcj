@@ -332,7 +332,7 @@ private struct TypeDescriptor {
         for (i in start..ArgCount()) {
             let ty = if (i == -1) { ret.getOrThrow() } else { Argument(i) }
             if (ty.IsPlaceholder()) { return true }
-            if (ty.tyId != TyId.INVALID && !ty.IsFunc()) { continue }
+            if (ty.tyId != TyId.INVALID && !ty.containsFunc) { continue }
             if (visited.isNone()) { visited = Some(HashSet<Int64>()) }
             if (ty.HasPlaceholder(visited: visited)) { return true }
         }
@@ -409,13 +409,24 @@ private func MixDescriptorHash(seed: UInt64, value: UInt64): UInt64 {
     return (seed ^ value) * 1099511628211u64
 }
 
+private type PlaceholderSnapshot = ArrayList<(Int64, UInt64)>
+private let noPlaceholderSnapshot = PlaceholderSnapshot(0)
+
+private func SamePlaceholderSnapshot(left: PlaceholderSnapshot, right: PlaceholderSnapshot): Bool {
+    if (left.size != right.size) { return false }
+    for (i in 0..left.size) {
+        if (left[i][0] != right[i][0] || left[i][1] != right[i][1]) { return false }
+    }
+    return true
+}
+
 // The lock spans the descriptor probe, object construction and publication.
 private class CanonicalTypeStore {
     private let mutex = Mutex()
     private var arena = TyArena()
     private let heads = HashMap<UInt64, UInt32>()
     private let entries = ArrayList<CanonicalTyEntry>(0)
-    private let externalIds = HashMap<Int64, (UInt64, UInt32)>(0)
+    private let externalIds = HashMap<Int64, (UInt64, UInt32, PlaceholderSnapshot)>(0)
     private let traces: Option<HashMap<Int64, String>>
     private let publishIds: Bool
 
@@ -427,9 +438,15 @@ private class CanonicalTypeStore {
     private func IdOf(ty: Ty): TyId {
         let local = arena.IdOf(ty)
         if (local != TyId.INVALID) { return local }
-        let generation = if (let Some(gen) <- (ty as GenericsTy)) { gen.placeholderGeneration }
-            else if (!publishIds) { ty.PlaceholderGenerationFingerprint() } else { 0u64 }
-        if ((let Some(proxy) <- externalIds.get(ty.objectId)) && proxy[0] == generation) {
+        let (generation, snapshot) = if (let Some(gen) <- (ty as GenericsTy)) {
+            (gen.placeholderGeneration, noPlaceholderSnapshot)
+        } else if (!publishIds && (ty.tyId == TyId.INVALID || ty.containsFunc)) {
+            ty.PlaceholderGenerationSnapshot()
+        } else {
+            (0u64, noPlaceholderSnapshot)
+        }
+        if ((let Some(proxy) <- externalIds.get(ty.objectId)) && proxy[0] == generation &&
+            SamePlaceholderSnapshot(proxy[2], snapshot)) {
             return TyId(proxy[1])
         }
         // Public constructors and foreign stores preserve object identity via
@@ -437,7 +454,7 @@ private class CanonicalTypeStore {
         entries.reserve(1)
         let id = arena.Append(TySlot(ty.kindIndex, flags: TySlot.EXTERNAL, payload: UInt64(ty.objectId)))
         entries.add(CanonicalTyEntry(None))
-        externalIds[ty.objectId] = (generation, id.raw)
+        externalIds[ty.objectId] = (generation, id.raw, snapshot)
         return id
     }
 

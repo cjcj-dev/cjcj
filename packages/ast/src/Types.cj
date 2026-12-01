@@ -151,8 +151,16 @@ private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
     return false
 }
 
+private func hasMutableFunction(ty: Ty, visited: Option<HashSet<Int64>>): Bool {
+    if (ty.tyId != TyId.INVALID) { return ty.containsFunc }
+    if (ty.IsFunc()) { return true }
+    if (ty.typeArgs.isEmpty() && !ty.IsUnion() && !ty.IsIntersection()) { return false }
+    let seen = visited ?? HashSet<Int64>()
+    return seen.add(ty.objectId) && anyChildTypeMatches(ty, { child: Ty => hasMutableFunction(child, Some(seen)) })
+}
+
 private func anyTypeMatches(ty: Ty, visited: HashSet<Int64>, pred: (Ty) -> Bool, skipCanonical!: Bool = false): Bool {
-    if ((skipCanonical && ty.tyId != TyId.INVALID && !ty.IsFunc()) || !visited.add(ty.objectId)) { return false }
+    if ((skipCanonical && ty.tyId != TyId.INVALID && !ty.containsFunc) || !visited.add(ty.objectId)) { return false }
     if (pred(ty)) { return true }
     let visit = { child: Ty => anyTypeMatches(child, visited, pred, skipCanonical: skipCanonical) }
     if (let Some(fn) <- (ty as FuncTy)) {
@@ -278,6 +286,10 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public prop tyId: TyId {
         get() { return arenaId }
     }
+    private var containsFuncValue = false
+    public prop containsFunc: Bool {
+        get() { return if (arenaId != TyId.INVALID) { containsFuncValue } else { hasMutableFunction(this, None) } }
+    }
     public var isEphemeralInterned: Bool = false
 
     internal func ArenaId(owner: Int64): TyId {
@@ -287,6 +299,8 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     // A fresh canonical object receives its ID before the store publishes it.
     internal func AttachArenaId(owner: Int64, id: TyId): Unit {
         if (arenaId != TyId.INVALID) { throw IllegalStateException("type already has an arena ID") }
+        // A published compound can gain a placeholder through a reachable function's live signature.
+        containsFuncValue = hasMutableFunction(this, None)
         arenaOwner = owner
         arenaId = id
     }
@@ -607,21 +621,23 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func HasPlaceholder(visited!: Option<HashSet<Int64>> = None): Bool {
         if (IsPlaceholder()) { return true }
-        if (tyId != TyId.INVALID && !IsFunc()) { return false }
+        if (tyId != TyId.INVALID && !containsFunc) { return false }
         return anyTypeMatches(this, visited ?? HashSet<Int64>(), { child: Ty => child.IsPlaceholder() },
             skipCanonical: true)
     }
 
     @OverflowWrapping
-    public func PlaceholderGenerationFingerprint(): UInt64 {
+    public func PlaceholderGenerationSnapshot(): (UInt64, ArrayList<(Int64, UInt64)>) {
         let hash: Array<Int64> = [0]
+        let snapshot = ArrayList<(Int64, UInt64)>(0)
         anyTypeMatches(this, HashSet<Int64>(), { child: Ty =>
             if ((let Some(gen) <- (child as GenericsTy)) && gen.isPlaceholder) {
+                snapshot.add((gen.objectId, gen.placeholderGeneration))
                 hash[0] = hashCombine(hashCombine(hash[0], gen.objectId), Int64(gen.placeholderGeneration))
             }
             false
-        })
-        return UInt64(hash[0])
+        }, skipCanonical: true)
+        return (UInt64(hash[0]), snapshot)
     }
 
     public func HasAliasTy(): Bool {

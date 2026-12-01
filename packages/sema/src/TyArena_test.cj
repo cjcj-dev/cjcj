@@ -308,6 +308,61 @@ class TyArenaTest {
     }
 
     @TestCase
+    func canonicalTupleWithMutableFunctionMissesAfterPlaceholderReuse(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([parent.GetGenericsTy(GenericParamDecl())], integer)
+        let inner = worker.GetTupleTy([fn])
+        @Expect(inner.tyId != TyId.INVALID)
+
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        fn.retTy = v
+        let old = worker.GetTupleTy([inner])
+        let pOld = parent.GetTupleTy([inner])
+        @Expect(inner.HasPlaceholder() && old.tyId == TyId.INVALID && pOld.tyId == TyId.INVALID)
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        @Expect(refEq(worker.AllocTyVar(needSolving: true), v))
+        @Expect(!refEq(worker.GetTupleTy([inner]), old))
+        @Expect(!refEq(parent.GetTupleTy([inner]), pOld))
+        nextScope.Close()
+    }
+
+    @TestCase
+    @OverflowWrapping
+    func ephemeralProxyRejectsPlaceholderFingerprintCollision(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let outer = TyVarScope(worker)
+        let original = worker.AllocTyVar()
+        let replacement = worker.AllocTyVar()
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([integer], v)
+        fn.paramTys[0] = original
+        let fingerprint = fn.PlaceholderGenerationSnapshot()[0]
+        let p1 = parent.GetTupleTy([fn])
+        @Expect(refEq(parent.GetTupleTy([fn]), p1))
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        @Expect(refEq(worker.AllocTyVar(), v))
+        // In the two-pair fingerprint, v's generation has weight factor squared.
+        let factor = 1315423911u64
+        replacement.placeholderGeneration = original.placeholderGeneration - factor * factor +
+            (UInt64(original.objectId) - UInt64(replacement.objectId)) * factor
+        fn.paramTys[0] = replacement
+        @Expect(fn.PlaceholderGenerationSnapshot()[0], fingerprint)
+        @Expect(!refEq(parent.GetTupleTy([fn]), p1))
+        nextScope.Close()
+        outer.Close()
+    }
+
+    @TestCase
     func parentTupleMissesAfterWorkerReusesPlaceholder(): Unit {
         let parent = TypeManager()
         let worker = parent.ForkForBodyLight(1)
