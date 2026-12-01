@@ -12,9 +12,12 @@ public class TypeCheckCacheRetirementTest {
         let context = ASTContext(Package())
         let old = context.typeCheckCache
         let key = Node()
+        context.AssignNodeId(key)
         old[key] = TypeCheckCache()
         for (_ in 0..256) {
-            old[Node()] = TypeCheckCache()
+            let node = Node()
+            context.AssignNodeId(node)
+            old[node] = TypeCheckCache()
         }
         @Assert(old.capacity >= 257)
         @Assert(old.contains(key))
@@ -55,16 +58,19 @@ public class ASTContextNodeFactsTest {
         let facts = context.funcArgReachable
         @Expect(context.GetNodeId(first).raw, NodeId.INVALID.raw)
         @Expect(facts.get(first).isNone(), true)
+        context.AssignNodeId(first)
         facts[first] = false
         @Expect(context.GetNodeId(first).raw, 0u32)
         @Expect(facts.get(first).getOrThrow(), false)
         @Expect(facts.contains(first), true)
 
         for (_ in 1..63) {
-            context.targetTypeMap[Node()] = Ty.GetInitialTy()
+            context.AssignNodeId(Node())
         }
         let lastInWord = Node()
         let nextWord = Node()
+        context.AssignNodeId(lastInWord)
+        context.AssignNodeId(nextWord)
         facts[lastInWord] = false
         facts[nextWord] = true
         @Expect(context.GetNodeId(lastInWord).raw, 63u32)
@@ -83,13 +89,14 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
-    public func descendingWritesGrowPageDirectoryGeometrically(): Unit {
+    public func descendingWritesStayWithinDenseCapacity(): Unit {
         let context = ASTContext(Package())
         let keys = Array<Node>(12, { _ =>
             let first = Node()
+            context.AssignNodeId(first)
             context.funcArgReachable[first] = true
             for (_ in 1..64) {
-                context.funcArgReachable[Node()] = true
+                context.AssignNodeId(Node())
             }
             first
         })
@@ -111,6 +118,8 @@ public class ASTContextNodeFactsTest {
         let foreignNode = VarDecl()
         let localCache = TypeCheckCache()
         let foreignCache = TypeCheckCache()
+        left.AssignNodeId(local)
+        right.AssignNodeId(foreignNode)
         left.typeCheckCache[local] = localCache
         right.typeCheckCache[foreignNode] = foreignCache
         @Assert(left.GetDeclId(local).raw, 0u32)
@@ -145,6 +154,78 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
+    public func packageAssignmentSurvivesForeignFactWrites(): Unit {
+        let pkg = Package("source")
+        let file = File()
+        let node = VarDecl()
+        file.decls.add(node)
+        pkg.files.add(file)
+        let source = ASTContext(pkg)
+        let other = ASTContext(Package("other"))
+        let sourceCache = TypeCheckCache()
+        let otherCache = TypeCheckCache()
+        other.typeCheckCache[node] = otherCache
+        source.typeCheckCache[node] = sourceCache
+        source.funcArgReachable[node] = false
+        let snapshot = source.ForkForBody()
+        source.AssignPackageNodeIds(pkg)
+
+        let id = source.GetNodeId(node).raw
+        @Assert(id != NodeId.INVALID.raw)
+        @Expect(source.typeCheckCache.capacity > Int64(id), true)
+        @Expect(other.typeCheckCache.capacity, 0)
+        @Expect(refEq(source.typeCheckCache[node], sourceCache), true)
+        @Expect(refEq(other.typeCheckCache[node], otherCache), true)
+        source.funcArgReachable[node] = true
+        @Expect(snapshot.funcArgReachable[node], false)
+        @Expect(source.funcArgReachable[node], true)
+        other.typeCheckCache[node] = TypeCheckCache()
+        @Expect(source.GetNodeId(node).raw, id)
+        @Expect(other.GetNodeId(node).raw, NodeId.INVALID.raw)
+        other.RemoveTypeCheckCache(node)
+        @Expect(other.typeCheckCache.contains(node), false)
+        @Expect(refEq(source.typeCheckCache[node], sourceCache), true)
+    }
+
+    @TestCase
+    public func bodyOverlaysKeepFarApartEditsSparse(): Unit {
+        let parent = ASTContext(Package())
+        let first = Node()
+        let last = Node()
+        parent.AssignNodeId(first)
+        for (_ in 1..50000) { parent.AssignNodeId(Node()) }
+        parent.AssignNodeId(last)
+        @Assert(parent.GetNodeId(first).raw, 0u32)
+        @Assert(parent.GetNodeId(last).raw, 50000u32)
+
+        let ty = Ty.GetInitialTy()
+        let overlays = ArrayList<ASTContext>()
+        for (_ in 0..500) {
+            let body = parent.ForkForBodyOverlay()
+            for (node in [first, last]) {
+                body.targetTypeMap[node] = ty
+                body.lastTargetTypeMap[node] = ty
+                body.typeCheckCache[node] = TypeCheckCache()
+                body.funcArgReachable[node] = node == last
+            }
+            overlays.add(body)
+        }
+        for (body in overlays) {
+            @Expect(body.targetTypeMap.capacity, 0)
+            @Expect(body.lastTargetTypeMap.capacity, 0)
+            @Expect(body.typeCheckCache.capacity, 0)
+            @Expect(body.funcArgReachable.capacity, 0)
+            @Expect(body.funcArgReachable[first], false)
+            @Expect(body.funcArgReachable[last], true)
+            body.TakeBodyEdits()(parent)
+        }
+        @Expect(parent.funcArgReachable[first], false)
+        @Expect(parent.funcArgReachable[last], true)
+        @Expect(parent.lastTargetTypeMap.contains(last), true)
+        @Expect(parent.typeCheckCache.contains(last), true)
+    }
+
+    @TestCase
     public func bodyWorkersWritePrivateWordsAndReplayInOrder(): Unit {
         let parent = ASTContext(Package())
         let left = parent.ForkForBodyOverlay()
@@ -152,6 +233,10 @@ public class ASTContextNodeFactsTest {
         let leftNode = Node()
         let rightNode = Node()
         let shared = Node()
+        let synthesized = Node()
+        parent.AssignNodeId(leftNode)
+        parent.AssignNodeId(rightNode)
+        parent.AssignNodeId(shared)
         let ty = Ty.GetInitialTy()
         let start = Barrier(2)
 
@@ -162,6 +247,7 @@ public class ASTContextNodeFactsTest {
             left.typeCheckCache[leftNode] = TypeCheckCache()
             left.lastTargetTypeMap[leftNode] = ty
             left.targetTypeMap[leftNode] = ty
+            left.funcArgReachable[synthesized] = true
         }
         let rightTask = spawn {
             start.wait()
@@ -181,6 +267,7 @@ public class ASTContextNodeFactsTest {
         @Expect(right.funcArgReachable.contains(leftNode), false)
         @Expect(parent.funcArgReachable.contains(shared), false)
         @Expect(parent.typeCheckCache.contains(leftNode), false)
+        @Expect(parent.GetNodeId(synthesized).raw, NodeId.INVALID.raw)
 
         let publishLeft = left.TakeBodyEdits()
         let publishRight = right.TakeBodyEdits()
@@ -199,12 +286,18 @@ public class ASTContextNodeFactsTest {
         @Expect(parent.typeCheckCache.contains(rightNode), true)
         @Expect(parent.lastTargetTypeMap.contains(leftNode), true)
         @Expect(parent.targetTypeMap.contains(leftNode), false)
+        @Expect(parent.funcArgReachable[synthesized], true)
     }
 
     @TestCase
     public func fullForkCopiesFactsAndSubtypeLists(): Unit {
-        let parent = ASTContext(Package())
+        let pkg = Package()
+        let file = File()
         let decl = VarDecl()
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let parent = ASTContext(pkg)
+        parent.AssignPackageNodeIds(pkg)
         parent.resolvedImportPackageNameMap[decl] = ("example", false)
         let subtypes = ArrayList<Decl>()
         subtypes.add(VarDecl())

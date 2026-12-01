@@ -121,8 +121,8 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Unit {
 
 // Freeze every source function's parameter declaration before workers start.
 // Candidate filtering can then read signatures without mutating a callee AST.
-private func FreezePackageFuncParams(pkg: Package): Unit {
-    let _ = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+private func FreezePackageFuncParams(ctx: ASTContext, pkg: Package): Unit {
+    ctx.AssignPackageNodeIds(pkg, visit: { node: Node =>
         if (let Some(fd) <- (node as FuncDecl)) {
             if (!fd.TestAttr(Attribute.IMPORTED)) {
                 if (let Some(body) <- fd.funcBody) {
@@ -134,8 +134,7 @@ private func FreezePackageFuncParams(pkg: Package): Unit {
                 }
             }
         }
-        VisitAction.WALK_CHILDREN
-    }).Walk()
+    })
 }
 
 extend TypeChecker {
@@ -157,7 +156,7 @@ extend TypeChecker {
         SetBodyTrashBuffer(Some(plan.trashBin))
         try {
             planner.PreparePackageEnumLookups(ctx, pkg)
-            FreezePackageFuncParams(pkg)
+            FreezePackageFuncParams(ctx, pkg)
             for (decl in decls) {
                 if (!planner.ScheduleBody(ctx, decl)) { planner.TypeCheckTopLevelDecl(ctx, decl) }
             }
@@ -167,8 +166,7 @@ extend TypeChecker {
         }
         FindBodyOwners(ctx, plan.work)
         RunPackageBodyWorkers(ctx, plan, jobs)
-        for (action in plan.replay) { action() }
-        if (trace) {
+        let (checked, deferred, threadCount) = if (trace) {
             let threads = HashSet<Int64>()
             var checked = 0
             var deferred = 0
@@ -180,8 +178,10 @@ extend TypeChecker {
                     deferred++
                 }
             }
-            TracePackageBodies(pkg, checked, deferred, threads.size)
-        }
+            (checked, deferred, threads.size)
+        } else { (0, 0, 0) }
+        for (action in plan.replay) { action() }
+        if (trace) { TracePackageBodies(pkg, checked, deferred, threadCount) }
     }
 
     private func TracePackageBodies(pkg: Package, checked: Int64, deferred: Int64, threads: Int64): Unit {
@@ -209,6 +209,7 @@ extend TypeChecker {
             if (let Some(delta) <- item.delta) {
                 item.decl.EnableAttr(Attribute.IS_CHECK_VISITED)
                 delta.contextEdits(ctx)
+                item.delta = None
                 for ((file, node) in delta.trashBin) { AddToFileTrash(file, node) }
                 delta.typeUsage(impl.typeManager)
                 for (diag in delta.diags) { plan.diagnostics.HandleDiagnostic(diag) }

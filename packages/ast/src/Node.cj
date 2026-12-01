@@ -98,14 +98,15 @@ public open class Node <: Hashable & Equatable<Node> {
     public var scopeLevel: UInt32 = 0u32
     public var visitedByWalkerID: UInt32 = 0u32
     public var mangleAdapterId: Int64 = -1
-    public var isInMacroCall: Bool = false
     public let objectId: Int64
-    private var astIdentity: UInt64 = 0
+    // The package coordinator assigns this before publishing syntax to workers.
+    var astIdentity: UInt64 = 0
     public let astKind: ASTKind
     public let astKindIndex: UInt8
-    private var attributes: ASTAttributeBits = ASTAttributeBits()
+    public var isInMacroCall: Bool = false
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
     public var resolvedMode: ASTMode = ASTMode.NOT
+    private var attributes: ASTAttributeBits = ASTAttributeBits()
     private var ty: Option<Ty> = Ty.GetInitialTy()
 
     public init() {
@@ -118,21 +119,6 @@ public open class Node <: Hashable & Equatable<Node> {
         objectId = AstObjectIdAllocator.Next()
         astKind = kind
         astKindIndex = UInt8(ASTKindIndex(kind))
-    }
-
-    func GetASTIdentity(): UInt64 {
-        synchronized (ASTNodeIdentityLocks.ForNode(objectId)) {
-            return astIdentity
-        }
-    }
-
-    func RegisterASTIdentity(owner: ASTNodeIdOwner): UInt64 {
-        synchronized (ASTNodeIdentityLocks.ForNode(objectId)) {
-            if (astIdentity == 0) {
-                astIdentity = owner.Register()
-            }
-            return astIdentity
-        }
     }
 
     // Attachment uses the mutable property. Readers and cloners inspect the
