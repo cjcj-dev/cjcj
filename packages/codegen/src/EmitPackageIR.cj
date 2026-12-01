@@ -6,6 +6,7 @@ import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::chir.Attribute
+import cjcj::chir.ChirArenaPackage
 import cjcj::chir.CustomDefKind
 import cjcj::chir.EnumType
 import cjcj::chir.ExprKind
@@ -107,7 +108,7 @@ private func GenSubCHIRPackage(cgMod: CGModule): Unit {
         EmitFunctionIR(cgMod, chirFunc, freeBody: !cgMod.GetCGContext().GetCGPkgContext().IsSharedForImport(chirFunc))
     }
     for (chirFunc in subCHIRPackage.chirImportedInlineFuncs) {
-        let raw = EmitFunctionIR(cgMod, chirFunc, freeBody: false).getOrThrow().GetRawFunction()
+        let raw = EmitFunctionIR(cgMod, chirFunc, freeBody: false, arenaOwner: false).getOrThrow().GetRawFunction()
         AddLinkageTypeMetadata(raw, LLVMLinkage.AvailableExternally, true)
         unsafe { LLVMSetLinkage(raw, LLVMLinkageValue(LLVMLinkage.AvailableExternally)) }
     }
@@ -223,10 +224,15 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
             }
         } finally {
             // Every owner and importer has stopped reading CHIR, including on worker failure.
-            for (fn in cgPkgContext.GetSharedForImportFuncs()) {
-                if (let Some(body) <- fn.GetBody()) { cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body) }
+            if (cgPkgContext.arenaSymbols.isSome()) {
+                for (cgModule in cgModules) { cgModule.ReleaseBorrowedArenaBodies() }
+            } else {
+                for (fn in cgPkgContext.GetSharedForImportFuncs()) {
+                    if (let Some(body) <- fn.GetBody()) { cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body) }
+                }
             }
         }
+        cgPkgContext.CheckArenaEmissions()
         // This is the sole cross-module IR-reading phase. Do not enqueue any
         // finalizer until it returns; per-module contexts alone do not protect
         // foreign-module Value pointers obtained while building the reset graph.
@@ -295,19 +301,35 @@ private func ConsumeModuleGenerationResults(results: ArrayList<TaskResult<Unit>>
 public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
     noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
-    localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): ArrayList<LLVMModuleHandle> {
+    localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
+    arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<LLVMModuleHandle> {
     let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, noHeapAllocChecker,
-        noWriteBarrierRecChecker, cachedMangleMap, localLoweringChecker: localLoweringChecker)
+        noWriteBarrierRecChecker, cachedMangleMap, localLoweringChecker: localLoweringChecker,
+        arenaPackage: arenaPackage)
     var failed = false
     try {
     let splitter = CHIRSplitter(cgPkgContext)
     let subPackages = splitter.SplitCHIRPackage()
     for (subPackage in subPackages) {
         let cgModule = CGModule(subPackage, cgPkgContext)
+        if (let Some(pkg) <- arenaPackage) {
+            for (fn in subPackage.chirImportedInlineFuncs) {
+                let owner = pkg.FindFunctionId(fn).getOrThrow()
+                cgModule.BorrowArenaBody(owner, pkg.GetBody(owner).getOrThrow())
+            }
+        }
         cgPkgContext.AddCGModule(cgModule)
     }
     if (!InitIncrementalGen(cgPkgContext)) {
         return cgPkgContext.ReleaseLLVMModules()
+    }
+    if (arenaPackage.isSome()) {
+        cgPkgContext.SetArenaOwners(subPackages)
+        // The package still owns declaration shells for linkage. Drop the
+        // legacy instructions and their external use edges before lowering.
+        for (fn in cgPkgContext.GetCHIRPackage().GetGlobalFuncsWithBody()) {
+            cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
+        }
     }
     noHeapAllocChecker.BeginDeferredReports()
     noWriteBarrierRecChecker.BeginDeferredReports()

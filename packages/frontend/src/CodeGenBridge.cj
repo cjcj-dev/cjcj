@@ -1,6 +1,7 @@
 package cjcj::frontend
 
 import std.collection.*
+import std.env.getVariable
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.Apply as ChirApply
 import cjcj::chir.TryApply as ChirTryApply
@@ -15,6 +16,7 @@ import cjcj::chir.CHIRPrinter as ChirCHIRPrinter
 import cjcj::chir.CHIRSerializer
 import cjcj::chir.CHIRType
 import cjcj::chir.CHIRTypeCache
+import cjcj::chir.ChirArenaPackage
 import cjcj::chir.CallGraphAnalysis
 import cjcj::chir.BCHIR
 import cjcj::chir.SetMemRegion
@@ -1159,9 +1161,12 @@ public func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
     // emission point, so it sees exactly the IR that SetMemRegion and ModalWrite selection produced.
     let localLoweringChecker = LocalLoweringTargetChecker(instance.invocation.globalOptions.SupportsLocalModeLowering())
     let generated = GenWithLocalLoweringDiagnostics(instance.diag, localLoweringChecker, { =>
+        let arenaPackage: Option<ChirArenaPackage> = if (getVariable("CJCJ_CHIR_ARENA_CODEGEN") == Some("1")) {
+            Some(ChirArenaPackage.BuildFromLegacyPackage(realPackage))
+        } else { None }
         CodegenGenPackageModules(codegenData, codegenOptions, enableIncrement,
             noHeapAllocChecker, noWriteBarrierRecChecker, cachedMangleMap: cachedMangleMap,
-            localLoweringChecker: localLoweringChecker)
+            localLoweringChecker: localLoweringChecker, arenaPackage: arenaPackage)
     })
     let packageModules = match (generated) {
         case Some(modules) => modules

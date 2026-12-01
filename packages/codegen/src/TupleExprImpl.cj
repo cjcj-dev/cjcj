@@ -379,7 +379,7 @@ private func FindForwardableSRetDestination(irBuilder: IRBuilder2, chirExpr: Exp
     }
     let result = chirExpr.GetResult() ?? return None
     let parentFunc = chirExpr.GetTopLevelFunc() ?? return None
-    let retValue = parentFunc.GetReturnValue() ?? return None
+    let retValue = cgMod.GetCodeGenReturnValue(parentFunc) ?? return None
     let retSlotTy = retValue.GetType() ?? return None
     if (!retSlotTy.StripAllRefs().IsEqual(enumTy)) {
         return None

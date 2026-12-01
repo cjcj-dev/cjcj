@@ -3,6 +3,8 @@ package cjcj::codegen
 import std.collection.*
 import cjcj::chir.ExprMajorKind
 import cjcj::chir.Expression
+import cjcj::chir.Function
+import cjcj::chir.LocalVar
 import cjcj::chir.Type
 import cjcj::chir.TypeKind
 
@@ -35,52 +37,70 @@ public func EmitExpressionIR(cgMod: CGModule, chirExprs: ArrayList<Expression>):
 }
 
 public func EmitExpressionIR(cgMod: CGModule, irBuilder: IRBuilder2, chirExprs: ArrayList<Expression>): Unit {
-    if (!chirExprs.isEmpty()) {
-        if (let Some(topLevelFunc) <- chirExprs[0].GetTopLevelFunc()) {
-            let cgFunc = cgMod.GetOrInsertCGFunction(topLevelFunc)
-            irBuilder.SetInsertCGFunction(cgFunc)
-            irBuilder.CreateGenericParaDeclare(cgFunc)
-        }
+    if (!chirExprs.isEmpty() && let Some(fn) <- chirExprs[0].GetTopLevelFunc()) {
+        PrepareExpressionBlock(cgMod, irBuilder, fn)
     }
     for (chirExpr in chirExprs) {
-        let chirExprWrapper = CHIRExprWrapper(chirExpr)
-        if (chirExpr.GetParentBlock().isSome()) {
-            irBuilder.EmitLocation(chirExprWrapper)
-        }
-        irBuilder.SetCHIRExpr(chirExprWrapper)
-        if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
-            irBuilder.CreateLoadInstForParameter(chirExpr)
-        }
-        if (chirExpr.GetExprMajorKind() == ExprMajorKind.UNARY_EXPR ||
-            chirExpr.GetExprMajorKind() == ExprMajorKind.BINARY_EXPR) {
-            irBuilder.EmitLocation(chirExprWrapper)
-        }
-        let rawRet = DispatchExpression(irBuilder, chirExpr)
-        if (!rawRet.isNull()) {
-            MapExpressionResult(cgMod, irBuilder, chirExpr, rawRet)
+        let rawRet = EmitOneExpression(cgMod, irBuilder, chirExpr)
+        if (!rawRet.isNull() && let Some(result) <- chirExpr.GetResult()) {
+            cgMod.SetOrUpdateMappedCGValue(result, GetExpressionResult(cgMod, irBuilder, chirExpr, result, rawRet))
         }
     }
 }
 
-private func MapExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
-    rawRet: LLVMValueRef): Unit {
-    if (let Some(resultValue) <- chirExpr.GetResult()) {
-        var resultType = if (let Some(valueType) <- resultValue.GetType()) {
-            cgMod.GetCGTypeForExpressionResult(valueType, chirExpr)
-        } else {
-            CGType(cgMod, cgMod.GetCGContext(), Type(TypeKind.TYPE_INVALID))
-        }
-        if (let Some(valueType) <- resultValue.GetType()) {
-            if (ShouldUsePointerResultCGType(valueType, resultType, rawRet)) {
-                let rawRetTy = unsafe { LLVMTypeOf(rawRet) }
-                let addrspace = unsafe { LLVMGetPointerAddressSpace(rawRetTy) }
-                let refTy = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(valueType)
-                resultType = CGType.GetOrCreate(cgMod, refTy, extraInfo: TypeExtraInfo(addrspace))
-            }
-        }
-        let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.nodeId)
-        cgMod.SetOrUpdateMappedCGValue(resultValue, CGValueFromProducer(rawRet, resultType, isSRetArg: sretResult))
+func PrepareExpressionBlock(cgMod: CGModule, irBuilder: IRBuilder2, fn: Function): Unit {
+    let cgFunc = cgMod.GetOrInsertCGFunction(fn)
+    irBuilder.SetInsertCGFunction(cgFunc)
+    irBuilder.CreateGenericParaDeclare(cgFunc)
+}
+
+func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
+    frozenBlock!: Option<(LLVMBasicBlockRef, Function)> = None): LLVMValueRef {
+    let chirExprWrapper = CHIRExprWrapper(chirExpr)
+    if (chirExpr.GetParentBlock().isSome()) {
+        EmitExpressionLocation(cgMod, irBuilder, chirExprWrapper, frozenBlock)
     }
+    irBuilder.SetCHIRExpr(chirExprWrapper)
+    if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
+        irBuilder.CreateLoadInstForParameter(chirExpr)
+    }
+    if (chirExpr.GetExprMajorKind() == ExprMajorKind.UNARY_EXPR ||
+        chirExpr.GetExprMajorKind() == ExprMajorKind.BINARY_EXPR) {
+        EmitExpressionLocation(cgMod, irBuilder, chirExprWrapper, frozenBlock)
+    }
+    return DispatchExpression(irBuilder, chirExpr)
+}
+
+private func EmitExpressionLocation(cgMod: CGModule, irBuilder: IRBuilder2, expr: CHIRExprWrapper,
+    frozenBlock: Option<(LLVMBasicBlockRef, Function)>): Unit {
+    if (let Some((block, fn)) <- frozenBlock) {
+        if (cgMod.GetCGContext().IsLineInfoEnabled() && let Some(di) <- cgMod.GetDIBuilder()) {
+            let node = expr.GetExpression()
+            let loc = di.CreateDILoc(block, node.GetDebugLocation(), node.GetExprKind(), Some(fn))
+            unsafe { LLVMSetCurrentDebugLocation2(irBuilder.GetBuilder().raw, loc) }
+        }
+    } else {
+        irBuilder.EmitLocation(expr)
+    }
+}
+
+func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
+    resultValue: LocalVar, rawRet: LLVMValueRef): CGValue {
+    var resultType = if (let Some(valueType) <- resultValue.GetType()) {
+        cgMod.GetCGTypeForExpressionResult(valueType, chirExpr)
+    } else {
+        CGType(cgMod, cgMod.GetCGContext(), Type(TypeKind.TYPE_INVALID))
+    }
+    if (let Some(valueType) <- resultValue.GetType()) {
+        if (ShouldUsePointerResultCGType(valueType, resultType, rawRet)) {
+            let rawRetTy = unsafe { LLVMTypeOf(rawRet) }
+            let addrspace = unsafe { LLVMGetPointerAddressSpace(rawRetTy) }
+            let refTy = cgMod.GetCGContext().GetCHIRBuilder().context.GetRefTy(valueType)
+            resultType = CGType.GetOrCreate(cgMod, refTy, extraInfo: TypeExtraInfo(addrspace))
+        }
+    }
+    let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.nodeId)
+    return CGValueFromProducer(rawRet, resultType, isSRetArg: sretResult)
 }
 
 private func ShouldUsePointerResultCGType(valueType: Type, resultType: CGType, rawRet: LLVMValueRef): Bool {
@@ -107,7 +127,7 @@ private func IsSRetResult(irBuilder: IRBuilder2, chirExpr: Expression, resultId:
             return false
         }
         if (let Some(topLevelFunc) <- chirExpr.GetTopLevelFunc()) {
-            if (let Some(returnValue) <- topLevelFunc.GetReturnValue()) {
+            if (let Some(returnValue) <- irBuilder.GetCGModule().GetCodeGenReturnValue(topLevelFunc)) {
                 return returnValue.nodeId == resultId
             }
         }

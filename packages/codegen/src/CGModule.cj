@@ -13,7 +13,12 @@ import cjcj::chir.ExprKind
 import cjcj::chir.Expression
 import cjcj::chir.FuncType
 import cjcj::chir.Function
+import cjcj::chir.FuncId
 import cjcj::chir.GenericType
+import cjcj::chir.BlockGroup
+import cjcj::chir.ChirFuncArena
+import cjcj::chir.LocalVar
+import cjcj::chir.Parameter
 import cjcj::chir.GlobalVar
 import cjcj::chir.Type
 import cjcj::chir.Value
@@ -282,6 +287,8 @@ public class CGModule {
     private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
     private let functions: HashMap<UIntNative, CGFunction> = HashMap<UIntNative, CGFunction>()
     private let globalVariables: HashMap<String, CGValue> = HashMap<String, CGValue>()
+    private var arenaBody: Option<ArenaCodeGenBody> = None
+    private let importedArenaBodies = HashMap<FuncId, ChirFuncArena>()
     private let localValueMapping: HashMap<Value, CGValue> = HashMap<Value, CGValue>()
     // Mirrors CodeGen/CGModule.h:309-310.
     private let valuesToLoad: HashMap<Value, (LLVMTypeRef, LLVMValueRef)> =
@@ -625,6 +632,7 @@ public class CGModule {
         valuesToLoad.clear()
         boxedValuesToLoad.clear()
         basicBlocks.clear()
+        ReleaseBorrowedArenaBodies()
         linkNameUsedInMeta.clear()
         linkNameUsedInMetaHasNul = false
         externalExtensionDefs.clear()
@@ -1051,31 +1059,102 @@ public class CGModule {
         return cgValue
     }
 
+    func BorrowArenaBody(owner: FuncId, body: ChirFuncArena): Unit {
+        importedArenaBodies[owner] = body
+    }
+
+    func GetFrozenBody(fn: Function): Option<ChirFuncArena> {
+        let symbols = cgCtx.GetCGPkgContext().arenaSymbols ?? return None
+        let id = symbols.pkg.FindFunctionId(fn) ?? return None
+        if (let Some(body) <- importedArenaBodies.get(id)) { return body }
+        return symbols.pkg.GetBody(id)
+    }
+
+    func ReleaseBorrowedArenaBodies(): Unit { importedArenaBodies.clear() }
+
+    func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaCodeGenBody) -> T): T {
+        let previous = arenaBody
+        if (let Some(active) <- previous && active.function.nodeId == fn.nodeId) { return emit(active) }
+        let body = ArenaCodeGenBody(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols.getOrThrow())
+        arenaBody = Some(body)
+        try {
+            return emit(body)
+        } finally {
+            arenaBody = previous
+        }
+    }
+
+    private func ActiveArenaBody(fn: Function): Option<ArenaCodeGenBody> {
+        if (let Some(body) <- arenaBody && body.function.nodeId == fn.nodeId) { return body }
+        return None
+    }
+
+    func GetCodeGenBody(fn: Function): Option<BlockGroup> {
+        if (let Some(body) <- ActiveArenaBody(fn)) { return body.GroupAt(body.reader.RootGroup()) }
+        return fn.GetBody()
+    }
+
+    func GetCodeGenReturnValue(fn: Function): Option<LocalVar> {
+        if (let Some(body) <- ActiveArenaBody(fn)) { return body.ReturnValue() }
+        return fn.GetReturnValue()
+    }
+
+    func GetCodeGenParameter(fn: Function, index: Int64): Parameter {
+        if (let Some(body) <- ActiveArenaBody(fn)) { return body.ParameterAt(index) }
+        return fn.GetParam(index)
+    }
+
+    private func GetCodeGenParamCount(fn: Function): Int64 {
+        if (let Some(body) <- ActiveArenaBody(fn)) { return Int64(body.Root().paramLen) }
+        return fn.GetNumOfParams()
+    }
+
     public func GetMappedValue(chirValue: Value): Option<CGValue> {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            return body.mappedValues[index]
+        }
         return localValueMapping.get(chirValue)
     }
 
     // Mirrors CodeGen/CGModule.h:185-188 CGModule::SetValuesToLoad.
     public func SetValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            body.valuesToLoad[index] = Some((ty, value))
+            return
+        }
         valuesToLoad[chirValue] = (ty, value)
     }
 
     // Mirrors CodeGen/CGModule.h:190-194 CGModule::GetValuesToLoad.
     public func GetValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            return body.valuesToLoad[index]
+        }
         return valuesToLoad.get(chirValue)
     }
 
     // Mirrors CodeGen/CGModule.h:196-199 CGModule::SetBoxedValuesToLoad.
     public func SetBoxedValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            body.boxedValuesToLoad[index] = Some((ty, value))
+            return
+        }
         boxedValuesToLoad[chirValue] = (ty, value)
     }
 
     // Mirrors CodeGen/CGModule.h:201-205 CGModule::GetBoxedValuesToLoad.
     public func GetBoxedValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            return body.boxedValuesToLoad[index]
+        }
         return boxedValuesToLoad.get(chirValue)
     }
 
     public func SetOrUpdateMappedCGValue(chirValue: Value, value: CGValue): Unit {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
+            body.mappedValues[index] = Some(value)
+            return
+        }
         localValueMapping[chirValue] = value
     }
 
@@ -1104,10 +1183,17 @@ public class CGModule {
     }
 
     public func SetOrUpdateMappedBB(chirBlock: Block, llvmBlock: LLVMBasicBlockRef): Unit {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.BlockIndex(chirBlock)) {
+            body.mappedBlocks[index] = if (llvmBlock.isNull()) { None } else { Some(llvmBlock) }
+            return
+        }
         basicBlocks[chirBlock.nodeId] = llvmBlock
     }
 
     public func GetMappedBB(chirBlock: Block): Option<LLVMBasicBlockRef> {
+        if (let Some(body) <- arenaBody && let Some(index) <- body.BlockIndex(chirBlock)) {
+            return body.mappedBlocks[index]
+        }
         if (basicBlocks.contains(chirBlock.nodeId)) {
             let mappedBlock = basicBlocks[chirBlock.nodeId]
             if (!mappedBlock.isNull()) {
@@ -1138,8 +1224,8 @@ public class CGModule {
             }
         }
         var idx: Int64 = 0
-        while (idx < chirFunc.GetNumOfParams()) {
-            let param = chirFunc.GetParam(idx)
+        while (idx < GetCodeGenParamCount(chirFunc)) {
+            let param = GetCodeGenParameter(chirFunc, idx)
             let rawArg = cgFunc.GetArgByIndexFromCHIR(idx)
             var mappedArg = rawArg
             if (idx == 0) {
@@ -1147,7 +1233,7 @@ public class CGModule {
                     let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
                         THIS_PARAM_HAS_TI_ATTR)
                     if (fnType.ReceiverNeedsValueCopy() || (withTIBody && fnType.HasHeaderedValueReceiver())) {
-                        let entry = chirFunc.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
+                        let entry = GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()
                         try (builder = IRBuilder2(this)) {
                             builder.SetInsertCGFunction(cgFunc)
                             let block = CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), entry)
@@ -1186,7 +1272,7 @@ public class CGModule {
     }
 
     private func MapCFuncParameters(chirFunc: Function, cgFunc: CGFunction, chirFuncTy: FuncType): Unit {
-        if (chirFunc.GetNumOfParams() == 0) {
+        if (GetCodeGenParamCount(chirFunc) == 0) {
             return
         }
         var builder: Option<IRBuilder2> = None
@@ -1195,8 +1281,8 @@ public class CGModule {
             llvmArgIdx++
         }
         var chirArgIdx: Int64 = 0
-        while (chirArgIdx < chirFunc.GetNumOfParams()) {
-            let chirFuncArg = chirFunc.GetParam(chirArgIdx)
+        while (chirArgIdx < GetCodeGenParamCount(chirFunc)) {
+            let chirFuncArg = GetCodeGenParameter(chirFunc, chirArgIdx)
             let chirFuncArgTy = chirFuncArg.GetType().getOrThrow()
             var llvmValue = LLVMNullValue()
             if (IsZeroSizedTypeInC(this, chirFuncArgTy)) {
@@ -1229,7 +1315,7 @@ public class CGModule {
         }
         let created = IRBuilder2(this)
         created.SetInsertCGFunction(cgFunc)
-        let chirEntryBB = chirFunc.GetEntryBlock().getOrThrow()
+        let chirEntryBB = GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()
         let entryBB = created.CreateBasicBlockAtEnd(cgFunc.GetRawFunction(),
             "entry:" + chirEntryBB.GetIdentifierWithoutPrefix())
         created.SetInsertPoint(entryBB)

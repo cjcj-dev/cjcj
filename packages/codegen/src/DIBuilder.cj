@@ -522,20 +522,26 @@ public class DIBuilder {
         CJC_ASSERT(enabled || enableLineInfo)
         let currentBB = chirNode.GetExpression().GetParentBlock() ?? return LLVMNullMetadata()
         let rawBB = cgMod.GetMappedBB(currentBB) ?? return LLVMNullMetadata()
+        let expr = chirNode.GetExpression()
+        return CreateDILoc(rawBB, expr.GetDebugLocation(), expr.GetExprKind(), chirNode.GetTopLevelFunc(),
+            removable: removable)
+    }
+
+    func CreateDILoc(rawBB: LLVMBasicBlockRef, position: DebugLocation, kind: ExprKind,
+        parent: Option<Function>, removable!: Bool = false): LLVMMetadataRef {
         let function = unsafe { LLVMGetBasicBlockParent(rawBB) }
         let subprogram = unsafe { LLVMGetSubprogram(function) }
         if (subprogram.isNull()) {
             return LLVMNullMetadata()
         }
-        let position = chirNode.GetExpression().GetDebugLocation()
         if (removable && position.IsInvalidPos()) {
             return LLVMNullMetadata()
         }
         needSubprogram = true
         let scope = GetOrCreateScope(position, subprogram)
-        if (let Some(parentFunc) <- chirNode.GetTopLevelFunc()) {
+        if (let Some(parentFunc) <- parent) {
             if (parentFunc.GetFuncKind() == FuncKind.DEFAULT_PARAMETER_FUNC) {
-                return HandleDefaultParamLocation(chirNode, scope)
+                return HandleDefaultParamLocation(position, kind, scope)
             }
         }
         let begin = position.GetBeginPos()
@@ -559,10 +565,9 @@ public class DIBuilder {
         }
     }
 
-    private func HandleDefaultParamLocation(chirNode: CHIRExprWrapper, scope: LLVMMetadataRef): LLVMMetadataRef {
-        let position = chirNode.GetExpression().GetDebugLocation()
-        let exprKind = chirNode.GetExpression().GetExprKind()
-        let isApply = exprKind == ExprKind.APPLY || exprKind == ExprKind.TRY_APPLY
+    private func HandleDefaultParamLocation(position: DebugLocation, kind: ExprKind,
+        scope: LLVMMetadataRef): LLVMMetadataRef {
+        let isApply = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY
         if (!position.GetBeginPos().IsZero() && isApply) {
             curLocation = Position(position.GetBeginPos().line, position.GetBeginPos().column)
         }
