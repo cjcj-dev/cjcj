@@ -116,6 +116,9 @@ public struct DefSlot {
     public var initializer: FuncId = ARENA_INVALID_ID
     public var members: ArenaSpan = ArenaSpan()
     public var staticMembers: ArenaSpan = ArenaSpan()
+    public var isInterface: Bool = false
+    public var superClass: ChirTypeId = ARENA_INVALID_ID
+    public var extendedType: ChirTypeId = ARENA_INVALID_ID
     public var parents: ArenaSpan = ArenaSpan()
     public var extendInterfaces: ArenaSpan = ArenaSpan()
     public var constructors: ArenaSpan = ArenaSpan()
@@ -565,6 +568,11 @@ public class ChirTypeArena <: ChirTypeReader {
         row.genericParams = ImportGenericParams(def.GetGenericTypeParamsRef())
         if (let Some(decl) <- def.GetGenericDecl()) { row.genericDecl = ImportDefinition(decl) }
         if (let Some(initFn) <- def.GetVarInitializationFunc()) { row.initializer = ImportFunctionDecl(initFn) }
+        if (let Some(cls) <- (def as ClassDef)) {
+            row.isInterface = cls.IsInterface()
+            if (let Some(parent) <- cls.GetSuperClassTy()) { row.superClass = ImportType(parent) }
+        }
+        if (def is ExtendDef) { row.extendedType = row.typeId }
         let parentTypes = def.GetSuperTypesInCurDef()
         row.parents = declIds.Append(Array<ChirTypeId>(parentTypes.size, { i => ImportType(parentTypes[i]) }))
         let interfaces = ArrayList<ChirTypeId>()
