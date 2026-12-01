@@ -232,6 +232,71 @@ private func EmitReceiverStores(useArena: Bool): String {
     return EmitFixture(b, pkg, [GenericReceiverStore(b, objectTy), ReferenceReceiverStore(b, objectTy)], useArena)
 }
 
+private func EmitDelegatedReceiverStores(useArena: Bool, tryApply: Bool): String {
+    let c = CHIRContext()
+    let b = CHIRBuilder(c)
+    let pkg = b.CreatePackage(fixtureName)
+    let object = b.CreateClassDef("std.core", "Object", "Object")
+    let objectTy = c.GetClassTy(object, ArrayList<Type>())
+    object.SetType(objectTy)
+    let reference = b.CreateClassDef("std.core", "Reference", "Reference")
+    reference.SetSuperClassTy(objectTy)
+    let referenceTy = c.GetClassTy(reference, ArrayList<Type>())
+    reference.SetType(referenceTy)
+    let refTy = c.GetRefTy(referenceTy)
+    reference.AddInstanceVar(MemberVarInfo("_value", refTy))
+
+    let callee = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([refTy]), refTy), "delegated_init",
+        srcCodeIdentifier: "init", packageName: fixtureName)
+    callee.EnableAttr(Attribute.IMPORTED)
+    callee.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+    callee.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+    callee.SetOuterDeclaredOrExtendedDef(reference)
+    reference.AddMethod(callee)
+    b.CreateParameter(refTy, FixtureLocation(2), callee)
+
+    let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([refTy, refTy]), refTy), "delegating_init",
+        srcCodeIdentifier: "init", packageName: fixtureName)
+    fn.SetDebugLocation(FixtureLocation(1))
+    fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+    fn.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+    fn.SetOuterDeclaredOrExtendedDef(reference)
+    reference.AddMethod(fn)
+    let receiver = b.CreateParameter(refTy, FixtureLocation(2), fn)
+    let other = b.CreateParameter(refTy, FixtureLocation(2), fn)
+    let body = FixtureBody(b, fn)
+    var block = body.GetEntryBlock().getOrThrow()
+    let slot = b.CreateAllocate(c.GetRefTy(refTy), refTy, block)
+    let ret = slot.GetResult().getOrThrow()
+    fn.SetReturnValue(ret)
+    block.AppendExpressions(ArrayList<Expression>([slot, b.CreateStore(receiver, ret, block)]))
+    let unwind: Option<Block> = if (tryApply) {
+        let handler = b.CreateBlock(body)
+        handler.SetExceptions(ArrayList<ClassType>())
+        handler.AppendTerminator(b.CreateExit(None, handler))
+        Some(handler)
+    } else { None }
+
+    for (target in [receiver, other]) {
+        let args = FuncCallContext(args: ArrayList<Value>([target]))
+        let delegated: Expression = if (let Some(handler) <- unwind) {
+            let normal = b.CreateBlock(body)
+            let call = b.CreateTryApply(refTy, callee, args, normal, handler, block)
+            block.AppendTerminator(call)
+            block = normal
+            call
+        } else {
+            let call = b.CreateApply(refTy, callee, args, block)
+            block.AppendNonTerminatorExpression(call)
+            call
+        }
+        block.AppendNonTerminatorExpression(b.CreateStoreElementRef(other, delegated.GetResult().getOrThrow(),
+            ArrayList<UInt64>([0]), block))
+    }
+    block.AppendTerminator(b.CreateExit(None, block))
+    return EmitFixture(b, pkg, [fn], useArena)
+}
+
 private func EmitOverrideUnbox(useArena: Bool): String {
     let b = CHIRBuilder(CHIRContext())
     let pkg = b.CreatePackage(fixtureName)
@@ -418,6 +483,25 @@ public class ArenaCodeGenTest {
         @Expect(strong, 2)
         @Expect(weak, 1)
         @Expect(EmitReceiverStores(true), legacy)
+    }
+
+    @TestCase
+    public func delegatedConstructorReceiverStoresUseStrongBarrier(): Unit {
+        for (tryApply in [false, true]) {
+            let legacy = EmitDelegatedReceiverStores(false, tryApply)
+            let arena = EmitDelegatedReceiverStores(true, tryApply)
+            for (ir in [legacy, arena]) {
+                let writes = ArrayList<String>()
+                for (line in ir.split("\n") where line.contains("@llvm.cj.gcwrite.ref(") &&
+                    !line.startsWith("declare ")) {
+                    writes.add(line)
+                }
+                @Assert(writes.size, 2)
+                @Expect(writes[0].contains("i32 1)"), true)
+                @Expect(writes[1].contains("i32 2)"), true)
+            }
+            @Expect(arena, legacy)
+        }
     }
 
     @TestCase

@@ -1038,7 +1038,9 @@ private func IsCurrentReceiver(value: Value, firstParam: Value, fn: Option<Funct
         let receiverSlot = returnSlot ?? return false
         return refEq(load.GetLocation(), receiverSlot)
     }
-    if (let Some(apply) <- (expr as ApplyBase)) {
+    let kind = expr.GetExprKind()
+    if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
+        let apply = ApplyBase(expr)
         let callee = apply.GetCallee().AsFunction() ?? return false
         let args = apply.GetArgs()
         return ConstructorReturnsReceiver(callee) && !args.isEmpty() &&
