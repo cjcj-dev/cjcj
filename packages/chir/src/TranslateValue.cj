@@ -11,7 +11,7 @@ public func TranslateValue(compiler: CHIR2BCHIR, context: CHIR2BCHIRContext, val
         context.definition.PushCell(compiler.LVarId(context, value))
     } else if (value.IsLiteral()) {
         compiler.TranslateLiteralValue(context, StaticCast<LiteralValue>(value))
-    } else if (value.IsImportedFunc() && value.GetAttributeInfo().Test(Attribute.FOREIGN)) {
+    } else if (value.IsImportedFunc() && value.TestAttr(Attribute.FOREIGN)) {
         context.definition.PushOp(OpCode.NULLPTR)
     } else if (value.IsFuncWithBody()) {
         BCHIRPushOpWithName(context.definition, OpCode.FUNC, BCHIRMangledName(value))

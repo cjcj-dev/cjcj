@@ -633,7 +633,7 @@ public open class Type <: Hashable & Equatable<Type> {
 }
 
 public open class BuiltinType <: Type {
-    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
+    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
 
     public init(kind: TypeKind, modal!: ModalInfo = ModalInfo()) {
         super(kind, modal: modal)
@@ -1109,7 +1109,7 @@ public class GenericType <: Type & Equatable<GenericType> {
     public let name: String
     private var srcCodeIdentifier: String
     private let boundsMutex = Mutex()
-    private var upperBounds: ArrayList<Type> = ArrayList<Type>()
+    private var upperBounds: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(name: String) {
         this(name, name)
@@ -1244,10 +1244,8 @@ public class ThisType <: Type {
 
 public open class CustomType <: Type {
     public let def: CustomTypeDef
-    private let implementedInterfaceTys: ArrayList<ClassType> = ArrayList<ClassType>()
-    private let instantiatedMemberTys: ArrayList<Type> = ArrayList<Type>()
-    private var hasSetSuperInterface: Bool = false
-    private var hasSetInstMemberTy: Bool = false
+    private var implementedInterfaceTys: Option<ArrayList<ClassType>> = None
+    private var instantiatedMemberTys: Option<ArrayList<Type>> = None
     private let setSuperInterfaceMtx: Mutex = Mutex()
     private let setInstMemberTyMtx: Mutex = Mutex()
 
@@ -1268,10 +1266,8 @@ public open class CustomType <: Type {
     }
 
     public open func ResetAllInstantiatedType(): Unit {
-        implementedInterfaceTys.clear()
-        instantiatedMemberTys.clear()
-        hasSetSuperInterface = false
-        hasSetInstMemberTy = false
+        synchronized(setSuperInterfaceMtx) { implementedInterfaceTys = None }
+        synchronized(setInstMemberTyMtx) { instantiatedMemberTys = None }
     }
 
     public override func GetExtends(): ArrayList<ExtendDef> {
@@ -1409,20 +1405,12 @@ public open class CustomType <: Type {
 
     public func GetImplementedInterfaceTys(builder: CHIRBuilder,
         visited!: Option<HashSet<String>> = None): ArrayList<ClassType> {
-        var result = ArrayList<ClassType>()
         synchronized(setSuperInterfaceMtx) {
-            if (hasSetSuperInterface) {
-                result = implementedInterfaceTys.clone()
-            } else {
-                implementedInterfaceTys.clear()
-                for (interfaceTy in CalculateImplementedInterfaceTys(builder, visited: visited)) {
-                    implementedInterfaceTys.add(interfaceTy)
-                }
-                hasSetSuperInterface = true
-                result = implementedInterfaceTys.clone()
-            }
+            if (let Some(types) <- implementedInterfaceTys) { return types.clone() }
+            let types = CalculateImplementedInterfaceTys(builder, visited: visited)
+            implementedInterfaceTys = Some(types)
+            return types.clone()
         }
-        return result
     }
 
     public func GetImplementedInterfaceTysWithoutExtend(builder: CHIRBuilder): ArrayList<ClassType> {
@@ -1574,16 +1562,10 @@ public open class CustomType <: Type {
         }
 
         synchronized(setInstMemberTyMtx) {
-            if (!hasSetInstMemberTy) {
-                instantiatedMemberTys.clear()
-                for (memberTy in CalculateCurDefInstantiatedMemberTys(builder)) {
-                    instantiatedMemberTys.add(memberTy)
-                }
-                hasSetInstMemberTy = true
+            if (instantiatedMemberTys.isNone()) {
+                instantiatedMemberTys = Some(CalculateCurDefInstantiatedMemberTys(builder))
             }
-            for (memberTy in instantiatedMemberTys) {
-                out.add(memberTy)
-            }
+            out.add(all: instantiatedMemberTys.getOrThrow())
         }
         return out
     }

@@ -42,22 +42,44 @@ public class SimpleIterator <: Iterator {
     }
 }
 
+// Borrowed lists are valid only while the caller has exclusive traversal
+// access: neither callbacks nor another worker may change their membership.
+public class ReadOnlyIterator <: Iterator {
+    public static func Iterate(expr: Expression): ArrayList<BlockGroup> {
+        return expr.GetBlockGroupsRef() ?? EMPTY_BLOCK_GROUPS
+    }
+
+    public static func Iterate(blockGroup: BlockGroup): ArrayList<Block> {
+        return blockGroup.GetBlocksRef()
+    }
+
+    public static func Iterate(block: Block): ArrayList<Expression> {
+        return block.GetExpressionsRef()
+    }
+}
+
 public func Walk(expr: Expression, pre: VisitBlockGroupActionFunc,
     post: VisitBlockGroupActionFunc): VisitResult {
-    return Walk(SimpleIterator(), expr, pre, post)
+    return Walk(SIMPLE_ITERATOR, expr, pre, post)
 }
 
 public func Walk<I>(iterator: I, expr: Expression, pre: VisitBlockGroupActionFunc,
     post: VisitBlockGroupActionFunc): VisitResult where I <: Iterator {
     let _ = iterator
-    for (blockGroup in I.Iterate(expr)) {
+    let blockGroupList = I.Iterate(expr)
+    for (blockGroupIdx in 0..blockGroupList.size) {
+        let blockGroup = blockGroupList[blockGroupIdx]
         match (pre(blockGroup)) {
             case VisitResult.SKIP => continue
             case VisitResult.STOP => return VisitResult.STOP
             case VisitResult.CONTINUE => ()
         }
-        for (block in I.Iterate(blockGroup)) {
-            for (innerExpr in I.Iterate(block)) {
+        let blockList = I.Iterate(blockGroup)
+        for (blockIdx in 0..blockList.size) {
+            let block = blockList[blockIdx]
+            let innerExprList = I.Iterate(block)
+            for (innerExprIdx in 0..innerExprList.size) {
+                let innerExpr = innerExprList[innerExprIdx]
                 if (let VisitResult.STOP <- Walk(iterator, innerExpr, pre, post)) {
                     return VisitResult.STOP
                 }
@@ -72,20 +94,26 @@ public func Walk<I>(iterator: I, expr: Expression, pre: VisitBlockGroupActionFun
 
 public func Walk(expr: Expression, pre: VisitBlockActionFunc,
     post: VisitBlockActionFunc): VisitResult {
-    return Walk(SimpleIterator(), expr, pre, post)
+    return Walk(SIMPLE_ITERATOR, expr, pre, post)
 }
 
 public func Walk<I>(iterator: I, expr: Expression, pre: VisitBlockActionFunc,
     post: VisitBlockActionFunc): VisitResult where I <: Iterator {
     let _ = iterator
-    for (blockGroup in I.Iterate(expr)) {
-        for (block in I.Iterate(blockGroup)) {
+    let blockGroupList = I.Iterate(expr)
+    for (blockGroupIdx in 0..blockGroupList.size) {
+        let blockGroup = blockGroupList[blockGroupIdx]
+        let blockList = I.Iterate(blockGroup)
+        for (blockIdx in 0..blockList.size) {
+            let block = blockList[blockIdx]
             match (pre(block)) {
                 case VisitResult.SKIP => continue
                 case VisitResult.STOP => return VisitResult.STOP
                 case VisitResult.CONTINUE => ()
             }
-            for (innerExpr in I.Iterate(block)) {
+            let innerExprList = I.Iterate(block)
+            for (innerExprIdx in 0..innerExprList.size) {
+                let innerExpr = innerExprList[innerExprIdx]
                 if (let VisitResult.STOP <- Walk(iterator, innerExpr, pre, post)) {
                     return VisitResult.STOP
                 }
@@ -100,7 +128,7 @@ public func Walk<I>(iterator: I, expr: Expression, pre: VisitBlockActionFunc,
 
 public func Walk(expr: Expression, pre: VisitExprActionFunc,
     post: VisitExprActionFunc): VisitResult {
-    return Walk(SimpleIterator(), expr, pre, post)
+    return Walk(SIMPLE_ITERATOR, expr, pre, post)
 }
 
 public func Walk<I>(iterator: I, expr: Expression, pre: VisitExprActionFunc,
@@ -111,9 +139,15 @@ public func Walk<I>(iterator: I, expr: Expression, pre: VisitExprActionFunc,
         case VisitResult.STOP => return VisitResult.STOP
         case VisitResult.CONTINUE => ()
     }
-    for (blockGroup in I.Iterate(expr)) {
-        for (block in I.Iterate(blockGroup)) {
-            for (innerExpr in I.Iterate(block)) {
+    let blockGroupList = I.Iterate(expr)
+    for (blockGroupIdx in 0..blockGroupList.size) {
+        let blockGroup = blockGroupList[blockGroupIdx]
+        let blockList = I.Iterate(blockGroup)
+        for (blockIdx in 0..blockList.size) {
+            let block = blockList[blockIdx]
+            let innerExprList = I.Iterate(block)
+            for (innerExprIdx in 0..innerExprList.size) {
+                let innerExpr = innerExprList[innerExprIdx]
                 if (let VisitResult.STOP <- Walk(iterator, innerExpr, pre, post)) {
                     return VisitResult.STOP
                 }
@@ -124,9 +158,15 @@ public func Walk<I>(iterator: I, expr: Expression, pre: VisitExprActionFunc,
 }
 
 public class Visitor {
+    private static let readOnlyIterator = ReadOnlyIterator()
+
+    public static func ReadOnlyVisit(root: Function, pre: VisitExprActionFunc): Unit {
+        Visit(readOnlyIterator, root, pre)
+    }
+
     public static func Visit(root: Expression, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Expression, pre: VisitExprActionFunc,
@@ -136,7 +176,7 @@ public class Visitor {
 
     public static func Visit(root: Expression, pre: VisitBlockActionFunc,
         post: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Expression, pre: VisitBlockActionFunc,
@@ -146,7 +186,7 @@ public class Visitor {
 
     public static func Visit(root: Expression, pre: VisitBlockGroupActionFunc,
         post: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Expression, pre: VisitBlockGroupActionFunc,
@@ -155,7 +195,7 @@ public class Visitor {
     }
 
     public static func Visit(root: Expression, pre: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Expression,
@@ -198,7 +238,7 @@ public class Visitor {
 
     public static func Visit<T>(root: Expression, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I, T>(iterator: I, root: Expression, pre: (T) -> VisitResult,
@@ -219,18 +259,20 @@ public class Visitor {
     }
 
     public static func Visit(root: Block, pre: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Block,
         pre: VisitExprActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: Block, pre: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Block,
@@ -240,48 +282,56 @@ public class Visitor {
             case VisitResult.STOP => return
             case VisitResult.CONTINUE => ()
         }
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: Block, pre: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Block,
         pre: VisitBlockGroupActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit<T>(root: Block, pre: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I, T>(iterator: I, root: Block,
         pre: (T) -> VisitResult): Unit where I <: Iterator, T <: Expression {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: Block, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Block, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit(root: Block, pre: VisitBlockActionFunc,
         post: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Block, pre: VisitBlockActionFunc,
@@ -291,7 +341,9 @@ public class Visitor {
             case VisitResult.STOP => return
             case VisitResult.CONTINUE => ()
         }
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
         let _ = post(root)
@@ -299,52 +351,60 @@ public class Visitor {
 
     public static func Visit(root: Block, pre: VisitBlockGroupActionFunc,
         post: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Block, pre: VisitBlockGroupActionFunc,
         post: VisitBlockGroupActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit<T>(root: Block, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I, T>(iterator: I, root: Block, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where I <: Iterator, T <: Expression {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup,
         pre: VisitExprActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup,
         pre: VisitBlockActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup,
@@ -354,49 +414,57 @@ public class Visitor {
             case VisitResult.STOP => return
             case VisitResult.CONTINUE => ()
         }
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit<T>(root: BlockGroup, pre: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I, T>(iterator: I, root: BlockGroup,
         pre: (T) -> VisitResult): Unit where I <: Iterator, T <: Expression {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitBlockActionFunc,
         post: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup, pre: VisitBlockActionFunc,
         post: VisitBlockActionFunc): Unit where I <: Iterator {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit(root: BlockGroup, pre: VisitBlockGroupActionFunc,
         post: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: BlockGroup, pre: VisitBlockGroupActionFunc,
@@ -406,7 +474,9 @@ public class Visitor {
             case VisitResult.STOP => return
             case VisitResult.CONTINUE => ()
         }
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
         let _ = post(root)
@@ -414,18 +484,20 @@ public class Visitor {
 
     public static func Visit<T>(root: BlockGroup, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I, T>(iterator: I, root: BlockGroup, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where I <: Iterator, T <: Expression {
-        for (child in I.Iterate(root)) {
+        let childList = I.Iterate(root)
+        for (childIdx in 0..childList.size) {
+            let child = childList[childIdx]
             Visit(iterator, child, pre, post)
         }
     }
 
     public static func Visit(root: Function, pre: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Function,
@@ -436,7 +508,7 @@ public class Visitor {
     }
 
     public static func Visit(root: Function, pre: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Function,
@@ -447,7 +519,7 @@ public class Visitor {
     }
 
     public static func Visit(root: Function, pre: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I>(iterator: I, root: Function,
@@ -458,7 +530,7 @@ public class Visitor {
     }
 
     public static func Visit<T>(root: Function, pre: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre)
+        Visit(SIMPLE_ITERATOR, root, pre)
     }
 
     public static func Visit<I, T>(iterator: I, root: Function,
@@ -470,7 +542,7 @@ public class Visitor {
 
     public static func Visit(root: Function, pre: VisitExprActionFunc,
         post: VisitExprActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Function, pre: VisitExprActionFunc,
@@ -482,7 +554,7 @@ public class Visitor {
 
     public static func Visit(root: Function, pre: VisitBlockActionFunc,
         post: VisitBlockActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Function, pre: VisitBlockActionFunc,
@@ -494,7 +566,7 @@ public class Visitor {
 
     public static func Visit(root: Function, pre: VisitBlockGroupActionFunc,
         post: VisitBlockGroupActionFunc): Unit {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I>(iterator: I, root: Function, pre: VisitBlockGroupActionFunc,
@@ -506,7 +578,7 @@ public class Visitor {
 
     public static func Visit<T>(root: Function, pre: (T) -> VisitResult,
         post: (T) -> VisitResult): Unit where T <: Expression {
-        Visit(SimpleIterator(), root, pre, post)
+        Visit(SIMPLE_ITERATOR, root, pre, post)
     }
 
     public static func Visit<I, T>(iterator: I, root: Function, pre: (T) -> VisitResult,

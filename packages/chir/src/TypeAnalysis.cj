@@ -161,7 +161,7 @@ public class TypeAnalysis <: ValueAnalysis<TypeValueDomain, FullStatePool<TypeVa
 
     public static func CheckFuncHasInvoke(fn: Function): Bool {
         let found = CoreBox<Bool>(false)
-        Visitor.Visit(fn, { expr =>
+        Visitor.ReadOnlyVisit(fn, { expr =>
             if (expr.GetExprKind() == ExprKind.INVOKE || expr.GetExprKind() == ExprKind.TRY_INVOKE ||
                 expr.IsInvokeStaticBase()) {
                 found.value = true

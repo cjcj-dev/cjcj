@@ -772,24 +772,31 @@ public class CustomAnnoInstance {
 
 public class AnnoInfo {
     var mangledName: String = "none"
-    let annoInstances: ArrayList<CustomAnnoInstance> = ArrayList<CustomAnnoInstance>()
+    private var instancesOpt: Option<ArrayList<CustomAnnoInstance>> = None
+    // Only mutation (including deserialization) needs a backing list.
+    prop annoInstances: ArrayList<CustomAnnoInstance> {
+        get() {
+            if (let Some(items) <- instancesOpt) { return items }
+            let items = ArrayList<CustomAnnoInstance>(0)
+            instancesOpt = Some(items)
+            return items
+        }
+    }
 
     public init() {}
 
     public init(funcName: String, instances: ArrayList<CustomAnnoInstance>) {
         mangledName = funcName
-        for (instance in instances) {
-            annoInstances.add(instance)
-        }
+        if (!instances.isEmpty()) { instancesOpt = Some(instances.clone()) }
     }
 
     public func Add(annotation: String): Unit {
-        annoInstances.add(CustomAnnoInstance(annotation, ArrayList<String>(), DebugLocation()))
+        annoInstances.add(CustomAnnoInstance(annotation, ArrayList<String>(0), DebugLocation()))
     }
 
     public func Clear(): Unit {
         mangledName = "none"
-        annoInstances.clear()
+        instancesOpt = None
     }
 
     public func IsAvailable(): Bool {
@@ -797,8 +804,9 @@ public class AnnoInfo {
     }
 
     public func GetAnnotations(): ArrayList<String> {
-        let out = ArrayList<String>()
-        for (instance in annoInstances) {
+        let items = instancesOpt ?? return ArrayList<String>(0)
+        let out = ArrayList<String>(items.size)
+        for (instance in items) {
             out.add(instance.GetAnnoClassName())
         }
         return out
@@ -810,8 +818,8 @@ public class AnnoInfo {
         }
         let lines = ArrayList<String>()
         lines.add("${IndentToString(indent)}@AnnoFactoryFunc: ${mangledName}")
-        for (instance in annoInstances) {
-            lines.add(instance.ToString(indent))
+        if (let Some(items) <- instancesOpt) {
+            for (instance in items) { lines.add(instance.ToString(indent)) }
         }
         return JoinStrings(lines, "\n")
     }
@@ -825,11 +833,8 @@ public class AnnoInfo {
     }
 
     public func GetCustomAnnoInstances(): ArrayList<CustomAnnoInstance> {
-        let out = ArrayList<CustomAnnoInstance>()
-        for (instance in annoInstances) {
-            out.add(instance)
-        }
-        return out
+        if (let Some(items) <- instancesOpt) { return items.clone() }
+        return ArrayList<CustomAnnoInstance>(0)
     }
 }
 

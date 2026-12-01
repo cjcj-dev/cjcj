@@ -190,10 +190,31 @@ public open class Base <: Hashable & Equatable<Base> {
     }
 
     public func GetAttributeInfo(): AttributeInfo {
+        return AttributeInfo(SnapshotAttrs())
+    }
+
+    func SnapshotAttrs(): AttributeInfoBits {
         if (let Some(mutex) <- attributeMutex) {
-            synchronized(mutex) { return AttributeInfo(attributes) }
+            synchronized(mutex) { return attributes }
         }
-        return AttributeInfo(attributes)
+        return attributes
+    }
+
+    // Take a coherent source snapshot before locking the destination. Transfers
+    // between shared values never hold two locks at the same time.
+    public func CopyAttrsFrom(other: Base): Unit {
+        if (refEq(this, other)) { return }
+        let bits = other.SnapshotAttrs()
+        if (let Some(mutex) <- attributeMutex) {
+            synchronized(mutex) {
+                attributes = bits
+                PublishSharedAttrsLocked()
+            }
+        } else { attributes = bits }
+    }
+
+    public func AppendAttrsFrom(other: Base): Unit {
+        if (!refEq(this, other)) { AppendAttrBits(other.SnapshotAttrs()) }
     }
 
     private func PublishSharedAttrsLocked(): Unit {
@@ -206,12 +227,16 @@ public open class Base <: Hashable & Equatable<Base> {
     }
 
     public func AppendAttributeInfo(info: AttributeInfo): Unit {
+        AppendAttrBits(info.GetBits())
+    }
+
+    private func AppendAttrBits(bits: AttributeInfoBits): Unit {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) {
-                attributes.Append(info.GetBits())
+                attributes.Append(bits)
                 PublishSharedAttrsLocked()
             }
-        } else { attributes.Append(info.GetBits()) }
+        } else { attributes.Append(bits) }
     }
 
     public func DisableAttr(attr: Attribute): Unit {

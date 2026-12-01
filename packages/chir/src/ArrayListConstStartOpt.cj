@@ -157,7 +157,7 @@ public class ArrayListConstStartOpt {
             }
             return VisitResult.CONTINUE
         }
-        Visitor.Visit(fn, collect)
+        Visitor.ReadOnlyVisit(fn, collect)
         for (field in startFields) {
             RewriteStartWithConstZero(field)
         }
@@ -178,7 +178,7 @@ public class ArrayListConstStartOpt {
                 }
                 return VisitResult.CONTINUE
             }
-            Visitor.Visit(fn, collectApplies)
+            Visitor.ReadOnlyVisit(fn, collectApplies)
             for (apply in applies) {
                 pass.DoFunctionInline(apply, optPassName)
                 MergeEffectMap(pass.GetEffectMap(), effectMap)
