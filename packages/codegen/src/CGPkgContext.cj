@@ -4,6 +4,7 @@ import std.collection.*
 import std.sync.Mutex
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
+import cjcj::chir.Function
 import cjcj::chir.ClassType
 import cjcj::chir.GlobalValue
 import cjcj::chir.LocalLoweringTargetChecker
@@ -70,6 +71,8 @@ public class CGPkgContext {
         ObjectLocker<HashMap<String, GlobalValue>>(HashMap<String, GlobalValue>())
     private let localizedSymbols: ObjectLocker<HashSet<String>> =
         ObjectLocker<HashSet<String>>(HashSet<String>())
+    private let sharedForImportFuncIds = HashSet<Int64>()
+    private let sharedForImportFuncs = ArrayList<Function>()
     private var crossModuleRefs: HashSet<String> = HashSet<String>()
 
     public init(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
@@ -108,6 +111,8 @@ public class CGPkgContext {
         quickCHIRValues.Do({ object => object.clear() })
         localizedSymbols.Do({ object => object.clear() })
         crossModuleRefs.clear()
+        sharedForImportFuncIds.clear()
+        sharedForImportFuncs.clear()
         cgMods.clear()
         if (let Some(e) <- failure) { throw e }
     }
@@ -196,13 +201,26 @@ public class CGPkgContext {
         })
     }
 
+    // Populated by the splitter before workers start; read-only throughout emission.
+    internal func RegisterSharedForImport(fn: Function): Unit {
+        if (sharedForImportFuncIds.add(fn.nodeId)) { sharedForImportFuncs.add(fn) }
+    }
+
+    internal func IsSharedForImport(fn: Function): Bool { return sharedForImportFuncIds.contains(fn.nodeId) }
+    internal func GetSharedForImportFuncs(): ArrayList<Function> { return sharedForImportFuncs }
+
+    private func NeedsOwnerDefinition(value: LLVMValueRef): Bool {
+        return unsafe { LLVMIsDeclaration(value) != 0 ||
+            LLVMGetLinkage(value) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) }
+    }
+
     public func CollectCrossModuleReferences(): Unit {
         let refs = HashSet<String>()
         for (cgMod in cgMods) {
             if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
                 var fn = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
                 while (!fn.isNull()) {
-                    if (unsafe { LLVMIsDeclaration(fn) } != 0) {
+                    if (NeedsOwnerDefinition(fn)) {
                         if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(fn) })) {
                             refs.add(n)
                         }
@@ -211,7 +229,7 @@ public class CGPkgContext {
                 }
                 var gv = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
                 while (!gv.isNull()) {
-                    if (unsafe { LLVMIsDeclaration(gv) } != 0) {
+                    if (NeedsOwnerDefinition(gv)) {
                         if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(gv) })) {
                             refs.add(n)
                         }

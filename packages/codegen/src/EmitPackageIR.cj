@@ -4,6 +4,7 @@ import std.collection.*
 import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
+import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::chir.Attribute
 import cjcj::chir.CustomDefKind
 import cjcj::chir.EnumType
@@ -103,7 +104,12 @@ private func GenSubCHIRPackage(cgMod: CGModule): Unit {
     EmitTIOrTTForCustomDefs(cgMod)
     EmitGlobalVariableIR(cgMod, subCHIRPackage.chirGVs, subCHIRPackage.splitNum)
     for (chirFunc in subCHIRPackage.chirFuncs) {
-        EmitFunctionIR(cgMod, chirFunc)
+        EmitFunctionIR(cgMod, chirFunc, freeBody: !cgMod.GetCGContext().GetCGPkgContext().IsSharedForImport(chirFunc))
+    }
+    for (chirFunc in subCHIRPackage.chirImportedInlineFuncs) {
+        let raw = EmitFunctionIR(cgMod, chirFunc, freeBody: false).getOrThrow().GetRawFunction()
+        AddLinkageTypeMetadata(raw, LLVMLinkage.AvailableExternally, true)
+        unsafe { LLVMSetLinkage(raw, LLVMLinkageValue(LLVMLinkage.AvailableExternally)) }
     }
     for (chirFunc in subCHIRPackage.chirImportedCFuncs) {
         EmitImportedCFuncIR(cgMod, chirFunc)
@@ -201,18 +207,25 @@ private func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
             let width = if (IsModuleGenerationSerial(options)) { 1 } else { threadNum }
             eprintln("CJCJ_BACKEND_CONCURRENCY threadNum=${width} cgModules.size=${cgModules.size}")
         }
-        if (IsModuleGenerationSerial(options)) {
-            for (cgModule in cgModules) {
-                GenSubCHIRPackage(cgModule)
+        try {
+            if (IsModuleGenerationSerial(options)) {
+                for (cgModule in cgModules) {
+                    GenSubCHIRPackage(cgModule)
+                }
+            } else {
+                let taskQueueDefinitions = TaskQueue(threadNum)
+                let results = ArrayList<TaskResult<Unit>>()
+                for (cgModule in cgModules) {
+                    results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) }))
+                }
+                taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
+                ConsumeModuleGenerationResults(results)
             }
-        } else {
-            let taskQueueDefinitions = TaskQueue(threadNum)
-            let results = ArrayList<TaskResult<Unit>>()
-            for (cgModule in cgModules) {
-                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) }))
+        } finally {
+            // Every owner and importer has stopped reading CHIR, including on worker failure.
+            for (fn in cgPkgContext.GetSharedForImportFuncs()) {
+                if (let Some(body) <- fn.GetBody()) { cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body) }
             }
-            taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
-            ConsumeModuleGenerationResults(results)
         }
         // This is the sole cross-module IR-reading phase. Do not enqueue any
         // finalizer until it returns; per-module contexts alone do not protect
@@ -233,6 +246,7 @@ private func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
+        PrepareOutlinedHelperNames(cgModules)
         cgPkgContext.CollectCrossModuleReferences()
         // A singleton has no subsequent module to overlap. Keep its direct
         // writer and avoid starting a separate driver worker for it.
@@ -332,6 +346,43 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     }
 }
 
+// llvm-objcopy treats '#' as a comment even in the middle of a symbol-list
+// entry. Outlined throw helpers include the CHIR block identifier (e.g. #3).
+// Rename only non-reflectable internal helpers used by more than one module,
+// while every LLVM use still refers to its function rather than a string.
+private func PrepareOutlinedHelperNames(modules: ArrayList<CGModule>): Unit {
+    if (modules.size <= 1) { return }
+    for (owner in modules) {
+        for (fn in owner.GetCGContext().GetSubCHIRPackage().chirFuncs) {
+            let name = fn.GetIdentifierWithoutPrefix()
+            if (!name.contains("#") || !name.contains(".throw.") || !fn.TestAttr(Attribute.COMPILER_ADD) ||
+                !fn.TestAttr(Attribute.NO_REFLECT_INFO) || fn.GetLinkTypeInfo() != CHIRLinkage.INTERNAL) { continue }
+            let copies = ArrayList<LLVMValueRef>()
+            for (mod in modules) {
+                if (let Some(raw) <- GetNamedFunctionOpt(mod, name)) { copies.add(raw) }
+            }
+            if (copies.size <= 1) { continue }
+            var safeName = name.replace("#", "block.")
+            while (ModuleSymbolExists(modules, safeName)) { safeName += "." }
+            try (cs = unsafe { LibC.mallocCString(safeName) }.asResource()) {
+                for (raw in copies) { unsafe { LLVMSetValueName2(raw, cs.value, UIntNative(safeName.size)) } }
+            }
+        }
+    }
+}
+
+private func ModuleSymbolExists(modules: ArrayList<CGModule>, name: String): Bool {
+    try (cs = unsafe { LibC.mallocCString(name) }.asResource()) {
+        for (mod in modules) {
+            let raw = mod.GetLLVMModule().getOrThrow().raw
+            if (!unsafe { LLVMGetNamedFunction(raw, cs.value) }.isNull() ||
+                !unsafe { LLVMGetNamedGlobal(raw, cs.value) }.isNull() ||
+                !unsafe { LLVMGetNamedGlobalAlias(raw, cs.value, UIntNative(name.size)) }.isNull()) { return true }
+        }
+    }
+    return false
+}
+
 private func SetSymbolLinkageType(cgMod: CGModule): Unit {
     let moduleHandle = cgMod.GetLLVMModule() ?? return
     let linkageTypeKind = LLVMGetMDKindID(cgMod.GetLLVMContext(), "LinkageType")
@@ -360,7 +411,8 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
             let linkageType = GetLinkageTypeOfGlobalObject(globalObject)
             LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), globalObject, "LinkageType")
             if (unsafe { LLVMIsDeclaration(globalObject) } == 0) {
-                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
+                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
+                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) {
                     unsafe { LLVMSetLinkage(globalObject, LLVMLinkageValue(linkageType)) }
@@ -407,7 +459,8 @@ private func SetSymbolLinkageType(cgMod: CGModule): Unit {
             let linkageType = GetLinkageTypeOfGlobalObject(functionObject)
             LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), functionObject, "LinkageType")
             if (unsafe { LLVMIsDeclaration(functionObject) } == 0) {
-                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
+                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
+                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
                     LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) {
                     unsafe { LLVMSetLinkage(functionObject, LLVMLinkageValue(linkageType)) }

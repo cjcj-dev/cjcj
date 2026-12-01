@@ -1,9 +1,10 @@
 package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, LTOMode, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -131,7 +132,7 @@ public class PerfWave1CodeGenTest {
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, smallPkg), 1)
 
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
-        // bodyFuncCount = 71 (>= 64) and totalExprs = 20700 (>= 6000), yet parallelizableExprs = 700 (< 6000) -> stays 1.
+        // The remaining work is below the 1500-expression floor.
         let amdahlPkg = MakeSyntheticPackage(70, 10)
         let amdahlBuilder = CHIRBuilder(CHIRContext())
         let giantFn = amdahlBuilder.CreateFunction(
@@ -150,7 +151,7 @@ public class PerfWave1CodeGenTest {
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
-        // parallelizableExprs = 7000 (>= 6000) and bodyFuncCount = 71 (>= 64), yet share = 7000 / 57000 = 12.3% (< 15%) -> stays 1.
+        // Its remaining work exceeds 2500, so the 15% share no longer vetoes a split.
         let monoPkg = MakeSyntheticPackage(70, 100)
         let monoBuilder = CHIRBuilder(CHIRContext())
         let monoFn = monoBuilder.CreateFunction(
@@ -166,7 +167,14 @@ public class PerfWave1CodeGenTest {
         }
         monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
         monoPkg.AddGlobalFunc(monoFn)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, monoPkg), 1)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, monoPkg), 2)
+
+        // Each synthetic body also has one exit expression.
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 47)), 1)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 48)), 2)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 26)), 3)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 35)), 4)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 4)
 
         // Large multi-function package splits to 4 modules (160 funcs, 16000 exprs).
         let mediumLargePkg = MakeSyntheticPackage(160, 100)
@@ -178,6 +186,9 @@ public class PerfWave1CodeGenTest {
 
         opts.jobs = MaybeUInt64(32u64)
         @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 8)
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(384, 31)), 12)
+
+        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 50)), 24)
 
         // Respects jobs cap.
         opts.jobs = MaybeUInt64(3u64)
@@ -191,7 +202,7 @@ public class PerfWave1CodeGenTest {
     @TestCase
     public func adaptiveSplitAssignmentIsIndependentOfPreviousPackageWidth(): Unit {
         let context = CHIRContext()
-        let pkg = MakeSyntheticPackage(100, 80, context: context)
+        let pkg = MakeSyntheticPackage(99, 80, context: context)
         let opts = GlobalOptions()
         opts.adaptiveOptimizedAPC = true
         opts.jobs = MaybeUInt64(32u64)
@@ -200,10 +211,10 @@ public class PerfWave1CodeGenTest {
             NoWriteBarrierRecChecker(diag), CachedMangleMap())
         let snapshot = { =>
             let parts = CHIRSplitter(ctx).SplitCHIRPackage()
-            @Expect(parts.size, 2)
+            @Expect(parts.size, 3)
             let names = ArrayList<String>()
             for (part in parts) {
-                @Expect(part.chirFuncs.size, 50)
+                @Expect(part.chirFuncs.size, 33)
                 for (fn in part.chirFuncs) {
                     names.add(part.subCHIRPackageIdx.toString() + ":" + fn.GetIdentifierWithoutPrefix())
                 }
@@ -215,6 +226,224 @@ public class PerfWave1CodeGenTest {
         @Expect(CHIRSplitter(ctx).SplitCHIRPackage().size, 1)
         opts.jobs = MaybeUInt64(32u64)
         @Expect(first, snapshot())
+    }
+
+    private func SplitOptions(width: UInt64): GlobalOptions {
+        let opts = GlobalOptions()
+        opts.target = TripleInfo()
+        opts.target.arch = ArchType.X86_64
+        opts.outputMode = OutputMode.STATIC_LIB
+        opts.aggressiveParallelCompile = MaybeUInt64(width)
+        opts.jobs = MaybeUInt64(width)
+        opts.optimizationLevel = OptimizationLevel.O2
+        return opts
+    }
+
+    private func SplitContext(b: CHIRBuilder, opts: GlobalOptions): CGPkgContext {
+        let diag = DiagnosticEngine()
+        return CGPkgContext(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
+            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag), CachedMangleMap())
+    }
+
+    private func SplitFunction(b: CHIRBuilder, name: String, padding: Int64): Function {
+        let fn = b.CreateFunction(b.context.GetFuncTy(ArrayList<Type>(), b.context.GetUnitTy()), name,
+            packageName: "split_test")
+        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+        let body = b.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = b.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let ty = b.context.GetInt64Ty()
+        for (i in 0..padding) {
+            entry.AppendNonTerminatorExpression(b.CreateConstant(ty, IntLiteral(ty, UInt64(i)), entry))
+        }
+        return fn
+    }
+
+    private func Entry(fn: Function): Block { return fn.GetBody().getOrThrow().GetEntryBlock().getOrThrow() }
+
+    private func Call(b: CHIRBuilder, block: Block, callee: Function): Unit {
+        block.AppendNonTerminatorExpression(b.CreateApply(b.context.GetUnitTy(), callee, FuncCallContext(), block))
+    }
+
+    @TestCase
+    public func callGraphAwareSplitCoLocatesLoopHotCalleeDeterministically(): Unit {
+        let snapshot = { reverse: Bool =>
+            let b = CHIRBuilder(CHIRContext())
+            b.CreatePackage("split_test")
+            let caller = SplitFunction(b, "caller", 159)
+            let a = SplitFunction(b, if (reverse) { "hot" } else { "cold" }, 76)
+            let z = SplitFunction(b, if (reverse) { "cold" } else { "hot" }, 76)
+            let hot = if (reverse) { a } else { z }
+            let cold = if (reverse) { z } else { a }
+            for (fn in [a, z]) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+            let entry = Entry(caller)
+            Call(b, entry, cold)
+            Call(b, entry, cold)
+            let loopBlock = b.CreateBlock(caller.GetBody().getOrThrow())
+            entry.AppendTerminator(b.CreateGoTo(loopBlock, entry))
+            Call(b, loopBlock, hot)
+            loopBlock.AppendTerminator(b.CreateGoTo(loopBlock, loopBlock))
+            let parts = CHIRSplitter(SplitContext(b, SplitOptions(2u64))).SplitCHIRPackage()
+            @Expect(parts.size, 2)
+            @Expect(parts[0].OwnsFunction(caller) != parts[1].OwnsFunction(caller), true)
+            for (part in parts where part.OwnsFunction(caller)) {
+                @Expect(part.OwnsFunction(hot), true)
+                @Expect(part.OwnsFunction(cold), false)
+            }
+            parts[0].OwnsFunction(caller)
+        }
+        @Expect(snapshot(false), snapshot(true))
+    }
+
+    // Each caller exceeds the cluster cap. The shared leaf can have only one
+    // owner; all other callers must see an optimization-only definition.
+    private func ImportFixture(width: Int64): (CHIRBuilder, Function, ArrayList<Function>) {
+        let b = CHIRBuilder(CHIRContext())
+        b.CreatePackage("split_test")
+        let leaf = SplitFunction(b, "leaf", 2)
+        leaf.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        Entry(leaf).AppendTerminator(b.CreateExit(None, Entry(leaf)))
+        let callers = ArrayList<Function>()
+        for (i in 0..width) {
+            let caller = SplitFunction(b, "caller_" + i.toString(), 300)
+            Call(b, Entry(caller), leaf)
+            callers.add(caller)
+        }
+        return (b, leaf, callers)
+    }
+
+    private func EmitFixture(b: CHIRBuilder, opts: GlobalOptions): ArrayList<LLVMModuleHandle> {
+        // Package reset generation expects the implicit std.core declaration.
+        let c = b.context
+        let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
+        let anyTy = c.GetClassTy(anyDef, ArrayList<Type>())
+        anyDef.SetType(anyTy)
+        let ptr = c.GetCPointerTy(c.GetUnitTy())
+        let args = ArrayList<Type>([c.GetRefTy(anyTy), c.GetCPointerTy(c.GetUInt8Ty()), ptr, ptr])
+        let report = b.CreateFunction(c.GetFuncTy(args, c.GetInt32Ty()), "reportResetFailureV1",
+            srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
+        report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+        report.EnableAttr(Attribute.IMPORTED)
+        let initFn = SplitFunction(b, "_CGP10split_testiiHv", 0)
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        initFn.ReplaceReturnValue(None, b) // Lowered package initializers return void without an sret slot.
+        Entry(initFn).AppendTerminator(b.CreateExit(None, Entry(initFn)))
+        b.context.GetCurPackage().getOrThrow().SetPackageInitFunc(initFn)
+        let diag = DiagnosticEngine()
+        return GenPackageModules(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
+            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag))
+    }
+
+    @TestCase
+    public func availableExternallyImportPreservesOwnerExternalLinkageAndLocalizesInternalSymbols(): Unit {
+        let (b, _, callers) = ImportFixture(2)
+        let outlined = SplitFunction(b, "helper.throw.split_test.#3", 0)
+        outlined.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        outlined.EnableAttr(Attribute.NO_INLINE)
+        outlined.EnableAttr(Attribute.COMPILER_ADD)
+        outlined.EnableAttr(Attribute.NO_REFLECT_INFO)
+        Entry(outlined).AppendTerminator(b.CreateExit(None, Entry(outlined)))
+        for (fn in callers) {
+            Call(b, Entry(fn), outlined)
+            Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn)))
+        }
+        let opts = SplitOptions(2u64)
+        let mods = EmitFixture(b, opts)
+        try {
+            var owners: Int64 = 0
+            var imports: Int64 = 0
+            for (mod in mods) {
+                try (name = unsafe { LibC.mallocCString("leaf") }.asResource()) {
+                    let raw = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
+                    @Assert(!raw.isNull())
+                    @Expect(unsafe { LLVMIsDeclaration(raw) }, 0)
+                    let linkage = unsafe { LLVMGetLinkage(raw) }
+                    if (linkage == LLVMLinkageValue(LLVMLinkage.AvailableExternally)) { imports++ }
+                    if (linkage == LLVMLinkageValue(LLVMLinkage.External)) { owners++ }
+                }
+            }
+            @Expect(owners, 1)
+            @Expect(imports, 1)
+            @Expect(opts.symbolsNeedLocalized.contains("leaf"), true)
+            @Expect(opts.symbolsNeedLocalized.contains("helper.throw.split_test.block.3"), true)
+            @Expect(opts.symbolsNeedLocalized.contains("helper.throw.split_test.#3"), false)
+        } finally { ClearPackageModules(mods) }
+    }
+
+    @TestCase
+    public func availableExternallyImportFailClosedExclusionsAndParallelEmissionSafety(): Unit {
+        let (b, leaf, callers) = ImportFixture(4)
+        let opts = SplitOptions(4u64)
+        let noInline = SplitFunction(b, "no_inline", 0)
+        noInline.EnableAttr(Attribute.NO_INLINE)
+        let recursive = SplitFunction(b, "recursive", 0)
+        Call(b, Entry(recursive), recursive)
+        let dispatched = SplitFunction(b, "dispatched", 0)
+        let block = Entry(dispatched)
+        let intTy = b.context.GetInt64Ty()
+        let receiver = b.CreateConstant(intTy, IntLiteral(17), block)
+        block.AppendNonTerminatorExpression(receiver)
+        block.AppendNonTerminatorExpression(b.CreateInvoke(b.context.GetUnitTy(), InvokeCallContext(dispatched,
+            receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(intTy))), block))
+        let generic = SplitFunction(b, "generic", 0)
+        generic.AddGenericTypeParam(b.context.GetGenericTy("T"))
+        let genericParent = b.CreateStructDef("split_test", "Container")
+        let param = b.context.GetGenericTy("Element")
+        genericParent.AddGenericTypeParam(param)
+        genericParent.SetType(b.context.GetStructTy(genericParent, ArrayList<Type>([param])))
+        let method = SplitFunction(b, "container_method", 0)
+        method.SetOuterDeclaredOrExtendedDef(genericParent)
+        let withLambda = SplitFunction(b, "with_lambda", 0)
+        let ty = leaf.GetFuncType().getOrThrow()
+        let lambda = b.CreateLambda(ty, ty, Entry(withLambda))
+        lambda.InitBody(b.CreateBlockGroup("lambda_body"))
+        Entry(withLambda).AppendNonTerminatorExpression(lambda)
+        let excluded = [noInline, recursive, dispatched, generic, method, withLambda]
+        for (fn in excluded) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
+        for (caller in callers) {
+            for (fn in excluded) { Call(b, Entry(caller), fn) }
+            Entry(caller).AppendTerminator(b.CreateExit(None, Entry(caller)))
+        }
+        let ctx = SplitContext(b, opts)
+        let parts = CHIRSplitter(ctx).SplitCHIRPackage()
+        var imports: Int64 = 0
+        for (part in parts) {
+            for (fn in part.chirImportedInlineFuncs) {
+                @Expect(fn.nodeId, leaf.nodeId)
+                @Expect(part.OwnsFunction(fn), false)
+                imports++
+            }
+        }
+        @Expect(imports, 3)
+        for (fn in excluded) { @Expect(ctx.IsSharedForImport(fn), false) }
+        let exclusions: Array<(GlobalOptions) -> Unit> = [
+            { o => o.disableBackendOpt = true }, { o => o.enableCoverage = true },
+            { o => o.optimizationLevel = OptimizationLevel.O1 }, { o => o.enableCompileDebug = true },
+            { o => o.enIncrementalCompilation = true }, { o => o.ltoMod = LTOMode.THIN_LTO },
+            { o => o.target.arch = ArchType.WASM32 }
+        ]
+        for (exclude in exclusions) {
+            let disabled = SplitOptions(4u64)
+            exclude(disabled)
+            for (part in CHIRSplitter(SplitContext(b, disabled)).SplitCHIRPackage()) {
+                @Expect(part.chirImportedInlineFuncs.isEmpty(), true)
+            }
+        }
+        // Emit production-ready CHIR (lambda lowering normally precedes CodeGen).
+        let (ready, shared, workers) = ImportFixture(4)
+        for (fn in workers) { Entry(fn).AppendTerminator(ready.CreateExit(None, Entry(fn))) }
+        let mods = EmitFixture(ready, SplitOptions(4u64))
+        try {
+            @Expect(mods.size, 4)
+            for (mod in mods) {
+                let checked = VerifyModule(mod)
+                if (!checked.ok) { eprintln(checked.message) }
+                @Expect(checked.ok, true)
+                @Expect(mod.PrintToString().contains("@leaf("), true)
+            }
+            @Expect(shared.GetBody().getOrThrow().GetExpressionsNum(), 0)
+        } finally { ClearPackageModules(mods) }
     }
 
     @TestCase

@@ -3,6 +3,8 @@ package cjcj::codegen
 import std.collection.*
 import std.sort.*
 import cjcj::basic.Errorln
+import cjcj::chir.{ApplyBase, Block, BlockGroup, DynamicDispatch, DynamicDispatchWithException, ExprKind, FuncKind, GetInstantiateValue}
+import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.Function
@@ -60,6 +62,8 @@ public class SubCHIRPackage {
     public let chirCustomDefs: ArrayList<CustomTypeDef> = ArrayList<CustomTypeDef>()
     public let chirGVs: ArrayList<GlobalVar> = ArrayList<GlobalVar>()
     public let chirFuncs: ArrayList<Function> = ArrayList<Function>()
+    public let chirImportedInlineFuncs = ArrayList<Function>()
+    private let importedInlineFuncNames = HashSet<String>()
     public let chirForeigns: ArrayList<Function> = ArrayList<Function>()
     public let chirImportedCFuncs: ArrayList<Function> = ArrayList<Function>()
     private let ownedCustomDefNames: HashSet<String> = HashSet<String>()
@@ -78,6 +82,8 @@ public class SubCHIRPackage {
         chirCustomDefs.clear()
         chirGVs.clear()
         chirFuncs.clear()
+        chirImportedInlineFuncs.clear()
+        importedInlineFuncNames.clear()
         chirForeigns.clear()
         chirImportedCFuncs.clear()
         ownedCustomDefNames.clear()
@@ -161,6 +167,10 @@ public class SubCHIRPackage {
         return true
     }
 
+    internal func AddImportedInlineFunc(fn: Function): Bool {
+        return AddFunctionTo(chirImportedInlineFuncs, importedInlineFuncNames, fn)
+    }
+
     public func AddForeign(fn: Function): Bool {
         return AddFunctionTo(chirForeigns, ownedForeignNames, fn)
     }
@@ -173,6 +183,7 @@ public class SubCHIRPackage {
         SortCustomDefsByIdentifier(chirCustomDefs)
         SortGlobalVarsByIdentifier(chirGVs)
         SortFunctionsByIdentifier(chirFuncs)
+        SortFunctionsByIdentifier(chirImportedInlineFuncs)
         SortFunctionsByIdentifier(chirForeigns)
         SortFunctionsByIdentifier(chirImportedCFuncs)
     }
@@ -216,7 +227,7 @@ private func SortFunctionsByIdentifier(items: ArrayList<Function>): Unit {
     }, stable: true)
 }
 
-private class FunctionSplitItem {
+private open class FunctionSplitItem {
     let exprNum: Int64
     let fn: Function
 
@@ -289,7 +300,7 @@ public class CHIRSplitter {
         let funcs = chirPkg.GetGlobalFuncsWithBody()
         let bodyFuncCount = funcs.size
         if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
-        if (bodyFuncCount < 64) {
+        if (bodyFuncCount < 32) {
             if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split modules", 1) }
             return 1
         }
@@ -302,15 +313,20 @@ public class CHIRSplitter {
                 maxFuncExprs = exprCount
             }
         }
-        // Split width affects package metadata and the functions retained by
-        // LLVM. Keep the existing partition boundaries when streaming bitcode.
+        // Discount the largest body: its work cannot be split across modules.
         let rest = totalExprs - maxFuncExprs
-        let target = if (rest < 6000 || rest * 100 < totalExprs * 15) {
+        let target = if (rest < 1500 || (rest < 2500 && rest * 100 < totalExprs * 15)) {
             1
-        } else if (bodyFuncCount >= 256 && rest >= 30000) {
+        } else if (bodyFuncCount >= 1024 && rest >= 50000) {
+            24
+        } else if (bodyFuncCount >= 384 && rest >= 12000) {
+            12
+        } else if (bodyFuncCount >= 256 && rest >= 16000) {
             8
-        } else if (bodyFuncCount >= 128 && rest >= 12000) {
+        } else if (bodyFuncCount >= 128 && rest >= 4500) {
             4
+        } else if (bodyFuncCount >= 96 && rest >= 2500) {
+            3
         } else {
             2
         }
@@ -394,15 +410,29 @@ public class CHIRSplitter {
         let literalInitFunc = chirPkg.GetPackageLiteralInitFunc()
         let toAnyFuncs = ArrayList<Function>()
         let normalFuncs = ArrayList<FunctionSplitItem>()
+        var total: Int64 = 0
+        var largest: Int64 = 0
         for (fn in chirPkg.GetGlobalFuncsWithBody()) {
+            let count = FunctionExprNum(fn)
+            total += count
+            largest = SplitMax(largest, count)
             if (chirPkg.GetName() == REFLECT_PACKAGE_NAME && fn.GetSrcCodeIdentifier() == "toAny") {
                 toAnyFuncs.add(fn)
             } else if (!SameFunction(fn, packageInitFunc) && !SameFunction(fn, literalInitFunc)) {
-                normalFuncs.add(FunctionSplitItem(FunctionExprNum(fn), fn))
+                normalFuncs.add(FunctionSplitItem(count, fn))
             }
         }
         SplitSpecialFuncs(packages, packageInitFunc, literalInitFunc, toAnyFuncs)
-        SplitNormalFuncs(packages, normalFuncs)
+        if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled()) {
+            let nodes = ArrayList<SplitGraphNode>(normalFuncs.size)
+            for (item in normalFuncs) { nodes.add(SplitGraphNode(item.exprNum, item.fn)) }
+            sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
+            let graph = SplitCallGraph(nodes, total - largest)
+            graph.Assign(packages, subCHIRPackagesCache.funcsCache)
+            if (MayImport(cgPkgCtx.GetGlobalOptions())) { graph.SelectImports(packages, cgPkgCtx) }
+        } else {
+            SplitNormalFuncs(packages, normalFuncs)
+        }
         SplitForeigns(packages)
         let orderedPackages = ArrayList<SubCHIRPackage>()
         for (subPackage in packages) {
@@ -416,6 +446,13 @@ public class CHIRSplitter {
             packages[packageIdx] = orderedPackages[packageIdx]
             packageIdx++
         }
+    }
+
+    private func MayImport(options: GlobalOptions): Bool {
+        return enumIndex(options.optimizationLevel) >= enumIndex(OptimizationLevel.O2) &&
+            !options.disableBackendOpt && !options.IsLTOEnabled() && !options.enIncrementalCompilation &&
+            !options.enableCompileDebug && !options.enableCoverage && !options.IsObfuscationEnabled() &&
+            !options.target.IsWasm()
     }
 
     private func SameFunction(fn: Function, other: Option<Function>): Bool {
@@ -887,6 +924,276 @@ public class CHIRSplitter {
                         seen.add(typeTemplateName)
                         subPackage.AddOwnedTypeTemplateName(typeTemplateName)
                     }
+                }
+            }
+        }
+    }
+}
+
+private class SplitGraphNode <: FunctionSplitItem {
+    let name: String
+    let parentDef: Option<Int64>
+    let calls = HashMap<Int64, Int64>()
+    let affinity = HashMap<Int64, Int64>()
+    var eligible: Bool
+    var owner: Int64 = -1
+
+    init(exprNum: Int64, fn: Function) {
+        super(exprNum, fn)
+        name = fn.GetIdentifierWithoutPrefix()
+        parentDef = fn.GetParentCustomTypeDef()?.nodeId
+        eligible = exprNum >= 1 && exprNum <= 60 && InlineCandidate(fn)
+    }
+}
+
+private func InlineCandidate(fn: Function): Bool {
+    let kind = fn.GetFuncKind()
+    let isInit = match (kind) {
+        case FuncKind.CLASS_CONSTRUCTOR | FuncKind.PRIMAL_CLASS_CONSTRUCTOR |
+            FuncKind.STRUCT_CONSTRUCTOR | FuncKind.PRIMAL_STRUCT_CONSTRUCTOR |
+            FuncKind.GLOBALVAR_INIT | FuncKind.INSTANCEVAR_INIT => true
+        case _ => false
+    }
+    if (isInit || fn.TestAttr(Attribute.INITIALIZER) ||
+        kind == FuncKind.MAIN_ENTRY || kind == FuncKind.MACRO_FUNC || kind == FuncKind.ANNOFACTORY_FUNC ||
+        fn.TestAttr(Attribute.NO_INLINE) || fn.TestAttr(Attribute.FOREIGN) || fn.TestAttr(Attribute.IMPORTED) ||
+        fn.TestAttr(Attribute.NON_RECOMPILE) || fn.TestAttr(Attribute.GENERIC) || fn.IsCFunc() ||
+        fn.IsCFFIWrapper() || IsCHIRWrapper(fn.GetIdentifierWithoutPrefix()) ||
+        !fn.GetGenericTypeParamsRef().isEmpty() || fn.GetWrappedRawMethod().isSome()) {
+        return false
+    }
+    if (let Some(def) <- fn.GetParentCustomTypeDef()) { return def.GetGenericTypeParamsRef().isEmpty() }
+    return true
+}
+
+private class BlockVisit {
+    let block: Block
+    let successors: ArrayList<Block>
+    var next: Int64 = 0
+    init(block: Block) {
+        this.block = block
+        successors = block.GetSuccessors()
+    }
+}
+
+// Process outer headers first. Reverse walks stop at the header or an already
+// marked loop block, so nested loops do not require rescanning their bodies.
+private func ComputeLoopBlockIds(body: BlockGroup): HashSet<Int64> {
+    let hot = HashSet<Int64>()
+    let entry = body.GetEntryBlock() ?? return hot
+    let order = ArrayList<Block>([entry])
+    let first = HashMap<Int64, Int64>()
+    let past = HashMap<Int64, Int64>()
+    first[entry.nodeId] = 0
+    let active = HashSet<Int64>([entry.nodeId])
+    let stack = ArrayList<BlockVisit>([BlockVisit(entry)])
+    let latches = HashMap<Int64, ArrayList<Block>>()
+    while (!stack.isEmpty()) {
+        let top = stack[stack.size - 1]
+        if (top.next == top.successors.size) {
+            past[top.block.nodeId] = order.size
+            active.remove(top.block.nodeId)
+            stack.remove(at: stack.size - 1)
+            continue
+        }
+        let succ = top.successors[top.next]
+        top.next++
+        if (!first.contains(succ.nodeId)) {
+            first[succ.nodeId] = order.size
+            active.add(succ.nodeId)
+            order.add(succ)
+            stack.add(BlockVisit(succ))
+        } else if (active.contains(succ.nodeId)) {
+            if (!latches.contains(succ.nodeId)) { latches[succ.nodeId] = ArrayList<Block>() }
+            latches[succ.nodeId].add(top.block)
+        }
+    }
+    for (header in order) {
+        if (let Some(tails) <- latches.get(header.nodeId)) {
+            hot.add(header.nodeId)
+            var cursor: Int64 = 0
+            while (cursor < tails.size) {
+                let block = tails[cursor]
+                cursor++
+                // An additional entry into an irreducible cycle can lead back
+                // outside this DFS subtree; never classify its preheader as hot.
+                let pos = first.get(block.nodeId) ?? -1
+                if (pos >= first[header.nodeId] && pos < past[header.nodeId] && hot.add(block.nodeId)) {
+                    tails.add(all: block.GetPredecessorsRef())
+                }
+            }
+        }
+    }
+    return hot
+}
+
+private func SplitMin(a: Int64, b: Int64): Int64 { return if (a < b) { a } else { b } }
+private func SplitMax(a: Int64, b: Int64): Int64 { return if (a > b) { a } else { b } }
+
+private let LOOP_CALL_WEIGHT: Int64 = 8
+private let BASE_CALL_WEIGHT: Int64 = 1
+private type SplitEdge = (Int64, Int64, Int64) // score, caller index, callee index
+
+private class SplitCallGraph {
+    let items: ArrayList<SplitGraphNode>
+    let roots: Array<Int64>
+    let sizes: Array<Int64>
+    let rest: Int64
+
+    init(items: ArrayList<SplitGraphNode>, rest: Int64) {
+        this.items = items
+        roots = Array<Int64>(items.size, { i => i })
+        sizes = Array<Int64>(items.size, { i => items[i].exprNum })
+        let ids = HashMap<Int64, Int64>()
+        this.rest = rest
+        for (i in 0..items.size) {
+            // Membership is by definition in this CHIR package. A locally emitted
+            // specialization can retain the source package name of its generic declaration.
+            ids[items[i].fn.nodeId] = i
+        }
+        for (i in 0..items.size) { Scan(i, ids) }
+    }
+
+    private func Scan(u: Int64, ids: HashMap<Int64, Int64>): Unit {
+        let item = items[u]
+        let body = item.fn.GetBody() ?? return
+        let loops = ComputeLoopBlockIds(body)
+        for (block in body.GetBlocksRef()) {
+            let weight = if (loops.contains(block.nodeId)) { LOOP_CALL_WEIGHT } else { BASE_CALL_WEIGHT }
+            for (expr in block.GetExpressionsRef()) {
+                let kind = expr.GetExprKind()
+                var direct = false
+                let callee: Option<Function> = match (kind) {
+                    case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                        direct = true
+                        ApplyBase(expr).GetCallee().AsFunction()
+                    case ExprKind.GET_INSTANTIATE_VALUE =>
+                        (expr as GetInstantiateValue).getOrThrow().GetGenericResult().AsFunction()
+                    case ExprKind.INVOKE | ExprKind.INVOKESTATIC =>
+                        (expr as DynamicDispatch).getOrThrow().GetCallee()
+                    case ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
+                        (expr as DynamicDispatchWithException).getOrThrow().GetCallee()
+                    case ExprKind.LAMBDA | ExprKind.SPAWN | ExprKind.START_REGION | ExprKind.END_REGION =>
+                        item.eligible = false
+                        None
+                    case _ => None
+                }
+                if (let Some(fn) <- callee && let Some(v) <- ids.get(fn.nodeId)) {
+                    if (u == v) {
+                        // A virtual call can dispatch back to this method too.
+                        if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
+                        continue
+                    }
+                    let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
+                    if (direct) { item.calls[v] = (item.calls.get(v) ?? 0) + w }
+                    item.affinity[v] = (item.affinity.get(v) ?? 0) + w
+                    items[v].affinity[u] = (items[v].affinity.get(u) ?? 0) + w
+                }
+            }
+        }
+    }
+
+    private func Root(i: Int64): Int64 {
+        var r = i
+        while (r != roots[r]) {
+            roots[r] = roots[roots[r]]
+            r = roots[r]
+        }
+        return r
+    }
+
+    private func Coalesce(cap: Int64): Unit {
+        let edges = ArrayList<SplitEdge>()
+        for (u in 0..items.size) {
+            for ((v, weight) in items[u].affinity where u < v) {
+                var score = weight
+                if (SplitMin(sizes[u], sizes[v]) <= 80) { score += 10 }
+                if (items[u].parentDef.isSome() && items[u].parentDef == items[v].parentDef) { score += 2 }
+                edges.add((score, u, v))
+            }
+        }
+        sort(edges, by: { a: SplitEdge, b: SplitEdge =>
+            if (a[0] != b[0]) { b[0].compare(a[0]) } else if (a[1] != b[1]) { a[1].compare(b[1]) }
+            else { a[2].compare(b[2]) }
+        })
+        for ((_, u, v) in edges) {
+            let a = Root(u)
+            let b = Root(v)
+            if (a != b && sizes[a] + sizes[b] <= cap) {
+                roots[SplitMax(a, b)] = SplitMin(a, b)
+                sizes[SplitMin(a, b)] += sizes[SplitMax(a, b)]
+            }
+        }
+    }
+
+    func Assign(parts: ArrayList<SubCHIRPackage>, cache: HashMap<String, Int64>): Unit {
+        Coalesce(SplitMax(256, rest / (parts.size * 2)))
+        let members = HashMap<Int64, ArrayList<Int64>>()
+        let clusters = ArrayList<Int64>()
+        for (u in 0..items.size) {
+            let r = Root(u)
+            if (u == r) {
+                members[r] = ArrayList<Int64>()
+                clusters.add(r)
+            }
+            members[r].add(u)
+        }
+        sort(clusters, by: { a: Int64, b: Int64 =>
+            if (sizes[a] != sizes[b]) { sizes[b].compare(sizes[a]) } else { a.compare(b) }
+        })
+        let slack = SplitMax(128, rest / (parts.size * 10))
+        for (r in clusters) {
+            let weights = Array<Int64>(parts.size, repeat: 0)
+            for (u in members[r]) {
+                for ((v, weight) in items[u].affinity where items[v].owner >= 0) {
+                    weights[items[v].owner] += weight
+                }
+            }
+            var best: Int64 = 0
+            for (p in 1..parts.size where parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs) { best = p }
+            let limit = parts[best].exprNumInChirFuncs + slack
+            for (p in 0..parts.size where parts[p].exprNumInChirFuncs <= limit) {
+                if (weights[p] > weights[best] || (weights[p] == weights[best] &&
+                    (parts[p].exprNumInChirFuncs < parts[best].exprNumInChirFuncs ||
+                    (parts[p].exprNumInChirFuncs == parts[best].exprNumInChirFuncs && p < best)))) { best = p }
+            }
+            for (u in members[r]) {
+                let item = items[u]
+                item.owner = best
+                cache[item.name] = best
+                if (parts[best].AddFunction(item.fn)) { parts[best].exprNumInChirFuncs += item.exprNum }
+            }
+        }
+    }
+
+    func SelectImports(parts: ArrayList<SubCHIRPackage>, ctx: CGPkgContext): Unit {
+        let direct = Array<HashMap<Int64, Int64>>(parts.size, { _ => HashMap<Int64, Int64>() })
+        for (item in items) {
+            let weights = direct[item.owner]
+            for ((v, weight) in item.calls where items[v].eligible && items[v].owner != item.owner) {
+                weights[v] = (weights.get(v) ?? 0) + weight
+            }
+        }
+        for (part in parts) {
+            let p = part.subCHIRPackageIdx
+            let weights = direct[p].clone()
+            for ((v, weight) in direct[p]) {
+                for ((w, inner) in items[v].calls where items[w].eligible && items[w].owner != p &&
+                    items[v].exprNum + items[w].exprNum <= 60) {
+                    weights[w] = (weights.get(w) ?? 0) + SplitMin(weight, inner)
+                }
+            }
+            let candidates = ArrayList<Int64>(weights.keys())
+            sort(candidates, by: { a: Int64, b: Int64 =>
+                if (weights[a] != weights[b]) { weights[b].compare(weights[a]) }
+                else if (items[a].exprNum != items[b].exprNum) { items[a].exprNum.compare(items[b].exprNum) }
+                else { a.compare(b) }
+            })
+            var budget = SplitMin(1500, SplitMax(400, part.exprNumInChirFuncs / 4))
+            for (v in candidates where items[v].exprNum <= budget) {
+                if (part.AddImportedInlineFunc(items[v].fn)) {
+                    ctx.RegisterSharedForImport(items[v].fn)
+                    budget -= items[v].exprNum
                 }
             }
         }
