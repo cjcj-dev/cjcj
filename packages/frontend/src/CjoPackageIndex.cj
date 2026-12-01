@@ -47,6 +47,12 @@ private func CjoSpanHash(bytes: Array<UInt8>, off: UInt32, len: UInt32): UInt64 
     return hash
 }
 
+func CheckCjoTypeIndex(typeIndex: UInt32, typeCount: Int64): Unit {
+    if (Int64(typeIndex) > typeCount) {
+        throw IllegalStateException("FlatBuffer type index ${typeIndex} exceeds the package type count")
+    }
+}
+
 private func HasWireAttribute(word: UInt64, attr: Attribute): Bool {
     return (word & (1u64 << UInt64(AttributeIndex(attr) % 64))) != 0
 }
@@ -137,8 +143,10 @@ class CjoPackageIndex {
 
     private func ReadRows(reader: CjoFlatBuffer, vector: Int64, source: Bool, macroPkg: Bool,
         start: Int64, end: Int64): Unit {
+        let typeCount = reader.VectorLength(reader.VectorField(reader.RootTable(), 18))
         for (i in start..end) {
             let table = reader.VectorOffsetElement(vector, i)
+            CheckCjoTypeIndex(reader.U32Field(table, 26, 0), typeCount)
             let name = reader.OffsetField(table, 18)
             let exportId = reader.OffsetField(table, 30)
             var row = CjoDeclIndexSlot()

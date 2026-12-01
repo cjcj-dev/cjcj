@@ -1220,6 +1220,9 @@ public class CjoSignatureMaterializer {
     var packageIndex: Option<CjoPackageIndex> = None
     private let pendingDecls = ArrayList<UInt32>()
     private let pendingExprs = ArrayList<UInt32>()
+    private let pendingTypes = ArrayList<Int64>()
+    private let pendingCacheExports = ArrayList<String>()
+    private let pendingAnnotationBases = ArrayList<RefExpr>()
     private let pendingDummies = ArrayList<Expr>()
     private let publishedWire = HashMap<Decl, UInt32>()
     private var nextDeclRef: Int64 = 0
@@ -1302,8 +1305,7 @@ public class CjoSignatureMaterializer {
             importIndex++
         }
         PreLoadImportedPackageNode(newData)
-        BuildDeclIndex()
-        return flatAllTypes >= 0 && flatAllDecls >= 0
+        return BuildDeclIndex() && flatAllTypes >= 0 && flatAllDecls >= 0
     }
 
     public func LoadPackageDecls(): Unit {
@@ -1324,6 +1326,7 @@ public class CjoSignatureMaterializer {
         for ((index, expr) in allLoadedExprs) {
             LoadExprRefs(GetFormatExprByIndex(index), expr)
         }
+        RefreshAnnotationBases()
         for (dummy in allDummyExprs) {
             let dummyExpr = (dummy as Expr).getOrThrow()
             dummyExpr.SetTy(dummyExpr.desugarExpr.getOrThrow().GetTy().getOrThrow())
@@ -1739,7 +1742,7 @@ public class CjoSignatureMaterializer {
             flatAllDecls = reader.VectorField(root, 20)
             flatAllExprs = reader.VectorField(root, 22)
             flatImports = reader.VectorField(root, 12)
-            BuildDeclIndex()
+            if (!BuildDeclIndex()) { return HashSet<String>() }
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
             logger.LogLn(
@@ -1809,6 +1812,10 @@ public class CjoSignatureMaterializer {
                 Int64(packageTable.getOrThrow().GetAllTypes().getOrThrow().size()), repeat: None)
             LoadRefs()
             return unfounded
+        } catch (error: Exception) {
+            DiscardPendingDecls()
+            allLoadedDecls.clear()
+            throw error
         } finally {
             isLoadCache = false
         }
@@ -1938,10 +1945,8 @@ public class CjoSignatureMaterializer {
     // ReferenceLoader.cpp:269-291 LoadType.
     public func LoadType(tyIndex: UInt32): Ty {
         if (tyIndex == 0u32) { return FaithfulSemaTypeManager.GetInvalidTy() }
+        CheckCjoTypeIndex(tyIndex, allTypes.size)
         let index = tyIndex - 1u32
-        if (Int64(index) >= allTypes.size) {
-            throw IllegalStateException("FlatBuffer type index ${tyIndex} exceeds the package type count")
-        }
         if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
         let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
@@ -1949,9 +1954,14 @@ public class CjoSignatureMaterializer {
         if (let Some(handler) <- tyLoaderMap.get(typeObj.GetKind())) {
             handler(index, typeObj)
         } else {
-            allTypes[Int64(index)] = Some(FaithfulSemaTypeManager.GetInvalidTy())
+            CacheType(index, FaithfulSemaTypeManager.GetInvalidTy())
         }
         return allTypes[Int64(index)] ?? FaithfulSemaTypeManager.GetInvalidTy()
+    }
+
+    private func CacheType(index: UInt32, ty: Ty): Unit {
+        if (isLoadCache || !pendingDecls.isEmpty()) { pendingTypes.add(Int64(index)) }
+        allTypes[Int64(index)] = Some(ty)
     }
 
     // ReferenceLoader.cpp:293-304 GetPrimitiveTy.
@@ -1959,7 +1969,7 @@ public class CjoSignatureMaterializer {
         if (typeObj.GetKind() >= MF_TYPE_KIND_UNIT && typeObj.GetKind() <= MF_TYPE_KIND_BOOL) {
             let astKind = GetASTTypeKind(typeObj.GetKind())
             CJC_ASSERT(astKind != TypeKind.TYPE_INVALID)
-            allTypes[Int64(tyIndex)] = Some(FaithfulSemaTypeManager.GetPrimitiveTy(astKind))
+            CacheType(tyIndex, FaithfulSemaTypeManager.GetPrimitiveTy(astKind))
             return true
         }
         return false
@@ -1971,7 +1981,7 @@ public class CjoSignatureMaterializer {
         let decl = GetDeclFromIndex(info.GetDeclPtr()) ?? return
         let genericParamDecl = (decl as GenericParamDecl).getOrThrow()
         let genericTy = typeManager.GetGenericsTy(genericParamDecl)
-        allTypes[Int64(tyIndex)] = Some(genericTy)
+        CacheType(tyIndex, genericTy)
         if (isLoadCache) { return }
         let upperBounds = info.GetUpperBounds().getOrThrow()
         let upperBoundIdentities = HashSet<Ptr<Ty>>()
@@ -2039,7 +2049,7 @@ public class CjoSignatureMaterializer {
         } else {
             let info = typeObj.GetInfoAsCompositeTyInfo().getOrThrow()
             let decl = GetDeclFromIndex(info.GetDeclPtr())
-            if (let None <- decl) { allTypes[Int64(tyIndex)] = Some(ty); return }
+            if (let None <- decl) { CacheType(tyIndex, ty); return }
             let typeArgs = LoadTypeArgs(typeObj)
             if (kind == MF_TYPE_KIND_TYPE) {
                 ty = typeManager.GetTypeAliasTy((decl.getOrThrow() as TypeAliasDecl).getOrThrow(), typeArgs)
@@ -2056,7 +2066,7 @@ public class CjoSignatureMaterializer {
                 ty = typeManager.GetEnumTy((decl.getOrThrow() as EnumDecl).getOrThrow(), typeArgs: typeArgs)
             }
         }
-        allTypes[Int64(tyIndex)] = Some(ty)
+        CacheType(tyIndex, ty)
     }
 
     // ReferenceLoader.cpp:400-430 LoadInheritedTypes.
@@ -2133,6 +2143,7 @@ public class CjoSignatureMaterializer {
             refExpr.ref.target = Some(targetCtr)
             refExpr.ref.identifier = targetCtr.identifier
             refExpr.SetTy(targetCtr.GetTy().getOrThrow())
+            pendingAnnotationBases.add(refExpr)
             annotation.baseExpr = Some(refExpr)
         }
     }
@@ -2506,8 +2517,7 @@ public class CjoSignatureMaterializer {
             return false
         }
         AddCurFile(targetPkg)
-        BuildDeclIndex()
-        return true
+        return BuildDeclIndex()
     }
 
     private func PreloadCommonFile(reader: CjoFlatBuffer, indexOfFile: UInt32): File {
@@ -2845,12 +2855,18 @@ public class CjoSignatureMaterializer {
         }
     }
 
-    private func BuildDeclIndex(): Unit {
+    private func BuildDeclIndex(): Bool {
         let reader = flat.getOrThrow()
         if (flatAllDecls >= 0 && flatAllTypes >= 0 && reader.StringField(reader.RootTable(), 8) == packageName) {
-            packageIndex = Some(CjoPackageIndex(reader, flatAllDecls, importSrcCode, pkg.isMacroPackage,
-                recordDecodeJobs, packageName))
+            try {
+                packageIndex = Some(CjoPackageIndex(reader, flatAllDecls, importSrcCode, pkg.isMacroPackage,
+                    recordDecodeJobs, packageName))
+            } catch (error: Exception) {
+                ReportDecodeFailure(error)
+                return false
+            }
         }
+        return true
     }
 
     private func MaterializeSerializedImports(): Unit {
@@ -3073,7 +3089,12 @@ public class CjoSignatureMaterializer {
         }
     }
 
+    private func RefreshAnnotationBases(): Unit {
+        for (base in pendingAnnotationBases) { base.SetTy(base.ref.target.getOrThrow().GetTy().getOrThrow()) }
+    }
+
     private func AttachPendingDecls(): Unit {
+        RefreshAnnotationBases()
         if (pendingDecls.isEmpty()) { return }
         let index = packageIndex.getOrThrow()
         for (expr in pendingDummies) {
@@ -3095,7 +3116,7 @@ public class CjoSignatureMaterializer {
     }
 
     private func PublishPendingDecls(): Unit {
-        if (pendingDecls.isEmpty()) { return }
+        if (pendingDecls.isEmpty()) { ClearPending(); return }
         let index = packageIndex.getOrThrow()
         for (wire in pendingDecls) { index.state[Int64(index.SlotForWire(wire))] = 2 }
         ClearPending()
@@ -3105,6 +3126,9 @@ public class CjoSignatureMaterializer {
         pendingDecls.clear()
         pendingExprs.clear()
         pendingDummies.clear()
+        pendingTypes.clear()
+        pendingCacheExports.clear()
+        pendingAnnotationBases.clear()
         nextDeclRef = 0
         nextExprRef = 0
     }
@@ -3120,9 +3144,11 @@ public class CjoSignatureMaterializer {
     }
 
     private func DiscardPendingDecls(): Unit {
-        if (pendingDecls.isEmpty()) { return }
-        let index = packageIndex.getOrThrow()
+        for (index in pendingTypes) { allTypes[index] = None }
         let exports = GetCurrentExportIdDeclMap()
+        for (key in pendingCacheExports) { exports.remove(key) }
+        if (pendingDecls.isEmpty()) { ClearPending(); return }
+        let index = packageIndex.getOrThrow()
         let failed = HashSet<Decl>()
         for (wire in pendingDecls) {
             index.state[Int64(index.SlotForWire(wire))] = 3
@@ -5702,18 +5728,14 @@ public class CjoSignatureMaterializer {
             return
         }
         let exportIdDeclMap = GetCurrentExportIdDeclMap()
-        if (decl.exportId.isEmpty()) {
-            let identifier = decl.identifier.Val()
-            if (!exportIdDeclMap.contains(identifier)) {
-                exportIdDeclMap[identifier] = decl
-            }
+        let key = if (decl.exportId.isEmpty()) { decl.identifier.Val() } else { decl.exportId }
+        if (let None <- exportIdDeclMap.get(key)) {
+            if (isLoadCache) { pendingCacheExports.add(key) }
+            exportIdDeclMap[key] = decl
             return
         }
-        if (let None <- exportIdDeclMap.get(decl.exportId)) {
-            exportIdDeclMap[decl.exportId] = decl
-            return
-        }
-        let existingDecl = exportIdDeclMap.get(decl.exportId).getOrThrow()
+        if (decl.exportId.isEmpty()) { return }
+        let existingDecl = exportIdDeclMap.get(key).getOrThrow()
         var reportError = existingDecl != decl && importSrcCode
         reportError = reportError && !isChirNow
         if (decl.TestAttr(Attribute.FROM_COMMON_PART)) {
@@ -6228,7 +6250,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private let packageDecls: HashMap<String, PackageDecl> = HashMap<String, PackageDecl>()
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>> =
         HashMap<String, HashMap<String, Decl>>()
-    private let indexedLoaders = HashMap<String, CjoSignatureMaterializer>()
+    let indexedLoaders = HashMap<String, CjoSignatureMaterializer>()
     private let cjoFilePaths: HashMap<String, String> = HashMap<String, String>()
     // Only the import owner mutates this map. Workers return independent immutable file buffers.
     private let prefetchedCjoData = HashMap<String, Array<UInt8>>()
@@ -8466,7 +8488,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         return true
     }
 
-    private func RemovePackage(fullPkgName: String, pkg: Package): Unit {
+    func RemovePackage(fullPkgName: String, pkg: Package): Unit {
+        indexedLoaders.remove(fullPkgName)
         packageNameMap.remove(fullPkgName)
         packageDecls.remove(fullPkgName)
         var idx: Int64 = 0
