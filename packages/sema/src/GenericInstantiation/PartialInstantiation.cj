@@ -1453,10 +1453,7 @@ public class PartialInstantiation {
             clonedExpr.isConst = source.isConst
             clonedExpr.isBaseFunc = source.isBaseFunc
             clonedExpr.isInFlowExpr = source.isInFlowExpr
-            clonedExpr.constNumValue.asInt.Assign(source.constNumValue.asInt)
-            clonedExpr.constNumValue.asFloat.value = source.constNumValue.asFloat.value
-            clonedExpr.constNumValue.asFloat.flowStatus = source.constNumValue.asFloat.flowStatus
-            clonedExpr.constNumValue.asBoolean = source.constNumValue.asBoolean
+            clonedExpr.CopyConstNumValueFrom(source)
             clonedExpr.hasSemi = source.hasSemi
             clonedExpr.mapExpr = if (let Some(mapExpr) <- source.mapExpr) {
                 if (mapExpr == source) { clonedExpr } else { mapExpr }

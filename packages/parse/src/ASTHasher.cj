@@ -1570,7 +1570,7 @@ public class ASTHasher {
     }
 
     public static func ImportedDeclBodyHash(decl: Decl): UInt64 {
-        let originalBodyHash = decl.hash.bodyHash
+        let originalBodyHash = decl.GetHashOrNone()?.bodyHash ?? 0u64
         let a = ASTHasherImpl()
         let newBodyHash = ASTHasher.BodyHash(decl, srcInfo: (false, false))
         let _ = a.CombineTwoHashes(originalBodyHash)

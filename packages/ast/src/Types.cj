@@ -28,7 +28,7 @@ private func anyGeneric(values: ArrayList<Ty>): Bool {
 }
 
 private func typeArgsString(values: ArrayList<Ty>, delimiter: String): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.String())
     }
@@ -55,7 +55,7 @@ private func CompTyByNames(left: Ty, right: Ty): Bool {
 }
 
 private func stableTypeArgsString(values: ArrayList<Ty>, delimiter: String): String {
-    let sorted = ArrayList<Ty>()
+    let sorted = ArrayList<Ty>(0)
     for (value in values) {
         var idx: Int64 = 0
         var inserted = false
@@ -263,7 +263,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public let kind: TypeKind
     public let kindIndex: UInt8
     public var name: String = ""
-    public let typeArgs: ArrayList<Ty> = ArrayList<Ty>()
+    public let typeArgs: ArrayList<Ty> = ArrayList<Ty>(0)
     public var mangleAdapterId: Int64 = -1
     protected var invalid: Bool = false
     protected var generic: Bool = false
@@ -595,13 +595,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func GetGenericTyArgs(): ArrayList<Ty> {
-        let out = ArrayList<Ty>()
+        let out = ArrayList<Ty>(0)
         collectGenericTyArgs(this, out)
         return out
     }
 
     public func GetGenericTyArgs(candidates: ArrayList<GenericsTy>): ArrayList<GenericsTy> {
-        let out = ArrayList<GenericsTy>()
+        let out = ArrayList<GenericsTy>(0)
         collectCandidateGenericTyArgs(this, candidates, out)
         return out
     }
@@ -1165,7 +1165,7 @@ public class FuncTy <: Ty {
         return true
     }
 
-    public let paramTys: ArrayList<Ty> = ArrayList<Ty>()
+    public let paramTys: ArrayList<Ty> = ArrayList<Ty>(0)
     public var retTy: Ty
     public var isC: Bool = false
     public var isClosureTy: Bool = false
@@ -1199,7 +1199,7 @@ public class FuncTy <: Ty {
     }
 
     public override func String(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (i in 0..paramTys.size) { parts.add(paramTys[i].String() + ParamMode(i).Suffix()) }
         let params = JoinStrings(parts, ", ")
         let out = "(${params}) -> ${retTy.String()}" + retMode.Suffix()
@@ -1243,7 +1243,7 @@ public class FuncTy <: Ty {
 }
 
 public class UnionTy <: Ty {
-    public let tys: ArrayList<Ty> = ArrayList<Ty>()
+    public let tys: ArrayList<Ty> = ArrayList<Ty>(0)
 
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_UNION)
@@ -1293,7 +1293,7 @@ public class UnionTy <: Ty {
 }
 
 public class IntersectionTy <: Ty {
-    public let tys: ArrayList<Ty> = ArrayList<Ty>()
+    public let tys: ArrayList<Ty> = ArrayList<Ty>(0)
 
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_INTERSECTION)
@@ -1344,7 +1344,7 @@ public class IntersectionTy <: Ty {
 
 public open class ClassLikeTy <: Ty {
     public var commonDecl: Option<ClassLikeDecl> = None
-    public let directSubtypes: ArrayList<Ty> = ArrayList<Ty>()
+    public let directSubtypes: ArrayList<Ty> = ArrayList<Ty>(0)
 
     public init(kind: TypeKind, decl: ClassLikeDecl) {
         super(kind)
@@ -1352,7 +1352,7 @@ public open class ClassLikeTy <: Ty {
     }
 
     public open func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        return ArrayList<InterfaceTy>()
+        return ArrayList<InterfaceTy>(0)
     }
 }
 
@@ -1422,7 +1422,7 @@ public class InterfaceTy <: ClassLikeTy {
         if (let Some(interfaceDecl) <- decl) {
             return interfaceDecl.GetSuperInterfaceTys()
         }
-        return ArrayList<InterfaceTy>()
+        return ArrayList<InterfaceTy>(0)
     }
 }
 
@@ -1470,7 +1470,7 @@ public open class ClassTy <: ClassLikeTy {
         if (let Some(classDecl) <- decl) {
             return classDecl.GetSuperInterfaceTys()
         }
-        return ArrayList<InterfaceTy>()
+        return ArrayList<InterfaceTy>(0)
     }
 
     public open override func String(): String {
@@ -1607,7 +1607,7 @@ public class TypeAliasTy <: Ty {
 
 public class GenericsTy <: Ty {
     public var decl: Option<GenericParamDecl> = None
-    public let upperBounds: ArrayList<Ty> = ArrayList<Ty>()
+    public let upperBounds: ArrayList<Ty> = ArrayList<Ty>(0)
     public var isUpperBoundLegal: Bool = true
     public var lowerBound: Option<Ty> = None
     public var isAliasParam: Bool = false
@@ -1649,7 +1649,7 @@ public class GenericsTy <: Ty {
 public open class EnumTy <: Ty {
     public var declPtr: Option<EnumDecl> = None
     public var decl: Option<EnumDecl> = None
-    public let fieldMap: HashMap<String, Int64> = HashMap<String, Int64>()
+    public let fieldMap: HashMap<String, Int64> = HashMap<String, Int64>(0)
     public var hasCorrespondRefEnumTy: Bool = false
 
     public init(name: String, decl: EnumDecl, typeArgs: Array<Ty>) {
@@ -1686,7 +1686,7 @@ public open class EnumTy <: Ty {
         if (let Some(enumDecl) <- decl) {
             return enumDecl.GetSuperInterfaceTys()
         }
-        return ArrayList<InterfaceTy>()
+        return ArrayList<InterfaceTy>(0)
     }
 
     public open override func String(): String {
@@ -1842,7 +1842,7 @@ public class StructTy <: Ty & Equatable<StructTy> {
         if (let Some(structDecl) <- decl) {
             return structDecl.GetSuperInterfaceTys()
         }
-        return ArrayList<InterfaceTy>()
+        return ArrayList<InterfaceTy>(0)
     }
 }
 

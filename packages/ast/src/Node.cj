@@ -311,7 +311,7 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public open func Children(): ArrayList<Node> {
-        return ArrayList<Node>()
+        return ArrayList<Node>(0)
     }
 
     public func ShouldDiagnose(allowCompilerAdd!: Bool = false): Bool {
@@ -695,11 +695,11 @@ public class Annotation <: Node {
     public var kind: AnnotationKind = AnnotationKind.UNKNOWN
     public var identifier: Identifier = Identifier()
     public var lsquarePos: Position = INVALID_POSITION
-    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>()
+    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
     public var rsquarePos: Position = INVALID_POSITION
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA
-    public let attrs: ArrayList<Token> = ArrayList<Token>()
-    public let attrCommas: ArrayList<Position> = ArrayList<Position>()
+    public let attrs: ArrayList<Token> = ArrayList<Token>(0)
+    public let attrCommas: ArrayList<Position> = ArrayList<Position>(0)
     public var definedPackage: String = ""
     public var condExpr: Option<Expr> = None
     public var target: UInt16 = 0u16

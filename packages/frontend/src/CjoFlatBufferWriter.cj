@@ -862,7 +862,7 @@ public class ASTWriter <: Resource {
         let begin = PositionBytes(decl.begin)
         let end = PositionBytes(decl.end)
         let identifierPos = PositionBytes(decl.GetIdentifierPos())
-        let hash = DeclHashBytes(decl.hash)
+        let hash = DeclHashBytes(decl.GetHashOrNone())
         let declKind = DeclKindToFlat(decl)
         let infoType = DeclInfoTypeToFlat(decl)
         let dependencies = if (serializingCommon) {
@@ -2997,13 +2997,13 @@ public class ASTWriter <: Resource {
         return out
     }
 
-    private func DeclHashBytes(hash: DeclHash): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>()
-        AppendU64(out, hash.instVar)
-        AppendU64(out, hash.virt)
-        AppendU64(out, hash.sig)
-        AppendU64(out, hash.srcUse)
-        AppendU64(out, hash.bodyHash)
+    private func DeclHashBytes(hash: Option<DeclHash>): ArrayList<UInt8> {
+        let out = ArrayList<UInt8>(0)
+        AppendU64(out, hash?.instVar ?? 0u64)
+        AppendU64(out, hash?.virt ?? 0u64)
+        AppendU64(out, hash?.sig ?? 0u64)
+        AppendU64(out, hash?.srcUse ?? 0u64)
+        AppendU64(out, hash?.bodyHash ?? 0u64)
         return out
     }
 }

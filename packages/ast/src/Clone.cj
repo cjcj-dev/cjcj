@@ -1503,10 +1503,7 @@ public class ASTCloner {
             clonedExpr.isConst = source.isConst
             clonedExpr.isBaseFunc = source.isBaseFunc
             clonedExpr.isInFlowExpr = source.isInFlowExpr
-            clonedExpr.constNumValue.asInt.Assign(source.constNumValue.asInt)
-            clonedExpr.constNumValue.asFloat.value = source.constNumValue.asFloat.value
-            clonedExpr.constNumValue.asFloat.flowStatus = source.constNumValue.asFloat.flowStatus
-            clonedExpr.constNumValue.asBoolean = source.constNumValue.asBoolean
+            clonedExpr.CopyConstNumValueFrom(source)
             clonedExpr.hasSemi = source.hasSemi
             clonedExpr.mapExpr = if (let Some(mapExpr) <- source.mapExpr) {
                 if (mapExpr == source) { clonedExpr } else { mapExpr }
@@ -1652,10 +1649,7 @@ public class ASTCloner {
                 targetExpr.isInFlowExpr = sourceExpr.isInFlowExpr
                 targetExpr.hasSemi = sourceExpr.hasSemi
                 targetExpr.hasQuestSuffix = sourceExpr.hasQuestSuffix
-                targetExpr.constNumValue.asInt.Assign(sourceExpr.constNumValue.asInt)
-                targetExpr.constNumValue.asFloat.value = sourceExpr.constNumValue.asFloat.value
-                targetExpr.constNumValue.asFloat.flowStatus = sourceExpr.constNumValue.asFloat.flowStatus
-                targetExpr.constNumValue.asBoolean = sourceExpr.constNumValue.asBoolean
+                targetExpr.CopyConstNumValueFrom(sourceExpr)
             }
         }
 

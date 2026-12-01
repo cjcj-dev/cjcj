@@ -42,7 +42,7 @@ public class Symbol <: Identifiable {
     public var scopeLevel: UInt32 = 0u32
     public var astKind: ASTKind = ASTKind.NODE
     public var target: Option<Decl> = None
-    public let children: ArrayList<Symbol> = ArrayList<Symbol>()
+    public let children: ArrayList<Symbol> = ArrayList<Symbol>(0)
     private let lockedPtrSortKey: AtomicInt64 = AtomicInt64(-1)
 
     // All Ptr wrappers for this reference share the first atomically published key.

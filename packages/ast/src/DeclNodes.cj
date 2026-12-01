@@ -2,6 +2,7 @@ package cjcj::ast
 
 import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 public class DeclHash {
     public var instVar: UInt64 = 0
@@ -14,15 +15,25 @@ public class DeclHash {
 }
 
 public open class Decl <: Node & Hashable & Equatable<Decl> {
-    public let modifiers: ArrayList<Modifier> = ArrayList<Modifier>()
-    public let annotations: ArrayList<Annotation> = ArrayList<Annotation>()
+    public let modifiers: ArrayList<Modifier> = ArrayList<Modifier>(0)
+    public let annotations: ArrayList<Annotation> = ArrayList<Annotation>(0)
     public var annotationsArray: Option<ArrayLit> = None
     public var identifier: SrcIdentifier = SrcIdentifier()
     public var generic: Option<Generic> = None
     public var identifierForLsp: String = ""
     public var keywordPos: Position = INVALID_POSITION
     public var rawMangleName: String = ""
-    public var hash: DeclHash = DeclHash()
+    private let hashOpt = AtomicOptionReference<DeclHash>()
+    public func GetHashOrNone(): Option<DeclHash> { hashOpt.load() }
+    public mut prop hash: DeclHash {
+        get() {
+            if (let Some(value) <- hashOpt.load()) { return value }
+            let value = DeclHash()
+            if (hashOpt.compareAndSwap(None, Some(value))) { return value }
+            return hashOpt.load().getOrThrow()
+        }
+        set(value) { hashOpt.store(Some(value)) }
+    }
     public var toBeCompiled: Bool = false
     public var mangledName: String = ""
     public var moduleName: String = ""
@@ -33,7 +44,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var doNotExport: Bool = false
     public var isUsedImports: Bool = false
     public var specificImplementation: Option<Decl> = None
-    public let dependencies: ArrayList<Option<Decl>> = ArrayList<Option<Decl>>()
+    public let dependencies: ArrayList<Option<Decl>> = ArrayList<Option<Decl>>(0)
     public var checkFlag: InheritanceVisitStatus = InheritanceVisitStatus.UNVISITED
     public var captureIndex: UInt64 = 0
 
@@ -80,11 +91,11 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public open func GetMemberDecls(): ArrayList<Decl> {
-        return ArrayList<Decl>()
+        return ArrayList<Decl>(0)
     }
 
     public func GetMemberDeclPtrs(): ArrayList<Decl> {
-        let results = ArrayList<Decl>()
+        let results = ArrayList<Decl>(0)
         if (let Some(classDecl) <- (this as ClassDecl)) {
             CJC_NULLPTR_CHECK(classDecl.body)
             for (decl in classDecl.body.getOrThrow().decls) { results.add(decl) }
@@ -207,7 +218,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
 
 public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl> {
     public var upperBoundPos: Position = INVALID_POSITION
-    public let inheritedTypes: ArrayList<Type> = ArrayList<Type>()
+    public let inheritedTypes: ArrayList<Type> = ArrayList<Type>(0)
 
     public init(kind: ASTKind) {
         super(kind)
@@ -222,7 +233,7 @@ public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl
     }
 
     public func GetSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        let out = ArrayList<InterfaceTy>()
+        let out = ArrayList<InterfaceTy>(0)
         for (typeNode in inheritedTypes) {
             if (let Some(ty) <- typeNode.GetTy()) {
                 if (let Some(interfaceTy) <- (ty as InterfaceTy)) {
@@ -234,7 +245,7 @@ public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl
     }
 
     public func GetStableSuperInterfaceTys(): ArrayList<InterfaceTy> {
-        let out = ArrayList<InterfaceTy>()
+        let out = ArrayList<InterfaceTy>(0)
         for (interfaceTy in GetSuperInterfaceTys()) {
             insertInterfaceTyByName(out, interfaceTy)
         }
@@ -242,8 +253,8 @@ public open class InheritableDecl <: Decl & Hashable & Equatable<InheritableDecl
     }
 
     public func GetAllSuperDecls(obtainSpecific!: Bool = false): ArrayList<ClassLikeDecl> {
-        let out = ArrayList<ClassLikeDecl>()
-        let workList = ArrayList<InheritableDecl>()
+        let out = ArrayList<ClassLikeDecl>(0)
+        let workList = ArrayList<InheritableDecl>(0)
         if (let Some(selfClassLike) <- (this as ClassLikeDecl)) {
             out.add(selfClassLike)
             workList.add(selfClassLike)
@@ -413,7 +424,7 @@ private func modifierPrefix(modifiers: ArrayList<Modifier>): String {
 }
 
 private func joinFuncParamLists(values: ArrayList<FuncParamList>): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -421,7 +432,7 @@ private func joinFuncParamLists(values: ArrayList<FuncParamList>): String {
 }
 
 private func joinGenericConstraints(values: ArrayList<GenericConstraint>): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -585,9 +596,9 @@ public class DummyBody <: Node {
 public class EnumDecl <: InheritableDecl {
     public var leftCurlPos: Position = INVALID_POSITION
     public var bodyScope: Option<DummyBody> = None
-    public let constructors: ArrayList<Decl> = ArrayList<Decl>()
-    public let bitOrPosVector: ArrayList<Position> = ArrayList<Position>()
-    public let members: ArrayList<Decl> = ArrayList<Decl>()
+    public let constructors: ArrayList<Decl> = ArrayList<Decl>(0)
+    public let bitOrPosVector: ArrayList<Position> = ArrayList<Position>(0)
+    public let members: ArrayList<Decl> = ArrayList<Decl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
     public var hasArguments: Bool = false
     public var hasEllipsis: Bool = false
@@ -627,7 +638,7 @@ public class FuncParamList <: Node {
     public var thisParam: Option<ThisParam> = None
     public var leftParenPos: Position = INVALID_POSITION
     public var receiverModal: Option<ASTModalInfo> = None
-    public let params: ArrayList<FuncParam> = ArrayList<FuncParam>()
+    public let params: ArrayList<FuncParam> = ArrayList<FuncParam>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var variadicArgIndex: UInt64 = 0
     public var hasVariableLenArg: Bool = false
@@ -637,7 +648,7 @@ public class FuncParamList <: Node {
     }
 
     public override func ToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (param in params) {
             parts.add(param.ToString())
         }
@@ -652,14 +663,14 @@ public enum CaptureKind {
 }
 
 public class FuncBody <: Node {
-    public let paramLists: ArrayList<FuncParamList> = ArrayList<FuncParamList>()
+    public let paramLists: ArrayList<FuncParamList> = ArrayList<FuncParamList>(0)
     public var doubleArrowPos: Position = INVALID_POSITION
     public var colonPos: Position = INVALID_POSITION
     public var retType: Option<Type> = None
     public var body: Option<Block> = None
     public var generic: Option<Generic> = None
     public var funcDecl: Option<FuncDecl> = None
-    public let capturedVars: ArrayList<NameReferenceExpr> = ArrayList<NameReferenceExpr>()
+    public let capturedVars: ArrayList<NameReferenceExpr> = ArrayList<NameReferenceExpr>(0)
     public var outerFunc: Option<FuncBody> = None
     public var parentClassLike: Option<ClassLikeDecl> = None
     public var parentStruct: Option<StructDecl> = None
@@ -802,8 +813,8 @@ public class PrimaryCtorDecl <: Decl {
 
 public class PropDecl <: VarDecl {
     public var leftCurlPos: Position = INVALID_POSITION
-    public let getters: ArrayList<FuncDecl> = ArrayList<FuncDecl>()
-    public let setters: ArrayList<FuncDecl> = ArrayList<FuncDecl>()
+    public let getters: ArrayList<FuncDecl> = ArrayList<FuncDecl>(0)
+    public let setters: ArrayList<FuncDecl> = ArrayList<FuncDecl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
@@ -821,7 +832,7 @@ public class PropDecl <: VarDecl {
 
 public class StructBody <: Node {
     public var leftCurlPos: Position = INVALID_POSITION
-    public let decls: ArrayList<Decl> = ArrayList<Decl>()
+    public let decls: ArrayList<Decl> = ArrayList<Decl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
@@ -868,7 +879,7 @@ public class StructDecl <: InheritableDecl {
 
 public class InterfaceBody <: Node {
     public var leftCurlPos: Position = INVALID_POSITION
-    public let decls: ArrayList<Decl> = ArrayList<Decl>()
+    public let decls: ArrayList<Decl> = ArrayList<Decl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
@@ -881,7 +892,7 @@ public class InterfaceBody <: Node {
 }
 
 public open class ClassLikeDecl <: InheritableDecl {
-    public let subDecls: ArrayList<Decl> = ArrayList<Decl>()
+    public let subDecls: ArrayList<Decl> = ArrayList<Decl>(0)
 
     public init(kind: ASTKind) {
         super(kind)
@@ -909,7 +920,7 @@ public class InterfaceDecl <: ClassLikeDecl {
 
 public class ClassBody <: Node {
     public var leftCurlPos: Position = INVALID_POSITION
-    public let decls: ArrayList<Decl> = ArrayList<Decl>()
+    public let decls: ArrayList<Decl> = ArrayList<Decl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
@@ -974,7 +985,7 @@ public class ExtendDecl <: InheritableDecl {
     public var wherePos: Position = INVALID_POSITION
     public var bodyScope: Option<DummyBody> = None
     public var leftCurlPos: Position = INVALID_POSITION
-    public let members: ArrayList<Decl> = ArrayList<Decl>()
+    public let members: ArrayList<Decl> = ArrayList<Decl>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
