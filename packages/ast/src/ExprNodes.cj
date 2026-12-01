@@ -4,6 +4,7 @@ import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_NULLPTR_CHECK
 import cjcj::utils.Stoi
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
     let parts = ArrayList<String>(0)
@@ -43,29 +44,31 @@ public open class Expr <: Node {
     public var sourceExpr: Option<Expr> = None
     public var mapExpr: Option<Expr> = None
     public var semiPos: Position = INVALID_POSITION
-    private var constNumValueOpt: Option<ConstNumValue> = None
+    private let constNumValueOpt = AtomicOptionReference<ConstNumValue>()
 
-    public func GetConstNumValue(): Option<ConstNumValue> { constNumValueOpt }
+    public func GetConstNumValue(): Option<ConstNumValue> { constNumValueOpt.load() }
 
     public mut prop constNumValue: ConstNumValue {
         get() {
-            if (let Some(value) <- constNumValueOpt) { return value }
+            if (let Some(value) <- constNumValueOpt.load()) { return value }
             let value = ConstNumValue()
-            constNumValueOpt = Some(value)
+            while (!constNumValueOpt.compareAndSwap(None, Some(value))) {
+                if (let Some(value) <- constNumValueOpt.load()) { return value }
+            }
             return value
         }
-        set(value) { constNumValueOpt = Some(value) }
+        set(value) { constNumValueOpt.store(Some(value)) }
     }
 
     public func CopyConstNumValueFrom(source: Expr): Unit {
-        if (let Some(value) <- source.constNumValueOpt) {
+        if (let Some(value) <- source.GetConstNumValue()) {
             let dest = constNumValue
             dest.asInt.Assign(value.asInt)
             dest.asFloat.value = value.asFloat.value
             dest.asFloat.flowStatus = value.asFloat.flowStatus
             dest.asBoolean = value.asBoolean
         } else {
-            constNumValueOpt = None
+            constNumValueOpt.store(None)
         }
     }
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA

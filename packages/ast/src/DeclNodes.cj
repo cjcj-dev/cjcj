@@ -2,6 +2,7 @@ package cjcj::ast
 
 import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 public class DeclHash {
     public var instVar: UInt64 = 0
@@ -22,16 +23,16 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var identifierForLsp: String = ""
     public var keywordPos: Position = INVALID_POSITION
     public var rawMangleName: String = ""
-    private var hashOpt: Option<DeclHash> = None
-    public func GetHashOrNone(): Option<DeclHash> { hashOpt }
+    private let hashOpt = AtomicOptionReference<DeclHash>()
+    public func GetHashOrNone(): Option<DeclHash> { hashOpt.load() }
     public mut prop hash: DeclHash {
         get() {
-            if (let Some(value) <- hashOpt) { return value }
+            if (let Some(value) <- hashOpt.load()) { return value }
             let value = DeclHash()
-            hashOpt = Some(value)
-            return value
+            if (hashOpt.compareAndSwap(None, Some(value))) { return value }
+            return hashOpt.load().getOrThrow()
         }
-        set(value) { hashOpt = Some(value) }
+        set(value) { hashOpt.store(Some(value)) }
     }
     public var toBeCompiled: Bool = false
     public var mangledName: String = ""
