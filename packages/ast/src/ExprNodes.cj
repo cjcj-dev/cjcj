@@ -6,7 +6,7 @@ import cjcj::utils.Stoi
 import std.collection.*
 
 private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -14,7 +14,7 @@ private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
 }
 
 private func exprJoinPatterns(values: ArrayList<Pattern>, delimiter: String): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -22,7 +22,7 @@ private func exprJoinPatterns(values: ArrayList<Pattern>, delimiter: String): St
 }
 
 private func exprJoinVarDecls(values: ArrayList<VarDecl>, delimiter: String): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -30,7 +30,7 @@ private func exprJoinVarDecls(values: ArrayList<VarDecl>, delimiter: String): St
 }
 
 private func exprJoinFuncArgs(values: ArrayList<FuncArg>, delimiter: String): String {
-    let parts = ArrayList<String>()
+    let parts = ArrayList<String>(0)
     for (value in values) {
         parts.add(value.ToString())
     }
@@ -43,7 +43,31 @@ public open class Expr <: Node {
     public var sourceExpr: Option<Expr> = None
     public var mapExpr: Option<Expr> = None
     public var semiPos: Position = INVALID_POSITION
-    public var constNumValue: ConstNumValue = ConstNumValue()
+    private var constNumValueOpt: Option<ConstNumValue> = None
+
+    public func GetConstNumValue(): Option<ConstNumValue> { constNumValueOpt }
+
+    public mut prop constNumValue: ConstNumValue {
+        get() {
+            if (let Some(value) <- constNumValueOpt) { return value }
+            let value = ConstNumValue()
+            constNumValueOpt = Some(value)
+            return value
+        }
+        set(value) { constNumValueOpt = Some(value) }
+    }
+
+    public func CopyConstNumValueFrom(source: Expr): Unit {
+        if (let Some(value) <- source.constNumValueOpt) {
+            let dest = constNumValue
+            dest.asInt.Assign(value.asInt)
+            dest.asFloat.value = value.asFloat.value
+            dest.asFloat.flowStatus = value.asFloat.flowStatus
+            dest.asBoolean = value.asBoolean
+        } else {
+            constNumValueOpt = None
+        }
+    }
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA
     public var isConst: Bool = false
     public var isBaseFunc: Bool = false
@@ -60,7 +84,7 @@ public open class Expr <: Node {
     }
 
     public open func GetTypeArgs(): ArrayList<Type> {
-        return ArrayList<Type>()
+        return ArrayList<Type>(0)
     }
 
     public func IsReferenceExpr(): Bool {
@@ -112,7 +136,7 @@ public class WildcardExpr <: Expr {
 
 public class Block <: Expr {
     public var leftCurlPos: Position = INVALID_POSITION
-    public let body: ArrayList<Node> = ArrayList<Node>()
+    public let body: ArrayList<Node> = ArrayList<Node>(0)
     public var rightCurlPos: Position = INVALID_POSITION
     public var unsafePos: Position = INVALID_POSITION
 
@@ -161,7 +185,7 @@ public class IfExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(cond) <- condExpr) { out.add(cond) }
         if (let Some(thenBlock) <- thenBody) { out.add(thenBlock) }
         if (let Some(elseExpr) <- elseBody) { out.add(elseExpr) }
@@ -181,8 +205,8 @@ public class IfExpr <: Expr {
 }
 
 public class LetPatternDestructor <: Expr {
-    public let patterns: ArrayList<Pattern> = ArrayList<Pattern>()
-    public let orPos: ArrayList<Position> = ArrayList<Position>()
+    public let patterns: ArrayList<Pattern> = ArrayList<Pattern>(0)
+    public let orPos: ArrayList<Position> = ArrayList<Position>(0)
     public var backarrowPos: Position = INVALID_POSITION
     public var initializer: Option<Expr> = None
 
@@ -191,7 +215,7 @@ public class LetPatternDestructor <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (pattern in patterns) { out.add(pattern) }
         if (let Some(expr) <- initializer) { out.add(expr) }
         return out
@@ -208,7 +232,7 @@ public class LetPatternDestructor <: Expr {
 }
 
 public class TokenPart <: Expr {
-    public let tokens: ArrayList<Token> = ArrayList<Token>()
+    public let tokens: ArrayList<Token> = ArrayList<Token>(0)
 
     public init() {
         super(ASTKind.TOKEN_PART)
@@ -249,14 +273,14 @@ public class QuoteExpr <: Expr {
     public var quotePos: Position = INVALID_POSITION
     public var leftParenPos: Position = INVALID_POSITION
     public var rightParenPos: Position = INVALID_POSITION
-    public let exprs: ArrayList<Expr> = ArrayList<Expr>()
+    public let exprs: ArrayList<Expr> = ArrayList<Expr>(0)
 
     public init() {
         super(ASTKind.QUOTE_EXPR)
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (expr in exprs) { out.add(expr) }
         return out
     }
@@ -267,8 +291,8 @@ public class QuoteExpr <: Expr {
 }
 
 public class MatchCase <: Node {
-    public let patterns: ArrayList<Pattern> = ArrayList<Pattern>()
-    public let bitOrPosVector: ArrayList<Position> = ArrayList<Position>()
+    public let patterns: ArrayList<Pattern> = ArrayList<Pattern>(0)
+    public let bitOrPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var patternGuard: Option<Expr> = None
     public var wherePos: Position = INVALID_POSITION
     public var arrowPos: Position = INVALID_POSITION
@@ -279,7 +303,7 @@ public class MatchCase <: Node {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (pattern in patterns) { out.add(pattern) }
         if (let Some(guard) <- patternGuard) { out.add(guard) }
         if (let Some(block) <- exprOrDecls) { out.add(block) }
@@ -313,7 +337,7 @@ public class MatchCaseOther <: Node {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(expr) <- matchExpr) { out.add(expr) }
         if (let Some(block) <- exprOrDecls) { out.add(block) }
         return out
@@ -333,8 +357,8 @@ public class MatchExpr <: Expr {
     public var selector: Option<Expr> = None
     public var rightParenPos: Position = INVALID_POSITION
     public var leftCurlPos: Position = INVALID_POSITION
-    public let matchCases: ArrayList<MatchCase> = ArrayList<MatchCase>()
-    public let matchCaseOthers: ArrayList<MatchCaseOther> = ArrayList<MatchCaseOther>()
+    public let matchCases: ArrayList<MatchCase> = ArrayList<MatchCase>(0)
+    public let matchCaseOthers: ArrayList<MatchCaseOther> = ArrayList<MatchCaseOther>(0)
     public var rightCurlPos: Position = INVALID_POSITION
 
     public init() {
@@ -342,7 +366,7 @@ public class MatchExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(sel) <- selector) { out.add(sel) }
         for (matchCase in matchCases) { out.add(matchCase) }
         for (matchCaseOther in matchCaseOthers) { out.add(matchCaseOther) }
@@ -378,18 +402,18 @@ public class Handler {
 public class TryExpr <: Expr {
     public var tryPos: Position = INVALID_POSITION
     public var lParen: Position = INVALID_POSITION
-    public let resourceSpec: ArrayList<VarDecl> = ArrayList<VarDecl>()
-    public let resourceSpecCommaPos: ArrayList<Position> = ArrayList<Position>()
+    public let resourceSpec: ArrayList<VarDecl> = ArrayList<VarDecl>(0)
+    public let resourceSpecCommaPos: ArrayList<Position> = ArrayList<Position>(0)
     public var rParen: Position = INVALID_POSITION
     public var tryBlock: Option<Block> = None
-    public let catchPosVector: ArrayList<Position> = ArrayList<Position>()
-    public let catchLParenPosVector: ArrayList<Position> = ArrayList<Position>()
-    public let catchRParenPosVector: ArrayList<Position> = ArrayList<Position>()
-    public let catchBlocks: ArrayList<Block> = ArrayList<Block>()
-    public let catchPatterns: ArrayList<Pattern> = ArrayList<Pattern>()
+    public let catchPosVector: ArrayList<Position> = ArrayList<Position>(0)
+    public let catchLParenPosVector: ArrayList<Position> = ArrayList<Position>(0)
+    public let catchRParenPosVector: ArrayList<Position> = ArrayList<Position>(0)
+    public let catchBlocks: ArrayList<Block> = ArrayList<Block>(0)
+    public let catchPatterns: ArrayList<Pattern> = ArrayList<Pattern>(0)
     public var finallyPos: Position = INVALID_POSITION
     public var finallyBlock: Option<Block> = None
-    public let handlers: ArrayList<Handler> = ArrayList<Handler>()
+    public let handlers: ArrayList<Handler> = ArrayList<Handler>(0)
     public var isIllegalResourceSpec: Bool = false
     public var isDesugaredFromTryWithResources: Bool = false
     public var isDesugaredFromSyncBlock: Bool = false
@@ -401,7 +425,7 @@ public class TryExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (decl in resourceSpec) { out.add(decl) }
         if (let Some(block) <- tryBlock) { out.add(block) }
         for (pattern in catchPatterns) { out.add(pattern) }
@@ -451,7 +475,7 @@ public class ExclaveExpr <: Expr {
     public var body: Option<Block> = None
     public init() { super(ASTKind.EXCLAVE_EXPR) }
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(block) <- body) { out.add(block) }
         return out
     }
@@ -464,7 +488,7 @@ public class ThrowExpr <: Expr {
     public init() { super(ASTKind.THROW_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -481,7 +505,7 @@ public class PerformExpr <: Expr {
     public init() { super(ASTKind.PERFORM_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -502,7 +526,7 @@ public class ResumeExpr <: Expr {
     public init() { super(ASTKind.RESUME_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(expr) <- withExpr) { out.add(expr) }
         if (let Some(expr) <- throwingExpr) { out.add(expr) }
         return out
@@ -527,7 +551,7 @@ public class ReturnExpr <: Expr {
     public init() { super(ASTKind.RETURN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -571,7 +595,7 @@ public class ForInExpr <: Expr {
     public init() { super(ASTKind.FOR_IN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(pat) <- pattern) { out.add(pat) }
         if (let Some(expr) <- inExpression) { out.add(expr) }
         if (let Some(guard) <- patternGuard) { out.add(guard) }
@@ -603,7 +627,7 @@ public class WhileExpr <: Expr {
     public init() { super(ASTKind.WHILE_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(cond) <- condExpr) { out.add(cond) }
         if (let Some(block) <- body) { out.add(block) }
         return out
@@ -626,7 +650,7 @@ public class DoWhileExpr <: Expr {
     public init() { super(ASTKind.DO_WHILE_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(block) <- body) { out.add(block) }
         if (let Some(cond) <- condExpr) { out.add(cond) }
         return out
@@ -652,7 +676,7 @@ public class AssignExpr <: OverloadableExpr {
     public init() { super(ASTKind.ASSIGN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(left) <- leftValue) { out.add(left) }
         if (let Some(right) <- rightExpr) { out.add(right) }
         return out
@@ -670,7 +694,7 @@ public class IncOrDecExpr <: OverloadableExpr {
     public init() { super(ASTKind.INC_OR_DEC_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -682,7 +706,7 @@ public class UnaryExpr <: OverloadableExpr {
     public init() { super(ASTKind.UNARY_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -703,7 +727,7 @@ public class BinaryExpr <: OverloadableExpr {
     public init() { super(ASTKind.BINARY_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(left) <- leftExpr) { out.add(left) }
         if (let Some(right) <- rightExpr) { out.add(right) }
         return out
@@ -732,7 +756,7 @@ public class IsExpr <: Expr {
     public init() { super(ASTKind.IS_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(left) <- leftExpr) { out.add(left) }
         if (let Some(ty) <- isType) { out.add(ty) }
         return out
@@ -752,7 +776,7 @@ public class AsExpr <: Expr {
     public init() { super(ASTKind.AS_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(left) <- leftExpr) { out.add(left) }
         if (let Some(ty) <- asType) { out.add(ty) }
         return out
@@ -776,7 +800,7 @@ public class RangeExpr <: Expr {
     public init() { super(ASTKind.RANGE_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(start) <- startExpr) { out.add(start) }
         if (let Some(stop) <- stopExpr) { out.add(stop) }
         if (let Some(step) <- stepExpr) { out.add(step) }
@@ -787,8 +811,8 @@ public class RangeExpr <: Expr {
 public class SubscriptExpr <: OverloadableExpr {
     public var baseExpr: Option<Expr> = None
     public var leftParenPos: Position = INVALID_POSITION
-    public let indexExprs: ArrayList<Expr> = ArrayList<Expr>()
-    public let commaPos: ArrayList<Position> = ArrayList<Position>()
+    public let indexExprs: ArrayList<Expr> = ArrayList<Expr>(0)
+    public let commaPos: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var isTupleAccess: Bool = false
 
@@ -797,7 +821,7 @@ public class SubscriptExpr <: OverloadableExpr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(base) <- baseExpr) { out.add(base) }
         for (expr in indexExprs) { out.add(expr) }
         return out
@@ -830,7 +854,7 @@ public class InterpolationExpr <: Expr {
     public init() { super(ASTKind.INTERPOLATION_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(value) <- block) { out.add(value) }
         return out
     }
@@ -842,12 +866,12 @@ public class InterpolationExpr <: Expr {
 
 public class StrInterpolationExpr <: Expr {
     public var rawString: String = ""
-    public let strParts: ArrayList<StringPart> = ArrayList<StringPart>()
-    public let strPartExprs: ArrayList<Expr> = ArrayList<Expr>()
+    public let strParts: ArrayList<StringPart> = ArrayList<StringPart>(0)
+    public let strPartExprs: ArrayList<Expr> = ArrayList<Expr>(0)
     public init() { super(ASTKind.STR_INTERPOLATION_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (expr in strPartExprs) { out.add(expr) }
         return out
     }
@@ -898,7 +922,7 @@ public class LitConstExpr <: Expr {
     public var rawString: String = ""
     public var siExpr: Option<StrInterpolationExpr> = None
     public var stringValue: String = ""
-    public let codepoint: ArrayList<UInt32> = ArrayList<UInt32>()
+    public let codepoint: ArrayList<UInt32> = ArrayList<UInt32>(0)
     public var kind: LitConstKind = LitConstKind.NONE
     public var stringKind: StringKind = StringKind.NORMAL
     public var isSingleQuote: Bool = false
@@ -924,7 +948,7 @@ public class LitConstExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(expr) <- siExpr) { out.add(expr) }
         return out
     }
@@ -1062,7 +1086,7 @@ public class FuncArg <: Node {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -1133,7 +1157,7 @@ extend CallKind <: Equatable<CallKind> {
 public class CallExpr <: Expr {
     public var baseFunc: Option<Expr> = None
     public var leftParenPos: Position = INVALID_POSITION
-    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>()
+    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var modal: Option<ASTModalInfo> = None
     public var resolvedFunction: Option<FuncDecl> = None
@@ -1148,7 +1172,7 @@ public class CallExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(base) <- baseFunc) { out.add(base) }
         for (arg in args) { out.add(arg) }
         return out
@@ -1165,7 +1189,7 @@ public class CallExpr <: Expr {
     }
 
     public override func ToString(): String {
-        let parts = ArrayList<String>()
+        let parts = ArrayList<String>(0)
         for (arg in args) {
             parts.add(arg.ToString())
         }
@@ -1193,7 +1217,7 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public open override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (ty in typeArguments) { out.add(ty) }
         return out
     }
@@ -1238,7 +1262,7 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(base) <- baseExpr) { out.add(base) }
         for (ty in typeArguments) { out.add(ty) }
         return out
@@ -1275,7 +1299,7 @@ public class ParenExpr <: Expr {
     public init() { super(ASTKind.PAREN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -1300,7 +1324,7 @@ public class LambdaExpr <: Expr {
     }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(body) <- funcBody) { out.add(body) }
         return out
     }
@@ -1319,7 +1343,7 @@ public class TrailingClosureExpr <: Expr {
     public init() { super(ASTKind.TRAIL_CLOSURE_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(base) <- expr) { out.add(base) }
         if (let Some(value) <- lambda) { out.add(value) }
         return out
@@ -1341,7 +1365,7 @@ public class OptionalExpr <: Expr {
     public init() { super(ASTKind.OPTIONAL_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(base) <- baseExpr) { out.add(base) }
         return out
     }
@@ -1357,7 +1381,7 @@ public class OptionalChainExpr <: Expr {
     public init() { super(ASTKind.OPTIONAL_CHAIN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(child) <- expr) { out.add(child) }
         return out
     }
@@ -1370,14 +1394,14 @@ public class OptionalChainExpr <: Expr {
 
 public class ArrayLit <: Expr {
     public var leftSquarePos: Position = INVALID_POSITION
-    public let children: ArrayList<Expr> = ArrayList<Expr>()
-    public let commaPosVector: ArrayList<Position> = ArrayList<Position>()
+    public let children: ArrayList<Expr> = ArrayList<Expr>(0)
+    public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightSquarePos: Position = INVALID_POSITION
     public var initFunc: Option<FuncDecl> = None
     public init() { super(ASTKind.ARRAY_LIT) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (child in children) { out.add(child) }
         return out
     }
@@ -1390,15 +1414,15 @@ public class ArrayLit <: Expr {
 public class ArrayExpr <: Expr {
     public var typeNode: Option<Type> = None
     public var leftParenPos: Position = INVALID_POSITION
-    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>()
-    public let commaPosVector: ArrayList<Position> = ArrayList<Position>()
+    public let args: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
+    public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var initFunc: Option<FuncDecl> = None
     public var isValueArray: Bool = false
     public init() { super(ASTKind.ARRAY_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(ty) <- typeNode) { out.add(ty) }
         for (arg in args) { out.add(arg) }
         return out
@@ -1416,7 +1440,7 @@ public class PointerExpr <: Expr {
     public init() { super(ASTKind.POINTER_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(ty) <- typeNode) { out.add(ty) }
         if (let Some(value) <- arg) { out.add(value) }
         return out
@@ -1436,13 +1460,13 @@ public class PointerExpr <: Expr {
 
 public class TupleLit <: Expr {
     public var leftParenPos: Position = INVALID_POSITION
-    public let children: ArrayList<Expr> = ArrayList<Expr>()
-    public let commaPosVector: ArrayList<Position> = ArrayList<Position>()
+    public let children: ArrayList<Expr> = ArrayList<Expr>(0)
+    public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public init() { super(ASTKind.TUPLE_LIT) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         for (child in children) { out.add(child) }
         return out
     }
@@ -1456,7 +1480,7 @@ public class TypeConvExpr <: Expr {
     public init() { super(ASTKind.TYPE_CONV_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(ty) <- typeNode) { out.add(ty) }
         if (let Some(child) <- expr) { out.add(child) }
         return out
@@ -1550,7 +1574,7 @@ public class SpawnExpr <: Expr {
     public init() { super(ASTKind.SPAWN_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(expr) <- arg) { out.add(expr) }
         if (let Some(expr) <- task) { out.add(expr) }
         return out
@@ -1576,7 +1600,7 @@ public class SynchronizedExpr <: Expr {
     public init() { super(ASTKind.SYNCHRONIZED_EXPR) }
 
     public override func Children(): ArrayList<Node> {
-        let out = ArrayList<Node>()
+        let out = ArrayList<Node>(0)
         if (let Some(expr) <- mutex) { out.add(expr) }
         if (let Some(block) <- body) { out.add(block) }
         return out

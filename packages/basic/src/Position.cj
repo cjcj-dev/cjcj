@@ -24,30 +24,67 @@ private func positionSignedInt32Bits(value: Int64): UInt32 {
     return UInt32(UInt64(remainder) & POSITION_UINT32_MASK)
 }
 
+// An exceptional coordinate tuple is immutable so Position copies stay independent.
+private class WideCoordinates {
+    let file: UInt64
+    let row: Int64
+    let col: Int64
+    init(file: UInt64, row: Int64, col: Int64) {
+        this.file = file
+        this.row = row
+        this.col = col
+    }
+}
+
 public struct Position <: Hashable & Equatable<Position> {
-    public var fileID: UInt64 = 0
-    public var line: Int64 = 0
-    public var column: Int64 = 0
-    public var isCurFile: Bool = false
-    private var status: PositionStatus = PositionStatus.KEEP
+    // Bits 0..19 hold the column, 20..41 the row, 42..61 the file.
+    // The upper two bits carry the flags in both representations.
+    private var bits: UInt64 = 0
+    private var wide: Option<WideCoordinates> = None
+
+    private mut func setCoordinates(file: UInt64, row: Int64, col: Int64): Unit {
+        if (file < 0x100000 && row >= 0 && row < 0x400000 && col >= 0 && col < 0x100000) {
+            bits = (bits & (3u64 << 62)) | (file << 42) | (UInt64(row) << 20) | UInt64(col)
+            wide = None
+        } else {
+            wide = WideCoordinates(file, row, col)
+        }
+    }
+
+    public mut prop fileID: UInt64 {
+        get() { if (let Some(p) <- wide) { p.file } else { (bits >> 42) & 0xfffff } }
+        set(value) { setCoordinates(value, line, column) }
+    }
+
+    public mut prop line: Int64 {
+        get() { if (let Some(p) <- wide) { p.row } else { Int64((bits >> 20) & 0x3fffff) } }
+        set(value) { setCoordinates(fileID, value, column) }
+    }
+
+    public mut prop column: Int64 {
+        get() { if (let Some(p) <- wide) { p.col } else { Int64(bits & 0xfffff) } }
+        set(value) { setCoordinates(fileID, line, value) }
+    }
+    public mut prop isCurFile: Bool {
+        get() { (bits & (1u64 << 62)) != 0 }
+        set(value) {
+            let flag = 1u64 << 62
+            bits = if (value) { bits | flag } else { bits & (UInt64.Max ^ flag) }
+        }
+    }
 
     public init() {}
 
     public init(fileID: UInt64, line: Int64, column: Int64) {
-        this.fileID = fileID
-        this.line = line
-        this.column = column
+        setCoordinates(fileID, line, column)
     }
 
     public init(line: Int64, column: Int64) {
-        this.line = line
-        this.column = column
+        setCoordinates(0, line, column)
     }
 
     public init(fileID: UInt64, line: Int64, column: Int64, curfile: Bool) {
-        this.fileID = fileID
-        this.line = line
-        this.column = column
+        setCoordinates(fileID, line, column)
         this.isCurFile = curfile
     }
 
@@ -130,11 +167,14 @@ public struct Position <: Hashable & Equatable<Position> {
     }
 
     public mut func Mark(newStatus: PositionStatus): Unit {
-        status = newStatus
+        match (newStatus) {
+            case PositionStatus.IGNORE => bits = bits | (1u64 << 63)
+            case PositionStatus.KEEP => bits = bits & (UInt64.Max >> 1)
+        }
     }
 
     public func GetStatus(): PositionStatus {
-        return status
+        return if ((bits >> 63) != 0) { PositionStatus.IGNORE } else { PositionStatus.KEEP }
     }
 
     public func Hash64(): UInt64 {
