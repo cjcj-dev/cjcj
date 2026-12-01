@@ -286,7 +286,7 @@ extend TypeChecker {
     }
 
     private func CheckBodyTask(ctx: ASTContext, item: BodyWork, buffer: DiagnosticEngine): Bool {
-        let restore = SnapshotBody(ctx.curPackage.getOrThrow(), item.decl) ?? return true
+        let restore = SnapshotBody(item.decl) ?? return true
         let trash = ArrayList<(File, Node)>()
         SetBodyTrashBuffer(Some(trash))
         currentBodyOwnedNodes = Some(item.owned)
@@ -319,7 +319,7 @@ extend TypeChecker {
 
 // Keep the function body, parameter, and generic declaration identities. On
 // fallback only the mutable inner block is replaced after all workers join.
-private func SnapshotBody(pkg: Package, decl: FuncDecl): Option<(ASTContext) -> Unit> {
+private func SnapshotBody(decl: FuncDecl): Option<(ASTContext) -> Unit> {
     let original = decl.funcBody.getOrThrow()
     let originalBlock = original.body.getOrThrow()
     let declAttrs = decl.GetAttrs()
@@ -366,7 +366,7 @@ private func SnapshotBody(pkg: Package, decl: FuncDecl): Option<(ASTContext) -> 
         original.captureKind = captureKind
         decl.constructorCall = constructorCall
         original.body = Some(snapshot)
-        ctx.AssignSubtreeNodeIds(pkg, snapshot)
+        ctx.AssignOwnedSubtreeNodeIds(original)
         let restoredDecls = HashMap<Node, Decl>()
         for ((old, replacement, _, _) in bindings) {
             if (let Some(local) <- (replacement as Decl)) { restoredDecls[old] = local }

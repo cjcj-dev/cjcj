@@ -799,7 +799,7 @@ public class ASTContext {
             throw IllegalStateException("Only the package coordinator can assign node IDs")
         }
         if (!nodeIds.seeded) {
-            AssignSubtreeNodeIds(pkg, pkg)
+            AssignSyntaxNodeIds(pkg, pkg)
             nodeIds.seeded = true
         }
         if (let Some(callback) <- visit) {
@@ -810,10 +810,13 @@ public class ASTContext {
         }
     }
 
-    public func AssignSubtreeNodeIds(pkg: Package, root: Node): Unit {
-        let owner = curPackage ?? return ()
-        if (pkg.objectId != owner.objectId || (root is Package && root.objectId != owner.objectId)) { return }
-        if (isBodyFork) { throw IllegalStateException("Only the package coordinator can assign node IDs") }
+    public func AssignOwnedSubtreeNodeIds(owner: Node): Unit {
+        if (isBodyFork || GetNodeId(owner).raw == NodeId.INVALID.raw) { return }
+        let pkg = curPackage ?? return ()
+        AssignSyntaxNodeIds(pkg, owner)
+    }
+
+    private func AssignSyntaxNodeIds(pkg: Package, root: Node): Unit {
         WalkBodySyntax(root, { node: Node =>
             if (node.TestAttr(Attribute.IMPORTED) || IsForeignSyntax(pkg, node)) { return VisitAction.SKIP_CHILDREN }
             AssignNodeId(node)
