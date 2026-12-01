@@ -457,6 +457,7 @@ private func SnapshotBody(decl: FuncDecl): Option<(ASTContext) -> Unit> {
         original.captureKind = captureKind
         decl.constructorCall = constructorCall
         original.body = Some(snapshot)
+        ctx.AssignSubtreeNodeIds(snapshot)
         let restoredDecls = HashMap<Node, Decl>()
         for ((old, replacement, _, _) in bindings) {
             if (let Some(local) <- (replacement as Decl)) { restoredDecls[old] = local }

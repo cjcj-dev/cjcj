@@ -188,6 +188,22 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
+    public func packageAssignmentIncludesTypeAliasModifiers(): Unit {
+        let pkg = Package("source")
+        let file = File()
+        let alias = TypeAliasDecl()
+        alias.modifiers.add(Modifier(TokenKind.PUBLIC, DEFAULT_POSITION))
+        file.decls.add(alias)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+
+        ctx.AssignPackageNodeIds(pkg)
+
+        @Expect(ctx.GetNodeId(alias.modifiers[0]).raw != NodeId.INVALID.raw)
+        @Expect(ctx.GetDeclId(alias).raw != DeclId.INVALID.raw)
+    }
+
+    @TestCase
     public func packageAssignmentPromotesFactsBeforeVisiting(): Unit {
         let pkg = Package("source")
         let file = File()

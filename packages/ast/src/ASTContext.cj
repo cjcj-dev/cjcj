@@ -799,14 +799,7 @@ public class ASTContext {
             throw IllegalStateException("Only the package coordinator can assign node IDs")
         }
         if (!nodeIds.seeded) {
-            let _ = Walker(pkg, visitPre: { node: Node =>
-                if (!node.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, node)) { AssignNodeId(node) }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
-            targetTypeMap.PromoteLocalFacts()
-            bodyLastTargetTypes.PromoteLocalFacts()
-            nodeTypeCheckCache.PromoteLocalFacts()
-            bodyFuncArgReachable.PromoteLocalFacts()
+            AssignSubtreeNodeIds(pkg)
             nodeIds.seeded = true
         }
         if (let Some(callback) <- visit) {
@@ -815,6 +808,28 @@ public class ASTContext {
                 VisitAction.WALK_CHILDREN
             }).Walk()
         }
+    }
+
+    public func AssignSubtreeNodeIds(root: Node): Unit {
+        if (isBodyFork) { throw IllegalStateException("Only the package coordinator can assign node IDs") }
+        let pkg = curPackage.getOrThrow()
+        let _ = Walker(root, visitPre: { node: Node =>
+            if (!node.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, node)) {
+                AssignNodeId(node)
+                if (let Some(decl) <- (node as Decl)) {
+                    for (modifier in decl.modifiers) {
+                        if (!modifier.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, modifier)) {
+                            AssignNodeId(modifier)
+                        }
+                    }
+                }
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        targetTypeMap.PromoteLocalFacts()
+        bodyLastTargetTypes.PromoteLocalFacts()
+        nodeTypeCheckCache.PromoteLocalFacts()
+        bodyFuncArgReachable.PromoteLocalFacts()
     }
 
     private func IsForeignSyntax(pkg: Package, node: Node): Bool {
