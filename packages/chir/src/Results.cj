@@ -76,10 +76,9 @@ public class Results<Domain> where Domain <: AbstractDomain<Domain> {
         block: Block,
         state: Domain
     ): Unit {
-        let exprs = block.GetExpressionsRef()
-        let last = exprs.size - 1
+        let exprs = block.GetNonTerminatorExpressions()
         var idx: Int64 = 0
-        while (idx < last) {
+        while (idx < exprs.size) {
             let expr = exprs[idx]
             actionBeforeVisitExpr(state, expr, idx)
             SimulatingProcessingSingleExpression(state, expr)

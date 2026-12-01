@@ -72,6 +72,84 @@ public class DenseDataflowTest {
     }
 
     @TestCase
+    public func VisitWithSnapshotsExpressionsBeforeDetach(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), "visitSnapshot")
+        let body = b.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let block = b.CreateBlock(body)
+        body.SetEntryBlock(block)
+        let a = b.CreateConstant(c.GetInt64Ty(), IntLiteral(1), block)
+        let valueB = b.CreateConstant(c.GetInt64Ty(), IntLiteral(2), block)
+        let exit = b.CreateExit(None, block)
+        block.AppendExpressions(ArrayList<Expression>([a, valueB, exit]))
+
+        let result = Engine<LoopHeight>(fn, HeightAnalysis(fn)).IterateToFixpoint().getOrThrow()
+        let nonTerminators = ArrayList<Int64>()
+        let terminators = ArrayList<Int64>()
+        result.VisitWith(
+            { _: LoopHeight, expr: Expression, _: Int64 => nonTerminators.add(expr.nodeId) },
+            { _: LoopHeight, expr: Expression, _: Int64 =>
+                if (expr.nodeId == a.nodeId) { expr.DetachFromBlockOnly() }
+            },
+            { _: LoopHeight, expr: Expression, _: Option<Block> => terminators.add(expr.nodeId) }
+        )
+        @Expect(nonTerminators.contains(a.nodeId), true)
+        @Expect(nonTerminators.contains(valueB.nodeId), true)
+        @Expect(nonTerminators.contains(exit.nodeId), false)
+        @Expect(terminators.contains(exit.nodeId), true)
+    }
+
+    @TestCase
+    public func VisitWithSnapshotsInstanceInitializerReplay(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let unit = c.GetUnitTy()
+        let intTy = c.GetInt64Ty()
+        let initFn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), unit), "instanceInit")
+        initFn.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
+        let initBody = b.CreateBlockGroup(initFn)
+        initFn.InitBody(initBody)
+        let initBlock = b.CreateBlock(initBody)
+        initBody.SetEntryBlock(initBlock)
+        let alloc = b.CreateAllocate(c.GetRefTy(intTy), intTy, initBlock)
+        let one = b.CreateConstant(intTy, IntLiteral(1), initBlock)
+        let store = b.CreateStore(one.GetResult().getOrThrow(), alloc.GetResult().getOrThrow(), initBlock)
+        let load1 = b.CreateLoad(intTy, alloc.GetResult().getOrThrow(), initBlock)
+        let load2 = b.CreateLoad(intTy, alloc.GetResult().getOrThrow(), initBlock)
+        let tail = b.CreateConstant(intTy, IntLiteral(2), initBlock)
+        let initExit = b.CreateExit(None, initBlock)
+        initBlock.AppendExpressions(ArrayList<Expression>([alloc, one, store, load1, load2, tail, initExit]))
+
+        let host = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), unit), "initializerCaller")
+        let hostBody = b.CreateBlockGroup(host)
+        host.InitBody(hostBody)
+        let hostBlock = b.CreateBlock(hostBody)
+        hostBody.SetEntryBlock(hostBlock)
+        let apply = b.CreateApply(unit, initFn, FuncCallContext(), hostBlock)
+        let hostExit = b.CreateExit(None, hostBlock)
+        hostBlock.AppendExpressions(ArrayList<Expression>([apply, hostExit]))
+
+        let result = Engine<LoopHeight>(host, HeightAnalysis(host)).IterateToFixpoint().getOrThrow()
+        let visited = ArrayList<Int64>()
+        result.VisitWith(
+            { _: LoopHeight, expr: Expression, _: Int64 => visited.add(expr.nodeId) },
+            { _: LoopHeight, expr: Expression, _: Int64 =>
+                if (expr.nodeId == load1.nodeId) {
+                    load1.DetachFromBlockOnly()
+                    load2.DetachFromBlockOnly()
+                }
+            },
+            { _: LoopHeight, _: Expression, _: Option<Block> => () }
+        )
+        @Expect(visited.contains(tail.nodeId), true)
+        @Expect(load1.GetParentBlock().isNone(), true)
+        @Expect(load2.GetParentBlock().isNone(), true)
+        @Expect(initBlock.GetExpressionsRef().contains(tail), true)
+    }
+
+    @TestCase
     public func StateCopiesKeepLocalMembershipAndExternalValues(): Unit {
         let c = CHIRContext()
         let builder = CHIRBuilder(c)
