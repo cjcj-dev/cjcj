@@ -213,6 +213,21 @@ class ChirArenaWireBchirTest {
     }
 
     @TestCase
+    func AbsentLambdaSignatureRoundTrip(): Unit {
+        let f = WireFixture()
+        let group = f.b.CreateBlockGroup(f.fn)
+        let lambda = f.b.CreateLambda(f.fn.GetFuncType().getOrThrow(), ArrayList<Value>(), group, f.entry)
+        let inner = f.b.CreateBlock(group)
+        group.SetEntryBlock(inner)
+        inner.AppendExpression(f.b.CreateExit(None, inner))
+        f.entry.AppendExpression(lambda)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(f.Native()))
+        let body = ChirArenaDeserializer.Deserialize(bytes).functions[0]
+        @Expect(body.WordAt(body.Payload(0), 0), UInt64(ARENA_INVALID_ID))
+    }
+
+    @TestCase
     func DebugAttributesAndPropertyLocation(): Unit {
         let f = WireFixture()
         let value = f.Number(f.entry, 1)
@@ -331,6 +346,25 @@ class ChirArenaWireBchirTest {
     }
 
     @TestCase
+    func InvalidGlobalInitializerMatchCaseIdRejected(): Unit {
+        let f = WireFixture()
+        let literal = f.b.CreateLiteralValue(IntLiteral(42), f.intTy)
+        literal.Set<MatchCaseId, Option<Int64>>(Some(321))
+        let global = f.b.CreateGlobalVar(f.b.context.GetRefTy(f.intTy), "answer", packageName: "wire")
+        global.SetInitializer(literal)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let pos = WireValuePos(GetCHIRPackage(bytes), CHIRFB_VALUE_ELEM_INT_LITERAL)
+        let value = PackageFormat_IntLiteral(bytes, pos).GetBase().getOrThrow().GetBase().getOrThrow()
+        let base = value.GetBase().getOrThrow()
+        @Assert(base.GetAnnos_type().getOrThrow().Get(0, 0u8), CHIRFB_ANNOTATION_MATCH_CASE_ID)
+        let anno = (base.GetAnnos().getOrThrow().Get(0) as Int64).getOrThrow()
+        // Clear only this annotation's vtable offset.
+        for (i in 0..4) { bytes[anno + i] = 0 }
+        @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+    }
+
+    @TestCase
     func UnknownDirectoryTagsRejected(): Unit {
         let f = WireFixture()
         let def = f.b.CreateStruct(INVALID_LOCATION, "S", "S", "wire", false)
@@ -424,6 +458,26 @@ class ChirArenaWireBchirTest {
             let invalid = bytes.clone()
             for (i in 0..4) { invalid[at + i] = 0 }
             @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(invalid))
+        }
+    }
+
+    @TestCase
+    func InvalidSuperclassRejected(): Unit {
+        let f = WireFixture()
+        let child = f.b.CreateClass(INVALID_LOCATION, "Child", "Child", "wire", true, false)
+        child.SetType(f.b.context.GetClassTy(child, ArrayList<Type>()))
+        let iface = f.b.CreateClass(INVALID_LOCATION, "Protocol", "Protocol", "wire", false, false)
+        let ifaceTy = f.b.context.GetClassTy(iface, ArrayList<Type>())
+        iface.SetType(ifaceTy)
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let native = f.Native()
+        let id = native.types.ImportDefinition(child)
+        var row = native.types.ReadDefinition(id)
+        for (invalid in [native.types.ImportType(f.intTy), native.types.ImportType(ifaceTy)]) {
+            row.superClass = invalid
+            native.types.SetDefinition(id, row)
+            let bytes = WireBytes(ChirArenaSerializer.Serialize(native))
+            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
         }
     }
 

@@ -138,6 +138,7 @@ private class ArenaWireDecoder {
         for (i in 0..values.count) {
             let id = i + 1
             let kind = values.Kind(id)
+            VerifyWireAnnotations(ValueBase(id).GetBase().getOrThrow())
             if (kind == CHIRFB_VALUE_ELEM_FUNCTION) { funcIds[id] = types.AddFunction(FuncSlot()) }
             if (kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
                 globalIds[id] = types.AddGlobal(GlobalSlot())
@@ -288,19 +289,27 @@ private class ArenaWireDecoder {
         return c
     }
 
+    func VerifyWireAnnotations(raw: PackageFormat_Base): Unit {
+        let offsets = raw.GetAnnos() ?? return
+        let tags = raw.GetAnnos_type()
+        for (i in 0..offsets.size()) {
+            let k = tags.getOrThrow().Get(i, 0u8)
+            ArenaRequire(k > 0 && k <= CHIRFB_ANNOTATION_MAX, "unknown CR01 annotation")
+            let at = offsets.Data() + Int64(i) * 4
+            let delta = verifier.VerifyOffset(at)
+            ArenaRequire(delta != 0, "invalid CR01 annotation pointer")
+            if (k == CHIRFB_ANNOTATION_MATCH_CASE_ID) {
+                ArenaRequire(VerifyWireMatchCaseId(data, at + delta, verifier), "invalid CR01 MatchCaseId")
+            }
+        }
+    }
+
     func Annotations(raw: PackageFormat_Base, encode: (DebugLocation) -> UInt64): Array<ArenaAnnotationSlot> {
         let offsets = raw.GetAnnos() ?? return []
         let tags = raw.GetAnnos_type()
         return Array<ArenaAnnotationSlot>(Int64(offsets.size()), { i =>
             let k = tags.getOrThrow().Get(UInt32(i), 0u8)
-            ArenaRequire(k > 0 && k <= CHIRFB_ANNOTATION_MAX, "unknown CR01 annotation")
-            let at = offsets.Data() + i * 4
-            let delta = verifier.VerifyOffset(at)
-            ArenaRequire(delta != 0, "invalid CR01 annotation pointer")
-            let p = at + delta
-            if (k == CHIRFB_ANNOTATION_MATCH_CASE_ID) {
-                ArenaRequire(VerifyWireMatchCaseId(data, p, verifier), "invalid CR01 MatchCaseId")
-            }
+            let p = (offsets.Get(UInt32(i)) as Int64).getOrThrow()
             let t = WireTable(data, p)
             let flag = { value: Bool => if (value) { 1u64 } else { 0u64 } }
             var present = true
@@ -424,6 +433,7 @@ private class ArenaWireDecoder {
     private func Definition(id: UInt32): Unit {
         let pos = defs.Pos(id)
         let base = PackageFormat_CustomTypeDef(data, Parent(pos))
+        VerifyWireAnnotations(base.GetBase().getOrThrow())
         var extra = DeclExtra(base.GetBase().getOrThrow(), base.GetAnnoInfo())
         var row = DefSlot()
         row.kind = base.GetField(CHIRFB_CUSTOM_TYPE_DEF_VT_KIND, 0u8)
@@ -511,7 +521,14 @@ private class ArenaWireDecoder {
                 extra.annotationTargets = types.StoreDeclarationIds(WireIds(cls.GetAnnotationTargets()).map({ v => G(v) }))
                 let sup = cls.GetSuperClass()
                 row.superClass = OptionalType(sup)
-                if (sup != 0) { parents.add(row.superClass) }
+                if (sup != 0) {
+                    let parent = types.ReadType(row.superClass)
+                    ArenaRequire(ArenaWireTypeKind(parent.kind) == TypeKind.TYPE_CLASS, "invalid CR01 superclass type")
+                    // T validated the class definition ID. Its arena row may still be pending.
+                    ArenaRequire(PackageFormat_ClassDef(data, defs.Pos(parent.defId + 1)).GetIsClass(),
+                        "CR01 superclass is an interface")
+                    parents.add(row.superClass)
+                }
             case 4 =>
                 let ext = PackageFormat_ExtendDef(data, pos)
                 row.extendedType = T(ext.GetExtendedType())
@@ -700,6 +717,7 @@ private class WireBodyDecoder {
         let tag = dec.exprs.Kind(wire)
         let base = raw.GetBase().getOrThrow()
         let groupIds = Groups(raw)
+        dec.VerifyWireAnnotations(base)
         let groups = groupIds.map({ g => body.ReadValue(values[g]).meta })
         var kind = ArenaReadWireOpcode(raw.GetKind(), tag)
         let operands = WireIds(raw.GetOperands())
@@ -783,7 +801,7 @@ private class WireBodyDecoder {
                 let raw = PackageFormat_Lambda(data, pos)
                 let flags = (if (raw.GetIsLocalFunc()) { 1u64 } else { 0u64 }) | (if (raw.GetIsCompileTimeValue()) { 2u64 } else { 0u64 })
                 let decl = raw.GetGenericDecl()
-                [UInt64(dec.T(raw.GetFuncTy())), UInt64(dec.S(raw.GetIdentifier())), UInt64(dec.S(raw.GetSrcCodeName())),
+                [UInt64(dec.OptionalType(raw.GetFuncTy())), UInt64(dec.S(raw.GetIdentifier())), UInt64(dec.S(raw.GetSrcCodeName())),
                     flags, typeList(raw.GetGenericTypeParams()), UInt64(V(raw.GetParamDftValHostParam())),
                     UInt64(if (decl == 0) { ARENA_INVALID_ID } else { exprs[decl] })]
             case 17 =>
