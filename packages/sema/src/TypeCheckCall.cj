@@ -256,7 +256,8 @@ private func ProcessParamToArg(typeManager: TypeManager, atu: LocTyArgSynArgPack
     }
 }
 
-private func CheckArgsWithParamName(diag: Option<BasicDiagnosticEngine>, ce: CallExpr, fd: FuncDecl): Bool {
+private func CheckArgsWithParamName(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
+    fd: FuncDecl): Bool {
     if (let None <- BodyParamList(fd)) {
         return false
     }
@@ -306,7 +307,7 @@ private func CheckArgsWithParamName(diag: Option<BasicDiagnosticEngine>, ce: Cal
         if (!entry) {
             if (let Some(diagValue) <- diag) {
                 if (let None <- ce.sourceExpr) {
-                    DiagWrongNumberOfArguments(diagValue, ce, fd)
+                    DiagWrongNumberOfArguments(typeManager, diagValue, ce, fd)
                 }
             }
             return false
@@ -651,7 +652,7 @@ private func FilterIncompatibleCandidatesForCall(typeManager: TypeManager, diag:
             idx++
             continue
         }
-        if (HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(None, ce, fd)) {
+        if (HasSamePositionalArgsSize(fd, ce) && CheckArgsWithParamName(typeManager, None, ce, fd)) {
             idx++
         } else {
             badCandidate = Some(fd)
@@ -667,9 +668,9 @@ private func FilterIncompatibleCandidatesForCall(typeManager: TypeManager, diag:
                 0
             }
             if (ce.args.size >= paramSize - initializedParamSize && ce.args.size <= paramSize) {
-                let _ = CheckArgsWithParamName(diag, ce, bad)
+                let _ = CheckArgsWithParamName(typeManager, diag, ce, bad)
             } else if (let Some(diagValue) <- diag) {
-                DiagWrongNumberOfArguments(diagValue, ce, bad)
+                DiagWrongNumberOfArguments(typeManager, diagValue, ce, bad)
             }
         }
     }
@@ -3287,11 +3288,11 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
     }) && !HasSamePositionalArgsSize(fd, ce)
     if (wrongNormalArgSize) {
         if (let Some(diagValue) <- diag) {
-            DiagWrongNumberOfArguments(diagValue, ce, fd)
+            DiagWrongNumberOfArguments(typeManager, diagValue, ce, fd)
         }
         return None
     }
-    candidate.stat.argNameValid = CheckArgsWithParamName(diag, ce, fd)
+    candidate.stat.argNameValid = CheckArgsWithParamName(typeManager, diag, ce, fd)
     let paramTyInArgOrder = GetParamTysInArgsOrder(typeManager, ce, fd)
     if (paramTyInArgOrder.size != ce.args.size) {
         return None

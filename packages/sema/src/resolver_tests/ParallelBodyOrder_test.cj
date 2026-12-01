@@ -6,6 +6,7 @@ import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
 import cjcj::option.OutputMode
 import cjcj::sema.{FilterCandidates, TypeManager}
+import cjcj::sema.TypeCheckExpr.CanScheduleBody
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.sync.SyncCounter
 import std.fs.{Directory, removeIfExists}
@@ -122,6 +123,76 @@ public class ParallelBodyOrderTest {
         @Expect(param.GetTy().getOrThrow().objectId, frozen.objectId)
     }
 
+    @TestCase
+    public func wrongArityUsesFrozenCalleeParameterType(): Unit {
+        let source = """
+            package bodywrongarity
+            public func f(x: Int64): Int64 { x }
+            public func caller(): Int64 { f() }
+            """
+        let serial = CompileResolverSource(source, jobs: 1u64, stage: CompileStage.SEMA)
+        let parallel = CompileResolverSource(source, jobs: 8u64, stage: CompileStage.SEMA)
+        let expected = Diagnostics(serial)
+        @Assert(expected.size, 1)
+        @Expect(expected[0].contains("missing argument"))
+        ExpectSame(Diagnostics(parallel), expected)
+
+        // Give the syntax a different type to detect even a single read of it
+        // in the production filter, independently of worker timing.
+        let callee = (FindResolverDecl(serial, "f") as FuncDecl).getOrThrow()
+        let param = callee.funcBody.getOrThrow().paramLists[0].params[0]
+        let syntax = param.typeNode.getOrThrow()
+        let savedTy = syntax.GetTy().getOrThrow()
+        syntax.SetTy(PrimitiveTy(TypeKind.TYPE_BOOLEAN))
+        let candidates = ArrayList<FuncDecl>()
+        candidates.add(callee)
+        let diag = serial.instance.faithfulSemaInstance.getOrThrow().diag.getOrThrow().ForkForBody()
+        let worker = TypeManager().ForkForBodyLight(0u64)
+        try {
+            let _ = FilterCandidates(worker, Some(diag), None, BodyCall(serial, "caller"), candidates)
+        } finally {
+            syntax.SetTy(savedTy)
+        }
+        let emissions = diag.TakeBodyEmissions()
+        @Assert(emissions.size, 1)
+        @Expect(emissions[0].errorMessage.contains("(Int64)"))
+    }
+
+    @TestCase
+    public func parameterAnnotationKeepsFunctionOnSerialPath(): Unit {
+        let source = """
+            package bodyparamannotation
+            @Annotation
+            public class Mark {
+                public let value: Int64
+                public const init(value: Int64) { this.value = value }
+            }
+            public func annotated(@Mark[1 + 2] x: Int64): Int64 { x }
+            public func plain(x: Int64): Int64 { x }
+            """
+        let serial = CompileResolverSource(source, jobs: 1u64, stage: CompileStage.SEMA)
+        let parallel = CompileResolverSource(source, jobs: 8u64, stage: CompileStage.SEMA)
+        @Assert(serial.ok && parallel.ok)
+        ExpectSame(Snapshot(parallel), Snapshot(serial))
+        for (result in [serial, parallel]) {
+            let annotated = (FindResolverDecl(result, "annotated") as FuncDecl).getOrThrow()
+            let param = annotated.funcBody.getOrThrow().paramLists[0].params[0]
+            @Assert(param.annotations.size, 1)
+            let annotation = param.annotations[0]
+            @Expect(annotation.baseExpr.isSome())
+            @Expect(annotation.args.size, 1)
+            @Expect(param.annotationsArray.isSome())
+
+            // Ignore the completion bit so the annotation is the only reason
+            // this same, otherwise eligible declaration cannot be dispatched.
+            annotated.DisableAttr(Attribute.IS_CHECK_VISITED)
+            @Expect(!CanScheduleBody(annotated))
+            param.annotations.clear()
+            @Expect(CanScheduleBody(annotated))
+            param.annotations.add(annotation)
+        }
+    }
+
     private func BodyCall(result: TestCompileResult, name: String): CallExpr {
         let decl = (FindResolverDecl(result, name) as FuncDecl).getOrThrow()
         return (decl.funcBody.getOrThrow().body.getOrThrow().body[0] as CallExpr).getOrThrow()
@@ -187,7 +258,32 @@ public class ParallelBodyOrderTest {
         CheckInaccessibleExtensionRollback(genericCallee: true)
     }
 
-    private func CheckInaccessibleExtensionRollback(genericCallee!: Bool): Unit {
+    @TestCase
+    public func deferredBodyRestoresEveryNodeAttribute(): Unit {
+        CheckInaccessibleExtensionRollback(genericCallee: true, fullAttrs: true)
+    }
+
+    private func FullAttributes(result: TestCompileResult): ArrayList<String> {
+        let callee = (FindResolverDecl(result, "callee") as FuncDecl).getOrThrow()
+        let block = callee.funcBody.getOrThrow().body.getOrThrow()
+        let loop = (block.body[0] as WhileExpr).getOrThrow()
+        @Expect(!loop.body.getOrThrow().TestAttr(Attribute.COMPILER_ADD))
+        let local = (block.body[1] as VarDecl).getOrThrow()
+        let option = (local.typeNode.getOrThrow() as OptionType).getOrThrow()
+        let desugared = option.desugarType.getOrThrow()
+        @Expect(desugared.TestAttr(Attribute.IN_CORE))
+        @Expect(!desugared.TestAttr(Attribute.COMPILER_ADD))
+        let out = ArrayList<String>()
+        let _ = Walker(callee, localVisits: true, visitPre: { node: Node =>
+            var row = ASTKindName(node.astKind) + ":"
+            for (word in node.GetAttrs().GetRawAttrs()) { row += "${word}:" }
+            out.add(row)
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        return out
+    }
+
+    private func CheckInaccessibleExtensionRollback(genericCallee!: Bool, fullAttrs!: Bool = false): Unit {
         let root = Directory.createTemp(".").toString()
         try {
             let provider = CompileResolverSource("""
@@ -221,9 +317,11 @@ public class ParallelBodyOrderTest {
                 import rollbackextension.sentinel
 
                 """
+            let extra = if (fullAttrs) { "while (false) { let n = 0 }\nlet maybe: ?Int64 = None\n" } else { "" }
             let client = imports + if (genericCallee) { """
                 public func caller(): Int64 { callee<Int64>(value: 1) }
                 public func callee<T>(value!: T): Int64 {
+                    ${extra}
                     let identity = { n: Int64 => n }
                     let counter: Counter = Counter(identity(sentinel()) + 1)
                     counter.hiddenRead()
@@ -246,6 +344,7 @@ public class ParallelBodyOrderTest {
             if (genericCallee) {
                 ExpectSame(CheckNamedCalleeBindings(parallel), CheckNamedCalleeBindings(serial))
             }
+            if (fullAttrs) { ExpectSame(FullAttributes(parallel), FullAttributes(serial)) }
         } finally {
             let _ = removeIfExists(root, recursive: true)
         }
