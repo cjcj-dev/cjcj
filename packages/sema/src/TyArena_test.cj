@@ -243,6 +243,59 @@ class TyArenaTest {
     }
 
     @TestCase
+    func mutatedFunctionPlaceholderStaysLocal(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([integer], integer)
+        fn.retTy = v
+        let tuple = worker.GetTupleTy([fn])
+        @Expect(tuple.tyId == TyId.INVALID)
+        @Expect(!refEq(parent.GetTupleTy([fn]), tuple))
+
+        fn.retTy = integer
+        fn.paramTys[0] = v
+        let paramTuple = worker.GetTupleTy([fn])
+        @Expect(paramTuple.tyId == TyId.INVALID)
+        @Expect(!refEq(parent.GetTupleTy([fn]), paramTuple))
+        scope.Close()
+    }
+
+    @TestCase
+    func parentTupleMissesAfterWorkerReusesPlaceholder(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let original = parent.GetTupleTy([v])
+        scope.Close()
+
+        let nextScope = TyVarScope(worker)
+        let reused = worker.AllocTyVar(needSolving: true)
+        @Expect(refEq(reused, v))
+        @Expect(!refEq(parent.GetTupleTy([reused]), original))
+        nextScope.Close()
+    }
+
+    @TestCase
+    func idealReplacementKeepsEphemeralKeysStable(): Unit {
+        let worker = TypeManager().ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let v = worker.AllocTyVar(needSolving: true)
+        let ideal = TypeManager.GetPrimitiveTy(TypeKind.TYPE_IDEAL_INT)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let original = worker.GetTupleTy([v, ideal])
+        let replacement = worker.ReplaceIdealTy(original)
+        @Expect(refEq(original.typeArgs[1], ideal))
+        @Expect(refEq(worker.GetTupleTy([v, ideal]), original))
+        @Expect(refEq(replacement.typeArgs[1], integer))
+        @Expect(refEq(worker.GetTupleTy([v, integer]), replacement))
+        scope.Close()
+    }
+
+    @TestCase
     func functionHitRejectsPostPublicationMutation(): Unit {
         let manager = TypeManager()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)

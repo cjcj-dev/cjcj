@@ -337,7 +337,7 @@ private struct TypeDescriptor {
     private static func ContainsPlaceholder(ty: Ty): Bool {
         // Union and intersection types do not propagate HasGeneric. Inspect
         // uninterned inputs too, including compounds containing either set type.
-        return (ty.HasGeneric() || ty.tyId == TyId.INVALID) && ty.HasPlaceholder()
+        return (ty.HasGeneric() || ty.tyId == TyId.INVALID || ty.IsFunc()) && ty.HasPlaceholder()
     }
 
     // A zero-length slice represents all NOT. Otherwise the return mode
@@ -416,7 +416,7 @@ private class CanonicalTypeStore {
     private var arena = TyArena()
     private let heads = HashMap<UInt64, UInt32>()
     private let entries = ArrayList<CanonicalTyEntry>(0)
-    private let externalIds = HashMap<Int64, UInt32>(0)
+    private let externalIds = HashMap<Int64, (UInt64, UInt32)>(0)
     private let traces: Option<HashMap<Int64, String>>
     private let publishIds: Bool
 
@@ -428,13 +428,16 @@ private class CanonicalTypeStore {
     private func IdOf(ty: Ty): TyId {
         let local = arena.IdOf(ty)
         if (local != TyId.INVALID) { return local }
-        if (let Some(raw) <- externalIds.get(ty.objectId)) { return TyId(raw) }
+        let generation = if (let Some(gen) <- (ty as GenericsTy)) { gen.placeholderGeneration } else { 0u64 }
+        if ((let Some(proxy) <- externalIds.get(ty.objectId)) && proxy[0] == generation) {
+            return TyId(proxy[1])
+        }
         // Public constructors and foreign stores preserve object identity via
         // local proxies, without retaining the other store in the arena.
         entries.reserve(1)
         let id = arena.Append(TySlot(ty.kindIndex, flags: TySlot.EXTERNAL, payload: UInt64(ty.objectId)))
         entries.add(CanonicalTyEntry(None))
-        externalIds[ty.objectId] = id.raw
+        externalIds[ty.objectId] = (generation, id.raw)
         return id
     }
 
@@ -518,7 +521,7 @@ private class CanonicalTypeStore {
             let slot = arena.Get(id)
             for (i in 0..argLen) { arena.SetArgument(slot, i, IdOf(desc.Argument(i))) }
             for (i in 0..modeLen) { arena.SetMode(slot, i, desc.Mode(i)) }
-            if (publishIds) { arena.Attach(ty, id) }
+            if (publishIds) { arena.Attach(ty, id) } else { ty.isEphemeralInterned = true }
             entries.add(CanonicalTyEntry(Some(ty), next: head))
             heads[hash] = id.raw
             return ty
@@ -2114,7 +2117,7 @@ public class TypeManager {
                 TypeKind.TYPE_ARRAY | TypeKind.TYPE_POINTER | TypeKind.TYPE_TUPLE => ()
             case _ => return ty
         }
-        if (ty.tyId == TyId.INVALID) {
+        if (ty.tyId == TyId.INVALID && !ty.isEphemeralInterned) {
             for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i]) }
             return ty
         }
@@ -2880,6 +2883,7 @@ public class TypeManager {
             let _ = tyVarPool.remove(pooled)
             pooled.value
         }
+        tv.placeholderGeneration++
         if (let Some(parent) <- derivedFrom) {
             if (let Some(parentDepth) <- findTyVarScopeDepth(parent)) {
                 addTyVarToScope(tv, parentDepth)

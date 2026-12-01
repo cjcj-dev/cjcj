@@ -264,6 +264,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public prop tyId: TyId {
         get() { return arenaId }
     }
+    public var isEphemeralInterned: Bool = false
 
     internal func ArenaId(owner: Int64): TyId {
         return if (arenaOwner == owner || arenaOwner == 0) { arenaId } else { TyId.INVALID }
@@ -596,6 +597,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func HasPlaceholder(): Bool {
         if (IsPlaceholder()) {
             return true
+        }
+        if (let Some(fn) <- (this as FuncTy)) {
+            if (fn.retTy.HasPlaceholder()) { return true }
+            for (param in fn.paramTys) {
+                if (param.HasPlaceholder()) { return true }
+            }
+            return false
         }
         return anyChildTypeMatches(this, { child: Ty => child.HasPlaceholder() })
     }
@@ -1632,6 +1640,7 @@ public class GenericsTy <: Ty {
     public var lowerBound: Option<Ty> = None
     public var isAliasParam: Bool = false
     public var isPlaceholder: Bool = false
+    public var placeholderGeneration: UInt64 = 0u64
 
     public init(name: String, decl: GenericParamDecl) {
         super(TypeKind.TYPE_GENERICS)
