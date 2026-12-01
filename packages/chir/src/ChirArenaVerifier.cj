@@ -10,6 +10,16 @@ public class ChirArenaVerifier {
     }
 }
 
+func VerifyArenaParameterDefault(arena: ChirBodyReader, helper: ValId): Unit {
+    if (helper == ARENA_INVALID_ID) { return }
+    let def = arena.ReadValue(helper).defExpr
+    let tag = ArenaValueTag(helper)
+    // Before closure conversion, a local function's default helper is a lambda result.
+    ArenaRequire(tag == ARENA_FUNCTION || (tag == ARENA_LOCAL && def < arena.ExprCount() &&
+        !arena.IsDeleted(def) && ArenaExprKind(arena.ReadExpr(def).kind) == ExprKind.LAMBDA),
+        "arena parameter default must be a function or a live lambda result")
+}
+
 // All scratch indexes are rebuilt from forward rows and links. Only the final
 // comparison reads the arena's incremental user and predecessor indexes.
 private class ChirArenaVerification {
@@ -276,7 +286,7 @@ private class ChirArenaVerification {
                 let ordinal = arena.WordAt(payload, 1)
                 ArenaRequire(ordinal <= UInt64(UInt16.Max), "invalid arena intrinsic")
                 let intrinsic = ArenaIntrinsicKind(UInt16(ordinal))
-                if (kind == ExprKind.INTRINSIC) {
+                if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
                     match (intrinsic) {
                         case IntrinsicKind.INOUT_PARAM =>
                             ArenaRequire(operands == 1, "INOUT_PARAM requires one operand")
@@ -363,11 +373,7 @@ private class ChirArenaVerification {
         }
         match (ArenaValueTag(id)) {
             case 1 =>
-                let helper = arena.ParameterDefaultValue(id)
-                if (helper != ARENA_INVALID_ID) {
-                    ArenaRequire(ArenaValueTag(helper) == ARENA_FUNCTION, "arena parameter default must be a function")
-                    arena.ReadValue(helper)
-                }
+                VerifyArenaParameterDefault(arena, arena.ParameterDefaultValue(id))
             case 2 =>
                 arena.Types().ReadConstant(row.meta)
                 ()

@@ -737,6 +737,83 @@ class ChirArenaTest {
     }
 
     @TestCase
+    func FreezeRejectsMalformedTryIntrinsic(): Unit {
+        for ((kind, message) in [
+            (IntrinsicKind.INOUT_PARAM, "INOUT_PARAM requires one operand"),
+            (IntrinsicKind.SIZE_OF, "SIZE_OF and ALIGN_OF require one type argument and no operands")
+        ]) {
+            let f = ArenaFixture()
+            let normal = f.arena.CreateBlock(f.group)
+            let exceptional = f.arena.CreateBlock(f.group)
+            f.arena.AppendExpr(normal, ExprKind.EXIT, [])
+            f.arena.AppendExpr(exceptional, ExprKind.EXIT, [])
+            f.arena.AppendExpr(f.entry, ExprKind.TRY_INTRINSIC,
+                [f.arena.ReadBlock(normal).value, f.arena.ReadBlock(exceptional).value], result: f.NewValue(),
+                payload: [ArenaSpan().Pack(), UInt64(ArenaIntrinsicOrdinal(kind))])
+            @Expect(FreezeError(f.arena), message)
+        }
+    }
+
+    @TestCase
+    func ImportPreservesLiveLambdaParameterDefault(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.lambda_default")
+        let intTy = ctx.GetInt64Ty()
+        let fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()), "host",
+            packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let localSig = ctx.GetFuncTy(ArrayList<Type>([intTy]), ctx.GetUnitTy())
+        let helperSig = ctx.GetFuncTy(ArrayList<Type>(), intTy)
+        let local = builder.CreateLambda(localSig, localSig, entry, isLocalFunc: true, identifier: "local")
+        let helper = builder.CreateLambda(helperSig, helperSig, entry, isLocalFunc: true, identifier: "defaultHelper")
+        let param = builder.CreateParameter(intTy, INVALID_LOCATION, local)
+        helper.SetParamDftValHostParam(param)
+        for (lambda in [local, helper]) {
+            let nested = builder.CreateBlockGroup(fn)
+            lambda.InitBody(nested)
+            let inner = builder.CreateBlock(nested)
+            nested.SetEntryBlock(inner)
+            inner.AppendExpression(builder.CreateExit(None, inner))
+            entry.AppendExpression(lambda)
+        }
+        entry.AppendExpression(builder.CreateExit(None, entry))
+
+        let types = ChirTypeArena()
+        let reader = ChirArenaImporter.ImportFunction(fn, types).Freeze()
+        let rootEntry = reader.ReadGroup(reader.RootGroup()).entry
+        let localId = reader.ReadBlock(rootEntry).firstExpr
+        let helperId = reader.ReadLink(localId).next
+        let paramId = reader.IdAt(reader.LambdaParameters(localId), 0)
+        let helperValue = reader.ParameterDefaultValue(paramId)
+        @Expect(helperValue, reader.ReadExpr(helperId).result)
+        @Expect(ArenaValueTag(helperValue), ARENA_LOCAL)
+        @Expect(reader.ReadValue(helperValue).defExpr, helperId)
+
+        let edited = ChirArenaImporter.ImportFunction(fn, types)
+        let helperGroup = edited.IdAt(edited.OwnedGroups(helperId), 0)
+        let groupValue = edited.ReadGroup(helperGroup).value
+        let error = try {
+            edited.SetParameterDefaultValue(paramId, groupValue)
+            ""
+        } catch (e: IllegalArgumentException) {
+            e.message
+        }
+        @Expect(error, "arena parameter default must be a function or a live lambda result")
+        @Expect(edited.ParameterDefaultValue(paramId), helperValue)
+        let helperEntry = edited.ReadGroup(helperGroup).entry
+        edited.SetOwnedGroups(helperId, [])
+        edited.RemoveExpr(edited.ReadBlock(helperEntry).firstExpr)
+        edited.RemoveBlock(helperEntry)
+        edited.RemoveGroup(helperGroup)
+        edited.RemoveExpr(helperId)
+        @Expect(FreezeError(edited), "arena parameter default must be a function or a live lambda result")
+    }
+
+    @TestCase
     func ParameterDefaultRejectsBlockGroupValue(): Unit {
         let f = ArenaFixture()
         let parameter = f.arena.CreateValue(ARENA_PARAMETER, f.intType)
@@ -751,7 +828,7 @@ class ChirArenaTest {
         } catch (e: IllegalArgumentException) {
             e.message
         }
-        @Expect(error, "arena parameter default must be a function")
+        @Expect(error, "arena parameter default must be a function or a live lambda result")
         f.arena.RemoveGroup(child)
         f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
         @Expect(f.arena.Freeze().ParameterDefaultValue(parameter), helper)

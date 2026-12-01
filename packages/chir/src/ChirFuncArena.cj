@@ -645,10 +645,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func SetParameterDefaultValue(id: ValId, helper: ValId): Unit {
         Mutable()
         ParameterDefaultValue(id)
-        if (helper != ARENA_INVALID_ID) {
-            ArenaRequire(ArenaValueTag(helper) == ARENA_FUNCTION, "arena parameter default must be a function")
-            CheckedValueIndex(helper)
-        }
+        VerifyArenaParameterDefault(this, helper)
         if (helper == ARENA_INVALID_ID && defaults.isNone()) { return }
         let table = defaults ?? HashMap<ValId, ValId>()
         table[id] = helper
