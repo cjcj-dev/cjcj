@@ -17,6 +17,7 @@ private class ChirLegacyBodyImport {
     private let types: ChirTypeArena
     private let arena: ChirFuncArena
     private let values = HashMap<Int64, ValId>()
+    private let legacyValues = ArrayList<(Value, ValId)>()
     private let groups = HashMap<Int64, GroupId>()
     private let expressions = HashMap<Int64, ExprId>()
     private let pending = ArrayList<(BlockId, Expression)>()
@@ -38,6 +39,7 @@ private class ChirLegacyBodyImport {
         }
         for ((block, expr) in pending) { ImportExpression(block, expr) }
         for ((param, helper) in defaultParameters) { arena.SetParameterDefaultValue(param, ImportValue(helper)) }
+        for ((value, id) in legacyValues) { ImportUserOrder(value, id) }
         return arena
     }
 
@@ -93,11 +95,48 @@ private class ChirLegacyBodyImport {
 
     private func RegisterValue(legacy: Value, id: ValId): Unit {
         values[legacy.nodeId] = id
+        legacyValues.add((legacy, id))
         let attrs = legacy.SnapshotAttrs()
         arena.SetValueMetadata(id, types.ImportOptionalType(legacy.GetType()), attrs.GetRawAttrs(), attrs.GetHiAttrs(),
             name: StringOrAbsent(legacy.GetIdentifier()), sourceName: StringOrAbsent(legacy.GetSrcCodeIdentifier()),
             loc: arena.EncodeLocation(GetDebugLocation(legacy)))
         if (let Some(entries) <- legacy.GetAnnotations()) { arena.SetValueAnnotations(id, ImportAnnotations(entries)) }
+    }
+
+    private func ImportUserOrder(value: Value, id: ValId): Unit {
+        let count = arena.ReadValue(id).userLen
+        if (count < 2) { return }
+        let ordered = ArrayList<ExprId>(Int64(count))
+        for (user in value.GetUsers()) {
+            if (let Some(expr) <- expressions.get(user.nodeId)) { ordered.add(expr) }
+        }
+        if (ArenaValueTag(id) == ARENA_BLOCK) {
+            arena.RestoreImportedUserOrder(id, MatchSuccessorOccurrences(id, count, ordered))
+        } else {
+            arena.RestoreImportedUserOrder(id, ordered)
+        }
+    }
+
+    // Legacy predecessor maintenance can coalesce repeated edges or add a user
+    // independently of the operand list. Keep its order and use the edge counts.
+    private func MatchSuccessorOccurrences(id: ValId, count: UInt32, ordered: ArrayList<ExprId>): ArrayList<ExprId> {
+        let remaining = HashMap<ExprId, UInt32>()
+        for (i in 0..Int64(count)) {
+            let expr = arena.User(id, UInt32(i))
+            remaining[expr] = (remaining.get(expr) ?? 0u32) + 1
+        }
+        let last = HashMap<ExprId, Int64>()
+        for (i in 0..ordered.size) { last[ordered[i]] = i }
+        let matched = ArrayList<ExprId>(Int64(count))
+        for (i in 0..ordered.size) {
+            let expr = ordered[i]
+            let left = remaining.get(expr) ?? 0u32
+            if (left == 0) { continue }
+            let copies = if (last[expr] == i) { left } else { 1u32 }
+            for (_ in 0..Int64(copies)) { matched.add(expr) }
+            remaining[expr] = left - copies
+        }
+        return matched
     }
 
     private func ImportValue(value: Value): ValId {
@@ -214,7 +253,6 @@ private class ChirLegacyBodyImport {
         let flags = (if (lambda.IsLocalFunc()) { 1u64 } else { 0u64 }) |
             (if (lambda.IsCompileTimeValue()) { 2u64 } else { 0u64 })
         let generics = lambda.GetGenericTypeParams()
-        let captures = lambda.GetCapturedVariables()
         let params = lambda.GetParams()
         let host = if (let Some(param) <- lambda.GetParamDftValHostParam()) { ImportValue(param) }
             else { ARENA_INVALID_ID }
@@ -224,7 +262,6 @@ private class ChirLegacyBodyImport {
         return [UInt64(signature), UInt64(StringOrAbsent(lambda.GetIdentifier())),
             UInt64(StringOrAbsent(lambda.GetSrcCodeIdentifier())), flags,
             arena.StoreIds(Array<ChirTypeId>(generics.size, { i => types.ImportType(generics[i]) })).Pack(),
-            arena.StoreIds(Array<ValId>(captures.size, { i => ImportValue(captures[i]) })).Pack(),
             UInt64(host), UInt64(decl),
             arena.StoreIds(Array<ValId>(params.size, { i => ImportParameter(params[i], UInt32(i)) })).Pack(),
             UInt64(result)]

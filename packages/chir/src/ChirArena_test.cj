@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sync.SyncCounter
 import cjcj::utils.OverflowStrategy
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -329,8 +330,9 @@ class ChirArenaTest {
         @Expect(first.ValueAttributes(imported)[1] != 0)
         let nested = first.IdAt(first.OwnedGroups(1), 0)
         @Expect(first.ReadGroup(nested).ownerExpr, 1u32)
-        let captures = ArenaSpan.Unpack(first.WordAt(first.Payload(1), 5))
-        @Expect(first.IdAt(captures, 0), imported)
+        let captures = first.GetCapturedVariables(1)
+        @Assert(captures.size, 1)
+        @Expect(captures[0], imported)
         for (i in 0..Int64(first.ExprCount())) {
             let id = UInt32(i)
             @Expect(first.ReadExpr(id).kind, second.ReadExpr(id).kind)
@@ -424,6 +426,351 @@ class ChirArenaTest {
         let typeArgs = ArenaSpan.Unpack(arena.WordAt(payload, 0))
         @Expect(arena.IdAt(typeArgs, 0), types.ImportType(intTy))
         @Expect(arena.WordAt(payload, 1), UInt64(types.ImportType(intTy)))
+    }
+
+    @TestCase
+    func ImportPreservesStructEnumAndFunctionMetadata(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.wire")
+        let name = pkg.GetName()
+        let packed = builder.CreateStruct(INVALID_LOCATION, "Packed", "_Packed", name, false)
+        packed.SetCStruct(true)
+        packed.SetPacked(true)
+        packed.SetAlignment(Some(32i64))
+        let unspecified = builder.CreateStruct(INVALID_LOCATION, "Plain", "_Plain", name, false)
+        let variants = builder.CreateEnum(INVALID_LOCATION, "Variants", "_Variants", name, false, true)
+        let intTy = ctx.GetInt64Ty()
+        let signature = ctx.GetFuncTy(ArrayList<Type>([intTy]), ctx.GetUnitTy())
+        variants.AddCtor(EnumCtorInfo("One", ArrayList<Type>([intTy]), mangledName: "_one", funcType: Some(signature)))
+        variants.AddCtor(EnumCtorInfo("Empty", ArrayList<Type>(), mangledName: "_empty"))
+        let exhaustive = builder.CreateEnum(INVALID_LOCATION, "Closed", "_Closed", name, false, false)
+        let wrapper = builder.CreateFunction(signature, "wrapper", packageName: name)
+        wrapper.SetCFFIWrapper(true)
+        wrapper.SetPropLocation(DebugLocation("props.cj", UInt32.Max, Position(8, 3), Position(9, 6),
+            scopeInfo: ArrayList<Int64>([-7, 6000])))
+        let regular = builder.CreateFunction(signature, "regular", packageName: name)
+        regular.SetPropLocation(DebugLocation("props.cj", 11, Position(12, 9), Position(12, 14)))
+
+        let types = ChirTypeArena()
+        types.ImportPackageDecls(pkg)
+        let reader: ChirTypeReader = types
+        let layout = reader.ReadDefinition(types.ImportDefinition(packed))
+        @Expect(layout.isCStruct, packed.IsCStruct())
+        @Expect(layout.isPacked, packed.IsPacked())
+        @Expect(layout.hasAlignment)
+        @Expect(layout.alignment, packed.GetAlignment().getOrThrow())
+        let ordinary = reader.ReadDefinition(types.ImportDefinition(unspecified))
+        @Expect(!ordinary.hasAlignment && !ordinary.isPacked && !ordinary.isCStruct)
+        let variant = reader.ReadDefinition(types.ImportDefinition(variants))
+        @Expect(variant.isExhaustive, variants.IsExhaustive())
+        @Expect(reader.ReadDefinition(types.ImportDefinition(exhaustive)).isExhaustive)
+        let legacyCtors = variants.GetCtors()
+        @Assert(variant.constructors.len, UInt32(legacyCtors.size))
+        for (i in 0..legacyCtors.size) {
+            let expected = legacyCtors[i]
+            let actual = reader.ReadEnumConstructor(reader.DeclarationIdAt(variant.constructors, UInt32(i)))
+            @Expect(reader.ReadString(actual.name), expected.name)
+            @Expect(reader.ReadString(actual.mangledName), expected.mangledName)
+            let expectedSignature = if (let Some(ty) <- expected.funcType) { types.ImportType(ty) }
+                else { ARENA_INVALID_ID }
+            @Expect(actual.signature, expectedSignature)
+            @Assert(actual.payloadTypes.len, UInt32(expected.payloadTypes.size))
+            for (j in 0..expected.payloadTypes.size) {
+                @Expect(reader.DeclarationIdAt(actual.payloadTypes, UInt32(j)), types.ImportType(expected.payloadTypes[j]))
+            }
+        }
+        let wrapSlot = reader.ReadFunction(types.ImportFunctionDecl(wrapper))
+        let regularSlot = reader.ReadFunction(types.ImportFunctionDecl(regular))
+        @Expect(wrapSlot.isCFFIWrapper, wrapper.IsCFFIWrapper())
+        @Expect(regularSlot.isCFFIWrapper, regular.IsCFFIWrapper())
+        @Expect(wrapSlot.propLoc >> 62, 2u64)
+        @Expect(regularSlot.propLoc >> 62, 1u64)
+        @Expect(reader.DecodeFunctionLocation(wrapSlot.propLoc) == wrapper.GetPropLocation())
+        @Expect(reader.DecodeFunctionLocation(regularSlot.propLoc) == regular.GetPropLocation())
+    }
+
+    @TestCase
+    func ImportPackageRecordsBothInitRoots(): Unit {
+        let ctx = CHIRContext()
+        let pkg = Package("arena.roots")
+        let sig = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy())
+        let packageInit = Function(sig, "init", "init", "_init", pkg.GetName())
+        let literalInit = Function(sig, "literal", "literal", "_literal", pkg.GetName())
+        pkg.SetPackageInitFunc(Some(packageInit))
+        pkg.SetPackageLiteralInitFunc(literalInit)
+        let types = ChirTypeArena()
+        let reader: ChirTypeReader = types
+        @Expect(reader.PackageInitFuncId(), ARENA_INVALID_ID)
+        @Expect(reader.PackageLiteralInitFuncId(), ARENA_INVALID_ID)
+        types.ImportPackageDecls(pkg)
+        let initRoot = reader.PackageInitFuncId()
+        let literalRoot = reader.PackageLiteralInitFuncId()
+        @Assert(initRoot != literalRoot && initRoot != ARENA_INVALID_ID && literalRoot != ARENA_INVALID_ID)
+        @Expect(reader.ReadString(reader.ReadFunction(initRoot).linkageName), packageInit.GetRawMangledName())
+        @Expect(reader.ReadString(reader.ReadFunction(literalRoot).linkageName), literalInit.GetRawMangledName())
+    }
+
+    @TestCase
+    func LambdaCapturesFollowOperandEdits(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.captures")
+        let intTy = ctx.GetInt64Ty()
+        let unit = ctx.GetUnitTy()
+        let sig = ctx.GetFuncTy(ArrayList<Type>(), unit)
+        let fn = builder.CreateFunction(sig, "host", packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let xExpr = builder.CreateConstant(intTy, IntLiteral(1), entry)
+        let yExpr = builder.CreateConstant(intTy, IntLiteral(2), entry)
+        let x = xExpr.GetResult().getOrThrow()
+        let y = yExpr.GetResult().getOrThrow()
+        let lambda = builder.CreateLambda(sig, sig, entry)
+        let nested = builder.CreateBlockGroup(fn)
+        lambda.InitBody(nested)
+        let inner = builder.CreateBlock(nested)
+        nested.SetEntryBlock(inner)
+        let debug = builder.CreateDebug(unit, x, "captured", inner)
+        inner.AppendExpression(debug)
+        inner.AppendExpression(builder.CreateExit(None, inner))
+        entry.AppendExpressions(ArrayList<Expression>([xExpr, yExpr, lambda, builder.CreateExit(None, entry)]))
+
+        let arena = ChirArenaImporter.ImportFunction(fn, ChirTypeArena())
+        let lambdaId: ExprId = 2
+        let debugId: ExprId = 3
+        let xId = arena.ReadExpr(0).result
+        let yId = arena.ReadExpr(1).result
+        let before = arena.GetCapturedVariables(lambdaId)
+        @Assert(before.size, 1)
+        @Expect(before[0], xId)
+        @Expect(lambda.GetCapturedVariables()[0].nodeId, x.nodeId)
+
+        debug.ReplaceOperand(0, y)
+        arena.ReplaceOperand(debugId, 0, yId)
+        let edited = arena.GetCapturedVariables(lambdaId)
+        @Assert(edited.size, 1)
+        @Expect(edited[0], yId)
+        @Expect(lambda.GetCapturedVariables()[0].nodeId, y.nodeId)
+
+        y.ReplaceWith(x)
+        arena.ReplaceUses(yId, xId)
+        let after = arena.Freeze().GetCapturedVariables(lambdaId)
+        @Assert(after.size, 1)
+        @Expect(after[0], xId)
+        @Expect(lambda.GetCapturedVariables()[0].nodeId, x.nodeId)
+    }
+
+    @TestCase
+    func FreezeRejectsBranchWithoutCondition(): Unit {
+        let f = ArenaFixture()
+        let yes = f.arena.CreateBlock(f.group)
+        let no = f.arena.CreateBlock(f.group)
+        f.arena.AppendExpr(f.entry, ExprKind.BRANCH, [f.arena.ReadBlock(yes).value, f.arena.ReadBlock(no).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
+        @Expect(VerificationError(f.arena), "BRANCH requires a condition")
+        @Expect(FreezeError(f.arena), "BRANCH requires a condition")
+    }
+
+    @TestCase
+    func FreezeRejectsMultiBranchCaseMismatch(): Unit {
+        let f = ArenaFixture()
+        let fallback = f.arena.CreateBlock(f.group)
+        let target = f.arena.CreateBlock(f.group)
+        f.arena.AppendExpr(f.entry, ExprKind.MULTIBRANCH,
+            [f.NewValue(), f.arena.ReadBlock(fallback).value, f.arena.ReadBlock(target).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.MATCH_EXPR))])
+        @Expect(VerificationError(f.arena), "invalid MULTIBRANCH selector or case payload")
+        @Expect(FreezeError(f.arena), "invalid MULTIBRANCH selector or case payload")
+    }
+
+    @TestCase
+    func FreezeRejectsInvalidStructuredOpcodeShapes(): Unit {
+        let cases: Array<(ExprKind, UInt32, Bool, Array<UInt64>)> = [
+            (ExprKind.GOTO, 1, true, []), (ExprKind.EXIT, 2, false, []), (ExprKind.BRANCH, 1, true, []),
+            (ExprKind.RAISE_EXCEPTION, 0, false, []), (ExprKind.TRY_APPLY, 0, true, [0u64, UInt64(ARENA_INVALID_ID), 0]),
+            (ExprKind.TRY_INVOKE, 1, true, [0u64, UInt64(ARENA_INVALID_ID), 0, 0, 0]),
+            (ExprKind.TRY_ADD, 1, true, [0u64]), (ExprKind.TRY_SPAWN, 1, true, []),
+            (ExprKind.TRY_ALLOCATE, 0, true, []), (ExprKind.CONSTANT, 1, false, []),
+            (ExprKind.DEBUGEXPR, 1, false, []), (ExprKind.LAMBDA, 0, false, [])
+        ]
+        for ((kind, count, hasTargets, payload) in cases) {
+            let f = ArenaFixture()
+            let operands = ArrayList<ValId>(Array<ValId>(Int64(count), { _ => f.NewValue() }))
+            if (hasTargets) {
+                operands.add(f.arena.ReadBlock(f.arena.CreateBlock(f.group)).value)
+                if (kind != ExprKind.GOTO) { operands.add(f.arena.ReadBlock(f.arena.CreateBlock(f.group)).value) }
+            }
+            f.arena.AppendExpr(f.entry, kind, operands.toArray(), payload: payload)
+            @Expect(!FreezeError(f.arena).isEmpty())
+        }
+    }
+
+    private func VerificationError(arena: ChirBodyReader): String {
+        return try { ChirArenaVerifier.Verify(arena); "" } catch (e: IllegalArgumentException) { e.message }
+    }
+
+    private func FreezeError(arena: ChirArenaEditor): String {
+        return try { arena.Freeze(); "" } catch (e: IllegalArgumentException) { e.message }
+    }
+
+    @TestCase
+    func ImportPreservesMovedDebugUserOrder(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.user_order")
+        let intTy = ctx.GetInt64Ty()
+        let unit = ctx.GetUnitTy()
+        let fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), unit), "host", packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let constant = builder.CreateConstant(intTy, IntLiteral(1), entry)
+        let x = constant.GetResult().getOrThrow()
+        let a = builder.CreateDebug(unit, x, "A", entry)
+        let b = builder.CreateDebug(unit, x, "B", entry)
+        entry.AppendExpressions(ArrayList<Expression>([constant, a, b, builder.CreateExit(None, entry)]))
+        b.MoveBefore(a)
+        let legacyUsers = x.GetUsers()
+        @Assert(legacyUsers.size, 2)
+        @Expect(legacyUsers[0].nodeId, a.nodeId)
+        @Expect(legacyUsers[1].nodeId, b.nodeId)
+
+        let arena = ChirArenaImporter.ImportFunction(fn, ChirTypeArena()).Freeze()
+        let id = arena.ReadExpr(0).result
+        @Assert(arena.ReadValue(id).userLen, 2u32)
+        @Expect(arena.User(id, 0), 2u32)
+        @Expect(arena.User(id, 1), 1u32)
+        let debug = arena.GetDebugExpr(id)
+        let source = UInt32(arena.WordAt(arena.Payload(debug), 0))
+        @Expect(arena.Types().ReadString(source), x.GetDebugExpr().getOrThrow().GetSrcCodeIdentifier())
+        @Expect(arena.Types().ReadString(source), "B")
+    }
+
+    @TestCase
+    func InvokeReceiverKeepsTypeForExtendInterface(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.extend")
+        let owner = builder.CreateClassDef(pkg.GetName(), "Receiver")
+        let contract = builder.CreateClassDef(pkg.GetName(), "Contract", isClass: false)
+        let ownerTy = ctx.GetClassTy(owner, ArrayList<Type>())
+        let contractTy = ctx.GetClassTy(contract, ArrayList<Type>())
+        owner.SetType(ownerTy)
+        contract.SetType(contractTy)
+        let implementation = builder.CreateExtendDef(pkg.GetName(), "ReceiverContract")
+        implementation.SetExtendedType(ownerTy)
+        implementation.AddImplementedInterfaceTy(contractTy)
+        owner.AddExtend(implementation)
+
+        let unit = ctx.GetUnitTy()
+        let sig = ctx.GetFuncTy(ArrayList<Type>([ownerTy, contractTy]), unit)
+        let host = builder.CreateFunction(sig, "host", packageName: pkg.GetName())
+        let method = builder.CreateFunction(sig, "method", packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(host)
+        host.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let original = builder.CreateParameter(ownerTy, INVALID_LOCATION, host)
+        let replacement = builder.CreateParameter(contractTy, INVALID_LOCATION, host)
+        let call = InvokeCallContext(method, original, FuncCallContext(thisType: ownerTy))
+        let invoke = builder.CreateInvoke(unit, call, entry)
+        entry.AppendExpression(invoke)
+        entry.AppendExpression(builder.CreateExit(None, entry))
+
+        let types = ChirTypeArena()
+        let arena = ChirArenaImporter.ImportFunction(host, types)
+        let root = arena.ReadGroup(arena.RootGroup())
+        let replacementId = arena.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), 1)
+        invoke.ReplaceOperand(1, replacement)
+        arena.ReplaceOperand(0, 1, replacementId)
+        @Expect(invoke.GetThisType().getOrThrow() == ownerTy)
+        @Expect(arena.Operand(0, 1), replacementId)
+        @Expect(arena.WordAt(arena.Payload(0), 1), UInt64(types.ImportOptionalType(invoke.GetThisType())))
+        arena.Freeze()
+    }
+
+    @TestCase
+    func LocalLocationFollowsItsDefinition(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let pkg = builder.CreatePackage("arena.local_location")
+        let fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()), "host", packageName: pkg.GetName())
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let constant = builder.CreateConstant(ctx.GetInt64Ty(), IntLiteral(1), entry)
+        let loc = DebugLocation("local.cj", 10, Position(7, 2), Position(7, 8))
+        constant.SetDebugLocation(loc)
+        entry.AppendExpression(constant)
+        entry.AppendExpression(builder.CreateExit(None, entry))
+        let legacyValue = constant.GetResult().getOrThrow()
+        @Expect(GetDebugLocation(legacyValue) == INVALID_LOCATION)
+        let reader = ChirArenaImporter.ImportFunction(fn, ChirTypeArena()).Freeze()
+        let result = reader.ReadExpr(0).result
+        @Expect(reader.ValueLocation(result), reader.ReadExpr(0).packedLoc)
+        @Expect(reader.DecodeLocation(reader.ValueLocation(result)) == legacyValue.GetDebugLocation())
+    }
+
+    @TestCase
+    func RemoveBlockDetachesWithoutRenumbering(): Unit {
+        let f = ArenaFixture()
+        let removed = f.arena.CreateBlock(f.group)
+        let retained = f.arena.CreateBlock(f.group)
+        let removedValue = f.arena.ReadBlock(removed).value
+        let jump = f.arena.AppendExpr(f.entry, ExprKind.GOTO, [removedValue])
+        let exit = f.arena.AppendExpr(removed, ExprKind.EXIT, [])
+        f.arena.SetCatchTypes(removed, [])
+        var rejected = false
+        try { f.arena.RemoveBlock(removed) } catch (_: IllegalArgumentException) { rejected = true }
+        @Expect(rejected)
+        f.arena.MoveExpr(exit, retained)
+        f.arena.ReplaceSuccessor(jump, 0, retained)
+        f.arena.RemoveBlock(removed)
+        ChirArenaVerifier.Verify(f.arena)
+        let reader = f.arena.Freeze()
+        let group = reader.ReadGroup(f.group)
+        @Expect(group.blockLen, 2u32)
+        @Expect(reader.IdAt(ArenaSpan(start: group.blockStart, len: group.blockLen), 1), retained)
+        @Expect(reader.ReadBlock(removed).group, ARENA_INVALID_ID)
+        @Expect(reader.ReadValue(removedValue).userLen, 0u32)
+        @Expect(reader.ReadBlock(retained).firstExpr, exit)
+        @Expect(reader.Predecessor(retained, 0), f.entry)
+    }
+
+    @TestCase
+    func ArenaSpanIndexAcceptsLastSlotWithoutOverflow(): Unit {
+        @Expect(ArenaSpanIndex(0xFFFF_FFFEu32, 0u32), 0xFFFF_FFFEu32)
+        @Expect(ArenaSpanIndex(ArenaSpan(start: 0xFFFF_FFFEu32, len: 1), 0, UInt32.Max), 0xFFFF_FFFEu32)
+        let error = try { ArenaSpanIndex(0xFFFF_FFFEu32, 2); "" } catch (e: IllegalArgumentException) { e.message }
+        @Expect(!error.isEmpty())
+    }
+
+    @TestCase
+    func ConcurrentBodiesShareLocationStrings(): Unit {
+        let types = ChirTypeArena()
+        let shared = DebugLocation("shared.cj", 17, Position(1, 2), Position(1, 3))
+        let ready = SyncCounter(8)
+        let workers = Array<Future<StrId>>(8, { worker =>
+            spawn {
+                let body = ChirFuncArena(types)
+                ready.dec()
+                ready.waitUntilZero()
+                for (i in 0..128) {
+                    let location = DebugLocation("worker${worker}-${i}.cj", 18, Position(2, 1), Position(2, 4))
+                    let packed = body.EncodeLocation(location)
+                    ArenaRequire(body.DecodeLocation(packed) == location, "parallel arena location differs")
+                    ArenaRequire(body.DecodeLocation(body.EncodeLocation(shared)) == shared, "shared arena location differs")
+                }
+                types.strings.Intern("shared.cj")
+            }
+        })
+        let expected = workers[0].get()
+        for (worker in workers) { @Expect(worker.get(), expected) }
     }
 
     @TestCase

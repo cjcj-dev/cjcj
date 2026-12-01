@@ -67,6 +67,10 @@ public interface ChirTypeReader {
     func ReadFunction(id: FuncId): FuncSlot
     func ReadGlobal(id: GlobalId): GlobalSlot
     func ReadDefinition(id: DefId): DefSlot
+    func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot
+    func PackageInitFuncId(): FuncId
+    func PackageLiteralInitFuncId(): FuncId
+    func DecodeFunctionLocation(packed: UInt64): DebugLocation
     func ReadConstant(id: ConstId): ConstSlot
     func ReadMember(id: UInt32): ArenaMemberSlot
     func ReadVTable(id: UInt32): ArenaVTableSlot
@@ -107,6 +111,8 @@ public interface ChirBodyReader {
     func ReadAnnotation(span: ArenaSpan, index: UInt32): ArenaAnnotationSlot
     func ValueNames(id: ValId): (StrId, StrId)
     func ValueLocation(id: ValId): UInt64
+    func GetCapturedVariables(lambdaExpr: ExprId): Array<ValId>
+    func GetDebugExpr(id: ValId): ExprId
     func ParameterDefault(id: ValId): FuncId
     func ParameterDefaultValue(id: ValId): ValId
     func DecodeLocation(packed: UInt64): DebugLocation
@@ -138,6 +144,7 @@ public interface ChirArenaEditor <: ChirBodyReader {
     func ReplaceUses(from: ValId, to: ValId): Unit
     func MoveExpr(expr: ExprId, block: BlockId, before!: ExprId): Unit
     func RemoveExpr(expr: ExprId): Unit
+    func RemoveBlock(block: BlockId): Unit
     func Freeze(): ChirBodyReader
 }
 
@@ -152,7 +159,13 @@ func ArenaIndex(index: UInt32, size: UInt32): Int64 {
 
 func ArenaSpanIndex(span: ArenaSpan, index: UInt32, size: UInt32): UInt32 {
     ArenaRequire(index < span.len && UInt64(span.start) + UInt64(span.len) <= UInt64(size), "arena span out of bounds")
-    return span.start + index
+    return ArenaSpanIndex(span.start, index)
+}
+
+func ArenaSpanIndex(start: UInt32, index: UInt32): UInt32 {
+    let offset = UInt64(start) + UInt64(index)
+    ArenaRequire(offset < UInt64(ARENA_INVALID_ID), "arena span index out of bounds")
+    return UInt32(offset)
 }
 
 // Storage is an Array<T> with a logical length and geometric growth. Slots and
@@ -243,7 +256,7 @@ public func ArenaOpcodePayload(kind: ExprKind): ArenaPayloadFormat {
         case ExprKind.MULTIBRANCH => ArenaPayloadFormat.Switch
         case ExprKind.GET_INSTANTIATE_VALUE => ArenaPayloadFormat.Instantiation
         case ExprKind.DEBUGEXPR => ArenaPayloadFormat.Debug
-        // Signature, identifier, source name, flags, generics, captures,
+        // Signature, identifier, source name, flags, generics,
         // default-helper host parameter, generic declaration, parameters, return slot.
         case ExprKind.LAMBDA => ArenaPayloadFormat.Lambda
         case ExprKind.INVALID | ExprKind.GOTO | ExprKind.EXIT | ExprKind.RAISE_EXCEPTION | ExprKind.LOAD |

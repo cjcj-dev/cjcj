@@ -98,6 +98,80 @@ private func SparseGet<T>(table: Option<HashMap<UInt32, T>>, key: UInt32): Optio
     return None
 }
 
+// Each body and the declaration table own their location pools. Paths share the type arena's string table.
+class ArenaLocationTable {
+    private let strings: ChirStringTable
+    private let fullLocations = ArenaBuffer<ArenaLocationSlot>(ArenaLocationSlot())
+    private let scopes = ArenaBuffer<Int64>(0)
+    private var filePaths: Option<HashMap<UInt32, StrId>> = None
+
+    init(strings: ChirStringTable) { this.strings = strings }
+
+    func RegisterFilePath(file: UInt32, path: String): Unit {
+        let table = filePaths ?? HashMap<UInt32, StrId>()
+        let id = strings.Intern(path)
+        ArenaRequire(table.get(file).isNone() || table.get(file) == Some(id), "arena file path already registered")
+        table[file] = id
+        filePaths = Some(table)
+    }
+
+    func Encode(loc: DebugLocation): UInt64 {
+        if (loc == INVALID_LOCATION) { return 0 }
+        let file = loc.GetFileID()
+        let path = loc.GetAbsPath()
+        let begin = loc.GetBeginPos()
+        let end = loc.GetEndPos()
+        let scope = loc.GetStoredScope()
+        let pathId = strings.Intern(path)
+        if ((let Some(entries) <- scope) && entries.size == 1 && entries[0] == 0 &&
+            file < (1u32 << 14) && begin.line == end.line && begin.line < (1u32 << 24) &&
+            begin.column < (1u32 << 12) && end.column < (1u32 << 12)) {
+            if (SparseGet(filePaths, file).isNone()) {
+                let table = filePaths ?? HashMap<UInt32, StrId>()
+                table[file] = pathId
+                filePaths = Some(table)
+            }
+            if (SparseGet(filePaths, file) == Some(pathId)) {
+                return (1u64 << 62) | (UInt64(file) << 48) | (UInt64(begin.line) << 24) |
+                    (UInt64(begin.column) << 12) | UInt64(end.column)
+            }
+        }
+        var row = ArenaLocationSlot()
+        row.file = file
+        row.path = pathId
+        row.firstLine = begin.line
+        row.firstColumn = begin.column
+        row.lastLine = end.line
+        row.lastColumn = end.column
+        if (let Some(entries) <- scope) {
+            row.scope = scopes.Append(Array<Int64>(entries.size, { i => entries[i] }))
+        }
+        return (2u64 << 62) | UInt64(fullLocations.Add(row))
+    }
+
+    func Decode(packed: UInt64): DebugLocation {
+        return match (packed >> 62) {
+            case 0 =>
+                ArenaRequire(packed == 0, "invalid absent arena location")
+                INVALID_LOCATION
+            case 1 =>
+                let file = UInt32((packed >> 48) & 0x3FFFu64)
+                let line = UInt32((packed >> 24) & 0xFFFFFFu64)
+                let begin = Position(line, UInt32((packed >> 12) & 0xFFFu64))
+                let end = Position(line, UInt32(packed & 0xFFFu64))
+                DebugLocation(strings.Read(SparseGet(filePaths, file).getOrThrow()), file, begin, end)
+            case 2 =>
+                ArenaRequire((packed & 0x3FFF_FFFF_0000_0000u64) == 0, "invalid full arena location")
+                let row = fullLocations[UInt32(packed & 0xFFFF_FFFFu64)]
+                let scope = ArrayList<Int64>(Int64(row.scope.len))
+                for (i in 0..Int64(row.scope.len)) { scope.add(scopes[row.scope.start + UInt32(i)]) }
+                DebugLocation(strings.Read(row.path), row.file, Position(row.firstLine, row.firstColumn),
+                    Position(row.lastLine, row.lastColumn), scopeInfo: scope)
+            case _ => throw IllegalArgumentException("invalid arena location tag")
+        }
+    }
+}
+
 public class ChirFuncArena <: ChirArenaEditor {
     private let typeArena: ChirTypeArena
     private let functionId: FuncId
@@ -124,12 +198,11 @@ public class ChirFuncArena <: ChirArenaEditor {
     private let annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
     private var annotationSpans: Option<HashMap<UInt32, UInt64>> = None
     private var exprAnnotationSpans: Option<HashMap<UInt32, UInt64>> = None
-    private let fullLocations = ArenaBuffer<ArenaLocationSlot>(ArenaLocationSlot())
-    private let scopes = ArenaBuffer<Int64>(0)
-    private var filePaths: Option<HashMap<UInt32, StrId>> = None
+    private let locations: ArenaLocationTable
 
     public init(types: ChirTypeArena, functionId!: FuncId = ARENA_INVALID_ID) {
         typeArena = types
+        locations = ArenaLocationTable(types.strings)
         this.functionId = functionId
         if (functionId != ARENA_INVALID_ID) { types.ReadFunction(functionId) }
     }
@@ -176,7 +249,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         return match (index) {
             case 0 => row.op0
             case 1 => row.op1
-            case _ => opPool[row.extraOpStart + index - 2]
+            case _ => opPool[ArenaSpanIndex(row.extraOpStart, index - 2)]
         }
     }
 
@@ -214,7 +287,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         let row = ReadValue(id)
         ArenaIndex(index, row.userLen)
         if (index == 0) { return row.singleUser }
-        return userPool[row.extraUserStart + index - 1]
+        return userPool[row.extraUserStart + (index - 1)]
     }
 
     public func ValueAttributes(id: ValId): (UInt64, UInt64) {
@@ -267,10 +340,75 @@ public class ChirFuncArena <: ChirArenaEditor {
     }
 
     public func ValueLocation(id: ValId): UInt64 {
-        CheckedValueIndex(id)
-        if (ArenaValueTag(id) == ARENA_BLOCK) { return blocks[ReadValue(id).meta].loc }
-        if (ArenaValueTag(id) == ARENA_GROUP) { return groups[ReadValue(id).meta].loc }
-        return SparseGet(valueLocs, id) ?? 0u64
+        let value = ReadValue(id)
+        let tag = ArenaValueTag(id)
+        if (tag == ARENA_BLOCK) { return blocks[value.meta].loc }
+        if (tag == ARENA_GROUP) { return groups[value.meta].loc }
+        let loc = SparseGet(valueLocs, id) ?? 0u64
+        if (loc == 0 && tag == ARENA_LOCAL && value.defExpr != ARENA_INVALID_ID) {
+            return exprs[value.defExpr].packedLoc
+        }
+        return loc
+    }
+
+    public func GetDebugExpr(id: ValId): ExprId {
+        var index = ReadValue(id).userLen
+        let debugKind = UInt8(ExprKindIndex(ExprKind.DEBUGEXPR))
+        while (index > 0) {
+            index--
+            let expr = User(id, index)
+            if (exprs[expr].kind == debugKind) { return expr }
+        }
+        return ARENA_INVALID_ID
+    }
+
+    public func GetCapturedVariables(lambdaExpr: ExprId): Array<ValId> {
+        let lambda = Active(lambdaExpr)
+        ArenaRequire(ArenaExprKind(lambda.kind) == ExprKind.LAMBDA, "expected an arena lambda")
+        let children = OwnedGroups(lambdaExpr)
+        if (children.len == 0) { return [] }
+        let body = IdAt(children, 0)
+        let parameters = HashSet<ValId>()
+        let group = groups[body]
+        let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
+        for (i in 0..Int64(params.len)) { parameters.add(IdAt(params, UInt32(i))) }
+
+        let captured = ArrayList<ValId>()
+        CollectCaptures(body, body, lambda.result, parameters, HashSet<ValId>(), captured)
+        return captured.toArray()
+    }
+
+    private func CollectCaptures(group: GroupId, body: GroupId, result: ValId, parameters: HashSet<ValId>,
+        seen: HashSet<ValId>, captured: ArrayList<ValId>): Unit {
+        let row = groups[group]
+        let blockIds = ArenaSpan(start: row.blockStart, len: row.blockLen)
+        for (i in 0..Int64(blockIds.len)) {
+            var expr = blocks[IdAt(blockIds, UInt32(i))].firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                for (index in 0..Int64(FirstSuccessor(expr))) {
+                    let operand = Operand(expr, UInt32(index))
+                    if (operand != result && IsExternalCapture(operand, body, parameters) && !seen.contains(operand)) {
+                        seen.add(operand)
+                        captured.add(operand)
+                    }
+                }
+                if (ArenaExprKind(exprs[expr].kind) != ExprKind.LAMBDA) {
+                    let children = OwnedGroups(expr)
+                    for (index in 0..Int64(children.len)) {
+                        CollectCaptures(IdAt(children, UInt32(index)), body, result, parameters, seen, captured)
+                    }
+                }
+                expr = links[expr].next
+            }
+        }
+    }
+
+    private func IsExternalCapture(operand: ValId, body: GroupId, parameters: HashSet<ValId>): Bool {
+        let tag = ArenaValueTag(operand)
+        if (tag == ARENA_PARAMETER) { return !parameters.contains(operand) }
+        if (tag != ARENA_LOCAL) { return false }
+        let def = ReadValue(operand).defExpr
+        return def == ARENA_INVALID_ID || blocks[links[def].parent].group != body
     }
 
     public func ParameterDefaultValue(id: ValId): ValId {
@@ -322,6 +460,30 @@ public class ChirFuncArena <: ChirArenaEditor {
         blocks.Add(row)
         groups[group] = owner
         return id
+    }
+
+    // Incoming edges and expressions must be moved or removed before detaching the block.
+    public func RemoveBlock(block: BlockId): Unit {
+        Mutable()
+        let row = blocks[block]
+        ArenaRequire(row.group != ARENA_INVALID_ID && row.exprCount == 0 && row.predLen == 0 &&
+            ReadValue(row.value).userLen == 0, "cannot remove a detached, nonempty or referenced block")
+        var owner = groups[row.group]
+        let span = ArenaSpan(start: owner.blockStart, len: owner.blockLen)
+        var index: UInt32 = 0
+        while (index < span.len && IdAt(span, index) != block) { index++ }
+        ArenaRequire(index < span.len, "block missing from its group")
+        owner.blockLen--
+        while (index < owner.blockLen) {
+            idPool[span.start + index] = IdAt(span, index + 1)
+            index++
+        }
+        if (owner.entry == block) { owner.entry = ARENA_INVALID_ID }
+        groups[row.group] = owner
+        var detached = BlockSlot()
+        detached.value = row.value
+        blocks[block] = detached
+        catches?.remove(block)
     }
 
     public func SetRootGroup(group: GroupId): Unit {
@@ -459,6 +621,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func SetCatchTypes(block: BlockId, types: Array<ChirTypeId>, landingPad!: Bool = true): Unit {
         Mutable()
         var row = blocks[block]
+        ArenaRequire(row.group != ARENA_INVALID_ID, "block is detached")
         ArenaRequire(landingPad || types.isEmpty(), "ordinary blocks cannot have catch types")
         for (ty in types) { typeArena.ReadType(ty) }
         if (landingPad) { row.flags |= ARENA_LANDING_PAD } else { row.flags &= UInt16.Max ^ ARENA_LANDING_PAD }
@@ -477,65 +640,15 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     public func RegisterFilePath(file: UInt32, path: String): Unit {
         Mutable()
-        let table = filePaths ?? HashMap<UInt32, StrId>()
-        let id = typeArena.strings.Intern(path)
-        ArenaRequire(table.get(file).isNone() || table.get(file) == Some(id), "arena file path already registered")
-        table[file] = id
-        filePaths = Some(table)
+        locations.RegisterFilePath(file, path)
     }
 
     public func EncodeLocation(loc: DebugLocation): UInt64 {
         Mutable()
-        if (loc == INVALID_LOCATION) { return 0 }
-        let file = loc.GetFileID()
-        let path = loc.GetAbsPath()
-        let begin = loc.GetBeginPos()
-        let end = loc.GetEndPos()
-        let scope = loc.GetStoredScope()
-        let pathId = typeArena.strings.Intern(path)
-        if ((let Some(entries) <- scope) && entries.size == 1 && entries[0] == 0 &&
-            file < (1u32 << 14) && begin.line == end.line && begin.line < (1u32 << 24) &&
-            begin.column < (1u32 << 12) && end.column < (1u32 << 12)) {
-            if (SparseGet(filePaths, file).isNone()) { RegisterFilePath(file, path) }
-            if (SparseGet(filePaths, file) == Some(pathId)) {
-                return (1u64 << 62) | (UInt64(file) << 48) | (UInt64(begin.line) << 24) |
-                    (UInt64(begin.column) << 12) | UInt64(end.column)
-            }
-        }
-        var row = ArenaLocationSlot()
-        row.file = file
-        row.path = pathId
-        row.firstLine = begin.line
-        row.firstColumn = begin.column
-        row.lastLine = end.line
-        row.lastColumn = end.column
-        if (let Some(entries) <- scope) {
-            row.scope = scopes.Append(Array<Int64>(entries.size, { i => entries[i] }))
-        }
-        return (2u64 << 62) | UInt64(fullLocations.Add(row))
+        return locations.Encode(loc)
     }
 
-    public func DecodeLocation(packed: UInt64): DebugLocation {
-        return match (packed >> 62) {
-            case 0 =>
-                ArenaRequire(packed == 0, "invalid absent arena location")
-                INVALID_LOCATION
-            case 1 =>
-                let file = UInt32((packed >> 48) & 0x3FFFu64)
-                let line = UInt32((packed >> 24) & 0xFFFFFFu64)
-                let begin = Position(line, UInt32((packed >> 12) & 0xFFFu64))
-                let end = Position(line, UInt32(packed & 0xFFFu64))
-                DebugLocation(typeArena.ReadString(SparseGet(filePaths, file).getOrThrow()), file, begin, end)
-            case 2 =>
-                ArenaRequire((packed & 0x3FFF_FFFF_0000_0000u64) == 0, "invalid full arena location")
-                let row = fullLocations[UInt32(packed & 0xFFFF_FFFFu64)]
-                let scope = ArrayList<Int64>(Int64(row.scope.len))
-                for (i in 0..Int64(row.scope.len)) { scope.add(scopes[row.scope.start + UInt32(i)]) }
-                DebugLocation(typeArena.ReadString(row.path), row.file, Position(row.firstLine, row.firstColumn),
-                    Position(row.lastLine, row.lastColumn), scopeInfo: scope)
-            case _ => throw IllegalArgumentException("invalid arena location tag")
-        }
-    }
+    public func DecodeLocation(packed: UInt64): DebugLocation { locations.Decode(packed) }
 
     private func Active(id: ExprId): ExprSlot {
         let row = exprs[id]
@@ -564,13 +677,13 @@ public class ChirFuncArena <: ChirArenaEditor {
         var removed = false
         for (i in 0..Int64(row.userLen)) {
             let j = UInt32(i)
-            let user = if (j == 0) { row.singleUser } else { userPool[row.extraUserStart + j - 1] }
+            let user = if (j == 0) { row.singleUser } else { userPool[row.extraUserStart + (j - 1)] }
             if (user == expr && (all || !removed)) {
                 removed = true
             } else {
                 if (written != j) {
                     if (written == 0) { row.singleUser = user }
-                    else { userPool[row.extraUserStart + written - 1] = user }
+                    else { userPool[row.extraUserStart + (written - 1)] = user }
                 }
                 written++
             }
@@ -578,6 +691,17 @@ public class ChirFuncArena <: ChirArenaEditor {
         ArenaRequire(removed, "missing reverse use")
         if (written == 0) { row.singleUser = ARENA_INVALID_ID }
         row.userLen = written
+        vals[index] = row
+    }
+
+    func RestoreImportedUserOrder(id: ValId, users: ArrayList<ExprId>): Unit {
+        Mutable()
+        let index = CheckedValueIndex(id)
+        var row = vals[index]
+        ArenaRequire(Int64(row.userLen) == users.size, "legacy arena user count differs")
+        if (users.isEmpty()) { return }
+        row.singleUser = users[0]
+        for (i in 1..users.size) { userPool[row.extraUserStart + UInt32(i - 1)] = users[i] }
         vals[index] = row
     }
 
@@ -624,6 +748,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     private func CheckPosition(block: BlockId, before: ExprId, term: Bool, moving: ExprId): Unit {
         let row = blocks[block]
+        ArenaRequire(row.group != ARENA_INVALID_ID, "block is detached")
         if (before != ARENA_INVALID_ID) {
             Active(before)
             ArenaRequire(links[before].parent == block && !term, "invalid insertion before an expression")
@@ -767,7 +892,7 @@ public class ChirFuncArena <: ChirArenaEditor {
             case 1 =>
                 row.op1 = value
                 exprs[id] = row
-            case _ => opPool[row.extraOpStart + index - 2] = value
+            case _ => opPool[ArenaSpanIndex(row.extraOpStart, index - 2)] = value
         }
         if (index == 1 && row.kind == UInt8(ExprKindIndex(ExprKind.INVOKE))) {
             let payload = Payload(id)
