@@ -550,7 +550,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 
     internal func RemoveOperand(idx: Int64): Unit {
-        if (this.IsTerminator()) {
+        if (this.IsTerminator() || (this is Terminator)) {
             throw IllegalArgumentException("RemoveOperand is not supported on Terminator")
         }
         let removed = StoredOperand(idx)

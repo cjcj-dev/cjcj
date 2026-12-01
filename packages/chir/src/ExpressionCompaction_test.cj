@@ -131,4 +131,22 @@ public class ExpressionCompactionTest {
             @Expect(term.OperandsToString(), operands)
         }
     }
+
+    @TestCase
+    public func TerminatorWithStoreKindRejectsRemoveOperand(): Unit {
+        let target = Block("target", None)
+        let term = Terminator(ExprKind.STORE, None)
+        term.AppendOperand(target)
+        var rejected = false
+        try {
+            term.RemoveOperand(0)
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        @Assert(rejected)
+        @Assert(term.GetNumOfSuccessor(), 1)
+        @Expect(term.GetSuccessor(0).nodeId, target.nodeId)
+        @Assert(target.GetUsersCount(), 1)
+        @Expect(target.GetUsers()[0].nodeId, term.nodeId)
+    }
 }
