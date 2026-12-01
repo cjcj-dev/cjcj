@@ -3,7 +3,7 @@ package cjcj::parse
 import std.collection.*
 import cjcj::ast.{ASTModalInfo, ASTMode}
 import cjcj::ast.INVALID_IDENTIFIER
-import cjcj::lex.IsModalSpecifierPair
+import cjcj::lex.{IsModalSpecifierPair, TokenView}
 
 @When[env == "ohos"]
 private func SupportsLocalModeSyntax(): Bool { return false }
@@ -51,7 +51,7 @@ extend ParserImpl {
         }
     }
 
-    private func ModalTokensAdjacent(first: Token, second: Token): Bool {
+    private func ModalTokensAdjacent(first: TokenView, second: TokenView): Bool {
         return first.End() == second.Begin() || (lexer.HasTokenInput() && first.Begin() == second.Begin())
     }
 
@@ -60,7 +60,7 @@ extend ParserImpl {
         if (!SupportsLocalModeSyntax() || (atOffset == 0 && !Seeing(TokenKind.AT))) {
             return None
         }
-        let ahead = lexer.LookAheadSkipNL(atOffset + 2)
+        let ahead = lexer.LookAheadViewsSkipNL(atOffset + 2)
         if (ahead.size < atOffset + 2 || (atOffset == 1 && ahead[0].kind != TokenKind.AT)) {
             return None
         }
@@ -83,22 +83,22 @@ extend ParserImpl {
 
     private func ReadLocalModeSuffix(): Option<ASTModalInfo> {
         let local = PeekLocalMode(0) ?? return None
-        let atPos = Peek().Begin()
+        let atPos = PeekView().Begin()
         Next() // @
         SkipBlank(TokenKind.NL)
-        let localPos = Peek().Begin()
+        let localPos = PeekView().Begin()
         Next() // '~' or 'local'; the second mode token is adjacent
-        let suffix = Peek()
+        let suffix = PeekView()
         // With no separating space the lexer gives `!=`. Keep its trailing `=`
         // available to the declaration parser, just as for `@local! =`.
         if (suffix.kind == TokenKind.NOTEQ) {
-            lookahead = Token(TokenKind.NOT, "!", suffix.Begin(), suffix.Begin() + 1)
+            lookView = lexer.stream.synthetic(TokenKind.NOT, "!", suffix.Begin(), suffix.Begin() + 1)
             Next()
-            lookahead = Token(TokenKind.ASSIGN, "=", suffix.Begin() + 1, suffix.End())
+            lookView = lexer.stream.synthetic(TokenKind.ASSIGN, "=", suffix.Begin() + 1, suffix.End())
         } else {
             Next()
         }
-        let modal = ASTModalInfo(local, atPos, localPos, lastToken.End())
+        let modal = ASTModalInfo(local, atPos, localPos, lastView.End())
         if (!compileOptions.enableLocalMode) {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_local_mode_disabled, MakeRange(atPos, modal.end)).Emit()
         }
@@ -122,16 +122,16 @@ extend ParserImpl {
     public func ParsePrefixType(): Type {
         if (Seeing(TokenKind.QUEST)) {
             let opt = OptionType()
-            opt.begin = Peek().Begin()
+            opt.begin = PeekView().Begin()
             let oldSkipNL = skipNL
             skipNL = false
             while (Skip(TokenKind.QUEST)) {
                 opt.questNum++
-                opt.questVector.add(lastToken.Begin())
-                opt.end = lastToken.End()
+                opt.questVector.add(lastView.Begin())
+                opt.end = lastView.End()
                 if (Seeing(TokenKind.NL)) {
                     ParseDiagnoseRefactor(DiagKindRefactor.parse_newline_not_allowed_between_quest_and_type,
-                        Peek().End()).Emit()
+                        PeekView().End()).Emit()
                     SkipBlank(TokenKind.NL)
                 }
             }
@@ -152,7 +152,7 @@ extend ParserImpl {
     }
 
     public func ParseBaseType(): Type {
-        let token = Peek()
+        let token = PeekView()
         if (SeeingPrimitiveType()) {
             Next()
             return PrimitiveType(token.Value(), token.Begin(), token.End())
@@ -179,7 +179,7 @@ extend ParserImpl {
     }
 
     public func SeeingPrimitiveType(): Bool {
-        let idx = TokenKindIndex(Peek().kind)
+        let idx = TokenKindIndex(PeekView().kind)
         return idx >= TokenKindIndex(TokenKind.INT8) && idx <= TokenKindIndex(TokenKind.UNIT)
     }
 
@@ -193,13 +193,13 @@ extend ParserImpl {
             }
             ref.begin = ref.ref.identifier.Begin()
             if (!onlyRef && Skip(TokenKind.LT)) {
-                ref.leftAnglePos = lastToken.Begin()
+                ref.leftAnglePos = lastView.Begin()
                 let parsed = ParseTypeArguments()
                 for (typeArgument in parsed[1]) {
                     ref.typeArguments.add(typeArgument)
                 }
-                ref.rightAnglePos = lastToken.Begin()
-                ref.end = lastToken.End()
+                ref.rightAnglePos = lastView.Begin()
+                ref.end = lastView.End()
             } else {
                 ref.end = ref.ref.identifier.End()
             }
@@ -213,16 +213,16 @@ extend ParserImpl {
             let q = QualifiedType()
             try (cs = ChainScope(this, q)) {
                 q.baseType = current
-                q.dotPos = lastToken.Begin()
+                q.dotPos = lastView.Begin()
                 q.field = ExpectIdentifierWithPos(q)
                 if (Skip(TokenKind.LT)) {
-                    q.leftAnglePos = lastToken.Begin()
+                    q.leftAnglePos = lastView.Begin()
                     let parsed = ParseTypeArguments()
                     for (typeArgument in parsed[1]) {
                         q.typeArguments.add(typeArgument)
                     }
-                    q.rightAnglePos = lastToken.Begin()
-                    q.end = lastToken.End()
+                    q.rightAnglePos = lastView.Begin()
+                    q.end = lastView.End()
                 } else {
                     q.end = q.field.End()
                 }
@@ -235,56 +235,56 @@ extend ParserImpl {
 
     public func ParseVarrayType(): Type {
         let ret = VArrayType()
-        let token = Expect(TokenKind.VARRAY, "expected 'VArray'")
+        let token = ExpectView(TokenKind.VARRAY, "expected 'VArray'")
         ret.varrayPos = token.Begin()
         ret.begin = token.Begin()
         try (cs = ChainScope(this, ret)) {
             if (!Skip(TokenKind.LT)) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_varray_type_parameter, token.End()).Emit()
-                return InvalidType(Peek().Begin())
+                return InvalidType(PeekView().Begin())
             }
-            ret.leftAnglePos = lastToken.Begin()
+            ret.leftAnglePos = lastView.Begin()
             let typeArgument = ParseTypeWithSuffix()
             ret.typeArgument = typeArgument
             if (typeArgument.IsInvalid()) {
-                return InvalidType(Peek().Begin())
+                return InvalidType(PeekView().Begin())
             }
             if (RejectComponentMode(typeArgument)) {
                 ConsumeUntilAny([TokenKind.NL, TokenKind.GT])
                 return InvalidType(ret.begin)
             }
             if (!Skip(TokenKind.COMMA)) {
-                DiagVArrayTypeArgMismatch(MakeRange(ret.leftAnglePos, Peek().End()), "a type argument and size literal")
-                return InvalidType(Peek().Begin())
+                DiagVArrayTypeArgMismatch(MakeRange(ret.leftAnglePos, PeekView().End()), "a type argument and size literal")
+                return InvalidType(PeekView().Begin())
             } else {
-                typeArgument.commaPos = lastToken.Begin()
+                typeArgument.commaPos = lastView.Begin()
                 skipNL = false
                 if (!Skip(TokenKind.DOLLAR)) {
-                    DiagVArrayTypeArgMismatch(MakeRange(Peek().Begin(), Peek().End()),
+                    DiagVArrayTypeArgMismatch(MakeRange(PeekView().Begin(), PeekView().End()),
                         "a '$' follows an integer literal as the second generic argument")
-                    return InvalidType(Peek().Begin())
+                    return InvalidType(PeekView().Begin())
                 } else {
                     let constType = ConstantType()
-                    constType.dollarPos = lastToken.Begin()
+                    constType.dollarPos = lastView.Begin()
                     constType.begin = constType.dollarPos
                     if (!Seeing(TokenKind.INTEGER_LITERAL)) {
                         ParseDiagnoseRefactor(DiagKindRefactor.parse_expect_integer_literal_varray,
                             constType.dollarPos).Emit()
                         ConsumeUntilAny([TokenKind.NL])
-                        return InvalidType(Peek().Begin())
+                        return InvalidType(PeekView().Begin())
                     }
                     skipNL = true
                     constType.constantExpr = ParseLitConst()
-                    constType.end = Peek().End()
+                    constType.end = PeekView().End()
                     ret.constantType = constType
                 }
             }
             if (!Skip(TokenKind.GT)) {
                 DiagExpectedRightDelimiter("<", ret.leftAnglePos)
-                return InvalidType(Peek().Begin())
+                return InvalidType(PeekView().Begin())
             }
-            ret.rightAnglePos = lastToken.Begin()
-            ret.end = lastToken.End()
+            ret.rightAnglePos = lastView.Begin()
+            ret.end = lastView.End()
         }
         return ret
     }
@@ -294,7 +294,7 @@ extend ParserImpl {
         var parameterName = SrcIdentifier()
         var parameterColonPos = INVALID_POSITION
         if (SeeingTypeParameterNameColon()) {
-            let nameToken = Peek()
+            let nameToken = PeekView()
             Next()
             parameterName = ParseIdentifierFromToken(nameToken)
             if (typeNameMap.contains(parameterName.Val())) {
@@ -308,7 +308,7 @@ extend ParserImpl {
                 typeNameMap.add(parameterName.Val(), parameterName.Begin())
             }
             SkipBlank(TokenKind.NL)
-            parameterColonPos = Expect(TokenKind.COLON, "expected ':' after type parameter name").Begin()
+            parameterColonPos = ExpectView(TokenKind.COLON, "expected ':' after type parameter name").Begin()
         }
         let parsedType = ParseTypeWithSuffix()
         parsedType.typeParameterName = parameterName.Val()
@@ -325,7 +325,7 @@ extend ParserImpl {
         if (!SeeingIdentifierLike()) {
             return false
         }
-        let ahead = lexer.LookAheadSkipNL(1)
+        let ahead = lexer.LookAheadViewsSkipNL(1)
         return !ahead.isEmpty() && ahead[0].kind == TokenKind.COLON
     }
 
@@ -388,13 +388,13 @@ extend ParserImpl {
     }
 
     public func ParseTypeWithParen(): Type {
-        let left = Expect(TokenKind.LPAREN, "expected '('")
+        let left = ExpectView(TokenKind.LPAREN, "expected '('")
         let types = ArrayList<Type>()
         let typeNameMap = HashMap<String, Position>()
         while (!Seeing(TokenKind.END) && !Seeing(TokenKind.RPAREN)) {
             types.add(ParseTypeParameterInTupleType(typeNameMap))
             if (Skip(TokenKind.COMMA)) {
-                types[types.size - 1].commaPos = lastToken.Begin()
+                types[types.size - 1].commaPos = lastView.Begin()
             } else {
                 break
             }
@@ -407,11 +407,11 @@ extend ParserImpl {
         }
         if (!Skip(TokenKind.RPAREN)) {
             DiagExpectedRightDelimiter("(", left.Begin())
-            return InvalidType(Peek().Begin())
+            return InvalidType(PeekView().Begin())
         }
-        let right = lastToken.Begin()
+        let right = lastView.Begin()
         if (Skip(TokenKind.ARROW)) {
-            return MakeFuncType(types, left.Begin(), right, lastToken.Begin())
+            return MakeFuncType(types, left.Begin(), right, lastView.Begin())
         }
         if (types.size == 1) {
             let first = types[0]
@@ -434,7 +434,7 @@ extend ParserImpl {
         if (types.size >= 2) {
             return MakeTupleType(types, left.Begin(), right)
         }
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_arrow_in_func_type, Peek().Begin()).Emit()
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_arrow_in_func_type, PeekView().Begin()).Emit()
         return MakeFuncType(types, left.Begin(), right, right)
     }
 }

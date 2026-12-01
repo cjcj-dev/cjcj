@@ -41,6 +41,32 @@ private func expectContractCoalescing(expr: Expr): Unit {
 @Test
 class TokenInputContractTest {
     @TestCase
+    func packedLookaheadRetainsSplitOriginAcrossReset(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        let source = "x /* gap */ >>= 1"
+        let tokens = ContractLexer(source, diag, sm, splitAmbi: false).GetTokens()
+        let lexer = ContractLexer(tokens, diag, sm)
+        let first = lexer.NextView()
+        @Expect(first.Value(), "x")
+        @Expect(lexer.LookAheadViews(3)[2].kind == TokenKind.ASSIGN, true)
+        @Expect(lexer.NextView().kind == TokenKind.GT, true)
+        lexer.SetResetPoint()
+        for (pass in 0..2) {
+            if (pass == 1) { lexer.Reset() }
+            @Expect(lexer.GetCurrentToken(), 2)
+            @Expect(lexer.NextView().kind == TokenKind.GT, true)
+            @Expect(lexer.GetLastTokenStart(), 2)
+            @Expect(lexer.NextView().kind == TokenKind.ASSIGN, true)
+            @Expect(lexer.GetLastTokenStart(), 2)
+            @Expect(lexer.NextView().Value(), "1")
+            @Expect(lexer.GetLastTokenStart(), 3)
+        }
+        @Expect(first.Value(), "x")
+        @Expect(diag.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
     func jStringDoesNotEnterInterpolationThroughTextOrTokens(): Unit {
         let sm = SourceManager()
         let diag = DiagnosticEngine()

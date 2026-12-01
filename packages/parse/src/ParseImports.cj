@@ -23,10 +23,10 @@ extend ParserImpl {
         }
         pkg.EnableAttr(GetModifierAttr(pkg.modifier, ASTKind.PACKAGE_SPEC))
         if (Skip(TokenKind.MACRO)) {
-            pkg.macroPos = lastToken.Begin()
+            pkg.macroPos = lastView.Begin()
             pkg.hasMacro = true
         }
-        let token = Expect(TokenKind.PACKAGE, "expected 'package'")
+        let token = ExpectView(TokenKind.PACKAGE, "expected 'package'")
         pkg.packagePos = token.Begin()
         if (let Some(modifier) <- pkg.modifier) {
             pkg.begin = modifier.begin
@@ -44,7 +44,7 @@ extend ParserImpl {
                 if (!curIdent.Empty()) {
                     pkg.prefixPaths.add(curIdent.Val())
                     pkg.prefixPoses.add(curIdent.Begin())
-                    pkg.prefixDotPoses.add(lastToken.Begin())
+                    pkg.prefixDotPoses.add(lastView.Begin())
                 }
                 curIdent = ExpectPackageIdentifierWithPos(pkg)
                 if (curIdent.Empty()) {
@@ -125,11 +125,11 @@ extend ParserImpl {
         for (anno in annos) { spec.annotations.add(anno) }
         if (SeeingAny([TokenKind.PUBLIC, TokenKind.PROTECTED, TokenKind.INTERNAL, TokenKind.PRIVATE])) {
             Next()
-            let modifier = Modifier(lastToken.kind, lastToken.Begin())
-            modifier.end = lastToken.End()
+            let modifier = Modifier(lastView.kind, lastView.Begin())
+            modifier.end = lastView.End()
             spec.modifier = modifier
         }
-        let importTok = Expect(TokenKind.IMPORT, "expected 'import'")
+        let importTok = ExpectView(TokenKind.IMPORT, "expected 'import'")
         spec.EnableAttr(GetModifierAttr(spec.modifier, ASTKind.IMPORT_SPEC))
         spec.importPos = importTok.Begin()
         spec.begin = if (let Some(modifier) <- spec.modifier) {
@@ -247,25 +247,25 @@ extend ParserImpl {
             if (!curIdent.Empty()) {
                 content.prefixPaths.add(curIdent.Val())
                 content.prefixPoses.add(curIdent.Begin())
-                content.prefixDotPoses.add(lastToken.Begin())
+                content.prefixDotPoses.add(lastView.Begin())
             }
             if (!inMultiImport && Skip(TokenKind.LCURL)) {
                 if (firstIter) {
-                    content.begin = lastToken.Begin()
+                    content.begin = lastView.Begin()
                 }
-                content.leftCurlPos = lastToken.Begin()
+                content.leftCurlPos = lastView.Begin()
                 return false
             }
             if (!firstIter && Skip(TokenKind.MUL)) {
-                curIdent = SrcIdentifier("*", "*", lastToken.Begin(), lastToken.End(), false)
+                curIdent = SrcIdentifier("*", "*", lastView.Begin(), lastView.End(), false)
                 break
             }
             curIdent = ExpectPackageIdentifierWithPos(content)
             if (curIdent.Empty()) {
                 if (inMultiImport) {
                     ConsumeUntilAny([TokenKind.NL, TokenKind.COMMA, TokenKind.RCURL])
-                    if (lastToken.kind == TokenKind.RCURL) {
-                        content.rightCurlPos = lastToken.Begin()
+                    if (lastView.kind == TokenKind.RCURL) {
+                        content.rightCurlPos = lastView.Begin()
                     }
                 } else {
                     ConsumeUntilAny([TokenKind.NL, TokenKind.COMMA])
@@ -291,7 +291,7 @@ extend ParserImpl {
             }
         }
         content.kind = if (curIdent.Val() == "*") { ImportKind.IMPORT_ALL } else { ImportKind.IMPORT_SINGLE }
-        if (lastToken.kind == TokenKind.PACKAGE_IDENTIFIER) {
+        if (lastView.kind == TokenKind.PACKAGE_IDENTIFIER) {
             DiagExpectedIdentifier(curIdent.Begin())
             content.EnableAttr(Attribute.IS_BROKEN)
         }
@@ -307,15 +307,15 @@ extend ParserImpl {
             if (!firstIter) {
                 let skippedComma = Skip(TokenKind.COMMA)
                 if (skippedComma) {
-                    content.commaPoses.add(lastToken.Begin())
+                    content.commaPoses.add(lastView.Begin())
                 }
                 if (Skip(TokenKind.RCURL)) {
-                    content.rightCurlPos = lastToken.Begin()
-                    content.end = lastToken.End()
+                    content.rightCurlPos = lastView.Begin()
+                    content.end = lastView.End()
                     return
                 }
                 if (!skippedComma) {
-                    DiagExpectCharacter(lastToken.End(), "','")
+                    DiagExpectCharacter(lastView.End(), "','")
                     MarkImportContentBroken(content)
                 }
             }
@@ -333,12 +333,12 @@ extend ParserImpl {
                 break
             }
         }
-        if (lastToken.kind != TokenKind.RCURL && !Skip(TokenKind.RCURL)) {
+        if (lastView.kind != TokenKind.RCURL && !Skip(TokenKind.RCURL)) {
             DiagExpectedRightDelimiter("{", content.leftCurlPos)
             MarkImportContentBroken(content)
-            content.end = lastToken.End()
+            content.end = lastView.End()
         } else {
-            content.rightCurlPos = lastToken.Begin()
+            content.rightCurlPos = lastView.Begin()
             if (!content.items.isEmpty()) {
                 content.end = content.items[content.items.size - 1].end
             } else {
@@ -349,14 +349,14 @@ extend ParserImpl {
 
     public func ParseImportAliasPart(content: ImportContent): Unit {
         content.kind = ImportKind.IMPORT_ALIAS
-        content.asPos = lastToken.Begin()
+        content.asPos = lastView.Begin()
         let curIdent = ExpectIdentifierWithPos(content)
         if (curIdent.Empty()) {
             ConsumeUntilAny([TokenKind.NL, TokenKind.COMMA])
             MarkImportContentBroken(content)
         } else {
             content.aliasName = curIdent
-            content.end = lastToken.End()
+            content.end = lastView.End()
         }
     }
 
@@ -370,14 +370,14 @@ extend ParserImpl {
     }
 
     public func ExpectPackageIdentifierWithPos(node: Node): SrcIdentifier {
-        let token = Peek()
+        let token = PeekView()
         if (IsPackageIdentifierOrContextualKeyword(token.kind) || token.kind == TokenKind.COMMON) {
             Next()
             return ParseIdentifierFromToken(token)
         }
         var pos = INVALID_POSITION
         if (!node.isBroken) {
-            pos = lastToken.End()
+            pos = lastView.End()
             DiagExpectedIdentifierWithNode(node)
         }
         node.isBroken = true

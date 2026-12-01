@@ -101,20 +101,17 @@ public struct LexerConfig {
     }
 }
 
-private func copyTokenList(source: ArrayList<Token>): ArrayList<Token> {
-    let ret = ArrayList<Token>()
-    for (token in source) {
-        ret.add(token)
+// Token-input callers supply spellings and independent positions. Give their
+// variable spellings one immutable backing so subsequent reads can borrow them.
+private func inputSpellings(tokens: Array<Token>): String {
+    let text = StringBuilder()
+    for (token in tokens) {
+        if (token.Value() != TokenKindLiteral(token.kind)) {
+            if (text.size + token.Value().size > Int64(UInt32.Max)) { return "" }
+            text.append(token.Value())
+        }
     }
-    return ret
-}
-
-private func copyOffsets(source: ArrayList<Int64>): ArrayList<Int64> {
-    let ret = ArrayList<Int64>()
-    for (offset in source) {
-        ret.add(offset)
-    }
-    return ret
+    return text.toString()
 }
 
 private func byteString(value: UInt8): String {
@@ -235,28 +232,23 @@ public class LexerImpl {
     private var pResetCurrent: Int64 = 0
     private var currentChar: Int64 = -1
     private var ehEnabled: Bool = false
-    private var lineResetOffsetsFromBase: Int64 = 0
+    private var resetLineCount: Int64 = 1
     private var tokenKind: TokenKind = TokenKind.ILLEGAL
     private var pos: Position = BEGIN_POSITION
     private let posBase: Position
     private let splitAmbiguousToken: Bool
     private let lineOffsetsFromBase: ArrayList<Int64> = ArrayList<Int64>()
-    private var resetLineOffsetsFromBase: ArrayList<Int64> = ArrayList<Int64>()
     // Monotonic cursor for GetPos: the line index returned by the previous lookup.
     // Only a hint; lineIndexForOffset validates it, so Reset() needs no fix-up.
     private var lastLineIdx: Int64 = 0
-    private let lookAheadCache: ArrayList<Token> = ArrayList<Token>()
-    private var resetLookAheadCache: ArrayList<Token> = ArrayList<Token>()
-    // Each cached fragment retains its original input-token index. Lookahead may
-    // contain several fragments of one token, or skip comments between tokens.
-    private let lookAheadTokenStarts: ArrayList<Int64> = ArrayList<Int64>()
-    private var resetLookAheadTokenStarts: ArrayList<Int64> = ArrayList<Int64>()
+    public let stream: TokenStream
+    private var lookAheadCache = ArrayList<TokenId>()
+    private var resetLookAheadCache = ArrayList<TokenId>()
     private var enableScan: Bool = true
-    private let tokens: ArrayList<Token> = ArrayList<Token>()
-    private let tokenOrigins: ArrayList<Int64> = ArrayList<Int64>()
+    private var inputEnd: Int64 = 0
     private var inputTokenCount: Int64 = 0
-    private var curToken: Int64 = 0
-    private var resetToken: Int64 = 0
+    private var curToken = TokenId(0)
+    private var resetToken = TokenId(0)
     private var splitTokenOffset: Int64 = 0
     private var resetSplitTokenOffset: Int64 = 0
     private var lastTokenStart: Int64 = 0
@@ -264,10 +256,10 @@ public class LexerImpl {
     private var enableCollect: Bool = false
     private var enableCollectTokenStream: Bool = false
     private let collectTokensFindCache: HashSet<Position> = HashSet<Position>()
-    private let collectTokens: ArrayList<Token> = ArrayList<Token>()
-    private let tokenStream: TreeSet<Token> = TreeSet<Token>()
-    private let stringPartsMap: HashMap<Token, ArrayList<StringPart>> = HashMap<Token, ArrayList<StringPart>>()
-    private let comments: ArrayList<Token> = ArrayList<Token>()
+    private let collectTokens = ArrayList<TokenId>()
+    private let orderedTokens = ArrayList<TokenId>()
+    private let stringPartsMap: HashMap<Position, ArrayList<StringPart>> = HashMap<Position, ArrayList<StringPart>>()
+    private let comments = ArrayList<TokenId>()
     private var resetCommentsSize: Int64 = 0
     private var success: Bool = true
     private let stringStarts: ArrayList<(Int64, Bool)> = ArrayList<(Int64, Bool)>()
@@ -278,7 +270,8 @@ public class LexerImpl {
         this.diag = diag
         this.source = sm.GetSource(args.fileID)
         this.input = input
-        this.bytes = input.toArray()
+        this.stream = TokenStream(input, args.posBase.fileID)
+        this.bytes = stream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -291,7 +284,8 @@ public class LexerImpl {
         this.diag = diag
         this.source = source
         this.input = input
-        this.bytes = input.toArray()
+        this.stream = TokenStream(input, args.posBase.fileID)
+        this.bytes = stream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -304,7 +298,9 @@ public class LexerImpl {
         this.diag = diag
         this.source = sm.GetSource(args.fileID)
         this.input = ""
-        this.bytes = Array<Byte>()
+        let spellings = inputSpellings(inputTokens)
+        this.stream = TokenStream(spellings, if (inputTokens.isEmpty()) { args.fileID } else { inputTokens[0].Begin().fileID })
+        this.bytes = stream.bytes()
         this.fileID = args.fileID
         this.posBase = args.posBase
         this.splitAmbiguousToken = args.splitAmbiguousToken
@@ -312,21 +308,25 @@ public class LexerImpl {
         this.enableScan = false
         lineOffsetsFromBase.add(0)
         EnterNormalMod()
+        var spellingOffset: Int64 = 0
         inputTokenCount = inputTokens.size
         for (index in 0..inputTokens.size) {
             let token = inputTokens[index]
             if (token.kind == TokenKind.IDENTIFIER && LookupKeyword(token.Value()) != TokenKind.IDENTIFIER) {
                 let tempLexer = LexerImpl(token.Value(), diag, sm, LexerConfig(posBase: token.Begin()))
-                let expanded = tempLexer.GetTokens()
-                for (expandedToken in expanded) {
-                    tokens.add(expandedToken)
-                    tokenOrigins.add(index)
+                var expanded = tempLexer.NextView()
+                while (expanded.kind != TokenKind.END) {
+                    stream.append(ScannedToken(expanded.kind, expanded.Value(), expanded.Begin(), expanded.End()), UInt32(index))
+                    expanded = tempLexer.NextView()
                 }
             } else {
-                tokens.add(token)
-                tokenOrigins.add(index)
+                var scanned = ScannedToken(token)
+                if (!spellings.isEmpty()) { scanned.sourceOffset = spellingOffset }
+                stream.append(scanned, UInt32(index))
             }
+            if (token.Value() != TokenKindLiteral(token.kind)) { spellingOffset += token.Value().size }
         }
+        inputEnd = stream.size
         if (!inputTokens.isEmpty()) {
             pos = inputTokens[inputTokens.size - 1].End()
         } else {
@@ -334,37 +334,28 @@ public class LexerImpl {
         }
     }
 
-    public func Next(): Token {
-        var token = Token(TokenKind.SENTINEL, "", BEGIN_POSITION, BEGIN_POSITION)
-        if (lookAheadCache.isEmpty()) {
-            lastTokenStart = CurrentInputToken()
-            token = Scan()
-        } else {
-            lastTokenStart = lookAheadTokenStarts[0]
-            token = lookAheadCache[0]
-            lookAheadCache.remove(at: 0)
-            lookAheadTokenStarts.remove(at: 0)
+    public func Next(): Token { NextView().materialize() }
+
+    public func NextView(): TokenView {
+        let id = if (lookAheadCache.isEmpty()) { Scan() } else { lookAheadCache.remove(at: 0) }
+        lastTokenStart = stream.origin(id)
+        if (enableCollect) {
+            let begin = stream.position(id, true)
+            if (collectTokensFindCache.add(begin)) { collectTokens.add(id) }
         }
-        CollectToken(token)
-        return token
+        return stream.view(id)
     }
 
-    public func LookAhead(num: Int64): ArrayList<Token> {
-        if (num <= lookAheadCache.size) {
-            return lookAheadCache
-        }
+    public func LookAhead(num: Int64): ArrayList<Token> { LookAheadViews(num).materialize() }
+
+    public func LookAheadViews(num: Int64): TokenWindow {
         while (lookAheadCache.size < num) {
-            let tokenStart = CurrentInputToken()
-            let token = Scan()
-            if (token.kind != TokenKind.COMMENT) {
-                lookAheadCache.add(token)
-                lookAheadTokenStarts.add(tokenStart)
-            }
-            if (token.kind == TokenKind.END) {
-                break
-            }
+            let id = Scan()
+            let kind = stream.kindOf(id)
+            if (kind != TokenKind.COMMENT) { lookAheadCache.add(id) }
+            if (kind == TokenKind.END) { break }
         }
-        return lookAheadCache
+        return TokenWindow(stream, lookAheadCache)
     }
 
     public func Seeing(kinds: Array<TokenKind>, skipNewline!: Bool = false, skipComments!: Bool = true): Bool {
@@ -372,12 +363,12 @@ public class LexerImpl {
         var kindIndex: Int64 = 0
         var cacheIndex: Int64 = 0
         while (kindIndex < kinds.size && cacheIndex < lookAheadCache.size) {
-            let token = lookAheadCache[cacheIndex]
+            let kind = stream.kindOf(lookAheadCache[cacheIndex])
             cacheIndex++
-            if (skipNewline && token.kind == TokenKind.NL) {
+            if (skipNewline && kind == TokenKind.NL) {
                 continue
             }
-            if (kinds[kindIndex] != token.kind) {
+            if (kinds[kindIndex] != kind) {
                 return false
             }
             kindIndex++
@@ -385,42 +376,37 @@ public class LexerImpl {
         return kindIndex == kinds.size
     }
 
-    public func LookAheadSkipNL(num: Int64): ArrayList<Token> {
-        let ret = ArrayList<Token>()
-        for (token in lookAheadCache) {
-            if (token.kind != TokenKind.NL && token.kind != TokenKind.COMMENT) {
-                ret.add(token)
+    public func LookAheadSkipNL(num: Int64): ArrayList<Token> { LookAheadViewsSkipNL(num).materialize() }
+
+    public func LookAheadViewsSkipNL(num: Int64): TokenWindow {
+        let result = ArrayList<TokenId>()
+        var i: Int64 = 0
+        while (result.size < num) {
+            let cached = i < lookAheadCache.size
+            let id = if (cached) { lookAheadCache[i] } else { Scan() }
+            let kind = stream.kindOf(id)
+            if (kind != TokenKind.COMMENT) {
+                if (!cached) { lookAheadCache.add(id) }
+                if (kind != TokenKind.NL) { result.add(id) }
             }
-            if (ret.size >= num) {
-                return ret
-            }
+            if (!cached && kind == TokenKind.END) { break }
+            if (cached || kind != TokenKind.COMMENT) { i++ }
         }
-        while (ret.size < num) {
-            let tokenStart = CurrentInputToken()
-            let token = Scan()
-            if (token.kind == TokenKind.COMMENT) {
-                continue
-            }
-            lookAheadCache.add(token)
-            lookAheadTokenStarts.add(tokenStart)
-            if (token.kind != TokenKind.NL) {
-                ret.add(token)
-            }
-            if (token.kind == TokenKind.END) {
-                break
-            }
-        }
-        return ret
+        return TokenWindow(stream, result)
     }
 
     public func GetComments(): ArrayList<Token> {
-        let ret = copyTokenList(comments)
+        let ret = TokenWindow(stream, comments).materialize()
         comments.clear()
         return ret
     }
 
+    public func OrderedTokens(): TokenWindow { TokenWindow(stream, orderedTokens) }
+
     public func GetTokenStream(): TreeSet<Token> {
-        return tokenStream
+        let result = TreeSet<Token>()
+        for (id in orderedTokens) { result.add(stream.view(id).materialize()) }
+        return result
     }
 
     public func EnterQuoteMod(): Unit {
@@ -444,10 +430,8 @@ public class LexerImpl {
     public func SetResetPoint(): Unit {
         pResetCurrent = pCurrent
         pResetNext = pNext
-        resetLookAheadCache = copyTokenList(lookAheadCache)
-        resetLookAheadTokenStarts = copyOffsets(lookAheadTokenStarts)
-        resetLineOffsetsFromBase = copyOffsets(lineOffsetsFromBase)
-        lineResetOffsetsFromBase = lineOffsetsFromBase.size
+        resetLookAheadCache = ArrayList<TokenId>(lookAheadCache)
+        resetLineCount = lineOffsetsFromBase.size
         resetToken = curToken
         resetSplitTokenOffset = splitTokenOffset
         resetLastTokenStart = lastTokenStart
@@ -457,18 +441,9 @@ public class LexerImpl {
     public func Reset(): Unit {
         pCurrent = pResetCurrent
         pNext = pResetNext
-        lookAheadCache.clear()
-        for (token in resetLookAheadCache) {
-            lookAheadCache.add(token)
-        }
-        lookAheadTokenStarts.clear()
-        for (tokenStart in resetLookAheadTokenStarts) {
-            lookAheadTokenStarts.add(tokenStart)
-        }
-        lineOffsetsFromBase.clear()
-        for (offset in resetLineOffsetsFromBase) {
-            lineOffsetsFromBase.add(offset)
-        }
+        lookAheadCache = ArrayList<TokenId>(resetLookAheadCache)
+        // Line starts are append-only between checkpoints.
+        lineOffsetsFromBase.remove(resetLineCount..lineOffsetsFromBase.size)
         curToken = resetToken
         splitTokenOffset = resetSplitTokenOffset
         lastTokenStart = resetLastTokenStart
@@ -485,9 +460,12 @@ public class LexerImpl {
         return fileID
     }
 
+    // Token equality for interpolation parts compares line and column only.
+    private func stringPartKey(p: Position): Position { Position(p.line, p.column) }
+
     public func ClearStringParts(t: Token): Unit {
-        if (stringPartsMap.contains(t)) {
-            stringPartsMap.remove(t)
+        if (stringPartsMap.contains(stringPartKey(t.Begin()))) {
+            stringPartsMap.remove(stringPartKey(t.Begin()))
         }
     }
 
@@ -497,7 +475,7 @@ public class LexerImpl {
 
     public func GetStrParts(t: Token): ArrayList<StringPart> {
         CJC_ASSERT(t.kind == TokenKind.STRING_LITERAL || t.kind == TokenKind.MULTILINE_STRING)
-        if (let Some(parts) <- stringPartsMap.get(t)) {
+        if (let Some(parts) <- stringPartsMap.get(stringPartKey(t.Begin()))) {
             return parts
         }
         if (!enableScan) {
@@ -509,7 +487,7 @@ public class LexerImpl {
             }
             let tempLexer = LexerImpl(t.Value(), diag, source, LexerConfig(posBase: contentBegin))
             let parts = tempLexer.ScanTokenStringParts(multiLine)
-            stringPartsMap.add(t, parts)
+            stringPartsMap.add(stringPartKey(t.Begin()), parts)
             return parts
         }
         CJC_ASSERT(false)
@@ -550,7 +528,7 @@ public class LexerImpl {
     }
 
     public func GetCollectTokens(): Array<Token> {
-        return collectTokens.toArray()
+        return Array<Token>(collectTokens.size, { i => stream.view(collectTokens[i]).materialize() })
     }
 
     public func StartCollectTokens(): Bool {
@@ -570,11 +548,11 @@ public class LexerImpl {
     }
 
     private func CurrentInputToken(): Int64 {
-        return if (curToken < tokenOrigins.size) { tokenOrigins[curToken] } else { inputTokenCount }
+        return if (Int64(curToken.raw) < inputEnd) { stream.origin(curToken) } else { inputTokenCount }
     }
 
     public func GetCurrentToken(): Int64 {
-        return if (lookAheadTokenStarts.isEmpty()) { CurrentInputToken() } else { lookAheadTokenStarts[0] }
+        return if (lookAheadCache.isEmpty()) { CurrentInputToken() } else { stream.origin(lookAheadCache[0]) }
     }
 
     public func HasTokenInput(): Bool {
@@ -597,7 +575,7 @@ public class LexerImpl {
         if (skipNewline) {
             var cacheIndex: Int64 = 0
             while (cacheIndex < lookAheadCache.size && index < num) {
-                if (lookAheadCache[cacheIndex].kind != TokenKind.NL) {
+                if (stream.kindOf(lookAheadCache[cacheIndex]) != TokenKind.NL) {
                     index++
                 }
                 cacheIndex++
@@ -606,26 +584,15 @@ public class LexerImpl {
             index = lookAheadCache.size
         }
         while (index < num) {
-            let tokenStart = CurrentInputToken()
-            let token = Scan()
-            if (token.kind == TokenKind.COMMENT && skipComments) {
+            let id = Scan()
+            let kind = stream.kindOf(id)
+            if (kind == TokenKind.COMMENT && skipComments) {
                 continue
             }
-            lookAheadCache.add(token)
-            lookAheadTokenStarts.add(tokenStart)
-            if (!skipNewline || token.kind != TokenKind.NL) {
+            lookAheadCache.add(id)
+            if (!skipNewline || kind != TokenKind.NL) {
                 index++
             }
-        }
-    }
-
-    private func CollectToken(token: Token): Unit {
-        if (!enableCollect) {
-            return
-        }
-        if (!collectTokensFindCache.contains(token.Begin())) {
-            collectTokens.add(token)
-            collectTokensFindCache.add(token.Begin())
         }
     }
 
@@ -1575,7 +1542,7 @@ public class LexerImpl {
         return start <= pEnd && getByte(start) >= b'0' && getByte(start) <= b'9'
     }
 
-    private func ScanNumber(pStart: Int64): Token {
+    private func ScanNumber(pStart: Int64): ScannedToken {
         var base: Int64 = DEC_BASE
         var prefix: UInt8 = b'd'
         var reasonPoint = pStart
@@ -1592,7 +1559,7 @@ public class LexerImpl {
                     lexDiagnose2(diag, DiagKindRefactor.lex_cannot_start_with_digit, GetPos(pStart), "integer", "0")
                 }
                 Back()
-                return Token(tokenKind, input[pStart..pNext], pos, GetPos(pNext))
+                return ScannedToken(tokenKind, input[pStart..pNext], pos, GetPos(pNext), offset: pStart)
             }
             dotPos = pCurrent
         }
@@ -1603,12 +1570,12 @@ public class LexerImpl {
                 if (!isHexDigit(Int64(getNextChar(0)))) {
                     DiagSmallExpectedDigit(hasDigit, prefix)
                     Back()
-                    return Token(tokenKind, input[pStart..pNext], pos, GetPos(pNext))
+                    return ScannedToken(tokenKind, input[pStart..pNext], pos, GetPos(pNext), offset: pStart)
                 }
             } else if (!isDigit(Int64(getNextChar(0)))) {
                 DiagSmallExpectedDigit(hasDigit, prefix)
                 Back()
-                return Token(tokenKind, input[pStart..pNext], pos, GetPos(pNext))
+                return ScannedToken(tokenKind, input[pStart..pNext], pos, GetPos(pNext), offset: pStart)
             }
             if (IsIllegalStartDecimalPart(pStart, pCurrent)) {
                 lexDiagnose2(diag, DiagKindRefactor.lex_cannot_start_with_digit, GetPos(pStart), "float", "0")
@@ -1628,7 +1595,7 @@ public class LexerImpl {
             pNext = dotPos
             pCurrent = dotPos - 1
         }
-        return Token(tokenKind, input[pStart..pNext], pos, GetPos(pNext))
+        return ScannedToken(tokenKind, input[pStart..pNext], pos, GetPos(pNext), offset: pStart)
     }
 
     private func ProcessNumberExponentPart(prefix: UInt8, reasonPoint: Int64, isFloatRef: Bool): Bool {
@@ -1718,32 +1685,33 @@ public class LexerImpl {
         Back()
     }
 
-    private func ScanDotPrefixSymbol(): Token {
+    private func ScanDotPrefixSymbol(): ScannedToken {
         if (getNextChar(0) == b'.') {
             ReadUTF8Char()
             if (getNextChar(0) == b'.') {
                 ReadUTF8Char()
-                return Token(TokenKind.ELLIPSIS, "...", pos, GetPos(pNext))
+                return ScannedToken(TokenKind.ELLIPSIS, "...", pos, GetPos(pNext))
             } else if (getNextChar(0) == b'=') {
                 ReadUTF8Char()
-                return Token(TokenKind.CLOSEDRANGEOP, "..=", pos, GetPos(pNext))
+                return ScannedToken(TokenKind.CLOSEDRANGEOP, "..=", pos, GetPos(pNext))
             }
-            return Token(TokenKind.RANGEOP, "..", pos, GetPos(pNext))
+            return ScannedToken(TokenKind.RANGEOP, "..", pos, GetPos(pNext))
         }
-        return Token(TokenKind.DOT, ".", pos, GetPos(pNext))
+        return ScannedToken(TokenKind.DOT, ".", pos, GetPos(pNext))
     }
 
-    private func ScanNumberOrDotPrefixSymbol(pStart: Int64): Token {
+    private func ScanNumberOrDotPrefixSymbol(pStart: Int64): ScannedToken {
         if (currentChar == Int64(b'.') && !isDigit(Int64(getNextChar(0)))) {
             return ScanDotPrefixSymbol()
         }
         return ScanNumber(pStart)
     }
 
-    private func ScanIdentifierContinue(resRef: Token, pStart: Int64): Token {
+    private func ScanIdentifierContinue(resRef: ScannedToken, pStart: Int64): ScannedToken {
         var res = resRef
         CJC_ASSERT(pCurrent == pStart)
         res.kind = TokenKind.IDENTIFIER
+        var nonAscii = bytes[pStart] >= 128
         while (pNext < bytes.size) {
             let nextValue = Int64(getNextChar(0))
             if (isAsciiIdentifierContinue(nextValue)) {
@@ -1754,20 +1722,25 @@ public class LexerImpl {
             if (nextValue <= 127) {
                 break
             }
+            nonAscii = true
             if (!TryConsumeIdentifierUTF8Char()) {
                 res.kind = TokenKind.ILLEGAL
                 break
             }
         }
-        var value = unsafe { String.fromUtf8Unchecked(bytes[pStart..pNext]) }
-        if (res.kind == TokenKind.IDENTIFIER) {
+        var value = stream.slice(pStart, pNext)
+        let original = value
+        if (nonAscii && res.kind == TokenKind.IDENTIFIER) {
             value = NormalizeIdentifierNFC(value)
         }
-        res.SetValuePos(value, GetPos(pStart), GetPos(pNext))
+        res.text = value
+        res.begin = GetPos(pStart)
+        res.end = GetPos(pNext)
+        res.sourceOffset = if (!nonAscii || value == original) { pStart } else { -1 }
         return res
     }
 
-    private func ScanUnicodeIdentifierStart(resRef: Token, codePoint: Int64, pStart: Int64): Token {
+    private func ScanUnicodeIdentifierStart(resRef: ScannedToken, codePoint: Int64, pStart: Int64): ScannedToken {
         var res = resRef
         if (isCJXIDStart(codePoint)) {
             return ScanIdentifierContinue(res, pStart)
@@ -1787,30 +1760,30 @@ public class LexerImpl {
             success = false
             pNext = pCurrent
             res.kind = TokenKind.ILLEGAL
-            res.SetValuePos(s, GetPos(pStart), GetPos(pNext))
+            res = ScannedToken(res.kind, s, GetPos(pStart), GetPos(pNext), offset: pStart)
             return res
         }
         CJC_ABORT()
         return res
     }
 
-    private func ScanIdentifierOrKeyword(resRef: Token, pStart: Int64): Token {
+    private func ScanIdentifierOrKeyword(resRef: ScannedToken, pStart: Int64): ScannedToken {
         var res = resRef
         if (isAsciiIdentifierStart(currentChar)) {
             res = ScanIdentifierContinue(res, pStart)
-            res.kind = LookupKeyword(res.Value())
+            res.kind = LookupKeyword(res.text)
             return res
         }
         res = ScanUnicodeIdentifierStart(res, currentChar, pStart)
         return res
     }
 
-    private func ScanBackquotedIdentifierPart(resRef: Token): (Token, Bool) {
+    private func ScanBackquotedIdentifierPart(resRef: ScannedToken): (ScannedToken, Bool) {
         var res = resRef
         ReadUTF8Char()
         if (isCJXIDStart(currentChar)) {
             res = ScanIdentifierContinue(res, pCurrent)
-            if (res.Value() == "_") {
+            if (res.text == "_") {
                 res.kind = TokenKind.WILDCARD
                 lexDiagnose(diag, DiagKindRefactor.lex_expected_letter_after_underscore, MakeRange(GetPos(pCurrent), GetPos(pCurrent + 1)))
             }
@@ -1820,8 +1793,8 @@ public class LexerImpl {
         return (res, false)
     }
 
-    private func ScanBackquotedIdentifier(pStart: Int64): Token {
-        var res = Token(TokenKind.ILLEGAL)
+    private func ScanBackquotedIdentifier(pStart: Int64): ScannedToken {
+        var res = ScannedToken(TokenKind.ILLEGAL)
         var isPackageIdent = false
         var scanned = ScanBackquotedIdentifierPart(res)
         res = scanned[0]
@@ -1829,11 +1802,18 @@ public class LexerImpl {
             while (currentChar == Int64(b'.') || currentChar == Int64(b'-') || currentChar == Int64(b' ')) {
                 isPackageIdent = true
                 let pLast = pCurrent
-                let prefix = res.Value() + byteString(UInt8(currentChar))
+                let prefix = res
+                let separator = UInt8(currentChar)
                 scanned = ScanBackquotedIdentifierPart(res)
                 res = scanned[0]
                 if (scanned[1]) {
-                    res.SetValue(prefix + res.Value())
+                    if (prefix.sourceOffset >= 0 && res.sourceOffset >= 0) {
+                        res.sourceOffset = prefix.sourceOffset
+                        res.text = input[res.sourceOffset..pCurrent]
+                    } else {
+                        res.text = prefix.text + byteString(separator) + res.text
+                        res.sourceOffset = -1
+                    }
                     continue
                 }
                 if (IsAdjacent(pLast, pCurrent) && success) {
@@ -1844,7 +1824,15 @@ public class LexerImpl {
             }
         }
 
-        res.SetValuePos("`" + res.Value(), GetPos(pStart), GetPos(pNext))
+        res.begin = GetPos(pStart)
+        res.end = GetPos(pNext)
+        if (res.sourceOffset == pStart + 1) {
+            res.sourceOffset = pStart
+            res.text = input[pStart..pStart + 1 + res.text.size]
+        } else {
+            res.sourceOffset = -1
+            res.text = "`" + res.text
+        }
         res.kind = if (isPackageIdent) { TokenKind.PACKAGE_IDENTIFIER } else { TokenKind.IDENTIFIER }
 
         if (currentChar == Int64(b'`')) {
@@ -1852,7 +1840,12 @@ public class LexerImpl {
                 lexDiagnose(diag, DiagKindRefactor.lex_expected_identifier, GetPos(pCurrent), ConvertCurrentChar())
                 success = false
             }
-            res.SetValuePos(res.Value() + "`", res.Begin(), res.End())
+            if (res.sourceOffset == pStart && pStart + res.text.size == pCurrent) {
+                res.text = input[pStart..pNext]
+            } else {
+                res.sourceOffset = -1
+                res.text += "`"
+            }
         } else {
             Back()
             if (!IsAdjacent(pStart, pCurrent) && success) {
@@ -1932,7 +1925,7 @@ public class LexerImpl {
         builder.Emit()
     }
 
-    private func ProcessIllegalToken(needStringParts: Bool, multiLine: Bool, pStart: Int64, isJString!: Bool = false): Token {
+    private func ProcessIllegalToken(needStringParts: Bool, multiLine: Bool, pStart: Int64, isJString!: Bool = false): ScannedToken {
         let isMatchEnd = currentChar == -1
         if (success) {
             if (multiLine) {
@@ -1949,16 +1942,16 @@ public class LexerImpl {
         } else {
             TokenKind.STRING_LITERAL
         }
-        let token = Token(tokKind, input[pStart..pCurrent], pos, GetPos(pCurrent))
+        let token = ScannedToken(tokKind, input[pStart..pCurrent], pos, GetPos(pCurrent), offset: pStart)
         if (needStringParts) {
             let parts = ArrayList<StringPart>()
-            parts.add(StringPart(StringPartKind.STR, token.Value(), token.Begin(), token.End()))
-            stringPartsMap.add(token, parts)
+            parts.add(StringPart(StringPartKind.STR, token.text, token.begin, token.end))
+            stringPartsMap.add(stringPartKey(token.begin), parts)
         }
         return token
     }
 
-    private func ScanStringOrJString(pStart: Int64, needStringParts!: Bool = true, isJString!: Bool = false): (Token, Bool) {
+    private func ScanStringOrJString(pStart: Int64, needStringParts!: Bool = true, isJString!: Bool = false): (ScannedToken, Bool) {
         var res = true
         let stringParts = ArrayList<StringPart>()
         var begin = pStart + 1
@@ -1993,10 +1986,10 @@ public class LexerImpl {
                 }
             }
         }
-        var ret = Token(stringTokenKind, input[pStart + offset..pCurrent], pos, GetPos(pNext))
+        var ret = ScannedToken(stringTokenKind, input[pStart + offset..pCurrent], pos, GetPos(pNext), offset: pStart + offset)
         ret.isSingleQuote = quoteChar == Int64(b'\'')
         if (needStringParts) {
-            stringPartsMap.add(ret, stringParts)
+            stringPartsMap.add(stringPartKey(ret.begin), stringParts)
         }
         stringStarts.remove(at: stringStarts.size - 1)
         return (ret, res)
@@ -2117,7 +2110,7 @@ public class LexerImpl {
         return (begin, if (closeBrace) { 1 } else { 0 })
     }
 
-    private func ScanMultiLineString(pStart: Int64, needStringParts!: Bool = true): (Token, Bool) {
+    private func ScanMultiLineString(pStart: Int64, needStringParts!: Bool = true): (ScannedToken, Bool) {
         var res = true
         let stringParts = ArrayList<StringPart>()
         stringStarts.add((pCurrent, true))
@@ -2155,10 +2148,10 @@ public class LexerImpl {
                 res = processed[1] == 1
             }
         }
-        var ret = Token(TokenKind.MULTILINE_STRING, input[pStart + beginOffset..pCurrent - 2], pos, GetPos(pNext))
+        var ret = ScannedToken(TokenKind.MULTILINE_STRING, input[pStart + beginOffset..pCurrent - 2], pos, GetPos(pNext), offset: pStart + beginOffset)
         ret.isSingleQuote = quoteChar == Int64(b'\'')
         if (needStringParts) {
-            stringPartsMap.add(ret, stringParts)
+            stringPartsMap.add(stringPartKey(ret.begin), stringParts)
         }
         stringStarts.remove(at: stringStarts.size - 1)
         return (ret, res)
@@ -2172,7 +2165,7 @@ public class LexerImpl {
         }
     }
 
-    private func ScanMultiLineRawString(pStart: Int64): (Token, Bool) {
+    private func ScanMultiLineRawString(pStart: Int64): (ScannedToken, Bool) {
         var delimiterNum: UInt32 = 0u32
         while (currentChar == Int64(b'#')) {
             delimiterNum++
@@ -2182,7 +2175,7 @@ public class LexerImpl {
             if (IsQuoteContext()) {
                 pCurrent = pStart
                 pNext = pStart + 1
-                return (Token(TokenKind.HASH, "#", GetPos(pStart), GetPos(pNext)), false)
+                return (ScannedToken(TokenKind.HASH, "#", GetPos(pStart), GetPos(pNext)), false)
             }
             if (success) {
                 let builder = diag.DiagnoseRefactor(
@@ -2193,7 +2186,7 @@ public class LexerImpl {
                 builder.Emit()
                 success = false
             }
-            return (Token(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pCurrent)), false)
+            return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pCurrent)), false)
         }
         let quoteChar = currentChar
         while (true) {
@@ -2214,26 +2207,26 @@ public class LexerImpl {
                     if (IsQuoteContext()) {
                         pCurrent = pStart
                         pNext = pStart + 1
-                        return (Token(TokenKind.HASH, "#", GetPos(pStart), GetPos(pNext)), false)
+                        return (ScannedToken(TokenKind.HASH, "#", GetPos(pStart), GetPos(pNext)), false)
                     }
                     DiagUnterminatedRawString(pStart)
                     success = false
                 }
-                return (Token(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)
+                return (ScannedToken(TokenKind.MULTILINE_RAW_STRING, "", pos, GetPos(pNext)), false)
             }
         }
-        var tok = Token(
+        var tok = ScannedToken(
             TokenKind.MULTILINE_RAW_STRING,
             input[pStart + Int64(delimiterNum) + 1..pCurrent - Int64(delimiterNum)],
             pos,
-            GetPos(pNext)
+            GetPos(pNext), offset: pStart + Int64(delimiterNum) + 1
         )
         tok.delimiterNum = delimiterNum
         tok.isSingleQuote = quoteChar == Int64(b'\'')
         return (tok, true)
     }
 
-    private func ScanMultiLineComment(pStart: Int64, allowNewLine: Bool): (Token, Bool) {
+    private func ScanMultiLineComment(pStart: Int64, allowNewLine: Bool): (ScannedToken, Bool) {
         var level: Int64 = 1
         while (currentChar != -1 && level > 0) {
             ReadUTF8Char()
@@ -2253,12 +2246,12 @@ public class LexerImpl {
         if (level > 0 && success) {
             lexDiagnose(diag, DiagKindRefactor.lex_unterminated_block_comment, MakeRange(GetPos(pStart), GetPos(pCurrent)))
             success = false
-            return (Token(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext)), false)
+            return (ScannedToken(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext), offset: pStart), false)
         }
-        return (Token(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext)), true)
+        return (ScannedToken(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext), offset: pStart), true)
     }
 
-    private func ScanComment(pStart: Int64, allowNewLine!: Bool = true): (Token, Bool) {
+    private func ScanComment(pStart: Int64, allowNewLine!: Bool = true): (ScannedToken, Bool) {
         ReadUTF8Char()
         if (currentChar == Int64(b'*')) {
             return ScanMultiLineComment(pStart, allowNewLine)
@@ -2269,7 +2262,7 @@ public class LexerImpl {
         if (IsCurrentCharLineTerminator()) {
             Back()
         }
-        return (Token(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext)), true)
+        return (ScannedToken(TokenKind.COMMENT, input[pStart..pNext], pos, GetPos(pNext), offset: pStart), true)
     }
 
     private func ScanCharDiagUnterminated(pStart: Int64): Unit {
@@ -2290,16 +2283,16 @@ public class LexerImpl {
         builder.Emit()
     }
 
-    private func ProcessIllegalCharValue(pStart: Int64, beginOffset: Int64): (Token, Bool) {
+    private func ProcessIllegalCharValue(pStart: Int64, beginOffset: Int64): (ScannedToken, Bool) {
         if (currentChar == Int64(b'\'')) {
             if (success) {
                 lexDiagnose(diag, DiagKindRefactor.lex_expected_character_in_char_literal, MakeRange(GetPos(pStart), GetPos(pCurrent + 1)))
                 success = false
             }
-            return (Token(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pCurrent)), true)
+            return (ScannedToken(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pCurrent), offset: pStart + beginOffset), true)
         }
         ScanCharDiagUnterminated(pStart)
-        return (Token(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pCurrent)), false)
+        return (ScannedToken(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pCurrent), offset: pStart + beginOffset), false)
     }
 
     private func ProcessIllegalRightQuotation(pStart: Int64, quoteChar: Int64): Bool {
@@ -2317,7 +2310,7 @@ public class LexerImpl {
         return true
     }
 
-    private func ScanChar(pStart: Int64, isByteLiteral!: Bool = false): (Token, Bool) {
+    private func ScanChar(pStart: Int64, isByteLiteral!: Bool = false): (ScannedToken, Bool) {
         ReadUTF8Char()
         let quoteChar = currentChar
         let beginOffset: Int64 = 2
@@ -2333,7 +2326,7 @@ public class LexerImpl {
         if (currentChar != quoteChar) {
             ok = ProcessIllegalRightQuotation(pStart, quoteChar)
         }
-        var tok = Token(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pNext))
+        var tok = ScannedToken(TokenKind.RUNE_LITERAL, input[pStart + beginOffset..pCurrent], pos, GetPos(pNext), offset: pStart + beginOffset)
         tok.isSingleQuote = quoteChar == Int64(b'\'')
         return (tok, ok)
     }
@@ -2350,36 +2343,42 @@ public class LexerImpl {
         builder.Emit()
     }
 
-    private func ScanByteUInt8(pStart: Int64): Token {
+    private func ScanByteUInt8(pStart: Int64): ScannedToken {
         let intByteGapLen: Int64 = 3
         var token = ScanChar(pStart, isByteLiteral: true)[0]
-        if (let Some(position) <- token.Value().indexOf("\\u")) {
-            let leftCurl = token.Value().indexOf("{", position)
-            let rightCurl = token.Value().indexOf("}", position)
+        if (let Some(position) <- token.text.indexOf("\\u")) {
+            let leftCurl = token.text.indexOf("{", position)
+            let rightCurl = token.text.indexOf("}", position)
             if (let Some(lCurl) <- leftCurl) {
                 if (let Some(rCurl) <- rightCurl) {
                     if (rCurl - lCurl > intByteGapLen && success) {
                         lexDiagnose(
-                            diag, DiagKindRefactor.lex_too_many_digits, GetPos(pStart + intByteGapLen), token.Value()
+                            diag, DiagKindRefactor.lex_too_many_digits, GetPos(pStart + intByteGapLen), token.text
                         )
                         success = false
                     }
                 }
             }
         }
-        let codepoints = UTF8ToChar32(token.Value())
+        let codepoints = UTF8ToChar32(token.text)
         if (!codepoints.isEmpty() && codepoints[0] > UInt32(ASCII_BASE) && success) {
             DiagUnrecognizedCharInByte(
                 Int64(codepoints[0]), "character byte literal", pStart, (GetPos(pStart + 2), GetPos(pCurrent))
             )
             success = false
         }
-        token.SetValue("b'" + token.Value() + "'")
+        if (token.sourceOffset == pStart + 2 && pNext == pStart + token.text.size + 3 && bytes[pNext - 1] == b'\'') {
+            token.sourceOffset = pStart
+            token.text = input[pStart..pNext]
+        } else {
+            token.sourceOffset = -1
+            token.text = "b'" + token.text + "'"
+        }
         token.kind = TokenKind.RUNE_BYTE_LITERAL
         return token
     }
 
-    private func ScanSingleOrMultiLineString(pStart: Int64): Token {
+    private func ScanSingleOrMultiLineString(pStart: Int64): ScannedToken {
         success = true
         CJC_ASSERT(currentChar == Int64(b'\'') || currentChar == Int64(b'"'))
         if (getNextChar(0) == UInt8(currentChar) && getNextChar(1) == UInt8(currentChar)) {
@@ -2394,7 +2393,7 @@ public class LexerImpl {
             currentChar == Int64(b'#') || currentChar == Int64(b'\'') || currentChar == Int64(b'"')
     }
 
-    private func ScanCharOrString(pStart: Int64): Token {
+    private func ScanCharOrString(pStart: Int64): ScannedToken {
         if (currentChar == Int64(b'b') && getNextChar(0) == b'\'') {
             return ScanByteUInt8(pStart)
         }
@@ -2599,8 +2598,7 @@ public class LexerImpl {
         }
     }
 
-    private func scanSimpleSymbolLiteral(): String {
-        let start = pCurrent
+    private func scanSimpleSymbol(): Unit {
         let first = currentByte()
         if (first == b'~') {
             ScanSymbolTilde()
@@ -2633,20 +2631,19 @@ public class LexerImpl {
         } else if (first == b':') {
             ScanSymbolColon()
         }
-        return unsafe { String.fromUtf8Unchecked(bytes[start..pNext]) }
     }
 
-    private func GetSymbolToken(pStart: Int64): Token {
-        let literal = unsafe { String.fromUtf8Unchecked(bytes[pStart..pNext]) }
+    private func GetSymbolToken(pStart: Int64): ScannedToken {
+        let literal = stream.slice(pStart, pNext)
         let kind = LookupKeyword(literal)
         if (kind == TokenKind.IDENTIFIER) {
             if (success) {
                 DiagUnknownStartOfToken(GetPos(pStart))
                 success = false
             }
-            return Token(TokenKind.ILLEGAL, literal, pos, GetPos(pNext))
+            return ScannedToken(TokenKind.ILLEGAL, literal, pos, GetPos(pNext), offset: pStart)
         }
-        return Token(kind, literal, pos, GetPos(pNext))
+        return ScannedToken(kind, literal, pos, GetPos(pNext), offset: pStart)
     }
 
     private func DiagUnknownStartOfToken(curPos: Position): Unit {
@@ -2656,11 +2653,11 @@ public class LexerImpl {
         builder.Emit()
     }
 
-    private func DiagUnexpectedDollarIdentifier(t: Token): Unit {
+    private func DiagUnexpectedDollarIdentifier(t: ScannedToken): Unit {
         let foundWildcard = t.kind == TokenKind.WILDCARD
-        let foundMsg = (if (foundWildcard) { "symbol '" } else { "keyword '" }) + t.Value() + "'"
+        let foundMsg = (if (foundWildcard) { "symbol '" } else { "keyword '" }) + t.text + "'"
         let builder = diag.DiagnoseRefactor(
-            DiagKindRefactor.lex_expected_identifier_after_dollar, MakeRange(t.Begin(), t.End()),
+            DiagKindRefactor.lex_expected_identifier_after_dollar, MakeRange(t.begin, t.end),
             arguments: [foundMsg]
         )
         if (foundWildcard) {
@@ -2669,39 +2666,98 @@ public class LexerImpl {
             return
         }
         let help = DiagHelp("you could escape keyword as identifier using '`'")
-        help.AddSubstitution(MakeRange(t.Begin(), t.End()), "`" + t.Value() + "`")
+        help.AddSubstitution(MakeRange(t.begin, t.end), "`" + t.text + "`")
         builder.AddHelp(help)
         builder.Emit()
     }
 
-    private func ScanSymbol(pStart: Int64): Token {
+    private func ScanSymbol(pStart: Int64): ScannedToken {
         if (currentChar == Int64(b'$')) {
             ReadUTF8Char()
             if (isCJXIDStart(currentChar)) {
-                let tok = ScanIdentifierOrKeyword(Token(TokenKind.IDENTIFIER), pStart + 1)
+                let tok = ScanIdentifierOrKeyword(ScannedToken(TokenKind.IDENTIFIER), pStart + 1)
                 if (tok.kind != TokenKind.IDENTIFIER) {
                     DiagUnexpectedDollarIdentifier(tok)
                 }
-                return Token(TokenKind.DOLLAR_IDENTIFIER, "$" + tok.Value(), pos, GetPos(pNext))
+                if (tok.sourceOffset == pStart + 1) {
+                    return ScannedToken(TokenKind.DOLLAR_IDENTIFIER, input[pStart..tok.sourceOffset + tok.text.size],
+                        pos, GetPos(pNext), offset: pStart)
+                }
+                return ScannedToken(TokenKind.DOLLAR_IDENTIFIER, "$" + tok.text, pos, GetPos(pNext))
             }
             if (currentChar == Int64(b'`')) {
                 let tok = ScanBackquotedIdentifier(pStart + 1)
-                return Token(TokenKind.DOLLAR_IDENTIFIER, "$" + tok.Value(), pos, GetPos(pNext))
+                if (tok.sourceOffset == pStart + 1) {
+                    return ScannedToken(TokenKind.DOLLAR_IDENTIFIER, input[pStart..tok.sourceOffset + tok.text.size],
+                        pos, GetPos(pNext), offset: pStart)
+                }
+                return ScannedToken(TokenKind.DOLLAR_IDENTIFIER, "$" + tok.text, pos, GetPos(pNext))
             }
             Back()
         } else {
-            scanSimpleSymbolLiteral()
+            scanSimpleSymbol()
         }
         return GetSymbolToken(pStart)
     }
 
-    private func ScanFromTokens(): Token {
-        if (curToken >= tokens.size) {
-            return Token(TokenKind.END, "", pos, pos)
+    private func ScanDivOrComment(pStart: Int64): ScannedToken {
+        if (getNextChar(0) != b'/' && getNextChar(0) != b'*') {
+            if (getNextChar(0) == b'=') {
+                ReadUTF8Char()
+                return ScannedToken(TokenKind.DIV_ASSIGN, "/=", pos, pos + 2)
+            }
+            return ScannedToken(TokenKind.DIV, "/", pos, pos + 1)
         }
-        let token = tokens[curToken]
+        let token = ScanComment(pStart)[0]
+        return token
+    }
+
+    private func ScanBase(): ScannedToken {
+        let pStart = pNext
+        success = true
+        ReadUTF8Char()
+        pos = GetPos(pStart)
+        if (currentChar == -1) {
+            return ScannedToken(TokenKind.END, "", pos, pos)
+        }
+        if (currentChar == Int64(b'\n')) {
+            return ScannedToken(TokenKind.NL, "\n", pos, pos + 1, offset: pStart)
+        }
+        if (GetLineTerminatorLength(bytes, pCurrent) == WINDOWS_LINE_TERMINATOR_LENGTH) {
+            return ScannedToken(TokenKind.NL, "\r\n", pos, pos + 1, offset: pStart)
+        }
+        if (IsCharOrString()) {
+            return ScanCharOrString(pStart)
+        }
+        if (currentChar == Int64(b'J') && getNextChar(0) == b'"') {
+            return ScanStringOrJString(pStart, needStringParts: false, isJString: true)[0]
+        }
+        if (isCJXIDStart(currentChar)) {
+            return ScanIdentifierOrKeyword(ScannedToken(TokenKind.IDENTIFIER), pStart)
+        }
+        if (currentChar == Int64(b'`')) {
+            return ScanBackquotedIdentifier(pStart)
+        }
+        if (isDigit(currentChar) || currentChar == Int64(b'.')) {
+            return ScanNumberOrDotPrefixSymbol(pStart)
+        }
+        if (currentChar == Int64(b'/')) {
+            return ScanDivOrComment(pStart)
+        }
+        if (currentChar == Int64(b'\\') && isMacroEscape(getNextChar(0))) {
+            return ScannedToken(TokenKind.ILLEGAL, "\\", pos, pos + 1)
+        }
+        return ScanSymbol(pStart)
+    }
+
+    private func ScanFromTokens(): TokenId {
+        if (Int64(curToken.raw) >= inputEnd) {
+            return stream.append(ScannedToken(TokenKind.END, "", pos, pos), UInt32(inputTokenCount))
+        }
+        let id = curToken
+        let token = stream.view(id)
         if (token.kind == TokenKind.END) {
-            return token
+            return id
         }
         if (splitAmbiguousToken && (token.kind == TokenKind.COALESCING ||
             token.kind == TokenKind.RSHIFT_ASSIGN || token.kind == TokenKind.RSHIFT || token.kind == TokenKind.GE)) {
@@ -2714,91 +2770,53 @@ public class LexerImpl {
                 TokenKind.GT
             }
             let begin = token.Begin() + splitTokenOffset
-            let fragment = Token(kind, TokenKindLiteral(kind), begin, begin + 1)
+            let fragment = ScannedToken(kind, TokenKindLiteral(kind), begin, begin + 1)
             splitTokenOffset++
             if (splitTokenOffset == fragmentCount) {
                 splitTokenOffset = 0
-                curToken++
+                curToken = TokenId(curToken.raw + 1)
             }
-            return fragment
+            return stream.append(fragment, UInt32(stream.origin(id)))
         }
-        curToken++
-        return token
+        curToken = TokenId(curToken.raw + 1)
+        return id
     }
 
-    private func ScanDivOrComment(pStart: Int64): Token {
-        if (getNextChar(0) != b'/' && getNextChar(0) != b'*') {
-            if (getNextChar(0) == b'=') {
-                ReadUTF8Char()
-                return Token(TokenKind.DIV_ASSIGN, "/=", pos, pos + 2)
+    private func Scan(): TokenId {
+        let id: TokenId
+        if (enableScan) {
+            let token: ScannedToken
+            if (bytes.isEmpty()) {
+                token = ScannedToken(TokenKind.END, "", posBase, posBase)
+            } else if (pNext >= bytes.size) {
+                token = ScannedToken(TokenKind.END, "", GetPos(pNext), GetPos(pNext))
+            } else {
+                while (getNextChar(0) == b' ' || getNextChar(0) == b'\t' || getNextChar(0) == b'\f') { pNext++ }
+                token = ScanBase()
             }
-            return Token(TokenKind.DIV, "/", pos, pos + 1)
-        }
-        let token = ScanComment(pStart)[0]
-        comments.add(token)
-        return token
-    }
-
-    private func ScanBase(): Token {
-        let pStart = pNext
-        success = true
-        ReadUTF8Char()
-        pos = GetPos(pStart)
-        if (currentChar == -1) {
-            return Token(TokenKind.END, "", pos, pos)
-        }
-        if (currentChar == Int64(b'\n')) {
-            return Token(TokenKind.NL, "\n", pos, pos + 1)
-        }
-        if (GetLineTerminatorLength(bytes, pCurrent) == WINDOWS_LINE_TERMINATOR_LENGTH) {
-            return Token(TokenKind.NL, "\r\n", pos, pos + 1)
-        }
-        if (IsCharOrString()) {
-            return ScanCharOrString(pStart)
-        }
-        if (currentChar == Int64(b'J') && getNextChar(0) == b'"') {
-            return ScanStringOrJString(pStart, needStringParts: false, isJString: true)[0]
-        }
-        if (isCJXIDStart(currentChar)) {
-            return ScanIdentifierOrKeyword(Token(TokenKind.IDENTIFIER), pStart)
-        }
-        if (currentChar == Int64(b'`')) {
-            return ScanBackquotedIdentifier(pStart)
-        }
-        if (isDigit(currentChar) || currentChar == Int64(b'.')) {
-            return ScanNumberOrDotPrefixSymbol(pStart)
-        }
-        if (currentChar == Int64(b'/')) {
-            return ScanDivOrComment(pStart)
-        }
-        if (currentChar == Int64(b'\\') && isMacroEscape(getNextChar(0))) {
-            return Token(TokenKind.ILLEGAL, "\\", pos, pos + 1)
-        }
-        return ScanSymbol(pStart)
-    }
-
-    private func Scan(): Token {
-        var ret = Token(TokenKind.INTEGER_LITERAL, "", BEGIN_POSITION, BEGIN_POSITION)
-        if (!enableScan) {
-            ret = ScanFromTokens()
-            if (enableCollectTokenStream) {
-                tokenStream.add(ret)
-            }
-            return ret
-        }
-        if (bytes.size == 0) {
-            ret = Token(TokenKind.END, "", posBase, posBase)
-        } else if (pNext >= bytes.size) {
-            ret = Token(TokenKind.END, "", GetPos(pNext), GetPos(pNext))
+            id = stream.append(token, 0)
+            if (token.kind == TokenKind.COMMENT) { comments.add(id) }
         } else {
-            while (getNextChar(0) == b' ' || getNextChar(0) == b'\t' || getNextChar(0) == b'\f') {
-                pNext++
-            }
-            ret = ScanBase()
+            id = ScanFromTokens()
         }
-        if (enableCollectTokenStream) {
-            tokenStream.add(ret)
+        if (enableCollectTokenStream) { recordOrdered(id) }
+        return id
+    }
+
+    // Source order is the common case. Token input and speculative rescans can
+    // arrive out of order; preserve the position ordering of TreeSet<Token>.
+    private func recordOrdered(id: TokenId): Unit {
+        let begin = stream.position(id, true)
+        if (orderedTokens.isEmpty() || stream.position(orderedTokens[orderedTokens.size - 1], true) < begin) {
+            orderedTokens.add(id)
+            return
         }
-        return ret
+        var lo: Int64 = 0
+        var hi = orderedTokens.size
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2
+            if (stream.position(orderedTokens[mid], true) < begin) { lo = mid + 1 } else { hi = mid }
+        }
+        if (stream.position(orderedTokens[lo], true) != begin) { orderedTokens.add(id, at: lo) }
     }
 }

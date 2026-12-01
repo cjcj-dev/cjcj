@@ -456,3 +456,40 @@ public func GetEscapeTokenKinds(): Array<TokenKind> {
         TokenKind.DOLLAR_IDENTIFIER, TokenKind.AT, TokenKind.DOLLAR, TokenKind.LPAREN, TokenKind.RPAREN
     ]
 }
+
+private let ALL_TOKEN_KINDS: Array<TokenKind> = [
+    TokenKind.DOT, TokenKind.COMMA, TokenKind.LPAREN, TokenKind.RPAREN, TokenKind.LSQUARE, TokenKind.RSQUARE,
+    TokenKind.LCURL, TokenKind.RCURL, TokenKind.EXP, TokenKind.MUL, TokenKind.MOD, TokenKind.DIV, TokenKind.ADD,
+    TokenKind.SUB, TokenKind.INCR, TokenKind.DECR, TokenKind.AND, TokenKind.OR, TokenKind.COALESCING,
+    TokenKind.PIPELINE, TokenKind.COMPOSITION, TokenKind.NOT, TokenKind.BITAND, TokenKind.BITOR, TokenKind.BITXOR,
+    TokenKind.BITNOT, TokenKind.LSHIFT, TokenKind.RSHIFT, TokenKind.COLON, TokenKind.SEMI, TokenKind.ASSIGN,
+    TokenKind.ADD_ASSIGN, TokenKind.SUB_ASSIGN, TokenKind.MUL_ASSIGN, TokenKind.EXP_ASSIGN, TokenKind.DIV_ASSIGN,
+    TokenKind.MOD_ASSIGN, TokenKind.AND_ASSIGN, TokenKind.OR_ASSIGN, TokenKind.BITAND_ASSIGN,
+    TokenKind.BITOR_ASSIGN, TokenKind.BITXOR_ASSIGN, TokenKind.LSHIFT_ASSIGN, TokenKind.RSHIFT_ASSIGN,
+    TokenKind.ARROW, TokenKind.BACKARROW, TokenKind.DOUBLE_ARROW, TokenKind.RANGEOP, TokenKind.CLOSEDRANGEOP,
+    TokenKind.ELLIPSIS, TokenKind.HASH, TokenKind.AT, TokenKind.QUEST, TokenKind.LT, TokenKind.GT, TokenKind.LE,
+    TokenKind.GE, TokenKind.IS, TokenKind.AS, TokenKind.NOTEQ, TokenKind.EQUAL, TokenKind.WILDCARD,
+    TokenKind.INT8, TokenKind.INT16, TokenKind.INT32, TokenKind.INT64, TokenKind.INTNATIVE, TokenKind.UINT8,
+    TokenKind.UINT16, TokenKind.UINT32, TokenKind.UINT64, TokenKind.UINTNATIVE, TokenKind.FLOAT16,
+    TokenKind.FLOAT32, TokenKind.FLOAT64, TokenKind.RUNE, TokenKind.BOOLEAN, TokenKind.NOTHING, TokenKind.UNIT,
+    TokenKind.STRUCT, TokenKind.ENUM, TokenKind.VARRAY, TokenKind.THISTYPE, TokenKind.PACKAGE, TokenKind.IMPORT,
+    TokenKind.CLASS, TokenKind.INTERFACE, TokenKind.FUNC, TokenKind.MACRO, TokenKind.QUOTE, TokenKind.DOLLAR,
+    TokenKind.LET, TokenKind.VAR, TokenKind.CONST, TokenKind.TYPE, TokenKind.INIT, TokenKind.THIS, TokenKind.SUPER,
+    TokenKind.IF, TokenKind.ELSE, TokenKind.CASE, TokenKind.TRY, TokenKind.CATCH, TokenKind.FINALLY, TokenKind.FOR,
+    TokenKind.DO, TokenKind.WHILE, TokenKind.THROW, TokenKind.RETURN, TokenKind.CONTINUE, TokenKind.BREAK,
+    TokenKind.IN, TokenKind.NOT_IN, TokenKind.MATCH, TokenKind.WHERE, TokenKind.EXTEND, TokenKind.WITH,
+    TokenKind.PROP, TokenKind.STATIC, TokenKind.PUBLIC, TokenKind.PRIVATE, TokenKind.INTERNAL, TokenKind.PROTECTED,
+    TokenKind.OVERRIDE, TokenKind.REDEF, TokenKind.ABSTRACT, TokenKind.SEALED, TokenKind.OPEN, TokenKind.FOREIGN,
+    TokenKind.INOUT, TokenKind.MUT, TokenKind.UNSAFE, TokenKind.OPERATOR, TokenKind.SPAWN, TokenKind.SYNCHRONIZED,
+    TokenKind.UPPERBOUND, TokenKind.MAIN, TokenKind.IDENTIFIER, TokenKind.PACKAGE_IDENTIFIER,
+    TokenKind.INTEGER_LITERAL, TokenKind.RUNE_BYTE_LITERAL, TokenKind.FLOAT_LITERAL, TokenKind.COMMENT, TokenKind.NL,
+    TokenKind.END, TokenKind.SENTINEL, TokenKind.RUNE_LITERAL, TokenKind.STRING_LITERAL, TokenKind.JSTRING_LITERAL,
+    TokenKind.MULTILINE_STRING, TokenKind.MULTILINE_RAW_STRING, TokenKind.BOOL_LITERAL, TokenKind.UNIT_LITERAL,
+    TokenKind.DOLLAR_IDENTIFIER, TokenKind.ANNOTATION, TokenKind.AT_EXCL, TokenKind.COMMON, TokenKind.SPECIFIC,
+    TokenKind.PERFORM, TokenKind.RESUME, TokenKind.THROWING, TokenKind.HANDLE, TokenKind.ILLEGAL,
+    TokenKind.DOUBLE_COLON, TokenKind.FEATURES, TokenKind.EXCLAVE, TokenKind.DEMODE
+]
+
+public func TokenKindFromIndex(index: UInt16): TokenKind {
+    return if (Int64(index) < ALL_TOKEN_KINDS.size) { ALL_TOKEN_KINDS[Int64(index)] } else { TokenKind.ILLEGAL }
+}

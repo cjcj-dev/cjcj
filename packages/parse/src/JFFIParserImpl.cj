@@ -81,7 +81,7 @@ public class JFFIParserImpl {
             return
         }
         parser.DiagUnexpectedAnnoOn(
-            anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+            anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
     }
 
     public func IsAbstractFunction(fd: FuncDecl, outerDecl: Decl): Bool {
@@ -161,7 +161,7 @@ public class JFFIParserImpl {
             return
         }
         parser.DiagUnexpectedAnnoOn(
-            anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+            anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         anno.EnableAttr(Attribute.IS_BROKEN)
     }
 }

@@ -17,7 +17,7 @@ extend ParserImpl {
             return ParseConstPattern()
         }
         if (Skip(TokenKind.WILDCARD)) {
-            let wildcardBegin = lastToken.Begin()
+            let wildcardBegin = lastView.Begin()
             if (Skip(TokenKind.COLON)) {
                 return ParseTypePattern(wildcardBegin)
             }
@@ -39,7 +39,7 @@ extend ParserImpl {
 
     public func ParseConstPattern(): ConstPattern {
         let constPat = ConstPattern()
-        constPat.begin = Peek().Begin()
+        constPat.begin = PeekView().Begin()
         constPat.literal = if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
             ParseSplitUnitLiteral()
         } else if (Seeing(TokenKind.SUB)) {
@@ -57,15 +57,15 @@ extend ParserImpl {
     }
 
     private func ParseSplitUnitLiteral(): Expr {
-        let left = Expect(TokenKind.LPAREN, "expected '('")
-        let right = Expect(TokenKind.RPAREN, "expected ')' after unit literal")
+        let left = ExpectView(TokenKind.LPAREN, "expected '('")
+        let right = ExpectView(TokenKind.RPAREN, "expected ')' after unit literal")
         return LitConstExpr(LitConstKind.UNIT, Token(TokenKind.UNIT_LITERAL, "()", left.Begin(), right.End()))
     }
 
     public func ParseTypePattern(begin: Position): TypePattern {
         let typePat = TypePattern()
         typePat.pattern = WildcardPattern(begin)
-        typePat.colonPos = lastToken.Begin()
+        typePat.colonPos = lastView.Begin()
         typePat.typeNode = ParseType()
         typePat.begin = begin
         typePat.end = if (let Some(ty) <- typePat.typeNode) { ty.end } else { begin + 1 }
@@ -77,13 +77,13 @@ extend ParserImpl {
         isVar: Bool,
         inDecl: Bool
     ): Pattern {
-        let identifierToken = Peek()
+        let identifierToken = PeekView()
         let identifier = ParseIdentifierFromToken(identifierToken)
         let begin = identifierToken.Begin()
         Next()
         if (Skip(TokenKind.COLON)) {
             let typedPat = TypePattern()
-            typedPat.colonPos = lastToken.Begin()
+            typedPat.colonPos = lastView.Begin()
             typedPat.pattern = VarPattern(identifier, isVar)
             typedPat.typeNode = ParseType()
             typedPat.begin = begin
@@ -190,7 +190,7 @@ extend ParserImpl {
 
     public func ParseTuplePattern(isEnumPatternParams: Bool, attributes: ArrayList<Attribute>, isVar: Bool, inDecl: Bool): TuplePattern {
         let tuple = TuplePattern()
-        tuple.leftParenPos = Expect(TokenKind.LPAREN, "expected '('").Begin()
+        tuple.leftParenPos = ExpectView(TokenKind.LPAREN, "expected '('").Begin()
         tuple.leftBracePos = tuple.leftParenPos
         tuple.begin = tuple.leftParenPos
         try (cs = ChainScope(this, tuple)) {
@@ -201,7 +201,7 @@ extend ParserImpl {
                     ConsumeUntilAny([TokenKind.COMMA, TokenKind.RPAREN], targetTokenConsumed: false)
                 }
                 if (Seeing(TokenKind.COMMA)) {
-                    tuple.commaPosVector.add(Peek().Begin())
+                    tuple.commaPosVector.add(PeekView().Begin())
                 }
             } while (Skip(TokenKind.COMMA))
             if (!Skip(TokenKind.RPAREN)) {
@@ -215,12 +215,12 @@ extend ParserImpl {
                 if (!hasBrokenChild) {
                     DiagExpectedRightDelimiter("(", tuple.begin)
                 }
-                tuple.rightParenPos = lastToken.Begin()
+                tuple.rightParenPos = lastView.Begin()
             } else {
-                tuple.rightParenPos = lastToken.Begin()
+                tuple.rightParenPos = lastView.Begin()
             }
             tuple.rightBracePos = tuple.rightParenPos
-            tuple.end = lastToken.End()
+            tuple.end = lastView.End()
             if (!isEnumPatternParams && tuple.patterns.size == 1) {
                 DiagExpectedMoreFieldInTuplePattern()
             }

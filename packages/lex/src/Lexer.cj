@@ -30,6 +30,12 @@ public class Lexer {
         impl = LexerImpl(inputTokens, diag, sm, LexerConfig(collectTokenStream: cts))
     }
 
+    public prop stream: TokenStream { get() { impl.stream } }
+    public func NextView(): TokenView { impl.NextView() }
+    public func LookAheadViews(num: Int64): TokenWindow { impl.LookAheadViews(num) }
+    public func LookAheadViewsSkipNL(num: Int64): TokenWindow { impl.LookAheadViewsSkipNL(num) }
+    public func OrderedTokens(): TokenWindow { impl.OrderedTokens() }
+
     public func Next(): Token {
         return impl.Next()
     }

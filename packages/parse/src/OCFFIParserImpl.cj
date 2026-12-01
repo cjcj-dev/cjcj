@@ -272,7 +272,7 @@ public class OCFFIParserImpl {
         if (anno.kind == AnnotationKind.OBJ_C_MIRROR || anno.kind == AnnotationKind.OBJ_C) {
             let qualifier = if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)) { "" } else { "member or local " }
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), qualifier + parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), qualifier + parser.lookView.Value())
         }
     }
 
@@ -282,7 +282,7 @@ public class OCFFIParserImpl {
         }
         if (anno.kind == AnnotationKind.OBJ_C_IMPL) {
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         }
     }
 
@@ -292,7 +292,7 @@ public class OCFFIParserImpl {
         }
         if (anno.kind == AnnotationKind.OBJ_C_INIT) {
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         }
     }
 
@@ -302,7 +302,7 @@ public class OCFFIParserImpl {
         }
         if (anno.kind == AnnotationKind.OBJ_C_OPTIONAL) {
             parser.DiagUnexpectedAnnoOn(
-                anno, parser.lookahead.Begin(), anno.identifier.Val(), parser.lookahead.Value())
+                anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
         }
     }
 

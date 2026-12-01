@@ -6,6 +6,7 @@ import cjcj::basic.DiagnosticBuilder as BasicDiagnosticBuilder
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
 import std.collection.*
+import cjcj::lex.{TokenId, TokenView}
 
 public class ParserImpl {
     public let diag: BasicDiagnosticEngine
@@ -14,9 +15,21 @@ public class ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParserImpl.h:150
     var inputString: String = ""
     private let tokenLines: HashSet<Int64> = HashSet<Int64>()
-    public var lookahead: Token = Token(TokenKind.SENTINEL, "", BEGIN_POSITION, BEGIN_POSITION)
-    public var lastToken: Token = Token(TokenKind.SENTINEL, "", BEGIN_POSITION, BEGIN_POSITION)
-    public var lastNoneNLToken: Token = Token(TokenKind.SENTINEL, "", BEGIN_POSITION, BEGIN_POSITION)
+    var lookView: TokenView
+    public mut prop lookahead: Token {
+        get() { lookView.materialize() }
+        set(value) { lookView = lexer.stream.store(value) }
+    }
+    var lastView: TokenView
+    public mut prop lastToken: Token {
+        get() { lastView.materialize() }
+        set(value) { lastView = lexer.stream.store(value) }
+    }
+    var lastNonNLView: TokenView
+    public mut prop lastNoneNLToken: Token {
+        get() { lastNonNLView.materialize() }
+        set(value) { lastNonNLView = lexer.stream.store(value) }
+    }
     public var newlineSkipped: Bool = true
     public var skipNL: Bool = true
     public var firstNLPosition: Position = DEFAULT_POSITION
@@ -50,6 +63,9 @@ public class ParserImpl {
         this.sourceManager = sm
         this.diag.SetSourceManager(sm)
         this.lexer = Lexer(fileID, input, diag, sm, cts: attachComment)
+        this.lookView = lexer.stream.view(TokenId())
+        this.lastView = lookView
+        this.lastNonNLView = lookView
         this.enableAttachComment = attachComment
         this.parseDeclFile = parsingDeclFiles
     }
@@ -59,6 +75,9 @@ public class ParserImpl {
         this.sourceManager = sm
         this.diag.SetSourceManager(sm)
         this.lexer = Lexer(input, diag, sm, pos, cts: attachComment)
+        this.lookView = lexer.stream.view(TokenId())
+        this.lastView = lookView
+        this.lastNonNLView = lookView
         this.enableAttachComment = attachComment
         this.parseDeclFile = parsingDeclFiles
     }
@@ -68,6 +87,9 @@ public class ParserImpl {
         this.sourceManager = sm
         this.diag.SetSourceManager(sm)
         this.lexer = Lexer(inputTokens, diag, sm, cts: attachComment)
+        this.lookView = lexer.stream.view(TokenId())
+        this.lastView = lookView
+        this.lastNonNLView = lookView
         this.enableAttachComment = attachComment
         this.parseDeclFile = parsingDeclFiles
     }
@@ -77,7 +99,7 @@ public class ParserImpl {
     }
 
     public func GetProcessedTokens(): Int64 {
-        let lookAheadKind = lookahead.kind
+        let lookAheadKind = lookView.kind
         if (lookAheadKind != TokenKind.SENTINEL && lookAheadKind != TokenKind.END) {
             return lexer.GetLastTokenStart()
         }
@@ -154,38 +176,40 @@ public class ParserImpl {
         return diag
     }
 
-    public func Peek(): Token {
-        if (lookahead.kind != TokenKind.SENTINEL) {
-            return lookahead
+    public func Peek(): Token { PeekView().materialize() }
+
+    func PeekView(): TokenView {
+        if (lookView.kind != TokenKind.SENTINEL) {
+            return lookView
         }
         deadlocked = false
         var firstNLFlag = true
         do {
-            lookahead = lexer.Next()
+            lookView = lexer.NextView()
             if (calculateLineNum) {
-                RecordTokenLines(lookahead)
+                RecordTokenLines(lookView)
             }
-            if (lookahead.kind == TokenKind.LCURL || lookahead.kind == TokenKind.LPAREN ||
-                lookahead.kind == TokenKind.LSQUARE) {
-                bracketsStack.add(lookahead.kind)
+            if (lookView.kind == TokenKind.LCURL || lookView.kind == TokenKind.LPAREN ||
+                lookView.kind == TokenKind.LSQUARE) {
+                bracketsStack.add(lookView.kind)
             }
-            let matchingBracket = LookupMatchingOpenBracket(lookahead.kind)
+            let matchingBracket = LookupMatchingOpenBracket(lookView.kind)
             if (matchingBracket != TokenKind.ILLEGAL && !bracketsStack.isEmpty() &&
                 matchingBracket == bracketsStack[bracketsStack.size - 1]) {
                 bracketsStack.remove(at: bracketsStack.size - 1)
             }
-            if (lookahead.kind == TokenKind.NL) {
+            if (lookView.kind == TokenKind.NL) {
                 newlineSkipped = true
                 if (firstNLFlag) {
-                    firstNLPosition = lookahead.Begin()
+                    firstNLPosition = lookView.Begin()
                     firstNLFlag = false
                 }
             }
-        } while (lookahead.kind == TokenKind.COMMENT || (lookahead.kind == TokenKind.NL && skipNL))
-        if (lookahead.kind == TokenKind.END && !lastToken.Begin().IsZero()) {
-            lookahead.SetValuePos(lookahead.Value(), lastToken.End(), lastToken.End())
+        } while (lookView.kind == TokenKind.COMMENT || (lookView.kind == TokenKind.NL && skipNL))
+        if (lookView.kind == TokenKind.END && !lastView.Begin().IsZero()) {
+            lookView = lexer.stream.synthetic(TokenKind.END, lookView.Value(), lastView.End(), lastView.End())
         }
-        return lookahead
+        return lookView
     }
 
     public func LookAhead(): Token {
@@ -201,34 +225,34 @@ public class ParserImpl {
     }
 
     public func Next(): Unit {
-        if (lookahead.kind != TokenKind.COMMENT && lookahead.kind != TokenKind.END) {
-            lastToken = lookahead
-            if (lookahead.kind != TokenKind.NL) {
-                lastNoneNLToken = lookahead
+        if (lookView.kind != TokenKind.COMMENT && lookView.kind != TokenKind.END) {
+            lastView = lookView
+            if (lookView.kind != TokenKind.NL) {
+                lastNonNLView = lookView
             }
         }
         newlineSkipped = false
-        Peek()
+        PeekView()
         var firstNLFlag = true
-        if (lookahead.kind == TokenKind.NL) {
+        if (lookView.kind == TokenKind.NL) {
             newlineSkipped = true
-            firstNLPosition = lookahead.Begin()
+            firstNLPosition = lookView.Begin()
             firstNLFlag = false
         }
         while ((skipNL && lexer.Seeing([TokenKind.NL])) || lexer.Seeing([TokenKind.COMMENT])) {
             if (lexer.Seeing([TokenKind.NL])) {
                 newlineSkipped = true
                 if (firstNLFlag) {
-                    firstNLPosition = lexer.LookAhead(1)[0].Begin()
+                    firstNLPosition = lexer.LookAheadViews(1)[0].Begin()
                     firstNLFlag = false
                 }
             }
-            lexer.Next()
+            lexer.NextView()
         }
-        lookahead.kind = TokenKind.SENTINEL
+        lookView.kind = TokenKind.SENTINEL
     }
 
-    private func RecordTokenLines(token: Token): Unit {
+    private func RecordTokenLines(token: TokenView): Unit {
         if (token.Begin().line <= 0 || token.End().line <= 0) {
             return
         }
@@ -248,11 +272,11 @@ public class ParserImpl {
     }
 
     public func Seeing(kind: TokenKind): Bool {
-        return Peek().kind == kind
+        return PeekView().kind == kind
     }
 
     public func Seeing(left: TokenKind, right: TokenKind): Bool {
-        let index = TokenKindIndex(Peek().kind)
+        let index = TokenKindIndex(PeekView().kind)
         return index >= TokenKindIndex(left) && index <= TokenKindIndex(right)
     }
 
@@ -270,8 +294,8 @@ public class ParserImpl {
             return false
         }
         // C++: Parse/ParserUtils.cpp:129-139 ParserImpl::Seeing(vector, bool).
-        if (lookahead.kind != TokenKind.SENTINEL) {
-            if (lookahead.kind != kinds[0]) {
+        if (lookView.kind != TokenKind.SENTINEL) {
+            if (lookView.kind != kinds[0]) {
                 return false
             }
             return lexer.Seeing(kinds[1..], skipNewline: skipNewline)
@@ -309,8 +333,10 @@ public class ParserImpl {
         SkipBlank(TokenKind.SEMI)
     }
 
-    public func Expect(kind: TokenKind, _: String): Token {
-        let token = Peek()
+    public func Expect(kind: TokenKind, message: String): Token { ExpectView(kind, message).materialize() }
+
+    func ExpectView(kind: TokenKind, _: String): TokenView {
+        let token = PeekView()
         if (!Skip(kind)) {
             let expectStr = "'" + TokenKindLiteral(kind) + "'"
             let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookahead, expectStr,
@@ -522,28 +548,25 @@ public class ChainScope <: Resource {
 
 public class ParserScope {
     private let ref: ParserImpl
-    private let oldLookAhead: Token
-    private let oldSkipToken: Token
-    private let oldLastToken: Token
-    private let oldLastNoneNLToken: Token
+    private let oldLookAhead: TokenView
+    private let oldLastToken: TokenView
+    private let oldLastNoneNLToken: TokenView
     private let oldNewlineSkipped: Bool
 
     public init(parser: ParserImpl) {
         ref = parser
-        oldLookAhead = parser.lookahead
-        oldSkipToken = parser.lastToken
-        oldLastToken = parser.lastToken
-        oldLastNoneNLToken = parser.lastNoneNLToken
+        oldLookAhead = parser.lookView
+        oldLastToken = parser.lastView
+        oldLastNoneNLToken = parser.lastNonNLView
         oldNewlineSkipped = parser.newlineSkipped
         parser.lexer.SetResetPoint()
     }
 
     public func ResetParserScope(): Unit {
-        ref.lookahead = oldLookAhead
-        ref.lastToken = oldSkipToken
+        ref.lookView = oldLookAhead
         ref.lexer.Reset()
-        ref.lastToken = oldLastToken
-        ref.lastNoneNLToken = oldLastNoneNLToken
+        ref.lastView = oldLastToken
+        ref.lastNonNLView = oldLastNoneNLToken
         ref.newlineSkipped = oldNewlineSkipped
     }
 }
