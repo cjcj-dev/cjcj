@@ -204,6 +204,61 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
+    public func packageAssignmentIncludesThisParam(): Unit {
+        let pkg = Package("source")
+        let file = File()
+        let decl = FuncDecl()
+        let body = FuncBody()
+        let params = FuncParamList()
+        let receiver = ThisParam()
+        let typeNode = RefType()
+        let annotation = Annotation()
+        let condition = RefExpr()
+        annotation.condExpr = Some(condition)
+        receiver.annotations.add(annotation)
+        receiver.typeNode = Some(typeNode)
+        receiver.modifiers.add(Modifier(TokenKind.PUBLIC, DEFAULT_POSITION))
+        params.thisParam = Some(receiver)
+        body.paramLists.add(params)
+        decl.funcBody = Some(body)
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+
+        ctx.AssignPackageNodeIds(pkg)
+
+        @Assert(ctx.GetDeclId(receiver).raw != DeclId.INVALID.raw)
+        @Expect(ctx.GetNodeId(receiver).raw != NodeId.INVALID.raw)
+        @Expect(ctx.GetNodeId(typeNode).raw != NodeId.INVALID.raw)
+        @Expect(ctx.GetNodeId(annotation).raw != NodeId.INVALID.raw)
+        @Expect(ctx.GetNodeId(condition).raw != NodeId.INVALID.raw)
+        @Expect(ctx.GetNodeId(receiver.modifiers[0]).raw != NodeId.INVALID.raw)
+    }
+
+    @TestCase
+    public func subtreeAssignmentRejectsForeignPackage(): Unit {
+        let pkgA = Package("a")
+        let pkgB = Package("b")
+        let file = File()
+        let alias = TypeAliasDecl()
+        alias.modifiers.add(Modifier(TokenKind.PUBLIC, DEFAULT_POSITION))
+        file.decls.add(alias)
+        pkgB.files.add(file)
+        let ctxA = ASTContext(pkgA)
+        let ctxB = ASTContext(pkgB)
+
+        ctxA.AssignSubtreeNodeIds(pkgB, pkgB)
+        ctxA.AssignSubtreeNodeIds(pkgB, alias)
+        ctxA.AssignSubtreeNodeIds(pkgA, pkgB)
+        ctxB.AssignPackageNodeIds(pkgB)
+
+        @Expect(ctxB.GetDeclId(alias).raw != DeclId.INVALID.raw)
+        @Expect(ctxB.GetNodeId(alias.modifiers[0]).raw != NodeId.INVALID.raw)
+        @Expect(ctxA.GetDeclId(alias).raw, DeclId.INVALID.raw)
+        @Expect(ctxA.GetNodeId(alias.modifiers[0]).raw, NodeId.INVALID.raw)
+    }
+
+    @TestCase
     public func packageAssignmentPromotesFactsBeforeVisiting(): Unit {
         let pkg = Package("source")
         let file = File()

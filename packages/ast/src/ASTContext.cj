@@ -799,7 +799,7 @@ public class ASTContext {
             throw IllegalStateException("Only the package coordinator can assign node IDs")
         }
         if (!nodeIds.seeded) {
-            AssignSubtreeNodeIds(pkg)
+            AssignSubtreeNodeIds(pkg, pkg)
             nodeIds.seeded = true
         }
         if (let Some(callback) <- visit) {
@@ -810,22 +810,15 @@ public class ASTContext {
         }
     }
 
-    public func AssignSubtreeNodeIds(root: Node): Unit {
+    public func AssignSubtreeNodeIds(pkg: Package, root: Node): Unit {
+        let owner = curPackage ?? return ()
+        if (pkg.objectId != owner.objectId || (root is Package && root.objectId != owner.objectId)) { return }
         if (isBodyFork) { throw IllegalStateException("Only the package coordinator can assign node IDs") }
-        let pkg = curPackage.getOrThrow()
-        let _ = Walker(root, visitPre: { node: Node =>
-            if (!node.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, node)) {
-                AssignNodeId(node)
-                if (let Some(decl) <- (node as Decl)) {
-                    for (modifier in decl.modifiers) {
-                        if (!modifier.TestAttr(Attribute.IMPORTED) && !IsForeignSyntax(pkg, modifier)) {
-                            AssignNodeId(modifier)
-                        }
-                    }
-                }
-            }
+        WalkBodySyntax(root, { node: Node =>
+            if (node.TestAttr(Attribute.IMPORTED) || IsForeignSyntax(pkg, node)) { return VisitAction.SKIP_CHILDREN }
+            AssignNodeId(node)
             VisitAction.WALK_CHILDREN
-        }).Walk()
+        }, localVisits: false)
         targetTypeMap.PromoteLocalFacts()
         bodyLastTargetTypes.PromoteLocalFacts()
         nodeTypeCheckCache.PromoteLocalFacts()
@@ -1379,4 +1372,100 @@ public class SymbolSet <: Iterable<Ptr<Symbol>> {
         }
         return out
     }
+}
+
+private func WalkBodyChild<T>(walker: Walker, child: Option<T>): Unit where T <: Node {
+    if (let Some(node) <- child) { let _ = walker.WalkNode(node) }
+}
+
+// Walker already visits direct clones such as while/try blocks and IfAvailable
+// arguments. Add syntax Clone.cj copies that the normal semantic walk can skip.
+private func WalkExtraBodyChildren(walker: Walker, node: Node): VisitAction {
+    if (let Some(decl) <- (node as Decl)) {
+        match (node.astKind) {
+            case ASTKind.FUNC_DECL | ASTKind.MACRO_DECL | ASTKind.PRIMARY_CTOR_DECL | ASTKind.PROP_DECL |
+                ASTKind.VAR_DECL | ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL => ()
+            case _ => for (modifier in decl.modifiers) { let _ = walker.WalkNode(modifier) }
+        }
+        match (node.astKind) {
+            case ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL | ASTKind.ENUM_DECL |
+                ASTKind.EXTEND_DECL | ASTKind.TYPE_ALIAS_DECL | ASTKind.BUILTIN_DECL => ()
+            case _ => WalkBodyChild(walker, decl.generic)
+        }
+    }
+    match (node.astKind) {
+        case ASTKind.OPTION_TYPE =>
+            let option = (node as OptionType).getOrThrow()
+            WalkBodyChild(walker, option.desugarType)
+            WalkBodyChild(walker, option.componentType)
+            return VisitAction.SKIP_CHILDREN
+        case ASTKind.CALL_EXPR =>
+            let call = (node as CallExpr).getOrThrow()
+            if (call.desugarArgs.isSome()) {
+                for (arg in call.args) { let _ = walker.WalkNode(arg) }
+                for (arg in call.defaultArgs) { let _ = walker.WalkNode(arg) }
+            }
+        case ASTKind.IF_EXPR =>
+            let cond = (node as IfExpr).getOrThrow()
+            if (!cond.hasElse) { WalkBodyChild(walker, cond.elseBody) }
+        case ASTKind.LIT_CONST_EXPR =>
+            let lit = (node as LitConstExpr).getOrThrow()
+            if (lit.desugarExpr.isSome()) { WalkBodyChild(walker, lit.siExpr) }
+        case ASTKind.RETURN_EXPR =>
+            let ret = (node as ReturnExpr).getOrThrow()
+            if (ret.desugarExpr.isSome()) { WalkBodyChild(walker, ret.expr) }
+        case ASTKind.OPTIONAL_CHAIN_EXPR =>
+            let chain = (node as OptionalChainExpr).getOrThrow()
+            if (chain.desugarExpr.isSome()) { WalkBodyChild(walker, chain.expr) }
+        case ASTKind.SYNCHRONIZED_EXPR =>
+            let sync = (node as SynchronizedExpr).getOrThrow()
+            if (sync.desugarExpr.isSome()) { WalkBodyChild(walker, sync.body) }
+        case ASTKind.TRY_EXPR =>
+            let attempt = (node as TryExpr).getOrThrow()
+            if (attempt.desugarExpr.isSome()) {
+                for (handler in attempt.handlers) {
+                    WalkBodyChild(walker, handler.commandPattern)
+                    WalkBodyChild(walker, handler.block)
+                    WalkBodyChild(walker, handler.desugaredLambda)
+                }
+            }
+        case ASTKind.MATCH_EXPR =>
+            let matchExpr = (node as MatchExpr).getOrThrow()
+            if (matchExpr.matchMode) {
+                for (other in matchExpr.matchCaseOthers) { let _ = walker.WalkNode(other) }
+            } else {
+                WalkBodyChild(walker, matchExpr.selector)
+                for (branch in matchExpr.matchCases) { let _ = walker.WalkNode(branch) }
+            }
+        case ASTKind.VAR_PATTERN => WalkBodyChild(walker, (node as VarPattern).getOrThrow().desugarExpr)
+        case ASTKind.TYPE_PATTERN =>
+            let pattern = (node as TypePattern).getOrThrow()
+            WalkBodyChild(walker, pattern.desugarExpr)
+            WalkBodyChild(walker, pattern.desugarVarPattern)
+        case ASTKind.FUNC_PARAM_LIST => WalkBodyChild(walker, (node as FuncParamList).getOrThrow().thisParam)
+        case ASTKind.FUNC_PARAM => WalkBodyChild(walker, (node as FuncParam).getOrThrow().initializer)
+        case ASTKind.PROP_DECL => WalkBodyChild(walker, (node as PropDecl).getOrThrow().initializer)
+        case ASTKind.ENUM_DECL => WalkBodyChild(walker, (node as EnumDecl).getOrThrow().bodyScope)
+        case ASTKind.EXTEND_DECL => WalkBodyChild(walker, (node as ExtendDecl).getOrThrow().bodyScope)
+        case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL =>
+            for (decl in (node as ClassLikeDecl).getOrThrow().subDecls) { let _ = walker.WalkNode(decl) }
+        case ASTKind.ANNOTATION => WalkBodyChild(walker, (node as Annotation).getOrThrow().condExpr)
+        case ASTKind.MACRO_EXPAND_EXPR =>
+            let macroExpr = (node as MacroExpandExpr).getOrThrow()
+            for (annotation in macroExpr.annotations) { let _ = walker.WalkNode(annotation) }
+            for (modifier in macroExpr.modifiers) { let _ = walker.WalkNode(modifier) }
+        case _ => ()
+    }
+    return VisitAction.WALK_CHILDREN
+}
+
+public func WalkBodySyntax(root: Node, visit: (Node) -> VisitAction, localVisits!: Bool = true): Unit {
+    let active: Array<Option<Walker>> = [None]
+    let walker = Walker(root, localVisits: localVisits, visitPre: { node: Node =>
+        let action = visit(node)
+        if (action.isWalkChildren()) { WalkExtraBodyChildren(active[0].getOrThrow(), node) } else { action }
+    })
+    active[0] = Some(walker)
+    let _ = walker.Walk()
+    active[0] = None
 }
