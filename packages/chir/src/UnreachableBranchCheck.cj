@@ -240,9 +240,12 @@ public class UnreachableBranchCheck {
 
 private func GetElseIfBranch(branch: Branch, block: Block): Option<Branch> {
     if (let Some(terminator) <- block.GetTerminator()) {
-        if (let Some(nested) <- (terminator as Branch)) {
-            if (branch.GetSourceExpr() == SourceExpr.IF_EXPR && block == branch.GetFalseBlock() &&
-                nested.GetSourceExpr() == SourceExpr.IF_EXPR && nested.GetDebugLocation() == block.GetDebugLocation()) {
+        if (let Some(nested) <- (terminator as Branch) && branch.GetSourceExpr() == SourceExpr.IF_EXPR &&
+            block == branch.GetFalseBlock() && nested.GetSourceExpr() == SourceExpr.IF_EXPR) {
+            let loc1 = nested.GetDebugLocation()
+            let loc2 = block.GetDebugLocation()
+            if (loc1.GetFileID() == loc2.GetFileID() && loc1.GetBeginPos() == loc2.GetBeginPos() &&
+                loc1.GetEndPos() == loc2.GetEndPos()) {
                 return nested
             }
         }
