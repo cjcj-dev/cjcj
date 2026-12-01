@@ -215,12 +215,11 @@ private class ChirArenaVerification {
             case ExprKind.RAW_ARRAY_INIT_BY_VALUE | ExprKind.VARRAY_BUILDER => operands == 3
             case ExprKind.EXIT => operands <= 1
             case ExprKind.SPAWN | ExprKind.TRY_SPAWN => operands == 1 || operands == 2
-            case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.RAW_ARRAY_LITERAL_INIT => operands >= 1
+            case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.RAW_ARRAY_LITERAL_INIT | ExprKind.TUPLE => operands >= 1
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
                 operands >= 2 && ArenaValueTag(arena.Operand(id, 0)) == ARENA_FUNCTION
             // The legacy wire constructor also accepts explicit lambda operands.
-            case ExprKind.TUPLE | ExprKind.VARRAY | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC |
-                ExprKind.LAMBDA => true
+            case ExprKind.VARRAY | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC | ExprKind.LAMBDA => true
         }
         ArenaRequire(validArity, if (kind == ExprKind.BRANCH) { "BRANCH requires a condition" }
             else { "invalid arena opcode operands" })
@@ -272,11 +271,21 @@ private class ChirArenaVerification {
                     "invalid INVOKE virtual offset")
             case ArenaPayloadFormat.Intrinsic =>
                 ArenaRequire(payload.len == 2, "invalid arena intrinsic payload")
-                VerifyTypeList(arena.WordAt(payload, 0))
-                let intrinsic = arena.WordAt(payload, 1)
-                ArenaRequire(intrinsic <= UInt64(UInt16.Max), "invalid arena intrinsic")
-                ArenaIntrinsicKind(UInt16(intrinsic))
-                ()
+                let typeArgs = arena.WordAt(payload, 0)
+                VerifyTypeList(typeArgs)
+                let ordinal = arena.WordAt(payload, 1)
+                ArenaRequire(ordinal <= UInt64(UInt16.Max), "invalid arena intrinsic")
+                let intrinsic = ArenaIntrinsicKind(UInt16(ordinal))
+                if (kind == ExprKind.INTRINSIC) {
+                    match (intrinsic) {
+                        case IntrinsicKind.INOUT_PARAM =>
+                            ArenaRequire(operands == 1, "INOUT_PARAM requires one operand")
+                        case IntrinsicKind.SIZE_OF | IntrinsicKind.ALIGN_OF =>
+                            ArenaRequire(operands == 0 && ArenaSpan.Unpack(typeArgs).len == 1,
+                                "SIZE_OF and ALIGN_OF require one type argument and no operands")
+                        case _ => ()
+                    }
+                }
             case ArenaPayloadFormat.Spawn =>
                 ArenaRequire(payload.len == 1, "invalid SPAWN payload")
                 let fn = PayloadId(arena.WordAt(payload, 0))
@@ -355,7 +364,10 @@ private class ChirArenaVerification {
         match (ArenaValueTag(id)) {
             case 1 =>
                 let helper = arena.ParameterDefaultValue(id)
-                if (helper != ARENA_INVALID_ID) { arena.ReadValue(helper) }
+                if (helper != ARENA_INVALID_ID) {
+                    ArenaRequire(ArenaValueTag(helper) == ARENA_FUNCTION, "arena parameter default must be a function")
+                    arena.ReadValue(helper)
+                }
             case 2 =>
                 arena.Types().ReadConstant(row.meta)
                 ()

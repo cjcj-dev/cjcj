@@ -182,18 +182,20 @@ class ChirArenaTest {
     func WideOperandsKeepExactCountsAndPayloadOffsets(): Unit {
         let f = ArenaFixture()
         let operand = f.NewValue()
-        let ordinal = UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.SIZE_OF))
+        let unaryOperand = f.NewValue()
         for (n in [65534i64, 65535i64, 65536i64]) {
-            let expr = f.arena.AppendExpr(f.entry, ExprKind.INTRINSIC, Array<ValId>(n, repeat: operand),
-                payload: [ArenaSpan().Pack(), ordinal])
+            let expr = f.arena.AppendExpr(f.entry, ExprKind.TUPLE, Array<ValId>(n, repeat: operand))
+            let unary = f.arena.AppendExpr(f.entry, ExprKind.NEG, [unaryOperand], payload: [0u64])
             @Expect(f.arena.OperandCount(expr), UInt32(n))
             @Expect(f.arena.FirstSuccessor(expr), UInt32(n))
             @Expect(f.arena.Operand(expr, UInt32(n - 1)), operand)
             @Expect(f.arena.ReadValue(operand).userLen, UInt32(n))
-            @Expect(f.arena.WordAt(f.arena.Payload(expr), 1), ordinal)
+            @Expect(f.arena.Payload(expr).len, 0u32)
+            @Expect(f.arena.WordAt(f.arena.Payload(unary), 0), 0u64)
             @Expect((f.arena.ReadExpr(expr).flags & ARENA_WIDE) != 0, n >= 65535)
             ChirArenaVerifier.Verify(f.arena)
             f.arena.RemoveExpr(expr)
+            f.arena.RemoveExpr(unary)
             @Expect(f.arena.ReadValue(operand).userLen, 0u32)
         }
         ChirArenaVerifier.Verify(f.arena)
@@ -689,6 +691,70 @@ class ChirArenaTest {
             @Expect(VerificationError(f.arena), message)
             @Expect(FreezeError(f.arena), message)
         }
+    }
+
+    @TestCase
+    func FreezeRejectsTupleWithoutOperands(): Unit {
+        let f = ArenaFixture()
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        let pkg = builder.CreatePackage("arena.empty_tuple")
+        let variants = builder.CreateEnum(INVALID_LOCATION, "Variants", "_Variants", pkg.GetName(), false, false)
+        variants.AddCtor(EnumCtorInfo("Only", ArrayList<Type>()))
+        let enumType = f.types.ImportType(ctx.GetEnumTy(variants, ArrayList<Type>()))
+        let result = f.arena.CreateValue(ARENA_LOCAL, enumType)
+        f.arena.AppendExpr(f.entry, ExprKind.TUPLE, [], result: result)
+        f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+        @Expect(FreezeError(f.arena), "invalid arena opcode operands")
+    }
+
+    @TestCase
+    func FreezeRejectsInoutParamWithoutOperands(): Unit {
+        let f = ArenaFixture()
+        let ordinal = UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.INOUT_PARAM))
+        f.arena.AppendExpr(f.entry, ExprKind.INTRINSIC, [], result: f.NewValue(),
+            payload: [ArenaSpan().Pack(), ordinal])
+        f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+        @Expect(FreezeError(f.arena), "INOUT_PARAM requires one operand")
+    }
+
+    @TestCase
+    func FreezeRejectsMalformedSizeOfAndAlignOf(): Unit {
+        for (kind in [IntrinsicKind.SIZE_OF, IntrinsicKind.ALIGN_OF]) {
+            let ordinal = UInt64(ArenaIntrinsicOrdinal(kind))
+            for ((operandCount, typeCount) in [(0i64, 0i64), (0i64, 2i64), (1i64, 1i64), (0i64, 1i64)]) {
+                let f = ArenaFixture()
+                let typeArgs = f.arena.StoreIds(Array<ChirTypeId>(typeCount, repeat: f.intType))
+                let operands = Array<ValId>(operandCount, { _ => f.NewValue() })
+                f.arena.AppendExpr(f.entry, ExprKind.INTRINSIC, operands, result: f.NewValue(),
+                    payload: [typeArgs.Pack(), ordinal])
+                f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+                let expected = if (operandCount == 0 && typeCount == 1) { "" }
+                    else { "SIZE_OF and ALIGN_OF require one type argument and no operands" }
+                @Expect(FreezeError(f.arena), expected)
+            }
+        }
+    }
+
+    @TestCase
+    func ParameterDefaultRejectsBlockGroupValue(): Unit {
+        let f = ArenaFixture()
+        let parameter = f.arena.CreateValue(ARENA_PARAMETER, f.intType)
+        f.arena.SetGroupParameters(f.group, [parameter])
+        let helper = f.arena.CreateValue(ARENA_FUNCTION, ARENA_INVALID_ID, meta: f.types.AddFunction(FuncSlot()))
+        f.arena.SetParameterDefaultValue(parameter, helper)
+        let child = f.arena.CreateGroup()
+        let groupValue = f.arena.ReadGroup(child).value
+        let error = try {
+            f.arena.SetParameterDefaultValue(parameter, groupValue)
+            ""
+        } catch (e: IllegalArgumentException) {
+            e.message
+        }
+        @Expect(error, "arena parameter default must be a function")
+        f.arena.RemoveGroup(child)
+        f.arena.AppendExpr(f.entry, ExprKind.EXIT, [])
+        @Expect(f.arena.Freeze().ParameterDefaultValue(parameter), helper)
     }
 
     @TestCase
