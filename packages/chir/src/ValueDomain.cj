@@ -53,29 +53,106 @@ public class AbstractObject <: Value {
     }
 }
 
+private class RefRoots {
+    let roots = ArrayList<Ref>()
+    private var rootIds: Option<HashSet<Int64>> = None
+
+    func Contains(ref: Ref): Bool {
+        if (let Some(ids) <- rootIds) {
+            return ids.contains(ref.GetIdentity())
+        }
+        for (root in roots) {
+            if (refEq(root, ref)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func Add(ref: Ref): Unit {
+        if (!Contains(ref)) {
+            roots.add(ref)
+            if (let Some(ids) <- rootIds) {
+                ids.add(ref.GetIdentity())
+            } else if (roots.size > 8) {
+                let ids = HashSet<Int64>(roots.size * 2)
+                for (existing in roots) {
+                    ids.add(existing.GetIdentity())
+                }
+                rootIds = Some(ids)
+            }
+        }
+    }
+}
+
+private class RefCache {
+    private let cacheKeys = ArrayList<Ref>()
+    private let cacheValues = ArrayList<Bool>()
+    private var cacheMap: Option<HashMap<Int64, Bool>> = None
+
+    func Get(ref: Ref): Option<Bool> {
+        if (let Some(map) <- cacheMap) {
+            return map.get(ref.GetIdentity())
+        }
+        var idx: Int64 = 0
+        while (idx < cacheKeys.size) {
+            if (refEq(cacheKeys[idx], ref)) {
+                return cacheValues[idx]
+            }
+            idx++
+        }
+        return None
+    }
+
+    func Put(ref: Ref, result: Bool): Unit {
+        if (let Some(map) <- cacheMap) {
+            if (!map.contains(ref.GetIdentity())) {
+                map[ref.GetIdentity()] = result
+            }
+            return
+        }
+        var idx: Int64 = 0
+        while (idx < cacheKeys.size) {
+            if (refEq(cacheKeys[idx], ref)) {
+                return
+            }
+            idx++
+        }
+        cacheKeys.add(ref)
+        cacheValues.add(result)
+        if (cacheKeys.size > 8) {
+            let map = HashMap<Int64, Bool>(cacheKeys.size * 2)
+            var fillIdx: Int64 = 0
+            while (fillIdx < cacheKeys.size) {
+                map[cacheKeys[fillIdx].GetIdentity()] = cacheValues[fillIdx]
+                fillIdx++
+            }
+            cacheMap = Some(map)
+            cacheKeys.clear()
+            cacheValues.clear()
+        }
+    }
+
+}
+
 public class Ref {
     // Process-local identity for RefMap's slot index; declared before `ins` so the
     // TopRef static draws from an initialized counter.
     private static let nextIdentity = AtomicInt64(1)
     private static let ins = Ref("TopRef", false)
 
-    private let isStaticRef: Bool
     private let uniqueID: String
     // Distinct for every constructed Ref and fixed for its lifetime, so equal identity is exactly
     // refEq even when the GC moves the object. Not part of GetUniqueID or any printed text.
     private let identity: Int64
-    private let roots: ArrayList<Ref> = ArrayList<Ref>()
-    private var rootIds: Option<HashSet<Int64>> = None
-    private let cacheKeys: ArrayList<Ref> = ArrayList<Ref>()
-    private let cacheValues: ArrayList<Bool> = ArrayList<Bool>()
-    private var cacheMap: Option<HashMap<Int64, Bool>> = None
-    private let cacheMtx: Mutex = Mutex()
-
-    private static let SMALL_SET_LIMIT: Int64 = 8
+    // Local refs acquire roots only on a merge, and never allocate a lock.
+    private var roots: Option<RefRoots> = None
+    private var cache: Option<RefCache> = None
+    private let cacheMtx: Option<Mutex>
 
     public init(uniqueID: String, isStatic: Bool) {
         this.uniqueID = uniqueID
-        isStaticRef = isStatic
+        cacheMtx = if (isStatic) { Some(Mutex()) } else { None }
         identity = nextIdentity.fetchAdd(1)
         // fetchAdd returns each value once across threads; only a wrap past Int64.Max could
         // repeat one, so refuse it instead of aliasing two Refs (release builds drop CJC_ASSERT).
@@ -89,122 +166,79 @@ public class Ref {
     }
 
     public func GetUniqueID(): String {
-        return if (isStaticRef) { "s" + uniqueID } else { uniqueID }
+        return if (cacheMtx.isSome()) { "s" + uniqueID } else { uniqueID }
+    }
+
+    internal func HasAuxiliaryStorage(): Bool {
+        return roots.isSome() || cache.isSome() || cacheMtx.isSome()
     }
 
     public func AddRoots(left: Ref, right: Ref): Unit {
-        AddRootSet(left)
-        AddRootSet(right)
+        let dest = roots ?? RefRoots()
+        AddRootSet(dest, left)
+        AddRootSet(dest, right)
+        roots = dest
     }
 
-    private func ContainsRootFast(ref: Ref): Bool {
-        if (let Some(ids) <- rootIds) {
-            return ids.contains(ref.identity)
+    private func AddRootSet(dest: RefRoots, ref: Ref): Unit {
+        if (let Some(group) <- ref.roots) {
+            for (root in group.roots) { dest.Add(root) }
+        } else {
+            dest.Add(ref)
         }
-        for (root in roots) {
-            if (refEq(root, ref)) {
-                return true
-            }
-        }
-        return false
     }
 
     public func IsEquivalent(ref: Ref): Bool {
-        if (roots.isEmpty() || roots.size != ref.roots.size) {
-            return false
-        }
-        for (root in roots) {
-            if (!ref.ContainsRootFast(root)) {
-                return false
-            }
+        let left = roots ?? return false
+        let right = ref.roots ?? return false
+        if (left.roots.size != right.roots.size) { return false }
+        for (root in left.roots) {
+            if (!right.Contains(root)) { return false }
         }
         return true
     }
 
     public func CanRepresent(ref: Ref): Bool {
-        if (let Some(cached) <- CheckCache(ref)) {
-            return cached
-        }
-        let result = if (roots.isEmpty()) {
-            false
-        } else if (ref.roots.isEmpty()) {
-            ContainsRootFast(ref)
-        } else if (ref.roots.size > roots.size) {
-            false
-        } else {
-            var allContained = true
-            for (root in ref.roots) {
-                if (!ContainsRootFast(root)) {
-                    allContained = false
-                    break
-                }
-            }
-            allContained
-        }
+        if (let Some(cached) <- CheckCache(ref)) { return cached }
+        let result = RepresentsRoots(ref)
         WriteCache(ref, result)
         return result
     }
 
-    private func CheckCacheUnlocked(ref: Ref): Option<Bool> {
-        if (let Some(map) <- cacheMap) {
-            return map.get(ref.identity)
+    private func RepresentsRoots(ref: Ref): Bool {
+        let left = roots ?? return false
+        let right = ref.roots ?? return left.Contains(ref)
+        if (right.roots.size > left.roots.size) { return false }
+        for (root in right.roots) {
+            if (!left.Contains(root)) { return false }
         }
-        var idx: Int64 = 0
-        while (idx < cacheKeys.size) {
-            if (refEq(cacheKeys[idx], ref)) {
-                return cacheValues[idx]
-            }
-            idx++
-        }
-        return None
+        return true
     }
 
-    private func WriteCacheUnlocked(ref: Ref, result: Bool): Unit {
-        if (let Some(map) <- cacheMap) {
-            if (!map.contains(ref.identity)) {
-                map[ref.identity] = result
-            }
-            return
-        }
-        var idx: Int64 = 0
-        while (idx < cacheKeys.size) {
-            if (refEq(cacheKeys[idx], ref)) {
-                return
-            }
-            idx++
-        }
-        cacheKeys.add(ref)
-        cacheValues.add(result)
-        if (cacheKeys.size > SMALL_SET_LIMIT) {
-            let map = HashMap<Int64, Bool>(cacheKeys.size * 2)
-            var fillIdx: Int64 = 0
-            while (fillIdx < cacheKeys.size) {
-                map[cacheKeys[fillIdx].identity] = cacheValues[fillIdx]
-                fillIdx++
-            }
-            cacheMap = Some(map)
-            cacheKeys.clear()
-            cacheValues.clear()
-        }
+    private func GetCached(ref: Ref): Option<Bool> {
+        let storage = cache ?? return None
+        return storage.Get(ref)
+    }
+
+    private func PutCached(ref: Ref, result: Bool): Unit {
+        let storage = cache ?? RefCache()
+        storage.Put(ref, result)
+        cache = storage
     }
 
     public func CheckCache(ref: Ref): Option<Bool> {
-        if (isStaticRef) {
-            synchronized(cacheMtx) {
-                return CheckCacheUnlocked(ref)
-            }
+        if (let Some(mtx) <- cacheMtx) {
+            synchronized(mtx) { return GetCached(ref) }
         }
-        return CheckCacheUnlocked(ref)
+        return GetCached(ref)
     }
 
     public func WriteCache(ref: Ref, result: Bool): Unit {
-        if (isStaticRef) {
-            synchronized(cacheMtx) {
-                WriteCacheUnlocked(ref, result)
-            }
-            return
+        if (let Some(mtx) <- cacheMtx) {
+            synchronized(mtx) { PutCached(ref, result) }
+        } else {
+            PutCached(ref, result)
         }
-        WriteCacheUnlocked(ref, result)
     }
 
     public static func GetTopRefInstance(): Ref {
@@ -215,30 +249,6 @@ public class Ref {
         return refEq(this, GetTopRefInstance())
     }
 
-    private func AddRootSet(ref: Ref): Unit {
-        if (ref.roots.isEmpty()) {
-            AddRoot(ref)
-            return
-        }
-        for (root in ref.roots) {
-            AddRoot(root)
-        }
-    }
-
-    private func AddRoot(ref: Ref): Unit {
-        if (!ContainsRootFast(ref)) {
-            roots.add(ref)
-            if (let Some(ids) <- rootIds) {
-                ids.add(ref.identity)
-            } else if (roots.size > SMALL_SET_LIMIT) {
-                let ids = HashSet<Int64>(roots.size * 2)
-                for (existing in roots) {
-                    ids.add(existing.identity)
-                }
-                rootIds = Some(ids)
-            }
-        }
-    }
 }
 
 public enum ValueDomainKind {
