@@ -109,6 +109,19 @@ class TokenStreamTest {
     }
 
     @TestCase
+    func orderedResetReusesRecordedRow(): Unit {
+        let lexer = Lexer("x", DiagnosticEngine(), SourceManager(), cts: true)
+        lexer.SetResetPoint()
+        for (_ in 0..64) {
+            let token = lexer.Next()
+            @Assert(token.kind == TokenKind.IDENTIFIER && token.Value() == "x")
+            lexer.Reset()
+        }
+        @Expect(lexer.OrderedTokens().size, 1)
+        @Expect(lexer.stream.size, 1)
+    }
+
+    @TestCase
     func uncollectedRowsStayBoundedAcrossLookaheadAndRollback(): Unit {
         let code = String.fromUtf8(Array<UInt8>(1024, { i => if (i % 2 == 0) { b'x' } else { b' ' } }))
         let lexer = Lexer(code, DiagnosticEngine(), SourceManager(), Position(7, 3, 70000), cts: false)

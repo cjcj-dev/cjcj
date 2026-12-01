@@ -60,6 +60,11 @@ private struct SpanPoint {
     }
 
     func compact(): UInt64 { (UInt64(line) << 16) | UInt64(column) }
+
+    func sameAs(other: SpanPoint): Bool {
+        return file == other.file && line == other.line && column == other.column &&
+            current == other.current && ignored == other.ignored
+    }
 }
 
 private struct ExtTokenSpan {
@@ -248,6 +253,24 @@ public class TokenStream {
         let id = TokenId(UInt32(size))
         count++
         return id
+    }
+
+    // The caller owns the just-appended tail and has not exposed its ID yet.
+    func reuseIdenticalTail(recorded: TokenId, tail: TokenId): TokenId {
+        let a = row(recorded)
+        let b = row(tail)
+        // Cooked spellings are interned, so equal string IDs already share all pool bytes.
+        if (a.kind != b.kind || a.flags != b.flags || a.delimiterNum != b.delimiterNum ||
+            a.origOrdinal != b.origOrdinal || a.beginOff != b.beginOff ||
+            a.endOffOrStrId != b.endOffOrStrId || a.packedSpan != b.packedSpan) { return tail }
+        if ((b.flags & EXTENDED_SPAN) != 0) {
+            let previous = extSpans[Int64(a.extSpanIdx)]
+            let added = extSpans[Int64(b.extSpanIdx)]
+            if (!previous.begin.sameAs(added.begin) || !previous.end.sameAs(added.end)) { return tail }
+            spanCount--
+        }
+        count--
+        return recorded
     }
 
     public func synthetic(kind: TokenKind, text: String, begin: Position, end: Position): TokenView {

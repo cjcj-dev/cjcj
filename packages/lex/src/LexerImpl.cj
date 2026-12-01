@@ -2831,7 +2831,9 @@ public class LexerImpl {
     }
 
     private func Scan(): TokenId {
+        let firstNewRow = stream.size
         let id: TokenId
+        var isComment = false
         if (enableScan) {
             let token: ScannedToken
             if (bytes.isEmpty()) {
@@ -2843,21 +2845,23 @@ public class LexerImpl {
                 token = ScanBase()
             }
             id = if (token.kind == TokenKind.END) { implicitEnd(token, 0) } else { stream.append(token, 0) }
-            if (token.kind == TokenKind.COMMENT) { comments.add(id) }
+            isComment = token.kind == TokenKind.COMMENT
         } else {
             id = ScanFromTokens()
         }
-        if (enableCollectTokenStream) { recordOrdered(id) }
-        return id
+        let result = if (enableCollectTokenStream) { recordOrdered(id, firstNewRow) } else { id }
+        if (id.raw == eofId.raw) { eofId = result }
+        if (isComment) { comments.add(result) }
+        return result
     }
 
     // Source order is the common case. Token input and speculative rescans can
     // arrive out of order; preserve the position ordering of TreeSet<Token>.
-    private func recordOrdered(id: TokenId): Unit {
+    private func recordOrdered(id: TokenId, firstNewRow: Int64): TokenId {
         let begin = stream.position(id, true)
         if (orderedTokens.isEmpty() || stream.position(orderedTokens[orderedTokens.size - 1], true) < begin) {
             orderedTokens.add(id)
-            return
+            return id
         }
         var lo: Int64 = 0
         var hi = orderedTokens.size
@@ -2865,6 +2869,12 @@ public class LexerImpl {
             let mid = lo + (hi - lo) / 2
             if (stream.position(orderedTokens[mid], true) < begin) { lo = mid + 1 } else { hi = mid }
         }
-        if (stream.position(orderedTokens[lo], true) != begin) { orderedTokens.add(id, at: lo) }
+        let recorded = orderedTokens[lo]
+        if (stream.position(recorded, true) != begin) {
+            orderedTokens.add(id, at: lo)
+        } else if (Int64(id.raw) == firstNewRow) {
+            return stream.reuseIdenticalTail(recorded, id)
+        }
+        return id
     }
 }
