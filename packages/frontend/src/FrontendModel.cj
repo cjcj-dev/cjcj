@@ -623,7 +623,7 @@ private func ReadFunctionModes(cfg: FuncTyConfig, info: PackageFormat_FuncTyInfo
     cfg.retMode = ASTMode.FromWire(info.GetRetMode())
 }
 
-private class CjoFlatBuffer {
+class CjoFlatBuffer {
     public let data: Array<UInt8>
 
     public init(data: Array<UInt8>) {
@@ -1004,25 +1004,15 @@ public func ReadCjoPackageHeaderManually(data: Array<UInt8>): Option<CjoPackageH
     return Some(CjoPackageHeader(fullPkgName, dependencies))
 }
 
-private class CjoFlatDecl {
-    public let index: UInt32
-    public let table: Int64
-    public let kind: UInt16
-    public let isTopLevel: Bool
-    public let genericArity: Int64
-    public let typeIndex: UInt32
-    public let infoType: UInt8
-    public var decl: Option<Decl> = None
+private struct CjoFlatDecl {
+    let index: UInt32
+    let table: Int64
+    let kind: UInt16
 
-    public init(index: UInt32, table: Int64, kind: UInt16, isTopLevel: Bool,
-        genericArity: Int64, typeIndex: UInt32, infoType: UInt8) {
-        this.index = index
-        this.table = table
-        this.kind = kind
-        this.isTopLevel = isTopLevel
-        this.genericArity = genericArity
-        this.typeIndex = typeIndex
-        this.infoType = infoType
+    init(row: CjoDeclIndexSlot) {
+        index = row.wireDeclIndex
+        table = Int64(row.tableOffset)
+        kind = row.kind
     }
 }
 
@@ -1214,6 +1204,7 @@ public class CjoSignatureMaterializer {
     private let importedFullPackageNames: ArrayList<String> = ArrayList<String>()
     private let packageDecls: HashMap<String, PackageDecl>
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
+    var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
     private let diag: DiagnosticEngine
     private var flat: Option<CjoFlatBuffer> = None
     private var flatAllDecls: Int64 = -1
@@ -1226,7 +1217,15 @@ public class CjoSignatureMaterializer {
     private let typeManager: FaithfulSemaTypeManager
     private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
         HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit>()
-    private var flatDecls: Array<Option<CjoFlatDecl>> = Array<Option<CjoFlatDecl>>()
+    var packageIndex: Option<CjoPackageIndex> = None
+    private let pendingDecls = ArrayList<UInt32>()
+    private let pendingExprs = ArrayList<UInt32>()
+    private let pendingDummies = ArrayList<Expr>()
+    private let publishedWire = HashMap<Decl, UInt32>()
+    private var nextDeclRef: Int64 = 0
+    private var nextExprRef: Int64 = 0
+    private var selective = false
+    private var decodeFailed = false
     private let flatTypeCache: HashMap<UInt32, Ty> = HashMap<UInt32, Ty>()
     private let flatGenericParamDecls: HashMap<UInt32, GenericParamDecl> = HashMap<UInt32, GenericParamDecl>()
     private let allLoadedDecls: HashMap<UInt32, Decl> = HashMap<UInt32, Decl>()
@@ -1259,7 +1258,7 @@ public class CjoSignatureMaterializer {
         this.deserializingCommon = deserializingCommon
         this.canInline = canInline
         this.isLoadCache = isLoadCache
-        this.data = data
+        this.data = if (let Some(bytes) <- data) { Some(bytes.clone()) } else { None }
         this.recordDecodeJobs = recordDecodeJobs
         if (!this.exportIdDeclMaps.contains(packageName)) {
             this.exportIdDeclMaps[packageName] = HashMap<String, Decl>()
@@ -1274,10 +1273,21 @@ public class CjoSignatureMaterializer {
     }
 
     public func LoadPackageDependencies(newData: Array<UInt8>): Bool {
+        return LoadOwnedPackageDependencies(newData.clone())
+    }
+
+    // ImportManager hands off a freshly read buffer with no external writer.
+    func LoadOwnedPackageDependencies(newData: Array<UInt8>): Bool {
+        let previousData = data
+        let previousTable = packageTable
         data = Some(newData)
-        if (!VerifyForData("ast")) { return false }
+        if (!VerifyForData("ast")) { data = previousData; return false }
         packageTable = Some(GetPackage(newData))
-        if (!CheckCjoVersion()) { return false }
+        if (!CheckCjoVersion()) {
+            data = previousData
+            packageTable = previousTable
+            return false
+        }
         let (newFilesByIndex, newIdToFileMap) = MaterializeCjoFiles(newData, pkg)
         filesByIndex = newFilesByIndex
         idToFileMap = newIdToFileMap
@@ -1292,16 +1302,19 @@ public class CjoSignatureMaterializer {
             importIndex++
         }
         PreLoadImportedPackageNode(newData)
+        BuildDeclIndex()
         return flatAllTypes >= 0 && flatAllDecls >= 0
     }
 
     public func LoadPackageDecls(): Unit {
-        pkg.importedAliasesNormalized = false
-        LoadSerializedDeclRecords()
-        MaterializeSerializedDecls()
+        if (let Some(index) <- packageIndex) { ReserveDecls(index.EnumerateTopLevel()) }
     }
 
     public func LoadRefs(): Unit {
+        if (!isLoadCache) {
+            CompletePendingDecls()
+            return
+        }
         let _ = packageTable.getOrThrow()
         for ((index, decl) in allLoadedDecls) {
             let declObj = GetFormatDeclByIndex(index)
@@ -1316,6 +1329,7 @@ public class CjoSignatureMaterializer {
             dummyExpr.SetTy(dummyExpr.desugarExpr.getOrThrow().GetTy().getOrThrow())
         }
         for ((_, expr) in allLoadedExprs) { PostLoadReference(expr) }
+        PublishPendingDecls()
     }
 
     // ASTLoader.cpp:286-332,392-408. A tuple carries the C++ out-bool result.
@@ -1725,7 +1739,7 @@ public class CjoSignatureMaterializer {
             flatAllDecls = reader.VectorField(root, 20)
             flatAllExprs = reader.VectorField(root, 22)
             flatImports = reader.VectorField(root, 12)
-            LoadSerializedDeclRecords()
+            BuildDeclIndex()
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
             logger.LogLn(
@@ -1733,14 +1747,11 @@ public class CjoSignatureMaterializer {
             let instantiatedDeclIndexes = ArrayList<UInt32>()
             let genericIndexes = ArrayList<UInt32>()
             let unfounded = HashSet<String>()
-            let allDecls = packageTable.getOrThrow().GetAllDecls().getOrThrow()
-            var index: UInt32 = 0u32
-            while (index < allDecls.size()) {
-                let realIndex = index + 1u32
+            for (wire in packageIndex.getOrThrow().EnumerateAll()) {
+                let realIndex = UInt32(wire)
                 let decl = GetFormatDeclByIndex(realIndex)
                 if (GetAttributes(decl).TestAttr(Attribute.GENERIC_INSTANTIATED)) {
                     instantiatedDeclIndexes.add(realIndex)
-                    index++
                     continue
                 }
                 let mangle = decl.GetMangledBeforeSema().getOrThrow().str()
@@ -1749,7 +1760,6 @@ public class CjoSignatureMaterializer {
                     if (!mangle.isEmpty()) {
                         CollectRemovedDecls(decl, unfounded)
                     }
-                    index++
                     continue
                 }
                 let astDecl = found.getOrThrow()
@@ -1760,7 +1770,6 @@ public class CjoSignatureMaterializer {
                         }
                         genericIndexes.add(realIndex)
                     }
-                    index++
                     continue
                 }
                 if (let Some(mainDecl) <- (astDecl as MainDecl)) {
@@ -1791,7 +1800,6 @@ public class CjoSignatureMaterializer {
                         astDecl.toBeCompiled = true
                     }
                 }
-                index++
             }
             ClearInstantiatedCache(instantiatedDeclIndexes, unfounded)
             for (genericIndex in genericIndexes) {
@@ -1831,21 +1839,17 @@ public class CjoSignatureMaterializer {
 
     // ASTLoaderImpl.h:184-189: serialized declIndex is vector offset plus 1.
     private func GetFormatDeclByIndexImpl(declIndex: UInt32): Option<CjoFlatDecl> {
-        if (declIndex == 0u32) {
-            return None
-        }
-        let idx = Int64(declIndex)
-        if (idx < 0 || idx >= flatDecls.size) {
-            return None
-        }
-        return flatDecls[idx]
+        let index = packageIndex ?? return None
+        let slot = index.SlotForWire(declIndex)
+        if (slot == ABSENT_CJO_SLOT) { return None }
+        return Some(CjoFlatDecl(index.Row(slot)))
     }
 
     // ASTLoaderImpl.h:184-189 GetFormatDeclByIndex.
     private func GetFormatDeclByIndex(declIndex: UInt32): PackageFormat_Decl {
         CJC_ASSERT(declIndex != 0u32)
-        let tables = packageTable.getOrThrow().GetAllDecls().getOrThrow()
-        return PackageFormat_Decl(data.getOrThrow(), tables.GetOffset(declIndex - 1u32))
+        let row = GetFormatDeclByIndexImpl(declIndex).getOrThrow()
+        return PackageFormat_Decl(data.getOrThrow(), row.table)
     }
 
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
@@ -1894,13 +1898,14 @@ public class CjoSignatureMaterializer {
             }
             return None
         } else if (pkgIndex == CURRENT_PKG_INDEX) {
-            return allLoadedDecls.get(id.GetIndex())
+            return if (selective && !isLoadCache) { LoadDecl(id.GetIndex()) } else { allLoadedDecls.get(id.GetIndex()) }
         }
         let fullPackageName = importedFullPackageNames[Int64(pkgIndex)]
         let exportId = id.GetDecl().getOrThrow().str()
         if (let Some(exportIdDeclMap) <- exportIdDeclMaps.get(fullPackageName)) {
             if (let Some(decl) <- exportIdDeclMap.get(exportId)) { return Some(decl) }
         }
+        if (let Some(found) <- ReservePeerExport(fullPackageName, exportId)) { return Some(found) }
         if (!packageDecls.contains(fullPackageName) && !isLoadCache) {
             diag.DiagnoseRefactor(DiagKindRefactor.package_invalid_cjo_dependency, DEFAULT_POSITION,
                 arguments: [packageName, fullPackageName])
@@ -1934,6 +1939,9 @@ public class CjoSignatureMaterializer {
     public func LoadType(tyIndex: UInt32): Ty {
         if (tyIndex == 0u32) { return FaithfulSemaTypeManager.GetInvalidTy() }
         let index = tyIndex - 1u32
+        if (Int64(index) >= allTypes.size) {
+            throw IllegalStateException("FlatBuffer type index ${tyIndex} exceeds the package type count")
+        }
         if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
         let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
@@ -2454,7 +2462,11 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
-        flatDecls = Array<Option<CjoFlatDecl>>()
+        packageIndex = None
+        publishedWire.clear()
+        ClearPending()
+        selective = false
+        decodeFailed = false
         flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
@@ -2494,6 +2506,7 @@ public class CjoSignatureMaterializer {
             return false
         }
         AddCurFile(targetPkg)
+        BuildDeclIndex()
         return true
     }
 
@@ -2701,7 +2714,11 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
-        flatDecls = Array<Option<CjoFlatDecl>>()
+        packageIndex = None
+        publishedWire.clear()
+        ClearPending()
+        selective = false
+        decodeFailed = false
         flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
@@ -2828,85 +2845,12 @@ public class CjoSignatureMaterializer {
         }
     }
 
-    private func PostLoadFlatReference(expr: Expr): Unit {
-        if (let Some(callExpr) <- (expr as CallExpr)) {
-            callExpr.resolvedFunction = if (let Some(target) <- callExpr.baseFunc.getOrThrow().GetTarget()) {
-                target as FuncDecl
-            } else { None }
-        } else if (let Some(arrayExpr) <- (expr as ArrayExpr)) {
-            for (arg in arrayExpr.args) { arg.SetTy(arg.expr.getOrThrow().GetTy().getOrThrow()) }
-        } else if (let Some(pointerExpr) <- (expr as PointerExpr)) {
-            if (let Some(arg) <- pointerExpr.arg) { arg.SetTy(arg.expr.getOrThrow().GetTy().getOrThrow()) }
-        }
-    }
-
-    private func LoadSerializedDeclRecords(): Unit {
-        flatDecls = Array<Option<CjoFlatDecl>>()
-        flatTypeCache.clear()
-        flatGenericParamDecls.clear()
-        allLoadedDecls.clear()
-        allLoadedExprs.clear()
-        allDummyExprs.clear()
-        importNonGenericSrcFuncDecls.clear()
+    private func BuildDeclIndex(): Unit {
         let reader = flat.getOrThrow()
-        let root = reader.RootTable()
-        if (root < 0 || reader.StringField(root, 8) != packageName) {
-            return
+        if (flatAllDecls >= 0 && flatAllTypes >= 0 && reader.StringField(reader.RootTable(), 8) == packageName) {
+            packageIndex = Some(CjoPackageIndex(reader, flatAllDecls, importSrcCode, pkg.isMacroPackage,
+                recordDecodeJobs, packageName))
         }
-        if (flatAllTypes < 0 || flatAllDecls < 0) {
-            return
-        }
-        let declCount = reader.VectorLength(flatAllDecls)
-        // ASTLoaderImpl.h:186-188: FormattedIndex is vector offset plus 1; slot 0 unused.
-        flatDecls = Array<Option<CjoFlatDecl>>(declCount + 1, repeat: None)
-        let batches = ArrayList<ArrayList<CjoFlatDecl>>()
-        if (recordDecodeJobs <= 1 || declCount <= 1) {
-            batches.add(DecodeDeclRecords(reader, 0, declCount))
-        } else {
-            // Decode immutable bytes into worker-owned records. AST identities, nominal-name
-            // registration and recursive cross-package type materialization stay after this join.
-            let queue = TaskQueue(recordDecodeJobs)
-            let results = ArrayList<TaskResult<ArrayList<CjoFlatDecl>>>()
-            let chunk = (declCount + recordDecodeJobs - 1) / recordDecodeJobs
-            let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
-            var begin: Int64 = 0
-            while (begin < declCount) {
-                let start = begin
-                let end = if (start + chunk < declCount) { start + chunk } else { declCount }
-                results.add(queue.AddTask<ArrayList<CjoFlatDecl>>({ =>
-                    let worker = Thread.currentThread.id
-                    if (trace) { eprintln("import-record-worker begin ${packageName} start=${start} thread=${worker}") }
-                    try { return DecodeDeclRecords(reader, start, end) } finally {
-                        if (trace) { eprintln("import-record-worker end ${packageName} start=${start} thread=${worker}") }
-                    }
-                }))
-                begin = end
-            }
-            queue.RunAndWaitForAllTasksCompleted()
-            var firstFailure: Option<Exception> = None
-            for (result in results) {
-                try { batches.add(result.get()) } catch (e: Exception) {
-                    if (firstFailure.isNone()) { firstFailure = Some(e) }
-                }
-            }
-            if (let Some(e) <- firstFailure) { throw e }
-        }
-        for (batch in batches) {
-            for (record in batch) {
-                flatDecls[Int64(record.index)] = Some(record)
-            }
-        }
-    }
-
-    private func DecodeDeclRecords(reader: CjoFlatBuffer, begin: Int64, end: Int64): ArrayList<CjoFlatDecl> {
-        let records = ArrayList<CjoFlatDecl>()
-        for (idx in begin..end) {
-            let declTable = reader.VectorOffsetElement(flatAllDecls, idx)
-            if (declTable >= 0) {
-                records.add(CreateFlatDeclRecord(reader, declTable, UInt32(idx + 1)))
-            }
-        }
-        return records
     }
 
     private func MaterializeSerializedImports(): Unit {
@@ -3022,64 +2966,195 @@ public class CjoSignatureMaterializer {
         return AccessLevel.PRIVATE
     }
 
-    private func CreateFlatDeclRecord(reader: CjoFlatBuffer, declTable: Int64, index: UInt32): CjoFlatDecl {
-        let genericTable = reader.OffsetField(declTable, 12)
-        let genericArity = if (genericTable >= 0) { reader.VectorLength(reader.VectorField(genericTable, 4)) } else { 0 }
-        return CjoFlatDecl(
-            index,
-            declTable,
-            reader.U16Field(declTable, 4, 0u16),
-            reader.U8Field(declTable, 6, 0u8) != 0u8,
-            genericArity,
-            reader.U32Field(declTable, 26, 0u32),
-            reader.U8Field(declTable, 36, 0u8)
-        )
+    private func ReserveDecls(indices: ArrayList<UInt32>): Unit {
+        if (decodeFailed) { return }
+        pkg.importedAliasesNormalized = false
+        try {
+            for (wire in indices) { LoadDecl(wire) }
+        } catch (e: Exception) {
+            FailPendingDecls(e)
+        }
     }
 
-    private func MaterializeSerializedDecls(): Unit {
-        if ((let None <- flat) || flatAllDecls < 0) {
-            return
+    public func MaterializeDeclByWireIndex(wire: UInt32): Option<Decl> {
+        selective = true
+        ReserveDecls(ArrayList<UInt32>([wire]))
+        CompletePendingDecls()
+        return allLoadedDecls.get(wire)
+    }
+
+    public func MaterializeByName(name: String): ArrayList<Decl> {
+        let result = ArrayList<Decl>()
+        let index = packageIndex ?? return result
+        let wires = index.LookupByName(name)
+        selective = true
+        ReserveDecls(wires)
+        CompletePendingDecls()
+        for (wire in wires) {
+            if (let Some(decl) <- allLoadedDecls.get(wire)) { result.add(decl) }
         }
-        let reader = flat.getOrThrow()
-        let declCount = reader.VectorLength(flatAllDecls)
-        var idx: Int64 = 0
-        while (idx < declCount) {
-            let formatIndex = UInt32(idx + 1)
-            if (let Some(record) <- GetFormatDeclByIndexImpl(formatIndex)) {
-                if (record.isTopLevel) {
-                    if (IgnoreDecl(reader, record)) {
-                        idx++
-                        continue
+        return result
+    }
+
+    public func MaterializeTopLevelDecls(): Unit {
+        LoadPackageDecls()
+        LoadRefs()
+    }
+
+    // Named imports also bring extension methods and implicit declarations into scope.
+    func ReserveNamedImports(names: HashSet<String>): Unit {
+        if (packageIndex.isNone()) { return }
+        let index = packageIndex.getOrThrow()
+        selective = true
+        let selected = HashSet<UInt32>()
+        for (name in names) {
+            for (wire in index.LookupByName(name)) { selected.add(wire) }
+        }
+        for (wire in index.implicitAndExtend) { selected.add(wire) }
+        let ordered = selected.toArray()
+        sort(ordered)
+        ReserveDecls(ArrayList<UInt32>(ordered))
+    }
+
+    private func CompletePendingDecls(): Unit {
+        if (decodeFailed || pendingDecls.isEmpty()) { return }
+        CompleteImports(ArrayList<CjoSignatureMaterializer>([this]))
+    }
+
+    // All AST mutations run on the import owner. Resolve the entire load group before
+    // publishing state 2: an expression in a later package can still reserve a peer.
+    static func CompleteImports(loaders: ArrayList<CjoSignatureMaterializer>): Unit {
+        if (loaders.isEmpty()) { return }
+        var active = loaders[0]
+        try {
+            var more = true
+            while (more) {
+                more = false
+                for (loader in loaders) {
+                    if (loader.decodeFailed) {
+                        for (peer in loaders) { peer.DiscardPendingDecls() }
+                        return
                     }
-                    if (let Some(decl) <- EnsureFlatDecl(record)) {
-                        if (decl.TestAttr(Attribute.ALREADY_LOADED)) {
-                            decl.doNotExport = true
-                        }
-                        AddFlatTopLevelDecl(decl)
+                    if (loader.nextDeclRef < loader.pendingDecls.size) {
+                        active = loader
+                        loader.ResolvePendingRefs()
+                        more = true
                     }
                 }
             }
-            idx++
+            for (loader in loaders) {
+                active = loader
+                loader.AttachPendingDecls()
+            }
+            for (loader in loaders) { loader.PublishPendingDecls() }
+        } catch (error: Exception) {
+            for (loader in loaders) { loader.DiscardPendingDecls() }
+            active.ReportDecodeFailure(error)
         }
-        for ((_, expr) in allLoadedExprs) { PostLoadFlatReference(expr) }
+    }
+
+    private func ResolvePendingRefs(): Unit {
+        // Resolving a signature or expression can reserve another local declaration.
+        while (nextDeclRef < pendingDecls.size || nextExprRef < pendingExprs.size) {
+            while (nextDeclRef < pendingDecls.size) {
+                let wire = pendingDecls[nextDeclRef]
+                nextDeclRef++
+                let obj = GetFormatDeclByIndex(wire)
+                if (obj.GetKind() == 0) { continue }
+                let decl = allLoadedDecls.get(wire).getOrThrow()
+                LoadDeclRefs(obj, decl)
+                LoadDeclDependencies(obj, decl)
+            }
+            while (nextExprRef < pendingExprs.size) {
+                let wire = pendingExprs[nextExprRef]
+                nextExprRef++
+                LoadExprRefs(GetFormatExprByIndex(wire), allLoadedExprs.get(wire).getOrThrow())
+            }
+        }
+    }
+
+    private func AttachPendingDecls(): Unit {
+        if (pendingDecls.isEmpty()) { return }
+        let index = packageIndex.getOrThrow()
+        for (expr in pendingDummies) {
+            if (allDummyExprs.contains(expr)) { expr.SetTy(expr.desugarExpr.getOrThrow().GetTy().getOrThrow()) }
+        }
+        for (wire in pendingExprs) { PostLoadReference(allLoadedExprs.get(wire).getOrThrow()) }
+        let ordered = pendingDecls.toArray()
+        sort(ordered)
+        for (wire in ordered) {
+            let slot = index.SlotForWire(wire)
+            if ((index.Row(slot).flags & CJO_ELIGIBLE) != 0) {
+                let decl = allLoadedDecls.get(wire).getOrThrow()
+                if (decl.TestAttr(Attribute.ALREADY_LOADED)) { decl.doNotExport = true }
+                publishedWire[decl] = wire
+                AddFlatTopLevelDecl(decl)
+            }
+        }
         FinalizeSourceImportedDecls()
     }
 
-    private func IgnoreDecl(reader: CjoFlatBuffer, record: CjoFlatDecl): Bool {
-        // 1. Ignore main entry function during loading (it is only needed for incremental compilation).
-        // 2. Ignore instantiated decl and non-external, non-implicit used decl when 'importSrcCode' is disabled.
-        // 3. When current is macro package:
-        //    a) ignore instantiated decl. NOTE: macro package's instantiated decls will not be used in CodeGen.
-        //    b) ignore non-macro decl when interpretation is off.
-        //    c) ignore decl which is not macro and not type when interpretation is on.
-        return TestAttr(reader, record, Attribute.MAIN_ENTRY) ||
-            (!importSrcCode &&
-                (TestAttr(reader, record, Attribute.GENERIC_INSTANTIATED) ||
-                    (TestAttr(reader, record, Attribute.PRIVATE) &&
-                        !TestAttr(reader, record, Attribute.IMPLICIT_USED)))) ||
-            (pkg.isMacroPackage &&
-                (TestAttr(reader, record, Attribute.GENERIC_INSTANTIATED) ||
-                    !TestAttr(reader, record, Attribute.MACRO_FUNC)))
+    private func PublishPendingDecls(): Unit {
+        if (pendingDecls.isEmpty()) { return }
+        let index = packageIndex.getOrThrow()
+        for (wire in pendingDecls) { index.state[Int64(index.SlotForWire(wire))] = 2 }
+        ClearPending()
+    }
+
+    private func ClearPending(): Unit {
+        pendingDecls.clear()
+        pendingExprs.clear()
+        pendingDummies.clear()
+        nextDeclRef = 0
+        nextExprRef = 0
+    }
+
+    private func FailPendingDecls(error: Exception): Unit {
+        DiscardPendingDecls()
+        ReportDecodeFailure(error)
+    }
+
+    private func ReportDecodeFailure(error: Exception): Unit {
+        diag.DiagnoseWithoutLocation(DiagCategory.IMPORT_PACKAGE,
+            "failed to decode imported package '${packageName}': ${error.message}")
+    }
+
+    private func DiscardPendingDecls(): Unit {
+        if (pendingDecls.isEmpty()) { return }
+        let index = packageIndex.getOrThrow()
+        let exports = GetCurrentExportIdDeclMap()
+        let failed = HashSet<Decl>()
+        for (wire in pendingDecls) {
+            index.state[Int64(index.SlotForWire(wire))] = 3
+            if (let Some(decl) <- allLoadedDecls.get(wire)) {
+                failed.add(decl)
+                let key = if (decl.exportId.isEmpty()) { decl.identifier.Val() } else { decl.exportId }
+                if (let Some(existing) <- exports.get(key)) {
+                    if (existing == decl) { exports.remove(key) }
+                }
+                publishedWire.remove(decl)
+            }
+            allLoadedDecls.remove(wire)
+            flatGenericParamDecls.remove(wire)
+        }
+        for (file in pkg.files) {
+            EraseIf<Decl>(file.decls, { decl => failed.contains(decl) })
+            EraseIf<Decl>(file.exportedInternalDecls, { decl => failed.contains(decl) })
+        }
+        EraseIf<Decl>(pkg.genericInstantiatedDecls, { decl => failed.contains(decl) })
+        EraseIf<Decl>(importNonGenericSrcFuncDecls, { decl => failed.contains(decl) })
+        for (wire in pendingExprs) { allLoadedExprs.remove(wire) }
+        for (dummy in pendingDummies) { allDummyExprs.remove(dummy) }
+        EraseIf<Decl>(pkg.srcImportedNonGenericDecls, { decl => failed.contains(decl) })
+        ClearPending()
+        decodeFailed = true
+    }
+
+    private func InsertInWireOrder(target: ArrayList<Decl>, decl: Decl): Unit {
+        let wire = publishedWire.get(decl).getOrThrow()
+        var i = target.size
+        while (i > 0 && (publishedWire.get(target[i - 1]) ?? 0u32) > wire) { i-- }
+        target.add(decl, at: i)
     }
 
     private func AddFlatTopLevelDecl(decl: Decl): Unit {
@@ -3090,14 +3165,14 @@ public class CjoSignatureMaterializer {
             throw IllegalStateException("imported decl '${decl.identifier.Val()}' has no current file")
         AddCurFile(decl, file: Some(targetFile))
         if (decl.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-            pkg.genericInstantiatedDecls.add(decl)
+            InsertInWireOrder(pkg.genericInstantiatedDecls, decl)
             return
         }
         if (decl.IsExportedDecl() || decl.TestAttr(Attribute.FROM_COMMON_PART)) {
-            targetFile.decls.add(decl)
+            InsertInWireOrder(targetFile.decls, decl)
             return
         }
-        targetFile.exportedInternalDecls.add(decl)
+        InsertInWireOrder(targetFile.exportedInternalDecls, decl)
     }
 
     private func FinalizeSourceImportedDecls(): Unit {
@@ -3309,20 +3384,6 @@ public class CjoSignatureMaterializer {
             }
             wordIdx++
         }
-    }
-
-    private func TestAttr(reader: CjoFlatBuffer, record: CjoFlatDecl, attr: Attribute): Bool {
-        let attrs = reader.VectorField(record.table, 22)
-        if (attrs < 0) {
-            return false
-        }
-        let attrIdx = AttributeIndex(attr)
-        let wordIdx = attrIdx / 64
-        if (wordIdx >= reader.VectorLength(attrs)) {
-            return false
-        }
-        let bit = attrIdx % 64
-        return (reader.VectorU64(attrs, wordIdx) & (1u64 << UInt64(bit))) != 0u64
     }
 
     private func EnableFlatAttribute(decl: Decl, idx: Int64): Unit {
@@ -3628,18 +3689,15 @@ public class CjoSignatureMaterializer {
 
 
     private func EnsureFlatDecl(record: CjoFlatDecl): Option<Decl> {
-        if (let Some(existing) <- record.decl) {
-            return Some(existing)
-        }
-        if (let None <- flat) {
-            return None
-        }
+        let index = packageIndex.getOrThrow()
+        let slot = Int64(index.SlotForWire(record.index))
+        if (index.state[slot] == 3 || decodeFailed) { return None }
+        if (let Some(existing) <- allLoadedDecls.get(record.index)) { return Some(existing) }
         let reader = flat.getOrThrow()
+        index.state[slot] = 1
+        pendingDecls.add(record.index)
         let decl = CreateFlatDeclShell(reader, record)
-        record.decl = Some(decl)
-        if (record.kind != 0u16 && !allLoadedDecls.contains(record.index)) {
-            allLoadedDecls.add(record.index, decl)
-        }
+        allLoadedDecls.add(record.index, decl)
         ApplyFlatDeclBasicInfo(reader, record, decl)
         if (let Some(gpd) <- (decl as GenericParamDecl)) {
             gpd.SetTy(typeManager.GetGenericsTy(gpd))
@@ -3865,6 +3923,11 @@ public class CjoSignatureMaterializer {
         }
     }
 
+    private func RecordExpr(wire: UInt32, expr: Expr): Unit {
+        allLoadedExprs.add(wire, expr)
+        pendingExprs.add(wire)
+    }
+
     // Generic LoadExpr<Expr> entry: loads the raw expr then applies the C++ dummy-RefExpr wrap when
     // the loaded node is a Block (ExprLoader.cpp:417-443 — the `if constexpr (!is_same<ExprT,Block>)`
     // branch creates a COMPILER_ADD RefExpr whose desugarExpr is the Block, so CHIR can generate the
@@ -3876,6 +3939,7 @@ public class CjoSignatureMaterializer {
             if (let Some(block) <- (expr as Block)) {
                 let dummy = RefExpr()
                 allDummyExprs.add(dummy)
+                pendingDummies.add(dummy)
                 dummy.EnableAttr(Attribute.COMPILER_ADD)
                 if (let Some(ty) <- block.GetTy()) {
                     dummy.SetTy(ty)
@@ -3951,7 +4015,7 @@ public class CjoSignatureMaterializer {
         }
         if (kind == 39u16) {
             let ex = ExclaveExpr()
-            allLoadedExprs.add(exprIndex, ex)
+            RecordExpr(exprIndex, ex)
             CreateAndLoadBasicInfo(reader, exprTable, ex)
             let operands = reader.VectorField(exprTable, 12)
             if (operands < 0 || reader.VectorLength(operands) != 1) {
@@ -4008,7 +4072,7 @@ public class CjoSignatureMaterializer {
             // Mirrors ExprLoader.cpp:92-115 LoadCallExpr and ExprLoader.cpp:516-531 LoadFuncArg.
             let ce = CallExpr()
             if (!allLoadedExprs.contains(exprIndex)) {
-                allLoadedExprs.add(exprIndex, ce)
+                RecordExpr(exprIndex, ce)
             }
             CreateAndLoadBasicInfo(reader, exprTable, ce)
             let operands = reader.VectorField(exprTable, 12)
@@ -4084,7 +4148,7 @@ public class CjoSignatureMaterializer {
             arguments: ["expression"])
         let invalidExpr = InvalidExpr(INVALID_POSITION)
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, invalidExpr)
+            RecordExpr(exprIndex, invalidExpr)
         }
         CreateAndLoadBasicInfo(reader, exprTable, invalidExpr)
         return invalidExpr
@@ -4096,7 +4160,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatLambdaExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): LambdaExpr {
         let le = LambdaExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, le)
+            RecordExpr(exprIndex, le)
         }
         CreateAndLoadBasicInfo(reader, exprTable, le)
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4117,7 +4181,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatWildcardExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): WildcardExpr {
         let we = WildcardExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, we)
+            RecordExpr(exprIndex, we)
         }
         CreateAndLoadBasicInfo(reader, exprTable, we)
         we.EnableAttr(Attribute.IMPORTED)
@@ -4131,7 +4195,7 @@ public class CjoSignatureMaterializer {
         exprIndex: UInt32): PrimitiveTypeExpr {
         let pte = PrimitiveTypeExpr(FlatPrimitiveExprKind(reader, reader.U32Field(exprTable, 14, 0u32)))
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, pte)
+            RecordExpr(exprIndex, pte)
         }
         CreateAndLoadBasicInfo(reader, exprTable, pte)
         pte.EnableAttr(Attribute.IMPORTED)
@@ -4157,7 +4221,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatJumpExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): JumpExpr {
         let je = JumpExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, je)
+            RecordExpr(exprIndex, je)
         }
         CreateAndLoadBasicInfo(reader, exprTable, je)
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4173,7 +4237,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatIncOrDecExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): IncOrDecExpr {
         let ide = IncOrDecExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ide)
+            RecordExpr(exprIndex, ide)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ide)
         let operands = reader.VectorField(exprTable, 12)
@@ -4192,7 +4256,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatTypeConvExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TypeConvExpr {
         let tce = TypeConvExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, tce)
+            RecordExpr(exprIndex, tce)
         }
         CreateAndLoadBasicInfo(reader, exprTable, tce)
         let operands = reader.VectorField(exprTable, 12)
@@ -4207,7 +4271,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatThrowExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ThrowExpr {
         let te = ThrowExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, te)
+            RecordExpr(exprIndex, te)
         }
         CreateAndLoadBasicInfo(reader, exprTable, te)
         let operands = reader.VectorField(exprTable, 12)
@@ -4222,7 +4286,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatPerformExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): PerformExpr {
         let pe = PerformExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, pe)
+            RecordExpr(exprIndex, pe)
         }
         CreateAndLoadBasicInfo(reader, exprTable, pe)
         let operands = reader.VectorField(exprTable, 12)
@@ -4238,7 +4302,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatResumeExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ResumeExpr {
         let re = ResumeExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, re)
+            RecordExpr(exprIndex, re)
         }
         CreateAndLoadBasicInfo(reader, exprTable, re)
         re.EnableAttr(Attribute.IMPORTED)
@@ -4250,7 +4314,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatSpawnExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): SpawnExpr {
         let se = SpawnExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, se)
+            RecordExpr(exprIndex, se)
         }
         CreateAndLoadBasicInfo(reader, exprTable, se)
         let operands = reader.VectorField(exprTable, 12)
@@ -4272,7 +4336,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatArrayExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ArrayExpr {
         let ae = ArrayExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ae)
+            RecordExpr(exprIndex, ae)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ae)
         let operands = reader.VectorField(exprTable, 12)
@@ -4298,7 +4362,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatPointerExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): PointerExpr {
         let pe = PointerExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, pe)
+            RecordExpr(exprIndex, pe)
         }
         CreateAndLoadBasicInfo(reader, exprTable, pe)
         let operands = reader.VectorField(exprTable, 12)
@@ -4315,7 +4379,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatTryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TryExpr {
         let te = TryExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, te)
+            RecordExpr(exprIndex, te)
         }
         CreateAndLoadBasicInfo(reader, exprTable, te)
         let operands = reader.VectorField(exprTable, 12)
@@ -4375,7 +4439,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatIfExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): IfExpr {
         let ie = IfExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ie)
+            RecordExpr(exprIndex, ie)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ie)
         let operands = reader.VectorField(exprTable, 12)
@@ -4405,7 +4469,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatWhileExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): WhileExpr {
         let we = WhileExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, we)
+            RecordExpr(exprIndex, we)
         }
         CreateAndLoadBasicInfo(reader, exprTable, we)
         let operands = reader.VectorField(exprTable, 12)
@@ -4424,7 +4488,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatDoWhileExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): DoWhileExpr {
         let dwe = DoWhileExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, dwe)
+            RecordExpr(exprIndex, dwe)
         }
         CreateAndLoadBasicInfo(reader, exprTable, dwe)
         let operands = reader.VectorField(exprTable, 12)
@@ -4443,7 +4507,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatMatchExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): MatchExpr {
         let me = MatchExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, me)
+            RecordExpr(exprIndex, me)
         }
         CreateAndLoadBasicInfo(reader, exprTable, me)
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4541,7 +4605,7 @@ public class CjoSignatureMaterializer {
         exprIndex: UInt32): LetPatternDestructor {
         let lpd = LetPatternDestructor()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, lpd)
+            RecordExpr(exprIndex, lpd)
         }
         CreateAndLoadBasicInfo(reader, exprTable, lpd)
         let operands = reader.VectorField(exprTable, 12)
@@ -4571,7 +4635,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatForInExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ForInExpr {
         let fie = ForInExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, fie)
+            RecordExpr(exprIndex, fie)
         }
         CreateAndLoadBasicInfo(reader, exprTable, fie)
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4622,7 +4686,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatUnaryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): UnaryExpr {
         let ue = UnaryExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ue)
+            RecordExpr(exprIndex, ue)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ue)
         let operands = reader.VectorField(exprTable, 12)
@@ -4642,7 +4706,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatBinaryExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): BinaryExpr {
         let be = BinaryExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, be)
+            RecordExpr(exprIndex, be)
         }
         CreateAndLoadBasicInfo(reader, exprTable, be)
         let operands = reader.VectorField(exprTable, 12)
@@ -4663,7 +4727,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatSubscriptExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): SubscriptExpr {
         let se = SubscriptExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, se)
+            RecordExpr(exprIndex, se)
         }
         CreateAndLoadBasicInfo(reader, exprTable, se)
         let operands = reader.VectorField(exprTable, 12)
@@ -4696,7 +4760,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatAssignExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): AssignExpr {
         let ae = AssignExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ae)
+            RecordExpr(exprIndex, ae)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ae)
         let operands = reader.VectorField(exprTable, 12)
@@ -4718,7 +4782,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatArrayLit(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ArrayLit {
         let al = ArrayLit()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, al)
+            RecordExpr(exprIndex, al)
         }
         CreateAndLoadBasicInfo(reader, exprTable, al)
         LoadFlatExprOperands(reader, exprTable, al.children)
@@ -4730,7 +4794,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatTupleLit(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): TupleLit {
         let tl = TupleLit()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, tl)
+            RecordExpr(exprIndex, tl)
         }
         CreateAndLoadBasicInfo(reader, exprTable, tl)
         LoadFlatExprOperands(reader, exprTable, tl.children)
@@ -4758,7 +4822,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatMemberAccess(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): MemberAccess {
         let ma = MemberAccess()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, ma)
+            RecordExpr(exprIndex, ma)
         }
         CreateAndLoadBasicInfo(reader, exprTable, ma)
         let operands = reader.VectorField(exprTable, 12)
@@ -4783,7 +4847,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatRefExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): RefExpr {
         let re = RefExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, re)
+            RecordExpr(exprIndex, re)
         }
         CreateAndLoadBasicInfo(reader, exprTable, re)
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4857,7 +4921,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatReturnExpr(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): ReturnExpr {
         let re = ReturnExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, re)
+            RecordExpr(exprIndex, re)
         }
         // Expr field 4 (slot 12) = operands (uint32 vector of sub-expr indices).
         let operands = reader.VectorField(exprTable, 12)
@@ -4873,7 +4937,7 @@ public class CjoSignatureMaterializer {
     private func LoadFlatBlock(reader: CjoFlatBuffer, exprTable: Int64, exprIndex: UInt32): Block {
         let block = Block()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, block)
+            RecordExpr(exprIndex, block)
         }
         // Expr field 8 (slot 20) = info (BlockInfo); BlockInfo field 0 (slot 4) = isExpr bool vector.
         let infoTable = reader.OffsetField(exprTable, 20)
@@ -4913,7 +4977,7 @@ public class CjoSignatureMaterializer {
         let infoTable = reader.OffsetField(exprTable, 20)
         let lce = LitConstExpr()
         if (!allLoadedExprs.contains(exprIndex)) {
-            allLoadedExprs.add(exprIndex, lce)
+            RecordExpr(exprIndex, lce)
         }
         CreateAndLoadBasicInfo(reader, exprTable, lce)
         if (infoTable >= 0) {
@@ -5506,7 +5570,7 @@ public class CjoSignatureMaterializer {
             return None
         }
         if (id.pkgId == -2) {
-            return allLoadedDecls.get(id.index)
+            return if (selective) { LoadDecl(id.index) } else { allLoadedDecls.get(id.index) }
         }
         if (id.pkgId == -3) {
             return FindImportedPackageDecl(id.decl)
@@ -5559,11 +5623,30 @@ public class CjoSignatureMaterializer {
                 }
             }
         }
+        if (let Some(found) <- ReservePeerExport(packageName, id.decl)) { return Some(found) }
         if (!HasPackageDecl(packageName) && !isLoadCache) {
             diag.DiagnoseRefactor(DiagKindRefactor.package_invalid_cjo_dependency, DEFAULT_POSITION,
                 arguments: [this.packageName, packageName])
         }
         return None
+    }
+
+    private func ReservePeerExport(name: String, exportId: String): Option<Decl> {
+        let peers = peerLoaders ?? return None
+        let loader = peers.get(name) ?? return None
+        if (loader.decodeFailed) { throw IllegalStateException("failed CJO dependency '${name}'") }
+        if (!loader.selective) { return None }
+        let index = loader.packageIndex ?? return None
+        var wire = index.LookupByExportId(exportId)
+        if (wire == 0) {
+            // The writer uses the identifier for a declaration without an explicit export ID.
+            for (candidate in index.LookupByName(exportId)) {
+                if (index.Row(index.SlotForWire(candidate)).exportIdLen == 0) { wire = candidate; break }
+            }
+        }
+        if (wire == 0) { return None }
+        loader.ReserveDecls(ArrayList<UInt32>([wire]))
+        return loader.allLoadedDecls.get(wire)
     }
 
     private func FindImportedPackageDecl(fullPackageName: String): Option<Decl> {
@@ -6145,6 +6228,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private let packageDecls: HashMap<String, PackageDecl> = HashMap<String, PackageDecl>()
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>> =
         HashMap<String, HashMap<String, Decl>>()
+    private let indexedLoaders = HashMap<String, CjoSignatureMaterializer>()
     private let cjoFilePaths: HashMap<String, String> = HashMap<String, String>()
     // Only the import owner mutates this map. Workers return independent immutable file buffers.
     private let prefetchedCjoData = HashMap<String, Array<UInt8>>()
@@ -6469,6 +6553,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         canInlineImportedSource = CanInlineImportedSource(opts)
         importedPackages.clear()
         packageDecls.clear()
+        indexedLoaders.clear()
         exportIdDeclMaps.clear()
         cjoFilePaths.clear()
         ClearPrefetchedCjoBytes()
@@ -6712,6 +6797,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
 
     public func DeleteASTLoaders(): Unit {
+        indexedLoaders.clear()
+        commonPartLoaders.clear()
         for (packageName in packageNameMap.keys()) {
             if (let Some(info) <- packageNameMap.get(packageName)) {
                 info.loader = None
@@ -6720,6 +6807,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
     public func ClearPackageBCHIRCache(): Unit {}
     public func ClearForReBuildIndex(): Unit {
+        indexedLoaders.clear()
+        commonPartLoaders.clear()
         for (packageName in packageNameMap.keys()) {
             if (let Some(info) <- packageNameMap.get(packageName)) {
                 info.loader = None
@@ -8132,6 +8221,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private func LoadPackageDeclsOnDemand(packages: ArrayList<Package>, fromLsp!: Bool = false): Unit {
         let queue = ArrayList<CjoPackageInfo>()
         let loaders = ArrayList<CjoSignatureMaterializer>()
+        let names = HashMap<String, HashSet<String>>()
+        let enumerate = HashSet<String>()
         for (pkg in packages) {
             if (fromLsp) {
                 if (let Some(info) <- GetPackageInfo(pkg.fullPackageName)) {
@@ -8144,6 +8235,15 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                     if (!pkgName.isEmpty()) {
                         if (let Some(info) <- GetPackageInfo(pkgName)) {
                             queue.add(info)
+                            if (fromLsp || importSpec.IsImportAll() || IsImportPackage(importSpec) ||
+                                info.pkg.isMacroPackage || globalOptions.IsCompilingCJMPSpecific() ||
+                                !globalOptions.commonPartCjos.isEmpty() || pkgName == CORE_PACKAGE_NAME ||
+                                pkgName == SYNC_PACKAGE_NAME || pkgName == AST_PACKAGE_NAME) {
+                                enumerate.add(pkgName)
+                            } else {
+                                if (!names.contains(pkgName)) { names[pkgName] = HashSet<String>() }
+                                names.get(pkgName).getOrThrow().add(importSpec.content.identifier.Val())
+                            }
                         }
                     }
                 }
@@ -8157,6 +8257,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                 }
             }
         }
+        let commonCount = loaders.size
         var head: Int64 = 0
         while (head < queue.size) {
             let cur = queue[head]
@@ -8170,9 +8271,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                 continue
             }
             loaders.add(loader)
-            loader.LoadPackageDecls()
             let isCurMacro = cur.pkg.isMacroPackage
             for (depPkg in loader.GetDependentPackageNames()) {
+                if (depPkg != pkgName) { enumerate.add(depPkg) }
                 if (NeedCollectDependency(pkgName, isCurMacro, depPkg)) {
                     if (let Some(depInfo) <- GetPackageInfo(depPkg)) {
                         queue.add(depInfo)
@@ -8180,9 +8281,16 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                 }
             }
         }
-        for (loader2 in loaders) {
-            loader2.LoadRefs()
+        for (i in commonCount..loaders.size) {
+            let loader = loaders[i]
+            let name = loader.GetImportedPackageName()
+            if (!enumerate.contains(name) && names.contains(name)) {
+                loader.ReserveNamedImports(names.get(name).getOrThrow())
+            } else {
+                loader.LoadPackageDecls()
+            }
         }
+        CjoSignatureMaterializer.CompleteImports(loaders)
         if (!fromLsp) {
             SubstituteImportedTypeAliasTy(packages, globalOptions)
         }
@@ -8508,10 +8616,12 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
             canInline: canInlineImportedSource, recordDecodeJobs: Int64(globalOptions.GetJobs()))
         materializer.SetCjoPath(cjoPath)
-        if (!materializer.LoadPackageDependencies(data)) {
+        if (!materializer.LoadOwnedPackageDependencies(data)) {
             loadingPackages.remove(fullPackageName)
             return false
         }
+        indexedLoaders[fullPackageName] = materializer
+        materializer.peerLoaders = Some(indexedLoaders)
         let info = CjoPackageInfo(pkg, materializer)
         packageNameMap.add(fullPackageName, info)
         packageDecls[fullPackageName] = info.pkgDecl
