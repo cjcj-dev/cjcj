@@ -549,7 +549,10 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         op.AddUserOnly(this)
     }
 
-    public func RemoveOperand(idx: Int64): Unit {
+    internal func RemoveOperand(idx: Int64): Unit {
+        if (this.IsTerminator()) {
+            throw IllegalArgumentException("RemoveOperand is not supported on Terminator")
+        }
         let removed = StoredOperand(idx)
         for (i in idx..(opCount - 1)) { SetStoredOperand(i, StoredOperand(i + 1)) }
         opCount--

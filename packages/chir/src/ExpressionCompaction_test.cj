@@ -89,4 +89,46 @@ public class ExpressionCompactionTest {
         @Expect(multi.GetSuccessor(1).nodeId, third.nodeId)
         @Expect(multi.GetSuccessor(2).nodeId, third.nodeId)
     }
+
+    @TestCase
+    public func TerminatorsRejectRemoveOperand(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(0), context.GetUnitTy()), "guard")
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let source = builder.CreateBlock(body)
+        let d = builder.CreateBlock("D", body)
+        let a = builder.CreateBlock("A", body)
+        let b = builder.CreateBlock("B", body)
+        let selector = builder.CreateConstant(context.GetInt64Ty(), IntLiteral(10), source)
+        let multi = builder.CreateMultiBranch(selector.GetResult().getOrThrow(), d,
+            ArrayList<UInt64>([10, 20]), ArrayList<Block>([a, b]), source)
+        source.AppendExpression(selector)
+        source.AppendExpression(multi)
+        let cond = builder.CreateConstant(context.GetBoolTy(), BoolLiteral(true), d)
+        let branch = builder.CreateBranch(cond.GetResult().getOrThrow(), a, b, d)
+        d.AppendExpression(cond)
+        d.AppendExpression(branch)
+
+        let terms: Array<Terminator> = [multi, branch]
+        for (term in terms) {
+            let successors = term.GetSuccessors()
+            let operands = term.OperandsToString()
+            var rejected = false
+            try {
+                term.RemoveOperand(term.GetSuccessorIndex(1))
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            @Assert(rejected)
+            @Expect(term.GetNumOfSuccessor(), successors.size)
+            let after = term.GetSuccessors()
+            @Assert(after.size, successors.size)
+            for (i in 0..successors.size) {
+                @Expect(after[i].nodeId, successors[i].nodeId)
+            }
+            @Expect(term.OperandsToString(), operands)
+        }
+    }
 }
