@@ -1,0 +1,406 @@
+package cjcj::chir
+
+import std.collection.ArrayList
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private class ArenaOptFixture {
+    let context = CHIRContext()
+    let builder: CHIRBuilder
+    let fn: Function
+    let pkg: Package
+    let body: BlockGroup
+    let entry: Block
+    let intTy: Type
+    let condition: Value
+
+    init() {
+        builder = CHIRBuilder(context)
+        intTy = context.GetInt64Ty()
+        fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([context.GetBoolTy()]), context.GetUnitTy()),
+            "arenaOpt", packageName: "arenaFixture")
+        condition = builder.CreateParameter(context.GetBoolTy(), INVALID_LOCATION, fn)
+        pkg = builder.CreatePackage("arenaFixture")
+        pkg.AddGlobalFunc(fn)
+        body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let ret = builder.CreateAllocate(context.GetRefTy(context.GetUnitTy()), context.GetUnitTy(), entry)
+        entry.AppendExpression(ret)
+        fn.SetReturnValue(ret.GetResult().getOrThrow())
+    }
+
+    func Constant(block: Block, value: Int64): Value {
+        let expr = builder.CreateConstant(intTy, IntLiteral(value), block)
+        block.AppendExpression(expr)
+        return expr.GetResult().getOrThrow()
+    }
+
+    func Allocate(block: Block): Value {
+        let expr = builder.CreateAllocate(context.GetRefTy(intTy), intTy, block)
+        block.AppendExpression(expr)
+        return expr.GetResult().getOrThrow()
+    }
+
+    func Load(block: Block, addr: Value): Load {
+        let load = builder.CreateLoad(intTy, addr, block)
+        block.AppendExpression(load)
+        return load
+    }
+
+    func Exit(block: Block): Unit { block.AppendExpression(builder.CreateExit(None, block)) }
+
+    func Callee(name: String, packageName!: String = "arenaFixture", param!: Option<Type> = None): Function {
+        let args = ArrayList<Type>()
+        if (let Some(ty) <- param) { args.add(ty) }
+        return builder.CreateFunction(context.GetFuncTy(args, intTy), name, srcCodeIdentifier: name,
+            packageName: packageName)
+    }
+
+    func CheckIR(): Unit { CheckMechanismIR(fn, builder) }
+
+    func Run(passName: String, useArena: Bool): Int64 {
+        CheckIR()
+        let changed = if (useArena) {
+            let boundary = ChirArenaMaterializer(fn, ChirTypeArena())
+            let count = match (passName) {
+                case "rle" => ArenaRedundantLoadElimination.Run(boundary.Body())
+                case "getOrThrow" => ArenaRedundantGetOrThrowElimination.Run(boundary.Body())
+                case _ => ArenaUselessAllocateElimination.Run(boundary.Body())
+            }
+            boundary.Materialize(builder)
+            count
+        } else {
+            match (passName) {
+                case "rle" => RedundantLoadElimination().RunOnFunction(fn)
+                case "getOrThrow" => RedundantGetOrThrowElimination(builder).RunOnFunc(fn)
+                case _ =>
+                    UselessAllocateElimination.RunOnPackage(pkg, builder: Some(builder))
+                    0
+            }
+        }
+        CheckIR()
+        return changed
+    }
+}
+
+@Test
+public class ArenaLocalOptTest {
+    private func Compare(run: (Bool) -> String): Unit {
+        let legacy = run(false)
+        @Expect(run(true), legacy)
+    }
+
+    private func LoadCase(mode: String, arena: Bool): String {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let block = f.entry
+        let address = f.Allocate(block)
+        let escape = mode != "read"
+        let indirect: Option<(Value, LocalVar)> = if (mode == "store") {
+            let arrTy = f.context.GetRefTy(f.context.GetRawArrayTy(f.intTy))
+            let arr = b.CreateParameter(arrTy, INVALID_LOCATION, f.fn)
+            f.fn.SetType(f.context.GetFuncTy(ArrayList<Type>([f.context.GetBoolTy(), arrTy]), f.context.GetUnitTy()))
+            let zero = f.Constant(block, 0)
+            let pointer = b.CreateIntrinsic(f.context.GetRefTy(f.intTy),
+                IntrisicCallContext(kind: IntrinsicKind.ARRAY_GET_REF_UNCHECKED,
+                    args: ArrayList<Value>([arr, zero])), block)
+            block.AppendExpression(pointer)
+            Some((zero, pointer.GetResult().getOrThrow()))
+        } else { None }
+        if (escape) {
+            let ptr = b.CreateIntrinsic(f.context.GetCPointerTy(f.intTy),
+                IntrisicCallContext(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<Value>([address])), block)
+            block.AppendExpression(ptr)
+            block.AppendExpression(b.CreateStore(f.Constant(block, 11), address, block))
+        }
+        let first = f.Load(block, address)
+        let normal = b.CreateBlock(f.body)
+        let exceptional = b.CreateBlock(f.body)
+        let args = FuncCallContext(args: ArrayList<Value>())
+        if (mode == "tryCall") {
+            block.AppendExpression(b.CreateTryApply(f.intTy, f.Callee("effect"), args, normal, exceptional, block))
+        } else {
+            if (mode == "call") {
+                block.AppendExpression(b.CreateApply(f.intTy, f.Callee("effect"), args, block))
+            }
+            if (let Some((value, pointer)) <- indirect) {
+                block.AppendExpression(b.CreateStore(value, pointer, block))
+            }
+            block.AppendExpression(b.CreateBranch(f.condition, normal, exceptional, block))
+        }
+        let left = f.Load(normal, address)
+        let right = f.Load(exceptional, address)
+        f.Exit(normal)
+        f.Exit(exceptional)
+        let count = f.Run("rle", arena)
+        let clobbered = mode == "call" || mode == "tryCall" || mode == "store"
+        @Expect(left.GetParentBlock().isSome(), clobbered)
+        @Expect(right.GetParentBlock().isSome(), clobbered)
+        @Expect(first.GetParentBlock().isSome(), !escape)
+        @Expect(count, if (clobbered) { 1 } else if (escape) { 3 } else { 2 })
+        return f.fn.ToString(0)
+    }
+
+    @TestCase public func redundantLoadControl(): Unit { Compare({ arena => LoadCase("read", arena) }) }
+
+    @TestCase public func callInvalidation(): Unit {
+        Compare({ arena => LoadCase("call", arena) })
+        Compare({ arena => LoadCase("tryCall", arena) })
+    }
+
+    @TestCase public func storeInvalidation(): Unit { Compare({ arena => LoadCase("store", arena) }) }
+
+    @TestCase public func escapedNoCallControl(): Unit { Compare({ arena => LoadCase("control", arena) }) }
+
+    private func Diamond(conflict: Bool, arena: Bool): String {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let address = f.Allocate(f.entry)
+        let value = f.Constant(f.entry, 7)
+        f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
+        let left = b.CreateBlock(f.body)
+        let right = b.CreateBlock(f.body)
+        let join = b.CreateBlock(f.body)
+        f.entry.AppendExpression(b.CreateBranch(f.condition, left, right, f.entry))
+        if (conflict) {
+            right.AppendExpression(b.CreateStore(f.Constant(right, 8), address, right))
+        }
+        left.AppendExpression(b.CreateGoTo(join, left))
+        right.AppendExpression(b.CreateGoTo(join, right))
+        let load = f.Load(join, address)
+        f.Exit(join)
+        @Expect(f.Run("rle", arena), if (conflict) { 0 } else { 1 })
+        @Expect(load.GetParentBlock().isSome(), conflict)
+        return f.fn.ToString(0)
+    }
+
+    @TestCase public func diamondSameDefinition(): Unit { Compare({ arena => Diamond(false, arena) }) }
+    @TestCase public func diamondConflictingDefinition(): Unit { Compare({ arena => Diamond(true, arena) }) }
+
+    private func FieldAliasing(readOnly: Bool, write: Bool, arena: Bool): String {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let c = f.context
+        let def = b.CreateStructDef("arenaFixture", "Storage")
+        let ty = c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        def.AddInstanceVar(MemberVarInfo("item", f.intTy, isReadOnly: readOnly))
+        let value = b.CreateParameter(ty, INVALID_LOCATION, f.fn)
+        f.fn.SetType(c.GetFuncTy(ArrayList<Type>([c.GetBoolTy(), ty]), c.GetUnitTy()))
+        let alloc = b.CreateAllocate(c.GetRefTy(ty), ty, f.entry)
+        f.entry.AppendExpression(alloc)
+        let address = alloc.GetResult().getOrThrow()
+        f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
+        let path = ArrayList<UInt64>([0u64])
+        if (write) {
+            f.entry.AppendExpression(b.CreateStoreElementRef(f.Constant(f.entry, 3), address, path, f.entry))
+        } else {
+            let field = b.CreateGetElementRef(c.GetRefTy(f.intTy), address, path, f.entry)
+            f.entry.AppendExpression(field)
+            f.Load(f.entry, field.GetResult().getOrThrow())
+        }
+        let after = b.CreateLoad(ty, address, f.entry)
+        f.entry.AppendExpression(after)
+        f.Exit(f.entry)
+        @Expect(f.Run("rle", arena), if (readOnly) { 1 } else { 0 })
+        @Expect(after.GetParentBlock().isNone(), readOnly)
+        return f.fn.ToString(0)
+    }
+
+    @TestCase public func mutableFieldAddressInvalidatesRoot(): Unit {
+        Compare({ arena => FieldAliasing(false, false, arena) })
+    }
+
+    @TestCase public func immutableFieldAddressKeepsRoot(): Unit {
+        Compare({ arena => FieldAliasing(true, false, arena) })
+    }
+
+    @TestCase public func storeElementInvalidatesRoot(): Unit {
+        Compare({ arena => FieldAliasing(false, true, arena) })
+    }
+
+    @TestCase public func nestedLambda(): Unit {
+        Compare({ arena =>
+            let f = ArenaOptFixture()
+            let b = f.builder
+            let ty = f.context.GetFuncTy(ArrayList<Type>(), f.context.GetUnitTy())
+            let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "inner")
+            f.entry.AppendExpression(lambda)
+            let body = b.CreateBlockGroup(f.fn)
+            lambda.InitBody(body)
+            let block = b.CreateBlock(body)
+            body.SetEntryBlock(block)
+            let ret = b.CreateAllocate(f.context.GetRefTy(f.context.GetUnitTy()), f.context.GetUnitTy(), block)
+            block.AppendExpression(ret)
+            lambda.SetReturnValue(ret.GetResult().getOrThrow())
+            let addr = f.Allocate(block)
+            let value = f.Constant(block, 32)
+            block.AppendExpression(b.CreateStore(value, addr, block))
+            let load = f.Load(block, addr)
+            f.Exit(block)
+            f.Exit(f.entry)
+            @Expect(f.Run("rle", arena), 1)
+            @Expect(load.GetParentBlock().isNone(), true)
+            f.fn.ToString(0)
+        })
+    }
+
+    @TestCase public func materializerPreservesSwitchAndMetadata(): Unit {
+        Compare({ arena =>
+            let f = ArenaOptFixture()
+            let b = f.builder
+            let address = f.Allocate(f.entry)
+            let value = f.Constant(f.entry, 2)
+            f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
+            let selector = f.Load(f.entry, address)
+            let same = b.CreateBlock(f.body)
+            let other = b.CreateBlock(f.body)
+            let jump = b.CreateMultiBranch(selector.GetResult().getOrThrow(), same, ArrayList<UInt64>([2u64, 3u64]),
+                ArrayList<Block>([other, same]), f.entry)
+            let loc = DebugLocation("/arena/switch.cj", 7u32, Position(3, 5), Position(3, 11),
+                scopeInfo: ArrayList<Int64>([4, 6]))
+            jump.SetDebugLocation(loc)
+            jump.Set<GeneratedFromForIn, Bool>(true)
+            f.entry.AppendExpression(jump)
+            f.Exit(same)
+            f.Exit(other)
+            @Expect(f.Run("rle", arena), 1)
+            @Expect(refEq(f.entry.GetTerminator().getOrThrow(), jump), true)
+            @Expect(refEq(jump.GetOperand(0), value), true)
+            @Expect(refEq(jump.GetSuccessor(0), same), true)
+            @Expect(refEq(jump.GetSuccessor(1), other), true)
+            @Expect(refEq(jump.GetSuccessor(2), same), true)
+            @Expect(same.GetPredecessors().size, 1)
+            @Expect(jump.Get<GeneratedFromForIn, Bool>(), true)
+            @Expect(jump.GetDebugLocation() == loc, true)
+            f.fn.ToString(0)
+        })
+    }
+
+    private func GetOrThrow(mode: String, arena: Bool): String {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
+        let address = f.Allocate(f.entry)
+        let arg = f.Constant(f.entry, 4)
+        let args = FuncCallContext(args: ArrayList<Value>([arg]))
+        let normal = b.CreateBlock(f.body)
+        let error = b.CreateBlock(f.body)
+        let first = if (mode == "successEdge") {
+            b.CreateTryApply(f.intTy, callee, args, normal, error, f.entry)
+        } else if (mode == "merge") {
+            f.entry.AppendExpression(b.CreateBranch(f.condition, normal, error, f.entry))
+            b.CreateApply(f.intTy, callee, args, normal)
+        } else {
+            b.CreateApply(f.intTy, callee, args, f.entry)
+        }
+        if (mode == "merge") {
+            normal.AppendExpression(first)
+            normal.AppendExpression(b.CreateGoTo(error, normal))
+        } else {
+            f.entry.AppendExpression(first)
+        }
+        if (mode == "storeCall") {
+            f.entry.AppendExpression(b.CreateStore(arg, address, f.entry))
+            f.entry.AppendExpression(b.CreateApply(f.intTy, f.Callee("opaque"), FuncCallContext(), f.entry))
+        }
+        if (mode != "successEdge" && mode != "merge") {
+            f.entry.AppendExpression(b.CreateGoTo(normal, f.entry))
+        }
+        let target = if (mode == "merge") { error } else { normal }
+        let test = if (mode == "tryRedundant") {
+            let exit = b.CreateBlock(f.body)
+            let expr = b.CreateTryApply(f.intTy, callee, args, exit, error, target)
+            target.AppendExpression(expr)
+            exit.AppendExpression(b.CreateStore(expr.GetResult().getOrThrow(), address, exit))
+            f.Exit(exit)
+            expr
+        } else {
+            let expr = b.CreateApply(f.intTy, callee, args, target)
+            target.AppendExpression(expr)
+            target.AppendExpression(b.CreateStore(expr.GetResult().getOrThrow(), address, target))
+            f.Exit(target)
+            expr
+        }
+        if (mode != "merge") {
+            if (mode == "successEdge") {
+                let onError = b.CreateApply(f.intTy, callee, args, error)
+                error.AppendExpression(onError)
+            }
+            f.Exit(error)
+        }
+        @Expect(f.Run("getOrThrow", arena), if (mode == "merge") { 0 } else { 1 })
+        @Expect(test.GetParentBlock().isSome(), mode == "merge")
+        if (mode == "tryRedundant") {
+            @Expect(normal.GetTerminator().getOrThrow().GetExprKindName(), "GoTo")
+            @Expect(error.GetPredecessors().size, 0)
+        }
+        if (mode == "successEdge") { @Expect(error.GetExpressionsRef().size, 2) }
+        return f.fn.ToString(0)
+    }
+
+    @TestCase public func getOrThrowRedundant(): Unit { Compare({ arena => GetOrThrow("ordinary", arena) }) }
+    @TestCase public func getOrThrowMerge(): Unit { Compare({ arena => GetOrThrow("merge", arena) }) }
+    @TestCase public func getOrThrowAfterUnrelatedStoreAndCall(): Unit {
+        Compare({ arena => GetOrThrow("storeCall", arena) })
+    }
+    @TestCase public func getOrThrowTrySuccessOnly(): Unit { Compare({ arena => GetOrThrow("successEdge", arena) }) }
+    @TestCase public func getOrThrowTryBecomesGoTo(): Unit { Compare({ arena => GetOrThrow("tryRedundant", arena) }) }
+
+    @TestCase public func deadAllocateRemoval(): Unit {
+        Compare({ arena =>
+            let f = ArenaOptFixture()
+            let addr = f.Allocate(f.entry)
+            let value = f.Constant(f.entry, 13)
+            let store = f.builder.CreateStore(value, addr, f.entry)
+            f.entry.AppendExpression(store)
+            f.Exit(f.entry)
+            f.Run("allocate", arena)
+            @Expect(store.GetParentBlock().isNone(), true)
+            @Expect(f.entry.GetExpressionsRef().size, 3)
+            f.fn.ToString(0)
+        })
+    }
+
+    @TestCase public func liveAllocatePreservation(): Unit {
+        Compare({ arena =>
+            let f = ArenaOptFixture()
+            let addr = f.Allocate(f.entry)
+            let escaped = f.Allocate(f.entry)
+            let value = f.Constant(f.entry, 13)
+            f.entry.AppendExpression(f.builder.CreateStore(value, addr, f.entry))
+            let read = f.Load(f.entry, addr)
+            let escape = f.builder.CreateIntrinsic(f.context.GetCPointerTy(f.intTy),
+                IntrisicCallContext(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<Value>([escaped])), f.entry)
+            f.entry.AppendExpression(escape)
+            f.Exit(f.entry)
+            f.Run("allocate", arena)
+            @Expect(read.GetParentBlock().isSome(), true)
+            @Expect(escaped.AsLocalVar().getOrThrow().GetExpr().getOrThrow().GetParentBlock().isSome(), true)
+            @Expect(escape.GetParentBlock().isSome(), true)
+            f.fn.ToString(0)
+        })
+    }
+
+    @TestCase public func tryAllocatePreservesLocationOnGoTo(): Unit {
+        Compare({ arena =>
+            let f = ArenaOptFixture()
+            let b = f.builder
+            let normal = b.CreateBlock(f.body)
+            let error = b.CreateBlock(f.body)
+            let alloc = b.CreateTryAllocate(f.context.GetRefTy(f.intTy), f.intTy, normal, error, f.entry)
+            let loc = DebugLocation("/arena/fixture.cj", 31u32, Position(9, 13), Position(9, 22),
+                scopeInfo: ArrayList<Int64>([11, 12]))
+            alloc.SetDebugLocation(loc)
+            f.entry.AppendExpression(alloc)
+            f.Exit(normal)
+            f.Exit(error)
+            f.Run("allocate", arena)
+            @Expect(f.entry.GetTerminator().getOrThrow().GetDebugLocation().ToString(), loc.ToString())
+            @Expect(error.GetPredecessors().size, 0)
+            f.fn.ToString(0)
+        })
+    }
+}

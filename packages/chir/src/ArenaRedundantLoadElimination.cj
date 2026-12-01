@@ -1,0 +1,451 @@
+package cjcj::chir
+
+import std.collection.ArrayList
+
+// A reachable row contains either a unique reaching expression or TOP.
+// Unreachable rows are the lattice bottom and take their first input verbatim.
+let ARENA_NO_FACT: ExprId = ARENA_INVALID_ID
+
+abstract class ArenaLocalFlow {
+    protected let arena: ChirFuncArena
+    protected let state: Array<ExprId>
+    private let incoming: Array<ExprId>
+    private let reachable: Array<Bool>
+    private let queued: Array<Bool>
+    private let queue: Array<BlockId>
+    private let dfsBlocks: Array<BlockId>
+    private let dfsNext: Array<UInt32>
+    private let groups: Array<GroupId>
+    private var groupCount: Int64 = 0
+
+    protected init(arena: ChirFuncArena, width: Int64) {
+        this.arena = arena
+        let blocks = Int64(arena.BlockCount())
+        state = Array<ExprId>(width, repeat: ARENA_NO_FACT)
+        incoming = Array<ExprId>(blocks * width, repeat: ARENA_NO_FACT)
+        reachable = Array<Bool>(blocks, repeat: false)
+        queued = Array<Bool>(blocks, repeat: false)
+        queue = Array<BlockId>(blocks, repeat: ARENA_INVALID_ID)
+        dfsBlocks = Array<BlockId>(blocks, repeat: ARENA_INVALID_ID)
+        dfsNext = Array<UInt32>(blocks, repeat: 0)
+        groups = Array<GroupId>(Int64(arena.GroupCount()), repeat: ARENA_INVALID_ID)
+    }
+
+    protected func Transfer(expr: ExprId, replay: Bool): Unit
+
+    protected open func PrepareLambda(owner: ExprId): Unit { let _ = owner }
+
+    protected open func EdgeFact(term: ExprId, target: BlockId): (Int64, ExprId) {
+        let _ = term
+        let _ = target
+        return (-1, ARENA_NO_FACT)
+    }
+
+    protected func RunFlow(): Unit {
+        let root = arena.RootGroup()
+        if (root == ARENA_INVALID_ID) { return }
+        let entry = arena.ReadGroup(root).entry
+        if (entry == ARENA_INVALID_ID) { return }
+        reachable[Int64(entry)] = true
+        groups[0] = root
+        groupCount = 1
+        var i = 0
+        while (i < groupCount) {
+            let group = arena.ReadGroup(groups[i])
+            if (group.ownerExpr != ARENA_INVALID_ID) {
+                incoming.copyTo(state, Int64(group.entry) * state.size, 0, state.size)
+                PrepareLambda(group.ownerExpr)
+                state.copyTo(incoming, 0, Int64(group.entry) * state.size, state.size)
+            }
+            Solve(group.entry)
+            i++
+        }
+        for (g in 0..groupCount) {
+            let group = arena.ReadGroup(groups[g])
+            for (j in 0..Int64(group.blockLen)) {
+                let block = ArenaBlockAt(arena, group, UInt32(j))
+                if (reachable[Int64(block)]) { Visit(block, true) }
+            }
+        }
+    }
+
+    private func Unreachable(block: BlockId): Bool {
+        ArenaHasAttr(arena.ValueAttributes(arena.ReadBlock(block).value), Attribute.UNREACHABLE)
+    }
+
+    private func Visit(block: BlockId, replay: Bool): Unit {
+        incoming.copyTo(state, Int64(block) * state.size, 0, state.size)
+        var expr = arena.ReadBlock(block).firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            if (ArenaKind(arena, expr) == ExprKind.LAMBDA) {
+                if (!replay) { SaveLambda(expr) }
+            } else {
+                Transfer(expr, replay)
+            }
+            expr = arena.ReadLink(expr).next
+        }
+    }
+
+    private func SaveLambda(expr: ExprId): Unit {
+        let children = arena.OwnedGroups(expr)
+        if (children.len == 0) { return }
+        let child = arena.IdAt(children, 0)
+        let entry = arena.ReadGroup(child).entry
+        if (entry == ARENA_INVALID_ID) { return }
+        if (!reachable[Int64(entry)]) {
+            groups[groupCount] = child
+            groupCount++
+            reachable[Int64(entry)] = true
+        }
+        state.copyTo(incoming, 0, Int64(entry) * state.size, state.size)
+    }
+
+    private func Solve(entry: BlockId): Unit {
+        if (Unreachable(entry)) { return }
+        var tail = SeedWorklist(entry)
+        var head = 0
+        while (head < tail) {
+            let block = queue[head % queue.size]
+            head++
+            queued[Int64(block)] = false
+            if (!reachable[Int64(block)]) { continue }
+            Visit(block, false)
+            let term = arena.ReadBlock(block).lastExpr
+            if (term == ARENA_INVALID_ID) { continue }
+            for (i in Int64(arena.FirstSuccessor(term))..Int64(arena.OperandCount(term))) {
+                let target = arena.ReadValue(arena.Operand(term, UInt32(i))).meta
+                if (Unreachable(target)) { continue }
+                let changed = Join(target, EdgeFact(term, target))
+                if (changed && !queued[Int64(target)]) {
+                    queue[tail % queue.size] = target
+                    tail++
+                    queued[Int64(target)] = true
+                }
+            }
+        }
+    }
+
+    private func Join(target: BlockId, edge: (Int64, ExprId)): Bool {
+        let index = Int64(target)
+        let offset = index * state.size
+        let first = !reachable[index]
+        reachable[index] = true
+        var changed = first
+        for (i in 0..state.size) {
+            let input = if (i == edge[0]) { edge[1] } else { state[i] }
+            let old = incoming[offset + i]
+            let joined = if (first || old == input) { input } else { ARENA_NO_FACT }
+            if (old != joined) {
+                incoming[offset + i] = joined
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // Match the legacy engine's discovery order for nested lambdas.
+    private func SeedWorklist(entry: BlockId): Int64 {
+        var depth: Int64 = 0
+        var count: Int64 = 0
+        PushBlock(entry, depth)
+        while (depth >= 0) {
+            let block = dfsBlocks[depth]
+            let term = arena.ReadBlock(block).lastExpr
+            let first = if (term == ARENA_INVALID_ID) { 0u32 } else { arena.FirstSuccessor(term) }
+            if (dfsNext[depth] == first) {
+                queue[count] = block
+                count++
+                depth--
+            } else {
+                dfsNext[depth]--
+                let target = arena.ReadValue(arena.Operand(term, dfsNext[depth])).meta
+                if (!queued[Int64(target)] && !Unreachable(target)) {
+                    depth++
+                    PushBlock(target, depth)
+                }
+            }
+        }
+        for (i in 0..count / 2) {
+            let last = count - 1 - i
+            let block = queue[i]
+            queue[i] = queue[last]
+            queue[last] = block
+        }
+        return count
+    }
+
+    private func PushBlock(block: BlockId, depth: Int64): Unit {
+        dfsBlocks[depth] = block
+        let term = arena.ReadBlock(block).lastExpr
+        dfsNext[depth] = if (term == ARENA_INVALID_ID) { 0u32 } else { arena.OperandCount(term) }
+        queued[Int64(block)] = true
+    }
+}
+
+public class ArenaRedundantLoadElimination {
+    public static func Run(arena: ChirFuncArena): Int64 { Run(ArenaLocalEdits(arena)) }
+
+    static func Run(editor: ArenaLocalEdits): Int64 {
+        let arena = editor.arena
+        let values = Int64(arena.ValueCount())
+        let slots = Array<Int64>(values, repeat: -1)
+        var count = 0
+        for (i in 0..Int64(arena.ExprCount())) {
+            let expr = ExprId(i)
+            let kind = ArenaKind(arena, expr)
+            if (arena.IsDeleted(expr) || (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE)) { continue }
+            let result = arena.ReadExpr(expr).result
+            if (result == ARENA_INVALID_ID) { continue }
+            let ty = UInt32(arena.WordAt(arena.Payload(expr), 0))
+            if (CanTrack(arena.Types(), ty)) {
+                slots[ArenaIndexOfValue(result)] = count
+                count++
+            }
+        }
+        if (count == 0) { return 0 }
+        return ArenaReachingLoads(editor, slots, count).Run()
+    }
+
+    private static func CanTrack(types: ChirTypeReader, ty: ChirTypeId): Bool {
+        let row = types.ReadType(ty)
+        let kind = row.kind
+        if (kind == UInt8(TypeKindIndex(TypeKind.TYPE_CLASS)) || kind == UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY)) ||
+            kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return false }
+        return kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT)) || !types.ReadDefinition(row.defId).isCStruct
+    }
+}
+
+private class ArenaReachingLoads <: ArenaLocalFlow {
+    private let editor: ArenaLocalEdits
+    private let slots: Array<Int64>
+    private let aliased: ArrayList<Int64> = ArrayList<Int64>()
+    private let removed = ArrayList<ExprId>()
+    private let captureSeen: Array<UInt32>
+    private var captureEpoch: UInt32 = 0
+
+    init(editor: ArenaLocalEdits, slots: Array<Int64>, width: Int64) {
+        super(editor.arena, width * 2)
+        this.editor = editor
+        this.slots = slots
+        captureSeen = Array<UInt32>(Int64(arena.ExprCount()), repeat: 0)
+        for (i in 0..slots.size) {
+            if (slots[i] >= 0 && Escapes(arena.ValueIdAt(UInt32(i)))) { aliased.add(slots[i]) }
+        }
+    }
+
+    func Run(): Int64 {
+        RunFlow()
+        for (expr in removed) { editor.Remove(expr) }
+        return removed.size
+    }
+
+    private func Escapes(value: ValId): Bool {
+        for (i in 0..Int64(arena.ReadValue(value).userLen)) {
+            let user = arena.User(value, UInt32(i))
+            let kind = ArenaKind(arena, user)
+            if (kind == ExprKind.LOAD || kind == ExprKind.DEBUGEXPR) { continue }
+            if ((kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF) && arena.Operand(user, 0) != value) {
+                continue
+            }
+            if (kind == ExprKind.GET_ELEMENT_REF && ReadOnlyUsers(arena.ReadExpr(user).result)) { continue }
+            return true
+        }
+        return false
+    }
+
+    private func ReadOnlyUsers(value: ValId): Bool {
+        if (value == ARENA_INVALID_ID) { return false }
+        for (i in 0..Int64(arena.ReadValue(value).userLen)) {
+            let kind = ArenaKind(arena, arena.User(value, UInt32(i)))
+            if (kind != ExprKind.LOAD && kind != ExprKind.DEBUGEXPR) { return false }
+        }
+        return true
+    }
+
+    private func Invalidate(index: Int64): Unit {
+        if (index >= 0) {
+            state[2 * index] = ARENA_NO_FACT
+            state[2 * index + 1] = ARENA_NO_FACT
+        }
+    }
+
+    private func InvalidateAliased(): Unit {
+        for (index in aliased) { Invalidate(index) }
+    }
+
+    private func Track(value: ValId): Int64 { slots[ArenaIndexOfValue(value)] }
+
+    private func Root(value: ValId): ValId {
+        var current = value
+        var def = arena.ReadValue(current).defExpr
+        while (def != ARENA_INVALID_ID) {
+            let kind = ArenaKind(arena, def)
+            if (kind != ExprKind.GET_ELEMENT_REF && kind != ExprKind.GET_ELEMENT_BY_NAME) { break }
+            current = arena.Operand(def, 0)
+            def = arena.ReadValue(current).defExpr
+        }
+        return current
+    }
+
+    private func Stripped(ty: ChirTypeId): ChirTypeId {
+        let types = arena.Types()
+        var current = ty
+        while (current != ARENA_INVALID_ID &&
+            types.ReadType(current).kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
+            current = types.TypeArgument(current, 0)
+        }
+        return current
+    }
+
+    private func KillStruct(value: ValId): Unit {
+        let loc = Root(value)
+        let slot = Track(loc)
+        if (slot < 0) { return }
+        let ty = Stripped(arena.ReadValue(loc).typeId)
+        if (ty != ARENA_INVALID_ID && arena.Types().ReadType(ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) {
+            Invalidate(slot)
+        }
+    }
+
+    // Inherited fields precede direct fields in CHIR's member-path indexing.
+    private func Member(def: DefId, index: UInt64): (UInt64, UInt32) {
+        let types = arena.Types()
+        let row = types.ReadDefinition(def)
+        var remaining = index
+        if (row.superClass != ARENA_INVALID_ID) {
+            let (left, member) = Member(types.ReadType(row.superClass).defId, index)
+            if (member != ARENA_INVALID_ID) { return (left, member) }
+            remaining = left
+        }
+        if (remaining < UInt64(row.members.len)) {
+            return (remaining, types.DeclarationIdAt(row.members, UInt32(remaining)))
+        }
+        return (remaining - UInt64(row.members.len), ARENA_INVALID_ID)
+    }
+
+    private func ImmutablePath(expr: ExprId): Bool {
+        let types = arena.Types()
+        var ty = arena.ReadValue(arena.Operand(expr, 0)).typeId
+        let path = arena.Payload(expr)
+        for (i in 0..Int64(path.len)) {
+            ty = Stripped(ty)
+            if (ty == ARENA_INVALID_ID) { return false }
+            let def = types.ReadType(ty).defId
+            if (def == ARENA_INVALID_ID) { return false }
+            let (_, id) = Member(def, arena.WordAt(path, UInt32(i)))
+            if (id == ARENA_INVALID_ID) { return false }
+            let member = types.ReadMember(id)
+            let attrs = (member.attrBits, member.attrHigh)
+            if (ArenaHasAttr(attrs, Attribute.READONLY) || ArenaHasAttr(attrs, Attribute.CONST)) { return true }
+            ty = member.typeId
+        }
+        return false
+    }
+
+    protected override func Transfer(expr: ExprId, replay: Bool): Unit {
+        match (ArenaKind(arena, expr)) {
+            case ExprKind.STORE =>
+                let slot = Track(arena.Operand(expr, 1))
+                if (slot < 0) {
+                    InvalidateAliased()
+                } else {
+                    state[slot * 2] = expr
+                    state[slot * 2 + 1] = ARENA_NO_FACT
+                }
+            case ExprKind.LOAD => Load(expr, replay)
+            case ExprKind.GET_ELEMENT_REF =>
+                if (!ImmutablePath(expr)) { KillStruct(arena.Operand(expr, 0)) }
+            case ExprKind.STORE_ELEMENT_REF =>
+                InvalidateAliased()
+                KillStruct(arena.Operand(expr, 1))
+            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                InvalidateAliased()
+                let value = arena.Operand(expr, 0)
+                if (ArenaValueTag(value) == ARENA_FUNCTION) {
+                    let fn = arena.Types().ReadFunction(arena.ReadValue(value).meta)
+                    if (fn.owner != ARENA_INVALID_ID && !ArenaHasAttr(arena.ValueAttributes(value), Attribute.STATIC)) {
+                        KillStruct(arena.Operand(expr, 1))
+                    }
+                }
+                let lambda = AppliedLambda(expr)
+                if (lambda != ARENA_INVALID_ID) { PrepareLambda(lambda) }
+            case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.SPAWN | ExprKind.TRY_INVOKE |
+                ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_SPAWN => InvalidateAliased()
+            case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
+                InvalidateAliased()
+                let intrinsic = UInt16(arena.WordAt(arena.Payload(expr), 1))
+                if (intrinsic == ArenaIntrinsicOrdinal(IntrinsicKind.INOUT_PARAM)) {
+                    Invalidate(Track(Root(arena.Operand(expr, 0))))
+                }
+            case _ => ()
+        }
+    }
+
+    private func Load(expr: ExprId, replay: Bool): Unit {
+        if (arena.OperandCount(expr) != 1) { return }
+        let slot = Track(arena.Operand(expr, 0)) * 2
+        if (slot < 0) { return }
+        if (state[slot + 1] == ARENA_NO_FACT) { state[slot + 1] = expr }
+        if (!replay) { return }
+        let store = state[slot]
+        let previous = state[slot + 1]
+        let result = arena.ReadExpr(expr).result
+        if (store != ARENA_NO_FACT) {
+            let value = arena.Operand(store, 0)
+            editor.UpdateStaticReceiver(result, value)
+            editor.Replace(result, value)
+            removed.add(expr)
+        } else if (previous != expr) {
+            editor.Replace(result, arena.ReadExpr(previous).result)
+            removed.add(expr)
+        }
+    }
+
+    private func AppliedLambda(expr: ExprId): ExprId {
+        let kind = ArenaKind(arena, expr)
+        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return ARENA_INVALID_ID }
+        let def = arena.ReadValue(arena.Operand(expr, 0)).defExpr
+        return if (def != ARENA_INVALID_ID && ArenaKind(arena, def) == ExprKind.LAMBDA) { def } else { ARENA_INVALID_ID }
+    }
+
+    protected override func PrepareLambda(owner: ExprId): Unit {
+        captureEpoch++
+        InvalidateCaptures(owner)
+    }
+
+    private func InvalidateCaptures(lambda: ExprId): Unit {
+        if (captureSeen[Int64(lambda)] == captureEpoch) { return }
+        captureSeen[Int64(lambda)] = captureEpoch
+        let children = arena.OwnedGroups(lambda)
+        if (children.len == 0) { return }
+        let body = arena.IdAt(children, 0)
+        ScanCaptures(body, body, arena.ReadExpr(lambda).result)
+    }
+
+    private func ScanCaptures(group: GroupId, captureBody: GroupId, lambdaResult: ValId): Unit {
+        let row = arena.ReadGroup(group)
+        for (i in 0..Int64(row.blockLen)) {
+            var expr = arena.ReadBlock(ArenaBlockAt(arena, row, UInt32(i))).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                let applied = AppliedLambda(expr)
+                if (applied != ARENA_INVALID_ID) { InvalidateCaptures(applied) }
+                if (captureBody != ARENA_INVALID_ID) {
+                    for (j in 0..Int64(arena.FirstSuccessor(expr))) {
+                        let operand = arena.Operand(expr, UInt32(j))
+                        let slot = Track(operand)
+                        if (slot >= 0 && operand != lambdaResult) {
+                            let def = arena.ReadValue(operand).defExpr
+                            if (arena.ReadBlock(arena.ReadLink(def).parent).group != captureBody) { Invalidate(slot) }
+                        }
+                    }
+                }
+                let children = arena.OwnedGroups(expr)
+                let nestedBody = if (ArenaKind(arena, expr) == ExprKind.LAMBDA) { ARENA_INVALID_ID } else { captureBody }
+                for (j in 0..Int64(children.len)) {
+                    ScanCaptures(arena.IdAt(children, UInt32(j)), nestedBody, lambdaResult)
+                }
+                expr = arena.ReadLink(expr).next
+            }
+        }
+    }
+}

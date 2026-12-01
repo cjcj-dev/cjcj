@@ -173,10 +173,12 @@ class ArenaLocationTable {
 }
 
 public class ChirFuncArena <: ChirArenaEditor {
+    var localEditJournal: Option<ArrayList<ArenaLocalEdit>> = None
     private let typeArena: ChirTypeArena
     private let functionId: FuncId
     private var root: GroupId = ARENA_INVALID_ID
     private var frozen = false
+    private var removedOperands: Option<ArenaBuffer<ExprId>> = None
     private let exprs = ArenaBuffer<ExprSlot>(ExprSlot())
     private let links = ArenaBuffer<ExprLink>(ExprLink())
     private let blocks = ArenaBuffer<BlockSlot>(BlockSlot())
@@ -939,6 +941,14 @@ public class ChirFuncArena <: ChirArenaEditor {
         }
     }
 
+    func SetApplyThisType(expr: ExprId, typeId: ChirTypeId): Unit {
+        Mutable()
+        let kind = ArenaExprKind(Active(expr).kind)
+        ArenaRequire(kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY, "expected an arena apply")
+        let payload = Payload(expr)
+        extraData[payload.start + 1] = UInt64(typeId)
+    }
+
     private func CheckReplacement(expr: ExprId, old: ValId, value: ValId): Unit {
         let replacement = ReadValue(value)
         if (ArenaValueTag(value) == ARENA_GROUP) { LiveGroup(replacement.meta) }
@@ -982,6 +992,28 @@ public class ChirFuncArena <: ChirArenaEditor {
         CheckedValueIndex(to)
         if (from == to) { return }
         var source = vals[index]
+        if (ArenaValueTag(from) == ARENA_LOCAL) {
+            // Local rewrites never touch successor slots. The source span stays
+            // stable while destination occurrences are appended.
+            if (source.userLen == 0) { return }
+            ArenaRequire(ArenaValueTag(to) != ARENA_BLOCK, "operand and successor domains differ")
+            if (ArenaValueTag(to) == ARENA_GROUP) { LiveGroup(vals[ArenaValueIndex(to)].meta) }
+            var last = ARENA_INVALID_ID
+            for (i in 0..Int64(source.userLen)) {
+                let expr = User(from, UInt32(i))
+                if (expr != last) {
+                    for (j in 0..Int64(FirstSuccessor(expr))) {
+                        if (Operand(expr, UInt32(j)) == from) { StoreOperand(expr, UInt32(j), to) }
+                    }
+                    last = expr
+                }
+                AppendUser(to, expr)
+            }
+            source.singleUser = ARENA_INVALID_ID
+            source.userLen = 0
+            vals[index] = source
+            return
+        }
         let users = Array<ExprId>(Int64(source.userLen), { i => User(from, UInt32(i)) })
         let seen = HashSet<ExprId>()
         let unique = ArrayList<ExprId>()
@@ -1047,12 +1079,24 @@ public class ChirFuncArena <: ChirArenaEditor {
             }
         }
         UpdateEdges(expr, links[expr].parent, false)
-        let seen = HashSet<ValId>()
-        for (i in 0..Int64(OperandCount(expr))) {
-            let operand = Operand(expr, UInt32(i))
-            if (!seen.contains(operand)) {
-                RemoveUsers(operand, expr, true)
-                seen.add(operand)
+        let count = OperandCount(expr)
+        if (count <= 2) {
+            // Inline operands need no scratch storage.
+            if (count > 0) { RemoveUsers(row.op0, expr, true) }
+            if (count == 2 && row.op1 != row.op0) { RemoveUsers(row.op1, expr, true) }
+        } else {
+            // Stamp each value once even for wide calls or repeated switch
+            // destinations. Each removed expression ID is used once.
+            let seen = removedOperands ?? ArenaBuffer<ExprId>(ARENA_INVALID_ID)
+            seen.Reserve(vals.size - seen.size)
+            removedOperands = Some(seen)
+            for (i in 0..Int64(count)) {
+                let operand = Operand(expr, UInt32(i))
+                let index = ArenaValueIndex(operand)
+                if (seen[index] != expr) {
+                    seen[index] = expr
+                    RemoveUsers(operand, expr, true)
+                }
             }
         }
         Detach(expr)

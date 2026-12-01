@@ -9,6 +9,13 @@ public class ChirArenaImporter {
         let body = ChirLegacyBodyImport(typeArena, fn)
         return body.Run(fn)
     }
+
+    static func ImportForMaterialization(fn: Function, types: ChirTypeArena):
+        (ChirFuncArena, Array<Value>, Array<Expression>) {
+        let importBody = ChirLegacyBodyImport(types, fn)
+        let arena = importBody.Run(fn)
+        return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
+    }
 }
 
 // These maps and the worklist are discarded after import. Arena identity is
@@ -41,6 +48,18 @@ private class ChirLegacyBodyImport {
         for ((param, helper) in defaultParameters) { arena.SetParameterDefaultValue(param, ImportValue(helper)) }
         for ((value, id) in legacyValues) { ImportUserOrder(value, id) }
         return arena
+    }
+
+    func LegacyValues(): Array<Value> {
+        return Array<Value>(legacyValues.size, { i =>
+            let (value, id) = legacyValues[i]
+            ArenaRequire(Int64(ArenaValueIndex(id)) == i, "legacy value reservation differs")
+            value
+        })
+    }
+
+    func LegacyExpressions(): Array<Expression> {
+        return Array<Expression>(pending.size, { i => pending[i][1] })
     }
 
     private func ReserveGroup(group: BlockGroup): GroupId {
