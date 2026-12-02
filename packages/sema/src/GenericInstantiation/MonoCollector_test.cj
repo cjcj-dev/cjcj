@@ -18,6 +18,25 @@ class MonoCatalogTest {
         let concrete = tm.GetInstantiatedTy(array, subst)
         @Assert(refEq(concrete, tm.GetArrayTy(integer, 5u64)))
 
+        let (fn, param) = arrayFunction(array)
+        let mangler = BaseMangler()
+        let actual = mangler.MangleDeclWithSubst(fn, subst)
+        param.SetTy(concrete)
+        @Expect(actual, mangler.Mangle(fn))
+    }
+
+    @TestCase
+    func cyclicRawArrayElementSubstitutions(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let u = tm.GetGenericsTy(GenericParamDecl())
+        let (fn, _) = arrayFunction(tm.GetArrayTy(t, 1u64))
+        let mangler = BaseMangler()
+        @ExpectThrows[IllegalArgumentException](mangler.MangleDeclWithSubst(fn, TypeSubst([(t, t)])))
+        @ExpectThrows[IllegalArgumentException](mangler.MangleDeclWithSubst(fn, TypeSubst([(t, u), (u, t)])))
+    }
+
+    private func arrayFunction(array: Ty): (FuncDecl, FuncParam) {
         let param = FuncParam()
         let params = FuncParamList()
         params.params.add(param)
@@ -27,11 +46,8 @@ class MonoCatalogTest {
         fn.identifier = SrcIdentifier("accept")
         fn.fullPackageName = "arrays"
         fn.funcBody = body
-        let mangler = BaseMangler()
         param.SetTy(array)
-        let actual = mangler.MangleDeclWithSubst(fn, subst)
-        param.SetTy(concrete)
-        @Expect(actual, mangler.Mangle(fn))
+        return (fn, param)
     }
 
     @TestCase

@@ -122,6 +122,20 @@ class MonoCollectorTest {
     }
 
     @TestCase
+    func indirectLocalGenericOrdinalParity(): Unit {
+        let catalog = checkParity("""
+            func outer<T>(x: T): T {
+                func inner<U>(a: T, b: U): T { a }
+                func via<V>(a: T, b: V): T { inner<Int64>(a, 0) }
+                let y = via<Bool>(x, true)
+                inner<Bool>(y, true)
+            }
+            main(): Int64 { outer<Int64>(7) }
+            """)
+        @Expect(catalog.funcItems.size, 4)
+    }
+
+    @TestCase
     func sameNamedFileExtendParity(): Unit {
         let result = CompileSource("""
             class Holder<T> {}
@@ -246,6 +260,26 @@ class MonoCollectorTest {
             if (item.genericDecl is ExtendDecl) { extensions++ }
         }
         @Expect(extensions, 1)
+    }
+
+    @TestCase
+    func localDefaultHelperCapturesOuterType(): Unit {
+        let catalog = checkParity("""
+            func outer<T>(x: T): T {
+                func inner<U>(a: T, b: U, fallback!: ?T = None): T { a }
+                inner<Bool>(x, true)
+            }
+            main(): Int64 { outer<Int64>(7) }
+            """)
+        var helpers = 0
+        for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "fallback.2") {
+            let signature = (item.instTy as FuncTy).getOrThrow()
+            @Expect(signature.paramTys[0].kind == TypeKind.TYPE_INT64)
+            @Expect(signature.paramTys[1].kind == TypeKind.TYPE_BOOLEAN)
+            @Expect(signature.retTy.typeArgs[0].kind == TypeKind.TYPE_INT64)
+            helpers++
+        }
+        @Expect(helpers, 1)
     }
 
     @TestCase

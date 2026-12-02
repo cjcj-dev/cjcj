@@ -655,7 +655,11 @@ public open class BaseMangler {
         var dims = (ty as ArrayTy).getOrThrow().dims
         var elem = ty.typeArgs[0]
         if (let Some(subst) <- activeSubst) {
+            let seen = HashSet<Int64>()
             while (true) {
+                if (!seen.add(elem.objectId)) {
+                    throw IllegalArgumentException("Cyclic RawArray element substitution")
+                }
                 if ((let Some(param) <- (elem as GenericsTy)) && (let Some(value) <- subst.Get(param))) {
                     elem = value
                 } else if ((let Some(inner) <- (elem as ArrayTy)) && !inner.typeArgs.isEmpty()) {

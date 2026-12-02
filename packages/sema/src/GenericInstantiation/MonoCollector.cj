@@ -21,7 +21,7 @@ private class MonoCollector {
     private let tm: TypeManager
     private let mangler: BaseMangler
     private let catalog = MonoCatalog()
-    private let work = ArrayList<(Node, TypeSubst, Option<MonoItem>, Int64)>()
+    private let activeDecls = ArrayList<Decl>()
     private let importedRoots = HashSet<Int64>()
     private let layouts = HashSet<Int64>()
     private let extendContext: ManglerContext
@@ -29,7 +29,6 @@ private class MonoCollector {
     private let extendIndices = HashMap<MonoKey, Int64>()
     private let localFuncOrdinals = HashMap<MonoKey, Int64>()
     private let localFuncCounts = HashMap<MonoKey, HashMap<String, Int64>>()
-    private var current = 0
 
     init(pkg: Package, tm: TypeManager, mangler: BaseMangler, policy: InstantiationPolicy) {
         this.policy = policy
@@ -58,17 +57,12 @@ private class MonoCollector {
         let empty = TypeSubst()
         for (file in pkg.files) {
             // Walker also visits exported internal declarations in source order.
-            work.add((file, empty, None, -1))
-        }
-        while (current < work.size) {
-            let (root, subst, item, _) = work[current]
-            Walk(root, subst, item)
-            current++
+            Walk(file, empty, None)
         }
         return catalog
     }
 
-    private func Enqueue(decl: Decl, subst: TypeSubst, owner: Option<MonoItem>): Option<MonoItem> {
+    private func Register(decl: Decl, subst: TypeSubst, owner: Option<MonoItem>): Option<MonoItem> {
         if (subst.IsEmpty() || (!decl.IsNominalDecl() && !(decl is FuncDecl))) { return None }
         if (let Some(existing) <- catalog.Find(decl, subst)) { return existing }
         let ty = GetDeclTy(decl) ?? return None
@@ -89,25 +83,26 @@ private class MonoCollector {
             localFuncOrdinal: { fn => LocalFuncOrdinal(fn, subst) })
         let item = MonoItem(decl, subst, name, concrete, owner)
         catalog.Add(item)
-        work.add((decl, subst, Some(item), current))
+        // Register before descending so recursive calls reuse this item and local
+        // function ordinals follow the legacy manager's discovery order.
+        activeDecls.add(decl)
+        Walk(decl, subst, Some(item))
+        activeDecls.remove(at: activeDecls.size - 1)
         return item
     }
 
     private func CheckRecursionLimit(decl: Decl): Unit {
         // Dedup terminates ordinary recursion. Count repeats along this path so
         // independent specializations and long acyclic call chains stay valid.
-        if (current < 128) { return }
-        var parent = current
+        if (activeDecls.size < 128) { return }
         var count = 0
-        while (parent >= 0) {
-            let (ancestor, _, _, previous) = work[parent]
+        for (ancestor in activeDecls) {
             if (ancestor == decl) {
                 count++
                 if (count >= 128) {
                     throw IllegalStateException("monomorphization recursion limit at " + decl.identifier.Val())
                 }
             }
-            parent = previous
         }
     }
 
@@ -127,13 +122,18 @@ private class MonoCollector {
             }
         }
         if (let Some(active) <- lexicalSubst) {
-            var outer = decl.outerDecl
+            // A default helper can be lifted out of its lexical scope. Its
+            // owning function still identifies the enclosing type parameters.
+            var outer = if ((let Some(fn) <- (decl as FuncDecl)) && fn.TestAttr(Attribute.HAS_INITIAL) &&
+                (let Some(source) <- fn.ownerFunc)) {
+                source.outerDecl
+            } else { decl.outerDecl }
             while ((let Some(scope) <- outer) && !scope.IsNominalDecl()) {
                 CopyScopeBindings(scope, active, mapping)
                 outer = scope.outerDecl
             }
         }
-        return Enqueue(decl, mapping, owner)
+        return Register(decl, mapping, owner)
     }
 
     private func CopyScopeBindings(scope: Decl, active: TypeSubst, into: TypeSubst): Unit {
@@ -175,10 +175,10 @@ private class MonoCollector {
         } else { item.flatMap({ current => current.ownerMono }) }
         // Desugared expressions replace their original children for reachability.
         // Use the same local visit set for these explicit edges and Walker children.
-        let loweredRoots = ArrayList<Node>()
+        let walkerBox = Box<Option<Walker>>(None)
         let walker = Walker(root, localVisits: true, visitPre: { node: Node =>
             if ((let Some(expr) <- (node as Expr)) && (let Some(lowered) <- expr.desugarExpr)) {
-                loweredRoots.add(lowered)
+                walkerBox.value.getOrThrow().WalkNode(lowered)
                 return VisitAction.SKIP_CHILDREN
             }
             if (node != root && node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
@@ -198,7 +198,7 @@ private class MonoCollector {
                     return VisitAction.SKIP_CHILDREN
                 }
                 if (decl is FuncDecl) {
-                    Enqueue(decl, parent.subst, owner)
+                    Register(decl, parent.subst, owner)
                     return VisitAction.SKIP_CHILDREN
                 }
             }
@@ -220,12 +220,8 @@ private class MonoCollector {
             }
             VisitAction.WALK_CHILDREN
         })
+        walkerBox.value = walker
         let _ = walker.Walk()
-        var i = 0
-        while (i < loweredRoots.size) {
-            let _ = walker.WalkNode(loweredRoots[i])
-            i++
-        }
     }
 
     private func CollectDefaultHelper(fn: FuncDecl, helper: FuncDecl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
@@ -235,8 +231,8 @@ private class MonoCollector {
                 args.add(tm.GetInstantiatedTy(param.GetTy().getOrThrow(), subst))
             }
         }
-        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner) }
-        else { Enqueue(helper, subst, owner) }
+        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner, lexicalSubst: subst) }
+        else { Register(helper, subst, owner) }
     }
 
     private func CollectType(ty: Ty): Unit {
@@ -299,7 +295,7 @@ private class MonoCollector {
         }
         if (target.GetGeneric().isNone() && owner.isNone()) {
             if (target.TestAttr(Attribute.SRC_IMPORTED) && importedRoots.add(target.objectId)) {
-                work.add((target, TypeSubst(), None, current))
+                Walk(target, TypeSubst(), None)
             }
             return
         }
