@@ -110,7 +110,7 @@ public class InvertedIndex {
 
     private func MaterializePosting(values: SymbolIdSet): SymbolSet {
         let out = SymbolSet(values.size)
-        for (i in 0..values.size) { out.add(Ptr<Symbol>(SymbolAt(values.IdAt(i)))) }
+        for (offset in 1..=values.size) { out.add(Ptr<Symbol>(SymbolAt(values.IdAt(values.size - offset)))) }
         return out
     }
 

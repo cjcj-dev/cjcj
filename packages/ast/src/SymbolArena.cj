@@ -59,8 +59,8 @@ internal class SymbolSortKeyPublication {
 }
 
 // The high half is the immutable Ptr key and the low half is the identity
-// within one InvertedIndex. Comparing packed keys orders equal-key symbols
-// by local ID and makes membership independent of the mutable HashID.
+// within one InvertedIndex. Inverting the local ID puts later registrations
+// first for equal Ptr keys while keeping each symbol distinct.
 internal class SymbolIdSet {
     private let items: ArrayList<UInt64>
 
@@ -69,12 +69,12 @@ internal class SymbolIdSet {
     }
 
     static func Key(symbol: Symbol, id: UInt32): UInt64 {
-        return (UInt64(symbol.GetPtrSortKey()) << 32) | UInt64(id)
+        return (UInt64(symbol.GetPtrSortKey()) << 32) | UInt64(0xFFFFFFFFu32 - id)
     }
 
     prop size: Int64 { get() { items.size } }
     func IsEmpty(): Bool { items.isEmpty() }
-    func IdAt(i: Int64): UInt32 { UInt32(items[i] & 0xffffffffu64) }
+    func IdAt(i: Int64): UInt32 { 0xFFFFFFFFu32 - UInt32(items[i] & 0xFFFFFFFFu64) }
 
     private func LowerBound(key: UInt64): Int64 {
         var low: Int64 = 0

@@ -88,6 +88,30 @@ class InvertedIndexOrderTest {
     }
 
     @TestCase
+    func equalFieldIdNameSearchMatchesBaselineLifoOrder(): Unit {
+        let ctx = ASTContext(Package())
+        let a = Symbol("x")
+        let b = Symbol("x")
+        a.scopeName = "a"
+        b.scopeName = a.scopeName
+        @Assert(a.objectId, 0)
+        @Assert(b.objectId, 0)
+        ctx.invertedIndex.Index(a, withTrie: false)
+        ctx.invertedIndex.Index(b, withTrie: false)
+
+        let res = ctx.searcher.Search(ctx, NameQuery("x"))
+        @Assert(res.size, 2)
+        @Expect(refEq(res[0], b) && refEq(res[1], a))
+
+        let names = ctx.invertedIndex.nameIndexes["x"]
+        @Assert(names.size, 2)
+        @Expect(refEq(names.get(0).value, b) && refEq(names.get(1).value, a))
+        let levels = ctx.invertedIndex.scopeLevelIndexes[a.scopeLevel]
+        @Assert(levels.size, 2)
+        @Expect(refEq(levels.get(0).value, b) && refEq(levels.get(1).value, a))
+    }
+
+    @TestCase
     func sparseScopeLevelsAndClonedRegistryStayIndependent(): Unit {
         let ctx = ASTContext(Package())
         let shallow = Symbol("shallow")

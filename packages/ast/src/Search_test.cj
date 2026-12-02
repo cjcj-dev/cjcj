@@ -154,6 +154,22 @@ class SearchTest {
     }
 
     @TestCase
+    func overlayDeleteHidesScopeGateInOverlayOnly(): Unit {
+        let parent = ASTContext(Package())
+        let node = VarDecl()
+        node.scopeName = "a_gate"
+        let gate = Symbol("gate", node: Some(node))
+        node.symbol = Some(gate)
+        parent.invertedIndex.Index(gate, withTrie: false)
+        let overlay = parent.ForkForBodyOverlay()
+        @Assert(refEq(GetScopeGate(overlay, node.scopeName).getOrThrow(), gate))
+
+        overlay.DeleteCurrentInvertedIndexes(node)
+        @Expect(GetScopeGate(overlay, node.scopeName).isNone())
+        @Expect(refEq(GetScopeGate(parent, node.scopeName).getOrThrow(), gate))
+    }
+
+    @TestCase
     func positionQueriesCombineWithPrimitiveNamePostings(): Unit {
         let ctx = ASTContext(Package())
         let first = VarDecl()
@@ -172,6 +188,28 @@ class SearchTest {
         let matches = ctx.searcher.Search(ctx, query)
         @Assert(matches.size, 1)
         @Expect(refEq(matches[0], a))
+    }
+
+    @TestCase
+    func equalFieldIdPositionEqFallbackMatchesBaselineMembers(): Unit {
+        let ctx = ASTContext(Package())
+        let first = VarDecl()
+        first.begin = Position(1, 2, 1)
+        first.end = Position(1, 2, 2)
+        first.scopeLevel = 0
+        let second = VarDecl()
+        second.begin = Position(1, 2, 2)
+        second.end = Position(1, 2, 2)
+        second.scopeLevel = 1
+        let a = Symbol("v", node: Some(first))
+        let b = Symbol("v", node: Some(second))
+        b.hashID.fieldID = a.hashID.fieldID
+        ctx.invertedIndex.Index(a, withTrie: true)
+        ctx.invertedIndex.Index(b, withTrie: true)
+
+        let res = ctx.searcher.Search(ctx, PositionQuery(Position(1, 2, 3), comparator: PositionCompare.EQ))
+        @Assert(res.size, 2)
+        @Expect(refEq(res[0], b) && refEq(res[1], a))
     }
 
     @TestCase
