@@ -27,6 +27,7 @@ public class ChirArenaPackage {
     // The lock protects directory changes. Pass workers own their body contents.
     private let bodyMutex = Mutex()
     private let bodies = ArrayList<Option<ChirFuncArena>>()
+    private var bodyEpochSnapshot: Array<UInt64> = []
     private let functionIds = HashMap<Int64, FuncId>()
     let access: UInt8
     private let phase: UInt8
@@ -258,14 +259,21 @@ public class ChirArenaPackage {
         }
     }
 
-    // Call after a batch of edits to published bodies, before querying uses again.
+    // Passes can request a rebuild directly after a batch of edits.
     public func MarkGlobalUsesDirty(): Unit { globalUsesDirty.store(true) }
 
     public func EnsureGlobalUses(): Unit {
-        if (!globalUsesDirty.load()) { return }
         synchronized(bodyMutex) {
-            if (globalUsesDirty.load()) { RebuildGlobalUsesLocked() }
+            if (globalUsesDirty.load() || BodyEpochsChanged()) { RebuildGlobalUsesLocked() }
         }
+    }
+
+    private func BodyEpochsChanged(): Bool {
+        if (bodyEpochSnapshot.size != bodies.size) { return true }
+        for (i in 0..bodies.size) {
+            if ((let Some(body) <- bodies[i]) && body.MutationEpoch() != bodyEpochSnapshot[i]) { return true }
+        }
+        return false
     }
 
     // Run after body editors have joined. Each reference occurrence gets an entry.
@@ -278,8 +286,10 @@ public class ChirArenaPackage {
         functionUseIndex.clear()
         globalUseIndex.clear()
         let functionCount = UInt64(typeArena.FunctionCount())
+        bodyEpochSnapshot = Array<UInt64>(bodies.size, repeat: 0)
         for (i in 0..bodies.size) {
             if (let Some(body) <- bodies[i]) {
+                bodyEpochSnapshot[i] = body.MutationEpoch()
                 let owner = UInt32(i)
                 for (expr in 0..body.ExprCount()) {
                     if (body.IsDeleted(expr)) { continue }

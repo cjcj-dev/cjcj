@@ -43,6 +43,7 @@ class ArenaPerf6C1Test {
                 var shared = true
                 for (task in tasks) { if (!task.get()) { shared = false } }
                 @Expect(shared)
+                @ExpectThrows[IllegalArgumentException](types.WithReadOnlyTypes({ => () }))
                 var denied = false
                 try { types.strings.Intern("blocked") } catch (_: IllegalArgumentException) { denied = true }
                 @Expect(denied)
@@ -83,6 +84,33 @@ class ArenaPerf6C1Test {
         @Expect(!refEq(loads, f.pkg.globalUses[g]))
         f.pkg.DetachBody(caller.id)
         @Expect(!f.pkg.globalUses.contains(g))
+    }
+
+    @TestCase
+    func directInsertBeforeKeepsLeafAndDCERefreshesCachedUses(): Unit {
+        let f = OptPackageFixture()
+        let entry = f.Fn("entry", kind: FuncKind.MAIN_ENTRY)
+        let leaf = f.Fn("leaf", attrs: 1u64 << AttributeIndex(Attribute.PRIVATE))
+        leaf.Exit(leaf.entry)
+        let exit = entry.Exit(entry.entry)
+        let unreachable = entry.Block()
+        let deadCallee = f.Decl("deadCallee", [], f.unit)
+        entry.Apply(unreachable, deadCallee)
+        entry.Exit(unreachable)
+        let target = entry.Ref(leaf.id)
+        f.pkg.EnsureGlobalUses()
+        @Assert(!f.pkg.funcUses.contains(leaf.id))
+        @Assert(f.pkg.funcUses.contains(deadCallee))
+
+        let call = entry.body.InsertBefore(exit, ExprKind.APPLY, [target],
+            payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+        ArenaSmallOpts(f.pkg).RunUselessFuncElimination()
+        @Assert(f.pkg.HasBody(leaf.id))
+        @Assert(f.pkg.funcUses[leaf.id][0][1], call)
+        @Assert(ArenaCFGSimplify.RunDCE(entry.body) > 0)
+        f.pkg.EnsureGlobalUses()
+        @Expect(!f.pkg.funcUses.contains(deadCallee))
+        @Expect(f.pkg.funcUses[leaf.id][0][1], call)
     }
 
     @TestCase
@@ -174,6 +202,25 @@ class ArenaPerf6C1Test {
         } catch (e: IllegalArgumentException) { e.message }
         @Expect(result, if (ChirArenaVerifier.ShouldVerifyByDefault()) { "unreachable arena group" } else { "" })
         @Expect(f.types.strings.Read(f.types.strings.Intern("after")), "after")
+    }
+
+    @TestCase
+    func unitToVoidFinalizesEveryModifiedBodyAfterVerifyFailure(): Unit {
+        let f = OptPackageFixture()
+        for (i in 0..3) {
+            let fn = f.Fn("init" + i.toString(), kind: FuncKind.GLOBALVAR_INIT)
+            fn.Exit(fn.entry)
+            // Two malformed bodies guarantee a failure before the last finalization in any set order.
+            if (i < 2) { fn.body.CreateGroup() }
+            let key = (UInt64(fn.id) << 32) | UInt64(fn.entry)
+            f.pkg.wireMetadata.predecessorOrder[key] = []
+        }
+        let result = try {
+            ArenaSmallOpts(f.pkg).RunUnit2Void()
+            ""
+        } catch (e: IllegalArgumentException) { e.message }
+        @Expect(result, if (ChirArenaVerifier.ShouldVerifyByDefault()) { "unreachable arena group" } else { "" })
+        @Expect(f.pkg.wireMetadata.predecessorOrder.size, 0)
     }
 
     @TestCase

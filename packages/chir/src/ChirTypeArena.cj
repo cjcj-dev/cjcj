@@ -25,15 +25,23 @@ public struct StrSlot {
     public var hash: Int64 = 0
 }
 
+// The owning type arena changes the phase at quiescent traversal boundaries.
+class ChirTypeReadPhase {
+    var readOnly = false
+}
+
 public class ChirStringTable {
     private let strings = ArrayList<String>()
     private let ids = HashMap<String, StrId>()
     private let mutex = Mutex()
-    private var readOnly = false
+    private let phase: ChirTypeReadPhase
+
+    public init() { phase = ChirTypeReadPhase() }
+    init(phase: ChirTypeReadPhase) { this.phase = phase }
 
     public func Intern(value: String): StrId {
         synchronized(mutex) {
-            ArenaRequire(!readOnly, "cannot intern a string during read-only traversal")
+            ArenaRequire(!phase.readOnly, "cannot intern a string during read-only traversal")
             if (let Some(id) <- ids.get(value)) { return id }
             ArenaRequire(strings.size < Int64(ARENA_INVALID_ID), "arena string table exhausted")
             let id = UInt32(strings.size)
@@ -43,16 +51,13 @@ public class ChirStringTable {
         }
     }
 
-    // Called by the phase owner before spawning readers and after joining them.
-    func SetReadOnly(value: Bool): Unit { synchronized(mutex) { readOnly = value } }
-
     // The package importer calls this only while the string table is read-only.
     func PreparedId(value: String): StrId {
         ids.get(value) ?? throw IllegalArgumentException("unprepared arena string: " + value)
     }
 
     public func Read(id: StrId): String {
-        if (readOnly) { return strings[ArenaIndex(id, UInt32(strings.size))] }
+        if (phase.readOnly) { return strings[ArenaIndex(id, UInt32(strings.size))] }
         synchronized(mutex) { strings[ArenaIndex(id, UInt32(strings.size))] }
     }
 }
@@ -186,9 +191,10 @@ private struct ArenaFunctionSymbol <: Hashable & Equatable<ArenaFunctionSymbol> 
 
 // Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
 public class ChirTypeArena <: ChirTypeReader {
-    private var readOnly = false
+    private let phase = ChirTypeReadPhase()
+    private prop readOnly: Bool { get() { phase.readOnly } }
     private let mutex = Mutex()
-    public let strings = ChirStringTable()
+    public let strings: ChirStringTable
     private let types = ArenaBuffer<TypeSlot>(TypeSlot())
     private let arguments = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
     private let auxiliaries = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
@@ -225,6 +231,7 @@ public class ChirTypeArena <: ChirTypeReader {
     public let invalidType: ChirTypeId = 0
 
     public init() {
+        strings = ChirStringTable(phase)
         functionLocations = ArenaLocationTable(strings)
         var invalid = TypeSlot()
         invalid.kind = UInt8(TypeKindIndex(TypeKind.TYPE_INVALID))
@@ -236,15 +243,13 @@ public class ChirTypeArena <: ChirTypeReader {
     public func WithReadOnlyTypes<T>(body: () -> T): T {
         synchronized(mutex) {
             RequireWritable()
-            strings.SetReadOnly(true)
-            readOnly = true
+            phase.readOnly = true
         }
         try {
             return body()
         } finally {
             synchronized(mutex) {
-                readOnly = false
-                strings.SetReadOnly(false)
+                phase.readOnly = false
             }
         }
     }

@@ -534,7 +534,12 @@ public class ArenaSmallOpts {
             }
             changed++
         }
-        for (id in modified) { OptFinish(pkg.GetBody(id).getOrThrow()) }
+        var failure: Option<Exception> = None
+        for (id in modified) {
+            try { OptFinish(pkg.GetBody(id).getOrThrow()) }
+            catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
+        }
+        if (let Some(e) <- failure) { throw e }
         return changed
     }
 

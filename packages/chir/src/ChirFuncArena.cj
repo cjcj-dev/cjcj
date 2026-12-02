@@ -200,6 +200,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     private var root: GroupId = ARENA_INVALID_ID
     private var frozen = false
     private var verified = false
+    private var mutationEpoch: UInt64 = 0
     private var removedOperands: Option<ArenaBuffer<ExprId>> = None
     private let exprs = ArenaBuffer<ExprSlot>(ExprSlot())
     private let links = ArenaBuffer<ExprLink>(ExprLink())
@@ -233,6 +234,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     public func Types(): ChirTypeReader { typeArena }
     public func FunctionId(): FuncId { functionId }
+    public func MutationEpoch(): UInt64 { mutationEpoch }
     public func RootGroup(): GroupId { root }
     public func ExprCount(): UInt32 { exprs.size }
     public func ValueCount(): UInt32 { vals.size }
@@ -463,6 +465,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     private func Mutable(): Unit {
         if (frozen) { throw IllegalStateException("arena is frozen") }
+        mutationEpoch++
         verified = false
     }
 
