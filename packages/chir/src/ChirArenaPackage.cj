@@ -21,6 +21,8 @@ public class ChirArenaPackage {
     private let bodyMutex = Mutex()
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private let functionIds = HashMap<Int64, FuncId>()
+    // Keep the defining shell after its legacy body has been released.
+    private let definedDeclarations = HashMap<FuncId, Function>()
     private let access: UInt8
     private let phase: UInt8
     private let path: String
@@ -138,9 +140,11 @@ public class ChirArenaPackage {
             try { worker.get() } catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
         }
         if (let Some(e) <- failure) { throw e }
-        for (body in imported) {
-            let fn = body.getOrThrow()
-            arena.AddFunctionBody(fn.FunctionId(), fn)
+        for (i in 0..imported.size) {
+            let body = imported[i].getOrThrow()
+            let id = body.FunctionId()
+            arena.AddFunctionBody(id, body)
+            arena.RecordDefinedDeclaration(id, work[i])
         }
         // Release the input only after every body has been imported and published.
         if (detachLegacy) {
@@ -191,11 +195,28 @@ public class ChirArenaPackage {
                 throw IllegalStateException("clear the registered function ID before rebinding it")
             }
             functionIds[fn.nodeId] = id
+            if (fn.IsFuncWithBody()) { definedDeclarations[id] = fn }
+        }
+    }
+
+    func RecordDefinedDeclaration(id: FuncId, fn: Function): Unit {
+        synchronized(bodyMutex) { definedDeclarations[id] = fn }
+    }
+
+    func IsDefinedDeclaration(id: FuncId, fn: Function): Bool {
+        synchronized(bodyMutex) {
+            let defined = definedDeclarations.get(id) ?? return false
+            return refEq(defined, fn)
         }
     }
 
     public func ClearFunctionId(fn: Function): Unit {
-        synchronized(bodyMutex) { functionIds.remove(fn.nodeId) }
+        synchronized(bodyMutex) {
+            if ((let Some(id) <- functionIds.remove(fn.nodeId)) &&
+                (let Some(defined) <- definedDeclarations.get(id)) && refEq(defined, fn)) {
+                definedDeclarations.remove(id)
+            }
+        }
     }
 
     public func FindFunctionId(fn: Function): Option<FuncId> {

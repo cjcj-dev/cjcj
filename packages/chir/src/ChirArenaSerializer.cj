@@ -100,7 +100,7 @@ public class ChirArenaSerializer {
         let arena = BuildArenaPhase5BPackage(pkg)
         let types = arena.typeArena
         let metadata = arena.wireMetadata
-        for ((fn, id) in ArenaCanonicalDeclarations(ArenaDeclarationFunctions(arena, pkg))) {
+        for ((fn, id) in ArenaCanonicalDeclarations(arena, ArenaDeclarationFunctions(arena, pkg))) {
             AddDeclarationBody(arena, fn, id)
             var extra = metadata.funcs[id]
             if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {

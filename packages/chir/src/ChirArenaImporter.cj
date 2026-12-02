@@ -190,6 +190,9 @@ private class ChirLegacyBodyImport {
         for ((block, expr) in pending) { ImportExpression(block, expr) }
         for ((param, helper) in defaultParameters) { arena.SetParameterDefaultValue(param, ImportValue(helper)) }
         for ((value, id) in legacyValues) { ImportUserOrder(value, id) }
+        if (!prepared && (let Some(owner) <- pkg) && fn.IsFuncWithBody()) {
+            owner.RecordDefinedDeclaration(arena.FunctionId(), fn)
+        }
         return arena
     }
 

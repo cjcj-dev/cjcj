@@ -71,7 +71,7 @@ public func BuildArenaPhase5BPackage(declarations: Package, jobs!: Int64 = 1, de
 
 public func CaptureArenaDeclarationMetadata(pkg: ChirArenaPackage, declarations: Package): Unit {
     let functions = ArenaDeclarationFunctions(pkg, declarations)
-    let canonical = ArenaCanonicalDeclarations(functions)
+    let canonical = ArenaCanonicalDeclarations(pkg, functions)
     ArenaCaptureAnnotations(pkg, declarations, canonical)
     ArenaCaptureFunctionMetadata(pkg, functions, canonical)
 }
@@ -126,15 +126,17 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
     return functions.toArray()
 }
 
-func ArenaCanonicalDeclarations(functions: Array<(Function, FuncId)>): Array<(Function, FuncId)> {
+func ArenaCanonicalDeclarations(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Array<(Function, FuncId)> {
     let canonical = ArrayList<(Function, FuncId)>(functions.size)
     let indices = HashMap<FuncId, Int64>()
     for ((fn, id) in functions) {
         if (let Some(index) <- indices.get(id)) {
             let previous = canonical[index][0]
+            let previousDefined = pkg.IsDefinedDeclaration(id, previous) || previous.IsFuncWithBody()
+            let defined = pkg.IsDefinedDeclaration(id, fn) || fn.IsFuncWithBody()
             let paramCount = fn.GetNumOfParams()
             let previousParamCount = previous.GetNumOfParams()
-            if (!previous.IsFuncWithBody() && (fn.IsFuncWithBody() ||
+            if (!previousDefined && (defined ||
                 (previousParamCount == 0 && paramCount != 0) ||
                 (previousParamCount == paramCount && previous.GetParamDftValHostParam().isNone() &&
                     fn.GetParamDftValHostParam().isSome()))) {
@@ -650,7 +652,7 @@ public class ArenaCFFIFuncWrapper {
         let types = pkg.typeArena
         if (let Some(shells) <- declarations) {
             let functions = ArenaDeclarationFunctions(pkg, shells)
-            ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(functions))
+            ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(pkg, functions))
         }
         pkg.RebuildGlobalUses()
         let bodies = HashMap<FuncId, ChirFuncArena>()
@@ -801,7 +803,7 @@ public class ArenaAnnotationChecker {
         pkg.RebuildGlobalUses()
         targets.clear()
         if (let Some(shells) <- declarations) {
-            ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(ArenaDeclarationFunctions(pkg, shells)))
+            ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells)))
         }
         CheckWire()
         return diag.GetErrorCount() == 0

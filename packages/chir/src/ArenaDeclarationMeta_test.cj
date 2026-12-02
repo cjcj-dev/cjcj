@@ -192,6 +192,20 @@ class ArenaDeclarationMetaTest {
 
     @TestCase
     func arenaSetMemRegionIgnoresBodylessWrapperDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: false, definingWrapper: false)
+    }
+
+    @TestCase
+    func detachedDefinitionIgnoresBodylessWrapperDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: false)
+    }
+
+    @TestCase
+    func detachedWrapperWinsOverBodylessPlainDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: true)
+    }
+
+    private func CheckDuplicateRegionDeclarations(detachLegacy!: Bool, definingWrapper!: Bool): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
         let pkg = builder.CreatePackage("duplicate_region_declarations")
@@ -205,8 +219,11 @@ class ArenaDeclarationMetaTest {
         target.EnableAttr(Attribute.IMPORTED)
         builder.CreateParameter(local, DebugLocation(), target)
         let stub = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
-        stub.SetWrappedRawMethod(target)
+        builder.CreateParameter(local, DebugLocation(), stub)
+        stub.SetLinkTypeInfo(BasicLinkage.EXTERNAL_WEAK)
         let caller = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
+        caller.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        if (definingWrapper) { caller.SetWrappedRawMethod(target) } else { stub.SetWrappedRawMethod(target) }
         let param = builder.CreateParameter(local, DebugLocation(), caller)
         let group = builder.CreateBlockGroup(caller)
         caller.InitBody(group)
@@ -215,15 +232,33 @@ class ArenaDeclarationMetaTest {
         entry.AppendExpression(builder.CreateApply(unit, target, FuncCallContext(args: ArrayList<Value>([param])), entry))
         entry.AppendExpression(builder.CreateExit(None, entry))
 
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
-        let id = arena.typeArena.PreparedFunction(caller)
-        @Assert(arena.typeArena.PreparedFunction(stub), id)
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1, detachLegacy: detachLegacy)
+        let types = arena.typeArena
+        let id = types.PreparedFunction(caller)
+        @Assert(types.PreparedFunction(stub), id)
+        @Assert(!stub.IsFuncWithBody())
+        @Assert(caller.IsFuncWithBody(), !detachLegacy)
+        CaptureArenaDeclarationMetadata(arena, pkg)
+        @Expect(types.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
+        if (!definingWrapper) {
+            let metadata = arena.wireMetadata
+            let annotations = metadata.funcs[id].annotations
+            for (i in 0..annotations.len) {
+                let annotation = metadata.annotations[annotations.start + i]
+                @Expect(!(annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && annotation.present))
+            }
+        }
         ArenaSetMemRegion().RunOnPackage(arena, declarations: Some(pkg))
         let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
         let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
         let beforeExit = body.ReadLink(block.lastExpr).prev
-        @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
-        @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+        if (definingWrapper) {
+            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.APPLY)
+            @Expect(block.firstExpr, beforeExit)
+        } else {
+            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
+            @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+        }
     }
 
     private func DecodeLegacyArena(pkg: Package): ChirArenaWirePackage {
