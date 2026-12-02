@@ -2,7 +2,6 @@ package cjcj::ast
 
 import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
-import std.sync.AtomicOptionReference
 
 public class DeclHash {
     public var instVar: UInt64 = 0
@@ -15,25 +14,122 @@ public class DeclHash {
 }
 
 public open class Decl <: Node & Hashable & Equatable<Decl> {
-    public let modifiers: ArrayList<Modifier> = ArrayList<Modifier>(0)
-    public let annotations: ArrayList<Annotation> = ArrayList<Annotation>(0)
+    private var storedModifiers: Option<ArrayList<Modifier>> = None
+    public prop modifiers: ArrayList<Modifier> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedModifiers) {
+                    value
+                } else {
+                    let value = ArrayList<Modifier>(0)
+                    storedModifiers = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasModifiers(): Bool { GetModifiersOrNone().isSome() }
+
+    public func HasNonEmptyModifiers(): Bool {
+        if (let Some(value) <- GetModifiersOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetModifiersOrNone(): Option<ArrayList<Modifier>> {
+        return synchronized(LazyFieldLock()) { storedModifiers }
+    }
+
+    public func ClearModifiers(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedModifiers) {
+                value.clear()
+                storedModifiers = None
+            }
+        }
+    }
+
+    private var storedAnnotations: Option<ArrayList<Annotation>> = None
+    public prop annotations: ArrayList<Annotation> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedAnnotations) {
+                    value
+                } else {
+                    let value = ArrayList<Annotation>(0)
+                    storedAnnotations = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasAnnotations(): Bool { GetAnnotationsOrNone().isSome() }
+
+    public func HasNonEmptyAnnotations(): Bool {
+        if (let Some(value) <- GetAnnotationsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetAnnotationsOrNone(): Option<ArrayList<Annotation>> {
+        return synchronized(LazyFieldLock()) { storedAnnotations }
+    }
+
+    public func ClearAnnotations(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedAnnotations) {
+                value.clear()
+                storedAnnotations = None
+            }
+        }
+    }
+
     public var annotationsArray: Option<ArrayLit> = None
     public var identifier: SrcIdentifier = SrcIdentifier()
     public var generic: Option<Generic> = None
     public var identifierForLsp: String = ""
     public var keywordPos: Position = INVALID_POSITION
     public var rawMangleName: String = ""
-    private let hashOpt = AtomicOptionReference<DeclHash>()
-    public func GetHashOrNone(): Option<DeclHash> { hashOpt.load() }
+    private var hashOpt: Option<DeclHash> = None
+
+    public func GetHashOrNone(): Option<DeclHash> {
+        return synchronized(LazyFieldLock()) { hashOpt }
+    }
+
+    public func CopyHashFrom(source: DeclHash): Unit {
+        synchronized(LazyFieldLock()) {
+            let value = DeclHash()
+            value.instVar = source.instVar
+            value.virt = source.virt
+            value.sig = source.sig
+            value.srcUse = source.srcUse
+            value.bodyHash = source.bodyHash
+            value.gvid = source.gvid
+            hashOpt = Some(value)
+        }
+    }
+
     public mut prop hash: DeclHash {
         get() {
-            if (let Some(value) <- hashOpt.load()) { return value }
-            let value = DeclHash()
-            if (hashOpt.compareAndSwap(None, Some(value))) { return value }
-            return hashOpt.load().getOrThrow()
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- hashOpt) {
+                    value
+                } else {
+                    let value = DeclHash()
+                    hashOpt = Some(value)
+                    value
+                }
+            }
         }
-        set(value) { hashOpt.store(Some(value)) }
+        set(value) {
+            synchronized(LazyFieldLock()) { hashOpt = Some(value) }
+        }
     }
+
     public var toBeCompiled: Bool = false
     public var mangledName: String = ""
     public var moduleName: String = ""
@@ -44,7 +140,43 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var doNotExport: Bool = false
     public var isUsedImports: Bool = false
     public var specificImplementation: Option<Decl> = None
-    public let dependencies: ArrayList<Option<Decl>> = ArrayList<Option<Decl>>(0)
+    private var storedDependencies: Option<ArrayList<Option<Decl>>> = None
+    public prop dependencies: ArrayList<Option<Decl>> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedDependencies) {
+                    value
+                } else {
+                    let value = ArrayList<Option<Decl>>(0)
+                    storedDependencies = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasDependencies(): Bool { GetDependenciesOrNone().isSome() }
+
+    public func HasNonEmptyDependencies(): Bool {
+        if (let Some(value) <- GetDependenciesOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetDependenciesOrNone(): Option<ArrayList<Option<Decl>>> {
+        return synchronized(LazyFieldLock()) { storedDependencies }
+    }
+
+    public func ClearDependencies(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedDependencies) {
+                value.clear()
+                storedDependencies = None
+            }
+        }
+    }
+
     public var checkFlag: InheritanceVisitStatus = InheritanceVisitStatus.UNVISITED
     public var captureIndex: UInt64 = 0
 
@@ -77,9 +209,11 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func HasAnno(anno: AnnotationKind): Bool {
-        for (item in annotations) {
-            if (item.kind == anno) {
-                return true
+        if (let Some(items) <- GetAnnotationsOrNone()) {
+            for (item in items) {
+                if (item.kind == anno) {
+                    return true
+                }
             }
         }
         return false
@@ -339,10 +473,17 @@ private func containsClassLikeDecl(values: ArrayList<ClassLikeDecl>, decl: Class
 
 private func extendTypeArgsAllExported(decl: ExtendDecl): Bool {
     if (let Some(extended) <- decl.extendedType) {
-        for (typeArg in extended.GetTypeArgs()) {
-            if (let Some(target) <- typeArg.GetTarget()) {
-                if (!target.IsExportedDecl()) {
-                    return false
+        let typeArgs = match (extended) {
+            case refType: RefType => refType.GetTypeArgumentsOrNone()
+            case qualified: QualifiedType => qualified.GetTypeArgumentsOrNone()
+            case _ => Some(extended.GetTypeArgs())
+        }
+        if (let Some(args) <- typeArgs) {
+            for (typeArg in args) {
+                if (let Some(target) <- typeArg.GetTarget()) {
+                    if (!target.IsExportedDecl()) {
+                        return false
+                    }
                 }
             }
         }
@@ -412,12 +553,14 @@ private func isOpenMemberDecl(decl: Decl, hasBodyOrAccessor: Bool): Bool {
     return !decl.TestAttr(Attribute.IMPORTED) && !hasBodyOrAccessor
 }
 
-private func modifierPrefix(modifiers: ArrayList<Modifier>): String {
+private func modifierPrefix(modifiers: Option<ArrayList<Modifier>>): String {
     var out = ""
-    for (modifier in modifiers) {
-        let text = modifier.ToString()
-        if (!text.isEmpty()) {
-            out += text + " "
+    if (let Some(items) <- modifiers) {
+        for (modifier in items) {
+            let text = modifier.ToString()
+            if (!text.isEmpty()) {
+                out += text + " "
+            }
         }
     }
     return out
@@ -622,7 +765,7 @@ public class TypeAliasDecl <: Decl {
     }
 
     public override func ToString(): String {
-        var out = modifierPrefix(modifiers) + "type " + identifier.Val()
+        var out = modifierPrefix(GetModifiersOrNone()) + "type " + identifier.Val()
         if (let Some(value) <- generic) {
             out += value.ToString()
         }
@@ -770,7 +913,7 @@ public class FuncDecl <: Decl {
     }
 
     public override func ToString(): String {
-        var out = modifierPrefix(modifiers) + "func " + identifier.Val()
+        var out = modifierPrefix(GetModifiersOrNone()) + "func " + identifier.Val()
         if (let Some(body) <- funcBody) {
             out += body.ToString()
         }

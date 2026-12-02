@@ -4,7 +4,6 @@ import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_NULLPTR_CHECK
 import cjcj::utils.Stoi
 import std.collection.*
-import std.sync.AtomicOptionReference
 
 private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
     let parts = ArrayList<String>(0)
@@ -44,20 +43,27 @@ public open class Expr <: Node {
     public var sourceExpr: Option<Expr> = None
     public var mapExpr: Option<Expr> = None
     public var semiPos: Position = INVALID_POSITION
-    private let constNumValueOpt = AtomicOptionReference<ConstNumValue>()
+    private var constNumValueOpt: Option<ConstNumValue> = None
 
-    public func GetConstNumValue(): Option<ConstNumValue> { constNumValueOpt.load() }
+    public func GetConstNumValue(): Option<ConstNumValue> {
+        return synchronized(LazyFieldLock()) { constNumValueOpt }
+    }
 
     public mut prop constNumValue: ConstNumValue {
         get() {
-            if (let Some(value) <- constNumValueOpt.load()) { return value }
-            let value = ConstNumValue()
-            while (!constNumValueOpt.compareAndSwap(None, Some(value))) {
-                if (let Some(value) <- constNumValueOpt.load()) { return value }
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- constNumValueOpt) {
+                    value
+                } else {
+                    let value = ConstNumValue()
+                    constNumValueOpt = Some(value)
+                    value
+                }
             }
-            return value
         }
-        set(value) { constNumValueOpt.store(Some(value)) }
+        set(value) {
+            synchronized(LazyFieldLock()) { constNumValueOpt = Some(value) }
+        }
     }
 
     public func CopyConstNumValueFrom(source: Expr): Unit {
@@ -68,7 +74,7 @@ public open class Expr <: Node {
             dest.asFloat.flowStatus = value.asFloat.flowStatus
             dest.asBoolean = value.asBoolean
         } else {
-            constNumValueOpt.store(None)
+            synchronized(LazyFieldLock()) { constNumValueOpt = None }
         }
     }
     public var overflowStrategy: OverflowStrategy = OverflowStrategy.NA
@@ -1166,7 +1172,43 @@ public class CallExpr <: Expr {
     public var resolvedFunction: Option<FuncDecl> = None
     public var callKind: CallKind = CallKind.CALL_INVALID
     public var desugarArgs: Option<ArrayList<Option<FuncArg>>> = None
-    public let defaultArgs: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
+    private var storedDefaultArgs: Option<ArrayList<FuncArg>> = None
+    public prop defaultArgs: ArrayList<FuncArg> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedDefaultArgs) {
+                    value
+                } else {
+                    let value = ArrayList<FuncArg>(0)
+                    storedDefaultArgs = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasDefaultArgs(): Bool { GetDefaultArgsOrNone().isSome() }
+
+    public func HasNonEmptyDefaultArgs(): Bool {
+        if (let Some(value) <- GetDefaultArgsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetDefaultArgsOrNone(): Option<ArrayList<FuncArg>> {
+        return synchronized(LazyFieldLock()) { storedDefaultArgs }
+    }
+
+    public func ClearDefaultArgs(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedDefaultArgs) {
+                value.clear()
+                storedDefaultArgs = None
+            }
+        }
+    }
+
     public var needCheckToTokens: Bool = false
     public var sugarKind: SugarKind = SugarKind.NO_SUGAR
 
@@ -1203,9 +1245,81 @@ public class CallExpr <: Expr {
 
 public open class NameReferenceExpr <: Expr {
     public var leftAnglePos: Position = INVALID_POSITION
-    public let typeArguments: ArrayList<Type> = ArrayList<Type>(0)
+    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    public prop typeArguments: ArrayList<Type> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedTypeArguments) {
+                    value
+                } else {
+                    let value = ArrayList<Type>(0)
+                    storedTypeArguments = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
+
+    public func HasNonEmptyTypeArguments(): Bool {
+        if (let Some(value) <- GetTypeArgumentsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
+        return synchronized(LazyFieldLock()) { storedTypeArguments }
+    }
+
+    public func ClearTypeArguments(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedTypeArguments) {
+                value.clear()
+                storedTypeArguments = None
+            }
+        }
+    }
+
     public var rightAnglePos: Position = INVALID_POSITION
-    private var instantiationTypes = ArrayList<Ty>(0)
+    private var storedInstantiationTypes: Option<ArrayList<Ty>> = None
+    public prop instantiationTypes: ArrayList<Ty> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedInstantiationTypes) {
+                    value
+                } else {
+                    let value = ArrayList<Ty>(0)
+                    storedInstantiationTypes = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasInstantiationTypes(): Bool { GetInstantiationTypesOrNone().isSome() }
+
+    public func HasNonEmptyInstantiationTypes(): Bool {
+        if (let Some(value) <- GetInstantiationTypesOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
+        return synchronized(LazyFieldLock()) { storedInstantiationTypes }
+    }
+
+    public func ClearInstantiationTypes(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedInstantiationTypes) {
+                value.clear()
+                storedInstantiationTypes = None
+            }
+        }
+    }
+
     public prop instTys: ArrayList<Ty> {
         get() { return instantiationTypes }
     }
@@ -1221,20 +1335,14 @@ public open class NameReferenceExpr <: Expr {
 
     public open override func Children(): ArrayList<Node> {
         let out = ArrayList<Node>(0)
-        for (ty in typeArguments) { out.add(ty) }
+        if (let Some(args) <- GetTypeArgumentsOrNone()) {
+            for (ty in args) { out.add(ty) }
+        }
         return out
     }
 
     public override func GetTypeArgs(): ArrayList<Type> {
         return typeArguments
-    }
-
-    func ClearInstantiationTypes(): Unit {
-        if (instantiationTypes.capacity != 0) {
-            // Clear any outstanding view before dropping this node's reference.
-            instantiationTypes.clear()
-            instantiationTypes = ArrayList<Ty>(0)
-        }
     }
 
     public func OuterArgSize(): Int64 {
@@ -1254,9 +1362,81 @@ public class MemberAccess <: NameReferenceExpr {
     public var baseExpr: Option<Expr> = None
     public var dotPos: Position = INVALID_POSITION
     public var field: SrcIdentifier = SrcIdentifier()
-    public let targets: ArrayList<Option<FuncDecl>> = ArrayList<Option<FuncDecl>>(0)
+    private var storedTargets: Option<ArrayList<Option<FuncDecl>>> = None
+    public prop targets: ArrayList<Option<FuncDecl>> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedTargets) {
+                    value
+                } else {
+                    let value = ArrayList<Option<FuncDecl>>(0)
+                    storedTargets = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasTargets(): Bool { GetTargetsOrNone().isSome() }
+
+    public func HasNonEmptyTargets(): Bool {
+        if (let Some(value) <- GetTargetsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetTargetsOrNone(): Option<ArrayList<Option<FuncDecl>>> {
+        return synchronized(LazyFieldLock()) { storedTargets }
+    }
+
+    public func ClearTargets(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedTargets) {
+                value.clear()
+                storedTargets = None
+            }
+        }
+    }
+
     public var target: Option<Decl> = None
-    public let foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> = ArrayList<(Decl, ArrayList<Ty>)>(0)
+    private var storedFoundUpperBoundMap: Option<ArrayList<(Decl, ArrayList<Ty>)>> = None
+    public prop foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedFoundUpperBoundMap) {
+                    value
+                } else {
+                    let value = ArrayList<(Decl, ArrayList<Ty>)>(0)
+                    storedFoundUpperBoundMap = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasFoundUpperBoundMap(): Bool { GetFoundUpperBoundMapOrNone().isSome() }
+
+    public func HasNonEmptyFoundUpperBoundMap(): Bool {
+        if (let Some(value) <- GetFoundUpperBoundMapOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
+    public func GetFoundUpperBoundMapOrNone(): Option<ArrayList<(Decl, ArrayList<Ty>)>> {
+        return synchronized(LazyFieldLock()) { storedFoundUpperBoundMap }
+    }
+
+    public func ClearFoundUpperBoundMap(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedFoundUpperBoundMap) {
+                value.clear()
+                storedFoundUpperBoundMap = None
+            }
+        }
+    }
+
     public var isExposedAccess: Bool = false
     public var isPattern: Bool = false
 
@@ -1267,7 +1447,9 @@ public class MemberAccess <: NameReferenceExpr {
     public override func Children(): ArrayList<Node> {
         let out = ArrayList<Node>(0)
         if (let Some(base) <- baseExpr) { out.add(base) }
-        for (ty in typeArguments) { out.add(ty) }
+        if (let Some(args) <- GetTypeArgumentsOrNone()) {
+            for (ty in args) { out.add(ty) }
+        }
         return out
     }
 
@@ -1276,9 +1458,9 @@ public class MemberAccess <: NameReferenceExpr {
         if (let Some(base) <- baseExpr) {
             base.Clear()
         }
-        foundUpperBoundMap.clear()
+        ClearFoundUpperBoundMap()
         target = None
-        targets.clear()
+        ClearTargets()
         ClearInstantiationTypes()
         isExposedAccess = false
         matchedParentTy = None
@@ -1520,7 +1702,7 @@ public class RefExpr <: NameReferenceExpr {
     public override func Clear(): Unit {
         super.Clear()
         ref.target = None
-        ref.targets.clear()
+        ref.ClearTargets()
         ClearInstantiationTypes()
         matchedParentTy = None
     }
