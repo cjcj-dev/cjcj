@@ -184,7 +184,23 @@ public class ChirArenaPackage {
         }
     }
 
-    public func FindFunctionId(fn: Function): Option<FuncId> { functionIds.get(fn.nodeId) }
+    public func RegisterFunctionId(fn: Function, id: FuncId): Unit {
+        typeArena.ReadFunction(id)
+        synchronized(bodyMutex) {
+            if ((let Some(active) <- functionIds.get(fn.nodeId)) && active != id) {
+                throw IllegalStateException("clear the registered function ID before rebinding it")
+            }
+            functionIds[fn.nodeId] = id
+        }
+    }
+
+    public func ClearFunctionId(fn: Function): Unit {
+        synchronized(bodyMutex) { functionIds.remove(fn.nodeId) }
+    }
+
+    public func FindFunctionId(fn: Function): Option<FuncId> {
+        synchronized(bodyMutex) { functionIds.get(fn.nodeId) }
+    }
 
     public func GetBody(id: FuncId): Option<ChirFuncArena> {
         synchronized(bodyMutex) {
