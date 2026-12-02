@@ -1092,7 +1092,9 @@ public class ArenaAST2CHIR {
         packageInitializerBlocks.clear()
         MergeColdAllocations()
         for (fn in cold.GetGlobalFunctionsRef()) {
-            if (fn.GetBody().isSome() && !arena.HasBody(types.ImportFunctionDecl(fn))) { PublishFallback(arena, fn) }
+            let id = types.ImportFunctionDecl(fn)
+            arena.RegisterFunctionId(fn, id)
+            if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
         }
         FillArenaMetadata(arena)
         maybeUnreachable.clear()

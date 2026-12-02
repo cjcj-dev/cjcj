@@ -1,0 +1,270 @@
+package cjcj::chir
+
+import cjcj::option.GlobalOptions
+import std.collection.*
+
+private func ClearBlockAttr(body: ChirFuncArena, block: BlockId, attr: Attribute): Unit {
+    let (low, high) = body.ValueAttributes(body.ReadBlock(block).value)
+    let mask = 1u64 << UInt64(AttributeIndex(attr))
+    if ((low & mask) != 0) { body.SetBlockAttributes(block, low & (UInt64.Max ^ mask), high) }
+}
+
+public func ArenaClearUnreachableMarkBlock(arena: ChirArenaPackage, jobs: Int64): Unit {
+    ArenaForEachFunction(arena, jobs, { _, body =>
+        body.Unfreeze()
+        for (block in 0..body.BlockCount()) { ClearBlockAttr(body, block, Attribute.UNREACHABLE) }
+    })
+}
+
+private func WithoutMatchCase(body: ChirFuncArena, span: ArenaSpan): Option<Array<ArenaAnnotationSlot>> {
+    for (i in 0..span.len) {
+        if (body.ReadAnnotation(span, i).kind != CHIRFB_ANNOTATION_MATCH_CASE_ID) { continue }
+        let keep = ArrayList<ArenaAnnotationSlot>()
+        for (j in 0..span.len) {
+            let row = body.ReadAnnotation(span, j)
+            if (row.kind != CHIRFB_ANNOTATION_MATCH_CASE_ID) { keep.add(row) }
+        }
+        return Some(keep.toArray())
+    }
+    return None
+}
+
+public func ArenaClearMatchMetadata(arena: ChirArenaPackage, jobs: Int64): Unit {
+    let mask = 1u64 << UInt64(AttributeIndex(Attribute.MATCH_PATTERN))
+    ArenaForEachFunction(arena, jobs, { _, body =>
+        body.Unfreeze()
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            if (ArenaValueTag(value) == ARENA_BLOCK) {
+                ClearBlockAttr(body, body.ReadValue(value).meta, Attribute.MATCH_PATTERN)
+            }
+            if (let Some(keep) <- WithoutMatchCase(body, body.ValueAnnotations(value))) {
+                body.SetValueAnnotations(value, keep)
+            }
+        }
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr)) { continue }
+            let (low, high) = body.ExprAttributes(expr)
+            if ((low & mask) != 0) { body.SetExprAttributes(expr, low & (UInt64.Max ^ mask), high) }
+            if (let Some(keep) <- WithoutMatchCase(body, body.ExprAnnotations(expr))) {
+                body.SetExprAnnotations(expr, keep)
+            }
+        }
+    })
+}
+
+private class NothingCleanup {
+    let body: ChirFuncArena
+    var skipVic = false
+    private var removedLambda = false
+
+    init(body: ChirFuncArena) { this.body = body }
+
+    func Run(): Int64 {
+        var changes = 0i64
+        for (group in 0..body.GroupCount()) {
+            let row = body.ReadGroup(group)
+            if (row.entry != ARENA_INVALID_ID && ArenaCallableEntry(body, group) == ARENA_INVALID_ID) {
+                ClearImpossibleGroup(group)
+                skipVic = true
+                changes++
+            }
+        }
+        for (block in 0..body.BlockCount()) {
+            var expr = body.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                if (ProducesNothing(expr)) {
+                    if (!body.IsTerminator(expr)) {
+                        TruncateAfter(block, expr)
+                        changes++
+                    } else if ([ExprKind.TRY_APPLY, ExprKind.TRY_INVOKE, ExprKind.TRY_INVOKESTATIC].contains(
+                        ArenaKind(body, expr))) {
+                        let dest = body.CreateBlock(body.ReadBlock(block).group)
+                        AppendExit(dest, InRegion(block))
+                        body.ReplaceSuccessor(expr, 0, dest)
+                        changes++
+                    }
+                    break
+                }
+                expr = body.ReadLink(expr).next
+            }
+        }
+        if (removedLambda) { ClearDeletedLambdaReferences() }
+        return changes
+    }
+
+    private func ProducesNothing(expr: ExprId): Bool {
+        let result = body.ReadExpr(expr).result
+        if (result == ARENA_INVALID_ID ||
+            !ArenaOptKind(body.Types(), body.ReadValue(result).typeId, TypeKind.TYPE_NOTHING)) { return false }
+        return ArenaKind(body, expr) != ExprKind.CONSTANT ||
+            body.Types().ReadConstant(body.ReadValue(body.Operand(expr, 0)).meta).kind != UInt8(LiteralKindIndex(LiteralKind.NULL))
+    }
+
+    private func TruncateAfter(block: BlockId, expr: ExprId): Unit {
+        while (body.ReadBlock(block).lastExpr != expr) { Erase(body.ReadBlock(block).lastExpr) }
+        AppendExit(block, InRegion(block))
+    }
+
+    private func Blocks(group: GroupId): Array<BlockId> {
+        let row = body.ReadGroup(group)
+        let span = ArenaSpan(start: row.blockStart, len: row.blockLen)
+        return Array<BlockId>(Int64(span.len), { i => body.IdAt(span, UInt32(i)) })
+    }
+
+    private func ClearImpossibleGroup(group: GroupId): Unit {
+        let row = body.ReadGroup(group)
+        let blocks = Blocks(group)
+        for (block in blocks) {
+            var expr = body.ReadBlock(block).lastExpr
+            while (expr != ARENA_INVALID_ID) {
+                let prev = body.ReadLink(expr).prev
+                let keep = block == row.entry && ((row.returnValue != ARENA_INVALID_ID &&
+                    body.ReadExpr(expr).result == row.returnValue) || (ArenaKind(body, expr) == ExprKind.DEBUGEXPR &&
+                    ArenaValueTag(body.Operand(expr, 0)) == ARENA_PARAMETER))
+                if (!keep) { Erase(expr) }
+                expr = prev
+            }
+        }
+        for (block in blocks) { if (block != row.entry) { body.RemoveBlock(block) } }
+        AppendExit(row.entry, false)
+    }
+
+    private func Erase(expr: ExprId): Unit {
+        if (ArenaKind(body, expr) == ExprKind.LAMBDA) { removedLambda = true }
+        if (body.OwnedGroups(expr).len != 0) {
+            for (group in body.DetachOwnedGroups(expr)) {
+                let blocks = Blocks(group)
+                for (block in blocks) {
+                    while (body.ReadBlock(block).exprCount != 0) { Erase(body.ReadBlock(block).lastExpr) }
+                }
+                for (block in blocks) { body.RemoveBlock(block) }
+                body.RemoveGroup(group)
+            }
+        }
+        let result = body.ReadExpr(expr).result
+        // A successor may still reference a dead definition until the later CFG sweep.
+        if (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0) {
+            body.ReplaceUses(result, ArenaOptLiteral(body, body.ReadValue(result).typeId, LiteralKind.NULL))
+        }
+        body.RemoveExpr(expr)
+    }
+
+    private func ClearDeletedLambdaReferences(): Unit {
+        for (i in 0..body.ValueCount()) {
+            let param = body.ValueIdAt(i)
+            if (ArenaValueTag(param) != ARENA_PARAMETER) { continue }
+            let helper = body.ParameterDefaultValue(param)
+            if (ArenaValueTag(helper) == ARENA_LOCAL && body.ReadValue(helper).defExpr == ARENA_INVALID_ID) {
+                body.SetParameterDefaultValue(param, ARENA_INVALID_ID)
+            }
+        }
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.LAMBDA) { continue }
+            let payload = body.Payload(expr)
+            let decl = UInt32(body.WordAt(payload, 6))
+            if (decl != ARENA_INVALID_ID && body.IsDeleted(decl)) {
+                let words = Array<UInt64>(7, { i => body.WordAt(payload, UInt32(i)) })
+                words[6] = UInt64(ARENA_INVALID_ID)
+                body.SetExprPayload(expr, words)
+            }
+        }
+    }
+
+    private func UnitResult(): ValId {
+        var unit = TypeSlot()
+        unit.kind = UInt8(TypeKindIndex(TypeKind.TYPE_UNIT))
+        return body.CreateValue(ARENA_LOCAL, (body.Types() as ChirTypeArena).getOrThrow().InternType(unit, []))
+    }
+
+    private func AppendExit(block: BlockId, endRegion: Bool): Unit {
+        let ret = body.ReadGroup(body.ReadBlock(block).group).returnValue
+        if (ret != ARENA_INVALID_ID) {
+            let ty = body.Types().TypeArgument(body.ReadValue(ret).typeId, 0)
+            let value = body.CreateValue(ARENA_LOCAL, ty)
+            body.AppendExpr(block, ExprKind.CONSTANT, [ArenaOptLiteral(body, ty, LiteralKind.NULL)], result: value)
+            body.AppendExpr(block, ExprKind.STORE, [value, ret], result: UnitResult())
+        }
+        if (endRegion) { body.AppendExpr(block, ExprKind.END_REGION, [], result: UnitResult()) }
+        body.AppendExpr(block, ExprKind.EXIT, [])
+    }
+
+    private func InRegion(source: BlockId): Bool {
+        let entry = body.ReadGroup(body.ReadBlock(source).group).entry
+        if (entry == ARENA_INVALID_ID) { return false }
+        let seen = HashSet<BlockId>()
+        let pending = ArrayList<(BlockId, Int64)>([(entry, 0i64)])
+        while (!pending.isEmpty()) {
+            let index = pending.size - 1
+            let (block, incoming) = pending[index]
+            pending.remove(at: index)
+            if (!seen.add(block)) { continue }
+            var depth = incoming
+            var expr = body.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                match (ArenaKind(body, expr)) {
+                    case ExprKind.START_REGION => depth++
+                    case ExprKind.END_REGION => depth = max(0, depth - 1)
+                    case _ => ()
+                }
+                expr = body.ReadLink(expr).next
+            }
+            if (block == source) { return depth > 0 }
+            let term = body.ReadBlock(block).lastExpr
+            if (term != ARENA_INVALID_ID) {
+                for (i in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                    pending.add((body.ReadValue(body.Operand(term, i)).meta, depth))
+                }
+            }
+        }
+        return false
+    }
+}
+
+public func ArenaNothingTypeExprElimination(arena: ChirArenaPackage, jobs: Int64): Unit {
+    let skips = Array<Bool>(Int64(arena.typeArena.FunctionCount()), repeat: false)
+    RunArenaLocalPass(arena, jobs, { body =>
+        let fn = arena.typeArena.ReadFunction(body.FunctionId())
+        if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) { return 0i64 }
+        body.Unfreeze()
+        let cleanup = NothingCleanup(body)
+        let changes = cleanup.Run()
+        skips[Int64(body.FunctionId())] = cleanup.skipVic
+        return changes
+    })
+    // Declaration annotations share a package pool. Update it after the body workers join.
+    let metadata = arena.wireMetadata
+    for (i in 0..skips.size) {
+        if (!skips[i]) { continue }
+        let id = FuncId(i)
+        var extra = metadata.funcs.get(id) ?? WireDeclExtra()
+        let entries = ArrayList<ArenaAnnotationSlot>()
+        for (j in 0..extra.annotations.len) {
+            let row = metadata.annotations[extra.annotations.start + j]
+            if (row.kind != CHIRFB_ANNOTATION_SKIP_CHECK) { entries.add(row) }
+        }
+        entries.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.SKIP_VIC))))
+        extra.annotations = metadata.annotations.Append(entries.toArray())
+        metadata.funcs[id] = extra
+    }
+}
+
+public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, opts!: GlobalOptions): Unit {
+    // SmallOpts traverses its package. Share only the modified bodies with its directory.
+    let modified = ChirArenaPackage(arena.typeArena)
+    let count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
+        if (body.RootGroup() == ARENA_INVALID_ID) { return 0i64 }
+        body.Unfreeze()
+        let changes = ArenaConstAnalysis(body).Rewrite()
+        if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
+        return changes
+    })
+    if (count == 0) { return }
+    let cleanup = ArenaSmallOpts(modified)
+    cleanup.RunRemoveUnreachableBlocks()
+    if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
+    for (id in 0..arena.typeArena.FunctionCount()) {
+        if (let Some(body) <- modified.GetBody(id)) { ArenaOptClearWirePredecessors(arena, body) }
+    }
+    arena.RebuildGlobalUses()
+}
