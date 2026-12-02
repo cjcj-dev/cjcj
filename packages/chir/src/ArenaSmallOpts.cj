@@ -339,6 +339,7 @@ public class ArenaSmallOpts {
                 body.ReadExpr(field).result == ARENA_INVALID_ID) { return false }
             fields.add(field)
         }
+        if (fields.isEmpty()) { return false }
         let refTy = ArenaOptRef(types, body.ReadValue(result).typeId)
         let ref = body.CreateValue(ARENA_LOCAL, refTy)
         let word = body.WordAt(body.Payload(expr), 0)

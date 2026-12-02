@@ -896,6 +896,41 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func getRefToArrayElemSkipsUnusedArrayGetAndPreservesBchirExecution(): Unit {
+        let f = OptPackageFixture()
+        let element = ArenaOptRef(f.types, f.Nominal("C"))
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+        let fn = f.Fn("run")
+        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        let index = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let array = fn.Value(raw)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: array, payload: [UInt64(element)])
+        let read = fn.Value(element)
+        let get = fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [array, index], result: read,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        fn.Exit(fn.entry)
+        fn.Verify()
+        @Assert(fn.body.ReadValue(read).userLen, 0u32)
+
+        let before = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), before, BasicSourceManager())
+        @Assert(RunBchir(before).kind, InterpreterValueKind.IUNIT)
+
+        @Expect(ArenaSmallOpts(f.pkg).RunGetRefToArrayElem(), 0)
+        fn.Verify()
+        let after = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), after, BasicSourceManager())
+        let afterKind = try {
+            RunBchir(after).kind
+        } catch (_: IllegalStateException) {
+            InterpreterValueKind.IINVALID
+        }
+        @Expect(afterKind, InterpreterValueKind.IUNIT)
+        @Assert(!fn.body.IsDeleted(get))
+        @Expect(fn.body.WordAt(fn.body.Payload(get), 1), UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED)))
+    }
+
+    @TestCase
     func arrayElementRefLoadsFieldAtOriginalSnapshot(): Unit {
         let f = OptPackageFixture()
         let item = f.Nominal("Item", kind: TypeKind.TYPE_STRUCT)
