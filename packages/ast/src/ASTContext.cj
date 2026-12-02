@@ -1549,9 +1549,15 @@ private func WalkExtraBodyChildren(walker: Walker, node: Node): VisitAction {
             return VisitAction.SKIP_CHILDREN
         case ASTKind.CALL_EXPR =>
             let call = (node as CallExpr).getOrThrow()
+            if (call.desugarExpr.isSome() || call.desugarArgs.isSome()) {
+                for (arg in call.args) {
+                    if (walker.WalkNode(arg).isStopNow()) { return VisitAction.STOP_NOW }
+                }
+            }
             if (call.desugarArgs.isSome()) {
-                for (arg in call.args) { let _ = walker.WalkNode(arg) }
-                for (arg in call.defaultArgs) { let _ = walker.WalkNode(arg) }
+                for (arg in call.defaultArgs) {
+                    if (walker.WalkNode(arg).isStopNow()) { return VisitAction.STOP_NOW }
+                }
             }
         case ASTKind.IF_EXPR =>
             let cond = (node as IfExpr).getOrThrow()

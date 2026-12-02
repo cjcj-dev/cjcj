@@ -113,13 +113,6 @@ private func CreateOperatorMemberAccess(source: Node, base: Expr, fieldName: Str
     return memberAccess
 }
 
-private func MoveArgsInto(target: ArrayList<FuncArg>, source: ArrayList<FuncArg>): Unit {
-    for (arg in source) {
-        target.add(arg)
-    }
-    source.clear()
-}
-
 private func AppendDeclToClassOrStructBody(decl: Decl, member: Decl): Unit {
     if (let Some(classDecl) <- (decl as ClassDecl)) {
         if (let Some(body) <- classDecl.body) {
@@ -335,11 +328,12 @@ private func DesugarPrimaryCtorSetPrimaryFunc(decl: Decl, ctor: PrimaryCtorDecl,
     }
 }
 
-private func MoveSubscriptIndicesIntoArgs(callExpr: CallExpr, subscript: SubscriptExpr,
+private func AddSubscriptIndicesAsArgs(ctx: ASTContext, callExpr: CallExpr, subscript: SubscriptExpr,
     preserveMapExpr!: Bool = false): Unit {
     for (indexExpr in subscript.indexExprs) {
         let arg = FuncArg()
         CopyBasicInfo(indexExpr, arg)
+        ctx.RemoveTypeCheckCache(arg)
         arg.expr = indexExpr
         if (preserveMapExpr) {
             indexExpr.mapExpr = indexExpr
@@ -347,7 +341,6 @@ private func MoveSubscriptIndicesIntoArgs(callExpr: CallExpr, subscript: Subscri
         arg.scopeName = indexExpr.scopeName
         callExpr.args.add(arg)
     }
-    subscript.indexExprs.clear()
 }
 
 private func CreateArgumentForCompoundAssignOverload(ae: AssignExpr, createdCall: CallExpr,
@@ -468,7 +461,6 @@ public func DesugarOperatorOverloadExpr(expr: BinaryExpr, ctx!: Option<ASTContex
                 context2.RemoveTypeCheckCache(callBase)
             }
             callExpr.baseFunc = callBase
-            expr.leftExpr = None
             let arg = FuncArg()
             CopyBasicInfo(right, arg)
             if (let Some(context3) <- ctx) {
@@ -479,7 +471,6 @@ public func DesugarOperatorOverloadExpr(expr: BinaryExpr, ctx!: Option<ASTContex
                 arg.SetTy(rightTy)
             }
             callExpr.args.add(arg)
-            expr.rightExpr = None
             callExpr.sourceExpr = expr
             CopyUnsafeAttr(expr, callExpr)
             AddCurFile(callExpr, file: expr.curFile)
@@ -536,10 +527,7 @@ public func DesugarOperatorOverloadExpr(ctx: ASTContext, expr: SubscriptExpr): U
         expr, expr.baseExpr.getOrThrow(), SUBSCRIPT_OPERATOR_NAME, expr.leftParenPos)
     ctx.RemoveTypeCheckCache(callBase)
     callExpr.baseFunc = callBase
-    MoveSubscriptIndicesIntoArgs(callExpr, expr)
-    for (arg in callExpr.args) {
-        ctx.RemoveTypeCheckCache(arg)
-    }
+    AddSubscriptIndicesAsArgs(ctx, callExpr, expr)
     callExpr.sourceExpr = expr
     CopyUnsafeAttr(expr, callExpr)
     AddCurFile(callExpr, file: expr.curFile)
@@ -555,10 +543,6 @@ public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Uni
     }
     let subscript = (expr.leftValue.getOrThrow() as SubscriptExpr).getOrThrow()
     let basePtr = subscript.baseExpr.getOrThrow()
-    let indexPtrs = ArrayList<Expr>()
-    for (indexExpr in subscript.indexExprs) {
-        indexPtrs.add(indexExpr)
-    }
     let callExpr = CallExpr()
     CopyBasicInfo(expr, callExpr)
     ctx.RemoveTypeCheckCache(callExpr)
@@ -573,23 +557,12 @@ public func DesugarSubscriptOverloadExpr(ctx: ASTContext, expr: AssignExpr): Uni
     SetFieldPosition(callBase.field, subscript.leftParenPos, SUBSCRIPT_OPERATOR_NAME.size)
     callExpr.baseFunc = callBase
     callExpr.sourceExpr = expr
-    for (idx in 0..subscript.indexExprs.size) {
-        let funcArg = FuncArg()
-        CopyBasicInfo(subscript.indexExprs[idx], funcArg)
-        ctx.RemoveTypeCheckCache(funcArg)
-        funcArg.expr = subscript.indexExprs[idx]
-        if (expr.isCompound) {
-            funcArg.expr.getOrThrow().mapExpr = indexPtrs[idx]
-        }
-        funcArg.scopeName = funcArg.expr.getOrThrow().scopeName
-        callExpr.args.add(funcArg)
-    }
-    subscript.indexExprs.clear()
+    AddSubscriptIndicesAsArgs(ctx, callExpr, subscript, preserveMapExpr: expr.isCompound)
     let valueArg = FuncArg()
     ctx.RemoveTypeCheckCache(valueArg)
     valueArg.name = SrcIdentifier(VARIADIC_VALUE_NAME)
     valueArg.expr = if (expr.isCompound) {
-        CreateArgumentForCompoundAssignOverload(expr, callExpr, basePtr, indexPtrs)
+        CreateArgumentForCompoundAssignOverload(expr, callExpr, basePtr, subscript.indexExprs)
     } else {
         expr.rightExpr
     }
@@ -706,7 +679,9 @@ public func DesugarCallExpr(expr: CallExpr): Unit {
         memberAccess.end = baseFunc.end
         memberAccess.baseExpr = baseFunc
         callExpr.baseFunc = memberAccess
-        MoveArgsInto(callExpr.args, expr.args)
+        for (arg in expr.args) {
+            callExpr.args.add(arg)
+        }
         CopyUnsafeAttr(expr, callExpr)
         AddCurFile(callExpr, file: expr.curFile)
         expr.desugarExpr = callExpr
@@ -729,8 +704,12 @@ public func DesugarVariadicCallExpr(expr: CallExpr, fixedPositionalArity: Int64)
         callExpr.leftParenPos = expr.leftParenPos
         callExpr.rightParenPos = expr.rightParenPos
         callExpr.baseFunc = baseFunc
-        // Mirrors C++ std::move(ce.baseFunc): the original call no longer owns the moved base.
-        expr.baseFunc = None
+        // The const checker follows the packed call from a generated intermediate
+        // call when its callee is absent. Parsed calls keep their original callee.
+        if ((let Some(source) <- expr.sourceExpr) &&
+            (let Some(intermediate) <- source.desugarExpr) && intermediate == expr) {
+            expr.baseFunc = None
+        }
 
         var idx: Int64 = 0
         while (idx < fixedPositionalArity) {
@@ -757,10 +736,6 @@ public func DesugarVariadicCallExpr(expr: CallExpr, fixedPositionalArity: Int64)
             callExpr.args.add(expr.args[idx])
             idx++
         }
-        // Faithful to C++ DesugarVariadicCallExpr (DesugarInTypeCheck.cpp:513): the original arguments are
-        // moved into the desugared call (std::move), which preserves ce.args' SIZE. Do NOT clear here -
-        // RecoverFromVariadicCallExpr (RecoverDesugar.cj:257) assigns back into ce.args[idx] by index and
-        // requires those slots to still exist.
         CopyUnsafeAttr(expr, callExpr)
         AddCurFile(callExpr, file: expr.curFile)
         expr.desugarExpr = callExpr

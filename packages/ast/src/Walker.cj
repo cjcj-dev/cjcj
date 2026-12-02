@@ -670,7 +670,7 @@ public class Walker {
                         if (stopIf(WalkNode(blockValue))) { return VisitAction.STOP_NOW }
                         wkI43 += 1
                     }
-                    if (let None <- tryExpr.desugarExpr) {
+                    if (!walkExprDesugar || tryExpr.desugarExpr.isNone()) {
                         let wkXs44 = tryExpr.handlers
                         let wkN44 = wkXs44.size
                         var wkI44 = 0
@@ -715,7 +715,7 @@ public class Walker {
                 }
             case ASTKind.RETURN_EXPR =>
                 if (let Some(returnExpr) <- (curNode as ReturnExpr)) {
-                    if (let None <- returnExpr.desugarExpr) {
+                    if (!walkExprDesugar || returnExpr.desugarExpr.isNone()) {
                         if (stopIf(walkExprOption(returnExpr.expr))) { return VisitAction.STOP_NOW }
                     }
                 }
@@ -744,6 +744,11 @@ public class Walker {
                 }
             case ASTKind.ASSIGN_EXPR =>
                 if (let Some(assign) <- (curNode as AssignExpr)) {
+                    // Tuple assignment is lowered before Sema and type-checks the source
+                    // operands separately from the copies in its generated block.
+                    if (walkExprDesugar && (let Some(desugar) <- assign.desugarExpr) && !(desugar is Block)) {
+                        return VisitAction.WALK_CHILDREN
+                    }
                     if (stopIf(walkExprOption(assign.leftValue))) { return VisitAction.STOP_NOW }
                     if (stopIf(walkExprOption(assign.rightExpr))) { return VisitAction.STOP_NOW }
                 }
@@ -753,10 +758,12 @@ public class Walker {
                 }
             case ASTKind.UNARY_EXPR =>
                 if (let Some(unary) <- (curNode as UnaryExpr)) {
+                    if (walkExprDesugar && unary.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
                     if (stopIf(walkExprOption(unary.expr))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.BINARY_EXPR =>
                 if (let Some(binary) <- (curNode as BinaryExpr)) {
+                    if (walkExprDesugar && binary.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
                     if (stopIf(walkExprOption(binary.leftExpr))) { return VisitAction.STOP_NOW }
                     if (stopIf(walkExprOption(binary.rightExpr))) { return VisitAction.STOP_NOW }
                 }
@@ -784,6 +791,7 @@ public class Walker {
                 }
             case ASTKind.SUBSCRIPT_EXPR =>
                 if (let Some(subscript) <- (curNode as SubscriptExpr)) {
+                    if (walkExprDesugar && subscript.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
                     if (stopIf(walkExprOption(subscript.baseExpr))) { return VisitAction.STOP_NOW }
                     let wkXs45 = subscript.indexExprs
                     let wkN45 = wkXs45.size
@@ -816,7 +824,7 @@ public class Walker {
                     if (let Some(refType) <- lit.ref) {
                         if (stopIf(WalkNode(refType))) { return VisitAction.STOP_NOW }
                     }
-                    if (let None <- lit.desugarExpr) {
+                    if (!walkExprDesugar || lit.desugarExpr.isNone()) {
                         if (let Some(siExpr) <- lit.siExpr) {
                             if (stopIf(WalkNode(siExpr))) { return VisitAction.STOP_NOW }
                         }
@@ -828,8 +836,16 @@ public class Walker {
                 }
             case ASTKind.CALL_EXPR =>
                 if (let Some(call) <- (curNode as CallExpr)) {
+                    if (walkExprDesugar && (let Some(desugar) <- call.desugarExpr)) {
+                        // Builtin rewrites carry the argument values. The callee still carries the
+                        // spelled type or alias, which is also used for unused-import diagnostics.
+                        if (desugar is ArrayExpr || desugar is PointerExpr || desugar is TypeConvExpr) {
+                            return walkExprOption(call.baseFunc)
+                        }
+                        return VisitAction.WALK_CHILDREN
+                    }
                     if (stopIf(walkExprOption(call.baseFunc))) { return VisitAction.STOP_NOW }
-                    if (let Some(desugarArgs) <- call.desugarArgs) {
+                    if (walkExprDesugar && (let Some(desugarArgs) <- call.desugarArgs)) {
                         let wkXs47 = desugarArgs
                         let wkN47 = wkXs47.size
                         var wkI47 = 0
@@ -858,6 +874,7 @@ public class Walker {
                 }
             case ASTKind.REF_EXPR =>
                 if (let Some(refExpr) <- (curNode as RefExpr)) {
+                    if (walkExprDesugar && refExpr.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
                     if (stopIf(walkOptionalList(refExpr.GetTypeArgumentsOrNone()))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.PAREN_EXPR =>
@@ -895,7 +912,7 @@ public class Walker {
                 }
             case ASTKind.OPTIONAL_CHAIN_EXPR =>
                 if (let Some(chain) <- (curNode as OptionalChainExpr)) {
-                    if (let None <- chain.desugarExpr) {
+                    if (!walkExprDesugar || chain.desugarExpr.isNone()) {
                         if (stopIf(walkExprOption(chain.expr))) { return VisitAction.STOP_NOW }
                     }
                 }
@@ -956,7 +973,7 @@ public class Walker {
             case ASTKind.SYNCHRONIZED_EXPR =>
                 if (let Some(sync) <- (curNode as SynchronizedExpr)) {
                     if (stopIf(walkExprOption(sync.mutex))) { return VisitAction.STOP_NOW }
-                    if (let None <- sync.desugarExpr) {
+                    if (!walkExprDesugar || sync.desugarExpr.isNone()) {
                         if (let Some(body) <- sync.body) {
                             if (stopIf(WalkNode(body))) { return VisitAction.STOP_NOW }
                         }

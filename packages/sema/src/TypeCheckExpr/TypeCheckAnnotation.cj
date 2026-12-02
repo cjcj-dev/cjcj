@@ -17,17 +17,8 @@ internal func DiagAnnotationArgTarget(diag: BasicDiagnosticEngine, node: Node): 
 
 // C++ src/Sema/TypeCheckAnnotation.cpp:32-42.
 private func DesugarCustomAnnotation(annotation: Annotation): Option<CallExpr> {
-    if (let None <- annotation.baseExpr) {
-        return None
-    }
-    let baseExpr = annotation.baseExpr.getOrThrow()
-    annotation.baseExpr = None
-    let args = ArrayList<FuncArg>()
-    for (arg in annotation.args) {
-        args.add(arg)
-    }
-    annotation.args.clear()
-    let callExpr = CreateCallExpr(baseExpr, args)
+    let baseExpr = annotation.baseExpr ?? return None
+    let callExpr = CreateCallExpr(baseExpr, annotation.args)
     callExpr.callKind = CallKind.CALL_ANNOTATION
     CopyBasicInfo(annotation, callExpr)
     AddCurFile(callExpr, file: annotation.curFile)
@@ -37,19 +28,13 @@ private func DesugarCustomAnnotation(annotation: Annotation): Option<CallExpr> {
 // C++ src/Sema/TypeCheckAnnotation.cpp:44-55.
 private func RecoverToCustomAnnotation(annotation: Annotation, callExpr: CallExpr): Unit {
     RecoverToCallExpr(callExpr)
-    if (let Some(baseFunc) <- callExpr.baseFunc) {
-        if (let Some(refExpr) <- (baseFunc as RefExpr)) {
+    if (let Some(baseExpr) <- annotation.baseExpr) {
+        if (let Some(refExpr) <- (baseExpr as NameReferenceExpr)) {
             if ((let Some(callOrPattern) <- refExpr.callOrPattern) && callOrPattern == callExpr) {
                 refExpr.callOrPattern = None
             }
         }
     }
-    annotation.baseExpr = callExpr.baseFunc
-    callExpr.baseFunc = None
-    for (arg in callExpr.args) {
-        annotation.args.add(arg)
-    }
-    callExpr.args.clear()
 }
 
 // C++ src/Sema/TypeCheckAnnotation.cpp:57-75.
@@ -128,15 +113,6 @@ extend TypeChecker {
         if (Ty.IsTyCorrect(Synthesize(ctx, SynPos.EXPR_ARG, callExpr)) &&
             CheckCustomAnnotationPlace(impl.diag.getOrThrow(), decl, annotation)) {
             CJC_ASSERT(callExpr.GetTy().getOrThrow().IsClass())
-            let args = ArrayList<FuncArg>()
-            for (arg in callExpr.args) {
-                args.add((ASTCloner.Clone(arg) as FuncArg).getOrThrow())
-            }
-            annotation.baseExpr = ASTCloner.Clone(callExpr.baseFunc.getOrThrow()) as Expr
-            annotation.args.clear()
-            for (arg in args) {
-                annotation.args.add(arg)
-            }
             return Some(callExpr)
         }
         RecoverToCustomAnnotation(annotation, callExpr)

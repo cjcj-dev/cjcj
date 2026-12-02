@@ -1407,6 +1407,10 @@ public class PartialInstantiation {
     }
 
     private func InstantiateExpr(source: Expr, visitor: (Node, Node) -> Unit): Expr {
+        // Parsed slots and their desugaring can point to the same child.
+        if (let Some(cloned) <- source2cloned.get(source)) {
+            return (cloned as Expr).getOrThrow()
+        }
         let clonedExpr: Expr = match (source.astKind) {
             case ASTKind.IF_EXPR => InstantiateIfExpr((source as IfExpr).getOrThrow(), visitor)
             case ASTKind.PRIMITIVE_TYPE_EXPR =>
@@ -1929,10 +1933,26 @@ public class PartialInstantiation {
     }
 
     private func InstantiateNode(node: Node, visitor: (Node, Node) -> Unit): Node {
+        if (let Some(expr) <- (node as Expr)) {
+            let cloned = InstantiateExpr(expr, visitor)
+            if (cloned.astKind == ASTKind.INVALID_EXPR) {
+                visitor(node, cloned)
+                cloned.EnableAttr(Attribute.COMPILER_ADD)
+            }
+            return cloned
+        }
+        if (let Some(funcArg) <- (node as FuncArg)) {
+            if (let Some(cloned) <- source2cloned.get(funcArg)) {
+                return cloned
+            }
+            let cloned = InstantiateFuncArg(funcArg, visitor)
+            source2cloned[funcArg] = cloned
+            visitor(node, cloned)
+            cloned.EnableAttr(Attribute.COMPILER_ADD)
+            return cloned
+        }
         let target: Option<Node> = if (let Some(typeNode) <- (node as Type)) {
             InstantiateType(typeNode, visitor)
-        } else if (let Some(expr) <- (node as Expr)) {
-            InstantiateExpr(expr, visitor)
         } else if (let Some(decl) <- (node as Decl)) {
             InstantiateDecl(decl, visitor)
         } else if (let Some(pattern) <- (node as Pattern)) {
@@ -1949,8 +1969,6 @@ public class PartialInstantiation {
             InstantiateFuncBody(funcBody, visitor)
         } else if (let Some(funcParamList) <- (node as FuncParamList)) {
             InstantiateFuncParamList(funcParamList, visitor)
-        } else if (let Some(funcArg) <- (node as FuncArg)) {
-            InstantiateFuncArg(funcArg, visitor)
         } else if (let Some(matchCase) <- (node as MatchCase)) {
             InstantiateMatchCase(matchCase, visitor)
         } else if (let Some(matchCaseOther) <- (node as MatchCaseOther)) {

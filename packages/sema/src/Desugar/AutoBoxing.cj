@@ -281,6 +281,10 @@ private func AddOptionBoxHandleCallArgs(typeManager: TypeManager, args: ArrayLis
 }
 
 private func AddOptionBoxHandleCallExpr(typeManager: TypeManager, callExpr: CallExpr): Unit {
+    // The walker visits the rewritten call with its final argument order.
+    if (callExpr.desugarExpr.isSome()) {
+        return
+    }
     if (let Some(base) <- callExpr.baseFunc) {
         if (let Some(baseTy) <- base.GetTy()) {
             if (let Some(funcTy) <- (baseTy as FuncTy)) {

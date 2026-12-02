@@ -753,6 +753,49 @@ class GenericInstantiationManagerImpl {
         }
     }
 
+    private func RecoverBuiltinBinaryCall(call: CallExpr, op: TokenKind): Unit {
+        if (let Some(source) <- call.sourceExpr) {
+            let binary = (source as BinaryExpr) ?? return ()
+            RecoverToBinaryExpr(binary)
+            if (binary.desugarExpr.isNone()) { return }
+            // An enclosing rewrite (such as Some) still owns this call.
+        }
+        if (let Some(member) <- call.baseFunc.flatMap({ base => base as MemberAccess })) {
+            let binary = BinaryExpr()
+            binary.leftExpr = member.baseExpr
+            binary.rightExpr = call.args[0].expr
+            member.baseExpr = None
+            call.args[0].expr = None
+            binary.op = op
+            if (let Some(ty) <- call.GetTy()) {
+                binary.SetTy(ty)
+            }
+            CopyBasicInfo(call, binary)
+            AddCurFile(binary, file: call.curFile)
+            call.desugarExpr = binary
+        }
+    }
+
+    private func RecoverBuiltinUnaryCall(call: CallExpr, op: TokenKind): Unit {
+        if (let Some(source) <- call.sourceExpr) {
+            let unary = (source as UnaryExpr) ?? return ()
+            RecoverToUnaryExpr(unary)
+            if (unary.desugarExpr.isNone()) { return }
+        }
+        if (let Some(member) <- call.baseFunc.flatMap({ base => base as MemberAccess })) {
+            let unary = UnaryExpr()
+            unary.expr = member.baseExpr
+            member.baseExpr = None
+            unary.op = op
+            if (let Some(ty) <- call.GetTy()) {
+                unary.SetTy(ty)
+            }
+            CopyBasicInfo(call, unary)
+            AddCurFile(unary, file: call.curFile)
+            call.desugarExpr = unary
+        }
+    }
+
     private func RecoverDesugarForBuiltIn(): Unit {
         if (let Some(pkg) <- curPkg) {
             for (decl in pkg.genericInstantiatedDecls) {
@@ -780,48 +823,10 @@ class GenericInstantiationManagerImpl {
                                     if (let Some(thisTyValue) <- thisTy) {
                                         if (funcTyValue.paramTys.size == 1 &&
                                             IsBuiltinBinaryExpr(funcDecl.op, thisTyValue, funcTyValue.paramTys[0])) {
-                                            if (let Some(source) <- callExpr.sourceExpr) {
-                                                if (let Some(binaryExpr) <- (source as BinaryExpr)) {
-                                                    RecoverToBinaryExpr(binaryExpr)
-                                                }
-                                            } else if (let Some(baseFunc) <- callExpr.baseFunc) {
-                                                CJC_ASSERT((baseFunc as MemberAccess).isSome())
-                                                if (let Some(memberAccess) <- (baseFunc as MemberAccess)) {
-                                                    let binaryExpr = BinaryExpr()
-                                                    binaryExpr.leftExpr = memberAccess.baseExpr
-                                                    binaryExpr.rightExpr = callExpr.args[0].expr
-                                                    memberAccess.baseExpr = None
-                                                    callExpr.args[0].expr = None
-                                                    binaryExpr.op = funcDecl.op
-                                                    if (let Some(callTy) <- callExpr.GetTy()) {
-                                                        binaryExpr.SetTy(callTy)
-                                                    }
-                                                    CopyBasicInfo(callExpr, binaryExpr)
-                                                    AddCurFile(binaryExpr, file: callExpr.curFile)
-                                                    callExpr.desugarExpr = binaryExpr
-                                                }
-                                            }
+                                            RecoverBuiltinBinaryCall(callExpr, funcDecl.op)
                                         } else if (funcTyValue.paramTys.isEmpty() &&
                                             IsBuiltinUnaryExpr(funcDecl.op, thisTyValue)) {
-                                            if (let Some(source) <- callExpr.sourceExpr) {
-                                                if (let Some(unaryExpr) <- (source as UnaryExpr)) {
-                                                    RecoverToUnaryExpr(unaryExpr)
-                                                }
-                                            } else if (let Some(baseFunc) <- callExpr.baseFunc) {
-                                                CJC_ASSERT((baseFunc as MemberAccess).isSome())
-                                                if (let Some(memberAccess) <- (baseFunc as MemberAccess)) {
-                                                    let unaryExpr = UnaryExpr()
-                                                    unaryExpr.expr = memberAccess.baseExpr
-                                                    memberAccess.baseExpr = None
-                                                    unaryExpr.op = funcDecl.op
-                                                    if (let Some(callTy) <- callExpr.GetTy()) {
-                                                        unaryExpr.SetTy(callTy)
-                                                    }
-                                                    CopyBasicInfo(callExpr, unaryExpr)
-                                                    AddCurFile(unaryExpr, file: callExpr.curFile)
-                                                    callExpr.desugarExpr = unaryExpr
-                                                }
-                                            }
+                                            RecoverBuiltinUnaryCall(callExpr, funcDecl.op)
                                         }
                                         return VisitAction.SKIP_CHILDREN
                                     }
