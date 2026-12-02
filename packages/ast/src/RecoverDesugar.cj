@@ -33,8 +33,16 @@ private func UnsetCallExprOfChild(child: Option<Expr>): Unit {
     }
 }
 
+private func RecoverOperatorCallee(call: CallExpr): Option<MemberAccess> {
+    if (call.callKind == CallKind.CALL_VARIADIC_FUNCTION) {
+        RecoverFromVariadicCallExpr(call)
+    }
+    return call.baseFunc.flatMap({ base => base as MemberAccess })
+}
+
 public func RecoverToSubscriptExpr(se: SubscriptExpr): Unit {
-    if ((let Some(desugar) <- se.desugarExpr) && desugar is CallExpr) {
+    if ((let Some(desugar) <- se.desugarExpr) && (let Some(call) <- (desugar as CallExpr)) &&
+        RecoverOperatorCallee(call).isSome()) {
         UnsetCallExprOfChild(se.baseExpr)
         for (index in se.indexExprs) {
             index.mapExpr = None
@@ -44,7 +52,8 @@ public func RecoverToSubscriptExpr(se: SubscriptExpr): Unit {
 }
 
 public func RecoverToUnaryExpr(ue: UnaryExpr): Unit {
-    if ((let Some(desugar) <- ue.desugarExpr) && desugar is CallExpr) {
+    if ((let Some(desugar) <- ue.desugarExpr) && (let Some(call) <- (desugar as CallExpr)) &&
+        RecoverOperatorCallee(call).isSome()) {
         UnsetCallExprOfChild(ue.expr)
         ue.desugarExpr = None
     }
@@ -54,16 +63,22 @@ public func RecoverToBinaryExpr(be: BinaryExpr): Unit {
     if (let Some(desugar) <- be.desugarExpr) {
         if (let Some(callExpr) <- (desugar as CallExpr)) {
             match (be.op) {
-                case TokenKind.PIPELINE => UnsetCallExprOfChild(be.rightExpr)
+                case TokenKind.PIPELINE =>
+                    if (!(callExpr.sourceExpr.map({ source => source == be }) ?? false)) { return }
+                    UnsetCallExprOfChild(be.rightExpr)
                 case TokenKind.COMPOSITION =>
+                    if (!(callExpr.sourceExpr.map({ source => source == be }) ?? false)) { return }
                     UnsetCallExprOfChild(be.leftExpr)
                     UnsetCallExprOfChild(be.rightExpr)
                 case _ =>
+                    let member = RecoverOperatorCallee(callExpr)
+                    if (member.isNone()) {
+                        return
+                    }
                     UnsetCallExprOfChild(be.leftExpr)
                     // The discarded call is kept for diagnostics. Detach its borrowed operands.
-                    if ((let Some(baseFunc) <- callExpr.baseFunc) &&
-                        (let Some(member) <- (baseFunc as MemberAccess))) {
-                        member.baseExpr = None
+                    if (let Some(access) <- member) {
+                        access.baseExpr = None
                     }
                     if (!callExpr.args.isEmpty()) {
                         callExpr.args[0].expr = None
@@ -79,13 +94,15 @@ public func RecoverToBinaryExpr(be: BinaryExpr): Unit {
 
 public func RecoverToAssignExpr(ae: AssignExpr): Unit {
     if ((let Some(desugar) <- ae.desugarExpr) && (let Some(leftValue) <- ae.leftValue)) {
-        if (desugar is CallExpr && (let Some(subscript) <- (leftValue as SubscriptExpr))) {
+        if ((let Some(call) <- (desugar as CallExpr)) &&
+            (let Some(subscript) <- (leftValue as SubscriptExpr)) &&
+            RecoverOperatorCallee(call).isSome()) {
             for (index in subscript.indexExprs) {
                 index.mapExpr = None
             }
-            if (let Some(base) <- subscript.baseExpr) {
-                base.mapExpr = None
-                UnsetCallExprOfNode(base)
+            if (let Some(receiver) <- subscript.baseExpr) {
+                receiver.mapExpr = None
+                UnsetCallExprOfNode(receiver)
             }
             ae.desugarExpr = None
         } else if (desugar is AssignExpr) {
@@ -108,8 +125,9 @@ public func RecoverJArrayCtorCall(ce: CallExpr): Unit {
 public func RecoverToCallExpr(ce: CallExpr): Unit {
     let desugar = ce.desugarExpr ?? return ()
     if (let Some(callExpr) <- (desugar as CallExpr)) {
-        if (callExpr.desugarExpr.isSome()) {
-            RecoverToCallExpr(callExpr)
+        if (callExpr.callKind == CallKind.CALL_VARIADIC_FUNCTION) {
+            RecoverFromVariadicCallExpr(callExpr)
+            if (callExpr.desugarExpr.isSome()) { return }
             ce.callKind = callExpr.callKind
         }
         if (ce.callKind == CallKind.CALL_VARIADIC_FUNCTION) {
@@ -132,7 +150,8 @@ public func RecoverToCallExpr(ce: CallExpr): Unit {
 }
 
 public func RecoverFromVariadicCallExpr(ce: CallExpr): Unit {
-    if ((let Some(desugar) <- ce.desugarExpr) && (let Some(callExpr) <- (desugar as CallExpr))) {
+    if ((let Some(desugar) <- ce.desugarExpr) && (let Some(callExpr) <- (desugar as CallExpr)) &&
+        (let Some(source) <- callExpr.sourceExpr) && source == ce) {
         ce.callKind = callExpr.callKind
         // Only a generated intermediate call can have ceded its callee to the packed call.
         if (ce.baseFunc.isNone()) {

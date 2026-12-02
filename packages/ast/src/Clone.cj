@@ -188,7 +188,7 @@ public class ASTCloner {
         }
     }
 
-    private static func CloneNode(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+    private func CloneNode(node: Node, visitFunc: (Node, Node) -> Unit): Node {
         if (let Some(typeNode) <- (node as Type)) {
             let target = CloneType(typeNode, visitFunc)
             visitFunc(node, target)
@@ -197,8 +197,10 @@ public class ASTCloner {
         }
         if (let Some(expr) <- (node as Expr)) {
             let target = CloneExpr(expr, visitFunc)
-            visitFunc(node, target)
-            target.EnableAttr(Attribute.COMPILER_ADD)
+            if (target.astKind == ASTKind.INVALID_EXPR) {
+                visitFunc(node, target)
+                target.EnableAttr(Attribute.COMPILER_ADD)
+            }
             return target
         }
         if (let Some(decl) <- (node as Decl)) {
@@ -250,7 +252,11 @@ public class ASTCloner {
             return target
         }
         if (let Some(funcArg) <- (node as FuncArg)) {
+            if (let Some(cloned) <- source2cloned.get(funcArg)) {
+                return cloned
+            }
             let target = CloneFuncArg(funcArg, visitFunc)
+            source2cloned[funcArg] = target
             visitFunc(node, target)
             target.EnableAttr(Attribute.COMPILER_ADD)
             return target
@@ -414,7 +420,7 @@ public class ASTCloner {
         }
             visitFunc(from, target)
         }
-        let targetNode = ASTCloner.CloneNode(node, collectMap)
+        let targetNode = CloneNode(node, collectMap)
         for ((source, targetAddr) in targetAddr2targetAddr) {
             if (let Some(cloned) <- source2cloned.get(source)) {
                 targetAddr(cloned)
@@ -423,70 +429,70 @@ public class ASTCloner {
         return targetNode
     }
 
-    private static func cloneExpr(node: Option<Expr>, visitFunc: (Node, Node) -> Unit): Option<Expr> {
+    private func cloneExpr(node: Option<Expr>, visitFunc: (Node, Node) -> Unit): Option<Expr> {
         if (let Some(value) <- node) {
             return CloneExpr(value, visitFunc)
         }
         return None
     }
 
-    private static func cloneType(node: Option<Type>, visitFunc: (Node, Node) -> Unit): Option<Type> {
+    private func cloneType(node: Option<Type>, visitFunc: (Node, Node) -> Unit): Option<Type> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as Type
         }
         return None
     }
 
-    private static func clonePattern(node: Option<Pattern>, visitFunc: (Node, Node) -> Unit): Option<Pattern> {
+    private func clonePattern(node: Option<Pattern>, visitFunc: (Node, Node) -> Unit): Option<Pattern> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as Pattern
         }
         return None
     }
 
-    private static func cloneBlock(node: Option<Block>, visitFunc: (Node, Node) -> Unit): Option<Block> {
+    private func cloneBlock(node: Option<Block>, visitFunc: (Node, Node) -> Unit): Option<Block> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as Block
         }
         return None
     }
 
-    private static func cloneFuncBody(node: Option<FuncBody>, visitFunc: (Node, Node) -> Unit): Option<FuncBody> {
+    private func cloneFuncBody(node: Option<FuncBody>, visitFunc: (Node, Node) -> Unit): Option<FuncBody> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as FuncBody
         }
         return None
     }
 
-    private static func cloneRefType(node: Option<RefType>, visitFunc: (Node, Node) -> Unit): Option<RefType> {
+    private func cloneRefType(node: Option<RefType>, visitFunc: (Node, Node) -> Unit): Option<RefType> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as RefType
         }
         return None
     }
 
-    private static func cloneFuncArg(node: Option<FuncArg>, visitFunc: (Node, Node) -> Unit): Option<FuncArg> {
+    private func cloneFuncArg(node: Option<FuncArg>, visitFunc: (Node, Node) -> Unit): Option<FuncArg> {
         if (let Some(value) <- node) {
             return CloneNode(value, visitFunc) as FuncArg
         }
         return None
     }
 
-    private static func CloneExpr(node: Option<Expr>, visitFunc: (Node, Node) -> Unit): Option<Expr> {
+    private func CloneExpr(node: Option<Expr>, visitFunc: (Node, Node) -> Unit): Option<Expr> {
         if (let Some(value) <- node) {
             return CloneExpr(value, visitFunc)
         }
         return None
     }
 
-    private static func CloneType(node: Option<Type>, visitFunc: (Node, Node) -> Unit): Option<Type> {
+    private func CloneType(node: Option<Type>, visitFunc: (Node, Node) -> Unit): Option<Type> {
         if (let Some(value) <- node) {
             return CloneType(value, visitFunc)
         }
         return None
     }
 
-    private static func CloneType(source: Type, visitFunc: (Node, Node) -> Unit): Type {
+    private func CloneType(source: Type, visitFunc: (Node, Node) -> Unit): Type {
         let target: Type = match (source.astKind) {
             case ASTKind.REF_TYPE => CloneRefType((source as RefType).getOrThrow(), visitFunc)
             case ASTKind.PRIMITIVE_TYPE => PrimitiveType()
@@ -520,14 +526,14 @@ public class ASTCloner {
         return target
     }
 
-    private static func ClonePattern(node: Option<Pattern>, visitFunc: (Node, Node) -> Unit): Option<Pattern> {
+    private func ClonePattern(node: Option<Pattern>, visitFunc: (Node, Node) -> Unit): Option<Pattern> {
         if (let Some(value) <- node) {
             return ClonePattern(value, visitFunc)
         }
         return None
     }
 
-    private static func ClonePattern(source: Pattern, visitFunc: (Node, Node) -> Unit): Pattern {
+    private func ClonePattern(source: Pattern, visitFunc: (Node, Node) -> Unit): Pattern {
         let target: Pattern = match (source.astKind) {
             case ASTKind.CONST_PATTERN => CloneConstPattern((source as ConstPattern).getOrThrow(), visitFunc)
             case ASTKind.WILDCARD_PATTERN => WildcardPattern()
@@ -552,7 +558,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneDecl(source: Decl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneDecl(source: Decl, visitFunc: (Node, Node) -> Unit): Decl {
         let target: Decl = match (source.astKind) {
             case ASTKind.GENERIC_PARAM_DECL =>
                 CloneGenericParamDecl((source as GenericParamDecl).getOrThrow())
@@ -583,7 +589,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneFuncBody(source: FuncBody, visitFunc: (Node, Node) -> Unit): FuncBody {
+    private func CloneFuncBody(source: FuncBody, visitFunc: (Node, Node) -> Unit): FuncBody {
         let target = FuncBody()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -591,14 +597,14 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneBlock(node: Option<Block>, visitFunc: (Node, Node) -> Unit): Option<Block> {
+    private func CloneBlock(node: Option<Block>, visitFunc: (Node, Node) -> Unit): Option<Block> {
         if (let Some(value) <- node) {
             return CloneBlock(value, visitFunc)
         }
         return None
     }
 
-    private static func CloneFuncArg(source: FuncArg, visitFunc: (Node, Node) -> Unit): FuncArg {
+    private func CloneFuncArg(source: FuncArg, visitFunc: (Node, Node) -> Unit): FuncArg {
         let target = FuncArg()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -614,20 +620,20 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneFuncParam(source: FuncParam, visitFunc: (Node, Node) -> Unit): VarDecl {
+    private func CloneFuncParam(source: FuncParam, visitFunc: (Node, Node) -> Unit): VarDecl {
         let _ = visitFunc
         let target: FuncParam = if (source is ThisParam) { ThisParam() } else { FuncParam() }
         target.EnableAttr(Attribute.COMPILER_ADD)
         return target
     }
 
-    private static func CloneVarWithPatternDecl(source: VarWithPatternDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneVarWithPatternDecl(source: VarWithPatternDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         return VarWithPatternDecl()
     }
 
-    private static func CloneVarDecl(source: VarDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneVarDecl(source: VarDecl, visitFunc: (Node, Node) -> Unit): Decl {
         if (let Some(param) <- (source as FuncParam)) {
             return CloneFuncParam(param, visitFunc)
         }
@@ -637,7 +643,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneFuncDecl(source: FuncDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneFuncDecl(source: FuncDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = FuncDecl()
@@ -645,7 +651,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func ClonePrimaryCtorDecl(source: PrimaryCtorDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func ClonePrimaryCtorDecl(source: PrimaryCtorDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = PrimaryCtorDecl()
@@ -653,7 +659,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func ClonePropDecl(source: PropDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func ClonePropDecl(source: PropDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = PropDecl()
@@ -661,7 +667,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneExtendDecl(source: ExtendDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneExtendDecl(source: ExtendDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = ExtendDecl()
@@ -676,7 +682,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneStructDecl(source: StructDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneStructDecl(source: StructDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = StructDecl()
@@ -684,7 +690,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneClassDecl(source: ClassDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneClassDecl(source: ClassDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = ClassDecl()
@@ -692,7 +698,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneInterfaceDecl(source: InterfaceDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneInterfaceDecl(source: InterfaceDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = InterfaceDecl()
@@ -700,7 +706,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneEnumDecl(source: EnumDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneEnumDecl(source: EnumDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = EnumDecl()
@@ -708,7 +714,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTypeAliasDecl(source: TypeAliasDecl, visitFunc: (Node, Node) -> Unit): Decl {
+    private func CloneTypeAliasDecl(source: TypeAliasDecl, visitFunc: (Node, Node) -> Unit): Decl {
         let _ = source
         let _ = visitFunc
         let target = TypeAliasDecl()
@@ -716,58 +722,58 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneConstPattern(source: ConstPattern, visitFunc: (Node, Node) -> Unit): ConstPattern {
+    private func CloneConstPattern(source: ConstPattern, visitFunc: (Node, Node) -> Unit): ConstPattern {
         let _ = source
         let _ = visitFunc
         return ConstPattern()
     }
 
-    private static func CloneVarPattern(source: VarPattern, visitFunc: (Node, Node) -> Unit): VarPattern {
+    private func CloneVarPattern(source: VarPattern, visitFunc: (Node, Node) -> Unit): VarPattern {
         let _ = source
         let _ = visitFunc
         return VarPattern()
     }
 
-    private static func CloneTuplePattern(source: TuplePattern, visitFunc: (Node, Node) -> Unit): TuplePattern {
+    private func CloneTuplePattern(source: TuplePattern, visitFunc: (Node, Node) -> Unit): TuplePattern {
         let _ = source
         let _ = visitFunc
         return TuplePattern()
     }
 
-    private static func CloneTypePattern(source: TypePattern, visitFunc: (Node, Node) -> Unit): TypePattern {
+    private func CloneTypePattern(source: TypePattern, visitFunc: (Node, Node) -> Unit): TypePattern {
         let _ = source
         let _ = visitFunc
         return TypePattern()
     }
 
-    private static func CloneEnumPattern(source: EnumPattern, visitFunc: (Node, Node) -> Unit): EnumPattern {
+    private func CloneEnumPattern(source: EnumPattern, visitFunc: (Node, Node) -> Unit): EnumPattern {
         let _ = source
         let _ = visitFunc
         return EnumPattern()
     }
 
-    private static func CloneExceptTypePattern(
+    private func CloneExceptTypePattern(
         source: ExceptTypePattern, visitFunc: (Node, Node) -> Unit): ExceptTypePattern {
         let _ = source
         let _ = visitFunc
         return ExceptTypePattern()
     }
 
-    private static func CloneCommandTypePattern(
+    private func CloneCommandTypePattern(
         source: CommandTypePattern, visitFunc: (Node, Node) -> Unit): CommandTypePattern {
         let _ = source
         let _ = visitFunc
         return CommandTypePattern()
     }
 
-    private static func CloneVarOrEnumPattern(
+    private func CloneVarOrEnumPattern(
         source: VarOrEnumPattern, visitFunc: (Node, Node) -> Unit): VarOrEnumPattern {
         let _ = visitFunc
         let target = VarOrEnumPattern(source.identifier)
         return target
     }
 
-    private static func CloneClassBody(source: ClassBody, visitFunc: (Node, Node) -> Unit): ClassBody {
+    private func CloneClassBody(source: ClassBody, visitFunc: (Node, Node) -> Unit): ClassBody {
         let target = ClassBody()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -775,7 +781,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneStructBody(source: StructBody, visitFunc: (Node, Node) -> Unit): StructBody {
+    private func CloneStructBody(source: StructBody, visitFunc: (Node, Node) -> Unit): StructBody {
         let target = StructBody()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -783,7 +789,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneInterfaceBody(source: InterfaceBody, visitFunc: (Node, Node) -> Unit): InterfaceBody {
+    private func CloneInterfaceBody(source: InterfaceBody, visitFunc: (Node, Node) -> Unit): InterfaceBody {
         let target = InterfaceBody()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -791,7 +797,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneGenericConstraint(
+    private func CloneGenericConstraint(
         source: GenericConstraint, visitFunc: (Node, Node) -> Unit): GenericConstraint {
         let target = GenericConstraint()
         CopyNodeField(source, target)
@@ -800,7 +806,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneFuncParamList(source: FuncParamList, visitFunc: (Node, Node) -> Unit): FuncParamList {
+    private func CloneFuncParamList(source: FuncParamList, visitFunc: (Node, Node) -> Unit): FuncParamList {
         let target = FuncParamList()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -808,21 +814,21 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneAnnotation(source: Annotation, visitFunc: (Node, Node) -> Unit): Annotation {
+    private func CloneAnnotation(source: Annotation, visitFunc: (Node, Node) -> Unit): Annotation {
         let target = Annotation()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
         return target
     }
 
-    private static func CloneImportSpec(source: ImportSpec, visitFunc: (Node, Node) -> Unit): ImportSpec {
+    private func CloneImportSpec(source: ImportSpec, visitFunc: (Node, Node) -> Unit): ImportSpec {
         let target = ImportSpec()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
         return target
     }
 
-    private static func CloneMatchCase(source: MatchCase, visitFunc: (Node, Node) -> Unit): MatchCase {
+    private func CloneMatchCase(source: MatchCase, visitFunc: (Node, Node) -> Unit): MatchCase {
         let target = MatchCase()
         CopyNodeField(source, target)
         copySpecific(source, target, visitFunc)
@@ -830,7 +836,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneMatchCaseOther(
+    private func CloneMatchCaseOther(
         source: MatchCaseOther, visitFunc: (Node, Node) -> Unit): MatchCaseOther {
         let target = MatchCaseOther()
         CopyNodeField(source, target)
@@ -839,7 +845,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneRefType(source: RefType, visitFunc: (Node, Node) -> Unit): RefType {
+    private func CloneRefType(source: RefType, visitFunc: (Node, Node) -> Unit): RefType {
         let target = RefType()
         CopyNodeField(source, target)
         target.ref = cloneReference(source.ref)
@@ -856,7 +862,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneQualifiedType(source: QualifiedType, visitFunc: (Node, Node) -> Unit): QualifiedType {
+    private func CloneQualifiedType(source: QualifiedType, visitFunc: (Node, Node) -> Unit): QualifiedType {
         let target = QualifiedType()
         target.baseType = CloneType(source.baseType, visitFunc)
         target.field = cloneSrcIdentifier(source.field)
@@ -869,7 +875,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneParenType(source: ParenType, visitFunc: (Node, Node) -> Unit): ParenType {
+    private func CloneParenType(source: ParenType, visitFunc: (Node, Node) -> Unit): ParenType {
         let target = ParenType()
         target.innerType = CloneType(source.innerType, visitFunc)
         target.leftParenPos = source.leftParenPos
@@ -877,7 +883,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneOptionType(source: OptionType, visitFunc: (Node, Node) -> Unit): OptionType {
+    private func CloneOptionType(source: OptionType, visitFunc: (Node, Node) -> Unit): OptionType {
         let target = OptionType()
         target.componentType = CloneType(source.componentType, visitFunc)
         target.questNum = source.questNum
@@ -890,7 +896,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneFuncType(source: FuncType, visitFunc: (Node, Node) -> Unit): FuncType {
+    private func CloneFuncType(source: FuncType, visitFunc: (Node, Node) -> Unit): FuncType {
         let target = FuncType()
         for (paramType in source.paramTypes) {
             target.paramTypes.add(CloneType(paramType, visitFunc))
@@ -903,7 +909,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTupleType(source: TupleType, visitFunc: (Node, Node) -> Unit): TupleType {
+    private func CloneTupleType(source: TupleType, visitFunc: (Node, Node) -> Unit): TupleType {
         let target = TupleType()
         for (fieldType in source.fieldTypes) {
             target.fieldTypes.add(CloneType(fieldType, visitFunc))
@@ -914,14 +920,14 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneConstantType(source: ConstantType, visitFunc: (Node, Node) -> Unit): ConstantType {
+    private func CloneConstantType(source: ConstantType, visitFunc: (Node, Node) -> Unit): ConstantType {
         let target = ConstantType()
         target.constantExpr = CloneExpr(source.constantExpr, visitFunc)
         target.dollarPos = source.dollarPos
         return target
     }
 
-    private static func CloneVArrayType(source: VArrayType, visitFunc: (Node, Node) -> Unit): VArrayType {
+    private func CloneVArrayType(source: VArrayType, visitFunc: (Node, Node) -> Unit): VArrayType {
         let target = VArrayType()
         target.leftAnglePos = source.leftAnglePos
         target.typeArgument = CloneType(source.typeArgument, visitFunc)
@@ -930,7 +936,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneIfExpr(source: IfExpr, visitFunc: (Node, Node) -> Unit): IfExpr {
+    private func CloneIfExpr(source: IfExpr, visitFunc: (Node, Node) -> Unit): IfExpr {
         let target = IfExpr()
         target.ifPos = source.ifPos
         target.leftParenPos = source.leftParenPos
@@ -946,7 +952,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneMacroExpandExpr(source: MacroExpandExpr, visitFunc: (Node, Node) -> Unit): MacroExpandExpr {
+    private func CloneMacroExpandExpr(source: MacroExpandExpr, visitFunc: (Node, Node) -> Unit): MacroExpandExpr {
         let target = MacroExpandExpr()
         target.identifier = cloneIdentifier(source.identifier)
         target.invocation = CloneMacroInvocation(source.invocation)
@@ -959,14 +965,14 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTokenPart(source: TokenPart, visitFunc: (Node, Node) -> Unit): TokenPart {
+    private func CloneTokenPart(source: TokenPart, visitFunc: (Node, Node) -> Unit): TokenPart {
         let _ = visitFunc
         let target = TokenPart()
         for (token in source.tokens) { target.tokens.add(token) }
         return target
     }
 
-    private static func CloneQuoteExpr(source: QuoteExpr, visitFunc: (Node, Node) -> Unit): QuoteExpr {
+    private func CloneQuoteExpr(source: QuoteExpr, visitFunc: (Node, Node) -> Unit): QuoteExpr {
         let target = QuoteExpr()
         for (expr in source.exprs) {
             target.exprs.add(CloneExpr(expr, visitFunc))
@@ -977,7 +983,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTryExpr(source: TryExpr, visitFunc: (Node, Node) -> Unit): TryExpr {
+    private func CloneTryExpr(source: TryExpr, visitFunc: (Node, Node) -> Unit): TryExpr {
         let target = TryExpr()
         target.tryPos = source.tryPos
         target.lParen = source.lParen
@@ -1011,27 +1017,27 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneExclaveExpr(source: ExclaveExpr, visitFunc: (Node, Node) -> Unit): ExclaveExpr {
+    private func CloneExclaveExpr(source: ExclaveExpr, visitFunc: (Node, Node) -> Unit): ExclaveExpr {
         let target = ExclaveExpr()
         target.body = CloneBlock(source.body, visitFunc)
         return target
     }
 
-    private static func CloneThrowExpr(source: ThrowExpr, visitFunc: (Node, Node) -> Unit): ThrowExpr {
+    private func CloneThrowExpr(source: ThrowExpr, visitFunc: (Node, Node) -> Unit): ThrowExpr {
         let target = ThrowExpr()
         target.throwPos = source.throwPos
         target.expr = CloneExpr(source.expr, visitFunc)
         return target
     }
 
-    private static func ClonePerformExpr(source: PerformExpr, visitFunc: (Node, Node) -> Unit): PerformExpr {
+    private func ClonePerformExpr(source: PerformExpr, visitFunc: (Node, Node) -> Unit): PerformExpr {
         let target = PerformExpr()
         target.performPos = source.performPos
         target.expr = CloneExpr(source.expr, visitFunc)
         return target
     }
 
-    private static func CloneResumeExpr(source: ResumeExpr, visitFunc: (Node, Node) -> Unit): ResumeExpr {
+    private func CloneResumeExpr(source: ResumeExpr, visitFunc: (Node, Node) -> Unit): ResumeExpr {
         let target = ResumeExpr()
         target.resumePos = source.resumePos
         target.withPos = source.withPos
@@ -1041,7 +1047,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneReturnExpr(source: ReturnExpr, visitFunc: (Node, Node) -> Unit): ReturnExpr {
+    private func CloneReturnExpr(source: ReturnExpr, visitFunc: (Node, Node) -> Unit): ReturnExpr {
         let target = ReturnExpr()
         target.returnPos = source.returnPos
         target.expr = CloneExpr(source.expr, visitFunc)
@@ -1049,7 +1055,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneWhileExpr(source: WhileExpr, visitFunc: (Node, Node) -> Unit): WhileExpr {
+    private func CloneWhileExpr(source: WhileExpr, visitFunc: (Node, Node) -> Unit): WhileExpr {
         let target = WhileExpr()
         target.whilePos = source.whilePos
         target.leftParenPos = source.leftParenPos
@@ -1059,7 +1065,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneDoWhileExpr(source: DoWhileExpr, visitFunc: (Node, Node) -> Unit): DoWhileExpr {
+    private func CloneDoWhileExpr(source: DoWhileExpr, visitFunc: (Node, Node) -> Unit): DoWhileExpr {
         let target = DoWhileExpr()
         target.doPos = source.doPos
         target.body = CloneBlock(source.body, visitFunc)
@@ -1070,7 +1076,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneAssignExpr(source: AssignExpr, visitFunc: (Node, Node) -> Unit): AssignExpr {
+    private func CloneAssignExpr(source: AssignExpr, visitFunc: (Node, Node) -> Unit): AssignExpr {
         let target = AssignExpr()
         target.leftValue = CloneExpr(source.leftValue, visitFunc)
         target.op = source.op
@@ -1080,7 +1086,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneIncOrDecExpr(source: IncOrDecExpr, visitFunc: (Node, Node) -> Unit): IncOrDecExpr {
+    private func CloneIncOrDecExpr(source: IncOrDecExpr, visitFunc: (Node, Node) -> Unit): IncOrDecExpr {
         let target = IncOrDecExpr()
         target.op = source.op
         target.operatorPos = source.operatorPos
@@ -1088,7 +1094,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneUnaryExpr(source: UnaryExpr, visitFunc: (Node, Node) -> Unit): UnaryExpr {
+    private func CloneUnaryExpr(source: UnaryExpr, visitFunc: (Node, Node) -> Unit): UnaryExpr {
         let target = UnaryExpr()
         target.op = source.op
         target.expr = CloneExpr(source.expr, visitFunc)
@@ -1096,7 +1102,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneBinaryExpr(source: BinaryExpr, visitFunc: (Node, Node) -> Unit): BinaryExpr {
+    private func CloneBinaryExpr(source: BinaryExpr, visitFunc: (Node, Node) -> Unit): BinaryExpr {
         let target = BinaryExpr()
         target.op = source.op
         target.leftExpr = CloneExpr(source.leftExpr, visitFunc)
@@ -1105,7 +1111,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneRangeExpr(source: RangeExpr, visitFunc: (Node, Node) -> Unit): RangeExpr {
+    private func CloneRangeExpr(source: RangeExpr, visitFunc: (Node, Node) -> Unit): RangeExpr {
         let target = RangeExpr()
         target.startExpr = CloneExpr(source.startExpr, visitFunc)
         target.rangePos = source.rangePos
@@ -1117,7 +1123,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneSubscriptExpr(source: SubscriptExpr, visitFunc: (Node, Node) -> Unit): SubscriptExpr {
+    private func CloneSubscriptExpr(source: SubscriptExpr, visitFunc: (Node, Node) -> Unit): SubscriptExpr {
         let target = SubscriptExpr()
         target.baseExpr = CloneExpr(source.baseExpr, visitFunc)
         target.leftParenPos = source.leftParenPos
@@ -1130,7 +1136,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneMemberAccess(source: MemberAccess, visitFunc: (Node, Node) -> Unit): MemberAccess {
+    private func CloneMemberAccess(source: MemberAccess, visitFunc: (Node, Node) -> Unit): MemberAccess {
         let target = MemberAccess()
         target.baseExpr = CloneExpr(source.baseExpr, visitFunc)
         target.dotPos = source.dotPos
@@ -1158,7 +1164,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneCallExpr(source: CallExpr, visitFunc: (Node, Node) -> Unit): CallExpr {
+    private func CloneCallExpr(source: CallExpr, visitFunc: (Node, Node) -> Unit): CallExpr {
         let target = CallExpr()
         target.baseFunc = CloneExpr(source.baseFunc, visitFunc)
         target.leftParenPos = source.leftParenPos
@@ -1199,7 +1205,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneParenExpr(source: ParenExpr, visitFunc: (Node, Node) -> Unit): ParenExpr {
+    private func CloneParenExpr(source: ParenExpr, visitFunc: (Node, Node) -> Unit): ParenExpr {
         let target = ParenExpr()
         target.leftParenPos = source.leftParenPos
         target.expr = CloneExpr(source.expr, visitFunc)
@@ -1207,7 +1213,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneLambdaExpr(source: LambdaExpr, visitFunc: (Node, Node) -> Unit): LambdaExpr {
+    private func CloneLambdaExpr(source: LambdaExpr, visitFunc: (Node, Node) -> Unit): LambdaExpr {
         let target = if (let Some(body) <- source.funcBody) {
             LambdaExpr((CloneNode(body, visitFunc) as FuncBody).getOrThrow())
         } else {
@@ -1217,7 +1223,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneLitConstExpr(source: LitConstExpr, visitFunc: (Node, Node) -> Unit): LitConstExpr {
+    private func CloneLitConstExpr(source: LitConstExpr, visitFunc: (Node, Node) -> Unit): LitConstExpr {
         let target = LitConstExpr(source.kind, source.stringValue)
         for (code in source.codepoint) { target.codepoint.add(code) }
         target.delimiterNum = source.delimiterNum
@@ -1231,7 +1237,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneInterpolationExpr(source: InterpolationExpr, visitFunc: (Node, Node) -> Unit): InterpolationExpr {
+    private func CloneInterpolationExpr(source: InterpolationExpr, visitFunc: (Node, Node) -> Unit): InterpolationExpr {
         let target = InterpolationExpr()
         target.rawString = source.rawString
         target.dollarPos = source.dollarPos
@@ -1239,7 +1245,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneStrInterpolationExpr(
+    private func CloneStrInterpolationExpr(
         source: StrInterpolationExpr, visitFunc: (Node, Node) -> Unit): StrInterpolationExpr {
         let target = StrInterpolationExpr()
         target.rawString = source.rawString
@@ -1250,7 +1256,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneArrayLit(source: ArrayLit, visitFunc: (Node, Node) -> Unit): ArrayLit {
+    private func CloneArrayLit(source: ArrayLit, visitFunc: (Node, Node) -> Unit): ArrayLit {
         let target = ArrayLit()
         target.leftSquarePos = source.leftSquarePos
         for (expr in source.children) {
@@ -1262,7 +1268,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneArrayExpr(source: ArrayExpr, visitFunc: (Node, Node) -> Unit): ArrayExpr {
+    private func CloneArrayExpr(source: ArrayExpr, visitFunc: (Node, Node) -> Unit): ArrayExpr {
         let target = ArrayExpr()
         target.typeNode = CloneType(source.typeNode, visitFunc)
         target.leftParenPos = source.leftParenPos
@@ -1274,14 +1280,14 @@ public class ASTCloner {
         return target
     }
 
-    private static func ClonePointerExpr(source: PointerExpr, visitFunc: (Node, Node) -> Unit): PointerExpr {
+    private func ClonePointerExpr(source: PointerExpr, visitFunc: (Node, Node) -> Unit): PointerExpr {
         let target = PointerExpr()
         target.typeNode = CloneType(source.typeNode, visitFunc)
         target.arg = if (let Some(arg) <- source.arg) { CloneNode(arg, visitFunc) as FuncArg } else { None }
         return target
     }
 
-    private static func CloneTupleLit(source: TupleLit, visitFunc: (Node, Node) -> Unit): TupleLit {
+    private func CloneTupleLit(source: TupleLit, visitFunc: (Node, Node) -> Unit): TupleLit {
         let target = TupleLit()
         target.leftParenPos = source.leftParenPos
         for (expr in source.children) {
@@ -1292,7 +1298,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneRefExpr(source: RefExpr, visitFunc: (Node, Node) -> Unit): RefExpr {
+    private func CloneRefExpr(source: RefExpr, visitFunc: (Node, Node) -> Unit): RefExpr {
         let target = RefExpr(cloneSrcIdentifier(source.ref.identifier))
         target.leftAnglePos = source.leftAnglePos
         target.ref.target = source.ref.target
@@ -1316,7 +1322,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneForInExpr(source: ForInExpr, visitFunc: (Node, Node) -> Unit): ForInExpr {
+    private func CloneForInExpr(source: ForInExpr, visitFunc: (Node, Node) -> Unit): ForInExpr {
         let target = ForInExpr()
         target.leftParenPos = source.leftParenPos
         target.rightParenPos = source.rightParenPos
@@ -1331,7 +1337,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneMatchExpr(source: MatchExpr, visitFunc: (Node, Node) -> Unit): MatchExpr {
+    private func CloneMatchExpr(source: MatchExpr, visitFunc: (Node, Node) -> Unit): MatchExpr {
         let target = MatchExpr()
         target.matchMode = source.matchMode
         target.sugarKind = source.sugarKind
@@ -1356,7 +1362,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTypeConvExpr(source: TypeConvExpr, visitFunc: (Node, Node) -> Unit): TypeConvExpr {
+    private func CloneTypeConvExpr(source: TypeConvExpr, visitFunc: (Node, Node) -> Unit): TypeConvExpr {
         let target = TypeConvExpr()
         target.typeNode = CloneType(source.typeNode, visitFunc)
         target.expr = CloneExpr(source.expr, visitFunc)
@@ -1365,7 +1371,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneSpawnExpr(source: SpawnExpr, visitFunc: (Node, Node) -> Unit): SpawnExpr {
+    private func CloneSpawnExpr(source: SpawnExpr, visitFunc: (Node, Node) -> Unit): SpawnExpr {
         let target = SpawnExpr()
         target.task = CloneExpr(source.task, visitFunc)
         target.arg = CloneExpr(source.arg, visitFunc)
@@ -1376,7 +1382,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneSynchronizedExpr(
+    private func CloneSynchronizedExpr(
         source: SynchronizedExpr, visitFunc: (Node, Node) -> Unit): SynchronizedExpr {
         let target = SynchronizedExpr()
         target.mutex = CloneExpr(source.mutex, visitFunc)
@@ -1393,7 +1399,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneBlock(source: Block, visitFunc: (Node, Node) -> Unit): Block {
+    private func CloneBlock(source: Block, visitFunc: (Node, Node) -> Unit): Block {
         let target = Block()
         CopyNodeField(source, target)
         target.unsafePos = source.unsafePos
@@ -1404,7 +1410,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneTrailingClosureExpr(
+    private func CloneTrailingClosureExpr(
         source: TrailingClosureExpr, visitFunc: (Node, Node) -> Unit): TrailingClosureExpr {
         let target = TrailingClosureExpr()
         target.leftLambda = source.leftLambda
@@ -1414,7 +1420,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneIsExpr(source: IsExpr, visitFunc: (Node, Node) -> Unit): IsExpr {
+    private func CloneIsExpr(source: IsExpr, visitFunc: (Node, Node) -> Unit): IsExpr {
         let target = IsExpr()
         target.leftExpr = CloneExpr(source.leftExpr, visitFunc)
         target.isType = CloneType(source.isType, visitFunc)
@@ -1422,7 +1428,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneAsExpr(source: AsExpr, visitFunc: (Node, Node) -> Unit): AsExpr {
+    private func CloneAsExpr(source: AsExpr, visitFunc: (Node, Node) -> Unit): AsExpr {
         let target = AsExpr()
         target.leftExpr = CloneExpr(source.leftExpr, visitFunc)
         target.asType = CloneType(source.asType, visitFunc)
@@ -1430,21 +1436,21 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneOptionalExpr(source: OptionalExpr, visitFunc: (Node, Node) -> Unit): OptionalExpr {
+    private func CloneOptionalExpr(source: OptionalExpr, visitFunc: (Node, Node) -> Unit): OptionalExpr {
         let target = OptionalExpr()
         target.baseExpr = CloneExpr(source.baseExpr, visitFunc)
         target.questPos = source.questPos
         return target
     }
 
-    private static func CloneOptionalChainExpr(
+    private func CloneOptionalChainExpr(
         source: OptionalChainExpr, visitFunc: (Node, Node) -> Unit): OptionalChainExpr {
         let target = OptionalChainExpr()
         target.expr = CloneExpr(source.expr, visitFunc)
         return target
     }
 
-    private static func CloneLetPatternDestructor(
+    private func CloneLetPatternDestructor(
         source: LetPatternDestructor, visitFunc: (Node, Node) -> Unit): LetPatternDestructor {
         let target = LetPatternDestructor()
         target.backarrowPos = source.backarrowPos
@@ -1456,7 +1462,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func CloneIfAvailableExpr(
+    private func CloneIfAvailableExpr(
         source: IfAvailableExpr, visitFunc: (Node, Node) -> Unit): IfAvailableExpr {
         let arg = CloneFuncArg(source.GetArg().getOrThrow(), visitFunc)
         let lambda1 = CloneLambdaExpr(source.GetLambda1().getOrThrow(), visitFunc)
@@ -1464,7 +1470,11 @@ public class ASTCloner {
         return IfAvailableExpr(arg, lambda1, lambda2)
     }
 
-    private static func CloneExpr(source: Expr, visitFunc: (Node, Node) -> Unit): Expr {
+    private func CloneExpr(source: Expr, visitFunc: (Node, Node) -> Unit): Expr {
+        // Parsed slots and their desugaring can point to the same child.
+        if (let Some(cloned) <- source2cloned.get(source)) {
+            return (cloned as Expr).getOrThrow()
+        }
         let clonedExpr: Expr = match (source.astKind) {
             case ASTKind.IF_EXPR => CloneIfExpr((source as IfExpr).getOrThrow(), visitFunc)
             case ASTKind.PRIMITIVE_TYPE_EXPR =>
@@ -1658,7 +1668,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyCommon(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyCommon(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(sourceExpr) <- (source as Expr)) {
             if (let Some(targetExpr) <- (target as Expr)) {
                 targetExpr.desugarExpr = cloneExpr(sourceExpr.desugarExpr, visitFunc)
@@ -1737,7 +1747,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copySpecific(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copySpecific(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         copyImportAndPackage(source, target, visitFunc)
         copyDecl(source, target, visitFunc)
         copyPattern(source, target, visitFunc)
@@ -1746,7 +1756,7 @@ public class ASTCloner {
         copyMacro(source, target, visitFunc)
     }
 
-    private static func copyImportAndPackage(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyImportAndPackage(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as FeatureId)) {
             if (let Some(dst) <- (target as FeatureId)) {
                 for (id in src.identifiers) { dst.identifiers.add(cloneIdentifier(id)) }
@@ -1852,7 +1862,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyDecl(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyDecl(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as InheritableDecl)) {
             if (let Some(dst) <- (target as InheritableDecl)) {
                 dst.upperBoundPos = src.upperBoundPos
@@ -2048,7 +2058,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyPattern(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyPattern(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as ConstPattern)) {
             if (let Some(dst) <- (target as ConstPattern)) {
                 dst.literal = cloneExpr(src.literal, visitFunc)
@@ -2115,7 +2125,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyType(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyType(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as Type)) {
             if (let Some(dst) <- (target as Type)) {
                 dst.modal = src.modal
@@ -2229,7 +2239,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func copyExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as Block)) {
             if (let Some(dst) <- (target as Block)) {
                 dst.leftCurlPos = src.leftCurlPos
@@ -2307,7 +2317,7 @@ public class ASTCloner {
         copyReferenceExpr(source, target, visitFunc)
     }
 
-    private static func copyControlExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyControlExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as TryExpr)) {
             if (let Some(dst) <- (target as TryExpr)) {
                 dst.tryPos = src.tryPos
@@ -2364,7 +2374,7 @@ public class ASTCloner {
         if (let Some(src) <- (source as DoWhileExpr)) { if (let Some(dst) <- (target as DoWhileExpr)) { dst.doPos = src.doPos; dst.body = cloneBlock(src.body, visitFunc); dst.whilePos = src.whilePos; dst.leftParenPos = src.leftParenPos; dst.condExpr = cloneExpr(src.condExpr, visitFunc); dst.rightParenPos = src.rightParenPos } }
     }
 
-    private static func cloneHandler(source: Handler, visitFunc: (Node, Node) -> Unit): Handler {
+    private func cloneHandler(source: Handler, visitFunc: (Node, Node) -> Unit): Handler {
         let target = Handler()
         target.pos = source.pos
         target.commandPattern = clonePattern(source.commandPattern, visitFunc)
@@ -2374,7 +2384,7 @@ public class ASTCloner {
         return target
     }
 
-    private static func copyOperatorExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyOperatorExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as OverloadableExpr)) { if (let Some(dst) <- (target as OverloadableExpr)) { dst.op = src.op } }
         if (let Some(src) <- (source as AssignExpr)) { if (let Some(dst) <- (target as AssignExpr)) { dst.leftValue = cloneExpr(src.leftValue, visitFunc); dst.assignPos = src.assignPos; dst.rightExpr = cloneExpr(src.rightExpr, visitFunc); dst.isCompound = src.isCompound } }
         if (let Some(src) <- (source as IncOrDecExpr)) { if (let Some(dst) <- (target as IncOrDecExpr)) { dst.operatorPos = src.operatorPos; dst.expr = cloneExpr(src.expr, visitFunc) } }
@@ -2395,7 +2405,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyLiteralAndCallExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyLiteralAndCallExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as InterpolationExpr)) { if (let Some(dst) <- (target as InterpolationExpr)) { dst.rawString = src.rawString; dst.dollarPos = src.dollarPos; dst.block = cloneBlock(src.block, visitFunc) } }
         if (let Some(src) <- (source as StrInterpolationExpr)) {
             if (let Some(dst) <- (target as StrInterpolationExpr)) {
@@ -2473,7 +2483,7 @@ public class ASTCloner {
         }
     }
 
-    private static func copyReferenceExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyReferenceExpr(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as NameReferenceExpr)) {
             if (let Some(dst) <- (target as NameReferenceExpr)) {
                 dst.leftAnglePos = src.leftAnglePos
@@ -2543,7 +2553,7 @@ public class ASTCloner {
         if (let Some(src) <- (source as SynchronizedExpr)) { if (let Some(dst) <- (target as SynchronizedExpr)) { dst.syncPos = src.syncPos; dst.leftParenPos = src.leftParenPos; dst.mutex = cloneExpr(src.mutex, visitFunc); dst.rightParenPos = src.rightParenPos; dst.body = cloneBlock(src.body, visitFunc) } }
     }
 
-    private static func copyMacro(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
+    private func copyMacro(source: Node, target: Node, visitFunc: (Node, Node) -> Unit): Unit {
         if (let Some(src) <- (source as MacroExpandExpr)) {
             if (let Some(dst) <- (target as MacroExpandExpr)) {
                 dst.invocation = CloneMacroInvocation(src.invocation)

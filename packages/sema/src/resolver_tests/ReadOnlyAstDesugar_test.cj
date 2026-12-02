@@ -2,10 +2,12 @@ package cjcj::sema.resolver_tests
 
 import std.unittest.*
 import std.unittest.testmacro.*
+import std.time.MonoTime
 import cjcj::ast.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
-import cjcj::compiler_unittest.TestCompileResult
+import cjcj::compiler_unittest.{RequireFirstPackage, TestCompileResult}
 import cjcj::frontend.CompileStage
+import cjcj::sema.GenericInstantiation.PartialInstantiation
 
 private let operatorSource = """
     package readonlyoperators
@@ -211,6 +213,155 @@ public class ReadOnlyAstDesugarTest {
         }
         @Expect(variadic.callKind != CallKind.CALL_VARIADIC_FUNCTION)
         @Expect(invokeVariadic.callKind != CallKind.CALL_VARIADIC_FUNCTION)
+    }
+
+    @TestCase
+    func variadicBoxingUsesPackedArguments(): Unit {
+        let result = ParseBeforeSema("""
+            package readonlyvariadicbox
+            func take(xs: Array<Int64>, tag!: ?Int64): Int64 {
+                xs[0] + xs[1] + (tag ?? 0)
+            }
+            public func run(): Int64 { take(1, 2, tag: Some(3)) }
+            public func boxed(): ?Int64 {
+                let result: ?Int64 = take(1, 2, tag: Some(3))
+                result
+            }
+            """)
+        let call = ReadBody<CallExpr>(result, "run")
+        let second = call.args[1].expr.getOrThrow()
+        let boxed = (ReadBody<VarDecl>(result, "boxed").initializer.getOrThrow() as CallExpr).getOrThrow()
+
+        @Assert(result.instance.PerformSema())
+        @Assert(result.instance.PerformDesugarAfterSema())
+        let packed = (call.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        let elements = (packed.args[0].expr.getOrThrow() as ArrayLit).getOrThrow().children
+        @Assert(elements.size, 2)
+        @Expect(elements[1] == second)
+        @Expect(second.TyKind() == TypeKind.TYPE_INT64)
+        @Expect(second.desugarExpr.isNone())
+        let wrapper = (boxed.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        @Assert(wrapper.baseFunc.getOrThrow() is RefExpr)
+        RecoverToCallExpr(boxed)
+        @Expect(HasChild(boxed.desugarExpr, wrapper))
+    }
+
+    @TestCase
+    func genericEqualityKeepsItsOptionWrapper(): Unit {
+        let result = ParseBeforeSema("""
+            package readonlygenericequality
+            func compare<T>(a: T, b: T): ?Bool where T <: Equatable<T> {
+                let equal: ?Bool = a == b
+                equal
+            }
+            public func run(a: Int64, b: Int64): ?Bool { compare<Int64>(a, b) }
+            """)
+        @Assert(result.instance.PerformSema())
+        @Assert(result.instance.PerformDesugarAfterSema())
+        let generic = ReadBody<VarDecl>(result, "compare")
+        let source = (generic.initializer.getOrThrow() as BinaryExpr).getOrThrow()
+        let boxed = (source.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        @Assert(boxed.baseFunc.getOrThrow() is RefExpr)
+        @Assert(boxed.args[0].expr.getOrThrow() is CallExpr)
+
+        @Assert(result.instance.PerformGenericInstantiation())
+        var matches = 0
+        for (decl in RequireFirstPackage(result).genericInstantiatedDecls) {
+            if (decl.identifier.Val() != "compare") { continue }
+            let binding = ReadBody<VarDecl>((decl as FuncDecl).getOrThrow())
+            let comparison = (binding.initializer.getOrThrow() as BinaryExpr).getOrThrow()
+            let some = comparison.desugarExpr.flatMap({ expr => expr as CallExpr })
+            @Assert(some.isSome())
+            let constructor = some.getOrThrow()
+            let base = (constructor.baseFunc.getOrThrow() as RefExpr).getOrThrow()
+            @Expect(base.ref.identifier.Val(), "Some")
+            @Expect(constructor.GetTy().getOrThrow().IsCoreOptionType())
+            let innerCall = (constructor.args[0].expr.getOrThrow() as CallExpr).getOrThrow()
+            let builtin = (innerCall.desugarExpr.getOrThrow() as BinaryExpr).getOrThrow()
+            @Expect(builtin.op == TokenKind.EQUAL && builtin.TyKind() == TypeKind.TYPE_BOOLEAN)
+            matches++
+        }
+        @Expect(matches, 1)
+    }
+
+    @TestCase
+    func operatorChainClonesLinearly(): Unit {
+        let depth = 24
+        var params = "a0: Value"
+        var sum = "a0"
+        for (i in 1..=depth) {
+            params += ", a${i}: Value"
+            sum += " + a${i}"
+        }
+        let result = ParseBeforeSema(operatorSource + "\npublic func chain(${params}): Value { ${sum} }\n")
+        let chain = ReadBody<BinaryExpr>(result, "chain")
+        @Assert(result.instance.PerformSema())
+
+        let copiers: Array<(String, (Node, (Node, Node) -> Unit) -> Node)> = [
+            ("ASTCloner", { node, visit => ASTCloner.Clone(node, visit) }),
+            ("PartialInstantiation", { node, visit => PartialInstantiation.Instantiate(node, visit) })
+        ]
+        for ((name, copy) in copiers) {
+            let limit = 500
+            let count = [0]
+            let start = MonoTime.now()
+            var cloned: Option<BinaryExpr> = None
+            try {
+                cloned = copy(chain, { _: Node, _: Node =>
+                    count[0]++
+                    // Bound the allocation count even when testing without memoization.
+                    if (count[0] > limit) { throw IllegalStateException("operator chain clone exceeded node budget") }
+                }) as BinaryExpr
+            } catch (error: IllegalStateException) {
+                if (count[0] <= limit) { throw error }
+            }
+            let elapsed = (MonoTime.now() - start).toNanoseconds()
+            println("${name} depth=${depth} clonedNodes=${count[0]} elapsedNs=${elapsed}")
+            @Expect(count[0] < limit)
+            @Expect(elapsed < 1_000_000_000)
+            if (let Some(root) <- cloned) {
+                @Expect(root != chain && root != copy(chain, DefaultVisitFunc))
+                var current: Expr = root
+                for (_ in 0..depth) {
+                    let binary = (current as BinaryExpr).getOrThrow()
+                    let call = (binary.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+                    let member = (call.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
+                    @Expect(HasChild(call.sourceExpr, binary))
+                    @Expect(HasChild(call.args[0].expr, binary.rightExpr.getOrThrow()))
+                    current = binary.leftExpr.getOrThrow()
+                    @Expect(HasChild(member.baseExpr, current))
+                }
+                @Expect(current is RefExpr)
+            }
+        }
+    }
+
+    @TestCase
+    func bodySyntaxVisitsPackedCallArgumentWrappers(): Unit {
+        let result = ParseBeforeSema("""
+            package readonlypackedwrappers
+            func collect(xs: Array<Int64>): Int64 { xs.size }
+            public func run(): Int64 { collect(1, 2) }
+            """)
+        let call = ReadBody<CallExpr>(result, "run")
+        let args = call.args.toArray()
+        let values = args.map({ arg => arg.expr.getOrThrow() })
+
+        @Assert(result.instance.PerformSema())
+        @Assert(call.desugarExpr.isSome() && call.desugarArgs.isNone())
+        for (local in [true, false]) {
+            let argVisits = [0, 0]
+            let valueVisits = [0, 0]
+            WalkBodySyntax(call, { node =>
+                for (i in 0..2) {
+                    if (node == args[i]) { argVisits[i]++ }
+                    if (node == values[i]) { valueVisits[i]++ }
+                }
+                VisitAction.WALK_CHILDREN
+            }, localVisits: local)
+            @Expect(argVisits[0] == 1 && argVisits[1] == 1)
+            @Expect(valueVisits[0] == 1 && valueVisits[1] == 1)
+        }
     }
 
     @TestCase
