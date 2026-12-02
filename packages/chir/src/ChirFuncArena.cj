@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sync.{AtomicBool, AtomicInt64, AtomicOptionReference}
 
 let ARENA_ATTACHED: UInt16 = 1
 let ARENA_CONNECTED: UInt16 = 2
@@ -200,6 +201,8 @@ public class ChirFuncArena <: ChirArenaEditor {
     private var root: GroupId = ARENA_INVALID_ID
     private var frozen = false
     private var verified = false
+    private let globalUsesDirtyFlag = AtomicOptionReference<AtomicBool>()
+    private let secondaryUseIndexes = AtomicInt64(0)
     private var mutationEpoch: UInt64 = 0
     private var removedOperands: Option<ArenaBuffer<ExprId>> = None
     private let exprs = ArenaBuffer<ExprSlot>(ExprSlot())
@@ -463,8 +466,24 @@ public class ChirFuncArena <: ChirArenaEditor {
         return ARENA_INVALID_ID
     }
 
+    // A secondary directory can publish the same body (e.g. constant propagation).
+    // It watches the type arena's shared epoch while the primary owner keeps its flag.
+    func AttachUseIndex(flag: AtomicBool): Bool {
+        if (globalUsesDirtyFlag.compareAndSwap(None, Some(flag))) { return true }
+        secondaryUseIndexes.fetchAdd(1)
+        return false
+    }
+
+    func DetachUseIndex(flag: AtomicBool): Bool {
+        if (globalUsesDirtyFlag.compareAndSwap(Some(flag), None)) { return true }
+        secondaryUseIndexes.fetchSub(1)
+        return false
+    }
+
     private func Mutable(): Unit {
         if (frozen) { throw IllegalStateException("arena is frozen") }
+        if ((let Some(flag) <- globalUsesDirtyFlag.load()) && !flag.load()) { flag.store(true) }
+        if (secondaryUseIndexes.load() != 0) { typeArena.MarkSharedUsesDirty() }
         mutationEpoch++
         verified = false
     }

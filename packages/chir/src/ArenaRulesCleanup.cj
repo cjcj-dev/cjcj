@@ -376,25 +376,34 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
     let arch = opts.target.GetArchType()
     let native64 = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
     let modified = ChirArenaPackage(arena.typeArena)
-    let count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
-        if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
-        // The analysis uses 64-bit native integers for both value and successor facts.
-        if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
-        body.Unfreeze()
-        let facts = ArenaConstAnalysis(body)
-        let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
-        if (!propagate && changes != 0) { SweepForInUnreachable(body) }
-        if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
-        return changes
-    })
-    if (count == 0) { return }
-    if (propagate) {
-        let cleanup = ArenaSmallOpts(modified)
-        cleanup.RunRemoveUnreachableBlocks()
-        if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
-    }
-    for (id in 0..arena.typeArena.FunctionCount()) {
-        if (let Some(body) <- modified.GetBody(id)) { ArenaOptClearWirePredecessors(arena, body) }
+    var count = -1i64
+    try {
+        count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
+            if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
+            // The analysis uses 64-bit native integers for both value and successor facts.
+            if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
+            body.Unfreeze()
+            let facts = ArenaConstAnalysis(body)
+            let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
+            if (!propagate && changes != 0) { SweepForInUnreachable(body) }
+            if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
+            return changes
+        })
+        if (count == 0) { return }
+        if (propagate) {
+            let cleanup = ArenaSmallOpts(modified)
+            cleanup.RunRemoveUnreachableBlocks()
+            if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
+        }
+    } finally {
+        if (count != 0) {
+            for (id in 0..arena.typeArena.FunctionCount()) {
+                if (let Some(body) <- modified.GetBody(id)) {
+                    modified.DetachBody(id)
+                    ArenaOptClearWirePredecessors(arena, body)
+                }
+            }
+        }
     }
     arena.RebuildGlobalUses()
 }

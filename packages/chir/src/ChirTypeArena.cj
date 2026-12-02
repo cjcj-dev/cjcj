@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import std.sync.Mutex
+import std.sync.{AtomicInt64, Mutex}
 
 public struct TypeSlot {
     public var auxBits: UInt64 = 0
@@ -191,6 +191,21 @@ private struct ArenaFunctionSymbol <: Hashable & Equatable<ArenaFunctionSymbol> 
 
 // Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
 public class ChirTypeArena <: ChirTypeReader {
+    // Even epochs have clean secondary readers. The first shared edit makes the epoch odd.
+    let sharedUseEpoch = AtomicInt64(0)
+
+    func MarkSharedUsesDirty(): Unit {
+        let epoch = sharedUseEpoch.load()
+        if ((epoch & 1) == 0) { sharedUseEpoch.compareAndSwap(epoch, epoch + 1) }
+    }
+
+    func ObserveSharedUses(): Int64 {
+        let epoch = sharedUseEpoch.load()
+        if ((epoch & 1) == 0) { return epoch }
+        sharedUseEpoch.compareAndSwap(epoch, epoch + 1)
+        return epoch + 1
+    }
+
     private let phase = ChirTypeReadPhase()
     private prop readOnly: Bool { get() { phase.readOnly } }
     private let mutex = Mutex()

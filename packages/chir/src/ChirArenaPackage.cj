@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import std.sync.{AtomicBool, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
 public class ChirArenaPackage {
     public let typeArena: ChirTypeArena
@@ -12,7 +12,7 @@ public class ChirArenaPackage {
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()
-    private let globalUsesDirty = AtomicBool(true)
+    private let globalUsesDirtyFlag = AtomicBool(true)
     private let functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
     private let globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
     public prop funcUses: HashMap<FuncId, ArrayList<(FuncId, ExprId)>> {
@@ -27,7 +27,10 @@ public class ChirArenaPackage {
     // The lock protects directory changes. Pass workers own their body contents.
     private let bodyMutex = Mutex()
     private let bodies = ArrayList<Option<ChirFuncArena>>()
-    private var bodyEpochSnapshot: Array<UInt64> = []
+    private var secondaryUseBodies = 0i64
+    private let cachedSharedEpoch = AtomicInt64(-1)
+    private var rebuildCount = 0i64
+    prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
     private let functionIds = HashMap<Int64, FuncId>()
     let access: UInt8
     private let phase: UInt8
@@ -245,35 +248,41 @@ public class ChirArenaPackage {
             while (bodies.size <= Int64(id)) { bodies.add(None) }
             ArenaRequire(replace || bodies[Int64(id)].isNone(), "arena function body is already present")
             if ((let Some(catalog) <- wireFuncIds) && !replace && !catalog.contains(id)) { wireFuncIds = Some(catalog.concat([id])) }
+            if (let Some(previous) <- bodies[Int64(id)]) {
+                if (!previous.DetachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies-- }
+            }
+            if (!body.AttachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies++ }
             bodies[Int64(id)] = Some(body)
-            globalUsesDirty.store(true)
+            globalUsesDirtyFlag.store(true)
         }
     }
 
     public func DetachBody(id: FuncId): Unit {
         synchronized(bodyMutex) {
             if (Int64(id) < bodies.size) {
+                if (let Some(previous) <- bodies[Int64(id)]) {
+                    if (!previous.DetachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies-- }
+                }
                 bodies[Int64(id)] = None
-                globalUsesDirty.store(true)
+                globalUsesDirtyFlag.store(true)
             }
         }
     }
 
     // Passes can request a rebuild directly after a batch of edits.
-    public func MarkGlobalUsesDirty(): Unit { globalUsesDirty.store(true) }
+    public func MarkGlobalUsesDirty(): Unit { globalUsesDirtyFlag.store(true) }
 
     public func EnsureGlobalUses(): Unit {
+        if (!UsesNeedRebuild()) { return }
         synchronized(bodyMutex) {
-            if (globalUsesDirty.load() || BodyEpochsChanged()) { RebuildGlobalUsesLocked() }
+            if (UsesNeedRebuild()) { RebuildGlobalUsesLocked() }
         }
     }
 
-    private func BodyEpochsChanged(): Bool {
-        if (bodyEpochSnapshot.size != bodies.size) { return true }
-        for (i in 0..bodies.size) {
-            if ((let Some(body) <- bodies[i]) && body.MutationEpoch() != bodyEpochSnapshot[i]) { return true }
-        }
-        return false
+    private func UsesNeedRebuild(): Bool {
+        if (globalUsesDirtyFlag.load()) { return true }
+        let epoch = cachedSharedEpoch.load()
+        return epoch >= 0 && epoch != typeArena.sharedUseEpoch.load()
     }
 
     // Run after body editors have joined. Each reference occurrence gets an entry.
@@ -282,14 +291,12 @@ public class ChirArenaPackage {
     }
 
     private func RebuildGlobalUsesLocked(): Unit {
-        globalUsesDirty.store(true)
+        globalUsesDirtyFlag.store(true)
         functionUseIndex.clear()
         globalUseIndex.clear()
         let functionCount = UInt64(typeArena.FunctionCount())
-        bodyEpochSnapshot = Array<UInt64>(bodies.size, repeat: 0)
         for (i in 0..bodies.size) {
             if (let Some(body) <- bodies[i]) {
-                bodyEpochSnapshot[i] = body.MutationEpoch()
                 let owner = UInt32(i)
                 for (expr in 0..body.ExprCount()) {
                     if (body.IsDeleted(expr)) { continue }
@@ -322,7 +329,9 @@ public class ChirArenaPackage {
                 }
             }
         }
-        globalUsesDirty.store(false)
+        cachedSharedEpoch.store(if (secondaryUseBodies == 0) { -1 } else { typeArena.ObserveSharedUses() })
+        rebuildCount++
+        globalUsesDirtyFlag.store(false)
     }
 
     private func RecordUse(index: HashMap<UInt32, ArrayList<(FuncId, ExprId)>>, symbol: UInt32,

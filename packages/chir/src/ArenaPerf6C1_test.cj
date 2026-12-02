@@ -71,9 +71,11 @@ class ArenaPerf6C1Test {
         let loads = f.pkg.globalUses[g]
         @Assert(calls.size, 1)
         @Assert(loads.size, 1)
-        f.pkg.EnsureGlobalUses()
-        @Expect(refEq(calls, f.pkg.funcUses[callee]))
-        @Expect(refEq(loads, f.pkg.globalUses[g]))
+        for (_ in 0..8) {
+            @Expect(refEq(calls, f.pkg.funcUses[callee]))
+            @Expect(refEq(loads, f.pkg.globalUses[g]))
+        }
+        @Expect(f.pkg.globalUsesRebuildCount, 1)
         caller.body.RemoveExpr(call)
         caller.body.RemoveExpr(exit)
         let newExit = caller.Exit(caller.entry, args: [value])
@@ -101,16 +103,46 @@ class ArenaPerf6C1Test {
         f.pkg.EnsureGlobalUses()
         @Assert(!f.pkg.funcUses.contains(leaf.id))
         @Assert(f.pkg.funcUses.contains(deadCallee))
+        @Assert(f.pkg.globalUsesRebuildCount, 1)
 
         let call = entry.body.InsertBefore(exit, ExprKind.APPLY, [target],
             payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
         ArenaSmallOpts(f.pkg).RunUselessFuncElimination()
         @Assert(f.pkg.HasBody(leaf.id))
         @Assert(f.pkg.funcUses[leaf.id][0][1], call)
+        @Assert(f.pkg.globalUsesRebuildCount, 2)
         @Assert(ArenaCFGSimplify.RunDCE(entry.body) > 0)
         f.pkg.EnsureGlobalUses()
         @Expect(!f.pkg.funcUses.contains(deadCallee))
         @Expect(f.pkg.funcUses[leaf.id][0][1], call)
+        @Expect(f.pkg.globalUsesRebuildCount, 3)
+
+        let view = ChirArenaPackage(f.types)
+        view.AddFunctionBody(entry.id, entry.body)
+        @Assert(view.funcUses.contains(leaf.id))
+        entry.body.RemoveExpr(call)
+        @Expect(!view.funcUses.contains(leaf.id))
+        @Expect(!f.pkg.funcUses.contains(leaf.id))
+        view.SetBody(entry.id, ChirFuncArena(f.types, functionId: entry.id))
+        view.EnsureGlobalUses()
+        let before = view.globalUsesRebuildCount
+        entry.body.RemoveExpr(exit)
+        view.EnsureGlobalUses()
+        @Expect(view.globalUsesRebuildCount, before)
+    }
+
+    @TestCase
+    func importedValueRemovalUsesOneIndexForAllDeletedCalls(): Unit {
+        let f = OptPackageFixture()
+        let caller = f.Fn("caller")
+        let dead = Array<FuncId>(4, { i => f.Decl("dead" + i.toString(), [], f.unit) })
+        let calls = Array<ExprId>(dead.size, { i => caller.Apply(caller.entry, dead[i]) })
+        caller.Exit(caller.entry)
+        ArenaReplaceSrcCodeImportedVal().Run(f.pkg, uselessLambda: dead)
+        @Expect(f.pkg.globalUsesRebuildCount, 1)
+        for (call in calls) { @Expect(caller.body.IsDeleted(call)) }
+        @Expect(f.pkg.funcUses.isEmpty())
+        @Expect(f.pkg.globalUsesRebuildCount, 2)
     }
 
     @TestCase
