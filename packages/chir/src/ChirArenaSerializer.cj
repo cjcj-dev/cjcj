@@ -223,6 +223,13 @@ private class ArenaWireWriter {
 
     private func ReserveBody(ids: WireBodyIds): Unit {
         let body = ids.body
+        for (i in 0..body.GroupCount()) {
+            let group = body.ReadGroup(i)
+            if ((group.flags & ARENA_GROUP_FLAG_DELETED) != 0) { continue }
+            let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
+            for (j in 0..params.len) { ids.paramOwners[body.IdAt(params, j)] = group.ownerExpr }
+        }
+        let declaration = body.RootGroup() == ARENA_INVALID_ID
         // A removed instruction can leave its result slot in the value arena.
         // Only reachable locals have a defining expression representable in CR01.
         for (i in 0..body.ValueCount()) {
@@ -234,15 +241,13 @@ private class ArenaWireWriter {
                 case 3 => ids.values[v] = WireId(globals, meta)
                 case 5 => if (body.ReadBlock(meta).group != ARENA_INVALID_ID) { ids.values[v] = vs.Reserve() }
                 case 6 => if ((body.ReadGroup(meta).flags & ARENA_GROUP_FLAG_DELETED) == 0) { ids.values[v] = vs.Reserve() }
+                case 1 => if (ids.paramOwners.contains(v) || (declaration && meta != ARENA_DETACHED_PARAMETER)) {
+                    ids.values[v] = vs.Reserve()
+                }
                 case _ => ids.values[v] = vs.Reserve()
             }
         }
         for (i in 0..body.ExprCount()) { if (!body.IsDeleted(i)) { ids.exprs[i] = es.Reserve() } }
-        for (i in 0..body.GroupCount()) {
-            let group = body.ReadGroup(i)
-            let params = ArenaSpan(start: group.paramStart, len: group.paramLen)
-            for (j in 0..params.len) { ids.paramOwners[body.IdAt(params, j)] = group.ownerExpr }
-        }
     }
 
     private func TypeEntry(id: ChirTypeId): (UInt8, UInt32) {

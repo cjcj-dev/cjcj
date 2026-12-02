@@ -59,8 +59,8 @@ public class ChirArenaPackage {
         })
         let globalIds = if (let Some(catalog) <- wireGlobalIds) { catalog.clone() }
             else { Array<GlobalId>(Int64(typeArena.GlobalCount()), { i => UInt32(i) }) }
-        let declIds = if (let Some(catalog) <- wireDeclIds) { catalog.clone() }
-            else { Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) }) }
+        let declIds = synchronized(bodyMutex) { wireDeclIds?.clone() } ??
+            Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) })
         let wire = ChirArenaWirePackage(name, typeArena, functions, globals: globalIds, definitions: declIds,
             access: access, phase: phase, path: path)
         wire.metadata = wireMetadata
@@ -194,6 +194,16 @@ public class ChirArenaPackage {
     }
 
     public func HasBody(id: FuncId): Bool { GetBody(id).isSome() }
+
+    func AddDefinition(id: DefId): Unit {
+        synchronized(bodyMutex) {
+            if (let Some(catalog) <- wireDeclIds) {
+                if (catalog.contains(id)) { return }
+                wireDeclIds = Some(catalog.concat([id]))
+            }
+            definitions.add(id)
+        }
+    }
 
     public func SetBody(id: FuncId, body: ChirFuncArena): Unit { PublishBody(id, body, true) }
 
