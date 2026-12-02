@@ -2,6 +2,7 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
+import cjcj::chir.GV_PKG_INIT_ONCE_FLAG as packageInitFlag
 import cjcj::option.{ArchType, GlobalOptions, OutputMode, TripleInfo}
 import cjcj::utils.FileUtil
 import std.collection.ArrayList
@@ -119,7 +120,14 @@ class ArenaDeclarationSyncCodeGenTest {
             @Assert(refEq(gv, synced.TryGetGlobalVar("@data" + suffix).getOrThrow()))
         }
         @ExpectThrows[IllegalStateException](symbols.FunctionReference(fnId, types.strings.Intern("@unknown")))
+        @ExpectThrows[IllegalStateException](symbols.GlobalReference(gvId, types.strings.Intern("@unknown")))
+        let ir = VerifiedIR(cold, synced, arena, ".declarations.ll")
+        for (callee in ["@rawExport(", "@_CLdirect(", "@callFirst(", "@callSecond("]) {
+            @Assert(ir.split("\n").any({ line => line.contains("call ") && line.contains(callee) }))
+        }
+    }
 
+    private func VerifiedIR(cold: CHIRBuilder, synced: Package, arena: ChirArenaPackage, suffix: String): String {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -131,16 +139,137 @@ class ArenaDeclarationSyncCodeGenTest {
             @Assert(modules.size, 1)
             let module = modules[0]
             let ir = module.PrintToString()
-            for (callee in ["@rawExport(", "@_CLdirect(", "@callFirst(", "@callSecond("]) {
-                @Assert(ir.split("\n").any({ line => line.contains("call ") && line.contains(callee) }))
-            }
             let verified = VerifyModule(module)
             if (!verified.ok) { throw IllegalStateException(verified.message) }
             if (let Some(opt) <- getVariable("CJCJ_CHIR_NATIVE_TEST_OPT")) {
-                let output = getVariable("CJCJ_CHIR_NATIVE_TEST_IR").getOrThrow() + ".declarations.ll"
+                let output = getVariable("CJCJ_CHIR_NATIVE_TEST_IR").getOrThrow() + suffix
                 @Assert(FileUtil.WriteToFile(output, ir))
                 @Assert(execute(opt, ["-passes=verify", "-disable-output", output]), 0)
             }
+            return ir
         } finally { ClearPackageModules(modules) }
+    }
+
+    private func PackageInit(b: CHIRBuilder, pkg: Package): Block {
+        let signature = b.context.GetFuncTy(ArrayList<Type>(), b.context.GetVoidTy())
+        let fn = b.CreateFunction(signature, "_CGP4synciiHv", packageName: "sync")
+        fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        pkg.SetPackageInitFunc(fn)
+        AddResetDeclaration(b)
+        return Entry(b, fn)
+    }
+
+    @TestCase
+    func sanitizerIdOnlyCounterVerifiesInLLVM(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("sync")
+        let initBlock = PackageInit(b, pkg)
+        let flag = b.CreateGlobalVar(c.GetRefTy(c.GetBoolTy()), packageInitFlag,
+            srcCodeIdentifier: packageInitFlag, packageName: "sync")
+        let yes = b.CreateConstant(c.GetBoolTy(), BoolLiteral(true), initBlock)
+        initBlock.AppendExpression(yes)
+        initBlock.AppendExpression(b.CreateStore(yes.GetResult().getOrThrow(), flag, initBlock))
+        initBlock.AppendTerminator(b.CreateExit(None, initBlock))
+        let probe = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetVoidTy()), "probe", packageName: "sync")
+        let block = Entry(b, probe)
+        block.AppendTerminator(b.CreateExit(None, block))
+
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let options = GlobalOptions()
+        options.sancovOption.inline8bitCounters = true
+        @Assert(ArenaSanitizerCoverage(options).RunOnPackage(arena, DiagnosticEngine()))
+        let cold = CHIRBuilder(CHIRContext())
+        let synced = cold.CreatePackage("sync")
+        SyncArenaDeclarationsToColdPackage(arena, synced, cold)
+        let counter = synced.TryGetGlobalVar("@sancov$_8bit_counters").getOrThrow()
+        let id = arena.typeArena.ImportGlobal(counter)
+        let initId = arena.typeArena.ReadGlobal(id).initializer
+        for ((fn, kind, operand) in [(arena.typeArena.ImportFunctionDecl(probe), ExprKind.LOAD, 0u32),
+            (initId, ExprKind.STORE, 1u32)]) {
+            let body = arena.GetBody(fn).getOrThrow()
+            var found = false
+            for (expr in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(expr).kind) == kind) {
+                let value = body.Operand(expr, operand)
+                if (ArenaValueTag(value) == ARENA_GLOBAL && body.ReadValue(value).meta == id) {
+                    @Assert(body.ValueNames(value)[0], ARENA_INVALID_ID)
+                    found = true
+                }
+            }
+            @Assert(found)
+        }
+        try {
+            let ir = VerifiedIR(cold, synced, arena, ".sanitizer.ll")
+            for (op in ["load ", "store "]) {
+                @Assert(ir.split("\n").any({ line => line.contains(op) && line.contains("sancov$_8bit_counters") }))
+            }
+        } catch (e: IllegalStateException) { @Fail(e.message) }
+    }
+
+    @TestCase
+    func spawnPayloadOnlyAliasesVerifyInLLVM(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("sync")
+        let initBlock = PackageInit(b, pkg)
+        initBlock.AppendTerminator(b.CreateExit(None, initBlock))
+        let closure = b.CreateClassDef("sync", "Closure")
+        let closureTy = c.GetClassTy(closure, ArrayList<Type>())
+        closure.SetType(closureTy)
+        let refTy = c.GetRefTy(closureTy)
+        let sig = c.GetFuncTy(ArrayList<Type>([refTy]), c.GetUnitTy())
+        let aliases = ArrayList<Function>()
+        for (name in ["canonical", "onSpawn", "onTrySpawn"]) {
+            let fn = b.CreateFunction(sig, name, rawMangledName: "rawExecute", packageName: "dep")
+            fn.EnableAttr(Attribute.IMPORTED)
+            aliases.add(fn)
+        }
+        let exception = b.CreateClassDef("std.core", "SpawnException")
+        let exceptionTy = c.GetClassTy(exception, ArrayList<Type>())
+        exception.SetType(exceptionTy)
+        let exceptionRef = c.GetRefTy(exceptionTy)
+        let initTy = c.GetFuncTy(ArrayList<Type>([exceptionRef]), exceptionRef)
+        let ctor = b.CreateFunction(initTy, "_CNat14SpawnException6<init>Hv", packageName: "std.core")
+        ctor.EnableAttr(Attribute.IMPORTED)
+        ctor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        ctor.SetOuterDeclaredOrExtendedDef(exception)
+        exception.AddMethod(ctor)
+
+        let launch = b.CreateFunction(sig, "launch", packageName: "sync")
+        let obj = b.CreateParameter(refTy, INVALID_LOCATION, launch)
+        let entry = Entry(b, launch)
+        let group = launch.GetBody().getOrThrow()
+        let normal = b.CreateBlock(group)
+        let unwind = b.CreateBlock(group)
+        unwind.SetExceptions(ArrayList<ClassType>())
+        let run = b.CreateSpawn(refTy, obj, entry)
+        run.SetExecuteClosure(aliases[1])
+        entry.AppendNonTerminatorExpression(run)
+        let attempt = b.CreateTrySpawn(refTy, obj, normal, unwind, entry)
+        attempt.SetExecuteClosure(aliases[2])
+        entry.AppendTerminator(attempt)
+        for (block in [normal, unwind]) { block.AppendTerminator(b.CreateExit(None, block)) }
+
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let cold = CHIRBuilder(CHIRContext())
+        let synced = cold.CreatePackage("sync")
+        SyncArenaDeclarationsToColdPackage(arena, synced, cold)
+        let types = arena.typeArena
+        let canonical = types.ImportFunctionDecl(aliases[0])
+        @Assert(types.ReadString(types.ReadFunction(canonical).name), "@canonical")
+        let body = arena.GetBody(types.ImportFunctionDecl(launch)).getOrThrow()
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            @Assert(ArenaValueTag(value) != ARENA_FUNCTION || body.ReadValue(value).meta != canonical)
+        }
+        for (name in ["@onSpawn", "@onTrySpawn"]) {
+            let fn = synced.TryGetGlobalFunc(name).getOrThrow()
+            @Assert(fn.TestAttr(Attribute.IMPORTED))
+            @Assert(types.ImportFunctionDecl(fn), canonical)
+        }
+        let ir = VerifiedIR(cold, synced, arena, ".spawn.ll")
+        for (name in ["@onSpawn", "@onTrySpawn"]) {
+            @Assert(ir.split("\n").any({ line => line.contains("@CJ_MCC_NewCJThreadNoReturn(") && line.contains(name) }))
+        }
     }
 }

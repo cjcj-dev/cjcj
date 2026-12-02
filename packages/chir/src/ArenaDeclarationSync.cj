@@ -29,6 +29,7 @@ private class ColdDeclarationProjection {
     let usedGenerics = ArrayList<ChirTypeId>()
     let decoded = HashMap<ChirTypeId, Type>()
     let parameters = HashMap<UInt64, Parameter>()
+    let detachedParams = HashMap<UInt64, ValId>()
 
     init(arena: ChirArenaPackage, cold: Package, builder: CHIRBuilder) {
         this.arena = arena
@@ -57,14 +58,16 @@ private class ColdDeclarationProjection {
         for (fn in cold.GetGlobalFunctionsRef()) {
             for (param in fn.GetGenericTypeParamsRef()) { BindGeneric(param) }
         }
-        ReserveFunctions()
-        ReserveGlobals()
+        let retainedFunctions = ReserveFunctions()
+        let retainedGlobals = ReserveGlobals()
         for (id in 0..types.DefinitionCount()) {
             if (types.ReadDefinition(id).name != ARENA_INVALID_ID) { FillDefinition(id, defs[id]) }
         }
         for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
         for ((id, fn) in funcs) { FillFunction(id, fn) }
         for ((id, global) in globals) { FillGlobal(id, global) }
+        for (fn in retainedFunctions) { CopyAliasMetadata(fn, funcs[types.BoundFunction(fn).getOrThrow()]) }
+        for (global in retainedGlobals) { CopyAliasMetadata(global, globals[types.BoundGlobal(global).getOrThrow()]) }
         RestoreOperandAliases()
         FillGenericBounds()
         for ((id, fn) in funcs) {
@@ -79,6 +82,7 @@ private class ColdDeclarationProjection {
                 body.Freeze()
             }
         }
+        ArenaRemapDetachedParameters(arena, detachedParams)
         cold.SetPackageInitFunc(funcs.get(arena.initFunc))
         cold.packageLiteralInitFunc = funcs.get(arena.literalInit)
         cold.SetPackageAccessLevel(CHIRAccessLevelFromIndex(Int64(arena.access)))
@@ -210,7 +214,7 @@ private class ColdDeclarationProjection {
         if (let Some(id) <- types.BoundType(ty)) { existingGenerics[id] = ty }
     }
 
-    func ReserveFunctions(): Unit {
+    func ReserveFunctions(): ArrayList<Function> {
         let existing = HashMap<FuncId, Function>()
         let preferred = HashSet<FuncId>()
         let aliases = ArrayList<Function>()
@@ -268,9 +272,10 @@ private class ColdDeclarationProjection {
         }
         ordered.add(all: aliases)
         cold.SetAllGlobalFuncs(ordered)
+        return aliases
     }
 
-    func ReserveGlobals(): Unit {
+    func ReserveGlobals(): ArrayList<GlobalVar> {
         let old = HashMap<GlobalId, GlobalVar>()
         let aliases = ArrayList<GlobalVar>()
         for (global in cold.GetGlobalVarsRef()) {
@@ -301,6 +306,7 @@ private class ColdDeclarationProjection {
         }
         ordered.add(all: aliases)
         cold.SetAllGlobalVars(ordered)
+        return aliases
     }
 
     func AliasKey(id: UInt32, name: StrId): UInt64 { (UInt64(id) << 32) | UInt64(name) }
@@ -308,7 +314,8 @@ private class ColdDeclarationProjection {
     // Coalesced imports have one directory row, but each operand retains its
     // own symbol name, type and ABI annotations, including after a wire import.
     func RestoreOperandAliases(): Unit {
-        for (body in ArenaBodies(arena)) {
+        let bodies = ArenaBodies(arena)
+        for (body in bodies) {
             for (i in 0..body.ValueCount()) {
                 let value = body.ValueIdAt(i)
                 let tag = ArenaValueTag(value)
@@ -324,16 +331,7 @@ private class ColdDeclarationProjection {
                 if (!canonical.TestAttr(Attribute.IMPORTED) && !ArenaHasAttr(attrs, Attribute.IMPORTED)) { continue }
                 let alias: GlobalValue = if (tag == ARENA_FUNCTION) {
                     if (types.ReadFunction(id).name == name || !functionAliases.add(key)) { continue }
-                    let fn = Function(Sig(row.typeId), Name(name), Name(source), canonical.GetRawMangledName(),
-                        canonical.GetPackageName())
-                    let original = funcs[id]
-                    fn.SetFuncKind(original.GetFuncKind())
-                    fn.SetCFFIWrapper(original.IsCFFIWrapper())
-                    fn.genericDecl = original.genericDecl
-                    fn.GetGenericTypeParamsRef().add(all: original.GetGenericTypeParamsRef())
-                    types.BindFunctionShell(fn, id)
-                    cold.AddGlobalFunc(fn)
-                    fn
+                    NewFunctionAlias(id, name, source, row.typeId)
                 } else {
                     if (types.ReadGlobal(id).name == name || !globalAliases.add(key)) { continue }
                     let global = GlobalVar(Ty(row.typeId), Name(name), Name(source), canonical.GetRawMangledName(),
@@ -342,12 +340,7 @@ private class ColdDeclarationProjection {
                     cold.AddGlobalVar(global)
                     global
                 }
-                context.RegisterValue(alias)
-                alias.CopyBaseInfoFrom(canonical)
-                alias.SetLinkage(canonical.GetLinkage())
-                alias.declaredParent = canonical.GetParentCustomTypeDef()
-                alias.SetFeatures(canonical.GetFeatures())
-                alias.SetAnnoInfo(canonical.GetAnnoInfo())
+                InitAlias(alias, canonical)
                 alias.SetAttrBits(AttributeInfoBits(attrs[0], hi: attrs[1]))
                 alias.EnableAttr(Attribute.IMPORTED)
                 let annotations = body.ValueAnnotations(value)
@@ -357,6 +350,50 @@ private class ColdDeclarationProjection {
                 }
             }
         }
+        // A value operand may carry a specialized signature and ABI annotations.
+        // Only synthesize from the directory when no value supplied this name.
+        for (body in bodies) {
+            for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                if (kind != ExprKind.SPAWN && kind != ExprKind.TRY_SPAWN) { continue }
+                let payload = body.Payload(expr)
+                if (payload.len < 2) { continue }
+                let id = UInt32(body.WordAt(payload, 0))
+                let name = UInt32(body.WordAt(payload, 1))
+                let original = funcs.get(id) ?? continue
+                let row = types.ReadFunction(id)
+                if (name == ARENA_INVALID_ID || name == row.name || !original.TestAttr(Attribute.IMPORTED) ||
+                    !functionAliases.add(AliasKey(id, name))) { continue }
+                let fn = NewFunctionAlias(id, name, row.sourceName, row.signature)
+                InitAlias(fn, original)
+                fn.CopyAttrsFrom(original)
+            }
+        }
+    }
+
+    func NewFunctionAlias(id: FuncId, name: StrId, source: StrId, typeId: ChirTypeId): Function {
+        let original = funcs[id]
+        let fn = Function(Sig(typeId), Name(name), Name(source), original.GetRawMangledName(), original.GetPackageName())
+        fn.SetFuncKind(original.GetFuncKind())
+        fn.SetCFFIWrapper(original.IsCFFIWrapper())
+        fn.genericDecl = original.genericDecl
+        fn.GetGenericTypeParamsRef().add(all: original.GetGenericTypeParamsRef())
+        types.BindFunctionShell(fn, id)
+        cold.AddGlobalFunc(fn)
+        return fn
+    }
+
+    func InitAlias(alias: GlobalValue, canonical: GlobalValue): Unit {
+        context.RegisterValue(alias)
+        alias.CopyBaseInfoFrom(canonical)
+        alias.SetLinkage(canonical.GetLinkage())
+        alias.declaredParent = canonical.GetParentCustomTypeDef()
+        CopyAliasMetadata(alias, canonical)
+    }
+
+    func CopyAliasMetadata(alias: GlobalValue, canonical: GlobalValue): Unit {
+        alias.SetFeatures(canonical.GetFeatures())
+        alias.SetAnnoInfo(canonical.GetAnnoInfo())
     }
 
     func Ty(id: ChirTypeId): Type {
@@ -536,6 +573,9 @@ private class ColdDeclarationProjection {
                 for (j in 0..annotations.len) {
                     SetAnnotation(param, body.ReadAnnotation(annotations, j), { loc => body.DecodeLocation(loc) },
                         { span, index => body.IdAt(span, index) })
+                }
+                if (!row.defined && value != paramId) {
+                    detachedParams[(UInt64(id) << 32) | UInt64(value)] = paramId
                 }
                 paramId = value
                 let bodyHelper = body.ParameterDefault(value)

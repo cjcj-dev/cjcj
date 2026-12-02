@@ -93,6 +93,10 @@ class ArenaCodeGenSymbols {
     }
 
     func GlobalReference(id: GlobalId, name: StrId): GlobalVar {
+        if (name == ARENA_INVALID_ID) {
+            let canonical = pkg.typeArena.ReadGlobal(id).name
+            if (let Some(global) <- globalReferences.get(ReferenceKey(id, canonical))) { return global }
+        }
         return globalReferences.get(ReferenceKey(id, name)) ??
             throw IllegalStateException("arena global ${id} (name ${name}) has no package or context declaration")
     }

@@ -347,17 +347,66 @@ class ArenaDeclarationSyncTest {
         let fresh = ColdSyncFixture()
         let fnId = arena.typeArena.PreparedFunction(f.cold.TryGetGlobalFunc("@first").getOrThrow())
         let gvId = arena.typeArena.PreparedGlobal(f.cold.TryGetGlobalVar("@first").getOrThrow())
-        for (_ in 0..2) {
-            SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+        var extra = WireDeclExtra()
+        extra.features = arena.typeArena.StoreDeclarationIds([arena.typeArena.strings.Intern("feature")])
+        extra.factory = arena.typeArena.strings.Intern("factory")
+        arena.wireMetadata.funcs[fnId] = extra
+        arena.wireMetadata.globals[gvId] = extra
+        SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+        let fnAlias = fresh.cold.TryGetGlobalFunc("@second").getOrThrow()
+        let gvAlias = fresh.cold.TryGetGlobalVar("@second").getOrThrow()
+        for (clear in [false, true]) {
+            if (clear) {
+                arena.wireMetadata.funcs.remove(fnId)
+                arena.wireMetadata.globals.remove(gvId)
+                SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+            }
             for (name in ["@first", "@second"]) {
                 let fn = fresh.cold.TryGetGlobalFunc(name).getOrThrow()
                 let gv = fresh.cold.TryGetGlobalVar(name).getOrThrow()
                 @Expect(fn.TestAttr(Attribute.IMPORTED) && gv.TestAttr(Attribute.IMPORTED))
                 @Expect(arena.typeArena.ImportFunctionDecl(fn), fnId)
                 @Expect(arena.typeArena.ImportGlobal(gv), gvId)
+                let values: Array<GlobalValue> = [fn, gv]
+                for (value in values) {
+                    @Expect(value.GetFeatures().toArray(), if (clear) { Array<String>() } else { ["feature"] })
+                    @Expect(value.GetAnnoInfo().GetAnnoFactoryFuncMangledName(), if (clear) { "none" } else { "factory" })
+                }
             }
+            @Expect(refEq(fnAlias, fresh.cold.TryGetGlobalFunc("@second").getOrThrow()))
+            @Expect(refEq(gvAlias, fresh.cold.TryGetGlobalVar("@second").getOrThrow()))
             @Expect(fresh.cold.GetGlobalFunctionsRef().size, 3)
             @Expect(fresh.cold.GetGlobalVarsRef().size, 2)
+        }
+    }
+
+    @TestCase
+    func decodedDeclarationRetainsLaterParameterAnnotationAfterDetach(): Unit {
+        let f = ColdSyncFixture()
+        let ty = f.builder.context.GetInt64Ty()
+        let sig = f.builder.context.GetFuncTy(ArrayList<Type>([ty, ty]), f.unit)
+        let host = f.builder.CreateFunction(sig, "host", packageName: "sync")
+        let first = f.builder.CreateParameter(ty, INVALID_LOCATION, host)
+        let second = f.builder.CreateParameter(ty, INVALID_LOCATION, host)
+        let helper = f.builder.CreateFunction(f.signature, "default", packageName: "sync")
+        helper.SetParamDftValHostParam(first)
+        let anno = CustomAnnoInstance("LaterParam", ArrayList<String>(), INVALID_LOCATION)
+        second.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([anno])))
+        try (buffer = CHIRSerializer.Serialize(f.cold)) {
+            let bytes = Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
+            let arena = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
+            let fresh = ColdSyncFixture()
+            for (_ in 0..2) {
+                SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+                let fn = fresh.cold.TryGetGlobalFunc("@host").getOrThrow()
+                @Expect(!arena.HasBody(arena.typeArena.ImportFunctionDecl(fn)))
+                @Expect(fn.GetParam(0).GetAnnoInfo().GetCustomAnnoInstances().isEmpty())
+                let defaultFn = fresh.cold.TryGetGlobalFunc("@default").getOrThrow()
+                @Expect(refEq(defaultFn.GetParamDftValHostParam().getOrThrow(), fn.GetParam(0)))
+                let annotations = fn.GetParam(1).GetAnnoInfo().GetCustomAnnoInstances()
+                @Assert(annotations.size, 1)
+                @Expect(annotations[0].GetAnnoClassName(), "LaterParam")
+            }
         }
     }
 
