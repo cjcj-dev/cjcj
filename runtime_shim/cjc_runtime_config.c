@@ -100,7 +100,8 @@ int CJCJ_EnsureAltSignalStack(void)
         if (owned == NULL) {
             return ENOMEM;
         }
-        owned->size = SIGSTKSZ > minimum ? SIGSTKSZ : minimum;
+        const long stackSize = SIGSTKSZ;
+        owned->size = stackSize > 0 && (size_t)stackSize > minimum ? (size_t)stackSize : minimum;
         owned->memory = malloc(owned->size);
         if (owned->memory == NULL) {
             free(owned);
