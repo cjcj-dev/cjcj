@@ -17,9 +17,9 @@ private class Phase5BFixture {
     let b: CHIRBuilder
     let pkg: Package
 
-    init() {
+    init(packageName!: String = "phase5b") {
         b = CHIRBuilder(c)
-        pkg = b.CreatePackage("phase5b")
+        pkg = b.CreatePackage(packageName)
     }
 
     func Define(name: String, parameters!: Array<Type> = [], result!: Option<Type> = None,
@@ -849,7 +849,7 @@ public class ArenaPhase5BTest {
             let ctx = FuncCallContext(args: ArrayList<Value>([external]))
             entryA.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), helper, ctx, entryA))
         }
-        let read: Expression = if (call == "helper") {
+        let read: Expression = if (call == "helper" || call == "callback") {
             let (helper, entry) = f.Define("readB", result: Some(ref))
             helper.EnableAttr(Attribute.CONST)
             let slot = f.b.CreateAllocate(f.c.GetRefTy(ref), ref, entry)
@@ -860,7 +860,14 @@ public class ArenaPhase5BTest {
             entry.AppendExpression(load)
             entry.AppendExpression(f.b.CreateStore(load.GetResult().getOrThrow(), result, entry))
             f.Exit(entry)
-            f.b.CreateApply(ref, helper, FuncCallContext(), entryA)
+            if (call == "callback") {
+                let callback = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([helper.GetType().getOrThrow()]), ref),
+                    "callNow")
+                callback.EnableAttr(Attribute.IMPORTED)
+                f.b.CreateApply(ref, callback, FuncCallContext(args: ArrayList<Value>([helper])), entryA)
+            } else {
+                f.b.CreateApply(ref, helper, FuncCallContext(), entryA)
+            }
         } else if (call == "unknown") {
             let external = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), ref), "externalReadB")
             f.b.CreateApply(ref, external, FuncCallContext(), entryA)
@@ -1193,6 +1200,164 @@ public class ArenaPhase5BTest {
         let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(global))
         @Assert(row.initializerKind, 1u8)
         @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 67u64)
+    }
+
+    @TestCase
+    public func constEvalExcludedTryApplyKeepsExceptionEdgeAndSkipsNormalOnlySuccessor(): Unit {
+        let (f, _, initB) = ConstEvalDependencyFixture(producerDispatch: true)
+        let (initC, entryC, c) = ScalarConstInitializer(f, "c")
+        entryC.AppendExpression(f.b.CreateStore(f.Number(entryC, 23), c, entryC))
+        f.Exit(entryC)
+        let (packageInit, entry) = f.Define("packageInit")
+        f.pkg.SetPackageInitFunc(packageInit)
+        let group = packageInit.GetBody().getOrThrow()
+        let normal = f.b.CreateBlock(group)
+        let exception = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initB, FuncCallContext(), normal, exception, entry))
+        normal.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initC, FuncCallContext(), normal))
+        f.Exit(normal)
+        f.Exit(exception)
+
+        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let body = Phase5BBody(pkg, packageInit)
+        let originalC = Phase5BBody(pkg, initC)
+        let dependencies = ArrayList<BCHIR>()
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        ArenaConstEval(diag).RunOnPackage(pkg, dependencies)
+        @Expect(dependencies[0].initFuncsForConsts.isEmpty())
+        @Assert(pkg.HasBody(originalC.FunctionId()))
+        @Expect(refEq(Phase5BBody(pkg, initC), originalC))
+        @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c)).initializerKind, 2u8)
+        let term = body.ReadBlock(Phase5BEntry(body)).lastExpr
+        @Assert(ArenaExprKind(body.ReadExpr(term).kind), ExprKind.TRY_APPLY)
+        let exc = body.ReadValue(body.Operand(term, body.FirstSuccessor(term) + 1)).meta
+        @Expect(body.ReadBlock(exc).predLen, 1u32)
+        ChirArenaVerifier.Verify(body)
+    }
+
+    @TestCase
+    public func constEvalCrossPackagePlaceholderGlobalExcludesConsumer(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        let dependencies = ArrayList<BCHIR>()
+        let p = Phase5BFixture(packageName: "producer")
+        let int = p.c.GetInt64Ty()
+        let ref = p.c.GetRefTy(int)
+        let b = p.b.CreateGlobalVar(p.c.GetRefTy(ref), "B", packageName: p.pkg.GetName())
+        let (initB, entryB) = p.Define("initB")
+        initB.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        initB.EnableAttr(Attribute.CONST)
+        b.EnableAttr(Attribute.CONST)
+        b.SetInitFunc(initB)
+        let external = p.b.CreateFunction(p.c.GetFuncTy(ArrayList<Type>(), ref), "unresolvedProducer")
+        let create = p.b.CreateApply(ref, external, FuncCallContext(), entryB)
+        entryB.AppendExpression(create)
+        entryB.AppendExpression(p.b.CreateStore(create.GetResult().getOrThrow(), b, entryB))
+        p.Exit(entryB)
+        let literal = p.b.CreateGlobalVar(ref, "literal", packageName: p.pkg.GetName())
+        literal.EnableAttr(Attribute.CONST)
+        literal.SetInitializer(p.b.CreateLiteralValue(IntLiteral(67), int))
+        pass.RunOnPackage(BuildArenaPhase5BPackage(p.pkg), dependencies)
+        @Expect(dependencies[0].GetGlobalVars().any({ entry => entry.name == "B" &&
+            entry.definition.Get(0) == OpCodeIndex(OpCode.NULLPTR) &&
+            entry.definition.GetMangledNameAnnotation(0) == "initB" }))
+
+        let q = Phase5BFixture(packageName: "consumer")
+        let qInt = q.c.GetInt64Ty()
+        let qRef = q.c.GetRefTy(qInt)
+        let (initA, entryA) = q.Define("initA")
+        initA.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        initA.EnableAttr(Attribute.CONST)
+        let a = q.b.CreateGlobalVar(q.c.GetRefTy(qRef), "A")
+        a.EnableAttr(Attribute.CONST)
+        a.SetInitFunc(initA)
+        let (initC, entryC, c) = ScalarConstInitializer(q, "c")
+        for ((name, ty, entry, target) in [("B", qRef, entryA, a), ("literal", qInt, entryC, c)]) {
+            let imported = q.b.CreateGlobalVar(q.c.GetRefTy(ty), name, packageName: p.pkg.GetName())
+            imported.EnableAttr(Attribute.IMPORTED)
+            imported.EnableAttr(Attribute.CONST)
+            let load = q.b.CreateLoad(ty, imported, entry)
+            entry.AppendExpression(load)
+            entry.AppendExpression(q.b.CreateStore(load.GetResult().getOrThrow(), target, entry))
+            q.Exit(entry)
+        }
+        let pkg = BuildArenaPhase5BPackage(q.pkg)
+        let originalA = Phase5BBody(pkg, initA)
+        pass.RunOnPackage(pkg, dependencies)
+        @Expect(dependencies[1].initFuncsForConsts.toArray(), ["cInit"])
+        @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+        @Expect(pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(a)).initializerKind, 2u8)
+        @Expect(!pkg.HasBody(pkg.typeArena.PreparedFunction(initC)))
+        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c))
+        @Assert(row.initializerKind, 1u8)
+        @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 67u64)
+    }
+
+    @TestCase
+    public func constEvalFunctionArgGlobalReadRespectsProducerScheduleOrder(): Unit {
+        let dependency = BCHIR()
+        dependency.packageName = "dependency"
+        let bytecode = BCHIRDefinition()
+        bytecode.SetNumArgs(1)
+        bytecode.SetNumLVars(1)
+        bytecode.PushOp(OpCode.LVAR_SET)
+        bytecode.PushCell(0)
+        bytecode.PushOp(OpCode.DROP)
+        bytecode.PushOp(OpCode.LVAR)
+        bytecode.PushCell(0)
+        bytecode.PushOp(OpCode.APPLY)
+        bytecode.PushCell(1)
+        bytecode.PushOp(OpCode.RETURN)
+        dependency.AddFunction("callNow", bytecode)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        for (producerFirst in [false, true]) {
+            let (f, initA, initB) = ConstEvalDependencyFixture(call: "callback")
+            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let originalA = Phase5BBody(pkg, initA)
+            let idA = originalA.FunctionId()
+            let idB = pkg.typeArena.PreparedFunction(initB)
+            let dependencies = ArrayList<BCHIR>([dependency])
+            pass.RunOnPackage(pkg, dependencies, initFuncs: Some(if (producerFirst) { [idB, idA] } else { [idA, idB] }))
+            ExpectConstDependency(pkg, idB)
+            if (producerFirst) {
+                @Expect(dependencies[1].initFuncsForConsts.toArray(), ["initB", "initA"])
+                ExpectConstDependency(pkg, idA)
+            } else {
+                @Expect(dependencies[1].initFuncsForConsts.toArray(), ["initB"])
+                @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+            }
+        }
+    }
+
+    @TestCase
+    public func constEvalNonConstLocalHelperExcludedWithoutAbortingIndependentInit(): Unit {
+        let f = Phase5BFixture()
+        let (helper, helperEntry) = f.Define("ordinaryHelper")
+        f.Exit(helperEntry)
+        let (special, specialEntry) = f.Define("_CNat6String7toArrayHv")
+        f.Exit(specialEntry)
+        let (initA, entryA, a) = ScalarConstInitializer(f, "a")
+        let (_, entryC, c) = ScalarConstInitializer(f, "c")
+        for ((callee, entry, output) in [(helper, entryA, a), (special, entryC, c)]) {
+            entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), entry))
+            entry.AppendExpression(f.b.CreateStore(f.Number(entry, 23), output, entry))
+            f.Exit(entry)
+        }
+        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let originalA = Phase5BBody(pkg, initA)
+        let dependencies = ArrayList<BCHIR>()
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        ArenaConstEval(diag).RunOnPackage(pkg, dependencies)
+        @Expect(dependencies[0].initFuncsForConsts.toArray(), ["cInit"])
+        @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(c))
+        @Assert(row.initializerKind, 1u8)
+        @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 23u64)
     }
 
     @TestCase

@@ -3,6 +3,18 @@ package cjcj::chir
 import std.collection.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::option.GlobalOptions
+import cjcj::utils.CORE_PACKAGE_NAME
+
+// Keep these private CHIR2BCHIR.CONST_FUNCTIONS names in sync with const lowering.
+private let arenaConstBchirFunctions = [
+    "@_CNat19ArithmeticException6<init>Hv", "@_CNat19ArithmeticException6<init>HRNat6StringE",
+    "@_CNat9Exception6<init>Hv", "@_CNat9Exception6<init>HRNat6StringE",
+    "@_CNat5Error6<init>Hv", "@_CNat5Error6<init>HRNat6StringE",
+    "@_CNat24IllegalArgumentException6<init>Hv", "@_CNat24IllegalArgumentException6<init>HRNat6StringE",
+    "@_CNat25IndexOutOfBoundsException6<init>Hv", "@_CNat25IndexOutOfBoundsException6<init>HRNat6StringE",
+    "@_CNat17OverflowException6<init>Hv", "@_CNat17OverflowException6<init>HRNat6StringE",
+    "@_CNat5ArrayIhE5cloneHv", "@_CNat6String7toArrayHv"
+]
 
 public class ArenaConstEval {
     private let diag: BasicDiagnosticEngine
@@ -61,9 +73,10 @@ public class ArenaConstEval {
     }
 
     private func Initializers(pkg: ChirArenaPackage, owners: HashMap<GlobalId, FuncId>,
-        candidates: ArrayList<FuncId>, reads: HashMap<FuncId, HashSet<GlobalId>>): Array<FuncId> {
+        candidates: ArrayList<FuncId>, candidateIds: HashSet<FuncId>, nonThrowing: HashSet<FuncId>,
+        reads: HashMap<FuncId, HashSet<GlobalId>>): Array<FuncId> {
         let result = ArrayList<FuncId>()
-        if (FollowInitCalls(pkg, pkg.initFunc, HashSet<FuncId>(candidates), HashSet<FuncId>(), result)) {
+        if (FollowInitCalls(pkg, pkg.initFunc, candidateIds, nonThrowing, HashSet<FuncId>(), result)) {
             return result.toArray()
         }
         let ordered = HashSet<FuncId>()
@@ -73,7 +86,7 @@ public class ArenaConstEval {
     }
 
     private func FollowInitCalls(pkg: ChirArenaPackage, id: FuncId, candidates: HashSet<FuncId>,
-        seen: HashSet<FuncId>, result: ArrayList<FuncId>): Bool {
+        nonThrowing: HashSet<FuncId>, seen: HashSet<FuncId>, result: ArrayList<FuncId>): Bool {
         if (id == ARENA_INVALID_ID || !seen.add(id)) { return false }
         if (candidates.contains(id)) {
             result.add(id)
@@ -87,7 +100,7 @@ public class ArenaConstEval {
         var hasAlternatives = false
         for (block in ArenaGroupBlocks(body, body.RootGroup())) {
             let row = body.ReadBlock(block)
-            let successors = InitSuccessors(body, row.lastExpr, candidates)
+            let successors = InitSuccessors(body, row.lastExpr, nonThrowing)
             edges[block] = successors
             hasAlternatives = hasAlternatives || successors.size > 1
             var expr = row.firstExpr
@@ -116,13 +129,13 @@ public class ArenaConstEval {
         for (block in blocks) {
             let inBlock = calls.get(block) ?? continue
             if (hasAlternatives && block != entry && VisitInitPaths(edges, entry, blocks, avoid: block)) { continue }
-            for (callee in inBlock) { FollowInitCalls(pkg, callee, candidates, seen, result) }
+            for (callee in inBlock) { FollowInitCalls(pkg, callee, candidates, nonThrowing, seen, result) }
         }
         // The package initializer is authoritative even if every call is conditional or dead.
         return true
     }
 
-    private func InitSuccessors(body: ChirFuncArena, term: ExprId, candidates: HashSet<FuncId>): Array<BlockId> {
+    private func InitSuccessors(body: ChirFuncArena, term: ExprId, nonThrowing: HashSet<FuncId>): Array<BlockId> {
         if (term == ARENA_INVALID_ID) { return [] }
         let first = body.FirstSuccessor(term)
         let kind = ArenaExprKind(body.ReadExpr(term).kind)
@@ -144,7 +157,7 @@ public class ArenaConstEval {
                 }
                 return [body.ReadValue(body.Operand(term, first)).meta]
             }
-        } else if (kind == ExprKind.TRY_APPLY && candidates.contains(DirectCallee(body, term))) {
+        } else if (kind == ExprKind.TRY_APPLY && nonThrowing.contains(DirectCallee(body, term))) {
             // The interpreter publishes values only after every scheduled initializer returns normally.
             return [body.ReadValue(body.Operand(term, first)).meta]
         }
@@ -202,14 +215,27 @@ public class ArenaConstEval {
         }
 
         let local = HashMap<FuncId, ChirFuncArena>()
+        let coreFunctions = if (wire.name == CORE_PACKAGE_NAME) { BCHIRDefaultFunctionMangledNames() }
+            else { ArrayList<String>() }
         for (body in wire.functions) {
             let id = body.FunctionId()
             let fn = types.ReadFunction(id)
-            if (fn.defined && body.RootGroup() != ARENA_INVALID_ID) { local[id] = body }
+            if (fn.defined && body.RootGroup() != ARENA_INVALID_ID &&
+                ((fn.attrBits & ArenaAttr(Attribute.CONST)) != 0 ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) || arenaConstBchirFunctions.contains(types.ReadString(fn.name)) ||
+                coreFunctions.contains(ConstBchirName(types, fn.name)))) { local[id] = body }
         }
         let imported = HashSet<String>()
+        let importedGlobals = HashMap<String, Bool>()
         for (dependency in dependencies) {
             for (fn in dependency.GetFunctions()) { imported.add(fn.name) }
+            for (entry in dependency.GetGlobalVars()) {
+                // The linker takes the first definition and executes only this package's initializer list.
+                if (importedGlobals.contains(entry.name)) { continue }
+                let code = entry.definition
+                importedGlobals[entry.name] = code.Size() > 0 &&
+                    (code.Get(0) != OpCodeIndex(OpCode.NULLPTR) || code.GetMangledNameAnnotation(0).isEmpty())
+            }
         }
         let excluded = HashSet<FuncId>()
         let reads = HashMap<FuncId, HashSet<GlobalId>>()
@@ -226,14 +252,7 @@ public class ArenaConstEval {
                 while (expr != ARENA_INVALID_ID) {
                     let kind = ArenaExprKind(body.ReadExpr(expr).kind)
                     if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
-                        let target = DirectCallee(body, expr)
-                        if (target == ARENA_INVALID_ID) {
-                            excluded.add(id)
-                        } else if (local.contains(target)) {
-                            let incoming = callers.get(target) ?? HashSet<FuncId>()
-                            incoming.add(id)
-                            callers[target] = incoming
-                        }
+                        if (DirectCallee(body, expr) == ARENA_INVALID_ID) { excluded.add(id) }
                     } else if (kind == ExprKind.INVOKE || kind == ExprKind.TRY_INVOKE) {
                         excluded.add(id)
                     }
@@ -244,6 +263,9 @@ public class ArenaConstEval {
                             let target = body.ReadValue(value).meta
                             if (local.contains(target)) {
                                 bodyReferences.add(target)
+                                let incoming = callers.get(target) ?? HashSet<FuncId>()
+                                incoming.add(id)
+                                callers[target] = incoming
                             } else if (!IsResolvedConstImport(body, value, imported, kind == ExprKind.APPLY && index == 0)) {
                                 excluded.add(id)
                             }
@@ -251,8 +273,17 @@ public class ArenaConstEval {
                             let global = body.ReadValue(value).meta
                             if (kind == ExprKind.STORE && index == 1) {
                                 written.add(global)
-                            } else if (owners.contains(global) && !written.contains(global)) {
-                                bodyReads.add(global)
+                            } else if (!written.contains(global)) {
+                                let decl = types.ReadGlobal(global)
+                                if (owners.contains(global)) {
+                                    bodyReads.add(global)
+                                } else if ((decl.attrBits & ArenaAttr(Attribute.IMPORTED)) != 0) {
+                                    let localLiteral = decl.initializerKind == 1 &&
+                                        (decl.attrBits & ArenaAttr(Attribute.CONST)) != 0
+                                    if (!(importedGlobals.get(ConstBchirName(types, decl.name)) ?? localLiteral)) {
+                                        excluded.add(id)
+                                    }
+                                }
                             }
                         }
                     }
@@ -274,27 +305,41 @@ public class ArenaConstEval {
             }
         }
 
-        let schedule = candidateInitFuncs ?? Initializers(pkg, owners, candidates, reads)
-        let positions = HashMap<FuncId, Int64>()
-        for (i in 0..schedule.size) {
-            let id = schedule[i]
-            if (!local.contains(id)) {
-                excluded.add(id)
-            } else if ((types.ReadFunction(id).attrBits & ArenaAttr(Attribute.CONST)) != 0 &&
-                !positions.contains(id)) {
-                positions[id] = i
-            }
+        let nonThrowing = HashSet<FuncId>()
+        for (id in candidates) {
+            if (!excluded.contains(id)) { nonThrowing.add(id) }
         }
-        var changed = true
-        while (changed) {
-            changed = false
-            for ((id, bodyReads) in reads) {
-                if (excluded.contains(id)) { continue }
-                if (references[id].any({ target => excluded.contains(target) }) ||
-                    bodyReads.any({ global => UnavailableProducer(id, owners[global], positions, excluded) })) {
+        var schedule: Array<FuncId> = []
+        var narrowed = true
+        while (narrowed) {
+            schedule = candidateInitFuncs ?? Initializers(pkg, owners, candidates, candidateIds, nonThrowing, reads)
+            let positions = HashMap<FuncId, Int64>()
+            for (i in 0..schedule.size) {
+                let id = schedule[i]
+                if (!local.contains(id)) {
                     excluded.add(id)
-                    changed = true
+                } else if ((types.ReadFunction(id).attrBits & ArenaAttr(Attribute.CONST)) != 0 &&
+                    !positions.contains(id)) {
+                    positions[id] = i
                 }
+            }
+            var changed = true
+            while (changed) {
+                changed = false
+                for ((id, bodyReads) in reads) {
+                    if (excluded.contains(id)) { continue }
+                    if (references[id].any({ target => excluded.contains(target) }) ||
+                        bodyReads.any({ global => UnavailableProducer(id, owners[global], positions, excluded) })) {
+                        excluded.add(id)
+                        changed = true
+                    }
+                }
+            }
+            if (candidateInitFuncs.isSome()) { break }
+            // A conditional or excluded callee cannot justify discarding its exception edge.
+            narrowed = false
+            for (id in candidates) {
+                if ((!positions.contains(id) || excluded.contains(id)) && nonThrowing.remove(id)) { narrowed = true }
             }
         }
         let safe = ArrayList<FuncId>(schedule.size)
