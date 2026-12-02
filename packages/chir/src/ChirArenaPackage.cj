@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import std.sync.Mutex
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
 public class ChirArenaPackage {
     public let typeArena: ChirTypeArena
@@ -12,14 +12,25 @@ public class ChirArenaPackage {
     public let srcCodeImportedVars = ArrayList<GlobalId>()
     public let initFuncsForConstVar = ArrayList<FuncId>()
     public let maybeUnreachable = HashMap<UInt64, ExprId>()
-    public let funcUses = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
-    public let globalUses = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
+    private let globalUsesDirtyFlag = AtomicBool(true)
+    private let functionUseIndex = HashMap<FuncId, ArrayList<(FuncId, ExprId)>>()
+    private let globalUseIndex = HashMap<GlobalId, ArrayList<(FuncId, ExprId)>>()
+    public prop funcUses: HashMap<FuncId, ArrayList<(FuncId, ExprId)>> {
+        get() { EnsureGlobalUses(); functionUseIndex }
+    }
+    public prop globalUses: HashMap<GlobalId, ArrayList<(FuncId, ExprId)>> {
+        get() { EnsureGlobalUses(); globalUseIndex }
+    }
     public prop initFunc: FuncId { get() { typeArena.PackageInitFuncId() } }
     public prop literalInit: FuncId { get() { typeArena.PackageLiteralInitFuncId() } }
 
     // The lock protects directory changes. Pass workers own their body contents.
     private let bodyMutex = Mutex()
     private let bodies = ArrayList<Option<ChirFuncArena>>()
+    private var secondaryUseBodies = 0i64
+    private let cachedSharedEpoch = AtomicInt64(-1)
+    private var rebuildCount = 0i64
+    prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
     private let functionIds = HashMap<Int64, FuncId>()
     let access: UInt8
     private let phase: UInt8
@@ -120,24 +131,26 @@ public class ChirArenaPackage {
         }
 
         let imported = Array<Option<ChirFuncArena>>(work.size, repeat: None)
-        let workerCount = min(work.size, threadNum)
-        let workers = Array<Future<Unit>>(if (workerCount > 1) { workerCount } else { 0 }, { worker =>
-            spawn {
-                var i = worker
-                while (i < work.size) {
-                    imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena)
-                    i += workerCount
+        types.WithReadOnlyTypes({ =>
+            let workerCount = min(work.size, threadNum)
+            let workers = Array<Future<Unit>>(if (workerCount > 1) { workerCount } else { 0 }, { worker =>
+                spawn {
+                    var i = worker
+                    while (i < work.size) {
+                        imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena)
+                        i += workerCount
+                    }
                 }
+            })
+            if (workerCount == 1) {
+                for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
             }
+            var failure: Option<Exception> = None
+            for (worker in workers) {
+                try { worker.get() } catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
+            }
+            if (let Some(e) <- failure) { throw e }
         })
-        if (workerCount == 1) {
-            for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
-        }
-        var failure: Option<Exception> = None
-        for (worker in workers) {
-            try { worker.get() } catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
-        }
-        if (let Some(e) <- failure) { throw e }
         for (body in imported) {
             let fn = body.getOrThrow()
             arena.AddFunctionBody(fn.FunctionId(), fn)
@@ -235,20 +248,52 @@ public class ChirArenaPackage {
             while (bodies.size <= Int64(id)) { bodies.add(None) }
             ArenaRequire(replace || bodies[Int64(id)].isNone(), "arena function body is already present")
             if ((let Some(catalog) <- wireFuncIds) && !replace && !catalog.contains(id)) { wireFuncIds = Some(catalog.concat([id])) }
+            if (let Some(previous) <- bodies[Int64(id)]) {
+                if (!previous.DetachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies-- }
+            }
+            if (!body.AttachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies++ }
             bodies[Int64(id)] = Some(body)
+            globalUsesDirtyFlag.store(true)
         }
     }
 
     public func DetachBody(id: FuncId): Unit {
         synchronized(bodyMutex) {
-            if (Int64(id) < bodies.size) { bodies[Int64(id)] = None }
+            if (Int64(id) < bodies.size) {
+                if (let Some(previous) <- bodies[Int64(id)]) {
+                    if (!previous.DetachUseIndex(globalUsesDirtyFlag)) { secondaryUseBodies-- }
+                }
+                bodies[Int64(id)] = None
+                globalUsesDirtyFlag.store(true)
+            }
         }
+    }
+
+    // Passes can request a rebuild directly after a batch of edits.
+    public func MarkGlobalUsesDirty(): Unit { globalUsesDirtyFlag.store(true) }
+
+    public func EnsureGlobalUses(): Unit {
+        if (!UsesNeedRebuild()) { return }
+        synchronized(bodyMutex) {
+            if (UsesNeedRebuild()) { RebuildGlobalUsesLocked() }
+        }
+    }
+
+    private func UsesNeedRebuild(): Bool {
+        if (globalUsesDirtyFlag.load()) { return true }
+        let epoch = cachedSharedEpoch.load()
+        return epoch >= 0 && epoch != typeArena.sharedUseEpoch.load()
     }
 
     // Run after body editors have joined. Each reference occurrence gets an entry.
     public func RebuildGlobalUses(): Unit {
-        funcUses.clear()
-        globalUses.clear()
+        synchronized(bodyMutex) { RebuildGlobalUsesLocked() }
+    }
+
+    private func RebuildGlobalUsesLocked(): Unit {
+        globalUsesDirtyFlag.store(true)
+        functionUseIndex.clear()
+        globalUseIndex.clear()
         let functionCount = UInt64(typeArena.FunctionCount())
         for (i in 0..bodies.size) {
             if (let Some(body) <- bodies[i]) {
@@ -258,8 +303,8 @@ public class ChirArenaPackage {
                     for (operand in 0..body.FirstSuccessor(expr)) {
                         let value = body.Operand(expr, operand)
                         match (ArenaValueTag(value)) {
-                            case 4 => RecordUse(funcUses, body.ReadValue(value).meta, owner, expr)
-                            case 3 => RecordUse(globalUses, body.ReadValue(value).meta, owner, expr)
+                            case 4 => RecordUse(functionUseIndex, body.ReadValue(value).meta, owner, expr)
+                            case 3 => RecordUse(globalUseIndex, body.ReadValue(value).meta, owner, expr)
                             case _ => ()
                         }
                     }
@@ -267,7 +312,7 @@ public class ChirArenaPackage {
                     if (kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN) {
                         let execute = body.WordAt(body.Payload(expr), 0)
                         if (execute < functionCount) {
-                            RecordUse(funcUses, UInt32(execute), owner, expr)
+                            RecordUse(functionUseIndex, UInt32(execute), owner, expr)
                         }
                     }
                     let annotations = body.ExprAnnotations(expr)
@@ -275,15 +320,18 @@ public class ChirArenaPackage {
                         let row = body.ReadAnnotation(annotations, j)
                         if (!row.present) { continue }
                         if (row.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && row.bits < functionCount) {
-                            RecordUse(funcUses, UInt32(row.bits), owner, expr)
+                            RecordUse(functionUseIndex, UInt32(row.bits), owner, expr)
                         } else if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
                             let ids = ArenaSpan.Unpack(row.bits)
-                            for (k in 0..ids.len) { RecordUse(globalUses, body.IdAt(ids, k), owner, expr) }
+                            for (k in 0..ids.len) { RecordUse(globalUseIndex, body.IdAt(ids, k), owner, expr) }
                         }
                     }
                 }
             }
         }
+        cachedSharedEpoch.store(if (secondaryUseBodies == 0) { -1 } else { typeArena.ObserveSharedUses() })
+        rebuildCount++
+        globalUsesDirtyFlag.store(false)
     }
 
     private func RecordUse(index: HashMap<UInt32, ArrayList<(FuncId, ExprId)>>, symbol: UInt32,

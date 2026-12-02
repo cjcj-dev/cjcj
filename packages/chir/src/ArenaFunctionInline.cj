@@ -70,13 +70,12 @@ public class ArenaFunctionInline {
                     if (TryInline(body, expr, count: count)) { count++ }
                 }
                 if (count != 0) {
-                    body.Freeze(verify: true)
+                    body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                     body.Unfreeze()
                 }
                 changed += count
             }
         }
-        if (changed != 0) { pkg.RebuildGlobalUses() }
         return changed
     }
 
@@ -107,6 +106,7 @@ public class ArenaFunctionInline {
         if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return false }
         let expansion = ArenaInlineExpansion(types, body, expr, callee)
         if (!expansion.Prepare()) { return false }
+        pkg.MarkGlobalUsesDirty()
         expansion.Run()
         ArenaOptClearWirePredecessors(pkg, body)
         effects.Record(target, body.FunctionId())

@@ -164,7 +164,7 @@ public class ArenaRulesChecking {
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
         let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
-        if (unused) { pkg.RebuildGlobalUses() }
+        let funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = if (unused) { Some(pkg.funcUses) } else { None }
         ArenaForEachFunction(pkg, jobs, { id, body =>
             let skip = table.skips[Int64(id)]
             if (body.RootGroup() == ARENA_INVALID_ID) { return }
@@ -178,7 +178,9 @@ public class ArenaRulesChecking {
                 !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                 constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
             }
-            if (unused) { CollectUnused(pkg, body, flow, skip, options, table, findings[Int64(id)]) }
+            if (let Some(uses) <- funcUses) {
+                CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), findings[Int64(id)])
+            }
         })
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
@@ -366,7 +368,7 @@ public class ArenaRulesChecking {
     }
 
     private func CollectUnused(pkg: ChirArenaPackage, body: ChirFuncArena, analysis: Option<ArenaRangeAnalysis>, skip: UInt8, options: GlobalOptions,
-        table: ArenaRuleHeaders, out: ArrayList<ArenaFinding>): Unit {
+        table: ArenaRuleHeaders, hasUses: Bool, out: ArrayList<ArenaFinding>): Unit {
         if (body.RootGroup() == ARENA_INVALID_ID) { return }
         let fn = pkg.typeArena.ReadFunction(body.FunctionId())
         let attrs = (fn.attrBits, fn.attrHigh)
@@ -380,7 +382,7 @@ public class ArenaRulesChecking {
             if (!genericOwner) {
                 let id = body.FunctionId()
                 let loc = table.functionLocations[Int64(id)]
-                if (loc != 0 && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)])) {
+                if (loc != 0 && !hasUses && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)])) {
                     out.add(ArenaFinding(ArenaRule.UnusedFunction, ARENA_INVALID_ID, loc))
                 }
                 let root = body.ReadGroup(body.RootGroup())
@@ -425,7 +427,7 @@ public class ArenaRulesChecking {
     private func UnusedFunction(pkg: ChirArenaPackage, id: FuncId, opts: GlobalOptions, external: Bool): Bool {
         let fn = pkg.typeArena.ReadFunction(id)
         let attrs = (fn.attrBits, fn.attrHigh)
-        if (pkg.funcUses.contains(id) || id == pkg.initFunc || id == pkg.literalInit ||
+        if (id == pkg.initFunc || id == pkg.literalInit ||
             ArenaHasAttr(attrs, Attribute.COMPILER_ADD) || ArenaHasAttr(attrs, Attribute.VIRTUAL) ||
             ArenaHasAttr(attrs, Attribute.FINAL)) { return false }
         if (fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) || fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
@@ -515,11 +517,12 @@ public class ArenaRulesChecking {
     }
 
     private func ReportUnusedGlobals(pkg: ChirArenaPackage, table: ArenaRuleHeaders): Unit {
+        let globalUses = pkg.globalUses
         for (g in pkg.globals) {
             let row = pkg.typeArena.ReadGlobal(g)
             let i = Int64(g)
             if (row.initializerKind == 0 || table.globalLocations[i] == 0 || table.suppressGlobal[i]) { continue }
-            let uses = pkg.globalUses.get(g)
+            let uses = globalUses.get(g)
             let unused = if (let Some(users) <- uses) {
                 users.size == 1 && ArenaKind(pkg.GetBody(users[0][0]).getOrThrow(), users[0][1]) == ExprKind.STORE
             } else { ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.READONLY) || ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.CONST) }

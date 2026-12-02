@@ -452,18 +452,21 @@ public class ArenaReplaceSrcCodeImportedVal {
                 types.SetFunction(id, FuncSlot())
                 pkg.wireMetadata.funcs.remove(id)
             }
-            pkg.RebuildGlobalUses()
+            let funcUses = pkg.funcUses
+            var removed = false
             for (id in dead) {
-                if (let Some(uses) <- pkg.funcUses.get(id)) {
+                if (let Some(uses) <- funcUses.get(id)) {
                     for ((fn, expr) in uses) {
                         let body = pkg.GetBody(fn).getOrThrow()
                         if (!body.IsDeleted(expr)) {
                             body.Unfreeze()
                             body.RemoveExpr(expr)
+                            removed = true
                         }
                     }
                 }
             }
+            if (removed) { pkg.MarkGlobalUsesDirty() }
             var index = pkg.initFuncsForConstVar.size
             while (index > 0) {
                 index--
@@ -493,7 +496,6 @@ public class ArenaReplaceSrcCodeImportedVal {
                 pkg.wireMetadata.defs.remove(id)
             }
         }
-        pkg.RebuildGlobalUses()
     }
 
     private func CompactBody(pkg: ChirArenaPackage, source: ChirFuncArena): Unit {

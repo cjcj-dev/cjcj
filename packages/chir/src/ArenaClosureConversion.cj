@@ -98,7 +98,6 @@ private class ArenaClosureConversionPass {
         for (id in 0..originalFunctions) {
             if (let Some(body) <- pkg.GetBody(id)) { body.Unfreeze() }
         }
-        pkg.RebuildGlobalUses()
         ConvertGlobalUses(originalFunctions)
         for (id in 0..originalFunctions) {
             if (Skip(id)) { continue }
@@ -140,10 +139,9 @@ private class ArenaClosureConversionPass {
                     extra.groupCounter = UInt64(body.GroupCount())
                     pkg.wireMetadata.funcs[id] = extra
                 }
-                body.Freeze(verify: true)
+                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
             }
         }
-        pkg.RebuildGlobalUses()
         return result
     }
 
@@ -1373,10 +1371,12 @@ private class ArenaClosureConversionPass {
     }
 
     private func ConvertGlobalUses(count: UInt32): Unit {
+        let usesByFunction = pkg.funcUses
+        pkg.MarkGlobalUsesDirty()
         for (fn in 0..count) {
             let row = types.ReadFunction(fn)
             if (row.isCFFIWrapper || !IsCJFunction(row.signature) || StripGlobal(Name(row.name)).startsWith("_CC")) { continue }
-            if (let Some(uses) <- pkg.funcUses.get(fn)) {
+            if (let Some(uses) <- usesByFunction.get(fn)) {
                 var converted = false
                 let seen = HashSet<UInt64>()
                 for ((owner, expr) in uses) {

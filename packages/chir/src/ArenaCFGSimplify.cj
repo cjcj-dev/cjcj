@@ -189,7 +189,7 @@ public class ArenaCFGSimplify {
         let live = ArenaLiveCode(body)
         live.Mark()
         let count = live.Sweep()
-        ChirArenaVerifier.Verify(body)
+        if (ChirArenaVerifier.ShouldVerifyByDefault()) { ChirArenaVerifier.Verify(body) }
         return count
     }
 
@@ -219,7 +219,7 @@ public class ArenaCFGSimplify {
                 merged++
             }
         }
-        ChirArenaVerifier.Verify(body)
+        if (ChirArenaVerifier.ShouldVerifyByDefault()) { ChirArenaVerifier.Verify(body) }
         return merged
     }
     private static func PreserveSkipCheck(body: ChirFuncArena, pred: BlockId, term: ExprId, target: ValId): Unit {
