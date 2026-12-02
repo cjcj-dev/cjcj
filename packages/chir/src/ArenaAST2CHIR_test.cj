@@ -168,9 +168,13 @@ private func ArenaASTRun(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String
     throw IllegalStateException("BCHIR function was not linked")
 }
 
-func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
-    if (let ISuccess(value) <- ArenaASTRun(f, pkg, name)) { return value.GetInt() }
+func ArenaASTExecuteValue(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): InterpreterValue {
+    if (let ISuccess(value) <- ArenaASTRun(f, pkg, name)) { return value }
     throw IllegalStateException("BCHIR execution failed")
+}
+
+func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
+    return ArenaASTExecuteValue(f, pkg, name).GetInt()
 }
 
 @Test
@@ -894,6 +898,24 @@ class ArenaAST2CHIRTest {
         let initializer = global.GetInitFunc().getOrThrow()
         @Expect(initializer.GetBody().isNone(), true)
         @Expect(initializer.GetReturnValue().isNone(), true)
+    }
+
+    @TestCase
+    func standaloneInitialTypeAssignmentFallsBack(): Unit {
+        let f = ArenaASTFixture()
+        let local = VarDecl()
+        local.identifier = SrcIdentifier("value")
+        local.isVar = true
+        local.SetTy(f.intTy)
+        local.initializer = f.Integer(0)
+        let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(42))
+        @Assert(assign.GetTy().getOrThrow().kind == AstTypeKind.TYPE_INITIAL, true)
+        f.Add("assign", [local, assign, CreateRefExpr(local)], f.intTy)
+
+        let (stats, _, _) = f.Build()
+        @Expect(stats.directTranslatedCount, 0)
+        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(ArenaASTExecute(f, stats.arena, "assign"), 42)
     }
 
     @TestCase

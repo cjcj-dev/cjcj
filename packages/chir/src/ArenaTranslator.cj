@@ -6,7 +6,7 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::ast.{
     ASTKind, Attribute as AstAttr, ArrayLit, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
-    CallKind, Decl, DoWhileExpr, EnumDecl, ExceptTypePattern, Expr, ForInExpr, ForInKind, FuncDecl, IfExpr,
+    CallKind, Decl, DoWhileExpr, EnumDecl, ExceptTypePattern, Expr, ForInExpr, ForInKind, FuncDecl, FuncTy, IfExpr,
     IsInstanceConstructor, JumpExpr, LambdaExpr, LitConstExpr, LitConstKind, MatchCaseOther, MatchExpr,
     MemberAccess, Node, ParenExpr, Pattern, Position as AstPosition, PositionStatus, RangeExpr, RefExpr,
     ReturnExpr, SpawnExpr, SubscriptExpr, ThrowExpr, TokenKind, TokenKindLiteral, TryExpr, TupleLit, TuplePattern,
@@ -227,7 +227,7 @@ class ArenaTranslator {
     }
 
     private func PrepareNode(node: Node, chirType: CHIRType, globals: FaithfulAST2CHIRNodeMap,
-        locals: HashSet<Int64>): Unit {
+        locals: HashSet<Int64>, rangeLatch!: Bool = false): Unit {
         if (node.astKind == ASTKind.WILDCARD_EXPR) { return }
         if (let Some(arm) <- (node as MatchCaseOther)) {
             PrepareNode(arm.matchExpr.getOrThrow(), chirType, globals, locals)
@@ -247,7 +247,7 @@ class ArenaTranslator {
                 return
             }
         }
-        if ((node as AssignExpr).isSome() && Ty.IsInitialTy(node.GetTy())) {
+        if (rangeLatch && Ty.IsInitialTy(node.GetTy())) {
             // The range desugar can synthesize an effect-only latch assignment without a Unit type.
             data.ty = unit
         } else if (let Some(_) <- node.GetTy()) {
@@ -318,7 +318,7 @@ class ArenaTranslator {
                 PrepareBindingPattern(decl.irrefutablePattern.getOrThrow(), chirType, globals, locals, false)
             case assign: AssignExpr =>
                 let left = assign.leftValue.getOrThrow()
-                if (left.desugarExpr.isSome() ||
+                if (data.ty == ARENA_INVALID_ID || left.desugarExpr.isSome() ||
                     ((left as RefExpr).isNone() && (left as MemberAccess).isNone())) {
                     throw ArenaUnsupportedBody()
                 }
@@ -342,8 +342,17 @@ class ArenaTranslator {
                 }
                 if (target.TestAttr(AstAttr.ENUM_CONSTRUCTOR)) {
                     data = PrepareEnumCtor(target, chirType.TranslateType(call), data)
-                    let astSig = base.GetTy() ?? (target.GetTy() ?? throw ArenaUnsupportedBody())
-                    let sig = (chirType.TranslateType(astSig) as FuncType) ?? throw ArenaUnsupportedBody()
+                    let astSig = if ((let Some(baseTy) <- base.GetTy()) && (let Some(sig) <- (baseTy as FuncTy))) {
+                        sig
+                    } else {
+                        let targetTy = target.GetTy() ?? throw ArenaUnsupportedBody()
+                        (targetTy as FuncTy) ?? throw ArenaUnsupportedBody()
+                    }
+                    let sig = try {
+                        (chirType.TranslateType(astSig) as FuncType) ?? throw ArenaUnsupportedBody()
+                    } catch (_: IllegalArgumentException) {
+                        throw ArenaUnsupportedBody()
+                    }
                     if (!data.enumTuple || sig.GetNumOfParams() != call.args.size ||
                         types.ImportType(sig.GetReturnType()) != data.ty) { throw ArenaUnsupportedBody() }
                     instantiations[call.objectId] = Array<ChirTypeId>(call.args.size, { i =>
@@ -495,7 +504,9 @@ class ArenaTranslator {
             (range.body[2] as AssignExpr).isNone() || (range.body[3] as BinaryExpr).isNone()) {
             throw ArenaUnsupportedBody()
         }
-        for (node in range.body) { PrepareNode(node, chirType, globals, locals) }
+        for (i in 0..range.body.size) {
+            PrepareNode(range.body[i], chirType, globals, locals, rangeLatch: i == 2)
+        }
         if ((let Some(pattern) <- expr.pattern) && (let Some(binding) <- RangeBinding(pattern))) {
             if (binding.initializer.isNone()) { throw ArenaUnsupportedBody() }
             PrepareNode(binding, chirType, globals, locals)
@@ -514,19 +525,29 @@ class ArenaTranslator {
     }
 
     private func PrepareBindingPattern(pattern: Pattern, chirType: CHIRType, globals: FaithfulAST2CHIRNodeMap,
-        locals: HashSet<Int64>, global: Bool): Unit {
+        locals: HashSet<Int64>, global: Bool, expected!: Option<Type> = None): Unit {
         if (pattern.GetTy().isNone()) { throw ArenaUnsupportedBody() }
-        let ty = chirType.TranslateType(pattern)
+        let ty = try {
+            chirType.TranslateType(pattern)
+        } catch (_: IllegalArgumentException) {
+            throw ArenaUnsupportedBody()
+        }
         if (!NativeType(ty)) { throw ArenaUnsupportedBody() }
+        if ((let Some(elementTy) <- expected) && ty != elementTy) { throw ArenaUnsupportedBody() }
         var data = ArenaASTNodeInfo()
         data.ty = types.ImportType(ty)
         match (pattern) {
             case tuple: TuplePattern =>
-                if (!ty.IsTuple()) { throw ArenaUnsupportedBody() }
-                for (child in tuple.patterns) { PrepareBindingPattern(child, chirType, globals, locals, global) }
+                let elements = ((ty as TupleType) ?? throw ArenaUnsupportedBody()).GetElementTypes()
+                if (tuple.patterns.size != elements.size) { throw ArenaUnsupportedBody() }
+                for (i in 0..elements.size) {
+                    PrepareBindingPattern(tuple.patterns[i], chirType, globals, locals, global, expected: elements[i])
+                }
             case binding: VarPattern =>
                 let v = binding.varDecl ?? throw ArenaUnsupportedBody()
-                if (v.isConst || v.GetTy().isNone() || chirType.TranslateType(v) != ty) { throw ArenaUnsupportedBody() }
+                if (v.isConst || Ty.IsInitialTy(v.GetTy()) || chirType.TranslateType(v) != ty) {
+                    throw ArenaUnsupportedBody()
+                }
                 if (global) {
                     PrepareLocation(v.begin)
                     data.symbol = Some(PrepareSymbol(v, globals))
@@ -1077,11 +1098,12 @@ class ArenaTranslator {
 
     private func MemberBase(expr: MemberAccess, data: ArenaASTNodeInfo): ValId {
         let base = expr.baseExpr.getOrThrow()
-        let value = if (let Some(reference) <- (base as RefExpr)) {
+        let lowered = desugared.get(base.objectId) ?? base
+        let value = if (let Some(reference) <- (lowered as RefExpr)) {
             let address = Address(reference)
             let element = RefBase(body.ReadValue(address).typeId)
             if (element != ARENA_INVALID_ID && RefBase(element) != ARENA_INVALID_ID) {
-                Load(address, Location(base))
+                Load(address, Location(lowered))
             } else { address }
         } else { Arg(base) }
         let ty = body.ReadValue(value).typeId

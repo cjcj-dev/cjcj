@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::ast.{
     Annotation as AstAnnotation, AnnotationKind as AstAnnotationKind, Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
     CreateArrayLit, CreateAssignExpr, CreateFuncArg, CreateRefExpr, CreateTupleLit, EnumDecl, EnumTy,
-    Expr, ForInExpr, FuncDecl, MemberAccess, Node, PrimitiveTy, PropDecl, RangeExpr, SrcIdentifier,
+    Expr, ForInExpr, FuncDecl, MemberAccess, Node, PrimitiveTy, PropDecl, RangeExpr, RefExpr, SrcIdentifier,
     StructBody, StructDecl, StructTy, SynchronizedExpr, TokenKind,
     TryExpr, TuplePattern, TupleTy, Ty, TypeConvExpr, TypeKind as AstTypeKind, VarDecl, VarPattern,
     VarWithPatternDecl, VArrayTy, WildcardPattern
@@ -115,6 +115,34 @@ class ArenaTranslatorZeroFallbackTest {
     }
 
     @TestCase
+    func tupleBindingWithMissingElementFallsBack(): Unit {
+        let f = ArenaASTFixture()
+        let (binding, decl) = TupleBinding(f, "item")
+        let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
+        pattern.patterns.remove(at: 1)
+        CheckTupleBindingFallback(f, binding, decl)
+    }
+
+    @TestCase
+    func tupleBindingWithMismatchedElementTypeFallsBack(): Unit {
+        let f = ArenaASTFixture()
+        let (binding, decl) = TupleBinding(f, "item")
+        let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
+        let ignored = WildcardPattern()
+        ignored.SetTy(f.boolTy)
+        pattern.patterns[1] = ignored
+        CheckTupleBindingFallback(f, binding, decl)
+    }
+
+    private func CheckTupleBindingFallback(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
+        f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
+        let (stats, _, _) = f.Build()
+        @Expect(stats.directTranslatedCount, 0)
+        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(ArenaASTExecute(f, stats.arena, "destructure"), 42)
+    }
+
+    @TestCase
     func globalDestructuringStoresEachBindingDirectly(): Unit {
         let f = ArenaASTFixture()
         let (binding, decl) = TupleBinding(f, "item")
@@ -166,9 +194,7 @@ class ArenaTranslatorZeroFallbackTest {
         return (binding, decl)
     }
 
-    @TestCase
-    func enumPayloadAndNullaryConstructorsUseDirectLowering(): Unit {
-        let f = ArenaASTFixture()
+    private func PayloadEnum(f: ArenaASTFixture): (EnumTy, VarDecl, FuncDecl) {
         let option = EnumDecl()
         option.identifier = SrcIdentifier("OptionValue")
         option.hasArguments = true
@@ -187,10 +213,17 @@ class ArenaTranslatorZeroFallbackTest {
         option.constructors.add(none)
         option.constructors.add(some)
         f.Publish(option, "OptionValue")
+        return (ty, none, some)
+    }
+
+    @TestCase
+    func enumPayloadAndNullaryConstructorsUseDirectLowering(): Unit {
+        let f = ArenaASTFixture()
+        let (ty, none, some) = PayloadEnum(f)
         f.Add("payload_case", [f.Call(some, ty, [f.Integer(42)])], ty)
         f.Add("empty_case", [CreateRefExpr(none)], ty)
         let qualified = MemberAccess()
-        qualified.baseExpr = CreateRefExpr(option)
+        qualified.baseExpr = CreateRefExpr(none.outerDecl.getOrThrow())
         qualified.target = none
         qualified.field = none.identifier
         qualified.SetTy(ty)
@@ -214,6 +247,28 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.directTranslatedCount > 0, true)
         for (name in ["payload_case", "empty_case", "qualified_case", "trivial_case"]) {
             SameShape(f, stats.arena, name)
+        }
+    }
+
+    @TestCase
+    func enumPayloadUsesResolvedSignatureWhenBaseTypeIsInitial(): Unit {
+        let f = ArenaASTFixture()
+        let (ty, _, some) = PayloadEnum(f)
+        let call = (f.Call(some, ty, [f.Integer(42)]) as CallExpr).getOrThrow()
+        call.baseFunc.getOrThrow().SetTy(Ty.GetInitialTy())
+        f.Add("payload_case", [call], ty)
+
+        let (stats, _, _) = f.Build()
+        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
+        for (arena in [stats.arena, f.Legacy()]) {
+            let result = ArenaASTExecuteValue(f, arena, "payload_case")
+            @Assert(result.kind == InterpreterValueKind.ITUPLE, true)
+            let fields = result.GetElements()
+            @Assert(fields.size, 2)
+            @Expect(fields[0].kind == InterpreterValueKind.IBOOL, true)
+            @Expect(fields[0].GetBool(), true)
+            @Expect(fields[1].GetInt(), 42)
         }
     }
 
@@ -309,6 +364,80 @@ class ArenaTranslatorZeroFallbackTest {
         for (name in ["record_init", "box_init", "make_record", "make_box", "read_property"]) {
             SameShape(f, stats.arena, name)
         }
+    }
+
+    @TestCase
+    func desugaredFieldReceiverUsesGetterExactlyOnce(): Unit {
+        let f = ArenaASTFixture()
+        let record = StructDecl()
+        record.identifier = SrcIdentifier("Record")
+        let recordTy = StructTy("Record", record, [])
+        record.SetTy(recordTy)
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("value")
+        field.SetTy(f.intTy)
+        field.outerDecl = record
+        field.isVar = true
+        field.EnableAttr(AstAttr.IN_STRUCT)
+        let self = RefExpr()
+        self.isThis = true
+        self.SetTy(recordTy)
+        let initial = f.Parameter("initial", f.intTy)
+        let store = CreateAssignExpr(RecordField(self, field), CreateRefExpr(initial), Some(f.unitTy))
+        let ctor = f.Add("record_init", [store], f.unitTy, params: [initial])
+        f.file.decls.remove(at: f.file.decls.size - 1)
+        ctor.DisableAttr(AstAttr.GLOBAL)
+        ctor.EnableAttr(AstAttr.IN_STRUCT)
+        ctor.EnableAttr(AstAttr.CONSTRUCTOR)
+        ctor.outerDecl = record
+        ctor.funcBody.getOrThrow().parentStruct = record
+        record.body = StructBody()
+        record.body.getOrThrow().decls.add(field)
+        record.body.getOrThrow().decls.add(ctor)
+        f.Publish(record, "Record")
+
+        let counter = VarDecl()
+        counter.identifier = SrcIdentifier("calls")
+        counter.SetTy(f.intTy)
+        counter.isVar = true
+        counter.toBeCompiled = true
+        counter.initializer = f.Integer(0)
+        f.Publish(counter, "_CN13arena_payload5callsE")
+        let next = f.Binary(TokenKind.ADD, CreateRefExpr(counter), f.Integer(1))
+        let bump = CreateAssignExpr(CreateRefExpr(counter), next, Some(f.unitTy))
+        let replacement = (f.Call(ctor, recordTy, [f.Integer(42)]) as CallExpr).getOrThrow()
+        replacement.callKind = CallKind.CALL_STRUCT_CREATION
+        let getter = f.Add("get_record", [bump, replacement], recordTy)
+
+        let original = f.Parameter("record", recordTy)
+        let receiver = CreateRefExpr(original)
+        receiver.desugarExpr = f.Call(getter, recordTy, [])
+        let pairTy = TupleTy([f.intTy, f.intTy])
+        let fields = ArrayList<Expr>([RecordField(receiver, field), CreateRefExpr(counter)])
+        let read = f.Add("read_record", [CreateTupleLit(fields, pairTy)], pairTy, params: [original])
+        let originalValue = (f.Call(ctor, recordTy, [f.Integer(7)]) as CallExpr).getOrThrow()
+        originalValue.callKind = CallKind.CALL_STRUCT_CREATION
+        let reset = CreateAssignExpr(CreateRefExpr(counter), f.Integer(0), Some(f.unitTy))
+        f.Add("read_field", [reset, f.Call(read, pairTy, [originalValue])], pairTy)
+
+        let (stats, _, _) = f.Build()
+        @Expect(stats.fallbackTranslatedCount, 0)
+        for (arena in [stats.arena, f.Legacy()]) {
+            ArenaUpdateMemberVarPath().RunOnPackage(arena)
+            let values = ArenaASTExecuteValue(f, arena, "read_field").GetElements()
+            @Assert(values.size, 2)
+            @Expect(values[0].GetInt(), 42)
+            @Expect(values[1].GetInt(), 1)
+        }
+    }
+
+    private func RecordField(base: Expr, field: VarDecl): MemberAccess {
+        let member = MemberAccess()
+        member.baseExpr = base
+        member.target = field
+        member.field = field.identifier
+        member.SetTy(field.GetTy().getOrThrow())
+        return member
     }
 
     @TestCase
