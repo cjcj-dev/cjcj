@@ -139,7 +139,8 @@ public class ArenaRulesChecking {
                 None<ArenaRangeAnalysis>
             } else { Some(ArenaRangeAnalysis(body, refine: false)) }
             if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
-            if (ArenaConstructor(fn) && skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
+            if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
+                skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
                 !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                 constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
             }
@@ -199,7 +200,7 @@ public class ArenaRulesChecking {
             let name = if (fn.sourceName == ARENA_INVALID_ID) { "" } else { body.Types().ReadString(fn.sourceName) }
             if (!name.contains("__ad_") && name != STATIC_INIT_FUNC &&
                 (fn.name == ARENA_INVALID_ID || !body.Types().ReadString(fn.name).contains("$Mocked"))) {
-                CheckAssignments(body, analysis, out)
+                CheckAssignments(body, out)
             }
         }
         let seen = Array<Bool>(Int64(body.BlockCount()), repeat: false)
@@ -933,10 +934,9 @@ public class ArenaRulesChecking {
 
     // Each tracked source 'let' has a may-initialized bit. The CFG for variable
     // initialization includes both arms even when constant propagation excludes one.
-    private func CheckAssignments(body: ChirFuncArena, analysis: ArenaRangeAnalysis, out: ArrayList<ArenaFinding>): Unit {
-        let root = body.RootGroup()
-        let rootEntry = body.ReadGroup(root).entry
-        if (rootEntry == ARENA_INVALID_ID || !analysis.IsReachable(rootEntry)) { return }
+    private func CheckAssignments(body: ChirFuncArena, out: ArrayList<ArenaFinding>): Unit {
+        let rootEntry = ArenaCallableEntry(body, body.RootGroup())
+        if (rootEntry == ARENA_INVALID_ID) { return }
         let slots = Array<Int64>(Int64(body.ValueCount()), repeat: -1)
         var count = 0
         for (e in 0..body.ExprCount()) {
@@ -954,11 +954,8 @@ public class ArenaRulesChecking {
         let states = Array<UInt64>(words * Int64(body.BlockCount()), repeat: 0)
         let state = Array<UInt64>(words, repeat: 0)
         let reached = Array<Bool>(Int64(body.BlockCount()), repeat: false)
-        let work = ArrayList<BlockId>()
-        for (g in 0..body.GroupCount()) {
-            let entry = body.ReadGroup(g).entry
-            if (entry != ARENA_INVALID_ID && (g == root || analysis.IsReachable(entry))) { work.add(entry); reached[Int64(entry)] = true }
-        }
+        let work = ArrayList<BlockId>([rootEntry])
+        reached[Int64(rootEntry)] = true
         let visit = { block: BlockId, report: Bool =>
             states.copyTo(state, Int64(block) * words, 0, words)
             var e = body.ReadBlock(block).firstExpr
@@ -974,6 +971,16 @@ public class ArenaRulesChecking {
                         else {
                             if (report && (state[w] & mask) != 0) { out.add(ArenaFinding(ArenaRule.Assign, e, body.ReadExpr(e).packedLoc)) }
                             state[w] |= mask
+                        }
+                    }
+                }
+                if (!report) {
+                    let groups = body.OwnedGroups(e)
+                    for (i in 0..groups.len) {
+                        let entry = ArenaCallableEntry(body, body.IdAt(groups, i))
+                        if (entry != ARENA_INVALID_ID && !reached[Int64(entry)]) {
+                            work.add(entry)
+                            reached[Int64(entry)] = true
                         }
                     }
                 }

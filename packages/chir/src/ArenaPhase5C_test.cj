@@ -181,6 +181,36 @@ class ArenaPhase5CTest {
         @Expect(reports[0].mainHint.range == ToRange(f.Location(9)))
     }
 
+    @TestCase func constantFloatArithmeticComparisonPrunesDeadDivisor(): Unit {
+        let f = Phase5Fixture()
+        for (ty in [f.c.GetFloat16Ty(), f.c.GetFloat32Ty(), f.c.GetFloat64Ty()]) {
+            let (_, group, entry) = f.Func("sum${TypeKindIndex(ty.GetTypeKind())}")
+            let dead = f.b.CreateBlock(group)
+            let live = f.b.CreateBlock(group)
+            let one = f.b.CreateConstant(ty, FloatLiteral(1.0), entry)
+            let zero = f.b.CreateConstant(ty, FloatLiteral(0.0), entry)
+            entry.AppendExpression(one)
+            entry.AppendExpression(zero)
+            let x = one.GetResult().getOrThrow()
+            let sum = f.Binary(entry, ty, ExprKind.ADD, x, x)
+            let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, sum, zero.GetResult().getOrThrow())
+            entry.AppendExpression(f.b.CreateBranch(cond, dead, live, entry))
+            let intTy = f.c.GetInt64Ty()
+            f.Binary(dead, intTy, ExprKind.DIV, f.Lit(dead, intTy, 1), f.Lit(dead, intTy, 0), line: 6)
+            f.Exit(dead)
+            f.Exit(live)
+        }
+        let pkg = f.Import()
+        for (id in 0..pkg.typeArena.FunctionCount()) {
+            let body = pkg.GetBody(id).getOrThrow()
+            let flow = ArenaRangeAnalysis(body, refine: false)
+            let branch = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).lastExpr
+            @Expect(!flow.IsReachable(body.ReadValue(body.Operand(branch, 1)).meta))
+            @Expect(flow.IsReachable(body.ReadValue(body.Operand(branch, 2)).meta))
+        }
+        for (report in f.Arena(2)) { @Expect(report.rKind != DiagKindRefactor.chir_divisor_is_zero) }
+    }
+
     @TestCase func signedAndUnsignedWrappingStayInType(): Unit {
         let f = Phase5Fixture()
         let (_, _, block) = f.Func("wrap")
@@ -444,7 +474,7 @@ class ArenaPhase5CTest {
         Parity(f, 1)
     }
 
-    private func DuplicateAssignment(f: Phase5Fixture, entry: Block): Unit {
+    private func DuplicateAssignment(f: Phase5Fixture, entry: Block, firstLine!: UInt32 = 1): Unit {
         let ty = f.c.GetInt64Ty()
         let alloc = f.b.CreateAllocate(f.c.GetRefTy(ty), ty, entry)
         entry.AppendExpression(alloc)
@@ -453,9 +483,9 @@ class ArenaPhase5CTest {
         let debug = f.b.CreateDebug(f.c.GetUnitTy(), value, "x", entry)
         entry.AppendExpression(debug)
         let number = f.Lit(entry, ty, 1)
-        for (i in 1..3) {
+        for (i in 0u32..2u32) {
             let store = f.b.CreateStore(number, value, entry)
-            store.SetDebugLocation(f.Location(UInt32(i)))
+            store.SetDebugLocation(f.Location(firstLine + i))
             entry.AppendExpression(store)
         }
         f.Exit(entry)
@@ -469,6 +499,35 @@ class ArenaPhase5CTest {
         skipped.SetSkipCheck(SkipKind.SKIP_VIC)
         DuplicateAssignment(f, other)
         @Expect(f.Arena(2).size, 0)
+    }
+
+    @TestCase func lambdaInsideConstantFalseBranchStillReportsDuplicateLetAssignment(): Unit {
+        let f = Phase5Fixture()
+        let (fn, group, entry) = f.Func("host")
+        let dead = f.b.CreateBlock(group)
+        let live = f.b.CreateBlock(group)
+        let cond = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(false), entry)
+        entry.AppendExpression(cond)
+        entry.AppendExpression(f.b.CreateBranch(cond.GetResult().getOrThrow(), dead, live, entry))
+        for (never in [false, true]) {
+            let args = ArrayList<Type>()
+            if (never) { args.add(f.c.GetNothingType()) }
+            let sig = f.c.GetFuncTy(args, f.c.GetUnitTy())
+            let lambda = f.b.CreateLambda(sig, sig, dead, identifier: "inner${never}")
+            dead.AppendExpression(lambda)
+            if (never) { f.b.CreateParameter(f.c.GetNothingType(), INVALID_LOCATION, lambda) }
+            let nested = f.b.CreateBlockGroup(fn)
+            lambda.InitBody(nested)
+            let block = f.b.CreateBlock(nested)
+            nested.SetEntryBlock(block)
+            DuplicateAssignment(f, block, firstLine: if (never) { 5u32 } else { 1u32 })
+        }
+        f.Exit(dead)
+        f.Exit(live)
+        let reports = f.Arena(2)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].rKind == DiagKindRefactor.chir_cannot_assign_initialized_let_variable)
+        @Expect(reports[0].mainHint.range.begin == ToPosition(f.Location(2)))
     }
 
     @TestCase func nothingParameterSuppressesBodyAnalysis(): Unit {
@@ -495,6 +554,32 @@ class ArenaPhase5CTest {
             if (report.rKind == reports[0].rKind && report.mainHint.range == reports[0].mainHint.range) { matched = true }
         }
         @Expect(matched)
+    }
+
+    @TestCase func nothingParamConstructorSkipsReadOnlyFieldAndUninitializedDiagnostics(): Unit {
+        let f = Phase5Fixture()
+        let def = f.b.CreateStructDef("phase5", "Record")
+        f.pkg.AddStruct(def)
+        let ty = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let intTy = f.c.GetInt64Ty()
+        for (name in ["writtenTwice", "neverWritten"]) {
+            let member = MemberVarInfo(name, intTy, isReadOnly: true)
+            member.loc = f.Location(2)
+            def.AddInstanceVar(member)
+        }
+        let (fn, _, entry) = f.Func("init", args: [f.c.GetRefTy(ty), f.c.GetNothingType()])
+        fn.SetOuterDeclaredOrExtendedDef(def)
+        fn.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
+        fn.SetDebugLocation(f.Location(3))
+        let value = f.Lit(entry, intTy, 7)
+        for (line in [4u32, 5u32]) {
+            let store = f.b.CreateStoreElementRef(value, fn.GetParam(0), ArrayList<UInt64>([0]), entry)
+            store.SetDebugLocation(f.Location(line))
+            entry.AppendExpression(store)
+        }
+        f.Exit(entry)
+        @Expect(f.Arena(2).size, 0)
     }
 
     @TestCase func constructorFieldJoinReportsDeclarationAndAssignmentLines(): Unit {

@@ -63,6 +63,15 @@ func ArenaNumberFor(body: ChirFuncArena, value: ValId): ArenaNumber {
     return ArenaNumber(if (ty == ARENA_INVALID_ID) { 0u8 } else { body.Types().ReadType(ty).kind })
 }
 
+func ArenaCallableEntry(body: ChirFuncArena, group: GroupId): BlockId {
+    let row = body.ReadGroup(group)
+    for (i in 0..row.paramLen) {
+        let param = body.IdAt(ArenaSpan(start: row.paramStart, len: row.paramLen), i)
+        if (ArenaNumberFor(body, param).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) { return ARENA_INVALID_ID }
+    }
+    return row.entry
+}
+
 func ArenaCompare(kind: ExprKind): Bool {
     match (kind) {
         case ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.GT | ExprKind.GE | ExprKind.LT | ExprKind.LE => true
@@ -258,12 +267,7 @@ public class ArenaRangeAnalysis {
     }
 
     private func Seed(group: GroupId): Unit {
-        let row = body.ReadGroup(group)
-        for (i in 0..row.paramLen) {
-            let param = body.IdAt(ArenaSpan(start: row.paramStart, len: row.paramLen), i)
-            if (ArenaNumberFor(body, param).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) { return }
-        }
-        let entry = row.entry
+        let entry = ArenaCallableEntry(body, group)
         if (entry != ARENA_INVALID_ID && !IsReachable(entry)) { Queue(entry) }
     }
 
@@ -410,10 +414,33 @@ public class ArenaRangeAnalysis {
         }
         if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
         if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
-        if (num.IsFloat()) { return num.Top() }
         let right = if (n > 1) { body.Operand(e, 1) } else { left }
         let y = Range(right)
         let lhsNum = ArenaNumberFor(body, left)
+        if (num.IsFloat()) {
+            if (!x.Single() || !y.Single()) { return num.Top() }
+            let a = Float64.fromBits(x.lo)
+            let b = Float64.fromBits(y.lo)
+            let value = match (kind) {
+                case ExprKind.ADD => a + b
+                case ExprKind.SUB => a - b
+                case ExprKind.MUL => a * b
+                case ExprKind.DIV => a / b
+                case ExprKind.NEG => -a
+                case ExprKind.NUMERIC_CAST =>
+                    if (lhsNum.IsFloat()) { a } else if (lhsNum.width > 1) {
+                        let bits = lhsNum.Bits(x.lo)
+                        let v = if (lhsNum.sign != 0) { Float64(BCHIRCellFromUInt64(bits)) } else { Float64(bits) }
+                        // Narrow only when the intermediate integer conversion is exact.
+                        if (num.kind != 13 && (v >= 9007199254740992.0 || v <= -9007199254740992.0)) { return num.Top() }
+                        v
+                    } else { return num.Top() }
+                case _ => return num.Top()
+            }
+            if (((value.toBits() >> 52) & 0x7ff) == 0x7ff) { return num.Top() }
+            let bits = CutOffHighBits(value, ArenaWireTypeKind(num.kind)).toBits()
+            return ArenaInterval(bits, bits)
+        }
         // Float facts carry exact IEEE values only. A join with different bits
         // is unknown, including when both outcomes come from the same operand.
         if (ArenaCompare(kind) && n == 2 && lhsNum.IsFloat()) {
@@ -444,6 +471,16 @@ public class ArenaRangeAnalysis {
         if (num.kind == 15 && kind == ExprKind.OR) { return ArenaInterval(x.lo | y.lo, x.hi | y.hi) }
         let op = PlainExprKind(kind)
         if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
+            if (kind == ExprKind.NUMERIC_CAST && x.Single() && lhsNum.IsFloat() && num.width > 1) {
+                let value = Float64.fromBits(x.lo)
+                let half = Float64(1u64 << (num.width - 1))
+                let (lo, end) = if (num.sign != 0) { (-half, half) } else { (0.0, 2.0 * half) }
+                if (value >= lo && value < end) {
+                    let bits = if (num.sign != 0) { BCHIRUInt64FromCell(Int64(value)) } else { UInt64(value) }
+                    let rank = num.Rank(bits)
+                    return ArenaInterval(rank, rank)
+                }
+            }
             if (x.Single() && lhsNum.width > 1 && num.width > 1) {
                 let strategy = ArenaOverflow(body, e)
                 let cast = lhsNum.Cast(x.lo, num, strategy)
