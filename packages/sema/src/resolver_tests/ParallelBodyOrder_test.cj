@@ -1,11 +1,14 @@
 package cjcj::sema.resolver_tests
 
 import cjcj::ast.*
+import cjcj::ast.Annotation as AstAnnotation
+import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::compiler_unittest.*
 import cjcj::frontend.CompileStage
 import cjcj::option.OutputMode
-import cjcj::sema.{FilterCandidates, TypeManager}
+import cjcj::sema.{FilterCandidates, SynPos, TypeManager}
+import cjcj::sema.Desugar.AfterTypeCheck.DesugarTokenCallExpr
 import cjcj::sema.TypeCheckExpr.CanScheduleBody
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.sync.SyncCounter
@@ -31,6 +34,54 @@ public class ParallelBodyOrderTest {
     private func ExpectSame(actual: ArrayList<String>, expected: ArrayList<String>): Unit {
         @Assert(actual.size, expected.size)
         for (i in 0..expected.size) { @Expect(actual[i], expected[i]) }
+    }
+
+    @TestCase
+    public func parallelBodyEligibilityLeavesAnnotationsUnallocated(): Unit {
+        let manager = TypeManager()
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let decl = FuncDecl()
+        decl.symbol = Symbol("check")
+        decl.SetTy(manager.GetFunctionTy([intTy], intTy))
+        let body = FuncBody()
+        body.body = Block()
+        body.retType = RefType()
+        let param = FuncParam()
+        param.SetTy(intTy)
+        let params = FuncParamList()
+        params.params.add(param)
+        body.paramLists.add(params)
+        decl.funcBody = body
+
+        @Assert(CanScheduleBody(decl))
+        @Expect(!decl.HasAnnotations())
+        @Expect(!param.HasAnnotations())
+        let _ = param.annotations
+        @Expect(CanScheduleBody(decl))
+        param.annotations.add(AstAnnotation("Deprecated", AstAnnotationKind.DEPRECATED, INVALID_POSITION))
+        @Expect(!CanScheduleBody(decl))
+    }
+
+    @TestCase
+    public func tokenCallDesugarHandlesAbsentAndAllocatedEmptyTargets(): Unit {
+        let ctx = ASTContext(Package("test"))
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let base = CreateRefExprInAST("Token")
+        let call = CreateCallExpr(base, ArrayList<FuncArg>([CreateFuncArg(RefExpr())]))
+        call.SetTy(intTy)
+        let calls = [0]
+        let synthesize = { _: ASTContext, _: SynPos, _: Node =>
+            calls[0]++
+            intTy
+        }
+
+        DesugarTokenCallExpr(ctx, call, synthesize)
+        @Expect(!base.ref.HasTargets())
+        let _ = base.ref.targets
+        DesugarTokenCallExpr(ctx, call, synthesize)
+        @Expect(base.ref.HasTargets())
+        @Expect(!base.ref.HasNonEmptyTargets())
+        @Expect(calls[0], 0)
     }
 
     @TestCase

@@ -71,10 +71,12 @@ public class Collector {
                 collector.CollectLitConstExpr(ctx, lce, walker: walkerBox.value, buildTrie: buildTrie)
             } else if (let Some(macroDecl) <- (node as MacroExpandDecl)) {
                 if (let Some(currentWalker) <- walkerBox.value) {
-                    for (annotation in macroDecl.annotations) {
-                        let action = currentWalker.WalkNode(annotation)
-                        if (action.isStopNow()) {
-                            return action
+                    if (let Some(annotations) <- macroDecl.GetAnnotationsOrNone()) {
+                        for (annotation in annotations) {
+                            let action = currentWalker.WalkNode(annotation)
+                            if (action.isStopNow()) {
+                                return action
+                            }
                         }
                     }
                 }
@@ -96,9 +98,11 @@ public class Collector {
                         args: [BasicDiagArgument("enum")]).Emit()
                 }
                 let currentWalker = walkerBox.value.getOrThrow()
-                for (annotation in enumDecl.annotations) {
-                    if (currentWalker.WalkNode(annotation).isStopNow()) {
-                        return VisitAction.STOP_NOW
+                if (let Some(annotations) <- enumDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        if (currentWalker.WalkNode(annotation).isStopNow()) {
+                            return VisitAction.STOP_NOW
+                        }
                     }
                 }
                 collector.AddSymbol(ctx, enumDecl, buildTrie: buildTrie)
@@ -144,9 +148,11 @@ public class Collector {
                         args: [BasicDiagArgument("extend")]).Emit()
                 }
                 let currentWalker = walkerBox.value.getOrThrow()
-                for (annotation in extendDecl.annotations) {
-                    if (currentWalker.WalkNode(annotation).isStopNow()) {
-                        return VisitAction.STOP_NOW
+                if (let Some(annotations) <- extendDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        if (currentWalker.WalkNode(annotation).isStopNow()) {
+                            return VisitAction.STOP_NOW
+                        }
                     }
                 }
                 collector.AddSymbol(ctx, extendDecl, buildTrie: buildTrie)
@@ -195,8 +201,10 @@ public class Collector {
             } else if (node is VarWithPatternDecl || node is PropDecl) {
                 let annotatedDecl = (node as Decl).getOrThrow()
                 let currentWalker = walkerBox.value.getOrThrow()
-                for (annotation in annotatedDecl.annotations) {
-                    if (currentWalker.WalkNode(annotation).isStopNow()) { return VisitAction.STOP_NOW }
+                if (let Some(annotations) <- annotatedDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        if (currentWalker.WalkNode(annotation).isStopNow()) { return VisitAction.STOP_NOW }
+                    }
                 }
                 collector.AddSymbol(ctx, node, buildTrie: buildTrie)
             } else if (let Some(syncExpr) <- (node as SynchronizedExpr)) {
@@ -365,8 +373,10 @@ public class Collector {
             let _ = walker.WalkNode(desugarDecl)
             return
         }
-        for (annotation in md.annotations) {
-            let _ = walker.WalkNode(annotation)
+        if (let Some(annotations) <- md.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                let _ = walker.WalkNode(annotation)
+            }
         }
         AddSymbol(ctx, md, buildTrie: buildTrie)
         if (let Some(body) <- md.funcBody) {
@@ -506,8 +516,10 @@ public class Collector {
     }
 
     private func AssignClassDecl(ctx: ASTContext, cd: ClassDecl): Unit {
-        for (annotation in cd.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- cd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, cd)
         scopeManager.InitializeScope(ctx)
@@ -524,8 +536,10 @@ public class Collector {
     }
 
     private func AssignStructDecl(ctx: ASTContext, sd: StructDecl): Unit {
-        for (annotation in sd.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- sd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, sd)
         scopeManager.InitializeScope(ctx)
@@ -542,8 +556,10 @@ public class Collector {
     }
 
     private func AssignInterfaceDecl(ctx: ASTContext, id: InterfaceDecl): Unit {
-        for (annotation in id.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- id.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, id)
         scopeManager.InitializeScope(ctx)
@@ -560,8 +576,10 @@ public class Collector {
     }
 
     private func AssignEnumDecl(ctx: ASTContext, ed: EnumDecl): Unit {
-        for (annotation in ed.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- ed.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, ed)
         scopeManager.InitializeScope(ctx)
@@ -597,8 +615,10 @@ public class Collector {
     }
 
     private func AssignExtendDecl(ctx: ASTContext, ed: ExtendDecl): Unit {
-        for (annotation in ed.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- ed.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, ed)
         scopeManager.InitializeScope(ctx)
@@ -636,8 +656,10 @@ public class Collector {
     }
 
     private func AssignFuncDecl(ctx: ASTContext, fd: FuncDecl): Unit {
-        for (annotation in fd.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- fd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, fd)
         if (let Some(body) <- fd.funcBody) {
@@ -653,8 +675,10 @@ public class Collector {
             AssignNode(ctx, desugarDecl)
             return
         }
-        for (annotation in md.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- md.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         SetScopeGate(ctx, md)
         if (let Some(body) <- md.funcBody) {
@@ -700,7 +724,9 @@ public class Collector {
 
     private func AssignPropDecl(ctx: ASTContext, pd: PropDecl): Unit {
         AssignVarDecl(ctx, pd)
-        for (annotation in pd.annotations) { AssignNode(ctx, annotation) }
+        if (let Some(annotations) <- pd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) { AssignNode(ctx, annotation) }
+        }
         for (setter in pd.setters) {
             SetPropAccessorContext(pd, setter)
             AssignNode(ctx, setter)
@@ -723,7 +749,9 @@ public class Collector {
 
     private func AssignVarWithPatternDecl(ctx: ASTContext, vpd: VarWithPatternDecl): Unit {
         SetCurrentScope(ctx, vpd)
-        for (annotation in vpd.annotations) { AssignNode(ctx, annotation) }
+        if (let Some(annotations) <- vpd.GetAnnotationsOrNone()) {
+            for (annotation in annotations) { AssignNode(ctx, annotation) }
+        }
         if (let Some(pattern) <- vpd.irrefutablePattern) {
             AssignNode(ctx, pattern)
         }
@@ -737,8 +765,10 @@ public class Collector {
 
     private func AssignFuncParam(ctx: ASTContext, fp: FuncParam): Unit {
         SetCurrentScope(ctx, fp)
-        for (annotation in fp.annotations) {
-            AssignNode(ctx, annotation)
+        if (let Some(annotations) <- fp.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                AssignNode(ctx, annotation)
+            }
         }
         if (let Some(typeNode) <- fp.typeNode) {
             AssignNode(ctx, typeNode)
@@ -974,8 +1004,10 @@ public class Collector {
         match (node.astKind) {
             case ASTKind.MACRO_EXPAND_DECL =>
                 let macroDecl = (node as MacroExpandDecl) ?? return false;
-                for (annotation in macroDecl.annotations) {
-                    AssignNode(ctx, annotation)
+                if (let Some(annotations) <- macroDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        AssignNode(ctx, annotation)
+                    }
                 }
                 SetCurrentScope(ctx, macroDecl)
                 if (let Some(decl) <- macroDecl.invocation.decl) {
@@ -1037,8 +1069,10 @@ public class Collector {
                 return true
             case ASTKind.PRIMARY_CTOR_DECL =>
                 let primaryCtorDecl = (node as PrimaryCtorDecl) ?? return false;
-                for (annotation in primaryCtorDecl.annotations) {
-                    AssignNode(ctx, annotation)
+                if (let Some(annotations) <- primaryCtorDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        AssignNode(ctx, annotation)
+                    }
                 }
                 SetScopeGate(ctx, primaryCtorDecl)
                 scopeManager.InitializeScope(ctx)

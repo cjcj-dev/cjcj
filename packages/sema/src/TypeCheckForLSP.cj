@@ -76,12 +76,16 @@ private func SetScopeForOption(expr: Option<Expr>, scopeName: String): Unit {
 public func SetLSPReferenceScopeName(expr: Expr, scopeName: String): Unit {
     if (let Some(refExpr) <- (expr as RefExpr)) {
         refExpr.scopeName = scopeName
-        SetScopeForTypeArgs(refExpr.typeArguments, scopeName)
+        if (let Some(args) <- refExpr.GetTypeArgumentsOrNone()) {
+            SetScopeForTypeArgs(args, scopeName)
+        }
         return
     }
     if (let Some(memberAccess) <- (expr as MemberAccess)) {
         memberAccess.scopeName = scopeName
-        SetScopeForTypeArgs(memberAccess.typeArguments, scopeName)
+        if (let Some(args) <- memberAccess.GetTypeArgumentsOrNone()) {
+            SetScopeForTypeArgs(args, scopeName)
+        }
         SetScopeForOption(memberAccess.baseExpr, scopeName)
         return
     }

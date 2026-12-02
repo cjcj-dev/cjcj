@@ -22,12 +22,14 @@ private func RebindClonedStubToSynthetic(stub: Decl, synthetic: ClassDecl): Unit
 // Upstream a51ced71, AfterTypeCheck/Interop/GenerateInMirrorInterfaceHandleWrappers.cpp:36-47.
 private func GenerateHandleWrapperClassStub(handleWrapper: ClassDecl, member: Decl): Unit {
     let stub = (ASTCloner.Clone(member) as Decl).getOrThrow()
-    var i: Int64 = 0
-    while (i < stub.annotations.size) {
-        if (stub.annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
-            stub.annotations.remove(at: i)
-        } else {
-            i++
+    if (let Some(annotations) <- stub.GetAnnotationsOrNone()) {
+        var i: Int64 = 0
+        while (i < annotations.size) {
+            if (annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
+                annotations.remove(at: i)
+            } else {
+                i++
+            }
         }
     }
     RebindClonedStubToSynthetic(stub, handleWrapper)

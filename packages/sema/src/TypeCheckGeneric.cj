@@ -46,12 +46,12 @@ private func collectTypeArgTys(typeArgs: ArrayList<Type>): ArrayList<Ty> {
 }
 
 private func filterPromoteMappingForExplicitBaseArgs(mapping: MultiTypeSubst, realBase: Decl,
-    baseTypeArgs: ArrayList<Type>): Unit {
+    baseTypeArgs: Option<ArrayList<Type>>): Unit {
     if (let None <- realBase.GetTy()) {
         return
     }
     let genericTys = GetAllGenericTys(realBase.GetTy().getOrThrow())
-    let explicitTys = collectTypeArgTys(baseTypeArgs)
+    let explicitTys = baseTypeArgs.map({ args => collectTypeArgTys(args) })
     var mapIdx: Int64 = 0
     while (mapIdx < mapping.entries.size) {
         let tys = mapping.entries.ValueAt(mapIdx)
@@ -60,7 +60,7 @@ private func filterPromoteMappingForExplicitBaseArgs(mapping: MultiTypeSubst, re
         while (tyIdx < tys.size) {
             let mappedTy = tys.ValueAt(tyIdx)
             if (!genericListContainsTy(genericTys, mappedTy.value) ||
-                typeListContainsTy(explicitTys, mappedTy.value)) {
+                (explicitTys.map({ types => typeListContainsTy(types, mappedTy.value) }) ?? false)) {
                 retained.add(mappedTy)
             }
             tyIdx++
@@ -71,9 +71,11 @@ private func filterPromoteMappingForExplicitBaseArgs(mapping: MultiTypeSubst, re
 }
 
 private func hasUpperBoundMapping(memberAccess: MemberAccess, target: Decl): Bool {
-    for (entry in memberAccess.foundUpperBoundMap) {
-        if (SameDecl(entry[0], target) && !entry[1].isEmpty()) {
-            return true
+    if (let Some(upperBoundEntries) <- memberAccess.GetFoundUpperBoundMapOrNone()) {
+        for (entry in upperBoundEntries) {
+            if (SameDecl(entry[0], target) && !entry[1].isEmpty()) {
+                return true
+            }
         }
     }
     return false
@@ -98,24 +100,28 @@ private func isGenericUpperBoundCall(memberAccess: MemberAccess, target: Decl): 
 
 private func generateTypeMappingForUpperBounds(typeManager: TypeManager, memberAccess: MemberAccess,
     target: Decl, typeMapping: MultiTypeSubst): Unit {
-    for (entry in memberAccess.foundUpperBoundMap) {
-        if (SameDecl(entry[0], target)) {
-            for (upper in entry[1]) {
-                typeManager.GenerateGenericMapping(typeMapping, upper)
+    if (let Some(upperBoundEntries) <- memberAccess.GetFoundUpperBoundMapOrNone()) {
+        for (entry in upperBoundEntries) {
+            if (SameDecl(entry[0], target)) {
+                for (upper in entry[1]) {
+                    typeManager.GenerateGenericMapping(typeMapping, upper)
+                }
+                return
             }
-            return
         }
     }
 }
 
 private func generateTypeMappingForUpperBounds(typeManager: TypeManager, memberAccess: MemberAccess,
     target: Decl, typeMapping: SubstPack): Unit {
-    for (entry in memberAccess.foundUpperBoundMap) {
-        if (SameDecl(entry[0], target)) {
-            for (upper in entry[1]) {
-                typeManager.GenerateGenericMapping(typeMapping, upper)
+    if (let Some(upperBoundEntries) <- memberAccess.GetFoundUpperBoundMapOrNone()) {
+        for (entry in upperBoundEntries) {
+            if (SameDecl(entry[0], target)) {
+                for (upper in entry[1]) {
+                    typeManager.GenerateGenericMapping(typeMapping, upper)
+                }
+                return
             }
-            return
         }
     }
 }
@@ -148,7 +154,8 @@ public func GenerateTypeMappingForBaseExpr(typeManager: TypeManager, memberAcces
                 if (realBase.IsTypeDecl() || realBase.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
                     if (let Some(outerTy) <- outerDecl.GetTy()) {
                         let promoteMapping = Promotion(typeManager).GetPromoteTypeMapping(baseTy, outerTy)
-                        filterPromoteMappingForExplicitBaseArgs(promoteMapping, realBase, baseExpr.GetTypeArgs())
+                        filterPromoteMappingForExplicitBaseArgs(promoteMapping, realBase,
+                            GetSyntaxTypeArguments(baseExpr))
                         MergeMultiTypeSubsts(typeMapping, promoteMapping)
                     }
                     return
@@ -176,15 +183,15 @@ private func exprTarget(expr: Expr): Option<Decl> {
         if (let Some(target) <- refExpr.ref.target) {
             return Some(target)
         }
-        if (!refExpr.ref.targets.isEmpty()) {
-            return refExpr.ref.targets[0]
+        if ((let Some(targets) <- refExpr.ref.GetTargetsOrNone()) && !targets.isEmpty()) {
+            return targets[0]
         }
     } else if (let Some(memberAccess) <- (expr as MemberAccess)) {
         if (let Some(target) <- memberAccess.target) {
             return Some(target)
         }
-        if (!memberAccess.targets.isEmpty()) {
-            return match (memberAccess.targets[0]) {
+        if ((let Some(targets) <- memberAccess.GetTargetsOrNone()) && !targets.isEmpty()) {
+            return match (targets[0]) {
                 case Some(funcDecl) => Some(funcDecl)
                 case None => None
             }
@@ -196,16 +203,20 @@ private func exprTarget(expr: Expr): Option<Decl> {
 private func exprInstantiationTys(expr: Expr): ArrayList<Ty> {
     let out = ArrayList<Ty>()
     if (let Some(nameRef) <- (expr as NameReferenceExpr)) {
-        for (ty in nameRef.instTys) {
-            out.add(ty)
+        if (let Some(instantiationTypes) <- nameRef.GetInstantiationTypesOrNone()) {
+            for (ty in instantiationTypes) {
+                out.add(ty)
+            }
         }
         if (!out.isEmpty()) {
             return out
         }
     }
-    for (typeArg in expr.GetTypeArgs()) {
-        if (let Some(ty) <- typeArg.GetTy()) {
-            out.add(ty)
+    if (let Some(typeArguments) <- GetSyntaxTypeArguments(expr)) {
+        for (typeArg in typeArguments) {
+            if (let Some(ty) <- typeArg.GetTy()) {
+                out.add(ty)
+            }
         }
     }
     return out
@@ -243,12 +254,14 @@ private func HandleAlias(typeManager: TypeManager, expr: Expr, targets: ArrayLis
                     if (let Some(realTarget) <- innerType.GetTarget()) {
                         targets[idx] = realTarget
                         if (let Some(reference) <- (expr as NameReferenceExpr)) {
-                            let wasEmpty = reference.typeArguments.isEmpty()
-                            let typeMapping = GenerateTypeMappingForTypeAliasUse(typeManager, aliasDecl, reference)
-                            SubstituteTypeArguments(typeManager, innerTypeAliasTarget,
-                                reference.typeArguments, typeMapping)
+                            let wasEmpty = !reference.HasNonEmptyTypeArguments()
+                            if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
+                                let typeMapping = GenerateTypeMappingForTypeAliasUse(typeManager, aliasDecl, reference)
+                                SubstituteTypeArguments(typeManager, innerTypeAliasTarget, reference.typeArguments,
+                                    typeMapping)
+                            }
                             let _ = UpdateInstTysWithTypeArgs(reference)
-                            if (wasEmpty && !reference.typeArguments.isEmpty()) {
+                            if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
                                 reference.compilerAddedTyArgs = true
                             }
                         }
@@ -506,8 +519,7 @@ extend TypeCheckerImpl {
         if (typeMapping.IsEmpty()) {
             return true
         }
-        let indexMap = GetTyArgsIndexMap(expr.instTys)
-        let typeArgs = expr.GetTypeArgs()
+        let typeArgs = expr.GetTypeArgumentsOrNone()
         var mapIdx: Int64 = 0
         while (mapIdx < typeMapping.entries.size) {
             let tyVar = typeMapping.entries.KeyAt(mapIdx)
@@ -550,7 +562,12 @@ extend TypeCheckerImpl {
             }
             let isInstByNothing = ty.IsNothing()
             if (isIncompleteInterface || isInstByNothing) {
-                let diagNode: Node = if (typeArgs.isEmpty()) { expr } else { typeArgs[indexMap[ty]] }
+                let diagNode: Node = if ((let Some(args) <- typeArgs) && !args.isEmpty()) {
+                    let indexMap = GetTyArgsIndexMap(expr.GetInstantiationTypesOrNone() ?? ArrayList<Ty>(0))
+                    args[indexMap[ty]]
+                } else {
+                    expr
+                }
                 emitIncompleteInstantiation(diag, diagNode, genericTy, ty, isInstByNothing)
                 return false
             }
@@ -560,10 +577,12 @@ extend TypeCheckerImpl {
     }
 
     public func CheckInstTypeCompleteness(ctx: ASTContext, expr: NameReferenceExpr): Bool {
-        if (let None <- exprTarget(expr)) {
+        let target = exprTarget(expr) ?? return true
+        let instTypes = expr.GetInstantiationTypesOrNone() ?? return true
+        if (instTypes.isEmpty()) {
             return true
         }
-        var genericDecl = GetRealTarget(exprTarget(expr).getOrThrow())
+        var genericDecl = GetRealTarget(target)
         if (genericDecl.TestAttr(Attribute.CONSTRUCTOR)) {
             if (let Some(outer) <- genericDecl.outerDecl) {
                 genericDecl = outer
@@ -571,13 +590,13 @@ extend TypeCheckerImpl {
                 return true
             }
         }
-        let typeMapping = GenerateTypeMapping(genericDecl, expr.instTys)
+        let typeMapping = GenerateTypeMapping(genericDecl, instTypes)
         if (!CheckInstTyWithUpperbound(ctx, typeMapping, expr)) {
             return false
         }
         if (let Some(genericTy) <- genericDecl.GetTy()) {
             for (extendDecl in typeManager.GetAllExtendsByTy(genericTy)) {
-                let extendMapping = GenerateTypeMapping(extendDecl, expr.instTys)
+                let extendMapping = GenerateTypeMapping(extendDecl, instTypes)
                 if (!CheckInstTyWithUpperbound(ctx, extendMapping, expr)) {
                     return false
                 }
@@ -814,12 +833,12 @@ extend TypeCheckerImpl {
         }
         let target = targetOption.getOrThrow()
         let realTarget = GetRealTarget(typeManager, expr, targetOption)
-        let rawTypeArgs = expr.GetTypeArgs()
-        let instTys = exprInstantiationTys(expr)
-        if ((let None <- realTarget) || (rawTypeArgs.isEmpty() && instTys.isEmpty())) {
+        let rawTypeArgs = GetSyntaxTypeArguments(expr)
+        if ((let None <- realTarget) ||
+            (!(rawTypeArgs.map({ args => !args.isEmpty() }) ?? false) && exprInstantiationTys(expr).isEmpty())) {
             return
         }
-        let effectiveTypeArgs = filteredTypeArgsForTarget(target, rawTypeArgs)
+        let effectiveTypeArgs = filteredTypeArgsForTarget(target, rawTypeArgs ?? ArrayList<Type>(0))
         expr.SetTy(GetGenericType(typeManager, realTarget.getOrThrow(), effectiveTypeArgs))
         if (!CheckGenericDeclInstantiation(realTarget.getOrThrow(), effectiveTypeArgs, expr)) {
             expr.SetTy(TypeManager.GetInvalidTy())

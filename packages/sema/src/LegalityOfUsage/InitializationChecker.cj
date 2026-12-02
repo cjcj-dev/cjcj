@@ -962,11 +962,13 @@ public class InitializationChecker {
             if (let Some(deps) <- currentInitializingVarDependencies) {
                 for (dep in deps) {
                     var foundDependency = false
-                    for (existingDependency in vd.dependencies) {
-                        if (let Some(existingDecl) <- existingDependency) {
-                            if (SameDecl(existingDecl, dep)) {
-                                foundDependency = true
-                                break
+                    if (let Some(dependencies) <- vd.GetDependenciesOrNone()) {
+                        for (existingDependency in dependencies) {
+                            if (let Some(existingDecl) <- existingDependency) {
+                                if (SameDecl(existingDecl, dep)) {
+                                    foundDependency = true
+                                    break
+                                }
                             }
                         }
                     }

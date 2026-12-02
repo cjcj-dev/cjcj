@@ -147,30 +147,32 @@ extend TypeChecker {
     internal func CheckAnnotations(ctx: ASTContext, decl: Decl): Unit {
         let annotations = ArrayList<Annotation>()
         let annotationsArray = ArrayList<Expr>()
-        for (annotation in decl.annotations) {
-            if (annotation.kind == AstAnnotationKind.ANNOTATION) {
-                CheckAnnotationDecl(ctx, annotation)
-            } else if (annotation.kind == AstAnnotationKind.CUSTOM) {
-                if (let Some(callExpr) <- CheckCustomAnnotation(ctx, decl, annotation)) {
-                    CJC_ASSERT(Ty.IsTyCorrect(callExpr.GetTy()))
-                    if (!annotation.isCompileTimeVisible) {
-                        callExpr.EnableAttr(Attribute.NO_REFLECT_INFO)
+        if (let Some(declAnnotations) <- decl.GetAnnotationsOrNone()) {
+            for (annotation in declAnnotations) {
+                if (annotation.kind == AstAnnotationKind.ANNOTATION) {
+                    CheckAnnotationDecl(ctx, annotation)
+                } else if (annotation.kind == AstAnnotationKind.CUSTOM) {
+                    if (let Some(callExpr) <- CheckCustomAnnotation(ctx, decl, annotation)) {
+                        CJC_ASSERT(Ty.IsTyCorrect(callExpr.GetTy()))
+                        if (!annotation.isCompileTimeVisible) {
+                            callExpr.EnableAttr(Attribute.NO_REFLECT_INFO)
+                        }
+                        annotationsArray.add(callExpr)
+                        annotations.add(annotation)
                     }
-                    annotationsArray.add(callExpr)
-                    annotations.add(annotation)
-                }
-            } else if (annotation.kind == AstAnnotationKind.C ||
-                annotation.kind == AstAnnotationKind.CALLING_CONV ||
-                annotation.kind == AstAnnotationKind.FASTNATIVE ||
-                annotation.kind == AstAnnotationKind.FROZEN) {
-                continue
-            } else if (annotation.kind == AstAnnotationKind.JAVA_HAS_DEFAULT) {
-                CheckJavaHasDefaultAnnotation(impl.diag.getOrThrow(), annotation, decl)
-            } else if (annotation.kind == AstAnnotationKind.FOREIGN_SETTER_NAME) {
-                CheckForeignSetterNameAnnotation(impl.diag.getOrThrow(), annotation, decl)
-            } else {
-                for (arg in annotation.args) {
-                    let _ = SynthesizeNode(ctx, SynPos.EXPR_ARG, arg)
+                } else if (annotation.kind == AstAnnotationKind.C ||
+                    annotation.kind == AstAnnotationKind.CALLING_CONV ||
+                    annotation.kind == AstAnnotationKind.FASTNATIVE ||
+                    annotation.kind == AstAnnotationKind.FROZEN) {
+                    continue
+                } else if (annotation.kind == AstAnnotationKind.JAVA_HAS_DEFAULT) {
+                    CheckJavaHasDefaultAnnotation(impl.diag.getOrThrow(), annotation, decl)
+                } else if (annotation.kind == AstAnnotationKind.FOREIGN_SETTER_NAME) {
+                    CheckForeignSetterNameAnnotation(impl.diag.getOrThrow(), annotation, decl)
+                } else {
+                    for (arg in annotation.args) {
+                        let _ = SynthesizeNode(ctx, SynPos.EXPR_ARG, arg)
+                    }
                 }
             }
         }

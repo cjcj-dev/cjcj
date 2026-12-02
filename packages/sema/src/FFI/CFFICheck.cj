@@ -72,18 +72,22 @@ private func IsTopLevelDecl(decl: Decl): Bool {
 }
 
 private func HasModifier(decl: Decl, kind: TokenKind): Bool {
-    for (modifier in decl.modifiers) {
-        if (modifier.modifier == kind) {
-            return true
+    if (let Some(modifiers) <- decl.GetModifiersOrNone()) {
+        for (modifier in modifiers) {
+            if (modifier.modifier == kind) {
+                return true
+            }
         }
     }
     return false
 }
 
 private func HasCAnnotation(decl: Decl): Bool {
-    for (annotation in decl.annotations) {
-        if (annotation.kind == AstAnnotationKind.C) {
-            return true
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.C) {
+                return true
+            }
         }
     }
     return false
@@ -390,28 +394,32 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
             Diagnose(diag, decl, BasicDiagKind.sema_native_var_error).Emit()
         }
     }
-    for (annotation in decl.annotations) {
-        if (annotation.kind == AstAnnotationKind.C) {
-            decl.EnableAttr(Attribute.C)
-            if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                if (let Some(body) <- funcDecl.funcBody) {
-                    body.EnableAttr(Attribute.C)
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.C) {
+                decl.EnableAttr(Attribute.C)
+                if (let Some(funcDecl) <- (decl as FuncDecl)) {
+                    if (let Some(body) <- funcDecl.funcBody) {
+                        body.EnableAttr(Attribute.C)
+                    }
                 }
             }
         }
     }
-    for (annotation in decl.annotations) {
-        match (annotation.kind) {
-            case AstAnnotationKind.C => CheckAnnoC(decl, annotation, diag)
-            case AstAnnotationKind.CALLING_CONV => CheckAnnoCallingConv(decl, annotation, diag)
-            case AstAnnotationKind.FASTNATIVE => CheckAnnoFastNative(decl, annotation, diag)
-            case AstAnnotationKind.FROZEN => CheckAnnoFrozen(decl, annotation, diag)
-            case AstAnnotationKind.NO_HEAP_ALLOC => CheckAnnoNoHeapAlloc(decl, annotation, diag)
-            case AstAnnotationKind.NO_WRITE_BARRIER => CheckAnnoNoWriteBarrier(decl, annotation, diag)
-            case AstAnnotationKind.NO_WRITE_BARRIER_REC => CheckAnnoNoWriteBarrierRec(decl, annotation, diag)
-            case AstAnnotationKind.NO_STACK_GROW => CheckAnnoNoStackGrow(decl, annotation, diag)
-            case AstAnnotationKind.SYSTEM_STACK => CheckAnnoSystemStack(decl, annotation, diag)
-            case _ => ()
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            match (annotation.kind) {
+                case AstAnnotationKind.C => CheckAnnoC(decl, annotation, diag)
+                case AstAnnotationKind.CALLING_CONV => CheckAnnoCallingConv(decl, annotation, diag)
+                case AstAnnotationKind.FASTNATIVE => CheckAnnoFastNative(decl, annotation, diag)
+                case AstAnnotationKind.FROZEN => CheckAnnoFrozen(decl, annotation, diag)
+                case AstAnnotationKind.NO_HEAP_ALLOC => CheckAnnoNoHeapAlloc(decl, annotation, diag)
+                case AstAnnotationKind.NO_WRITE_BARRIER => CheckAnnoNoWriteBarrier(decl, annotation, diag)
+                case AstAnnotationKind.NO_WRITE_BARRIER_REC => CheckAnnoNoWriteBarrierRec(decl, annotation, diag)
+                case AstAnnotationKind.NO_STACK_GROW => CheckAnnoNoStackGrow(decl, annotation, diag)
+                case AstAnnotationKind.SYSTEM_STACK => CheckAnnoSystemStack(decl, annotation, diag)
+                case _ => ()
+            }
         }
     }
     if (let Some(funcDecl) <- (decl as FuncDecl)) {

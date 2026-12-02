@@ -308,11 +308,13 @@ private class ExternalLinkageAnalyzer {
     }
 
     private func AddAnnotationTargetExpr(classDecl: ClassDecl): Unit {
-        for (anno in classDecl.annotations) {
-            if (anno.kind == AstAnnotationKind.ANNOTATION) {
-                for (arg in anno.args) {
-                    if (let Some(expr) <- arg.expr) {
-                        AddSrcExportedExpr(expr)
+        if (let Some(annotations) <- classDecl.GetAnnotationsOrNone()) {
+            for (anno in annotations) {
+                if (anno.kind == AstAnnotationKind.ANNOTATION) {
+                    for (arg in anno.args) {
+                        if (let Some(expr) <- arg.expr) {
+                            AddSrcExportedExpr(expr)
+                        }
                     }
                 }
             }

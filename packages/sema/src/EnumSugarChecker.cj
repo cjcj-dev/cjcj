@@ -95,19 +95,20 @@ public class EnumSugarChecker {
                 enumSugarTargets.clear()
                 return
             }
-            if (!typeChecker.CheckGenericDeclInstantiation(enumDecl, refExpr.GetTypeArgs(), refExpr)) {
+            let args = refExpr.GetTypeArgumentsOrNone().getOrThrow()
+            if (!typeChecker.CheckGenericDeclInstantiation(enumDecl, args, refExpr)) {
                 enumSugarTargets.clear()
                 return
             }
             if (let Some(generic) <- enumDecl.generic) {
-                if (generic.typeParameters.size != refExpr.typeArguments.size) {
+                if (generic.typeParameters.size != args.size) {
                     return
                 }
                 let typeMapping = TypeSubst()
-                for (idx in 0..refExpr.typeArguments.size) {
+                for (idx in 0..args.size) {
                     if (let Some(paramTy) <- generic.typeParameters[idx].GetTy()) {
                         if (let Some(genericTy) <- (paramTy as GenericsTy)) {
-                            if (let Some(actualTy) <- refExpr.typeArguments[idx].GetTy()) {
+                            if (let Some(actualTy) <- args[idx].GetTy()) {
                                 typeMapping.Put(genericTy, actualTy)
                             }
                         }
@@ -151,7 +152,7 @@ public class EnumSugarChecker {
         } else {
             None<EnumDecl>
         }
-        if (refExpr.typeArguments.isEmpty()) {
+        if (!refExpr.HasNonEmptyTypeArguments()) {
             CheckGenericEnumSugarWithoutTypeArgs(enumDecl)
         } else {
             CheckGenericEnumSugarWithTypeArgs(enumDecl)

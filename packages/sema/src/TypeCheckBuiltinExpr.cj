@@ -131,8 +131,10 @@ private func DesugarPointerCall(typeManager: TypeManager, ctx: Option<ASTContext
     }
     let typeArgs = baseFuncTy.typeArgs
     let baseArgs = ArrayList<Type>()
-    for (baseArg in baseFunc.GetTypeArgs()) {
-        baseArgs.add(baseArg)
+    if (let Some(typeArguments) <- GetSyntaxTypeArguments(baseFunc)) {
+        for (baseArg in typeArguments) {
+            baseArgs.add(baseArg)
+        }
     }
     IgnoreEmptyIntersection(baseArgs)
     let usefulTypeArg = !typeArgs.isEmpty() && (!typeArgs[0].IsGeneric() || !baseArgs.isEmpty())
@@ -180,8 +182,10 @@ private func DesugarArrayCall(typeManager: TypeManager, ctx: Option<ASTContext>,
     }
     let typeArgs = typeManager.GetTypeArgs(baseFuncTy)
     let baseArgs = ArrayList<Type>()
-    for (baseArg in baseFunc.GetTypeArgs()) {
-        baseArgs.add(baseArg)
+    if (let Some(typeArguments) <- GetSyntaxTypeArguments(baseFunc)) {
+        for (baseArg in typeArguments) {
+            baseArgs.add(baseArg)
+        }
     }
     IgnoreEmptyIntersection(baseArgs)
     if (let Some(varrTy) <- (baseFuncTy as VArrayTy)) {

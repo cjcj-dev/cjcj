@@ -109,8 +109,8 @@ public func DesugarIntrinsicCallExpr(expr: CallExpr): Unit {
 }
 
 private func GetTokenTarget(expr: RefExpr): Option<Decl> {
-    if (!expr.ref.targets.isEmpty()) {
-        return expr.ref.targets[0]
+    if ((let Some(targets) <- expr.ref.GetTargetsOrNone()) && !targets.isEmpty()) {
+        return targets[0]
     }
     return expr.ref.target
 }

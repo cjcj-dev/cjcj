@@ -170,9 +170,11 @@ private class DeclAttributeCheckerImpl {
         for (member in extendDecl.members) {
             let extendedDecl = Ty.GetDeclPtrOfTy(extendDecl.GetTy())
             var mutDecl: Option<Modifier> = None
-            for (modifier in member.modifiers) {
-                if (modifier.modifier == TokenKind.MUT) {
-                    mutDecl = Some(modifier)
+            if (let Some(modifiers) <- member.GetModifiersOrNone()) {
+                for (modifier in modifiers) {
+                    if (modifier.modifier == TokenKind.MUT) {
+                        mutDecl = Some(modifier)
+                    }
                 }
             }
             if (member.TestAttr(Attribute.MUT) && mutDecl.isSome()) {

@@ -218,8 +218,9 @@ public class DesugarJArray {
                                         newCall.resolvedFunction = jniCtor
                                         if (let Some(baseExpr) <- newCall.baseFunc) {
                                         if (let Some(base) <- (baseExpr as RefExpr)) {
-                                            if (base.instTys.size == 1) {
-                                                let elementTy = base.instTys[0]
+                                            if ((let Some(types) <- base.GetInstantiationTypesOrNone()) &&
+                                                types.size == 1) {
+                                                let elementTy = types[0]
                                                 base.ref.target = jniCtor
                                                 if (let Some(jniTy) <- jniCtor.GetTy()) {
                                                     base.SetTy(jniTy)

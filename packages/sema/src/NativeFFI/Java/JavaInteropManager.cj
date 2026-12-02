@@ -17,11 +17,13 @@ private func MakeJavaImplJavaNameRange(decl: ClassLikeDecl): BasicRange {
     if (!HasPredefinedJavaName(decl)) {
         return MakeRangeForDeclIdentifier(decl)
     }
-    for (anno in decl.annotations) {
-        if (anno.kind != JavaAnnotationKind.JAVA_IMPL && anno.kind != JavaAnnotationKind.JAVA) {
-            continue
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.kind != JavaAnnotationKind.JAVA_IMPL && anno.kind != JavaAnnotationKind.JAVA) {
+                continue
+            }
+            return MakeRange(anno.GetBegin(), decl.identifier.End())
         }
-        return MakeRange(anno.GetBegin(), decl.identifier.End())
     }
     return MakeRange(decl.identifier.Begin(), decl.identifier.End())
 }
@@ -158,17 +160,21 @@ private func DiagJavaTypesAsGenericParam(diag: DiagnosticEngine, expr: Node,
 // C++ src/Sema/NativeFFI/Java/AfterTypeCheck/EscapeChecks.cpp:44-60.
 private func CollectJavaTypesAndDiag(diag: DiagnosticEngine, expr: NameReferenceExpr): Unit {
     let javaDecls = ArrayList<Decl>()
-    for (ty in expr.instTys) {
-        CollectJavaTypes(ty, javaDecls)
+    if (let Some(instantiationTypes) <- expr.GetInstantiationTypesOrNone()) {
+        for (ty in instantiationTypes) {
+            CollectJavaTypes(ty, javaDecls)
+        }
     }
     DiagJavaTypesAsGenericParam(diag, expr, javaDecls)
 }
 
 private func CollectJavaTypesAndDiag(diag: DiagnosticEngine, typeNode: RefType): Unit {
     let javaDecls = ArrayList<Decl>()
-    for (typeArg in typeNode.typeArguments) {
-        if (let Some(ty) <- typeArg.GetTy()) {
-            CollectJavaTypes(ty, javaDecls)
+    if (let Some(typeArguments) <- typeNode.GetTypeArgumentsOrNone()) {
+        for (typeArg in typeArguments) {
+            if (let Some(ty) <- typeArg.GetTy()) {
+                CollectJavaTypes(ty, javaDecls)
+            }
         }
     }
     DiagJavaTypesAsGenericParam(diag, typeNode, javaDecls)

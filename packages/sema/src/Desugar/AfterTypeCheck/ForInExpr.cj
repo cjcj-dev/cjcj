@@ -54,7 +54,7 @@ private func CreateSynthesizedNoArgMemberCall(source: Node, baseExpr: Expr, name
     context: Option<ASTContext>, synthesizer: Option<(ASTContext, SynPos, Node) -> Ty>): Option<CallExpr> {
     let memberAccess = CreateMemberAccess(baseExpr, name)
     memberAccess.target = None
-    memberAccess.targets.clear()
+    memberAccess.ClearTargets()
     CopyBasicInfo(source, memberAccess)
     memberAccess.SetTy(Ty.GetInitialTy())
     AddCurFile(memberAccess, file: source.curFile)

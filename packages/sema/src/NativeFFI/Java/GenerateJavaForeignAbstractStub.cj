@@ -17,13 +17,15 @@ public func GenerateJavaForeignAbstractStub(memberMap: HashMap<InheritableDecl, 
                 if (let Some(fd) <- (member as FuncDecl)) {
                     let stub = (ASTCloner.Clone(fd) as FuncDecl).getOrThrow()
                     stub.DisableAttr(Attribute.DEFAULT)
-                    var i: Int64 = 0
-                    while (i < stub.annotations.size) {
-                        if (stub.annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
-                            stub.annotations.remove(at: i)
-                            break
+                    if (let Some(annotations) <- stub.GetAnnotationsOrNone()) {
+                        var i: Int64 = 0
+                        while (i < annotations.size) {
+                            if (annotations[i].kind == AstAnnotationKind.FOREIGN_NAME) {
+                                annotations.remove(at: i)
+                                break
+                            }
+                            i++
                         }
-                        i++
                     }
                     stub.outerDecl = Some(wrapper)
                     Walker(stub, visitPre: { node: Node =>

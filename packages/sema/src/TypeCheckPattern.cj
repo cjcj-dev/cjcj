@@ -331,14 +331,16 @@ private func ResolveEnumPatternRefBase(typeManager: TypeManager, ctx: ASTContext
     if (let Some(target) <- refExpr.ref.target) {
         return Some(target)
     }
-    for (target in refExpr.ref.targets) {
-        let decl = target.getOrThrow()
-        if (IsEnumPatternBaseDecl(decl)) {
-            ReplaceTarget(refExpr, Some(decl), insertTarget: false)
-            if (let Some(ty) <- decl.GetTy()) {
-                refExpr.SetTy(ty)
+    if (let Some(targets) <- refExpr.ref.GetTargetsOrNone()) {
+        for (target in targets) {
+            let decl = target.getOrThrow()
+            if (IsEnumPatternBaseDecl(decl)) {
+                ReplaceTarget(refExpr, Some(decl), insertTarget: false)
+                if (let Some(ty) <- decl.GetTy()) {
+                    refExpr.SetTy(ty)
+                }
+                return Some(decl)
             }
-            return Some(decl)
         }
     }
     for (target in LookupTopLevel(typeManager, ctx, refExpr.ref.identifier.Val(),
@@ -368,7 +370,7 @@ private func ResolveEnumPatternMemberBase(typeManager: TypeManager, ctx: ASTCont
 
 private func ResolveEnumPatternMemberAccess(typeManager: TypeManager, ctx: ASTContext, member: MemberAccess,
     resolveBase!: Bool = false): Unit {
-    if ((let Some(_) <- member.target) || !member.targets.isEmpty()) {
+    if ((let Some(_) <- member.target) || member.HasNonEmptyTargets()) {
         return
     }
     if (let None <- member.baseExpr) {
@@ -392,8 +394,8 @@ private func ResolveEnumPatternMemberAccess(typeManager: TypeManager, ctx: ASTCo
                 ReplaceTarget(member, Some(candidate), insertTarget: false)
             }
         }
-        if ((let None <- member.target) && !member.targets.isEmpty()) {
-            let first: Decl = member.targets[0].getOrThrow()
+        if ((let None <- member.target) && (let Some(targets) <- member.GetTargetsOrNone()) && !targets.isEmpty()) {
+            let first: Decl = targets[0].getOrThrow()
             ReplaceTarget(member, Some(first), insertTarget: false)
         }
         if (let Some(first) <- member.target) {
@@ -425,8 +427,10 @@ private func FindEnumPatternTargets(typeManager: TypeManager, ctx: ASTContext,
             if (let Some(target) <- member.target) {
                 AddEnumOwnedDecl(result, target)
             }
-            for (target in member.targets) {
-                AddEnumOwnedDecl(result, target.getOrThrow())
+            if (let Some(targets) <- member.GetTargetsOrNone()) {
+                for (target in targets) {
+                    AddEnumOwnedDecl(result, target.getOrThrow())
+                }
             }
             return result
         }
@@ -452,8 +456,10 @@ private func FindEnumPatternTargets(typeManager: TypeManager, ctx: ASTContext,
             if (let Some(target) <- refExpr.ref.target) {
                 AddEnumOwnedDecl(result, target)
             }
-            for (target in refExpr.ref.targets) {
-                AddEnumOwnedDecl(result, target.getOrThrow())
+            if (let Some(targets) <- refExpr.ref.GetTargetsOrNone()) {
+                for (target in targets) {
+                    AddEnumOwnedDecl(result, target.getOrThrow())
+                }
             }
             return result
         }
@@ -484,7 +490,7 @@ private func FillEnumPatternMemberAccessTypeArgumentsTy(typeManager: TypeManager
 
     let typeMapping = MultiTypeSubst()
     if (let Some(refBase) <- (base as NameReferenceExpr)) {
-        if (refBase.instTys.isEmpty()) {
+        if (!refBase.HasNonEmptyInstantiationTypes()) {
             typeManager.GenerateGenericMapping(typeMapping, targetTy)
             let generic = enumDecl.generic.getOrThrow()
             for (typeParam in generic.typeParameters) {

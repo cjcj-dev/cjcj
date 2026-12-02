@@ -426,9 +426,11 @@ public func GetCangjieLibName(outputLibPath: String, fullPackageName: String, tr
 }
 
 public func GetAnnotation(decl: Decl, annotationKind: AstAnnotationKind): Option<Annotation> {
-    for (annotation in decl.annotations) {
-        if (annotation.kind == annotationKind) {
-            return Some(annotation)
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == annotationKind) {
+                return Some(annotation)
+            }
         }
     }
     return None
@@ -439,19 +441,21 @@ public func GetForeignNameAnnotation(decl: Decl): Option<Annotation> {
 }
 
 public func GetSingleArgumentAnnotationValue(target: Decl, annotationKind: AstAnnotationKind): Option<String> {
-    for (annotation in target.annotations) {
-        if (annotation.kind != annotationKind) {
-            continue
-        }
-        if (annotation.args.size != 1) {
+    if (let Some(annotations) <- target.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind != annotationKind) {
+                continue
+            }
+            if (annotation.args.size != 1) {
+                break
+            }
+            if (let Some(expr) <- annotation.args[0].expr) {
+                if (let Some(lit) <- (expr as LitConstExpr)) {
+                    return Some(lit.stringValue)
+                }
+            }
             break
         }
-        if (let Some(expr) <- annotation.args[0].expr) {
-            if (let Some(lit) <- (expr as LitConstExpr)) {
-                return Some(lit.stringValue)
-            }
-        }
-        break
     }
     return None
 }

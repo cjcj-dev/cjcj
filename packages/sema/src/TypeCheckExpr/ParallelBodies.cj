@@ -76,7 +76,7 @@ public func CanScheduleBody(fd: FuncDecl): Bool {
     let fb = fd.funcBody ?? return false
     if (fb.body.isNone() || (fb.retType.isNone() && !fd.TestAttr(Attribute.CONSTRUCTOR)) || fd.symbol.isNone() ||
         !Ty.IsTyCorrect(fd.GetTy()) || fd.GetTy().getOrThrow().HasQuestTy() ||
-        fd.ownerFunc.isSome() || fd.IsFinalizer() || !fd.annotations.isEmpty() || fd.annotationsArray.isSome() ||
+        fd.ownerFunc.isSome() || fd.IsFinalizer() || fd.HasNonEmptyAnnotations() || fd.annotationsArray.isSome() ||
         fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.IS_CHECK_VISITED, Attribute.MAIN_ENTRY) ||
         fd.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_BROKEN, Attribute.HAS_BROKEN) ||
         fd.TestAnyAttr(Attribute.FOREIGN, Attribute.C) ||
@@ -86,7 +86,7 @@ public func CanScheduleBody(fd: FuncDecl): Bool {
     for (params in fb.paramLists) {
         for (param in params.params) {
             // Annotation checking can consume its syntax before a worker defers.
-            if (!param.annotations.isEmpty()) { return false }
+            if (param.HasNonEmptyAnnotations()) { return false }
             if (param.assignment.isSome() || !Ty.IsTyCorrect(param.GetTy())) { return false }
         }
     }

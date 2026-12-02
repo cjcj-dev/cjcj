@@ -1420,10 +1420,16 @@ public class MockManager {
         let accessorMa = CreateMemberAccess(
             (ASTCloner.Clone(maExpr.getOrThrow().baseExpr.getOrThrow()) as Expr).getOrThrow(),
             accessorDecl.getOrThrow())
-        accessorMa.SetTy(typeManager.GetInstantiatedTy(
-            accessorDecl.getOrThrow().GetTy().getOrThrow(),
-            GenerateTypeMapping(accessorDecl.getOrThrow(), maExpr.getOrThrow().instTys)))
-        accessorMa.instTys.add(all: maExpr.getOrThrow().instTys)
+        let instTypes = maExpr.getOrThrow().GetInstantiationTypesOrNone()
+        let typeMapping = if (let Some(types) <- instTypes) {
+            GenerateTypeMapping(accessorDecl.getOrThrow(), types)
+        } else {
+            TypeSubst()
+        }
+        accessorMa.SetTy(typeManager.GetInstantiatedTy(accessorDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
+        if ((let Some(types) <- instTypes) && !types.isEmpty()) {
+            accessorMa.instTys.add(all: types)
+        }
         let call = (ASTCloner.Clone(callExpr) as CallExpr).getOrThrow()
         call.baseFunc = accessorMa
         call.resolvedFunction = accessorDecl.getOrThrow()

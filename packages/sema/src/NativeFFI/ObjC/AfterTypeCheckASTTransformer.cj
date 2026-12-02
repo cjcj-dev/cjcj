@@ -67,11 +67,15 @@ public class AfterTypeCheckASTTransformer {
         pd.EnableAttr(Attribute.COMPILER_ADD)
         pd.EnableAttr(Attribute.OBJ_C_EXPORT_MOVED_MEMBER_PROXY)
         pd.isVar = vd.isVar
-        for (modifier in vd.modifiers) {
-            pd.modifiers.add(modifier)
+        if (let Some(modifiers) <- vd.GetModifiersOrNone()) {
+            for (modifier in modifiers) {
+                pd.modifiers.add(modifier)
+            }
         }
-        for (anno in vd.annotations) {
-            pd.annotations.add((ASTCloner.Clone(anno) as Annotation).getOrThrow())
+        if (let Some(annotations) <- vd.GetAnnotationsOrNone()) {
+            for (anno in annotations) {
+                pd.annotations.add((ASTCloner.Clone(anno) as Annotation).getOrThrow())
+            }
         }
         if (pd.getters.isEmpty()) {
             let paramLists = ArrayList<FuncParamList>()
