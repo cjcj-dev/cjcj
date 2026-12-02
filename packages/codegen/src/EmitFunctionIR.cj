@@ -1,10 +1,10 @@
 package cjcj::codegen
 
-import cjcj::chir.Attribute
+import cjcj::chir.{Attribute, ARENA_INVALID_ID}
 import cjcj::chir.Function
 import cjcj::option.MockMode
 
-private class FunctionGeneratorImpl <: IRGeneratorImpl {
+private class FunctionGeneratorImpl {
     private let cgMod: CGModule
     private let chirFunc: Function
     private var cgFunction: Option<CGFunction> = None
@@ -14,34 +14,25 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
         this.chirFunc = chirFunc
     }
 
-    public func EmitIR(): Unit {
-        EmitIR(None)
-    }
-
     func EmitIR(arena: Option<ArenaCodeGenBody>): Unit {
         let cgFunc = cgMod.GetOrInsertCGFunction(chirFunc)
         cgFunction = cgFunc
         let rawFunction = cgFunc.GetRawFunction()
         let options = cgMod.GetCGContext().GetCompileOptions()
         let isMockMode = options.mock == MockMode.ON || options.enableCompileTest
-        let codeGenBody = cgMod.GetCodeGenBody(chirFunc)
-        let shouldGenDebugInfo = isMockMode || codeGenBody.isSome()
+        let shouldGenDebugInfo = isMockMode || arena.isSome()
         if (shouldGenDebugInfo) {
             if (let Some(diBuilder) <- cgMod.GetDIBuilder()) {
                 diBuilder.SetSubprogram(chirFunc, rawFunction)
             }
         }
-        if (let Some(body) <- codeGenBody) {
+        if (let Some(body) <- arena) {
             cgMod.MapFunctionParameters(chirFunc, cgFunc)
             if (!ShouldReturnVoid(chirFunc)) {
                 SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
             }
-            if (let Some(entryBlock) <- body.GetEntryBlock()) {
-                if (let Some(frozen) <- arena) {
-                    EmitArenaBasicBlocks(cgMod, frozen, rawFunction)
-                } else {
-                    EmitBasicBlockIR(cgMod, entryBlock)
-                }
+            if (body.Root().entry != ARENA_INVALID_ID) {
+                EmitArenaBasicBlocks(cgMod, body, rawFunction)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {
@@ -50,8 +41,6 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
                     diBuilder.FinalizeSubProgram(rawFunction)
                 }
             }
-        } else {
-            // Declarations are materialized by GetOrInsertCGFunction and have no body to emit.
         }
         if ((options.enableTimer || options.enableMemoryCollect)) {
             if (let Some(genericDecl) <- chirFunc.GetGenericDecl()) {
@@ -72,12 +61,11 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
     }
 }
 
-public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool = true,
-    arenaOwner!: Bool = true): Option<CGFunction> {
+public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, arenaOwner!: Bool = true): Option<CGFunction> {
     let generator = FunctionGeneratorImpl(cgMod, chirFunc)
     let context = cgMod.GetCGContext().GetCGPkgContext()
     if (let Some(reader) <- cgMod.GetFrozenBody(chirFunc)) {
-        let symbols = context.arenaSymbols.getOrThrow()
+        let symbols = context.arenaSymbols
         let id = reader.FunctionId()
         try {
             cgMod.WithArenaBody(chirFunc, reader, { body => generator.EmitIR(Some(body)) })
@@ -87,10 +75,7 @@ public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool 
             else { cgMod.ReleaseBorrowedArenaBody(id) }
         }
     } else {
-        IRGenerator(generator).EmitIR()
-        if (freeBody && context.arenaSymbols.isNone() && let Some(body) <- chirFunc.GetBody()) {
-            cgMod.GetCGContext().GetCHIRBuilder().context.FreeMemoryInFunc(body)
-        }
+        generator.EmitIR(None)
     }
     return generator.GetCGFunction()
 }

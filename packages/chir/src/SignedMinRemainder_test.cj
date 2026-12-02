@@ -72,19 +72,13 @@ class SignedMinRemainderTest {
             builder.CreateExit(Some<Value>(division.GetResult().getOrThrow()), block)]))
         let diagnostics = BasicDiagnosticEngine()
         diagnostics.SetSourceManager(sourceManager)
-        let wrapper = ConstAnalysisWrapper(builder, deferredReports: true)
-        wrapper.RunOnPackage(pkg, diagnostics, 2)
-        let result = wrapper.CheckFuncResult(fn).getOrThrow()
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let imported = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let analysis = ArenaConstAnalysis(imported)
+        let expr = imported.ReadLink(imported.ReadBlock(0).lastExpr).prev
+        @Expect(analysis.Value(imported.ReadExpr(expr).result).tag, ArenaConstCell.Top)
         @Expect(diagnostics.GetErrorCount(), 0u64)
-        wrapper.FlushReports()
-        @Expect(diagnostics.GetErrorCount(), 0u64)
-        result.VisitWith({ _: ConstDomain, _: Expression, _: Int64 => () },
-            { _: ConstDomain, _: Expression, _: Int64 => () },
-            { _: ConstDomain, _: Expression, _: Option<Block> => () })
-        @Expect(diagnostics.GetErrorCount(), 0u64)
-        wrapper.FlushReports()
-        @Expect(diagnostics.GetErrorCount(), 1u64)
-        wrapper.FlushReports()
+        ArenaRulesChecking(diagnostics).RunOnPackage(arena, 2, reportUnused: false)
         @Expect(diagnostics.GetErrorCount(), 1u64)
     }
 
@@ -113,20 +107,12 @@ class SignedMinRemainderTest {
                     builder.CreateExit(Some<Value>(remainder.GetResult().getOrThrow()), block)]))
                 let diagnostics = BasicDiagnosticEngine()
                 diagnostics.SetSourceManager(sourceManager)
-                let analysis = ConstAnalysisWrapper(builder).RunOnFunc(fn, diagnostics).getOrThrow()
-                let observed = ArrayList<Bool>()
-                analysis.VisitWith({ _: ConstDomain, _: Expression, _: Int64 => () },
-                    { state: ConstDomain, expr: Expression, _: Int64 =>
-                        if (expr.nodeId == remainder.nodeId) {
-                            let value = state.CheckAbstractValue(remainder.GetResult().getOrThrow())
-                            @Expect(value.isSome(), true)
-                            if (let Some(constant) <- value) {
-                                @Expect((constant as ConstIntVal).getOrThrow().GetVal(), 0)
-                            }
-                            observed.add(true)
-                        }
-                    }, { _: ConstDomain, _: Expression, _: Option<Block> => () })
-                @Expect(observed.size, 1)
+                let imported = ChirArenaImporter.ImportFunction(fn, ChirTypeArena())
+                let analysis = ArenaConstAnalysis(imported)
+                let expr = imported.ReadLink(imported.ReadBlock(0).lastExpr).prev
+                let fact = analysis.Value(imported.ReadExpr(expr).result)
+                @Expect(fact.IsConstant())
+                @Expect(fact.value, 0u64)
                 @Expect(diagnostics.GetErrorCount(), 0u64)
             }
         }

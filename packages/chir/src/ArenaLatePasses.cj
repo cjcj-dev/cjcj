@@ -349,7 +349,7 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
 
 // Keep stable arena IDs while projecting the live declarations, including
 // additions made after opening a CR01 directory.
-public func ArenaPhase5BWirePackage(pkg: ChirArenaPackage): ChirArenaWirePackage {
+public func ArenaPhase5BWirePackage(pkg: ChirArenaPackage, phase!: Option<UInt8> = None): ChirArenaWirePackage {
     let wire = pkg.ToWirePackage()
     let types = pkg.typeArena
     let functions = ArrayList<ChirFuncArena>(wire.functions.size)
@@ -367,7 +367,7 @@ public func ArenaPhase5BWirePackage(pkg: ChirArenaPackage): ChirArenaWirePackage
     }
     let result = ChirArenaWirePackage(wire.name, types, functions.toArray(), globals: globals.toArray(),
         definitions: definitions.toArray(), initFunc: wire.initFunc, literalInit: wire.literalInit,
-        access: wire.access, phase: wire.phase, path: wire.path)
+        access: wire.access, phase: phase ?? wire.phase, path: wire.path)
     result.metadata = wire.metadata
     return result
 }
@@ -1362,6 +1362,45 @@ private class ArenaCoverageRun {
             let parent = packageInit.ReadLink(expr).parent
             ArenaEmitCall(packageInit, parent, id, [], before: packageInit.ReadBlock(parent).lastExpr)
             return
+        }
+    }
+}
+
+// Plugin response directories can reorder functions and blocks. Rebind translation
+// metadata by symbol and block identifier before the rules passes consume it.
+public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage): Unit {
+    let types = after.typeArena
+    let functions = HashMap<String, FuncId>()
+    for (id in 0..types.FunctionCount()) {
+        let row = types.ReadFunction(id)
+        if (row.name != ARENA_INVALID_ID) { functions[types.ReadString(row.name)] = id }
+    }
+    let old = before.typeArena
+    after.initFuncsForConstVar.clear()
+    for (id in before.initFuncsForConstVar) {
+        if (let Some(newId) <- functions.get(old.ReadString(old.ReadFunction(id).name))) {
+            after.initFuncsForConstVar.add(newId)
+        }
+    }
+    for ((key, expr) in before.maybeUnreachable) {
+        let id = UInt32(key >> 32)
+        let prior = before.GetBody(id) ?? continue
+        let newId = functions.get(old.ReadString(old.ReadFunction(id).name)) ?? continue
+        let current = after.GetBody(newId) ?? continue
+        let block = UInt32(key & 0xffff_ffff)
+        let origin = prior.ReadLink(expr).parent
+        let name = ArenaSymbolName(old, prior.ValueNames(prior.ReadBlock(block).value)[0])
+        let originName = ArenaSymbolName(old, prior.ValueNames(prior.ReadBlock(origin).value)[0])
+        var target = ARENA_INVALID_ID
+        var terminator = ARENA_INVALID_ID
+        for (candidate in 0..current.BlockCount()) {
+            let row = current.ReadBlock(candidate)
+            let label = ArenaSymbolName(types, current.ValueNames(row.value)[0])
+            if (label == name) { target = candidate }
+            if (label == originName) { terminator = row.lastExpr }
+        }
+        if (target != ARENA_INVALID_ID && terminator != ARENA_INVALID_ID) {
+            after.maybeUnreachable[(UInt64(newId) << 32) | UInt64(target)] = terminator
         }
     }
 }

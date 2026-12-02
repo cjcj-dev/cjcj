@@ -1,0 +1,99 @@
+package cjcj::chir
+
+import std.collection.*
+import cjcj::ast.{AttributePack as AstAttributePack, Attribute as AstAttribute, Decl as AstDecl,
+    HasLocalModifier, TokenKind as SourceTokenKind, VarDecl as AstVarDecl}
+import cjcj::ast.Position as AstPosition
+
+public class ElementList {
+    public let stableOrderValue: ArrayList<AstDecl> = ArrayList<AstDecl>()
+    private let seen = HashMap<Int64, ArrayList<AstDecl>>()
+
+    public init() {}
+
+    public func AddElement(element: AstDecl): Unit {
+        let key = element.hashCode()
+        let bucket = seen.get(key) ?? ArrayList<AstDecl>()
+        if (bucket.any({ item => item == element })) { return }
+        bucket.add(element)
+        seen[key] = bucket
+        stableOrderValue.add(element)
+    }
+
+    public func AddElements(elements: ArrayList<AstDecl>): Unit {
+        for (element in elements) {
+            AddElement(element)
+        }
+    }
+
+    public func HasElement(element: AstDecl): Bool {
+        return seen.get(element.hashCode())?.any({ item => item == element }) ?? false
+    }
+}
+
+private func BuildAttr(attrs: AstAttributePack): AttributeInfo {
+    let attrInfo = AttributeInfo()
+    if (attrs.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) { attrInfo.Enable(Attribute.GENERIC_INSTANTIATED) }
+    if (attrs.TestAttr(AstAttribute.STATIC)) { attrInfo.Enable(Attribute.STATIC) }
+    if (attrs.TestAttr(AstAttribute.FOREIGN)) { attrInfo.Enable(Attribute.FOREIGN) }
+    if (attrs.TestAttr(AstAttribute.MUT)) { attrInfo.Enable(Attribute.MUT) }
+    if (attrs.TestAttr(AstAttribute.INTERNAL)) { attrInfo.Enable(Attribute.INTERNAL) }
+    if (attrs.TestAttr(AstAttribute.PUBLIC)) { attrInfo.Enable(Attribute.PUBLIC) }
+    if (attrs.TestAttr(AstAttribute.PRIVATE)) { attrInfo.Enable(Attribute.PRIVATE) }
+    if (attrs.TestAttr(AstAttribute.PROTECTED)) { attrInfo.Enable(Attribute.PROTECTED) }
+    if (attrs.TestAttr(AstAttribute.ABSTRACT)) { attrInfo.Enable(Attribute.ABSTRACT) }
+    if (attrs.TestAttr(AstAttribute.OPEN)) { attrInfo.Enable(Attribute.VIRTUAL) }
+    if (attrs.TestAttr(AstAttribute.OVERRIDE)) { attrInfo.Enable(Attribute.OVERRIDE) }
+    if (attrs.TestAttr(AstAttribute.REDEF)) { attrInfo.Enable(Attribute.REDEF) }
+    if (attrs.TestAttr(AstAttribute.SEALED)) { attrInfo.Enable(Attribute.SEALED) }
+    if (attrs.TestAttr(AstAttribute.OPERATOR)) { attrInfo.Enable(Attribute.OPERATOR) }
+    if (attrs.TestAttr(AstAttribute.COMPILER_ADD)) { attrInfo.Enable(Attribute.COMPILER_ADD) }
+    if (attrs.TestAttr(AstAttribute.IMPLICIT_ADD)) { attrInfo.Enable(Attribute.NO_DEBUG_INFO) }
+    if (attrs.TestAttr(AstAttribute.GENERIC)) { attrInfo.Enable(Attribute.GENERIC) }
+    if (attrs.TestAttr(AstAttribute.IMPORTED)) { attrInfo.Enable(Attribute.IMPORTED) }
+    if (attrs.TestAttr(AstAttribute.NO_REFLECT_INFO)) { attrInfo.Enable(Attribute.NO_REFLECT_INFO) }
+    if (attrs.TestAttr(AstAttribute.COMMON)) { attrInfo.Enable(Attribute.COMMON) }
+    if (attrs.TestAttr(AstAttribute.SPECIFIC)) { attrInfo.Enable(Attribute.SPECIFIC) }
+    if (attrs.TestAttr(AstAttribute.JAVA_FOREIGN)) { attrInfo.Enable(Attribute.JAVA_FOREIGN) }
+    if (attrs.TestAttr(AstAttribute.OBJ_C_FOREIGN)) { attrInfo.Enable(Attribute.OBJ_C_FOREIGN) }
+    if (attrs.TestAttr(AstAttribute.UNSAFE)) { attrInfo.Enable(Attribute.UNSAFE) }
+    if (attrs.TestAttr(AstAttribute.DOES_NOT_THROW)) { attrInfo.Enable(Attribute.DOES_NOT_THROW) }
+    if (attrs.TestAttr(AstAttribute.OBJ_C_EXPORT)) { attrInfo.Enable(Attribute.OBJ_C_EXPORT) }
+    return attrInfo
+}
+
+func BuildVarDeclAttr(decl: AstVarDecl): AttributeInfo {
+    let attrInfo = BuildAttr(decl.GetAttrs())
+    if (HasLocalModifier(decl, SourceTokenKind.DEMODE)) { attrInfo.Enable(Attribute.DEMODE) }
+    if (!decl.isVar) {
+        attrInfo.Enable(Attribute.READONLY)
+    }
+    if (decl.IsConst()) {
+        attrInfo.Enable(Attribute.CONST)
+    }
+    return attrInfo
+}
+
+func GetDeclLoc(context: CHIRContext, decl: AstDecl): DebugLocation {
+    let begin = decl.identifier.Begin()
+    return TranslateLocationWithoutScope(context, begin, decl.identifier.End())
+}
+
+// C++: CHIR/AST2CHIR/Utils.cpp:96-101 converts the AST int line/column with unsigned(), which wraps
+// synthesized negative positions instead of failing.
+func AsUnsignedPosition(value: Int64): UInt32 {
+    return UInt32(value & 0xFFFF_FFFF)
+}
+
+func TranslateLocationWithoutScope(context: CHIRContext, beginPos: AstPosition,
+    endPos: AstPosition): DebugLocation {
+    let fileId = UInt32(beginPos.fileID)
+    return DebugLocation(context.GetSourceFileName(fileId), fileId,
+        Position(AsUnsignedPosition(Int64(beginPos.line)), AsUnsignedPosition(Int64(beginPos.column))),
+        Position(AsUnsignedPosition(Int64(endPos.line)), AsUnsignedPosition(Int64(endPos.column))),
+        scopeInfo: ArrayList<Int64>([0]))
+}
+
+foreign {
+    func CJSelfhostStrtoldToFloat32(value: CString): Float64
+}

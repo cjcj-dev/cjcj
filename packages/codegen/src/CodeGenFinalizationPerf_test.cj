@@ -6,7 +6,6 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{GlobalOptions, MaybeUInt64, OptimizationLevel}
 
 private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission {
@@ -22,8 +21,7 @@ public class CodeGenFinalizationPerfTest {
         let context = CHIRContext()
         let pkg = CHIRBuilder(context).CreatePackage("finalization_test")
         let diag = DiagnosticEngine()
-        return CGPkgContext(CHIRData(context, pkg), options, increment, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        return TestCodeGenContext(CHIRData(context, pkg), options, increment, diag)
     }
 
     private func AddModule(pkg: CGPkgContext, count!: Int64 = 1, index!: Int64 = 0): CGModule {

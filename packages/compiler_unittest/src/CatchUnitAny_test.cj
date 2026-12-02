@@ -1,33 +1,27 @@
 package cjcj::compiler_unittest
 
-import cjcj::chir.{BlockGroup, Constant, Store}
-import cjcj::chir.Box as CHIRBox
+import cjcj::chir.{ARENA_INVALID_ID, ARENA_LITERAL, ArenaExprKind, ArenaValueTag, ChirFuncArena, ChirTypeArena, ExprKind,
+    LiteralKind, LiteralKindIndex}
 import cjcj::frontend.CompileStage
 import cjcj::option.CandidateEmitCHIRPhase
 import std.unittest.*
 import std.unittest.testmacro.*
 
 // Inspect the real frontend's RAW CHIR, before lowering removes Unit values.
-private func CountStoredUnitBoxes(group: BlockGroup): Int64 {
+private func CountStoredUnitBoxes(body: ChirFuncArena): Int64 {
     var count: Int64 = 0
-    for (block in group.GetBlocks()) {
-        for (expr in block.GetExpressions()) {
-            if (let Some(box) <- (expr as CHIRBox)) {
-                if (let Some(local) <- box.GetSourceValue().AsLocalVar()) {
-                    if (let Some(constant) <- (local.GetExpr().getOrThrow() as Constant)) {
-                        if (constant.IsUnitLit()) {
-                            for (user in box.GetResult().getOrThrow().GetUsers()) {
-                                if (let Some(store) <- (user as Store)) {
-                                    if (store.GetValue().nodeId == box.GetResult().getOrThrow().nodeId) {
-                                        count++
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for (sub in expr.GetBlockGroups()) { count += CountStoredUnitBoxes(sub) }
+    let types = (body.Types() as ChirTypeArena).getOrThrow()
+    for (expr in 0..body.ExprCount() where !body.IsDeleted(expr) && ArenaExprKind(body.ReadExpr(expr).kind) == ExprKind.STORE) {
+        let box = body.ReadValue(body.Operand(expr, 0)).defExpr
+        if (box == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(box).kind) != ExprKind.BOX) { continue }
+        let constant = body.ReadValue(body.Operand(box, 0)).defExpr
+        if (constant == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(constant).kind) != ExprKind.CONSTANT) {
+            continue
+        }
+        let literal = body.Operand(constant, 0)
+        if (ArenaValueTag(literal) == ARENA_LITERAL &&
+            types.ReadConstant(body.ReadValue(literal).meta).kind == UInt8(LiteralKindIndex(LiteralKind.UNIT))) {
+            count++
         }
     }
     return count
@@ -45,12 +39,13 @@ public class CatchUnitAnyTest {
         @Assert(result.instance.PerformCHIRCompilation())
         @Expect(result.diag.GetErrorCount(), 0u64)
         var matched: Int64 = 0
-        for (pkg in result.instance.chirData.getOrThrow().GetAllRealCHIRPackages()) {
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (fn.GetSrcCodeIdentifier() == "probe") {
-                    @Expect(CountStoredUnitBoxes(fn.GetBody().getOrThrow()), expected)
-                    matched++
-                }
+        let data = result.instance.chirData.getOrThrow()
+        let arena = data.GetArenaPackage().getOrThrow()
+        for (fn in data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions()) {
+            if (fn.GetSrcCodeIdentifier() == "probe") {
+                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                @Expect(CountStoredUnitBoxes(body), expected)
+                matched++
             }
         }
         @Expect(matched, 1)

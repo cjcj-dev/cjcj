@@ -184,17 +184,7 @@ class ExecutePlugin <: Resource {
         maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
     ): Unit {
         let chirPkg = builder.GetChirContext().GetCurPackage().getOrThrow()
-        for (definition in chirPkg.GetAllExtendDef()) {
-            if (let Some(builtinType) <- (definition.GetExtendedType().getOrThrow() as BuiltinType)) {
-                GetBuiltinTypeWithVTable(builtinType, builder).AddExtend(definition)
-            } else {
-                let customType = (definition.GetExtendedType().getOrThrow() as CustomType).getOrThrow()
-                let customTypeDef = customType.GetCustomTypeDef()
-                CJC_ASSERT(customTypeDef.GetCustomKind() != CustomDefKind.TYPE_EXTEND)
-                customTypeDef.AddExtend(definition)
-            }
-        }
-        builder.UpdateTypeInCorePackage()
+        PrepareRestoredPluginPackage(builder)
 
         for (name in srcCodeImportedFuncNames) {
             for (function in chirPkg.GetGlobalFuncsWithBody()) {
@@ -261,4 +251,19 @@ class ExecutePlugin <: Resource {
         pluginResult = PluginResult()
         return true
     }
+}
+
+func PrepareRestoredPluginPackage(builder: CHIRBuilder): Unit {
+    let chirPkg = builder.GetChirContext().GetCurPackage().getOrThrow()
+    for (definition in chirPkg.GetAllExtendDef()) {
+        if (let Some(builtinType) <- (definition.GetExtendedType().getOrThrow() as BuiltinType)) {
+            GetBuiltinTypeWithVTable(builtinType, builder).AddExtend(definition)
+        } else {
+            let customType = (definition.GetExtendedType().getOrThrow() as CustomType).getOrThrow()
+            let customTypeDef = customType.GetCustomTypeDef()
+            CJC_ASSERT(customTypeDef.GetCustomKind() != CustomDefKind.TYPE_EXTEND)
+            customTypeDef.AddExtend(definition)
+        }
+    }
+    builder.UpdateTypeInCorePackage()
 }

@@ -3010,7 +3010,8 @@ class CHIRDeserializerImpl {
     private func ConfigCustomTypeDef(buffer: PackageFormat_CustomTypeDef, obj: CustomTypeDef): Unit {
         ConfigBase(buffer.GetBase().getOrThrow(), obj)
         obj.SetSrcCodeIdentifier(buffer.GetSrcCodeIdentifier().getOrThrow().str())
-        if (let Some(customType) <- GetType<CustomType>(buffer.GetType())) {
+        // Extension rows carry their target in ExtendDef.extendedType.
+        if (!(obj is ExtendDef) && let Some(customType) <- GetType<CustomType>(buffer.GetType())) {
             obj.SetType(customType)
         }
         if (buffer.GetGenericDecl() != 0u32) {

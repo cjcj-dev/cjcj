@@ -1,6 +1,6 @@
 package cjcj::compiler_unittest
 
-import cjcj::chir.ConstructorReturnsReceiver
+import cjcj::chir.{ARENA_INVALID_ID, ConstructorReturnsReceiver}
 import cjcj::chir.ReturnTypeShouldBeVoid
 import cjcj::frontend.CompileStage
 import std.unittest.*
@@ -31,8 +31,10 @@ public class ConstructorReceiverPipelineTest {
             """, stage: CompileStage.CHIR)
         @Assert(result.ok)
         @Expect(result.diag.GetErrorCount(), 0u64)
-        let packages = result.instance.chirData.getOrThrow().GetAllRealCHIRPackages()
+        let data = result.instance.chirData.getOrThrow()
+        let packages = data.GetAllRealCHIRPackages()
         @Assert(packages.size == 1)
+        let arena = data.GetArenaPackage().getOrThrow()
         var baseConstructors = 0
         var derivedConstructors = 0
         var structConstructors = 0
@@ -43,7 +45,8 @@ public class ConstructorReceiverPipelineTest {
                 @Expect(ConstructorReturnsReceiver(fn), true)
                 @Expect(ReturnTypeShouldBeVoid(fn), false)
                 @Expect(fn.GetReturnType().getOrThrow() == fn.GetParam(0).GetType().getOrThrow(), true)
-                @Expect(fn.GetReturnValue().isSome(), true)
+                let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+                @Expect(body.ReadGroup(body.RootGroup()).returnValue != ARENA_INVALID_ID)
                 if (owner == "Base") { baseConstructors++ } else { derivedConstructors++ }
             } else if (owner == "Control") {
                 @Expect(ConstructorReturnsReceiver(fn), false)

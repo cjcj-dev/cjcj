@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::basic.{WarnGroup, WarnGroupIndex, WarningOptionMgr}
+
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, OverflowStrategy, REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC}
 import cjcj::basic.LinkageToInt as BasicLinkageToInt
@@ -1336,4 +1338,8 @@ private class ArenaConstructorCheck {
             report.Emit()
         }
     }
+}
+
+public func ShouldReportUnusedCodeWarnings(): Bool {
+    return !WarningOptionMgr.GetInstance().IsSuppressed(UInt64(WarnGroupIndex(WarnGroup.UNUSED)))
 }

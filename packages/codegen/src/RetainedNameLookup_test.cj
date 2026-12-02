@@ -5,7 +5,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{GlobalOptions, TripleInfo, OptimizationLevel}
 
 // Name lookups that keep unused globals and functions in EraseUselessGVAndFunctionsImpl:
@@ -22,8 +21,8 @@ public class RetainedNameLookupTest {
         options.target = TripleInfo()
         options.optimizationLevel = OptimizationLevel.O2
         let diag = DiagnosticEngine()
-        let pkgContext = CGPkgContext(CHIRData(context, pkg), options, false,
-            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+            diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {
             body(module, module.GetLLVMModule().getOrThrow())

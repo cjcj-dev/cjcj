@@ -61,24 +61,6 @@ class ValueHotPathsTest {
         }
     }
 
-    @TestCase
-    func loweringCapturesWholeExistingPrefix(): Unit {
-        let b = CHIRBuilder(CHIRContext())
-        let pkg = b.CreatePackage("lowering_prefix")
-        let ctx = b.context
-        let fn = b.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), ctx.GetUnitTy()), "callee")
-        let gv = b.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "shared")
-        let _ = AttachUser(None, ArrayList<Value>([fn, gv, gv]))
-        let prefixes = CaptureLoweringUserPrefixes(pkg)
-        let _ = AttachUser(None, ArrayList<Value>([fn, fn, gv]))
-        @Assert(prefixes.size, 2)
-        @Expect(refEq(prefixes[0][0], fn))
-        @Expect(refEq(prefixes[1][0], gv))
-        @Expect(prefixes[0][1], 1)
-        @Expect(prefixes[1][1], 2)
-        @Expect(fn.GetUsersCount(), 3)
-        @Expect(gv.GetUsersCount(), 3)
-    }
 
     @TestCase
     func removeAndMovePreserveStableMultiplicity(): Unit {

@@ -59,3 +59,22 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: 
         }
     }
 }
+
+func EmitLandingPad(cgMod: CGModule, block: Block): Unit {
+    if (!block.IsLandingPadBlock()) {
+        return
+    }
+    try (irBuilder = IRBuilder2(cgMod), scope = CodeGenBlockScope(irBuilder, block)) {
+        let landingPad = irBuilder.CreateLandingPad(irBuilder.GetLandingPadType(), 0u32)
+        let exceptions = block.GetExceptions()
+        if (exceptions.isEmpty()) {
+            irBuilder.AddLandingPadCatchAllClause(landingPad)
+            return
+        }
+        let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
+        for (exceptClass in exceptions) {
+            let typeInfo = irBuilder.CreateTypeInfo(exceptClass)
+            irBuilder.AddLandingPadClause(landingPad, unsafe { LLVMConstBitCast(typeInfo, i8PtrType) })
+        }
+    }
+}

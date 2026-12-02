@@ -12,8 +12,6 @@ import cjcj::chir.FuncId
 import cjcj::chir.ClassType
 import cjcj::chir.GlobalValue
 import cjcj::chir.LocalLoweringTargetChecker
-import cjcj::chir.NoHeapAllocChecker
-import cjcj::chir.NoWriteBarrierRecChecker
 import cjcj::chir.Package
 import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
@@ -63,15 +61,13 @@ public class CHIRData {
 public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
-    let arenaSymbols: Option<ArenaCodeGenSymbols>
-    let arenaNoHeapAllocChecker: Option<ArenaNoHeapAllocChecker>
-    let arenaNoWriteBarrierRecChecker: Option<ArenaNoWriteBarrierRecChecker>
+    let arenaSymbols: ArenaCodeGenSymbols
+    let arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker
+    let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
     private let arenaEmissions = AtomicInt64(0)
     private let arenaDefinitions = HashSet<FuncId>()
     private var arenaExpected: Int64 = 0
     private let chirBuilder: CHIRBuilder
-    private let noHeapAllocChecker: NoHeapAllocChecker
-    private let noWriteBarrierRecChecker: NoWriteBarrierRecChecker
     private let localLoweringChecker: LocalLoweringTargetChecker
     private let enableIncrement: Bool
     private let correctedCachedMangleMap: CachedMangleMap = CachedMangleMap()
@@ -81,27 +77,18 @@ public class CGPkgContext {
         ObjectLocker<HashMap<String, GlobalValue>>(HashMap<String, GlobalValue>())
     private let localizedSymbols: ObjectLocker<HashSet<String>> =
         ObjectLocker<HashSet<String>>(HashSet<String>())
-    private let sharedForImportFuncIds = HashSet<Int64>()
-    private let sharedForImportFuncs = ArrayList<Function>()
     private var crossModuleRefs: HashSet<String> = HashSet<String>()
 
     public init(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
-        noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
-        cachedMangleMap: CachedMangleMap,
-        localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-        arenaPackage!: Option<ChirArenaPackage> = None,
-        arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
-        arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None) {
+        arenaPackage: ChirArenaPackage, arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker,
+        arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker, cachedMangleMap: CachedMangleMap,
+        localLoweringChecker!: Option<LocalLoweringTargetChecker> = None) {
         this.chirData = chirData
         this.options = options
-        arenaSymbols = if (let Some(pkg) <- arenaPackage) {
-            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext()))
-        } else { None }
+        arenaSymbols = ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext())
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
         chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
-        this.noHeapAllocChecker = noHeapAllocChecker
-        this.noWriteBarrierRecChecker = noWriteBarrierRecChecker
         this.arenaNoHeapAllocChecker = arenaNoHeapAllocChecker
         this.arenaNoWriteBarrierRecChecker = arenaNoWriteBarrierRecChecker
         this.enableIncrement = enableIncrement
@@ -116,7 +103,7 @@ public class CGPkgContext {
     }
 
     func SetArenaOwners(parts: ArrayList<SubCHIRPackage>): Unit {
-        let symbols = arenaSymbols ?? return
+        let symbols = arenaSymbols
         let owners = HashSet<FuncId>()
         let names = HashSet<String>()
         for (part in parts) {
@@ -131,7 +118,7 @@ public class CGPkgContext {
                 }
             }
         }
-        for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), Some(symbols.pkg))) {
+        for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), symbols.pkg)) {
             let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
             arenaDefinitions.add(id)
             if (owners.contains(id)) { continue }
@@ -149,13 +136,11 @@ public class CGPkgContext {
     func RecordArenaEmission(): Unit { arenaEmissions.fetchAdd(1) }
 
     func CheckArenaEmissions(): Unit {
-        if (arenaSymbols.isSome()) {
-            let actual = arenaEmissions.load()
-            if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
-                eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
-            }
-            if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
+        let actual = arenaEmissions.load()
+        if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
+            eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
         }
+        if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
     }
 
     public func Clear(): Unit {
@@ -172,22 +157,12 @@ public class CGPkgContext {
         quickCHIRValues.Do({ object => object.clear() })
         localizedSymbols.Do({ object => object.clear() })
         crossModuleRefs.clear()
-        sharedForImportFuncIds.clear()
-        sharedForImportFuncs.clear()
         cgMods.clear()
         if (let Some(e) <- failure) { throw e }
     }
 
     public func GetCHIRBuilder(): CHIRBuilder {
         return chirBuilder
-    }
-
-    public func GetNoWriteBarrierRecChecker(): NoWriteBarrierRecChecker {
-        return noWriteBarrierRecChecker
-    }
-
-    public func GetNoHeapAllocChecker(): NoHeapAllocChecker {
-        return noHeapAllocChecker
     }
 
     public func GetLocalLoweringChecker(): LocalLoweringTargetChecker {
@@ -261,14 +236,6 @@ public class CGPkgContext {
             out
         })
     }
-
-    // Populated by the splitter before workers start; read-only throughout emission.
-    internal func RegisterSharedForImport(fn: Function): Unit {
-        if (sharedForImportFuncIds.add(fn.nodeId)) { sharedForImportFuncs.add(fn) }
-    }
-
-    internal func IsSharedForImport(fn: Function): Bool { return sharedForImportFuncIds.contains(fn.nodeId) }
-    internal func GetSharedForImportFuncs(): ArrayList<Function> { return sharedForImportFuncs }
 
     private func NeedsOwnerDefinition(value: LLVMValueRef): Bool {
         return unsafe { LLVMIsDeclaration(value) != 0 ||

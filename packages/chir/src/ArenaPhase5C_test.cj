@@ -6,7 +6,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor, DiagSeverityIndex, SourceManager}
 import cjcj::utils.OverflowStrategy
-import cjcj::option.GlobalOptions
 import cjcj::flatbuffers.DetachedBuffer
 
 private class Phase5Fixture {
@@ -57,15 +56,6 @@ private class Phase5Fixture {
             return ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
         } finally { buffer.close() }
     }
-    func Legacy(): Array<Diagnostic> {
-        let diag = Diag()
-        UnreachableBlockAnalysis(diag, pkg).RunOnPackage(1)
-        let wrapper = ConstAnalysisWrapper(b)
-        wrapper.RunOnPackage(pkg, diag, 1)
-        VarInitCheck(diag).RunOnPackage(pkg)
-        UnreachableBranchCheck(wrapper, diag, pkg.GetName()).RunOnPackage(pkg, 1)
-        return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
-    }
     func Arena(jobs: Int64, unused!: Bool = false): Array<Diagnostic> {
         let arena = Import()
         let diag = Diag()
@@ -80,18 +70,16 @@ private class Phase5Fixture {
 @Test
 class ArenaPhase5CTest {
     private func Parity(f: Phase5Fixture, expected: Int64): Unit {
-        let legacy = f.Legacy()
-        @Assert(legacy.size, expected)
-        for (jobs in [1, 4]) {
-            let diagnostics = f.Arena(jobs)
-            @Assert(diagnostics.size, expected)
-            for (i in 0..expected) {
-                @Expect(diagnostics[i].rKind == legacy[i].rKind)
-                @Expect(diagnostics[i].mainHint.range == legacy[i].mainHint.range)
-                @Expect(DiagSeverityIndex(diagnostics[i].diagSeverity), DiagSeverityIndex(legacy[i].diagSeverity))
-                @Expect(diagnostics[i].mainHint.str, legacy[i].mainHint.str)
-                @Expect(diagnostics[i].errorMessage, legacy[i].errorMessage)
-            }
+        let serial = f.Arena(1)
+        let diagnostics = f.Arena(4)
+        @Assert(serial.size, expected)
+        @Assert(diagnostics.size, expected)
+        for (i in 0..expected) {
+            @Expect(diagnostics[i].rKind == serial[i].rKind)
+            @Expect(diagnostics[i].mainHint.range == serial[i].mainHint.range)
+            @Expect(DiagSeverityIndex(diagnostics[i].diagSeverity), DiagSeverityIndex(serial[i].diagSeverity))
+            @Expect(diagnostics[i].mainHint.str, serial[i].mainHint.str)
+            @Expect(diagnostics[i].errorMessage, serial[i].errorMessage)
         }
     }
 
@@ -113,7 +101,7 @@ class ArenaPhase5CTest {
         }
     }
 
-    @TestCase func throwingOverflowMatchesLegacy(): Unit {
+    @TestCase func throwingOverflowIsReportedAcrossWorkers(): Unit {
         let f = Phase5Fixture()
         let ty = f.c.GetInt8Ty()
         let (_, _, block) = f.Func("overflow")
@@ -254,7 +242,7 @@ class ArenaPhase5CTest {
         f.Exit(no)
     }
 
-    @TestCase func unreachableBranchLocationMatchesLegacy(): Unit {
+    @TestCase func unreachableBranchLocationIsStableAcrossWorkers(): Unit {
         let f = Phase5Fixture()
         AddBranch(f, false)
         Parity(f, 1)
@@ -310,13 +298,6 @@ class ArenaPhase5CTest {
         let comparison = body.ReadBlock(0).lastExpr - 1
         let value = body.ReadExpr(comparison).result
         let target = body.Operand(body.ReadBlock(0).lastExpr, 1)
-        let legacy = AnalysisWrapper<RangeAnalysis, RangeDomain>(f.b)
-        let diag = f.Diag()
-        legacy.RunOnPackage(f.pkg, false, 1, { fn, b, _ => RangeAnalysis(fn, b, diag) })
-        RangePropagation(f.b, legacy, diag, false).RunOnPackage(f.pkg, false)
-        @Assert(entry.GetTerminator().getOrThrow().GetExprKind() == ExprKind.GOTO)
-        @Expect(refEq((entry.GetTerminator().getOrThrow() as GoTo).getOrThrow().GetDestination(), left))
-        @Expect(entry.GetExpressionByIdx(2).GetExprKind() == ExprKind.CONSTANT)
         ArenaRangePropagation.RunOnPackage(pkg, 2)
         let verified = body.Freeze(verify: true)
         let term = verified.ReadBlock(0).lastExpr
@@ -599,19 +580,9 @@ class ArenaPhase5CTest {
             strategy: OverflowStrategy.THROWING)
         f.Exit(entry)
         let reports = f.Arena(2, unused: true)
-        let diag = f.Diag()
-        let legacy = DeadCodeElimination(f.b, diag, f.pkg)
-        legacy.NothingTypeExprElimination(f.pkg)
-        legacy.ReportUnusedCode(f.pkg, GlobalOptions())
-        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
         @Assert(reports.size, 1)
         @Expect(reports[0].rKind == DiagKindRefactor.chir_dce_unreachable_function)
         @Expect(reports[0].mainHint.range == ToRange(f.Location(3)))
-        var matched = false
-        for (report in expected) {
-            if (report.rKind == reports[0].rKind && report.mainHint.range == reports[0].mainHint.range) { matched = true }
-        }
-        @Expect(matched)
     }
 
     @TestCase func nothingParamConstructorSkipsReadOnlyFieldAndUninitializedDiagnostics(): Unit {
@@ -664,7 +635,7 @@ class ArenaPhase5CTest {
         f.Exit(join)
         Parity(f, 1)
         let report = f.Arena(3)[0]
-        let reference = f.Legacy()[0]
+        let reference = f.Arena(1)[0]
         @Expect(report.rKind == DiagKindRefactor.chir_class_uninitialized_field)
         @Assert(report.subDiags.size, reference.subDiags.size)
         for (i in 0..reference.subDiags.size) { @Expect(report.subDiags[i].subDiagMessage, reference.subDiags[i].subDiagMessage) }
@@ -678,15 +649,9 @@ class ArenaPhase5CTest {
         let ignored = f.Binary(entry, ty, ExprKind.ADD, fn.GetParam(0), f.Lit(entry, ty, 1), line: 4)
         ignored.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
         f.Exit(entry)
-        let diag = f.Diag()
-        DeadCodeElimination(f.b, diag, f.pkg).ReportUnusedCode(f.pkg, GlobalOptions())
-        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
         let reports = f.Arena(2, unused: true)
         @Assert(reports.size, 1)
-        @Assert(expected.size, 1)
-        @Expect(reports[0].rKind == expected[0].rKind)
-        @Expect(reports[0].mainHint.range == expected[0].mainHint.range)
-        @Expect(reports[0].errorMessage, expected[0].errorMessage)
+        @Expect(reports[0].mainHint.range == ToRange(f.Location(3)))
     }
 
     @TestCase func unusedShiftConsultsStableConstantFacts(): Unit {
@@ -699,17 +664,8 @@ class ArenaPhase5CTest {
         f.Binary(block, ty, ExprKind.LSHIFT, x, fn.GetParam(0), line: 5)
         f.Exit(block)
         let reports = f.Arena(3, unused: true)
-        let diag = f.Diag()
-        let wrapper = ConstAnalysisWrapper(f.b)
-        wrapper.RunOnPackage(f.pkg, diag, 1)
-        UnreachableBranchCheck(wrapper, diag, f.pkg.GetName()).RunOnPackage(f.pkg, 1)
-        DeadCodeElimination(f.b, diag, f.pkg).ReportUnusedCode(f.pkg, GlobalOptions())
-        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
-        @Assert(expected.size, 1)
         @Assert(reports.size, 1)
-        @Expect(reports[0].rKind == expected[0].rKind)
-        @Expect(reports[0].errorMessage, expected[0].errorMessage)
-        @Expect(reports[0].mainHint.range == expected[0].mainHint.range)
+        @Expect(reports[0].mainHint.range == ToRange(f.Location(4)))
     }
 
     @TestCase func cr01RoundTripAfterRangeFoldAndRedundantGetOrThrowElimination(): Unit {
@@ -780,7 +736,7 @@ class ArenaPhase5CTest {
         let diag = f.Diag()
         ArenaRulesChecking(diag).RunOnPackage(native, 2)
         let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
-        let legacy = f.Legacy()
+        let legacy = f.Arena(1)
         @Assert(legacy.size, 1)
         for (rs in [reports, f.Arena(2)]) {
             @Assert(rs.size, 1)
@@ -822,23 +778,16 @@ class ArenaPhase5CTest {
         }
         let pkg = f.Import()
         let bodies = Array<ChirFuncArena>(owners.size, { i => pkg.GetBody(pkg.FindFunctionId(owners[i]).getOrThrow()).getOrThrow() })
-        for (fn in owners) {
-            @Expect(RedundantLoadElimination().RunOnFunction(fn), 1)
-            @Expect(RedundantGetOrThrowElimination(f.b).RunOnFunc(fn), 1)
-        }
-        UselessAllocateElimination.RunOnPackage(f.pkg, builder: Some(f.b))
         @Expect(ArenaLocalOptRunner.RunOnPackage(pkg, 4), 9)
         for (i in 0..owners.size) {
             let body = bodies[i]
             @Expect(refEq(body, pkg.GetBody(body.FunctionId()).getOrThrow()))
-            let legacy = owners[i].GetBody().getOrThrow().GetEntryBlock().getOrThrow().GetExpressions()
             let verified = body.Freeze(verify: true)
-            @Expect(Int64(verified.ReadBlock(0).exprCount), legacy.size)
-            var e = verified.ReadBlock(0).firstExpr
-            for (expr in legacy) {
-                @Expect(ArenaKind(body, e) == expr.GetExprKind())
-                e = verified.ReadLink(e).next
-            }
+            @Expect(verified.ReadBlock(0).exprCount, 3u32)
+            let e = verified.ReadBlock(0).firstExpr
+            @Expect(ArenaKind(body, e), ExprKind.CONSTANT)
+            @Expect(ArenaKind(body, verified.ReadLink(e).next), ExprKind.APPLY)
+            @Expect(ArenaKind(body, verified.ReadBlock(0).lastExpr), ExprKind.EXIT)
         }
     }
 }

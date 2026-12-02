@@ -10,33 +10,54 @@ import std.unittest.testmacro.*
 
 @Test
 class BackportCHIR1129Test {
-    @TestCase
-    func joinDropsARelationMissingFromOnePredecessor(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let symbol = builder.CreateLocalVar(context.GetInt64Ty(), "bound", None)
-        let numeric = ConstantRange(SInt(IntWidth.I64, 4), SInt(IntWidth.I64, 9))
-        let bound = SymbolicBound(symbol, ConstantRange(SInt.Zero(IntWidth.I64)))
-        let left = SIntRange(SIntDomain(numeric, ArrayList<SymbolicBound>([bound]), false))
-        let right = SIntRange(SIntDomain(numeric, false))
+    private func JoinedBounds(constrainedLoop: Bool): ArenaInterval {
+        let f = OptPackageFixture()
+        let word = f.Ty(TypeKind.TYPE_UINT64)
+        let fn = f.Fn("range_join", params: [word, f.bool])
+        let body = fn.body
+        let x = fn.params[0]
+        let upper = fn.Value(f.bool)
+        let limit = body.CreateValue(ARENA_LITERAL, word,
+            meta: ArenaScalarConstant(f.types, word, LiteralKind.INT, 10))
+        body.AppendExpr(fn.entry, ExprKind.LT, [x, limit], result: upper, payload: [0u64])
+        let low = fn.Block()
+        let done = fn.Block()
+        let join = fn.Block()
+        let split = fn.Block()
+        let repeated = fn.Block()
+        body.AppendExpr(fn.entry, ExprKind.BRANCH, [upper, fn.Target(low), fn.Target(done)], payload: [0u64])
+        let lower = fn.Value(f.bool)
+        let minimum = body.CreateValue(ARENA_LITERAL, word,
+            meta: ArenaScalarConstant(f.types, word, LiteralKind.INT, 4))
+        body.AppendExpr(low, ExprKind.GE, [x, minimum], result: lower, payload: [0u64])
+        body.AppendExpr(low, ExprKind.BRANCH, [lower, fn.Target(split), fn.Target(done)], payload: [0u64])
+        body.AppendExpr(split, ExprKind.BRANCH, [fn.params[1], fn.Target(join), fn.Target(repeated)], payload: [0u64])
+        fn.Jump(repeated, join)
+        let observe = if (constrainedLoop) {
+            body.AppendExpr(join, ExprKind.BRANCH, [fn.params[1], fn.Target(repeated), fn.Target(done)], payload: [0u64])
+        } else {
+            fn.Exit(join)
+        }
+        fn.Exit(done)
+        fn.Verify()
+        let flow = ArenaRangeAnalysis(body)
+        let actual = [ArenaInterval(0, UInt64.Max)]
+        flow.Visit({ e => if (e == observe) { actual[0] = flow.Range(x) } })
+        return actual[0]
+    }
 
-        let changed = left.Join(right)
-        @Assert(changed.isSome())
-        let joined = (changed.getOrThrow().getOrThrow() as SIntRange).getOrThrow().GetVal()
-        @Expect(joined.NumericBound().IsSame(numeric), true)
-        @Expect(joined.FindSymbolicBound(symbol).isNone(), true)
+    @TestCase
+    func joinPreservesNumericBoundsAcrossIndependentPredecessors(): Unit {
+        let actual = JoinedBounds(false)
+        @Expect(actual.lo, 4u64)
+        @Expect(actual.hi, 9u64)
     }
 
     @TestCase
     func joinConvergesWithIdenticalNumericBounds(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let symbol = builder.CreateLocalVar(context.GetInt64Ty(), "bound", None)
-        let top = ConstantRange.Full(IntWidth.I64)
-        let bound = SymbolicBound(symbol, ConstantRange(SInt.Zero(IntWidth.I64)))
-        let constrained = SIntRange(SIntDomain(top, ArrayList<SymbolicBound>([bound]), false))
-        let unconstrained = SIntRange(SIntDomain(top, false))
-        @Expect(unconstrained.Join(constrained).isNone(), true)
+        let actual = JoinedBounds(true)
+        @Expect(actual.lo, 4u64)
+        @Expect(actual.hi, 9u64)
     }
 
     private func VArrayBoundsErrors(index: Int64): Int64 {
@@ -65,10 +86,9 @@ class BackportCHIR1129Test {
 
         let diag = DiagnosticEngine()
         diag.SetIsEmitter(false)
-        let analysis = AnalysisWrapper<RangeAnalysis, RangeDomain>(builder)
-        analysis.RunOnPackage(pkg, false, 1, { f, b, _ => RangeAnalysis(f, b, diag) })
-        @Assert(analysis.CheckFuncResult(fn).isSome())
-        RangePropagation(builder, analysis, diag, false).RunOnPackage(pkg, false)
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        @Assert(arena.FindFunctionId(fn).isSome())
+        ArenaRangePropagation.RunOnPackage(arena, 1, diag: Some(diag))
         var errors = 0
         for (diagnostic in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
             if (diagnostic.rKind == DiagKindRefactor.chir_idx_out_of_bounds) { errors++ }
@@ -88,20 +108,31 @@ class BackportCHIR1129Test {
 
     @TestCase
     func invokeStaticSpecializationSeparatesReceivers(): Unit {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let fn = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetInt64Ty()), "_CNdispatch")
-        let commonArgs = ArrayList<Type>([context.GetInt64Ty()])
-        let first = builder.CreateClassDef("dispatch", "First")
-        let second = builder.CreateClassDef("dispatch", "Second")
-        let firstType = context.GetClassTy(first, ArrayList<Type>())
-        first.SetType(firstType)
-        let secondType = context.GetClassTy(second, ArrayList<Type>())
-        second.SetType(secondType)
-        let a = FuncCallContext(instTypeArgs: commonArgs, thisType: Some(firstType))
-        let b = FuncCallContext(instTypeArgs: commonArgs, thisType: Some(secondType))
-        let id = fn.GetIdentifierWithoutPrefix()
-        @Expect(CreateInstFuncMangleName(id, fn, a, builder) != CreateInstFuncMangleName(id, fn, b, builder), true)
+        let f = OptPackageFixture()
+        let parent = f.Nominal("Dispatch", interfaceDef: true)
+        let first = f.Nominal("First", parents: [parent])
+        let second = f.Nominal("Second", parents: [parent])
+        let attr = 1u64 << AttributeIndex(Attribute.STATIC)
+        let slot = f.Decl("run", [], f.int, owner: f.types.ReadType(parent).defId, attrs: attr)
+        let a = f.Decl("run", [], f.int, owner: f.types.ReadType(first).defId, attrs: attr)
+        let b = f.Decl("run", [], f.int, owner: f.types.ReadType(second).defId, attrs: attr)
+        f.Table(first, parent, slot, a, attrs: attr)
+        f.Table(second, parent, slot, b, attrs: attr)
+        let caller = f.Fn("dispatch")
+        let results = Array<ValId>(2, { _ => caller.Value(f.int) })
+        for ((i, receiver) in [(0, first), (1, second)]) {
+            let rtti = caller.Value(f.int)
+            caller.body.AppendExpr(caller.entry, ExprKind.GET_RTTI_STATIC, [], result: rtti, payload: [UInt64(receiver)])
+            caller.Invoke(slot, rtti, parent, results[i], staticCall: true)
+        }
+        caller.Exit(caller.entry)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg), 2)
+        for ((i, target) in [(0, a), (1, b)]) {
+            let call = caller.body.ReadValue(results[i]).defExpr
+            @Expect(ArenaKind(caller.body, call), ExprKind.APPLY)
+            @Expect(caller.body.ReadValue(caller.body.Operand(call, 0)).meta, target)
+        }
+        caller.Verify()
     }
 
     private func lambdaOpensRegion(exclave: Bool): Bool {
@@ -130,9 +161,11 @@ class BackportCHIR1129Test {
         nestedBlock.AppendExpression(builder.CreateApply(ty, alloc, FuncCallContext(), nestedBlock))
         nestedBlock.AppendExpression(builder.CreateExit(None, nestedBlock))
 
-        SetMemRegion(builder).RunOnPackage(pkg)
-        for (expr in nestedBlock.GetExpressions()) {
-            if (expr.GetExprKind() == ExprKind.START_REGION) { return true }
+        let (arena, nestedEntry) = LowerRegions(pkg, host, nestedBlock)
+        var expr = arena.ReadBlock(nestedEntry).firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            if (ArenaKind(arena, expr) == ExprKind.START_REGION) { return true }
+            expr = arena.ReadLink(expr).next
         }
         return false
     }
@@ -188,10 +221,22 @@ class BackportCHIR1129Test {
         lambdaEntry.AppendExpression(builder.CreateStore(arg, slot, lambdaEntry))
         lambdaEntry.AppendExpression(builder.CreateExit(None, lambdaEntry))
 
-        SetMemRegion(builder).RunOnPackage(pkg)
-        let expressions = lambdaEntry.GetExpressions()
-        @Expect(expressions[0].GetExprKind(), ExprKind.START_REGION)
-        @Expect(expressions[expressions.size - 2].GetExprKind(), ExprKind.END_REGION)
+        let (arena, entry) = LowerRegions(pkg, host, lambdaEntry)
+        let block = arena.ReadBlock(entry)
+        @Expect(ArenaKind(arena, block.firstExpr), ExprKind.START_REGION)
+        @Expect(ArenaKind(arena, arena.ReadLink(block.lastExpr).prev), ExprKind.END_REGION)
+    }
+
+    private func LowerRegions(pkg: Package, host: Function, nested: Block): (ChirFuncArena, BlockId) {
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let id = arena.FindFunctionId(host).getOrThrow()
+        let (body, values, _) = ChirArenaImporter.ImportForMaterialization(host, arena.typeArena, pkg: Some(arena))
+        arena.SetBody(id, body)
+        ArenaSetMemRegion().RunOnPackage(arena)
+        for (i in 0..values.size) {
+            if (refEq(values[i], nested)) { return (body, body.ReadValue(body.ValueIdAt(UInt32(i))).meta) }
+        }
+        throw IllegalStateException("missing nested block")
     }
 
     private func fieldInitializerReturnsItsActualType(cached: Bool): Unit {

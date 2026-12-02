@@ -3,7 +3,6 @@ package cjcj::codegen
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, GlobalOptions, LTOMode, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import std.collection.*
 import std.unittest.*
@@ -17,8 +16,7 @@ public class PerfWave1CodeGenTest {
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
         let data = CHIRData(builder.context, builder.CreatePackage(pkgName))
-        return CGModule(SubCHIRPackage(1), CGPkgContext(data, options, false, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), CachedMangleMap()))
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
     }
 
     private func TwoParamFunction(result: LLVMTypeRef, p0: LLVMTypeRef, p1: LLVMTypeRef): LLVMTypeRef {
@@ -129,7 +127,7 @@ public class PerfWave1CodeGenTest {
 
         // Small package stays single-module (1) to avoid ld -r overhead.
         let smallPkg = MakeSyntheticPackage(16, 40)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, smallPkg), 1)
+        @Expect(TestAdaptiveSplitNum(opts, smallPkg), 1)
 
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
         // The remaining work is below the 1500-expression floor.
@@ -148,7 +146,7 @@ public class PerfWave1CodeGenTest {
         }
         giantEntry.AppendTerminator(amdahlBuilder.CreateExit(None, giantEntry))
         amdahlPkg.AddGlobalFunc(giantFn)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, amdahlPkg), 1)
+        @Expect(TestAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
         // Its remaining work exceeds 2500, so the 15% share no longer vetoes a split.
@@ -167,39 +165,39 @@ public class PerfWave1CodeGenTest {
         }
         monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
         monoPkg.AddGlobalFunc(monoFn)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, monoPkg), 2)
+        @Expect(TestAdaptiveSplitNum(opts, monoPkg), 2)
         let manyHelpers = MakeSyntheticPackage(130, 50)
         manyHelpers.AddGlobalFunc(monoFn)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, manyHelpers), 2)
+        @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 2)
 
         // Each synthetic body also has one exit expression.
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 47)), 1)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 48)), 2)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 26)), 3)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 35)), 4)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 4)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 47)), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 48)), 2)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 26)), 3)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 35)), 4)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 4)
 
         // Large multi-function package splits to 4 modules (160 funcs, 16000 exprs).
         let mediumLargePkg = MakeSyntheticPackage(160, 100)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, mediumLargePkg), 4)
+        @Expect(TestAdaptiveSplitNum(opts, mediumLargePkg), 4)
 
         // Very large multi-function package splits to 8 modules when jobs >= 8.
         let veryLargePkg = MakeSyntheticPackage(300, 120)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 8)
+        @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 8)
 
         opts.jobs = MaybeUInt64(32u64)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 8)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(384, 31)), 12)
+        @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 8)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(384, 31)), 12)
 
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 50)), 24)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(1024, 50)), 24)
 
         // Respects jobs cap.
         opts.jobs = MaybeUInt64(3u64)
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 3)
+        @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 3)
 
         // Disabled when adaptiveOptimizedAPC is false.
         opts.adaptiveOptimizedAPC = false
-        @Expect(CHIRSplitter.ComputeAdaptiveSplitNum(opts, veryLargePkg), 1)
+        @Expect(TestAdaptiveSplitNum(opts, veryLargePkg), 1)
     }
 
     @TestCase
@@ -210,8 +208,7 @@ public class PerfWave1CodeGenTest {
         opts.adaptiveOptimizedAPC = true
         opts.jobs = MaybeUInt64(32u64)
         let diag = DiagnosticEngine()
-        let ctx = CGPkgContext(CHIRData(context, pkg), opts, false, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        let ctx = TestCodeGenContext(CHIRData(context, pkg), opts, false, diag)
         let snapshot = { =>
             let parts = CHIRSplitter(ctx).SplitCHIRPackage()
             @Expect(parts.size, 3)
@@ -244,8 +241,8 @@ public class PerfWave1CodeGenTest {
 
     private func SplitContext(b: CHIRBuilder, opts: GlobalOptions): CGPkgContext {
         let diag = DiagnosticEngine()
-        return CGPkgContext(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
-            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        return TestCodeGenContext(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
+            diag)
     }
 
     private func SplitFunction(b: CHIRBuilder, name: String, padding: Int64): Function {
@@ -325,7 +322,7 @@ public class PerfWave1CodeGenTest {
         return initFn
     }
 
-    private func EmitFixture(b: CHIRBuilder, opts: GlobalOptions): ArrayList<LLVMModuleHandle> {
+    private func EmitFixture(b: CHIRBuilder, opts: GlobalOptions, expectReleased!: Option<Function> = None): ArrayList<LLVMModuleHandle> {
         // Package reset generation expects the implicit std.core declaration.
         let c = b.context
         let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
@@ -338,9 +335,14 @@ public class PerfWave1CodeGenTest {
         report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         report.EnableAttr(Attribute.IMPORTED)
         FixturePackageInit(b)
-        let diag = DiagnosticEngine()
-        return GenPackageModules(CHIRData(b.context, b.context.GetCurPackage().getOrThrow()), opts, false,
-            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag))
+        let pkg = b.context.GetCurPackage().getOrThrow()
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let bodyId = expectReleased.map({ fn => arena.FindFunctionId(fn).getOrThrow() })
+        if (let Some(id) <- bodyId) { @Assert(arena.HasBody(id)) }
+        let modules = TestGenPackageModules(CHIRData(b.context, pkg), opts, false,
+            DiagnosticEngine(), arenaPackage: Some(arena))
+        if (let Some(id) <- bodyId) { @Expect(!arena.HasBody(id)) }
+        return modules
     }
 
     @TestCase
@@ -474,7 +476,6 @@ public class PerfWave1CodeGenTest {
         owner.AddFunction(leaf)
         consumer.AddFunction(caller)
         consumer.AddImportedInlineFunc(leaf)
-        ctx.RegisterSharedForImport(leaf)
         try {
             let ownerCG = CGModule(owner, ctx)
             ctx.AddCGModule(ownerCG)
@@ -601,7 +602,6 @@ public class PerfWave1CodeGenTest {
             }
         }
         @Expect(imports, 3)
-        for (fn in excluded) { @Expect(ctx.IsSharedForImport(fn), false) }
         let exclusions: Array<(GlobalOptions) -> Unit> = [
             { o => o.disableBackendOpt = true }, { o => o.enableCoverage = true },
             { o => o.optimizationLevel = OptimizationLevel.O1 }, { o => o.enableCompileDebug = true },
@@ -618,7 +618,7 @@ public class PerfWave1CodeGenTest {
         // Emit production-ready CHIR (lambda lowering normally precedes CodeGen).
         let (ready, shared, workers) = ImportFixture(4)
         for (fn in workers) { Entry(fn).AppendTerminator(ready.CreateExit(None, Entry(fn))) }
-        let mods = EmitFixture(ready, SplitOptions(4u64))
+        let mods = EmitFixture(ready, SplitOptions(4u64), expectReleased: Some(shared))
         try {
             @Expect(mods.size, 4)
             for (mod in mods) {
@@ -627,7 +627,6 @@ public class PerfWave1CodeGenTest {
                 @Expect(checked.ok, true)
                 @Expect(mod.PrintToString().contains("@leaf("), true)
             }
-            @Expect(shared.GetBody().getOrThrow().GetExpressionsNum(), 0)
         } finally { ClearPackageModules(mods) }
     }
 
@@ -1555,4 +1554,8 @@ public class PerfWave1CodeGenTest {
         }
         return count
     }
+}
+
+private func TestAdaptiveSplitNum(options: GlobalOptions, pkg: Package): Int64 {
+    return CHIRSplitter.ComputeAdaptiveSplitNum(options, pkg, ChirArenaPackage.BuildFromLegacyPackage(pkg))
 }

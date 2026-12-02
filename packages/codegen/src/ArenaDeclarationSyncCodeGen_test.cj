@@ -133,8 +133,7 @@ class ArenaDeclarationSyncCodeGenTest {
         options.target.arch = ArchType.X86_64
         options.outputMode = OutputMode.STATIC_LIB
         let diag = DiagnosticEngine()
-        let modules = GenPackageModules(CHIRData(cold.context, synced), options, false, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), arenaPackage: Some(arena))
+        let modules = TestGenPackageModules(CHIRData(cold.context, synced), options, false, diag, arenaPackage: Some(arena))
         try {
             @Assert(modules.size, 1)
             let module = modules[0]

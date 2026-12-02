@@ -119,12 +119,12 @@ private class WireFixture {
 
     func Execution(): (Int64, Int64) {
         let sm = BasicSourceManager()
-        let legacy = BCHIR()
-        CHIR2BCHIR.CompilePackage(pkg, legacy, sm)
+        let decoded = BCHIR()
+        CHIR2BCHIR.CompilePackage(Decode(), decoded, sm)
         let direct = BCHIR()
         let native = Native()
         CHIR2BCHIR.CompilePackage(native, direct, sm)
-        return (Execute(legacy), Execute(direct))
+        return (Execute(decoded), Execute(direct))
     }
 
     func Execute(code: BCHIR): Int64 {
@@ -505,12 +505,6 @@ class ChirArenaWireBchirTest {
         f.entry.AppendExpression(load)
         f.Return(f.entry, load.GetResult().getOrThrow(), ret)
         let sm = BasicSourceManager()
-        let legacy = BCHIR()
-        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
-        let count = WireAllocateCount(legacy, "Child")
-        @Assert(count, 2)
-        let expected = f.Execute(legacy)
-        @Expect(expected, 58)
         for (arena in [f.Native(), f.Decode()]) {
             let restored = f.Back(arena).GetAllClassDef()
             let derived = restored[1]
@@ -519,8 +513,8 @@ class ChirArenaWireBchirTest {
             @Expect(derived.GetAllInstanceVarNum(), 2)
             let direct = BCHIR()
             CHIR2BCHIR.CompilePackage(arena, direct, sm)
-            @Assert(WireAllocateCount(direct, "Child"), count)
-            @Expect(f.Execute(direct), expected)
+            @Assert(WireAllocateCount(direct, "Child"), 2)
+            @Expect(f.Execute(direct), 58)
         }
     }
 
@@ -538,13 +532,10 @@ class ChirArenaWireBchirTest {
         variant.SetType(f.b.context.GetEnumTy(variant, ArrayList<Type>()))
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
         let sm = BasicSourceManager()
-        let legacy = BCHIR()
-        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
         for (arena in [f.Native(), f.Decode()]) {
             let direct = BCHIR()
             CHIR2BCHIR.CompilePackage(arena, direct, sm)
             for (key in ["Closure", "$Record", "Choice"]) {
-                @Expect(legacy.GetSClass(key).isSome())
                 @Expect(direct.GetSClass(key).isSome())
             }
         }
@@ -562,9 +553,7 @@ class ChirArenaWireBchirTest {
         let ext = f.b.CreateExtend(INVALID_LOCATION, "Ext", "wire", false, ArrayList<GenericType>())
         ext.SetExtendedType(f.intTy)
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let legacy = BCHIR()
         let sm = BasicSourceManager()
-        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm)
         for (arena in [f.Native(), f.Decode()]) {
             let restored = f.Back(arena)
             @Expect(restored.GetAllClassDef()[0].IsInterface())
@@ -573,7 +562,7 @@ class ChirArenaWireBchirTest {
             @Expect(restored.GetAllExtendDef()[0].GetExtendedType().getOrThrow().GetTypeKind(), TypeKind.TYPE_INT64)
             let direct = BCHIR()
             CHIR2BCHIR.CompilePackage(arena, direct, sm)
-            @Expect(legacy.GetSClass(f.intTy.ToString()).isSome() && direct.GetSClass(f.intTy.ToString()).isSome())
+            @Expect(direct.GetSClass(f.intTy.ToString()).isSome())
         }
     }
 
@@ -618,9 +607,9 @@ class ChirArenaWireBchirTest {
         let expr = f.b.CreateBinaryExpression(ExprKind.MUL, f.intTy, a, b, f.entry, overflowStrategy: OverflowStrategy.WRAPPING)
         f.entry.AppendExpression(expr)
         f.Return(f.entry, expr.GetResult().getOrThrow(), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 84)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 84)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -634,9 +623,9 @@ class ChirArenaWireBchirTest {
         f.entry.AppendExpression(f.b.CreateBranch(predicate.GetResult().getOrThrow(), yes, no, f.entry))
         f.Return(yes, f.Number(yes, 9), ret)
         f.Return(no, f.Number(no, 37), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 37)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 37)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -650,9 +639,9 @@ class ChirArenaWireBchirTest {
             ArrayList<Block>([miss, hit, hit]), f.entry))
         f.Return(miss, f.Number(miss, 7), ret)
         f.Return(hit, f.Number(hit, 31), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 31)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 31)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -666,9 +655,9 @@ class ChirArenaWireBchirTest {
         let field = f.b.CreateField(f.intTy, pair.GetResult().getOrThrow(), ArrayList<UInt64>([1]), f.entry)
         f.entry.AppendExpressions(ArrayList<Expression>([pair, field]))
         f.Return(f.entry, field.GetResult().getOrThrow(), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 19)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 19)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -689,9 +678,9 @@ class ChirArenaWireBchirTest {
         let call = f.b.CreateApply(f.intTy, callee, FuncCallContext(args: ArrayList<Value>([arg])), f.entry)
         f.entry.AppendExpression(call)
         f.Return(f.entry, call.GetResult().getOrThrow(), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 53)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 53)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -705,9 +694,9 @@ class ChirArenaWireBchirTest {
         let caught = f.b.CreateGetException(f.intTy, handler)
         handler.AppendExpression(caught)
         f.Return(handler, caught.GetResult().getOrThrow(), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 29)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 29)
+        @Expect(direct, decoded)
     }
 
     @TestCase
@@ -729,9 +718,9 @@ class ChirArenaWireBchirTest {
         let load = f.b.CreateLoad(f.intTy, slot, f.entry)
         f.entry.AppendExpression(load)
         f.Return(f.entry, load.GetResult().getOrThrow(), ret)
-        let (legacy, direct) = f.Execution()
-        @Expect(legacy, 58)
-        @Expect(direct, legacy)
+        let (decoded, direct) = f.Execution()
+        @Expect(decoded, 58)
+        @Expect(direct, decoded)
     }
 
 
@@ -747,12 +736,9 @@ class ChirArenaWireBchirTest {
         f.entry.AppendExpression(f.b.CreateStore(c, global, f.entry))
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
         let sm = BasicSourceManager()
-        let legacy = BCHIR()
-        CHIR2BCHIR.CompilePackage(f.pkg, legacy, sm, initFuncsForConstVar: ArrayList<Function>([f.fn]), forConstEval: true)
-        let native = f.Decode()
-        let direct = BCHIR()
-        CHIR2BCHIR.CompilePackage(native, direct, sm, initFuncsForConstVar: [native.initFunc], forConstEval: true)
-        for (pkg in [legacy, direct]) {
+        for (wire in [f.Native(), f.Decode()]) {
+            let pkg = BCHIR()
+            CHIR2BCHIR.CompilePackage(wire, pkg, sm, initFuncsForConstVar: [wire.initFunc], forConstEval: true)
             let linker = BCHIRLinker()
             let globals = linker.RunForConstEval(ArrayList<BCHIR>([pkg]))
             let interpreter = BCHIRInterpreter(linker.GetLinkedBCHIR(), BasicDiagnosticEngine())

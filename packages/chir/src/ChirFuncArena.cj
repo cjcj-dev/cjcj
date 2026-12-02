@@ -195,7 +195,6 @@ class ArenaLocationTable {
 }
 
 public class ChirFuncArena <: ChirArenaEditor {
-    var localEditJournal: Option<ArrayList<ArenaLocalEdit>> = None
     private let typeArena: ChirTypeArena
     private let functionId: FuncId
     private var root: GroupId = ARENA_INVALID_ID

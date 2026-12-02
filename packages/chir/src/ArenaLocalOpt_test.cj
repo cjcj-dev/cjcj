@@ -58,40 +58,54 @@ private class ArenaOptFixture {
             packageName: packageName)
     }
 
-    func CheckIR(): Unit { CheckMechanismIR(fn, builder) }
+    var arena: Option<ChirFuncArena> = None
+    var inputs: Array<Value> = []
+    var expressions: Array<Expression> = []
 
-    func Run(passName: String, useArena: Bool): Int64 {
-        CheckIR()
-        let changed = if (useArena) {
-            let boundary = ChirArenaMaterializer(fn, ChirTypeArena())
-            let count = match (passName) {
-                case "rle" => boundary.RunRedundantLoadElimination()
-                case "getOrThrow" => boundary.RunRedundantGetOrThrowElimination()
-                case _ => boundary.RunUselessAllocateElimination()
-            }
-            boundary.Materialize(builder)
-            count
+    func Body(): ChirFuncArena { arena.getOrThrow() }
+
+    func Expr(expr: Expression): ExprId {
+        for (i in 0..expressions.size) {
+            if (refEq(expressions[i], expr)) { return UInt32(i) }
+        }
+        throw IllegalArgumentException("missing input expression")
+    }
+
+    func ValueId(value: Value): ValId {
+        for (i in 0..inputs.size) {
+            if (refEq(inputs[i], value)) { return Body().ValueIdAt(UInt32(i)) }
+        }
+        throw IllegalArgumentException("missing input value")
+    }
+
+    func BlockIdFor(block: Block): BlockId { Body().ReadValue(ValueId(block)).meta }
+
+    func Kept(expr: Expression): Bool { !Body().IsDeleted(Expr(expr)) }
+
+    func Run(passName: String, wholePackage!: Bool = false): Int64 {
+        let pkg: Option<ChirArenaPackage> = if (wholePackage) { Some(ChirArenaPackage.BuildFromLegacyPackageParallel(this.pkg, 1)) } else { None }
+        let (body, vals, exprs) = ChirArenaImporter.ImportForMaterialization(fn, pkg?.typeArena ?? ChirTypeArena(), pkg: pkg)
+        arena = Some(body)
+        inputs = vals
+        expressions = exprs
+        let changes = if (let Some(directory) <- pkg) {
+            directory.SetBody(body.FunctionId(), body)
+            ArenaLocalOptRunner.RunOnPackage(directory, 2, loads: passName == "rle",
+                getOrThrow: passName == "getOrThrow", allocates: passName == "allocate")
         } else {
             match (passName) {
-                case "rle" => RedundantLoadElimination().RunOnFunction(fn)
-                case "getOrThrow" => RedundantGetOrThrowElimination(builder).RunOnFunc(fn)
-                case _ =>
-                    UselessAllocateElimination.RunOnPackage(pkg, builder: Some(builder))
-                    0
+                case "rle" => ArenaRedundantLoadElimination.Run(body)
+                case "getOrThrow" => ArenaRedundantGetOrThrowElimination.Run(body)
+                case _ => ArenaUselessAllocateElimination.Run(body)
             }
         }
-        CheckIR()
-        return changed
+        ChirArenaVerifier.Verify(body)
+        return changes
     }
 }
 
 @Test
 public class ArenaLocalOptTest {
-    private func Compare(run: (Bool) -> String): Unit {
-        let legacy = run(false)
-        @Expect(run(true), legacy)
-    }
-
     private func DefineUnitFunction(builder: CHIRBuilder, context: CHIRContext, fn: Function): Block {
         let group = builder.CreateBlockGroup(fn)
         fn.InitBody(group)
@@ -113,16 +127,7 @@ public class ArenaLocalOptTest {
         f.entry.AppendExpression(b.CreateApply(c.GetUnitTy(), initializer, FuncCallContext(), f.entry))
     }
 
-    private func RunPackageFallback(f: ArenaOptFixture, loads!: Bool = false, getOrThrow!: Bool = false): Unit {
-        f.CheckIR()
-        let funcs = f.pkg.GetGlobalFuncsWithBody()
-        @Expect(funcs.contains(f.fn), true)
-        @Expect(RedundantLoadElimination().GetParallelFunctions(funcs).contains(f.fn), false)
-        ChirArenaMaterializer.RunOnPackage(f.pkg, f.builder, 1, loads: loads, getOrThrow: getOrThrow)
-        f.CheckIR()
-    }
-
-    private func LoadCase(mode: String, arena: Bool): String {
+    private func LoadCase(mode: String): Unit {
         let f = ArenaOptFixture()
         let b = f.builder
         let block = f.entry
@@ -164,27 +169,26 @@ public class ArenaLocalOptTest {
         let right = f.AppendLoad(exceptional, address)
         f.Exit(normal)
         f.Exit(exceptional)
-        let count = f.Run("rle", arena)
+        let count = f.Run("rle")
         let clobbered = mode == "call" || mode == "tryCall" || mode == "store"
-        @Expect(left.GetParentBlock().isSome(), clobbered)
-        @Expect(right.GetParentBlock().isSome(), clobbered)
-        @Expect(first.GetParentBlock().isSome(), !escape)
+        @Expect(f.Kept(left), clobbered)
+        @Expect(f.Kept(right), clobbered)
+        @Expect(f.Kept(first), !escape)
         @Expect(count, if (clobbered) { 1 } else if (escape) { 3 } else { 2 })
-        return f.fn.ToString(0)
     }
 
-    @TestCase public func redundantLoadControl(): Unit { Compare({ arena => LoadCase("read", arena) }) }
+    @TestCase public func redundantLoadControl(): Unit { LoadCase("read") }
 
     @TestCase public func callInvalidation(): Unit {
-        Compare({ arena => LoadCase("call", arena) })
-        Compare({ arena => LoadCase("tryCall", arena) })
+        LoadCase("call")
+        LoadCase("tryCall")
     }
 
-    @TestCase public func storeInvalidation(): Unit { Compare({ arena => LoadCase("store", arena) }) }
+    @TestCase public func storeInvalidation(): Unit { LoadCase("store") }
 
-    @TestCase public func escapedNoCallControl(): Unit { Compare({ arena => LoadCase("control", arena) }) }
+    @TestCase public func escapedNoCallControl(): Unit { LoadCase("control") }
 
-    private func Diamond(conflict: Bool, arena: Bool): String {
+    private func Diamond(conflict: Bool): Unit {
         let f = ArenaOptFixture()
         let b = f.builder
         let address = f.Allocate(f.entry)
@@ -201,15 +205,14 @@ public class ArenaLocalOptTest {
         right.AppendExpression(b.CreateGoTo(join, right))
         let load = f.AppendLoad(join, address)
         f.Exit(join)
-        @Expect(f.Run("rle", arena), if (conflict) { 0 } else { 1 })
-        @Expect(load.GetParentBlock().isSome(), conflict)
-        return f.fn.ToString(0)
+        @Expect(f.Run("rle"), if (conflict) { 0 } else { 1 })
+        @Expect(f.Kept(load), conflict)
     }
 
-    @TestCase public func diamondSameDefinition(): Unit { Compare({ arena => Diamond(false, arena) }) }
-    @TestCase public func diamondConflictingDefinition(): Unit { Compare({ arena => Diamond(true, arena) }) }
+    @TestCase public func diamondSameDefinition(): Unit { Diamond(false) }
+    @TestCase public func diamondConflictingDefinition(): Unit { Diamond(true) }
 
-    private func FieldAliasing(readOnly: Bool, write: Bool, arena: Bool): String {
+    private func FieldAliasing(readOnly: Bool, write: Bool): Unit {
         let f = ArenaOptFixture()
         let b = f.builder
         let c = f.context
@@ -234,21 +237,20 @@ public class ArenaLocalOptTest {
         let after = b.CreateLoad(ty, address, f.entry)
         f.entry.AppendExpression(after)
         f.Exit(f.entry)
-        @Expect(f.Run("rle", arena), if (readOnly) { 1 } else { 0 })
-        @Expect(after.GetParentBlock().isNone(), readOnly)
-        return f.fn.ToString(0)
+        @Expect(f.Run("rle"), if (readOnly) { 1 } else { 0 })
+        @Expect(!f.Kept(after), readOnly)
     }
 
     @TestCase public func mutableFieldAddressInvalidatesRoot(): Unit {
-        Compare({ arena => FieldAliasing(false, false, arena) })
+        FieldAliasing(false, false)
     }
 
     @TestCase public func immutableFieldAddressKeepsRoot(): Unit {
-        Compare({ arena => FieldAliasing(true, false, arena) })
+        FieldAliasing(true, false)
     }
 
     @TestCase public func storeElementInvalidatesRoot(): Unit {
-        Compare({ arena => FieldAliasing(false, true, arena) })
+        FieldAliasing(false, true)
     }
 
     @TestCase public func tupleElementStoreInvalidatesRoot(): Unit {
@@ -280,39 +282,32 @@ public class ArenaLocalOptTest {
         block.AppendExpression(field)
         f.Exit(block)
 
-        if (fallback) {
-            RunPackageFallback(f, loads: true)
-        } else {
-            @Expect(f.Run("rle", true), 0)
-        }
-        @Expect(load.GetParentBlock().isSome(), true)
-        @Expect(refEq(field.GetOperand(0), value), true)
+        @Expect(f.Run("rle", wholePackage: fallback), 0)
+        @Expect(f.Kept(load), true)
+        @Expect(f.Body().Operand(f.Expr(field), 0) == f.ValueId(value), true)
     }
 
     @TestCase public func nestedLambda(): Unit {
-        Compare({ arena =>
-            let f = ArenaOptFixture()
-            let b = f.builder
-            let ty = f.context.GetFuncTy(ArrayList<Type>(), f.context.GetUnitTy())
-            let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "inner")
-            f.entry.AppendExpression(lambda)
-            let body = b.CreateBlockGroup(f.fn)
-            lambda.InitBody(body)
-            let block = b.CreateBlock(body)
-            body.SetEntryBlock(block)
-            let ret = b.CreateAllocate(f.context.GetRefTy(f.context.GetUnitTy()), f.context.GetUnitTy(), block)
-            block.AppendExpression(ret)
-            lambda.SetReturnValue(ret.GetResult().getOrThrow())
-            let addr = f.Allocate(block)
-            let value = f.Constant(block, 32)
-            block.AppendExpression(b.CreateStore(value, addr, block))
-            let load = f.AppendLoad(block, addr)
-            f.Exit(block)
-            f.Exit(f.entry)
-            @Expect(f.Run("rle", arena), 1)
-            @Expect(load.GetParentBlock().isNone(), true)
-            f.fn.ToString(0)
-        })
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let ty = f.context.GetFuncTy(ArrayList<Type>(), f.context.GetUnitTy())
+        let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "inner")
+        f.entry.AppendExpression(lambda)
+        let body = b.CreateBlockGroup(f.fn)
+        lambda.InitBody(body)
+        let block = b.CreateBlock(body)
+        body.SetEntryBlock(block)
+        let ret = b.CreateAllocate(f.context.GetRefTy(f.context.GetUnitTy()), f.context.GetUnitTy(), block)
+        block.AppendExpression(ret)
+        lambda.SetReturnValue(ret.GetResult().getOrThrow())
+        let addr = f.Allocate(block)
+        let value = f.Constant(block, 32)
+        block.AppendExpression(b.CreateStore(value, addr, block))
+        let load = f.AppendLoad(block, addr)
+        f.Exit(block)
+        f.Exit(f.entry)
+        @Expect(f.Run("rle"), 1)
+        @Expect(!f.Kept(load), true)
     }
 
     @TestCase public func callbackArgumentInvalidatesCapturedSlot(): Unit {
@@ -369,13 +364,9 @@ public class ArenaLocalOptTest {
         f.entry.AppendExpression(use)
         f.Exit(f.entry)
 
-        if (fallback) {
-            RunPackageFallback(f, loads: true)
-        } else {
-            @Expect(f.Run("rle", true), 0)
-        }
-        @Expect(load.GetParentBlock().isSome(), true)
-        @Expect(refEq(use.GetOperand(1), loaded), true)
+        @Expect(f.Run("rle", wholePackage: fallback), 0)
+        @Expect(f.Kept(load), true)
+        @Expect(f.Body().Operand(f.Expr(use), 1) == f.ValueId(loaded), true)
     }
 
     private func CheckCallbackCapture(writes: Bool, fallback: Bool): Unit {
@@ -417,176 +408,74 @@ public class ArenaLocalOptTest {
         f.entry.AppendExpression(use)
         f.Exit(f.entry)
 
-        if (fallback) {
-            RunPackageFallback(f, loads: true)
-        } else {
-            @Expect(f.Run("rle", true), 0)
-        }
-        @Expect(load.GetParentBlock().isSome(), true)
-        @Expect(refEq(use.GetOperand(0), loaded), true)
+        @Expect(f.Run("rle", wholePackage: fallback), 0)
+        @Expect(f.Kept(load), true)
+        @Expect(f.Body().Operand(f.Expr(use), 0) == f.ValueId(loaded), true)
     }
 
-    @TestCase public func materializerPreservesSwitchAndMetadata(): Unit {
-        Compare({ arena =>
-            let f = ArenaOptFixture()
-            let b = f.builder
-            let address = f.Allocate(f.entry)
-            let value = f.Constant(f.entry, 2)
-            f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
-            let selector = f.AppendLoad(f.entry, address)
-            let same = b.CreateBlock(f.body)
-            let other = b.CreateBlock(f.body)
-            let jump = b.CreateMultiBranch(selector.GetResult().getOrThrow(), same, ArrayList<UInt64>([2u64, 3u64]),
-                ArrayList<Block>([other, same]), f.entry)
-            let loc = DebugLocation("/arena/switch.cj", 7u32, Position(3, 5), Position(3, 11),
-                scopeInfo: ArrayList<Int64>([4, 6]))
-            jump.SetDebugLocation(loc)
-            jump.Set<GeneratedFromForIn, Bool>(true)
-            f.entry.AppendExpression(jump)
-            f.Exit(same)
-            f.Exit(other)
-            @Expect(f.Run("rle", arena), 1)
-            @Expect(refEq(f.entry.GetTerminator().getOrThrow(), jump), true)
-            @Expect(refEq(jump.GetOperand(0), value), true)
-            @Expect(refEq(jump.GetSuccessor(0), same), true)
-            @Expect(refEq(jump.GetSuccessor(1), other), true)
-            @Expect(refEq(jump.GetSuccessor(2), same), true)
-            @Expect(same.GetPredecessors().size, 1)
-            @Expect(jump.Get<GeneratedFromForIn, Bool>(), true)
-            @Expect(jump.GetDebugLocation() == loc, true)
-            f.fn.ToString(0)
-        })
-    }
-
-    @TestCase public func materializerReplaysOnlyJournaledEdits(): Unit {
+    @TestCase public func loadRewritePreservesSwitchAndMetadata(): Unit {
         let f = ArenaOptFixture()
         let b = f.builder
-        let slot = f.Allocate(f.entry)
-        let selector = f.Constant(f.entry, 1)
-        f.entry.AppendExpression(b.CreateStore(selector, slot, f.entry))
-        let load = f.AppendLoad(f.entry, slot)
-        let defaultTarget = b.CreateBlock(f.body)
-        let caseTarget = b.CreateBlock(f.body)
-        let jump = b.CreateMultiBranch(load.GetResult().getOrThrow(), defaultTarget, ArrayList<UInt64>([1u64]),
-            ArrayList<Block>([caseTarget]), f.entry)
+        let address = f.Allocate(f.entry)
+        let value = f.Constant(f.entry, 2)
+        f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
+        let selector = f.AppendLoad(f.entry, address)
+        let same = b.CreateBlock(f.body)
+        let other = b.CreateBlock(f.body)
+        let jump = b.CreateMultiBranch(selector.GetResult().getOrThrow(), same, ArrayList<UInt64>([2u64, 3u64]),
+            ArrayList<Block>([other, same]), f.entry)
+        let loc = DebugLocation("/arena/switch.cj", 7u32, Position(3, 5), Position(3, 11),
+            scopeInfo: ArrayList<Int64>([4, 6]))
+        jump.SetDebugLocation(loc)
+        jump.Set<GeneratedFromForIn, Bool>(true)
         f.entry.AppendExpression(jump)
-        f.Exit(defaultTarget)
-        f.Exit(caseTarget)
-        f.CheckIR()
-
-        let boundary = ChirArenaMaterializer(f.fn, ChirTypeArena())
-        @Expect(boundary.RunRedundantLoadElimination(), 1)
-        @Expect(refEq(jump.GetOperand(0), load.GetResult().getOrThrow()), true)
-        boundary.Materialize(b)
-        boundary.Materialize(b)
-
-        @Expect(refEq(jump.GetOperand(0), selector), true)
-        @Expect(refEq(jump.GetSuccessor(0), defaultTarget), true)
-        @Expect(refEq(jump.GetSuccessor(1), caseTarget), true)
-        @Expect(caseTarget.GetPredecessors().size, 1)
-        f.CheckIR()
+        f.Exit(same)
+        f.Exit(other)
+        @Expect(f.Run("rle"), 1)
+        @Expect(f.Body().ReadBlock(f.BlockIdFor(f.entry)).lastExpr == f.Expr(jump), true)
+        @Expect(f.Body().Operand(f.Expr(jump), 0) == f.ValueId(value), true)
+        let expr = f.Expr(jump)
+        let first = f.Body().FirstSuccessor(expr)
+        @Expect(ArenaTarget(f.Body(), expr, first), f.BlockIdFor(same))
+        @Expect(ArenaTarget(f.Body(), expr, first + 1), f.BlockIdFor(other))
+        @Expect(ArenaTarget(f.Body(), expr, first + 2), f.BlockIdFor(same))
+        @Expect(f.Body().ReadBlock(f.BlockIdFor(same)).predLen, 1u32)
+        @Expect(ArenaAnnotationBits(f.Body(), f.Body().ExprAnnotations(f.Expr(jump)), CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 0), 1u64)
+        @Expect(f.Body().DecodeLocation(f.Body().ReadExpr(f.Expr(jump)).packedLoc) == loc, true)
     }
 
-    @TestCase public func materializerKeepsFallbackUsersInPackageOrder(): Unit {
-        let c = CHIRContext()
-        let b = CHIRBuilder(c)
-        let pkg = b.CreatePackage("mixed")
-        let refTy = c.GetRefTy(c.GetInt64Ty())
-        let shared = b.CreateGlobalVar(refTy, "shared")
-        let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
-        let oldUsers = ArrayList<Expression>()
-        let newUsers = ArrayList<Expression>()
-        // Cross a one-worker batch boundary with both replay paths.
-        for (i in 0..6) {
-            let fn = b.CreateFunction(ty, "mixed${i}")
-            if (i % 2 == 0) { fn.SetFuncKind(FuncKind.INSTANCEVAR_INIT) }
-            let group = b.CreateBlockGroup(fn)
-            fn.InitBody(group)
-            let block = b.CreateBlock(group)
-            group.SetEntryBlock(block)
-            let ret = b.CreateAllocate(c.GetRefTy(c.GetUnitTy()), c.GetUnitTy(), block)
-            let alloc = b.CreateAllocate(c.GetRefTy(refTy), refTy, block)
-            let slot = alloc.GetResult().getOrThrow()
-            let store = b.CreateStore(shared, slot, block)
-            let load = b.CreateLoad(refTy, slot, block)
-            let use = b.CreateStore(load.GetResult().getOrThrow(), slot, block)
-            block.AppendExpressions(ArrayList<Expression>([ret, alloc, store, load, use, b.CreateExit(None, block)]))
-            fn.SetReturnValue(ret.GetResult().getOrThrow())
-            oldUsers.add(store)
-            newUsers.add(use)
-        }
-        let functions = pkg.GetGlobalFuncsWithBody()
-        @Expect(functions.size, 6)
-        @Expect(RedundantLoadElimination().GetParallelFunctions(functions).size, 3)
-        ChirArenaMaterializer.RunOnPackage(pkg, b, 1, loads: true, getOrThrow: true)
-
-        let users = shared.GetUsers()
-        @Expect(users.size, oldUsers.size + newUsers.size)
-        for (i in 0..newUsers.size) {
-            @Expect(refEq(users[i], oldUsers[i]), true)
-            @Expect(refEq(users[oldUsers.size + i], newUsers[i]), true)
-        }
-    }
-
-    @TestCase public func packageEntryMixedReplayMatchesLegacyParallelDuplicateOperandUsers(): Unit {
-        let expected = MixedDuplicateOperandUsers(false)
-        let actual = MixedDuplicateOperandUsers(true)
-        @Assert(actual.size, expected.size)
-        for (i in 0..expected.size) {
-            @Expect(actual[i], expected[i])
-        }
-    }
-
-    private func MixedDuplicateOperandUsers(arena: Bool): ArrayList<Int64> {
+    @TestCase public func parallelLoadRewriteIndexesDuplicateGlobalOperands(): Unit {
         let c = CHIRContext()
         let b = CHIRBuilder(c)
         let pkg = b.CreatePackage("mixedDuplicateUsers")
-        let refTy = c.GetRefTy(c.GetInt64Ty())
-        let shared = b.CreateGlobalVar(refTy, "shared")
+        let ty = c.GetRefTy(c.GetInt64Ty())
+        let shared = b.CreateGlobalVar(ty, "shared")
         let unit = c.GetUnitTy()
-        let ty = c.GetFuncTy(ArrayList<Type>(), unit)
-        let consume = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([refTy, refTy]), unit), "consume")
-        let originalUsers = ArrayList<Expression>()
+        let sig = c.GetFuncTy(ArrayList<Type>(), unit)
+        let consume = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ty, ty]), unit), "consume")
         for (name in ["A", "B"]) {
-            let fn = b.CreateFunction(ty, name)
-            if (name == "A") { fn.SetFuncKind(FuncKind.INSTANCEVAR_INIT) }
+            let fn = b.CreateFunction(sig, name)
             let block = DefineUnitFunction(b, c, fn)
-            let alloc = b.CreateAllocate(c.GetRefTy(refTy), refTy, block)
+            let alloc = b.CreateAllocate(c.GetRefTy(ty), ty, block)
             let slot = alloc.GetResult().getOrThrow()
-            let store = b.CreateStore(shared, slot, block)
-            let load = b.CreateLoad(refTy, slot, block)
+            let load = b.CreateLoad(ty, slot, block)
             let args = FuncCallContext(args: ArrayList<Value>([shared, load.GetResult().getOrThrow()]))
-            let use = b.CreateApply(unit, consume, args, block)
-            block.AppendExpressions(ArrayList<Expression>([alloc, store, load, use, b.CreateExit(None, block)]))
-            originalUsers.add(store)
-            originalUsers.add(use)
+            block.AppendExpressions(ArrayList<Expression>([alloc, b.CreateStore(shared, slot, block), load,
+                b.CreateApply(unit, consume, args, block), b.CreateExit(None, block)]))
         }
-        let funcs = pkg.GetGlobalFuncsWithBody()
-        let legacy = RedundantLoadElimination()
-        let independent = legacy.GetParallelFunctions(funcs)
-        @Assert(funcs.size, 2)
-        @Assert(independent.size, 1)
-        @Expect(refEq(independent[0], funcs[1]), true)
-        if (arena) {
-            ChirArenaMaterializer.RunOnPackage(pkg, b, 2, loads: true)
-        } else {
-            @Expect(legacy.RunOnPackage(pkg, threadNum: 2), 2)
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2)
+        @Expect(ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: true, getOrThrow: false, allocates: false), 2)
+        let users = arena.globalUses[arena.typeArena.PreparedGlobal(shared)]
+        @Assert(users.size, 6)
+        for (i in [0, 3]) {
+            @Expect(users[i][0], users[i + 1][0])
+            @Expect(users[i + 1][0], users[i + 2][0])
+            @Expect(users[i + 1][1], users[i + 2][1])
         }
-
-        @Assert(shared.GetUsersCount(), 6)
-        let order = ArrayList<Int64>()
-        for (user in shared.GetUsers()) {
-            var index = 0
-            while (index < originalUsers.size && !refEq(originalUsers[index], user)) {
-                index++
-            }
-            @Assert(index < originalUsers.size, true)
-            order.add(index)
-        }
-        return order
+        @Expect(users[0][0] != users[3][0])
     }
 
-    private func GetOrThrow(mode: String, arena: Bool): String {
+    private func GetOrThrow(mode: String): Unit {
         let f = ArenaOptFixture()
         let b = f.builder
         let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
@@ -638,23 +527,22 @@ public class ArenaLocalOptTest {
             }
             f.Exit(error)
         }
-        @Expect(f.Run("getOrThrow", arena), if (mode == "merge") { 0 } else { 1 })
-        @Expect(test.GetParentBlock().isSome(), mode == "merge")
+        @Expect(f.Run("getOrThrow"), if (mode == "merge") { 0 } else { 1 })
+        @Expect(f.Kept(test), mode == "merge")
         if (mode == "tryRedundant") {
-            @Expect(normal.GetTerminator().getOrThrow().GetExprKindName(), "GoTo")
-            @Expect(error.GetPredecessors().size, 0)
+            @Expect(ArenaKind(f.Body(), f.Body().ReadBlock(f.BlockIdFor(normal)).lastExpr), ExprKind.GOTO)
+            @Expect(f.Body().ReadBlock(f.BlockIdFor(error)).predLen, 0u32)
         }
-        if (mode == "successEdge") { @Expect(error.GetExpressionsRef().size, 2) }
-        return f.fn.ToString(0)
+        if (mode == "successEdge") { @Expect(f.Body().ReadBlock(f.BlockIdFor(error)).exprCount, 2u32) }
     }
 
-    @TestCase public func getOrThrowRedundant(): Unit { Compare({ arena => GetOrThrow("ordinary", arena) }) }
-    @TestCase public func getOrThrowMerge(): Unit { Compare({ arena => GetOrThrow("merge", arena) }) }
+    @TestCase public func getOrThrowRedundant(): Unit { GetOrThrow("ordinary") }
+    @TestCase public func getOrThrowMerge(): Unit { GetOrThrow("merge") }
     @TestCase public func getOrThrowAfterUnrelatedStoreAndCall(): Unit {
-        Compare({ arena => GetOrThrow("storeCall", arena) })
+        GetOrThrow("storeCall")
     }
-    @TestCase public func getOrThrowTrySuccessOnly(): Unit { Compare({ arena => GetOrThrow("successEdge", arena) }) }
-    @TestCase public func getOrThrowTryBecomesGoTo(): Unit { Compare({ arena => GetOrThrow("tryRedundant", arena) }) }
+    @TestCase public func getOrThrowTrySuccessOnly(): Unit { GetOrThrow("successEdge") }
+    @TestCase public func getOrThrowTryBecomesGoTo(): Unit { GetOrThrow("tryRedundant") }
 
     @TestCase public func getOrThrowTrySharedSuccessorKeepsUnwrap(): Unit {
         CheckSharedSuccessorUnwrap(false)
@@ -680,28 +568,21 @@ public class ArenaLocalOptTest {
         join.AppendExpression(use)
         f.Exit(join)
 
-        if (fallback) {
-            RunPackageFallback(f, getOrThrow: true)
-        } else {
-            @Expect(f.Run("getOrThrow", true), 0)
-        }
-        @Expect(unwrap.GetParentBlock().isSome(), true)
-        @Expect(refEq(use.GetOperand(0), value), true)
+        @Expect(f.Run("getOrThrow", wholePackage: fallback), 0)
+        @Expect(f.Kept(unwrap), true)
+        @Expect(f.Body().Operand(f.Expr(use), 0) == f.ValueId(value), true)
     }
 
     @TestCase public func deadAllocateRemoval(): Unit {
-        Compare({ arena =>
-            let f = ArenaOptFixture()
-            let addr = f.Allocate(f.entry)
-            let value = f.Constant(f.entry, 13)
-            let store = f.builder.CreateStore(value, addr, f.entry)
-            f.entry.AppendExpression(store)
-            f.Exit(f.entry)
-            f.Run("allocate", arena)
-            @Expect(store.GetParentBlock().isNone(), true)
-            @Expect(f.entry.GetExpressionsRef().size, 3)
-            f.fn.ToString(0)
-        })
+        let f = ArenaOptFixture()
+        let addr = f.Allocate(f.entry)
+        let value = f.Constant(f.entry, 13)
+        let store = f.builder.CreateStore(value, addr, f.entry)
+        f.entry.AppendExpression(store)
+        f.Exit(f.entry)
+        f.Run("allocate")
+        @Expect(!f.Kept(store), true)
+        @Expect(f.Body().ReadBlock(f.BlockIdFor(f.entry)).exprCount, 3u32)
     }
 
     @TestCase public func usedStoreResultKeepsAllocation(): Unit {
@@ -716,49 +597,43 @@ public class ArenaLocalOptTest {
         f.entry.AppendExpression(call)
         f.Exit(f.entry)
 
-        @Expect(f.Run("allocate", true), 0)
-        @Expect(store.GetParentBlock().isSome(), true)
-        @Expect(addr.AsLocalVar().getOrThrow().GetExpr().getOrThrow().GetParentBlock().isSome(), true)
-        @Expect(refEq(call.GetOperand(1), value), true)
+        @Expect(f.Run("allocate"), 0)
+        @Expect(f.Kept(store), true)
+        @Expect(!f.Body().IsDeleted(f.Body().ReadValue(f.ValueId(addr)).defExpr), true)
+        @Expect(f.Body().Operand(f.Expr(call), 1) == f.ValueId(value), true)
     }
 
     @TestCase public func liveAllocatePreservation(): Unit {
-        Compare({ arena =>
-            let f = ArenaOptFixture()
-            let addr = f.Allocate(f.entry)
-            let escaped = f.Allocate(f.entry)
-            let value = f.Constant(f.entry, 13)
-            f.entry.AppendExpression(f.builder.CreateStore(value, addr, f.entry))
-            let read = f.AppendLoad(f.entry, addr)
-            let escape = f.builder.CreateIntrinsic(f.context.GetCPointerTy(f.intTy),
-                IntrisicCallContext(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<Value>([escaped])), f.entry)
-            f.entry.AppendExpression(escape)
-            f.Exit(f.entry)
-            f.Run("allocate", arena)
-            @Expect(read.GetParentBlock().isSome(), true)
-            @Expect(escaped.AsLocalVar().getOrThrow().GetExpr().getOrThrow().GetParentBlock().isSome(), true)
-            @Expect(escape.GetParentBlock().isSome(), true)
-            f.fn.ToString(0)
-        })
+        let f = ArenaOptFixture()
+        let addr = f.Allocate(f.entry)
+        let escaped = f.Allocate(f.entry)
+        let value = f.Constant(f.entry, 13)
+        f.entry.AppendExpression(f.builder.CreateStore(value, addr, f.entry))
+        let read = f.AppendLoad(f.entry, addr)
+        let escape = f.builder.CreateIntrinsic(f.context.GetCPointerTy(f.intTy),
+            IntrisicCallContext(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<Value>([escaped])), f.entry)
+        f.entry.AppendExpression(escape)
+        f.Exit(f.entry)
+        f.Run("allocate")
+        @Expect(f.Kept(read), true)
+        @Expect(!f.Body().IsDeleted(f.Body().ReadValue(f.ValueId(escaped)).defExpr), true)
+        @Expect(f.Kept(escape), true)
     }
 
     @TestCase public func tryAllocatePreservesLocationOnGoTo(): Unit {
-        Compare({ arena =>
-            let f = ArenaOptFixture()
-            let b = f.builder
-            let normal = b.CreateBlock(f.body)
-            let error = b.CreateBlock(f.body)
-            let alloc = b.CreateTryAllocate(f.context.GetRefTy(f.intTy), f.intTy, normal, error, f.entry)
-            let loc = DebugLocation("/arena/fixture.cj", 31u32, Position(9, 13), Position(9, 22),
-                scopeInfo: ArrayList<Int64>([11, 12]))
-            alloc.SetDebugLocation(loc)
-            f.entry.AppendExpression(alloc)
-            f.Exit(normal)
-            f.Exit(error)
-            f.Run("allocate", arena)
-            @Expect(f.entry.GetTerminator().getOrThrow().GetDebugLocation().ToString(), loc.ToString())
-            @Expect(error.GetPredecessors().size, 0)
-            f.fn.ToString(0)
-        })
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let normal = b.CreateBlock(f.body)
+        let error = b.CreateBlock(f.body)
+        let alloc = b.CreateTryAllocate(f.context.GetRefTy(f.intTy), f.intTy, normal, error, f.entry)
+        let loc = DebugLocation("/arena/fixture.cj", 31u32, Position(9, 13), Position(9, 22),
+            scopeInfo: ArrayList<Int64>([11, 12]))
+        alloc.SetDebugLocation(loc)
+        f.entry.AppendExpression(alloc)
+        f.Exit(normal)
+        f.Exit(error)
+        f.Run("allocate")
+        @Expect(f.Body().DecodeLocation(f.Body().ReadExpr(f.Body().ReadBlock(0).lastExpr).packedLoc).ToString(), loc.ToString())
+        @Expect(f.Body().ReadBlock(f.BlockIdFor(error)).predLen, 0u32)
     }
 }

@@ -1,6 +1,5 @@
 package cjcj::chir
 
-import cjcj::option.OptimizationLevel
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -82,23 +81,32 @@ class ConstructorReceiverTest {
         let call = builder.CreateApply(refTy, ctor, FuncCallContext(args: ArrayList<Value>([receiver])), block)
         let store = builder.CreateStore(call.GetResult().getOrThrow(), host.GetReturnValue().getOrThrow(), block)
         block.AppendExpressions(ArrayList<Expression>([slot, call, store, builder.CreateExit(None, block)]))
-        FunctionInline(builder, OptimizationLevel.O2, false).DoFunctionInline(call, "receiver-test")
-        let forwarded = (store.GetValue().AsLocalVar().getOrThrow().GetExpr().getOrThrow() as Load).getOrThrow()
-        let registrationStores = ArrayList<Store>()
-        Visitor.Visit(body, { expr: Expression =>
-            if (let Some(intrinsic) <- (expr as Intrinsic)) {
-                if (intrinsic.GetIntrinsicKind() == IntrinsicKind.REGISTER_FINALIZER) {
-                    @Expect(intrinsic.GetResult().getOrThrow().GetType().getOrThrow() == refTy, true)
-                    for (user in intrinsic.GetResult().getOrThrow().GetUsers()) {
-                        if (let Some(updated) <- (user as Store)) { registrationStores.add(updated) }
-                    }
-                }
+        let pkg = builder.context.GetCurPackage().getOrThrow()
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        @Expect(ArenaFunctionInline(arena).RunOnPackage(), 1)
+        let imported = arena.GetBody(arena.FindFunctionId(host).getOrThrow()).getOrThrow()
+        let root = imported.ReadGroup(imported.RootGroup())
+        var registration = ARENA_INVALID_ID
+        for (id in 0..imported.ExprCount()) {
+            if (!imported.IsDeleted(id) && ArenaKind(imported, id) == ExprKind.INTRINSIC &&
+                imported.WordAt(imported.Payload(id), 1) == UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.REGISTER_FINALIZER))) {
+                registration = imported.ReadExpr(id).result
             }
-            VisitResult.CONTINUE
-        })
-        @Assert(registrationStores.size == 1)
-        @Expect(registrationStores[0].GetLocation().nodeId, forwarded.GetLocation().nodeId)
-        @Expect(store.GetLocation().nodeId, host.GetReturnValue().getOrThrow().nodeId)
+        }
+        @Assert(registration != ARENA_INVALID_ID)
+        @Expect(imported.ReadValue(registration).typeId, arena.typeArena.ImportType(refTy))
+        @Assert(imported.ReadValue(registration).userLen, 1u32)
+        let write = imported.User(registration, 0)
+        @Assert(ArenaKind(imported, write), ExprKind.STORE)
+        let intermediate = imported.Operand(write, 1)
+        @Assert(imported.ReadValue(root.returnValue).userLen, 1u32)
+        let forward = imported.User(root.returnValue, 0)
+        @Assert(ArenaKind(imported, forward), ExprKind.STORE)
+        @Expect(imported.Operand(forward, 1), root.returnValue)
+        let load = imported.ReadValue(imported.Operand(forward, 0)).defExpr
+        @Assert(ArenaKind(imported, load), ExprKind.LOAD)
+        @Expect(imported.Operand(load, 0), intermediate)
+        ChirArenaVerifier.Verify(imported)
     }
     @TestCase
     func initializationIdentityDoesNotIncludeAnotherObject(): Unit {
