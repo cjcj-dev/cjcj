@@ -1,6 +1,6 @@
 package cjcj::chir
 
-import cjcj::option.{GlobalOptions, OptimizationFlag}
+import cjcj::option.{ArchType, GlobalOptions, OptimizationFlag}
 import std.collection.*
 
 private func ClearBlockAttr(body: ChirFuncArena, block: BlockId, attr: Attribute): Unit {
@@ -360,12 +360,26 @@ private func SweepForInUnreachable(body: ChirFuncArena): Unit {
     }
 }
 
+private func HasNativeIntegerValue(body: ChirFuncArena): Bool {
+    for (i in 0..body.ValueCount()) {
+        let value = body.ReadValue(body.ValueIdAt(i))
+        if (value.defExpr == ARENA_INVALID_ID && value.userLen == 0) { continue }
+        if (ArenaOptKind(body.Types(), value.typeId, TypeKind.TYPE_INT_NATIVE) ||
+            ArenaOptKind(body.Types(), value.typeId, TypeKind.TYPE_UINT_NATIVE)) { return true }
+    }
+    return false
+}
+
 public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, opts!: GlobalOptions): Unit {
     // SmallOpts traverses its package. Share only the modified bodies with its directory.
     let propagate = opts.IsOptimizationExisted(OptimizationFlag.CONST_PROPAGATION)
+    let arch = opts.target.GetArchType()
+    let native64 = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
     let modified = ChirArenaPackage(arena.typeArena)
     let count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
         if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
+        // The analysis uses 64-bit native integers for both value and successor facts.
+        if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
         body.Unfreeze()
         let facts = ArenaConstAnalysis(body)
         let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }

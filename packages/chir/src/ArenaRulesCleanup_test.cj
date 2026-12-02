@@ -4,7 +4,7 @@ import cjcj::ast.{Attribute as AstAttr, Block as AstBlock, CreateBlock, CreateFu
     CreateLitConstExpr, File as AstFile, FuncParam, FuncParamList, FuncTy, LitConstKind, Node, Package as AstPackage,
     Position as AstPosition, PrimitiveTy, TypeKind as AstTypeKind}
 import cjcj::basic.SourceManager
-import cjcj::option.{CreateOptionTable, GlobalOptions, OptimizationFlag, ParseAction}
+import cjcj::option.{ArchType, CreateOptionTable, GlobalOptions, OptimizationFlag, ParseAction}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -360,6 +360,7 @@ class ArenaRulesCleanupTest {
             body.ReadBlock(no).value], payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
         for (block in [failure, yes, no]) { body.AppendExpr(block, ExprKind.EXIT, []) }
         let opts = GlobalOptions()
+        opts.target.arch = ArchType.X86_64
         opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
         let flag = CreateOptionTable().ParseOptionArg("--fno-chir-constant-propagation").getOrThrow()
         @Assert(ParseAction(opts, flag).success)
@@ -380,6 +381,65 @@ class ArenaRulesCleanupTest {
         @Expect(body.Operand(branch, 0), cond)
         @Expect(ArenaTarget(body, branch, 1), yes)
         @Expect(ArenaTarget(body, branch, 2), no)
+    }
+
+    @TestCase
+    func nativeWidthCheckedShiftPreservesExceptionEdgeOn32BitTarget(): Unit {
+        for (arch in [ArchType.WASM32, ArchType.X86_64]) {
+            for (propagate in [false, true]) {
+                let f = CleanupFixture()
+                let body = f.Body()
+                let group = body.RootGroup()
+                let success = body.CreateBlock(group)
+                let failure = body.CreateBlock(group)
+                let native = CleanupType(f.types, TypeKind.TYPE_UINT_NATIVE)
+                let int64 = CleanupType(f.types, TypeKind.TYPE_INT64)
+                let one = ArenaOptLiteral(body, native, LiteralKind.INT, bits: 1)
+                let forty = ArenaOptLiteral(body, int64, LiteralKind.INT, bits: 40)
+                let result = body.CreateValue(ARENA_LOCAL, native)
+                let shift = body.AppendExpr(0, ExprKind.TRY_RSHIFT, [one, forty, body.ReadBlock(success).value,
+                    body.ReadBlock(failure).value], result: result, payload: [3u64])
+                body.SetExprAnnotations(shift, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)])
+                let widened = body.CreateValue(ARENA_LOCAL, int64)
+                let cast = body.AppendExpr(success, ExprKind.NUMERIC_CAST, [result], result: widened, payload: [0u64])
+                body.AppendExpr(success, ExprKind.EXIT, [])
+                let handler = body.AppendExpr(failure, ExprKind.EXIT, [])
+                let opts = GlobalOptions()
+                opts.target.arch = arch
+                opts.enableCompileDebug = true
+                opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+                if (!propagate) {
+                    let flag = CreateOptionTable().ParseOptionArg("--fno-chir-constant-propagation").getOrThrow()
+                    @Assert(ParseAction(opts, flag).success)
+                }
+                f.Verify()
+                ArenaRunConstantPropagation(f.pkg, 1, opts: opts)
+                f.Verify()
+                if (arch == ArchType.WASM32) {
+                    @Assert(body.ReadBlock(0).lastExpr, shift)
+                    @Expect(ArenaKind(body, shift) == ExprKind.TRY_RSHIFT)
+                    @Expect(body.ReadExpr(shift).result, result)
+                    @Expect(body.Operand(shift, 0), one)
+                    @Expect(body.Operand(shift, 1), forty)
+                    @Expect(ArenaTarget(body, shift, 2), success)
+                    @Expect(ArenaTarget(body, shift, 3), failure)
+                    @Expect(body.ReadBlock(failure).group, group)
+                    @Expect(body.ReadBlock(failure).predLen, 1u32)
+                    @Expect(body.ReadBlock(failure).lastExpr, handler)
+                    @Expect(body.ReadValue(widened).defExpr, cast)
+                } else {
+                    let folded = body.ReadValue(if (propagate) { widened } else { result }).defExpr
+                    @Assert(ArenaKind(body, folded) == ExprKind.CONSTANT)
+                    @Expect(f.types.ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 0u64)
+                    if (!propagate) {
+                        let jump = body.ReadBlock(0).lastExpr
+                        @Assert(ArenaKind(body, jump) == ExprKind.GOTO)
+                        @Expect(ArenaTarget(body, jump, 0), success)
+                        @Expect(body.ReadBlock(failure).group, ARENA_INVALID_ID)
+                    }
+                }
+            }
+        }
     }
 
     @TestCase
