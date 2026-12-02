@@ -173,7 +173,8 @@ public class ArenaTypeAnalysis {
                 return Fact(operand)
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE =>
                 let allocated = UInt32(body.WordAt(body.Payload(expr), 0))
-                if (ArenaOptKind(types, resultType, TypeKind.TYPE_CLASS) &&
+                if (ArenaOptKind(types, resultType, TypeKind.TYPE_REFTYPE) &&
+                    types.TypeArgument(resultType, 0) == allocated &&
                     ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { return allocated }
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 let callee = body.Operand(expr, 0)

@@ -25,11 +25,6 @@ private func OptIntrinsic(body: ChirBodyReader, expr: ExprId, kind: IntrinsicKin
         body.WordAt(body.Payload(expr), 1) == UInt64(ArenaIntrinsicOrdinal(kind))
 }
 
-private func OptFinish(body: ChirFuncArena): Unit {
-    body.Freeze(verify: true)
-    body.Unfreeze()
-}
-
 public class ArenaSmallOpts {
     private let pkg: ChirArenaPackage
     private let types: ChirTypeArena
@@ -41,6 +36,12 @@ public class ArenaSmallOpts {
     }
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
+
+    private func OptFinish(body: ChirFuncArena): Unit {
+        ArenaOptClearWirePredecessors(pkg, body)
+        body.Freeze(verify: true)
+        body.Unfreeze()
+    }
 
     public func RunArrayListOpt(): Int64 {
         let inliner = ArenaFunctionInline(pkg)
@@ -202,6 +203,7 @@ public class ArenaSmallOpts {
         let result = body.ReadExpr(expr).result
         if (zero == ARENA_INVALID_ID || !OptIntrinsic(body, zero, IntrinsicKind.OBJECT_ZERO_VALUE) ||
             (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0)) { return false }
+        if (!IsFreshArrayInit(body, expr)) { return false }
         body.RemoveExpr(expr)
         let zeroResult = body.ReadExpr(zero).result
         if (body.ReadValue(zeroResult).userLen == 1) {
@@ -210,6 +212,27 @@ public class ArenaSmallOpts {
         }
         if (body.ReadValue(zeroResult).userLen == 0) { body.RemoveExpr(zero) }
         return true
+    }
+
+    private func IsFreshArrayInit(body: ChirBodyReader, initialization: ExprId): Bool {
+        let array = body.Operand(initialization, 0)
+        let alloc = OptDefinition(body, array, ExprKind.RAW_ARRAY_ALLOCATE)
+        if (alloc == ARENA_INVALID_ID || body.ReadLink(alloc).parent != body.ReadLink(initialization).parent ||
+            body.Operand(alloc, 0) != body.Operand(initialization, 1)) { return false }
+        let element = UInt32(body.WordAt(body.Payload(alloc), 0))
+        if (ArenaOptKind(types, element, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, element, TypeKind.TYPE_THIS) ||
+            ArenaOptKind(types, element, TypeKind.TYPE_NOTHING)) { return false }
+        // The same-block interval runs after every allocation. Any use in it
+        // could observe, write, or expose the array before initialization.
+        var expr = body.ReadLink(alloc).next
+        while (expr != ARENA_INVALID_ID && expr != initialization) {
+            if (body.OwnedGroups(expr).len != 0) { return false }
+            for (i in 0..body.OperandCount(expr)) {
+                if (body.Operand(expr, i) == array) { return false }
+            }
+            expr = body.ReadLink(expr).next
+        }
+        return expr == initialization
     }
 
     public func RunRedundantFutureOpt(): Int64 {
@@ -573,9 +596,15 @@ public class ArenaSmallOpts {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
         var condition = body.Operand(expr, 0)
+        let selectorKind = ArenaWireTypeKind(types.ReadType(body.ReadValue(condition).typeId).kind)
         if (kind == ExprKind.MULTIBRANCH) {
             let cast = OptDefinition(body, condition, ExprKind.CLASS_STATIC_CAST)
-            if (cast != ARENA_INVALID_ID) { condition = body.Operand(cast, 0) }
+            if (cast != ARENA_INVALID_ID) {
+                let source = body.Operand(cast, 0)
+                if (types.ReadType(body.ReadValue(source).typeId).kind == UInt8(TypeKindIndex(selectorKind))) {
+                    condition = source
+                }
+            }
         }
         if (ArenaValueTag(condition) != ARENA_LITERAL) {
             let def = OptDefinition(body, condition, ExprKind.CONSTANT)
@@ -592,10 +621,16 @@ public class ArenaSmallOpts {
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) &&
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.RUNE))) { return ARENA_INVALID_ID }
         let words = body.Payload(expr)
+        let selector = BCHIRSwitchCaseValue(literal.bits, selectorKind)
+        var matched = ARENA_INVALID_ID
         for (i in 1..words.len) {
-            if (body.WordAt(words, i) == literal.bits) { return body.Operand(expr, data + i) }
+            if (BCHIRSwitchCaseValue(body.WordAt(words, i), selectorKind) == selector) {
+                let target = body.Operand(expr, data + i)
+                if (matched != ARENA_INVALID_ID && matched != target) { return ARENA_INVALID_ID }
+                matched = target
+            }
         }
-        return body.Operand(expr, data)
+        return if (matched == ARENA_INVALID_ID) { body.Operand(expr, data) } else { matched }
     }
 
     public func RunDeadCodeElimination(): Int64 {
@@ -666,6 +701,7 @@ public class ArenaSmallOpts {
                     fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
                     fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
                     fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { continue }
+                ArenaOptClearWirePredecessors(pkg, pkg.GetBody(id).getOrThrow())
                 pkg.DetachBody(id)
                 fn.defined = false
                 types.SetFunction(id, fn)

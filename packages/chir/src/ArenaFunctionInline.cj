@@ -108,6 +108,7 @@ public class ArenaFunctionInline {
         let expansion = ArenaInlineExpansion(types, body, expr, callee)
         if (!expansion.Prepare()) { return false }
         expansion.Run()
+        ArenaOptClearWirePredecessors(pkg, body)
         effects.Record(target, body.FunctionId())
         return true
     }
@@ -171,6 +172,13 @@ public class ArenaFunctionInline {
         }
         return true
     }
+}
+
+func ArenaOptClearWirePredecessors(pkg: ChirArenaPackage, body: ChirFuncArena): Unit {
+    let orders = pkg.wireMetadata.predecessorOrder
+    if (orders.isEmpty()) { return }
+    let prefix = UInt64(body.FunctionId()) << 32
+    for (block in 0..body.BlockCount()) { orders.remove(prefix | UInt64(block)) }
 }
 
 func ArenaOptRetargetReturnSlots(body: ChirFuncArena, from: ValId, to: ValId): Unit {
@@ -243,7 +251,7 @@ private class ArenaInlineExpansion {
             let expected = ArenaOptSubstitute(types, formal, bindings)
             if (expected == actual) { continue }
             let cast = CastKind(actual, expected)
-            if (cast == ExprKind.INVALID) { return false }
+            if (throwing || cast == ExprKind.INVALID) { return false }
             argCasts[Int64(i)] = cast
         }
         return CheckExits()
@@ -327,7 +335,13 @@ private class ArenaInlineExpansion {
             let ty = ArenaOptSubstitute(types, src.ReadValue(source.returnValue).typeId, bindings)
             loadResult = ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE)
             let valueType = if (loadResult) { types.TypeArgument(ty, 0) } else { ty }
-            if (valueType != resultType && CastKind(valueType, resultType) == ExprKind.INVALID) { return false }
+            if (valueType != resultType && (throwing || CastKind(valueType, resultType) == ExprKind.INVALID)) {
+                return false
+            }
+        }
+        if (throwing && used && source.returnValue == ARENA_INVALID_ID &&
+            ArenaOptKind(types, resultType, TypeKind.TYPE_CLASS)) {
+            return false
         }
         // An ordinary call already unwinds out of this function. For TRY_APPLY
         // every escaping throw in the callee must acquire the caller's handler.
@@ -336,8 +350,7 @@ private class ArenaInlineExpansion {
             let block = src.ReadBlock(src.ReadLink(expr).parent)
             if (block.group != src.RootGroup()) { continue }
             let kind = ArenaExprKind(src.ReadExpr(expr).kind)
-            if (throwing && (kind == ExprKind.EXCLAVE || kind == ExprKind.FORIN_RANGE ||
-                kind == ExprKind.FORIN_CLOSED_RANGE || kind == ExprKind.FORIN_ITER)) { return false }
+            if (throwing && ThrowingForm(src, expr, kind, substitute: true) == ExprKind.INVALID) { return false }
             if (kind == ExprKind.EXIT && used && !unitResult && source.returnValue == ARENA_INVALID_ID) {
                 if (src.FirstSuccessor(expr) != 1 ||
                     ArenaOptSubstitute(types, src.ReadValue(src.Operand(expr, 0)).typeId, bindings) != resultType) {
@@ -398,10 +411,14 @@ private class ArenaInlineExpansion {
         }
         let end = dst.ExprCount()
         for (expr in first..end) {
+            let kind = ArenaExprKind(dst.ReadExpr(expr).kind)
+            if (!bindings.isEmpty() && (kind == ExprKind.CAST_TO_CONCRETE || kind == ExprKind.CAST_TO_GENERIC)) {
+                FixInstantiatedCast(expr, kind)
+                continue
+            }
             let block = dst.ReadLink(expr).parent
             if (dst.ReadBlock(block).group != targetGroup) { continue }
             let row = dst.ReadExpr(expr)
-            let kind = ArenaExprKind(row.kind)
             if (kind == ExprKind.EXIT) {
                 if (explicitSlot != ARENA_INVALID_ID) {
                     dst.InsertBefore(expr, ExprKind.STORE, [dst.Operand(expr, 0), explicitSlot], loc: row.packedLoc)
@@ -472,8 +489,9 @@ private class ArenaInlineExpansion {
             }
             return
         }
-        let replacement = ThrowingForm(expr, kind)
-        if (replacement == ExprKind.INVALID) { return }
+        let replacement = ThrowingForm(dst, expr, kind)
+        ArenaRequire(replacement != ExprKind.INVALID, "inline exception preflight disagrees with clone")
+        if (replacement == kind) { return }
         let success = dst.CreateBlock(group)
         MoveSuffix(dst.ReadLink(expr).next, success)
         let operands = ArenaOptOperands(dst, expr).concat([dst.ReadBlock(success).value, handler])
@@ -482,41 +500,140 @@ private class ArenaInlineExpansion {
         ArenaOptRewrite(dst, expr, replacement, operands, words)
     }
 
-    private func ThrowingForm(expr: ExprId, kind: ExprKind): ExprKind {
+    // INVALID rejects the call before changing its CFG. Returning the input
+    // kind leaves an existing exception edge or a non-throwing opcode intact.
+    private func ThrowingForm(body: ChirBodyReader, expr: ExprId, kind: ExprKind,
+        substitute!: Bool = false): ExprKind {
         return match (kind) {
             case ExprKind.APPLY =>
-                let value = dst.Operand(expr, 0)
+                let value = body.Operand(expr, 0)
+                let raw = body.ReadValue(value).typeId
+                let signature = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
                 if (ArenaValueTag(value) == ARENA_FUNCTION) {
-                    let row = types.ReadFunction(dst.ReadValue(value).meta)
-                    if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.DOES_NOT_THROW)) { return ExprKind.INVALID }
+                    let row = types.ReadFunction(body.ReadValue(value).meta)
+                    if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.DOES_NOT_THROW)) { return kind }
+                    if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.FOREIGN)) { return ExprKind.INVALID }
                 }
-                ExprKind.TRY_APPLY
+                if (signature == ARENA_INVALID_ID || (types.ReadType(signature).flags & 2) != 0 ||
+                    body.WordAt(body.Payload(expr), 2) != 0) {
+                    ExprKind.INVALID
+                }
+                else { ExprKind.TRY_APPLY }
             case ExprKind.INVOKE => ExprKind.TRY_INVOKE
-            case ExprKind.INVOKESTATIC => ExprKind.TRY_INVOKESTATIC
-            case ExprKind.SPAWN => ExprKind.TRY_SPAWN
             case ExprKind.ALLOCATE =>
-                if (ArenaOptKind(types, UInt32(dst.WordAt(dst.Payload(expr), 0)), TypeKind.TYPE_CLASS) &&
-                    !ArenaOptKind(types, dst.ReadValue(dst.ReadExpr(expr).result).typeId, TypeKind.TYPE_REFTYPE)) {
-                    ExprKind.TRY_ALLOCATE
-                } else { ExprKind.INVALID }
-            case ExprKind.RAW_ARRAY_ALLOCATE => ExprKind.TRY_RAW_ARRAY_ALLOCATE
-            case ExprKind.INTRINSIC => ExprKind.TRY_INTRINSIC
-            case ExprKind.DIV => ExprKind.TRY_DIV
-            case ExprKind.MOD => ExprKind.TRY_MOD
-            case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP |
-                ExprKind.LSHIFT | ExprKind.RSHIFT | ExprKind.NUMERIC_CAST =>
-                if (dst.WordAt(dst.Payload(expr), 0) != 3u64) { return ExprKind.INVALID }
+                let raw = UInt32(body.WordAt(body.Payload(expr), 0))
+                let allocated = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
+                if (ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
+                else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || IsGenericRelated(allocated)) {
+                    ExprKind.INVALID
+                }
+                else { kind }
+            case ExprKind.LSHIFT => ExprKind.TRY_LSHIFT
+            case ExprKind.RSHIFT => ExprKind.TRY_RSHIFT
+            case ExprKind.DIV | ExprKind.MOD =>
+                // BCHIR's exception form forces THROWING. Keep the call if
+                // changing strategy could also change signed overflow behavior.
+                if (body.WordAt(body.Payload(expr), 0) != 3u64) { return ExprKind.INVALID }
+                if (kind == ExprKind.DIV) { ExprKind.TRY_DIV } else { ExprKind.TRY_MOD }
+            case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP =>
+                if (body.WordAt(body.Payload(expr), 0) != 3u64) { return kind }
                 match (kind) {
                     case ExprKind.NEG => ExprKind.TRY_NEG
                     case ExprKind.ADD => ExprKind.TRY_ADD
                     case ExprKind.SUB => ExprKind.TRY_SUB
                     case ExprKind.MUL => ExprKind.TRY_MUL
-                    case ExprKind.EXP => ExprKind.TRY_EXP
-                    case ExprKind.LSHIFT => ExprKind.TRY_LSHIFT
-                    case ExprKind.RSHIFT => ExprKind.TRY_RSHIFT
-                    case _ => ExprKind.TRY_NUMERIC_CAST
+                    case _ => ExprKind.TRY_EXP
                 }
+            case ExprKind.NUMERIC_CAST =>
+                if (body.WordAt(body.Payload(expr), 0) == 3u64) { ExprKind.INVALID } else { kind }
+            case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT | ExprKind.RAISE_EXCEPTION |
+                ExprKind.TRY_APPLY | ExprKind.TRY_INVOKE | ExprKind.TRY_ALLOCATE |
+                ExprKind.TRY_NEG | ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL | ExprKind.TRY_DIV |
+                ExprKind.TRY_MOD | ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT |
+                ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
+                ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
+                ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF |
+                ExprKind.STORE_ELEMENT_REF | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
+                ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF | ExprKind.CLASS_STATIC_CAST |
+                ExprKind.GET_EXCEPTION | ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }
+    }
+
+    private func IsGenericRelated(id: ChirTypeId): Bool {
+        if (id == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(id)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
+        for (i in 0..row.argLen) {
+            if (IsGenericRelated(types.TypeArgument(id, i))) { return true }
+        }
+        return false
+    }
+
+    private func FixInstantiatedCast(expr: ExprId, kind: ExprKind): Unit {
+        var operand = dst.Operand(expr, 0)
+        let result = dst.ReadExpr(expr).result
+        let from = dst.ReadValue(operand).typeId
+        let to = dst.ReadValue(result).typeId
+        if (IsGenericRelated(if (kind == ExprKind.CAST_TO_CONCRETE) { from } else { to })) { return }
+        if (from == to) {
+            if (ArenaValueTag(operand) != ARENA_LOCAL) {
+                for (group in 0..dst.GroupCount()) {
+                    if (dst.ReadGroup(group).returnValue == result) {
+                        // Return slots must remain local values.
+                        ArenaOptRewrite(dst, expr, ExprKind.CLASS_STATIC_CAST, [operand], [])
+                        return
+                    }
+                }
+            }
+            dst.ReplaceUses(result, operand)
+            ArenaOptRetargetReturnSlots(dst, result, operand)
+            dst.RemoveExpr(expr)
+            return
+        }
+        let srcBase = ArenaOptStripRefs(types, from)
+        let dstBase = ArenaOptStripRefs(types, to)
+        let srcKind = ArenaWireTypeKind(types.ReadType(srcBase).kind)
+        let dstKind = ArenaWireTypeKind(types.ReadType(dstBase).kind)
+        let srcValue = IsValueKind(srcKind)
+        let dstValue = IsValueKind(dstKind)
+        let srcBox = from != srcBase && srcKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(srcBase, 0) == to
+        let dstBox = to != dstBase && dstKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(dstBase, 0) == from
+        let replacement = if (IsGenericRelated(to)) { ExprKind.CAST_TO_GENERIC }
+            else if (IsGenericRelated(from)) { ExprKind.CAST_TO_CONCRETE }
+            else if (dstBox || (srcValue && to != dstBase && IsReferenceKind(dstKind))) {
+                if (from != srcBase) {
+                    let loaded = dst.CreateValue(ARENA_LOCAL, srcBase)
+                    dst.InsertBefore(expr, ExprKind.LOAD, [operand], result: loaded, loc: dst.ReadExpr(expr).packedLoc)
+                    operand = loaded
+                }
+                ExprKind.BOX
+            } else if (srcBox || (dstValue && from != srcBase && IsReferenceKind(srcKind))) {
+                if (to == dstBase) { ExprKind.UNBOX_TO_VALUE } else { ExprKind.UNBOX_TO_REF }
+            } else if (from == srcBase && to == dstBase && IsNumericKind(srcKind) && IsNumericKind(dstKind)) {
+                ExprKind.NUMERIC_CAST
+            } else { ExprKind.CLASS_STATIC_CAST }
+        let payload: Array<UInt64> = if (replacement == ExprKind.NUMERIC_CAST) { [0u64] } else { [] }
+        ArenaOptRewrite(dst, expr, replacement, [operand], payload)
+    }
+
+    private func IsNumericKind(kind: TypeKind): Bool {
+        let index = TypeKindIndex(kind)
+        index >= TypeKindIndex(TypeKind.TYPE_INT8) && index <= TypeKindIndex(TypeKind.TYPE_FLOAT64)
+    }
+
+    private func IsValueKind(kind: TypeKind): Bool {
+        if (IsNumericKind(kind)) { return true }
+        return match (kind) {
+            case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE | TypeKind.TYPE_UNIT | TypeKind.TYPE_ENUM |
+                TypeKind.TYPE_TUPLE | TypeKind.TYPE_STRUCT | TypeKind.TYPE_VARRAY | TypeKind.TYPE_CPOINTER |
+                TypeKind.TYPE_CSTRING | TypeKind.TYPE_FUNC => true
+            case _ => false
+        }
+    }
+
+    private func IsReferenceKind(kind: TypeKind): Bool {
+        kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_RAWARRAY || kind == TypeKind.TYPE_BOXTYPE ||
+            kind == TypeKind.TYPE_THIS
     }
 }
