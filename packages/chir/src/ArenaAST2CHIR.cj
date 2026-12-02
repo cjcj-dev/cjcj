@@ -927,6 +927,7 @@ public class ArenaAST2CHIR {
     private let chirWFC: Bool
     private let chirOptOverO2: Bool
     private let diag: Option<BasicDiagnosticEngine>
+    private var buildStarted = false
     private var outputPackage: Option<Package> = None
     private var failure: Bool = false
     private var failureReason: String = ""
@@ -1013,11 +1014,11 @@ public class ArenaAST2CHIR {
 
     public func BuildArenaPackageWithStats(node: AstPackage, workers!: Int64 = 1): ArenaAST2CHIRBuildResult {
         ArenaRequire(workers >= 1, "arena AST lowering needs at least one worker")
-        ArenaRequire(outputPackage.isNone(), "arena AST lowering already owns a package")
+        ArenaRequire(!buildStarted, "arena AST lowering already started")
+        buildStarted = true
         if (!opts.IsCompilingCJMPSpecific()) {
-            outputPackage = builder.CreatePackage(node.fullPackageName)
+            builder.CreatePackage(node.fullPackageName)
         } else if (TryToDeserializeCHIR()) {
-            outputPackage = builder.context.GetCurPackage()
             BuildDeserializedTable()
         } else {
             throw IllegalStateException("arena AST lowering could not load the common CHIR package")
@@ -1086,6 +1087,7 @@ public class ArenaAST2CHIR {
                     published = true
                     continue
                 }
+                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
                 let trans = CreateTranslator()
                 if (let Some(varDecl) <- (decl as AstVarDecl)) {
                     let global = RequireGlobalVar(globalCache.Get(varDecl))
@@ -1122,7 +1124,9 @@ public class ArenaAST2CHIR {
         CaptureArenaDeclarationMetadata(arena, cold)
         maybeUnreachable.clear()
         arena.RebuildGlobalUses()
-        return ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
+        let result = ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
+        outputPackage = Some(cold)
+        return result
     }
 
     private func MergeColdAllocations(): Unit {
@@ -1232,7 +1236,7 @@ public class ArenaAST2CHIR {
     }
 
     private func CurrentPackage(): Package {
-        return outputPackage ?? throw IllegalStateException("faithful AST2CHIR package has not been created")
+        return builder.context.GetCurPackage() ?? throw IllegalStateException("arena AST2CHIR package has not been created")
     }
 
     private func CollectImportedDecls(node: AstPackage): Unit {
@@ -2271,6 +2275,7 @@ public class ArenaAST2CHIR {
     }
 
     private func TranslateFallbackDecl(arena: ChirArenaPackage, decl: AstDecl, fn: Function): Unit {
+        if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
         // Compatibility for AST forms or compilation modes the direct translator cannot represent yet.
         let oldCount = CurrentPackage().GetGlobalFunctionsRef().size
         let trans = CreateTranslator()
@@ -2404,6 +2409,7 @@ public class ArenaAST2CHIR {
                 PublishDirectBody(arena, work, body)
                 continue
             }
+            if (let Some(registry) <- mono) { registry.CheckFallbackBody(expr) }
             let entry = initFunc.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
             let trans = CreateTranslator()
             trans.SetCurrentBlock(entry)

@@ -5,16 +5,18 @@ import std.sort.sort
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::ast.{
-    ASTKind, ASTMode, Attribute as AstAttr, ArrayLit, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
-    CallKind, Decl, DoWhileExpr, EnumDecl, ExceptTypePattern, Expr, ForInExpr, ForInKind, FuncDecl, FuncTy, IfExpr,
-    IsInstanceConstructor, JumpExpr, LambdaExpr, LitConstExpr, LitConstKind, MatchCaseOther, MatchExpr,
-    GenericsTy, MemberAccess, MonoCatalog, MonoItem, NameReferenceExpr, Node, ParenExpr, Pattern, Position as AstPosition,
-    PositionStatus, RangeExpr, RefExpr, TypeKind as AstTypeKind, TypeSubst,
-    ReturnExpr, SpawnExpr, SubscriptExpr, ThrowExpr, TokenKind, TokenKindLiteral, TryExpr, TupleLit, TuplePattern,
-    Ty, TypeConvExpr, UnaryExpr, VarDecl, VarOrEnumPattern, VarPattern, VarWithPatternDecl, WhileExpr, WildcardPattern
+    ASTKind, ASTMode, Attribute as AstAttr, ArrayLit, ArrayTy, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
+    CallKind, ClassThisTy, ClassTy, Decl, DoWhileExpr, EnumDecl, EnumTy, ExceptTypePattern, Expr, ForInExpr, ForInKind,
+    FuncDecl, FuncTy, GenericsTy, IfExpr, InterfaceTy, IntersectionTy, IsInstanceConstructor, JumpExpr, LambdaExpr,
+    LitConstExpr, LitConstKind, MatchCaseOther, MatchExpr, MemberAccess, MonoCatalog, MonoItem, MonoKey,
+    NameReferenceExpr, Node, ParenExpr, Pattern, Position as AstPosition, PositionStatus, RangeExpr, RefEnumTy,
+    RefExpr, ReturnExpr, SpawnExpr, StructTy, SubscriptExpr, ThrowExpr, TokenKind, TokenKindLiteral, TryExpr,
+    TupleLit, TuplePattern, TupleTy, Ty, TypeAliasTy, TypeConvExpr, TypeKind as AstTypeKind, TypeSubst, UnaryExpr,
+    UnionTy, VArrayTy, VarDecl, VarOrEnumPattern, VarPattern, VarWithPatternDecl, VisitAction, Walker, WhileExpr,
+    WildcardPattern
 }
 import cjcj::option.GlobalOptions
-import cjcj::sema.{GenerateTypeMapping, SameTy, TypeManager}
+import cjcj::sema.{GenerateTypeMapping, TypeManager}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 private class ArenaUnsupportedBody <: Exception {
@@ -61,58 +63,192 @@ private enum ArenaInitializer {
     | StorePattern(Expr, Pattern)
 }
 
-// Sema's composite Ty equality includes nominal declaration identity, dimensions
-// and function modes, even when the two types come from different TypeManagers.
-private struct ArenaMonoArgument <: Hashable & Equatable<ArenaMonoArgument> {
-    let ty: Ty
-    init(ty: Ty) { this.ty = ty }
-    public func hashCode(): Int64 { return ty.hashCode() }
-    public operator func ==(other: ArenaMonoArgument): Bool { return SameTy(ty, other.ty) }
+// A fresh TypeManager can rebuild a concrete argument with different child IDs.
+private func SameMonoType(left: Ty, right: Ty): Bool {
+    if (refEq(left, right)) { return true }
+    if (left.kindIndex != right.kindIndex || left.name != right.name || left.TypeArgCount() != right.TypeArgCount() ||
+        left.HasGeneric() || right.HasGeneric()) { return false }
+    if ((left is ClassThisTy) != (right is ClassThisTy) || (left is RefEnumTy) != (right is RefEnumTy)) { return false }
+    if ((left.IsNominal() || left.kind == AstTypeKind.TYPE) && MonoNominalId(left) != MonoNominalId(right)) {
+        return false
+    }
+    match (left) {
+        case u: UnionTy => return SameMonoMembers(u.tys, ((right as UnionTy) ?? return false).tys)
+        case i: IntersectionTy => return SameMonoMembers(i.tys, ((right as IntersectionTy) ?? return false).tys)
+        case f: FuncTy =>
+            let r = (right as FuncTy) ?? return false
+            if (!f.SameModes(r) || f.isClosureTy != r.isClosureTy || f.isC != r.isC ||
+                f.hasVariableLenArg != r.hasVariableLenArg || f.noCast != r.noCast) { return false }
+        case t: TupleTy => if (t.isClosureTy != ((right as TupleTy) ?? return false).isClosureTy) { return false }
+        case a: ArrayTy => if (a.dims != ((right as ArrayTy) ?? return false).dims) { return false }
+        case a: VArrayTy => if (a.size != ((right as VArrayTy) ?? return false).size) { return false }
+        case _ => ()
+    }
+    for (i in 0..left.TypeArgCount()) {
+        if (!SameMonoType(left.TypeArgAt(i), right.TypeArgAt(i))) { return false }
+    }
+    return true
 }
 
-// Built once, before preparing any body. Calls from both ordinary functions and
-// specializations use the collector's declaration + ordered substitution key.
+// Sema can rebind decl to an instance. The interning key uses the original declPtr.
+private func MonoNominalId(ty: Ty): Option<Int64> {
+    match (ty) {
+        case c: ClassTy => c.declPtr.map({ d => d.objectId })
+        case i: InterfaceTy => i.declPtr.map({ d => d.objectId })
+        case s: StructTy => s.declPtr.map({ d => d.objectId })
+        case e: EnumTy => e.declPtr.map({ d => d.objectId })
+        case a: TypeAliasTy => a.declPtr.map({ d => d.objectId })
+        case _ => None
+    }
+}
+
+private func SameMonoMembers(left: ArrayList<Ty>, right: ArrayList<Ty>): Bool {
+    if (left.size != right.size) { return false }
+    let used = Array<Bool>(right.size, repeat: false)
+    for (ty in left) {
+        var i = 0
+        while (i < right.size && (used[i] || !SameMonoType(ty, right[i]))) { i++ }
+        if (i == right.size) { return false }
+        used[i] = true
+    }
+    return true
+}
+
+private func SameMonoBindings(left: TypeSubst, right: TypeSubst): Bool {
+    if (left.entries.size != right.entries.size) { return false }
+    for (i in 0..left.entries.size) {
+        if (left.entries.KeyAt(i) != right.entries.KeyAt(i) ||
+            !SameMonoType(left.entries.ValueAt(i), right.entries.ValueAt(i))) { return false }
+    }
+    return true
+}
+
+private enum ArenaMonoCallee {
+    | NotApplicable
+    | Found(FuncId)
+    | Missing(String)
+
+    func RequiredId(): Option<FuncId> {
+        match (this) {
+            case NotApplicable => None
+            case Found(id) => Some(id)
+            case Missing(reason) => throw IllegalStateException(reason)
+        }
+    }
+}
+
 class ArenaMonoFunctions {
     let catalog: MonoCatalog
     let manager: TypeManager
-    private let shells = HashMap<String, Function>()
+    private let shells = HashMap<MonoKey, Function>()
     private let byId = HashMap<FuncId, Function>()
-    private let specialized = HashSet<Int64>()
-    private let argumentTypes = HashMap<ArenaMonoArgument, Ty>()
+    private let byDecl = HashMap<Int64, ArrayList<MonoItem>>()
 
     init(catalog: MonoCatalog, manager: TypeManager) {
         this.catalog = catalog
         this.manager = manager
+        let names = HashSet<String>()
+        for (item in catalog.funcItems) {
+            if (!names.add(item.mangledName)) {
+                throw IllegalStateException("duplicate catalog function name " + item.mangledName)
+            }
+            let id = item.genericDecl.objectId
+            if (!byDecl.contains(id)) { byDecl[id] = ArrayList<MonoItem>() }
+            byDecl[id].add(item)
+        }
     }
 
     func Register(item: MonoItem, fn: Function): Unit {
-        shells[item.mangledName] = fn
-        specialized.add(item.genericDecl.objectId)
-        for (i in 0..item.subst.entries.size) {
-            let ty = item.subst.entries.ValueAt(i)
-            if (ty.HasTypeChildren()) { argumentTypes[ArenaMonoArgument(ty)] = ty }
-        }
+        let key = MonoKey(item.genericDecl, item.subst)
+        if (shells.contains(key)) { throw IllegalStateException("duplicate catalog function key for " + item.mangledName) }
+        shells[key] = fn
     }
-
     func Bind(id: FuncId, fn: Function): Unit { byId[id] = fn }
     func Shell(id: FuncId): Function { return byId[id] }
-    func Shell(item: MonoItem): Function { return shells[item.mangledName] }
-    func Contains(decl: Decl): Bool { return specialized.contains(decl.objectId) }
+    func Shell(item: MonoItem): Function { return shells[MonoKey(item.genericDecl, item.subst)] }
 
-    func Find(decl: Decl, mapping: TypeSubst): Option<Function> {
-        if (let Some(item) <- catalog.FindFunc(decl, mapping)) { return Shell(item) }
-        // A catalog-only caller can use a fresh TypeManager. Recover the
-        // collector's canonical identity for reconstructed composite arguments.
-        var changed = false
-        for (i in 0..mapping.entries.size) {
-            let ty = mapping.entries.ValueAt(i)
-            if (ty.HasGeneric() || !ty.HasTypeChildren()) { continue }
-            if ((let Some(canonical) <- argumentTypes.get(ArenaMonoArgument(ty))) && !refEq(ty, canonical)) {
-                mapping.entries.SetValueAt(i, canonical)
-                changed = true
+    // None means that this reference has no concrete specialization to dispatch to.
+    // An empty or incomplete mapping for a generic target still requires a catalog hit.
+    func ConcreteBindings(ref: Option<NameReferenceExpr>, target: FuncDecl, result: Option<Ty>,
+        active: Option<TypeSubst>): Option<TypeSubst> {
+        if (target.TestAttr(AstAttr.INTRINSIC) ||
+            (target.TestAttr(AstAttr.GENERIC_INSTANTIATED) && !target.TestAttr(AstAttr.GENERIC))) { return None }
+        let args = ArrayList<Ty>()
+        let resolve = { ty: Ty => if (let Some(subst) <- active) { manager.GetInstantiatedTy(ty, subst) } else { ty } }
+        if (let Some(inst) <- ref.flatMap({ r => r.GetInstantiationTypesOrNone() })) {
+            for (ty in inst) {
+                let arg = resolve(ty)
+                if (arg.HasGeneric()) { return None }
+                args.add(arg)
             }
         }
-        return if (changed) { catalog.FindFunc(decl, mapping).map({ item => Shell(item) }) } else { None }
+        var required = !args.isEmpty() || target.GetGeneric().isSome() || target.TestAttr(AstAttr.GENERIC)
+        if (!required && target.outerDecl.isNone()) { return None }
+        let mapping = GenerateTypeMapping(target, args)
+        var outer = target.outerDecl
+        while (let Some(scope) <- outer) {
+            if (let Some(generic) <- scope.GetGeneric()) {
+                var receiver: Option<Ty> = None
+                if (scope.IsNominalDecl()) {
+                    let matched = ref.flatMap({ r => r.matchedParentTy }).map(resolve)
+                    if (IsInstanceConstructor(target)) { receiver = result.map(resolve) }
+                    else if ((let Some(ty) <- matched) && Ty.IsTyCorrect(ty) && !ty.HasGeneric()) { receiver = matched }
+                    else if (let Some(member) <- ref.flatMap({ r => r as MemberAccess })) {
+                        receiver = member.baseExpr.flatMap({ e => e.GetTy() }).map(resolve)
+                    } else { receiver = scope.GetTy().map(resolve) }
+                    if ((let Some(ty) <- receiver) && ty.HasGeneric()) { return None }
+                    required = true
+                }
+                let ownerMapping = receiver.map({ ty => GenerateTypeMapping(scope, ty.typeArgs) })
+                for (param in generic.typeParameters) {
+                    let formal = param.GetTy().flatMap({ ty => ty as GenericsTy }) ?? continue
+                    var binding = ownerMapping.flatMap({ m => m.Get(formal) })
+                    if (binding.isNone()) { binding = active.flatMap({ m => m.Get(formal) }) }
+                    if (let Some(value) <- binding) {
+                        if (value.HasGeneric()) { return None }
+                        mapping.Put(formal, value)
+                        required = true
+                    }
+                }
+            }
+            outer = scope.outerDecl
+        }
+        return if (required) { Some(mapping) } else { None }
+    }
+
+    func CheckFallbackBody(root: Node): Unit {
+        let body: Node = if (let Some(fn) <- (root as FuncDecl)) {
+            fn.funcBody.flatMap({ b => b.body }) ?? return
+        } else { root }
+        Walker(body, localVisits: true, visitPre: { node: Node =>
+            // Walker follows the replacement expression used by the legacy translator.
+            if ((let Some(e) <- (node as Expr)) && e.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
+            let ref: Option<NameReferenceExpr>
+            let target: Option<FuncDecl>
+            if (let Some(call) <- (node as CallExpr)) {
+                ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr })
+                target = call.resolvedFunction
+            } else if (let Some(reference) <- (node as NameReferenceExpr)) {
+                ref = reference
+                target = reference.GetTarget().flatMap({ d => d as FuncDecl })
+            } else { return VisitAction.WALK_CHILDREN }
+            if ((let Some(fn) <- target) && !fn.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
+                ConcreteBindings(ref, fn, node.GetTy(), None).isSome()) {
+                throw IllegalStateException("compatibility lowering cannot bind catalog specialization of " + fn.identifier.Val())
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+
+    func Find(decl: Decl, mapping: TypeSubst): Option<Function> {
+        if (let Some(fn) <- shells.get(MonoKey(decl, mapping))) { return fn }
+        let items = byDecl.get(decl.objectId) ?? return None
+        var found: Option<Function> = None
+        for (item in items where SameMonoBindings(item.subst, mapping)) {
+            if (found.isSome()) { throw IllegalStateException("ambiguous catalog specialization of " + decl.identifier.Val()) }
+            found = Shell(item)
+        }
+        return found
     }
 }
 
@@ -304,47 +440,13 @@ class ArenaTranslator {
 
     private func ResolveRefTarget(ref: RefExpr): Option<Decl> { return ref.GetTarget() }
 
-    private func ResolveCalleeFunc(call: CallExpr): Option<FuncId> {
-        if (mono.isNone()) { return None }
-        let target = call.resolvedFunction ?? return None
-        let ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr }) ?? return None
-        let constructed = if (IsInstanceConstructor(target)) { ResolveTy(call) } else { Option<Ty>.None }
-        return ResolveFunctionReference(ref, target, constructed: constructed).map({ fn => types.PreparedFunction(fn) })
-    }
-
-    private func ResolveFunctionReference(ref: NameReferenceExpr, target: FuncDecl,
-        constructed!: Option<Ty> = None): Option<Function> {
-        let registry = mono ?? return None
-        if (!registry.Contains(target)) { return None }
-        let args = ArrayList<Ty>()
-        if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
-            for (ty in types) { args.add(ApplySubst(ty)) }
-        }
-        let mapping = GenerateTypeMapping(target, args)
-        var outer = target.outerDecl
-        while (let Some(scope) <- outer) {
-            if (let Some(generic) <- scope.GetGeneric()) {
-                let receiver: Option<Ty> = if (scope.IsNominalDecl()) {
-                    let matched = ref.matchedParentTy.map({ ty => ApplySubst(ty) })
-                    if (let Some(created) <- constructed) { Some(created) }
-                    else if ((let Some(ty) <- matched) && Ty.IsTyCorrect(ty) && !ty.HasGeneric()) { Some(ty) }
-                    else if (let Some(member) <- (ref as MemberAccess)) {
-                        member.baseExpr.flatMap({ e => ResolveTy(e) })
-                    } else { ResolveTy(scope) }
-                } else { None }
-                let ownerMapping = receiver.map({ ty => GenerateTypeMapping(scope, ty.typeArgs) })
-                for (param in generic.typeParameters) {
-                    let formal = param.GetTy().flatMap({ ty => ty as GenericsTy }) ?? continue
-                    if (let Some(value) <- ownerMapping.flatMap({ m => m.Get(formal) })) {
-                        mapping.Put(formal, value)
-                    } else if (let Some(value) <- activeSubst.flatMap({ m => m.Get(formal) })) {
-                        mapping.Put(formal, value)
-                    }
-                }
-            }
-            outer = scope.outerDecl
-        }
-        return registry.Find(target, mapping)
+    private func ResolveCalleeFunc(call: CallExpr): ArenaMonoCallee {
+        let registry = mono ?? return NotApplicable
+        let target = call.resolvedFunction ?? return NotApplicable
+        let ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr })
+        let mapping = registry.ConcreteBindings(ref, target, call.GetTy(), activeSubst) ?? return NotApplicable
+        if (let Some(fn) <- registry.Find(target, mapping)) { return Found(types.PreparedFunction(fn)) }
+        return Missing("missing catalog specialization of " + target.identifier.Val())
     }
 
     private static func NativeType(ty: Type): Bool {
@@ -426,9 +528,10 @@ class ArenaTranslator {
                         metadata[node.objectId] = data
                         return
                     }
-                    if ((let Some(fn) <- (target as FuncDecl)) &&
-                        (let Some(concrete) <- ResolveFunctionReference(reference, fn)) &&
-                        !fn.IsMemberDecl()) {
+                    if ((let Some(registry) <- mono) && (let Some(fn) <- (target as FuncDecl)) && !fn.IsMemberDecl() &&
+                        (let Some(mapping) <- registry.ConcreteBindings(reference, fn, None, activeSubst))) {
+                        let concrete = registry.Find(fn, mapping) ??
+                            throw IllegalStateException("missing catalog specialization of " + fn.identifier.Val())
                         PrepareGlobalSymbol(concrete)
                         data.symbol = Some(concrete)
                         metadata[node.objectId] = data
@@ -503,7 +606,7 @@ class ArenaTranslator {
                         types.ImportType(sig.GetParamType(i))
                     })
                 } else {
-                    let specialized = ResolveCalleeFunc(call)
+                    let specialized = ResolveCalleeFunc(call).RequiredId()
                     let fn = if (let Some(id) <- specialized) {
                         let concrete = mono.getOrThrow().Shell(id)
                         PrepareGlobalSymbol(concrete)

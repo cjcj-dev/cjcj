@@ -6,7 +6,7 @@ import std.unittest.testmacro.*
 import cjcj::ast.{
     Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, CreateIfExpr,
     CreateRefExpr, CreateTupleLit, Decl, Expr, FuncDecl, FuncTy, Generic, GenericParamDecl, GenericsTy,
-    MemberAccess, MonoCatalog, Node, RefExpr, SrcIdentifier, StructBody, StructDecl,
+    MemberAccess, MonoCatalog, MonoItem, Node, RefExpr, SrcIdentifier, StructBody, StructDecl,
     Ty, TypeSubst, VarDecl, VisitAction, Walker
 }
 import cjcj::basic.DiagnosticEngine
@@ -249,6 +249,118 @@ class ArenaMonoLoweringTest {
                 GLOBAL_VALUE_PREFIX + name) { return true }
         }
         return false
+    }
+
+    @TestCase
+    func missingConcreteCalleeRejectsGenericTemplate(): Unit {
+        let m = MonoFixture()
+        let constant = m.f.Add("constant", [m.f.Integer(7)], m.f.intTy)
+        m.GenericDecl(constant, [m.Formal("T")])
+        m.f.Add("caller", [m.Call(constant, [], [m.f.intTy], m.f.intTy)], m.f.intTy)
+        m.Prepare()
+        m.f.ast.monoCatalog = MonoCatalog()
+        let reason = try {
+            let (stats, _, _) = m.f.Build()
+            let body = ArenaASTBody(stats.arena, "caller")
+            var result = "accepted missing specialization"
+            for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.APPLY) {
+                let callee = body.ReadValue(body.Operand(i, 0))
+                result = "emitted Apply to " + body.Types().ReadString(body.Types().ReadFunction(callee.meta).name)
+            }
+            result
+        } catch (e: IllegalStateException) { e.message }
+        @Expect(reason, "missing catalog specialization of constant")
+
+        // The constructor has no type parameters of its own. Its concrete receiver requires the shell.
+        let record = MonoFixture()
+        record.Methods(false)
+        record.Prepare()
+        let incomplete = MonoCatalog()
+        for (item in record.Collect().items where !item.genericDecl.TestAttr(AstAttr.CONSTRUCTOR)) { incomplete.Add(item) }
+        record.f.ast.monoCatalog = incomplete
+        let ownerReason = try { record.f.Build(); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(ownerReason, "missing catalog specialization of initRecord")
+    }
+
+    @TestCase
+    func fallbackRejectsConcreteCalleeEvenWhenRegistered(): Unit {
+        let m = MonoFixture()
+        let constant = m.f.Add("constant", [m.f.Integer(7)], m.f.intTy)
+        m.GenericDecl(constant, [m.Formal("T")])
+        let call = m.Call(constant, [], [m.f.intTy], m.f.intTy)
+        call.EnableAttr(AstAttr.UNSAFE)
+        m.f.Add("caller", [call], m.f.intTy)
+        m.Prepare()
+        @Assert(m.Collect().funcItems.size, 1)
+        let reason = try { m.f.Build(); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(reason, "compatibility lowering cannot bind catalog specialization of constant")
+    }
+
+    @TestCase
+    func unsupportedSpecializationLeavesPackageUnpublished(): Unit {
+        let m = MonoFixture()
+        let value = m.f.Integer(7)
+        value.EnableAttr(AstAttr.UNSAFE)
+        let constant = m.f.Add("constant", [value], m.f.intTy)
+        m.GenericDecl(constant, [m.Formal("T")])
+        m.f.Add("caller", [m.Call(constant, [], [m.f.intTy], m.f.intTy)], m.f.intTy)
+        m.Prepare()
+        let catalog = m.Collect()
+        @Assert(catalog.funcItems.size, 1)
+        let lower = m.f.Lowerer(CHIRContext())
+        let reason = try { lower.BuildArenaPackage(m.f.ast, workers: 4); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(reason, "cannot prepare arena specialization " + GLOBAL_VALUE_PREFIX + catalog.funcItems[0].mangledName)
+        @Expect(lower.GetPackage().isNone())
+    }
+
+    @TestCase
+    func catalogShellsUseCompleteSubstitutions(): Unit {
+        let m = MonoFixture()
+        let fn = m.f.Add("constant", [m.f.Integer(7)], m.f.intTy)
+        let t = m.Formal("T")
+        m.GenericDecl(fn, [t])
+        let fresh = TypeManager()
+        let nested = { tm: TypeManager, width: Int64 =>
+            let array = tm.GetVArrayTy(m.f.intTy, width)
+            let reverse = refEq(tm, fresh)
+            let intersection = tm.GetIntersectionTy(if (reverse) { [m.f.boolTy, array] } else { [array, m.f.boolTy] })
+            let union = tm.GetUnionTy(if (reverse) { [intersection, m.f.intTy] } else { [m.f.intTy, intersection] })
+            tm.GetTupleTy([union])
+        }
+        let catalog = MonoCatalog()
+        let sig = fn.GetTy().getOrThrow()
+        let first = MonoItem(fn, TypeSubst([(t, nested(m.tm, 1))]), "first", sig, None)
+        let second = MonoItem(fn, TypeSubst([(t, nested(m.tm, 2))]), "second", sig, None)
+        catalog.Add(first)
+        catalog.Add(second)
+        let third = MonoItem(fn, TypeSubst([(t, nested(TypeManager(), 1))]), "third", sig, None)
+        catalog.Add(third)
+        let registry = ArenaMonoFunctions(catalog, fresh)
+        let ctx = CHIRContext()
+        let builder = CHIRBuilder(ctx)
+        builder.CreatePackage("lookup")
+        let fnTy = ctx.GetFuncTy(ArrayList<Type>(), ctx.GetInt64Ty())
+        let a = builder.CreateFunction(fnTy, "first")
+        let b = builder.CreateFunction(fnTy, "second")
+        let c = builder.CreateFunction(fnTy, "third")
+        registry.Register(third, c)
+        registry.Register(first, a)
+        registry.Register(second, b)
+        @Expect(refEq(registry.Find(fn, first.subst).getOrThrow(), a))
+        @Expect(refEq(registry.Find(fn, second.subst).getOrThrow(), b))
+        @Expect(refEq(registry.Find(fn, third.subst).getOrThrow(), c))
+        let ambiguous = try { registry.Find(fn, TypeSubst([(t, nested(fresh, 1))])); "" }
+            catch (e: IllegalStateException) { e.message }
+        @Expect(ambiguous, "ambiguous catalog specialization of constant")
+        @Expect(refEq(registry.Find(fn, TypeSubst([(t, nested(fresh, 2))])).getOrThrow(), b))
+        @Expect(registry.Find(fn, TypeSubst([(t, nested(fresh, 3))])).isNone())
+
+        let collision = MonoCatalog()
+        collision.Add(first)
+        collision.Add(MonoItem(fn, second.subst, first.mangledName, sig, None))
+        m.f.ast.monoCatalog = collision
+        let reason = try { m.f.Build(); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(reason, "duplicate catalog function name first")
     }
 
     @TestCase

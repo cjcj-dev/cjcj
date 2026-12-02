@@ -859,9 +859,11 @@ class ArenaAST2CHIRTest {
     func failedFallbackDeclReleasesThePartialLegacyBody(): Unit {
         let f = ArenaASTFixture()
         let decl = f.Add("bad_resource", [UndesugaredResourceTry(f)], f.intTy)
-        let lower = f.Lowerer(CHIRContext())
+        let context = CHIRContext()
+        let lower = f.Lowerer(context)
         CheckResourceTranslationThrows(f, lower)
-        let cold = lower.GetPackage().getOrThrow()
+        @Expect(lower.GetPackage().isNone())
+        let cold = context.GetCurPackage().getOrThrow()
         for (fn in cold.GetGlobalFunctionsRef()) {
             if (fn.GetIdentifier() != GLOBAL_VALUE_PREFIX + decl.mangledName) { continue }
             @Expect(fn.GetBody().isNone(), true)
