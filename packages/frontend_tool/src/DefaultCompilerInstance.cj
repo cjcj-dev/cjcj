@@ -6,7 +6,6 @@ import cjcj::ast.PrintNode
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{OutputMode, TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil
-import cjcj::utils.CJC_ASSERT
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.STANDARD_LIBS
 
@@ -295,20 +294,22 @@ public open class DefaultCompilerInstance <: Resource {
         var failed = false
         try {
             invocation.globalOptions.frontendOutputFiles.clear()
-            if (core.GetAllCHIRPackages().size <= 1) {
+            var remaining = core.GetAllCHIRPackages().size
+            if (remaining <= 1) {
                 return CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap)
             }
             if (invocation.globalOptions.enIncrementalCompilation) {
                 core.cachedInfo.bitcodeFilesName.clear()
             }
             if (invocation.globalOptions.disableCodeGen) { return true }
-            while (core.chirData.isSome()) {
-                ActivateNextCodegenPackage()
+            while (remaining > 0 && core.chirData.isSome()) {
+                remaining--
+                if (!ActivateNextCodegenPackage()) { return false }
                 if (!CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap, multiPackage: true)) {
                     return false
                 }
             }
-            return true
+            return core.chirData.isNone()
         } catch (e: Exception) {
             failed = true
             throw e
@@ -321,7 +322,7 @@ public open class DefaultCompilerInstance <: Resource {
         }
     }
 
-    private func ActivateNextCodegenPackage(): Unit {
+    private func ActivateNextCodegenPackage(): Bool {
         let data = core.chirData.getOrThrow()
         let pkg = data.GetAllCHIRPackages()[0]
         for (realPackage in data.GetAllRealCHIRPackages()) {
@@ -329,10 +330,10 @@ public open class DefaultCompilerInstance <: Resource {
                 data.SetCurrentCHIRPackage(Some(pkg))
                 data.SetCurrentRealCHIRPackage(Some(realPackage))
                 data.ActivateCodegenFuncsForPackage(pkg)
-                return
+                return true
             }
         }
-        CJC_ASSERT(false)
+        return false
     }
 
     private func PreMangleExportDecls(pkgs: ArrayList<Package>): Unit {
