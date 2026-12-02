@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sync.AtomicInt64
 
 public func DefaultVisitFunc(source: Node, target: Node): Unit {
     let _ = source
@@ -13,11 +14,11 @@ public func SetIsClonedSourceCode(source: Node, target: Node): Unit {
 }
 
 private func cloneIdentifier(source: Identifier): Identifier {
-    return Identifier(source.Val(), source.Begin(), source.End())
+    return Identifier(source)
 }
 
 private func cloneSrcIdentifier(source: SrcIdentifier): SrcIdentifier {
-    return SrcIdentifier(source.Val(), source.Begin(), source.End(), source.IsRaw())
+    return SrcIdentifier(source)
 }
 
 private func cloneComment(source: Comment): Comment {
@@ -47,6 +48,7 @@ func CloneCommentGroups(source: CommentGroups): CommentGroups {
 }
 
 public func CopyBasicInfo(source: Node, target: Node): Unit {
+    RequirePrivateBodySyntax(target)
     target.begin = source.begin
     target.end = source.end
     target.curMacroCall = source.curMacroCall
@@ -115,17 +117,39 @@ public func CloneGeneric(source: Generic, visitFunc: (Node, Node) -> Unit): Gene
 }
 
 public class ASTCloner {
+    private static let cloneCount = AtomicInt64(0)
+
+    public static func GetCloneCount(): Int64 { return cloneCount.load() }
+
     private var targetAddr2targetAddr: ArrayList<(Node, (Node) -> Unit)> = ArrayList<(Node, (Node) -> Unit)>()
     private var source2cloned: HashMap<Node, Node> = HashMap<Node, Node>()
 
     public init() {}
 
     public static func Clone(node: Node): Node {
-        return ASTCloner().CloneWithRearrange(node, DefaultVisitFunc)
+        return Clone(node, DefaultVisitFunc)
     }
 
+    // A body worker reads source facts through its overlay. Its visitor may edit the clone.
     public static func Clone(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        RequireClonableBodyNode(node)
+        cloneCount.fetchAdd(1)
         return ASTCloner().CloneWithRearrange(node, visitFunc)
+    }
+
+    private static func RequireClonableBodyNode(node: Node): Unit {
+        if ((let Some(results) <- CurrentBodyResults()) && !results.IsFresh(node) && IsTopLevelBodyRoot(node)) {
+            throw BodySemaCloneException()
+        }
+    }
+
+    private static func IsTopLevelBodyRoot(node: Node): Bool {
+        return match (node) {
+            case decl: FuncDecl => decl.ownerFunc.isNone() && decl.funcBody.isSome()
+            case body: FuncBody => body.outerFunc.isNone() &&
+                (body.funcDecl.map({ decl => decl.ownerFunc.isNone() }) ?? false)
+            case _ => false
+        }
     }
 
     private func TargetAddrMapInsert(from: Option<Node>, target: (Node) -> Unit): Unit {
@@ -189,6 +213,7 @@ public class ASTCloner {
     }
 
     private func CloneNode(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        RequireClonableBodyNode(node)
         if (let Some(typeNode) <- (node as Type)) {
             let target = CloneType(typeNode, visitFunc)
             visitFunc(node, target)
@@ -1152,8 +1177,10 @@ public class ASTCloner {
         }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
-        if (let Some(upperBounds) <- source.GetFoundUpperBoundMapOrNone()) {
-            for (entry in upperBounds) { target.foundUpperBoundMap.add(entry) }
+        if (let Some(entries) <- source.GetFoundUpperBoundMapOrNone()) {
+            for ((decl, upperBounds) in entries) {
+                target.foundUpperBoundMap.add((decl, ArrayList<Ty>(upperBounds)))
+            }
         }
         target.isExposedAccess = source.isExposedAccess
         if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
@@ -1950,7 +1977,7 @@ public class ASTCloner {
                     None
                 }
                 dst.funcDecl = src.funcDecl
-                for (captured in src.capturedVars) { dst.capturedVars.add(captured) }
+                src.CopyCapturedVarsTo(dst)
                 dst.outerFunc = src.outerFunc
                 dst.parentClassLike = src.parentClassLike
                 dst.parentStruct = src.parentStruct

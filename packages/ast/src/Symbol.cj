@@ -50,7 +50,25 @@ public class Symbol <: Identifiable {
     public var hashID: HashID = HashID()
     public var scopeLevel: UInt32 = 0u32
     public var astKind: ASTKind = ASTKind.NODE
-    public var target: Option<Decl> = None
+    private let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
+    private var storedTarget: Option<Decl> = None
+    public mut prop target: Option<Decl> {
+        get() {
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(edit) <- results.symbolTargets.get(symbolId))) { return edit.value }
+            return storedTarget
+        }
+        set(value) {
+            if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
+                let owner = node ?? throw ForeignBodyWriteException()
+                let offset = results.WriteOffset(owner)
+                if (offset < 0) { throw ForeignBodyWriteException() }
+                results.symbolTargets[symbolId] = BodyReceiverEdit(offset, this, value)
+                return
+            }
+            storedTarget = value
+        }
+    }
     private static let childrenMutex = Mutex()
     private var storedChildren: Option<ArrayList<Symbol>> = None
     public prop children: ArrayList<Symbol> {
@@ -75,6 +93,7 @@ public class Symbol <: Identifiable {
         if (published.Contains(slot)) {
             return cachedPtrSortKey
         }
+        if (CurrentBodyResults().isSome()) { return objectId }
         synchronized(ptrSortKeyLocks[stripe]) {
             if (cachedPtrSortKey < 0) {
                 cachedPtrSortKey = objectId

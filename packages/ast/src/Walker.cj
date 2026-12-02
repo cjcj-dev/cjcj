@@ -61,6 +61,7 @@ public class Walker {
     private var visitPre: Option<(Node) -> VisitAction> = None
     private var visitPost: Option<(Node) -> VisitAction> = None
     private var walkExprDesugar: Bool = true
+    private var parallelForeignVisits: Option<HashSet<Int64>> = None
     private var localVisited: Option<HashSet<Int64>> = None
 
     public init(node: Node, visitPre!: Option<(Node) -> VisitAction> = None,
@@ -102,6 +103,19 @@ public class Walker {
         if (let Some(visited) <- localVisited) {
             // Concurrent read-only walkers must not publish marks into their shared input.
             if (!isModifier && !visited.add(curNode.objectId)) { return VisitAction.WALK_CHILDREN }
+        } else if (let Some(results) <- CurrentBodyResults()) {
+            if (!isModifier) {
+                let offset = results.Offset(curNode)
+                if (offset >= 0) {
+                    if (!results.MarkVisited(offset, id)) { return VisitAction.WALK_CHILDREN }
+                } else if (results.IsFresh(curNode)) {
+                    if (curNode.visitedByWalkerID == id) { return VisitAction.WALK_CHILDREN }
+                    curNode.visitedByWalkerID = id
+                } else {
+                    if (parallelForeignVisits.isNone()) { parallelForeignVisits = Some(HashSet<Int64>()) }
+                    if (!parallelForeignVisits.getOrThrow().add(curNode.objectId)) { return VisitAction.WALK_CHILDREN }
+                }
+            }
         } else {
             if (!isModifier && curNode.visitedByWalkerID == id) { return VisitAction.WALK_CHILDREN }
             curNode.visitedByWalkerID = id

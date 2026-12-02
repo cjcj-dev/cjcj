@@ -657,8 +657,8 @@ public class ASTContext {
         Reset()
     }
 
-    // Create at a declaration barrier. This does not copy the AST: callers must
-    // own the body/dependency component before mutating its nodes or symbols.
+    // Create at the declaration barrier. Body workers install BodyTypeckResults
+    // to isolate AST edits along with the local compiler facts below.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
     private init(parent: ASTContext, overlay!: Bool = false) {
         nodeIds = parent.nodeIds
@@ -852,22 +852,6 @@ public class ASTContext {
         return values
     }
 
-    // A deferred body can replace its local syntax nodes without changing the
-    // name or source position of any existing binding.
-    public func RestoreBodyBinding(old: Node, replacement: Node): Unit {
-        if (let Some(symbol) <- old.symbol) {
-            if (symbol.node == Some(old)) { symbol.node = Some(replacement) }
-        }
-        if ((let Some(decl) <- (old as Decl)) && (let Some(copy) <- (replacement as Decl))) {
-            let names = Names(decl.identifier.Val(), GetScopeNameWithoutTail(decl.scopeName))
-            if (let Some(values) <- declMap.get(names)) {
-                for (idx in 0..values.size) {
-                    if (values[idx] == decl) { values[idx] = copy }
-                }
-            }
-        }
-    }
-
     public func ForkForBody(): ASTContext {
         return ASTContext(this)
     }
@@ -983,6 +967,8 @@ public class ASTContext {
     func AssignNodeId(node: Node): Unit {
         if (node.astIdentity == 0) { node.astIdentity = nodeIds.Allocate() }
     }
+
+    public func GetAssignedNodeCount(): Int64 { return nodeIds.Count() }
 
     public func GetNodeId(node: Node): NodeId {
         let identity = node.astIdentity
@@ -1533,7 +1519,10 @@ private func WalkExtraBodyChildren(walker: Walker, node: Node): VisitAction {
         match (node.astKind) {
             case ASTKind.FUNC_DECL | ASTKind.MACRO_DECL | ASTKind.PRIMARY_CTOR_DECL | ASTKind.PROP_DECL |
                 ASTKind.VAR_DECL | ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL => ()
-            case _ => for (modifier in decl.modifiers) { let _ = walker.WalkNode(modifier) }
+            case _ =>
+                if (let Some(modifiers) <- decl.GetModifiersOrNone()) {
+                    for (modifier in modifiers) { let _ = walker.WalkNode(modifier) }
+                }
         }
         match (node.astKind) {
             case ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL | ASTKind.ENUM_DECL |

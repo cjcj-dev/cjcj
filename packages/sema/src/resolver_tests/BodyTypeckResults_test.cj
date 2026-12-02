@@ -1,0 +1,307 @@
+package cjcj::sema.resolver_tests
+
+import cjcj::ast.*
+import cjcj::basic.Position
+import cjcj::compiler_unittest.TestCompileResult
+import cjcj::frontend.CompileStage
+import cjcj::sema.TypeManager
+import cjcj::sema.TypeCheckExpr.{BodySemaObserver, WithBodySemaObserver}
+import std.collection.ArrayList
+import std.sync.Barrier
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private func FindBody(pkg: Package, name: String): FuncDecl {
+    for (file in pkg.files) {
+        for (decl in file.decls) {
+            if (decl.identifier.Val() == name) { return (decl as FuncDecl).getOrThrow() }
+        }
+    }
+    throw IllegalStateException("missing body fixture: " + name)
+}
+
+private func FrozenBody(decl: FuncDecl): Array<String> {
+    let facts = ArrayList<String>()
+    WalkBodySyntax(decl, { node: Node =>
+        let ty = node.GetTy().map({ value => value.objectId }) ?? -1
+        let symbol = node.symbol.map({ value => Int64(value.symbolId.raw) }) ?? -1
+        let binding = node.symbol.flatMap({ value => value.target }).map({ target => target.objectId }) ?? -1
+        let target = node.GetTarget().map({ value => value.objectId }) ?? -1
+        let attrs = node.GetAttrs().GetRawAttrs()
+        var row = "${node.objectId}:${ty}:${attrs[0]}:${attrs[1]}:${target}:${symbol}:${binding}:${node.visitedByWalkerID}"
+        if (let Some(expr) <- (node as Expr)) {
+            let rewrite = expr.desugarExpr.map({ value => value.objectId }) ?? -1
+            let mapped = expr.mapExpr.map({ value => value.objectId }) ?? -1
+            row += ":${rewrite}:${mapped}"
+        }
+        if (let Some(call) <- (node as CallExpr)) {
+            let resolved = call.resolvedFunction.map({ value => value.objectId }) ?? -1
+            row += ":${resolved}:${call.desugarArgs.isSome()}"
+        }
+        if (let Some(body) <- (node as FuncBody)) {
+            row += ":${body.retType.map({ ret => ret.objectId }) ?? -1}:${body.capturedVars.size}"
+        }
+        facts.add(row)
+        VisitAction.WALK_CHILDREN
+    })
+    return facts.toArray()
+}
+
+private func WithholdFinalExpression(decl: FuncDecl, ctx: ASTContext, slots: Array<Int32>): Unit {
+    let nodes = decl.funcBody.getOrThrow().body.getOrThrow().body
+    let id = Int64(ctx.GetNodeId(nodes[nodes.size - 1]).raw)
+    if (id >= slots.size || slots[id] < 0) {
+        throw IllegalStateException("final expression is outside the scheduled body")
+    }
+    // Let the earlier expressions stage edits before a final write forces serial replay.
+    slots[id] = -1
+}
+
+@Test
+public class BodyTypeckResultsTest {
+    @TestCase
+    public func parallelBodySemaZeroAstCloneAndReadOnlyParsedNodes(): Unit {
+        let code = """
+            package bodyoverlay
+
+            public func accept(value!: Int64): Int64 { value }
+            public func probe(input: Int64): Int64 {
+                let identity = { n: Int64 => n }
+                accept(value: identity(input))
+            }
+            """
+        let parsed: Array<Option<FuncDecl>> = [None]
+        let frozen: Array<Array<String>> = [[]]
+        let clones = [-1]
+        let checkedBeforeApply = [false]
+        let observer = BodySemaObserver({ pkg, ctx, slots =>
+            let decl = FindBody(pkg, "probe")
+            parsed[0] = Some(decl)
+            frozen[0] = FrozenBody(decl)
+            clones[0] = ASTCloner.GetCloneCount()
+            let base = Int64(ctx.GetNodeId(decl).raw)
+            let slot = slots[base]
+            @Assert(slot >= 0)
+            let next = [base]
+            let args = [0]
+            let lambdas = [0]
+            WalkBodySyntax(decl, { node: Node =>
+                @Assert(Int64(ctx.GetNodeId(node).raw), next[0])
+                @Assert(slots[next[0]], slot)
+                if (node is FuncArg) { args[0]++ }
+                if (node is LambdaExpr) { lambdas[0]++ }
+                next[0]++
+                VisitAction.WALK_CHILDREN
+            })
+            @Expect(args[0], 2)
+            @Expect(lambdas[0], 1)
+        }, { checked, deferred =>
+            @Assert(checked, 2)
+            @Assert(deferred, 0)
+            @Expect(ASTCloner.GetCloneCount() - clones[0], 0)
+            @Expect(FrozenBody(parsed[0].getOrThrow()), frozen[0])
+            checkedBeforeApply[0] = true
+        })
+        let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        })
+        @Assert(checkedBeforeApply[0])
+        let root = parsed[0].getOrThrow()
+        let block = root.funcBody.getOrThrow().body.getOrThrow()
+        let call = (block.body[1] as CallExpr).getOrThrow()
+        let closure = ((block.body[0] as VarDecl).getOrThrow().initializer.getOrThrow() as LambdaExpr).getOrThrow()
+        let fieldsWerePublished = result.ok && root == FindResolverDecl(result, "probe") &&
+            root.TestAttr(Attribute.IS_CHECK_VISITED) && call.TyKind() == TypeKind.TYPE_INT64 &&
+            call.resolvedFunction.isSome() && call.args[0].symbol.flatMap({ symbol => symbol.target }).isSome() &&
+            Ty.IsTyCorrect(closure.funcBody.getOrThrow().retType.getOrThrow().GetTy())
+        @Expect(fieldsWerePublished)
+    }
+
+    @TestCase
+    public func parallelBodySemaDeferDiscardsSideTableCleanly(): Unit {
+        let code = """
+            package bodydefer
+
+            public func probe(input: Int64): Int64 {
+                let first = input + 1
+                const (left, right) = (2, 3)
+                first + left + right
+            }
+            """
+        let frozen: Array<Array<String>> = [[]]
+        let parsed: Array<Option<FuncDecl>> = [None]
+        let checkedBeforeApply = [false]
+        let observer = BodySemaObserver({ pkg, ctx, slots =>
+            let decl = FindBody(pkg, "probe")
+            parsed[0] = Some(decl)
+            frozen[0] = FrozenBody(decl)
+            WithholdFinalExpression(decl, ctx, slots)
+        }, { checked, deferred =>
+            @Assert(checked, 0)
+            @Assert(deferred, 1)
+            @Expect(FrozenBody(parsed[0].getOrThrow()), frozen[0])
+            checkedBeforeApply[0] = true
+        })
+        let parallel = WithBodySemaObserver<TestCompileResult>(observer, { =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        })
+        let serial = CompileResolverSource(code, jobs: 1u64, stage: CompileStage.SEMA)
+        @Assert(checkedBeforeApply[0] && parallel.ok && serial.ok)
+        let actual = parsed[0].getOrThrow()
+        let expected = (FindResolverDecl(serial, "probe") as FuncDecl).getOrThrow()
+        @Expect(actual == FindResolverDecl(parallel, "probe"))
+        @Expect(actual.ToString(), expected.ToString())
+        let block = actual.funcBody.getOrThrow().body.getOrThrow()
+        @Expect(actual.TestAttr(Attribute.IS_CHECK_VISITED) && block.TyKind() == TypeKind.TYPE_INT64)
+    }
+
+    @TestCase
+    public func parallelBodySemaFlatOwnerTableRejectsForeignWrite(): Unit {
+        let pkg = Package("ownership")
+        let file = File()
+        let own = VarDecl()
+        let foreignNode = VarDecl()
+        file.decls.add(own)
+        file.decls.add(foreignNode)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let base = Int64(ctx.GetNodeId(own).raw)
+        let slots = Array<Int32>(ctx.GetAssignedNodeCount(), repeat: -1)
+        slots[base] = 0
+        slots[Int64(ctx.GetNodeId(foreignNode).raw)] = 1
+        // Include the foreign node in the numeric range deliberately. The
+        // slot entry still makes it ineligible for this worker's writes.
+        let results = BodyTypeckResults(own, base, 2, 0, slots)
+        let rejected = [false]
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                own.EnableAttr(Attribute.IS_CAPTURE)
+                try {
+                    foreignNode.EnableAttr(Attribute.IS_CAPTURE)
+                } catch (_: ForeignBodyWriteException) {
+                    rejected[0] = true
+                }
+            })
+        })
+        @Expect(rejected[0] && !foreignNode.TestAttr(Attribute.IS_CAPTURE))
+    }
+    @TestCase
+    public func lambdaRetryPreservesMultiIndexCommaThroughWorkerDefer(): Unit {
+        let code = """
+            package lambdaretry
+
+            public class Grid {
+                public operator func [](i: Int64, j: Int64): Int64 { i + j }
+            }
+
+            public func probe(a: Grid, i: Int64, j: Int64): Int64 {
+                let read: () -> Int64 = { => a[i, j] }
+                const (left, right) = (2, 3)
+                read() + left + right
+            }
+            """
+        let parsed: Array<Option<SubscriptExpr>> = [None]
+        let comma = [Position()]
+        let observedDefer = [false]
+        let observer = BodySemaObserver({ pkg, ctx, slots =>
+            let decl = FindBody(pkg, "probe")
+            WalkBodySyntax(decl, { node: Node =>
+                if (let Some(subscript) <- (node as SubscriptExpr)) {
+                    @Assert(subscript.indexExprs.size, 2)
+                    @Assert(subscript.commaPos.size, 1)
+                    parsed[0] = Some(subscript)
+                    comma[0] = subscript.commaPos[0]
+                }
+                VisitAction.WALK_CHILDREN
+            })
+            @Assert(parsed[0].isSome())
+            WithholdFinalExpression(decl, ctx, slots)
+        }, { _, deferred =>
+            @Expect(deferred, 1)
+            let subscript = parsed[0].getOrThrow()
+            @Assert(subscript.commaPos.size, 1)
+            @Expect(subscript.commaPos[0], comma[0])
+            observedDefer[0] = true
+        })
+        let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
+            CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        })
+        @Assert(result.ok && observedDefer[0])
+        let subscript = parsed[0].getOrThrow()
+        @Assert(subscript.commaPos.size, 1)
+        @Expect(subscript.commaPos[0], comma[0])
+        @Expect(subscript.commaPos[0].fileID, comma[0].fileID)
+        @Expect(subscript.TyKind(), TypeKind.TYPE_INT64)
+    }
+
+    @TestCase
+    public func twoWorkersReplaceIdealTypesInTheSameNonInternedComposite(): Unit {
+        let tm = TypeManager()
+        let ideal = TypeManager.GetPrimitiveTy(TypeKind.TYPE_IDEAL_INT)
+        let inner = ArrayTy(ideal, 1u64)
+        let nested = ArrayTy(inner, 2u64)
+        let shared = TupleTy([nested, ideal], isClosureTy: true)
+        @Assert(shared.tyId == TyId.INVALID && nested.tyId == TyId.INVALID)
+        let pkg = Package("ideal")
+        let file = File()
+        let left = VarDecl()
+        let right = VarDecl()
+        for (decl in [left, right]) {
+            decl.SetTy(shared)
+            file.decls.add(decl)
+        }
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let firstId = Int64(ctx.GetNodeId(left).raw)
+        let secondId = Int64(ctx.GetNodeId(right).raw)
+        let slots = Array<Int32>(ctx.GetAssignedNodeCount(), repeat: -1)
+        slots[firstId] = 0
+        slots[secondId] = 1
+        let start = Barrier(2)
+        let staged = Barrier(3)
+        let release = Barrier(3)
+        let unchanged = [false]
+        let replacements: Array<Option<Ty>> = [None, None]
+
+        let replace = { node: VarDecl, id: Int64, slot: Int32 =>
+            let worker = tm.ForkForBodyLight(UInt64(slot))
+            let results = BodyTypeckResults(node, id, 1, slot, slots)
+            results.Run<Ty>({ =>
+                start.wait()
+                try {
+                    worker.ReplaceIdealTy(node.GetTy().getOrThrow())
+                } finally {
+                    staged.wait()
+                    release.wait()
+                }
+            })
+        }
+        WithParallelBodySema({ =>
+            let first = spawn { replace(left, firstId, 0) }
+            let second = spawn { replace(right, secondId, 1) }
+            staged.wait()
+            try {
+                unchanged[0] = refEq(shared.typeArgs[0], nested) && refEq(shared.typeArgs[1], ideal) &&
+                    refEq(nested.typeArgs[0], inner) && refEq(inner.typeArgs[0], ideal)
+            } finally {
+                release.wait()
+                try { replacements[0] = Some(first.get()) } finally { replacements[1] = Some(second.get()) }
+            }
+        })
+        @Expect(unchanged[0])
+        @Expect(refEq(shared.typeArgs[0], nested) && refEq(shared.typeArgs[1], ideal))
+        @Expect(refEq(nested.typeArgs[0], inner) && refEq(inner.typeArgs[0], ideal))
+        for (replacement in replacements) {
+            let tuple = (replacement.getOrThrow() as TupleTy).getOrThrow()
+            @Expect(!refEq(tuple, shared) && tuple.isClosureTy)
+            let array = (tuple.typeArgs[0] as ArrayTy).getOrThrow()
+            @Expect(!refEq(array, nested) && array.dims == 2u64)
+            let element = (array.typeArgs[0] as ArrayTy).getOrThrow()
+            @Expect(!refEq(element, inner) && element.dims == 1u64)
+            @Expect(element.typeArgs[0].kind, TypeKind.TYPE_INT64)
+            @Expect(tuple.typeArgs[1].kind, TypeKind.TYPE_INT64)
+        }
+    }
+}

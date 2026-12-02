@@ -98,22 +98,52 @@ public open class Node <: Hashable & Equatable<Node> {
     public var begin: Position = INVALID_POSITION
     public var end: Position = INVALID_POSITION
     private var commentsOpt: Option<CommentGroups> = None
-    public var symbol: Option<Symbol> = None
+    private static let bodySymbol = BodyTypedField<Option<Symbol>>(bodySymbolBit,
+        { edits => edits.symbol }, same: SameBodyReference<Symbol>)
+    private var storedSymbol: Option<Symbol> = None
+    public mut prop symbol: Option<Symbol> {
+        get() { return bodySymbol.Read(this, storedSymbol) }
+        set(value) { if (!bodySymbol.Write(this, storedSymbol, value)) { storedSymbol = value } }
+    }
     public var scopeName: String = ""
     public var exportId: String = ""
-    public var curFile: Option<File> = None
-    public var curMacroCall: Option<Node> = None
+    private static let bodyCurFile = BodyField<Node, Option<File>>(
+        { node, value => node.storedCurFile = value }, index: 11)
+    private var storedCurFile: Option<File> = None
+    public mut prop curFile: Option<File> {
+        get() { return bodyCurFile.Read(this, storedCurFile) }
+        set(value) { if (!bodyCurFile.Write(this, this, value)) { storedCurFile = value } }
+    }
+    private static let bodyCurMacroCall = BodyField<Node, Option<Node>>(
+        { node, value => node.storedCurMacroCall = value })
+    private var storedCurMacroCall: Option<Node> = None
+    public mut prop curMacroCall: Option<Node> {
+        get() { return bodyCurMacroCall.Read(this, storedCurMacroCall) }
+        set(value) { if (!bodyCurMacroCall.Write(this, this, value)) { storedCurMacroCall = value } }
+    }
     public var scopeLevel: UInt32 = 0u32
     public var visitedByWalkerID: UInt32 = 0u32
     public var mangleAdapterId: Int64 = -1
     public let objectId: Int64
+    let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     // The package coordinator assigns this before publishing syntax to workers.
     var astIdentity: UInt64 = 0
     public let astKind: ASTKind
     public let astKindIndex: UInt8
     public var isInMacroCall: Bool = false
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
-    public var resolvedMode: ASTMode = ASTMode.NOT
+    private static let bodyResolvedMode = BodyTypedField<ASTMode>(bodyResolvedModeBit,
+        { edits => edits.resolvedMode }, same: { left, right => left == right })
+    private var storedResolvedMode: ASTMode = ASTMode.NOT
+    public mut prop resolvedMode: ASTMode {
+        get() { return bodyResolvedMode.Read(this, storedResolvedMode) }
+        set(value) { if (!bodyResolvedMode.Write(this, storedResolvedMode, value)) { storedResolvedMode = value } }
+    }
+    func ApplyBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
+        if (row.Has(bodySymbolBit)) { storedSymbol = edits.symbol[row.offset] }
+        if (row.Has(bodyResolvedModeBit)) { storedResolvedMode = edits.resolvedMode[row.offset] }
+    }
+
     private var attributes: ASTAttributeBits = ASTAttributeBits()
     private var ty: Option<Ty> = Ty.GetInitialTy()
 
@@ -136,11 +166,15 @@ public open class Node <: Hashable & Equatable<Node> {
             if (let Some(groups) <- commentsOpt) {
                 return groups
             }
+            RequirePrivateBodySyntax(this)
             let groups = CommentGroups()
             commentsOpt = Some(groups)
             return groups
         }
-        set(value) { commentsOpt = Some(value) }
+        set(value) {
+            RequirePrivateBodySyntax(this)
+            commentsOpt = Some(value)
+        }
     }
 
     public func GetCommentsOrNone(): Option<CommentGroups> {
@@ -148,6 +182,7 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     func CopyCommentsFrom(source: Node): Unit {
+        RequirePrivateBodySyntax(this)
         commentsOpt = if ((let Some(groups) <- source.commentsOpt) && !groups.IsEmpty()) {
             Some(CloneCommentGroups(groups))
         } else {
@@ -168,46 +203,93 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func GetTy(): Option<Ty> {
+        if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
+            let offset = results.Offset(this)
+            if (offset >= 0) {
+                let result = results.tys[offset]
+                if (result.isSome()) { return result }
+            }
+        }
         return ty
     }
 
     public func TyKind(): TypeKind {
-        if (let Some(value) <- ty) {
+        if (let Some(value) <- GetTy()) {
             return value.kind
         }
         return TypeKind.TYPE_INITIAL
     }
 
     public func SetTy(newTy: Ty): Unit {
-        ty = newTy
+        if (let Some(results) <- CurrentBodyResults()) {
+            let offset = results.WriteOffset(this)
+            if (offset >= 0) {
+                results.SetTyAt(this, offset, Some(newTy))
+                return
+            }
+        }
+        ty = Some(newTy)
+    }
+
+    func ApplyBodyFacts(newTy: Option<Ty>, attrPresent: Bool, bits: ASTAttributeBits): Unit {
+        if (newTy.isSome()) { ty = newTy }
+        if (attrPresent) { attributes = bits }
     }
 
     public open func ToString(): String {
         return ""
     }
 
+    private func AttributeBits(): ASTAttributeBits {
+        if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
+            let offset = results.Offset(this)
+            if (offset >= 0 && ((results.editedMask[offset] & bodyAttrsBit) != 0)) { return results.attrs[offset] }
+        }
+        return attributes
+    }
+
+    private func SetAttributeBits(bits: ASTAttributeBits): Unit {
+        if (let Some(results) <- CurrentBodyResults()) {
+            let offset = results.WriteOffset(this)
+            if (offset >= 0) {
+                results.SetAttrsAt(this, offset, bits)
+                return
+            }
+        }
+        attributes = bits
+    }
+
     public func GetAttrs(): AttributePack {
-        return AttributePack(attributes)
+        return AttributePack(AttributeBits())
     }
 
     public func CopyAttrs(attrs: AttributePack): Unit {
-        attributes = attrs.GetBits()
+        SetAttributeBits(attrs.GetBits())
     }
 
     public func CloneAttrs(other: Node): Unit {
-        attributes = other.attributes
+        SetAttributeBits(other.AttributeBits())
     }
 
-    public func EnableAttr(attr: Attribute): Unit {
-        attributes.SetAttr(attr, true)
+    private func SetAttribute(attr: Attribute, enable: Bool): Unit {
+        if (let Some(results) <- CurrentBodyResults()) {
+            let offset = results.WriteOffset(this)
+            if (offset >= 0) {
+                var bits = if (((results.editedMask[offset] & bodyAttrsBit) != 0)) { results.attrs[offset] } else { attributes }
+                bits.SetAttr(attr, enable)
+                results.SetAttrsAt(this, offset, bits)
+                return
+            }
+        }
+        attributes.SetAttr(attr, enable)
     }
 
-    public func DisableAttr(attr: Attribute): Unit {
-        attributes.SetAttr(attr, false)
-    }
+    public func EnableAttr(attr: Attribute): Unit { SetAttribute(attr, true) }
+
+    public func DisableAttr(attr: Attribute): Unit { SetAttribute(attr, false) }
 
     public func TestAttr(attr: Attribute): Bool {
-        return attributes.TestAttr(attr)
+        return AttributeBits().TestAttr(attr)
     }
 
     public func TestAnyAttr(attr: Attribute): Bool {
@@ -215,11 +297,13 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func TestAnyAttr(first: Attribute, second: Attribute): Bool {
-        return TestAttr(first) || TestAttr(second)
+        let bits = AttributeBits()
+        return bits.TestAttr(first) || bits.TestAttr(second)
     }
 
     public func TestAnyAttr(first: Attribute, second: Attribute, third: Attribute): Bool {
-        return TestAttr(first) || TestAttr(second) || TestAttr(third)
+        let bits = AttributeBits()
+        return bits.TestAttr(first) || bits.TestAttr(second) || bits.TestAttr(third)
     }
 
     public mut prop isBroken: Bool {
@@ -237,7 +321,7 @@ public open class Node <: Hashable & Equatable<Node> {
         DisableAttr(Attribute.INITIALIZED)
         DisableAttr(Attribute.INITIALIZATION_CHECKED)
         DisableAttr(Attribute.IS_CHECK_VISITED)
-        ty = Ty.GetInitialTy()
+        SetTy(Ty.GetInitialTy())
         resolvedMode = ASTMode.NOT
     }
 
@@ -429,10 +513,13 @@ public open class Node <: Hashable & Equatable<Node> {
         } else if (let Some(member) <- (this as MemberAccess)) {
             member.target = target
         } else if (let Some(expandDecl) <- (this as MacroExpandDecl)) {
+            RequirePrivateBodySyntax(expandDecl)
             expandDecl.invocation.target = target
         } else if (let Some(expandExpr) <- (this as MacroExpandExpr)) {
+            RequirePrivateBodySyntax(expandExpr)
             expandExpr.invocation.target = target
         } else if (let Some(expandParam) <- (this as MacroExpandParam)) {
+            RequirePrivateBodySyntax(expandParam)
             expandParam.invocation.target = target
         }
     }
@@ -756,11 +843,85 @@ public class Reference {
     private static let nextTargetsStripe = AtomicInt64(0)
     // References can be renamed after construction, so keep their stripe independent of the identifier.
     private let targetsStripe = UInt8(nextTargetsStripe.fetchAdd(1) & 63)
-    public var identifier: SrcIdentifier = SrcIdentifier()
-    public var target: Option<Decl> = None
+    private let allocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
+    private var owner: Option<Node> = None
+
+    func SetOwner(node: Node): Unit {
+        if ((let Some(results) <- CurrentBodyResults()) && allocation != results.allocation) {
+            throw ForeignBodyWriteException()
+        }
+        owner = Some(node)
+    }
+
+    // References embedded in RefExpr and RefType have the same lifetime and
+    // ownership as their containing node. Unattached references can only be
+    // changed by the worker that allocated them.
+    static func AttachedTo(node: Node): Option<Reference> {
+        return match (node) {
+            case ref: RefExpr => Some(ref.ref)
+            case ref: RefType => Some(ref.ref)
+            case _ => None
+        }
+    }
+
+    private func IsAttachedTo(node: Node): Bool {
+        if (let Some(ref) <- AttachedTo(node)) { return refEq(ref, this) }
+        return false
+    }
+
+    private func WriteOwner(results: BodyTypeckResults): Option<Node> {
+        if (allocation == results.allocation) { return None }
+        let node = owner ?? throw ForeignBodyWriteException()
+        if (!IsAttachedTo(node) || results.IsFresh(node)) { throw ForeignBodyWriteException() }
+        return Some(node)
+    }
+
+    private static let bodyIdentifier = BodyField<Reference, SrcIdentifier>(
+        { ref, value => ref.storedIdentifier = value }, index: 12)
+    private var storedIdentifier = SrcIdentifier()
+    public mut prop identifier: SrcIdentifier {
+        get() {
+            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
+                (let Some(value) <- bodyIdentifier.Find(results, node)) && IsAttachedTo(node)) { return value }
+            return storedIdentifier
+        }
+        set(value) {
+            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
+                bodyIdentifier.Write(results, this, node, value)) { return }
+            storedIdentifier = value
+        }
+    }
+
+    private var storedTarget: Option<Decl> = None
+    public mut prop target: Option<Decl> {
+        get() {
+            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
+                (let Some(value) <- bodyTargetField.Find(results, node)) && IsAttachedTo(node)) { return value }
+            return storedTarget
+        }
+        set(value) {
+            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results))) {
+                let offset = results.WriteOffset(node)
+                bodyTargetField.SetChangedAt(results, node, offset, storedTarget, value)
+                return
+            }
+            storedTarget = value
+        }
+    }
+
+    private static let bodyTargets = BodyField<Reference, Option<ArrayList<Option<Decl>>>>(
+        { ref, value, cleared =>
+            synchronized(targetsLocks[Int64(ref.targetsStripe)]) {
+                ref.storedTargets = ApplyBodyList(ref.storedTargets, value, cleared)
+            }
+        }, index: 13)
     private var storedTargets: Option<ArrayList<Option<Decl>>> = None
     public prop targets: ArrayList<Option<Decl>> {
         get() {
+            if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
+                (let Some(value) <- bodyTargets.Edit(results, this, node,
+                    { => synchronized(targetsLocks[Int64(targetsStripe)]) { CopyBodyList(storedTargets) } },
+                    EnsureBodyList<Option<Decl>>))) { return value.getOrThrow() }
             return synchronized(targetsLocks[Int64(targetsStripe)]) {
                 if (let Some(value) <- storedTargets) {
                     value
@@ -783,15 +944,17 @@ public class Reference {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
+        if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
+            (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
         return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }
     }
 
     public func ClearTargets(): Unit {
+        if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
+            bodyTargets.Clear(results, this, node, None, ClearBodyList<Option<Decl>>)) { return }
         synchronized(targetsLocks[Int64(targetsStripe)]) {
-            if (let Some(value) <- storedTargets) {
-                value.clear()
-                storedTargets = None
-            }
+            ClearBodyList(storedTargets)
+            storedTargets = None
         }
     }
 

@@ -319,7 +319,7 @@ public func SubstituteTypeArguments(tm: TypeManager, tad: TypeAliasDecl, typeArg
 
 // C++ src/Sema/TypeCheckType.cpp:165-177 TypeCheckerImpl::HandleAliasForRefType.
 private func HandleAliasForRefType(diag: BasicDiagnosticEngine, tm: TypeManager, refType: RefType,
-    target: Option<Decl>): Option<Decl> {
+    target: Option<Decl>, typeArgs: ArrayList<Type>): Option<Decl> {
     if (let None <- target) {
         return target
     }
@@ -336,48 +336,46 @@ private func HandleAliasForRefType(diag: BasicDiagnosticEngine, tm: TypeManager,
     let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
     if (let Some(realTarget) <- innerTypeAliasTarget.typeNode.getOrThrow().GetTarget()) {
         let typeMapping = GenerateTypeMappingForTypeAliasUse(tm, aliasDecl, refType)
-        SubstituteTypeArguments(tm, innerTypeAliasTarget, refType.GetTypeArgumentsOrNone().getOrThrow(), typeMapping)
+        SubstituteTypeArguments(tm, innerTypeAliasTarget, typeArgs, typeMapping)
         return Some(realTarget)
     }
     return target
 }
 
-// C++ src/Sema/TypeCheckType.cpp:180-192 BackupTypes and RestoreTypes.
-private func BackupTypes(source: ArrayList<Type>, backup: ArrayList<Type>): Unit {
-    for (typeNode in source) {
-        backup.add(typeNode)
-    }
-    source.clear()
-    for (typeNode in backup) {
-        let cloned = (ASTCloner.Clone(typeNode) as Type).getOrThrow()
-        cloned.DisableAttr(Attribute.COMPILER_ADD)
-        source.add(cloned)
-    }
-}
-
-private func RestoreTypes(source: ArrayList<Type>, backup: ArrayList<Type>): Unit {
-    source.clear()
-    for (typeNode in backup) {
-        source.add(typeNode)
-    }
-    backup.clear()
-}
-
 // C++ src/Sema/TypeCheckType.cpp:195-224 TypeCheckerImpl::CheckRefTypeWithRealTarget.
 private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeManager,
     refType: RefType): Bool {
-    let backup = ArrayList<Type>()
-    // CheckRefType calls this only when the reference has explicit arguments.
-    let typeArgs = refType.GetTypeArgumentsOrNone().getOrThrow()
-    BackupTypes(typeArgs, backup)
-    let target = refType.ref.target
-    let realTarget = HandleAliasForRefType(diag, tm, refType, target)
+    let sourceArgs = refType.GetTypeArgumentsOrNone() ?? return true
+    let target = refType.ref.target ?? return true
+    let aliasTarget = target as TypeAliasDecl
+    var needsPrivateArgs = aliasTarget.isSome()
+    if (!needsPrivateArgs) {
+        // Constraint diagnostics treat these syntax arguments as explicit.
+        for (typeNode in sourceArgs) {
+            if (typeNode.TestAttr(Attribute.COMPILER_ADD)) {
+                needsPrivateArgs = true
+                break
+            }
+        }
+    }
+    let typeArgs = if (needsPrivateArgs) {
+        // Keep alias expansion and attribute cleanup private.
+        let clonedArgs = ArrayList<Type>(sourceArgs.size)
+        for (typeNode in sourceArgs) {
+            let cloned = (ASTCloner.Clone(typeNode) as Type).getOrThrow()
+            cloned.DisableAttr(Attribute.COMPILER_ADD)
+            clonedArgs.add(cloned)
+        }
+        clonedArgs
+    } else {
+        sourceArgs
+    }
+    let realTarget = HandleAliasForRefType(diag, tm, refType, Some(target), typeArgs)
     if ((let None <- realTarget) || typeArgs.isEmpty()) {
-        RestoreTypes(typeArgs, backup)
         return true
     }
-    if (let Some(aliasTarget) <- (target.getOrThrow() as TypeAliasDecl)) {
-        let unusedTys = GetUnusedTysInTypeAlias(aliasTarget)
+    if (let Some(alias) <- aliasTarget) {
+        let unusedTys = GetUnusedTysInTypeAlias(alias)
         var idx: Int64 = 0
         while (idx < typeArgs.size) {
             let typeArgTy = typeArgs[idx].GetTy()
@@ -402,7 +400,6 @@ private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeMan
     if (!matched) {
         refType.SetTy(TypeManager.GetInvalidTy())
     }
-    RestoreTypes(typeArgs, backup)
     return matched
 }
 

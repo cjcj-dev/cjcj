@@ -20,7 +20,13 @@ private func joinPatternTypeStrings(values: ArrayList<Type>, delimiter: String):
 }
 
 public open class Pattern <: Node {
-    public var ctxExpr: Option<Expr> = None
+    private static let bodyCtxExpr = BodyField<Pattern, Option<Expr>>(
+        { node, value => node.storedCtxExpr = value }, index: 55)
+    private var storedCtxExpr: Option<Expr> = None
+    public mut prop ctxExpr: Option<Expr> {
+        get() { return bodyCtxExpr.Read(this, storedCtxExpr) }
+        set(value) { if (!bodyCtxExpr.Write(this, this, value)) { storedCtxExpr = value } }
+    }
 
     public init(kind: ASTKind) {
         super(kind)
@@ -47,7 +53,13 @@ public class InvalidPattern <: Pattern {
 
 public class ConstPattern <: Pattern {
     public var literal: Option<Expr> = None
-    public var operatorCallExpr: Option<CallExpr> = None
+    private static let bodyOperatorCallExpr = BodyField<ConstPattern, Option<CallExpr>>(
+        { node, value => node.storedOperatorCallExpr = value }, index: 56)
+    private var storedOperatorCallExpr: Option<CallExpr> = None
+    public mut prop operatorCallExpr: Option<CallExpr> {
+        get() { return bodyOperatorCallExpr.Read(this, storedOperatorCallExpr) }
+        set(value) { if (!bodyOperatorCallExpr.Write(this, this, value)) { storedOperatorCallExpr = value } }
+    }
 
     public init() {
         super(ASTKind.CONST_PATTERN)
@@ -77,7 +89,13 @@ public class WildcardPattern <: Pattern {
 
 public class VarPattern <: Pattern {
     public var varDecl: Option<VarDecl> = None
-    public var desugarExpr: Option<Expr> = None
+    private static let bodyDesugarExpr = BodyField<VarPattern, Option<Expr>>(
+        { node, value => node.storedDesugarExpr = value }, index: 57)
+    private var storedDesugarExpr: Option<Expr> = None
+    public mut prop desugarExpr: Option<Expr> {
+        get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
+        set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
+    }
 
     public init() {
         super(ASTKind.VAR_PATTERN)
@@ -146,10 +164,28 @@ public class TypePattern <: Pattern {
     public var pattern: Option<Pattern> = None
     public var colonPos: Position = INVALID_POSITION
     public var typeNode: Option<Type> = None
-    public var desugarExpr: Option<Expr> = None
+    private static let bodyDesugarExpr = BodyField<TypePattern, Option<Expr>>(
+        { node, value => node.storedDesugarExpr = value }, index: 58)
+    private var storedDesugarExpr: Option<Expr> = None
+    public mut prop desugarExpr: Option<Expr> {
+        get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
+        set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
+    }
     public var desugarVarPattern: Option<VarPattern> = None
-    public var needRuntimeTypeCheck: Bool = true
-    public var matchBeforeRuntime: Bool = true
+    private static let bodyNeedRuntimeTypeCheck = BodyField<TypePattern, Bool>(
+        { node, value => node.storedNeedRuntimeTypeCheck = value }, index: 59)
+    private var storedNeedRuntimeTypeCheck: Bool = true
+    public mut prop needRuntimeTypeCheck: Bool {
+        get() { return bodyNeedRuntimeTypeCheck.Read(this, storedNeedRuntimeTypeCheck) }
+        set(value) { if (!bodyNeedRuntimeTypeCheck.Write(this, this, value)) { storedNeedRuntimeTypeCheck = value } }
+    }
+    private static let bodyMatchBeforeRuntime = BodyField<TypePattern, Bool>(
+        { node, value => node.storedMatchBeforeRuntime = value })
+    private var storedMatchBeforeRuntime: Bool = true
+    public mut prop matchBeforeRuntime: Bool {
+        get() { return bodyMatchBeforeRuntime.Read(this, storedMatchBeforeRuntime) }
+        set(value) { if (!bodyMatchBeforeRuntime.Write(this, this, value)) { storedMatchBeforeRuntime = value } }
+    }
 
     public init() {
         super(ASTKind.TYPE_PATTERN)
@@ -211,7 +247,13 @@ public class EnumPattern <: Pattern {
 
 public class VarOrEnumPattern <: Pattern {
     public var identifier: SrcIdentifier = SrcIdentifier()
-    public var pattern: Option<Pattern> = None
+    private static let bodyPattern = BodyField<VarOrEnumPattern, Option<Pattern>>(
+        { node, value => node.storedPattern = value }, index: 60)
+    private var storedPattern: Option<Pattern> = None
+    public mut prop pattern: Option<Pattern> {
+        get() { return bodyPattern.Read(this, storedPattern) }
+        set(value) { if (!bodyPattern.Write(this, this, value)) { storedPattern = value } }
+    }
 
     public init(id: SrcIdentifier) {
         super(ASTKind.VAR_OR_ENUM_PATTERN)

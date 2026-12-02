@@ -2229,7 +2229,8 @@ public class TypeManager {
     }
 
     public func GenerateTypeMappingForUpperBounds(m: SubstPack, ma: MemberAccess, target: Decl): Unit {
-        for ((foundTarget, upperBounds) in ma.foundUpperBoundMap) {
+        let entries = ma.GetFoundUpperBoundMapOrNone() ?? return ()
+        for ((foundTarget, upperBounds) in entries) {
             if (foundTarget == target) {
                 for (upperBound in upperBounds) {
                     GenerateGenericMapping(m, upperBound)
@@ -2240,7 +2241,8 @@ public class TypeManager {
     }
 
     public func GenerateTypeMappingForUpperBounds(m: MultiTypeSubst, ma: MemberAccess, target: Decl): Unit {
-        for ((foundTarget, upperBounds) in ma.foundUpperBoundMap) {
+        let entries = ma.GetFoundUpperBoundMapOrNone() ?? return ()
+        for ((foundTarget, upperBounds) in entries) {
             if (foundTarget == target) {
                 for (upperBound in upperBounds) {
                     GenerateGenericMapping(m, upperBound)
@@ -2292,6 +2294,10 @@ public class TypeManager {
     }
 
     public func ReplaceIdealTy(ty: Ty): Ty {
+        return ReplaceIdealTy(ty, IsBodySemaWorker(), None)
+    }
+
+    private func ReplaceIdealTy(ty: Ty, functional: Bool, memo: Option<HashMap<Int64, Ty>>): Ty {
         if (!Ty.IsTyCorrect(ty)) {
             return ty
         }
@@ -2306,22 +2312,33 @@ public class TypeManager {
                 TypeKind.TYPE_ARRAY | TypeKind.TYPE_POINTER | TypeKind.TYPE_TUPLE => ()
             case _ => return ty
         }
-        if (ty.tyId == TyId.INVALID && !ty.isEphemeralInterned) {
-            for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i]) }
+        let nonInterned = ty.tyId == TyId.INVALID && !ty.isEphemeralInterned
+        if (!functional && nonInterned) {
+            for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i], false, None) }
             return ty
         }
+        if (!functional) { return ReplaceIdealComposite(ty, false, None, nonInterned) }
+        let replacements = memo ?? HashMap<Int64, Ty>()
+        if (let Some(replacement) <- replacements.get(ty.objectId)) { return replacement }
+        let replacement = ReplaceIdealComposite(ty, true, Some(replacements), nonInterned)
+        replacements[ty.objectId] = replacement
+        return replacement
+    }
 
+    private func ReplaceIdealComposite(ty: Ty, functional: Bool, memo: Option<HashMap<Int64, Ty>>,
+        nonInterned: Bool): Ty {
         // Rebuild only if an argument changes, keeping the published descriptor
         // and the object it indexes consistent.
         var args: Array<Ty> = []
         for (i in 0..ty.typeArgs.size) {
-            let arg = ReplaceIdealTy(ty.typeArgs[i])
+            let arg = ReplaceIdealTy(ty.typeArgs[i], functional, memo)
             if (args.isEmpty() && !refEq(arg, ty.typeArgs[i])) {
                 args = ty.typeArgs.toArray()
             }
             if (!args.isEmpty()) { args[i] = arg }
         }
         if (args.isEmpty()) { return ty }
+        if (nonInterned) { return CopyIdealComposite(ty, args) }
 
         match (ty) {
             case t: ClassThisTy => return GetClassThisTy(t.declPtr ?? return ty, args)
@@ -2334,6 +2351,44 @@ public class TypeManager {
             case t: TupleTy => return GetTupleTy(args, isClosureTy: t.isClosureTy)
             case _ => return ty
         }
+    }
+
+    // Preserve the shape and metadata of a non-interned type when replacing
+    // its arguments. Canonical constructors can normalize raw shapes.
+    private func CopyIdealComposite(ty: Ty, args: Array<Ty>): Ty {
+        let copy: Ty = match (ty) {
+            case t: ClassThisTy =>
+                ClassThisTy(t.name, t.declPtr ?? t.decl ?? throw ForeignBodyWriteException(), args)
+            case t: ClassTy => ClassTy(t.name, t.declPtr ?? t.decl ?? throw ForeignBodyWriteException(), args)
+            case t: InterfaceTy => InterfaceTy(t.name, t.declPtr ?? t.decl ?? throw ForeignBodyWriteException(), args)
+            case t: RefEnumTy => RefEnumTy(t.name, t.declPtr ?? t.decl ?? throw ForeignBodyWriteException(), args)
+            case t: EnumTy => EnumTy(t.name, t.declPtr ?? t.decl ?? throw ForeignBodyWriteException(), args)
+            case t: ClassLikeTy => ClassLikeTy(t.kind, t.commonDecl ?? throw ForeignBodyWriteException(), args)
+            case t: ArrayTy => ArrayTy(args[0], t.dims)
+            case _: PointerTy => PointerTy(args[0])
+            case t: TupleTy => TupleTy(args, isClosureTy: t.isClosureTy)
+            case _ => Ty(ty.kind, args: args)
+        }
+        copy.name = ty.name
+        if ((let Some(original) <- (ty as ClassLikeTy)) && (let Some(result) <- (copy as ClassLikeTy))) {
+            result.commonDecl = original.commonDecl
+            for (subtype in original.directSubtypes) { result.directSubtypes.add(subtype) }
+        }
+        if ((let Some(original) <- (ty as ClassTy)) && (let Some(result) <- (copy as ClassTy))) {
+            result.declPtr = original.declPtr
+            result.decl = original.decl
+        }
+        if ((let Some(original) <- (ty as InterfaceTy)) && (let Some(result) <- (copy as InterfaceTy))) {
+            result.declPtr = original.declPtr
+            result.decl = original.decl
+        }
+        if ((let Some(original) <- (ty as EnumTy)) && (let Some(result) <- (copy as EnumTy))) {
+            result.declPtr = original.declPtr
+            result.decl = original.decl
+            result.hasCorrespondRefEnumTy = original.hasCorrespondRefEnumTy
+            for ((field, index) in original.fieldMap) { result.fieldMap[field] = index }
+        }
+        return copy
     }
 
     public func GetAllExtendInterfaceTy(ty: Ty): TySet {
@@ -3113,7 +3168,14 @@ public class TypeManager {
         instCtxScopes.remove(at: instCtxScopes.size - 1)
     }
 
+    protected func RequireOwnedBodyPlaceholder(tv: GenericsTy): Unit {
+        if (IsBodySemaWorker() && !tyVarScopeDepth.contains(tv.objectId)) {
+            throw ForeignBodyWriteException()
+        }
+    }
+
     public func ReleaseTyVar(tv: GenericsTy): Unit {
+        RequireOwnedBodyPlaceholder(tv)
         let pooled = Ptr<GenericsTy>(tv)
         CJC_ASSERT(!tyVarPool.contains(pooled))
         ephemeralTypes.ForgetPlaceholder(tv)
