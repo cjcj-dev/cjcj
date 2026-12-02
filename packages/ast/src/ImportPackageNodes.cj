@@ -409,6 +409,7 @@ public class Package <: Node {
     public var importedAliasesNormalized: Bool = false
     public var fullPackageName: String = "default"
     public let files: ArrayList<File> = ArrayList<File>()
+    public var monoCatalog: Option<MonoCatalog> = None
     public let genericInstantiatedDecls: ArrayList<Decl> = ArrayList<Decl>()
     public let srcImportedNonGenericDecls: ArrayList<Decl> = ArrayList<Decl>()
     public let inlineFuncDecls: ArrayList<FuncDecl> = ArrayList<FuncDecl>()

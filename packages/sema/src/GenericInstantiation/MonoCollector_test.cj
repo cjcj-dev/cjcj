@@ -1,0 +1,73 @@
+package cjcj::sema.GenericInstantiation
+
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::ast.*
+import cjcj::mangle.BaseMangler
+import cjcj::sema.TypeManager
+
+@Test
+class MonoCatalogTest {
+    @TestCase
+    func substitutedRawArrayDimensions(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let array = tm.GetArrayTy(t, 2u64)
+        let subst = TypeSubst([(t, tm.GetArrayTy(integer, 3u64))])
+        let concrete = tm.GetInstantiatedTy(array, subst)
+        @Assert(refEq(concrete, tm.GetArrayTy(integer, 5u64)))
+
+        let (fn, param) = arrayFunction(array)
+        let mangler = BaseMangler()
+        let actual = mangler.MangleDeclWithSubst(fn, subst)
+        param.SetTy(concrete)
+        @Expect(actual, mangler.Mangle(fn))
+    }
+
+    @TestCase
+    func cyclicRawArrayElementSubstitutions(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let u = tm.GetGenericsTy(GenericParamDecl())
+        let (fn, _) = arrayFunction(tm.GetArrayTy(t, 1u64))
+        let mangler = BaseMangler()
+        @ExpectThrows[IllegalArgumentException](mangler.MangleDeclWithSubst(fn, TypeSubst([(t, t)])))
+        @ExpectThrows[IllegalArgumentException](mangler.MangleDeclWithSubst(fn, TypeSubst([(t, u), (u, t)])))
+    }
+
+    private func arrayFunction(array: Ty): (FuncDecl, FuncParam) {
+        let param = FuncParam()
+        let params = FuncParamList()
+        params.params.add(param)
+        let body = FuncBody()
+        body.paramLists.add(params)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("accept")
+        fn.fullPackageName = "arrays"
+        fn.funcBody = body
+        param.SetTy(array)
+        return (fn, param)
+    }
+
+    @TestCase
+    func parameterIdentityAndInsertionOrder(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let u = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let decl = FuncDecl()
+        let a = TypeSubst([(t, integer), (u, boolean)])
+        let b = TypeSubst([(u, boolean), (t, integer)])
+        let item = MonoItem(decl, a, "f", tm.GetFunctionTy([integer], boolean), None)
+        let catalog = MonoCatalog()
+        catalog.Add(item)
+        catalog.Add(MonoItem(decl, b, "f", item.instTy, None))
+        @Expect(catalog.items.size, 1)
+        @Expect(refEq(catalog.FindFunc(decl, b).getOrThrow(), item))
+        @Expect(catalog.FindNominal(decl, b).isNone())
+        @Expect(catalog.Find(FuncDecl(), b).isNone())
+        @Expect(catalog.Find(decl, TypeSubst([(u, integer), (t, boolean)])).isNone())
+    }
+}

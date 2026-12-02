@@ -124,7 +124,9 @@ class InstantiatedExtendRecorder {
         }
         if (let Some(funcDecl) <- (target as FuncDecl)) {
             if (outerDecl.astKind == ASTKind.INTERFACE_DECL) {
-                RecordImplExtendDecl(baseTy, funcDecl, memberAccess.matchedParentTy)
+                if (let Some(ed) <- FindImplementationExtend(typeManager, baseTy, funcDecl, memberAccess.matchedParentTy)) {
+                    typeManager.RecordUsedGenericExtend(baseTy, extendDecl: ed)
+                }
                 return
             }
         }
@@ -138,45 +140,42 @@ class InstantiatedExtendRecorder {
         }
     }
 
-    private func RecordImplExtendDecl(ty: Ty, fd: FuncDecl, upperTy: Option<Ty>): Unit {
-        let resolver = OverrideFunctionResolver(typeManager)
-        let funcs = resolver.GetInstMemberFuncWithInstTy(ty, fd.identifier.Val())
-        var selectedExtend: Option<Decl> = None
-        let baseTy = if (Ty.IsTyCorrect(upperTy)) { upperTy.getOrThrow() } else { ty }
-        for (candidate in funcs) {
-            let matchedInstTy = resolver.GetMatchedFuncInstTyByGivenTarget(candidate, fd, baseTy)
-            if (!Ty.IsTyCorrect(matchedInstTy)) {
-                continue
-            }
-            let baseDecl = candidate[0].outerDecl.getOrThrow()
-            if (baseDecl.astKind != ASTKind.EXTEND_DECL) {
-                continue
-            }
-            if (let Some(upperTyValue) <- upperTy) {
-                if (Ty.IsTyCorrect(upperTyValue)) {
-                    if (let Some(inheritableDecl) <- (baseDecl as InheritableDecl)) {
-                        var isImplemented = false
-                        for (typeNode in inheritableDecl.inheritedTypes) {
-                            if (let Some(inheritedTy) <- typeNode.GetTy()) {
-                                if (typeManager.IsSubtype(inheritedTy, upperTyValue)) {
-                                    isImplemented = true
-                                    break
-                                }
+}
+
+func FindImplementationExtend(typeManager: TypeManager, ty: Ty, fd: FuncDecl, upperTy: Option<Ty>): Option<ExtendDecl> {
+    let resolver = OverrideFunctionResolver(typeManager)
+    let funcs = resolver.GetInstMemberFuncWithInstTy(ty, fd.identifier.Val())
+    var selectedExtend: Option<Decl> = None
+    let baseTy = if (Ty.IsTyCorrect(upperTy)) { upperTy.getOrThrow() } else { ty }
+    for (candidate in funcs) {
+        let matchedInstTy = resolver.GetMatchedFuncInstTyByGivenTarget(candidate, fd, baseTy)
+        if (!Ty.IsTyCorrect(matchedInstTy)) {
+            continue
+        }
+        let baseDecl = candidate[0].outerDecl.getOrThrow()
+        if (baseDecl.astKind != ASTKind.EXTEND_DECL) {
+            continue
+        }
+        if (let Some(upperTyValue) <- upperTy) {
+            if (Ty.IsTyCorrect(upperTyValue)) {
+                if (let Some(inheritableDecl) <- (baseDecl as InheritableDecl)) {
+                    var isImplemented = false
+                    for (typeNode in inheritableDecl.inheritedTypes) {
+                        if (let Some(inheritedTy) <- typeNode.GetTy()) {
+                            if (typeManager.IsSubtype(inheritedTy, upperTyValue)) {
+                                isImplemented = true
+                                break
                             }
                         }
-                        if (isImplemented) {
-                            selectedExtend = baseDecl
-                            break
-                        }
+                    }
+                    if (isImplemented) {
+                        selectedExtend = baseDecl
+                        break
                     }
                 }
             }
-            selectedExtend = baseDecl
         }
-        if (let Some(extendDecl) <- selectedExtend) {
-            if (let Some(ed) <- (extendDecl as ExtendDecl)) {
-                typeManager.RecordUsedGenericExtend(ty, extendDecl: ed)
-            }
-        }
+        selectedExtend = baseDecl
     }
+    return selectedExtend.flatMap({ decl => decl as ExtendDecl })
 }
