@@ -7,6 +7,7 @@ let ARENA_CONNECTED: UInt16 = 2
 let ARENA_DELETED: UInt16 = 4
 let ARENA_WIDE: UInt16 = 8
 let ARENA_EXPR_METADATA: UInt16 = 16
+let ARENA_DETACHED_PARAMETER: UInt32 = UInt32.Max - 1
 public let ARENA_LANDING_PAD: UInt16 = 1
 
 public struct ExprSlot {
@@ -543,6 +544,15 @@ public class ChirFuncArena <: ChirArenaEditor {
         ArenaRequire(group != root && row.ownerExpr == ARENA_INVALID_ID && row.blockLen == 0 &&
             row.entry == ARENA_INVALID_ID && ReadValue(row.value).userLen == 0,
             "cannot remove the root or an attached, nonempty or referenced group")
+        let params = ArenaSpan(start: row.paramStart, len: row.paramLen)
+        for (i in 0..params.len) {
+            let param = IdAt(params, i)
+            let index = CheckedValueIndex(param)
+            var value = vals[index]
+            value.meta = ARENA_DETACHED_PARAMETER
+            vals[index] = value
+            defaults?.remove(param)
+        }
         var deleted = GroupSlot()
         deleted.value = row.value
         deleted.flags = ARENA_GROUP_FLAG_DELETED

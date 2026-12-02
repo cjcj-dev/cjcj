@@ -58,9 +58,11 @@ private class ArenaClosureConversionPass {
     private let classes = HashMap<String, DefId>()
     private let globalEnvs = HashMap<FuncId, DefId>()
     private let lambdaNames = HashMap<String, Int64>()
+    private let liftedDefaultHelpers = HashSet<FuncId>()
     private let genericRelated = HashMap<ChirTypeId, Bool>()
     private let converted = HashMap<ChirTypeId, ChirTypeId>()
     private let specialized = HashMap<ChirTypeId, ChirTypeId>()
+    private var copyableStructExtensions: Option<HashSet<DefId>> = None
 
     init(pkg: ChirArenaPackage, opts: GlobalOptions) {
         this.pkg = pkg
@@ -84,6 +86,7 @@ private class ArenaClosureConversionPass {
 
     func Run(): ArenaClosureConversionResult {
         let originalFunctions = types.FunctionCount()
+        let originalDefinitions = types.DefinitionCount()
         for (id in 0..originalFunctions) {
             if (let Some(body) <- pkg.GetBody(id)) { body.Unfreeze() }
         }
@@ -93,7 +96,7 @@ private class ArenaClosureConversionPass {
             if (Skip(id)) { continue }
             if (let Some(body) <- pkg.GetBody(id) && body.RootGroup() != ARENA_INVALID_ID) {
                 let lambdas = ArrayList<ExprId>()
-                CollectLambdas(body, body.RootGroup(), lambdas)
+                CollectLambdas(body, body.RootGroup(), lambdas, HashSet<ExprId>())
                 if (!lambdas.isEmpty()) {
                     RecordChange(types.ReadFunction(id))
                     let defaults = ParameterDefaults(body)
@@ -114,9 +117,12 @@ private class ArenaClosureConversionPass {
             id++
         }
         ConvertDeclarations()
+        let beforeAdapterDefs = types.DefinitionCount()
+        RegisterVTables(originalDefinitions, beforeAdapterDefs)
         for (id in 0..beforeAdapters) {
             if (let Some(body) <- pkg.GetBody(id) && !Skip(id)) { ReconcileABI(body) }
         }
+        RegisterVTables(beforeAdapterDefs, types.DefinitionCount())
         for (id in 0..types.FunctionCount()) {
             if (let Some(body) <- pkg.GetBody(id)) {
                 if (id >= originalFunctions && (let Some(metadata) <- pkg.wireMetadata.funcs.get(id))) {
@@ -237,6 +243,10 @@ private class ArenaClosureConversionPass {
         if (ty == ARENA_INVALID_ID || mapping.isEmpty()) { return ty }
         if (let Some(replacement) <- mapping.get(ty)) { return replacement }
         let row = types.ReadType(ty)
+        if (row.kind == ccThisKind && row.modal != 0 &&
+            (let Some(replacement) <- mapping.get(WithMode(ty, 0)))) {
+            return WithMode(replacement, row.modal)
+        }
         if (row.kind == ccGenericKind) {
             for ((from, to) in mapping) {
                 let candidate = types.ReadType(from)
@@ -289,7 +299,7 @@ private class ArenaClosureConversionPass {
         let id = types.ReserveDefinition(row)
         row.typeId = ClassType(id, genericParams)
         types.SetDefinition(id, row)
-        pkg.definitions.add(id)
+        pkg.AddDefinition(id)
         classes[name] = id
         let kind = if (captured) { CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC } else { CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS }
         var extra = WireDeclExtra()
@@ -417,7 +427,6 @@ private class ArenaClosureConversionPass {
         let def = AddClass(name, params, ARENA_INVALID_ID, abstractClass: true)
         let methodTypes = Array<ChirTypeId>(args.size, { i => WithMode(params[i], types.ReadType(StripRefs(args[i])).modal) })
         AbstractMethod(def, ccGenericMethod, "$vg", methodTypes)
-        RegisterVTables(def)
         return def
     }
 
@@ -428,7 +437,6 @@ private class ArenaClosureConversionPass {
         if (let Some(def) <- classes.get(name)) { return def }
         let def = AddClass(name, [], BaseType(generic, WithMode(sig, 0)), abstractClass: true)
         AbstractMethod(def, ccInstMethod, "$vi", Args(sig))
-        RegisterVTables(def)
         return def
     }
 
@@ -448,6 +456,12 @@ private class ArenaClosureConversionPass {
         let params = Args(sig)
         for (i in 0..params.size - 1) { declaration.CreateValue(ARENA_PARAMETER, params[i], meta: UInt32(i)) }
         pkg.AddFunctionBody(id, declaration)
+    }
+
+    private func RegisterVTables(start: DefId, end: DefId): Unit {
+        for (id in start..end) {
+            if (IsClosureClass(types.ReadDefinition(id).typeId)) { RegisterVTables(id) }
+        }
     }
 
     private func RegisterVTables(def: DefId): Unit {
@@ -628,11 +642,29 @@ private class ArenaClosureConversionPass {
         return result.toArray()
     }
 
-    private func CollectLambdas(body: ChirFuncArena, group: GroupId, out: ArrayList<ExprId>): Unit {
-        for (expr in Expressions(body, group)) {
-            for (child in Ids(body, body.OwnedGroups(expr))) { CollectLambdas(body, child, out) }
-            if (ArenaKind(body, expr) == ExprKind.LAMBDA) { out.add(expr) }
+    private func CollectLambdas(body: ChirFuncArena, group: GroupId, out: ArrayList<ExprId>,
+        seen: HashSet<ExprId>): Unit {
+        let row = body.ReadGroup(group)
+        for (param in Ids(body, ArenaSpan(start: row.paramStart, len: row.paramLen))) {
+            let helper = body.ParameterDefaultValue(param)
+            if (ArenaValueTag(helper) == ARENA_LOCAL) {
+                CollectLambda(body, body.ReadValue(helper).defExpr, out, seen)
+            }
         }
+        for (expr in Expressions(body, group)) {
+            if (ArenaKind(body, expr) == ExprKind.LAMBDA) { CollectLambda(body, expr, out, seen) }
+            else {
+                for (child in Ids(body, body.OwnedGroups(expr))) { CollectLambdas(body, child, out, seen) }
+            }
+        }
+    }
+
+    private func CollectLambda(body: ChirFuncArena, expr: ExprId, out: ArrayList<ExprId>,
+        seen: HashSet<ExprId>): Unit {
+        if (seen.contains(expr)) { return }
+        seen.add(expr)
+        CollectLambdas(body, body.IdAt(body.OwnedGroups(expr), 0), out, seen)
+        out.add(expr)
     }
 
     private func CollectCaptures(body: ChirFuncArena, group: GroupId, self: ValId,
@@ -713,19 +745,24 @@ private class ArenaClosureConversionPass {
         }
         let args = ArrayList<ChirTypeId>(VisibleGenerics(owner))
         for (i in 0..scopes.size) { args.add(all: scopes[scopes.size - 1 - i]) }
-        let fn = types.ReadFunction(owner)
-        if (fn.owner != ARENA_INVALID_ID) {
-            let def = types.ReadDefinition(fn.owner)
-            let outside = if (def.kind == 3) { def.extendedType } else { def.typeId }
-            if (outside != ARENA_INVALID_ID && types.ReadType(outside).kind == ccClassKind) {
-                let parent = types.ReadDefinition(types.ReadType(outside).defId)
-                if (parent.isInterface || ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.VIRTUAL) ||
-                    ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.ABSTRACT)) {
-                    args.add(MakeType(ccThisKind, []), at: 0)
-                }
+        let outside = HostClass(owner)
+        if (outside != ARENA_INVALID_ID) {
+            let parent = types.ReadDefinition(types.ReadType(outside).defId)
+            if (parent.isInterface || ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.VIRTUAL) ||
+                ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.ABSTRACT)) {
+                args.add(MakeType(ccThisKind, []), at: 0)
             }
         }
         return args.toArray()
+    }
+
+    private func HostClass(fn: FuncId): ChirTypeId {
+        let owner = types.ReadFunction(fn).owner
+        if (owner == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+        let def = types.ReadDefinition(owner)
+        let ty = if (def.kind == 3) { def.extendedType } else { def.typeId }
+        return if (ty != ARENA_INVALID_ID && types.ReadType(ty).kind == ccClassKind) { ty }
+            else { ARENA_INVALID_ID }
     }
 
     private func ImplClass(name: String, sig: ChirTypeId, visible: Array<ChirTypeId>, host: FuncId): (DefId, HashMap<ChirTypeId, ChirTypeId>) {
@@ -739,9 +776,7 @@ private class ArenaClosureConversionPass {
             let generic = visible[i]
             let row = types.ReadType(generic)
             let bounds = if (row.kind == ccThisKind) {
-                let owner = types.ReadDefinition(types.ReadFunction(host).owner)
-                let outer = if (owner.kind == 3) { owner.extendedType } else { owner.typeId }
-                [Ref(Substitute(outer, mapping))]
+                [Ref(Substitute(HostClass(host), mapping))]
             } else {
                 Array<ChirTypeId>(Int64(row.auxLen), { j => Substitute(types.TypeAuxiliary(generic, UInt32(j)), mapping) })
             }
@@ -805,6 +840,11 @@ private class ArenaClosureConversionPass {
         let (def, mapping) = if (requiresClass) {
             ImplClass(Mangled(rawName, "$Cl") + "$" + count.toString(), sig, visible, source.FunctionId())
         } else { (ARENA_INVALID_ID, HashMap<ChirTypeId, ChirTypeId>()) }
+        if (!requiresClass && visible.size != 0 && types.ReadType(visible[0]).kind == ccThisKind) {
+            let generic = NewGeneric(name + "_This", "This")
+            types.SetTypeAuxiliary(generic, [Ref(HostClass(source.FunctionId()))])
+            mapping[visible[0]] = generic
+        }
         let classTy = if (requiresClass) { types.ReadDefinition(def).typeId } else { ARENA_INVALID_ID }
         let envRef = if (hasEnv) { Ref(classTy) } else { ARENA_INVALID_ID }
         let oldArgs = Args(sig)
@@ -823,10 +863,7 @@ private class ArenaClosureConversionPass {
         extra.originalName = UInt32(payload[2])
         extra.originalSig = sig
         extra.originalGenerics = types.StoreDeclarationIds(originalGenerics)
-        if (payload[5] != UInt64(ARENA_INVALID_ID)) {
-            extra.hostFunc = source.FunctionId()
-            extra.hostParam = UInt32(payload[5])
-        }
+        if (payload[5] != UInt64(ARENA_INVALID_ID)) { liftedDefaultHelpers.add(fn) }
         pkg.wireMetadata.funcs[fn] = extra
         let (target, root, entry) = NewBody(fn)
         let substitutions = HashMap<ValId, ValId>()
@@ -863,7 +900,6 @@ private class ArenaClosureConversionPass {
             }
             MakeOverrides(def, fn, Substitute(sig, mapping), generics, hasEnv,
                 ARENA_INVALID_ID, name)
-            RegisterVTables(def)
         }
         EraseLambdaBody(source, lambda, groups)
     }
@@ -934,8 +970,17 @@ private class ArenaClosureConversionPass {
         let row = body.ReadGroup(group)
         let params = Ids(body, ArenaSpan(start: row.paramStart, len: row.paramLen))
         var fn = types.ReadFunction(body.FunctionId())
-        fn.defaultHelpers = types.StoreDeclarationIds(params.map({ param => body.ParameterDefault(param) }))
+        let helpers = params.map({ param => body.ParameterDefault(param) })
+        fn.defaultHelpers = types.StoreDeclarationIds(helpers)
         types.SetFunction(body.FunctionId(), fn)
+        for (i in 0..params.size) {
+            let helper = helpers[i]
+            if (!liftedDefaultHelpers.contains(helper)) { continue }
+            var extra = pkg.wireMetadata.funcs.get(helper).getOrThrow()
+            extra.hostFunc = body.FunctionId()
+            extra.hostParam = params[i]
+            pkg.wireMetadata.funcs[helper] = extra
+        }
     }
 
     private func CaptureName(body: ChirFuncArena, value: ValId, index: Int64): String {
@@ -1062,11 +1107,66 @@ private class ArenaClosureConversionPass {
         return name + mode
     }
 
+    private func HasCopyableInterface(ty: ChirTypeId): Bool {
+        let row = types.ReadType(StripRefs(ty))
+        if (row.kind != ccClassKind) { return false }
+        let def = types.ReadDefinition(row.defId)
+        if (Name(def.packageName) == "std.core" && Name(def.sourceName) == "Copyable") { return true }
+        for (parent in Decls(def.parents)) {
+            if (parent != def.superClass && HasCopyableInterface(parent)) { return true }
+        }
+        return false
+    }
+
+    private func CopyableStructExtensions(): HashSet<DefId> {
+        if (let Some(defs) <- copyableStructExtensions) { return defs }
+        let defs = HashSet<DefId>()
+        // CR01 carries extension rows separately from the extended definitions.
+        for (id in 0..types.DefinitionCount()) {
+            let extension = types.ReadDefinition(id)
+            if (extension.kind != 3 || extension.extendedType == ARENA_INVALID_ID) { continue }
+            let target = types.ReadType(extension.extendedType)
+            if (target.kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) { continue }
+            for (parent in Decls(extension.parents)) {
+                if (HasCopyableInterface(parent)) { defs.add(target.defId); break }
+            }
+        }
+        copyableStructExtensions = Some(defs)
+        return defs
+    }
+
+    // Match Type.IsCopyable using the arena's type and declaration rows.
+    private func IsCopyable(ty: ChirTypeId): Bool {
+        let row = types.ReadType(ty)
+        let kind = arenaClosureTypeKinds[Int64(row.kind)]
+        if (row.kind >= UInt8(TypeKindIndex(TypeKind.TYPE_INT8)) &&
+            row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) { return true }
+        match (kind) {
+            case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING | TypeKind.TYPE_VOID | TypeKind.TYPE_VARRAY => return true
+            case TypeKind.TYPE_TUPLE =>
+                for (arg in Args(ty)) { if (!IsCopyable(arg)) { return false } }
+                return true
+            case TypeKind.TYPE_STRUCT =>
+                let def = types.ReadDefinition(row.defId)
+                if (def.isCStruct) { return true }
+                for (parent in Decls(def.parents)) { if (HasCopyableInterface(parent)) { return true } }
+                for (parent in Decls(def.extendInterfaces)) { if (HasCopyableInterface(parent)) { return true } }
+                return CopyableStructExtensions().contains(row.defId)
+            case TypeKind.TYPE_GENERIC =>
+                for (i in 0..row.auxLen) { if (HasCopyableInterface(types.TypeAuxiliary(ty, i))) { return true } }
+            case _ => ()
+        }
+        return false
+    }
+
     private func BoxMutableCapture(body: ChirFuncArena, capture: ValId): ValId {
         let row = body.ReadValue(capture)
         let ty = row.typeId
         if (ArenaValueTag(capture) != ARENA_LOCAL || types.ReadType(ty).kind != ccRefKind ||
-            row.defExpr == ARENA_INVALID_ID || ArenaKind(body, row.defExpr) != ExprKind.ALLOCATE) { return capture }
+            row.defExpr == ARENA_INVALID_ID) { return capture }
+        let alloc = row.defExpr
+        let op = ArenaKind(body, alloc)
+        if (op != ExprKind.ALLOCATE && op != ExprKind.TRY_ALLOCATE) { return capture }
         let valueType = types.TypeArgument(ty, 0)
         let kind = types.ReadType(valueType).kind
         if (kind == ccClassKind || kind == UInt8(TypeKindIndex(TypeKind.TYPE_RAWARRAY))) { return capture }
@@ -1078,16 +1178,24 @@ private class ArenaClosureConversionPass {
             AddMember(id, "value", valueType)
             id
         }
-        let alloc = row.defExpr
         let block = body.ReadLink(alloc).parent
-        let underlying = types.ReadType(StripRefs(valueType))
-        let plain = arenaClosureTypeKinds[Int64(underlying.kind)]
-        let mode = if (!ManglePrimitive(plain).isEmpty()) { 0u8 } else { underlying.modal }
+        let underlying = StripRefs(valueType)
+        let modal = types.ReadType(underlying).modal
+        let mode = if (modal != 0 && !IsCopyable(underlying)) { modal } else { 0u8 }
         let classTy = ClassType(def, visible.toArray(), mode: mode)
-        let box = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: Ref(classTy),
-            payload: [UInt64(classTy)], loc: body.ReadExpr(alloc).packedLoc)
-        let (nameId, sourceName) = body.ValueNames(capture)
-        body.SetValueMetadata(box, Ref(classTy), 0, 0, name: nameId, sourceName: sourceName)
+        let loc = body.ReadExpr(alloc).packedLoc
+        let box = if (op == ExprKind.TRY_ALLOCATE) {
+            // Keep the existing success and exception edges on the boxed allocation.
+            body.UpdateValueType(capture, Ref(classTy))
+            body.SetExprPayload(alloc, [UInt64(classTy)])
+            capture
+        } else {
+            let box = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: Ref(classTy),
+                payload: [UInt64(classTy)], loc: loc)
+            let (nameId, sourceName) = body.ValueNames(capture)
+            body.SetValueMetadata(box, Ref(classTy), 0, 0, name: nameId, sourceName: sourceName)
+            box
+        }
         for (user in Users(body, capture)) {
             let parent = body.ReadLink(user).parent
             if (ArenaKind(body, user) == ExprKind.STORE && body.Operand(user, 1) == capture &&
@@ -1099,16 +1207,23 @@ private class ArenaClosureConversionPass {
             }
         }
         let group = body.ReadBlock(block).group
-        if (body.ReadGroup(group).returnValue == capture) {
+        let groupRow = body.ReadGroup(group)
+        if (groupRow.returnValue == capture) {
+            let slot = if (op == ExprKind.TRY_ALLOCATE) {
+                let slot = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: ty, payload: [UInt64(valueType)], loc: loc)
+                body.SetGroupParameters(group, Ids(body, ArenaSpan(start: groupRow.paramStart, len: groupRow.paramLen)),
+                    returnValue: slot)
+                slot
+            } else { capture }
             for (ret in Expressions(body, group)) {
                 if (ArenaKind(body, ret) != ExprKind.EXIT) { continue }
                 let parent = body.ReadLink(ret).parent
                 let loc = body.ReadExpr(ret).packedLoc
                 let field = Insert(body, parent, ret, ExprKind.GET_ELEMENT_REF, [box], ty: ty, payload: [0u64], loc: loc)
                 let current = Insert(body, parent, ret, ExprKind.LOAD, [field], ty: valueType, loc: loc)
-                Insert(body, parent, ret, ExprKind.STORE, [current, capture], loc: loc)
+                Insert(body, parent, ret, ExprKind.STORE, [current, slot], loc: loc)
             }
-        } else { body.RemoveExpr(alloc) }
+        } else if (op == ExprKind.ALLOCATE) { body.RemoveExpr(alloc) }
         return box
     }
 
@@ -1160,7 +1275,6 @@ private class ArenaClosureConversionPass {
                 Substitute(if (outer.kind == 3) { outer.extendedType } else { outer.typeId }, mapping)
             }
             MakeOverrides(env, fn, Substitute(sig, mapping), functionArgs, false, thisType, StripGlobal(Name(row.name)))
-            RegisterVTables(env)
             globalEnvs[fn] = env
             env
         }
@@ -1559,7 +1673,6 @@ private class ArenaClosureConversionPass {
             ty: genericRet, payload: [0u64, UInt64(types.ReadDefinition(adapter).typeId), 0u64])
         let unboxed = ConvertABIValue(directBody, directEntry, ARENA_INVALID_ID, called, directRet)
         Return(directBody, directEntry, unboxed, directSlot)
-        RegisterVTables(adapter)
         return adapter
     }
 
