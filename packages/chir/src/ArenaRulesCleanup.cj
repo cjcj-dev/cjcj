@@ -1,6 +1,6 @@
 package cjcj::chir
 
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, OptimizationFlag}
 import std.collection.*
 
 private func ClearBlockAttr(body: ChirFuncArena, block: BlockId, attr: Attribute): Unit {
@@ -81,7 +81,11 @@ private class NothingCleanup {
                         ArenaKind(body, expr))) {
                         let dest = body.CreateBlock(body.ReadBlock(block).group)
                         AppendExit(dest, InRegion(block))
-                        body.ReplaceSuccessor(expr, 0, dest)
+                        let first = body.FirstSuccessor(expr)
+                        let success = body.Operand(expr, first)
+                        for (i in first..body.OperandCount(expr)) {
+                            if (body.Operand(expr, i) == success) { body.ReplaceSuccessor(expr, i - first, dest) }
+                        }
                         changes++
                     }
                     break
@@ -132,22 +136,21 @@ private class NothingCleanup {
 
     private func Erase(expr: ExprId): Unit {
         if (ArenaKind(body, expr) == ExprKind.LAMBDA) { removedLambda = true }
-        if (body.OwnedGroups(expr).len != 0) {
-            for (group in body.DetachOwnedGroups(expr)) {
-                let blocks = Blocks(group)
-                for (block in blocks) {
-                    while (body.ReadBlock(block).exprCount != 0) { Erase(body.ReadBlock(block).lastExpr) }
-                }
-                for (block in blocks) { body.RemoveBlock(block) }
-                body.RemoveGroup(group)
-            }
-        }
+        let children = body.DetachOwnedGroups(expr)
         let result = body.ReadExpr(expr).result
         // A successor may still reference a dead definition until the later CFG sweep.
         if (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0) {
             body.ReplaceUses(result, ArenaOptLiteral(body, body.ReadValue(result).typeId, LiteralKind.NULL))
         }
         body.RemoveExpr(expr)
+        for (group in children) {
+            let blocks = Blocks(group)
+            for (block in blocks) {
+                while (body.ReadBlock(block).exprCount != 0) { Erase(body.ReadBlock(block).lastExpr) }
+            }
+            for (block in blocks) { body.RemoveBlock(block) }
+            body.RemoveGroup(group)
+        }
     }
 
     private func ClearDeletedLambdaReferences(): Unit {
@@ -249,13 +252,56 @@ public func ArenaNothingTypeExprElimination(arena: ChirArenaPackage, jobs: Int64
     }
 }
 
+// SkipCP still permits for-in lowering to simplify its generated code when general propagation is off.
+private func IsForInRewrite(body: ChirFuncArena, expr: ExprId, kind: ExprKind): Bool {
+    let generated = { id: ExprId =>
+        ArenaAnnotationBits(body, body.ExprAnnotations(id), CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 0) != 0
+    }
+    if (generated(expr)) { return true }
+    if (kind == ExprKind.BRANCH) {
+        return body.WordAt(body.Payload(expr), 0) == UInt64(SourceExprIndex(SourceExpr.FOR_IN_EXPR))
+    }
+    if (kind != ExprKind.LOAD || ArenaValueTag(body.Operand(expr, 0)) != ARENA_LOCAL) { return false }
+    let def = body.ReadValue(body.Operand(expr, 0)).defExpr
+    return def != ARENA_INVALID_ID && generated(def)
+}
+
+private func RewriteForInConstants(body: ChirFuncArena, facts: ArenaConstAnalysis): Int64 {
+    var changes = 0i64
+    for (expr in 0..body.ExprCount()) {
+        if (body.IsDeleted(expr)) { continue }
+        let block = body.ReadLink(expr).parent
+        let kind = ArenaKind(body, expr)
+        if (!facts.Reached(block) || !IsForInRewrite(body, expr, kind)) { continue }
+        if (kind == ExprKind.BRANCH || kind == ExprKind.MULTIBRANCH) {
+            let target = facts.ResolvedTarget(block)
+            if (target == ARENA_INVALID_ID) { continue }
+            ArenaOptRewrite(body, expr, ExprKind.GOTO, [body.ReadBlock(target).value], [])
+        } else {
+            let result = body.ReadExpr(expr).result
+            if (result == ARENA_INVALID_ID || kind == ExprKind.CONSTANT || body.IsTerminator(expr)) { continue }
+            let cell = facts.Value(result)
+            if (!cell.IsConstant()) { continue }
+            let literalKind = if (cell.tag == ArenaConstCell.BoolValue) { LiteralKind.BOOL }
+                else if (cell.tag == ArenaConstCell.Float) { LiteralKind.FLOAT }
+                else if (cell.tag == ArenaConstCell.RuneValue) { LiteralKind.RUNE } else { LiteralKind.INT }
+            let literal = ArenaOptLiteral(body, body.ReadValue(result).typeId, literalKind, bits: cell.value)
+            ArenaOptRewrite(body, expr, ExprKind.CONSTANT, [literal], [])
+        }
+        changes++
+    }
+    return changes
+}
+
 public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, opts!: GlobalOptions): Unit {
     // SmallOpts traverses its package. Share only the modified bodies with its directory.
+    let propagate = opts.IsOptimizationExisted(OptimizationFlag.CONST_PROPAGATION)
     let modified = ChirArenaPackage(arena.typeArena)
     let count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
-        if (body.RootGroup() == ARENA_INVALID_ID) { return 0i64 }
+        if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
         body.Unfreeze()
-        let changes = ArenaConstAnalysis(body).Rewrite()
+        let facts = ArenaConstAnalysis(body)
+        let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
         if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
         return changes
     })

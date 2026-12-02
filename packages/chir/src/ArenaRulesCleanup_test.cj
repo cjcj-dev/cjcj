@@ -4,7 +4,7 @@ import cjcj::ast.{Attribute as AstAttr, Block as AstBlock, CreateBlock, CreateFu
     CreateLitConstExpr, File as AstFile, FuncParam, FuncParamList, FuncTy, LitConstKind, Node, Package as AstPackage,
     Position as AstPosition, PrimitiveTy, TypeKind as AstTypeKind}
 import cjcj::basic.SourceManager
-import cjcj::option.GlobalOptions
+import cjcj::option.{CreateOptionTable, GlobalOptions, OptimizationFlag, ParseAction}
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -51,6 +51,18 @@ private class CleanupFixture {
         return body.AppendExpr(block, if (successors.isEmpty()) { ExprKind.APPLY } else { ExprKind.TRY_APPLY },
             [fn].concat(successors), result: body.CreateValue(ARENA_LOCAL, nothing),
             payload: [0u64, UInt64(ARENA_INVALID_ID), 0u64])
+    }
+
+    func BranchOnNot(body: ChirFuncArena, source!: SourceExpr = SourceExpr.OTHER): Unit {
+        let yes = body.CreateBlock(body.RootGroup())
+        let no = body.CreateBlock(body.RootGroup())
+        let cond = body.CreateValue(ARENA_LOCAL, boolean)
+        body.AppendExpr(0, ExprKind.NOT, [ArenaOptLiteral(body, boolean, LiteralKind.BOOL)], result: cond, payload: [0u64])
+        body.AppendExpr(0, ExprKind.BRANCH, [cond, body.ReadBlock(yes).value, body.ReadBlock(no).value],
+            payload: [UInt64(SourceExprIndex(source))])
+        body.AppendExpr(yes, ExprKind.EXIT, [])
+        Call(body, no)
+        body.AppendExpr(no, ExprKind.EXIT, [])
     }
 
     func Verify(): Unit {
@@ -190,6 +202,51 @@ class ArenaRulesCleanupTest {
     }
 
     @TestCase
+    func nothingTailReleasesLambdaOperandBeforeRemovingOwnedGroup(): Unit {
+        let f = CleanupFixture()
+        let body = f.Body()
+        let call = f.Call(body, 0)
+        let child = body.CreateGroup()
+        let entry = body.CreateBlock(child)
+        body.SetGroupEntry(child, entry)
+        body.AppendExpr(entry, ExprKind.EXIT, [])
+        let value = body.ReadGroup(child).value
+        let sig = CleanupType(f.types, TypeKind.TYPE_FUNC, args: [f.unit])
+        let absent = UInt64(ARENA_INVALID_ID)
+        let lambda = body.AppendExpr(0, ExprKind.LAMBDA, [value], result: body.CreateValue(ARENA_LOCAL, sig),
+            payload: [UInt64(sig), absent, absent, 0u64, 0u64, absent, absent])
+        body.SetOwnedGroups(lambda, [child])
+        body.AppendExpr(0, ExprKind.EXIT, [])
+        f.Verify()
+        @Assert(body.ReadValue(value).userLen, 1u32)
+        ArenaNothingTypeExprElimination(f.pkg, 1)
+        @Expect(body.IsDeleted(lambda))
+        @Expect(body.ReadValue(value).userLen, 0u32)
+        @Expect(body.ReadGroup(child).flags, ARENA_GROUP_FLAG_DELETED)
+        @Expect(ArenaKind(body, body.ReadLink(call).next) == ExprKind.EXIT)
+        f.Verify()
+    }
+
+    @TestCase
+    func nothingTryCallRedirectsBothSlotsWithSharedTarget(): Unit {
+        let f = CleanupFixture()
+        let body = f.Body()
+        let old = body.CreateBlock(body.RootGroup())
+        let value = body.ReadBlock(old).value
+        let call = f.Call(body, 0, successors: [value, value])
+        body.AppendExpr(old, ExprKind.EXIT, [])
+        f.Verify()
+        ArenaNothingTypeExprElimination(f.pkg, 1)
+        let dest = ArenaTarget(body, call, 1)
+        @Assert(dest != old)
+        @Expect(ArenaTarget(body, call, 2), dest)
+        @Expect(body.ReadBlock(old).predLen, 0u32)
+        @Expect(body.ReadBlock(dest).predLen, 1u32)
+        @Expect(ArenaKind(body, body.ReadBlock(dest).lastExpr) == ExprKind.EXIT)
+        f.Verify()
+    }
+
+    @TestCase
     func constantPropagationCleansOnlyChangedFunctionsAndHonorsMergeFlags(): Unit {
         for (mode in 0..3) {
             let f = CleanupFixture()
@@ -201,17 +258,10 @@ class ArenaRulesCleanupTest {
             unchanged.AppendExpr(spare, ExprKind.EXIT, [])
             for (_ in 0..2) {
                 let body = f.Body()
-                let yes = body.CreateBlock(body.RootGroup())
-                let no = body.CreateBlock(body.RootGroup())
-                let cond = body.CreateValue(ARENA_LOCAL, f.boolean)
-                body.AppendExpr(0, ExprKind.NOT, [ArenaOptLiteral(body, f.boolean, LiteralKind.BOOL)], result: cond, payload: [0u64])
-                body.AppendExpr(0, ExprKind.BRANCH, [cond, body.ReadBlock(yes).value, body.ReadBlock(no).value],
-                    payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
-                body.AppendExpr(yes, ExprKind.EXIT, [])
-                f.Call(body, no)
-                body.AppendExpr(no, ExprKind.EXIT, [])
+                f.BranchOnNot(body)
             }
             let opts = GlobalOptions()
+            opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
             opts.enableCompileDebug = mode == 1
             opts.enableCoverage = mode == 2
             f.pkg.RebuildGlobalUses()
@@ -227,6 +277,60 @@ class ArenaRulesCleanupTest {
             }
             f.Verify()
         }
+    }
+
+    @TestCase
+    func constantPropagationSkipsMarkedFunction(): Unit {
+        let f = CleanupFixture()
+        let body = f.Body()
+        f.BranchOnNot(body)
+        var fn = f.types.ReadFunction(body.FunctionId())
+        fn.attrBits |= CleanupMask(Attribute.SKIP_ANALYSIS)
+        f.types.SetFunction(body.FunctionId(), fn)
+        body.Freeze(verify: true)
+        let opts = GlobalOptions()
+        opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+        ArenaRunConstantPropagation(f.pkg, 2, opts: opts)
+        @Expect(ArenaKind(body, body.ReadBlock(0).firstExpr) == ExprKind.NOT)
+        @Expect(ArenaKind(body, body.ReadBlock(0).lastExpr) == ExprKind.BRANCH)
+        @Expect(body.ReadGroup(body.RootGroup()).blockLen, 3u32)
+        let frozen = try { body.CreateBlock(body.RootGroup()); false } catch (_: IllegalStateException) { true }
+        @Expect(frozen)
+        f.Verify()
+    }
+
+    @TestCase
+    func disabledConstantPropagationPreservesOrdinaryNotAndBranch(): Unit {
+        let f = CleanupFixture()
+        let body = f.Body()
+        f.BranchOnNot(body)
+        let loop = f.Body()
+        f.BranchOnNot(loop, source: SourceExpr.FOR_IN_EXPR)
+        let generated = [ArenaAnnotationSlot(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)]
+        loop.SetExprAnnotations(loop.ReadBlock(0).firstExpr, generated)
+        let term = loop.ReadBlock(0).lastExpr
+        let slot = loop.CreateValue(ARENA_LOCAL, ArenaOptRef(f.types, f.boolean))
+        let alloc = loop.InsertBefore(term, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.boolean)])
+        loop.SetExprAnnotations(alloc, generated)
+        loop.InsertBefore(term, ExprKind.STORE, [loop.Operand(term, 0), slot], result: loop.CreateValue(ARENA_LOCAL, f.unit))
+        let loaded = loop.CreateValue(ARENA_LOCAL, f.boolean)
+        loop.InsertBefore(term, ExprKind.LOAD, [slot], result: loaded)
+        loop.ReplaceOperand(term, 0, loaded)
+        let opts = GlobalOptions()
+        opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+        let flag = CreateOptionTable().ParseOptionArg("--fno-chir-constant-propagation").getOrThrow()
+        @Assert(ParseAction(opts, flag).success)
+        opts.enableCompileDebug = true
+        f.Verify()
+        ArenaRunConstantPropagation(f.pkg, 2, opts: opts)
+        @Expect(ArenaKind(body, body.ReadBlock(0).firstExpr) == ExprKind.NOT)
+        @Expect(ArenaKind(body, body.ReadBlock(0).lastExpr) == ExprKind.BRANCH)
+        @Expect(body.ReadGroup(body.RootGroup()).blockLen, 3u32)
+        @Expect(ArenaKind(loop, loop.ReadBlock(0).firstExpr) == ExprKind.CONSTANT)
+        @Expect(ArenaKind(loop, loop.ReadValue(loaded).defExpr) == ExprKind.CONSTANT)
+        @Expect(ArenaKind(loop, loop.ReadBlock(0).lastExpr) == ExprKind.GOTO)
+        @Expect(loop.ReadGroup(loop.RootGroup()).blockLen, 2u32)
+        f.Verify()
     }
 
     @TestCase
@@ -260,6 +364,7 @@ class ArenaRulesCleanupTest {
         let builder = CHIRBuilder(CHIRContext())
         let lowerer = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true)
         let arena = lowerer.BuildArenaPackageWithStats(ast, workers: 2).arena
+        let alternate = arena.typeArena.AddFunction(FuncSlot())
         var defined = false
         var imported = false
         for (fn in lowerer.GetPackage().getOrThrow().GetGlobalFunctionsRef()) {
@@ -268,10 +373,14 @@ class ArenaRulesCleanupTest {
             if (let Some(body) <- arena.GetBody(id)) { ChirArenaVerifier.Verify(body) }
             if (fn.GetSrcCodeIdentifier() == "defined") { defined = arena.HasBody(id) }
             if (fn.GetSrcCodeIdentifier() == "external") { imported = fn.TestAttr(Attribute.IMPORTED) && !arena.HasBody(id) }
+            arena.RegisterFunctionId(fn, id)
+            let conflict = try { arena.RegisterFunctionId(fn, alternate); false } catch (_: IllegalStateException) { true }
+            @Expect(conflict)
+            @Expect(arena.FindFunctionId(fn) == Some(id))
             arena.ClearFunctionId(fn)
             @Expect(arena.FindFunctionId(fn).isNone())
-            arena.RegisterFunctionId(fn, id)
-            @Expect(arena.FindFunctionId(fn) == Some(id))
+            arena.RegisterFunctionId(fn, alternate)
+            @Expect(arena.FindFunctionId(fn) == Some(alternate))
         }
         @Expect(defined && imported)
     }
