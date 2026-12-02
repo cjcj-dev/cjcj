@@ -160,7 +160,18 @@ private class ArenaStaticCallConstraints {
                 }
             }
             body.DecodeLocation(body.ReadExpr(id).packedLoc)
-        } else { ArenaFunctionDebugLocation(current, fn) }
+        } else {
+            if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
+                for (i in 0..extra.annotations.len) {
+                    let row = current.wireMetadata.annotations[extra.annotations.start + i]
+                    if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
+                        let warning = current.typeArena.DecodeFunctionLocation(row.bits)
+                        if (ToRangeIfNotZero(warning)[0]) { return warning }
+                    }
+                }
+            }
+            ArenaFunctionDebugLocation(current, fn)
+        }
     }
 
     private func Report(fn: FuncId, expr: Option<ExprId>, operation: String): Unit {
@@ -170,8 +181,8 @@ private class ArenaStaticCallConstraints {
         if (seen.isEmpty()) { reported[fn] = seen }
         if (!seen.add(expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = ToRangeIfNotZero(ArenaFunctionDebugLocation(current, fn))
-        let rootPos = ToRangeIfNotZero(ArenaFunctionDebugLocation(current, root))
+        let fnPos = ToRangeIfNotZero(SiteLocation(current, fn, None))
+        let rootPos = ToRangeIfNotZero(SiteLocation(current, root, None))
         let exprPos = ToRangeIfNotZero(SiteLocation(current, fn, expr))
         let reportRange = if (exprPos[0]) { exprPos[1] } else { fnPos[1] }
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }

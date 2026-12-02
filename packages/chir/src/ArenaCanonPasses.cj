@@ -488,7 +488,7 @@ public class ArenaBoxRecursionValueType {
         let types = pkg.typeArena
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
-            if (def.kind == 1) { BoxEnum(types, id, def) }
+            if (def.kind == 1) { BoxEnum(pkg, id, def) }
         }
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
@@ -504,7 +504,8 @@ public class ArenaBoxRecursionValueType {
         let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body => RunOnFunc(body, types) })
     }
 
-    private func BoxEnum(types: ChirTypeArena, id: DefId, def: DefSlot): Unit {
+    private func BoxEnum(pkg: ChirArenaPackage, id: DefId, def: DefSlot): Unit {
+        let types = pkg.typeArena
         var changed = false
         let ids = ArrayList<UInt32>(Int64(def.constructors.len))
         for (i in 0..def.constructors.len) {
@@ -529,7 +530,9 @@ public class ArenaBoxRecursionValueType {
                 changed = true
                 var updated = ctor
                 updated.signature = replacement
-                ids.add(types.AddEnumConstructor(updated))
+                let newCtorId = types.AddEnumConstructor(updated)
+                if (let Some(extra) <- pkg.wireMetadata.ctors.get(ctorId)) { pkg.wireMetadata.ctors[newCtorId] = extra }
+                ids.add(newCtorId)
             }
         }
         if (changed) {
