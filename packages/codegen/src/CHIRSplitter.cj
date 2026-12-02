@@ -253,6 +253,20 @@ private class SubCHIRPackagesCache {
     let importedCFuncsCache: HashMap<String, Int64> = HashMap<String, Int64>()
 }
 
+private func HasFrozenBody(fn: Function, arenaPackage: Option<ChirArenaPackage>): Bool {
+    if (let Some(pkg) <- arenaPackage && let Some(id) <- pkg.FindFunctionId(fn)) { return pkg.HasBody(id) }
+    return false
+}
+
+func CodeGenDefinedFunctions(pkg: Package, arenaPackage: Option<ChirArenaPackage>): ArrayList<Function> {
+    if (arenaPackage.isNone()) { return pkg.GetGlobalFuncsWithBody() }
+    let result = ArrayList<Function>()
+    for (fn in pkg.GetGlobalFunctionsRef() where fn.GetBody().isSome() || HasFrozenBody(fn, arenaPackage)) {
+        result.add(fn)
+    }
+    return result
+}
+
 public class CHIRSplitter {
     private let cgPkgCtx: CGPkgContext
     private var splitNum: Int64 = 0
@@ -316,7 +330,7 @@ public class CHIRSplitter {
         if (availJobs <= 1) {
             return 1
         }
-        let funcs = chirPkg.GetGlobalFuncsWithBody()
+        let funcs = CodeGenDefinedFunctions(chirPkg, arenaPackage)
         let bodyFuncCount = funcs.size
         if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
         if (bodyFuncCount < 32) {
@@ -375,7 +389,7 @@ public class CHIRSplitter {
         } else {
             1
         }
-        let bodyFuncCount = chirPkg.GetGlobalFuncsWithBody().size
+        let bodyFuncCount = CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols?.pkg).size
         if (splitNum > bodyFuncCount) {
             splitNum = bodyFuncCount
         }
@@ -431,7 +445,7 @@ public class CHIRSplitter {
         let normalFuncs = ArrayList<FunctionSplitItem>()
         var total: Int64 = 0
         var largest: Int64 = 0
-        for (fn in chirPkg.GetGlobalFuncsWithBody()) {
+        for (fn in CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols?.pkg)) {
             let count = FunctionExprNum(fn)
             total += count
             largest = SplitMax(largest, count)
@@ -539,7 +553,7 @@ public class CHIRSplitter {
 
     private func SplitForeigns(packages: ArrayList<SubCHIRPackage>): Unit {
         let chirPkg = cgPkgCtx.GetCHIRPackage()
-        for (fn in chirPkg.GetGlobalFuncsWithoutBody()) {
+        for (fn in chirPkg.GetGlobalFuncsWithoutBody() where !HasFrozenBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
             if (!fn.TestAttr(Attribute.FOREIGN) || fn.GetPackageName() != chirPkg.GetName()) {
                 continue
             }
@@ -668,7 +682,7 @@ public class CHIRSplitter {
         if (packages.isEmpty()) {
             return
         }
-        for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFuncsWithoutBody()) {
+        for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFuncsWithoutBody() where !HasFrozenBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
             let isCFunc = if (let Some(funcTy) <- fn.GetFuncType()) {
                 funcTy.IsCFunc()
             } else {

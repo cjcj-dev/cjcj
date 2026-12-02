@@ -88,7 +88,7 @@ public class CGPkgContext {
         this.chirData = chirData
         this.options = options
         arenaSymbols = if (let Some(pkg) <- arenaPackage) {
-            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage()))
+            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext()))
         } else { None }
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
@@ -120,7 +120,7 @@ public class CGPkgContext {
                 }
             }
         }
-        for (fn in GetCHIRPackage().GetGlobalFuncsWithBody()) {
+        for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), Some(symbols.pkg))) {
             let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
             if (owners.contains(id)) { continue }
             // The legacy splitter emits one definition per linker name.

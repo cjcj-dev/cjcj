@@ -9,6 +9,7 @@ import cjcj::chir.*
 class ArenaCodeGenBody {
     let reader: ChirBodyReader
     let function: Function
+    let hasLandingPad: Bool
     let symbols: ArenaCodeGenSymbols
     private let groups: Array<BlockGroup>
     private let blocks: Array<Block>
@@ -40,6 +41,22 @@ class ArenaCodeGenBody {
         valuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
         boxedValuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
 
+        var foundLandingPad = false
+        for (i in 0..blocks.size) {
+            blockIds[blocks[i].nodeId] = i
+            let id = UInt32(i)
+            if ((reader.ReadBlock(id).flags & ARENA_LANDING_PAD) != 0) {
+                foundLandingPad = true
+                let catches = reader.CatchTypes(id)
+                let types = ArrayList<ClassType>(Int64(catches.len))
+                for (j in 0..Int64(catches.len)) {
+                    types.add((symbols.TypeAt(reader.IdAt(catches, UInt32(j))) as ClassType).getOrThrow())
+                }
+                blocks[i].SetExceptions(types)
+            }
+        }
+        hasLandingPad = foundLandingPad
+
         groups[Int64(reader.RootGroup())].SetOwnerFunc(function)
         for (i in 0..groups.size) {
             let row = reader.ReadGroup(UInt32(i))
@@ -48,18 +65,6 @@ class ArenaCodeGenBody {
                 group.AddBlock(BlockAt(reader.IdAt(ArenaSpan(start: row.blockStart, len: row.blockLen), UInt32(j))))
             }
             group.SetEntryBlock(if (row.entry == ARENA_INVALID_ID) { None } else { Some(BlockAt(row.entry)) })
-        }
-        for (i in 0..blocks.size) {
-            blockIds[blocks[i].nodeId] = i
-            let id = UInt32(i)
-            if ((reader.ReadBlock(id).flags & ARENA_LANDING_PAD) != 0) {
-                let catches = reader.CatchTypes(id)
-                let types = ArrayList<ClassType>(Int64(catches.len))
-                for (j in 0..Int64(catches.len)) {
-                    types.add((symbols.TypeAt(reader.IdAt(catches, UInt32(j))) as ClassType).getOrThrow())
-                }
-                blocks[i].SetExceptions(types)
-            }
         }
         for (i in 0..values.size) {
             let id = reader.ValueIdAt(UInt32(i))
@@ -85,15 +90,6 @@ class ArenaCodeGenBody {
                 let result = reader.ReadExpr(exprId).result
                 if (result != ARENA_INVALID_ID) { ValueAt(result).AsLocalVar().getOrThrow().SetExpr(expr) }
                 exprId = reader.ReadLink(exprId).next
-            }
-        }
-        for (i in 0..values.size) {
-            let id = reader.ValueIdAt(UInt32(i))
-            let value = ValueAt(id)
-            if (value.IsGlobal()) { continue }
-            value.ClearUsersOnly()
-            for (j in 0..Int64(reader.ReadValue(id).userLen)) {
-                value.AddUserOnly(ExpressionAt(reader.User(id, UInt32(j))))
             }
         }
     }

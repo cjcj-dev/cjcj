@@ -99,14 +99,12 @@ func DecodeArenaCodeGenExpression(body: ArenaCodeGenBody, id: ExprId, block: Blo
     expr.AppendAttributeInfo(DecodeArenaCodeGenAttributes(body.reader.ExprAttributes(id)))
     expr.SetDebugLocation(body.reader.DecodeLocation(body.reader.ReadExpr(id).packedLoc))
     ApplyArenaCodeGenAnnotations(expr, body.reader, body.reader.ExprAnnotations(id))
-    // Some legacy constructors eagerly add reverse uses. Function-scoped
-    // operands get their exact use order from the arena. Shared declarations
-    // must never retain a projected use.
+    // These typed CHIR constructors register their operands during construction.
+    // Drop those registrations before publishing the projected expression.
     if (input.kind == ExprKind.APPLY || input.kind == ExprKind.INVOKE || input.kind == ExprKind.INVOKESTATIC ||
         input.kind == ExprKind.RAW_ARRAY_LITERAL_INIT || input.kind == ExprKind.LAMBDA) {
         for (i in 0..Int64(input.firstSuccessor)) {
-            let operand = input.Operand(UInt32(i))
-            if (operand.IsGlobal()) { operand.RemoveUserOccurrenceOnly(expr) }
+            input.Operand(UInt32(i)).RemoveUserOccurrenceOnly(expr)
         }
     }
     return expr

@@ -39,19 +39,14 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
     unsafe { LLVMSetGC(rawFunction, CANGJIE_GC_CSTRING) }
 }
 
-private func SetCFFIStub(funcValue: Value, rawFunction: LLVMValueRef): Unit {
+private func SetCFFIStub(fn: Function, rawFunction: LLVMValueRef): Unit {
     CJC_ASSERT(!rawFunction.isNull())
-    if (funcValue.IsFuncWithBody()) {
-        let funcNode = (funcValue as Function).getOrThrow()
-        if (funcNode.IsCFunc()) {
-            if (!funcNode.IsCFFIWrapper()) {
-                AddFnAttr(rawFunction, C2CJ_ATTR)
-            } else if (funcNode.GetIdentifier().contains(":")) {
-                AddFnAttr(rawFunction, "pkg_c_wrapper")
-            } else {
-                AddFnAttr(rawFunction, CJSTUB_ATTR)
-            }
-        }
+    if (!fn.IsCFFIWrapper()) {
+        AddFnAttr(rawFunction, C2CJ_ATTR)
+    } else if (fn.GetIdentifier().contains(":")) {
+        AddFnAttr(rawFunction, "pkg_c_wrapper")
+    } else {
+        AddFnAttr(rawFunction, CJSTUB_ATTR)
     }
 }
 
@@ -717,7 +712,8 @@ public class CGModule {
         }
         let chirFunc = (chirValue as Function).getOrThrow()
         let chirLinkage = chirFunc.GetLinkTypeInfo()
-        if (chirValue.IsFuncWithBody()) {
+        let hasBody = HasFunctionBody(chirFunc)
+        if (hasBody) {
             let markByMD = cgCtx.IsCGParallelEnabled() && !IsCHIRWrapper(chirValue.GetIdentifierWithoutPrefix())
             AddLinkageTypeMetadata(rawFunction, CHIRLinkage2LLVMLinkage(chirLinkage), markByMD)
         } else if (chirLinkage == Linkage.EXTERNAL_WEAK) {
@@ -733,9 +729,11 @@ public class CGModule {
                 }
             }
         }
-        SetCFFIStub(chirValue, rawFunction)
+        if (hasBody && chirFunc.IsCFunc()) {
+            SetCFFIStub(chirFunc, rawFunction)
+        }
         ApplyFunctionABIAttributes(rawFunction, chirValue, cgFuncType)
-        MaybeSetCangjieGC(rawFunction, chirValue)
+        MaybeSetCangjieGC(rawFunction, chirFunc, hasBody)
         if (let Some(chirType) <- chirValue.GetType()) {
             if (let Some(funcType) <- (chirType as FuncType)) {
                 if (!funcType.IsCFunc()) {
@@ -953,36 +951,32 @@ public class CGModule {
         return unsafe { LLVMGetPersonalityFn(rawFunction) }
     }
 
-    private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, chirValue: Value): Unit {
-        if (rawFunction.isNull() || !chirValue.IsFuncWithBody() || chirValue.TestAttr(Attribute.FOREIGN) ||
-            chirValue.TestAttr(Attribute.IMPORTED)) {
-            return
+    private func HasFunctionBody(fn: Function): Bool {
+        // Owner IDs survive release of the body by another module worker.
+        if (let Some(symbols) <- cgCtx.GetCGPkgContext().arenaSymbols && symbols.pkg.FindFunctionId(fn).isSome()) {
+            return true
         }
-        if (let Some(functionValue) <- (chirValue as Function)) {
-            if (functionValue.IsCFFIWrapper()) {
-                return
-            }
-        }
+        return fn.IsFuncWithBody()
+    }
+
+    private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, fn: Function): Unit {
+        if (rawFunction.isNull() || fn.TestAttr(Attribute.FOREIGN) || fn.TestAttr(Attribute.IMPORTED) ||
+            fn.IsCFFIWrapper()) { return }
+        if (let Some(body) <- ActiveArenaBody(fn)) {
+            // Landing pads require the personality. Keep the legacy personality
+            // on ordinary definitions too, even when they have no handlers.
+            let reader = body.reader
+            if (!body.hasLandingPad && !reader.Types().ReadFunction(reader.FunctionId()).defined) { return }
+        } else if (!HasFunctionBody(fn)) { return }
         SetExceptionIntrinsicPersonality(rawFunction)
     }
 
-    private func MaybeSetCangjieGC(rawFunction: LLVMValueRef, chirValue: Value): Unit {
-        if (rawFunction.isNull()) {
-            return
-        }
-        if (let Some(chirTy) <- chirValue.GetType()) {
-            if (let Some(funcTy) <- (chirTy as FuncType)) {
-                if (!funcTy.IsCFunc()) {
-                    SetCangjieGC(rawFunction)
-                }
-            }
-        }
-        if (chirValue.IsFuncWithBody()) {
-            if (let Some(functionValue) <- (chirValue as Function)) {
-                if (!functionValue.IsCFFIWrapper()) {
-                    SetCangjieGC(rawFunction)
-                }
-            }
+    private func MaybeSetCangjieGC(rawFunction: LLVMValueRef, fn: Function, hasBody: Bool): Unit {
+        if (rawFunction.isNull()) { return }
+        if (hasBody && !fn.IsCFFIWrapper()) {
+            SetCangjieGC(rawFunction)
+        } else if (let Some(ty) <- fn.GetFuncType() && !ty.IsCFunc()) {
+            SetCangjieGC(rawFunction)
         }
     }
 
@@ -1216,7 +1210,8 @@ public class CGModule {
     }
 
     public func MapFunctionParameters(chirFunc: Function, cgFunc: CGFunction): Unit {
-        MaybeAttachExceptionPersonality(cgFunc.GetRawFunction(), chirFunc)
+        let rawFunction = cgFunc.GetRawFunction()
+        MaybeAttachExceptionPersonality(rawFunction, chirFunc)
         if (let Some(chirTy) <- chirFunc.GetType()) {
             if (let Some(funcTy) <- (chirTy as FuncType)) {
                 if (funcTy.IsCFunc()) {

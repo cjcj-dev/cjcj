@@ -24,13 +24,14 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
         let rawFunction = cgFunc.GetRawFunction()
         let options = cgMod.GetCGContext().GetCompileOptions()
         let isMockMode = options.mock == MockMode.ON || options.enableCompileTest
-        let shouldGenDebugInfo = isMockMode || chirFunc.IsFuncWithBody()
+        let codeGenBody = cgMod.GetCodeGenBody(chirFunc)
+        let shouldGenDebugInfo = isMockMode || codeGenBody.isSome()
         if (shouldGenDebugInfo) {
             if (let Some(diBuilder) <- cgMod.GetDIBuilder()) {
                 diBuilder.SetSubprogram(chirFunc, rawFunction)
             }
         }
-        if (let Some(body) <- cgMod.GetCodeGenBody(chirFunc)) {
+        if (let Some(body) <- codeGenBody) {
             cgMod.MapFunctionParameters(chirFunc, cgFunc)
             if (!ShouldReturnVoid(chirFunc)) {
                 SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
