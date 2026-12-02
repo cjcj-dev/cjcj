@@ -1,11 +1,14 @@
 package cjcj::frontend
 
 import cjcj::basic.{CompilerDiagnosticHandler, DiagCategory, DiagKindRefactor}
-import cjcj::chir.{ChirArenaDeserializer, ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeserializer, ExprKind, FuncKind,
+    ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.ClearPackageModules
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode}
-import std.collection.HashMap
+import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
+import std.collection.{ArrayList, HashMap}
 import std.env.{getCommand, getVariable, getVariables}
 import std.fs.{Directory, removeIfExists}
 import std.fs.File as FSFile
@@ -81,15 +84,18 @@ class ArenaPipelineCutoverTest {
         return instance
     }
 
-    private func RunChild(name: String): Bool {
+    private func RunChild(name: String, checkOutput!: (String) -> Unit = { _ => () }): Bool {
         let childKey = "CJCJ_TEST_ARENA_PIPELINE_CHILD"
         if (getVariable(childKey) == Some(name)) { return true }
         let env = HashMap<String, String>(getVariables())
         env[childKey] = name
         let (rc, out, err) = executeWithOutput(getCommand(),
-            ["--filter=ArenaPipelineCutoverTest." + name, "--no-color", "--no-progress"], environment: env)
-        if (rc != 0) { println(String.fromUtf8(out) + String.fromUtf8(err)) }
+            ["--filter=ArenaPipelineCutoverTest." + name, "--no-color", "--no-progress", "--show-all-output"],
+            environment: env)
+        let output = String.fromUtf8(out)
+        if (rc != 0) { println(output + String.fromUtf8(err)) }
         @Assert(rc, 0)
+        checkOutput(output)
         return false
     }
 
@@ -200,16 +206,30 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
 
     @TestCase
     func auxiliaryModesUseArena(): Unit {
-        if (!RunChild("auxiliaryModesUseArena")) { return }
+        if (!RunChild("auxiliaryModesUseArena", checkOutput: { output =>
+            @Expect(output.split("\n").any({ line =>
+                let message = line.trimAscii()
+                message.startsWith("[RLE] replaced Load ") && message.contains("input.cj") &&
+                    message.contains(" with %") && message.endsWith(".")
+            }))
+        })) { return }
         for (phase in [CandidateEmitCHIRPhase.RAW, CandidateEmitCHIRPhase.OPT, CandidateEmitCHIRPhase.NA]) {
             let root = Directory.createTemp(".").toString()
-            let instance = NewInstance(root, "package arena_cutover\npublic func value(x: Int64): Int64 { x + 1 }\n")
+            let instance = NewInstance(root, """
+                package arena_cutover
+                public func dumpProbe(x: Int64): Int64 {
+                    var held = x
+                    held = x + 1
+                    return held
+                }
+                """, level: OptimizationLevel.O2)
             try {
                 @Assert(instance.Compile(stage: CompileStage.MANGLING))
                 let opts = instance.invocation.globalOptions
                 opts.emitCHIRPhase = phase
                 opts.dumpCHIR = true
                 opts.chirDebugOptimizer = true
+                opts.jobs = MaybeUInt64(4u64)
                 if (phase == CandidateEmitCHIRPhase.NA) {
                     opts.enIncrementalCompilation = true
                     CheckPipeline(instance)
@@ -223,9 +243,124 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     @Expect(instance.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow()
                         .GetGlobalFuncsWithBody().isEmpty())
                 }
+                let stages = if (phase == CandidateEmitCHIRPhase.RAW) { ["CreateVTable"] } else {
+                    ["CreateVTable", "FunctionInline", "RedundantLoadElimination", "RangePropagation",
+                        "EraseUselessDebugExpr", "CFFIFuncWrapper"]
+                }
+                let directory = opts.output + "_CHIR"
+                let files = ArrayList<String>()
+                for (file in Directory.readFrom(directory)) { files.add(file.name) }
+                for (stage in stages) {
+                    let matches = files.filter({ name => name.endsWith("_" + stage + CHIR_READABLE_FILE_EXTENSION) })
+                    @Assert(matches.size, 1)
+                    let snapshot = String.fromUtf8(FSFile.readFrom(directory + "/" + matches[0]))
+                    @Expect(snapshot.contains("dumpProbe"))
+                    @Expect(snapshot.contains("block "))
+                }
             } finally {
                 instance.FreeCHIRData()
                 let _ = removeIfExists(root, recursive: true)
+            }
+        }
+    }
+
+    @TestCase
+    func incrementalEffectsExpandDesugaredConstructorToMembers(): Unit {
+        if (!RunChild("incrementalEffectsExpandDesugaredConstructorToMembers")) { return }
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, """
+            package arena_cutover
+            func initializeField(): Int64 { 7 }
+            public struct EffectFields {
+                public let field: Int64 = initializeField()
+            }
+            public func readField(): Int64 { EffectFields().field }
+            """, level: OptimizationLevel.O2)
+        try {
+            @Assert(instance.Compile(stage: CompileStage.MANGLING))
+            instance.invocation.globalOptions.enIncrementalCompilation = true
+            @Assert(instance.PerformCHIRCompilation())
+            let data = instance.chirData.getOrThrow()
+            let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let records = cold.GetAllStructDef().filter({ def =>
+                def.GetPackageName() == "arena_cutover" && def.GetSrcCodeIdentifier() == "EffectFields"
+            })
+            @Assert(records.size, 1)
+            let member = records[0].GetDirectInstanceVars()[0].rawMangledName
+            let functions = cold.GetGlobalFunctionsRef()
+            let constructors = functions.filter({ fn =>
+                fn.GetFuncKind() == FuncKind.STRUCT_CONSTRUCTOR && fn.TestAttr(ChirAttribute.COMPILER_ADD) &&
+                    (fn.GetParentCustomTypeDef().map({ parent => refEq(parent, records[0]) }) ?? false)
+            })
+            @Assert(constructors.size, 1)
+            @Expect(constructors[0].GetBody().isNone())
+            @Assert(arena.HasBody(arena.FindFunctionId(constructors[0]).getOrThrow()))
+            let initializer = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "initializeField" })[0].GetRawMangledName()
+            let caller = functions.filter({ fn => fn.GetSrcCodeIdentifier() == "readField" })[0].GetRawMangledName()
+            @Assert(!member.isEmpty() && !initializer.isEmpty() && !caller.isEmpty())
+            let effects = instance.chirInfo.optEffectMap
+            @Expect(effects.get(initializer)?.contains(member) ?? false)
+            @Expect(effects.get(member)?.contains(caller) ?? false)
+            @Expect(!effects.contains(constructors[0].GetRawMangledName()))
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func incrementalCompilationPreservesVirtualCalls(): Unit {
+        if (!RunChild("incrementalCompilationPreservesVirtualCalls")) { return }
+        let source = """
+            package arena_cutover
+            private interface Score { func value(): Int64 }
+            private class Counter <: Score {
+                private let n: Int64
+                init(n: Int64) { this.n = n }
+                public func value(): Int64 { n }
+            }
+            public func dispatch(n: Int64): Int64 {
+                let receiver: Score = Counter(n)
+                receiver.value()
+            }
+            """
+        for (extraEarlyPass in [false, true]) {
+            for (incremental in [false, true]) {
+                let root = Directory.createTemp(".").toString()
+                let instance = NewInstance(root, source, level: OptimizationLevel.O2)
+                try {
+                    @Assert(instance.Compile(stage: CompileStage.MANGLING))
+                    let opts = instance.invocation.globalOptions
+                    opts.enIncrementalCompilation = incremental
+                    opts.cjcjOptimization = extraEarlyPass
+                    opts.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING)
+                    @Assert(instance.PerformCHIRCompilation())
+                    let data = instance.chirData.getOrThrow()
+                    let arena = data.GetArenaPackage().getOrThrow()
+                    let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
+                    let caller = cold.GetGlobalFunctionsRef().filter({ fn => fn.GetSrcCodeIdentifier() == "dispatch" })[0]
+                    let body = arena.GetBody(arena.FindFunctionId(caller).getOrThrow()).getOrThrow()
+                    var virtualCalls = 0
+                    var directCalls = 0
+                    for (e in 0..body.ExprCount() where !body.IsDeleted(e)) {
+                        match (ArenaExprKind(body.ReadExpr(e).kind)) {
+                            case ExprKind.INVOKE | ExprKind.TRY_INVOKE => virtualCalls++
+                            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                                let callee = body.Operand(e, 0)
+                                if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                                    let fn = arena.typeArena.ReadFunction(body.ReadValue(callee).meta)
+                                    if (arena.typeArena.ReadString(fn.sourceName) == "value") { directCalls++ }
+                                }
+                            case _ => ()
+                        }
+                    }
+                    @Expect(virtualCalls, if (incremental) { 1 } else { 0 })
+                    @Expect(directCalls, if (incremental) { 0 } else { 1 })
+                } finally {
+                    instance.FreeCHIRData()
+                    let _ = removeIfExists(root, recursive: true)
+                }
             }
         }
     }

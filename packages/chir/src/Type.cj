@@ -643,10 +643,12 @@ public open class BuiltinType <: Type {
         extends.add(extendDef)
     }
 
-    func SaveExtends(): () -> Unit {
-        let size = extends.size
+    func SaveAndClearExtends(): () -> Unit {
+        let saved = extends.clone()
+        extends.clear()
         return { =>
-            while (extends.size > size) { extends.remove(at: extends.size - 1) }
+            extends.clear()
+            extends.add(all: saved)
         }
     }
 

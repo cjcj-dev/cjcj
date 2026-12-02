@@ -10,6 +10,51 @@ import std.unittest.testmacro.*
 
 @Test
 class BackportCHIR1129Test {
+    @TestCase
+    func joinDropsARelationMissingFromOnePredecessor(): Unit {
+        CheckOneSidedRelation(true)
+        CheckOneSidedRelation(false)
+    }
+
+    private func CheckOneSidedRelation(guardOnTrue: Bool): Unit {
+        let f = OptPackageFixture()
+        let word = f.Ty(TypeKind.TYPE_UINT64)
+        let fn = f.Fn("one_sided_relation", params: [word, word, f.bool])
+        let body = fn.body
+        let less = fn.Value(f.bool)
+        body.AppendExpr(fn.entry, ExprKind.LT, [fn.params[0], fn.params[1]], result: less, payload: [0u64])
+        let guard = fn.Block()
+        let unconstrained = fn.Block()
+        let constrained = fn.Block()
+        let join = fn.Block()
+        let done = fn.Block()
+        let (onTrue, onFalse) = if (guardOnTrue) { (guard, unconstrained) } else { (unconstrained, guard) }
+        body.AppendExpr(fn.entry, ExprKind.BRANCH,
+            [fn.params[2], fn.Target(onTrue), fn.Target(onFalse)], payload: [0u64])
+        body.AppendExpr(guard, ExprKind.BRANCH, [less, fn.Target(constrained), fn.Target(done)], payload: [0u64])
+        let trueEdge = fn.Jump(constrained, join)
+        let bypass = fn.Jump(unconstrained, join)
+        let observe = fn.Exit(join)
+        fn.Exit(done)
+        fn.Verify()
+
+        let analysis = ArenaRangeAnalysis(body)
+        let seen = [false, false, false]
+        analysis.Visit({ expr =>
+            if (expr == trueEdge) {
+                seen[0] = true
+                @Expect(analysis.Range(less).lo, 1u64)
+                @Expect(analysis.Range(less).hi, 1u64)
+            }
+            if (expr == bypass || expr == observe) {
+                seen[if (expr == bypass) { 1 } else { 2 }] = true
+                @Expect(analysis.Range(less).lo, 0u64)
+                @Expect(analysis.Range(less).hi, 1u64)
+            }
+        })
+        @Expect(seen, [true, true, true])
+    }
+
     private func JoinedBounds(constrainedLoop: Bool): ArenaInterval {
         let f = OptPackageFixture()
         let word = f.Ty(TypeKind.TYPE_UINT64)

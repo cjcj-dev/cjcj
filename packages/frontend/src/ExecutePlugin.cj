@@ -3,6 +3,7 @@ package cjcj::frontend
 import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaDeserializer,
     ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, Function, GetBuiltinTypeWithVTable, GlobalVar}
 import cjcj::chir.Block as CHIRBlock
+import cjcj::chir.Attribute as ChirAttribute
 import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Expression as CHIRExpression
 import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTableSafely, RuntimeHandle}
@@ -256,6 +257,7 @@ class ExecutePlugin <: Resource {
 func PrepareRestoredPluginPackage(builder: CHIRBuilder): Unit {
     let chirPkg = builder.GetChirContext().GetCurPackage().getOrThrow()
     for (definition in chirPkg.GetAllExtendDef()) {
+        if (definition.TestAttr(ChirAttribute.GENERIC_INSTANTIATED)) { continue }
         if (let Some(builtinType) <- (definition.GetExtendedType().getOrThrow() as BuiltinType)) {
             GetBuiltinTypeWithVTable(builtinType, builder).AddExtend(definition)
         } else {

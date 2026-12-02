@@ -86,8 +86,16 @@ public class ChirArenaPackage {
         let body = ChirFuncArena(typeArena, functionId: id)
         if (row.signature == ARENA_INVALID_ID) { return body }
         let sig = typeArena.ReadType(row.signature)
-        for (i in 0..(max(1u32, sig.argLen) - 1)) {
-            let param = body.CreateValue(ARENA_PARAMETER, typeArena.TypeArgument(row.signature, i), meta: i)
+        let declared = wireMetadata.declarationParams.get(id)
+        let count = if (let Some(params) <- declared) { UInt32(params.size) } else { max(1u32, sig.argLen) - 1 }
+        for (i in 0..count) {
+            let stored = declared.map({ params => params[Int64(i)] })
+            let ty = if (let Some(param) <- stored) { param.typeId } else { typeArena.TypeArgument(row.signature, i) }
+            let param = body.CreateValue(ARENA_PARAMETER, ty, meta: i)
+            if (let Some(info) <- stored) {
+                body.SetValueMetadata(param, ty, info.attrBits, info.attrHigh, name: info.name, sourceName: info.sourceName,
+                    loc: body.EncodeLocation(typeArena.DecodeFunctionLocation(info.loc)))
+            }
             if (i >= row.defaultHelpers.len) { continue }
             let helper = typeArena.DeclarationIdAt(row.defaultHelpers, i)
             if (helper != ARENA_INVALID_ID) {

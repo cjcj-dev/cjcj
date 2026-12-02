@@ -53,14 +53,13 @@ import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.{TaskQueue, TaskResult}
 
 // C++: CHIR/CHIR.cpp:94-102.
-private func IsDesugaredNoneStaticConstructor(value: ChirValue): Bool {
-    if (!value.IsFuncWithBody()) {
-        return false
-    }
-    let function = (value as ChirFunction).getOrThrow()
-    return function.TestAttr(ChirAttribute.COMPILER_ADD) && !function.TestAttr(ChirAttribute.STATIC) &&
-        (function.GetFuncKind() == ChirFuncKind.CLASS_CONSTRUCTOR ||
-            function.GetFuncKind() == ChirFuncKind.STRUCT_CONSTRUCTOR)
+private func IsDesugaredNoneStaticConstructor(arena: ChirArenaPackage, value: ChirValue): Bool {
+    let function = (value as ChirFunction) ?? return false
+    if (!function.TestAttr(ChirAttribute.COMPILER_ADD) || function.TestAttr(ChirAttribute.STATIC)) { return false }
+    let kind = function.GetFuncKind()
+    if (kind != ChirFuncKind.CLASS_CONSTRUCTOR && kind != ChirFuncKind.STRUCT_CONSTRUCTOR) { return false }
+    let id = arena.FindFunctionId(function) ?? return false
+    return arena.HasBody(id)
 }
 
 // C++: CHIR/CHIR.cpp:104-111.
@@ -90,7 +89,8 @@ private func GetRawMangledNameSet(values: HashSet<ChirValue>): HashSet<String> {
 }
 
 // C++: CHIR/CHIR.cpp:130-166.
-private func UpdateOptEffectMapBecauseOfInit(oldMap: ChirOptEffectCHIRMap, newMap: OptEffectStrMap): Unit {
+private func UpdateOptEffectMapBecauseOfInit(arena: ChirArenaPackage, oldMap: ChirOptEffectCHIRMap,
+    newMap: OptEffectStrMap): Unit {
     let sources = ArrayList<ChirValue>()
     for ((source, _) in oldMap) {
         sources.add(source)
@@ -103,7 +103,7 @@ private func UpdateOptEffectMapBecauseOfInit(oldMap: ChirOptEffectCHIRMap, newMa
             affectedValues.add(value)
         }
         for (value in affectedValues) {
-            if (IsDesugaredNoneStaticConstructor(value)) {
+            if (IsDesugaredNoneStaticConstructor(arena, value)) {
                 let parentClass = (value as ChirFunction).getOrThrow().GetParentCustomTypeDef().getOrThrow()
                 for (member in GetNoneStaticMemberVars(parentClass)) {
                     effectedNodePatch.add(member)
@@ -122,7 +122,7 @@ private func UpdateOptEffectMapBecauseOfInit(oldMap: ChirOptEffectCHIRMap, newMa
                 }
             }
         }
-        if (IsDesugaredNoneStaticConstructor(source)) {
+        if (IsDesugaredNoneStaticConstructor(arena, source)) {
             let parentClass = (source as ChirFunction).getOrThrow().GetParentCustomTypeDef().getOrThrow()
             let effectedSet = GetRawMangledNameSet(affected)
             for (member in effectedNodePatch) {
@@ -165,9 +165,9 @@ private func DropOutIllegalString(newMap: OptEffectStrMap): Unit {
 }
 
 // C++: CHIR/CHIR.cpp:188-200.
-private func UpdateEffectMapToString(oldMap: ChirOptEffectCHIRMap, newMap: OptEffectStrMap): Unit {
+private func UpdateEffectMapToString(arena: ChirArenaPackage, oldMap: ChirOptEffectCHIRMap, newMap: OptEffectStrMap): Unit {
     try (recorder = ProfileRecorder("CHIR", "UpdateEffectMapToString")) {
-        UpdateOptEffectMapBecauseOfInit(oldMap, newMap)
+        UpdateOptEffectMapBecauseOfInit(arena, oldMap, newMap)
         for ((source, affected) in oldMap) {
             let keyName = GetRawMangledName(source)
             if (!keyName.isEmpty()) {
@@ -228,7 +228,7 @@ private func WriteArenaCHIRDump(path: String, pkg: ChirArenaWirePackage): Unit {
     }
 }
 
-private class ToCHIR {
+class ToCHIR {
     private static var clearDumpDir: Bool = false
 
     private let instance: CompilerInstance
@@ -251,21 +251,26 @@ private class ToCHIR {
     public func RunArenaPipeline(): Option<RealCHIRPackage> {
         let options = instance.invocation.globalOptions
         let jobs = if (options.chirDebugOptimizer) { 1i64 } else { Int64(options.GetJobs()) }
-        let diag = instance.diag.AsBasicDiagnosticEngine()
-        var (arena, cold) = TranslateToArena(options, jobs) ?? return None
+        let (arena, cold) = TranslateToArena(options, jobs) ?? return None
         ClearASTResources()
-        DumpCHIRToFile(arena, "AST_CHIR")
+        return RunLoweredArenaPipeline(arena, cold, jobs)
+    }
+
+    func RunLoweredArenaPipeline(lowered: ChirArenaPackage, declarations: RealCHIRPackage,
+        jobs: Int64): Option<RealCHIRPackage> {
+        let options = instance.invocation.globalOptions
+        let diag = instance.diag.AsBasicDiagnosticEngine()
+        DumpCHIRToFile(lowered, "AST_CHIR")
         if (options.outputMode == OutputMode.CHIR) {
-            EmitCHIR(outputPath, ArenaPhase5BWirePackage(arena), options.NeedDumpCHIR())
-            instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
-            return Some(cold)
+            EmitCHIR(outputPath, ArenaPhase5BWirePackage(lowered), options.NeedDumpCHIR())
+            instance.chirData.getOrThrow().SetArenaPackage(declarations.GetName(), lowered)
+            return Some(declarations)
         }
-        if (!options.pluginPaths.isEmpty()) {
-            let (transformed, declarations) = PerformPlugin(arena, jobs) ?? return None
-            arena = transformed
-            cold = declarations
-            DumpCHIRToFile(arena, "PLUGIN")
-        }
+        let (arena, cold) = if (!options.pluginPaths.isEmpty()) {
+            let result = PerformPlugin(lowered, declarations, jobs) ?? return None
+            DumpCHIRToFile(result[0], "PLUGIN")
+            result
+        } else { (lowered, declarations) }
 
         try (recorder = ProfileRecorder("CHIR", "Canonicalization")) {
             let definitions = cold.GetAllCustomTypeDef()
@@ -276,6 +281,7 @@ private class ToCHIR {
                 incrementalKind: instance.kind, cache: instance.cachedInfo, currentWrappers: curVirtFuncWrapDep,
                 deletedWrappers: delVirtFuncWrapForIncr)
             vtables.UpdateFuncCall(jobs: jobs)
+            DumpCHIRToFile(arena, "CreateVTable")
 
             ArenaMarkClassHasInited().RunOnPackage(arena, jobs: jobs)
             ArenaUpdateMemberVarPath().RunOnPackage(arena, jobs: jobs)
@@ -314,7 +320,8 @@ private class ToCHIR {
         }
         DumpCHIRToFile(arena, "RulesChecking")
         try (recorder = ProfileRecorder("CHIR", "CHIR Opt")) {
-            if (!RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions)) {
+            if (!RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions,
+                { stage => DumpCHIRToFile(arena, stage) })) {
                 return None
             }
         }
@@ -343,7 +350,9 @@ private class ToCHIR {
             }
         }
         ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
+        DumpCHIRToFile(arena, "EraseUselessDebugExpr")
         ArenaCFFIFuncWrapper().RunOnPackage(arena)
+        DumpCHIRToFile(arena, "CFFIFuncWrapper")
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
             let wire = ArenaPhase5BWirePackage(arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))
             if (options.NeedDumpCHIRToScreen()) { println(ChirArenaPrinter.PrintPackage(wire)) }
@@ -370,7 +379,7 @@ private class ToCHIR {
                 }
                 if (!affected.isEmpty()) { effectMap[source] = affected }
             }
-            UpdateEffectMapToString(effectMap, strEffectMap)
+            UpdateEffectMapToString(arena, effectMap, strEffectMap)
         }
         instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
         ReleasePhaseFreeHeap(phase: "post-chir-sync")
@@ -408,7 +417,8 @@ private class ToCHIR {
         }
     }
 
-    private func PerformPlugin(arena: ChirArenaPackage, jobs: Int64): Option<(ChirArenaPackage, RealCHIRPackage)> {
+    private func PerformPlugin(arena: ChirArenaPackage, declarations: RealCHIRPackage,
+        jobs: Int64): Option<(ChirArenaPackage, RealCHIRPackage)> {
         let recorder = ProfileRecorder("CHIR", "PerformPlugin")
         try {
             let wire = ArenaPhase5BWirePackage(arena)
@@ -437,7 +447,7 @@ private class ToCHIR {
             let cold = builder.context.GetCurPackage().getOrThrow()
             let updated = BuildArenaPhase5BPackage(cold, jobs: jobs, detachLegacy: true,
                 context: Some(builder.context))
-            RebindArenaPipelineMetadata(arena, updated)
+            RebindArenaPipelineMetadata(arena, updated, declarations)
             return Some((updated, cold))
         } catch (_: Exception) {
             instance.diag.DiagnoseRefactor(DiagKindRefactor.plugin_throws_exception, DEFAULT_POSITION)
@@ -501,35 +511,45 @@ private class ToCHIR {
 }
 
 private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts, options: GlobalOptions,
-    diag: BasicDiagnosticEngine, jobs: Int64, mergeBlocks: Bool, eliminateFunctions: Bool): Bool {
+    diag: BasicDiagnosticEngine, jobs: Int64, mergeBlocks: Bool, eliminateFunctions: Bool, dump: (String) -> Unit): Bool {
     let optimize = options.IsCHIROptimizationLevelOverO2()
-    let devirtualize = options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
+    // Incremental effect maps do not track dependencies on subtype hierarchies.
+    let devirtualize = !options.enIncrementalCompilation &&
+        options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
     small.RunUnit2Void()
     if (optimize) {
         small.RunArrayListOpt()
         small.RunUnitUnify()
     }
-    if (devirtualize && options.cjcjOptimization) { ArenaDevirtualization.RunOnPackage(arena) }
+    if (devirtualize && options.cjcjOptimization) { ArenaDevirtualization.RunOnPackage(arena, jobs: jobs) }
     if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
         let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel))
         inliner.RunOnPackage()
         small.GetEffectMap().Merge(inliner.GetEffectMap())
+        dump("FunctionInline")
         if (mergeBlocks) { small.RunMergeBlocks() }
         if (eliminateFunctions) { small.RunUselessFuncElimination() }
     }
     let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
     let getOrThrow = options.enableChirRGetOrThrowE || optimize
+    let splitLoads = loads && getOrThrow && options.NeedDumpCHIRToFile()
     if (loads || getOrThrow) {
-        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow, allocates: false)
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow && !splitLoads,
+            allocates: false, debugLoads: options.chirDebugOptimizer)
+        if (loads) { dump("RedundantLoadElimination") }
+    }
+    if (splitLoads) {
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: true, allocates: false)
     }
     if (optimize) {
         let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         ArenaRangePropagation.RunOnPackage(arena, jobs, targetPtrBits: targetPtrBits, diag: Some(diag))
+        dump("RangePropagation")
         if (diag.GetErrorCount() != 0) { return false }
         if (mergeBlocks) { small.RunMergeBlocks() }
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
-    if (devirtualize) { ArenaDevirtualization.RunOnPackage(arena) }
+    if (devirtualize) { ArenaDevirtualization.RunOnPackage(arena, jobs: jobs) }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) { small.RunArrayLambdaOpt() }
     if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_FUTURE)) { small.RunRedundantFutureOpt() }
     if (optimize && !options.interpFullBchir) { small.RunGetRefToArrayElem() }

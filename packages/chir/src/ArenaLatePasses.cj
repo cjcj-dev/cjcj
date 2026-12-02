@@ -83,7 +83,7 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
         shells.add(all: def.GetMethods())
     }
     let functions = ArrayList<(Function, FuncId)>(shells.size)
-    var byName: Option<HashMap<String, ArrayList<FuncId>>> = None
+    var byName: Option<ArenaDeclarationIndex> = None
     for (fn in shells) {
         if (let Some(id) <- pkg.FindFunctionId(fn)) {
             functions.add((fn, id))
@@ -95,22 +95,35 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
             continue
         }
         // A decoded package may have IDs only for the serialized symbols.
-        if (byName.isNone()) {
-            let ids = HashMap<String, ArrayList<FuncId>>()
-            for (id in 0..types.FunctionCount()) {
-                let row = types.ReadFunction(id)
-                if (row.name == ARENA_INVALID_ID) { continue }
-                let name = ArenaDeclarationString(types, row.linkageName)
-                let key = if (name.isEmpty()) { types.ReadString(row.name) } else { name }
-                let candidates = ids.get(key) ?? ArrayList<FuncId>()
-                if (candidates.isEmpty()) { ids[key] = candidates }
-                candidates.add(id)
-            }
-            byName = Some(ids)
+        if (byName.isNone()) { byName = Some(ArenaDeclarationIndex(types)) }
+        let id = byName.getOrThrow().Find(fn) ??
+            throw IllegalStateException("missing arena function declaration: " + fn.GetIdentifier())
+        functions.add((fn, id))
+    }
+    return functions.toArray()
+}
+
+private class ArenaDeclarationIndex {
+    private let types: ChirTypeArena
+    private let ids = HashMap<String, ArrayList<FuncId>>()
+
+    init(types: ChirTypeArena) {
+        this.types = types
+        for (id in 0..types.FunctionCount()) {
+            let row = types.ReadFunction(id)
+            if (row.name == ARENA_INVALID_ID) { continue }
+            let mangled = ArenaDeclarationString(types, row.linkageName)
+            let name = if (mangled.isEmpty()) { types.ReadString(row.name) } else { mangled }
+            let candidates = ids.get(name) ?? ArrayList<FuncId>()
+            if (candidates.isEmpty()) { ids[name] = candidates }
+            candidates.add(id)
         }
+    }
+
+    func Find(fn: Function): Option<FuncId> {
         let mangled = fn.GetRawMangledName()
         let name = if (mangled.isEmpty()) { fn.GetIdentifier() } else { mangled }
-        let candidates = byName.getOrThrow().get(name) ?? ArrayList<FuncId>()
+        let candidates = ids.get(name) ?? return None
         var resolved: Option<FuncId> = None
         for (id in candidates) {
             let row = types.ReadFunction(id)
@@ -120,10 +133,8 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
             if (resolved.isSome()) { throw IllegalStateException("ambiguous arena function declaration: " + name) }
             resolved = Some(id)
         }
-        let id = resolved ?? throw IllegalStateException("missing arena function declaration: " + name)
-        functions.add((fn, id))
+        return resolved
     }
-    return functions.toArray()
 }
 
 func ArenaCanonicalDeclarations(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Array<(Function, FuncId)> {
@@ -231,6 +242,11 @@ private func ArenaCaptureFunctionMetadata(pkg: ChirArenaPackage, functions: Arra
 
 private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId): Unit {
     let types = pkg.typeArena
+    if (!types.ReadFunction(id).defined && !pkg.HasBody(id)) {
+        pkg.wireMetadata.declarationParams[id] = Array<WireParameter>(fn.GetNumOfParams(), { i =>
+            WireParameter(types, fn.GetParam(i))
+        })
+    }
     ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
     ArenaSetFunctionAnnotation(pkg, id,
         ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(fn.GetSkipCheck()))))
@@ -298,6 +314,7 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         let id = types.ImportDefinition(def)
         let row = types.ReadDefinition(id)
         var extra = metadata.defs.get(id) ?? WireDeclExtra()
+        extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
         if (let Some(info) <- def.GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
         if ((let Some(cls) <- (def as ClassDef)) && cls.IsAnnotation()) {
             extra.annotationFlag = true
@@ -319,6 +336,7 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         let id = types.PreparedGlobal(global)
         var extra = ArenaCaptureAnno(pkg, metadata.globals.get(id) ?? WireDeclExtra(), global.GetAnnoInfo())
         extra.loc = types.EncodeFunctionLocation(global.GetDebugLocation())
+        extra.features = types.StoreDeclarationIds(global.GetFeatures().toArray().map(types.strings.Intern))
         for (annotation in [
             ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
                 types.EncodeFunctionLocation(global.GetDebugLocationInfoForWarning())),
@@ -1368,24 +1386,25 @@ private class ArenaCoverageRun {
 
 // Plugin response directories can reorder functions and blocks. Rebind translation
 // metadata by symbol and block identifier before the rules passes consume it.
-public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage): Unit {
+public func RebindArenaPipelineMetadata(before: ChirArenaPackage, after: ChirArenaPackage,
+    declarations: Package): Unit {
     let types = after.typeArena
-    let functions = HashMap<String, FuncId>()
-    for (id in 0..types.FunctionCount()) {
-        let row = types.ReadFunction(id)
-        if (row.name != ARENA_INVALID_ID) { functions[types.ReadString(row.name)] = id }
+    let index = ArenaDeclarationIndex(types)
+    let functions = HashMap<FuncId, Function>()
+    for ((fn, id) in ArenaCanonicalDeclarations(before, ArenaDeclarationFunctions(before, declarations))) {
+        functions[id] = fn
     }
     let old = before.typeArena
     after.initFuncsForConstVar.clear()
     for (id in before.initFuncsForConstVar) {
-        if (let Some(newId) <- functions.get(old.ReadString(old.ReadFunction(id).name))) {
-            after.initFuncsForConstVar.add(newId)
-        }
+        let fn = functions.get(id) ?? continue
+        if (let Some(newId) <- index.Find(fn)) { after.initFuncsForConstVar.add(newId) }
     }
     for ((key, expr) in before.maybeUnreachable) {
         let id = UInt32(key >> 32)
         let prior = before.GetBody(id) ?? continue
-        let newId = functions.get(old.ReadString(old.ReadFunction(id).name)) ?? continue
+        let fn = functions.get(id) ?? continue
+        let newId = index.Find(fn) ?? continue
         let current = after.GetBody(newId) ?? continue
         let block = UInt32(key & 0xffff_ffff)
         let origin = prior.ReadLink(expr).parent
