@@ -32,22 +32,26 @@ public class ChirArenaDeserializer {
         if (pkg.literalInit == ARENA_INVALID_ID) { return false }
         let data = ChirArenaSerializer.Serialize(pkg)
         try {
-            let staged = CHIRBuilder(CHIRContext())
             let ptr = data.GetBufferPointer()
-            if (!CHIRDeserializer.Deserialize(ptr, data.size, staged)) { return false }
-            rebind(staged)
+            if (!CheckLegacyPackage(ptr, data.size, rebind)) { return false }
 
-            // Replay the checked buffer in the owner's context to preserve its type identities
-            // and builder allocation tracking.
-            builder.MergeAllocatedInstance()
-            builder.GetChirContext().FreeWholePackage()
-            builder.GetChirContext().Init()
-            if (!CHIRDeserializer.Deserialize(ptr, data.size, builder)) { return false }
-            rebind(builder)
-            return true
+            return builder.WithReplacementAllocations({ =>
+                builder.GetChirContext().WithPackageReplacement({ =>
+                    if (!CHIRDeserializer.Deserialize(ptr, data.size, builder)) { return false }
+                    rebind(builder)
+                    return true
+                })
+            })
         } finally {
             data.close()
         }
+    }
+
+    private static func CheckLegacyPackage(ptr: CPointer<UInt8>, size: Int64, rebind: (CHIRBuilder) -> Unit): Bool {
+        let staged = CHIRBuilder(CHIRContext())
+        if (!CHIRDeserializer.Deserialize(ptr, size, staged)) { return false }
+        rebind(staged)
+        return true
     }
 }
 

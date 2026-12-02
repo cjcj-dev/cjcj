@@ -101,10 +101,7 @@ public class ChirArenaSerializer {
         let types = arena.typeArena
         let metadata = arena.wireMetadata
         for ((fn, id) in ArenaDeclarationFunctions(arena, pkg)) {
-            let row = types.ReadFunction(id)
-            if (!row.defined && !arena.HasBody(id)) {
-                arena.AddFunctionBody(id, DeclarationBody(types, id, row.defaultHelpers, fn.GetParams()))
-            }
+            AddDeclarationBody(arena, fn, id)
             var extra = metadata.funcs[id]
             extra.features = types.StoreDeclarationIds(fn.GetFeatures().toArray().map(types.strings.Intern))
             if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
@@ -125,6 +122,9 @@ public class ChirArenaSerializer {
             metadata.globals[id] = extra
         }
         for (def in pkg.GetAllCustomTypeDef()) {
+            for (method in def.GetMethods()) {
+                AddDeclarationBody(arena, method, types.ImportFunctionDecl(method))
+            }
             let id = types.ImportDefinition(def)
             var extra = metadata.defs[id]
             extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
@@ -133,8 +133,20 @@ public class ChirArenaSerializer {
         return Serialize(ArenaPhase5BWirePackage(arena))
     }
 
-    private static func DeclarationBody(types: ChirTypeArena, id: FuncId, defaults: ArenaSpan,
-        params: ArrayList<Parameter>): ChirFuncArena {
+    private static func AddDeclarationBody(arena: ChirArenaPackage, fn: Function, id: FuncId): Unit {
+        let types = arena.typeArena
+        if (types.ReadFunction(id).defined) { return }
+        let params = fn.GetParams()
+        if (let Some(body) <- arena.GetBody(id)) {
+            if (body.ValueCount() == 0 && !params.isEmpty()) {
+                arena.SetBody(id, DeclarationBody(types, id, params))
+            }
+        } else {
+            arena.AddFunctionBody(id, DeclarationBody(types, id, params))
+        }
+    }
+
+    private static func DeclarationBody(types: ChirTypeArena, id: FuncId, params: ArrayList<Parameter>): ChirFuncArena {
         let body = ChirFuncArena(types, functionId: id)
         for (i in 0..params.size) {
             let param = params[i]
@@ -146,12 +158,10 @@ public class ChirArenaSerializer {
                 name: types.strings.Intern(param.GetIdentifier()), sourceName: types.strings.Intern(param.GetSrcCodeIdentifier()),
                 loc: body.EncodeLocation(GetDebugLocation(param)))
             // Keep the same slot order used by declaration annotations and default-helper hosts.
-            if (ordinal < defaults.len) {
-                let helper = types.DeclarationIdAt(defaults, ordinal)
-                if (helper != ARENA_INVALID_ID) {
-                    let helperValue = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(helper).signature, meta: helper)
-                    body.SetParameterDefaultValue(value, helperValue)
-                }
+            if ((let Some(defaultValue) <- param.paramDftValFunc) && (let Some(defaultFunc) <- (defaultValue as Function))) {
+                let helper = types.ImportFunctionDecl(defaultFunc)
+                let helperValue = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(helper).signature, meta: helper)
+                body.SetParameterDefaultValue(value, helperValue)
             }
         }
         return body

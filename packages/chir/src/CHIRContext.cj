@@ -30,15 +30,17 @@ public class CHIRContext {
     private var fileNameMap: HashMap<UInt32, String> = HashMap<UInt32, String>()
     private var threadsNum: UIntNative = 1
     private let dynamicAllocatedTysMtx: Mutex = Mutex()
-    public let constAllocatedTys: HashMap<Int64, ArrayList<Type>> = HashMap<Int64, ArrayList<Type>>()
-    public let dynamicAllocatedTys: HashMap<Int64, ArrayList<Type>> = HashMap<Int64, ArrayList<Type>>()
-    private let allocatedValues: ArrayList<Value> = ArrayList<Value>()
-    private let allocatedExpressions: ArrayList<Expression> = ArrayList<Expression>()
-    private let allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
-    private let allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
-    private let allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
-    private let allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-    private let allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
+    private var constTypes = HashMap<Int64, ArrayList<Type>>()
+    private var dynamicTypes = HashMap<Int64, ArrayList<Type>>()
+    public prop constAllocatedTys: HashMap<Int64, ArrayList<Type>> { get() { constTypes } }
+    public prop dynamicAllocatedTys: HashMap<Int64, ArrayList<Type>> { get() { dynamicTypes } }
+    private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
+    private var allocatedExpressions: ArrayList<Expression> = ArrayList<Expression>()
+    private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
+    private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
+    private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
+    private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
+    private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
     private let invalidTy: BuiltinType = BuiltinType(TypeKind.TYPE_INVALID)
     private let unitTy: UnitType = UnitType()
@@ -824,6 +826,84 @@ public class CHIRContext {
             }
             ptrs.clear()
         }
+    }
+
+    // The owner replays a plugin result at a phase boundary. Keep the old package
+    // and registries alive until both the replay and reference rebinding succeed.
+    func WithPackageReplacement(replace: () -> Bool): Bool {
+        RequirePackageAccess()
+        let previousPackage = curPackage
+        let previousValues = allocatedValues
+        let previousExpressions = allocatedExpressions
+        let previousStructs = allocatedStructs
+        let previousClasses = allocatedClasses
+        let previousEnums = allocatedEnums
+        let previousExtends = allocatedExtends
+        let previousPtrInFuncOrLambda = allocatedPtrInFuncOrLambda
+        let previousFiles = fileNameMap
+        let previousConstTypes = constTypes
+        let previousDynamicTypes = dynamicTypes
+        let previousObject = objectTy
+        let previousAny = anyTy
+        let previousThreads = threadsNum
+        let restoreTypes = ArrayList<() -> Unit>()
+        let nextConstTypes = CopyTypes(previousConstTypes, restoreTypes)
+        let nextDynamicTypes = CopyTypes(previousDynamicTypes, restoreTypes)
+        let nextFiles = HashMap<UInt32, String>(previousFiles.size)
+        for ((id, name) in previousFiles) { nextFiles[id] = name }
+
+        var committed = false
+        try {
+            allocatedValues = ArrayList<Value>()
+            allocatedExpressions = ArrayList<Expression>()
+            allocatedStructs = ArrayList<StructDef>()
+            allocatedClasses = ArrayList<ClassDef>()
+            allocatedEnums = ArrayList<EnumDef>()
+            allocatedExtends = ArrayList<ExtendDef>()
+            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
+            curPackage = None
+            constTypes = nextConstTypes
+            dynamicTypes = nextDynamicTypes
+            fileNameMap = nextFiles
+            Init()
+            committed = replace()
+            return committed
+        } finally {
+            if (!committed) {
+                curPackage = previousPackage
+                allocatedValues = previousValues
+                allocatedExpressions = previousExpressions
+                allocatedStructs = previousStructs
+                allocatedClasses = previousClasses
+                allocatedEnums = previousEnums
+                allocatedExtends = previousExtends
+                allocatedPtrInFuncOrLambda = previousPtrInFuncOrLambda
+                fileNameMap = previousFiles
+                constTypes = previousConstTypes
+                dynamicTypes = previousDynamicTypes
+                objectTy = previousObject
+                anyTy = previousAny
+                threadsNum = previousThreads
+                for (restore in restoreTypes) { restore() }
+            }
+        }
+    }
+
+    private func CopyTypes(types: HashMap<Int64, ArrayList<Type>>,
+        restoreTypes: ArrayList<() -> Unit>): HashMap<Int64, ArrayList<Type>> {
+        let copy = HashMap<Int64, ArrayList<Type>>(types.size)
+        for ((hash, bucket) in types) {
+            copy[hash] = bucket.clone()
+            for (ty in bucket) {
+                if (let Some(generic) <- (ty as GenericType)) {
+                    restoreTypes.add(generic.SaveUpperBounds())
+                }
+                if (let Some(builtin) <- (ty as BuiltinType)) {
+                    restoreTypes.add(builtin.SaveExtends())
+                }
+            }
+        }
+        return copy
     }
 
     public func FreeWholePackage(): Unit {

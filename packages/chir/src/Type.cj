@@ -643,6 +643,13 @@ public open class BuiltinType <: Type {
         extends.add(extendDef)
     }
 
+    func SaveExtends(): () -> Unit {
+        let size = extends.size
+        return { =>
+            while (extends.size > size) { extends.remove(at: extends.size - 1) }
+        }
+    }
+
     public open override func GetExtends(): ArrayList<ExtendDef> {
         let out = ArrayList<ExtendDef>()
         for (extendDef in extends) {
@@ -1139,6 +1146,11 @@ public class GenericType <: Type & Equatable<GenericType> {
 
     public func SetSrcCodeIdentifier(srcName: String): Unit {
         srcCodeIdentifier = srcName
+    }
+
+    func SaveUpperBounds(): () -> Unit {
+        let saved = synchronized(boundsMutex) { upperBounds }
+        return { => synchronized(boundsMutex) { upperBounds = saved } }
     }
 
     public func GetUpperBounds(): ArrayList<Type> {

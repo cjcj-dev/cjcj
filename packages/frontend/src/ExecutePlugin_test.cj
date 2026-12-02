@@ -79,6 +79,82 @@ class ExecutePluginTest {
     }
 
     @TestCase
+    func lateRebindFailureRestoresOriginalPackageAndReferences(): Unit {
+        let builder = CHIRBuilder(PluginCHIRContext())
+        let context = builder.context
+        let pkg = builder.CreatePackage("before")
+        let unit = context.GetUnitTy()
+        let signature = context.GetFuncTy(ArrayList<PluginCHIRType>(), unit)
+        let fn = builder.CreateFunction(signature, "run", packageName: pkg.GetName())
+        let group = builder.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let start = builder.CreateBlock(group)
+        let end = builder.CreateBlock(group)
+        group.SetEntryBlock(start)
+        let jump = builder.CreateGoTo(end, start)
+        start.AppendExpression(jump)
+        end.AppendExpression(builder.CreateExit(None, end))
+        pkg.SetPackageLiteralInitFunc(fn)
+        let global = builder.CreateGlobalVar(context.GetRefTy(unit), "state", packageName: pkg.GetName())
+        global.SetInitFunc(fn)
+        builder.MergeAllocatedInstance()
+        let pending = builder.CreateFunction(signature, "pending", packageName: pkg.GetName())
+        let allocations = context.GetAllocatedValues()
+        let pendingAllocations = builder.GetUnpublishedValues()
+        let nodeCount = context.GetAllNodesNum()
+        let types = context.dynamicAllocatedTys
+        let typeCount = context.GetTypesNum()
+        let sourceFiles = context.GetFileNameMap()
+        context.RegisterSourceFileName(1u32, "original.cj")
+        let importedFuncs = ArrayList<PluginCHIRFunction>([fn])
+        let importedVars = ArrayList<PluginCHIRGlobal>([global])
+        let initFuncs = ArrayList<PluginCHIRFunction>([fn])
+        let unreachable = HashMap<CHIRBlock, CHIRExpression>([(end, jump)])
+        let stagedRebound = Box<Bool>(false)
+        let activeRebound = Box<Bool>(false)
+        try (plugin = ExecutePlugin(builder)) {
+            @Assert(plugin.SerializePackage(pkg))
+            @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
+            let result = plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable,
+                validateRebind: { target =>
+                    if (refEq(target, builder)) {
+                        let replayed = context.GetCurPackage().getOrThrow()
+                        activeRebound.value = !refEq(replayed, pkg) && replayed.TryGetGlobalFunc(fn.GetIdentifier()).isSome()
+                        context.RegisterSourceFileName(1u32, "replacement.cj")
+                        let _ = context.GetVArrayTy(unit, 7u64)
+                        throw IllegalStateException("injected active rebind failure")
+                    }
+                    stagedRebound.value = target.context.GetCurPackage().getOrThrow().TryGetGlobalFunc(fn.GetIdentifier()).isSome()
+                })
+            @Expect(stagedRebound.value)
+            @Expect(activeRebound.value)
+            @Expect(result.isNone())
+            @Expect(refEq(context.GetCurPackage().getOrThrow(), pkg))
+            @Expect(refEq(pkg.GetPackageLiteralInitFunc().getOrThrow(), fn))
+            @Expect(refEq(context.GetAllocatedValues(), allocations))
+            @Assert(allocations.size, 2)
+            @Expect(refEq(allocations[0], fn))
+            @Expect(refEq(allocations[1], global))
+            @Expect(context.GetAllNodesNum(), nodeCount)
+            @Expect(refEq(builder.GetUnpublishedValues(), pendingAllocations))
+            @Assert(pendingAllocations.size, 1)
+            @Expect(refEq(pendingAllocations[0], pending))
+            @Expect(refEq(context.dynamicAllocatedTys, types))
+            @Expect(context.GetTypesNum(), typeCount)
+            @Expect(refEq(context.GetFileNameMap(), sourceFiles))
+            @Expect(context.GetSourceFileName(1u32), "original.cj")
+            @Assert(importedFuncs.size, 1)
+            @Assert(importedVars.size, 1)
+            @Assert(initFuncs.size, 1)
+            @Assert(unreachable.size, 1)
+            @Expect(refEq(importedFuncs[0], fn))
+            @Expect(refEq(importedVars[0], global))
+            @Expect(refEq(initFuncs[0], fn))
+            @Expect(refEq(unreachable[end], jump))
+        }
+    }
+
+    @TestCase
     func pluginRoundTripPreservesBodylessDeclarationParameters(): Unit {
         let builder = CHIRBuilder(PluginCHIRContext())
         let pkg = builder.CreatePackage("declarations")

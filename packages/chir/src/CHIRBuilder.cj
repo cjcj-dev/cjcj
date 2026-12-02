@@ -14,10 +14,10 @@ public class CHIRBuilder {
     private let functionWorker: Bool
     private let deferPackagePublication: Bool
     private var allocatedValues: ArrayList<Value> = ArrayList<Value>()
-    private let allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
-    private let allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
-    private let allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
-    private let allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
+    private var allocatedStructs: ArrayList<StructDef> = ArrayList<StructDef>()
+    private var allocatedClasses: ArrayList<ClassDef> = ArrayList<ClassDef>()
+    private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
+    private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
     public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false,
@@ -352,6 +352,38 @@ public class CHIRBuilder {
             context.GetAllocatedValues().add(all: values)
             context.MergeAllocatedPtrInFuncOrLambda(bodies)
         })
+    }
+
+    func WithReplacementAllocations(replace: () -> Bool): Bool {
+        RequirePackageOwner()
+        let previousValues = allocatedValues
+        let previousStructs = allocatedStructs
+        let previousClasses = allocatedClasses
+        let previousEnums = allocatedEnums
+        let previousExtends = allocatedExtends
+        let previousPtrInFuncOrLambda = allocatedPtrInFuncOrLambda
+        let previousMark = markAsCompileTimeValue
+        var committed = false
+        try {
+            allocatedValues = ArrayList<Value>()
+            allocatedStructs = ArrayList<StructDef>()
+            allocatedClasses = ArrayList<ClassDef>()
+            allocatedEnums = ArrayList<EnumDef>()
+            allocatedExtends = ArrayList<ExtendDef>()
+            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
+            committed = replace()
+            return committed
+        } finally {
+            if (!committed) {
+                allocatedValues = previousValues
+                allocatedStructs = previousStructs
+                allocatedClasses = previousClasses
+                allocatedEnums = previousEnums
+                allocatedExtends = previousExtends
+                allocatedPtrInFuncOrLambda = previousPtrInFuncOrLambda
+                markAsCompileTimeValue = previousMark
+            }
+        }
     }
 
     public func MergeAllocatedInstance(): Unit {

@@ -106,7 +106,8 @@ class ExecutePlugin <: Resource {
         srcCodeImportedFuncs: ArrayList<Function>,
         srcCodeImportedVars: ArrayList<GlobalVar>,
         initFuncsForConstVar: ArrayList<Function>,
-        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
+        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>,
+        validateRebind!: (CHIRBuilder) -> Unit = { _ => () }
     ): Option<PluginCHIRPackage> {
         let pkg = DeserializePluginResult()
         if (pkg.isNone()) { return None }
@@ -117,11 +118,17 @@ class ExecutePlugin <: Resource {
         try {
             CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
             if (!ChirArenaDeserializer.RestoreLegacyPackage(pkg.getOrThrow(), builder, rebind: { target =>
-                restoredFuncs.clear()
-                restoredVars.clear()
-                restoredInits.clear()
-                restoredUnreachable.clear()
-                StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
+                try {
+                    StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
+                    validateRebind(target)
+                } finally {
+                    if (!refEq(target, builder)) {
+                        restoredFuncs.clear()
+                        restoredVars.clear()
+                        restoredInits.clear()
+                        restoredUnreachable.clear()
+                    }
+                }
             })) {
                 return None
             }
