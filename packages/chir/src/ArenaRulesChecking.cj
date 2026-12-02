@@ -156,6 +156,7 @@ public class ArenaRulesChecking {
 
     public func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64, headers!: Option<ArenaRuleHeaders> = None,
         options!: GlobalOptions = GlobalOptions(), reportUnused!: Bool = true): Bool {
+        let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         let count = Int64(pkg.typeArena.FunctionCount())
         let findings = Array<ArrayList<ArenaFinding>>(count, { _ => ArrayList<ArenaFinding>() })
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
@@ -168,7 +169,7 @@ public class ArenaRulesChecking {
             let fn = pkg.typeArena.ReadFunction(id)
             let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                 None<ArenaRangeAnalysis>
-            } else { Some(ArenaRangeAnalysis(body, refine: false)) }
+            } else { Some(ArenaRangeAnalysis(body, refine: false, targetPtrBits: targetPtrBits)) }
             if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
             if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
                 skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
@@ -183,7 +184,7 @@ public class ArenaRulesChecking {
             if (let Some(body) <- pkg.GetBody(UInt32(i))) {
                 for (f in findings[i]) {
                     match (f.rule) {
-                        case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f)
+                        case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f, targetPtrBits)
                         case _ => ()
                     }
                 }
@@ -198,7 +199,7 @@ public class ArenaRulesChecking {
             for (f in findings[i]) {
                 match (f.rule) {
                     case ArenaRule.Dead | ArenaRule.Assign => ()
-                    case _ => Replay(pkg.name, body, f)
+                    case _ => Replay(pkg.name, body, f, targetPtrBits)
                 }
             }
         }
@@ -557,20 +558,15 @@ public class ArenaRulesChecking {
         let expr = body.ReadExpr(e)
         let kind = PlainExprKind(ArenaKind(body, e))
         if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
-            ArenaVArrayTarget(body, e, { index, length, dimension =>
-                let num = ArenaNumberFor(body, index)
-                let r = flow.Range(index)
-                let target = num.IndexTarget(r, length)
-                if (target == 1) {
-                    out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: r.lo, b: length, upper: r.hi, dimension: dimension))
-                }
-                target
+            flow.VArrayTarget(e, outOfBounds: { _, range, length, dimension =>
+                out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: range.lo, b: length,
+                    upper: range.hi, dimension: dimension))
             })
             return
         }
         if (let Some(length) <- flow.ArrayAccessLength(e)) {
             let index = body.Operand(e, 2)
-            let num = ArenaNumberFor(body, index)
+            let num = flow.Number(index)
             let r = flow.Range(index)
             if (num.IndexTarget(r, length) == 1) {
                 out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: r.lo, b: length, upper: r.hi))
@@ -586,7 +582,7 @@ public class ArenaRulesChecking {
                     types.ReadString(fn.sourceName) == "init" && types.ReadString(fn.packageName) == "std.core") {
                     let owner = types.ReadDefinition(fn.owner)
                     let arg = body.Operand(e, 4)
-                    let num = ArenaNumberFor(body, arg)
+                    let num = flow.Number(arg)
                     let r = flow.Range(arg)
                     if (owner.sourceName != ARENA_INVALID_ID && types.ReadString(owner.sourceName) == "Range" &&
                         num.sign != 0 && r.Single() && num.Bits(r.lo) == 0) { out.add(ArenaFinding(ArenaRule.Step, e, expr.packedLoc)) }
@@ -596,25 +592,21 @@ public class ArenaRulesChecking {
         }
         if (!ArenaArith(kind) && kind != ExprKind.LSHIFT && kind != ExprKind.RSHIFT && kind != ExprKind.EXP &&
             kind != ExprKind.NUMERIC_CAST && kind != ExprKind.TRY_NUMERIC_CAST) { return }
-        let num = ArenaNumberFor(body, expr.result)
+        let num = flow.Number(expr.result)
         if (num.width == 0 || num.kind == 15) { return }
         let left = body.Operand(e, 0)
         let x = flow.Range(left)
-        let leftNum = ArenaNumberFor(body, left)
+        let leftNum = flow.Number(left)
         if (leftNum.width == 0) { return }
         if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
             if (!x.Single() || ArenaOverflow(body, e) != OverflowStrategy.THROWING) { return }
-            let bits = leftNum.Bits(x.lo)
-            let ty = ArenaWireTypeKind(num.kind)
-            let cast = if (leftNum.sign != 0) {
-                OverflowChecker.IsTypecastOverflowForInt(BCHIRCellFromUInt64(bits), ty, OverflowStrategy.THROWING)
-            } else { OverflowChecker.IsTypecastOverflowForInt(bits, ty, OverflowStrategy.THROWING) }
+            let cast = leftNum.Cast(x.lo, num, OverflowStrategy.THROWING)
             if (cast.isOverflow) { out.add(ArenaFinding(ArenaRule.Cast, e, expr.packedLoc, a: x.lo)) }
             return
         }
         let right = if (kind == ExprKind.NEG) { left } else { body.Operand(e, 1) }
         let y = flow.Range(right)
-        let rightNum = ArenaNumberFor(body, right)
+        let rightNum = flow.Number(right)
         if (!y.Single() || rightNum.width == 0) { return }
         if (kind == ExprKind.DIV || kind == ExprKind.MOD) {
             if (rightNum.Bits(y.lo) == 0) {
@@ -794,7 +786,9 @@ public class ArenaRulesChecking {
     private func DeadExpression(pkg: String, body: ChirFuncArena, block: BlockId, root: UInt64, hints: Array<UInt64>,
         marked: Bool, out: ArrayList<ArenaFinding>): Bool {
         let row = body.ReadBlock(block)
-        if (root == 0 || (!marked && DceSkipped(body, body.ValueAnnotations(row.value)))) { return false }
+        // Synthesized continuations can have a packed location with only a begin position.
+        let (hasRoot, rootRange) = ToRangeIfNotZero(body.DecodeLocation(root))
+        if (!hasRoot || (!marked && DceSkipped(body, body.ValueAnnotations(row.value)))) { return false }
         var e = row.firstExpr
         while (e != ARENA_INVALID_ID) {
             let expr = body.ReadExpr(e)
@@ -802,16 +796,17 @@ public class ArenaRulesChecking {
             let warning = ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, 0)
             let arithmetic = ExprKindMajor(kind) == ExprMajorKind.BINARY_EXPR ||
                 (PlainExprKind(kind) != kind && (!marked || kind != ExprKind.TRY_NEG))
-            let useHint = warning != 0 && kind != ExprKind.DEBUGEXPR && !(arithmetic && !HasNothingOperand(body, e))
+            let hasWarning = warning != 0 && ToRangeIfNotZero(body.DecodeLocation(warning))[0]
+            let useHint = hasWarning && kind != ExprKind.DEBUGEXPR && !(arithmetic && !HasNothingOperand(body, e))
             let source = if (useHint) { warning } else { expr.packedLoc }
-            if (source != 0 && (useHint || (warning != 0 && arithmetic) ||
-                (PreferSource(body, e) && !IsCrossPackage(ToRange(body.DecodeLocation(source)).begin, pkg, diag)))) {
-                let range = ToRange(body.DecodeLocation(source))
+            let (hasSource, range) = ToRangeIfNotZero(body.DecodeLocation(source))
+            if (hasSource && (useHint || (hasWarning && arithmetic) ||
+                (PreferSource(body, e) && !IsCrossPackage(range.begin, pkg, diag)))) {
                 var hint = root
-                var terminal = ToRange(body.DecodeLocation(hint))
+                var terminal = rootRange
                 for (h in hints) {
-                    let candidate = ToRange(body.DecodeLocation(h))
-                    if (range.begin > candidate.end && terminal.begin > candidate.begin) { hint = h; terminal = candidate }
+                    let (hasCandidate, candidate) = ToRangeIfNotZero(body.DecodeLocation(h))
+                    if (hasCandidate && range.begin > candidate.end && terminal.begin > candidate.begin) { hint = h; terminal = candidate }
                 }
                 if (range.begin == terminal.begin || (!marked && range.begin > terminal.begin && range.begin <= terminal.end) ||
                     DceSkipped(body, body.ExprAnnotations(e)) || IsCrossPackage(terminal.begin, pkg, diag)) { return false }
@@ -826,7 +821,7 @@ public class ArenaRulesChecking {
         return false
     }
 
-    private func Replay(packageName: String, body: ChirFuncArena, f: ArenaFinding): Unit {
+    private func Replay(packageName: String, body: ChirFuncArena, f: ArenaFinding, targetPtrBits: UInt64): Unit {
         var loc = if (f.expr == ARENA_INVALID_ID) { body.Types().DecodeFunctionLocation(f.loc) } else { body.DecodeLocation(f.loc) }
         match (f.rule) {
             case ArenaRule.Branch => if (f.b != 0) { loc.SetEndPos(body.DecodeLocation(f.b).GetEndPos()) }
@@ -845,16 +840,12 @@ public class ArenaRulesChecking {
                 let intrinsic = kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC
                 let first = if (intrinsic && ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(f.expr), 1))) ==
                     IntrinsicKind.VARRAY_GET) { 1u32 } else { 2u32 }
-                let num = ArenaNumberFor(body, body.Operand(f.expr, first + f.dimension))
-                let hint = if (f.a != f.upper) {
-                    "range of index ${f.dimension} is [${num.Text(f.a)}, ${num.Text(f.upper)}], however the array size is ${f.b}"
-                } else if (f.a < num.sign) { "array index can not be negative" }
-                else { "array index ${num.Text(f.a)} is past the end of array (which contains ${f.b} elements)" }
-                report.AddMainHintArguments(hint)
+                let num = ArenaNumberFor(body, body.Operand(f.expr, first + f.dimension), targetPtrBits: targetPtrBits)
+                report.AddMainHintArguments(ArenaBoundsHint(num, ArenaInterval(f.a, f.upper), f.b, f.dimension))
                 report.Emit()
             case ArenaRule.Shift =>
-                let num = ArenaNumberFor(body, body.Operand(f.expr, 0))
-                let rhs = ArenaNumberFor(body, body.Operand(f.expr, 1))
+                let num = ArenaNumberFor(body, body.Operand(f.expr, 0), targetPtrBits: targetPtrBits)
+                let rhs = ArenaNumberFor(body, body.Operand(f.expr, 1), targetPtrBits: targetPtrBits)
                 let name = TypeKindName(ArenaWireTypeKind(num.kind))
                 let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_shift_length_overflow, range)
                 report.AddMainHintArguments(rhs.Text(f.a), name)
@@ -862,10 +853,10 @@ public class ArenaRulesChecking {
                     else { "the type of left operand is ${name}, the most bits that expected to shift are ${num.width - 1}" })
                 report.Emit()
             case ArenaRule.Cast | ArenaRule.Overflow =>
-                let num = ArenaNumberFor(body, body.ReadExpr(f.expr).result)
+                let num = ArenaNumberFor(body, body.ReadExpr(f.expr).result, targetPtrBits: targetPtrBits)
                 let name = TypeKindName(ArenaWireTypeKind(num.kind))
                 let note = "range of ${name} is ${num.Text(0)} ~ ${num.Text(num.mask)}"
-                let src = ArenaNumberFor(body, body.Operand(f.expr, 0))
+                let src = ArenaNumberFor(body, body.Operand(f.expr, 0), targetPtrBits: targetPtrBits)
                 let left = "${TypeKindName(ArenaWireTypeKind(src.kind))}(${src.Text(f.a)})"
                 if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
                     let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_typecast_overflow, range)
@@ -877,7 +868,7 @@ public class ArenaRulesChecking {
                     let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_arithmetic_operator_overflow, range, token)
                     if (kind == ExprKind.NEG) { report.AddMainHintArguments("-" + left) }
                     else {
-                        let rhs = ArenaNumberFor(body, body.Operand(f.expr, 1))
+                        let rhs = ArenaNumberFor(body, body.Operand(f.expr, 1), targetPtrBits: targetPtrBits)
                         report.AddMainHintArguments("${left} ${token} ${TypeKindName(ArenaWireTypeKind(rhs.kind))}(${rhs.Text(f.b)})")
                     }
                     report.AddNote(note)
@@ -949,8 +940,8 @@ public class ArenaRulesChecking {
                 }
             case ArenaRule.Dead =>
                 let (hasHint, hint) = ToRangeIfNotZero(body.DecodeLocation(f.a))
-                if (range.begin.IsZero() || range.end.IsZero() || IsCrossPackage(range.begin, packageName, diag) ||
-                    (hasHint && IsCrossPackage(hint.begin, packageName, diag))) { return }
+                if (!hasHint || range.begin.IsZero() || range.end.IsZero() || IsCrossPackage(range.begin, packageName, diag) ||
+                    IsCrossPackage(hint.begin, packageName, diag)) { return }
                 let op = ExprKindMajor(kind) == ExprMajorKind.BINARY_EXPR || ExprKindMajor(kind) == ExprMajorKind.UNARY_EXPR
                 let call = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY || kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC
                 let report = if ((f.b & 1) != 0 && (op || call)) {
@@ -959,8 +950,8 @@ public class ArenaRulesChecking {
                     r.AddMainHintArguments(token)
                     r
                 } else { diag.DiagnoseRefactor(DiagKindRefactor.chir_dce_unreachable_expression_hint, range) }
-                if (hasHint && ((f.b & 2) != 0 || range.begin.fileID != hint.begin.fileID ||
-                    range.end < hint.begin || hint.end < range.begin)) {
+                if ((f.b & 2) != 0 || range.begin.fileID != hint.begin.fileID ||
+                    range.end < hint.begin || hint.end < range.begin) {
                     report.AddHint(hint)
                 }
                 report.Emit()

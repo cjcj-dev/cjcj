@@ -438,7 +438,9 @@ private class ToCHIR {
             ArenaRunConstantPropagation(arena, jobs, opts: options)
         }
         try (recorder = ProfileRecorder("CHIR", "CHIR Opt")) {
-            RunArenaOptimization(arena, small, options, jobs, mergeBlocks, eliminateFunctions)
+            if (!RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions)) {
+                return None
+            }
         }
         let recorder = ProfileRecorder("CHIR", "ClosureConversion")
         let closure = try {
@@ -1206,7 +1208,7 @@ private class ToCHIR {
 }
 
 private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts, options: GlobalOptions,
-    jobs: Int64, mergeBlocks: Bool, eliminateFunctions: Bool): Unit {
+    diag: BasicDiagnosticEngine, jobs: Int64, mergeBlocks: Bool, eliminateFunctions: Bool): Bool {
     let optimize = options.IsCHIROptimizationLevelOverO2()
     let devirtualize = options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
     small.RunUnit2Void()
@@ -1226,7 +1228,9 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow, allocates: false)
     }
     if (optimize) {
-        ArenaRangePropagation.RunOnPackage(arena, jobs)
+        let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
+        ArenaRangePropagation.RunOnPackage(arena, jobs, targetPtrBits: targetPtrBits, diag: Some(diag))
+        if (diag.GetErrorCount() != 0) { return false }
         if (mergeBlocks) { small.RunMergeBlocks() }
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
@@ -1234,6 +1238,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) { small.RunArrayLambdaOpt() }
     if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_FUTURE)) { small.RunRedundantFutureOpt() }
     if (optimize && !options.interpFullBchir) { small.RunGetRefToArrayElem() }
+    return true
 }
 
 private func RulesChecking(pkg: RealCHIRPackage, builder: ChirBuilder, options: GlobalOptions,

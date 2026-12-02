@@ -1,9 +1,9 @@
 package cjcj::frontend
 
-import cjcj::basic.CompilerDiagnosticHandler
+import cjcj::basic.{CompilerDiagnosticHandler, DiagCategory, DiagKindRefactor}
 import cjcj::codegen.ClearPackageModules
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationLevel, OutputMode}
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode}
 import std.collection.HashMap
 import std.env.{getCommand, getVariable, getVariables}
 import std.fs.{Directory, removeIfExists}
@@ -125,6 +125,76 @@ class ArenaPipelineCutoverTest {
     func killSwitchUsesLegacyBodies(): Unit {
         if (!RunChild("killSwitchUsesLegacyBodies", Some("0"))) { return }
         CheckSourcePipeline(false)
+    }
+
+    @TestCase
+    func postInlineVArrayOutOfBounds(): Unit {
+        let name = "postInlineVArrayOutOfBounds"
+        if (!RunChild(name, None)) {
+            RunChild(name, Some("0"))
+            return
+        }
+        let source = """
+package arena_cutover
+func read(values: VArray<Int64, $2>, index: Int64): Int64 {
+    values[index]
+}
+public func outOfBounds(values: VArray<Int64, $2>): Int64 {
+    read(values, 2)
+}
+"""
+        for (enableInlining in [false, true]) {
+            let root = Directory.createTemp(".").toString()
+            let instance = NewInstance(root, source, level: OptimizationLevel.O2)
+            try {
+                let options = instance.invocation.globalOptions
+                if (!enableInlining) { options.DeselectCHIROpt(OptimizationFlag.FUNC_INLINING) }
+                @Assert(instance.Compile(stage: CompileStage.MANGLING))
+                let engine = instance.diag.AsBasicDiagnosticEngine()
+                engine.SetIsEmitter(false)
+                @Expect(instance.GenerateCHIRForPkg(instance.GetSourcePackages()[0]), !enableInlining)
+                let reports = engine.GetCategoryDiagnostic(DiagCategory.CHIR)
+                let bounds = reports.filter({ report => report.rKind == DiagKindRefactor.chir_idx_out_of_bounds })
+                @Assert(bounds.size, if (enableInlining) { 1 } else { 0 })
+                if (enableInlining) {
+                    let sourceLine = if (UseArenaCHIRPipeline(options)) { 3 } else { 6 }
+                    @Expect(bounds[0].mainHint.range.begin.line, sourceLine)
+                }
+            } finally {
+                instance.FreeCHIRData()
+                let _ = removeIfExists(root, recursive: true)
+            }
+        }
+    }
+
+    @TestCase
+    func badCommonPartCHIRReturnsFailure(): Unit {
+        if (!RunChild("badCommonPartCHIRReturnsFailure", None)) { return }
+        let root = Directory.createTemp(".").toString()
+        Directory.create(root + "/common")
+        Directory.create(root + "/specific")
+        let common = NewInstance(root + "/common", "package arena_cutover\npublic common func value(): Int64\n")
+        let specific = NewInstance(root + "/specific", "package arena_cutover\npublic specific func value(): Int64 { 1 }\n")
+        try {
+            common.invocation.globalOptions.outputMode = OutputMode.CHIR
+            @Assert(common.Compile(stage: CompileStage.MANGLING))
+            let cjo = root + "/common/arena_cutover.cjo"
+            let chir = root + "/common/arena_cutover.chir"
+            FSFile.writeTo(cjo, common.ExportAST(false, common.GetSourcePackages()[0]))
+            FSFile.writeTo(chir, "BAD1 corrupt CHIR".toArray())
+            let options = specific.invocation.globalOptions
+            options.commonPartCjos.add(cjo)
+            options.commonPartChirs.add(chir)
+            @Assert(UseArenaCHIRPipeline(options))
+            @Assert(specific.Compile(stage: CompileStage.MANGLING))
+            @Assert(specific.diag.GetErrorCount(), 0)
+            @Expect(specific.PerformCHIRCompilation(), false)
+            @Expect(specific.diag.GetErrorCount() > 0)
+        } finally {
+            common.FreeCHIRData()
+            specific.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
     }
 
     private func CheckSourcePipeline(arenaExpected: Bool): Unit {

@@ -1013,7 +1013,9 @@ public class ArenaAST2CHIR {
             outputPackage = builder.context.GetCurPackage()
             BuildDeserializedTable()
         } else {
-            throw IllegalStateException("arena AST lowering could not load the common CHIR package")
+            failure = true
+            failureReason = "arena AST lowering could not load the common CHIR package"
+            throw IllegalStateException(failureReason)
         }
         let cold = CurrentPackage()
         cold.SetPackageAccessLevel(ArenaBuildPackageAccessLevel(node.accessible))

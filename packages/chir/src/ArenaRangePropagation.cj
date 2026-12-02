@@ -1,6 +1,8 @@
 package cjcj::chir
 
 import std.collection.ArrayList
+import cjcj::basic.{DiagKindRefactor, DiagnosticEngine}
+import cjcj::basic.Range as BasicRange
 import cjcj::utils.OverflowStrategy
 
 func ArenaAnnotationBits(body: ChirFuncArena, span: ArenaSpan, kind: UInt8, fallback: UInt64): UInt64 {
@@ -44,13 +46,39 @@ func ArenaVArrayTarget(body: ChirFuncArena, e: ExprId, check: (ValId, UInt64, UI
     return target
 }
 
+func ArenaBoundsHint(num: ArenaNumber, range: ArenaInterval, length: UInt64, dimension: UInt32): String {
+    if (!range.Single()) {
+        return "range of index ${dimension} is [${num.Text(range.lo)}, ${num.Text(range.hi)}], however the array size is ${length}"
+    }
+    if (range.lo < num.sign) { return "array index can not be negative" }
+    return "array index ${num.Text(range.lo)} is past the end of array (which contains ${length} elements)"
+}
+
 public class ArenaRangePropagation {
-    public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64): Int64 {
-        RunArenaLocalPass(pkg, jobs, { body => Run(body) })
+    public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64,
+        targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8), diag!: Option<DiagnosticEngine> = None): Int64 {
+        let count = if (diag.isSome()) { Int64(pkg.typeArena.FunctionCount()) } else { 0 }
+        let reports = Array<ArrayList<(BasicRange, String)>>(count, { _ => ArrayList<(BasicRange, String)>() })
+        let changes = RunArenaLocalPass(pkg, jobs, { body =>
+            let report: Option<ArrayList<(BasicRange, String)>> =
+                if (diag.isSome()) { Some(reports[Int64(body.FunctionId())]) } else { None }
+            Run(body, targetPtrBits, report)
+        })
+        if (let Some(engine) <- diag) {
+            for (functionReports in reports) {
+                for ((range, hint) in functionReports) {
+                    let report = engine.DiagnoseRefactor(DiagKindRefactor.chir_idx_out_of_bounds, range)
+                    report.AddMainHintArguments(hint)
+                    report.Emit()
+                }
+            }
+        }
+        return changes
     }
 
-    private static func Run(body: ChirFuncArena): Int64 {
-        let analysis = ArenaRangeAnalysis(body)
+    private static func Run(body: ChirFuncArena, targetPtrBits: UInt64,
+        reports: Option<ArrayList<(BasicRange, String)>>): Int64 {
+        let analysis = ArenaRangeAnalysis(body, targetPtrBits: targetPtrBits)
         let constants = ArrayList<(ExprId, UInt64)>()
         let branches = ArrayList<(ExprId, ValId)>()
         let bounds = ArrayList<ExprId>()
@@ -66,12 +94,24 @@ public class ArenaRangePropagation {
                     kind == ExprKind.OR || kind == ExprKind.BITNOT || kind == ExprKind.BITAND || kind == ExprKind.BITOR ||
                     kind == ExprKind.BITXOR || kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT || kind == ExprKind.EXP ||
                     kind == ExprKind.NUMERIC_CAST || kind == ExprKind.LOAD)) {
-                let num = ArenaNumberFor(body, result)
+                let num = analysis.Number(result)
                 let range = analysis.Range(result)
                 if (num.width != 0 && range.Single()) { constants.add((e, num.Bits(range.lo))) }
             }
-            if (ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1) != 0 &&
-                analysis.VArrayTarget(e) == 0) { bounds.add(e) }
+            if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
+                let annotations = body.ExprAnnotations(e)
+                let target = analysis.VArrayTarget(e, outOfBounds: { num, range, length, dimension =>
+                    if (let Some(out) <- reports) {
+                        let warning = ArenaAnnotationBits(body, annotations, CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, 0)
+                        let (hasWarning, warningRange) = ToRangeIfNotZero(body.DecodeLocation(warning))
+                        let location = if (hasWarning) { warningRange } else { ToRange(body.DecodeLocation(body.ReadExpr(e).packedLoc)) }
+                        out.add((location, ArenaBoundsHint(num, range, length, dimension)))
+                    }
+                })
+                if (target == 0 && ArenaAnnotationBits(body, annotations, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1) != 0) {
+                    bounds.add(e)
+                }
+            }
             if (ArenaArith(PlainExprKind(kind)) && result != ARENA_INVALID_ID &&
                 ArenaOverflow(body, e) == OverflowStrategy.THROWING &&
                 ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0) == 0 &&
@@ -91,7 +131,7 @@ public class ArenaRangePropagation {
 
     private static func ProvesNoOverflow(body: ChirFuncArena, analysis: ArenaRangeAnalysis, e: ExprId): Bool {
         let op = PlainExprKind(ArenaKind(body, e))
-        let num = ArenaNumberFor(body, body.ReadExpr(e).result)
+        let num = analysis.Number(body.ReadExpr(e).result)
         if (num.width == 0 || num.kind == 15) { return false }
         let x = analysis.Range(body.Operand(e, 0))
         let y = if (op == ExprKind.NEG) { x } else { analysis.Range(body.Operand(e, 1)) }
