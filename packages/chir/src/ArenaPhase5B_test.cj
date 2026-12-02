@@ -505,6 +505,29 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func vtableWrapperFollowedBySetMemRegionDeclarationsSucceedsWithoutBodyProbe(): Unit {
+        let (f, structDef, interfaceDef) = VirtualWrapperFixture()
+        let pkg = f.Import()
+        let id = pkg.typeArena.FunctionCount()
+        ArenaVTable(pkg, f.b).CreateWrapperBodies(ArrayList<CustomTypeDef>([interfaceDef, structDef]))
+        let wrapper = pkg.GetBody(id).getOrThrow()
+        let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)
+        let shell = f.pkg.TryGetGlobalFunc(name).getOrThrow()
+        @Assert(shell.GetWrappedRawMethod().isSome())
+        @Assert(shell.GetBody().isNone())
+        @Assert(pkg.FindFunctionId(shell).isNone())
+        let completed = try {
+            ArenaSetMemRegion().RunOnPackage(pkg, declarations: Some(f.pkg))
+            true
+        } catch (_: Exception) { false }
+        @Assert(completed)
+        @Expect(pkg.typeArena.FunctionCount(), id + 1)
+        @Expect(refEq(pkg.GetBody(id).getOrThrow(), wrapper))
+        wrapper.Freeze(verify: true)
+        @Expect(shell.GetBody().isNone())
+    }
+
+    @TestCase
     public func mutWrapperDispatchesInstantiatedApplyAndTryApplyAndWritesBackFields(): Unit {
         let f = Phase5BFixture()
         let any = f.b.CreateClassDef("std.core", "Any", "Any", isClass: false)
@@ -721,8 +744,7 @@ public class ArenaPhase5BTest {
         }
     }
 
-    @TestCase
-    public func constEvalWireOrderFollowsPackageInitDependencyWhenDirectoryReversed(): Unit {
+    private func ConstEvalDependencyFixture(call!: String = ""): (Phase5BFixture, Function, Function) {
         let f = Phase5BFixture()
         let def = f.b.CreateClassDef(f.pkg.GetName(), "_ConstDependency")
         f.pkg.AddClass(def)
@@ -740,9 +762,26 @@ public class ArenaPhase5BTest {
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
         }
-        let load = f.b.CreateLoad(ref, b, entryA)
-        entryA.AppendExpression(load)
-        entryA.AppendExpression(f.b.CreateStore(load.GetResult().getOrThrow(), a, entryA))
+        let read: Expression = if (call == "helper") {
+            let (helper, entry) = f.Define("readB", result: Some(ref))
+            helper.EnableAttr(Attribute.CONST)
+            let slot = f.b.CreateAllocate(f.c.GetRefTy(ref), ref, entry)
+            entry.AppendExpression(slot)
+            let result = slot.GetResult().getOrThrow()
+            helper.SetReturnValue(result)
+            let load = f.b.CreateLoad(ref, b, entry)
+            entry.AppendExpression(load)
+            entry.AppendExpression(f.b.CreateStore(load.GetResult().getOrThrow(), result, entry))
+            f.Exit(entry)
+            f.b.CreateApply(ref, helper, FuncCallContext(), entryA)
+        } else if (call == "unknown") {
+            let external = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), ref), "externalReadB")
+            f.b.CreateApply(ref, external, FuncCallContext(), entryA)
+        } else {
+            f.b.CreateLoad(ref, b, entryA)
+        }
+        entryA.AppendExpression(read)
+        entryA.AppendExpression(f.b.CreateStore(read.GetResult().getOrThrow(), a, entryA))
         f.Exit(entryA)
         let allocate = f.b.CreateAllocate(ref, cell, entryB)
         entryB.AppendExpression(allocate)
@@ -750,6 +789,23 @@ public class ArenaPhase5BTest {
         entryB.AppendExpression(f.b.CreateStoreElementRef(f.Number(entryB, 67), object, ArrayList<UInt64>([0]), entryB))
         entryB.AppendExpression(f.b.CreateStore(object, b, entryB))
         f.Exit(entryB)
+        return (f, initA, initB)
+    }
+
+    private func ExpectConstDependency(pkg: ChirArenaPackage, id: FuncId): Unit {
+        let body = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
+        let alloc = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        @Assert(ArenaExprKind(body.ReadExpr(alloc).kind), ExprKind.ALLOCATE)
+        let number = body.ReadLink(alloc).next
+        let fieldStore = body.ReadLink(number).next
+        let store = body.ReadLink(fieldStore).next
+        @Expect(ArenaConstOf(body, body.Operand(fieldStore, 0)).getOrThrow().bits, 67u64)
+        @Expect(body.Operand(store, 0), body.ReadExpr(alloc).result)
+    }
+
+    @TestCase
+    public func constEvalWireOrderFollowsPackageInitDependencyWhenDirectoryReversed(): Unit {
+        let (f, initA, initB) = ConstEvalDependencyFixture()
         let (fileInit, fileEntry) = f.Define("fileInit")
         fileInit.SetFuncKind(FuncKind.GLOBALVAR_INIT)
         fileInit.EnableAttr(Attribute.INITIALIZER)
@@ -773,15 +829,62 @@ public class ArenaPhase5BTest {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(BasicSourceManager())
             ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
-            let id = Phase5BFunctionNamed(decoded, "initA").FunctionId()
-            let body = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
-            let alloc = body.ReadBlock(Phase5BEntry(body)).firstExpr
-            @Assert(ArenaExprKind(body.ReadExpr(alloc).kind), ExprKind.ALLOCATE)
-            let number = body.ReadLink(alloc).next
-            let fieldStore = body.ReadLink(number).next
-            let store = body.ReadLink(fieldStore).next
-            @Expect(ArenaConstOf(body, body.Operand(fieldStore, 0)).getOrThrow().bits, 67u64)
-            @Expect(body.Operand(store, 0), body.ReadExpr(alloc).result)
+            ExpectConstDependency(pkg, Phase5BFunctionNamed(decoded, "initA").FunctionId())
+        }
+    }
+
+    @TestCase
+    public func constEvalDirectImportAndNonLinearCfgPackageInitPreserveDependencyOrder(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        for (nonLinear in [false, true]) {
+            let (f, initA, initB) = ConstEvalDependencyFixture()
+            let (packageInit, entry) = f.Define("packageInit")
+            f.pkg.SetPackageInitFunc(packageInit)
+            if (nonLinear) {
+                let group = entry.GetParentBlockGroup().getOrThrow()
+                let callA = f.b.CreateBlock(group)
+                let callB = f.b.CreateBlock(group)
+                entry.AppendExpression(f.b.CreateGoTo(callB, entry))
+                callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
+                callB.AppendExpression(f.b.CreateGoTo(callA, callB))
+                callA.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initA, FuncCallContext(), callA))
+                f.Exit(callA)
+                let wire = Phase5BRoundTrip(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(f.pkg)))
+                let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
+                @Assert(pkg.initFuncsForConstVar.isEmpty())
+                pass.RunOnPackage(pkg, ArrayList<BCHIR>())
+                ExpectConstDependency(pkg, Phase5BFunctionNamed(wire, "initA").FunctionId())
+            } else {
+                for (fn in [initB, initA]) {
+                    entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+                }
+                f.Exit(entry)
+                let pkg = BuildArenaPhase5BPackage(f.pkg)
+                let idA = pkg.typeArena.PreparedFunction(initA)
+                let idB = pkg.typeArena.PreparedFunction(initB)
+                @Assert(pkg.initFuncsForConstVar.toArray(), [idA, idB])
+                pass.RunOnPackage(pkg, ArrayList<BCHIR>())
+                ExpectConstDependency(pkg, idA)
+            }
+        }
+        for (call in ["helper", "unknown"]) {
+            let (f, initA, initB) = ConstEvalDependencyFixture(call: call)
+            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let idA = pkg.typeArena.PreparedFunction(initA)
+            let idB = pkg.typeArena.PreparedFunction(initB)
+            let original = Phase5BBody(pkg, initA)
+            let originalB = Phase5BBody(pkg, initB)
+            @Assert(pkg.initFunc, ARENA_INVALID_ID)
+            @Assert(pkg.initFuncsForConstVar.toArray(), [idA, idB])
+            pass.RunOnPackage(pkg, ArrayList<BCHIR>())
+            if (call == "helper") {
+                ExpectConstDependency(pkg, idA)
+            } else {
+                @Expect(refEq(Phase5BBody(pkg, initA), original))
+                @Expect(!refEq(Phase5BBody(pkg, initB), originalB))
+            }
         }
     }
 
@@ -887,8 +990,7 @@ public class ArenaPhase5BTest {
         }
     }
 
-    @TestCase
-    public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
+    private func ImportedDefaultHostFixture(): Phase5BFixture {
         let f = Phase5BFixture()
         let int = f.c.GetInt64Ty()
         let (host, entry) = f.Define("importedDefaultHost", parameters: [int, int])
@@ -906,9 +1008,11 @@ public class ArenaPhase5BTest {
             helperEntry.AppendExpression(f.b.CreateStore(f.Number(helperEntry, i), result, helperEntry))
             f.Exit(helperEntry)
         }
-        let decoded = Phase5BDecode(CHIRSerializer.Serialize(f.pkg))
-        let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
-        let original = Phase5BFunctionNamed(decoded, "importedDefaultHost")
+        return f
+    }
+
+    private func ExpectDetachedDefaultHostLinks(pkg: ChirArenaPackage): Unit {
+        let original = Phase5BFunctionNamed(ArenaPhase5BWirePackage(pkg), "importedDefaultHost")
         @Assert(original.RootGroup() != ARENA_INVALID_ID)
         ArenaReplaceSrcCodeImportedVal().Run(pkg)
         @Expect(pkg.HasBody(original.FunctionId()), false)
@@ -927,6 +1031,18 @@ public class ArenaPhase5BTest {
             @Assert(annotations.size, 1)
             @Expect(annotations[0].GetAnnoClassName(), "ParamAnno${i}")
         }
+    }
+
+    @TestCase
+    public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
+        let f = ImportedDefaultHostFixture()
+        let decoded = Phase5BDecode(CHIRSerializer.Serialize(f.pkg))
+        ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
+    }
+
+    @TestCase
+    public func cleanupDirectImportedFunctionWithDefaultHelperPreservesReverseHostLink(): Unit {
+        ExpectDetachedDefaultHostLinks(BuildArenaPhase5BPackage(ImportedDefaultHostFixture().pkg))
     }
 
     @TestCase

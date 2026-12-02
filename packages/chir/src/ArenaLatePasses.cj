@@ -65,7 +65,7 @@ public func BuildArenaPhase5BPackage(declarations: Package, jobs!: Int64 = 1, de
     return pkg
 }
 
-private func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Array<(Function, FuncId)> {
+func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Array<(Function, FuncId)> {
     let types = pkg.typeArena
     let byName = HashMap<String, FuncId>()
     for (id in 0..types.FunctionCount()) {
@@ -90,6 +90,25 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
     extra.localCounter = fn.localId
     extra.blockCounter = fn.blockId
     extra.groupCounter = fn.blockGroupId
+    if (extra.hostFunc == ARENA_INVALID_ID && (let Some(host) <- fn.GetParamDftValHostFunc()) &&
+        (let Some(param) <- fn.GetParamDftValHostParam())) {
+        let hostId = types.PreparedFunction(host)
+        let defaults = types.ReadFunction(hostId).defaultHelpers
+        let params = host.GetParams()
+        var slot = 0u32
+        for (i in 0..params.size) {
+            if (refEq(params[i], param)) {
+                extra.hostFunc = hostId
+                extra.hostParam = if ((let Some(body) <- pkg.GetBody(hostId)) && body.RootGroup() != ARENA_INVALID_ID) {
+                    let root = body.ReadGroup(body.RootGroup())
+                    body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), UInt32(i))
+                } else { (UInt32(ARENA_PARAMETER) << 29) | slot }
+                break
+            }
+            slot += if (UInt32(i) < defaults.len &&
+                types.DeclarationIdAt(defaults, UInt32(i)) != ARENA_INVALID_ID) { 2u32 } else { 1u32 }
+        }
+    }
     if (let Some(info) <- fn.originalLambdaInfo) {
         extra.originalSig = types.ImportType(info.funcType)
         extra.originalName = types.strings.Intern(info.funcName)
