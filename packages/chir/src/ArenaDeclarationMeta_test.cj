@@ -24,6 +24,10 @@ class ArenaDeclarationMetaTest {
         let param = builder.CreateParameter(int, DebugLocation(), named)
         param.SetIdentifier("%method_value")
         param.SetSrcCodeIdentifier("value")
+        let loc = DebugLocation("method.cj", 1u32, Position(7, 1), Position(7, 9))
+        param.SetAnnoInfo(AnnoInfo("methodFactory", ArrayList<CustomAnnoInstance>([
+            CustomAnnoInstance("MethodParameterAnnotation", ArrayList<String>(["argument"]), loc)
+        ])))
         @Assert(pkg.GetGlobalFunctionsRef().isEmpty())
 
         let wire = DecodeLegacyArena(pkg)
@@ -35,6 +39,14 @@ class ArenaDeclarationMetaTest {
         let namedBody = decoded.GetBody(namedId).getOrThrow()
         @Assert(namedBody.ValueCount(), 1u32)
         @Expect(WireParamNames(wire.types, namedBody), ["%method_value", "value"])
+        let key = (UInt64(namedId) << 32) | UInt64(namedBody.ValueIdAt(0))
+        let anno = wire.metadata.Anno(wire.types, wire.metadata.params[key])
+        @Expect(anno.GetAnnoFactoryFuncMangledName(), "methodFactory")
+        @Assert(anno.GetCustomAnnoInstances().size, 1)
+        let instance = anno.GetCustomAnnoInstances()[0]
+        @Expect(instance.GetAnnoClassName(), "MethodParameterAnnotation")
+        @Expect(instance.GetArgValues().toArray(), ["argument"])
+        @Expect(instance.GetDebugLocation().GetBeginPos(), loc.GetBeginPos())
         @Expect(decoded.GetBody(emptyId).getOrThrow().ValueCount(), 0u32)
     }
 
@@ -62,6 +74,57 @@ class ArenaDeclarationMetaTest {
         @Assert(second.ValueCount(), 1u32)
         @Expect(WireParamNames(emptyFirst.types, first), WireParamNames(namedFirst.types, second))
         @Expect(WireParamNames(namedFirst.types, second), ["%shared_value", "value"])
+    }
+
+    @TestCase
+    func legacyArenaWirePreservesTwoDefaultHelperHostsInEitherDeclarationOrder(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_default_declarations")
+        let int = context.GetInt64Ty()
+        let signature = context.GetFuncTy(ArrayList<Type>([int, int]), context.GetUnitTy())
+        let empty = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let named = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let helperSignature = context.GetFuncTy(ArrayList<Type>(), int)
+        let first = builder.CreateFunction(helperSignature, "defaultFirst", packageName: pkg.GetName())
+        let second = builder.CreateFunction(helperSignature, "defaultSecond", packageName: pkg.GetName())
+        for ((helper, name) in [(first, "first"), (second, "second")]) {
+            let param = builder.CreateParameter(int, DebugLocation(), named)
+            param.SetIdentifier("%" + name)
+            param.SetSrcCodeIdentifier(name)
+            param.SetAnnoInfo(AnnoInfo(name + "Factory", ArrayList<CustomAnnoInstance>()))
+            helper.SetParamDftValHostParam(param)
+        }
+
+        for (shells in [[named, empty, first, second], [empty, named, first, second]]) {
+            pkg.SetAllGlobalFuncs(ArrayList<Function>(shells))
+            let wire = DecodeLegacyArena(pkg)
+            @Assert(wire.functions.size, 3)
+            let host = wire.functions[0]
+            let id = host.FunctionId()
+            let types = wire.types
+            let helpers = types.ReadFunction(id).defaultHelpers
+            @Assert(helpers.len, 2u32)
+            @Assert(host.ValueCount(), 4u32)
+            let names = ["first", "second"]
+            let helperDecls = [first, second]
+            for (i in 0..names.size) {
+                let param = host.ValueIdAt(UInt32(i))
+                @Assert(ArenaValueTag(param), ARENA_PARAMETER)
+                let (identifier, sourceName) = host.ValueNames(param)
+                let name = names[i]
+                @Expect(types.ReadString(identifier), "%" + name)
+                @Expect(types.ReadString(sourceName), name)
+                let helper = types.DeclarationIdAt(helpers, UInt32(i))
+                @Expect(types.ReadString(types.ReadFunction(helper).name), helperDecls[i].GetIdentifier())
+                @Expect(host.ReadValue(host.ParameterDefaultValue(param)).meta, helper)
+                @Expect(wire.metadata.funcs[helper].hostFunc, id)
+                @Expect(wire.metadata.funcs[helper].hostParam, param)
+                let key = (UInt64(id) << 32) | UInt64(param)
+                let anno = wire.metadata.Anno(types, wire.metadata.params[key])
+                @Expect(anno.GetAnnoFactoryFuncMangledName(), name + "Factory")
+            }
+        }
     }
 
     private func DecodeLegacyArena(pkg: Package): ChirArenaWirePackage {

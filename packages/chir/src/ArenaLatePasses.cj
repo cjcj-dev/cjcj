@@ -77,10 +77,12 @@ public func CaptureArenaDeclarationMetadata(pkg: ChirArenaPackage, declarations:
 
 func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Array<(Function, FuncId)> {
     let types = pkg.typeArena
-    let shells = declarations.GetGlobalFunctionsRef()
+    let shells = declarations.GetGlobalFunctionsRef().clone()
+    for (def in declarations.GetAllCustomTypeDef()) {
+        shells.add(all: def.GetMethods())
+    }
     let functions = ArrayList<(Function, FuncId)>(shells.size)
     var byName: Option<HashMap<String, ArrayList<FuncId>>> = None
-    let decodedShells = HashMap<FuncId, Int64>()
     for (fn in shells) {
         if (let Some(id) <- pkg.FindFunctionId(fn)) {
             functions.add((fn, id))
@@ -118,13 +120,23 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
             resolved = Some(id)
         }
         let id = resolved ?? throw IllegalStateException("missing arena function declaration: " + name)
-        if (let Some(previous) <- decodedShells.get(id) && previous != fn.nodeId) {
-            throw IllegalStateException("multiple declaration shells for arena function: " + name)
-        }
-        decodedShells[id] = fn.nodeId
         functions.add((fn, id))
     }
-    return functions.toArray()
+    let canonical = ArrayList<(Function, FuncId)>(functions.size)
+    let indices = HashMap<FuncId, Int64>()
+    for ((fn, id) in functions) {
+        if (let Some(index) <- indices.get(id)) {
+            let previous = canonical[index][0]
+            if (!previous.IsFuncWithBody() && (fn.IsFuncWithBody() ||
+                (previous.GetNumOfParams() == 0 && fn.GetNumOfParams() != 0))) {
+                canonical[index] = (fn, id)
+            }
+        } else {
+            indices[id] = canonical.size
+            canonical.add((fn, id))
+        }
+    }
+    return canonical.toArray()
 }
 
 private func ArenaDeclarationString(types: ChirTypeReader, id: StrId): String {

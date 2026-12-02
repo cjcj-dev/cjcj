@@ -122,9 +122,6 @@ public class ChirArenaSerializer {
             metadata.globals[id] = extra
         }
         for (def in pkg.GetAllCustomTypeDef()) {
-            for (method in def.GetMethods()) {
-                AddDeclarationBody(arena, method, types.ImportFunctionDecl(method))
-            }
             let id = types.ImportDefinition(def)
             var extra = metadata.defs[id]
             extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
@@ -136,14 +133,7 @@ public class ChirArenaSerializer {
     private static func AddDeclarationBody(arena: ChirArenaPackage, fn: Function, id: FuncId): Unit {
         let types = arena.typeArena
         if (types.ReadFunction(id).defined) { return }
-        let params = fn.GetParams()
-        if (let Some(body) <- arena.GetBody(id)) {
-            if (body.ValueCount() == 0 && !params.isEmpty()) {
-                arena.SetBody(id, DeclarationBody(types, id, params))
-            }
-        } else {
-            arena.AddFunctionBody(id, DeclarationBody(types, id, params))
-        }
+        arena.AddFunctionBody(id, DeclarationBody(types, id, fn.GetParams()))
     }
 
     private static func DeclarationBody(types: ChirTypeArena, id: FuncId, params: ArrayList<Parameter>): ChirFuncArena {
