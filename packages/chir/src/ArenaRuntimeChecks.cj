@@ -89,6 +89,8 @@ private class ArenaStaticCallConstraints {
         active.add(id)
         if (!roots.contains(id)) { roots[id] = (root, path) }
         for (callee in DirectCallees(pkg, id)) {
+            let body = pkg.GetBody(callee) ?? continue
+            if (body.RootGroup() == ARENA_INVALID_ID) { continue }
             let childPath = path + " -> " + ArenaConstraintName(pkg.typeArena, callee)
             if (writeBarrier && active.contains(callee)) {
                 if (!cycles.contains(childPath)) { cycles.add(childPath) }
@@ -119,23 +121,46 @@ private class ArenaStaticCallConstraints {
         synchronized(reportMutex) {
             deferred = false
             if (pending.isEmpty()) { return }
-            let types = pkg.getOrThrow().typeArena
+            let current = pkg.getOrThrow()
+            let types = current.typeArena
             sort(pending, by: { a: (FuncId, Option<ExprId>, String), b: (FuncId, Option<ExprId>, String) =>
                 let left = types.ReadString(types.ReadFunction(a[0]).name)
                 let right = types.ReadString(types.ReadFunction(b[0]).name)
                 if (left < right) { return Ordering.LT }
                 if (left > right) { return Ordering.GT }
-                let apos = a[1] ?? ARENA_INVALID_ID
-                let bpos = b[1] ?? ARENA_INVALID_ID
-                if (apos < bpos) { return Ordering.LT }
-                if (apos > bpos) { return Ordering.GT }
+                let apos = ToRangeIfNotZero(SiteLocation(current, a[0], a[1]))[1].begin
+                let bpos = ToRangeIfNotZero(SiteLocation(current, b[0], b[1]))[1].begin
+                if (apos.fileID < bpos.fileID) { return Ordering.LT }
+                if (apos.fileID > bpos.fileID) { return Ordering.GT }
+                if (apos.line < bpos.line) { return Ordering.LT }
+                if (apos.line > bpos.line) { return Ordering.GT }
+                if (apos.column < bpos.column) { return Ordering.LT }
+                if (apos.column > bpos.column) { return Ordering.GT }
                 if (a[2] < b[2]) { return Ordering.LT }
                 if (a[2] > b[2]) { return Ordering.GT }
+                if (a[0] < b[0]) { return Ordering.LT }
+                if (a[0] > b[0]) { return Ordering.GT }
+                if ((a[1] ?? ARENA_INVALID_ID) < (b[1] ?? ARENA_INVALID_ID)) { return Ordering.LT }
+                if ((a[1] ?? ARENA_INVALID_ID) > (b[1] ?? ARENA_INVALID_ID)) { return Ordering.GT }
                 return Ordering.EQ
             }, stable: true)
             for ((fn, expr, op) in pending) { Report(fn, expr, op) }
             pending.clear()
         }
+    }
+
+    private func SiteLocation(current: ChirArenaPackage, fn: FuncId, expr: Option<ExprId>): DebugLocation {
+        return if ((let Some(id) <- expr) && (let Some(body) <- current.GetBody(fn))) {
+            let annotations = body.ExprAnnotations(id)
+            for (i in 0..annotations.len) {
+                let row = body.ReadAnnotation(annotations, i)
+                if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
+                    let warning = body.DecodeLocation(row.bits)
+                    if (ToRangeIfNotZero(warning)[0]) { return warning }
+                }
+            }
+            body.DecodeLocation(body.ReadExpr(id).packedLoc)
+        } else { ArenaFunctionDebugLocation(current, fn) }
     }
 
     private func Report(fn: FuncId, expr: Option<ExprId>, operation: String): Unit {
@@ -147,19 +172,7 @@ private class ArenaStaticCallConstraints {
         let types = current.typeArena
         let fnPos = ToRangeIfNotZero(ArenaFunctionDebugLocation(current, fn))
         let rootPos = ToRangeIfNotZero(ArenaFunctionDebugLocation(current, root))
-        let exprLoc = if ((let Some(id) <- expr) && (let Some(body) <- current.GetBody(fn))) {
-            var loc = body.ReadExpr(id).packedLoc
-            let annotations = body.ExprAnnotations(id)
-            for (i in 0..annotations.len) {
-                let row = body.ReadAnnotation(annotations, i)
-                if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
-                    loc = row.bits
-                    break
-                }
-            }
-            body.DecodeLocation(loc)
-        } else { ArenaFunctionDebugLocation(current, fn) }
-        let exprPos = ToRangeIfNotZero(exprLoc)
+        let exprPos = ToRangeIfNotZero(SiteLocation(current, fn, expr))
         let reportRange = if (exprPos[0]) { exprPos[1] } else { fnPos[1] }
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }

@@ -44,7 +44,8 @@ public class ArenaVTable {
     private let pkg: ChirArenaPackage
     private let builder: CHIRBuilder
     private let wrappers = HashMap<String, Function>()
-    private let mutWrappers = HashMap<ChirTypeId, HashMap<FuncId, FuncId>>()
+    private let wrapperIds = HashMap<Int64, FuncId>()
+    private let mutWrappers = HashMap<DefId, HashMap<FuncId, ArrayList<FuncId>>>()
     private let wrappedIds = HashSet<FuncId>()
 
     public init(pkg: ChirArenaPackage, builder: CHIRBuilder) {
@@ -129,14 +130,9 @@ public class ArenaVTable {
         fn.EnableAttr(Attribute.VIRTUAL)
         fn.EnableAttr(Attribute.FINAL)
         fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        let id = RegisterDeclaration(owner, fn, true)
         owner.AddMethod(fn)
         let types = pkg.typeArena
-        let id = types.ImportFunctionDecl(fn)
-        var row = types.ReadFunction(id)
-        row.defined = true
-        row.linkage = UInt8(LinkageToInt(Linkage.INTERNAL))
-        types.SetFunction(id, row)
-        types.AddDefMethod(types.ImportDefinition(owner), id)
         let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
         let storage = AllocateReturn(body, entry, params, ty)
         let value = body.CreateValue(ARENA_LOCAL, types.ImportType(ty))
@@ -197,7 +193,7 @@ public class ArenaVTable {
     }
 
     private func IsPureAbstract(fn: Function): Bool {
-        let id = pkg.typeArena.ImportFunctionDecl(fn)
+        let id = FunctionId(fn)
         return fn.TestAttr(Attribute.ABSTRACT) && !pkg.typeArena.ReadFunction(id).defined
     }
 
@@ -306,7 +302,6 @@ public class ArenaVTable {
         } else {
             wrapperFunc.DisableAttr(Attribute.IMPORTED)
         }
-        customTypeDef.AddMethod(wrapperFunc)
         wrapperFunc.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
         if (parentIsFromExtend) {
             if (targetIsWin) {
@@ -317,26 +312,49 @@ public class ArenaVTable {
         }
         wrappers[funcIdentifier] = wrapperFunc
         let id = RegisterWrapper(customTypeDef, wrapperFunc, curFunc, defined: !isImported || parentIsFromExtend)
+        customTypeDef.AddMethod(wrapperFunc)
         if (!isImported || parentIsFromExtend) { EmitVirtualBody(id, wrapperFunc, funcInfo, selfTy, genericTable) }
         return wrapperFunc
     }
 
 
-    private func RegisterWrapper(owner: CustomTypeDef, wrapper: Function, raw: Function, defined!: Bool): FuncId {
+    private func FunctionId(fn: Function): FuncId {
+        return wrapperIds.get(fn.nodeId) ?? pkg.typeArena.ImportFunctionDecl(fn)
+    }
+
+    private func RegisterDeclaration(owner: CustomTypeDef, wrapper: Function, defined: Bool): FuncId {
         let types = pkg.typeArena
         let def = types.ImportDefinition(owner)
-        let id = types.ImportFunctionDecl(wrapper)
-        var fn = types.ReadFunction(id)
+        var fn = FuncSlot()
+        let attrs = wrapper.SnapshotAttrs()
         fn.defined = defined
         fn.owner = def
+        fn.signature = types.ImportType(wrapper.GetFuncType().getOrThrow())
+        fn.name = types.strings.Intern(wrapper.GetIdentifier())
+        fn.sourceName = types.strings.Intern(wrapper.GetSrcCodeIdentifier())
+        fn.linkageName = types.strings.Intern(wrapper.GetRawMangledName())
+        fn.packageName = types.strings.Intern(wrapper.GetPackageName())
+        fn.attrBits = attrs.GetRawAttrs()
+        fn.attrHigh = attrs.GetHiAttrs()
+        fn.genericParams = types.StoreDeclarationIds(wrapper.GetGenericTypeParams().toArray().map({ t =>
+            types.ImportType(t)
+        }))
         fn.linkage = UInt8(BasicLinkageIndex(wrapper.GetLinkTypeInfo()))
-        types.SetFunction(id, fn)
+        let id = types.AddFunction(fn)
+        wrapperIds[wrapper.nodeId] = id
         types.AddDefMethod(def, id)
+        ArenaSetFunctionLinkage(pkg, id, fn.linkage)
+        return id
+    }
+
+    private func RegisterWrapper(owner: CustomTypeDef, wrapper: Function, raw: Function, defined!: Bool): FuncId {
+        let id = RegisterDeclaration(owner, wrapper, defined)
         wrappedIds.add(id)
-        var extra = WireDeclExtra()
+        var extra = pkg.wireMetadata.funcs[id]
+        let linkage = pkg.wireMetadata.annotations[extra.annotations.start]
         extra.annotations = pkg.wireMetadata.annotations.Append([
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(types.ImportFunctionDecl(raw))),
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(fn.linkage))
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(FunctionId(raw))),
+            linkage
         ])
         pkg.wireMetadata.funcs[id] = extra
         if (!defined) { ArenaPublishDeclaration(pkg, id) }
@@ -366,7 +384,7 @@ public class ArenaVTable {
         let rawRet = raw.GetReturnType().getOrThrow()
         let callRet = if (rawRet.IsGenericRelated()) { RemoveBoxTypeShellIfNeed(resultType) } else { rawRet }
         let receiver = if (self.IsClassOrArray()) { builder.context.GetRefTy(self) } else { self }
-        let result = ArenaEmitCall(body, entry, types.ImportFunctionDecl(raw), args, receiver: types.ImportType(receiver),
+        let result = ArenaEmitCall(body, entry, FunctionId(raw), args, receiver: types.ImportType(receiver),
             instTypes: genericTable.funcGenericTypeParams.toArray().map({ t => types.ImportType(t) }),
             resultType: types.ImportType(callRet), loc: body.EncodeLocation(raw.GetDebugLocation()))
         body.AppendExpr(entry, ExprKind.STORE, [Adapt(body, entry, result, callRet, resultType), returnSlot])
@@ -460,15 +478,18 @@ public class ArenaVTable {
         wrapper.AppendAttributeInfo(raw.GetAttributeInfo())
         wrapper.DisableAttr(Attribute.VIRTUAL)
         wrapper.EnableAttr(Attribute.NO_REFLECT_INFO)
-        def.AddMethod(wrapper)
         let imported = def.TestAttr(Attribute.IMPORTED)
         if (imported) { wrapper.EnableAttr(Attribute.IMPORTED) } else { wrapper.DisableAttr(Attribute.IMPORTED) }
         let id = RegisterWrapper(def, wrapper, raw, defined: !imported)
+        def.AddMethod(wrapper)
         let selfId = types.ImportType(self)
-        let byCallee = mutWrappers.get(selfId) ?? HashMap<FuncId, FuncId>()
-        let rawId = types.ImportFunctionDecl(raw)
-        if (byCallee.isEmpty()) { mutWrappers[selfId] = byCallee }
-        byCallee[rawId] = id
+        let receiverDef = types.ReadType(selfId).defId
+        let byCallee = mutWrappers.get(receiverDef) ?? HashMap<FuncId, ArrayList<FuncId>>()
+        let rawId = FunctionId(raw)
+        if (byCallee.isEmpty()) { mutWrappers[receiverDef] = byCallee }
+        let candidates = byCallee.get(rawId) ?? ArrayList<FuncId>()
+        if (candidates.isEmpty()) { byCallee[rawId] = candidates }
+        candidates.add(id)
         if (imported) { return }
         let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
         let returnSlot = AllocateReturn(body, entry, params, ret)
@@ -506,7 +527,7 @@ public class ArenaVTable {
             let methods = Array<UInt32>(entries.size, { j =>
                 let entry = entries[j]
                 let method = entry.GetVirtualMethod().getOrThrow()
-                let implementation = types.ImportFunctionDecl(method)
+                let implementation = FunctionId(method)
                 var fn = types.ReadFunction(implementation)
                 if (!IsPureAbstract(method)) {
                     if (!method.TestAttr(Attribute.VIRTUAL)) { method.EnableAttr(Attribute.FINAL) }
@@ -561,13 +582,77 @@ public class ArenaVTable {
                     let callee = body.Operand(expr, 0)
                     if (ArenaValueTag(callee) != ARENA_FUNCTION) { continue }
                     let receiver = ArenaStripRefs(types, UInt32(body.WordAt(body.Payload(expr), 1)))
-                    if (let Some(wrapper) <- mutWrappers.get(receiver).flatMap({ table => table.get(body.ReadValue(callee).meta) })) {
+                    if (!ArenaTypeIs(types, receiver, TypeKind.TYPE_STRUCT)) { continue }
+                    let def = types.ReadType(receiver).defId
+                    let candidates = mutWrappers.get(def).flatMap({ table => table.get(body.ReadValue(callee).meta) }) ??
+                        continue
+                    if (let Some(wrapper) <- ResolveMutWrapper(body, expr, receiver, candidates)) {
                         body.ReplaceOperand(expr, 0, body.CreateValue(ARENA_FUNCTION,
                             types.ReadFunction(wrapper).signature, meta: wrapper))
                     }
                 case _ => ()
             }
         }
+    }
+
+    private func ResolveMutWrapper(body: ChirBodyReader, expr: ExprId, receiver: ChirTypeId,
+        candidates: ArrayList<FuncId>): Option<FuncId> {
+        let types = body.Types()
+        let args = ArenaSpan.Unpack(body.WordAt(body.Payload(expr), 0))
+        let count = body.FirstSuccessor(expr)
+        var matched: Option<FuncId> = None
+        var ambiguous = false
+        for (id in candidates) {
+            let fn = types.ReadFunction(id)
+            let sig = fn.signature
+            let bindings = HashMap<UInt32, ChirTypeId>()
+            let expected = ArenaStripRefs(types, types.TypeArgument(sig, 0))
+            if (!MatchMutType(types, expected, receiver, bindings)) { continue }
+            if (candidates.size == 1) { return Some(id) }
+            if (types.ReadType(sig).argLen != count || fn.genericParams.len != args.len) { continue }
+            for (i in 0..args.len) {
+                let param = types.DeclarationIdAt(fn.genericParams, i)
+                bindings[types.ReadType(param).binderId] = body.IdAt(args, i)
+            }
+            var matches = true
+            for (i in 2u32..count) {
+                if (!MatchMutType(types, types.TypeArgument(sig, i - 1),
+                    body.ReadValue(body.Operand(expr, i)).typeId, bindings)) {
+                    matches = false
+                    break
+                }
+            }
+            let result = body.ReadExpr(expr).result
+            if (!matches || (result != ARENA_INVALID_ID &&
+                !MatchMutType(types, ArenaFuncResult(types, sig), body.ReadValue(result).typeId, bindings))) { continue }
+            // A direct implementation takes precedence over extension implementations.
+            if (fn.owner == types.ReadType(receiver).defId) { return Some(id) }
+            ambiguous = matched.isSome()
+            matched = Some(id)
+        }
+        ArenaRequire(!ambiguous, "ambiguous arena mut wrapper")
+        return matched
+    }
+
+    private func MatchMutType(types: ChirTypeReader, pattern: ChirTypeId, actual: ChirTypeId,
+        bindings: HashMap<UInt32, ChirTypeId>): Bool {
+        if (pattern == ARENA_INVALID_ID || actual == ARENA_INVALID_ID) { return false }
+        let lhs = types.ReadType(pattern)
+        if (ArenaTypeIs(types, pattern, TypeKind.TYPE_GENERIC)) {
+            if (let Some(previous) <- bindings.get(lhs.binderId)) { return previous == actual }
+            bindings[lhs.binderId] = actual
+            return true
+        }
+        if (pattern == actual) { return true }
+        let rhs = types.ReadType(actual)
+        if (lhs.kind != rhs.kind || lhs.defId != rhs.defId || lhs.argLen != rhs.argLen ||
+            lhs.flags != rhs.flags || lhs.auxBits != rhs.auxBits) { return false }
+        for (i in 0..lhs.argLen) {
+            if (!MatchMutType(types, types.TypeArgument(pattern, i), types.TypeArgument(actual, i), bindings)) {
+                return false
+            }
+        }
+        return true
     }
 
     private func UpdateInvoke(body: ChirFuncArena, expr: ExprId, normalize: Bool): Unit {

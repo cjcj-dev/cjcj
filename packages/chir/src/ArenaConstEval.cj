@@ -14,33 +14,67 @@ public class ArenaConstEval {
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>): Unit {
+        let wire = ArenaPhase5BWirePackage(pkg)
+        let initializers = Initializers(pkg, wire.globals)
         let bchir = BCHIR()
-        CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), bchir, diag.GetSourceManager(),
-            initFuncsForConstVar: pkg.initFuncsForConstVar.toArray(), forConstEval: true,
+        CHIR2BCHIR.CompilePackage(wire, bchir, diag.GetSourceManager(),
+            initFuncsForConstVar: initializers, forConstEval: true,
             incremental: opts.enIncrementalCompilation)
         dependencies.add(bchir)
+        // The linker silently skips initializer names with no compiled body.
+        let compiled = HashSet<String>()
+        for (entry in bchir.GetFunctions()) { compiled.add(entry.name) }
+        let scheduled = HashSet<FuncId>()
+        for (i in 0..initializers.size) {
+            if (compiled.contains(bchir.initFuncsForConsts[i])) { scheduled.add(initializers[i]) }
+        }
+        if (scheduled.isEmpty()) { return }
         let linker = BCHIRLinker()
         let globals = linker.RunForConstEval(dependencies)
         let linked = linker.GetLinkedBCHIR()
-        linked.Resize(linked.GetLinkedByteCode().Size() + BCHIRInterpreter.INTERNAL_PLAYGROUND_SIZE +
+        // A normal linker EXIT returns INotRun without a value. Require the
+        // interpreter to reach the end of the entire sequence of init calls.
+        let code = linked.GetLinkedByteCode()
+        code.Set(code.Size() - 1, OpCodeIndex(OpCode.BOOL))
+        code.PushCell(1)
+        code.PushOp(OpCode.EXIT)
+        linked.Resize(code.Size() + BCHIRInterpreter.INTERNAL_PLAYGROUND_SIZE +
             BCHIRInterpreter.EXTERNAL_PLAYGROUND_SIZE)
         let interpreter = BCHIRInterpreter(linked, diag)
         interpreter.SetGlobalVars(globals)
-        if (let INotRun <- interpreter.Run(baseIndex: 0, expectsReturn: false)) {
-            if (!interpreter.RequiresRuntimeFinalizerRegistration()) {
-                RewriteInitializers(pkg, interpreter, linker)
-            }
+        let errors = diag.GetErrorCount()
+        if ((let ISuccess(value) <- interpreter.Run(baseIndex: 0)) && value.kind == InterpreterValueKind.IBOOL &&
+            value.GetBool() && diag.GetErrorCount() == errors && !interpreter.RequiresRuntimeFinalizerRegistration()) {
+            RewriteInitializers(pkg, interpreter, linker, scheduled)
         }
     }
 
-    private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker): Unit {
+    private func Initializers(pkg: ChirArenaPackage, globals: Array<GlobalId>): Array<FuncId> {
+        if (!pkg.initFuncsForConstVar.isEmpty()) { return pkg.initFuncsForConstVar.toArray() }
+        let types = pkg.typeArena
+        let result = ArrayList<FuncId>()
+        let seen = HashSet<FuncId>()
+        for (id in globals) {
+            let row = types.ReadGlobal(id)
+            if (row.initializerKind != 2 || (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
+            let fn = types.ReadFunction(row.initializer)
+            if (fn.defined && fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) &&
+                (fn.attrBits & ArenaAttr(Attribute.CONST)) != 0 && seen.add(row.initializer)) {
+                result.add(row.initializer)
+            }
+        }
+        return result.toArray()
+    }
+
+    private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker,
+        scheduled: HashSet<FuncId>): Unit {
         let types = pkg.typeArena
         let removed = HashSet<FuncId>()
         let candidates = ArenaBodies(pkg)
         for (old in candidates) {
             let id = old.FunctionId()
             let row = types.ReadFunction(id)
-            if (row.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+            if (!scheduled.contains(id) || row.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
                 (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
             let (body, entry, _) = ArenaCreateFunctionBody(pkg, id)
             let converter = ArenaInitializerValue(pkg, interpreter, body, entry)
@@ -94,8 +128,8 @@ public class ArenaConstEval {
                 pkg.SetBody(id, body)
             }
         }
-        if (removed.isEmpty()) { return }
         pkg.RebuildGlobalUses()
+        if (removed.isEmpty()) { return }
         for (id in removed) {
             if (let Some(uses) <- pkg.funcUses.get(id)) {
                 for ((fn, expr) in uses) {

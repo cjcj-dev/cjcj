@@ -72,25 +72,39 @@ private class ArenaMemberType {
     }
 
     func InDef(types: ChirTypeReader, def: DefSlot): Option<ArenaMemberBindings> {
-        if (def.genericParams.len == 0 || types.ReadType(id).argLen != def.genericParams.len) { return bindings }
-        return Some(ArenaMemberBindings(this, def.genericParams))
+        let count = types.ReadType(id).argLen
+        if (count == 0) { return bindings }
+        if (def.genericParams.len == count) {
+            return Some(ArenaMemberBindings(this, def.genericParams, ARENA_INVALID_ID, count))
+        }
+        // CR01 nominal definitions carry the formal arguments in their self type.
+        if (def.genericParams.len != 0 || def.typeId == ARENA_INVALID_ID ||
+            types.ReadType(def.typeId).argLen != count) { return bindings }
+        return Some(ArenaMemberBindings(this, ArenaSpan(), def.typeId, count))
     }
 }
 
 private class ArenaMemberBindings {
     let instance: ArenaMemberType
     let parameters: ArenaSpan
+    let selfType: ChirTypeId
+    let count: UInt32
 
-    init(instance: ArenaMemberType, parameters: ArenaSpan) {
+    init(instance: ArenaMemberType, parameters: ArenaSpan, selfType: ChirTypeId, count: UInt32) {
         this.instance = instance
         this.parameters = parameters
+        this.selfType = selfType
+        this.count = count
     }
 
     func Find(types: ChirTypeReader, id: ChirTypeId): Option<ArenaMemberType> {
         let binder = types.ReadType(id).binderId
-        for (i in 0..parameters.len) {
-            let param = types.DeclarationIdAt(parameters, i)
-            if (types.ReadType(param).binderId == binder) { return Some(instance.Arg(types, i)) }
+        for (i in 0..count) {
+            let param = if (selfType == ARENA_INVALID_ID) { types.DeclarationIdAt(parameters, i) }
+                else { types.TypeArgument(selfType, i) }
+            if (ArenaTypeIs(types, param, TypeKind.TYPE_GENERIC) && types.ReadType(param).binderId == binder) {
+                return Some(instance.Arg(types, i))
+            }
         }
         if (let Some(parent) <- instance.bindings) { return parent.Find(types, id) }
         return None
@@ -133,10 +147,12 @@ public class ArenaUpdateMemberVarPath {
     private func FindMember(types: ChirTypeReader, layouts: HashMap<DefId, ArenaMemberLayout>,
         base: ArenaMemberType, name: StrId): (UInt64, ArenaMemberType) {
         let current = base.Strip(types)
-        let defId = types.ReadType(current.id).defId
+        let defId = if (current.id == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { types.ReadType(current.id).defId }
+        let layout = layouts.get(defId) ??
+            throw IllegalArgumentException("arena member path has no nominal definition for " + types.ReadString(name))
         let def = types.ReadDefinition(defId)
         let env = current.InDef(types, def)
-        if (let Some((index, member)) <- layouts[defId].members.get(name)) {
+        if (let Some((index, member)) <- layout.members.get(name)) {
             return (UInt64(index), ArenaMemberType(types.ReadMember(member).typeId, bindings: env))
         }
         if (def.superClass == ARENA_INVALID_ID) {
@@ -568,15 +584,26 @@ public class ArenaBoxRecursionValueType {
         for (i in 0..path.len) {
             ty = ArenaStripRefs(types, ty)
             let index = UInt32(body.WordAt(path, i))
-            if (ArenaTypeIs(types, ty, TypeKind.TYPE_TUPLE)) {
-                ty = types.TypeArgument(ty, index)
-            } else if (ArenaTypeIs(types, ty, TypeKind.TYPE_ENUM)) {
-                // Only the selector can be accessed directly on an enum.
-                let def = types.ReadDefinition(types.ReadType(ty).defId)
-                ty = ArenaPrimitive(types, if (ArenaOptionLike(types, def)) { TypeKind.TYPE_BOOLEAN }
-                    else { TypeKind.TYPE_UINT32 })
-            } else {
-                ty = ArenaLayoutTypes(types, ty)[Int64(index)]
+            if (ty == ARENA_INVALID_ID) { return ty }
+            let row = types.ReadType(ty)
+            match (ArenaWireTypeKind(row.kind)) {
+                case TypeKind.TYPE_RAWARRAY | TypeKind.TYPE_VARRAY =>
+                    ty = types.TypeArgument(ty, 0)
+                case TypeKind.TYPE_TUPLE =>
+                    if (index >= row.argLen) { return ARENA_INVALID_ID }
+                    ty = types.TypeArgument(ty, index)
+                case TypeKind.TYPE_ENUM =>
+                    // Only the selector can be accessed directly on an enum.
+                    if (index != 0 || row.defId == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+                    let def = types.ReadDefinition(row.defId)
+                    ty = ArenaPrimitive(types, if (ArenaOptionLike(types, def)) { TypeKind.TYPE_BOOLEAN }
+                        else { TypeKind.TYPE_UINT32 })
+                case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS =>
+                    if (row.defId == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+                    let members = ArenaLayoutTypes(types, ty)
+                    if (Int64(index) >= members.size) { return ARENA_INVALID_ID }
+                    ty = members[Int64(index)]
+                case _ => return ARENA_INVALID_ID
             }
         }
         return ty

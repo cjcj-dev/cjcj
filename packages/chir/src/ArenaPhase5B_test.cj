@@ -3,12 +3,13 @@ package cjcj::chir
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
+import cjcj::basic.DiagCategory
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.GlobalOptions
 import cjcj::incremental_compilation.{CompilationCache, IncreKind}
-import cjcj::utils.HAS_INITED_IDENT
+import cjcj::utils.{CFFI_FUNC_SUFFIX, HAS_INITED_IDENT}
 
 private class Phase5BFixture {
     let c = CHIRContext()
@@ -65,6 +66,24 @@ private func Phase5BLegacyKinds(block: Block): Array<Int64> {
     return block.GetExpressions().toArray().map({ expr => ExprKindIndex(expr.GetExprKind()) })
 }
 
+private func Phase5BRoundTrip(wire: ChirArenaWirePackage): ChirArenaWirePackage {
+    let data = ChirArenaSerializer.Serialize(wire)
+    try {
+        return ChirArenaDeserializer.Deserialize(Array<UInt8>(data.size, { i =>
+            unsafe { data.GetBufferPointer().read(i) }
+        }))
+    } finally {
+        data.close()
+    }
+}
+
+private func Phase5BFunctionNamed(wire: ChirArenaWirePackage, name: String): ChirFuncArena {
+    for (body in wire.functions) {
+        if (ArenaSymbolName(wire.types, wire.types.ReadFunction(body.FunctionId()).name) == name) { return body }
+    }
+    throw IllegalArgumentException("missing CHIR function " + name)
+}
+
 private func Phase5BGraph(body: ChirBodyReader): Array<String> {
     let order = ArrayList<BlockId>([Phase5BEntry(body)])
     let positions = HashMap<BlockId, Int64>([(order[0], 0)])
@@ -94,8 +113,7 @@ private func Phase5BGraph(body: ChirBodyReader): Array<String> {
 
 @Test
 public class ArenaPhase5BTest {
-    @TestCase
-    public func memberPathsMatchLegacyAcrossWorkerCounts(): Unit {
+    private func MemberPathFixture(): (Phase5BFixture, ArrayList<Function>) {
         let f = Phase5BFixture()
         let base = f.b.CreateClassDef(f.pkg.GetName(), "Base")
         f.pkg.AddClass(base)
@@ -130,6 +148,12 @@ public class ArenaPhase5BTest {
             f.Exit(block)
             funcs.add(fn)
         }
+        return (f, funcs)
+    }
+
+    @TestCase
+    public func memberPathsMatchLegacyAcrossWorkerCounts(): Unit {
+        let (f, funcs) = MemberPathFixture()
         let one = f.Import()
         let eight = f.Import()
         UpdateMemberVarPath(f.b).RunOnPackage(f.pkg)
@@ -157,6 +181,37 @@ public class ArenaPhase5BTest {
                 @Expect(a.ReadExpr(left).result, b.ReadExpr(right).result)
                 left = a.ReadLink(left).next
                 right = b.ReadLink(right).next
+            }
+        }
+    }
+
+    @TestCase
+    public func memberPathsAfterCR01RoundTripResolveGenericNestedFieldsAcrossWorkers(): Unit {
+        let (f, funcs) = MemberPathFixture()
+        let legacy = f.Import()
+        let wire = legacy.ToWirePackage()
+        let decodedOne = Phase5BRoundTrip(wire)
+        let decodedEight = Phase5BRoundTrip(wire)
+        let one = ChirArenaPackage.BuildFromWirePackage(decodedOne)
+        let eight = ChirArenaPackage.BuildFromWirePackage(decodedEight)
+        ArenaUpdateMemberVarPath().RunOnPackage(legacy)
+        ArenaUpdateMemberVarPath().RunOnPackage(one)
+        ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
+        for (fn in funcs) {
+            let expected = Phase5BBody(legacy, fn).Freeze(verify: true)
+            let left = Phase5BFunctionNamed(decodedOne, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
+            let right = Phase5BFunctionNamed(decodedEight, fn.GetIdentifierWithoutPrefix()).Freeze(verify: true)
+            @Expect(Phase5BKinds(left, Phase5BEntry(left)), Phase5BKinds(expected, Phase5BEntry(expected)))
+            @Expect(Phase5BKinds(right, Phase5BEntry(right)), Phase5BKinds(expected, Phase5BEntry(expected)))
+            var a = left.ReadBlock(Phase5BEntry(left)).firstExpr
+            var b = right.ReadBlock(Phase5BEntry(right)).firstExpr
+            for (_ in 0..3) {
+                @Expect(ArenaExprWords(left, a), [0u64, 1u64])
+                @Expect(ArenaExprWords(right, b), ArenaExprWords(left, a))
+                @Expect(a, b)
+                @Expect(left.ReadExpr(a).result, right.ReadExpr(b).result)
+                a = left.ReadLink(a).next
+                b = right.ReadLink(b).next
             }
         }
     }
@@ -278,6 +333,37 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func boxRecursionValueTypeHandlesRawArrayElementAccessWithoutCrashing(): Unit {
+        let f = Phase5BFixture()
+        let int = f.c.GetInt64Ty()
+        let raw = f.c.GetRawArrayTy(int)
+        let va = f.c.GetVArrayTy(int, 2)
+        let tuple = f.c.GetTupleTy(ArrayList<Type>([int, va]))
+        let recursive = f.b.CreateStructDef(f.pkg.GetName(), "RecursiveArrayItem")
+        f.pkg.AddStruct(recursive)
+        let item = f.c.GetStructTy(recursive, ArrayList<Type>())
+        recursive.SetType(item)
+        recursive.AddInstanceVar(MemberVarInfo("child", item))
+        let (fn, entry) = f.Define("arrayElements", parameters: [f.c.GetRefTy(raw), tuple,
+            f.c.GetRefTy(f.c.GetRawArrayTy(item)), item])
+        let path = ArrayList<UInt64>([0])
+        let number = f.Number(entry, 17)
+        entry.AppendExpression(f.b.CreateGetElementRef(f.c.GetRefTy(int), fn.GetParam(0), path, entry))
+        entry.AppendExpression(f.b.CreateStoreElementRef(number, fn.GetParam(0), path, entry))
+        entry.AppendExpression(f.b.CreateField(int, fn.GetParam(1), ArrayList<UInt64>([1, 0]), entry))
+        entry.AppendExpression(f.b.CreateStoreElementRef(fn.GetParam(3), fn.GetParam(2), ArrayList<UInt64>([0, 0]), entry))
+        f.Exit(entry)
+        let arena = f.Import()
+        ArenaBoxRecursionValueType().RunOnPackage(arena)
+        let body = Phase5BBody(arena, fn).Freeze(verify: true)
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
+            ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF),
+            ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.BOX), ExprKindIndex(ExprKind.STORE_ELEMENT_REF),
+            ExprKindIndex(ExprKind.EXIT)
+        ])
+    }
+
+    @TestCase
     public func regionBoundariesMatchLegacyOnModalCalls(): Unit {
         let f = Phase5BFixture()
         let cls = f.b.CreateClassDef(f.pkg.GetName(), "RegionClass")
@@ -394,6 +480,141 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func mutWrapperDispatchesInstantiatedApplyAndTryApplyAndWritesBackFields(): Unit {
+        let f = Phase5BFixture()
+        let any = f.b.CreateClassDef("std.core", "Any", "Any", isClass: false)
+        let anyType = f.c.GetClassTy(any, ArrayList<Type>())
+        any.SetType(anyType)
+        f.c.SetAnyTy(anyType)
+        let iface = f.b.CreateClassDef(f.pkg.GetName(), "_CN7MutableE", "Mutable", isClass: false)
+        f.pkg.AddClass(iface)
+        let ifaceType = f.c.GetClassTy(iface, ArrayList<Type>())
+        iface.SetType(ifaceType)
+        let shape = f.b.CreateStructDef(f.pkg.GetName(), "_CN5ShapeE")
+        f.pkg.AddStruct(shape)
+        let t = f.c.GetGenericTy("T")
+        shape.AddGenericTypeParam(t)
+        let self = f.c.GetStructTy(shape, ArrayList<Type>([t]))
+        shape.SetType(self)
+        shape.AddInstanceVar(MemberVarInfo("value", t))
+        shape.AddImplementedInterfaceTy(ifaceType)
+        let (raw, rawEntry) = f.Define("_CN6updateHv", parameters: [f.c.GetRefTy(ifaceType)])
+        iface.AddMethod(raw)
+        raw.SetSrcCodeIdentifier("update")
+        raw.EnableAttr(Attribute.MUT)
+        raw.EnableAttr(Attribute.VIRTUAL)
+        raw.EnableAttr(Attribute.PUBLIC)
+        raw.EnableAttr(Attribute.CONST)
+        let replacement = f.Number(rawEntry, 99)
+        rawEntry.AppendExpression(f.b.CreateStoreElementRef(replacement, raw.GetParam(0),
+            ArrayList<UInt64>([0, 0]), rawEntry))
+        f.Exit(rawEntry)
+        let sig = raw.GetFuncType().getOrThrow()
+        for (def in ArrayList<CustomTypeDef>([iface, shape])) {
+            let table = VTableInDef()
+            table.AddNewItemToTypeVTable(ifaceType, VirtualMethodInfo(FuncSigInfo(sig, funcName: "update"), raw,
+                raw.GetAttributeInfo(), sig, ifaceType, f.c.GetUnitTy()))
+            def.SetVTable(table)
+        }
+        let concrete = f.c.GetRefTy(f.c.GetStructTy(shape, ArrayList<Type>([f.c.GetInt64Ty()])))
+        let (host, entry) = f.Define("callInstantiatedMut", parameters: [concrete])
+        let call = FuncCallContext(args: ArrayList<Value>([host.GetParam(0)]), thisType: Some(concrete))
+        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw, call, entry))
+        let group = host.GetBody().getOrThrow()
+        let success = f.b.CreateBlock(group)
+        let failure = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), raw, call, success, failure, entry))
+        f.Exit(success)
+        f.Exit(failure)
+        let (runner, runBlock) = f.Define("observeMutWriteback")
+        runner.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        runner.EnableAttr(Attribute.CONST)
+        let observed = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "observed")
+        observed.EnableAttr(Attribute.CONST)
+        observed.SetInitFunc(runner)
+        let object = f.b.CreateAllocate(concrete, concrete.GetBaseType(), runBlock)
+        runBlock.AppendExpression(object)
+        let place = object.GetResult().getOrThrow()
+        let path = ArrayList<UInt64>([0])
+        runBlock.AppendExpression(f.b.CreateStoreElementRef(f.Number(runBlock, 7), place, path, runBlock))
+        runBlock.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw,
+            FuncCallContext(args: ArrayList<Value>([place]), thisType: Some(concrete)), runBlock))
+        let address = f.b.CreateGetElementRef(f.c.GetRefTy(f.c.GetInt64Ty()), place, path, runBlock)
+        runBlock.AppendExpression(address)
+        let loaded = f.b.CreateLoad(f.c.GetInt64Ty(), address.GetResult().getOrThrow(), runBlock)
+        runBlock.AppendExpression(loaded)
+        runBlock.AppendExpression(f.b.CreateStore(loaded.GetResult().getOrThrow(), observed, runBlock))
+        f.Exit(runBlock)
+        let pkg = f.Import()
+        let pass = ArenaVTable(pkg, f.b)
+        pass.CreateWrapperBodies(ArrayList<CustomTypeDef>([iface, shape]))
+        pass.UpdateFuncCall(jobs: 8)
+        let body = Phase5BBody(pkg, host).Freeze(verify: true)
+        let first = body.ReadBlock(Phase5BEntry(body)).firstExpr
+        let second = body.ReadLink(first).next
+        let wrapper = body.ReadValue(body.Operand(first, 0)).meta
+        @Expect(wrapper != pkg.typeArena.PreparedFunction(raw))
+        @Expect(body.ReadValue(body.Operand(second, 0)).meta, wrapper)
+        let wrapped = pkg.GetBody(wrapper).getOrThrow().Freeze(verify: true)
+        let root = wrapped.ReadGroup(wrapped.RootGroup())
+        let receiver = wrapped.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), 0)
+        let write = wrapped.ReadLink(wrapped.ReadBlock(root.entry).lastExpr).prev
+        @Assert(ArenaExprKind(wrapped.ReadExpr(write).kind), ExprKind.STORE_ELEMENT_REF)
+        @Expect(wrapped.Operand(write, 1), receiver)
+        @Expect(ArenaExprWords(wrapped, write), [0u64])
+        let projected = wrapped.ReadValue(wrapped.Operand(write, 0)).defExpr
+        @Expect(ArenaExprKind(wrapped.ReadExpr(projected).kind), ExprKind.FIELD)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
+        let row = pkg.typeArena.ReadGlobal(pkg.typeArena.PreparedGlobal(observed))
+        @Assert(row.initializerKind, 1u8)
+        @Expect(pkg.typeArena.ReadConstant(row.initializer).bits, 99u64)
+    }
+
+    @TestCase
+    public func overflowOperatorWrappersKeepInternalLinkageAcrossCR01(): Unit {
+        let f = Phase5BFixture()
+        let iface = f.b.CreateClassDef(f.pkg.GetName(), "_CN7NumericE", "Numeric", isClass: false)
+        f.pkg.AddClass(iface)
+        let ifaceType = f.c.GetClassTy(iface, ArrayList<Type>())
+        iface.SetType(ifaceType)
+        let int = f.c.GetInt64Ty()
+        let raw = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(ifaceType), int]), int),
+            "_CN3addHll", srcCodeIdentifier: "+", packageName: f.pkg.GetName())
+        iface.AddMethod(raw)
+        raw.EnableAttr(Attribute.ABSTRACT)
+        raw.EnableAttr(Attribute.OPERATOR)
+        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "NumericInt64")
+        f.pkg.AddExtend(ext)
+        ext.SetExtendedType(int)
+        ext.AddImplementedInterfaceTy(ifaceType)
+        let ifaceSig = raw.GetFuncType().getOrThrow()
+        let implSig = f.c.GetFuncTy(ArrayList<Type>([int, int]), int)
+        let ifaceTable = VTableInDef()
+        ifaceTable.AddNewItemToTypeVTable(ifaceType, VirtualMethodInfo(FuncSigInfo(ifaceSig, funcName: "+"), raw,
+            raw.GetAttributeInfo(), ifaceSig, ifaceType, int))
+        iface.SetVTable(ifaceTable)
+        let extTable = VTableInDef()
+        extTable.AddNewItemToTypeVTable(ifaceType, VirtualMethodInfo(FuncSigInfo(implSig, funcName: "+"), raw,
+            raw.GetAttributeInfo(), ifaceSig, int, int))
+        ext.SetVTable(extTable)
+        let pkg = f.Import()
+        ArenaVTable(pkg, f.b).UpdateOperatorVirFunc(f.pkg)
+        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let strategies = HashSet<UInt64>()
+        for (body in decoded.functions) {
+            let row = decoded.types.ReadFunction(body.FunctionId())
+            if (!row.defined || (row.attrBits & ArenaAttr(Attribute.OPERATOR)) == 0) { continue }
+            @Expect(row.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+            let op = body.ReadLink(body.ReadBlock(Phase5BEntry(body)).firstExpr).next
+            @Expect(ArenaExprKind(body.ReadExpr(op).kind), ExprKind.ADD)
+            strategies.add(body.WordAt(body.Payload(op), 0))
+        }
+        @Expect(strategies.size, 3)
+    }
+
+    @TestCase
     public func constEvalRewritesScalarGlobalAndDetachesInitializer(): Unit {
         let f = Phase5BFixture()
         let (fn, block) = f.Define("answerInit")
@@ -426,6 +647,87 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func constEvalWireRoundTripPreservesNonNullConstValueAndSkipsUnrunInitializer(): Unit {
+        let f = Phase5BFixture()
+        let def = f.b.CreateClassDef(f.pkg.GetName(), "_ConstCell")
+        f.pkg.AddClass(def)
+        let cell = f.c.GetClassTy(def, ArrayList<Type>())
+        let ref = f.c.GetRefTy(cell)
+        def.SetType(cell)
+        def.AddInstanceVar(MemberVarInfo("value", f.c.GetInt64Ty()))
+        for ((name, number) in [("runInit", 67i64), ("unrunInit", 85i64)]) {
+            let (fn, entry) = f.Define(name)
+            fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            fn.EnableAttr(Attribute.CONST)
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(ref), name + "Value")
+            global.EnableAttr(Attribute.CONST)
+            global.SetInitFunc(fn)
+            let value = f.b.CreateAllocate(ref, cell, entry)
+            entry.AppendExpression(value)
+            let object = value.GetResult().getOrThrow()
+            entry.AppendExpression(f.b.CreateStoreElementRef(f.Number(entry, number), object,
+                ArrayList<UInt64>([0]), entry))
+            entry.AppendExpression(f.b.CreateStore(object, global, entry))
+            f.Exit(entry)
+        }
+        let wire = f.Import().ToWirePackage()
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        for (explicitOrder in [false, true]) {
+            let decoded = Phase5BRoundTrip(wire)
+            let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
+            let run = Phase5BFunctionNamed(decoded, "runInit")
+            let unrun = Phase5BFunctionNamed(decoded, "unrunInit")
+            @Assert(pkg.initFuncsForConstVar.isEmpty())
+            if (explicitOrder) { pkg.initFuncsForConstVar.add(run.FunctionId()) }
+            pass.RunOnPackage(pkg, ArrayList<BCHIR>())
+            let rewritten = pkg.GetBody(run.FunctionId()).getOrThrow()
+            @Expect(!refEq(rewritten, run))
+            let body = rewritten.Freeze(verify: true)
+            let allocate = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let number = body.ReadLink(allocate).next
+            let fieldStore = body.ReadLink(number).next
+            let globalStore = body.ReadLink(fieldStore).next
+            @Assert(ArenaExprKind(body.ReadExpr(allocate).kind), ExprKind.ALLOCATE)
+            @Expect(ArenaConstOf(body, body.Operand(fieldStore, 0)).getOrThrow().bits, 67u64)
+            @Expect(body.Operand(globalStore, 0), body.ReadExpr(allocate).result)
+            @Expect(refEq(pkg.GetBody(unrun.FunctionId()).getOrThrow(), unrun), explicitOrder)
+        }
+    }
+
+    @TestCase
+    public func constEvalDoesNotPublishPartialResultsAfterAnInitializerAborts(): Unit {
+        let f = Phase5BFixture()
+        let (external, externalEntry) = f.Define("unsupportedConstCall", cfunc: true)
+        external.EnableAttr(Attribute.CONST)
+        f.Exit(externalEntry)
+        for ((name, aborts) in [("completeInit", false), ("abortInit", true)]) {
+            let (fn, entry) = f.Define(name)
+            fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            fn.EnableAttr(Attribute.CONST)
+            let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), name + "Value")
+            global.EnableAttr(Attribute.CONST)
+            global.SetInitFunc(fn)
+            entry.AppendExpression(f.b.CreateStore(f.Number(entry, 67), global, entry))
+            if (aborts) { entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), external, FuncCallContext(), entry)) }
+            f.Exit(entry)
+        }
+        let wire = Phase5BRoundTrip(f.Import().ToWirePackage())
+        let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>())
+        for (id in pkg.globals) {
+            let row = pkg.typeArena.ReadGlobal(id)
+            @Expect(row.initializerKind, 2u8)
+            let fn = pkg.typeArena.ReadFunction(row.initializer)
+            let body = Phase5BFunctionNamed(wire, ArenaSymbolName(pkg.typeArena, fn.name))
+            @Expect(refEq(pkg.GetBody(row.initializer).getOrThrow(), body))
+        }
+    }
+
+    @TestCase
     public func importedBodiesDetachAndGlobalUsesMatchLegacy(): Unit {
         let f = Phase5BFixture()
         let (fn, body) = f.Define("importedBody")
@@ -446,11 +748,54 @@ public class ArenaPhase5BTest {
         @Expect(arena.HasBody(id), fn.GetBody().isSome())
         @Expect(arena.typeArena.ReadFunction(id).defined, false)
         @Expect(old.Freeze(verify: true).ExprCount(), count)
-        arena.RebuildGlobalUses()
         @Expect(arena.funcUses[id].size, fn.GetUsers().size)
         @Expect(arena.globalUses.contains(arena.typeArena.PreparedGlobal(global)), false)
         let verified = Phase5BBody(arena, user).Freeze(verify: true)
         @Expect(Phase5BKinds(verified, Phase5BEntry(verified)), Phase5BLegacyKinds(entry))
+    }
+
+    @TestCase
+    public func importedCleanupExportsRetainedDeclarationsAndDropsDeadRows(): Unit {
+        let f = Phase5BFixture()
+        let (keep, keepEntry) = f.Define("retainImportedDeclaration")
+        keep.EnableAttr(Attribute.IMPORTED)
+        f.Exit(keepEntry)
+        let (dead, deadEntry) = f.Define("deadLambda")
+        dead.SetFuncKind(FuncKind.LAMBDA)
+        f.Exit(deadEntry)
+        let (initializer, initEntry) = f.Define("deadInitializer")
+        initializer.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        f.Exit(initEntry)
+        let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "retainImportedGlobal")
+        global.SetInitFunc(initializer)
+        global.EnableAttr(Attribute.IMPORTED)
+        let cls = f.b.CreateClassDef(f.pkg.GetName(), "DeadClass")
+        f.pkg.AddClass(cls)
+        cls.SetType(f.c.GetClassTy(cls, ArrayList<Type>()))
+        let (method, methodEntry) = f.Define("deadMethod")
+        cls.AddMethod(method)
+        f.Exit(methodEntry)
+        let (user, userEntry) = f.Define("keepUser")
+        for (callee in [keep, dead, initializer, method]) {
+            userEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), userEntry))
+        }
+        f.Exit(userEntry)
+        let legacy = f.Import()
+        for (pkg in [legacy, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(legacy.ToWirePackage()))]) {
+            let wire = pkg.ToWirePackage()
+            let deadId = Phase5BFunctionNamed(wire, "deadLambda").FunctionId()
+            ArenaReplaceSrcCodeImportedVal().Run(pkg, uselessClasses: wire.definitions, uselessLambda: [deadId])
+            let out = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+            let keepRow = Phase5BFunctionNamed(out, "retainImportedDeclaration")
+            @Expect(keepRow.RootGroup(), ARENA_INVALID_ID)
+            @Expect(out.functions.size, 2)
+            @Expect(out.definitions.isEmpty())
+            @Expect(out.types.ReadGlobal(out.globals[0]).initializerKind, 0u8)
+            let surviving = Phase5BFunctionNamed(out, "keepUser")
+            @Expect(Phase5BKinds(surviving, Phase5BEntry(surviving)),
+                [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
+            @Expect(pkg.funcUses.contains(deadId), false)
+        }
     }
 
     @TestCase
@@ -504,6 +849,53 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func cffiDefaultEntryKeepsInternalDirectCalleeUnwrapped(): Unit {
+        let f = Phase5BFixture()
+        let (raw, rawEntry) = f.Define("internalC", cfunc: true)
+        raw.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        f.Exit(rawEntry)
+        let (_, entry) = f.Define("callInternalC")
+        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), raw, FuncCallContext(), entry))
+        f.Exit(entry)
+        let pkg = f.Import()
+        let count = pkg.typeArena.FunctionCount()
+        ArenaCFFIFuncWrapper().RunOnPackage(pkg)
+        @Expect(pkg.typeArena.FunctionCount(), count)
+    }
+
+    @TestCase
+    public func cffiLambdaRetainsOriginalSignatureAndInternalLinkageAcrossCR01(): Unit {
+        let f = Phase5BFixture()
+        let captured = f.c.GetInt64Ty()
+        let (raw, rawEntry) = f.Define("liftedC" + CFFI_FUNC_SUFFIX, parameters: [captured], cfunc: true)
+        raw.SetFuncKind(FuncKind.LAMBDA)
+        raw.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        raw.SetOriginalLambdaInfo(FuncSigInfo(f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy(), isCFunc: true),
+            funcName: "sourceLambda"))
+        f.Exit(rawEntry)
+        let (_, entry) = f.Define("takeCAddress")
+        entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), raw, "address", entry))
+        f.Exit(entry)
+        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(imported))
+        let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
+        ArenaCFFIFuncWrapper().RunOnPackage(pkg)
+        let result = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        let wrappers = ArrayList<FuncId>()
+        for (fn in result.functions) {
+            if (result.types.ReadFunction(fn.FunctionId()).isCFFIWrapper) { wrappers.add(fn.FunctionId()) }
+        }
+        @Assert(wrappers.size, 1)
+        let wrapper = result.types.ReadFunction(wrappers[0])
+        let extra = result.metadata.funcs[wrappers[0]]
+        @Expect(wrapper.kind, UInt8(FuncKindIndex(FuncKind.LAMBDA)))
+        @Expect(wrapper.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+        @Assert(extra.originalSig != ARENA_INVALID_ID)
+        @Expect(result.types.ReadType(extra.originalSig).argLen, 1u32)
+        @Expect(result.types.ReadType(wrapper.signature).argLen, 2u32)
+    }
+
+    @TestCase
     public func annotationsAcceptUnrestrictedCustomTargets(): Unit {
         let f = Phase5BFixture()
         let annotation = f.b.CreateClassDef(f.pkg.GetName(), "Allowed", "Allowed")
@@ -517,6 +909,53 @@ public class ArenaPhase5BTest {
         let expected = AnnotationChecker(f.pkg, BasicDiagnosticEngine()).Run()
         @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), expected)
         Phase5BBody(pkg, fn).Freeze(verify: true)
+    }
+
+    @TestCase
+    public func annotationCheckerReportsParameterOnlyAnnotationOnFunctionAcrossImports(): Unit {
+        let f = Phase5BFixture()
+        let kinds = f.b.CreateEnumDef("std.core", "AnnotationKind")
+        kinds.SetSrcCodeIdentifier("AnnotationKind")
+        f.pkg.AddImportedEnum(kinds)
+        let kind = f.c.GetEnumTy(kinds, ArrayList<Type>())
+        kinds.SetType(kind)
+        kinds.AddCtor(EnumCtorInfo("Parameter", ArrayList<Type>(), funcType: Some(f.c.GetFuncTy(ArrayList<Type>(), kind))))
+        let annotation = f.b.CreateClassDef(f.pkg.GetName(), "ParameterOnly", "ParameterOnly")
+        f.pkg.AddClass(annotation)
+        annotation.SetType(f.c.GetClassTy(annotation, ArrayList<Type>()))
+        let (initializer, entry) = f.Define("initAnnotationTarget")
+        let target = f.b.CreateGlobalVar(f.c.GetRefTy(kind), "annotationTarget")
+        target.SetInitFunc(initializer)
+        annotation.SetAnnotationTargets(ArrayList<GlobalVar>([target]))
+        let selector = f.b.CreateConstant(f.c.GetUInt32Ty(), IntLiteral(0), entry)
+        entry.AppendExpression(selector)
+        let cast = f.b.CreateClassStaticCast(kind, selector.GetResult().getOrThrow(), entry)
+        entry.AppendExpression(cast)
+        entry.AppendExpression(f.b.CreateStore(cast.GetResult().getOrThrow(), target, entry))
+        f.Exit(entry)
+        let (fn, block) = f.Define("badAnnotationTarget", parameters: [f.c.GetInt64Ty()])
+        let sources = BasicSourceManager()
+        let path = "phase5b_annotation.cj"
+        let file = UInt32(sources.AddSource(path, "@ParameterOnly func annotated() {}"))
+        let loc = DebugLocation(path, file, Position(1, 1), Position(1, 15))
+        let instance = CustomAnnoInstance("ParameterOnly", ArrayList<String>(), loc)
+        fn.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
+        fn.GetParam(0).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
+        f.Exit(block)
+        let legacy = BasicDiagnosticEngine()
+        legacy.SetSourceManager(sources)
+        @Expect(AnnotationChecker(f.pkg, legacy).Run(), false)
+        let imported = BuildArenaPhase5BPackage(f.pkg)
+        let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
+        for (pkg in [imported, decoded]) {
+            let diag = BasicDiagnosticEngine()
+            diag.SetSourceManager(sources)
+            @Expect(ArenaAnnotationChecker(pkg, diag).Run(), false)
+            @Expect(diag.GetErrorCount(), 1)
+            let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+            @Assert(reports.size, 1)
+            @Expect(reports[0].GetBegin(), ToRangeIfNotZero(loc)[1].begin)
+        }
     }
 
     @TestCase
@@ -570,6 +1009,36 @@ public class ArenaPhase5BTest {
             let body = arena.GetBody(row.initializer).getOrThrow().Freeze(verify: true)
             @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(expected))
         }
+    }
+
+    @TestCase
+    public func sanitizerExportsCounterAddedToCR01Package(): Unit {
+        let f = Phase5BFixture()
+        let (_, entry) = f.Define("wireInstrumented")
+        f.Exit(entry)
+        let (initializer, block) = f.Define("packageInit")
+        let flag = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetBoolTy()), GV_PKG_INIT_ONCE_FLAG,
+            srcCodeIdentifier: GV_PKG_INIT_ONCE_FLAG)
+        let yes = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(true), block)
+        block.AppendExpression(yes)
+        block.AppendExpression(f.b.CreateStore(yes.GetResult().getOrThrow(), flag, block))
+        f.Exit(block)
+        f.pkg.SetPackageInitFunc(initializer)
+        let decoded = Phase5BRoundTrip(f.Import().ToWirePackage())
+        let pkg = ChirArenaPackage.BuildFromWirePackage(decoded)
+        let options = GlobalOptions()
+        options.sancovOption.tracePCGuard = true
+        @Assert(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()))
+        let out = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        @Expect(out.globals.size, decoded.globals.size + 1)
+        let body = Phase5BFunctionNamed(out, "wireInstrumented").Freeze(verify: true)
+        let counter = out.globals[1]
+        let row = out.types.ReadGlobal(counter)
+        @Expect(ArenaSymbolName(out.types, row.name), "sancov$_pc_guard")
+        @Expect(row.initializerKind, 2u8)
+        let exported = ChirArenaPackage.BuildFromWirePackage(out)
+        exported.RebuildGlobalUses()
+        @Expect(exported.globalUses[counter].any({ use => use[0] == body.FunctionId() }))
     }
 
     @TestCase
@@ -628,5 +1097,68 @@ public class ArenaPhase5BTest {
         @Expect(arenaDiag.GetErrorCount(), legacyDiag.GetErrorCount())
         @Expect(legacyBarrierDiag.GetErrorCount(), 1)
         @Expect(arenaBarrierDiag.GetErrorCount(), legacyBarrierDiag.GetErrorCount())
+    }
+
+    @TestCase
+    public func runtimeCheckersSkipDeclarationOnlyCalleesAndSortDeferredSitesByLocation(): Unit {
+        let f = Phase5BFixture()
+        let (root, entry) = f.Define("runtimeRoot")
+        root.EnableAttr(Attribute.NO_HEAP_ALLOC)
+        root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
+        let signature = f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy())
+        let declaration = f.b.CreateFunction(signature, "declarationOnly", packageName: f.pkg.GetName())
+        let (leaf, block) = f.Define("runtimeLeaf")
+        let sources = BasicSourceManager()
+        let path = "phase5b_runtime.cj"
+        let file = UInt32(sources.AddSource(path, "one\ntwo\nthree\nfour\nfive\n"))
+        let loc = DebugLocation(path, file, Position(1, 1), Position(1, 2))
+        for (fn in [root, leaf, declaration]) {
+            fn.SetDebugLocation(loc)
+            fn.SetPropLocation(loc)
+        }
+        for (callee in [declaration, leaf]) {
+            entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), entry))
+        }
+        let later = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(1), block)
+        later.SetDebugLocation(DebugLocation(path, file, Position(2, 1), Position(2, 2)))
+        later.SetDebugLocationInfoForWarning(DebugLocation(path, file, Position(5, 1), Position(5, 2)))
+        let earlier = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(2), block)
+        earlier.SetDebugLocation(DebugLocation(path, file, Position(3, 1), Position(3, 2)))
+        block.AppendExpression(later)
+        block.AppendExpression(earlier)
+        f.Exit(entry)
+        f.Exit(block)
+        let imported = f.Import()
+        for (pkg in [imported, ChirArenaPackage.BuildFromWirePackage(imported.ToWirePackage())]) {
+            let wire = pkg.ToWirePackage()
+            let body = Phase5BFunctionNamed(wire, "runtimeLeaf")
+            let id = body.FunctionId()
+            let declId = Phase5BFunctionNamed(wire, "declarationOnly").FunctionId()
+            let first = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let second = body.ReadLink(first).next
+            let heapDiag = BasicDiagnosticEngine()
+            heapDiag.SetSourceManager(sources)
+            let heap = ArenaNoHeapAllocChecker(heapDiag)
+            let barrierDiag = BasicDiagnosticEngine()
+            barrierDiag.SetSourceManager(sources)
+            let barrier = ArenaNoWriteBarrierRecChecker(barrierDiag)
+            heap.RunOnPackage(pkg)
+            barrier.RunOnPackage(pkg)
+            heap.BeginDeferredReports()
+            barrier.BeginDeferredReports()
+            heap.CheckFunction(declId, None, "allocation")
+            barrier.CheckFunction(declId, None)
+            for (site in [first, second]) {
+                heap.CheckFunction(id, Some(site), "allocation")
+                barrier.CheckFunction(id, Some(site))
+            }
+            heap.FlushDeferredReports()
+            barrier.FlushDeferredReports()
+            for (diag in [heapDiag, barrierDiag]) {
+                @Expect(diag.GetErrorCount(), 2)
+                let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+                @Expect(reports.map({ report => report.GetBegin().line }), [5i64, 3i64])
+            }
+        }
     }
 }
