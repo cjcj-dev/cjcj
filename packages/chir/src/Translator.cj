@@ -4085,7 +4085,7 @@ public class Translator {
         return false
     }
 
-    private func ShouldTranslateMember(decl: AstDecl, member: AstDecl): Bool {
+    internal func ShouldTranslateMember(decl: AstDecl, member: AstDecl): Bool {
         if (!mergingSpecific) {
             return true
         }
@@ -8144,7 +8144,7 @@ public class Translator {
         currentBlock = successBlock
     }
 
-    private func ActiveCallArgs(expr: AstCallExpr): ArrayList<Option<AstFuncArg>> {
+    internal static func ActiveCallArgs(expr: AstCallExpr): ArrayList<Option<AstFuncArg>> {
         if (let Some(desugarArgs) <- expr.desugarArgs) {
             return desugarArgs
         }
@@ -8428,7 +8428,7 @@ public class Translator {
         load.RemoveSelfFromBlock()
     }
 
-    private func DefaultValueFuncDecl(calleeDecl: AstFuncDecl, idx: Int64): AstFuncDecl {
+    internal static func DefaultValueFuncDecl(calleeDecl: AstFuncDecl, idx: Int64): AstFuncDecl {
         if (let Some(body) <- calleeDecl.funcBody) {
             if (!body.paramLists.isEmpty() && idx < body.paramLists[0].params.size) {
                 if (let Some(desugarDecl) <- body.paramLists[0].params[idx].desugarDecl) {
