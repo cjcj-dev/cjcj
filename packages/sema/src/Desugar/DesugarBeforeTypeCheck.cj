@@ -542,11 +542,15 @@ private func DesugarMainDecl(mainDecl: MainDecl): Unit {
     }
     funcDecl.toBeCompiled = mainDecl.toBeCompiled
     funcDecl.rawMangleName = mainDecl.rawMangleName
-    funcDecl.hash = mainDecl.hash
+    if (let Some(hash) <- mainDecl.GetHashOrNone()) {
+        funcDecl.hash = hash
+    }
     funcDecl.EnableAttr(Attribute.MAIN_ENTRY)
-    for (annotation in mainDecl.annotations) {
-        if (let Some(cloned) <- (ASTCloner.Clone(annotation) as Annotation)) {
-            funcDecl.annotations.add(cloned)
+    if (let Some(annotations) <- mainDecl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (let Some(cloned) <- (ASTCloner.Clone(annotation) as Annotation)) {
+                funcDecl.annotations.add(cloned)
+            }
         }
     }
     mainDecl.desugarDecl = funcDecl

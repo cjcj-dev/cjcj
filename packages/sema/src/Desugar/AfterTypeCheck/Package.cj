@@ -166,10 +166,11 @@ private func AddStaticInitForTypeDecl(decl: InheritableDecl): Unit {
     }
 }
 
-private func CloneAnnotationInto(source: ArrayList<Annotation>, target: ArrayList<Annotation>): Unit {
-    for (annotation in source) {
+private func CloneAnnotationInto(source: PropDecl, target: FuncDecl): Unit {
+    let annotations = source.GetAnnotationsOrNone() ?? return ()
+    for (annotation in annotations) {
         if (let Some(cloned) <- (ASTCloner.Clone(annotation) as Annotation)) {
-            target.add(cloned)
+            target.annotations.add(cloned)
         }
     }
 }
@@ -177,11 +178,11 @@ private func CloneAnnotationInto(source: ArrayList<Annotation>, target: ArrayLis
 private func CopyNecessaryAnnoForPropDecl(propDecl: PropDecl): Unit {
     let hasFrozen = propDecl.HasAnno(AstAnnotationKind.FROZEN)
     for (getter in propDecl.getters) {
-        CloneAnnotationInto(propDecl.annotations, getter.annotations)
+        CloneAnnotationInto(propDecl, getter)
         getter.isFrozen = hasFrozen
     }
     for (setter in propDecl.setters) {
-        CloneAnnotationInto(propDecl.annotations, setter.annotations)
+        CloneAnnotationInto(propDecl, setter)
         setter.isFrozen = hasFrozen
     }
 }

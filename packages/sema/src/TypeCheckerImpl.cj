@@ -121,18 +121,20 @@ public class TypeCheckerImpl {
         while (idx < sum.values.size) {
             let sumTy = sum.values[idx]
             var hasMemberOfTargetSignature = false
-            for ((foundDecl, upperBounds) in ma.foundUpperBoundMap) {
-                var containsUpperBound = false
-                for (upperBound in upperBounds) {
-                    if (upperBound == sumTy) {
-                        containsUpperBound = true
+            if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+                for ((foundDecl, upperBounds) in upperBoundEntries) {
+                    var containsUpperBound = false
+                    for (upperBound in upperBounds) {
+                        if (upperBound == sumTy) {
+                            containsUpperBound = true
+                            break
+                        }
+                    }
+                    if (containsUpperBound && typeManager.IsTyEqual(decl.GetTy().getOrThrow(),
+                        foundDecl.GetTy().getOrThrow())) {
+                        hasMemberOfTargetSignature = true
                         break
                     }
-                }
-                if (containsUpperBound && typeManager.IsTyEqual(decl.GetTy().getOrThrow(),
-                    foundDecl.GetTy().getOrThrow())) {
-                    hasMemberOfTargetSignature = true
-                    break
                 }
             }
             if (!hasMemberOfTargetSignature) {
@@ -524,7 +526,7 @@ public class TypeCheckerImpl {
             return VisitAction.WALK_CHILDREN
         }
         var target = GetRealTarget(expr.GetTarget())
-        let instTys = GetInstanationTys(expr)
+        let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
         if ((let None <- target) || instTys.isEmpty()) {
             return VisitAction.WALK_CHILDREN
         }

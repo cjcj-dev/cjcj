@@ -24,7 +24,11 @@ public func SynParenExpr(typeManager: TypeManager, pe: ParenExpr, synthesizer!: 
                 pe.SetTy(resolvedTy)
                 if (innerExpr.isConst) {
                     pe.isConst = true
-                    pe.constNumValue = innerExpr.constNumValue
+                    if (let Some(value) <- innerExpr.GetConstNumValue()) {
+                        pe.constNumValue = value
+                    } else {
+                        pe.CopyConstNumValueFrom(innerExpr)
+                    }
                 }
                 return resolvedTy
             }
@@ -41,7 +45,11 @@ public func ChkParenExpr(typeManager: TypeManager, target: Ty, pe: ParenExpr,
                 pe.SetTy(TcTyOrInvalid(innerExpr))
                 if (innerExpr.isConst) {
                     pe.isConst = true
-                    pe.constNumValue = innerExpr.constNumValue
+                    if (let Some(value) <- innerExpr.GetConstNumValue()) {
+                        pe.constNumValue = value
+                    } else {
+                        pe.CopyConstNumValueFrom(innerExpr)
+                    }
                 }
                 return true
             }
@@ -55,7 +63,11 @@ public func ChkParenExpr(typeManager: TypeManager, target: Ty, pe: ParenExpr,
             pe.SetTy(actualTy)
             if (innerExpr.isConst) {
                 pe.isConst = true
-                pe.constNumValue = innerExpr.constNumValue
+                if (let Some(value) <- innerExpr.GetConstNumValue()) {
+                    pe.constNumValue = value
+                } else {
+                    pe.CopyConstNumValueFrom(innerExpr)
+                }
             }
             return true
         }

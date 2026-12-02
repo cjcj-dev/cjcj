@@ -132,29 +132,33 @@ private func AppendDeclToClassOrStructBody(decl: Decl, member: Decl): Unit {
     }
 }
 
-private func CopyModifiersInto(source: ArrayList<Modifier>, target: ArrayList<Modifier>): Unit {
-    for (modifier in source) {
+private func CopyModifiersInto(source: Decl, target: Decl): Unit {
+    let modifiers = source.GetModifiersOrNone() ?? return ()
+    for (modifier in modifiers) {
         if (let Some(cloned) <- (ASTCloner.Clone(modifier, SetIsClonedSourceCode) as Modifier)) {
-            target.add(cloned)
+            target.modifiers.add(cloned)
         }
     }
 }
 
 private func CopyParamAnnotationsInto(source: FuncParam, target: FuncParam): Unit {
-    for (annotation in source.annotations) {
-        if (annotation.kind == AstAnnotationKind.DEPRECATED || annotation.kind == AstAnnotationKind.CUSTOM) {
-            if (let Some(cloned) <- CloneAnnotationAsSource(annotation)) {
-                target.annotations.add(cloned)
+    if (let Some(annotations) <- source.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.DEPRECATED || annotation.kind == AstAnnotationKind.CUSTOM) {
+                if (let Some(cloned) <- CloneAnnotationAsSource(annotation)) {
+                    target.annotations.add(cloned)
+                }
             }
         }
     }
 }
 
-private func MoveAnnotationsInto(source: ArrayList<Annotation>, target: ArrayList<Annotation>): Unit {
-    for (annotation in source) {
-        target.add(annotation)
+private func MoveAnnotationsInto(source: Decl, target: Decl): Unit {
+    let annotations = source.GetAnnotationsOrNone() ?? return ()
+    for (annotation in annotations) {
+        target.annotations.add(annotation)
     }
-    source.clear()
+    source.ClearAnnotations()
 }
 
 private func IsLeadingSuperCall(node: Node): Bool {
@@ -186,15 +190,17 @@ private func DesugarPrimaryCtorHandleSuper(decl: Decl, sourceBody: FuncBody, tar
 private func CreatePrimaryCtorMemberDecl(decl: Decl, ctor: PrimaryCtorDecl, param: FuncParam): VarDecl {
     let member = VarDecl()
     CopyBasicInfo(param, member)
-    for (annotation in param.annotations) {
-        if (let Some(cloned) <- CloneAnnotationAsSource(annotation)) {
-            member.annotations.add(cloned)
+    if (let Some(annotations) <- param.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (let Some(cloned) <- CloneAnnotationAsSource(annotation)) {
+                member.annotations.add(cloned)
+            }
         }
     }
     member.annotationsArray = CloneAnnotationOption(param.annotationsArray)
     member.isVar = param.isVar
     member.isConst = param.isConst
-    CopyModifiersInto(param.modifiers, member.modifiers)
+    CopyModifiersInto(param, member)
     member.CloneAttrs(param)
     member.keywordPos = param.begin
     member.colonPos = param.colonPos
@@ -297,14 +303,14 @@ private func DesugarPrimaryCtorSetPrimaryFunc(decl: Decl, ctor: PrimaryCtorDecl,
     targetBody.funcDecl = primaryFunc
     primaryFunc.identifier = SrcIdentifier(INIT_FUNC_NAME, ctor.identifier.Begin(), ctor.identifier.End(), false)
     primaryFunc.identifierForLsp = ctor.identifier.Val()
-    CopyModifiersInto(ctor.modifiers, primaryFunc.modifiers)
+    CopyModifiersInto(ctor, primaryFunc)
     primaryFunc.constructorCall = ConstructorCall.NONE
     primaryFunc.CloneAttrs(ctor)
     primaryFunc.EnableAttr(Attribute.COMPILER_ADD)
     primaryFunc.EnableAttr(Attribute.IS_CLONED_SOURCE_CODE)
     primaryFunc.EnableAttr(Attribute.CONSTRUCTOR)
     primaryFunc.EnableAttr(Attribute.PRIMARY_CONSTRUCTOR)
-    MoveAnnotationsInto(ctor.annotations, primaryFunc.annotations)
+    MoveAnnotationsInto(ctor, primaryFunc)
     primaryFunc.overflowStrategy = ctor.overflowStrategy
     primaryFunc.isFastNative = ctor.isFastNative
     primaryFunc.isConst = ctor.isConst

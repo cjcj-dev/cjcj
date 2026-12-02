@@ -276,18 +276,52 @@ public func IsBuiltinBinaryExpr(op: TokenKind, leftTy: Ty, rightTy: Ty): Bool {
     return false
 }
 
+public func GetSyntaxTypeArguments(expr: Expr): Option<ArrayList<Type>> {
+    if (let Some(reference) <- (expr as NameReferenceExpr)) {
+        return reference.GetTypeArgumentsOrNone()
+    }
+    return None
+}
+
+public func GetSyntaxTypeArguments(node: Type): Option<ArrayList<Type>> {
+    match (node) {
+        case reference: RefType => reference.GetTypeArgumentsOrNone()
+        case qualified: QualifiedType => qualified.GetTypeArgumentsOrNone()
+        case _ => None
+    }
+}
+
+public func HasSyntaxTypeArguments(expr: Expr): Bool {
+    if (let Some(reference) <- (expr as NameReferenceExpr)) {
+        return reference.HasNonEmptyTypeArguments()
+    }
+    return false
+}
+
+public func HasSyntaxTypeArguments(node: Type): Bool {
+    return GetSyntaxTypeArguments(node).map({ args => !args.isEmpty() }) ?? false
+}
+
+public func NeedFurtherInstantiation(expr: Expr): Bool {
+    if (let Some(args) <- GetSyntaxTypeArguments(expr)) {
+        return NeedFurtherInstantiation(args)
+    }
+    return true
+}
+
 public func UpdateInstTysWithTypeArgs(expr: NameReferenceExpr): Bool {
-    if (!expr.instTys.isEmpty()) {
+    if (expr.HasNonEmptyInstantiationTypes()) {
         return true
     }
-    if (HasIntersectionTy(expr.GetTypeArgs())) {
+    let typeArgs = expr.GetTypeArgumentsOrNone() ?? return true
+    if (HasIntersectionTy(typeArgs)) {
         return true
     }
-    for (typeArg in expr.GetTypeArgs()) {
+    for (typeArg in typeArgs) {
         if (let Some(typeArgTy) <- typeArg.GetTy()) {
             expr.instTys.add(typeArgTy)
         } else {
-            expr.instTys.clear()
+            expr.ClearInstantiationTypes()
             return false
         }
     }
@@ -354,7 +388,7 @@ public func ModifyTargetOfRef(refExpr: RefExpr, target: Decl, targets: ArrayList
     for (candidate in targets) {
         copiedTargets.add(candidate)
     }
-    refExpr.ref.targets.clear()
+    refExpr.ref.ClearTargets()
     for (candidate in copiedTargets) {
         refExpr.ref.targets.add(candidate)
     }
@@ -365,7 +399,7 @@ public func AddFuncTargetsForMemberAccess<T>(memberAccess: MemberAccess, targets
     for (decl in targets) {
         copiedTargets.add(decl)
     }
-    memberAccess.targets.clear()
+    memberAccess.ClearTargets()
     for (declOpt in copiedTargets) {
         if (let Some(decl) <- declOpt) {
             if (memberAccess.isPattern || decl.astKind == ASTKind.FUNC_DECL) {
@@ -376,7 +410,7 @@ public func AddFuncTargetsForMemberAccess<T>(memberAccess: MemberAccess, targets
 }
 
 public func AddFuncTargetsForMemberAccess(memberAccess: MemberAccess, targets: ArrayList<Decl>): Unit {
-    memberAccess.targets.clear()
+    memberAccess.ClearTargets()
     for (decl in targets) {
         if (memberAccess.isPattern || decl.astKind == ASTKind.FUNC_DECL) {
             memberAccess.targets.add(Some((decl as FuncDecl).getOrThrow()))
@@ -511,11 +545,15 @@ public func GetRealTarget(decl: Option<Decl>): Option<Decl> {
 }
 
 // C++ src/Sema/TypeCheckUtil.h:86-90 TypeCheckUtil::GetInstanationTys.
-public func GetInstanationTys(expr: Expr): ArrayList<Ty> {
+public func GetInstantiationTypesOrNone(expr: Expr): Option<ArrayList<Ty>> {
     if (let Some(refExpr) <- (expr as NameReferenceExpr)) {
-        return refExpr.instTys
+        return refExpr.GetInstantiationTypesOrNone()
     }
-    return ArrayList<Ty>()
+    return None
+}
+
+public func GetInstanationTys(expr: Expr): ArrayList<Ty> {
+    return GetInstantiationTypesOrNone(expr) ?? ArrayList<Ty>(0)
 }
 
 public func GetRealTarget(decl: Decl): Decl {
@@ -845,16 +883,20 @@ public func GetFullInheritedTy(`extend`: ExtendDecl): String {
 public func GetFuncTargets(node: Node): ArrayList<Option<FuncDecl>> {
     let out = ArrayList<Option<FuncDecl>>()
     if (let Some(refExpr) <- (node as RefExpr)) {
-        for (target in refExpr.ref.targets) {
-            if (let Some(decl) <- target) {
-                if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                    out.add(Some(funcDecl))
+        if (let Some(targets) <- refExpr.ref.GetTargetsOrNone()) {
+            for (target in targets) {
+                if (let Some(decl) <- target) {
+                    if (let Some(funcDecl) <- (decl as FuncDecl)) {
+                        out.add(Some(funcDecl))
+                    }
                 }
             }
         }
     } else if (let Some(memberAccess) <- (node as MemberAccess)) {
-        for (target in memberAccess.targets) {
-            out.add(target)
+        if (let Some(targets) <- memberAccess.GetTargetsOrNone()) {
+            for (target in targets) {
+                out.add(target)
+            }
         }
     }
     return out
@@ -862,18 +904,22 @@ public func GetFuncTargets(node: Node): ArrayList<Option<FuncDecl>> {
 
 public func FindModifier(decl: Decl, kind: TokenKind): Option<Modifier> {
     var found: Option<Modifier> = None
-    for (modifier in decl.modifiers) {
-        if (modifier.modifier == kind) {
-            found = Some(modifier)
+    if (let Some(modifiers) <- decl.GetModifiersOrNone()) {
+        for (modifier in modifiers) {
+            if (modifier.modifier == kind) {
+                found = Some(modifier)
+            }
         }
     }
     return found
 }
 
 public func FindFirstAnnotation(decl: Decl, kind: AstAnnotationKind): Option<Annotation> {
-    for (annotation in decl.annotations) {
-        if (annotation.kind == kind) {
-            return Some(annotation)
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == kind) {
+                return Some(annotation)
+            }
         }
     }
     return None
@@ -1035,12 +1081,12 @@ public func IsEnumCtorWithoutTypeArgs(expr: Expr, target: Option<Decl>): Bool {
             return false
         }
         if (let Some(refExpr) <- (expr as RefExpr)) {
-            return refExpr.GetTypeArgs().isEmpty()
+            return !refExpr.HasNonEmptyTypeArguments()
         }
         if (let Some(memberAccess) <- (expr as MemberAccess)) {
             if (let Some(baseExpr) <- memberAccess.baseExpr) {
                 if (baseExpr.IsReferenceExpr()) {
-                    return NeedFurtherInstantiation(baseExpr.GetTypeArgs()) && expr.GetTypeArgs().isEmpty()
+                    return NeedFurtherInstantiation(baseExpr) && !memberAccess.HasNonEmptyTypeArguments()
                 }
             }
         }

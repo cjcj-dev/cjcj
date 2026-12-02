@@ -436,35 +436,41 @@ public func IsGeneratedJavaImplConstructor(ctor: FuncDecl): Bool {
 }
 
 public func GetJavaMemberName(decl: Decl): String {
-    for (anno in decl.annotations) {
-        if (anno.kind != AstAnnotationKind.FOREIGN_NAME) {
-            continue
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.kind != AstAnnotationKind.FOREIGN_NAME) {
+                continue
+            }
+            CJC_ASSERT(anno.args.size == 1)
+            return (anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue
         }
-        CJC_ASSERT(anno.args.size == 1)
-        return (anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue
     }
     return decl.identifier.Val()
 }
 
 public func HasPredefinedJavaName(decl: ClassLikeDecl): Bool {
-    for (anno in decl.annotations) {
-        if (anno.kind == AstAnnotationKind.JAVA || anno.kind == AstAnnotationKind.JAVA_MIRROR || anno.kind == AstAnnotationKind.JAVA_IMPL) {
-            return !anno.args.isEmpty()
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.kind == AstAnnotationKind.JAVA || anno.kind == AstAnnotationKind.JAVA_MIRROR || anno.kind == AstAnnotationKind.JAVA_IMPL) {
+                return !anno.args.isEmpty()
+            }
         }
     }
     return false
 }
 
 public func GetJavaMirrorAnnoAttr(decl: ClassLikeDecl): Option<String> {
-    for (anno in decl.annotations) {
-        if (anno.kind != AstAnnotationKind.JAVA && anno.kind != AstAnnotationKind.JAVA_MIRROR && anno.kind != AstAnnotationKind.JAVA_IMPL) {
-            continue
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.kind != AstAnnotationKind.JAVA && anno.kind != AstAnnotationKind.JAVA_MIRROR && anno.kind != AstAnnotationKind.JAVA_IMPL) {
+                continue
+            }
+            CJC_ASSERT(anno.args.size < 2)
+            if (anno.args.isEmpty()) {
+                break
+            }
+            return Some((anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue)
         }
-        CJC_ASSERT(anno.args.size < 2)
-        if (anno.args.isEmpty()) {
-            break
-        }
-        return Some((anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue)
     }
     return None
 }
@@ -556,21 +562,23 @@ public func GetJavaTopLevelClassName(decl: ClassLikeDecl): String {
 }
 
 public func GetJavaPackage(decl: Decl): String {
-    for (anno in decl.annotations) {
-        if (anno.kind != AstAnnotationKind.JAVA && anno.kind != AstAnnotationKind.JAVA_MIRROR && anno.kind != AstAnnotationKind.JAVA_IMPL) {
-            continue
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.kind != AstAnnotationKind.JAVA && anno.kind != AstAnnotationKind.JAVA_MIRROR && anno.kind != AstAnnotationKind.JAVA_IMPL) {
+                continue
+            }
+            CJC_ASSERT_WITH_MSG(anno.args.size < 2,
+                "@JavaMirror or @JavaImpl could accept maximum one argument")
+            if (anno.args.isEmpty()) {
+                break
+            }
+            var fqname = (anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue
+            if (let Some(pos) <- fqname.lastIndexOf(".")) {
+                fqname = fqname[0..pos]
+                return fqname
+            }
+            return ""
         }
-        CJC_ASSERT_WITH_MSG(anno.args.size < 2,
-            "@JavaMirror or @JavaImpl could accept maximum one argument")
-        if (anno.args.isEmpty()) {
-            break
-        }
-        var fqname = (anno.args[0].expr.getOrThrow() as LitConstExpr).getOrThrow().stringValue
-        if (let Some(pos) <- fqname.lastIndexOf(".")) {
-            fqname = fqname[0..pos]
-            return fqname
-        }
-        return ""
     }
     return decl.GetFullPackageName()
 }

@@ -121,8 +121,10 @@ private func CheckRecursiveCtorFoundCycle(ctx: RecursiveCtorCtx, decl: Node): Bo
         if (let Some(nodeDecl) <- (node as Decl)) {
             if (let Some(annotationsArray) <- nodeDecl.annotationsArray) {
                 ctx.ignored.add(annotationsArray)
-                for (annotation in nodeDecl.annotations) {
-                    ctx.ignored.add(annotation)
+                if (let Some(annotations) <- nodeDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        ctx.ignored.add(annotation)
+                    }
                 }
             }
         }

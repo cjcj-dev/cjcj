@@ -267,12 +267,14 @@ private func ClearAnnoInfoOfDepPkg(importManager: SemaImportManager): Unit {
         }
         let walker = Walker(depPkg.getOrThrow(), visitPre: { node: Node =>
             if (let Some(decl) <- (node as Decl)) {
-                var index: Int64 = 0
-                while (index < decl.annotations.size) {
-                    if (decl.annotations[index].kind == AstAnnotationKind.CUSTOM) {
-                        decl.annotations.remove(at: index)
-                    } else {
-                        index++
+                if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+                    var index: Int64 = 0
+                    while (index < annotations.size) {
+                        if (annotations[index].kind == AstAnnotationKind.CUSTOM) {
+                            annotations.remove(at: index)
+                        } else {
+                            index++
+                        }
                     }
                 }
             }
@@ -1069,8 +1071,10 @@ public class PluginCustomAnnoChecker {
             return
         }
         let hideSeen = BoolBox(false)
-        for (annotation in decl.annotations) {
-            ProcessOneAnnotation(decl, annotation, hideSeen, annoInfo)
+        if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                ProcessOneAnnotation(decl, annotation, hideSeen, annoInfo)
+            }
         }
         levelCache[decl] = CopyAnnoInfo(annoInfo)
         CheckHideOfExtendDecl(decl, annoInfo)

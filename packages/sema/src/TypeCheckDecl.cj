@@ -72,12 +72,16 @@ private func TypeCheckDeclAddTypeArgsOfType(typeNodeOpt: Option<Type>, out: Arra
     let typeNode = typeNodeOpt.getOrThrow()
     out.add(typeNode)
     if (let Some(refType) <- (typeNode as RefType)) {
-        for (arg in refType.typeArguments) {
-            TypeCheckDeclAddTypeArgsOfType(Some(arg), out)
+        if (let Some(typeArguments) <- refType.GetTypeArgumentsOrNone()) {
+            for (arg in typeArguments) {
+                TypeCheckDeclAddTypeArgsOfType(Some(arg), out)
+            }
         }
     } else if (let Some(qualifiedType) <- (typeNode as QualifiedType)) {
-        for (arg in qualifiedType.typeArguments) {
-            TypeCheckDeclAddTypeArgsOfType(Some(arg), out)
+        if (let Some(typeArguments) <- qualifiedType.GetTypeArgumentsOrNone()) {
+            for (arg in typeArguments) {
+                TypeCheckDeclAddTypeArgsOfType(Some(arg), out)
+            }
         }
     } else if (let Some(tupleType) <- (typeNode as TupleType)) {
         for (fieldType in tupleType.fieldTypes) {

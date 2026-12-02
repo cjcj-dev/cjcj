@@ -310,11 +310,11 @@ private func PerformTyInstantiationDuringClone(genericNode: Node, clonedNode: No
             refExpr.matchedParentTy = typeManager.GetInstantiatedTy(GetOriginalTy(parentTy, g2gTyMap, typeManager),
                 info.gTyToTyMap)
         }
-        var idx: Int64 = 0
-        while (idx < refExpr.instTys.size) {
-            refExpr.instTys[idx] = typeManager.GetInstantiatedTy(GetOriginalTy(refExpr.instTys[idx], g2gTyMap,
-                typeManager), info.gTyToTyMap)
-            idx++
+        if (let Some(types) <- refExpr.GetInstantiationTypesOrNone()) {
+            for (idx in 0..types.size) {
+                types[idx] = typeManager.GetInstantiatedTy(GetOriginalTy(types[idx], g2gTyMap,
+                    typeManager), info.gTyToTyMap)
+            }
         }
     }
 }
@@ -1237,8 +1237,10 @@ class GenericInstantiationManagerImpl {
     }
 
     private func WalkNameReferenceTypeArguments(expr: NameReferenceExpr, pkg: Package): Unit {
-        for (typeArg in expr.typeArguments) {
-            InstantiateReferencedGenericsInNode(typeArg, pkg)
+        if (let Some(typeArguments) <- expr.GetTypeArgumentsOrNone()) {
+            for (typeArg in typeArguments) {
+                InstantiateReferencedGenericsInNode(typeArg, pkg)
+            }
         }
     }
 
@@ -1297,8 +1299,10 @@ class GenericInstantiationManagerImpl {
                 return
             }
             let instTys = ArrayList<Ty>()
-            for (ty in refExpr.instTys) {
-                instTys.add(ty)
+            if (let Some(instantiationTypes) <- refExpr.GetInstantiationTypesOrNone()) {
+                for (ty in instantiationTypes) {
+                    instTys.add(ty)
+                }
             }
             if (IsClassOrEnumConstructor(targetDecl)) {
                 targetDecl = target.outerDecl.getOrThrow()
@@ -1357,8 +1361,10 @@ class GenericInstantiationManagerImpl {
                 return
             }
             let instTys = ArrayList<Ty>()
-            for (ty in memberAccess.instTys) {
-                instTys.add(ty)
+            if (let Some(instantiationTypes) <- memberAccess.GetInstantiationTypesOrNone()) {
+                for (ty in instantiationTypes) {
+                    instTys.add(ty)
+                }
             }
             if (IsClassOrEnumConstructor(targetDecl)) {
                 targetDecl = targetDecl.outerDecl.getOrThrow()
@@ -1589,7 +1595,7 @@ class GenericInstantiationManagerImpl {
         if (let Some(refExpr) <- (node as RefExpr)) {
             if (let Some(target) <- refExpr.GetTarget()) {
                 if (TargetNoLongerGeneric(target)) {
-                    refExpr.instTys.clear()
+                    refExpr.ClearInstantiationTypes()
                     if (target.astKind != ASTKind.TYPE_ALIAS_DECL) {
                         if (let Some(targetTy) <- target.GetTy()) {
                             refExpr.SetTy(targetTy)
@@ -1600,7 +1606,7 @@ class GenericInstantiationManagerImpl {
         } else if (let Some(memberAccess) <- (node as MemberAccess)) {
             if (let Some(target) <- memberAccess.GetTarget()) {
                 if (TargetNoLongerGeneric(target)) {
-                    memberAccess.instTys.clear()
+                    memberAccess.ClearInstantiationTypes()
                     if (target.astKind != ASTKind.TYPE_ALIAS_DECL) {
                         if (let Some(targetTy) <- target.GetTy()) {
                             memberAccess.SetTy(targetTy)
@@ -1614,7 +1620,7 @@ class GenericInstantiationManagerImpl {
                     if (!desugarTy.HasGeneric()) {
                         if (let Some(callBaseFunc) <- callExpr.baseFunc) {
                             if (let Some(nameRefExpr) <- (callBaseFunc as NameReferenceExpr)) {
-                                nameRefExpr.instTys.clear()
+                                nameRefExpr.ClearInstantiationTypes()
                                 return
                             }
                         }
@@ -1731,8 +1737,10 @@ class GenericInstantiationManagerImpl {
                     instTys.add(arg)
                 }
             } else {
-                for (arg in refExpr.instTys) {
-                    instTys.add(arg)
+                if (let Some(instantiationTypes) <- refExpr.GetInstantiationTypesOrNone()) {
+                    for (arg in instantiationTypes) {
+                        instTys.add(arg)
+                    }
                 }
             }
             if (IsClassOrEnumConstructor(target)) {
@@ -1767,8 +1775,10 @@ class GenericInstantiationManagerImpl {
             }
             var baseTy = GetMemberBaseTy(memberAccess)
             let instTys = ArrayList<Ty>()
-            for (arg in memberAccess.instTys) {
-                instTys.add(arg)
+            if (let Some(instantiationTypes) <- memberAccess.GetInstantiationTypesOrNone()) {
+                for (arg in instantiationTypes) {
+                    instTys.add(arg)
+                }
             }
             if (IsClassOrEnumConstructor(target)) {
                 if (let Some(currentBaseTy) <- baseTy) {

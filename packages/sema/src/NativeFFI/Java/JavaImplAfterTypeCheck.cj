@@ -958,7 +958,7 @@ public class RewriteJavaImplReferenceWrapperFields {
             RemoveMember(refWrapper.GetMemberDecls(), field)
             field.outerDecl = Some(registryCompanion)
             field.isVar = true
-            field.modifiers.clear()
+            field.ClearModifiers()
             field.DisableAttr(Attribute.PRIVATE)
             field.DisableAttr(Attribute.INTERNAL)
             field.DisableAttr(Attribute.PUBLIC)
@@ -1072,13 +1072,17 @@ public class RewriteJavaImplReferenceWrapperFields {
         }
         propDecl.CloneAttrs(userField)
         propDecl.EnableAttr(Attribute.COMPILER_ADD)
-        for (modifier in userField.modifiers) {
-            propDecl.modifiers.add(modifier)
+        if (let Some(modifiers) <- userField.GetModifiersOrNone()) {
+            for (modifier in modifiers) {
+                propDecl.modifiers.add(modifier)
+            }
         }
         propDecl.isVar = userField.isVar
-        for (anno in userField.annotations) {
-            if (let Some(cloned) <- (ASTCloner.Clone(anno) as Annotation)) {
-                propDecl.annotations.add(cloned)
+        if (let Some(annotations) <- userField.GetAnnotationsOrNone()) {
+            for (anno in annotations) {
+                if (let Some(cloned) <- (ASTCloner.Clone(anno) as Annotation)) {
+                    propDecl.annotations.add(cloned)
+                }
             }
         }
         if (userField.isVar) {

@@ -469,13 +469,15 @@ internal func IsPossibleEnumConstructor(candidates: ArrayList<FuncDecl>, baseExp
     if (!candidates.isEmpty()) {
         if (let Some(outer) <- candidates[0].outerDecl) {
             if ((outer as EnumDecl).isSome()) {
-                for (target in re.ref.targets) {
-                    let decl = target.getOrThrow()
-                    if (let None <- decl.GetTy()) {
-                        return true
-                    }
-                    if (decl.TyKind() != TypeKind.TYPE_FUNC) {
-                        return true
+                if (let Some(targets) <- re.ref.GetTargetsOrNone()) {
+                    for (target in targets) {
+                        let decl = target.getOrThrow()
+                        if (let None <- decl.GetTy()) {
+                            return true
+                        }
+                        if (decl.TyKind() != TypeKind.TYPE_FUNC) {
+                            return true
+                        }
                     }
                 }
             }
@@ -1634,7 +1636,7 @@ private func ReorderCallArgument(typeManager: TypeManager, ctx: Option<ASTContex
     }
     SortCallArgumentByParamOrder(fmu.fd, ce, desugarArgs)
     ce.desugarArgs = Some(desugarArgs)
-    ce.defaultArgs.clear()
+    ce.ClearDefaultArgs()
     for (defaultArg in defaultArgs) {
         ce.defaultArgs.add(defaultArg)
     }
@@ -1680,12 +1682,12 @@ private func TypeCheckCallCollectTypeArgTys(typeArgs: ArrayList<Type>): ArrayLis
 }
 
 private func ErasePromoteMappingForOmittedBaseTypeArgs(mapping: MultiTypeSubst, baseDecl: Decl,
-    baseTypeArgs: ArrayList<Type>): Unit {
+    baseTypeArgs: Option<ArrayList<Type>>): Unit {
     if (let None <- baseDecl.GetTy()) {
         return
     }
     let genericTys = GetAllGenericTys(baseDecl.GetTy().getOrThrow())
-    let definedTys = TypeCheckCallCollectTypeArgTys(baseTypeArgs)
+    let definedTys = baseTypeArgs.map({ args => TypeCheckCallCollectTypeArgTys(args) })
     var mapIdx: Int64 = 0
     while (mapIdx < mapping.entries.size) {
         let tys = mapping.entries.ValueAt(mapIdx)
@@ -1694,7 +1696,7 @@ private func ErasePromoteMappingForOmittedBaseTypeArgs(mapping: MultiTypeSubst, 
         while (tyIdx < tys.size) {
             let mappedTy = tys.ValueAt(tyIdx)
             if (!TypeCheckCallGenericListContains(genericTys, mappedTy.value) ||
-                TyListContains(definedTys, mappedTy.value)) {
+                (definedTys.map({ types => TyListContains(types, mappedTy.value) }) ?? false)) {
                 retained.add(mappedTy)
             }
             tyIdx++
@@ -1754,7 +1756,8 @@ func GenerateTypeMappingForBaseExpr(typeManager: TypeManager, baseExpr: Expr,
                             typeManager.PackMapping(typeMapping, GenerateTypeMapping(realDecl, instBaseTy.typeArgs))
                         }
                     }
-                    ErasePromoteMappingForOmittedBaseTypeArgs(promoteMapping, realDecl, memberBase.GetTypeArgs())
+                    ErasePromoteMappingForOmittedBaseTypeArgs(promoteMapping, realDecl,
+                        GetSyntaxTypeArguments(memberBase))
                     let genericTysInst = GetAllGenericTys(memberBaseTy)
                     let removed = ArrayList<Ptr<GenericsTy>>()
                     var mapIdx: Int64 = 0
@@ -1779,10 +1782,11 @@ func GenerateTypeMappingForBaseExpr(typeManager: TypeManager, baseExpr: Expr,
 }
 
 // Mirrors C++ ExtraScopes.cpp:204-233.
-private func GenerateSubstPackByTyArgs(typeManager: TypeManager, tmaps: SubstPack, typeArgs: ArrayList<Type>,
-    generic: Generic): Unit {
+private func GenerateSubstPackByTyArgs(typeManager: TypeManager, tmaps: SubstPack,
+    typeArgs: Option<ArrayList<Type>>, generic: Generic): Unit {
     let tyParamSize = generic.typeParameters.size
-    if (tyParamSize < typeArgs.size) {
+    let tyArgSize = typeArgs.map({ args => args.size }) ?? 0
+    if (tyParamSize < tyArgSize) {
         return
     }
     var idx: Int64 = 0
@@ -1794,8 +1798,8 @@ private func GenerateSubstPackByTyArgs(typeManager: TypeManager, tmaps: SubstPac
                     if (!tmaps.u2i.Contains(genericTy)) {
                         tmaps.u2i.Put(genericTy, typeManager.AllocTyVar())
                     }
-                    if (idx < typeArgs.size) {
-                        if (let Some(typeArgTy) <- typeArgs[idx].GetTy()) {
+                    if (idx < tyArgSize) {
+                        if (let Some(typeArgTy) <- typeArgs.getOrThrow()[idx].GetTy()) {
                             if (Ty.IsTyCorrect(typeArgTy) && !typeArgTy.HasIntersectionTy()) {
                                 if (let Some(mappedTy) <- tmaps.u2i.Get(genericTy)) {
                                     if (let Some(instGenTy) <- (mappedTy as GenericsTy)) {
@@ -1846,20 +1850,16 @@ private func GenerateTypeMappingByTyArgs(typeArgs: ArrayList<Type>, generic: Gen
     return typeMapping
 }
 
-private func GetEffectiveTypeArgsForCall(baseFunc: Expr, typeArgs: ArrayList<Type>): ArrayList<Type> {
-    if (let None <- (baseFunc as RefExpr)) {
-        return typeArgs
-    }
-    let ref = (baseFunc as RefExpr).getOrThrow()
-    if (!ref.compilerAddedTyArgs) {
-        return typeArgs
-    }
-    for (typeArg in typeArgs) {
-        if (Ty.IsTyCorrect(typeArg.GetTy()) && typeArg.TyKind() == TypeKind.TYPE_GENERICS) {
-            return ArrayList<Type>()
+private func GetEffectiveTypeArgsForCall(baseFunc: Expr): Option<ArrayList<Type>> {
+    let args = GetSyntaxTypeArguments(baseFunc) ?? return None
+    if ((let Some(ref) <- (baseFunc as RefExpr)) && ref.compilerAddedTyArgs) {
+        for (typeArg in args) {
+            if (Ty.IsTyCorrect(typeArg.GetTy()) && typeArg.TyKind() == TypeKind.TYPE_GENERICS) {
+                return None
+            }
         }
     }
-    return typeArgs
+    return Some(args)
 }
 
 // Mirrors C++ ExtraScopes.cpp:28-41.
@@ -1884,7 +1884,7 @@ private func IsBaseTypeOmittedTypeArgs(memberAccess: MemberAccess): Bool {
         case Some(value) => value
         case None => return false
     }
-    return nameReference.instTys.isEmpty() && NeedFurtherInstantiation(baseExpr.GetTypeArgs())
+    return !nameReference.HasNonEmptyInstantiationTypes() && NeedFurtherInstantiation(baseExpr)
 }
 
 // Mirrors C++ ExtraScopes.cpp:107-144.
@@ -1964,7 +1964,7 @@ private func GenerateExtendGenericTypeMapping(typeManager: TypeManager, diag: Op
         case None => return false
     }
     if (GetCurrentGeneric(fd, ce).isNone() && extendDecl.TestAttr(Attribute.GENERIC) &&
-        !base.GetTypeArgs().isEmpty()) {
+        HasSyntaxTypeArguments(base)) {
         if (let Some(diagValue) <- diag) {
             DiagOld(diagValue, ce, BasicDiagKind.sema_non_generic_function_with_type_argument)
         }
@@ -2045,9 +2045,11 @@ internal func IsGenericUpperBoundCall(expr: Expr, target: Decl): Bool {
     if (!baseTy.IsGeneric() || target.outerDecl.isNone()) {
         return false
     }
-    for (entry in memberAccess.foundUpperBoundMap) {
-        if (SameDecl(entry[0], target) && !entry[1].isEmpty()) {
-            return true
+    if (let Some(upperBoundEntries) <- memberAccess.GetFoundUpperBoundMapOrNone()) {
+        for (entry in upperBoundEntries) {
+            if (SameDecl(entry[0], target) && !entry[1].isEmpty()) {
+                return true
+            }
         }
     }
     return false
@@ -2055,10 +2057,12 @@ internal func IsGenericUpperBoundCall(expr: Expr, target: Decl): Bool {
 
 private func GenerateTypeMappingForUpperBounds(typeManager: TypeManager, memberAccess: MemberAccess,
     target: Decl, typeMapping: SubstPack): Unit {
-    for (entry in memberAccess.foundUpperBoundMap) {
-        if (SameDecl(entry[0], target)) {
-            for (upper in entry[1]) {
-                typeManager.GenerateGenericMapping(typeMapping, upper)
+    if (let Some(upperBoundEntries) <- memberAccess.GetFoundUpperBoundMapOrNone()) {
+        for (entry in upperBoundEntries) {
+            if (SameDecl(entry[0], target)) {
+                for (upper in entry[1]) {
+                    typeManager.GenerateGenericMapping(typeMapping, upper)
+                }
             }
         }
     }
@@ -2070,7 +2074,7 @@ extend InstCtxScope {
         fd: FuncDecl, ce: CallExpr): Bool {
         refMaps = SubstPack()
         if (let Some(base) <- ce.baseFunc) {
-            let typeArgs = GetEffectiveTypeArgsForCall(base, base.GetTypeArgs())
+            let typeArgs = GetEffectiveTypeArgsForCall(base)
             let isInStructDecl = fd.outerDecl.isSome() && fd.outerDecl.getOrThrow().IsNominalDecl() &&
                 !TypeCheckCallIsTypeObjectCreation(fd, ce)
             if (IsGenericUpperBoundCall(base, fd)) {
@@ -2086,7 +2090,8 @@ extend InstCtxScope {
                     return false
                 }
             } else {
-                if (!GetCurrentGeneric(fd, ce).isSome() && !typeArgs.isEmpty()) {
+                if (GetCurrentGeneric(fd, ce).isNone() &&
+                    (let Some(args) <- typeArgs) && !args.isEmpty()) {
                     if (let Some(diagValue) <- diag) {
                         DiagOld(diagValue, ce, BasicDiagKind.sema_non_generic_function_with_type_argument)
                     }
@@ -2832,10 +2837,10 @@ private func FillEnumTypeArgumentsTy(typeManager: TypeManager, ctorDecl: Decl, t
     }
     let baseExpr = ma.baseExpr.getOrThrow()
     if (let Some(ref) <- (baseExpr as NameReferenceExpr)) {
-        if (ref.typeArguments.isEmpty()) {
-            ref.instTys.clear()
+        if (!ref.HasNonEmptyTypeArguments()) {
+            ref.ClearInstantiationTypes()
         }
-        if (ref.instTys.isEmpty()) {
+        if (!ref.HasNonEmptyInstantiationTypes()) {
             for (typeParam in generic.typeParameters) {
                 let genericTy = (typeParam.GetTy().getOrThrow() as GenericsTy).getOrThrow()
                 ref.instTys.add(typeManager.ApplySubstPack(genericTy, typeMapping))
@@ -2843,7 +2848,7 @@ private func FillEnumTypeArgumentsTy(typeManager: TypeManager, ctorDecl: Decl, t
         }
     }
     baseExpr.SetTy(typeManager.ApplySubstPack(enumDecl.GetTy().getOrThrow(), typeMapping))
-    let enumCallNoTyArgs = ma.typeArguments.isEmpty() && baseExpr.GetTypeArgs().isEmpty()
+    let enumCallNoTyArgs = !ma.HasNonEmptyTypeArguments() && !HasSyntaxTypeArguments(baseExpr)
     if (enumCallNoTyArgs) {
         ma.SetTy(typeManager.ApplySubstPack(ma.GetTy().getOrThrow(), typeMapping))
     }
@@ -2853,10 +2858,10 @@ private func FillTypeArgumentsTy(typeManager: TypeManager, fd: FuncDecl, ce: Cal
     let generic = GetCurrentGeneric(fd, ce)
     if (let Some(base) <- ce.baseFunc) {
         if ((let Some(ref) <- (base as NameReferenceExpr)) && (let Some(genericDecl) <- generic)) {
-            if (ref.typeArguments.isEmpty()) {
-                ref.instTys.clear()
+            if (!ref.HasNonEmptyTypeArguments()) {
+                ref.ClearInstantiationTypes()
             }
-            if (ref.instTys.isEmpty()) {
+            if (!ref.HasNonEmptyInstantiationTypes()) {
                 for (typeParam in genericDecl.typeParameters) {
                     let genericTy = (typeParam.GetTy().getOrThrow() as GenericsTy).getOrThrow()
                     ref.instTys.add(typeManager.ApplySubstPack(genericTy, typeMapping))
@@ -2904,7 +2909,7 @@ private func FillTypeArgumentsTy(typeManager: TypeManager, fd: FuncDecl, ce: Cal
         case None => return
     }
     let typeAccessOmitTypeArgs =
-        (fd.TestAttr(Attribute.STATIC) || baseDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) && ref.instTys.isEmpty()
+        (fd.TestAttr(Attribute.STATIC) || baseDecl.TestAttr(Attribute.ENUM_CONSTRUCTOR)) && !ref.HasNonEmptyInstantiationTypes()
     if (!typeAccessOmitTypeArgs) {
         return
     }
@@ -3217,9 +3222,9 @@ private func CheckInstantiatedCandidateGenericDecl(typeManager: TypeManager, dia
                         let tdDecl: Decl = td
                         typeDecl = Some(tdDecl)
                     }
-                    let typeArgs = baseExpr.GetTypeArgs()
                     let sameStructTypeDecl = SameDeclOpt(typeDecl, Some(structDecl))
-                    if (!NeedFurtherInstantiation(typeArgs) && sameStructTypeDecl) {
+                    if (sameStructTypeDecl && (let Some(typeArgs) <- GetSyntaxTypeArguments(baseExpr)) &&
+                        !NeedFurtherInstantiation(typeArgs)) {
                         return CheckGenericDeclInstantiation(typeManager, diag, structDecl, typeArgs, baseExpr)
                     }
                     let needCheckTypeInconsistency = match (typeDecl) {
@@ -3252,30 +3257,19 @@ private func CheckInstantiatedCandidateGenericDecl(typeManager: TypeManager, dia
             }
         }
     }
-    if (IsClassOrEnumConstructor(fd)) {
-        let userDefinedTypeArgs = match (ce.baseFunc) {
-            case Some(base) => base.GetTypeArgs()
-            case None => ArrayList<Type>()
-        }
-        if (!NeedFurtherInstantiation(userDefinedTypeArgs)) {
-            let checkNode: Node = match (ce.baseFunc) {
-                case Some(base) => base
-                case None => ce
-            }
-            return CheckGenericDeclInstantiation(typeManager, diag, structDecl, userDefinedTypeArgs, checkNode)
-        }
+    if (IsClassOrEnumConstructor(fd) && (let Some(base) <- ce.baseFunc) &&
+        (let Some(args) <- GetSyntaxTypeArguments(base)) && !NeedFurtherInstantiation(args)) {
+        return CheckGenericDeclInstantiation(typeManager, diag, structDecl, args, base)
     }
     return true
 }
 
 private func CheckCandidateConstrains(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
     fd: FuncDecl, typeMapping: SubstPack): Bool {
-    if (let Some(base) <- ce.baseFunc) {
-        let userDefinedTypeArgs = base.GetTypeArgs()
-        if (!NeedFurtherInstantiation(userDefinedTypeArgs) && fd.TestAttr(Attribute.GENERIC) &&
-            !CheckGenericDeclInstantiation(typeManager, diag, fd, userDefinedTypeArgs, base)) {
-            return false
-        }
+    if (fd.TestAttr(Attribute.GENERIC) && (let Some(base) <- ce.baseFunc) &&
+        (let Some(args) <- GetSyntaxTypeArguments(base)) && !NeedFurtherInstantiation(args) &&
+        !CheckGenericDeclInstantiation(typeManager, diag, fd, args, base)) {
+        return false
     }
     return CheckInstantiatedCandidateGenericDecl(typeManager, diag, ce, fd, typeMapping)
 }
@@ -3584,7 +3578,7 @@ private func FilterTypeMappings(typeManager: TypeManager, ctx: ASTContext, expr:
             }
             let baseExpr = memberAccess.baseExpr.getOrThrow()
             if (let Some(baseTarget) <- GetRealTarget(baseExpr.GetTarget())) {
-                let isNameAccessNeedInfer = baseTarget.IsTypeDecl() && baseExpr.GetTypeArgs().isEmpty()
+                let isNameAccessNeedInfer = baseTarget.IsTypeDecl() && !HasSyntaxTypeArguments(baseExpr)
                 if (isNameAccessNeedInfer) {
                     if (let Some(baseTy) <- baseTarget.GetTy()) {
                         for (genericTy3 in GetAllGenericTys(baseTy)) {
@@ -3613,7 +3607,7 @@ internal func CollectValidFuncTys(typeManager: TypeManager, diag: Option<BasicDi
     declSynthesizer!: Option<CallDeclSynthesizer> = None): FuncTyPair {
     let pair = FuncTyPair()
     let filteredFuncs = FilterShadowedFunc(typeManager, funcs)
-    let typeArgs = expr.GetTypeArgs()
+    let typeArgs = GetSyntaxTypeArguments(expr)
     try (ds = DiagSuppressor(diag)) {
         for (fd in filteredFuncs) {
             let fdTy = fd.GetTy() ?? TypeManager.GetInvalidTy()
@@ -3622,11 +3616,15 @@ internal func CollectValidFuncTys(typeManager: TypeManager, diag: Option<BasicDi
             }
             let mts = SubstPack()
             if (let Some(generic) <- fd.GetGeneric()) {
-                pair.genericIgnored = pair.genericIgnored || typeArgs.isEmpty()
-                if (typeArgs.isEmpty() || !CheckGenericDeclInstantiation(typeManager, diag, fd, typeArgs, expr)) {
+                if ((let Some(args) <- typeArgs) && !args.isEmpty()) {
+                    if (!CheckGenericDeclInstantiation(typeManager, diag, fd, args, expr)) {
+                        continue
+                    }
+                    typeManager.PackMapping(mts, GenerateTypeMappingByTyArgs(args, generic))
+                } else {
+                    pair.genericIgnored = true
                     continue
                 }
-                typeManager.PackMapping(mts, GenerateTypeMappingByTyArgs(typeArgs, generic))
             }
             ReplaceTarget(expr, Some(fd))
             mts.Merge(GenerateGenericTypeMapping(typeManager, ctx, expr))
@@ -3832,7 +3830,7 @@ private func IsGenericCall(ctx: Option<ASTContext>, ce: CallExpr, fd: FuncDecl):
         case Some(value) => value
         case None => return false
     }
-    if (!baseFunc.GetTypeArgs().isEmpty()) {
+    if (HasSyntaxTypeArguments(baseFunc)) {
         return true
     }
     if (IsSuperCall(ce)) {
@@ -4140,14 +4138,13 @@ internal func PostCheckCallExpr(typeManager: TypeManager, diag: Option<BasicDiag
     }
     if (fd.TestAttr(Attribute.GENERIC)) {
         let base = ce.baseFunc.getOrThrow()
-        let typeArgs = base.GetTypeArgs()
         let noTypeArgs = if (let Some(refExpr) <- (base as NameReferenceExpr)) {
-            typeArgs.isEmpty() && refExpr.instTys.isEmpty()
+            !refExpr.HasNonEmptyTypeArguments() && !refExpr.HasNonEmptyInstantiationTypes()
         } else {
             false
         }
         let legal = !noTypeArgs && genericChecker.isSome() &&
-            genericChecker.getOrThrow()(fd, typeArgs, base)
+            genericChecker.getOrThrow()(fd, GetSyntaxTypeArguments(base) ?? ArrayList<Type>(0), base)
         if (!legal) {
             ce.SetTy(TypeManager.GetInvalidTy())
             ce.callKind = CallKind.CALL_INVALID

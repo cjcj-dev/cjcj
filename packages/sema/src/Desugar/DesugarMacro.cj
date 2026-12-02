@@ -624,15 +624,19 @@ private func DesugarSingleMacroDecl(file: File, macroDecl: MacroDecl): Unit {
     funcDecl.CloneAttrs(macroDecl)
     funcDecl.rawMangleName = macroDecl.rawMangleName
     funcDecl.toBeCompiled = macroDecl.toBeCompiled
-    for (modifier in macroDecl.modifiers) {
-        if (let Some(clonedModifier) <- CloneModifier(modifier)) {
-            funcDecl.modifiers.add(clonedModifier)
+    if (let Some(modifiers) <- macroDecl.GetModifiersOrNone()) {
+        for (modifier in modifiers) {
+            if (let Some(clonedModifier) <- CloneModifier(modifier)) {
+                funcDecl.modifiers.add(clonedModifier)
+            }
         }
     }
-    for (annotation in macroDecl.annotations) {
-        if (annotation.kind == AstAnnotationKind.DEPRECATED) {
-            if (let Some(clonedAnnotation) <- CloneAnnotation(annotation)) {
-                funcDecl.annotations.add(clonedAnnotation)
+    if (let Some(annotations) <- macroDecl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.DEPRECATED) {
+                if (let Some(clonedAnnotation) <- CloneAnnotation(annotation)) {
+                    funcDecl.annotations.add(clonedAnnotation)
+                }
             }
         }
     }

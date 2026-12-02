@@ -135,10 +135,11 @@ private func bindImportedPackageBase(baseType: Type, packageDecl: PackageDecl): 
     markPackageBaseType(baseType)
 }
 
-private func getTypeArgTys(typeManager: TypeManager, ctx: ASTContext, typeArguments: ArrayList<Type>,
+private func getTypeArgTys(typeManager: TypeManager, ctx: ASTContext, typeArguments: Option<ArrayList<Type>>,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): ArrayList<Ty> {
     let out = ArrayList<Ty>()
-    for (arg in typeArguments) {
+    let args = typeArguments ?? return out
+    for (arg in args) {
         if (Ty.IsInitialTy(arg.GetTy())) {
             arg.SetTy(GetTyFromASTType(typeManager, ctx, arg, importManager: importManager, diag: diag))
         }
@@ -226,14 +227,16 @@ private func getTyFromBuiltinDecl(typeManager: TypeManager, bid: BuiltInDecl, ty
 
 private func getTyFromASTCFuncType(typeManager: TypeManager, ctx: ASTContext, rt: RefType,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): Ty {
-    if (rt.typeArguments.size != 1) {
+    let args = rt.GetTypeArgumentsOrNone()
+    if ((args.map({ items => items.size }) ?? 0) != 1) {
         if (let Some(diagValue) <- diag) {
             DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_generic_argument_no_match,
                 rt, MakeRange(rt.begin, rt.end)).Emit()
         }
         return TypeManager.GetInvalidTy()
     }
-    if (let Some(funcType) <- (rt.typeArguments[0] as FuncType)) {
+    let argument = args.getOrThrow()[0]
+    if (let Some(funcType) <- (argument as FuncType)) {
         let paramTys = ArrayList<Ty>()
         for (paramType in funcType.paramTypes) {
             paramType.SetTy(GetTyFromASTType(typeManager, ctx, paramType,
@@ -264,7 +267,7 @@ private func getTyFromASTCFuncType(typeManager: TypeManager, ctx: ASTContext, rt
         return typeManager.GetFunctionTy(paramTys.toArray(), retTy, cfg: cfg)
     }
     if (let Some(diagValue) <- diag) {
-        diagValue.Diagnose(rt.typeArguments[0].GetBegin(), rt.typeArguments[0].GetEnd(),
+        diagValue.Diagnose(argument.GetBegin(), argument.GetEnd(),
             BasicDiagKind.sema_cfunc_type).Emit()
     }
     return TypeManager.GetInvalidTy()
@@ -616,7 +619,7 @@ public func GetTyFromASTRefType(typeManager: TypeManager, ctx: ASTContext, rt: R
         }
     }
     ReplaceTarget(rt, Some(target))
-    let typeArgs = getTypeArgTys(typeManager, ctx, rt.typeArguments, importManager: importManager, diag: diag)
+    let typeArgs = getTypeArgTys(typeManager, ctx, rt.GetTypeArgumentsOrNone(), importManager: importManager, diag: diag)
     return GetTyFromASTDecl(typeManager, target, typeArgs)
 }
 
@@ -667,7 +670,7 @@ public func GetTyFromASTType(typeManager: TypeManager, ctx: ASTContext, qt: Qual
             return TypeManager.GetInvalidTy()
         }
         ReplaceTarget(qt, Some(target))
-        let typeArgs = getTypeArgTys(typeManager, ctx, qt.typeArguments,
+        let typeArgs = getTypeArgTys(typeManager, ctx, qt.GetTypeArgumentsOrNone(),
             importManager: importManager, diag: diag)
         return GetTyFromASTDecl(typeManager, target, typeArgs)
     }
@@ -839,9 +842,11 @@ public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
     if (let Some(target) <- typeNode.GetTarget()) {
         if (target.TyKind() == TypeKind.TYPE) {
             let typeArgs = ArrayList<Ty>()
-            for (typeArg in typeNode.GetTypeArgs()) {
-                if (let Some(argTy) <- typeArg.GetTy()) {
-                    typeArgs.add(argTy)
+            if (let Some(typeArguments) <- GetSyntaxTypeArguments(typeNode)) {
+                for (typeArg in typeArguments) {
+                    if (let Some(argTy) <- typeArg.GetTy()) {
+                        typeArgs.add(argTy)
+                    }
                 }
             }
             let typeMapping = generateTypeMappingFromArgs(target, typeArgs)

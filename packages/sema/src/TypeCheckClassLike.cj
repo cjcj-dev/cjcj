@@ -105,13 +105,15 @@ public func TypeCheckClassLikeCheckAnnotationVisibility(
     if (classDecl.TestAttr(Attribute.PUBLIC)) {
         return true
     }
-    for (annotation in classDecl.annotations) {
-        if (annotation.kind == AstAnnotationKind.ANNOTATION) {
-            let builder = diag.DiagnoseRefactor(
-                BasicDiagKindRefactor.sema_annotation_non_public,
-                TypeCheckClassLikeIdentifierRange(classDecl))
-            builder.Emit()
-            return false
+    if (let Some(annotations) <- classDecl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.ANNOTATION) {
+                let builder = diag.DiagnoseRefactor(
+                    BasicDiagKindRefactor.sema_annotation_non_public,
+                    TypeCheckClassLikeIdentifierRange(classDecl))
+                builder.Emit()
+                return false
+            }
         }
     }
     return true

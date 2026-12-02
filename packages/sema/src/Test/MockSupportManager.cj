@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.GetUsableGetterForProperty
 import cjcj::sema.GetUsableSetterForProperty
-import cjcj::sema.{GenerateTypeMapping, TypeManager}
+import cjcj::sema.{GenerateTypeMapping, TypeManager, TypeSubst}
 import cjcj::sema.Desugar.AfterTypeCheck.LookupEnumMember
 import cjcj::mangle.ManglerContext
 import cjcj::utils.{CJC_ABORT_WITH_MSG, CJC_ASSERT, CJC_NULLPTR_CHECK, TEST_ENTRY_NAME, V_COMPILER}
@@ -1842,10 +1842,16 @@ public class MockSupportManager {
                 buddyFuncDecl.getOrThrow())
             CopyBasicInfo(maExpr, buddyMa)
             buddyMa.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            buddyMa.SetTy(typeManager.GetInstantiatedTy(
-                buddyFuncDecl.getOrThrow().GetTy().getOrThrow(),
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), maExpr.instTys)))
-            buddyMa.instTys.add(all: maExpr.instTys)
+            let instTypes = maExpr.GetInstantiationTypesOrNone()
+            let typeMapping = if (let Some(types) <- instTypes) {
+                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
+            } else {
+                TypeSubst()
+            }
+            buddyMa.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
+            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
+                buddyMa.instTys.add(all: types)
+            }
 
             let buddyCall = (ASTCloner.Clone(callExpr.getOrThrow()) as CallExpr).getOrThrow()
             buddyCall.baseFunc = buddyMa
@@ -1869,10 +1875,16 @@ public class MockSupportManager {
             let buddyFuncRef = CreateRefExpr(buddyFuncDecl.getOrThrow())
             CopyBasicInfo(refExpr, buddyFuncRef)
             buddyFuncRef.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(
-                buddyFuncDecl.getOrThrow().GetTy().getOrThrow(),
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), refExpr.instTys)))
-            buddyFuncRef.instTys.add(all: refExpr.instTys)
+            let instTypes = refExpr.GetInstantiationTypesOrNone()
+            let typeMapping = if (let Some(types) <- instTypes) {
+                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
+            } else {
+                TypeSubst()
+            }
+            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
+            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
+                buddyFuncRef.instTys.add(all: types)
+            }
 
             let buddyCall = (ASTCloner.Clone(callExpr.getOrThrow()) as CallExpr).getOrThrow()
             buddyCall.baseFunc = buddyFuncRef
@@ -1931,10 +1943,16 @@ public class MockSupportManager {
                 buddyFuncDecl.getOrThrow())
             CopyBasicInfo(maExpr, buddyMa)
             buddyMa.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            buddyMa.SetTy(typeManager.GetInstantiatedTy(
-                buddyFuncDecl.getOrThrow().GetTy().getOrThrow(),
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), maExpr.instTys)))
-            buddyMa.instTys.add(all: maExpr.instTys)
+            let instTypes = maExpr.GetInstantiationTypesOrNone()
+            let typeMapping = if (let Some(types) <- instTypes) {
+                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
+            } else {
+                TypeSubst()
+            }
+            buddyMa.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
+            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
+                buddyMa.instTys.add(all: types)
+            }
             maExpr.desugarExpr = buddyMa
             return
         }
@@ -1954,10 +1972,16 @@ public class MockSupportManager {
             let buddyFuncRef = CreateRefExpr(buddyFuncDecl.getOrThrow())
             CopyBasicInfo(refExpr, buddyFuncRef)
             buddyFuncRef.EnableAttr(Attribute.GENERATED_TO_MOCK)
-            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(
-                buddyFuncDecl.getOrThrow().GetTy().getOrThrow(),
-                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), refExpr.instTys)))
-            buddyFuncRef.instTys.add(all: refExpr.instTys)
+            let instTypes = refExpr.GetInstantiationTypesOrNone()
+            let typeMapping = if (let Some(types) <- instTypes) {
+                GenerateTypeMapping(buddyFuncDecl.getOrThrow(), types)
+            } else {
+                TypeSubst()
+            }
+            buddyFuncRef.SetTy(typeManager.GetInstantiatedTy(buddyFuncDecl.getOrThrow().GetTy().getOrThrow(), typeMapping))
+            if ((let Some(types) <- instTypes) && !types.isEmpty()) {
+                buddyFuncRef.instTys.add(all: types)
+            }
             refExpr.desugarExpr = buddyFuncRef
         }
     }

@@ -168,9 +168,11 @@ private func IsStringBinaryExpr(expr: Expr): Bool {
 }
 
 private func IsConstSafeDecl(decl: Decl): Bool {
-    for (annotation in decl.annotations) {
-        if (annotation.kind == AstAnnotationKind.CONSTSAFE) {
-            return true
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.CONSTSAFE) {
+                return true
+            }
         }
     }
     return false
@@ -261,12 +263,14 @@ public class ConstEvaluationChecker {
 
     private func ChkAnnotations(decl: Decl): Bool {
         var result = true
-        for (annotation in decl.annotations) {
-            if (HasAnnotationDeclTarget(annotation)) {
-                let firstArg = annotation.args[0]
-                if (let Some(expr) <- firstArg.expr) {
-                    if (let Some(arrayLit) <- (expr as ArrayLit)) {
-                        result = ChkExprChildren(arrayLit.children, true) && result
+        if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                if (HasAnnotationDeclTarget(annotation)) {
+                    let firstArg = annotation.args[0]
+                    if (let Some(expr) <- firstArg.expr) {
+                        if (let Some(arrayLit) <- (expr as ArrayLit)) {
+                            result = ChkExprChildren(arrayLit.children, true) && result
+                        }
                     }
                 }
             }

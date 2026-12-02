@@ -55,8 +55,10 @@ private func GenerateTypeMappingForTypeAliasDeclVisit(typeManager: TypeManager, 
     if (let Some(targetAlias) <- (target as TypeAliasDecl)) {
         let nested = GenerateTypeMappingForTypeAliasDeclVisit(typeManager, targetAlias, visited)
         let typeArgs = ArrayList<Ty>()
-        for (typeArg in typeNode.GetTypeArgs()) {
-            typeArgs.add(typeArg.GetTy().getOrThrow())
+        if (let Some(typeArguments) <- GetSyntaxTypeArguments(typeNode)) {
+            for (typeArg in typeArguments) {
+                typeArgs.add(typeArg.GetTy().getOrThrow())
+            }
         }
         SubstituteTypeForTypeAliasTypeMapping(typeManager, targetAlias, typeArgs, nested)
         return nested
@@ -104,8 +106,10 @@ public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: Ty
         return TypeSubst()
     }
     let typeArgs = ArrayList<Ty>()
-    for (typeArg in usage.GetTypeArgs()) {
-        typeArgs.add(typeArg.GetTy().getOrThrow())
+    if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
+        for (typeArg in typeArguments) {
+            typeArgs.add(typeArg.GetTy().getOrThrow())
+        }
     }
     let target = tad.typeNode.getOrThrow().GetTarget()
     if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
@@ -129,8 +133,10 @@ public func GenerateTypeMappingForTypeAliasUse(typeManager: TypeManager, tad: Ty
         return TypeSubst()
     }
     let typeArgs = ArrayList<Ty>()
-    for (typeArg in usage.GetTypeArgs()) {
-        typeArgs.add(typeArg.GetTy().getOrThrow())
+    if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
+        for (typeArg in typeArguments) {
+            typeArgs.add(typeArg.GetTy().getOrThrow())
+        }
     }
     let target = tad.typeNode.getOrThrow().GetTarget()
     if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {

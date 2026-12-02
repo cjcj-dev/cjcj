@@ -7,7 +7,7 @@ import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, Linkage}
 import cjcj::mangle.BaseMangler
 import cjcj::modules.SemaImportManager
 import cjcj::option.{GlobalOptions, OSType}
-import cjcj::sema.{CreateThrowException, GenerateTypeMapping, TypeManager}
+import cjcj::sema.{CreateThrowException, GenerateTypeMapping, GetSyntaxTypeArguments, TypeManager}
 import cjcj::sema.NativeFFI.{FFICreateOptionSomeRef, FFICreateOptionNoneRef, FFICreateOptionSomeCall, FFIGetOptionTy, CreateIsPtrNullCheckCall, CreateBoolMatch, CreateCall, CreateMemberCall, CreateSuperCall, CreateThisCall, CreateThisRef, CreateType,
     CreateUnitType, GetStringDecl,
     IsSuperConstructorCall, IsThisConstructorCall,
@@ -2630,8 +2630,7 @@ public class DrainGeneratedDecls <: Handler<InteropContext> {
 // Upstream 1e741869, CheckObjCPointerTypeArguments.cpp.
 private func ReportObjCPointerIncompatibleTypeUsage(ctx: InteropContext, typeUsage: Type): Unit {
     var errorRef: Node = typeUsage
-    let typeArgs = typeUsage.GetTypeArgs()
-    if (!typeArgs.isEmpty()) {
+    if ((let Some(typeArgs) <- GetSyntaxTypeArguments(typeUsage)) && !typeArgs.isEmpty()) {
         errorRef = typeArgs[0]
     }
     DiagnoseRefactor(ctx.diag, DiagKindRefactor.sema_objc_pointer_argument_must_be_objc_compatible,
@@ -2642,8 +2641,7 @@ private func ReportObjCPointerIncompatibleTypeUsage(ctx: InteropContext, typeUsa
 private func ReportObjCPointerIncompatibleConstructorCall(ctx: InteropContext, callExpr: CallExpr): Unit {
     let refExpr = callExpr.baseFunc.getOrThrow()
     var errorRef: Node = refExpr
-    let typeArgs = refExpr.GetTypeArgs()
-    if (!typeArgs.isEmpty()) {
+    if ((let Some(typeArgs) <- GetSyntaxTypeArguments(refExpr)) && !typeArgs.isEmpty()) {
         errorRef = typeArgs[0]
     }
     DiagnoseRefactor(ctx.diag, DiagKindRefactor.sema_objc_pointer_argument_must_be_objc_compatible,
@@ -2730,8 +2728,7 @@ private func FindIncompatibleTypeNode(_: InteropContext, tyArg: Type): Type {
 // Upstream 1e741869, CheckObjCFuncTypeArguments.cpp.
 private func ReportObjCFuncIncompatibleTypeUsage(ctx: InteropContext, typeUsage: Type): Unit {
     var errorRef: Node = typeUsage
-    let typeArgs = typeUsage.GetTypeArgs()
-    if (!typeArgs.isEmpty()) {
+    if ((let Some(typeArgs) <- GetSyntaxTypeArguments(typeUsage)) && !typeArgs.isEmpty()) {
         errorRef = FindIncompatibleTypeNode(ctx, typeArgs[0])
     }
     DiagnoseRefactor(ctx.diag, DiagKindRefactor.sema_objc_func_argument_must_be_objc_compatible,
@@ -2742,8 +2739,7 @@ private func ReportObjCFuncIncompatibleTypeUsage(ctx: InteropContext, typeUsage:
 private func ReportObjCFuncIncompatibleConstructorCall(ctx: InteropContext, callExpr: CallExpr): Unit {
     let refExpr = callExpr.baseFunc.getOrThrow()
     var errorRef: Node = refExpr
-    let typeArgs = refExpr.GetTypeArgs()
-    if (!typeArgs.isEmpty()) {
+    if ((let Some(typeArgs) <- GetSyntaxTypeArguments(refExpr)) && !typeArgs.isEmpty()) {
         errorRef = FindIncompatibleTypeNode(ctx, typeArgs[0])
     } else {
         if (!callExpr.args.isEmpty()) {

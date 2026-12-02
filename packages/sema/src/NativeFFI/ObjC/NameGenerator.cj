@@ -116,23 +116,25 @@ public class NameGenerator {
     }
 
     public static func GetUserDefinedObjCName(target: Decl): Option<String> {
-        for (annotation in target.annotations) {
-            if (annotation.kind != AstAnnotationKind.OBJ_C &&
-                annotation.kind != AstAnnotationKind.OBJ_C_MIRROR &&
-                annotation.kind != AstAnnotationKind.OBJ_C_IMPL &&
-                annotation.kind != AstAnnotationKind.FOREIGN_NAME) {
-                continue
-            }
+        if (let Some(annotations) <- target.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                if (annotation.kind != AstAnnotationKind.OBJ_C &&
+                    annotation.kind != AstAnnotationKind.OBJ_C_MIRROR &&
+                    annotation.kind != AstAnnotationKind.OBJ_C_IMPL &&
+                    annotation.kind != AstAnnotationKind.FOREIGN_NAME) {
+                    continue
+                }
 
-            CJC_ASSERT(annotation.args.size < 2)
-            if (annotation.args.isEmpty()) {
-                break
-            }
+                CJC_ASSERT(annotation.args.size < 2)
+                if (annotation.args.isEmpty()) {
+                    break
+                }
 
-            let expr = annotation.args[0].expr.getOrThrow()
-            CJC_ASSERT(expr.astKind == ASTKind.LIT_CONST_EXPR)
-            let literal = (expr as LitConstExpr).getOrThrow()
-            return Some(literal.stringValue)
+                let expr = annotation.args[0].expr.getOrThrow()
+                CJC_ASSERT(expr.astKind == ASTKind.LIT_CONST_EXPR)
+                let literal = (expr as LitConstExpr).getOrThrow()
+                return Some(literal.stringValue)
+            }
         }
 
         return None

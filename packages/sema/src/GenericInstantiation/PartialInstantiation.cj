@@ -569,12 +569,16 @@ public class PartialInstantiation {
         target.ref.identifier = SrcIdentifier(source.ref.identifier.Val(), source.ref.identifier.Begin(),
             source.ref.identifier.End(), source.ref.identifier.IsRaw())
         target.ref.target = source.ref.target
-        for (decl in source.ref.targets) {
-            target.ref.targets.add(decl)
+        if (let Some(targets) <- source.ref.GetTargetsOrNone()) {
+            for (decl in targets) {
+                target.ref.targets.add(decl)
+            }
         }
         target.leftAnglePos = source.leftAnglePos
-        for (typeArgument in source.typeArguments) {
-            target.typeArguments.add(InstantiateType(typeArgument, visitor))
+        if (let Some(typeArguments) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                target.typeArguments.add(InstantiateType(typeArgument, visitor))
+            }
         }
         target.rightAnglePos = source.rightAnglePos
         target.commaPos = source.commaPos
@@ -707,8 +711,10 @@ public class PartialInstantiation {
         target.field = SrcIdentifier(
             source.field.Val(), source.field.Begin(), source.field.End(), source.field.IsRaw())
         target.target = source.target
-        for (typeArgument in source.typeArguments) {
-            target.typeArguments.add(InstantiateType(typeArgument, visitor))
+        if (let Some(typeArguments) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                target.typeArguments.add(InstantiateType(typeArgument, visitor))
+            }
         }
         return target
     }
@@ -1028,26 +1034,34 @@ public class PartialInstantiation {
         target.field = SrcIdentifier(
             source.field.Val(), source.field.Begin(), source.field.End(), source.field.IsRaw())
         target.target = source.target
-        for (decl in source.targets) {
-            target.targets.add(decl)
+        if (let Some(targets) <- source.GetTargetsOrNone()) {
+            for (decl in targets) {
+                target.targets.add(decl)
+            }
         }
         target.isPattern = source.isPattern
         target.isAlone = source.isAlone
-        for (ty in source.instTys) {
-            target.instTys.add(ty)
+        if (let Some(instantiationTypes) <- source.GetInstantiationTypesOrNone()) {
+            for (ty in instantiationTypes) {
+                target.instTys.add(ty)
+            }
         }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
-        for ((decl, sourceTys) in source.foundUpperBoundMap) {
-            let clonedTys = ArrayList<Ty>()
-            for (ty in sourceTys) {
-                clonedTys.add(ty)
+        if (let Some(upperBoundEntries) <- source.GetFoundUpperBoundMapOrNone()) {
+            for ((decl, sourceTys) in upperBoundEntries) {
+                let clonedTys = ArrayList<Ty>()
+                for (ty in sourceTys) {
+                    clonedTys.add(ty)
+                }
+                target.foundUpperBoundMap.add((decl, clonedTys))
             }
-            target.foundUpperBoundMap.add((decl, clonedTys))
         }
         target.isExposedAccess = source.isExposedAccess
-        for (typeArgument in source.typeArguments) {
-            target.typeArguments.add(InstantiateType(typeArgument, visitor))
+        if (let Some(typeArguments) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                target.typeArguments.add(InstantiateType(typeArgument, visitor))
+            }
         }
         return target
     }
@@ -1066,10 +1080,12 @@ public class PartialInstantiation {
             cloneTable[arg] = cloned
         }
         if (let Some(sourceDesugarArgs) <- source.desugarArgs) {
-            for (arg in source.defaultArgs) {
-                let cloned = (InstantiateNode(arg, visitor) as FuncArg).getOrThrow()
-                target.defaultArgs.add(cloned)
-                cloneTable[arg] = cloned
+            if (let Some(defaultArgs) <- source.GetDefaultArgsOrNone()) {
+                for (arg in defaultArgs) {
+                    let cloned = (InstantiateNode(arg, visitor) as FuncArg).getOrThrow()
+                    target.defaultArgs.add(cloned)
+                    cloneTable[arg] = cloned
+                }
             }
             let clonedDesugarArgs = ArrayList<Option<FuncArg>>()
             for (sourceArg in sourceDesugarArgs) {
@@ -1212,18 +1228,24 @@ public class PartialInstantiation {
             source.ref.identifier.End(), source.ref.identifier.IsRaw()))
         target.leftAnglePos = source.leftAnglePos
         target.ref.target = source.ref.target
-        for (decl in source.ref.targets) {
-            target.ref.targets.add(decl)
+        if (let Some(targets) <- source.ref.GetTargetsOrNone()) {
+            for (decl in targets) {
+                target.ref.targets.add(decl)
+            }
         }
-        for (typeArgument in source.typeArguments) {
-            target.typeArguments.add(InstantiateType(typeArgument, visitor))
+        if (let Some(typeArguments) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                target.typeArguments.add(InstantiateType(typeArgument, visitor))
+            }
         }
         target.rightAnglePos = source.rightAnglePos
         target.isSuper = source.isSuper
         target.isThis = source.isThis
         target.isAlone = source.isAlone
-        for (ty in source.instTys) {
-            target.instTys.add(ty)
+        if (let Some(instantiationTypes) <- source.GetInstantiationTypesOrNone()) {
+            for (ty in instantiationTypes) {
+                target.instTys.add(ty)
+            }
         }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
@@ -1499,11 +1521,13 @@ public class PartialInstantiation {
             case _ => InvalidDecl(source.begin)
         }
         CopyNodeField(source, target)
-        for (modifier in source.modifiers) {
-            let clonedModifier = Modifier(modifier.modifier, modifier.begin)
-            CopyNodeField(modifier, clonedModifier)
-            clonedModifier.isExplicit = modifier.isExplicit
-            target.modifiers.add(clonedModifier)
+        if (let Some(modifiers) <- source.GetModifiersOrNone()) {
+            for (modifier in modifiers) {
+                let clonedModifier = Modifier(modifier.modifier, modifier.begin)
+                CopyNodeField(modifier, clonedModifier)
+                clonedModifier.isExplicit = modifier.isExplicit
+                target.modifiers.add(clonedModifier)
+            }
         }
         target.identifier = SrcIdentifier(
             source.identifier.Val(), source.identifier.Begin(), source.identifier.End(), source.identifier.IsRaw())
@@ -1515,9 +1539,11 @@ public class PartialInstantiation {
         target.checkFlag = source.checkFlag
         target.captureIndex = source.captureIndex
         target.linkage = source.linkage
-        for (annotation in source.annotations) {
-            if (let Some(cloned) <- (InstantiateNode(annotation, visitor) as Annotation)) {
-                target.annotations.add(cloned)
+        if (let Some(annotations) <- source.GetAnnotationsOrNone()) {
+            for (annotation in annotations) {
+                if (let Some(cloned) <- (InstantiateNode(annotation, visitor) as Annotation)) {
+                    target.annotations.add(cloned)
+                }
             }
         }
         if (let Some(annotationsArray) <- source.annotationsArray) {
@@ -2031,13 +2057,18 @@ public class PartialInstantiation {
                             { value: Decl => targetMemberAccess.target = value })
                         TargetAddrMapInsert(sourceMemberAccess.callOrPattern,
                             { value: Node => targetMemberAccess.callOrPattern = value })
-                        CJC_ASSERT(sourceMemberAccess.targets.size == targetMemberAccess.targets.size)
-                        var targetIndex: Int64 = 0
-                        while (targetIndex < sourceMemberAccess.targets.size) {
-                            let capturedIndex = targetIndex
-                            TargetAddrMapInsert(sourceMemberAccess.targets[capturedIndex],
-                                { value: FuncDecl => targetMemberAccess.targets[capturedIndex] = Some(value) })
-                            targetIndex++
+                        let sourceTargets = sourceMemberAccess.GetTargetsOrNone()
+                        let targetTargets = targetMemberAccess.GetTargetsOrNone()
+                        CJC_ASSERT((sourceTargets.map({ items => items.size }) ?? 0) ==
+                            (targetTargets.map({ items => items.size }) ?? 0))
+                        if ((let Some(sourceItems) <- sourceTargets) && (let Some(targetItems) <- targetTargets)) {
+                            var targetIndex: Int64 = 0
+                            while (targetIndex < sourceItems.size) {
+                                let capturedIndex = targetIndex
+                                TargetAddrMapInsert(sourceItems[capturedIndex],
+                                    { value: FuncDecl => targetItems[capturedIndex] = Some(value) })
+                                targetIndex++
+                            }
                         }
                     }
                 case ASTKind.FOR_IN_EXPR =>

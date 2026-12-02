@@ -266,10 +266,11 @@ private func IsInstanceVar(decl: Decl): Bool {
 }
 
 private func UpdateVarDependencies(decl: Decl): Unit {
-    for (idx in 0..decl.dependencies.size) {
-        if (let Some(dep) <- decl.dependencies[idx]) {
+    let dependencies = decl.GetDependenciesOrNone() ?? return ()
+    for (idx in 0..dependencies.size) {
+        if (let Some(dep) <- dependencies[idx]) {
             if (let Some(specificImpl) <- dep.specificImplementation) {
-                decl.dependencies[idx] = Some(specificImpl)
+                dependencies[idx] = Some(specificImpl)
             }
         }
     }
@@ -1245,9 +1246,10 @@ extend MPTypeCheckerImpl {
             if (let Some(ty) <- node.GetTy()) {
                 node.SetTy(typeManager.GetInstantiatedTy(ty, genericTyMap))
             }
-            if (let Some(refExpr) <- (node as NameReferenceExpr)) {
-                for (idx in 0..refExpr.instTys.size) {
-                    refExpr.instTys[idx] = typeManager.GetInstantiatedTy(refExpr.instTys[idx], genericTyMap)
+            if ((let Some(refExpr) <- (node as NameReferenceExpr)) &&
+                (let Some(types) <- refExpr.GetInstantiationTypesOrNone())) {
+                for (idx in 0..types.size) {
+                    types[idx] = typeManager.GetInstantiatedTy(types[idx], genericTyMap)
                 }
             }
             return VisitAction.WALK_CHILDREN

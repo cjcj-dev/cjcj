@@ -84,9 +84,11 @@ public func TypeCheckTypeCheckReferenceTypeLegality(
     if (typeNode.TestAttr(Attribute.TOOL_ADD)) {
         return true
     }
-    let typeArgs = typeNode.GetTypeArgs()
-    for (arg in typeArgs) {
-        let _ = TypeCheckTypeCheckReferenceTypeLegality(diag, tm, arg, importManager: importManager)
+    let typeArgs = GetSyntaxTypeArguments(typeNode)
+    if (let Some(args) <- typeArgs) {
+        for (arg in args) {
+            let _ = TypeCheckTypeCheckReferenceTypeLegality(diag, tm, arg, importManager: importManager)
+        }
     }
     if (typeNode.astKind == ASTKind.REF_TYPE) {
         if (let Some(refType) <- (typeNode as RefType)) {
@@ -120,9 +122,11 @@ public func TypeCheckTypeCheckReferenceTypeLegality(
         }
     }
     var hasInvalidTy = !Ty.IsTyCorrect(typeNode.GetTy())
-    for (arg in typeArgs) {
-        if (!Ty.IsTyCorrect(arg.GetTy())) {
-            hasInvalidTy = true
+    if (let Some(args) <- typeArgs) {
+        for (arg in args) {
+            if (!Ty.IsTyCorrect(arg.GetTy())) {
+                hasInvalidTy = true
+            }
         }
     }
     if (hasInvalidTy) {
@@ -232,7 +236,7 @@ public func IsGenericTypeWithTypeArgs(typeNode: Type): Bool {
         }
     }
     if (let Some(target) <- typeNode.GetTarget()) {
-        if (typeNode.GetTypeArgs().isEmpty()) {
+        if (!HasSyntaxTypeArguments(typeNode)) {
             if (let Some(_) <- target.GetGeneric()) {
                 return false
             }
@@ -252,7 +256,8 @@ public func CheckTypeParametersForAliasRef(
     if (let Some(generic) <- aliasDecl.generic) {
         expected = generic.typeParameters.size
     }
-    if (refType.typeArguments.size != expected) {
+    let size = refType.GetTypeArgumentsOrNone().map({ args => args.size }) ?? 0
+    if (size != expected) {
         let builder = DiagnoseRefactor(diag,
             BasicDiagKindRefactor.sema_generic_argument_no_match,
             refType,
@@ -264,7 +269,7 @@ public func CheckTypeParametersForAliasRef(
 }
 
 private func CheckRefExprCheckTyArgs(refType: RefType, _: Decl): Bool {
-    return refType.typeArguments.isEmpty()
+    return !refType.HasNonEmptyTypeArguments()
 }
 
 // C++ src/Sema/TypeCheckerImpl.h:1702-1723 SubstituteTypeArguments<Type>.
@@ -277,20 +282,22 @@ public func SubstituteTypeArguments(tm: TypeManager, typeArguments: ArrayList<Ty
         }
         typeArguments.clear()
     }
-    for (sourceTypeArgument in sourceType.GetTypeArgs()) {
-        let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type).getOrThrow()
-        newTypeArg.SetTy(if (let Some(newTy) <- newTypeArg.GetTy()) {
-            tm.SubstituteTypeAliasInTy(newTy, needSubstituteGeneric: true, typeMapping: typeMapping)
-        } else {
-            TypeManager.GetInvalidTy()
-        })
-        if (let Some(intersectionTy) <- (newTypeArg.GetTy().getOrThrow() as IntersectionTy)) {
-            if (intersectionTy.tys.isEmpty()) {
-                continue
+    if (let Some(sourceArgs) <- GetSyntaxTypeArguments(sourceType)) {
+        for (sourceTypeArgument in sourceArgs) {
+            let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type).getOrThrow()
+            newTypeArg.SetTy(if (let Some(newTy) <- newTypeArg.GetTy()) {
+                tm.SubstituteTypeAliasInTy(newTy, needSubstituteGeneric: true, typeMapping: typeMapping)
+            } else {
+                TypeManager.GetInvalidTy()
+            })
+            if (let Some(intersectionTy) <- (newTypeArg.GetTy().getOrThrow() as IntersectionTy)) {
+                if (intersectionTy.tys.isEmpty()) {
+                    continue
+                }
             }
+            newTypeArg.EnableAttr(Attribute.COMPILER_ADD)
+            typeArguments.add(newTypeArg)
         }
-        newTypeArg.EnableAttr(Attribute.COMPILER_ADD)
-        typeArguments.add(newTypeArg)
     }
 }
 
@@ -329,7 +336,7 @@ private func HandleAliasForRefType(diag: BasicDiagnosticEngine, tm: TypeManager,
     let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
     if (let Some(realTarget) <- innerTypeAliasTarget.typeNode.getOrThrow().GetTarget()) {
         let typeMapping = GenerateTypeMappingForTypeAliasUse(tm, aliasDecl, refType)
-        SubstituteTypeArguments(tm, innerTypeAliasTarget, refType.typeArguments, typeMapping)
+        SubstituteTypeArguments(tm, innerTypeAliasTarget, refType.GetTypeArgumentsOrNone().getOrThrow(), typeMapping)
         return Some(realTarget)
     }
     return target
@@ -360,12 +367,13 @@ private func RestoreTypes(source: ArrayList<Type>, backup: ArrayList<Type>): Uni
 private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeManager,
     refType: RefType): Bool {
     let backup = ArrayList<Type>()
-    BackupTypes(refType.typeArguments, backup)
+    // CheckRefType calls this only when the reference has explicit arguments.
+    let typeArgs = refType.GetTypeArgumentsOrNone().getOrThrow()
+    BackupTypes(typeArgs, backup)
     let target = refType.ref.target
     let realTarget = HandleAliasForRefType(diag, tm, refType, target)
-    let typeArgs = refType.GetTypeArgs()
     if ((let None <- realTarget) || typeArgs.isEmpty()) {
-        RestoreTypes(refType.typeArguments, backup)
+        RestoreTypes(typeArgs, backup)
         return true
     }
     if (let Some(aliasTarget) <- (target.getOrThrow() as TypeAliasDecl)) {
@@ -394,7 +402,7 @@ private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeMan
     if (!matched) {
         refType.SetTy(TypeManager.GetInvalidTy())
     }
-    RestoreTypes(refType.typeArguments, backup)
+    RestoreTypes(typeArgs, backup)
     return matched
 }
 
@@ -436,7 +444,7 @@ private func TypeCheckTypeCheckCFuncRefType(
     refType: RefType
 ): Unit {
     let _ = tm
-    let args = refType.GetTypeArgs()
+    let args = refType.GetTypeArgumentsOrNone() ?? return ()
     if (args.size != 1) {
         return
     }
@@ -472,10 +480,11 @@ public func TypeCheckTypeCheckQualifiedType(
         qualifiedType.SetTy(TypeManager.GetInvalidTy())
         return false
     }
-    if (Ty.IsTyCorrect(qualifiedType.GetTy()) && !qualifiedType.GetTypeArgs().isEmpty()) {
+    if (Ty.IsTyCorrect(qualifiedType.GetTy()) &&
+        (let Some(args) <- qualifiedType.GetTypeArgumentsOrNone()) && !args.isEmpty()) {
         let checker = TypeCheckerImpl(typeManager: tm, diag: Some(diag))
         if (!checker.CheckGenericDeclInstantiation(
-            qualifiedType.target.getOrThrow(), qualifiedType.GetTypeArgs(), qualifiedType)) {
+            qualifiedType.target.getOrThrow(), args, qualifiedType)) {
             qualifiedType.SetTy(TypeManager.GetInvalidTy())
             return false
         }

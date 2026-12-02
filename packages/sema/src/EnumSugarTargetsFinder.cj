@@ -71,12 +71,13 @@ private func GetOuterEnumDecl(decl: Decl): Option<EnumDecl> {
 }
 
 private func HasMismatchedEnumSugarTypeArgs(refExpr: RefExpr, decl: Decl): Bool {
-    if (refExpr.typeArguments.isEmpty()) {
+    let args = refExpr.GetTypeArgumentsOrNone() ?? return false
+    if (args.isEmpty()) {
         return false
     }
     if (let Some(enumDecl) <- GetOuterEnumDecl(decl)) {
         if (let Some(generic) <- enumDecl.generic) {
-            return refExpr.typeArguments.size != generic.typeParameters.size
+            return args.size != generic.typeParameters.size
         }
         return true
     }

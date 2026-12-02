@@ -8,9 +8,11 @@ public func GetDefaultABI(): Attribute {
 }
 
 public func HasAnnotationNamed(decl: Decl, name: String): Bool {
-    for (anno in decl.annotations) {
-        if (anno.identifier.Val() == name) {
-            return true
+    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+        for (anno in annotations) {
+            if (anno.identifier.Val() == name) {
+                return true
+            }
         }
     }
     return false

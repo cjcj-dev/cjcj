@@ -88,7 +88,9 @@ public func ShouldBeMarkedAsContainingMockCreationCall(callExpr: CallExpr, enclo
     if (let Some(baseExpr) <- callExpr.baseFunc) {
         if (let Some(nameRefExpr) <- (baseExpr as NameReferenceExpr)) {
             let enclosingGeneric = enclosingBody.generic.getOrThrow()
-            return IsAnyTypeParamUsedInTypeArgs(enclosingGeneric.typeParameters, nameRefExpr.typeArguments)
+            if (let Some(args) <- nameRefExpr.GetTypeArgumentsOrNone()) {
+                return IsAnyTypeParamUsedInTypeArgs(enclosingGeneric.typeParameters, args)
+            }
         }
     }
     return false

@@ -567,7 +567,7 @@ public func TypeCheckReferenceIsRefTypeArgSizeValid(
     expr: Expr,
     targets: ArrayList<Option<Decl>>
 ): Bool {
-    let typeArgs = expr.GetTypeArgs()
+    let typeArgs = GetSyntaxTypeArguments(expr) ?? return true
     if (typeArgs.isEmpty()) {
         return true
     }
@@ -709,8 +709,7 @@ public func TypeCheckReferenceFilterTargetsForFuncReference(
     while (idx < targets.size) {
         if (targets[idx].isNone()) { targets.remove(at: idx) } else { idx++ }
     }
-    let typeArgs = expr.GetTypeArgs()
-    if (typeArgs.isEmpty() && !targets.isEmpty()) {
+    if (!expr.HasNonEmptyTypeArguments() && !targets.isEmpty()) {
         idx = 0
         while (idx < targets.size) {
             if ((let Some(target) <- targets[idx]) && target.IsFunc() && target.GetGeneric().isSome()) {
@@ -813,7 +812,7 @@ public func TypeCheckReferenceFilterTargetsInExtend(
                         hasCallOrPattern = true
                     }
                     let inferrable = !baseTy.getOrThrow().typeArgs.isEmpty() &&
-                        baseExpr.GetTypeArgs().isEmpty() && hasCallOrPattern
+                        !HasSyntaxTypeArguments(baseExpr) && hasCallOrPattern
                     if (inferrable) {
                         return true
                     }
@@ -975,7 +974,7 @@ public func FilterAndCheckTargetsOfNameAccess(
         if (let Some(baseExpr) <- ma.baseExpr) {
             if (let Some(targetOfBase) <- baseExpr.GetTarget()) {
                 if (targetOfBase.IsTypeDecl() && (let Some(_) <- targetOfBase.GetGeneric()) &&
-                    NeedFurtherInstantiation(baseExpr.GetTypeArgs())) {
+                    NeedFurtherInstantiation(baseExpr)) {
                     Diagnose(diag, baseExpr, BasicDiagKind.sema_generic_type_without_type_argument).Emit()
                     return false
                 }
@@ -1135,7 +1134,7 @@ private func TypeCheckReferenceIsNamespaceMemberAccessLegal(
         builder.Emit()
         valid = false
     }
-    if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && !ma.typeArguments.isEmpty()) {
+    if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR) && ma.HasNonEmptyTypeArguments()) {
         let builder = Diagnose(diag, ma,
             BasicDiagKind.sema_invalid_type_param_of_enum_member_access,
             args: [BasicDiagArgument(ma.field.Val()), BasicDiagArgument(targetOfBaseDecl.identifier.Val())])
@@ -1230,7 +1229,7 @@ extend TypeCheckerImpl {
         if (target.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
             Diagnose(diag.getOrThrow(), ma, BasicDiagKind.sema_invalid_enum_member_access).Emit()
         }
-        if (target.astKind == ASTKind.VAR_DECL && !ma.typeArguments.isEmpty() && ma.isAlone) {
+        if (target.astKind == ASTKind.VAR_DECL && ma.HasNonEmptyTypeArguments() && ma.isAlone) {
             DiagnoseRefactor(diag.getOrThrow(), BasicDiagKindRefactor.sema_generic_argument_no_match, ma).Emit()
         }
     }
@@ -1291,8 +1290,8 @@ public func TypeCheckReferenceCheckAccessLegalityOfMemberAccess(
 ): Bool {
     let declOpt: Option<Decl> = if (let Some(value) <- ma.target) {
         Some(value)
-    } else if (!ma.targets.isEmpty()) {
-        match (ma.targets[0]) {
+    } else if ((let Some(targets) <- ma.GetTargetsOrNone()) && !targets.isEmpty()) {
+        match (targets[0]) {
             case Some(funcDecl) => Some(funcDecl)
             case None => None
         }
@@ -1358,20 +1357,20 @@ private func TypeCheckReferencePrimaryTargetOfRefExpr(re: RefExpr): Option<Decl>
     if (let Some(target) <- re.ref.target) {
         return Some(target)
     }
-    if (!re.ref.targets.isEmpty()) {
-        return re.ref.targets[0]
+    if ((let Some(targets) <- re.ref.GetTargetsOrNone()) && !targets.isEmpty()) {
+        return targets[0]
     }
     return None
 }
 
-private func TypeCheckReferenceCopyTargetsOrSingle(targets: ArrayList<Option<Decl>>, fallback: Decl): ArrayList<Decl> {
+private func TypeCheckReferenceCopyTargetsOrSingle(candidates: Option<ArrayList<Option<Decl>>>, fallback: Decl): ArrayList<Decl> {
     let out = ArrayList<Decl>()
-    if (targets.isEmpty()) {
+    if ((let Some(targets) <- candidates) && !targets.isEmpty()) {
+        for (target in targets) {
+            out.add(target.getOrThrow())
+        }
+    } else {
         out.add(fallback)
-        return out
-    }
-    for (target in targets) {
-        out.add(target.getOrThrow())
     }
     return out
 }
@@ -1410,7 +1409,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
     var valid = true
     if (decl.IsFunc()) {
         if (re.isAlone) {
-            let candidates = TypeCheckReferenceCopyTargetsOrSingle(re.ref.targets, decl)
+            let candidates = TypeCheckReferenceCopyTargetsOrSingle(re.ref.GetTargetsOrNone(), decl)
             if (let None <- CheckFuncAccessControl(diag, tm, ctx, re, candidates,
                 importManager: impl.importManager)) {
                 valid = false
@@ -1428,7 +1427,7 @@ public func TypeCheckReferenceCheckAccessLegalityOfRefExpr(
         valid = false
     }
     // C++ src/Sema/TypeCheckReference.cpp:621-628 CheckAccessLegalityOfRefExpr.
-    if (re.ref.targets.size <= 1) {
+    if ((re.ref.GetTargetsOrNone().map({ targets => targets.size }) ?? 0) <= 1) {
         let _ = IsLegalAccessFromStaticFunc(tm, Some(diag), ctx, re, decl)
     }
     if (re.isAlone && decl.IsTypeDecl()) {
@@ -1730,7 +1729,7 @@ private func CheckLegalityOfReferenceForNameReferenceExpr(
         DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_local_api_disabled, nameRef,
             arguments: [decl.identifier.Val()]).Emit()
     }
-    if (!nameRef.instTys.isEmpty()) {
+    if (nameRef.HasNonEmptyInstantiationTypes()) {
         let _ = impl.CheckInstTypeCompleteness(ctx, nameRef)
     }
     if (let Some(refExpr) <- (nameRef as RefExpr)) {
@@ -1984,15 +1983,19 @@ private func DesugarRef2MemberAccess(
     baseFunc.SetTarget(Some(target))
     baseFunc.EnableAttr(Attribute.COMPILER_ADD)
     baseFunc.leftAnglePos = field.leftAnglePos
-    for (typeArgument in field.typeArguments) {
-        baseFunc.typeArguments.add(typeArgument)
+    if (let Some(typeArguments) <- field.GetTypeArgumentsOrNone()) {
+        for (typeArgument in typeArguments) {
+            baseFunc.typeArguments.add(typeArgument)
+        }
     }
-    field.typeArguments.clear()
+    field.ClearTypeArguments()
     baseFunc.rightAnglePos = field.rightAnglePos
-    for (instTy in field.instTys) {
-        baseFunc.instTys.add(instTy)
+    if (let Some(instantiationTypes) <- field.GetInstantiationTypesOrNone()) {
+        for (instTy in instantiationTypes) {
+            baseFunc.instTys.add(instTy)
+        }
     }
-    field.instTys.clear()
+    field.ClearInstantiationTypes()
     baseFunc.matchedParentTy = field.matchedParentTy
     baseFunc.aliasTarget = field.aliasTarget
     baseFunc.isAlone = field.isAlone
@@ -2068,15 +2071,17 @@ public func TypeCheckReferenceCheckLegalityOfReference(
 }
 
 public func TypeCheckReferenceAddFuncTargetsForMemberAccess(memberAccess: MemberAccess, targets: ArrayList<Decl>): Unit {
-    memberAccess.targets.clear()
+    memberAccess.ClearTargets()
     for (target in targets) {
         if (memberAccess.isPattern || target.astKind == ASTKind.FUNC_DECL) {
             let funcTarget = (target as FuncDecl).getOrThrow()
             var exists = false
-            for (candidate in memberAccess.targets) {
-                if (SameDecl(candidate.getOrThrow(), funcTarget)) {
-                    exists = true
-                    break
+            if (let Some(existingTargets) <- memberAccess.GetTargetsOrNone()) {
+                for (candidate in existingTargets) {
+                    if (SameDecl(candidate.getOrThrow(), funcTarget)) {
+                        exists = true
+                        break
+                    }
                 }
             }
             if (!exists) {
@@ -2171,9 +2176,11 @@ public func TypeCheckReferenceKindOfDeprecatedDeclaration(
 }
 
 public func TypeCheckReferenceFindDeprecatedAnnotation(target: Decl): Option<Annotation> {
-    for (annotation in target.annotations) {
-        if (annotation.kind == AstAnnotationKind.DEPRECATED) {
-            return Some(annotation)
+    if (let Some(annotations) <- target.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.DEPRECATED) {
+                return Some(annotation)
+            }
         }
     }
     return None

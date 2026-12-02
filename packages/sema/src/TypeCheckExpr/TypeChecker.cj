@@ -4713,7 +4713,7 @@ extend TypeChecker {
                 }
             }
         }
-        if (re.ref.target.isNone() && re.ref.targets.isEmpty()) {
+        if (re.ref.target.isNone() && !re.ref.HasNonEmptyTargets()) {
             return (false, None, ArrayList<FuncDecl>())
         }
         if (!CheckRefConstructor(ctx, ce, re)) {
@@ -4735,7 +4735,7 @@ extend TypeChecker {
         if (Ty.IsTyCorrect(ma.GetTy()) && ma.GetTy().getOrThrow().IsNothing()) {
             return (true, ma.GetTarget(), ArrayList<FuncDecl>())
         }
-        if (ma.target.isNone() && ma.targets.isEmpty()) {
+        if (ma.target.isNone() && !ma.HasNonEmptyTargets()) {
             if ((let Some(baseExprTy) <- baseExpr.GetTy()) &&
                 (baseExprTy as VArrayTy).isSome() && ma.field.Val() == "size") {
                 if (let Some(diag) <- impl.diag) {
@@ -4972,16 +4972,20 @@ extend TypeChecker {
         let savedRefTargets = ArrayList<Option<Decl>>()
         var savedAlias: Option<TypeAliasDecl> = None
         if (let Some(refExpr) <- (base as RefExpr)) {
-            for (refTarget in refExpr.ref.targets) {
-                savedRefTargets.add(refTarget)
+            if (let Some(targets) <- refExpr.ref.GetTargetsOrNone()) {
+                for (refTarget in targets) {
+                    savedRefTargets.add(refTarget)
+                }
             }
             savedAlias = refExpr.aliasTarget
         } else if (let Some(memberAccess) <- (base as MemberAccess)) {
-            for (memberTarget in memberAccess.targets) {
-                if (let Some(funcDecl) <- memberTarget) {
-                    savedRefTargets.add(Some(funcDecl))
-                } else {
-                    savedRefTargets.add(None)
+            if (let Some(targets) <- memberAccess.GetTargetsOrNone()) {
+                for (memberTarget in targets) {
+                    if (let Some(funcDecl) <- memberTarget) {
+                        savedRefTargets.add(Some(funcDecl))
+                    } else {
+                        savedRefTargets.add(None)
+                    }
                 }
             }
             savedAlias = memberAccess.aliasTarget
@@ -4995,13 +4999,13 @@ extend TypeChecker {
             if (let Some(refExpr) <- (base as RefExpr)) {
                 ReplaceTarget(refExpr, Some(typeDecl))
                 refExpr.aliasTarget = None
-                refExpr.ref.targets.clear()
+                refExpr.ref.ClearTargets()
                 refExpr.callOrPattern = Some(ce)
                 refExpr.isAlone = false
             } else if (let Some(memberAccess) <- (base as MemberAccess)) {
                 ReplaceTarget(memberAccess, Some(typeDecl))
                 memberAccess.aliasTarget = None
-                memberAccess.targets.clear()
+                memberAccess.ClearTargets()
                 memberAccess.callOrPattern = Some(ce)
                 memberAccess.isAlone = false
             }
@@ -5018,14 +5022,14 @@ extend TypeChecker {
         if (let Some(refExpr) <- (base as RefExpr)) {
             ReplaceTarget(refExpr, savedTarget)
             refExpr.aliasTarget = savedAlias
-            refExpr.ref.targets.clear()
+            refExpr.ref.ClearTargets()
             for (decl in savedRefTargets) {
                 refExpr.ref.targets.add(decl)
             }
         } else if (let Some(memberAccess) <- (base as MemberAccess)) {
             ReplaceTarget(memberAccess, savedTarget)
             memberAccess.aliasTarget = savedAlias
-            memberAccess.targets.clear()
+            memberAccess.ClearTargets()
             for (decl in savedRefTargets) {
                 if (let Some(value) <- decl) {
                     if (let Some(funcDecl) <- (value as FuncDecl)) {
@@ -5387,7 +5391,7 @@ extend TypeChecker {
                         let id = refExpr.ref.identifier.Val()
                         if (unsolvedParams.contains(id)) {
                             let sig = MemSig(memberAccess.field.Val(), false, UInt64(callExpr.args.size),
-                                UInt64(memberAccess.typeArguments.size))
+                                UInt64(memberAccess.GetTypeArgumentsOrNone().map({ args => args.size }) ?? 0))
                             let decls = HashSet<Decl>()
                             for (decl in ctx.Mem2Decls(sig)) {
                                 decls.add(decl)
@@ -6496,8 +6500,10 @@ extend TypeChecker {
         let targetTad = (target as TypeAliasDecl).getOrThrow()
         let nestedMapping = GenerateTypeMappingForTypeAliasDeclVisit(targetTad, visited)
         let typeArgs = ArrayList<Ty>()
-        for (typeArg in typeNode.GetTypeArgs()) {
-            typeArgs.add(typeArg.GetTy().getOrThrow())
+        if (let Some(typeArguments) <- GetSyntaxTypeArguments(typeNode)) {
+            for (typeArg in typeArguments) {
+                typeArgs.add(typeArg.GetTy().getOrThrow())
+            }
         }
         SubstituteTypeForTypeAliasTypeMapping(targetTad, typeArgs, nestedMapping)
         return nestedMapping
@@ -6509,8 +6515,10 @@ extend TypeChecker {
             return typeMapping
         }
         let typeArgs = ArrayList<Ty>()
-        for (typeArg in usage.GetTypeArgs()) {
-            typeArgs.add(typeArg.GetTy().getOrThrow())
+        if (let Some(typeArguments) <- GetSyntaxTypeArguments(usage)) {
+            for (typeArg in typeArguments) {
+                typeArgs.add(typeArg.GetTy().getOrThrow())
+            }
         }
         let target = tad.typeNode.getOrThrow().GetTarget()
         if ((let None <- target) || target.getOrThrow().astKind != ASTKind.TYPE_ALIAS_DECL) {
@@ -6557,21 +6565,23 @@ extend TypeChecker {
             }
             typeArguments.clear()
         }
-        for (sourceTypeArgument in sourceType.GetTypeArgs()) {
-            let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type).getOrThrow()
-            newTypeArg.SetTy(if (let Some(newTy) <- newTypeArg.GetTy()) {
-                impl.typeManager.SubstituteTypeAliasInTy(newTy, needSubstituteGeneric: true,
-                    typeMapping: typeMapping)
-            } else {
-                TypeManager.GetInvalidTy()
-            })
-            if (let Some(intersectionTy) <- (newTypeArg.GetTy().getOrThrow() as IntersectionTy)) {
-                if (intersectionTy.tys.isEmpty()) {
-                    continue
+        if (let Some(sourceArgs) <- GetSyntaxTypeArguments(sourceType)) {
+            for (sourceTypeArgument in sourceArgs) {
+                let newTypeArg = (ASTCloner.Clone(sourceTypeArgument) as Type).getOrThrow()
+                newTypeArg.SetTy(if (let Some(newTy) <- newTypeArg.GetTy()) {
+                    impl.typeManager.SubstituteTypeAliasInTy(newTy, needSubstituteGeneric: true,
+                        typeMapping: typeMapping)
+                } else {
+                    TypeManager.GetInvalidTy()
+                })
+                if (let Some(intersectionTy) <- (newTypeArg.GetTy().getOrThrow() as IntersectionTy)) {
+                    if (intersectionTy.tys.isEmpty()) {
+                        continue
+                    }
                 }
+                newTypeArg.EnableAttr(Attribute.COMPILER_ADD)
+                typeArguments.add(newTypeArg)
             }
-            newTypeArg.EnableAttr(Attribute.COMPILER_ADD)
-            typeArguments.add(newTypeArg)
         }
     }
 
@@ -6601,11 +6611,13 @@ extend TypeChecker {
                         if (let Some(realTarget) <- innerType.GetTarget()) {
                             targets[idx] = realTarget
                             if (let Some(reference) <- (expr as NameReferenceExpr)) {
-                                let wasEmpty = reference.typeArguments.isEmpty()
-                                let typeMapping = GenerateTypeMappingForTypeAliasUse(aliasDecl, reference)
-                                SubstituteTypeArguments(innerTypeAliasTarget, reference.typeArguments, typeMapping)
+                                let wasEmpty = !reference.HasNonEmptyTypeArguments()
+                                if (!wasEmpty || HasSyntaxTypeArguments(innerType)) {
+                                    let typeMapping = GenerateTypeMappingForTypeAliasUse(aliasDecl, reference)
+                                    SubstituteTypeArguments(innerTypeAliasTarget, reference.typeArguments, typeMapping)
+                                }
                                 let _ = UpdateInstTysWithTypeArgs(reference)
-                                if (wasEmpty && !reference.typeArguments.isEmpty()) {
+                                if (wasEmpty && reference.HasNonEmptyTypeArguments()) {
                                     reference.compilerAddedTyArgs = true
                                 }
                             }
@@ -6639,7 +6651,8 @@ extend TypeChecker {
         }
         let signature = if ((let Some(callOrPattern) <- ma.callOrPattern) &&
             (let Some(callExpr) <- (callOrPattern as CallExpr))) {
-            MemSig(ma.field.Val(), false, UInt64(callExpr.args.size), UInt64(ma.typeArguments.size))
+            let typeArgCount = ma.GetTypeArgumentsOrNone().map({ args => args.size }) ?? 0
+            MemSig(ma.field.Val(), false, UInt64(callExpr.args.size), UInt64(typeArgCount))
         } else {
             MemSig(ma.field.Val(), true, 0u64, 0u64)
         }
@@ -6677,15 +6690,15 @@ extend TypeChecker {
 
     private func InferArrayStaticAccess(ctx: ASTContext, ma: MemberAccess): Unit {
         let baseExpr = ma.baseExpr.getOrThrow()
-        let typeArgs = baseExpr.GetTypeArgs()
-        if (typeArgs.isEmpty()) {
+        let typeArgs = GetSyntaxTypeArguments(baseExpr)
+        if ((typeArgs.map({ args => args.size }) ?? 0) == 0) {
             let builder = Diagnose(impl.diag.getOrThrow(), ma,
                 BasicDiagKind.sema_generic_type_without_type_argument)
             builder.Emit()
             ma.SetTy(TypeManager.GetInvalidTy())
             return
         }
-        baseExpr.SetTy(impl.typeManager.GetArrayTy(typeArgs[0].GetTy().getOrThrow(), 1u64))
+        baseExpr.SetTy(impl.typeManager.GetArrayTy(typeArgs.getOrThrow()[0].GetTy().getOrThrow(), 1u64))
         let targets = impl.ExtendFieldLookup(ctx, ma.curFile.getOrThrow(), baseExpr.GetTy(), ma.field.Val())
         if (!FilterAndCheckTargetsOfNameAccess(impl.diag.getOrThrow(), impl.typeManager,
             ctx, ma, targets, importManager: impl.importManager)) {
@@ -6883,8 +6896,8 @@ extend TypeChecker {
 
     private func CheckUpperBoundTargetsCaseFuncCall(ctx: ASTContext, ma: MemberAccess,
         allTargets: ArrayList<(Ty, ArrayList<Decl>)>): Option<Decl> {
-        ma.targets.clear()
-        ma.foundUpperBoundMap.clear()
+        ma.ClearTargets()
+        ma.ClearFoundUpperBoundMap()
         let funcKinds = ArrayList<ASTKind>()
         funcKinds.add(ASTKind.FUNC_DECL)
         for (entry in GetUpperBoundTargetsWithGivenKind(allTargets, funcKinds)) {
@@ -6913,10 +6926,12 @@ extend TypeChecker {
             // declaration. Keep its upper bound instead of reverting to lookup order.
             if (ma.callOrPattern.isNone() && !ctx.HasTargetTy(ma) && !ma.isInFlowExpr) {
                 if (let Some(fd) <- selected) {
-                    ma.targets.clear()
+                    ma.ClearTargets()
                     ma.targets.add(fd as FuncDecl)
-                    for ((candidate, bounds) in ma.foundUpperBoundMap) {
-                        if (candidate == fd) { ma.matchedParentTy = Some(bounds[0]); break }
+                    if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+                        for ((candidate, bounds) in upperBoundEntries) {
+                            if (candidate == fd) { ma.matchedParentTy = Some(bounds[0]); break }
+                        }
                     }
                 }
                 return selected
@@ -6928,10 +6943,12 @@ extend TypeChecker {
         for (target in functionTargets) {
             ma.targets.add(Some((target as FuncDecl).getOrThrow()))
         }
-        for ((target, upperBounds) in ma.foundUpperBoundMap) {
-            if (target == functionTargets[0]) {
-                ma.matchedParentTy = Some(upperBounds[0])
-                break
+        if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+            for ((target, upperBounds) in upperBoundEntries) {
+                if (target == functionTargets[0]) {
+                    ma.matchedParentTy = Some(upperBounds[0])
+                    break
+                }
             }
         }
         return Some(functionTargets[0])
@@ -7002,7 +7019,7 @@ extend TypeChecker {
 
     private func CheckUpperBoundTargetsCaseOthers(ctx: ASTContext, ma: MemberAccess,
         allTargets: ArrayList<(Ty, ArrayList<Decl>)>): Option<Decl> {
-        ma.foundUpperBoundMap.clear()
+        ma.ClearFoundUpperBoundMap()
         let otherKinds = ArrayList<ASTKind>()
         otherKinds.add(ASTKind.VAR_DECL)
         otherKinds.add(ASTKind.PROP_DECL)
@@ -7010,8 +7027,10 @@ extend TypeChecker {
             ma.foundUpperBoundMap.add(entry)
         }
         let upperDecls = ArrayList<Decl>()
-        for ((decl, _) in ma.foundUpperBoundMap) {
-            upperDecls.add(decl)
+        if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+            for ((decl, _) in upperBoundEntries) {
+                upperDecls.add(decl)
+            }
         }
         sort(upperDecls, by: { left: Decl, right: Decl =>
             if (CompNodeByPos(left, right)) { Ordering.LT } else if (CompNodeByPos(right, left)) {
@@ -7049,10 +7068,12 @@ extend TypeChecker {
             return None
         }
         if (tempTargets.size == 1) {
-            for ((decl, upperBounds) in ma.foundUpperBoundMap) {
-                if (decl == tempTargets[0]) {
-                    ma.matchedParentTy = Some(upperBounds[0])
-                    return Some(tempTargets[0])
+            if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+                for ((decl, upperBounds) in upperBoundEntries) {
+                    if (decl == tempTargets[0]) {
+                        ma.matchedParentTy = Some(upperBounds[0])
+                        return Some(tempTargets[0])
+                    }
                 }
             }
         }
@@ -7209,9 +7230,11 @@ extend TypeChecker {
         ReplaceTarget(ma, target)
         let selected = target.getOrThrow()
         if (selected.astKind == ASTKind.FUNC_DECL) {
-            for (functionTarget in ma.targets) {
-                if (let Some(value) <- functionTarget) {
-                    targets.add(value)
+            if (let Some(functionTargets) <- ma.GetTargetsOrNone()) {
+                for (functionTarget in functionTargets) {
+                    if (let Some(value) <- functionTarget) {
+                        targets.add(value)
+                    }
                 }
             }
         }
@@ -7358,10 +7381,10 @@ extend TypeChecker {
     internal func InstantiateReferenceType(ctx: ASTContext, expr: NameReferenceExpr,
         instantiateMap!: TypeSubst = TypeSubst()): Unit {
         if (expr.compilerAddedTyArgs) {
-            expr.typeArguments.clear()
+            expr.ClearTypeArguments()
         }
         let target = expr.GetTarget()
-        if (!expr.GetTypeArgs().isEmpty()) {
+        if (HasSyntaxTypeArguments(expr)) {
             if (let Some(targetDecl) <- target) {
                 if (targetDecl.astKind != ASTKind.TYPE_ALIAS_DECL) {
                     let _ = UpdateInstTysWithTypeArgs(expr)
@@ -7453,8 +7476,10 @@ extend TypeChecker {
             return
         }
         var isWellTyped = true
-        for (typeArgument in ma.typeArguments) {
-            isWellTyped = Ty.IsTyCorrect(GetTyFromASTType(impl.typeManager, ctx, typeArgument)) && isWellTyped
+        if (let Some(typeArguments) <- ma.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                isWellTyped = Ty.IsTyCorrect(GetTyFromASTType(impl.typeManager, ctx, typeArgument)) && isWellTyped
+            }
         }
         if (ma.baseExpr.isNone() || !isWellTyped) {
             ma.SetTy(TypeManager.GetInvalidTy())
@@ -7502,9 +7527,8 @@ extend TypeChecker {
         if (ma.target.isNone()) {
             return
         }
-        let checkedLater = IsAllFuncDecl(ma.targets) && ma.targets.size > 1 &&
-            (ma.callOrPattern.isSome() || ctx.HasTargetTy(ma))
-        if (checkedLater) {
+        if ((ma.callOrPattern.isSome() || ctx.HasTargetTy(ma)) &&
+            (let Some(targets) <- ma.GetTargetsOrNone()) && targets.size > 1 && IsAllFuncDecl(targets)) {
             ma.SetTy(TypeManager.GetQuestTy())
             return
         }
@@ -7524,8 +7548,10 @@ extend TypeChecker {
         if (impl.typeManager.GetUnsolvedTyVars().isEmpty() && ctx.IsSynSkippedForCorrectTy(nameRef)) {
             return nameRef.GetTy() ?? TypeManager.GetInvalidTy()
         }
-        for (typeArg in nameRef.GetTypeArgs()) {
-            impl.SetTypeTy(ctx, typeArg)
+        if (let Some(typeArguments) <- nameRef.GetTypeArgumentsOrNone()) {
+            for (typeArg in typeArguments) {
+                impl.SetTypeTy(ctx, typeArg)
+            }
         }
         if (let Some(memberAccess) <- (nameRef as MemberAccess)) {
             InferMemberAccess(ctx, memberAccess)
@@ -7533,11 +7559,12 @@ extend TypeChecker {
         }
         let ty = SynNameReferenceExpr(impl.typeManager, nameRef, diag: impl.diag)
         if (Ty.IsTyCorrect(ty)) {
-            if (!nameRef.instTys.isEmpty() && ty.HasGeneric()) {
+            if (ty.HasGeneric() && (let Some(instTypes) <- nameRef.GetInstantiationTypesOrNone()) &&
+                !instTypes.isEmpty()) {
                 if (let Some(targetForInstTys) <- nameRef.GetTarget()) {
                     if (targetForInstTys.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
                         if (let Some(genericDeclForInstTys) <- targetForInstTys.outerDecl) {
-                            let instTyMapping = GenerateTypeMapping(genericDeclForInstTys, nameRef.instTys)
+                            let instTyMapping = GenerateTypeMapping(genericDeclForInstTys, instTypes)
                             let instTy = impl.typeManager.GetInstantiatedTy(ty, instTyMapping)
                             if (Ty.IsTyCorrect(instTy)) {
                                 nameRef.SetTy(instTy)
@@ -7567,7 +7594,8 @@ extend TypeChecker {
     }
 
     private func InferCFuncExpr(ctx: ASTContext, re: RefExpr): Unit {
-        if (re.typeArguments.size != 1) {
+        let args = re.GetTypeArgumentsOrNone()
+        if ((args.map({ items => items.size }) ?? 0) != 1) {
             if (let Some(diagValue) <- impl.diag) {
                 DiagnoseRefactor(diagValue, BasicDiagKindRefactor.sema_generic_argument_no_match,
                     re, MakeRange(re.GetBegin(), re.GetEnd())).Emit()
@@ -7575,7 +7603,7 @@ extend TypeChecker {
             re.SetTy(TypeManager.GetInvalidTy())
             return
         }
-        let typeArgument = re.typeArguments[0]
+        let typeArgument = args.getOrThrow()[0]
         let funcType = match (typeArgument as FuncType) {
             case Some(value) => value
             case None =>
@@ -8944,8 +8972,10 @@ extend TypeChecker {
             return
         }
         var isWellTyped = true
-        for (typeArgument in re.typeArguments) {
-            isWellTyped = Ty.IsTyCorrect(SynthesizeNode(ctx, SynPos.EXPR_ARG, typeArgument)) && isWellTyped
+        if (let Some(typeArguments) <- re.GetTypeArgumentsOrNone()) {
+            for (typeArgument in typeArguments) {
+                isWellTyped = Ty.IsTyCorrect(SynthesizeNode(ctx, SynPos.EXPR_ARG, typeArgument)) && isWellTyped
+            }
         }
         if (re.isThis || re.isSuper) {
             CheckThisOrSuper(ctx, re)

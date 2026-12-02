@@ -209,16 +209,18 @@ func CompNodeByPos(left: Decl, right: Decl): Bool {
 func MergeFuncTargetsInUpperBounds(typeManager: TypeManager, ma: MemberAccess): ArrayList<Decl> {
     let methodSigs = ArrayList<(String, ArrayList<Ty>, Decl)>()
     let upperDecls = ArrayList<Decl>()
-    for ((decl, _) in ma.foundUpperBoundMap) {
-        var found = false
-        for (existing in upperDecls) {
-            if (existing == decl) {
-                found = true
-                break
+    if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+        for ((decl, _) in upperBoundEntries) {
+            var found = false
+            for (existing in upperDecls) {
+                if (existing == decl) {
+                    found = true
+                    break
+                }
             }
-        }
-        if (!found) {
-            upperDecls.add(decl)
+            if (!found) {
+                upperDecls.add(decl)
+            }
         }
     }
     sort(upperDecls, by: { left: Decl, right: Decl =>
@@ -269,16 +271,18 @@ func MergeFuncTargetsInUpperBounds(typeManager: TypeManager, ma: MemberAccess): 
 func MergeFuncTargetsInSum(typeManager: TypeManager, ma: MemberAccess): ArrayList<Decl> {
     let methodSigs = ArrayList<(FuncTy, Decl)>()
     let upperDecls = ArrayList<Decl>()
-    for ((decl, _) in ma.foundUpperBoundMap) {
-        var found = false
-        for (existing in upperDecls) {
-            if (existing == decl) {
-                found = true
-                break
+    if (let Some(upperBoundEntries) <- ma.GetFoundUpperBoundMapOrNone()) {
+        for ((decl, _) in upperBoundEntries) {
+            var found = false
+            for (existing in upperDecls) {
+                if (existing == decl) {
+                    found = true
+                    break
+                }
             }
-        }
-        if (!found) {
-            upperDecls.add(decl)
+            if (!found) {
+                upperDecls.add(decl)
+            }
         }
     }
     sort(upperDecls, by: { left: Decl, right: Decl =>
@@ -329,10 +333,12 @@ func MergeFuncTargetsInSum(typeManager: TypeManager, ma: MemberAccess): ArrayLis
 public func SynNameReferenceExpr(_: TypeManager, nre: NameReferenceExpr,
     diag!: Option<BasicDiagnosticEngine> = None): Ty {
     let _ = diag
-    for (typeArg in nre.GetTypeArgs()) {
-        if (let Some(typeArgTy) <- typeArg.GetTy()) {
-            if (!containsTy(nre.instTys, typeArgTy)) {
-                nre.instTys.add(typeArgTy)
+    if (let Some(typeArguments) <- nre.GetTypeArgumentsOrNone()) {
+        for (typeArg in typeArguments) {
+            if (let Some(typeArgTy) <- typeArg.GetTy()) {
+                if (!(nre.GetInstantiationTypesOrNone().map({ types => containsTy(types, typeArgTy) }) ?? false)) {
+                    nre.instTys.add(typeArgTy)
+                }
             }
         }
     }
@@ -352,7 +358,7 @@ func IsEnumNeedSynthesis(expr: Expr, target: Decl): Bool {
             ref = baseExpr
         }
     }
-    return NeedFurtherInstantiation(ref.GetTypeArgs())
+    return NeedFurtherInstantiation(ref)
 }
 
 func CheckInferrableEnumReference(diag: Option<BasicDiagnosticEngine>, typeManager: TypeManager,
@@ -384,7 +390,7 @@ func CheckInferrableEnumReference(diag: Option<BasicDiagnosticEngine>, typeManag
         }
     }
     if (let Some(reference) <- (ref as NameReferenceExpr)) {
-        reference.instTys.clear()
+        reference.ClearInstantiationTypes()
         for (argTy in targetTy.typeArgs) {
             reference.instTys.add(argTy)
         }

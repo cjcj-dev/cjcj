@@ -125,8 +125,9 @@ private func AnnotationEquals(left: Annotation, right: Annotation): Bool {
 }
 
 private func FindAnnotationIndex(target: Decl, sample: Annotation, matchedTarget: ArrayList<Bool>): Option<Int64> {
-    for (idx in 0..target.annotations.size) {
-        if (!matchedTarget[idx] && AnnotationEquals(sample, target.annotations[idx])) {
+    let annotations = target.GetAnnotationsOrNone() ?? return None
+    for (idx in 0..annotations.size) {
+        if (!matchedTarget[idx] && AnnotationEquals(sample, annotations[idx])) {
             return Some(idx)
         }
     }
@@ -205,8 +206,9 @@ private func PostCheckNonSerializedAnnotations(common: Decl, specific: Decl, che
 private func MatchAnnotationsFromSource(source: Decl, target: Decl, matchedSource: ArrayList<Bool>,
     matchedTarget: ArrayList<Bool>, checker: MPTypeCheckerImpl): Bool {
     var result = true
-    for (idx in 0..source.annotations.size) {
-        let annotation = source.annotations[idx]
+    let annotations = source.GetAnnotationsOrNone() ?? return true
+    for (idx in 0..annotations.size) {
+        let annotation = annotations[idx]
         if (IsSpecialHandledAnnotation(annotation) || matchedSource[idx]) {
             continue
         }
@@ -244,10 +246,12 @@ private func PropagateDeprecatedAnnotations(common: Decl, specific: Decl): Unit 
 }
 
 private func PropagateAttributeAnnotations(common: Decl, specific: Decl): Unit {
-    for (annotation in common.annotations) {
-        if (annotation.kind == AstAnnotationKind.ATTRIBUTE) {
-            if (let Some(cloned) <- (ASTCloner.Clone(annotation) as Annotation)) {
-                specific.annotations.add(cloned)
+    if (let Some(annotations) <- common.GetAnnotationsOrNone()) {
+        for (annotation in annotations) {
+            if (annotation.kind == AstAnnotationKind.ATTRIBUTE) {
+                if (let Some(cloned) <- (ASTCloner.Clone(annotation) as Annotation)) {
+                    specific.annotations.add(cloned)
+                }
             }
         }
     }
@@ -258,8 +262,8 @@ extend MPTypeCheckerImpl {
         var result = PostCheckDeprecatedAnnotation(specific, this)
         result = PostCheckNonSerializedAnnotations(common, specific, this) && result
 
-        let matchedCommonAnnotations = MatchedFlags(common.annotations.size)
-        let matchedSpecificAnnotations = MatchedFlags(specific.annotations.size)
+        let matchedCommonAnnotations = MatchedFlags(common.GetAnnotationsOrNone().map({ items => items.size }) ?? 0)
+        let matchedSpecificAnnotations = MatchedFlags(specific.GetAnnotationsOrNone().map({ items => items.size }) ?? 0)
         result = MatchAnnotationsFromSource(common, specific, matchedCommonAnnotations,
             matchedSpecificAnnotations, this) && result
         result = MatchAnnotationsFromSource(specific, common, matchedSpecificAnnotations,
@@ -271,15 +275,17 @@ extend MPTypeCheckerImpl {
         let walker = Walker(pkg, visitPre: { node: Node =>
             if (node.IsDecl() && IsCommonOrSpecific(node) && !node.TestAttr(Attribute.FROM_COMMON_PART)) {
                 if (let Some(decl) <- (node as Decl)) {
-                    for (annotation in decl.annotations) {
-                        if (IsUnsupportedAnnotation(annotation.kind)) {
-                            let builder = DiagnoseRefactor(
-                                diag,
-                                BasicDiagKindRefactor.sema_common_specific_annotation_not_allowed,
-                                annotation,
-                                arguments: [AnnotationKindName(annotation.kind)])
-                            builder.AddNote("This annotation kind is not supported on common/specific")
-                            builder.Emit()
+                    if (let Some(annotations) <- decl.GetAnnotationsOrNone()) {
+                        for (annotation in annotations) {
+                            if (IsUnsupportedAnnotation(annotation.kind)) {
+                                let builder = DiagnoseRefactor(
+                                    diag,
+                                    BasicDiagKindRefactor.sema_common_specific_annotation_not_allowed,
+                                    annotation,
+                                    arguments: [AnnotationKindName(annotation.kind)])
+                                builder.AddNote("This annotation kind is not supported on common/specific")
+                                builder.Emit()
+                            }
                         }
                     }
                 }
