@@ -54,6 +54,11 @@ public class Symbol <: Identifiable {
     private var storedTarget: Option<Decl> = None
     public mut prop target: Option<Decl> {
         get() {
+            if ((let Some(owner) <- node) && owner.semaStorage.isSome()) {
+                if ((let Some(table) <- owner.ReadSemaTable()) &&
+                    (let Some(value) <- table.FindSymbolBinding(owner, this))) { return value }
+                return storedTarget
+            }
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(edit) <- results.symbolTargets.get(symbolId))) { return edit.value }
             return storedTarget
@@ -61,12 +66,19 @@ public class Symbol <: Identifiable {
         set(value) {
             if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
                 let owner = node ?? throw ForeignBodyWriteException()
+                if (let Some(table) <- owner.semaStorage) {
+                    table.SetSymbolBinding(owner, this, value)
+                    return
+                }
                 let offset = results.WriteOffset(owner)
                 if (offset < 0) { throw ForeignBodyWriteException() }
                 results.symbolTargets[symbolId] = BodyReceiverEdit(offset, this, value)
                 return
             }
-            storedTarget = value
+            if (!IsParallelBodySemaActive() && (let Some(owner) <- node) &&
+                (let Some(table) <- owner.semaStorage)) {
+                table.SetSymbolBinding(owner, this, value)
+            } else { storedTarget = value }
         }
     }
     private static let childrenMutex = Mutex()

@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.AtomicBool
+import std.sync.{AtomicBool, AtomicUInt64, Mutex}
 
 // Keep invalid and combined masks out of the single-flag API.
 public struct SemaFlag {
@@ -32,10 +32,43 @@ public struct CallResolution {
     }
 }
 
+// The bucket remains stable after Sema. Downstream readers may still call a
+// lazy AST property, which can initialize this value without editing the map.
+class SemaLazyValue<T> {
+    private var value: Option<T>
+    private let lock: Mutex
+
+    init(value: Option<T>, lock: Mutex) {
+        this.value = value
+        this.lock = lock
+    }
+
+    func Get(table!: Option<PackageSemaTable> = None): Option<T> {
+        if ((let Some(owner) <- table) && owner.IsBodyPhaseActive()) { return value }
+        return synchronized(lock) { value }
+    }
+
+    func GetOrCreate(create: () -> T): T {
+        synchronized(lock) {
+            if (let Some(existing) <- value) { return existing }
+            let created = create()
+            value = Some(created)
+            return created
+        }
+    }
+
+    func WithValue(value: Option<T>): SemaLazyValue<T> { SemaLazyValue(value, lock) }
+}
+
 public struct NameRefResolution {
-    private let storedInstantiationTypes: Option<Array<Ty>>
+    private let types: SemaLazyValue<ArrayList<Ty>>
+    func GetStoredInstantiationTypes(table: PackageSemaTable): Option<ArrayList<Ty>> {
+        return types.Get(table: table)
+    }
+    let typesEdited: Bool
+    let typesCleared: Bool
     public prop instantiationTypes: Option<ArrayList<Ty>> {
-        get() { storedInstantiationTypes.map { types => ArrayList<Ty>(types) } }
+        get() { types.Get().map { types => ArrayList<Ty>(types.toArray()) } }
     }
     public let callOrPattern: Option<Node>
     public let matchedParentTy: Option<Ty>
@@ -43,21 +76,60 @@ public struct NameRefResolution {
 
     public init(instantiationTypes!: Option<ArrayList<Ty>> = None, callOrPattern!: Option<Node> = None,
         matchedParentTy!: Option<Ty> = None, aliasTarget!: Option<TypeAliasDecl> = None) {
-        storedInstantiationTypes = instantiationTypes.map { types => types.toArray() }
-        this.callOrPattern = callOrPattern
-        this.matchedParentTy = matchedParentTy
-        this.aliasTarget = aliasTarget
+        this(SemaLazyValue(instantiationTypes.map { types => ArrayList<Ty>(types.toArray()) }, Mutex()),
+            (callOrPattern, matchedParentTy, aliasTarget))
+    }
+
+    init(types: SemaLazyValue<ArrayList<Ty>>, facts: (Option<Node>, Option<Ty>, Option<TypeAliasDecl>),
+        typesEdited!: Bool = false, typesCleared!: Bool = false) {
+        this.types = types
+        this.typesEdited = typesEdited
+        this.typesCleared = typesCleared
+        let (call, parent, alias) = facts
+        callOrPattern = call
+        matchedParentTy = parent
+        aliasTarget = alias
+    }
+
+    func WithTypes(types: Option<ArrayList<Ty>>, cleared!: Bool = false): NameRefResolution {
+        return NameRefResolution(this.types.WithValue(types), (callOrPattern, matchedParentTy, aliasTarget),
+            typesEdited: true, typesCleared: typesCleared || cleared)
+    }
+
+    func WithFacts(facts: (Option<Node>, Option<Ty>, Option<TypeAliasDecl>)): NameRefResolution {
+        return NameRefResolution(types, facts, typesEdited: typesEdited, typesCleared: typesCleared)
+    }
+
+    func EnsureInstantiationTypes(): ArrayList<Ty> {
+        return types.GetOrCreate({ => ArrayList<Ty>(0) })
     }
 }
 
+private let desugarExprBit: UInt16 = 1
+private let targetBit: UInt16 = 2
+private let constNumBit: UInt16 = 4
+private let mapExprBit: UInt16 = 8
+private let symbolBit: UInt16 = 16
+private let symbolTargetBit: UInt16 = 32
+private let callInfoBit: UInt16 = 64
+private let nameRefInfoBit: UInt16 = 128
+private let aliasTyBit: UInt16 = 256
+private let initializerBit: UInt16 = 512
+private let symbolBindingBit: UInt16 = 1024
+
 private class SemaBucket {
-    let desugarExpr = HashMap<UInt32, Expr>(0)
-    let targets = HashMap<UInt32, Decl>(0)
+    let desugarExpr = HashMap<UInt32, Option<Expr>>(0)
+    let targets = HashMap<UInt32, Option<Decl>>(0)
     let callInfo = HashMap<UInt32, CallResolution>(0)
     let nameRefInfo = HashMap<UInt32, NameRefResolution>(0)
-    let constNumValues = HashMap<UInt32, ConstNumValue>(0)
-    let mapExprs = HashMap<UInt32, Expr>(0)
-    let symbolTargets = HashMap<UInt32, Decl>(0)
+    let retainedTypeLists = HashMap<UInt32, ArrayList<Ty>>(0)
+    let constNumValues = HashMap<UInt32, SemaLazyValue<ConstNumValue>>(0)
+    let mapExprs = HashMap<UInt32, Option<Expr>>(0)
+    let symbols = HashMap<UInt32, Option<Symbol>>(0)
+    let bindings = HashMap<UInt64, Option<Decl>>(0)
+    let aliasTys = HashMap<UInt32, Option<Ty>>(0)
+    let initializers = HashMap<UInt32, Option<Expr>>(0)
+    let symbolTargets = HashMap<UInt32, Option<Decl>>(0)
 }
 
 public class WriteGuard <: Resource {
@@ -83,21 +155,26 @@ public class WriteGuard <: Resource {
 public class PackageSemaTable {
     public static let SERIAL_SLOT: Int32 = -1
     public let nodeCount: Int64
-    private let ctx: ASTContext
+    private let nodeIds: ASTNodeIdOwner
     private let pkg: Package
     private let ownerSlotByNodeId: Array<Int32>
     private let slotSizes: Array<Int64>
     private let tys: Array<Option<Ty>>
     private let attrs: Array<ASTAttributeBits>
     private let resolvedModes: Array<UInt8>
-    private let flags: Array<UInt16>
+    private let flags: Array<UInt32>
+    private let sparseFields: Array<UInt16>
+    private let editedDuringWorkers: Array<AtomicUInt64>
+    private let coldDuringWorkers: Array<AtomicUInt64>
+    private var workersActive = false
     private let buckets: Array<SemaBucket>
     private let serialBucket = SemaBucket()
     private let syntheticBucket = SemaBucket()
     private let syntheticTys = ArrayList<Option<Ty>>(0)
     private let syntheticAttrs = ArrayList<ASTAttributeBits>(0)
     private let syntheticModes = ArrayList<UInt8>(0)
-    private let syntheticFlags = ArrayList<UInt16>(0)
+    private let syntheticFlags = ArrayList<UInt32>(0)
+    private let syntheticSparseFields = ArrayList<UInt16>(0)
     private let coordinator = Thread.currentThread.id
     private let activeSlot = ThreadLocal<Int32>()
     private let claimed: Array<AtomicBool>
@@ -105,7 +182,7 @@ public class PackageSemaTable {
     // parsedNodes is the complete AssignPackageNodeIds layout in local ID order.
     public init(ctx: ASTContext, parsedNodes: Array<Node>, ownerSlotByNodeId: Array<Int32>, slotCount: Int32) {
         pkg = ctx.nodeIdPackage ?? throw IllegalStateException("Package Sema table requires the root package context")
-        this.ctx = ctx
+        nodeIds = ctx.nodeIds
         nodeCount = parsedNodes.size
         if (nodeCount != ownerSlotByNodeId.size || slotCount < 0) {
             throw IllegalArgumentException("Invalid package Sema layout")
@@ -126,10 +203,84 @@ public class PackageSemaTable {
         }
         tys = Array<Option<Ty>>(nodeCount, repeat: None)
         attrs = Array<ASTAttributeBits>(nodeCount, { i => parsedNodes[i].GetAttrs().GetBits() })
-        resolvedModes = Array<UInt8>(nodeCount, repeat: 0)
-        flags = Array<UInt16>(nodeCount, repeat: 0)
+        resolvedModes = Array<UInt8>(nodeCount, repeat: UInt8.Max)
+        flags = Array<UInt32>(nodeCount, repeat: 0)
+        sparseFields = Array<UInt16>(nodeCount, repeat: 0)
+        let words = (nodeCount + 63) / 64
+        editedDuringWorkers = Array<AtomicUInt64>(words, { _ => AtomicUInt64(0) })
+        coldDuringWorkers = Array<AtomicUInt64>(words, { _ => AtomicUInt64(0) })
         buckets = Array<SemaBucket>(Int64(slotCount), { _ => SemaBucket() })
         claimed = Array<AtomicBool>(Int64(slotCount), { _ => AtomicBool(false) })
+    }
+
+    // The coordinator publishes the phase before starting the queue and ends it
+    // after every worker has joined. Other workers use the raw barrier fields.
+    public func RunBodyWorkers(run: () -> Unit): Unit {
+        RequireCoordinator()
+        WithParallelBodySema({ =>
+            workersActive = true
+            try { run() } finally { workersActive = false }
+            PublishRetainedTypeLists()
+        })
+    }
+
+    func IsBodyPhaseActive(): Bool { return workersActive }
+
+    // Only lists handed out before the barrier require reconciliation. Leave
+    // the rest of the name-reference facts in their original worker bucket.
+    private func PublishRetainedTypeLists(): Unit {
+        for (bucket in buckets) {
+            for ((id, original) in bucket.retainedTypeLists) {
+                let info = bucket.nameRefInfo[id]
+                let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(this), info.typesCleared)
+                bucket.nameRefInfo[id] = info.WithTypes(types)
+            }
+            bucket.retainedTypeLists.clear()
+        }
+    }
+
+    func RememberTypeList(node: Node, original: ArrayList<Ty>): Unit {
+        if (workersActive) {
+            let i = WriteIndex(node)
+            Bucket(i).retainedTypeLists[UInt32(i)] = original
+        }
+    }
+
+    func CanRead(node: Node): Bool {
+        if (!workersActive) { return true }
+        let i = Int64(node.nodeId.raw)
+        if (i >= nodeCount) { return true }
+        let slot = ownerSlotByNodeId[i]
+        if (slot == SERIAL_SLOT) { return true }
+        // A clear bit can always use the immutable baseline, even while an
+        // owner is starting its first edit. Only the owner may read its row.
+        if (!HasEdit(editedDuringWorkers, i)) { return false }
+        return OwnsWorkerSlot(slot)
+    }
+
+    private func OwnsWorkerSlot(slot: Int32): Bool {
+        if (let Some(active) <- activeSlot.get()) { return active == slot }
+        return false
+    }
+
+    private func HasEdit(words: Array<AtomicUInt64>, i: Int64): Bool {
+        return (words[i >> 6].load() & (1u64 << (i & 63))) != 0
+    }
+
+    private func MarkEdit(words: Array<AtomicUInt64>, i: Int64): Unit {
+        let word = words[i >> 6]
+        let bit = 1u64 << (i & 63)
+        if ((word.load() & bit) == 0) { let _ = word.fetchOr(bit) }
+    }
+
+    func MayHaveColdEdit(node: Node): Bool {
+        if (!workersActive) { return false }
+        let i = Int64(node.nodeId.raw)
+        return i < nodeCount && HasEdit(coldDuringWorkers, i)
+    }
+
+    func MarkColdEdit(node: Node): Unit {
+        if (workersActive) { MarkEdit(coldDuringWorkers, Int64(node.nodeId.raw)) }
     }
 
     // The one atomic claim per body prevents two workers from sharing a bucket.
@@ -166,17 +317,31 @@ public class PackageSemaTable {
     }
 
     private func Index(node: Node): Int64 {
-        let id = ctx.GetNodeId(node)
+        let id = node.nodeId
         let i = Int64(id.raw)
-        if (id.raw == NodeId.INVALID.raw || (i >= nodeCount && i - nodeCount >= syntheticTys.size)) {
+        if (UInt32(node.astIdentity >> 32) != nodeIds.id || id.raw == NodeId.INVALID.raw || (i >= nodeCount && i - nodeCount >= syntheticTys.size)) {
             throw IllegalStateException("Unassigned, foreign or out-of-range Sema node")
         }
         return i
     }
 
+    func CheckWrite(node: Node): Unit { let _ = WriteIndex(node) }
+
     private func WriteIndex(node: Node): Int64 {
         let i = Index(node)
-        RequireSlot(if (i < nodeCount) { ownerSlotByNodeId[i] } else { SERIAL_SLOT })
+        let slot = if (i < nodeCount) { ownerSlotByNodeId[i] } else { SERIAL_SLOT }
+        if (workersActive) {
+            if (slot == SERIAL_SLOT || !OwnsWorkerSlot(slot)) { throw ForeignBodyWriteException() }
+            MarkEdit(editedDuringWorkers, i)
+        } else if (let Some(results) <- CurrentBodyResults()) {
+            // A worker from another package cannot edit this package.
+            if (!results.Owns(node)) { throw ForeignBodyWriteException() }
+            RequireSlot(slot)
+        } else if (Thread.currentThread.id == coordinator && node.semaStorage.isSome() && activeSlot.get().isNone()) {
+            // Joined bodies may be rewritten by serial Sema and desugar.
+        } else {
+            RequireSlot(slot)
+        }
         return i
     }
 
@@ -187,20 +352,34 @@ public class PackageSemaTable {
         return buckets[Int64(slot)]
     }
 
+    func Attach(nodes: Array<Node>): Unit {
+        for (i in 0..nodes.size) {
+            let node = nodes[i]
+            tys[i] = node.GetTy()
+            resolvedModes[i] = node.resolvedMode.WireValue()
+            node.semaStorage = Some(this)
+        }
+    }
+
     public func AllocSyntheticId(node: Node): NodeId {
         RequireSlot(SERIAL_SLOT)
         if (node.astIdentity != 0) { throw IllegalStateException("Synthetic node already has an identity") }
-        if (ctx.IsForeignSyntax(pkg, node)) { throw IllegalStateException("Synthetic node belongs to another package") }
-        if (ctx.GetAssignedNodeCount() != nodeCount + syntheticTys.size) {
+        if (ASTContext.IsForeignSyntax(pkg, node)) { throw IllegalStateException("Synthetic node belongs to another package") }
+        if (nodeIds.Count() != nodeCount + syntheticTys.size) {
             throw IllegalStateException("Package NodeId layout changed after Sema table construction")
         }
-        let initialAttrs = node.GetAttrs().GetBits()
-        ctx.AssignNodeId(node)
-        syntheticTys.add(None)
+        let attached = pkg.semaStorage.isSome()
+        let initialAttrs = node.StoredAttributeBits()
+        let initialTy: Option<Ty> = if (attached) { node.GetTy() } else { None }
+        let initialMode = if (attached) { node.resolvedMode.WireValue() } else { UInt8.Max }
+        node.astIdentity = nodeIds.Allocate()
+        syntheticTys.add(initialTy)
         syntheticAttrs.add(initialAttrs)
-        syntheticModes.add(0)
+        syntheticModes.add(initialMode)
         syntheticFlags.add(0)
-        return ctx.GetNodeId(node)
+        syntheticSparseFields.add(0)
+        if (attached) { node.semaStorage = Some(this) }
+        return node.nodeId
     }
 
     public func GetTy(node: Node): Option<Ty> {
@@ -220,17 +399,27 @@ public class PackageSemaTable {
     public func TestAttr(node: Node, attr: Attribute): Bool { AttrsAt(Index(node)).TestAttr(attr) }
     public func GetAttrs(node: Node): AttributePack { AttributePack(AttrsAt(Index(node))) }
 
+    func SetAttrs(node: Node, bits: ASTAttributeBits): Unit {
+        StoreAttrs(WriteIndex(node), bits)
+    }
+
+    private func StoreAttrs(i: Int64, bits: ASTAttributeBits): Unit {
+        if (i < nodeCount) { attrs[i] = bits } else { syntheticAttrs[i - nodeCount] = bits }
+    }
+
     public func SetAttr(node: Node, attr: Attribute, enabled: Bool): Unit {
         let i = WriteIndex(node)
         var bits = AttrsAt(i)
         bits.SetAttr(attr, enabled)
-        if (i < nodeCount) { attrs[i] = bits } else { syntheticAttrs[i - nodeCount] = bits }
+        StoreAttrs(i, bits)
     }
 
-    public func GetResolvedMode(node: Node): ASTMode {
+    public func GetResolvedMode(node: Node): ASTMode { FindResolvedMode(node) ?? ASTMode.NOT }
+
+    func FindResolvedMode(node: Node): Option<ASTMode> {
         let i = Index(node)
         let tag = if (i < nodeCount) { resolvedModes[i] } else { syntheticModes[i - nodeCount] }
-        return ASTMode.FromWire(tag)
+        return if (tag == UInt8.Max) { None } else { Some(ASTMode.FromWire(tag)) }
     }
 
     public func SetResolvedMode(node: Node, mode: ASTMode): Unit {
@@ -239,122 +428,236 @@ public class PackageSemaTable {
         if (i < nodeCount) { resolvedModes[i] = tag } else { syntheticModes[i - nodeCount] = tag }
     }
 
-    private func FlagsAt(i: Int64): UInt16 {
+    private func FlagsAt(i: Int64): UInt32 {
         return if (i < nodeCount) { flags[i] } else { syntheticFlags[i - nodeCount] }
     }
 
-    public func GetFlag(node: Node, flag: SemaFlag): Bool { (FlagsAt(Index(node)) & flag.mask) != 0 }
+    public func GetFlag(node: Node, flag: SemaFlag): Bool { FindFlag(node, flag) ?? false }
+
+    func FindFlag(node: Node, flag: SemaFlag): Option<Bool> {
+        let bits = FlagsAt(Index(node))
+        let mask = UInt32(flag.mask)
+        return if ((bits & (mask << 16)) == 0) { None } else { Some((bits & mask) != 0) }
+    }
 
     public func SetFlag(node: Node, flag: SemaFlag, enabled: Bool): Unit {
         let i = WriteIndex(node)
-        let old = FlagsAt(i)
-        let bits = if (enabled) { old | flag.mask } else { old & (UInt16.Max ^ flag.mask) }
+        let mask = UInt32(flag.mask)
+        let old = FlagsAt(i) | (mask << 16)
+        let bits = if (enabled) { old | mask } else { old & (UInt32.Max ^ mask) }
         if (i < nodeCount) { flags[i] = bits } else { syntheticFlags[i - nodeCount] = bits }
     }
 
-    public func GetDesugarExpr(node: Node): Option<Expr> {
+    private func SparseFieldsAt(i: Int64): UInt16 {
+        return if (i < nodeCount) { sparseFields[i] } else { syntheticSparseFields[i - nodeCount] }
+    }
+
+    private func MarkSparse(i: Int64, bit: UInt16): Unit {
+        let mask = SparseFieldsAt(i) | bit
+        if (i < nodeCount) { sparseFields[i] = mask } else { syntheticSparseFields[i - nodeCount] = mask }
+    }
+
+    public func GetDesugarExpr(node: Node): Option<Expr> { FindDesugarExpr(node) ?? None }
+
+    func FindDesugarExpr(node: Node): Option<Option<Expr>> {
         let i = Index(node)
+        if ((SparseFieldsAt(i) & desugarExprBit) == 0) { return None }
         return Bucket(i).desugarExpr.get(UInt32(i))
     }
 
     public func SetDesugarExpr(node: Node, value: Option<Expr>): Unit {
         let i = WriteIndex(node)
-        SetEntry(Bucket(i).desugarExpr, UInt32(i), value)
+        Bucket(i).desugarExpr[UInt32(i)] = value
+        MarkSparse(i, desugarExprBit)
     }
 
-    public func GetTarget(node: Node): Option<Decl> {
+    public func GetTarget(node: Node): Option<Decl> { FindTarget(node) ?? None }
+
+    func FindTarget(node: Node): Option<Option<Decl>> {
         let i = Index(node)
+        if ((SparseFieldsAt(i) & targetBit) == 0) { return None }
         return Bucket(i).targets.get(UInt32(i))
     }
 
     public func SetTarget(node: Node, value: Option<Decl>): Unit {
         let i = WriteIndex(node)
-        SetEntry(Bucket(i).targets, UInt32(i), value)
+        Bucket(i).targets[UInt32(i)] = value
+        MarkSparse(i, targetBit)
     }
 
-    public func GetCallInfo(node: Node): Option<CallResolution> {
+    public func GetConstNumValue(node: Node): Option<ConstNumValue> { FindConstNumValue(node) ?? None }
+
+    func FindConstNumValue(node: Node): Option<Option<ConstNumValue>> {
+        return FindConstNumStorage(node).map { stored => stored.Get(table: this) }
+    }
+
+    func FindConstNumStorage(node: Node): Option<SemaLazyValue<ConstNumValue>> {
         let i = Index(node)
-        return Bucket(i).callInfo.get(UInt32(i))
-    }
-
-    public func SetCallInfo(node: Node, value: Option<CallResolution>): Unit {
-        let i = WriteIndex(node)
-        SetEntry(Bucket(i).callInfo, UInt32(i), value)
-    }
-
-    public func GetNameRefInfo(node: Node): Option<NameRefResolution> {
-        let i = Index(node)
-        return Bucket(i).nameRefInfo.get(UInt32(i))
-    }
-
-    public func SetNameRefInfo(node: Node, value: Option<NameRefResolution>): Unit {
-        let i = WriteIndex(node)
-        SetEntry(Bucket(i).nameRefInfo, UInt32(i), value)
-    }
-
-    public func GetConstNumValue(node: Node): Option<ConstNumValue> {
-        let i = Index(node)
+        if ((SparseFieldsAt(i) & constNumBit) == 0) { return None }
         return Bucket(i).constNumValues.get(UInt32(i))
     }
 
     public func SetConstNumValue(node: Node, value: Option<ConstNumValue>): Unit {
         let i = WriteIndex(node)
-        SetEntry(Bucket(i).constNumValues, UInt32(i), value)
+        Bucket(i).constNumValues[UInt32(i)] = SemaLazyValue(value, node.LazyFieldLock())
+        MarkSparse(i, constNumBit)
     }
 
-    public func GetMapExpr(node: Node): Option<Expr> {
+    public func GetMapExpr(node: Node): Option<Expr> { FindMapExpr(node) ?? None }
+
+    func FindMapExpr(node: Node): Option<Option<Expr>> {
         let i = Index(node)
+        if ((SparseFieldsAt(i) & mapExprBit) == 0) { return None }
         return Bucket(i).mapExprs.get(UInt32(i))
     }
 
     public func SetMapExpr(node: Node, value: Option<Expr>): Unit {
         let i = WriteIndex(node)
-        SetEntry(Bucket(i).mapExprs, UInt32(i), value)
+        Bucket(i).mapExprs[UInt32(i)] = value
+        MarkSparse(i, mapExprBit)
+    }
+
+    public func GetSymbol(node: Node): Option<Symbol> { FindSymbol(node) ?? None }
+
+    func FindSymbol(node: Node): Option<Option<Symbol>> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & symbolBit) == 0) { return None }
+        return Bucket(i).symbols.get(UInt32(i))
+    }
+
+    public func SetSymbol(node: Node, value: Option<Symbol>): Unit {
+        let i = WriteIndex(node)
+        Bucket(i).symbols[UInt32(i)] = value
+        MarkSparse(i, symbolBit)
     }
 
     public func GetSymbolTarget(node: Node): Option<Decl> {
+        if (let Some(symbol) <- node.symbol) {
+            if (let Some(value) <- FindSymbolBinding(node, symbol)) { return value }
+            if (let Some(value) <- FindSymbolTarget(node)) { return value }
+            return symbol.target
+        }
+        return FindSymbolTarget(node) ?? None
+    }
+
+    func FindSymbolTarget(node: Node): Option<Option<Decl>> {
         let i = Index(node)
+        if ((SparseFieldsAt(i) & symbolTargetBit) == 0) { return None }
         return Bucket(i).symbolTargets.get(UInt32(i))
     }
 
     public func SetSymbolTarget(node: Node, value: Option<Decl>): Unit {
+        if (let Some(symbol) <- node.symbol) {
+            SetSymbolBinding(node, symbol, value)
+            return
+        }
         let i = WriteIndex(node)
-        SetEntry(Bucket(i).symbolTargets, UInt32(i), value)
+        Bucket(i).symbolTargets[UInt32(i)] = value
+        MarkSparse(i, symbolTargetBit)
     }
 
-    private func SetEntry<T>(map: HashMap<UInt32, T>, key: UInt32, value: Option<T>): Unit {
-        if (let Some(entry) <- value) { map[key] = entry } else { map.remove(key) }
+    public func GetCallInfo(node: Node): Option<CallResolution> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & callInfoBit) == 0) { return None }
+        return Bucket(i).callInfo.get(UInt32(i))
     }
 
-    // origAttrs is a body-local slice of immutable syntax nodes in ID order.
+    public func SetCallInfo(node: Node, value: Option<CallResolution>): Unit {
+        let i = WriteIndex(node)
+        let map = Bucket(i).callInfo
+        if (let Some(entry) <- value) {
+            map[UInt32(i)] = entry
+            MarkSparse(i, callInfoBit)
+        } else {
+            map.remove(UInt32(i))
+        }
+    }
+
+    public func GetNameRefInfo(node: Node): Option<NameRefResolution> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & nameRefInfoBit) == 0) { return None }
+        return Bucket(i).nameRefInfo.get(UInt32(i))
+    }
+
+    public func SetNameRefInfo(node: Node, value: Option<NameRefResolution>): Unit {
+        let i = WriteIndex(node)
+        let map = Bucket(i).nameRefInfo
+        if (let Some(entry) <- value) {
+            map[UInt32(i)] = entry
+            MarkSparse(i, nameRefInfoBit)
+        } else {
+            map.remove(UInt32(i))
+        }
+    }
+
+    func FindSymbolBinding(node: Node, symbol: Symbol): Option<Option<Decl>> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & symbolBindingBit) == 0) { return None }
+        return Bucket(i).bindings.get((UInt64(i) << 32) | UInt64(symbol.symbolId.raw))
+    }
+
+    func SetSymbolBinding(node: Node, symbol: Symbol, value: Option<Decl>): Unit {
+        let i = WriteIndex(node)
+        Bucket(i).bindings[(UInt64(i) << 32) | UInt64(symbol.symbolId.raw)] = value
+        MarkSparse(i, symbolBindingBit)
+    }
+
+    func FindAliasTy(node: Node): Option<Option<Ty>> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & aliasTyBit) == 0) { return None }
+        return Bucket(i).aliasTys.get(UInt32(i))
+    }
+
+    func SetAliasTy(node: Node, value: Option<Ty>): Unit {
+        let i = WriteIndex(node)
+        Bucket(i).aliasTys[UInt32(i)] = value
+        MarkSparse(i, aliasTyBit)
+    }
+
+    func FindInitializer(node: Node): Option<Option<Expr>> {
+        let i = Index(node)
+        if ((SparseFieldsAt(i) & initializerBit) == 0) { return None }
+        return Bucket(i).initializers.get(UInt32(i))
+    }
+
+    func SetInitializer(node: Node, value: Option<Expr>): Unit {
+        let i = WriteIndex(node)
+        Bucket(i).initializers[UInt32(i)] = value
+        MarkSparse(i, initializerBit)
+    }
+
+    // The baseline comes from immutable syntax nodes in ID order.
     // Validate the whole request before changing a row or dropping the slot's maps.
-    public func ClearRange(slot: Int32, baseId: Int64, count: Int64, origAttrs: Array<Node>): Unit {
+    public func ClearRange(slot: Int32, baseId: Int64, count: Int64, origAttrs: Array<Node>, nodeOffset!: Int64 = 0): Unit {
         if (slot < 0 || Int64(slot) >= buckets.size || count != slotSizes[Int64(slot)] ||
-            baseId < 0 || count > nodeCount || baseId > nodeCount - count || origAttrs.size != count) {
+            baseId < 0 || count > nodeCount || baseId > nodeCount - count ||
+            nodeOffset < 0 || nodeOffset > origAttrs.size - count) {
             throw IllegalStateException("Invalid Sema rollback range")
         }
         if (activeSlot.get().isNone()) {
             RequireCoordinator()
-            try (guard = BeginSlotWrite(slot)) { ClearOwnedRange(slot, baseId, origAttrs) }
+            try (guard = BeginSlotWrite(slot)) { ClearOwnedRange(slot, baseId, count, origAttrs, nodeOffset) }
         } else {
             RequireSlot(slot)
-            ClearOwnedRange(slot, baseId, origAttrs)
+            ClearOwnedRange(slot, baseId, count, origAttrs, nodeOffset)
         }
     }
 
-    private func ClearOwnedRange(slot: Int32, baseId: Int64, origAttrs: Array<Node>): Unit {
-        for (offset in 0..origAttrs.size) {
+    private func ClearOwnedRange(slot: Int32, baseId: Int64, count: Int64, nodes: Array<Node>, nodeOffset: Int64): Unit {
+        for (offset in 0..count) {
             let i = baseId + offset
-            if (ownerSlotByNodeId[i] != slot || Int64(ctx.GetNodeId(origAttrs[offset]).raw) != i) {
+            if (ownerSlotByNodeId[i] != slot || Index(nodes[nodeOffset + offset]) != i) {
                 throw IllegalStateException("Rollback crosses Sema body boundary")
             }
         }
-        for (offset in 0..origAttrs.size) {
+        for (offset in 0..count) {
             let i = baseId + offset
-            tys[i] = None
-            attrs[i] = origAttrs[offset].GetAttrs().GetBits()
-            resolvedModes[i] = 0
+            let node = nodes[nodeOffset + offset]
+            tys[i] = if (node.semaStorage.isSome()) { node.StoredTy() } else { None }
+            attrs[i] = node.StoredAttributeBits()
+            resolvedModes[i] = if (node.semaStorage.isSome()) { node.StoredResolvedMode().WireValue() } else { UInt8.Max }
             flags[i] = 0
+            sparseFields[i] = 0
         }
         buckets[Int64(slot)] = SemaBucket()
     }

@@ -1,9 +1,9 @@
 package cjcj::ast
 
 import std.collection.{ArrayList, HashMap}
-import std.sync.{AtomicUInt8, AtomicInt64, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
-private let parallelBodySemaActive = AtomicUInt8(0)
+private let parallelBodySemaActive = AtomicBool(false)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
@@ -20,13 +20,13 @@ public class BodySemaCloneException <: Exception {
 // The callback starts and joins every worker before returning or unwinding.
 public func WithParallelBodySema(run: () -> Unit): Unit {
     synchronized(bodySemaPhase) {
-        parallelBodySemaActive.store(1)
-        try { run() } finally { parallelBodySemaActive.store(0) }
+        parallelBodySemaActive.store(true)
+        try { run() } finally { parallelBodySemaActive.store(false) }
     }
 }
 
 func IsParallelBodySemaActive(): Bool {
-    return parallelBodySemaActive.load() != 0
+    return parallelBodySemaActive.load()
 }
 
 func CurrentBodyResults(): Option<BodyTypeckResults> {
@@ -47,10 +47,11 @@ private func RequireBodyCommitPhase(): Unit {
     }
 }
 
-// A queue worker reuses these stamps across its bodies. Walker IDs can also be
-// explicitly supplied, so clear the used range at the start of each body.
+// A queue worker reuses these arrays across bodies. Clear the used range even
+// when explicit walker IDs are reused.
 public class BodyWalkerScratch {
     private var walkerEpoch: Array<UInt32> = []
+    private var coldEditedMask: Array<UInt64> = []
 
     public init() {}
 
@@ -61,6 +62,15 @@ public class BodyWalkerScratch {
             for (i in 0..count) { walkerEpoch[i] = 0u32 }
         }
         return walkerEpoch
+    }
+
+    func PrepareColdEdits(count: Int64): Array<UInt64> {
+        if (coldEditedMask.size < count) {
+            coldEditedMask = Array<UInt64>(count, repeat: 0)
+        } else {
+            for (i in 0..count) { coldEditedMask[i] = 0 }
+        }
+        return coldEditedMask
     }
 }
 
@@ -115,6 +125,7 @@ struct BodyReceiverEdit<R, T> {
 
 public class BodyTypeckResults {
     private let baseId: Int64
+    private let count: Int64
     private let owner: UInt32
     private let slot: Int32
     private let ownerSlotByNodeId: Array<Int32>
@@ -125,7 +136,15 @@ public class BodyTypeckResults {
     let editedMask: Array<UInt64>
     private let walkerEpoch: Array<UInt32>
     var hasAnyColdEdit = false
-    let typed = BodyTypedEdits()
+    private var legacyTyped: Option<BodyTypedEdits> = None
+    prop typed: BodyTypedEdits {
+        get() {
+            if (let Some(value) <- legacyTyped) { return value }
+            let value = BodyTypedEdits()
+            legacyTyped = Some(value)
+            return value
+        }
+    }
     let edits = HashMap<UInt64, BodyEdit>(0)
     let symbolTargets = HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>(0)
     let handlerResults = HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>(0)
@@ -133,18 +152,20 @@ public class BodyTypeckResults {
     private var sealed = false
 
     public init(root: Node, baseId: Int64, count: Int64, slot: Int32, ownerSlotByNodeId: Array<Int32>,
-        walkerScratch!: BodyWalkerScratch = BodyWalkerScratch()) {
+        walkerScratch!: BodyWalkerScratch = BodyWalkerScratch(), persistent!: Bool = false) {
         if (baseId < 0 || count < 0 || count > Int64(Int32.Max) || baseId > ownerSlotByNodeId.size - count) {
             throw IllegalArgumentException("invalid body node ID bounds")
         }
         this.baseId = baseId
+        this.count = count
         owner = UInt32(root.astIdentity >> 32)
         this.slot = slot
         this.ownerSlotByNodeId = ownerSlotByNodeId
-        changedNodes = Array<Option<Node>>(count, repeat: None)
-        tys = Array<Option<Ty>>(count, repeat: None)
-        attrs = Array<ASTAttributeBits>(count, repeat: ASTAttributeBits())
-        editedMask = Array<UInt64>(count, repeat: 0)
+        let stagedCount = if (persistent) { 0 } else { count }
+        changedNodes = Array<Option<Node>>(stagedCount, repeat: None)
+        tys = Array<Option<Ty>>(stagedCount, repeat: None)
+        attrs = Array<ASTAttributeBits>(stagedCount, repeat: ASTAttributeBits())
+        editedMask = if (persistent) { walkerScratch.PrepareColdEdits(count) } else { Array<UInt64>(count, repeat: 0) }
         walkerEpoch = walkerScratch.Prepare(count)
     }
 
@@ -162,7 +183,7 @@ public class BodyTypeckResults {
         if (identity == 0 || UInt32(identity >> 32) != owner) { return -1 }
         let id = ASTNodeIdOwner.LocalIndex(identity)
         let offset = id - baseId
-        if (offset < 0 || offset >= editedMask.size || ownerSlotByNodeId[id] != slot) { return -1 }
+        if (offset < 0 || offset >= count || ownerSlotByNodeId[id] != slot) { return -1 }
         return offset
     }
 
@@ -211,13 +232,18 @@ public class BodyTypeckResults {
         if (sealed || IsBodySemaWorker()) { throw IllegalStateException("body scratch must finish before sealing") }
         sealed = true
         let rows = ArrayList<BodyNodeEdit>(rowCount)
-        for (offset in 0..editedMask.size) {
+        for (offset in 0..changedNodes.size) {
             let mask = editedMask[offset]
             if ((mask & bodyRowBits) != 0) {
                 rows.add(BodyNodeEdit(Int32(offset), changedNodes[offset].getOrThrow(), mask, tys[offset], attrs[offset]))
             }
         }
-        return BodyTypeckDelta(rows, typed, edits, symbolTargets, handlerResults)
+        return BodyTypeckDelta(rows, legacyTyped, edits, symbolTargets, handlerResults)
+    }
+
+    public func SealColdEdits(): Option<BodyTypeckDelta> {
+        if (edits.isEmpty() && symbolTargets.isEmpty() && handlerResults.isEmpty()) { return None }
+        return Some(Seal())
     }
 
     public func ApplyToAST(): Unit {
@@ -229,15 +255,17 @@ public class BodyTypeckResults {
     public func ClearRange(beginId: Int64, endId: Int64): Unit {
         let begin = beginId - baseId
         let end = endId - baseId
-        if (sealed || begin < 0 || end < begin || end > editedMask.size) {
+        if (sealed || begin < 0 || end < begin || end > count) {
             throw IllegalArgumentException("invalid body reset range")
         }
         for (i in begin..end) {
             let mask = editedMask[i]
-            typed.RemoveAt(Int32(i), mask)
-            if ((mask & bodyRowBits) != 0) { rowCount-- }
-            changedNodes[i] = None
-            tys[i] = None
+            if ((mask & bodyRowBits) != 0) {
+                if (let Some(values) <- legacyTyped) { values.RemoveAt(Int32(i), mask) }
+                rowCount--
+                changedNodes[i] = None
+                tys[i] = None
+            }
             editedMask[i] = 0
             walkerEpoch[i] = 0u32
         }
@@ -277,13 +305,13 @@ struct BodyNodeEdit {
 
 public class BodyTypeckDelta {
     private let rows: ArrayList<BodyNodeEdit>
-    private let typed: BodyTypedEdits
+    private let typed: Option<BodyTypedEdits>
     private let edits: HashMap<UInt64, BodyEdit>
     private let symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>
     private let handlerResults: HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>
     private var applied = false
 
-    init(rows: ArrayList<BodyNodeEdit>, typed: BodyTypedEdits, edits: HashMap<UInt64, BodyEdit>,
+    init(rows: ArrayList<BodyNodeEdit>, typed: Option<BodyTypedEdits>, edits: HashMap<UInt64, BodyEdit>,
         symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>,
         handlerResults: HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>) {
         this.rows = rows
@@ -298,19 +326,20 @@ public class BodyTypeckDelta {
         if (applied) { throw IllegalStateException("body delta already applied") }
         applied = true
         for (row in rows) {
+            let typed = this.typed
             row.node.ApplyBodyFacts(row.ty, row.Has(bodyAttrsBit), row.attrs)
-            row.node.ApplyBodyFields(row, typed)
+            if (let Some(fields) <- typed) { row.node.ApplyBodyFields(row, fields) }
             if (row.Has(bodyDesugarExprBit | bodyMapExprBit)) {
-                (row.node as Expr).getOrThrow().ApplyExprBodyFields(row, typed)
+                (row.node as Expr).getOrThrow().ApplyExprBodyFields(row, typed.getOrThrow())
             }
             if (row.Has(bodyResolvedFunctionBit | bodyCallKindBit)) {
-                (row.node as CallExpr).getOrThrow().ApplyCallBodyFields(row, typed)
+                (row.node as CallExpr).getOrThrow().ApplyCallBodyFields(row, typed.getOrThrow())
             }
             if (row.Has(bodyInstantiationTypesBit)) {
-                (row.node as NameReferenceExpr).getOrThrow().ApplyInstantiationTypes(row, typed)
+                (row.node as NameReferenceExpr).getOrThrow().ApplyInstantiationTypes(row, typed.getOrThrow())
             }
             if (row.Has(bodyTargetBit)) {
-                let target = typed.target[row.offset]
+                let target = typed.getOrThrow().target[row.offset]
                 match (row.node) {
                     case member: MemberAccess => member.target = target
                     case qualified: QualifiedType => qualified.target = target
@@ -326,18 +355,27 @@ public class BodyTypeckDelta {
 
 // Typed maps store facts directly. A descriptor selects the map without storing
 // an erased edit object or setter closure for each write.
+type SemaFieldAccess<T> = ((PackageSemaTable, Node) -> Option<T>, (PackageSemaTable, Node, T) -> Unit)
+
 class BodyTypedField<T> {
     private let bit: UInt64
     private let map: (BodyTypedEdits) -> HashMap<Int32, T>
     private let same: Option<(T, T) -> Bool>
 
-    init(bit: UInt64, map: (BodyTypedEdits) -> HashMap<Int32, T>, same!: Option<(T, T) -> Bool> = None) {
+    private let sema: Option<SemaFieldAccess<T>>
+
+    init(bit: UInt64, map: (BodyTypedEdits) -> HashMap<Int32, T>, same!: Option<(T, T) -> Bool> = None,
+        sema!: Option<SemaFieldAccess<T>> = None) {
+        this.sema = sema
         this.bit = bit
         this.map = map
         this.same = same
     }
 
     func Read(node: Node, stored: T): T {
+        if ((let Some((read, _)) <- sema) && (let Some(table) <- node.semaStorage)) {
+            return if (table.CanRead(node)) { read(table, node) ?? stored } else { stored }
+        }
         if (node.astIdentity == 0) { return stored }
         let results = CurrentBodyResults() ?? return stored
         return Find(results, node) ?? stored
@@ -350,6 +388,10 @@ class BodyTypedField<T> {
     }
 
     func Write(node: Node, stored: T, value: T): Bool {
+        if ((let Some((_, write)) <- sema) && (let Some(table) <- node.semaStorage)) {
+            write(table, node, value)
+            return true
+        }
         let results = CurrentBodyResults() ?? return false
         let offset = results.WriteOffset(node)
         if (offset < 0) { return false }
@@ -369,7 +411,8 @@ class BodyTypedField<T> {
 }
 
 let bodyTargetField = BodyTypedField<Option<Decl>>(bodyTargetBit, { edits => edits.target },
-    same: SameBodyReference<Decl>)
+    same: SameBodyReference<Decl>,
+    sema: ({ table, node => table.FindTarget(node) }, { table, node, value => table.SetTarget(node, value) }))
 
 func SameBodyReference<T>(first: Option<T>, second: Option<T>): Bool where T <: Object {
     if (let Some(left) <- first) {
@@ -377,6 +420,10 @@ func SameBodyReference<T>(first: Option<T>, second: Option<T>): Bool where T <: 
         return false
     }
     return second.isNone()
+}
+
+func SemaFlagAccess(flag: SemaFlag): SemaFieldAccess<Bool> {
+    return ({ table, node => table.FindFlag(node, flag) }, { table, node, enabled => table.SetFlag(node, flag, enabled) })
 }
 
 abstract class BodyEdit {
@@ -407,11 +454,14 @@ class BodyField<R, T> {
     private let bit: UInt64
     private let store: (R, T, Bool) -> Unit
 
-    init(store: (R, T) -> Unit, index!: Int64 = -1) {
-        this({ receiver, value, _ => store(receiver, value) }, index: index)
+    private let sema: Option<SemaFieldAccess<T>>
+
+    init(store: (R, T) -> Unit, index!: Int64 = -1, sema!: Option<SemaFieldAccess<T>> = None) {
+        this({ receiver, value, _ => store(receiver, value) }, index: index, sema: sema)
     }
 
-    init(store: (R, T, Bool) -> Unit, index!: Int64 = -1) {
+    init(store: (R, T, Bool) -> Unit, index!: Int64 = -1, sema!: Option<SemaFieldAccess<T>> = None) {
+        this.sema = sema
         this.index = UInt64(if (index >= 0) { index } else { nextColdBodyField.fetchAdd(1) })
         bit = if (this.index < 63) { 1u64 << this.index } else { bodyColdBit }
         this.store = store
@@ -420,7 +470,11 @@ class BodyField<R, T> {
     private func Key(offset: Int64): UInt64 { return (UInt64(offset) << 32) | index }
 
     func Read(node: Node, stored: T): T {
+        if ((let Some((read, _)) <- sema) && (let Some(table) <- node.semaStorage)) {
+            return if (table.CanRead(node)) { read(table, node) ?? stored } else { stored }
+        }
         if (node.astIdentity == 0) { return stored }
+        if ((let Some(table) <- node.semaStorage) && !table.MayHaveColdEdit(node)) { return stored }
         let results = CurrentBodyResults() ?? return stored
         return Find(results, node) ?? stored
     }
@@ -435,16 +489,21 @@ class BodyField<R, T> {
         return None
     }
 
-    private func Put(results: BodyTypeckResults, offset: Int64, receiver: R, value: T): TypedBodyEdit<R, T> {
+    private func Put(results: BodyTypeckResults, node: Node, offset: Int64, receiver: R, value: T): TypedBodyEdit<R, T> {
         let key = Key(offset)
         let edit = TypedBodyEdit<R, T>(receiver, store, value)
         results.edits[key] = edit
         results.editedMask[offset] |= bit
+        if (let Some(table) <- node.semaStorage) { table.MarkColdEdit(node) }
         if (bit == bodyColdBit) { results.hasAnyColdEdit = true }
         return edit
     }
 
     func Write(receiver: R, node: Node, value: T): Bool {
+        if ((let Some((_, write)) <- sema) && (let Some(table) <- node.semaStorage)) {
+            write(table, node, value)
+            return true
+        }
         let results = CurrentBodyResults() ?? return false
         return Write(results, receiver, node, value)
     }
@@ -456,7 +515,7 @@ class BodyField<R, T> {
             let typed = (edit as TypedBodyEdit<R, T>).getOrThrow()
             typed.value = value
         } else {
-            Put(results, offset, receiver, value)
+            Put(results, node, offset, receiver, value)
         }
         return true
     }
@@ -472,7 +531,7 @@ class BodyField<R, T> {
             return Some(typed.value)
         }
         let value = snapshot()
-        Put(results, offset, receiver, value)
+        Put(results, node, offset, receiver, value)
         return Some(value)
     }
 
@@ -485,7 +544,7 @@ class BodyField<R, T> {
             typed.value = empty
             typed
         } else {
-            Put(results, offset, receiver, empty)
+            Put(results, node, offset, receiver, empty)
         }
         edit.cleared = true
         return true

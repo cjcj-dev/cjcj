@@ -47,7 +47,8 @@ public open class Expr <: Node {
         set(value) { if (!bodyExpectedLocalMode.Write(this, this, value)) { storedExpectedLocalMode = value } }
     }
     private static let bodyDesugarExpr = BodyTypedField<Option<Expr>>(bodyDesugarExprBit,
-        { edits => edits.desugarExpr }, same: SameBodyReference<Expr>)
+        { edits => edits.desugarExpr }, same: SameBodyReference<Expr>,
+        sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
@@ -61,7 +62,8 @@ public open class Expr <: Node {
         set(value) { if (!bodySourceExpr.Write(this, this, value)) { storedSourceExpr = value } }
     }
     private static let bodyMapExpr = BodyTypedField<Option<Expr>>(bodyMapExprBit,
-        { edits => edits.mapExpr }, same: SameBodyReference<Expr>)
+        { edits => edits.mapExpr }, same: SameBodyReference<Expr>,
+        sema: ({ table, node => table.FindMapExpr(node) }, { table, node, value => table.SetMapExpr(node, value) }))
     private var storedMapExpr: Option<Expr> = None
     public mut prop mapExpr: Option<Expr> {
         get() { return bodyMapExpr.Read(this, storedMapExpr) }
@@ -93,6 +95,10 @@ public open class Expr <: Node {
     }
 
     public func GetConstNumValue(): Option<ConstNumValue> {
+        if (let Some(table) <- semaStorage) {
+            if (table.CanRead(this) && (let Some(value) <- table.FindConstNumValue(this))) { return value }
+            return synchronized(LazyFieldLock()) { constNumValueOpt }
+        }
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyConstNumValue.Find(results, this))) { return value }
         return synchronized(LazyFieldLock()) { constNumValueOpt }
@@ -100,7 +106,20 @@ public open class Expr <: Node {
 
     public mut prop constNumValue: ConstNumValue {
         get() {
-            if ((let Some(results) <- CurrentBodyResults()) &&
+            if (let Some(table) <- semaStorage) {
+                if (!(table.IsBodyPhaseActive() || IsBodySemaWorker())) {
+                    if (let Some(stored) <- table.FindConstNumStorage(this)) {
+                        return stored.GetOrCreate({ => ConstNumValue() })
+                    }
+                } else {
+                    table.CheckWrite(this)
+                    let edited = table.FindConstNumValue(this)
+                    if ((let Some(value) <- edited) && (let Some(number) <- value)) { return number }
+                    let value = if (edited.isSome()) { Some(ConstNumValue()) } else { CopyConstNum(constNumValueOpt) }
+                    table.SetConstNumValue(this, value)
+                    return value.getOrThrow()
+                }
+            } else if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyConstNumValue.Edit(results, this, this,
                     { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt) } },
                     EnsureConstNum))) { return value.getOrThrow() }
@@ -115,6 +134,10 @@ public open class Expr <: Node {
             }
         }
         set(value) {
+            if (let Some(table) <- semaStorage) {
+                table.SetConstNumValue(this, Some(value))
+                return
+            }
             if (bodyConstNumValue.Write(this, this, Some(value))) { return }
             synchronized(LazyFieldLock()) { constNumValueOpt = Some(value) }
         }
@@ -127,6 +150,8 @@ public open class Expr <: Node {
             dest.asFloat.value = value.asFloat.value
             dest.asFloat.flowStatus = value.asFloat.flowStatus
             dest.asBoolean = value.asBoolean
+        } else if (let Some(table) <- semaStorage) {
+            table.SetConstNumValue(this, None)
         } else if (!bodyConstNumValue.Write(this, this, None)) {
             synchronized(LazyFieldLock()) { constNumValueOpt = None }
         }
@@ -139,21 +164,21 @@ public open class Expr <: Node {
         set(value) { if (!bodyOverflowStrategy.Write(this, this, value)) { storedOverflowStrategy = value } }
     }
     private static let bodyIsConst = BodyField<Expr, Bool>(
-        { node, value => node.storedIsConst = value }, index: 18)
+        { node, value => node.storedIsConst = value }, index: 18, sema: SemaFlagAccess(SemaFlag.isConst))
     private var storedIsConst: Bool = false
     public mut prop isConst: Bool {
         get() { return bodyIsConst.Read(this, storedIsConst) }
         set(value) { if (!bodyIsConst.Write(this, this, value)) { storedIsConst = value } }
     }
     private static let bodyIsBaseFunc = BodyField<Expr, Bool>(
-        { node, value => node.storedIsBaseFunc = value }, index: 19)
+        { node, value => node.storedIsBaseFunc = value }, index: 19, sema: SemaFlagAccess(SemaFlag.isBaseFunc))
     private var storedIsBaseFunc: Bool = false
     public mut prop isBaseFunc: Bool {
         get() { return bodyIsBaseFunc.Read(this, storedIsBaseFunc) }
         set(value) { if (!bodyIsBaseFunc.Write(this, this, value)) { storedIsBaseFunc = value } }
     }
     private static let bodyIsInFlowExpr = BodyField<Expr, Bool>(
-        { node, value => node.storedIsInFlowExpr = value }, index: 62)
+        { node, value => node.storedIsInFlowExpr = value }, index: 62, sema: SemaFlagAccess(SemaFlag.isInFlowExpr))
     private var storedIsInFlowExpr: Bool = false
     public mut prop isInFlowExpr: Bool {
         get() { return bodyIsInFlowExpr.Read(this, storedIsInFlowExpr) }
@@ -958,7 +983,7 @@ public class SubscriptExpr <: OverloadableExpr {
     public let commaPos: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     private static let bodyIsTupleAccess = BodyField<SubscriptExpr, Bool>(
-        { node, value => node.storedIsTupleAccess = value }, index: 26)
+        { node, value => node.storedIsTupleAccess = value }, index: 26, sema: SemaFlagAccess(SemaFlag.isTupleAccess))
     private var storedIsTupleAccess: Bool = false
     public mut prop isTupleAccess: Bool {
         get() { return bodyIsTupleAccess.Read(this, storedIsTupleAccess) }
@@ -1337,15 +1362,37 @@ public class CallExpr <: Expr {
         { edits => edits.resolvedFunction }, same: SameBodyReference<FuncDecl>)
     private var storedResolvedFunction: Option<FuncDecl> = None
     public mut prop resolvedFunction: Option<FuncDecl> {
-        get() { return bodyResolvedFunction.Read(this, storedResolvedFunction) }
-        set(value) { if (!bodyResolvedFunction.Write(this, storedResolvedFunction, value)) { storedResolvedFunction = value } }
+        get() {
+            if (let Some(table) <- semaStorage) {
+                if (table.CanRead(this) && (let Some(info) <- table.GetCallInfo(this))) { return info.resolvedFunction }
+                return storedResolvedFunction
+            }
+            return bodyResolvedFunction.Read(this, storedResolvedFunction)
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) {
+                table.CheckWrite(this)
+                table.SetCallInfo(this, CallResolution(value, callKind))
+            } else if (!bodyResolvedFunction.Write(this, storedResolvedFunction, value)) { storedResolvedFunction = value }
+        }
     }
     private static let bodyCallKind = BodyTypedField<CallKind>(bodyCallKindBit,
         { edits => edits.callKind }, same: { left, right => left == right })
     private var storedCallKind: CallKind = CallKind.CALL_INVALID
     public mut prop callKind: CallKind {
-        get() { return bodyCallKind.Read(this, storedCallKind) }
-        set(value) { if (!bodyCallKind.Write(this, storedCallKind, value)) { storedCallKind = value } }
+        get() {
+            if (let Some(table) <- semaStorage) {
+                if (table.CanRead(this) && (let Some(info) <- table.GetCallInfo(this))) { return info.callKind }
+                return storedCallKind
+            }
+            return bodyCallKind.Read(this, storedCallKind)
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) {
+                table.CheckWrite(this)
+                table.SetCallInfo(this, CallResolution(resolvedFunction, value))
+            } else if (!bodyCallKind.Write(this, storedCallKind, value)) { storedCallKind = value }
+        }
     }
     func ApplyCallBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
         if (row.Has(bodyResolvedFunctionBit)) { storedResolvedFunction = edits.resolvedFunction[row.offset] }
@@ -1508,9 +1555,31 @@ public open class NameReferenceExpr <: Expr {
     public var rightAnglePos: Position = INVALID_POSITION
     private static let bodyInstantiationTypes = BodyTypedField<Option<ArrayList<Ty>>>(bodyInstantiationTypesBit, { edits => edits.instantiationTypes })
     private var storedInstantiationTypes: Option<ArrayList<Ty>> = None
+    private func EditNameRef(table: PackageSemaTable): NameRefResolution {
+        table.CheckWrite(this)
+        if (let Some(info) <- table.GetNameRefInfo(this)) { return info }
+        let types = SemaLazyValue(storedInstantiationTypes, LazyFieldLock())
+        return NameRefResolution(types, (storedCallOrPattern, storedMatchedParentTy, storedAliasTarget))
+    }
+
     public prop instantiationTypes: ArrayList<Ty> {
         get() {
-            if (let Some(results) <- CurrentBodyResults()) {
+            if (let Some(table) <- semaStorage) {
+                if (!(table.IsBodyPhaseActive() || IsBodySemaWorker())) {
+                    if (let Some(info) <- table.GetNameRefInfo(this)) { return info.EnsureInstantiationTypes() }
+                } else {
+                    let info = EditNameRef(table)
+                    let types = if (let Some(existing) <- info.GetStoredInstantiationTypes(table)) {
+                        if (info.typesEdited) { return existing }
+                        table.RememberTypeList(this, existing)
+                        ArrayList<Ty>(existing.toArray())
+                    } else {
+                        ArrayList<Ty>(0)
+                    }
+                    table.SetNameRefInfo(this, info.WithTypes(Some(types)))
+                    return types
+                }
+            } else if (let Some(results) <- CurrentBodyResults()) {
                 let offset = results.WriteOffset(this)
                 if (offset >= 0) {
                     let edited = results.typed.instantiationTypes.get(Int32(offset))
@@ -1546,12 +1615,28 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
+        if (let Some(table) <- semaStorage) {
+            if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) {
+                return info.GetStoredInstantiationTypes(table)
+            }
+            return synchronized(LazyFieldLock()) { storedInstantiationTypes }
+        }
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyInstantiationTypes.Find(results, this))) { return value }
         return synchronized(LazyFieldLock()) { storedInstantiationTypes }
     }
 
     public func ClearInstantiationTypes(): Unit {
+        if (let Some(table) <- semaStorage) {
+            let info = EditNameRef(table)
+            if (info.typesEdited || !table.IsBodyPhaseActive()) {
+                ClearBodyList(info.GetStoredInstantiationTypes(table))
+            } else if (let Some(original) <- info.GetStoredInstantiationTypes(table)) {
+                table.RememberTypeList(this, original)
+            }
+            table.SetNameRefInfo(this, info.WithTypes(None, cleared: true))
+            return
+        }
         if (let Some(results) <- CurrentBodyResults()) {
             let offset = results.WriteOffset(this)
             if (offset >= 0) {
@@ -1583,32 +1668,65 @@ public open class NameReferenceExpr <: Expr {
         { node, value => node.storedCallOrPattern = value }, index: 34)
     private var storedCallOrPattern: Option<Node> = None
     public mut prop callOrPattern: Option<Node> {
-        get() { return bodyCallOrPattern.Read(this, storedCallOrPattern) }
-        set(value) { if (!bodyCallOrPattern.Write(this, this, value)) { storedCallOrPattern = value } }
+        get() {
+            if (let Some(table) <- semaStorage) {
+                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.callOrPattern }
+                return storedCallOrPattern
+            }
+            return bodyCallOrPattern.Read(this, storedCallOrPattern)
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) {
+                let info = EditNameRef(table)
+                table.SetNameRefInfo(this, info.WithFacts((value, info.matchedParentTy, info.aliasTarget)))
+            } else if (!bodyCallOrPattern.Write(this, this, value)) { storedCallOrPattern = value }
+        }
     }
     private static let bodyMatchedParentTy = BodyField<NameReferenceExpr, Option<Ty>>(
         { node, value => node.storedMatchedParentTy = value }, index: 35)
     private var storedMatchedParentTy: Option<Ty> = None
     public mut prop matchedParentTy: Option<Ty> {
-        get() { return bodyMatchedParentTy.Read(this, storedMatchedParentTy) }
-        set(value) { if (!bodyMatchedParentTy.Write(this, this, value)) { storedMatchedParentTy = value } }
+        get() {
+            if (let Some(table) <- semaStorage) {
+                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.matchedParentTy }
+                return storedMatchedParentTy
+            }
+            return bodyMatchedParentTy.Read(this, storedMatchedParentTy)
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) {
+                let info = EditNameRef(table)
+                table.SetNameRefInfo(this, info.WithFacts((info.callOrPattern, value, info.aliasTarget)))
+            } else if (!bodyMatchedParentTy.Write(this, this, value)) { storedMatchedParentTy = value }
+        }
     }
     private static let bodyAliasTarget = BodyField<NameReferenceExpr, Option<TypeAliasDecl>>(
         { node, value => node.storedAliasTarget = value }, index: 36)
     private var storedAliasTarget: Option<TypeAliasDecl> = None
     public mut prop aliasTarget: Option<TypeAliasDecl> {
-        get() { return bodyAliasTarget.Read(this, storedAliasTarget) }
-        set(value) { if (!bodyAliasTarget.Write(this, this, value)) { storedAliasTarget = value } }
+        get() {
+            if (let Some(table) <- semaStorage) {
+                if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) { return info.aliasTarget }
+                return storedAliasTarget
+            }
+            return bodyAliasTarget.Read(this, storedAliasTarget)
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) {
+                let info = EditNameRef(table)
+                table.SetNameRefInfo(this, info.WithFacts((info.callOrPattern, info.matchedParentTy, value)))
+            } else if (!bodyAliasTarget.Write(this, this, value)) { storedAliasTarget = value }
+        }
     }
     private static let bodyIsAlone = BodyField<NameReferenceExpr, Bool>(
-        { node, value => node.storedIsAlone = value }, index: 37)
+        { node, value => node.storedIsAlone = value }, index: 37, sema: SemaFlagAccess(SemaFlag.isAlone))
     private var storedIsAlone: Bool = true
     public mut prop isAlone: Bool {
         get() { return bodyIsAlone.Read(this, storedIsAlone) }
         set(value) { if (!bodyIsAlone.Write(this, this, value)) { storedIsAlone = value } }
     }
     private static let bodyCompilerAddedTyArgs = BodyField<NameReferenceExpr, Bool>(
-        { node, value => node.storedCompilerAddedTyArgs = value })
+        { node, value => node.storedCompilerAddedTyArgs = value }, sema: SemaFlagAccess(SemaFlag.compilerAddedTyArgs))
     private var storedCompilerAddedTyArgs: Bool = false
     public mut prop compilerAddedTyArgs: Bool {
         get() { return bodyCompilerAddedTyArgs.Read(this, storedCompilerAddedTyArgs) }
@@ -1764,14 +1882,14 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     private static let bodyIsExposedAccess = BodyField<MemberAccess, Bool>(
-        { node, value => node.storedIsExposedAccess = value }, index: 61)
+        { node, value => node.storedIsExposedAccess = value }, index: 61, sema: SemaFlagAccess(SemaFlag.isExposedAccess))
     private var storedIsExposedAccess: Bool = false
     public mut prop isExposedAccess: Bool {
         get() { return bodyIsExposedAccess.Read(this, storedIsExposedAccess) }
         set(value) { if (!bodyIsExposedAccess.Write(this, this, value)) { storedIsExposedAccess = value } }
     }
     private static let bodyIsPattern = BodyField<MemberAccess, Bool>(
-        { node, value => node.storedIsPattern = value })
+        { node, value => node.storedIsPattern = value }, sema: SemaFlagAccess(SemaFlag.isPattern))
     private var storedIsPattern: Bool = false
     public mut prop isPattern: Bool {
         get() { return bodyIsPattern.Read(this, storedIsPattern) }
@@ -2034,19 +2152,19 @@ public class RefExpr <: NameReferenceExpr {
         get() { return storedRef }
         set(value) {
             RequirePrivateBodySyntax(this)
-            value.SetOwner(this)
+            value.SetOwner(this, replacing: storedRef)
             storedRef = value
         }
     }
     private static let bodyIsThis = BodyField<RefExpr, Bool>(
-        { node, value => node.storedIsThis = value })
+        { node, value => node.storedIsThis = value }, sema: SemaFlagAccess(SemaFlag.isThis))
     private var storedIsThis: Bool = false
     public mut prop isThis: Bool {
         get() { return bodyIsThis.Read(this, storedIsThis) }
         set(value) { if (!bodyIsThis.Write(this, this, value)) { storedIsThis = value } }
     }
     private static let bodyIsSuper = BodyField<RefExpr, Bool>(
-        { node, value => node.storedIsSuper = value })
+        { node, value => node.storedIsSuper = value }, sema: SemaFlagAccess(SemaFlag.isSuper))
     private var storedIsSuper: Bool = false
     public mut prop isSuper: Bool {
         get() { return bodyIsSuper.Read(this, storedIsSuper) }

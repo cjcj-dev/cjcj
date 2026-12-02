@@ -103,6 +103,337 @@ private func semaWriteRejected(action: () -> Unit): Bool {
 @Test
 class PackageSemaTableTest {
     @TestCase
+    func referenceTargetsPublishToConcurrentOptionalReaders(): Unit {
+        let refs = Array<Reference>(128, { _ => Reference() })
+        let start = Barrier(2)
+        let writer = spawn {
+            Array<ArrayList<Option<Decl>>>(refs.size, { i =>
+                start.wait()
+                refs[i].targets
+            })
+        }
+        let reader = spawn {
+            Array<Option<ArrayList<Option<Decl>>>>(refs.size, { i =>
+                start.wait()
+                refs[i].GetTargetsOrNone()
+            })
+        }
+        let published = writer.get()
+        let observed = reader.get()
+        for (i in 0..refs.size) {
+            if (let Some(list) <- observed[i]) { @Expect(refEq(list, published[i])) }
+            @Expect(refEq(refs[i].GetTargetsOrNone().getOrThrow(), published[i]))
+        }
+    }
+
+    @TestCase
+    func joinedPackageLazyReadsIgnoreAnotherPackagesBodyPhase(): Unit {
+        let active = SemaFixture(1, 1)
+        let pkg = Package("joined")
+        let file = File()
+        let decl = VarDecl()
+        let ref = RefExpr()
+        decl.initializer = Some(ref)
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, { i => if (i < Int64(decl.nodeId.raw)) { -1 } else { 0 } })
+        let joined = ctx.AttachPackageSemaTable(nodes, slots, 1)
+        joined.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = joined.BeginSlotWrite(0)) {
+                    joined.SetConstNumValue(ref, None)
+                    joined.SetNameRefInfo(ref, NameRefResolution())
+                }
+            }
+            worker.get()
+        })
+        let source = RefExpr()
+        source.constNumValue.asBoolean = false
+        let bodyRoot = active.nodes[2]
+        let results = BodyTypeckResults(bodyRoot, Int64(bodyRoot.nodeId.raw), 1, 0, [-1i32, -1i32, 0i32])
+        active.table.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = active.table.BeginSlotWrite(0)) {
+                    results.Run<Unit>({ =>
+                        @Assert(IsBodySemaWorker())
+                        var copyRejected = false
+                        var typesRejected = false
+                        try { ref.CopyConstNumValueFrom(source) } catch (_: ForeignBodyWriteException) {
+                            copyRejected = true
+                        }
+                        try { let _ = ref.instantiationTypes } catch (_: ForeignBodyWriteException) {
+                            typesRejected = true
+                        }
+                        @Expect(copyRejected)
+                        @Expect(typesRejected)
+                    })
+                }
+            }
+            worker.get()
+            @Expect(ref.GetConstNumValue().isNone())
+            @Expect(ref.GetInstantiationTypesOrNone().isNone())
+            let first = spawn { (ref.constNumValue, ref.instantiationTypes) }
+            let second = spawn { (ref.constNumValue, ref.instantiationTypes) }
+            let (number, types) = first.get()
+            let (otherNumber, otherTypes) = second.get()
+            @Expect(refEq(number, otherNumber) && refEq(types, otherTypes))
+            @Expect(refEq(ref.GetConstNumValue().getOrThrow(), number))
+            @Expect(refEq(ref.GetInstantiationTypesOrNone().getOrThrow(), types))
+        })
+    }
+
+    @TestCase
+    func replacingAttachedReferencesPreservesBothTargets(): Unit {
+        let pkg = Package("replacingRefs")
+        let file = File()
+        let decl = VarDecl()
+        let expr = RefExpr()
+        let ty = RefType()
+        decl.initializer = Some(expr)
+        decl.typeNode = Some(ty)
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+        let a = VarDecl()
+        let b = VarDecl()
+        let oldExprRef = expr.ref
+        let oldTypeRef = ty.ref
+        oldExprRef.target = Some(a)
+        oldTypeRef.target = Some(a)
+        @Assert(refEq(table.GetTarget(expr).getOrThrow(), a))
+        @Assert(refEq(table.GetTarget(ty).getOrThrow(), a))
+        let newExprRef = Reference()
+        let newTypeRef = Reference()
+        newExprRef.target = Some(b)
+        newTypeRef.target = Some(b)
+        expr.ref = newExprRef
+        ty.ref = newTypeRef
+        @Expect(refEq(expr.GetTarget().getOrThrow(), b))
+        @Expect(refEq(oldExprRef.target.getOrThrow(), a))
+        @Expect(refEq(ty.GetTarget().getOrThrow(), b))
+        @Expect(refEq(oldTypeRef.target.getOrThrow(), a))
+    }
+
+    @TestCase
+    func transferringAttachedReferencesPreservesBothTargets(): Unit {
+        let pkg = Package("transferringRefs")
+        let file = File()
+        let src = VarDecl()
+        let dst = VarDecl()
+        let srcExpr = RefExpr()
+        let dstExpr = RefExpr()
+        let srcType = RefType()
+        let dstType = RefType()
+        src.initializer = Some(srcExpr)
+        dst.initializer = Some(dstExpr)
+        src.typeNode = Some(srcType)
+        dst.typeNode = Some(dstType)
+        file.decls.add(src)
+        file.decls.add(dst)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+        table.SetTarget(srcExpr, Some(src))
+        table.SetTarget(srcType, Some(src))
+        table.SetTarget(dstExpr, Some(dst))
+        table.SetTarget(dstType, Some(dst))
+        let oldExprRef = dstExpr.ref
+        let oldTypeRef = dstType.ref
+        @Assert(refEq(srcExpr.GetTarget().getOrThrow(), src))
+        @Assert(refEq(srcType.GetTarget().getOrThrow(), src))
+
+        dstExpr.ref = srcExpr.ref
+        dstType.ref = srcType.ref
+
+        @Expect(refEq(dstExpr.ref, srcExpr.ref) && SameBodyReference(dstExpr.GetTarget(), Some<Decl>(src)))
+        @Expect(refEq(dstType.ref, srcType.ref) && SameBodyReference(dstType.GetTarget(), Some<Decl>(src)))
+        @Expect(refEq(oldExprRef.target.getOrThrow(), dst))
+        @Expect(refEq(oldTypeRef.target.getOrThrow(), dst))
+    }
+
+    @TestCase
+    func attachedGettersReadWorkerFactsWithoutAstWriteBack(): Unit {
+        let pkg = Package("attached")
+        let file = File()
+        let left = VarDecl()
+        let right = VarDecl()
+        let call = CallExpr()
+        let ref = RefExpr()
+        left.initializer = Some(call)
+        right.initializer = Some(ref)
+        ref.EnableAttr(Attribute.PUBLIC)
+        file.decls.add(left)
+        file.decls.add(right)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, { i =>
+            if (i < Int64(left.nodeId.raw)) { -1i32 }
+            else if (i < Int64(right.nodeId.raw)) { 0i32 }
+            else { 1i32 }
+        })
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 2)
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let callee = FuncDecl()
+        let rewrite = RefExpr()
+        let mapped = RefExpr()
+        let pattern = TypeAliasDecl()
+        let symbol = Symbol("ref", node: ref)
+        let staged = Barrier(2)
+        let inspected = Barrier(2)
+        table.RunBodyWorkers({ =>
+            let first = spawn {
+                try (guard = table.BeginSlotWrite(0)) {
+                    call.resolvedFunction = Some(callee)
+                    call.callKind = CallKind.CALL_DECLARED_FUNCTION
+                    staged.wait()
+                    try {
+                        @Expect(ref.TyKind(), TypeKind.TYPE_INITIAL)
+                        @Expect(ref.TestAttr(Attribute.PUBLIC))
+                        @Expect(ref.resolvedMode == ASTMode.NOT)
+                        @Expect(ref.mapExpr.isNone() && ref.ref.target.isNone() && ref.symbol.isNone())
+                    } finally { inspected.wait() }
+                }
+            }
+            let second = spawn {
+                try (guard = table.BeginSlotWrite(1)) {
+                    ref.SetTy(ty)
+                    ref.DisableAttr(Attribute.PUBLIC)
+                    ref.resolvedMode = ASTMode.FULL
+                    ref.isAlone = false
+                    ref.ref.target = Some(left)
+                    ref.symbol = Some(symbol)
+                    table.SetSymbolTarget(ref, Some(left))
+                    ref.desugarExpr = Some(rewrite)
+                    ref.mapExpr = Some(mapped)
+                    ref.aliasTarget = Some(pattern)
+                    ref.instantiationTypes.add(ty)
+                    ref.constNumValue.asInt = IntLiteral(42i64, TypeKind.TYPE_INT64, false)
+                    staged.wait()
+                    try {
+                        @Expect(call.resolvedFunction.isNone() && call.callKind == CallKind.CALL_INVALID)
+                        @Expect(refEq(ref.GetTy().getOrThrow(), ty))
+                        @Expect(!ref.TestAttr(Attribute.PUBLIC) && !ref.isAlone)
+                    } finally { inspected.wait() }
+                }
+            }
+            first.get()
+            second.get()
+        })
+        @Assert(refEq(pkg.semaTable.getOrThrow(), table))
+        @Expect(refEq(ref.GetTy().getOrThrow(), table.GetTy(ref).getOrThrow()))
+        @Expect(!ref.TestAttr(Attribute.PUBLIC) && ref.resolvedMode == ASTMode.FULL && !ref.isAlone)
+        @Assert(refEq(ref.mapExpr.getOrThrow(), mapped))
+        @Expect(refEq(ref.desugarExpr.getOrThrow(), rewrite))
+        @Expect(refEq(ref.ref.target.getOrThrow(), left))
+        @Expect(refEq(ref.symbol.getOrThrow(), symbol))
+        @Expect(refEq(symbol.target.getOrThrow(), left))
+        @Expect(refEq(table.GetSymbolTarget(ref).getOrThrow(), left))
+        @Expect(refEq(ref.aliasTarget.getOrThrow(), pattern))
+        let firstReader = spawn { (ref.constNumValue.asInt.`Int64`(), ref.instantiationTypes[0], call.constNumValue) }
+        let secondReader = spawn { call.constNumValue }
+        let (number, argument, lazyNumber) = firstReader.get()
+        @Expect(number, 42)
+        @Expect(refEq(argument, ty))
+        @Expect(refEq(lazyNumber, secondReader.get()))
+        @Expect(refEq(call.resolvedFunction.getOrThrow(), callee))
+        @Expect(call.callKind == CallKind.CALL_DECLARED_FUNCTION)
+        let synthetic = RefExpr()
+        synthetic.SetTy(ty)
+        ctx.AssignNodeId(synthetic)
+        @Expect(Int64(synthetic.nodeId.raw), table.nodeCount)
+        @Expect(refEq(table.GetTy(synthetic).getOrThrow(), ty))
+        synthetic.ref.target = Some(right)
+        @Expect(refEq(table.GetTarget(synthetic).getOrThrow(), right))
+        // Read the original fields after taking the table out of the accessor path.
+        ref.semaStorage = None
+        call.semaStorage = None
+        @Expect(ref.TyKind(), TypeKind.TYPE_INITIAL)
+        @Expect(ref.TestAttr(Attribute.PUBLIC) && ref.resolvedMode == ASTMode.NOT && ref.isAlone)
+        @Expect(ref.mapExpr.isNone() && ref.desugarExpr.isNone() && ref.ref.target.isNone() && ref.symbol.isNone())
+        @Expect(ref.aliasTarget.isNone() && !ref.HasInstantiationTypes())
+        @Expect(ref.GetConstNumValue().isNone() && symbol.target.isNone())
+        @Expect(call.resolvedFunction.isNone() && call.callKind == CallKind.CALL_INVALID)
+    }
+
+    @TestCase
+    func attachedRollbackRestoresBaselineAndAllowsIdenticalRecheck(): Unit {
+        let pkg = Package("rollback")
+        let file = File()
+        let decl = VarDecl()
+        let ref = RefExpr()
+        let baselineTy = PrimitiveTy(TypeKind.TYPE_INT32)
+        let workerTy = PrimitiveTy(TypeKind.TYPE_INT64)
+        decl.initializer = Some(ref)
+        ref.SetTy(baselineTy)
+        ref.EnableAttr(Attribute.PUBLIC)
+        ref.ref.target = Some(decl)
+        ref.instantiationTypes.add(baselineTy)
+        let savedTypes = ref.instantiationTypes
+        pkg.files.add(file)
+        file.decls.add(decl)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let start = Int64(decl.nodeId.raw)
+        let slots = Array<Int32>(nodes.size, { i => if (i < start) { -1 } else { 0 } })
+        let rewrite = RefExpr()
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 1)
+        let check = { discard: Bool =>
+            let worker = spawn {
+                try (guard = table.BeginSlotWrite(0)) {
+                    ref.SetTy(workerTy)
+                    ref.DisableAttr(Attribute.PUBLIC)
+                    ref.resolvedMode = ASTMode.HALF
+                    ref.isConst = true
+                    ref.ref.target = None
+                    ref.desugarExpr = Some(rewrite)
+                    ref.ClearInstantiationTypes()
+                    ref.instantiationTypes.add(workerTy)
+                    @Expect(refEq(ref.GetTy().getOrThrow(), workerTy))
+                    @Expect(!ref.TestAttr(Attribute.PUBLIC) && ref.resolvedMode == ASTMode.HALF && ref.isConst)
+                    @Expect(ref.ref.target.isNone() && refEq(ref.desugarExpr.getOrThrow(), rewrite))
+                    @Expect(refEq(ref.instantiationTypes[0], workerTy))
+                    if (discard) { table.ClearRange(0, start, nodes.size - start, nodes, nodeOffset: start) }
+                }
+            }
+            worker.get()
+        }
+        table.RunBodyWorkers({ => check(true) })
+        @Expect(table.GetDesugarExpr(ref).isNone() && table.GetNameRefInfo(ref).isNone())
+        @Expect(refEq(ref.GetTy().getOrThrow(), baselineTy))
+        @Expect(ref.TestAttr(Attribute.PUBLIC) && ref.resolvedMode == ASTMode.NOT && !ref.isConst)
+        @Expect(refEq(ref.ref.target.getOrThrow(), decl) && ref.desugarExpr.isNone())
+        @Expect(refEq(ref.GetInstantiationTypesOrNone().getOrThrow()[0], baselineTy))
+        @Expect(refEq(savedTypes[0], baselineTy))
+        table.RunBodyWorkers({ => check(false) })
+        @Expect(refEq(ref.GetTy().getOrThrow(), workerTy))
+        @Expect(!ref.TestAttr(Attribute.PUBLIC) && ref.resolvedMode == ASTMode.HALF && ref.isConst)
+        @Expect(ref.ref.target.isNone() && refEq(ref.desugarExpr.getOrThrow(), rewrite))
+        @Expect(refEq(ref.instantiationTypes[0], workerTy))
+        @Expect(savedTypes.isEmpty())
+        ref.ClearInstantiationTypes()
+        ref.CopyConstNumValueFrom(RefExpr())
+        let firstReader = spawn { (ref.instantiationTypes, ref.constNumValue) }
+        let secondReader = spawn { (ref.instantiationTypes, ref.constNumValue) }
+        let (firstList, firstNumber) = firstReader.get()
+        let (secondList, secondNumber) = secondReader.get()
+        @Expect(firstList.isEmpty() && refEq(firstList, secondList))
+        @Expect(refEq(firstNumber, secondNumber) && refEq(table.GetConstNumValue(ref).getOrThrow(), firstNumber))
+    }
+
+    @TestCase
     func concurrentBodiesPublishDirectlyIntoPackage(): Unit {
         let width: Int64 = 32
         let f = SemaFixture(4, width)

@@ -609,7 +609,7 @@ public class ASTContext {
     public var currentMaxDepth: UInt32 = 0u32
     public var currentScopeName: String = TOPLEVEL_SCOPE_NAME
     public let currentCheckingNodes: ArrayList<Node> = ArrayList<Node>()
-    private let nodeIds: ASTNodeIdOwner
+    let nodeIds: ASTNodeIdOwner
     private let factOwner: UInt32
     // Only the root context can extend this package's shared NodeId space.
     let nodeIdPackage: Option<Package>
@@ -966,15 +966,37 @@ public class ASTContext {
         bodyFuncArgReachable.PromoteLocalFacts()
     }
 
-    func IsForeignSyntax(pkg: Package, node: Node): Bool {
+    static func IsForeignSyntax(pkg: Package, node: Node): Bool {
         if ((let Some(file) <- node.curFile) && (let Some(filePackage) <- file.curPackage)) {
             return filePackage.objectId != pkg.objectId
         }
         return false
     }
 
+    public func GetPackageSemaNodes(pkg: Package): Array<Node> {
+        let nodes = Array<Node>(GetAssignedNodeCount(), repeat: pkg)
+        WalkBodySyntax(pkg, { node: Node =>
+            let id = GetNodeId(node)
+            if (id.raw == NodeId.INVALID.raw) { return VisitAction.SKIP_CHILDREN }
+            nodes[Int64(id.raw)] = node
+            VisitAction.WALK_CHILDREN
+        }, localVisits: false)
+        return nodes
+    }
+
+    public func AttachPackageSemaTable(nodes: Array<Node>, owners: Array<Int32>, slots: Int32): PackageSemaTable {
+        if (semaTable.isSome()) { throw IllegalStateException("Package Sema table already attached") }
+        let table = PackageSemaTable(this, nodes, owners, slots)
+        table.Attach(nodes)
+        semaTable = Some(table)
+        return table
+    }
+
     func AssignNodeId(node: Node): Unit {
-        if (node.astIdentity == 0) {
+        if (node.astIdentity != 0) { return }
+        if ((let Some(pkg) <- nodeIdPackage) && (let Some(table) <- pkg.semaTable)) {
+            let _ = table.AllocSyntheticId(node)
+        } else {
             if (nodeIdPackage.isNone()) { throw IllegalStateException("Only the package coordinator can assign node IDs") }
             node.astIdentity = nodeIds.Allocate()
         }
