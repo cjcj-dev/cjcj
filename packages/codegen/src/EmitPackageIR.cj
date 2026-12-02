@@ -297,6 +297,28 @@ private func ConsumeModuleGenerationResults(results: ArrayList<TaskResult<Unit>>
     if (let Some(e) <- firstFailure) { throw e }
 }
 
+internal func WithDeferredConstraintReports(checkers: ArrayList<(() -> Unit, () -> Unit)>, emit: () -> Unit): Unit {
+    var started = 0
+    var failure: Option<Exception> = None
+    try {
+        for ((begin, _) in checkers) {
+            begin()
+            started++
+        }
+        emit()
+    } catch (e: Exception) {
+        failure = Some(e)
+    } finally {
+        for (i in 0..started) {
+            let (_, flush) = checkers[i]
+            try { flush() } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        }
+    }
+    if (let Some(e) <- failure) { throw e }
+}
+
 public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
     noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
@@ -329,19 +351,18 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
             }
         }
     }
-    noHeapAllocChecker.BeginDeferredReports()
-    noWriteBarrierRecChecker.BeginDeferredReports()
-    arenaNoHeapAllocChecker?.BeginDeferredReports()
-    arenaNoWriteBarrierRecChecker?.BeginDeferredReports()
-    try {
-        GenSubCHIRPackages(cgPkgContext)
-    } finally {
-        // GenSubCHIRPackages drains each phase before returning or throwing.
-        noHeapAllocChecker.FlushDeferredReports()
-        noWriteBarrierRecChecker.FlushDeferredReports()
-        arenaNoHeapAllocChecker?.FlushDeferredReports()
-        arenaNoWriteBarrierRecChecker?.FlushDeferredReports()
+    let checkers = ArrayList<(() -> Unit, () -> Unit)>([
+        (noHeapAllocChecker.BeginDeferredReports, noHeapAllocChecker.FlushDeferredReports),
+        (noWriteBarrierRecChecker.BeginDeferredReports, noWriteBarrierRecChecker.FlushDeferredReports)
+    ])
+    if (let Some(checker) <- arenaNoHeapAllocChecker) {
+        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
     }
+    if (let Some(checker) <- arenaNoWriteBarrierRecChecker) {
+        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
+    }
+    // GenSubCHIRPackages drains each phase before returning or throwing.
+    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext) })
     let localizedSymbols = cgPkgContext.GetLocalizedSymbols()
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {

@@ -3,6 +3,7 @@ package cjcj::chir
 import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
+import cjcj::basic.{Diagnostic, Range as BasicRange}
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 
@@ -146,31 +147,34 @@ private class ArenaStaticCallConstraints {
         synchronized(reportMutex) {
             deferred = false
             if (pending.isEmpty()) { return }
-            let current = pkg.getOrThrow()
-            let types = current.typeArena
-            sort(pending, by: { a: ArenaConstraintReport, b: ArenaConstraintReport =>
-                let left = types.ReadString(types.ReadFunction(a.fn).name)
-                let right = types.ReadString(types.ReadFunction(b.fn).name)
-                if (left < right) { return Ordering.LT }
-                if (left > right) { return Ordering.GT }
-                let apos = ToRangeIfNotZero(a.location)[1].begin
-                let bpos = ToRangeIfNotZero(b.location)[1].begin
-                if (apos.fileID < bpos.fileID) { return Ordering.LT }
-                if (apos.fileID > bpos.fileID) { return Ordering.GT }
-                if (apos.line < bpos.line) { return Ordering.LT }
-                if (apos.line > bpos.line) { return Ordering.GT }
-                if (apos.column < bpos.column) { return Ordering.LT }
-                if (apos.column > bpos.column) { return Ordering.GT }
-                if (a.operation < b.operation) { return Ordering.LT }
-                if (a.operation > b.operation) { return Ordering.GT }
-                if (a.fn < b.fn) { return Ordering.LT }
-                if (a.fn > b.fn) { return Ordering.GT }
-                if ((a.expr ?? ARENA_INVALID_ID) < (b.expr ?? ARENA_INVALID_ID)) { return Ordering.LT }
-                if ((a.expr ?? ARENA_INVALID_ID) > (b.expr ?? ARENA_INVALID_ID)) { return Ordering.GT }
-                return Ordering.EQ
-            }, stable: true)
-            for (report in pending) { Report(report) }
-            pending.clear()
+            try {
+                let current = pkg.getOrThrow()
+                let types = current.typeArena
+                sort(pending, by: { a: ArenaConstraintReport, b: ArenaConstraintReport =>
+                    let left = types.ReadString(types.ReadFunction(a.fn).name)
+                    let right = types.ReadString(types.ReadFunction(b.fn).name)
+                    if (left < right) { return Ordering.LT }
+                    if (left > right) { return Ordering.GT }
+                    let apos = ToRangeIfNotZero(a.location)[1].begin
+                    let bpos = ToRangeIfNotZero(b.location)[1].begin
+                    if (apos.fileID < bpos.fileID) { return Ordering.LT }
+                    if (apos.fileID > bpos.fileID) { return Ordering.GT }
+                    if (apos.line < bpos.line) { return Ordering.LT }
+                    if (apos.line > bpos.line) { return Ordering.GT }
+                    if (apos.column < bpos.column) { return Ordering.LT }
+                    if (apos.column > bpos.column) { return Ordering.GT }
+                    if (a.operation < b.operation) { return Ordering.LT }
+                    if (a.operation > b.operation) { return Ordering.GT }
+                    if (a.fn < b.fn) { return Ordering.LT }
+                    if (a.fn > b.fn) { return Ordering.GT }
+                    if ((a.expr ?? ARENA_INVALID_ID) < (b.expr ?? ARENA_INVALID_ID)) { return Ordering.LT }
+                    if ((a.expr ?? ARENA_INVALID_ID) > (b.expr ?? ARENA_INVALID_ID)) { return Ordering.GT }
+                    return Ordering.EQ
+                }, stable: true)
+                for (report in pending) { Report(report) }
+            } finally {
+                pending.clear()
+            }
         }
     }
 
@@ -180,7 +184,7 @@ private class ArenaStaticCallConstraints {
             let row = body.ReadAnnotation(annotations, i)
             if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
                 let warning = body.DecodeLocation(row.bits)
-                if (ToRangeIfNotZero(warning)[0]) { return warning }
+                if (ConstraintRange(warning).isSome()) { return warning }
             }
         }
         return body.DecodeLocation(packedLoc)
@@ -192,7 +196,7 @@ private class ArenaStaticCallConstraints {
                 let row = current.wireMetadata.annotations[extra.annotations.start + i]
                 if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
                     let warning = current.typeArena.DecodeFunctionLocation(row.bits)
-                    if (ToRangeIfNotZero(warning)[0]) { return warning }
+                    if (ConstraintRange(warning).isSome()) { return warning }
                 }
             }
         }
@@ -207,21 +211,33 @@ private class ArenaStaticCallConstraints {
         if (seen.isEmpty()) { reported[fn] = seen }
         if (!seen.add(site.expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = ToRangeIfNotZero(FunctionLocation(current, fn))
-        let rootPos = ToRangeIfNotZero(FunctionLocation(current, root))
-        let exprPos = ToRangeIfNotZero(site.location)
-        let reportRange = if (exprPos[0]) { exprPos[1] } else { fnPos[1] }
+        let fnPos = ConstraintRange(FunctionLocation(current, fn))
+        let rootPos = ConstraintRange(FunctionLocation(current, root))
+        let exprPos = ConstraintRange(site.location)
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }
             else { "NoWriteBarrier" }
         let action = if (writeBarrier) { "write barrier while lowering " } else { "heap allocation " }
-        let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_annotation_not_applicable, reportRange,
-            arguments: [annotation, "static call closure emitted " + action + "'" + site.operation + "'"])
-        report.AddNote(if (rootPos[0]) { rootPos[1] } else { reportRange },
-            "@" + annotation + " root is '" + ArenaConstraintName(types, root) + "'")
-        report.AddNote(if (fnPos[0]) { fnPos[1] } else { reportRange }, "static call path: " + path)
-        for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
+        let message = "static call closure emitted " + action + "'" + site.operation + "'"
+        let kind = DiagKindRefactor.chir_annotation_not_applicable
+        let reportRange = if (exprPos.isSome()) { exprPos } else if (fnPos.isSome()) { fnPos } else { rootPos }
+        if (let Some(range) <- reportRange) {
+            let report = diag.DiagnoseRefactor(kind, range, arguments: [annotation, message])
+            report.AddNote(rootPos ?? range, "@" + annotation + " root is '" + ArenaConstraintName(types, root) + "'")
+            report.AddNote(fnPos ?? range, "static call path: " + path)
+            for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
+            report.Emit()
+            return
+        }
+        let report = diag.Diagnose(Diagnostic(true, BasicRange(), kind,
+            arguments: [annotation, message + " (static call path: " + path + ")"]))
         report.Emit()
+    }
+
+    private func ConstraintRange(loc: DebugLocation): Option<BasicRange> {
+        let (valid, range) = ToRangeIfNotZero(loc)
+        if (valid && range.begin.line > 0 && range.end >= range.begin) { return Some(range) }
+        return None
     }
 }
 

@@ -67,6 +67,7 @@ public class CGPkgContext {
     let arenaNoHeapAllocChecker: Option<ArenaNoHeapAllocChecker>
     let arenaNoWriteBarrierRecChecker: Option<ArenaNoWriteBarrierRecChecker>
     private let arenaEmissions = AtomicInt64(0)
+    private let arenaDefinitions = HashSet<FuncId>()
     private var arenaExpected: Int64 = 0
     private let chirBuilder: CHIRBuilder
     private let noHeapAllocChecker: NoHeapAllocChecker
@@ -120,16 +121,19 @@ public class CGPkgContext {
         let names = HashSet<String>()
         for (part in parts) {
             for (fn in part.chirFuncs) {
-                if (let Some(id) <- symbols.pkg.FindFunctionId(fn)) {
+                if (let Some(body) <- GetExecutableArenaBody(symbols.pkg, fn)) {
+                    let id = body.FunctionId()
                     if (!owners.add(id)) {
                         throw IllegalStateException("multiple CodeGen owners for " + fn.GetIdentifier())
                     }
                     names.add(fn.GetIdentifier())
+                    arenaDefinitions.add(id)
                 }
             }
         }
         for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), Some(symbols.pkg))) {
             let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
+            arenaDefinitions.add(id)
             if (owners.contains(id)) { continue }
             // The legacy splitter emits one definition per linker name.
             if (!names.contains(fn.GetIdentifier())) {
@@ -139,6 +143,8 @@ public class CGPkgContext {
         }
         arenaExpected = owners.size
     }
+
+    func IsArenaDefinition(id: FuncId): Bool { return arenaDefinitions.contains(id) }
 
     func RecordArenaEmission(): Unit { arenaEmissions.fetchAdd(1) }
 

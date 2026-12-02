@@ -76,9 +76,10 @@ public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool 
     arenaOwner!: Bool = true): Option<CGFunction> {
     let generator = FunctionGeneratorImpl(cgMod, chirFunc)
     let context = cgMod.GetCGContext().GetCGPkgContext()
-    if (let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunc)) {
+    if (let Some(reader) <- cgMod.GetFrozenBody(chirFunc)) {
+        let symbols = context.arenaSymbols.getOrThrow()
+        let id = reader.FunctionId()
         try {
-            let reader = cgMod.GetFrozenBody(chirFunc).getOrThrow()
             cgMod.WithArenaBody(chirFunc, reader, { body => generator.EmitIR(Some(body)) })
             if (arenaOwner) { context.RecordArenaEmission() }
         } finally {
@@ -87,7 +88,7 @@ public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool 
         }
     } else {
         IRGenerator(generator).EmitIR()
-        if (freeBody && let Some(body) <- chirFunc.GetBody()) {
+        if (freeBody && context.arenaSymbols.isNone() && let Some(body) <- chirFunc.GetBody()) {
             cgMod.GetCGContext().GetCHIRBuilder().context.FreeMemoryInFunc(body)
         }
     }

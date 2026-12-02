@@ -44,6 +44,27 @@ public class ArenaRuleHeaders {
         for ((id, extra) in pkg.wireMetadata.members) {
             memberLines[id] = pkg.typeArena.DecodeFunctionLocation(extra.loc).GetBeginPos().line
         }
+        for ((id, extra) in pkg.wireMetadata.globals) {
+            let index = Int64(id)
+            let row = pkg.typeArena.ReadGlobal(id)
+            let attrs = (row.attrBits, row.attrHigh)
+            globalLocations[index] = extra.loc
+            suppressGlobal[index] = !ArenaHasAttr(attrs, Attribute.PRIVATE) && ArenaHasAttr(attrs, Attribute.CONST) &&
+                !ArenaHasAttr(attrs, Attribute.COMPILER_ADD)
+            for (j in 0..extra.annotations.len) {
+                let annotation = pkg.wireMetadata.annotations[extra.annotations.start + j]
+                if (!annotation.present) { continue }
+                if (annotation.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && annotation.bits != 0) {
+                    globalLocations[index] = annotation.bits
+                }
+                if ((annotation.kind == CHIRFB_ANNOTATION_SKIP_CHECK &&
+                    annotation.bits == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) ||
+                    (annotation.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO &&
+                    annotation.bits == UInt64(BasicLinkageToInt(BasicLinkage.EXTERNAL)))) {
+                    suppressGlobal[index] = true
+                }
+            }
+        }
     }
     public func SetSkip(id: FuncId, kind: SkipKind): Unit { skips[Int64(id)] = UInt8(SkipKindIndex(kind)) }
     public static func FromDeclarations(pkg: ChirArenaPackage, declarations: Package): ArenaRuleHeaders {

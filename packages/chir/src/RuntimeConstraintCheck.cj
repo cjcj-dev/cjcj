@@ -150,11 +150,14 @@ public class NoHeapAllocChecker {
 
     public func FlushDeferredReports(): Unit {
         deferReports = false
-        sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) {
-            ReportFunction(report.fn, report.root, report.expr, report.operation, report.arenaExpr)
+        try {
+            sort(pendingReports, by: CompareConstraintReport, stable: true)
+            for (report in pendingReports) {
+                ReportFunction(report.fn, report.root, report.expr, report.operation, report.arenaExpr)
+            }
+        } finally {
+            pendingReports.clear()
         }
-        pendingReports.clear()
     }
 
     private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>, operation: String,
@@ -291,9 +294,12 @@ public class NoWriteBarrierRecChecker {
 
     public func FlushDeferredReports(): Unit {
         deferReports = false
-        sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.arenaExpr) }
-        pendingReports.clear()
+        try {
+            sort(pendingReports, by: CompareConstraintReport, stable: true)
+            for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.arenaExpr) }
+        } finally {
+            pendingReports.clear()
+        }
     }
 
     private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>,

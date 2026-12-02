@@ -118,10 +118,9 @@ class ArenaCodeGenSymbols {
     }
 
     private func BindFunction(fn: Function): Unit {
-        let id = pkg.typeArena.ImportFunctionDecl(fn)
-        let key = ReferenceKey(id, ReferenceName(fn))
         let owner = pkg.FindFunctionId(fn)
-        if (let Some(bodyId) <- owner && bodyId != id) { functionReferences[ReferenceKey(bodyId, ReferenceName(fn))] = fn }
+        let id = owner ?? pkg.typeArena.ImportFunctionDecl(fn)
+        let key = ReferenceKey(id, ReferenceName(fn))
         if (let Some(existing) <- functionReferences.get(key) &&
             (pkg.FindFunctionId(existing).isSome() || owner.isNone())) {
             return
