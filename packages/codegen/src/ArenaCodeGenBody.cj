@@ -87,15 +87,6 @@ class ArenaCodeGenBody {
                 exprId = reader.ReadLink(exprId).next
             }
         }
-        for (i in 0..values.size) {
-            let id = reader.ValueIdAt(UInt32(i))
-            let value = ValueAt(id)
-            if (value.IsGlobal()) { continue }
-            value.ClearUsersOnly()
-            for (j in 0..Int64(reader.ReadValue(id).userLen)) {
-                value.AddUserOnly(ExpressionAt(reader.User(id, UInt32(j))))
-            }
-        }
     }
 
     func BlockAt(id: BlockId): Block { blocks[Int64(id)] }

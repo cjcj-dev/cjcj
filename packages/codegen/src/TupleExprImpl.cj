@@ -6,6 +6,7 @@ import cjcj::chir.Constant
 import cjcj::chir.EnumType
 import cjcj::chir.ExprKind
 import cjcj::chir.Expression
+import cjcj::chir.Function
 import cjcj::chir.LocalVar
 import cjcj::chir.Tuple
 import cjcj::chir.Type
@@ -360,6 +361,20 @@ private func GenerateOptionLikeTEnum(irBuilder: IRBuilder2, chirExpr: Expression
     return enumValue
 }
 
+private func SoleTupleUser(cgMod: CGModule, fn: Function, result: LocalVar): Option<Expression> {
+    if (let Some(frozen) <- cgMod.GetFrozenBody(fn)) {
+        return cgMod.WithArenaBody(fn, frozen, { body =>
+            let id = body.reader.ValueIdAt(UInt32(body.ValueIndex(result).getOrThrow()))
+            if (body.reader.ReadValue(id).userLen == 1) {
+                return Some(body.ExpressionAt(body.reader.User(id, 0)))
+            }
+            return Option<Expression>.None
+        })
+    }
+    let users = result.GetUsersRef()
+    return if (users.size == 1) { Some(users[0]) } else { None }
+}
+
 // Some-only sret destination forwarding for an option-like generic enum.
 //
 // The caller's sret slot is a headered AS1 object (possibly a stack-lowered alloca.generic)
@@ -384,11 +399,7 @@ private func FindForwardableSRetDestination(irBuilder: IRBuilder2, chirExpr: Exp
     if (!retSlotTy.StripAllRefs().IsEqual(enumTy)) {
         return None
     }
-    let users = result.GetUsers()
-    if (users.size != 1) {
-        return None
-    }
-    let retStore = users[0]
+    let retStore = SoleTupleUser(cgMod, parentFunc, result) ?? return None
     if (retStore.GetExprKind() != ExprKind.STORE || retStore.GetNumOfOperands() < 2 ||
         retStore.GetOperand(0) != result || retStore.GetOperand(1) != retValue) {
         return None

@@ -97,12 +97,14 @@ private func BuildArenaFixture(): (CHIRBuilder, Package, Function, Function) {
     let ty = c.GetTupleTy(ArrayList<Type>([i64, i64]))
     check.AppendNonTerminatorExpression(b.CreateTuple(ty, ArrayList<Value>([sum, rhs]), check))
     let record = b.CreateStructDef(fixtureName, "Record")
+    pkg.AddStruct(record)
     record.AddInstanceVar(MemberVarInfo("value", i64))
     let recordTy = c.GetStructTy(record, ArrayList<Type>())
     record.SetType(recordTy)
     check.AppendNonTerminatorExpression(b.CreateTuple(recordTy, ArrayList<Value>([sum]), check))
 
     let choice = b.CreateEnumDef(fixtureName, "Choice")
+    pkg.AddEnum(choice)
     let choiceTy = c.GetEnumTy(choice, ArrayList<Type>())
     choice.SetType(choiceTy)
     choice.AddCtor(EnumCtorInfo("Empty", ArrayList<Type>(), funcType: c.GetFuncTy(ArrayList<Type>(), choiceTy)))
@@ -132,27 +134,37 @@ private func BuildArenaFixture(): (CHIRBuilder, Package, Function, Function) {
 }
 
 private func FixtureModule(b: CHIRBuilder, pkg: Package, arena: Option<ChirArenaPackage>,
-    debug!: Bool = false): CGModule {
+    debug!: Bool = false, optimization!: OptimizationLevel = OptimizationLevel.O0): CGModule {
     let options = GlobalOptions()
     options.target = TripleInfo()
     options.target.arch = ArchType.X86_64
     options.enableCompileDebug = debug
-    options.optimizationLevel = OptimizationLevel.O0
+    options.optimizationLevel = optimization
     let diag = DiagnosticEngine()
     let context = CGPkgContext(CHIRData(b.context, pkg), options, false, NoHeapAllocChecker(diag),
         NoWriteBarrierRecChecker(diag), CachedMangleMap(), arenaPackage: arena)
     let part = SubCHIRPackage(1)
-    for (fn in pkg.GetGlobalFuncsWithBody()) { part.AddFunction(fn) }
+    for (fn in pkg.GetGlobalFunctionsRef()) {
+        if (let Some(frozen) <- arena) {
+            if (frozen.FindFunctionId(fn).isSome()) { part.AddFunction(fn) }
+        } else if (fn.IsFuncWithBody()) { part.AddFunction(fn) }
+    }
     return CGModule(part, context)
 }
 
 private func EmitFixture(b: CHIRBuilder, pkg: Package, functions: Array<Function>, useArena: Bool,
-    debug!: Bool = false): String {
+    debug!: Bool = false, detachFirst!: Bool = false): String {
     let arena: Option<ChirArenaPackage> = if (useArena) { Some(ChirArenaPackage.BuildFromLegacyPackage(pkg)) } else { None }
+    if (detachFirst) {
+        for (fn in pkg.GetGlobalFuncsWithBody()) {
+            b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
+            fn.DestroyFuncBody()
+        }
+    }
     let mod = FixtureModule(b, pkg, arena, debug: debug)
     try {
         for (fn in functions) {
-            if (useArena) { b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow()) }
+            if (useArena && !detachFirst) { b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow()) }
             EmitFunctionIR(mod, fn)
         }
         mod.FinalizeDebugInfo()
@@ -163,6 +175,53 @@ private func EmitFixture(b: CHIRBuilder, pkg: Package, functions: Array<Function
     } finally {
         mod.Clear()
     }
+}
+
+private func EmitSomeReturn(useArena: Bool): String {
+    let c = CHIRContext()
+    let b = CHIRBuilder(c)
+    let pkg = b.CreatePackage(fixtureName)
+    let t = c.GetGenericTy("T")
+    let args = ArrayList<Type>([t])
+    let choice = b.CreateEnumDef(fixtureName, "Choice")
+    pkg.AddEnum(choice)
+    choice.AddGenericTypeParam(t)
+    choice.EnableAttr(Attribute.GENERIC)
+    let ty = c.GetEnumTy(choice, args)
+    choice.SetType(ty)
+    choice.AddCtor(EnumCtorInfo("Some", args, funcType: c.GetFuncTy(args, ty)))
+    choice.AddCtor(EnumCtorInfo("None", ArrayList<Type>(), funcType: c.GetFuncTy(ArrayList<Type>(), ty)))
+    let fn = b.CreateFunction(c.GetFuncTy(args, ty), "makeSome", packageName: fixtureName)
+    fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+    fn.AddGenericTypeParam(t)
+    let value = b.CreateParameter(t, FixtureLocation(1), fn)
+    let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+    let slot = b.CreateAllocate(c.GetRefTy(ty), ty, entry)
+    let ret = slot.GetResult().getOrThrow()
+    fn.SetReturnValue(ret)
+    let tag = b.CreateConstant(c.GetBoolTy(), BoolLiteral(true), entry)
+    let tuple = b.CreateTuple(ty, ArrayList<Value>([tag.GetResult().getOrThrow(), value]), entry)
+    entry.AppendExpressions(ArrayList<Expression>([slot, tag, tuple, b.CreateStore(tuple.GetResult().getOrThrow(), ret, entry)]))
+    entry.AppendTerminator(b.CreateExit(None, entry))
+
+    let arena: Option<ChirArenaPackage> = if (useArena) { Some(ChirArenaPackage.BuildFromLegacyPackage(pkg)) } else { None }
+    let mod = FixtureModule(b, pkg, arena, optimization: OptimizationLevel.O2)
+    try {
+        if (let Some(reader) <- mod.GetFrozenBody(fn)) {
+            mod.WithArenaBody(fn, reader, { body =>
+                let projected = body.BlockAt(body.Root().entry).GetExpressionsRef()[2]
+                let result = projected.GetResult().getOrThrow()
+                @Assert(result.GetUsers().isEmpty())
+                EmitFunctionIR(mod, fn)
+            })
+        } else {
+            EmitFunctionIR(mod, fn)
+        }
+        let llvm = mod.GetLLVMModule().getOrThrow()
+        let verified = VerifyModule(llvm)
+        if (!verified.ok) { throw IllegalStateException(verified.message) }
+        return llvm.PrintToString()
+    } finally { mod.Clear() }
 }
 
 private func GenericReceiverStore(b: CHIRBuilder, objectTy: ClassType): Function {
@@ -368,6 +427,7 @@ private func EmitAliasedSpawn(useArena: Bool): String {
 private func SplitFixture(builder: CHIRBuilder): Function {
     let c = builder.context
     let object = builder.CreateClassDef(fixtureName, "ObjectWithRef")
+    c.GetCurPackage().getOrThrow().AddClass(object)
     let ty = c.GetClassTy(object, ArrayList<Type>())
     object.SetType(ty)
     let refTy = c.GetRefTy(ty)
@@ -466,6 +526,24 @@ public class ArenaCodeGenTest {
         @Expect(legacy.contains("@heap_method"), true)
         @Expect(legacy.contains("@local_method"), true)
         @Expect(EmitControlFlow(true), legacy)
+    }
+
+    @TestCase
+    public func arenaCodeGenSucceedsWithAllLegacyBodiesDetached(): Unit {
+        let (legacyBuilder, legacyPkg, legacyFn, legacyLifted) = BuildArenaFixture()
+        let legacy = EmitFixture(legacyBuilder, legacyPkg, [legacyLifted, legacyFn], false)
+        let (b, pkg, fn, lifted) = BuildArenaFixture()
+        let arena = EmitFixture(b, pkg, [lifted, fn], true, detachFirst: true)
+        @Expect(fn.GetBody().isNone() && lifted.GetBody().isNone(), true)
+        @Expect(arena, legacy)
+    }
+
+    @TestCase
+    public func arenaTupleEmissionReadsFlatUsersWithoutValueUsers(): Unit {
+        let legacy = EmitSomeReturn(false)
+        @Expect(legacy.contains("sret("), true)
+        @Expect(legacy.contains("call i8 addrspace(1)* @llvm.cj.alloca.generic"), false)
+        @Expect(EmitSomeReturn(true), legacy)
     }
 
     @TestCase
