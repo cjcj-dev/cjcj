@@ -48,6 +48,12 @@ public open class Identifier {
         endPos = IdentifierPosition(end)
     }
 
+    internal init(source: Identifier) {
+        strId = source.strId
+        beginPos = source.beginPos
+        endPos = source.endPos
+    }
+
     public func Val(): String {
         return StringInterner.Global().Materialize(strId)
     }
@@ -146,6 +152,11 @@ public class SrcIdentifier <: Identifier {
     public init(value: String, begin: Position, end: Position, isRaw: Bool) {
         super(value, begin, end)
         raw = isRaw
+    }
+
+    internal init(source: SrcIdentifier) {
+        super(source)
+        raw = source.raw
     }
 
     /*

@@ -203,7 +203,7 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func GetTy(): Option<Ty> {
-        if (let Some(results) <- CurrentBodyResults()) {
+        if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
             let offset = results.Offset(this)
             if (offset >= 0) {
                 let result = results.tys[offset]
@@ -241,7 +241,7 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     private func AttributeBits(): ASTAttributeBits {
-        if (let Some(results) <- CurrentBodyResults()) {
+        if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
             let offset = results.Offset(this)
             if (offset >= 0 && ((results.editedMask[offset] & bodyAttrsBit) != 0)) { return results.attrs[offset] }
         }

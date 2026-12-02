@@ -83,7 +83,9 @@ public func GetReceiverMode(fd: FuncDecl): ASTMode {
 }
 
 public func HasLocalModifier(decl: Decl, kind: TokenKind): Bool {
-    for (modifier in decl.modifiers) { if (modifier.modifier == kind) { return true } }
+    if (let Some(modifiers) <- decl.GetModifiersOrNone()) {
+        for (modifier in modifiers) { if (modifier.modifier == kind) { return true } }
+    }
     return false
 }
 

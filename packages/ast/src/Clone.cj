@@ -14,11 +14,11 @@ public func SetIsClonedSourceCode(source: Node, target: Node): Unit {
 }
 
 private func cloneIdentifier(source: Identifier): Identifier {
-    return Identifier(source.Val(), source.Begin(), source.End())
+    return Identifier(source)
 }
 
 private func cloneSrcIdentifier(source: SrcIdentifier): SrcIdentifier {
-    return SrcIdentifier(source.Val(), source.Begin(), source.End(), source.IsRaw())
+    return SrcIdentifier(source)
 }
 
 private func cloneComment(source: Comment): Comment {
@@ -130,10 +130,22 @@ public class ASTCloner {
         return Clone(node, DefaultVisitFunc)
     }
 
+    // A body worker reads source facts through its overlay. Its visitor may edit the clone.
     public static func Clone(node: Node, visitFunc: (Node, Node) -> Unit): Node {
-        if (CurrentBodyResults().isSome()) { throw BodySemaCloneException() }
+        if ((let Some(results) <- CurrentBodyResults()) && !results.IsFresh(node) && IsTopLevelBodyRoot(node)) {
+            throw BodySemaCloneException()
+        }
         cloneCount.fetchAdd(1)
         return ASTCloner().CloneWithRearrange(node, visitFunc)
+    }
+
+    private static func IsTopLevelBodyRoot(node: Node): Bool {
+        return match (node) {
+            case decl: FuncDecl => decl.ownerFunc.isNone() && decl.funcBody.isSome()
+            case body: FuncBody => body.outerFunc.isNone() &&
+                (body.funcDecl.map({ decl => decl.ownerFunc.isNone() }) ?? true)
+            case _ => false
+        }
     }
 
     private func TargetAddrMapInsert(from: Option<Node>, target: (Node) -> Unit): Unit {

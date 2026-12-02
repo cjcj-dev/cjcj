@@ -8,6 +8,79 @@ import cjcj::lex.*
 @Test
 class CloneTest {
     @TestCase
+    func bodyWorkerClonesExpressionAndTypeIntoPrivateSyntax(): Unit {
+        let ctx = ASTContext(Package("clone"))
+        let expr = RefExpr()
+        let typeArg = RefType("Int64")
+        let foreignTarget = VarDecl()
+        expr.typeArguments.add(typeArg)
+        expr.ref.targets.add(Some(foreignTarget))
+        expr.instTys.add(PrimitiveTy(TypeKind.TYPE_INT64))
+        expr.curFile = Some(File())
+        ctx.AssignNodeId(expr)
+        ctx.AssignNodeId(typeArg)
+        let results = BodyTypeckResults(expr, 0, 1, 0, [0i32, 1i32])
+        let mark = expr.visitedByWalkerID
+        let typeMark = typeArg.visitedByWalkerID
+        let checked = PrimitiveTy(TypeKind.TYPE_INT32)
+        let completed = [false]
+
+        WithParallelBodySema({ =>
+            try {
+                results.Run<Unit>({ =>
+                    expr.SetTy(checked)
+                    let cloned = (ASTCloner.Clone(expr, SetIsClonedSourceCode) as RefExpr).getOrThrow()
+                    let clonedType = (ASTCloner.Clone(typeArg) as RefType).getOrThrow()
+                    @Expect(results.IsFresh(cloned) && results.IsFresh(clonedType))
+                    @Expect(results.IsFresh(cloned.typeArguments[0]))
+                    @Expect(refEq(cloned.GetTy().getOrThrow(), checked))
+                    @Expect(refEq(cloned.curFile.getOrThrow(), expr.curFile.getOrThrow()))
+                    @Expect(cloned.TestAttr(Attribute.IS_CLONED_SOURCE_CODE))
+                    cloned.ClearTypeArguments()
+                    cloned.ref.ClearTargets()
+                    cloned.ClearInstantiationTypes()
+                    clonedType.typeArguments.add(PrimitiveType())
+                    completed[0] = true
+                })
+            } catch (_: BodySemaCloneException) { () }
+        })
+
+        @Expect(completed[0])
+        @Expect(!expr.TestAttr(Attribute.COMPILER_ADD))
+        @Expect(!expr.TestAttr(Attribute.IS_CLONED_SOURCE_CODE))
+        @Expect(expr.TyKind(), TypeKind.TYPE_INITIAL)
+        @Assert(expr.typeArguments.size, 1)
+        @Expect(refEq(expr.typeArguments[0], typeArg))
+        @Assert(expr.ref.targets.size, 1)
+        @Expect(refEq(expr.ref.targets[0].getOrThrow(), foreignTarget))
+        @Expect(expr.instTys.size, 1)
+        @Expect(typeArg.GetTypeArgumentsOrNone().isNone())
+        @Expect(typeArg.ref.GetTargetsOrNone().isNone())
+        @Expect(expr.visitedByWalkerID, mark)
+        @Expect(typeArg.visitedByWalkerID, typeMark)
+    }
+
+    @TestCase
+    func bodyWorkerRejectsCloningTopLevelBodyRoots(): Unit {
+        let ctx = ASTContext(Package("clone"))
+        let body = FuncBody()
+        let decl = CreateFuncDecl("scheduled", body, None)
+        ctx.AssignNodeId(decl)
+        ctx.AssignNodeId(body)
+        let results = BodyTypeckResults(decl, 0, 2, 0, [0i32, 0i32])
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                let roots: Array<Node> = [decl, body]
+                for (root in roots) {
+                    var rejected = false
+                    try { let _ = ASTCloner.Clone(root) } catch (_: BodySemaCloneException) { rejected = true }
+                    @Expect(rejected)
+                }
+            })
+        })
+    }
+
+    @TestCase
     func emptyCommentsStayUnallocatedThroughCloneAndPrint(): Unit {
         let source = CreateRefExpr("value")
         let clone = ASTCloner.Clone(source)

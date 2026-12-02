@@ -47,6 +47,16 @@ private func FrozenBody(decl: FuncDecl): Array<String> {
     return facts.toArray()
 }
 
+private func WithholdFinalExpression(decl: FuncDecl, ctx: ASTContext, slots: Array<Int32>): Unit {
+    let nodes = decl.funcBody.getOrThrow().body.getOrThrow().body
+    let id = Int64(ctx.GetNodeId(nodes[nodes.size - 1]).raw)
+    if (id >= slots.size || slots[id] < 0) {
+        throw IllegalStateException("final expression is outside the scheduled body")
+    }
+    // Let the earlier expressions stage edits before a final write forces serial replay.
+    slots[id] = -1
+}
+
 @Test
 public class BodyTypeckResultsTest {
     @TestCase
@@ -121,10 +131,11 @@ public class BodyTypeckResultsTest {
         let frozen: Array<Array<String>> = [[]]
         let parsed: Array<Option<FuncDecl>> = [None]
         let checkedBeforeApply = [false]
-        let observer = BodySemaObserver({ pkg, _, _ =>
+        let observer = BodySemaObserver({ pkg, ctx, slots =>
             let decl = FindBody(pkg, "probe")
             parsed[0] = Some(decl)
             frozen[0] = FrozenBody(decl)
+            WithholdFinalExpression(decl, ctx, slots)
         }, { checked, deferred =>
             @Assert(checked, 0)
             @Assert(deferred, 1)
@@ -193,8 +204,9 @@ public class BodyTypeckResultsTest {
         let parsed: Array<Option<SubscriptExpr>> = [None]
         let comma = [Position()]
         let observedDefer = [false]
-        let observer = BodySemaObserver({ pkg, _, _ =>
-            WalkBodySyntax(FindBody(pkg, "probe"), { node: Node =>
+        let observer = BodySemaObserver({ pkg, ctx, slots =>
+            let decl = FindBody(pkg, "probe")
+            WalkBodySyntax(decl, { node: Node =>
                 if (let Some(subscript) <- (node as SubscriptExpr)) {
                     @Assert(subscript.indexExprs.size, 2)
                     @Assert(subscript.commaPos.size, 1)
@@ -204,6 +216,7 @@ public class BodyTypeckResultsTest {
                 VisitAction.WALK_CHILDREN
             })
             @Assert(parsed[0].isSome())
+            WithholdFinalExpression(decl, ctx, slots)
         }, { _, deferred =>
             @Expect(deferred, 1)
             let subscript = parsed[0].getOrThrow()

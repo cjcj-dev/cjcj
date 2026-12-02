@@ -1,9 +1,9 @@
 package cjcj::ast
 
 import std.collection.{ArrayList, HashMap}
-import std.sync.{AtomicBool, AtomicInt64, Mutex}
+import std.sync.{AtomicUInt8, AtomicInt64, Mutex}
 
-private let parallelBodySemaActive = AtomicBool(false)
+private let parallelBodySemaActive = AtomicUInt8(0)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
@@ -20,13 +20,13 @@ public class BodySemaCloneException <: Exception {
 // The callback starts and joins every worker before returning or unwinding.
 public func WithParallelBodySema(run: () -> Unit): Unit {
     synchronized(bodySemaPhase) {
-        parallelBodySemaActive.store(true)
-        try { run() } finally { parallelBodySemaActive.store(false) }
+        parallelBodySemaActive.store(1)
+        try { run() } finally { parallelBodySemaActive.store(0) }
     }
 }
 
 func IsParallelBodySemaActive(): Bool {
-    return parallelBodySemaActive.load()
+    return parallelBodySemaActive.load() != 0
 }
 
 func CurrentBodyResults(): Option<BodyTypeckResults> {
@@ -338,6 +338,7 @@ class BodyTypedField<T> {
     }
 
     func Read(node: Node, stored: T): T {
+        if (node.astIdentity == 0) { return stored }
         let results = CurrentBodyResults() ?? return stored
         return Find(results, node) ?? stored
     }
@@ -419,6 +420,7 @@ class BodyField<R, T> {
     private func Key(offset: Int64): UInt64 { return (UInt64(offset) << 32) | index }
 
     func Read(node: Node, stored: T): T {
+        if (node.astIdentity == 0) { return stored }
         let results = CurrentBodyResults() ?? return stored
         return Find(results, node) ?? stored
     }
