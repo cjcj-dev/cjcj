@@ -112,7 +112,8 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
         for (id in candidates) {
             let row = types.ReadFunction(id)
             if (ArenaDeclarationString(types, row.packageName) != fn.GetPackageName() ||
-                !ArenaDeclarationTypeMatches(types, row.signature, fn.GetType())) { continue }
+                !ArenaDeclarationTypeMatches(types, row.signature, fn.GetType(), HashMap<UInt32, Int64>(),
+                    HashSet<Int64>())) { continue }
             if (resolved.isSome()) { throw IllegalStateException("ambiguous arena function declaration: " + name) }
             resolved = Some(id)
         }
@@ -132,7 +133,8 @@ private func ArenaDeclarationString(types: ChirTypeReader, id: StrId): String {
 
 // Wire types have their own nominal and generic IDs. Compare declaration
 // identities and type arguments without importing shells into the wire arena.
-private func ArenaDeclarationTypeMatches(types: ChirTypeReader, id: ChirTypeId, declaration: Option<Type>): Bool {
+private func ArenaDeclarationTypeMatches(types: ChirTypeReader, id: ChirTypeId, declaration: Option<Type>,
+    wireBinders: HashMap<UInt32, Int64>, shellBinders: HashSet<Int64>): Bool {
     let ty = declaration ?? return id == ARENA_INVALID_ID
     if (id == ARENA_INVALID_ID) { return false }
     let row = types.ReadType(id)
@@ -149,12 +151,24 @@ private func ArenaDeclarationTypeMatches(types: ChirTypeReader, id: ChirTypeId, 
                 ArenaDeclarationString(types, def.packageName) != shell.GetPackageName()) { return false }
         case generic: GenericType =>
             if (ArenaDeclarationString(types, row.nameId) != generic.GetIdentifier()) { return false }
+            // Match binders one-to-one across the signature. Record the pair
+            // before checking bounds, which can refer back to the same binder.
+            if (let Some(shellBinder) <- wireBinders.get(row.binderId)) { return shellBinder == generic.objectId }
+            if (!shellBinders.add(generic.objectId)) { return false }
+            wireBinders[row.binderId] = generic.objectId
+            let bounds = generic.GetUpperBounds()
+            if (Int64(row.auxLen) != bounds.size) { return false }
+            for (i in 0..row.auxLen) {
+                if (!ArenaDeclarationTypeMatches(types, types.TypeAuxiliary(id, i), Some(bounds[Int64(i)]),
+                    wireBinders, shellBinders)) { return false }
+            }
         case raw: RawArrayType => if (row.auxBits != raw.GetDims()) { return false }
         case array: VArrayType => if (row.auxBits != array.GetSize()) { return false }
         case _ => ()
     }
     for (i in 0..row.argLen) {
-        if (!ArenaDeclarationTypeMatches(types, types.TypeArgument(id, i), Some(args[Int64(i)]))) { return false }
+        if (!ArenaDeclarationTypeMatches(types, types.TypeArgument(id, i), Some(args[Int64(i)]),
+            wireBinders, shellBinders)) { return false }
     }
     return true
 }

@@ -427,7 +427,8 @@ private func EmitAliasedSpawn(useArena: Bool): String {
     return EmitFixture(b, pkg, [first, second, fn], useArena)
 }
 
-private func FixtureConstraintOperations(builder: CHIRBuilder, entry: Block, heapLocation!: Bool = true): Unit {
+private func FixtureConstraintOperations(builder: CHIRBuilder, entry: Block, heapLocation!: Bool = true,
+    barrierLocation!: Bool = true): Unit {
     let c = builder.context
     let object = builder.CreateClassDef(fixtureName, "ObjectWithRef")
     c.GetCurPackage().getOrThrow().AddClass(object)
@@ -443,8 +444,10 @@ private func FixtureConstraintOperations(builder: CHIRBuilder, entry: Block, hea
     entry.AppendNonTerminatorExpression(allocation)
     let value = allocation.GetResult().getOrThrow()
     let store = builder.CreateStoreElementRef(value, value, ArrayList<UInt64>([0]), entry)
-    store.SetDebugLocation(FixtureLocation(6))
-    store.SetDebugLocationInfoForWarning(FixtureLocation(60))
+    if (barrierLocation) {
+        store.SetDebugLocation(FixtureLocation(6))
+        store.SetDebugLocationInfoForWarning(FixtureLocation(60))
+    }
     entry.AppendNonTerminatorExpression(store)
 }
 
@@ -710,12 +713,54 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
-    public func genPackageModulesFlushesRemainingCheckersAfterFailure(): Unit {
+    public func legacyCodeGenConstraintDiagnosticsUseRootLocationOrReportWithoutPosition(): Unit {
+        for (rootHasLocation in [true, false]) {
+            let b = CHIRBuilder(CHIRContext())
+            let pkg = b.CreatePackage(fixtureName)
+            BuildPackageInitFixture(b, pkg)
+            let leaf = FixtureFunction(b, "legacy_constraint_leaf", ArrayList<Type>())
+            leaf.SetDebugLocation(DebugLocation())
+            let leafEntry = FixtureBody(b, leaf).GetEntryBlock().getOrThrow()
+            FixtureConstraintOperations(b, leafEntry, heapLocation: false, barrierLocation: false)
+            leafEntry.AppendTerminator(b.CreateExit(None, leafEntry))
+            let root = FixtureFunction(b, "legacy_constraint_root", ArrayList<Type>())
+            if (!rootHasLocation) { root.SetDebugLocation(DebugLocation()) }
+            root.EnableAttr(Attribute.NO_HEAP_ALLOC)
+            root.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
+            let rootEntry = FixtureBody(b, root).GetEntryBlock().getOrThrow()
+            rootEntry.AppendNonTerminatorExpression(b.CreateApply(b.context.GetUnitTy(), leaf, FuncCallContext(), rootEntry))
+            rootEntry.AppendTerminator(b.CreateExit(None, rootEntry))
+
+            let diag = DiagnosticEngine().ForkForBody()
+            let heap = NoHeapAllocChecker(diag)
+            let barrier = NoWriteBarrierRecChecker(diag)
+            heap.RunOnPackage(pkg)
+            barrier.RunOnPackage(pkg)
+            let options = GlobalOptions()
+            options.target = TripleInfo()
+            options.target.arch = ArchType.X86_64
+            options.outputMode = OutputMode.STATIC_LIB
+            ClearPackageModules(GenPackageModules(CHIRData(b.context, pkg), options, false, heap, barrier))
+            let reports = diag.TakeBodyEmissions()
+            @Assert(reports.size, 2)
+            @Expect(reports[0].errorMessage.contains("NoHeapAlloc"))
+            @Expect(reports[1].errorMessage.contains("NoWriteBarrierRec"))
+            for (report in reports) {
+                if (rootHasLocation) {
+                    @Expect(report.mainHint.range.begin.line, 1)
+                } else {
+                    @Expect(report.mainHint.range.IsDefault())
+                    @Expect(report.errorMessage.contains("legacy_constraint_root -> legacy_constraint_leaf"))
+                }
+            }
+        }
+    }
+
+    @TestCase
+    public func constraintReportCleanupFlushesRemainingCheckersAfterInjectedFailure(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let pkg = b.CreatePackage(fixtureName)
-        BuildPackageInitFixture(b, pkg)
         let fn = FixtureFunction(b, "flush_failure", ArrayList<Type>())
-        fn.SetDebugLocation(DebugLocation())
         fn.EnableAttr(Attribute.NO_HEAP_ALLOC)
         fn.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
         let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
@@ -732,25 +777,36 @@ public class ArenaCodeGenTest {
         barrier.RunOnPackage(pkg)
         arenaHeap.RunOnPackage(arena)
         arenaBarrier.RunOnPackage(arena)
-        let options = GlobalOptions()
-        options.target = TripleInfo()
-        options.target.arch = ArchType.X86_64
-        options.outputMode = OutputMode.STATIC_LIB
-        var failure = ""
+        let failure = IllegalStateException("injected flush failure")
+        let checkers = ArrayList<(() -> Unit, () -> Unit)>([
+            (heap.BeginDeferredReports, { => heap.FlushDeferredReports(); throw failure }),
+            (barrier.BeginDeferredReports, barrier.FlushDeferredReports),
+            (arenaHeap.BeginDeferredReports, arenaHeap.FlushDeferredReports),
+            (arenaBarrier.BeginDeferredReports, arenaBarrier.FlushDeferredReports)
+        ])
+        let body = arena.GetBody(id).getOrThrow()
+        let first = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).firstExpr
+        var caught: Option<Exception> = None
         try {
-            ClearPackageModules(GenPackageModules(CHIRData(b.context, pkg), options, false, heap, barrier,
-                arenaNoHeapAllocChecker: Some(arenaHeap), arenaNoWriteBarrierRecChecker: Some(arenaBarrier)))
-        } catch (e: IllegalStateException) {
-            failure = e.message
-        }
-        @Expect(failure, "begin of range is zero")
+            WithDeferredConstraintReports(checkers, { =>
+                heap.CheckFunction(fn, Some(entry.GetExpressionsRef()[0]), "heap")
+                barrier.CheckFunction(fn, Some(entry.GetExpressionsRef()[1]))
+                arenaHeap.CheckFunction(id, Some(first), "heap")
+                arenaBarrier.CheckFunction(id, Some(body.ReadLink(first).next))
+            })
+        } catch (e: Exception) { caught = Some(e) }
+        @Expect(refEq(caught.getOrThrow(), failure))
         let reports = diag.TakeBodyEmissions()
-        @Assert(reports.size, 1)
-        @Expect(reports[0].errorMessage.contains("NoWriteBarrierRec"))
-        // These calls report immediately only if the two arena checkers left deferred mode.
+        @Assert(reports.size, 4)
+        for (i in 0..reports.size) {
+            @Expect(reports[i].errorMessage.contains(if (i % 2 == 0) { "NoHeapAlloc" } else { "NoWriteBarrierRec" }))
+        }
+        // Fresh probes report immediately after all four checkers leave deferred mode.
+        heap.CheckFunction(fn, None, "probe")
+        barrier.CheckFunction(fn, None)
         arenaHeap.CheckFunction(id, None, "probe")
         arenaBarrier.CheckFunction(id, None)
-        @Expect(diag.TakeBodyEmissions().size, 2)
+        @Expect(diag.TakeBodyEmissions().size, 4)
     }
 
     @TestCase
@@ -858,26 +914,24 @@ public class ArenaCodeGenTest {
             @Assert(arena.GetBody(cId).isNone())
             let args = wrapper.GetFuncType().getOrThrow().GetParamTypes()
             let caller = FixtureFunction(b, "uses_declarations", args)
-            b.CreateParameter(args[0], FixtureLocation(2), caller)
+            let receiver = b.CreateParameter(args[0], FixtureLocation(2), caller)
             let entry = FixtureBody(b, caller).GetEntryBlock().getOrThrow()
+            // Spawn materializes a function pointer without invoking the virtual receiver ABI.
+            let spawnExpr = b.CreateSpawn(args[0], receiver, entry)
+            spawnExpr.SetExecuteClosure(wrapper)
+            entry.AppendNonTerminatorExpression(spawnExpr)
             entry.AppendNonTerminatorExpression(b.CreateApply(c.GetUnitTy(), cDecl, FuncCallContext(), entry))
             entry.AppendTerminator(b.CreateExit(None, entry))
             let callerId = arena.typeArena.ImportFunctionDecl(caller)
             arena.RegisterFunctionId(caller, callerId)
-            let body = ChirArenaImporter.ImportFunction(caller, arena.typeArena)
-            let root = body.ReadGroup(body.RootGroup())
+            let functionCount = arena.FunctionCount()
+            let body = ChirArenaImporter.ImportFunction(caller, arena)
             let wrapperSlot = arena.typeArena.ReadFunction(wrapperId)
-            let param = body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), 0)
-            let result = body.CreateValue(ARENA_LOCAL, arena.typeArena.ImportType(args[0]))
-            // Spawn materializes a function pointer without invoking the virtual receiver ABI.
-            body.InsertBefore(body.ReadBlock(root.entry).firstExpr, ExprKind.SPAWN, [param], result: result,
-                payload: [UInt64(wrapperId), UInt64(wrapperSlot.name)])
             arena.AddFunctionBody(callerId, body)
-            let functionCount = arena.ToWirePackage().functions.size
+            @Expect(arena.FunctionCount(), functionCount)
             let symbols = ArenaCodeGenSymbols(arena, pkg, c)
             @Expect(refEq(symbols.FunctionReference(wrapperId, wrapperSlot.name), wrapper))
-            // On a live arena the wire directory covers every function row.
-            @Expect(arena.ToWirePackage().functions.size, functionCount)
+            @Expect(arena.FunctionCount(), functionCount)
             let options = GlobalOptions()
             options.target = TripleInfo()
             options.target.arch = ArchType.X86_64

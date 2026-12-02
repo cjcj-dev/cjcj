@@ -3,8 +3,6 @@ package cjcj::chir
 import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
-import cjcj::basic.{Diagnostic, Range as BasicRange}
-import cjcj::basic.DiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 
 private func ArenaConstraintName(types: ChirTypeReader, fn: FuncId): String {
@@ -184,7 +182,7 @@ private class ArenaStaticCallConstraints {
             let row = body.ReadAnnotation(annotations, i)
             if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
                 let warning = body.DecodeLocation(row.bits)
-                if (ConstraintRange(warning).isSome()) { return warning }
+                if (RuntimeConstraintRange(warning).isSome()) { return warning }
             }
         }
         return body.DecodeLocation(packedLoc)
@@ -196,7 +194,7 @@ private class ArenaStaticCallConstraints {
                 let row = current.wireMetadata.annotations[extra.annotations.start + i]
                 if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
                     let warning = current.typeArena.DecodeFunctionLocation(row.bits)
-                    if (ConstraintRange(warning).isSome()) { return warning }
+                    if (RuntimeConstraintRange(warning).isSome()) { return warning }
                 }
             }
         }
@@ -211,33 +209,16 @@ private class ArenaStaticCallConstraints {
         if (seen.isEmpty()) { reported[fn] = seen }
         if (!seen.add(site.expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = ConstraintRange(FunctionLocation(current, fn))
-        let rootPos = ConstraintRange(FunctionLocation(current, root))
-        let exprPos = ConstraintRange(site.location)
+        let fnPos = RuntimeConstraintRange(FunctionLocation(current, fn))
+        let rootPos = RuntimeConstraintRange(FunctionLocation(current, root))
+        let exprPos = RuntimeConstraintRange(site.location)
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }
             else { "NoWriteBarrier" }
         let action = if (writeBarrier) { "write barrier while lowering " } else { "heap allocation " }
         let message = "static call closure emitted " + action + "'" + site.operation + "'"
-        let kind = DiagKindRefactor.chir_annotation_not_applicable
-        let reportRange = if (exprPos.isSome()) { exprPos } else if (fnPos.isSome()) { fnPos } else { rootPos }
-        if (let Some(range) <- reportRange) {
-            let report = diag.DiagnoseRefactor(kind, range, arguments: [annotation, message])
-            report.AddNote(rootPos ?? range, "@" + annotation + " root is '" + ArenaConstraintName(types, root) + "'")
-            report.AddNote(fnPos ?? range, "static call path: " + path)
-            for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
-            report.Emit()
-            return
-        }
-        let report = diag.Diagnose(Diagnostic(true, BasicRange(), kind,
-            arguments: [annotation, message + " (static call path: " + path + ")"]))
-        report.Emit()
-    }
-
-    private func ConstraintRange(loc: DebugLocation): Option<BasicRange> {
-        let (valid, range) = ToRangeIfNotZero(loc)
-        if (valid && range.begin.line > 0 && range.end >= range.begin) { return Some(range) }
-        return None
+        EmitRuntimeConstraintDiagnostic(diag, annotation, message, ArenaConstraintName(types, root), path, cycles,
+            exprPos, fnPos, rootPos)
     }
 }
 

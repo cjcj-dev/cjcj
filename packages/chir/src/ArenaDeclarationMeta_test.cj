@@ -108,6 +108,68 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
+    func unusedArenaGlobalWithFileOnlyWarningLocationUsesDeclarationLine(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let cold = builder.CreatePackage("arena_global_warning_location")
+        let diag = DiagnosticEngine().ForkForBody()
+        diag.SetSourceManager(SourceManager())
+        let file = UInt32(diag.GetSourceManager().AddSource("global.cj", "", packageName: cold.GetName()))
+        let intTy = context.GetInt64Ty()
+        let global = builder.CreateGlobalVar(intTy, "unused", srcCodeIdentifier: "unused", packageName: cold.GetName())
+        global.EnableAttr(Attribute.PRIVATE)
+        global.EnableAttr(Attribute.CONST)
+        global.SetInitializer(IntLiteral(intTy, 1))
+        global.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        global.SetDebugLocation(DebugLocation("global.cj", file, Position(6, 1), Position(6, 12)))
+        let warning = DebugLocation("global.cj", file, Position(), Position())
+        global.SetDebugLocationInfoForWarning(warning)
+        let arena = BuildArenaPhase5BPackage(cold)
+        @Assert(arena.typeArena.EncodeFunctionLocation(warning) != 0)
+        @Assert(ArenaRulesChecking(diag).RunOnPackage(arena, 1))
+        let reports = diag.TakeBodyEmissions()
+        @Assert(reports.size, 1)
+        @Expect(reports[0].errorMessage.contains("unused"))
+        @Expect(reports[0].mainHint.range.begin.line, 6)
+    }
+
+    @TestCase
+    func capturesSameNameGenericOverloadsByBinderSharingAfterWireRoundTrip(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let cold = builder.CreatePackage("wire_generic_overload_metadata")
+        let shared = GenericType("T")
+        let input = GenericType("T")
+        let output = GenericType("T")
+        let sameBinder = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([shared]), shared),
+            "same", rawMangledName: "same", packageName: cold.GetName())
+        let distinctBinders = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>([input]), output),
+            "same", rawMangledName: "same", packageName: cold.GetName())
+        let loc = DebugLocation("wire_generic.cj", 1u32, Position(7, 1), Position(7, 9))
+        builder.CreateParameter(shared, loc, sameBinder)
+        builder.CreateParameter(input, loc, distinctBinders)
+        let source = ChirArenaPackage.BuildFromLegacyPackageParallel(cold, 1)
+        try (data = ChirArenaSerializer.Serialize(source.ToWirePackage())) {
+            let bytes = Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } })
+            let arena = ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(bytes))
+            let types = arena.typeArena
+            @Assert(arena.FindFunctionId(sameBinder).isNone() && arena.FindFunctionId(distinctBinders).isNone())
+            @Assert(types.FunctionCount(), 2u32)
+            sameBinder.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
+            distinctBinders.SetSkipCheck(SkipKind.SKIP_VIC)
+            CaptureArenaDeclarationMetadata(arena, cold)
+            @Expect(types.FunctionCount(), 2u32)
+            let headers = ArenaRuleHeaders(arena)
+            for (id in 0..types.FunctionCount()) {
+                let sig = types.ReadFunction(id).signature
+                let repeatsBinder = types.TypeArgument(sig, 0) == types.TypeArgument(sig, 1)
+                let skip = if (repeatsBinder) { SkipKind.SKIP_DCE_WARNING } else { SkipKind.SKIP_VIC }
+                @Expect(headers.skips[Int64(id)], UInt8(SkipKindIndex(skip)))
+            }
+        }
+    }
+
+    @TestCase
     func capturesSameNameOverloadMetadataAfterWireRoundTrip(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

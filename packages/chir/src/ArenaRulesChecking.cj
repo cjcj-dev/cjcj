@@ -55,7 +55,8 @@ public class ArenaRuleHeaders {
                 let annotation = pkg.wireMetadata.annotations[extra.annotations.start + j]
                 if (!annotation.present) { continue }
                 if (annotation.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && annotation.bits != 0) {
-                    globalLocations[index] = annotation.bits
+                    let warning = pkg.typeArena.DecodeFunctionLocation(annotation.bits)
+                    if (!warning.GetBeginPos().IsZero()) { globalLocations[index] = annotation.bits }
                 }
                 if ((annotation.kind == CHIRFB_ANNOTATION_SKIP_CHECK &&
                     annotation.bits == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) ||
