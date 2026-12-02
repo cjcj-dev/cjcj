@@ -17,7 +17,7 @@ public class Package {
     private let enums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var packageInitFunc: Option<Function> = None
-    private var packageLiteralInitFunc: Option<Function> = None
+    var packageLiteralInitFunc: Option<Function> = None
 
     public init(name: String) {
         this.name = name

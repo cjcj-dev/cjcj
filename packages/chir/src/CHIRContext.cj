@@ -551,7 +551,7 @@ public class CHIRContext {
     }
 
     // Interns a modal variant of a builtin scalar; NONE keeps the context singletons.
-    private func GetBuiltinTy(kind: TypeKind, modal: ModalInfo): Type {
+    func GetBuiltinTy(kind: TypeKind, modal: ModalInfo): Type {
         if (modal.local == CHIRMode.NONE) {
             return match (kind) {
                 case TypeKind.TYPE_INT8 => int8Ty

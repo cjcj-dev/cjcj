@@ -21,7 +21,7 @@ public class ChirArenaPackage {
     private let bodyMutex = Mutex()
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private let functionIds = HashMap<Int64, FuncId>()
-    private let access: UInt8
+    let access: UInt8
     private let phase: UInt8
     private let path: String
     private var wireGlobalIds: Option<Array<GlobalId>> = None

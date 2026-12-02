@@ -633,7 +633,7 @@ public open class Type <: Hashable & Equatable<Type> {
 }
 
 public open class BuiltinType <: Type {
-    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
+    let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
 
     public init(kind: TypeKind, modal!: ModalInfo = ModalInfo()) {
         super(kind, modal: modal)
