@@ -453,8 +453,8 @@ private class ToCHIR {
         if (options.IsConstEvalEnabled() && options.commonPartCjos.isEmpty()) {
             try (recorder = ProfileRecorder("CHIR", "ConstEval")) {
                 // Lowering records the first-run order independently of the runtime init guard.
-                ArenaConstEval(diag, opts: options).RunOnPackage(arena, ArrayList<BCHIR>(),
-                    initFuncs: Some(arena.initFuncsForConstVar.toArray()))
+                ArenaConstEval(diag, opts: options, is32BitPointer: options.target.Is32BitPointer())
+                    .RunOnPackage(arena, ArrayList<BCHIR>(), initFuncs: Some(arena.initFuncsForConstVar.toArray()))
             }
         }
         ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),

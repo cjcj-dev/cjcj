@@ -1063,20 +1063,26 @@ class ArenaPhase5DOptTest {
 
     @TestCase
     func multiBranchFoldingMatchesUIntNativeAt32Bits(): Unit {
-        CheckUIntNativeSwitch(32, true)
+        CheckNativeSwitchFolding(TypeKind.TYPE_UINT_NATIVE, 32, true)
     }
 
     @TestCase
     func multiBranchFoldingUsesDefaultForUIntNativeAt64Bits(): Unit {
-        CheckUIntNativeSwitch(64, false)
+        CheckNativeSwitchFolding(TypeKind.TYPE_UINT_NATIVE, 64, false)
     }
 
-    private func CheckUIntNativeSwitch(pointerBits: UInt64, matches: Bool): Unit {
+    @TestCase
+    func multiBranchFoldingUsesTargetWidthForIntNative(): Unit {
+        CheckNativeSwitchFolding(TypeKind.TYPE_INT_NATIVE, 32, true)
+        CheckNativeSwitchFolding(TypeKind.TYPE_INT_NATIVE, 64, false)
+    }
+
+    private func CheckNativeSwitchFolding(kind: TypeKind, pointerBits: UInt64, matches: Bool): Unit {
         let f = OptPackageFixture()
         let fn = f.Fn("nativeSwitch")
         let fallback = fn.Block()
         let matched = fn.Block()
-        let selector = ArenaOptLiteral(fn.body, f.Ty(TypeKind.TYPE_UINT_NATIVE), LiteralKind.INT, bits: 0xffffffffu64)
+        let selector = ArenaOptLiteral(fn.body, f.Ty(kind), LiteralKind.INT, bits: 0xffffffffu64)
         fn.body.AppendExpr(fn.entry, ExprKind.MULTIBRANCH, [selector, fn.Target(fallback), fn.Target(matched)],
             payload: [1u64, UInt64.Max])
         fn.Exit(fallback)
@@ -1088,6 +1094,102 @@ class ArenaPhase5DOptTest {
         @Assert(ArenaExprKind(fn.body.ReadExpr(jump).kind) == ExprKind.GOTO)
         @Expect(fn.body.Operand(jump, 0), fn.Target(if (matches) { matched } else { fallback }))
         @Expect(fn.body.ReadBlock(if (matches) { fallback } else { matched }).group, ARENA_INVALID_ID)
+    }
+
+    @TestCase
+    func constEvalNativeMultiBranchMatchesAt32Bits(): Unit {
+        CheckConstEvalNativeSwitch(true, 11)
+    }
+
+    @TestCase
+    func constEvalNativeMultiBranchUsesDefaultAt64Bits(): Unit {
+        CheckConstEvalNativeSwitch(false, 22)
+    }
+
+    private func CheckConstEvalNativeSwitch(is32BitPointer: Bool, expected: UInt64): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        for (kind in [TypeKind.TYPE_UINT_NATIVE, TypeKind.TYPE_INT_NATIVE]) {
+            // Exercise truncation on the case key and on the selector independently.
+            for ((selectorBits, caseBits) in [(0xffffffffu64, UInt64.Max), (UInt64.Max, 0xffffffffu64)]) {
+                let f = OptPackageFixture()
+                let native = f.Ty(kind)
+                let select = f.Fn("select", params: [native], ret: f.int, attrs: OptTestAttr(Attribute.CONST))
+                let fallback = select.Block()
+                let matched = select.Block()
+                let slot = select.Value(ArenaOptRef(f.types, f.int))
+                select.body.SetGroupParameters(select.group, select.params, returnValue: slot)
+                select.body.AppendExpr(select.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+                select.body.AppendExpr(select.entry, ExprKind.MULTIBRANCH,
+                    [select.params[0], select.Target(fallback), select.Target(matched)], payload: [1u64, caseBits])
+                for ((block, bits) in [(matched, 11u64), (fallback, 22u64)]) {
+                    let value = ArenaOptLiteral(select.body, f.int, LiteralKind.INT, bits: bits)
+                    select.body.AppendExpr(block, ExprKind.STORE, [value, slot])
+                    select.Exit(block)
+                }
+                select.Verify()
+
+                let initializer = f.Fn("initResult", attrs: OptTestAttr(Attribute.CONST), kind: FuncKind.GLOBALVAR_INIT)
+                let input = ArenaOptLiteral(initializer.body, native, LiteralKind.INT, bits: selectorBits)
+                let result = initializer.Value(f.int)
+                initializer.Apply(initializer.entry, select.id, args: [input], result: result)
+                let global = StoreConstEvalGlobal(f, initializer, "result", result)
+                ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>(),
+                    initFuncs: Some([initializer.id]))
+                let row = f.types.ReadGlobal(global)
+                @Assert(row.initializerKind, 1u8)
+                @Expect(f.types.ReadConstant(row.initializer).bits, expected)
+            }
+        }
+        @Expect(diag.GetErrorCount(), 0)
+    }
+
+    @TestCase
+    func constEvalSchedulesNativeMultiBranchInitializerAtTargetWidth(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        for (is32BitPointer in [true, false]) {
+            let f = OptPackageFixture()
+            let root = f.Fn("packageInit")
+            let fallback = root.Block()
+            let matched = root.Block()
+            f.types.SetPackageInitFuncIds(root.id, ARENA_INVALID_ID)
+            let selector = ArenaOptLiteral(root.body, f.Ty(TypeKind.TYPE_UINT_NATIVE), LiteralKind.INT,
+                bits: 0xffffffffu64)
+            root.body.AppendExpr(root.entry, ExprKind.MULTIBRANCH, [selector, root.Target(fallback), root.Target(matched)],
+                payload: [1u64, UInt64.Max])
+            for ((block, name, bits) in [(matched, "matched", 11u64), (fallback, "fallback", 22u64)]) {
+                let initializer = f.Fn(name + "Init", attrs: OptTestAttr(Attribute.CONST), kind: FuncKind.GLOBALVAR_INIT)
+                let value = ArenaOptLiteral(initializer.body, f.int, LiteralKind.INT, bits: bits)
+                StoreConstEvalGlobal(f, initializer, name, value)
+                root.Apply(block, initializer.id)
+                root.Exit(block)
+            }
+            root.Verify()
+            ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>())
+            @Expect(f.types.ReadGlobal(f.pkg.globals[0]).initializerKind, if (is32BitPointer) { 1u8 } else { 2u8 })
+            @Expect(f.types.ReadGlobal(f.pkg.globals[1]).initializerKind, if (is32BitPointer) { 2u8 } else { 1u8 })
+        }
+        @Expect(diag.GetErrorCount(), 0)
+    }
+
+    private func StoreConstEvalGlobal(f: OptPackageFixture, initializer: OptBodyFixture, name: String,
+        value: ValId): GlobalId {
+        var row = GlobalSlot()
+        row.name = f.types.strings.Intern(name)
+        row.sourceName = row.name
+        row.packageName = f.types.strings.Intern(f.pkg.name)
+        row.typeId = ArenaOptRef(f.types, f.int)
+        row.attrBits = OptTestAttr(Attribute.CONST)
+        row.initializerKind = 2
+        row.initializer = initializer.id
+        let global = f.types.AddGlobal(row)
+        f.pkg.globals.add(global)
+        let target = initializer.body.CreateValue(ARENA_GLOBAL, row.typeId, meta: global)
+        initializer.body.AppendExpr(initializer.entry, ExprKind.STORE, [value, target])
+        initializer.Exit(initializer.entry)
+        initializer.Verify()
+        return global
     }
 
     @TestCase

@@ -124,13 +124,13 @@ public func BCHIRCellFromUInt64(value: UInt64): Int64 {
 
 // SWITCH cases use unsigned, zero-extended bit patterns in ascending order.
 // Keep the producer and interpreter on the same declared-width representation.
-public func BCHIRSwitchCaseValue(value: UInt64, kind: TypeKind): UInt64 {
+public func BCHIRSwitchCaseValue(value: UInt64, kind: TypeKind,
+    is32BitPointer!: Bool = sizeOf<IntNative>() == 4): UInt64 {
     let width: Int64 = match (kind) {
         case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => 8
         case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 16
         case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE => 32
-        case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-            IValUtils.SizeOf(InterpreterValueKind.IUINTNAT)
+        case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE => if (is32BitPointer) { 32 } else { 64 }
         case _ => 64
     }
     return if (width == 64) { value } else { value & ((1u64 << width) - 1u64) }

@@ -29,9 +29,11 @@ private let arenaSyscalls = HashMap<String, IntrinsicKind>([
 public class ChirArena2BCHIR {
     private let dest: BCHIR
     private let compiler: CHIR2BCHIR
+    private let is32BitPointer: Bool
 
-    public init(dest: BCHIR, sourceManager: BasicSourceManager) {
+    public init(dest: BCHIR, sourceManager: BasicSourceManager, is32BitPointer!: Bool = sizeOf<IntNative>() == 4) {
         this.dest = dest
+        this.is32BitPointer = is32BitPointer
         compiler = CHIR2BCHIR(dest, sourceManager)
     }
 
@@ -152,7 +154,7 @@ public class ChirArena2BCHIR {
     public func TranslateFunction(arena: ChirFuncArena): BCHIRDefinition {
         let body = arena.Freeze()
         let fn = body.Types().ReadFunction(body.FunctionId())
-        let lowering = ArenaBytecodeBody(body, compiler, Types(body.Types()))
+        let lowering = ArenaBytecodeBody(body, compiler, Types(body.Types()), is32BitPointer)
         let code = lowering.Run()
         let name = ArenaBchirName(body.Types(), fn.name)
         dest.AddFunction(name, code)
@@ -182,16 +184,18 @@ private class ArenaBytecodeBody {
     private let body: ChirBodyReader
     private let types: ChirTypeReader
     private let compiler: CHIR2BCHIR
+    private let is32BitPointer: Bool
     private let code = BCHIRDefinition()
     private let locals = HashMap<ValId, Int64>()
     private let blocks = HashMap<BlockId, Int64>()
     private let patches = ArrayList<(Int64, BlockId)>()
 
-    init(body: ChirBodyReader, compiler: CHIR2BCHIR, table: ArenaBchirTypes) {
+    init(body: ChirBodyReader, compiler: CHIR2BCHIR, table: ArenaBchirTypes, is32BitPointer: Bool) {
         this.table = table
         this.body = body
         this.types = body.Types()
         this.compiler = compiler
+        this.is32BitPointer = is32BitPointer
     }
 
     func Run(): BCHIRDefinition {
@@ -301,7 +305,7 @@ private class ArenaBytecodeBody {
         let span = body.Payload(id)
         let cases = ArrayList<(UInt64, UInt32)>()
         for (i in 1u32..span.len) {
-            let key = BCHIRSwitchCaseValue(body.WordAt(span, i), kind)
+            let key = BCHIRSwitchCaseValue(body.WordAt(span, i), kind, is32BitPointer: is32BitPointer)
             var j = cases.size
             cases.add((key, i))
             while (j > 0 && cases[j - 1][0] >= key) {

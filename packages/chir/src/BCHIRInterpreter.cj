@@ -14,6 +14,7 @@ public class BCHIRInterpreter {
 
     private let bchir: BCHIR
     private let diag: BasicDiagnosticEngine
+    private let is32BitPointer: Bool
     private let interpStack: InterpreterStack = InterpreterStack()
     private let arena: InterpreterArena = InterpreterArena()
     private let env: InterpreterEnv
@@ -27,9 +28,10 @@ public class BCHIRInterpreter {
         return requiresRuntimeFinalizerRegistration
     }
 
-    public init(bchir: BCHIR, diag: BasicDiagnosticEngine) {
+    public init(bchir: BCHIR, diag: BasicDiagnosticEngine, is32BitPointer!: Bool = sizeOf<IntNative>() == 4) {
         this.bchir = bchir
         this.diag = diag
+        this.is32BitPointer = is32BitPointer
         this.env = InterpreterEnv(bchir.GetNumGlobalVars())
     }
 
@@ -958,7 +960,8 @@ public class BCHIRInterpreter {
     private func InterpretSwitch(switchPc: Int64): Option<Int64> {
         let selector = interpStack.ArgsPopIVal()
         if (let Some(selectorKind) <- TypeKindFromCell(bchir.GetLinkedByteCode().Get(switchPc + 1))) {
-            let selectorBits = BCHIRSwitchCaseValue(BCHIRUInt64FromCell(selector.GetInt()), selectorKind)
+            let selectorBits = BCHIRSwitchCaseValue(BCHIRUInt64FromCell(selector.GetInt()), selectorKind,
+                is32BitPointer: is32BitPointer)
             return match (selectorKind) {
                 case TypeKind.TYPE_UINT8 => if (selector.kind == InterpreterValueKind.IUINT8) {
                     InterpretSwitchWithType(switchPc, selectorBits)

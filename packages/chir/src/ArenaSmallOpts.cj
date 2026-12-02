@@ -625,16 +625,11 @@ public class ArenaSmallOpts {
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) &&
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.RUNE))) { return ARENA_INVALID_ID }
         let words = body.Payload(expr)
-        // Switch equality uses the same unsigned bit patterns for signed and unsigned selectors.
-        let caseKind = match (selectorKind) {
-            case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-                if (pointerBits == 32) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
-            case _ => selectorKind
-        }
-        let selector = BCHIRSwitchCaseValue(literal.bits, caseKind)
+        let is32BitPointer = pointerBits == 32
+        let selector = BCHIRSwitchCaseValue(literal.bits, selectorKind, is32BitPointer: is32BitPointer)
         var matched = ARENA_INVALID_ID
         for (i in 1..words.len) {
-            if (BCHIRSwitchCaseValue(body.WordAt(words, i), caseKind) == selector) {
+            if (BCHIRSwitchCaseValue(body.WordAt(words, i), selectorKind, is32BitPointer: is32BitPointer) == selector) {
                 let target = body.Operand(expr, data + i)
                 if (matched != ARENA_INVALID_ID && matched != target) { return ARENA_INVALID_ID }
                 matched = target
