@@ -111,6 +111,70 @@ class SearchTest {
     }
 
     @TestCase
+    func scopeNameTrieDoesNotAllocateSuffixesOrLeafMaps(): Unit {
+        let index = InvertedIndex()
+        let names = Array<String>(100, { i => "a0scope" + (100 + i).toString() })
+        for (name in names) { index.IndexScopeName(name) }
+        let trie = index.scopeNameTrie
+        @Expect(equalStrings(trie.PrefixMatch("a0scope"), names))
+        @Expect(trie.root.suffixes.isNone())
+        for (name in names) {
+            let leaf = trie.GetPrefixRootNode(name).getOrThrow()
+            @Expect(leaf.suffixes.isNone())
+            @Expect(leaf.next.isNone())
+            @Expect(leaf.ids.isNone())
+        }
+        // In a suffix-recording trie only the interior nodes would hold suffixes.
+        @Expect(trie.GetPrefixRootNode("a0scope").getOrThrow().suffixes.isNone())
+    }
+
+    @TestCase
+    func searcherOverlayDeleteIsolationWithSymbolIdCache(): Unit {
+        let parent = ASTContext(Package())
+        let node = VarDecl()
+        let symbol = Symbol("anchor", node: Some(node))
+        node.symbol = Some(symbol)
+        parent.symbolTable.add(symbol)
+        parent.invertedIndex.Index(symbol, withTrie: false)
+        let overlay = parent.ForkForBodyOverlay()
+        let query = NameQuery("anchor")
+        @Expect(parent.searcher.Search(parent, query).size, 1)
+        overlay.searcher.SetCache(parent.searcher.GetCache())
+        @Expect(overlay.searcher.GetCache().size, 1)
+        @Expect(overlay.searcher.Search(overlay, query).size, 1)
+        overlay.DeleteCurrentInvertedIndexes(node)
+        @Expect(overlay.searcher.Search(overlay, query).size, 0)
+        @Expect(parent.searcher.Search(parent, query).size, 1)
+
+        let apply = overlay.TakeBodyEdits()
+        @Expect(parent.searcher.Search(parent, query).size, 1)
+        apply(parent)
+        @Expect(parent.searcher.Search(parent, query).size, 0)
+        @Expect(overlay.searcher.Search(overlay, query).size, 0)
+    }
+
+    @TestCase
+    func positionQueriesCombineWithPrimitiveNamePostings(): Unit {
+        let ctx = ASTContext(Package())
+        let first = VarDecl()
+        first.begin = Position(1, 2, 3)
+        first.end = Position(1, 2, 5)
+        let second = VarDecl()
+        second.begin = Position(1, 2, 8)
+        second.end = Position(1, 2, 10)
+        let a = Symbol("v", node: Some(first))
+        let b = Symbol("v", node: Some(second))
+        ctx.invertedIndex.Index(a)
+        ctx.invertedIndex.Index(b)
+        let query = CompoundQuery(QueryKind.AND)
+        query.children.add(NameQuery("v"))
+        query.children.add(PositionQuery(Position(1, 2, 4)))
+        let matches = ctx.searcher.Search(ctx, query)
+        @Assert(matches.size, 1)
+        @Expect(refEq(matches[0], a))
+    }
+
+    @TestCase
     func suffixTrie(): Unit {
         let suffixTrie = Trie()
         suffixTrie.Insert("var_decl")

@@ -47,6 +47,19 @@ class SymbolArenaTest {
     }
 
     @TestCase
+    func sortKeyPublicationSurvivesWordGrowth(): Unit {
+        let published = SymbolSortKeyPublication()
+        @Expect(!published.Contains(1))
+        published.Publish(1)
+        published.Publish(64)
+        published.Publish(129)
+        @Expect(published.Contains(1))
+        @Expect(published.Contains(64))
+        @Expect(published.Contains(129))
+        @Expect(!published.Contains(65))
+    }
+
+    @TestCase
     func EqualFieldIdsKeepDistinctSymbols(): Unit {
         let arena = SymbolArena()
         let a = Symbol("overload")

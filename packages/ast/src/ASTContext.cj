@@ -1,41 +1,203 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sort.*
 
 public class InvertedIndex {
-    public let nameIndexes: HashMap<String, SymbolSet> = HashMap<String, SymbolSet>()
-    public let scopeNameIndexes: HashMap<String, SymbolSet> = HashMap<String, SymbolSet>()
-    public let astKindIndexes: HashMap<String, SymbolSet> = HashMap<String, SymbolSet>()
-    public let scopeGateMap: HashMap<String, Symbol> = HashMap<String, Symbol>()
-    public let scopeLevelIndexes: HashMap<UInt32, SymbolSet> = HashMap<UInt32, SymbolSet>()
-    public let nameTrie: Trie = Trie()
-    public let scopeNameTrie: Trie = Trie()
-    public let astKindTrie: Trie = Trie()
-    public let posBeginTrie: Trie = Trie()
-    public let posEndTrie: Trie = Trie()
+    private static let empty = SymbolIdSet()
+    private static let kindOrder = SortedKindIndices()
+    private let symbols = ArrayList<Symbol>(0)
+    private let symbolToLocal = HashMap<UInt32, UInt32>()
+    private let namePostings = HashMap<UInt32, SymbolIdSet>()
+    private let scopeNamePostings = HashMap<UInt32, SymbolIdSet>()
+    private let astKindPostings = Array<Option<SymbolIdSet>>(128, repeat: None)
+    private let scopeLevelPostings = Array<Option<SymbolIdSet>>(32, repeat: None)
+    private let sparseScopeLevels = HashMap<UInt32, SymbolIdSet>()
+    private let scopeGateIds = HashMap<UInt32, UInt32>()
+    private let deletedLocalIds = HashSet<UInt32>()
+    private let unindexedDeletedIds = HashSet<UInt32>()
+
+    // A read-only spelling lookup for the StrIds used by this index. The
+    // collision chain stores IDs, and compares against the canonical spelling.
+    private let spellingHeads = HashMap<Int64, UInt32>()
+    private let spellingNext = HashMap<UInt32, UInt32>(0)
+    private let interner = StringInterner.Global()
+
+    public let nameTrie = Trie()
+    public let scopeNameTrie = Trie(recordSuffixes: false)
+    public let astKindTrie = Trie()
+    public let posBeginTrie = Trie()
+    public let posEndTrie = Trie()
     public var minPos: Position = BEGIN_POSITION
     public var maxPos: Position = Position(0, 1000000, 10000)
-
-    private let deletedSymbols = HashSet<Ptr<Symbol>>()
+    internal var generation: UInt64 = 0
 
     public init() {}
 
-    public func IsDeleted(symbol: Symbol): Bool {
-        return deletedSymbols.contains(Ptr<Symbol>(symbol))
+    internal prop SymbolCount: Int64 { get() { symbols.size } }
+    internal prop HasScopeNames: Bool { get() { !scopeNamePostings.isEmpty() } }
+    internal prop HasPostings: Bool { get() { !namePostings.isEmpty() } }
+
+    public func SymbolAt(local: UInt32): Symbol { symbols[Int64(local)] }
+    internal func LocalId(symbol: Symbol): Option<UInt32> { symbolToLocal.get(symbol.symbolId.raw) }
+
+    internal func Register(symbol: Symbol): UInt32 {
+        if (let Some(id) <- LocalId(symbol)) { return id }
+        let id = UInt32(symbols.size)
+        symbols.add(symbol)
+        symbolToLocal[symbol.symbolId.raw] = id
+        return id
     }
 
-    // Each checking context owns index membership. Symbol/declaration identities
-    // stay shared, but deleting from a body snapshot cannot hide a sibling's name.
+    public func IsDeleted(symbol: Symbol): Bool {
+        if (let Some(id) <- LocalId(symbol)) { return deletedLocalIds.contains(id) }
+        return unindexedDeletedIds.contains(symbol.symbolId.raw)
+    }
+
+    private func FindSpelling(value: String, head: UInt32): UInt32 {
+        var id = head
+        while (id != 0) {
+            if (interner.EqualsString(StrId(id), value)) { return id }
+            id = spellingNext.get(id) ?? 0u32
+        }
+        return 0
+    }
+
+    private func Lookup(value: String): UInt32 {
+        return FindSpelling(value, spellingHeads.get(value.hashCode()) ?? 0u32)
+    }
+
+    private func Intern(value: String): UInt32 {
+        let hash = value.hashCode()
+        let head = spellingHeads.get(hash) ?? 0u32
+        let known = FindSpelling(value, head)
+        if (known != 0) { return known }
+        let id = interner.Intern(value).raw
+        if (head != 0) { spellingNext[id] = head }
+        spellingHeads[hash] = id
+        return id
+    }
+
+    public func GetScopeGate(scopeName: String): Option<Symbol> {
+        return scopeGateIds.get(Lookup(scopeName)).map { id => SymbolAt(id) }
+    }
+
+    public func IndexScopeName(scopeName: String): Unit {
+        scopeNameTrie.Insert(scopeName)
+    }
+
+    // Legacy collection access materializes a snapshot on demand.
+    public prop nameIndexes: HashMap<String, SymbolSet> {
+        get() {
+            let out = HashMap<String, SymbolSet>(namePostings.size)
+            for ((id, values) in namePostings) {
+                out[interner.Materialize(StrId(id))] = MaterializePosting(values)
+            }
+            return out
+        }
+    }
+
+    public prop scopeLevelIndexes: HashMap<UInt32, SymbolSet> {
+        get() {
+            let out = HashMap<UInt32, SymbolSet>()
+            for (i in 0..scopeLevelPostings.size) {
+                if (let Some(values) <- scopeLevelPostings[i]) { out[UInt32(i)] = MaterializePosting(values) }
+            }
+            for ((level, values) in sparseScopeLevels) { out[level] = MaterializePosting(values) }
+            return out
+        }
+    }
+
+    private func MaterializePosting(values: SymbolIdSet): SymbolSet {
+        let out = SymbolSet(values.size)
+        for (i in 0..values.size) { out.add(Ptr<Symbol>(SymbolAt(values.IdAt(i)))) }
+        return out
+    }
+
+    internal func ByName(name: String): SymbolIdSet { namePostings.get(Lookup(name)) ?? empty }
+    internal func ByScope(name: String): SymbolIdSet { scopeNamePostings.get(Lookup(name)) ?? empty }
+
+    internal func NamesMatching(names: ArrayList<String>, scopes!: Bool = false): SymbolIdSet {
+        let map = if (scopes) { scopeNamePostings } else { namePostings }
+        let keys = ArrayList<UInt64>(0)
+        for (name in names) {
+            if (let Some(values) <- map.get(Lookup(name))) { values.AppendTo(keys) }
+        }
+        return SymbolIdSet.FromKeys(keys)
+    }
+
+    internal func AllNames(scopes!: Bool = false): SymbolIdSet {
+        let map = if (scopes) { scopeNamePostings } else { namePostings }
+        let keys = ArrayList<UInt64>(symbols.size)
+        for ((_, values) in map) { values.AppendTo(keys) }
+        return SymbolIdSet.FromKeys(keys)
+    }
+
+    private static func SortedKindIndices(): Array<Int64> {
+        let indices = Array<Int64>(AST_KIND_VALUES.size, { i => i })
+        sort(indices, by: { x: Int64, y: Int64 => AST_KIND_VALUES[x].compare(AST_KIND_VALUES[y]) })
+        return indices
+    }
+
+    internal func ByAstKind(name: String): SymbolIdSet {
+        var low: Int64 = 0
+        var high = kindOrder.size
+        while (low < high) {
+            let mid = low + (high - low) / 2
+            let kind = kindOrder[mid]
+            let spelling = AST_KIND_VALUES[kind]
+            if (spelling == name) { return astKindPostings[kind] ?? empty }
+            if (spelling < name) { low = mid + 1 } else { high = mid }
+        }
+        return empty
+    }
+
+    internal func AstKindsMatching(suffix: String): SymbolIdSet {
+        let keys = ArrayList<UInt64>(0)
+        for (i in 0..AST_KIND_VALUES.size) {
+            let name = AST_KIND_VALUES[i]
+            if (suffix.isEmpty() || (name.size > suffix.size && name.endsWith(suffix))) {
+                if (let Some(values) <- astKindPostings[i]) { values.AppendTo(keys) }
+            }
+        }
+        return SymbolIdSet.FromKeys(keys)
+    }
+
+    private func ScopeLevel(level: UInt32): Option<SymbolIdSet> {
+        return if (Int64(level) < scopeLevelPostings.size) { scopeLevelPostings[Int64(level)] }
+            else { sparseScopeLevels.get(level) }
+    }
+
+    internal func ByScopeLevel(level: UInt32): SymbolIdSet { ScopeLevel(level) ?? empty }
+
+    internal func BelowScopeLevel(limit: UInt64): SymbolIdSet {
+        let keys = ArrayList<UInt64>(0)
+        for (i in 0..Int64(min(limit, UInt64(scopeLevelPostings.size)))) {
+            if (let Some(values) <- scopeLevelPostings[i]) { values.AppendTo(keys) }
+        }
+        for ((level, values) in sparseScopeLevels) {
+            if (UInt64(level) < limit) { values.AppendTo(keys) }
+        }
+        return SymbolIdSet.FromKeys(keys)
+    }
+
+    // Local IDs stay valid across independent copies of the current registry.
     public func Clone(): InvertedIndex {
         let out = InvertedIndex()
-        CopyStringIndex(nameIndexes, out.nameIndexes)
-        CopyStringIndex(scopeNameIndexes, out.scopeNameIndexes)
-        CopyStringIndex(astKindIndexes, out.astKindIndexes)
-        for ((name, symbol) in scopeGateMap) { out.scopeGateMap[name] = symbol }
-        for ((level, values) in scopeLevelIndexes) {
-            let copied = values.Copy()
-            out.scopeLevelIndexes[level] = copied
+        out.symbols.add(all: symbols)
+        for ((id, local) in symbolToLocal) { out.symbolToLocal[id] = local }
+        for ((id, head) in spellingHeads) { out.spellingHeads[id] = head }
+        for ((id, next) in spellingNext) { out.spellingNext[id] = next }
+        for ((id, values) in namePostings) { out.namePostings[id] = values.Copy() }
+        for ((id, values) in scopeNamePostings) { out.scopeNamePostings[id] = values.Copy() }
+        for ((id, values) in sparseScopeLevels) { out.sparseScopeLevels[id] = values.Copy() }
+        for (i in 0..astKindPostings.size) { out.astKindPostings[i] = astKindPostings[i].map { values => values.Copy() } }
+        for (i in 0..scopeLevelPostings.size) {
+            out.scopeLevelPostings[i] = scopeLevelPostings[i].map { values => values.Copy() }
         }
+        for ((name, id) in scopeGateIds) { out.scopeGateIds[name] = id }
+        for (id in deletedLocalIds) { out.deletedLocalIds.add(id) }
+        for (id in unindexedDeletedIds) { out.unindexedDeletedIds.add(id) }
         out.nameTrie.root = nameTrie.Clone().root
         out.scopeNameTrie.root = scopeNameTrie.Clone().root
         out.astKindTrie.root = astKindTrie.Clone().root
@@ -43,46 +205,64 @@ public class InvertedIndex {
         out.posEndTrie.root = posEndTrie.Clone().root
         out.minPos = minPos
         out.maxPos = maxPos
-        for (symbol in deletedSymbols) { out.deletedSymbols.add(symbol) }
         return out
     }
 
-    private func CopyStringIndex(source: HashMap<String, SymbolSet>,
-        target: HashMap<String, SymbolSet>): Unit {
-        for ((name, values) in source) {
-            let copied = values.Copy()
-            target[name] = copied
-        }
-    }
-
     public func Reset(): Unit {
-        deletedSymbols.clear()
-        nameIndexes.clear()
-        scopeNameIndexes.clear()
-        astKindIndexes.clear()
-        scopeGateMap.clear()
-        scopeLevelIndexes.clear()
+        generation++
+        symbols.clear()
+        symbolToLocal.clear()
+        deletedLocalIds.clear()
+        unindexedDeletedIds.clear()
+        namePostings.clear()
+        scopeNamePostings.clear()
+        scopeGateIds.clear()
+        spellingHeads.clear()
+        spellingNext.clear()
+        sparseScopeLevels.clear()
+        for (i in 0..astKindPostings.size) { astKindPostings[i] = None }
+        for (i in 0..scopeLevelPostings.size) { scopeLevelPostings[i] = None }
         nameTrie.Reset()
         scopeNameTrie.Reset(TOPLEVEL_SCOPE_NAME)
         astKindTrie.Reset()
-        for (kindName in AST_KIND_VALUES) {
-            astKindTrie.Insert(kindName)
-        }
+        for (kindName in AST_KIND_VALUES) { astKindTrie.Insert(kindName) }
         posBeginTrie.Reset()
         posEndTrie.Reset()
     }
 
+    private func Posting(map: HashMap<UInt32, SymbolIdSet>, id: UInt32): SymbolIdSet {
+        if (let Some(values) <- map.get(id)) { return values }
+        let values = SymbolIdSet()
+        map[id] = values
+        return values
+    }
+
+    private func Posting(table: Array<Option<SymbolIdSet>>, i: Int64): SymbolIdSet {
+        if (let Some(values) <- table[i]) { return values }
+        let values = SymbolIdSet()
+        table[i] = Some(values)
+        return values
+    }
+
     public func Index(symbol: Symbol, withTrie!: Bool = true): Unit {
-        deletedSymbols.remove(Ptr<Symbol>(symbol))
+        generation++
+        let id = Register(symbol)
+        deletedLocalIds.remove(id)
+        unindexedDeletedIds.remove(symbol.symbolId.raw)
+        let key = SymbolIdSet.Key(symbol, id)
         let scopeName = GetScopeNameWithoutTail(symbol.scopeName)
-        putString(nameIndexes, symbol.name, symbol)
-        putString(scopeNameIndexes, scopeName, symbol)
+        Posting(namePostings, Intern(symbol.name)).Add(key)
+        Posting(scopeNamePostings, Intern(scopeName)).Add(key)
         if (symbol.scopeName.contains(CHILD_SCOPE_SEPARATOR)) {
-            scopeGateMap[symbol.scopeName] = symbol
+            scopeGateIds[Intern(symbol.scopeName)] = id
         }
-        putLevel(scopeLevelIndexes, symbol.scopeLevel, symbol)
-        let astKindName = ASTKindName(symbol.astKind)
-        putString(astKindIndexes, astKindName, symbol)
+        let level = Int64(symbol.scopeLevel)
+        if (level < scopeLevelPostings.size) {
+            Posting(scopeLevelPostings, level).Add(key)
+        } else {
+            Posting(sparseScopeLevels, symbol.scopeLevel).Add(key)
+        }
+        Posting(astKindPostings, ASTKindIndex(symbol.astKind)).Add(key)
         if (withTrie) {
             nameTrie.Insert(symbol.name, symbol)
             if (let Some(node) <- symbol.node) {
@@ -95,78 +275,41 @@ public class InvertedIndex {
     }
 
     public func Delete(symbol: Symbol): Unit {
-        if (IsDeleted(symbol)) {
-            return
-        }
-        let scopeName = GetScopeNameWithoutTail(symbol.scopeName)
-        removeString(nameIndexes, symbol.name, symbol)
-        removeString(scopeNameIndexes, scopeName, symbol)
+        DeleteId(symbol.symbolId.raw)
+    }
+
+    internal func DeleteId(symbolId: UInt32): Unit {
+        let id = symbolToLocal.get(symbolId) ?? return MarkUnindexedDeleted(symbolId)
+        if (!deletedLocalIds.add(id)) { return }
+        generation++
+        let symbol = SymbolAt(id)
+        let key = SymbolIdSet.Key(symbol, id)
+        ByName(symbol.name).Remove(key)
+        ByScope(GetScopeNameWithoutTail(symbol.scopeName)).Remove(key)
         if (symbol.scopeName.contains(CHILD_SCOPE_SEPARATOR)) {
-            scopeGateMap.remove(symbol.scopeName)
+            scopeGateIds.remove(Lookup(symbol.scopeName))
         }
-        removeLevel(scopeLevelIndexes, symbol.scopeLevel, symbol)
-        removeString(astKindIndexes, ASTKindName(symbol.astKind), symbol)
-        // Trie.Delete returns before touching any node when root.next is empty (Searcher.cj Trie.Delete),
-        // and the tries stay empty when symbols are indexed with withTrie=false (buildTrie=false in normal
-        // compiles). Skip the call there so Delete does not build two PosToStr keys per deleted symbol.
-        if (!nameTrie.root.next.isEmpty()) {
-            nameTrie.Delete(symbol.name, symbol)
-        }
+        ByScopeLevel(symbol.scopeLevel).Remove(key)
+        if (let Some(values) <- astKindPostings[ASTKindIndex(symbol.astKind)]) { values.Remove(key) }
+        if (nameTrie.root.HasChildren()) { nameTrie.Delete(symbol.name, symbol) }
         if (let Some(node) <- symbol.node) {
-            if (!posBeginTrie.root.next.isEmpty()) {
+            if (posBeginTrie.root.HasChildren()) {
                 posBeginTrie.Delete(PosSearchApi.PosToStr(node.begin), symbol)
             }
-            if (!posEndTrie.root.next.isEmpty()) {
+            if (posEndTrie.root.HasChildren()) {
                 posEndTrie.Delete(PosSearchApi.PosToStr(node.end), symbol)
             }
         }
-        deletedSymbols.add(Ptr<Symbol>(symbol))
     }
 
-    private func putString(map: HashMap<String, SymbolSet>, key: String, symbol: Symbol): Unit {
-        // One hash lookup on the hit path instead of contains + get (+ insert on miss).
-        if (let Some(values) <- map.get(key)) {
-            values.add(Ptr<Symbol>(symbol))
-        } else {
-            let values = SymbolSet()
-            values.add(Ptr<Symbol>(symbol))
-            map[key] = values
-        }
-    }
-
-    private func putLevel(map: HashMap<UInt32, SymbolSet>, key: UInt32, symbol: Symbol): Unit {
-        // One hash lookup on the hit path instead of contains + get (+ insert on miss).
-        if (let Some(values) <- map.get(key)) {
-            values.add(Ptr<Symbol>(symbol))
-        } else {
-            let values = SymbolSet()
-            values.add(Ptr<Symbol>(symbol))
-            map[key] = values
-        }
-    }
-
-    private func removeString(map: HashMap<String, SymbolSet>, key: String, symbol: Symbol): Unit {
-        if (let Some(values) <- map.get(key)) {
-            values.remove(Ptr<Symbol>(symbol))
-        }
-    }
-
-    private func removeLevel(map: HashMap<UInt32, SymbolSet>, key: UInt32, symbol: Symbol): Unit {
-        if (let Some(values) <- map.get(key)) {
-            values.remove(Ptr<Symbol>(symbol))
-        }
+    private func MarkUnindexedDeleted(symbolId: UInt32): Unit {
+        if (unindexedDeletedIds.add(symbolId)) { generation++ }
     }
 
     private func updatePositionRange(pos: Position): Unit {
-        if (pos.IsZero()) {
-            return
-        }
-        if (pos < minPos) {
-            minPos = pos
-        }
-        if (maxPos < pos) {
-            maxPos = pos
-        }
+        if (pos.IsZero()) { return }
+        if (pos < minPos) { minPos = pos }
+        if (maxPos < pos) { maxPos = pos }
     }
 }
 
@@ -469,7 +612,7 @@ public class ASTContext {
     public let gcBlames: GCBlames
     private let bodyFuncArgReachable: NodeReachabilityMap
     public prop funcArgReachable: NodeReachabilityMap { get() { bodyFuncArgReachable } }
-    public var searcher: Searcher = Searcher()
+    public var searcher: Searcher
     public let packageDecls: ArrayList<PackageDecl>
     public let resolvedImportedDeclsMap: HashMap<UInt64, HashMap<String, ArrayList<Decl>>>
     public let resolvedPackageMemberDeclsMap: HashMap<String, HashMap<String, ArrayList<Decl>>>
@@ -489,6 +632,7 @@ public class ASTContext {
         factOwner = nodeIds.id
         isBodyFork = false
         invertedIndex = InvertedIndex()
+        searcher = Searcher(invertedIndex)
         targetTypeMap = NodeFactMap<Ty>(factOwner)
         bodyLastTargetTypes = NodeFactMap<Ty>(factOwner)
         nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
@@ -523,6 +667,7 @@ public class ASTContext {
         factOwner = if (overlay || !nodeIds.seeded) { SPARSE_FACT_OWNER } else { parent.factOwner }
         isBodyFork = true
         invertedIndex = if (overlay) { parent.invertedIndex } else { parent.invertedIndex.Clone() }
+        searcher = Searcher(invertedIndex)
         targetTypeMap = NodeFactMap<Ty>(factOwner)
         bodyLastTargetTypes = NodeFactMap<Ty>(factOwner)
         nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
@@ -642,20 +787,20 @@ public class ASTContext {
     }
 
     private var bodyParent: Option<ASTContext> = None
-    private let localDeletedSymbols = HashSet<Ptr<Symbol>>()
-    private var bodyDeletedSymbols = ArrayList<Symbol>(0)
+    private let localDeletedIds = HashSet<UInt32>()
+    private var bodyDeletedIds = ArrayList<UInt32>(0)
     private let localDeclMap = HashMap<Names, ArrayList<Decl>>()
     private var localDeclEdits = ArrayList<(Bool, Names, Decl)>(0)
 
     public func IsSymbolDeleted(symbol: Symbol): Bool {
-        return localDeletedSymbols.contains(Ptr<Symbol>(symbol)) || invertedIndex.IsDeleted(symbol)
+        return localDeletedIds.contains(symbol.symbolId.raw) || invertedIndex.IsDeleted(symbol)
     }
 
-    private func DeleteSymbol(symbol: Symbol): Unit {
+    private func DeleteSymbolId(id: UInt32): Unit {
         if (bodyParent.isNone()) {
-            invertedIndex.Delete(symbol)
-        } else if (localDeletedSymbols.add(Ptr<Symbol>(symbol))) {
-            bodyDeletedSymbols.add(symbol)
+            invertedIndex.DeleteId(id)
+        } else if (localDeletedIds.add(id)) {
+            bodyDeletedIds.add(id)
             searcher.InvalidateCache()
         }
     }
@@ -664,19 +809,19 @@ public class ASTContext {
         if (bodyParent.isNone()) {
             throw IllegalStateException("Body edits require a body overlay")
         }
-        let deleted = bodyDeletedSymbols
+        let deleted = bodyDeletedIds
         let declEdits = localDeclEdits
         let caches = nodeTypeCheckCache.TakeSparse()
         let reachable = bodyFuncArgReachable.TakeSparse()
         let lastTargets = bodyLastTargetTypes.TakeSparse()
-        bodyDeletedSymbols = ArrayList<Symbol>(0)
+        bodyDeletedIds = ArrayList<UInt32>(0)
         localDeclEdits = ArrayList<(Bool, Names, Decl)>(0)
         targetTypeMap.ClearBodyTargets()
-        if (!localDeletedSymbols.isEmpty()) { searcher.InvalidateCache() }
-        localDeletedSymbols.clear()
+        if (!localDeletedIds.isEmpty()) { searcher.InvalidateCache() }
+        localDeletedIds.clear()
         localDeclMap.clear()
         return { parent: ASTContext =>
-            for (symbol in deleted) { parent.DeleteSymbol(symbol) }
+            for (id in deleted) { parent.DeleteSymbolId(id) }
             if (!deleted.isEmpty()) { parent.searcher.InvalidateCache() }
             for ((add, name, decl) in declEdits) {
                 if (add) { parent.AddDeclName(name, decl) } else { parent.RemoveDeclByName(name, decl) }
@@ -778,7 +923,7 @@ public class ASTContext {
     public func DeleteInvertedIndexes(root: Node): Unit {
         let walker = Walker(root, visitPre: { node: Node =>
             if (let Some(symbol) <- node.symbol) {
-                DeleteSymbol(symbol)
+                DeleteSymbolId(symbol.symbolId.raw)
             }
             VisitAction.WALK_CHILDREN
         })
@@ -788,7 +933,7 @@ public class ASTContext {
 
     public func DeleteCurrentInvertedIndexes(node: Node): Unit {
         if (let Some(symbol) <- node.symbol) {
-            DeleteSymbol(symbol)
+            DeleteSymbolId(symbol.symbolId.raw)
         }
     }
 

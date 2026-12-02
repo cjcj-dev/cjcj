@@ -51,7 +51,7 @@ public class ScopeManager {
             }
         }
         activeScopes.add(arena.AppendChild(activeScopes[activeScopes.size - 1], ctx.currentScopeName))
-        ctx.invertedIndex.scopeNameTrie.Insert(ctx.currentScopeName)
+        ctx.invertedIndex.IndexScopeName(ctx.currentScopeName)
     }
 
     public func CalcScopeGateName(ctx: ASTContext): String {

@@ -43,7 +43,7 @@ public func GetChildScopeName(scopeName: String): String {
 }
 
 public func GetScopeGate(ctx: ASTContext, scopeName: String): Option<Symbol> {
-    return ctx.invertedIndex.scopeGateMap.get(scopeName)
+    return ctx.invertedIndex.GetScopeGate(scopeName)
 }
 
 public func GetScopeGateName(scopeNameOrGateName: String): String {

@@ -2,7 +2,6 @@ package cjcj::ast
 
 import std.collection.*
 import std.sync.Mutex
-import std.sync.AtomicInt64
 import std.sync.AtomicUInt32
 import cjcj::utils.Identifiable
 
@@ -64,19 +63,25 @@ public class Symbol <: Identifiable {
             }
         }
     }
-    private let lockedPtrSortKey: AtomicInt64 = AtomicInt64(-1)
+    private static let ptrSortKeyLocks = Array<Mutex>(64, { _ => Mutex() })
+    private static let ptrSortKeyPublished = Array<SymbolSortKeyPublication>(64, { _ => SymbolSortKeyPublication() })
+    private var cachedPtrSortKey: Int64 = -1
 
-    // All Ptr wrappers for this reference share the first atomically published key.
+    // All Ptr wrappers for this reference share its first published field ID.
     internal func GetPtrSortKey(): Int64 {
-        let existing = lockedPtrSortKey.load()
-        if (existing >= 0) {
-            return existing
+        let stripe = Int64(symbolId.raw & 63u32)
+        let slot = Int64(symbolId.raw >> 6)
+        let published = ptrSortKeyPublished[stripe]
+        if (published.Contains(slot)) {
+            return cachedPtrSortKey
         }
-        let candidate = objectId
-        if (lockedPtrSortKey.compareAndSwap(-1, candidate)) {
-            return candidate
+        synchronized(ptrSortKeyLocks[stripe]) {
+            if (cachedPtrSortKey < 0) {
+                cachedPtrSortKey = objectId
+                published.Publish(slot)
+            }
+            return cachedPtrSortKey
         }
-        return lockedPtrSortKey.load()
     }
 
     public prop objectId: Int64 {
