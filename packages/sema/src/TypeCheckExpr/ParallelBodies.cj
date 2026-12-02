@@ -1,15 +1,78 @@
 package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
+import std.convert.*
 import std.env.getVariable
 import std.sort.*
-import std.sync.AtomicInt64
+import std.sync.{Condition, Mutex}
 import cjcj::ast.*
 import cjcj::basic.Diagnostic
 import cjcj::basic.DiagnosticEngine
 import cjcj::basic.DiagKindRefactor
 import cjcj::sema.*
 import cjcj::utils.{TaskQueue, TaskResult}
+
+// Node counts are in descending order. The mutex covers both the claim
+// and its budget charge, and is released before cloning or checking a body.
+protected class BodyNodeBudget {
+    private let sizes: Array<Int64>
+    private let budget: Int64
+    private let smallBodyLimit: Int64
+    private let mutex = Mutex()
+    private let completed: Condition
+    private var head: Int64 = 0
+    private var tail: Int64
+    private var inFlightNodes: Int64 = 0
+
+    protected init(sizes: Array<Int64>, budget: Int64, width: Int64) {
+        this.sizes = sizes
+        this.budget = budget
+        smallBodyLimit = budget / width
+        tail = sizes.size - 1
+        synchronized(mutex) { completed = mutex.condition() }
+    }
+
+    protected func Claim(): Option<Int64> {
+        synchronized(mutex) {
+            while (head <= tail) {
+                let remaining = budget - inFlightNodes
+                if (inFlightNodes == 0 || sizes[head] <= remaining) {
+                    let index = head
+                    head++
+                    inFlightNodes += sizes[index]
+                    return Some(index)
+                }
+                // Give idle workers cheap tail work even when a single
+                // oversized body fills the budget. Larger tail bodies wait.
+                if (sizes[tail] <= remaining || sizes[tail] <= smallBodyLimit) {
+                    let index = tail
+                    tail--
+                    inFlightNodes += sizes[index]
+                    return Some(index)
+                }
+                completed.wait()
+            }
+            return None
+        }
+    }
+
+    protected func Release(index: Int64): Unit {
+        synchronized(mutex) {
+            inFlightNodes -= sizes[index]
+            completed.notifyAll()
+        }
+    }
+}
+
+private func GetBodyNodeBudget(largest: Int64, median: Int64, width: Int64): Int64 {
+    let setting = getVariable("CJCJ_PAR_SEMA_NODE_BUDGET") ?? ""
+    if (!setting.isEmpty()) {
+        let nodes = try { Int64.parse(setting) } catch (_: IllegalArgumentException) { 0 }
+        if (nodes > 0) { return nodes }
+    }
+    let scaled = 4 * median * width
+    return if (largest > scaled) { largest } else { scaled }
+}
 
 internal class BodyWork {
     let decl: FuncDecl
@@ -255,7 +318,13 @@ extend TypeChecker {
             }
         })
         let width = if (order.size < jobs) { order.size } else { jobs }
-        let cursor = AtomicInt64(0)
+        let sizes = Array<Int64>(order.size, { index => order[index].owned.size })
+        let median = sizes[sizes.size / 2]
+        let budget = GetBodyNodeBudget(sizes[0], median, width)
+        let scheduler = BodyNodeBudget(sizes, budget, width)
+        if (getVariable("CJCJ_TRACE_PAR_SEMA") == Some("1")) {
+            eprintln("parallel_sema largest_body_nodes=${sizes[0]} median_body_nodes=${median} node_budget=${budget} width=${width}")
+        }
         let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Unit>>()
         for (ordinal in 0..width) {
@@ -263,10 +332,13 @@ extend TypeChecker {
                 var workerCtx = ctx.ForkForBodyOverlay()
                 var buffer = plan.diagnostics.ForkForBody()
                 var worker = NewBodyWorker(UInt64(ordinal), buffer)
-                while (true) {
-                    let index = cursor.fetchAdd(1)
-                    if (index >= order.size) { break }
-                    if (!worker.CheckBodyTask(workerCtx, order[index], buffer)) {
+                while (let Some(index) <- scheduler.Claim()) {
+                    let checked = try {
+                        worker.CheckBodyTask(workerCtx, order[index], buffer)
+                    } finally {
+                        scheduler.Release(index)
+                    }
+                    if (!checked) {
                         // A defer may unwind an incomplete overload or inference session.
                         workerCtx = ctx.ForkForBodyOverlay()
                         buffer = plan.diagnostics.ForkForBody()
@@ -312,6 +384,8 @@ extend TypeChecker {
                 return false
             }
         }
+        // Only serial fallback retains the snapshot closure. The successful
+        // delta carries the worker's edits and never captures restore.
         item.delta = Some(BodyDelta(diags, trash, ctx.TakeBodyEdits(), impl.typeManager.TakeBodyUsage()))
         return true
     }

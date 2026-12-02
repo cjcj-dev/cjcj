@@ -277,7 +277,7 @@ public class CompilerInstance {
     }
 
     // C++ Frontend/CompilerInstance.cpp:110-185 DestroyASTResources.
-    // CJ: delete ≡ drop last strong root (Option=None / clear); async body holds moved roots then FreeIdleMemoryToOS.
+    // Keep the source manager for diagnostics after lowering.
     public func DestroyASTResources(): Unit {
         if (astResourcesDestroyed || invocation.globalOptions.enIncrementalCompilation || invocation.globalOptions.cjdbMode) {
             return
@@ -358,6 +358,10 @@ public class CompilerInstance {
             fileMap.clear()
             order.clear()
             mangledName2DeclMap.clear()
+            currentPkg = None
+            chirInfo.ccTys.clear()
+            bufferCache.clear()
+            astCacheInfo.clear()
             cachedInfo.semaInfo.usages.clear()
             cachedInfo.varAndFuncDep.clear()
 
@@ -1156,6 +1160,39 @@ public class CompilerInstance {
 
     public func GetAllCHIRPackages(): ArrayList<CHIRPackage> {
         return chirData.getOrThrow().GetAllCHIRPackages()
+    }
+
+    func ReleaseGeneratedCHIR(packageName: String): Unit {
+        let data = chirData.getOrThrow()
+        let summaries = data.GetAllCHIRPackages()
+        if (summaries.size <= 1) {
+            FreeCHIRData()
+            return
+        }
+        // Later packages share the context's type and allocation tables.
+        // Drop the completed package roots and keep that context until the last package.
+        data.SetCurrentCHIRPackage(None)
+        data.SetCurrentRealCHIRPackage(None)
+        for (i in 0..summaries.size) {
+            if (summaries[i].name == packageName) {
+                summaries.remove(at: i)
+                break
+            }
+        }
+        let contextPackages = data.GetCHIRContext().packages
+        for (i in 0..contextPackages.size) {
+            if (contextPackages[i].name == packageName) {
+                contextPackages.remove(at: i)
+                break
+            }
+        }
+        let packages = data.GetAllRealCHIRPackages()
+        for (i in 0..packages.size) {
+            if (packages[i].GetName() == packageName) {
+                packages.remove(at: i)
+                break
+            }
+        }
     }
 
     public func FreeCHIRData(): Unit {

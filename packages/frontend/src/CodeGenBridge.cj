@@ -370,7 +370,6 @@ private class ToCHIR {
             maybeUnreachable = ast2chir.GetMaybeUnreachableBlocks()
             chirPkg = Some(lowered)
             DumpCHIRToFile("AST_CHIR")
-            ClearASTResources()
         }
         return true
     }
@@ -379,6 +378,7 @@ private class ToCHIR {
         if (!TranslateToCHIR()) {
             return None
         }
+        ClearASTResources()
         let lowered = chirPkg.getOrThrow()
         // C++: CHIR/CHIR.cpp:1133-1140 ToCHIR::Run.
         if (instance.invocation.globalOptions.outputMode == OutputMode.CHIR) {
@@ -1262,48 +1262,38 @@ func DiagnoseLocalLoweringReports(diag: DiagnosticEngine, reports: ArrayList<Loc
 
 // C++: FrontendTool/DefaultCompilerInstance.cpp:252-299.
 public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement: Bool,
-    cachedMangleMap: CachedMangleMap): Bool {
-    let curPackage = instance.chirData.getOrThrow().GetCurrentRealCHIRPackage()
-    if (let None <- curPackage) {
-        return true
-    }
-    let fullPackageName = curPackage.getOrThrow().GetName()
+    cachedMangleMap: CachedMangleMap, multiPackage!: Bool = false): Bool {
+    let fullPackageName = instance.chirData.getOrThrow().GetCurrentRealCHIRPackage()
+        .map({ pkg => pkg.GetName() }) ?? return true
     let options = instance.invocation.globalOptions
-    let streamResult = Box<Option<Bool>>(None)
-    if (let Some(ready) <- options.bitcodeReady && instance.GetAllCHIRPackages().size <= 1) {
-        options.finalizedModuleWriter = Some({ module: LLVMModuleHandle, index: Int64, count: Int64 =>
-            if (streamResult.value ?? true) {
-                let suffix = if (count == 1) { "" } else { index.toString() }
-                let path = GenerateBCFilePathAndUpdateToInvocation(options, TempFileKind.T_BC, fullPackageName, suffix)
-                var savedAll = false
-                try (recorder = ProfileRecorder("CodeGen", "Save bc file")) {
-                    savedAll = !path.isEmpty() && SavePackageModule(module, path)
-                }
-                streamResult.value = Some(savedAll)
-                if (savedAll) {
-                    streamResult.value = Some(ready(options.frontendOutputFiles[options.frontendOutputFiles.size - 1]))
-                } else if (!path.isEmpty()) {
-                    eprintln("error: failed to write LLVM bitcode file: " + path)
-                }
-            }
-        })
-    }
-    let llvmModules = try {
-        GenPackageModules(instance, enableIncrement, cachedMangleMap)
-    } finally {
-        options.finalizedModuleWriter = None
-    }
+    let compilingMultiplePackages = multiPackage || instance.GetAllCHIRPackages().size > 1
+    let llvmModules = GenPackageModules(instance, enableIncrement, cachedMangleMap)
     var failed = false
     // This scope owns every generated module, including diagnostic, path and
     // native-writer exception exits. The recorder is closed during unwinding
     // before module disposal, so either cleanup is independent of the other.
     try {
+        instance.ReleaseGeneratedCHIR(fullPackageName)
         if (instance.diag.GetErrorCount() != 0) {
             return false
         }
-        if (let Some(saved) <- streamResult.value) { return saved }
         let recorder = ProfileRecorder("CodeGen", "Save bc file")
         try {
+            if (!compilingMultiplePackages && llvmModules.size > 1 && let Some(ready) <- options.bitcodeReady) {
+                // Start each backend job as soon as its bitcode is written.
+                // Generation has already returned and released its CHIR roots.
+                for (index in 0..llvmModules.size) {
+                    let path = GenerateBCFilePathAndUpdateToInvocation(
+                        options, TempFileKind.T_BC, fullPackageName, index.toString())
+                    if (path.isEmpty()) { return false }
+                    if (!SavePackageModule(llvmModules[index], path)) {
+                        eprintln("error: failed to write LLVM bitcode file: " + path)
+                        return false
+                    }
+                    if (!ready(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])) { return false }
+                }
+                return true
+            }
             instance.invocation.globalOptions.UpdateCachedDirName(fullPackageName)
             let allBCFilePath = ArrayList<String>()
             for (index in 0..llvmModules.size) {
@@ -1322,7 +1312,7 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
 
             if (instance.invocation.globalOptions.enIncrementalCompilation) {
                 let fileName = GenerateFileName(instance.invocation.globalOptions, fullPackageName, "")
-                if (instance.GetAllCHIRPackages().size > 1) {
+                if (compilingMultiplePackages) {
                     instance.cachedInfo.bitcodeFilesName.add(fileName)
                 } else {
                     instance.cachedInfo.bitcodeFilesName.clear()
