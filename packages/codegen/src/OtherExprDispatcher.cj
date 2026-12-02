@@ -15,7 +15,6 @@ import cjcj::chir.Lambda
 import cjcj::chir.TypeCast
 import cjcj::chir.IsCapturedClass
 import cjcj::chir.`VArray` as CHIRVArray
-import cjcj::utils.CJC_ASSERT
 
 public func HandleStructedControlFlowExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
     if (chirExpr.GetExprKind() == ExprKind.LAMBDA) {
@@ -143,7 +142,6 @@ public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: Expression): LLVMVa
     } else if (debug.GetValue().IsParameter()) {
         irBuilder.CreateValuePointer(debug, cgVal)
     } else if (unsafe { LLVMIsAAllocaInst(cgVal.GetRawValue()) }.isNull()) {
-        CJC_ASSERT(unsafe { LLVMIsAAllocaInst(cgVal.GetRawValue()) }.isNull() == (!hasSize && !ty.IsClass()))
         irBuilder.CreateLocalVarPointer(debug, cgVal)
     } else if (isBoxClass) {
         irBuilder.CreateUnBoxDeclare(debug, cgVal)

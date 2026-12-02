@@ -574,18 +574,27 @@ public class PerfWave1CodeGenTest {
             receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(intTy))), block))
         let generic = SplitFunction(b, "generic", 0)
         generic.AddGenericTypeParam(b.context.GetGenericTy("T"))
-        let genericParent = b.CreateStructDef("split_test", "Container")
         let param = b.context.GetGenericTy("Element")
-        genericParent.AddGenericTypeParam(param)
-        genericParent.SetType(b.context.GetStructTy(genericParent, ArrayList<Type>([param])))
-        let method = SplitFunction(b, "container_method", 0)
-        method.SetOuterDeclaredOrExtendedDef(genericParent)
+        let args = ArrayList<Type>([param])
+        let genericStruct = b.CreateStructDef("split_test", "Container")
+        let genericClass = b.CreateClassDef("split_test", "Node")
+        let genericEnum = b.CreateEnumDef("split_test", "Choice")
+        genericStruct.SetType(b.context.GetStructTy(genericStruct, args))
+        genericClass.SetType(b.context.GetClassTy(genericClass, args))
+        genericEnum.SetType(b.context.GetEnumTy(genericEnum, args))
         let withLambda = SplitFunction(b, "with_lambda", 0)
         let ty = leaf.GetFuncType().getOrThrow()
         let lambda = b.CreateLambda(ty, ty, Entry(withLambda))
         lambda.InitBody(b.CreateBlockGroup("lambda_body"))
         Entry(withLambda).AppendNonTerminatorExpression(lambda)
-        let excluded = [noInline, recursive, dispatched, generic, method, withLambda]
+        let excluded = ArrayList<Function>([noInline, recursive, dispatched, generic, withLambda])
+        let genericParents: Array<CustomTypeDef> = [genericStruct, genericClass, genericEnum]
+        for (parent in genericParents) {
+            parent.EnableAttr(Attribute.GENERIC)
+            let method = SplitFunction(b, parent.GetIdentifier() + "_method", 0)
+            method.SetOuterDeclaredOrExtendedDef(parent)
+            excluded.add(method)
+        }
         for (fn in excluded) { Entry(fn).AppendTerminator(b.CreateExit(None, Entry(fn))) }
         for (caller in callers) {
             for (fn in excluded) { Call(b, Entry(caller), fn) }

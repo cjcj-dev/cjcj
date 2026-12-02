@@ -890,7 +890,7 @@ public class ChirTypeArena <: ChirTypeReader {
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
         row.typeId = ImportOptionalTypeLocked(def.GetType())
-        row.genericParams = ImportGenericParams(def.GetGenericTypeParamsRef())
+        row.genericParams = ImportGenericParams(def.GetGenericTypeParamsOrStored())
         if (let Some(decl) <- def.GetGenericDecl()) { row.genericDecl = ImportDefinitionLocked(decl) }
         if (let Some(initFn) <- def.GetVarInitializationFunc()) { row.initializer = ImportFunctionDeclLocked(initFn) }
         if (let Some(cls) <- (def as ClassDef)) {

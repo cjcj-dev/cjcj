@@ -93,6 +93,9 @@ private func BuildArenaFixture(): (CHIRBuilder, Package, Function, Function) {
     entry.AppendTerminator(checked)
     let sum = checked.GetResult().getOrThrow()
 
+    let debugSum = b.CreateDebug(unit, sum, "sum", check)
+    debugSum.SetDebugLocation(FixtureLocation(7))
+    check.AppendNonTerminatorExpression(debugSum)
     let ty = c.GetTupleTy(ArrayList<Type>([i64, i64]))
     check.AppendNonTerminatorExpression(b.CreateTuple(ty, ArrayList<Value>([sum, rhs]), check))
     let record = b.CreateStructDef(fixtureName, "Record")
@@ -528,6 +531,7 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("invoke"), true)
         @Expect(ir.contains("landingpad"), true)
         @Expect(ir.contains("!DILocation"), true)
+        @Expect(ir.contains("store i64 %sum, i64* %sum.debug"), true)
         @Expect(ir.contains("@heap_method"), true)
         @Expect(ir.contains("@local_method"), true)
     }

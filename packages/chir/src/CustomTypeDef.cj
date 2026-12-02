@@ -609,6 +609,12 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         return genericTypeParams
     }
 
+    public func GetGenericTypeParamsOrStored(): ArrayList<GenericType> {
+        let params = GetGenericTypeParams()
+        // Some legacy shells store binders directly without marking the definition GENERIC.
+        return if (params.isEmpty()) { GetGenericTypeParamsRef() } else { params }
+    }
+
     public func IsGenericDef(): Bool {
         return !GetGenericTypeParams().isEmpty()
     }

@@ -129,7 +129,7 @@ private class ColdDeclarationProjection {
             RememberDefinition(def)
             if (let Some(id) <- types.BoundDefinition(def)) { published.add(id) }
             // Existing binders are distinguished by identity even when their names coincide.
-            for (param in def.GetGenericTypeParamsRef()) { BindGeneric(param) }
+            for (param in def.GetGenericTypeParamsOrStored()) { BindGeneric(param) }
         }
         cold.SetClasses(ArrayList<ClassDef>())
         cold.SetStructs(ArrayList<StructDef>())
@@ -633,8 +633,10 @@ private class ColdDeclarationProjection {
         def.SetSrcCodeIdentifier(Name(row.sourceName))
         def.SetAttrBits(AttributeInfoBits(row.attrBits, hi: row.attrHigh))
         def.genericTypeParams.clear()
-        def.genericTypeParams.add(all: Generics(row.genericParams))
         def.genericDecl = defs.get(row.genericDecl)
+        if (def is ExtendDef || !def.TestAttr(Attribute.GENERIC)) {
+            def.genericTypeParams.add(all: Generics(row.genericParams))
+        }
         if (let Some(ext) <- (def as ExtendDef)) {
             ext.extendedType = if (row.extendedType == ARENA_INVALID_ID) { None } else { Some(Ty(row.extendedType)) }
             if (!ext.TestAttr(Attribute.GENERIC_INSTANTIATED) &&

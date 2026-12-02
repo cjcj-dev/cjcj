@@ -144,6 +144,45 @@ private class WireFixture {
 @Test
 class ChirArenaWireBchirTest {
     @TestCase
+    func NominalGenericParametersRoundTrip(): Unit {
+        let f = WireFixture()
+        let ctx = f.b.context
+        let structDef = f.b.CreateStruct(INVALID_LOCATION, "Record", "Record", "wire", false)
+        let classDef = f.b.CreateClass(INVALID_LOCATION, "Node", "Node", "wire", true, false)
+        let enumDef = f.b.CreateEnum(INVALID_LOCATION, "Choice", "Choice", "wire", false, false)
+        let defs: Array<CustomTypeDef> = [structDef, classDef, enumDef]
+        // The nominal types own their binders. Each definition has distinct binders with the same source names.
+        for (def in defs) {
+            let name = def.GetSrcCodeIdentifier()
+            let args = ArrayList<Type>([ctx.GetGenericTy(name + "_T", "T"), ctx.GetGenericTy(name + "_R", "R")])
+            def.EnableAttr(Attribute.GENERIC)
+            def.SetType(match (def) {
+                case s: StructDef => ctx.GetStructTy(s, args)
+                case c: ClassDef => ctx.GetClassTy(c, args)
+                case e: EnumDef => ctx.GetEnumTy(e, args)
+                case _ => throw IllegalStateException("expected nominal test definition")
+            })
+        }
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+        let native = f.Native()
+        let fromLegacy = f.Decode()
+        let fromArena = ChirArenaDeserializer.Deserialize(WireBytes(ChirArenaSerializer.Serialize(native)))
+        for (pkg in [fromLegacy, native, fromArena]) {
+            let types = pkg.types
+            @Assert(pkg.definitions.size, 3)
+            for (id in pkg.definitions) {
+                let row = types.ReadDefinition(id)
+                @Expect(row.genericParams.len, 2u32)
+                for (i in 0..row.genericParams.len) {
+                    let binder = types.DeclarationIdAt(row.genericParams, i)
+                    @Expect(binder, types.TypeArgument(row.typeId, i))
+                    @Expect(types.ReadString(UInt32(types.ReadType(binder).auxBits)), ["T", "R"][Int64(i)])
+                }
+            }
+        }
+    }
+
+    @TestCase
     func LinearBodyRoundTrip(): Unit {
         let f = WireFixture()
         let ret = f.RetSlot()

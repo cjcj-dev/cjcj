@@ -570,6 +570,18 @@ private class ArenaWireDecoder {
                 row.genericParams = types.StoreDeclarationIds(WireIds(ext.GetGenericParams()).map({ t => T(t) }))
             case _ => throw IllegalArgumentException("unrepresentable arena definition")
         }
+        if (defs.Kind(id) != CHIRFB_CUSTOM_TYPE_DEF_ELEM_EXTEND_DEF && row.typeId != ARENA_INVALID_ID &&
+            ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.GENERIC)) {
+            let typeId = row.typeId
+            let nominal = types.ReadType(typeId)
+            ArenaRequire(nominal.defId == D(id), "invalid CR01 generic nominal definition type")
+            row.genericParams = types.StoreDeclarationIds(Array<ChirTypeId>(Int64(nominal.argLen), { i =>
+                let arg = types.TypeArgument(typeId, UInt32(i))
+                ArenaRequire(ArenaWireTypeKind(types.ReadType(arg).kind) == TypeKind.TYPE_GENERIC,
+                    "invalid CR01 nominal generic parameter")
+                arg
+            }))
+        }
         for (t in WireIds(base.GetImplementedInterfaces())) { parents.add(T(t)) }
         row.parents = types.StoreDeclarationIds(parents.toArray())
         metadata.defs[D(id)] = extra

@@ -228,9 +228,8 @@ private class MonoFixture {
             }).Walk()
         }
         let builder = CHIRBuilder(CHIRContext())
-        let lower = FaithfulAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, gim: manager, diag: diag)
-        if (!lower.ToCHIRPackage(f.ast)) { throw IllegalStateException(lower.GetFailureReason()) }
-        return ChirArenaPackage.BuildFromLegacyPackage(lower.GetPackage().getOrThrow())
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, gim: manager, diag: diag)
+        return lower.BuildArenaPackage(f.ast)
     }
 }
 

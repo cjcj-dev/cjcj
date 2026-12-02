@@ -1,10 +1,10 @@
 package cjcj::frontend
 
 import cjcj::basic.{CompilerDiagnosticHandler, DiagCategory, DiagKindRefactor}
-import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeserializer, ExprKind, FuncKind,
-    ToCHIRPhase, ToCHIRPhaseIndex}
+import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeserializer, ClassType, ExprKind, FuncKind,
+    RefType as ChirRefType, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.Attribute as ChirAttribute
-import cjcj::codegen.ClearPackageModules
+import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode}
 import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
@@ -502,6 +502,66 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                 }
             }
         } finally {
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func liftedMethodClosureCarriesOuterAndMethodGenerics(): Unit {
+        if (!RunChild("liftedMethodClosureCarriesOuterAndMethodGenerics")) { return }
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, """
+            package arena_cutover
+            public struct Box<T> {
+                let items: Array<T>
+                public init(items: Array<T>) { this.items = items }
+                public operator func [](index: Int64): T { items[index] }
+                public func map<R>(transform: (T) -> R): (Int64) -> R {
+                    { index => transform(this[index]) }
+                }
+            }
+            """, level: OptimizationLevel.O2)
+        try {
+            instance.invocation.globalOptions.enableCompileDebug = true
+            @Assert(instance.Compile(stage: CompileStage.CHIR))
+            let data = instance.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let cold = data.GetCurrentRealCHIRPackage().getOrThrow()
+            let lifted = cold.GetGlobalFunctionsRef().filter({ fn =>
+                fn.GetPackageName() == "arena_cutover" && fn.GetFuncKind() == FuncKind.LAMBDA
+            })
+            @Assert(lifted.size, 1)
+            let fn = lifted[0]
+            @Assert(arena.HasBody(arena.FindFunctionId(fn).getOrThrow()))
+            @Assert(fn.GetGenericTypeParams().toArray().map({ t => t.GetSrcCodeIdentifier() }), ["T", "R"])
+            let envRef = (fn.GetFuncType().getOrThrow().GetParamTypes()[0] as ChirRefType).getOrThrow()
+            let env = (envRef.GetBaseType() as ClassType).getOrThrow().GetClassDef()
+            @Assert(env.GetGenericTypeParams().toArray().map({ t => t.GetSrcCodeIdentifier() }), ["T", "R"])
+
+            let modules = GenPackageModules(instance, false, CachedMangleMap())
+            try {
+                @Assert(!modules.isEmpty())
+                @Assert(instance.diag.GetErrorCount(), 0)
+                let functions = ArrayList<String>()
+                for (module in modules) {
+                    let verified = VerifyModule(module)
+                    @Assert(verified.ok, true)
+                    for (functionIR in module.PrintToString().split("\n}") where
+                        functionIR.split("\n").any({ line =>
+                            line.startsWith("define ") && line.contains(fn.GetIdentifierWithoutPrefix())
+                        })) {
+                        functions.add(functionIR)
+                    }
+                }
+                @Assert(functions.size, 1)
+                let ir = functions[0]
+                @Expect(ir.contains("%TypeInfo* %ti.T") && ir.contains("%TypeInfo* %ti.R"))
+                @Expect(!ir.contains("%TypeInfo* null"))
+            } finally {
+                ClearPackageModules(modules)
+            }
+        } finally {
+            instance.FreeCHIRData()
             let _ = removeIfExists(root, recursive: true)
         }
     }

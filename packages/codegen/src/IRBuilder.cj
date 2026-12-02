@@ -723,8 +723,8 @@ public class IRBuilder2 <: Resource {
         CJC_ASSERT(cgMod.GetCGContext().GetCompileOptions().enableCompileDebug)
         let cgType = cgValue.GetCGType().getOrThrow()
         let arg = cgValue.GetRawValue()
-        let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
-        let tmpArg = CreateEntryAlloca(i8PtrTy1, name: debugNode.GetSrcCodeIdentifier() + ".debug")
+        let argType = unsafe { LLVMTypeOf(arg) }
+        let tmpArg = CreateEntryAlloca(argType, name: debugNode.GetSrcCodeIdentifier() + ".debug")
         let inst = CreateStore(arg, tmpArg)
         unsafe {
             LLVMInstructionSetDebugLoc(tmpArg, LLVMNullMetadata())
@@ -732,7 +732,7 @@ public class IRBuilder2 <: Resource {
         }
         cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(tmpArg, cgType))
         EmitDeclare(debugNode)
-        cgMod.SetValuesToLoad(debugNode.GetValue(), i8PtrTy1, tmpArg)
+        cgMod.SetValuesToLoad(debugNode.GetValue(), argType, tmpArg)
         cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(arg, cgType))
     }
 

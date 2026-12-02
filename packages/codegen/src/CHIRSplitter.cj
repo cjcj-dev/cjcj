@@ -989,7 +989,7 @@ private func InlineCandidate(fn: Function): Bool {
         return false
     }
     if (let Some(outer) <- fn.GetParentCustomTypeOrExtendedType() && IsDynamicStruct(outer)) { return false }
-    if (let Some(def) <- fn.GetParentCustomTypeDef()) { return def.GetGenericTypeParamsRef().isEmpty() }
+    if (let Some(def) <- fn.GetParentCustomTypeDef()) { return def.GetGenericTypeParamsOrStored().isEmpty() }
     return !fn.IsConstructor() && !fn.IsPrimalConstructor()
 }
 

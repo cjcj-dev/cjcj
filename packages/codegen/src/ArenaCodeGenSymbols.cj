@@ -158,7 +158,7 @@ class ArenaCodeGenSymbols {
         if (definitions.contains(id)) { return }
         definitions[id] = def
         if (let Some(ty) <- def.GetType()) { BindType(ty) }
-        for (ty in def.GetGenericTypeParamsRef()) { BindType(ty) }
+        for (ty in def.GetGenericTypeParamsOrStored()) { BindType(ty) }
         for (member in def.GetDirectInstanceVars()) {
             BindType(member.ty)
             if (let Some(fn) <- member.initializerFunc) { BindFunction(fn) }
