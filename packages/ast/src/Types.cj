@@ -133,7 +133,6 @@ private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
                 return true
             }
         }
-        return false
     }
     if (let Some(unionTy) <- (ty as UnionTy)) {
         for (child in unionTy.tys) {
@@ -141,7 +140,6 @@ private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
                 return true
             }
         }
-        return false
     }
     for (child in ty.typeArgs) {
         if (pred(child)) {
@@ -149,6 +147,20 @@ private func anyChildTypeMatches(ty: Ty, pred: (Ty) -> Bool): Bool {
         }
     }
     return false
+}
+
+private func anyTypeMatches(ty: Ty, visited: HashSet<Int64>, pred: (Ty) -> Bool): Bool {
+    if (!visited.add(ty.objectId)) { return false }
+    if (pred(ty)) { return true }
+    let visit = { child: Ty => anyTypeMatches(child, visited, pred) }
+    if (let Some(fn) <- (ty as FuncTy)) {
+        if (visit(fn.retTy)) { return true }
+        for (param in fn.paramTys) {
+            if (visit(param)) { return true }
+        }
+        // The constructor's typeArgs can still retain a replaced signature component.
+    }
+    return anyChildTypeMatches(ty, visit)
 }
 
 private func sameGenericArg(left: Ty, right: Ty): Bool {
@@ -254,21 +266,39 @@ private let tyKindIndexVARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY)
 
 public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     private static let nextObjectId = AtomicInt64(1)
-    private static let initialTy: Ty = InitialTy()
 
     private let objectIdValue: Int64
     public prop objectId: Int64 {
         get() { objectIdValue }
     }
+    private var arenaOwner: Int64 = -1
+    private var arenaId: TyId = TyId.INVALID
+    public prop tyId: TyId {
+        get() { return arenaId }
+    }
+    public var isEphemeralInterned: Bool = false
+
+    internal func ArenaId(owner: Int64): TyId {
+        return if (arenaOwner == owner || arenaOwner == 0) { arenaId } else { TyId.INVALID }
+    }
+
+    // A fresh canonical object receives its ID before the store publishes it.
+    internal func AttachArenaId(owner: Int64, id: TyId): Unit {
+        if (arenaId != TyId.INVALID) { throw IllegalStateException("type already has an arena ID") }
+        arenaOwner = owner
+        arenaId = id
+    }
+
     public let kind: TypeKind
     public let kindIndex: UInt8
     public var name: String = ""
-    public let typeArgs: ArrayList<Ty> = ArrayList<Ty>(0)
+    public let typeArgs: ArrayList<Ty>
     public var mangleAdapterId: Int64 = -1
     protected var invalid: Bool = false
     protected var generic: Bool = false
 
-    public init(kind: TypeKind) {
+    public init(kind: TypeKind, argCapacity!: Int64 = 0) {
+        typeArgs = ArrayList<Ty>(argCapacity)
         objectIdValue = nextObjectId.fetchAdd(1)
         this.kind = kind
         this.kindIndex = UInt8(TypeKindIndex(kind))
@@ -541,10 +571,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func Contains(ty: Ty): Bool {
-        if (refEq(this, ty)) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.Contains(ty) })
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => refEq(child, ty) })
     }
 
     public func HasInvalidTy(): Bool {
@@ -552,17 +579,15 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIdealTy(): Bool {
-        if (IsIdeal()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasIdealTy() })
+        if (IsIdeal()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIdeal() })
     }
 
     public func HasQuestTy(): Bool {
-        if (IsQuest()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasQuestTy() })
+        if (IsQuest()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsQuest() })
     }
 
     public func HasGeneric(): Bool {
@@ -570,24 +595,43 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIntersectionTy(): Bool {
-        if (IsIntersection()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasIntersectionTy() })
+        if (IsIntersection()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIntersection() })
     }
 
-    public func HasPlaceholder(): Bool {
-        if (IsPlaceholder()) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasPlaceholder() })
+    public func HasTypeChildren(): Bool {
+        if (IsFunc() || !typeArgs.isEmpty()) { return true }
+        if (!IsUnion() && !IsIntersection()) { return false }
+        if (let Some(unionTy) <- (this as UnionTy)) { return !unionTy.tys.isEmpty() }
+        if (let Some(intersectionTy) <- (this as IntersectionTy)) { return !intersectionTy.tys.isEmpty() }
+        return false
+    }
+
+    public func HasPlaceholder(visited!: Option<HashSet<Int64>> = None): Bool {
+        if (IsPlaceholder()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, visited ?? HashSet<Int64>(), { child: Ty => child.IsPlaceholder() })
+    }
+
+    @OverflowWrapping
+    public func PlaceholderGenerationSnapshot(): (UInt64, ArrayList<(Int64, UInt64)>) {
+        let hash: Array<Int64> = [0]
+        let snapshot = ArrayList<(Int64, UInt64)>(0)
+        anyTypeMatches(this, HashSet<Int64>(), { child: Ty =>
+            if ((let Some(gen) <- (child as GenericsTy)) && gen.isPlaceholder) {
+                snapshot.add((gen.objectId, gen.placeholderGeneration))
+                hash[0] = hashCombine(hashCombine(hash[0], gen.objectId), Int64(gen.placeholderGeneration))
+            }
+            false
+        })
+        return (UInt64(hash[0]), snapshot)
     }
 
     public func HasAliasTy(): Bool {
-        if (kind == TypeKind.TYPE) {
-            return true
-        }
-        return anyChildTypeMatches(this, { child: Ty => child.HasAliasTy() })
+        if (kind == TypeKind.TYPE) { return true }
+        if (!HasTypeChildren()) { return false }
+        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.kind == TypeKind.TYPE })
     }
 
     public func IsTyArgsSingleton(): Bool {
@@ -858,7 +902,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public static func GetInitialTy(): Ty {
-        return initialTy
+        return TyArena.Builtin(TypeKind.TYPE_INITIAL)
     }
 }
 
@@ -912,7 +956,7 @@ public class ArrayTy <: Ty {
     public var dims: UInt64 = 0
 
     public init(elemTy: Ty, dims: UInt64) {
-        super(TypeKind.TYPE_ARRAY)
+        super(TypeKind.TYPE_ARRAY, argCapacity: 1)
         name = "RawArray"
         this.dims = dims
         typeArgs.add(elemTy)
@@ -959,7 +1003,7 @@ public class VArrayTy <: Ty {
     public var size: Int64 = 0
 
     public init(elemTy: Ty, size: Int64) {
-        super(TypeKind.TYPE_VARRAY)
+        super(TypeKind.TYPE_VARRAY, argCapacity: 1)
         name = "VArray"
         this.size = size
         typeArgs.add(elemTy)
@@ -1000,7 +1044,7 @@ public class VArrayTy <: Ty {
 
 public class PointerTy <: Ty {
     public init(elemTy: Ty) {
-        super(TypeKind.TYPE_POINTER)
+        super(TypeKind.TYPE_POINTER, argCapacity: 1)
         name = "CPointer"
         typeArgs.add(elemTy)
         invalid = elemTy.HasInvalidTy()
@@ -1052,7 +1096,7 @@ public class TupleTy <: Ty {
     public var isClosureTy: Bool = false
 
     public init(elemTys: Array<Ty>, isClosureTy!: Bool = false) {
-        super(TypeKind.TYPE_TUPLE)
+        super(TypeKind.TYPE_TUPLE, argCapacity: elemTys.size)
         name = "Tuple"
         this.isClosureTy = isClosureTy
         for (elem in elemTys) {
@@ -1165,7 +1209,7 @@ public class FuncTy <: Ty {
         return true
     }
 
-    public let paramTys: ArrayList<Ty> = ArrayList<Ty>(0)
+    public let paramTys: ArrayList<Ty>
     public var retTy: Ty
     public var isC: Bool = false
     public var isClosureTy: Bool = false
@@ -1173,7 +1217,8 @@ public class FuncTy <: Ty {
     public var noCast: Bool = false
 
     public init(paramVector: Array<Ty>, retType: Ty, cfg!: FuncTyConfig = FuncTyConfig()) {
-        super(TypeKind.TYPE_FUNC)
+        super(TypeKind.TYPE_FUNC, argCapacity: paramVector.size + 1)
+        paramTys = ArrayList<Ty>(paramVector.size)
         if (!cfg.paramModes.isEmpty() && cfg.paramModes.size != paramVector.size) {
             throw IllegalArgumentException("function parameter/mode arity mismatch")
         }
@@ -1243,10 +1288,11 @@ public class FuncTy <: Ty {
 }
 
 public class UnionTy <: Ty {
-    public let tys: ArrayList<Ty> = ArrayList<Ty>(0)
+    public let tys: ArrayList<Ty>
 
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_UNION)
+        tys = ArrayList<Ty>(values.size)
         for (value in values) {
             tys.add(value)
         }
@@ -1293,10 +1339,11 @@ public class UnionTy <: Ty {
 }
 
 public class IntersectionTy <: Ty {
-    public let tys: ArrayList<Ty> = ArrayList<Ty>(0)
+    public let tys: ArrayList<Ty>
 
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_INTERSECTION)
+        tys = ArrayList<Ty>(values.size)
         for (value in values) {
             tys.add(value)
         }
@@ -1346,8 +1393,8 @@ public open class ClassLikeTy <: Ty {
     public var commonDecl: Option<ClassLikeDecl> = None
     public let directSubtypes: ArrayList<Ty> = ArrayList<Ty>(0)
 
-    public init(kind: TypeKind, decl: ClassLikeDecl) {
-        super(kind)
+    public init(kind: TypeKind, decl: ClassLikeDecl, argCapacity!: Int64 = 0) {
+        super(kind, argCapacity: argCapacity)
         commonDecl = decl
     }
 
@@ -1361,7 +1408,7 @@ public class InterfaceTy <: ClassLikeTy {
     public var decl: Option<InterfaceDecl> = None
 
     public init(name: String, decl: InterfaceDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_INTERFACE, decl)
+        super(TypeKind.TYPE_INTERFACE, decl, argCapacity: typeArgs.size)
         this.name = name
         this.declPtr = decl
         this.decl = decl
@@ -1431,7 +1478,7 @@ public open class ClassTy <: ClassLikeTy {
     public var decl: Option<ClassDecl> = None
 
     public init(name: String, decl: ClassDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_CLASS, decl)
+        super(TypeKind.TYPE_CLASS, decl, argCapacity: typeArgs.size)
         this.name = name
         this.declPtr = decl
         this.decl = decl
@@ -1559,7 +1606,7 @@ public class TypeAliasTy <: Ty {
     public var declPtr: Option<TypeAliasDecl> = None
 
     public init(name: String, decl: TypeAliasDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE)
+        super(TypeKind.TYPE, argCapacity: typeArgs.size)
         this.name = name
         declPtr = decl
         for (arg in typeArgs) {
@@ -1612,6 +1659,7 @@ public class GenericsTy <: Ty {
     public var lowerBound: Option<Ty> = None
     public var isAliasParam: Bool = false
     public var isPlaceholder: Bool = false
+    public var placeholderGeneration: UInt64 = 0u64
 
     public init(name: String, decl: GenericParamDecl) {
         super(TypeKind.TYPE_GENERICS)
@@ -1653,7 +1701,7 @@ public open class EnumTy <: Ty {
     public var hasCorrespondRefEnumTy: Bool = false
 
     public init(name: String, decl: EnumDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_ENUM)
+        super(TypeKind.TYPE_ENUM, argCapacity: typeArgs.size)
         this.name = name
         declPtr = decl
         this.decl = decl
@@ -1777,7 +1825,7 @@ public class StructTy <: Ty & Equatable<StructTy> {
     public var decl: Option<StructDecl> = None
 
     public init(name: String, decl: StructDecl, typeArgs: Array<Ty>) {
-        super(TypeKind.TYPE_STRUCT)
+        super(TypeKind.TYPE_STRUCT, argCapacity: typeArgs.size)
         this.name = name
         declPtr = decl
         this.decl = decl

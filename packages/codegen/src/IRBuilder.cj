@@ -12,6 +12,7 @@ import cjcj::chir.CustomType
 import cjcj::chir.Debug
 import cjcj::chir.EnumType
 import cjcj::chir.Expression
+import cjcj::chir.ExprId
 import cjcj::chir.ExprKind
 import cjcj::chir.Field
 import cjcj::chir.FloatLiteral
@@ -87,7 +88,7 @@ private let LLVM_VECTOR_TYPE_KIND: Int32 = 13
 private let LLVM_SCALABLE_VECTOR_TYPE_KIND: Int32 = 17
 
 // Upstream 1bac07c4 CJNativeIRBuilder.cpp:27-92.
-private func IsIgnoredExprBetweenTailCallAndExit(expr: Expression, parentFunc: Function,
+private func IsIgnoredExprBetweenTailCallAndExit(expr: Expression, retValue: LocalVar,
     applyResult: LocalVar): Bool {
     if (expr.GetExprKind() == ExprKind.DEBUGEXPR) {
         return true
@@ -96,7 +97,6 @@ private func IsIgnoredExprBetweenTailCallAndExit(expr: Expression, parentFunc: F
         return false
     }
     let store = (expr as Store).getOrThrow()
-    let retValue = parentFunc.GetReturnValue() ?? return false
     if (store.GetLocation() != retValue) {
         return false
     }
@@ -104,8 +104,9 @@ private func IsIgnoredExprBetweenTailCallAndExit(expr: Expression, parentFunc: F
     return value == applyResult || value.GetType().getOrThrow().IsUnit()
 }
 
-private func IsTailPositionApply(applyWrapper: CHIRCallExpr): Bool {
+private func IsTailPositionApply(cgMod: CGModule, applyWrapper: CHIRCallExpr): Bool {
     let callerFunc = applyWrapper.GetTopLevelFunc().getOrThrow()
+    let retValue = cgMod.GetCodeGenReturnValue(callerFunc) ?? return false
     let applyExpr = applyWrapper.GetExpression()
     let applyResult = applyExpr.GetResult().getOrThrow()
     let parentBlock = applyExpr.GetParentBlock().getOrThrow()
@@ -124,11 +125,11 @@ private func IsTailPositionApply(applyWrapper: CHIRCallExpr): Bool {
     var seenApplyResultStore = false
     for (index in applyIndex + 1 .. exprs.size) {
         let expr = exprs[index]
-        if (!IsIgnoredExprBetweenTailCallAndExit(expr, callerFunc, applyResult)) {
+        if (!IsIgnoredExprBetweenTailCallAndExit(expr, retValue, applyResult)) {
             return false
         }
         if (let Some(store) <- (expr as Store)) {
-            if (store.GetLocation() == callerFunc.GetReturnValue().getOrThrow() &&
+            if (store.GetLocation() == retValue &&
                 (store.GetValue() == applyResult || store.GetValue().GetType().getOrThrow().IsUnit())) {
                 seenApplyResultStore = true
             }
@@ -578,6 +579,7 @@ public class IRBuilder2 <: Resource {
     private let cgMod: CGModule
     private let builder: LLVMBuilderHandle
     private var chirExpr: Option<CHIRExprWrapper> = None
+    private var arenaExprId: Option<ExprId> = None
     // Outer TypeInfo already produced by a fused interface lookup
     // (llvm.cj.get.mtable.func.outertype) for one Invoke/TryInvoke. It is
     // consumed once, by CreateOuterTypeInfo for that same CHIR expression.
@@ -603,7 +605,14 @@ public class IRBuilder2 <: Resource {
         }
     }
 
-    public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper): Unit {
+    public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper, arenaExpr!: Option<ExprId> = None): Unit {
+        // Call and invoke lowering can replace the wrapper for the same expression.
+        if (arenaExpr.isSome()) {
+            arenaExprId = arenaExpr
+        } else if (arenaExprId.isSome() && let Some(previous) <- chirExpr &&
+            previous.GetExpression().nodeId != chirExprWrapper.GetExpression().nodeId) {
+            arenaExprId = None
+        }
         chirExpr = chirExprWrapper
         if (let Some(topLevelFunc) <- chirExprWrapper.GetTopLevelFunc()) {
             cgFunction = cgMod.GetOrInsertCGFunction(topLevelFunc)
@@ -871,7 +880,7 @@ public class IRBuilder2 <: Resource {
             currentExpression = Some(exprWrapper.GetExpression())
         }
         GetCGContext().GetCGPkgContext().GetNoHeapAllocChecker().CheckFunction(
-            chirFunction, currentExpression, operation)
+            chirFunction, currentExpression, operation, arenaExpr: arenaExprId)
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
@@ -882,7 +891,7 @@ public class IRBuilder2 <: Resource {
             currentExpression = Some(exprWrapper.GetExpression())
         }
         GetCGContext().GetCGPkgContext().GetNoWriteBarrierRecChecker().CheckFunction(
-            chirFunction, currentExpression)
+            chirFunction, currentExpression, arenaExpr: arenaExprId)
     }
 
     public func GetPtrSize(): UInt64 {
@@ -2875,7 +2884,7 @@ public class IRBuilder2 <: Resource {
         if (unsafe { LLVMTypeOf(callerSRetArg) }.toUIntNative() != calleeSRetArgTy.toUIntNative()) {
             return false
         }
-        return IsTailPositionApply(applyWrapper)
+        return IsTailPositionApply(cgMod, applyWrapper)
     }
 
     private func TransformFuncArgs(calleeType: CGFunctionType, args: ArrayList<CGValue>,
@@ -4905,7 +4914,7 @@ public class IRBuilder2 <: Resource {
                         if (let Some(currentExpr) <- chirExpr) {
                             if (let Some(topLevelFunc) <- currentExpr.GetTopLevelFunc()) {
                                 if (topLevelFunc.GetNumOfParams() > 0) {
-                                    if (let Some(thisParam) <- cgMod.GetMappedValue(topLevelFunc.GetParam(0))) {
+                                    if (let Some(thisParam) <- cgMod.GetMappedValue(cgMod.GetCodeGenParameter(topLevelFunc, 0))) {
                                         let rawThisParam = thisParam.GetRawValue()
                                         skipPayloadOffset = !rawThisParam.isNull() &&
                                             rawThisParam.toUIntNative() == ret.toUIntNative()

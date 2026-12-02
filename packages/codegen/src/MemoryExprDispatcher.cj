@@ -63,7 +63,7 @@ public func HandleLoadExpr(irBuilder: IRBuilder2, load: Load): LLVMValueRef {
 private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: Allocate): Option<LLVMValueRef> {
     let parentFunc = allocateExpr.GetTopLevelFunc() ?? return None
     let resultValue = allocateExpr.GetResult() ?? return None
-    let returnValue = parentFunc.GetReturnValue() ?? return None
+    let returnValue = irBuilder.GetCGModule().GetCodeGenReturnValue(parentFunc) ?? return None
     if (returnValue != resultValue) {
         return None
     }

@@ -115,14 +115,15 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Unit {
                 ctx.typeCheckCache.contains(node)) {
                 item.serial = true
             }
+            VisitAction.WALK_CHILDREN
         })
     }
 }
 
 // Freeze every source function's parameter declaration before workers start.
 // Candidate filtering can then read signatures without mutating a callee AST.
-private func FreezePackageFuncParams(pkg: Package): Unit {
-    let _ = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+private func FreezePackageFuncParams(ctx: ASTContext, pkg: Package): Unit {
+    ctx.AssignPackageNodeIds(pkg, visit: { node: Node =>
         if (let Some(fd) <- (node as FuncDecl)) {
             if (!fd.TestAttr(Attribute.IMPORTED)) {
                 if (let Some(body) <- fd.funcBody) {
@@ -134,8 +135,7 @@ private func FreezePackageFuncParams(pkg: Package): Unit {
                 }
             }
         }
-        VisitAction.WALK_CHILDREN
-    }).Walk()
+    })
 }
 
 extend TypeChecker {
@@ -146,6 +146,7 @@ extend TypeChecker {
             impl.ci.getOrThrow().sourcePackages.size > 1 || localModeEnabled || pkg.TestAttr(Attribute.IMPORTED) ||
             !impl.typeManager.CanForkForBody() || !impl.diag.getOrThrow().GetEnableDiagnose() ||
             impl.diag.getOrThrow().IsCheckRangeErrorCodeRatherICE()) {
+            if (!pkg.TestAttr(Attribute.IMPORTED)) { ctx.AssignPackageNodeIds(pkg) }
             for (decl in decls) { TypeCheckTopLevelDecl(ctx, decl) }
             if (trace) { TracePackageBodies(pkg, 0, 0, 0) }
             return
@@ -157,7 +158,7 @@ extend TypeChecker {
         SetBodyTrashBuffer(Some(plan.trashBin))
         try {
             planner.PreparePackageEnumLookups(ctx, pkg)
-            FreezePackageFuncParams(pkg)
+            FreezePackageFuncParams(ctx, pkg)
             for (decl in decls) {
                 if (!planner.ScheduleBody(ctx, decl)) { planner.TypeCheckTopLevelDecl(ctx, decl) }
             }
@@ -167,8 +168,7 @@ extend TypeChecker {
         }
         FindBodyOwners(ctx, plan.work)
         RunPackageBodyWorkers(ctx, plan, jobs)
-        for (action in plan.replay) { action() }
-        if (trace) {
+        let (checked, deferred, threadCount) = if (trace) {
             let threads = HashSet<Int64>()
             var checked = 0
             var deferred = 0
@@ -180,8 +180,10 @@ extend TypeChecker {
                     deferred++
                 }
             }
-            TracePackageBodies(pkg, checked, deferred, threads.size)
-        }
+            (checked, deferred, threads.size)
+        } else { (0, 0, 0) }
+        for (action in plan.replay) { action() }
+        if (trace) { TracePackageBodies(pkg, checked, deferred, threadCount) }
     }
 
     private func TracePackageBodies(pkg: Package, checked: Int64, deferred: Int64, threads: Int64): Unit {
@@ -209,6 +211,7 @@ extend TypeChecker {
             if (let Some(delta) <- item.delta) {
                 item.decl.EnableAttr(Attribute.IS_CHECK_VISITED)
                 delta.contextEdits(ctx)
+                item.delta = None
                 for ((file, node) in delta.trashBin) { AddToFileTrash(file, node) }
                 delta.typeUsage(impl.typeManager)
                 for (diag in delta.diags) { plan.diagnostics.HandleDiagnostic(diag) }
@@ -314,102 +317,6 @@ extend TypeChecker {
     }
 }
 
-private func WalkBodyChild<T>(walker: Walker, child: Option<T>): Unit where T <: Node {
-    if (let Some(node) <- child) { let _ = walker.WalkNode(node) }
-}
-
-// Walker already visits direct clones such as while/try blocks and IfAvailable
-// arguments. Add syntax Clone.cj copies that the normal semantic walk can skip.
-private func WalkExtraBodyChildren(walker: Walker, node: Node): VisitAction {
-    if (let Some(decl) <- (node as Decl)) {
-        match (node.astKind) {
-            case ASTKind.FUNC_DECL | ASTKind.MACRO_DECL | ASTKind.PRIMARY_CTOR_DECL | ASTKind.PROP_DECL |
-                ASTKind.VAR_DECL | ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL => ()
-            case _ => for (modifier in decl.modifiers) { let _ = walker.WalkNode(modifier) }
-        }
-        match (node.astKind) {
-            case ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL | ASTKind.INTERFACE_DECL | ASTKind.ENUM_DECL |
-                ASTKind.EXTEND_DECL | ASTKind.TYPE_ALIAS_DECL | ASTKind.BUILTIN_DECL => ()
-            case _ => WalkBodyChild(walker, decl.generic)
-        }
-    }
-    match (node.astKind) {
-        case ASTKind.OPTION_TYPE =>
-            let option = (node as OptionType).getOrThrow()
-            WalkBodyChild(walker, option.desugarType)
-            WalkBodyChild(walker, option.componentType)
-            return VisitAction.SKIP_CHILDREN
-        case ASTKind.CALL_EXPR =>
-            let call = (node as CallExpr).getOrThrow()
-            if (call.desugarArgs.isSome()) {
-                for (arg in call.args) { let _ = walker.WalkNode(arg) }
-                for (arg in call.defaultArgs) { let _ = walker.WalkNode(arg) }
-            }
-        case ASTKind.IF_EXPR =>
-            let cond = (node as IfExpr).getOrThrow()
-            if (!cond.hasElse) { WalkBodyChild(walker, cond.elseBody) }
-        case ASTKind.LIT_CONST_EXPR =>
-            let lit = (node as LitConstExpr).getOrThrow()
-            if (lit.desugarExpr.isSome()) { WalkBodyChild(walker, lit.siExpr) }
-        case ASTKind.RETURN_EXPR =>
-            let ret = (node as ReturnExpr).getOrThrow()
-            if (ret.desugarExpr.isSome()) { WalkBodyChild(walker, ret.expr) }
-        case ASTKind.OPTIONAL_CHAIN_EXPR =>
-            let chain = (node as OptionalChainExpr).getOrThrow()
-            if (chain.desugarExpr.isSome()) { WalkBodyChild(walker, chain.expr) }
-        case ASTKind.SYNCHRONIZED_EXPR =>
-            let sync = (node as SynchronizedExpr).getOrThrow()
-            if (sync.desugarExpr.isSome()) { WalkBodyChild(walker, sync.body) }
-        case ASTKind.TRY_EXPR =>
-            let attempt = (node as TryExpr).getOrThrow()
-            if (attempt.desugarExpr.isSome()) {
-                for (handler in attempt.handlers) {
-                    WalkBodyChild(walker, handler.commandPattern)
-                    WalkBodyChild(walker, handler.block)
-                    WalkBodyChild(walker, handler.desugaredLambda)
-                }
-            }
-        case ASTKind.MATCH_EXPR =>
-            let matchExpr = (node as MatchExpr).getOrThrow()
-            if (matchExpr.matchMode) {
-                for (other in matchExpr.matchCaseOthers) { let _ = walker.WalkNode(other) }
-            } else {
-                WalkBodyChild(walker, matchExpr.selector)
-                for (branch in matchExpr.matchCases) { let _ = walker.WalkNode(branch) }
-            }
-        case ASTKind.VAR_PATTERN => WalkBodyChild(walker, (node as VarPattern).getOrThrow().desugarExpr)
-        case ASTKind.TYPE_PATTERN =>
-            let pattern = (node as TypePattern).getOrThrow()
-            WalkBodyChild(walker, pattern.desugarExpr)
-            WalkBodyChild(walker, pattern.desugarVarPattern)
-        case ASTKind.FUNC_PARAM_LIST => WalkBodyChild(walker, (node as FuncParamList).getOrThrow().thisParam)
-        case ASTKind.FUNC_PARAM => WalkBodyChild(walker, (node as FuncParam).getOrThrow().initializer)
-        case ASTKind.PROP_DECL => WalkBodyChild(walker, (node as PropDecl).getOrThrow().initializer)
-        case ASTKind.ENUM_DECL => WalkBodyChild(walker, (node as EnumDecl).getOrThrow().bodyScope)
-        case ASTKind.EXTEND_DECL => WalkBodyChild(walker, (node as ExtendDecl).getOrThrow().bodyScope)
-        case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL =>
-            for (decl in (node as ClassLikeDecl).getOrThrow().subDecls) { let _ = walker.WalkNode(decl) }
-        case ASTKind.ANNOTATION => WalkBodyChild(walker, (node as Annotation).getOrThrow().condExpr)
-        case ASTKind.MACRO_EXPAND_EXPR =>
-            let macroExpr = (node as MacroExpandExpr).getOrThrow()
-            for (annotation in macroExpr.annotations) { let _ = walker.WalkNode(annotation) }
-            for (modifier in macroExpr.modifiers) { let _ = walker.WalkNode(modifier) }
-        case _ => ()
-    }
-    return VisitAction.WALK_CHILDREN
-}
-
-private func WalkBodySyntax(root: Node, visit: (Node) -> Unit): Unit {
-    let active: Array<Option<Walker>> = [None]
-    let walker = Walker(root, localVisits: true, visitPre: { node: Node =>
-        visit(node)
-        WalkExtraBodyChildren(active[0].getOrThrow(), node)
-    })
-    active[0] = Some(walker)
-    let _ = walker.Walk()
-    active[0] = None
-}
-
 // Keep the function body, parameter, and generic declaration identities. On
 // fallback only the mutable inner block is replaced after all workers join.
 private func SnapshotBody(decl: FuncDecl): Option<(ASTContext) -> Unit> {
@@ -430,13 +337,17 @@ private func SnapshotBody(decl: FuncDecl): Option<(ASTContext) -> Unit> {
     WalkBodySyntax(originalBlock, { node =>
         attrs.add(node.GetAttrs())
         kinds.add(node.astKindIndex)
+        VisitAction.WALK_CHILDREN
     })
     let snapshot = (ASTCloner.Clone(originalBlock, { from: Node, copy: Node =>
         copy.symbol = from.symbol
         if (let Some(symbol) <- from.symbol) { bindings.add((from, copy, symbol, symbol.target)) }
     }) as Block).getOrThrow()
     let copies = ArrayList<Node>(attrs.size)
-    WalkBodySyntax(snapshot, { node => copies.add(node) })
+    WalkBodySyntax(snapshot, { node =>
+        copies.add(node)
+        VisitAction.WALK_CHILDREN
+    })
     // Leave the original body for serial checking if cloning changed its shape.
     if (copies.size != attrs.size) { return None }
     for (i in 0..copies.size) {
@@ -455,6 +366,7 @@ private func SnapshotBody(decl: FuncDecl): Option<(ASTContext) -> Unit> {
         original.captureKind = captureKind
         decl.constructorCall = constructorCall
         original.body = Some(snapshot)
+        ctx.AssignOwnedSubtreeNodeIds(original)
         let restoredDecls = HashMap<Node, Decl>()
         for ((old, replacement, _, _) in bindings) {
             if (let Some(local) <- (replacement as Decl)) { restoredDecls[old] = local }

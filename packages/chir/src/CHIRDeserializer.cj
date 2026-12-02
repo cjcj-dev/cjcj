@@ -8,6 +8,14 @@ import std.core.Box as CoreBox
 public class CHIRDeserializer {
     private init() {}
 
+    public static func DeserializeArena(data: Array<UInt8>): ChirArenaWirePackage {
+        return ChirArenaDeserializer.Deserialize(data)
+    }
+
+    public static func DeserializeArena(fileName: String): ChirArenaWirePackage {
+        return ChirArenaDeserializer.Deserialize(fileName)
+    }
+
     public static func Deserialize(fileName: String, chirBuilder: CHIRBuilder, phase: CoreBox<ToCHIRPhase>,
         compilePlatform!: Bool = false): Bool {
         if (FileUtil.IsDir(fileName)) {

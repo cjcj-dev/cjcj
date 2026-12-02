@@ -264,14 +264,14 @@ public func EmitCjStringInitializationCalls(cgMod: CGModule, chirFunc: Function)
     let ordinaryInit = pkg.GetPackageInitFunc() ?? return
     let isLiteralInit = chirFunc.nodeId == literalInit.nodeId
     if (!isLiteralInit && chirFunc.nodeId != ordinaryInit.nodeId) { return }
-    let entryBlock = cgMod.GetMappedBB(chirFunc.GetEntryBlock().getOrThrow()).getOrThrow()
+    let entryBlock = cgMod.GetMappedBB(cgMod.GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()).getOrThrow()
     try (irBuilder = IRBuilder2(cgMod)) {
         unsafe { LLVMPositionBuilderBefore(irBuilder.GetBuilder().raw, LLVMGetFirstInstruction(entryBlock)) }
         SetCacheCallLocation(cgMod, irBuilder, entryBlock)
         EmitCjStringCacheCalls(cgMod, irBuilder)
     }
     if (isLiteralInit) { return }
-    for (block in chirFunc.GetBody().getOrThrow().GetBlocks()) {
+    for (block in cgMod.GetCodeGenBody(chirFunc).getOrThrow().GetBlocks()) {
         if (!block.TestAttr(Attribute.INITIALIZER)) { continue }
         let llvmBlock = cgMod.GetMappedBB(block).getOrThrow()
         try (irBuilder = IRBuilder2(cgMod)) {

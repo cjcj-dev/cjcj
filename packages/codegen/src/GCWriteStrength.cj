@@ -84,8 +84,10 @@ private func GetMemberAccessStrength(irBuilder: IRBuilder2, base: Value, path: A
             // Only the constructor's own receiver qualifies, not another ref.
             if (!isLoad && isReferent && path.size == 1) {
                 if (let Some(function) <- access.GetTopLevelFunc()) {
-                    if (function.IsConstructor() && function.GetNumOfParams() > 0 &&
-                        IsCurrentReceiver(base, function.GetParam(0))) {
+                    let cgMod = irBuilder.GetCGModule()
+                    if (function.IsConstructor() && cgMod.GetCodeGenParamCount(function) > 0 &&
+                        IsCurrentReceiver(base, cgMod.GetCodeGenParameter(function, 0), function,
+                            cgMod.GetCodeGenReturnValue(function))) {
                         strength = GCWriteStrength.STRONG
                     }
                 }

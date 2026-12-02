@@ -297,9 +297,13 @@ private class ChirArenaVerification {
                     }
                 }
             case ArenaPayloadFormat.Spawn =>
-                ArenaRequire(payload.len == 1, "invalid SPAWN payload")
+                ArenaRequire(payload.len == 2, "invalid SPAWN payload")
                 let fn = PayloadId(arena.WordAt(payload, 0))
+                let identifier = arena.WordAt(payload, 1)
+                ArenaRequire(fn != ARENA_INVALID_ID || identifier == UInt64(ARENA_INVALID_ID),
+                    "unexpected SPAWN execute-closure identifier")
                 if (fn != ARENA_INVALID_ID) { arena.Types().ReadFunction(fn) }
+                VerifyOptionalString(identifier)
             case ArenaPayloadFormat.Instantiation =>
                 ArenaRequire(payload.len == 1, "invalid arena instantiation payload")
                 VerifyTypeList(arena.WordAt(payload, 0))

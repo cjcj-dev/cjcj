@@ -168,7 +168,7 @@ private func HandleExitExpression(irBuilder: IRBuilder2, exitExpr: Exit): LLVMVa
     if (IsVoidLikeReturn(retTy)) {
         return irBuilder.CreateRetVoid()
     }
-    let ret = parentFunc.GetReturnValue().getOrThrow()
+    let ret = cgMod.GetCodeGenReturnValue(parentFunc).getOrThrow()
     if (retTy.IsRawArray()) {
         return EmitDirectRet(irBuilder, ret)
     }

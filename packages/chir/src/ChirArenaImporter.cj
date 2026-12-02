@@ -297,7 +297,11 @@ private class ChirLegacyBodyImport {
             case obj: Intrinsic => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(ArenaIntrinsicOrdinal(obj.GetIntrinsicKind()))]
             case obj: TryIntrinsic => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(ArenaIntrinsicOrdinal(obj.GetIntrinsicKind()))]
             case obj: SpawnBase =>
-                [UInt64(if (let Some(fn) <- obj.GetExecuteClosure()) { types.ImportFunctionDecl(fn) } else { ARENA_INVALID_ID })]
+                if (let Some(fn) <- obj.GetExecuteClosure()) {
+                    [UInt64(types.ImportFunctionDecl(fn)), UInt64(StringOrAbsent(fn.GetIdentifier()))]
+                } else {
+                    [UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID)]
+                }
             case obj: Branch => [UInt64(SourceExprIndex(obj.GetSourceExpr()))]
             case obj: MultiBranch =>
                 let cases = obj.GetCaseVals()

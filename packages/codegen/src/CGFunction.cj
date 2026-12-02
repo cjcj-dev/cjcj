@@ -20,6 +20,16 @@ foreign {
 // GetOrInsertCGFunction installs the outer entry after its constructor returns.
 private func CreateFunctionWrapperForWithTIBody(chirFunc: Function, cgMod: CGModule): LLVMValueRef {
     let cgFunc = cgMod.GetOrInsertCGFunction(chirFunc, forWithTIWrapper: true)
+    if (let Some(reader) <- cgMod.GetFrozenBody(chirFunc)) {
+        cgMod.WithArenaBody(chirFunc, reader, { body =>
+            try (unwindBlockScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
+                cgMod.MapFunctionParameters(chirFunc, cgFunc)
+                EmitArenaBasicBlocks(cgMod, body, cgFunc.GetRawFunction())
+            }
+            for (i in 0..body.mappedBlocks.size) { body.mappedBlocks[i] = None }
+        })
+        return cgFunc.GetRawFunction()
+    }
     let body = chirFunc.GetBody().getOrThrow()
     try (unwindBlockScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
         // Mapping our by-value receiver allocates its headered copy. A

@@ -4,6 +4,7 @@ import std.collection.*
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
+import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ArenaExprKind, ArenaValueTag, ArenaSpan, BlockId, ChirArenaPackage, ChirFuncArena}
 import cjcj::chir.{ApplyBase, Block, BlockGroup, DynamicDispatch, DynamicDispatchWithException, ExprKind, FuncKind, GetInstantiateValue}
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::chir.Attribute
@@ -302,7 +303,8 @@ public class CHIRSplitter {
         return packages
     }
 
-    public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package): Int64 {
+    public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package,
+        arenaPackage!: Option<ChirArenaPackage> = None): Int64 {
         if (!options.adaptiveOptimizedAPC) {
             return 1
         }
@@ -324,7 +326,7 @@ public class CHIRSplitter {
         var totalExprs: Int64 = 0
         var maxFuncExprs: Int64 = 0
         for (fn in funcs) {
-            let exprCount = if (let Some(body) <- fn.GetBody()) { body.GetExpressionsNum() } else { 0 }
+            let exprCount = SplitFunctionExprNum(fn, arenaPackage)
             totalExprs += exprCount
             if (exprCount > maxFuncExprs) {
                 maxFuncExprs = exprCount
@@ -367,7 +369,7 @@ public class CHIRSplitter {
         let options = cgPkgCtx.GetGlobalOptions()
         let chirPkg = cgPkgCtx.GetCHIRPackage()
         splitNum = if (options.adaptiveOptimizedAPC) {
-            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg)
+            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg, arenaPackage: cgPkgCtx.arenaSymbols?.pkg)
         } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {
@@ -400,10 +402,7 @@ public class CHIRSplitter {
     }
 
     private func FunctionExprNum(fn: Function): Int64 {
-        if (let Some(body) <- fn.GetBody()) {
-            return body.GetExpressionsNum()
-        }
-        return 0
+        return SplitFunctionExprNum(fn, cgPkgCtx.arenaSymbols?.pkg)
     }
 
     private func FindIdxInCache(key: String): Int64 {
@@ -447,7 +446,7 @@ public class CHIRSplitter {
             let nodes = ArrayList<SplitGraphNode>(normalFuncs.size)
             for (item in normalFuncs) { nodes.add(SplitGraphNode(item.exprNum, item.fn)) }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
-            let graph = SplitCallGraph(nodes, total - largest)
+            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaSymbols)
             let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
             let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
             if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
@@ -979,60 +978,74 @@ private func InlineCandidate(fn: Function): Bool {
     return !fn.IsConstructor() && !fn.IsPrimalConstructor()
 }
 
-private class BlockVisit {
-    let block: Block
-    let successors: ArrayList<Block>
+private func SplitFunctionExprNum(fn: Function, arenaPackage: Option<ChirArenaPackage>): Int64 {
+    if (let Some(pkg) <- arenaPackage) {
+        if (let Some(id) <- pkg.FindFunctionId(fn) && let Some(body) <- pkg.GetBody(id)) {
+            return Int64(body.ExprCount())
+        }
+        return 0
+    }
+    return fn.GetBody()?.GetExpressionsNum() ?? 0
+}
+
+private class BlockVisit<T> {
+    let block: T
+    let successors: ArrayList<T>
     var next: Int64 = 0
-    init(block: Block) {
+
+    init(block: T, successors: ArrayList<T>) {
         this.block = block
-        successors = block.GetSuccessors()
+        this.successors = successors
     }
 }
 
 // Process outer headers first. Reverse walks stop at the header or an already
 // marked loop block, so nested loops do not require rescanning their bodies.
-private func ComputeLoopBlockIds(body: BlockGroup): HashSet<Int64> {
+private func ComputeLoopBlockIds<T>(entry: T, key: (T) -> Int64, successors: (T) -> ArrayList<T>,
+    predecessors: (T) -> ArrayList<T>): HashSet<Int64> {
     let hot = HashSet<Int64>()
-    let entry = body.GetEntryBlock() ?? return hot
-    let order = ArrayList<Block>([entry])
+    let order = ArrayList<T>([entry])
     let first = HashMap<Int64, Int64>()
     let past = HashMap<Int64, Int64>()
-    first[entry.nodeId] = 0
-    let active = HashSet<Int64>([entry.nodeId])
-    let stack = ArrayList<BlockVisit>([BlockVisit(entry)])
-    let latches = HashMap<Int64, ArrayList<Block>>()
+    first[key(entry)] = 0
+    let active = HashSet<Int64>([key(entry)])
+    let stack = ArrayList<BlockVisit<T>>([BlockVisit<T>(entry, successors(entry))])
+    let latches = HashMap<Int64, ArrayList<T>>()
     while (!stack.isEmpty()) {
         let top = stack[stack.size - 1]
         if (top.next == top.successors.size) {
-            past[top.block.nodeId] = order.size
-            active.remove(top.block.nodeId)
+            past[key(top.block)] = order.size
+            active.remove(key(top.block))
             stack.remove(at: stack.size - 1)
             continue
         }
         let succ = top.successors[top.next]
         top.next++
-        if (!first.contains(succ.nodeId)) {
-            first[succ.nodeId] = order.size
-            active.add(succ.nodeId)
+        let id = key(succ)
+        if (!first.contains(id)) {
+            first[id] = order.size
+            active.add(id)
             order.add(succ)
-            stack.add(BlockVisit(succ))
-        } else if (active.contains(succ.nodeId)) {
-            if (!latches.contains(succ.nodeId)) { latches[succ.nodeId] = ArrayList<Block>() }
-            latches[succ.nodeId].add(top.block)
+            stack.add(BlockVisit<T>(succ, successors(succ)))
+        } else if (active.contains(id)) {
+            if (!latches.contains(id)) { latches[id] = ArrayList<T>() }
+            latches[id].add(top.block)
         }
     }
     for (header in order) {
-        if (let Some(tails) <- latches.get(header.nodeId)) {
-            hot.add(header.nodeId)
+        let id = key(header)
+        if (let Some(tails) <- latches.get(id)) {
+            hot.add(id)
             var cursor: Int64 = 0
             while (cursor < tails.size) {
                 let block = tails[cursor]
+                let blockId = key(block)
                 cursor++
-                // An additional entry into an irreducible cycle can lead back
-                // outside this DFS subtree; never classify its preheader as hot.
-                let pos = first.get(block.nodeId) ?? -1
-                if (pos >= first[header.nodeId] && pos < past[header.nodeId] && hot.add(block.nodeId)) {
-                    tails.add(all: block.GetPredecessorsRef())
+                // An extra entry into an irreducible cycle can lead outside
+                // the DFS subtree. Its preheader must stay cold.
+                let pos = first.get(blockId) ?? -1
+                if (pos >= first[id] && pos < past[id] && hot.add(blockId)) {
+                    tails.add(all: predecessors(block))
                 }
             }
         }
@@ -1053,18 +1066,23 @@ private class SplitCallGraph {
     let sizes: Array<Int64>
     let rest: Int64
 
-    init(items: ArrayList<SplitGraphNode>, rest: Int64) {
+    init(items: ArrayList<SplitGraphNode>, rest: Int64, arenaSymbols: Option<ArenaCodeGenSymbols>) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
         sizes = Array<Int64>(items.size, { i => items[i].exprNum })
-        let ids = HashMap<Int64, Int64>()
         this.rest = rest
-        for (i in 0..items.size) {
-            // Membership is by definition in this CHIR package. A locally emitted
-            // specialization can retain the source package name of its generic declaration.
-            ids[items[i].fn.nodeId] = i
+        let ids = HashMap<Int64, Int64>()
+        // A locally emitted specialization can retain the source package
+        // name of its generic declaration.
+        for (i in 0..items.size) { ids[items[i].fn.nodeId] = i }
+        if (let Some(symbols) <- arenaSymbols) {
+            for (i in 0..items.size) {
+                let id = symbols.pkg.FindFunctionId(items[i].fn).getOrThrow()
+                ScanArena(i, symbols.pkg.GetBody(id).getOrThrow(), ids, symbols)
+            }
+        } else {
+            for (i in 0..items.size) { Scan(i, ids) }
         }
-        for (i in 0..items.size) { Scan(i, ids) }
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
         }
@@ -1073,7 +1091,10 @@ private class SplitCallGraph {
     private func Scan(u: Int64, ids: HashMap<Int64, Int64>): Unit {
         let item = items[u]
         let body = item.fn.GetBody() ?? return
-        let loops = ComputeLoopBlockIds(body)
+        let loops = if (let Some(entry) <- body.GetEntryBlock()) {
+            ComputeLoopBlockIds<Block>(entry, { block => block.nodeId },
+                { block => block.GetSuccessors() }, { block => block.GetPredecessorsRef() })
+        } else { HashSet<Int64>() }
         for (block in body.GetBlocksRef()) {
             let weight = if (loops.contains(block.nodeId)) { LOOP_CALL_WEIGHT } else { BASE_CALL_WEIGHT }
             for (expr in block.GetExpressionsRef()) {
@@ -1095,21 +1116,63 @@ private class SplitCallGraph {
                     case _ => None
                 }
                 if (let Some(fn) <- callee && let Some(v) <- ids.get(fn.nodeId)) {
-                    if (u == v) {
-                        // A virtual call can dispatch back to this method too.
-                        if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
-                        continue
-                    }
-                    let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
-                    if (direct) {
-                        item.calls[v] = (item.calls.get(v) ?? 0) + w
-                        if (weight == LOOP_CALL_WEIGHT) { items[v].loopCalled = true }
-                    }
-                    item.affinity[v] = (item.affinity.get(v) ?? 0) + w
-                    items[v].affinity[u] = (items[v].affinity.get(u) ?? 0) + w
+                    RecordEdge(u, v, kind, direct, weight)
                 }
             }
         }
+    }
+
+    private func ScanArena(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
+        symbols: ArenaCodeGenSymbols): Unit {
+        let root = reader.ReadGroup(reader.RootGroup())
+        let blocks = ArenaSpan(start: root.blockStart, len: root.blockLen)
+        let loops = if (root.entry != ARENA_INVALID_ID) {
+            ComputeLoopBlockIds<BlockId>(root.entry, { block => Int64(block) },
+                { block => ArenaBlockSuccessors(reader, block) }, { block =>
+                    let count = Int64(reader.ReadBlock(block).predLen)
+                    let predecessors = ArrayList<BlockId>(count)
+                    for (i in 0..count) { predecessors.add(reader.Predecessor(block, UInt32(i))) }
+                    predecessors
+                })
+        } else { HashSet<Int64>() }
+        for (i in 0..Int64(blocks.len)) {
+            let block = reader.IdAt(blocks, UInt32(i))
+            let weight = if (loops.contains(Int64(block))) { LOOP_CALL_WEIGHT } else { BASE_CALL_WEIGHT }
+            var expr = reader.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                let kind = ArenaExprKind(reader.ReadExpr(expr).kind)
+                let direct = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY
+                if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
+                    kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
+                    let callee = reader.Operand(expr, 0)
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                        let (name, _) = reader.ValueNames(callee)
+                        let fn = symbols.FunctionReference(reader.ReadValue(callee).meta, name)
+                        if (let Some(v) <- ids.get(fn.nodeId)) { RecordEdge(u, v, kind, direct, weight) }
+                    }
+                } else if (kind == ExprKind.LAMBDA || kind == ExprKind.SPAWN ||
+                    kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) {
+                    items[u].eligible = false
+                }
+                expr = reader.ReadLink(expr).next
+            }
+        }
+    }
+
+    private func RecordEdge(u: Int64, v: Int64, kind: ExprKind, direct: Bool, weight: Int64): Unit {
+        let item = items[u]
+        if (u == v) {
+            // A virtual call can dispatch back to this method too.
+            if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
+            return
+        }
+        let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
+        if (direct) {
+            item.calls[v] = (item.calls.get(v) ?? 0) + w
+            if (weight == LOOP_CALL_WEIGHT) { items[v].loopCalled = true }
+        }
+        item.affinity[v] = (item.affinity.get(v) ?? 0) + w
+        items[v].affinity[u] = (items[v].affinity.get(u) ?? 0) + w
     }
 
     private func Root(i: Int64): Int64 {

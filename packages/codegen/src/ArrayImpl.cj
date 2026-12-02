@@ -714,7 +714,7 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: Expression)
         let storeValue = irBuilder.GetCGModule().GetMappedCGValue(rhs)
         let storePlace = irBuilder.GetCGModule().GetMappedCGValue(lhs)
         let srcCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rhs.GetType().getOrThrow())
-        if (srcCGType.GetSize().isNone() && IsThisArgOfStructMethod(rhs)) {
+        if (srcCGType.GetSize().isNone() && IsThisArgOfStructMethod(irBuilder.GetCGModule(), rhs)) {
             let copySource = if (HasAttributeAtIndex(irBuilder.GetInsertFunction(), UInt32.Max,
                 THIS_PARAM_HAS_TI_ATTR)) {
                 irBuilder.GetPayloadFromObject(storeValue.GetRawValue())

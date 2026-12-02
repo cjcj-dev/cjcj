@@ -15,6 +15,10 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
     }
 
     public func EmitIR(): Unit {
+        EmitIR(None)
+    }
+
+    func EmitIR(arena: Option<ArenaCodeGenBody>): Unit {
         let cgFunc = cgMod.GetOrInsertCGFunction(chirFunc)
         cgFunction = cgFunc
         let rawFunction = cgFunc.GetRawFunction()
@@ -26,13 +30,17 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
                 diBuilder.SetSubprogram(chirFunc, rawFunction)
             }
         }
-        if (let Some(body) <- chirFunc.GetBody()) {
+        if (let Some(body) <- cgMod.GetCodeGenBody(chirFunc)) {
             cgMod.MapFunctionParameters(chirFunc, cgFunc)
             if (!ShouldReturnVoid(chirFunc)) {
                 SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
             }
             if (let Some(entryBlock) <- body.GetEntryBlock()) {
-                EmitBasicBlockIR(cgMod, entryBlock)
+                if (let Some(frozen) <- arena) {
+                    EmitArenaBasicBlocks(cgMod, frozen, rawFunction)
+                } else {
+                    EmitBasicBlockIR(cgMod, entryBlock)
+                }
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {
@@ -63,11 +71,24 @@ private class FunctionGeneratorImpl <: IRGeneratorImpl {
     }
 }
 
-public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool = true): Option<CGFunction> {
+public func EmitFunctionIR(cgMod: CGModule, chirFunc: Function, freeBody!: Bool = true,
+    arenaOwner!: Bool = true): Option<CGFunction> {
     let generator = FunctionGeneratorImpl(cgMod, chirFunc)
-    IRGenerator(generator).EmitIR()
-    if (freeBody && let Some(body) <- chirFunc.GetBody()) {
-        cgMod.GetCGContext().GetCHIRBuilder().context.FreeMemoryInFunc(body)
+    let context = cgMod.GetCGContext().GetCGPkgContext()
+    if (let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunc)) {
+        try {
+            let reader = cgMod.GetFrozenBody(chirFunc).getOrThrow()
+            cgMod.WithArenaBody(chirFunc, reader, { body => generator.EmitIR(Some(body)) })
+            if (arenaOwner) { context.RecordArenaEmission() }
+        } finally {
+            if (arenaOwner) { symbols.pkg.DetachBody(id) }
+            else { cgMod.ReleaseBorrowedArenaBody(id) }
+        }
+    } else {
+        IRGenerator(generator).EmitIR()
+        if (freeBody && let Some(body) <- chirFunc.GetBody()) {
+            cgMod.GetCGContext().GetCHIRBuilder().context.FreeMemoryInFunc(body)
+        }
     }
     return generator.GetCGFunction()
 }

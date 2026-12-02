@@ -157,7 +157,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ChirBox): LLVMVal
             strength: GCWriteStrength.STRONG)
         return objectValue
     }
-    if (IsThisArgOfStructMethod(sourceValue)) {
+    if (IsThisArgOfStructMethod(irBuilder.GetCGModule(), sourceValue)) {
         let copySource = if (HasAttributeAtIndex(irBuilder.GetInsertFunction(), UInt32.Max,
             THIS_PARAM_HAS_TI_ATTR)) {
             irBuilder.GetPayloadFromObject(sourceRawValue)
@@ -185,20 +185,21 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ChirBox): LLVMVal
 }
 
 private func EmitUnBoxExpression(irBuilder: IRBuilder2, unboxExpr: UnBoxToValue): LLVMValueRef {
+    let cgMod = irBuilder.GetCGModule()
     let sourceValue = unboxExpr.GetSourceValue()
-    let sourceCGValue = irBuilder.GetCGModule().GetMappedCGValue(sourceValue)
+    let sourceCGValue = cgMod.GetMappedCGValue(sourceValue)
     let sourceRawValue = sourceCGValue.GetRawValue()
     let targetTy = unboxExpr.GetTargetType() ?? return sourceRawValue
-    let targetCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy)
+    let targetCGType = CGType.GetOrCreate(cgMod, targetTy)
     if (let Some(topLevelFunc) <- unboxExpr.GetTopLevelFunc()) {
         if (let Some(srcFuncType) <- topLevelFunc.GetOverrideSrcFuncType()) {
             if (sourceValue.IsParameter()) {
                 if (let Some(sourceTy) <- unboxExpr.GetSourceType()) {
                     if (DeRef(sourceTy).IsBox()) {
                         var idx: Int64 = 0
-                        while (idx < topLevelFunc.GetNumOfParams()) {
-                            if (sourceValue == topLevelFunc.GetParam(idx)) {
-                                let cgParamType = CGType.GetOrCreate(irBuilder.GetCGModule(), srcFuncType.GetParamType(idx))
+                        while (idx < cgMod.GetCodeGenParamCount(topLevelFunc)) {
+                            if (sourceValue == cgMod.GetCodeGenParameter(topLevelFunc, idx)) {
+                                let cgParamType = CGType.GetOrCreate(cgMod, srcFuncType.GetParamType(idx))
                                 if (cgParamType.GetSize().isSome()) {
                                     return sourceRawValue
                                 }
