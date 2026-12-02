@@ -1217,7 +1217,7 @@ private class ArenaConstructorCheck {
         let reached = Array<Bool>(blocks, repeat: false)
         let queued = Array<Bool>(blocks, repeat: false)
         let entry = body.ReadGroup(body.RootGroup()).entry
-        if (entry == ARENA_INVALID_ID) { return }
+        if (ArenaUnreachable(body, entry)) { return }
         for (field in 0..members.size) { Set(state, members.size + field, true) }
         state.copyTo(rows, 0, Int64(entry) * words, words)
         let queue = ArrayList<BlockId>([entry])
@@ -1232,7 +1232,9 @@ private class ArenaConstructorCheck {
             let e = terminators[block]
             if (e == ARENA_INVALID_ID) { continue }
             for (j in ArenaAssignmentFirstSuccessor(body, e)..body.OperandCount(e)) {
-                let next = body.ReadValue(body.Operand(e, j)).meta
+                let next = ArenaTarget(body, e, j)
+                // Exhaustive matches can retain a synthetic exit until rules cleanup.
+                if (ArenaUnreachable(body, next)) { continue }
                 let n = Int64(next)
                 var changed = !reached[n]
                 for (w in 0..words) {

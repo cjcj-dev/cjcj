@@ -611,6 +611,37 @@ class ArenaPhase5CTest {
         @Expect(f.Arena(2).size, 0)
     }
 
+    @TestCase func constructorIgnoresUnreachableMatchFallback(): Unit {
+        let f = Phase5Fixture()
+        let def = f.b.CreateClassDef("phase5", "MutexPair")
+        f.pkg.AddClass(def)
+        let ty = f.c.GetClassTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let intTy = f.c.GetInt64Ty()
+        for (name in ["reader", "writer"]) {
+            def.AddInstanceVar(MemberVarInfo(name, intTy, isReadOnly: true))
+        }
+        let (fn, group, entry) = f.Func("init", args: [f.c.GetRefTy(ty), f.c.GetUInt32Ty()])
+        fn.SetOuterDeclaredOrExtendedDef(def)
+        fn.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        fn.SetDebugLocation(f.Location(3))
+        let unfair = f.b.CreateBlock(group)
+        let fair = f.b.CreateBlock(group)
+        let fallback = f.b.CreateBlock(group)
+        let join = f.b.CreateBlock(group)
+        fallback.EnableAttr(Attribute.UNREACHABLE)
+        entry.AppendTerminator(f.b.CreateMultiBranch(fn.GetParam(1), fallback, ArrayList<UInt64>([0, 1]),
+            ArrayList<Block>([unfair, fair]), entry))
+        for (branch in [unfair, fair]) { branch.AppendTerminator(f.b.CreateGoTo(join, branch)) }
+        f.Exit(fallback)
+        let value = f.Lit(join, intTy, 7)
+        for (index in [0u64, 1u64]) {
+            join.AppendExpression(f.b.CreateStoreElementRef(value, fn.GetParam(0), ArrayList<UInt64>([index]), join))
+        }
+        f.Exit(join)
+        Parity(f, 0)
+    }
+
     @TestCase func constructorFieldJoinReportsDeclarationAndAssignmentLines(): Unit {
         let f = Phase5Fixture()
         let def = f.b.CreateStructDef("phase5", "Record")

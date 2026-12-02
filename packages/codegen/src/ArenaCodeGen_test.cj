@@ -4,7 +4,7 @@ import cjcj::basic.{Diagnostic, DiagnosticEngine}
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
-import cjcj::utils.OverflowStrategy
+import cjcj::utils.{HAS_INITED_IDENT, OverflowStrategy}
 import std.collection.ArrayList
 import std.ref.{CleanupPolicy, WeakRef}
 import std.runtime.gc
@@ -518,6 +518,60 @@ private func EmitSplitDiagnostics(): Array<Diagnostic> {
 
 @Test
 public class ArenaCodeGenTest {
+    @TestCase
+    public func projectedFinalizerFieldAppearsInClassDebugInfo(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage(fixtureName)
+        let object = b.CreateClassDef("std.core", "Object", "Object")
+        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        object.EnableAttr(Attribute.IMPORTED)
+        pkg.AddImportedClass(object)
+        let base = b.CreateClassDef(fixtureName, "Resource", "Resource")
+        let baseTy = c.GetClassTy(base, ArrayList<Type>())
+        base.SetType(baseTy)
+        base.SetSuperClassTy(objectTy)
+        base.AddInstanceVar(MemberVarInfo("descriptor", c.GetInt64Ty()))
+        pkg.AddClass(base)
+        let file = b.CreateClassDef(fixtureName, "File", "File")
+        let fileTy = c.GetClassTy(file, ArrayList<Type>())
+        file.SetType(fileTy)
+        file.SetSuperClassTy(baseTy)
+        file.SetDebugLocation(FixtureLocation(2))
+        file.AddInstanceVar(MemberVarInfo("closed", c.GetBoolTy()))
+        pkg.AddClass(file)
+
+        let refTy = c.GetRefTy(fileTy)
+        let finalizer = FixtureFunction(b, "finalizeFile", ArrayList<Type>([refTy]))
+        finalizer.SetFuncKind(FuncKind.FINALIZER)
+        finalizer.SetOuterDeclaredOrExtendedDef(file)
+        file.AddMethod(finalizer)
+        b.CreateParameter(refTy, FixtureLocation(3), finalizer)
+        let method = FixtureFunction(b, "inspectFile", ArrayList<Type>([refTy]))
+        method.SetOuterDeclaredOrExtendedDef(file)
+        file.AddMethod(method)
+        b.CreateParameter(refTy, FixtureLocation(4), method)
+        let entry = FixtureBody(b, method).GetEntryBlock().getOrThrow()
+        entry.AppendTerminator(b.CreateExit(None, entry))
+
+        @Assert(fileTy.GetInstantiatedMemberTys(b).size, 2)
+        let arena = BuildArenaPhase5BPackage(pkg)
+        ArenaMarkClassHasInited().RunOnPackage(arena)
+        SyncArenaDeclarationsToColdPackage(arena, pkg, b)
+        @Assert(refEq(file.GetType().getOrThrow(), fileTy))
+        @Assert(file.GetDirectInstanceVarNum(), 2)
+        let mod = FixtureModule(b, pkg, arena, debug: true)
+        try {
+            EmitFunctionIR(mod, method)
+            let ir = VerifiedFixtureIR(mod)
+            for (name in ["descriptor", "closed", HAS_INITED_IDENT]) {
+                @Expect(ir.contains("DW_TAG_member, name: \"" + name + "\""))
+            }
+        } finally { mod.Clear() }
+    }
+
     private func EmitControlFlow(): String {
         let (b, pkg, fn, lifted) = BuildArenaFixture()
         return EmitFixture(b, pkg, [lifted, fn], debug: true)

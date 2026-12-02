@@ -70,6 +70,15 @@ private class ColdDeclarationProjection {
         for (global in retainedGlobals) { CopyAliasMetadata(global, globals[types.BoundGlobal(global).getOrThrow()]) }
         RestoreOperandAliases()
         FillGenericBounds()
+        // Interned nominal types can outlive the declarations they were calculated
+        // from, including layouts cached before the arena added finalizer fields.
+        for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
+            for ((_, bucket) in bucketMap) {
+                for (ty in bucket) {
+                    if (let Some(custom) <- (ty as CustomType)) { custom.ResetAllInstantiatedType() }
+                }
+            }
+        }
         for ((id, fn) in funcs) {
             if (let Some(extra) <- arena.wireMetadata.funcs.get(id)) {
                 if (let Some(param) <- parameters.get((UInt64(extra.hostFunc) << 32) | UInt64(extra.hostParam))) {
