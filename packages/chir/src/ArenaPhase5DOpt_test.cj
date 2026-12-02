@@ -9,7 +9,7 @@ import std.unittest.testmacro.*
 
 private let optAbsent = UInt64(ARENA_INVALID_ID)
 
-private class OptBodyFixture {
+class OptBodyFixture {
     let body: ChirFuncArena
     let id: FuncId
     let group: GroupId
@@ -76,7 +76,7 @@ private func OptFixtureType(types: ChirTypeArena, kind: TypeKind, args!: Array<C
     return types.InternType(row, args)
 }
 
-private class OptPackageFixture {
+class OptPackageFixture {
     let types: ChirTypeArena
     let pkg: ChirArenaPackage
     let unit: ChirTypeId
@@ -167,7 +167,7 @@ private class OptPackageFixture {
 
 private func OptTestAttr(attr: Attribute): UInt64 { 1u64 << AttributeIndex(attr) }
 
-private func OptWireBytes(pkg: ChirArenaPackage): Array<UInt8> {
+func OptWireBytes(pkg: ChirArenaPackage): Array<UInt8> {
     let data = ChirArenaSerializer.Serialize(pkg.ToWirePackage())
     try {
         return Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } })

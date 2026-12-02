@@ -108,37 +108,54 @@ func ArenaArithmeticPoint(num: ArenaNumber, kind: ExprKind, x: UInt64, y: UInt64
     return UIntOverflowResult(r.isOverflow, BCHIRUInt64FromCell(r.value))
 }
 
-private func IsArenaArray(body: ChirFuncArena, ty: ChirTypeId): Bool {
-    if (ty == ARENA_INVALID_ID) { return false }
-    let row = body.Types().ReadType(ty)
-    if (row.defId == ARENA_INVALID_ID || row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) { return false }
-    let decl = body.Types().ReadDefinition(row.defId)
-    return decl.packageName != ARENA_INVALID_ID && decl.sourceName != ARENA_INVALID_ID &&
-        body.Types().ReadString(decl.packageName) == "std.core" && body.Types().ReadString(decl.sourceName) == "Array"
-}
-
 private enum ArenaArrayMethod { | Other | Init | Slice | Size | Access }
-private func ArrayMethod(body: ChirFuncArena, e: ExprId): ArenaArrayMethod {
-    let kind = ArenaKind(body, e)
-    if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return ArenaArrayMethod.Other }
-    let callee = body.Operand(e, 0)
-    if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ArenaArrayMethod.Other }
-    let types = body.Types()
-    let fn = types.ReadFunction(body.ReadValue(callee).meta)
-    if (fn.owner == ARENA_INVALID_ID || fn.packageName == ARENA_INVALID_ID || fn.sourceName == ARENA_INVALID_ID ||
-        types.ReadString(fn.packageName) != "std.core" || !IsArenaArray(body, types.ReadDefinition(fn.owner).typeId) ||
-        fn.signature == ARENA_INVALID_ID || ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)) { return ArenaArrayMethod.Other }
-    let args = types.ReadType(fn.signature).argLen
-    let i64 = { i: UInt32 => types.ReadType(types.TypeArgument(fn.signature, i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) }
-    match (types.ReadString(fn.sourceName)) {
-        case "init" => return ArenaArrayMethod.Init
-        case "slice" => if (args == 4 && i64(1) && i64(2)) { return ArenaArrayMethod.Slice }
-        case "$sizeget" => if (args == 2) { return ArenaArrayMethod.Size }
-        case "get" => if (args == 3 && i64(1)) { return ArenaArrayMethod.Access }
-        case "[]" => if (args >= 3 && i64(1)) { return ArenaArrayMethod.Access }
-        case _ => ()
+
+private class ArenaArrayNames {
+    let core: StrId
+    let array: StrId
+    let ctor: StrId
+    let slice: StrId
+    let length: StrId
+    let get: StrId
+    let index: StrId
+
+    init(strings: ChirStringTable) {
+        core = strings.Intern("std.core")
+        array = strings.Intern("Array")
+        ctor = strings.Intern("init")
+        slice = strings.Intern("slice")
+        length = strings.Intern("$sizeget")
+        get = strings.Intern("get")
+        index = strings.Intern("[]")
     }
-    return ArenaArrayMethod.Other
+
+    func IsArray(body: ChirFuncArena, ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        let row = body.Types().ReadType(ty)
+        if (row.defId == ARENA_INVALID_ID || row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) { return false }
+        let decl = body.Types().ReadDefinition(row.defId)
+        return decl.packageName == core && decl.sourceName == array
+    }
+
+    func ArrayMethod(body: ChirFuncArena, e: ExprId): ArenaArrayMethod {
+        let kind = ArenaKind(body, e)
+        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return ArenaArrayMethod.Other }
+        let callee = body.Operand(e, 0)
+        if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ArenaArrayMethod.Other }
+        let types = body.Types()
+        let fn = types.ReadFunction(body.ReadValue(callee).meta)
+        if (fn.owner == ARENA_INVALID_ID || fn.packageName != core ||
+            !IsArray(body, types.ReadDefinition(fn.owner).typeId) ||
+            fn.signature == ARENA_INVALID_ID || ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)) { return ArenaArrayMethod.Other }
+        let args = types.ReadType(fn.signature).argLen
+        let i64 = { i: UInt32 => types.ReadType(types.TypeArgument(fn.signature, i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) }
+        let name = fn.sourceName
+        if (name == ctor) { return ArenaArrayMethod.Init }
+        if (name == slice && args == 4 && i64(1) && i64(2)) { return ArenaArrayMethod.Slice }
+        if (name == length && args == 2) { return ArenaArrayMethod.Size }
+        if (((name == get && args == 3) || (name == index && args >= 3)) && i64(1)) { return ArenaArrayMethod.Access }
+        return ArenaArrayMethod.Other
+    }
 }
 
 private func CompareBounds(kind: ExprKind, x: ArenaInterval, y: ArenaInterval, same: Bool): ArenaInterval {
@@ -164,6 +181,43 @@ private struct ArenaIncomingRange {
     }
 }
 
+// Ranks are dense. A forward edge adds a bit ahead of the cursor, and
+// a backedge moves the cursor back to the earliest block needing transfer.
+class ArenaRpoWorklist {
+    private let order: ArenaDataflowFramework
+    private let pending: Array<Bool>
+    private var cursor: Int64
+    private var count = 0i64
+
+    init(body: ChirBodyReader) {
+        order = ArenaDataflowFramework(body)
+        pending = Array<Bool>(order.OrderCount(), repeat: false)
+        cursor = pending.size
+    }
+
+    func InGroupCFG(block: BlockId): Bool { order.Rank(block) != ARENA_INVALID_ID }
+
+    func Schedule(block: BlockId): Unit {
+        let rank = Int64(order.Rank(block))
+        if (!pending[rank]) {
+            pending[rank] = true
+            cursor = min(cursor, rank)
+            count++
+        }
+    }
+
+    func IsEmpty(): Bool { count == 0 }
+
+    func Pop(): BlockId {
+        while (!pending[cursor]) { cursor++ }
+        let block = order.BlockAt(cursor)
+        pending[cursor] = false
+        cursor++
+        count--
+        return block
+    }
+}
+
 // One dense scratch row per function. First arrival at a block stores only its
 // non-top facts in a primitive pool. Later arrivals can only widen those facts.
 public class ArenaRangeAnalysis {
@@ -180,8 +234,8 @@ public class ArenaRangeAnalysis {
     private let heads: Array<UInt32>
     private let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
     private let visits: Array<Int64>
-    private let queued: Array<Bool>
-    private let pending = ArrayList<BlockId>()
+    private let reached: Array<Bool>
+    private let work: ArenaRpoWorklist
 
     public init(body: ChirFuncArena, refine!: Bool = true) {
         this.body = body
@@ -190,8 +244,9 @@ public class ArenaRangeAnalysis {
         let formats = Array<ArenaNumber>(values, { i => ArenaNumberFor(body, body.ValueIdAt(UInt32(i))) })
         numbers = formats
         arrayLengths = Array<Bool>(values, repeat: false)
+        let names = ArenaArrayNames((body.Types() as ChirTypeArena).getOrThrow().strings)
         methods = Array<ArenaArrayMethod>(Int64(body.ExprCount()), { i =>
-            if (body.IsDeleted(UInt32(i))) { ArenaArrayMethod.Other } else { ArrayMethod(body, UInt32(i)) }
+            if (body.IsDeleted(UInt32(i))) { ArenaArrayMethod.Other } else { names.ArrayMethod(body, UInt32(i)) }
         })
         cells = Array<Bool>(values, repeat: false)
         written = Array<Bool>(values, repeat: false)
@@ -214,10 +269,11 @@ public class ArenaRangeAnalysis {
         let blocks = Int64(body.BlockCount())
         heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         visits = Array<Int64>(blocks, repeat: 0)
-        queued = Array<Bool>(blocks, repeat: false)
+        work = ArenaRpoWorklist(body)
+        reached = Array<Bool>(blocks, repeat: false)
         for (i in 0..values) {
             let value = body.ValueIdAt(UInt32(i))
-            if (IsArenaArray(body, body.ReadValue(value).typeId)) {
+            if (names.IsArray(body, body.ReadValue(value).typeId)) {
                 arrayLengths[i] = true
                 numbers[i] = ArenaNumber(4)
                 initial[i] = numbers[i].Top()
@@ -225,17 +281,15 @@ public class ArenaRangeAnalysis {
             if (PrivateCell(value)) {
                 let ty = UInt32(body.WordAt(body.Payload(body.ReadValue(value).defExpr), 0))
                 numbers[i] = ArenaNumber(body.Types().ReadType(ty).kind)
-                if (IsArenaArray(body, ty)) { numbers[i] = ArenaNumber(4); arrayLengths[i] = true }
+                if (names.IsArray(body, ty)) { numbers[i] = ArenaNumber(4); arrayLengths[i] = true }
                 cells[i] = numbers[i].width != 0 || numbers[i].IsFloat()
                 initial[i] = numbers[i].Top()
             }
         }
         initial.copyTo(state)
         if (body.RootGroup() != ARENA_INVALID_ID) { Seed(body.RootGroup()) }
-        while (!pending.isEmpty()) {
-            let block = pending[pending.size - 1]
-            pending.remove(at: pending.size - 1)
-            queued[Int64(block)] = false
+        while (!work.IsEmpty()) {
+            let block = work.Pop()
             visits[Int64(block)]++
             Restore(block)
             Walk(block, None)
@@ -272,9 +326,11 @@ public class ArenaRangeAnalysis {
     }
 
     private func Queue(block: BlockId): Unit {
-        if (!queued[Int64(block)]) { pending.add(block); queued[Int64(block)] = true }
+        reached[Int64(block)] = true
+        work.Schedule(block)
     }
-    public func IsReachable(block: BlockId): Bool { visits[Int64(block)] > 0 || queued[Int64(block)] }
+    public func IsReachable(block: BlockId): Bool { reached[Int64(block)] }
+    func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
     private func Write(i: Int64, bounds: ArenaInterval): Unit {

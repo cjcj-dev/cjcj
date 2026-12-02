@@ -266,6 +266,17 @@ private func IsForInRewrite(body: ChirFuncArena, expr: ExprId, kind: ExprKind): 
     return def != ARENA_INVALID_ID && generated(def)
 }
 
+private func HasForInCandidate(body: ChirFuncArena): Bool {
+    for (expr in 0..body.ExprCount()) {
+        if (body.IsDeleted(expr)) { continue }
+        let kind = ArenaKind(body, expr)
+        if ((kind == ExprKind.BRANCH || kind == ExprKind.MULTIBRANCH ||
+            (kind != ExprKind.CONSTANT && body.ReadExpr(expr).result != ARENA_INVALID_ID)) &&
+            IsForInRewrite(body, expr, kind)) { return true }
+    }
+    return false
+}
+
 private func RewriteForInConstants(body: ChirFuncArena, facts: ArenaConstAnalysis): Int64 {
     var changes = 0i64
     for (expr in 0..body.ExprCount()) {
@@ -375,26 +386,31 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
     let propagate = opts.IsOptimizationExisted(OptimizationFlag.CONST_PROPAGATION)
     let arch = opts.target.GetArchType()
     let native64 = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
-    let modified = ChirArenaPackage(arena.typeArena)
+    let changedBodies = Array<Bool>(Int64(arena.typeArena.FunctionCount()), repeat: false)
     let count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
         if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
         // The analysis uses 64-bit native integers for both value and successor facts.
         if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
         body.Unfreeze()
+        if (!propagate && !HasForInCandidate(body)) { return 0i64 }
         let facts = ArenaConstAnalysis(body)
         let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
         if (!propagate && changes != 0) { SweepForInUnreachable(body) }
-        if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
+        changedBodies[Int64(body.FunctionId())] = changes != 0
         return changes
     })
     if (count == 0) { return }
     if (propagate) {
+        let modified = ChirArenaPackage(arena.typeArena)
+        for (i in 0..changedBodies.size) {
+            if (changedBodies[i]) { modified.AddFunctionBody(UInt32(i), arena.GetBody(UInt32(i)).getOrThrow()) }
+        }
         let cleanup = ArenaSmallOpts(modified)
         cleanup.RunRemoveUnreachableBlocks()
         if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
     }
-    for (id in 0..arena.typeArena.FunctionCount()) {
-        if (let Some(body) <- modified.GetBody(id)) { ArenaOptClearWirePredecessors(arena, body) }
+    for (i in 0..changedBodies.size) {
+        if (changedBodies[i]) { ArenaOptClearWirePredecessors(arena, arena.GetBody(UInt32(i)).getOrThrow()) }
     }
     arena.RebuildGlobalUses()
 }

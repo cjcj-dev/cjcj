@@ -1,0 +1,181 @@
+package cjcj::chir
+
+import cjcj::option.{GlobalOptions, OptimizationFlag}
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class ArenaPerf6C2Test {
+    @TestCase
+    func simultaneousSlotsKeepIndependentFactsAtMergeAndOverwrite(): Unit {
+        let f = OptPackageFixture()
+        let iface = f.Nominal("I", interfaceDef: true)
+        let a = f.Nominal("A", parents: [iface])
+        let b = f.Nominal("B", parents: [iface])
+        let virtual = f.Decl("run", [iface], f.int, owner: f.types.ReadType(iface).defId)
+        for (cls in [a, b]) {
+            let method = f.Decl("run", [cls], f.int, owner: f.types.ReadType(cls).defId)
+            f.Table(cls, iface, virtual, method)
+        }
+        let fn = f.Fn("caller", params: [f.bool, a, b])
+        let slots = Array<ValId>(2, { _ =>
+            let addr = fn.Value(ArenaOptRef(f.types, iface))
+            fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(iface)])
+            addr
+        })
+        let left = fn.Block()
+        let right = fn.Block()
+        let merge = fn.Block()
+        let asA = fn.Value(iface)
+        let asB = fn.Value(iface)
+        fn.body.AppendExpr(fn.entry, ExprKind.CLASS_STATIC_CAST, [fn.params[1]], result: asA)
+        fn.body.AppendExpr(fn.entry, ExprKind.CLASS_STATIC_CAST, [fn.params[2]], result: asB)
+        fn.body.AppendExpr(fn.entry, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
+        for ((arm, source) in [(left, asA), (right, asB)]) {
+            fn.body.AppendExpr(arm, ExprKind.STORE, [source, slots[0]])
+            fn.body.AppendExpr(arm, ExprKind.STORE, [asA, slots[1]])
+            fn.Jump(arm, merge)
+        }
+        let load = { slot: ValId =>
+            let value = fn.Value(iface)
+            fn.body.AppendExpr(merge, ExprKind.LOAD, [slot], result: value)
+            value
+        }
+        let conflict = load(slots[0])
+        let agreed = load(slots[1])
+        fn.body.AppendExpr(merge, ExprKind.STORE, [agreed, slots[0]])
+        fn.body.AppendExpr(merge, ExprKind.STORE, [asB, slots[1]])
+        let copied = load(slots[0])
+        let overwritten = load(slots[1])
+        let call = fn.body.AppendExpr(merge, ExprKind.INVOKE, [fn.Ref(virtual), conflict], result: fn.Value(f.int),
+            payload: [0u64, UInt64(iface), 0u64, 1u64, 0u64])
+        fn.Exit(merge)
+        fn.Verify()
+        let flow = ArenaTypeAnalysis(fn.body)
+        @Expect(flow.ConcreteType(conflict), ARENA_INVALID_ID)
+        @Expect(flow.ConcreteType(agreed), a)
+        @Expect(flow.ConcreteType(copied), a)
+        @Expect(flow.ConcreteType(overwritten), b)
+        @Expect(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: true), 0)
+        @Expect(!fn.body.IsDeleted(call))
+    }
+
+    private func ClosedWorld(jobs: Int64): Array<UInt8> {
+        let f = OptPackageFixture()
+        let root = f.Nominal("Root", interfaceDef: true)
+        let middle = f.Nominal("Middle", interfaceDef: true, parents: [root])
+        let leaf = f.Nominal("Leaf", parents: [middle])
+        let slot = f.Decl("run", [root], f.int, owner: f.types.ReadType(root).defId)
+        let method = f.Decl("run", [leaf], f.int, owner: f.types.ReadType(leaf).defId)
+        f.Table(leaf, root, slot, method)
+        let callers = Array<OptBodyFixture>(24, { i =>
+            let fn = f.Fn("caller" + i.toString(), params: [root])
+            fn.Invoke(slot, fn.params[0], root, fn.Value(f.int))
+            fn.Exit(fn.entry)
+            fn
+        })
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: true, jobs: jobs), callers.size)
+        for (fn in callers) {
+            @Assert(fn.Count(ExprKind.APPLY), 1)
+            let apply = fn.First(ExprKind.APPLY)
+            @Assert(fn.body.ReadValue(fn.body.Operand(apply, 0)).meta, method)
+        }
+        return OptWireBytes(f.pkg)
+    }
+
+    @TestCase
+    func parallelClosedWorldIncludesTransitiveImplementor(): Unit {
+        @Expect(ClosedWorld(1), ClosedWorld(4))
+    }
+
+    @TestCase
+    func rangeVisitsEachDiamondBlockOnce(): Unit {
+        let f = OptPackageFixture()
+        let depth = 24i64
+        let fn = f.Fn("diamonds", params: Array<ChirTypeId>(depth, repeat: f.bool))
+        let addr = fn.Value(ArenaOptRef(f.types, f.int))
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(f.int)])
+        let zero = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let one = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [zero, addr])
+        var head = fn.entry
+        for (i in 0..depth) {
+            let left = fn.Block()
+            let right = fn.Block()
+            let merge = fn.Block()
+            fn.body.AppendExpr(head, ExprKind.BRANCH, [fn.params[i], fn.Target(left), fn.Target(right)], payload: [0u64])
+            fn.Jump(left, merge)
+            let old = fn.Value(f.int)
+            let next = fn.Value(f.int)
+            fn.body.AppendExpr(right, ExprKind.LOAD, [addr], result: old)
+            fn.body.AppendExpr(right, ExprKind.ADD, [old, one], result: next, payload: [0u64])
+            fn.body.AppendExpr(right, ExprKind.STORE, [next, addr])
+            fn.Jump(right, merge)
+            head = merge
+        }
+        let result = fn.Value(f.int)
+        let load = fn.body.AppendExpr(head, ExprKind.LOAD, [addr], result: result)
+        fn.Exit(head)
+        let flow = ArenaRangeAnalysis(fn.body)
+        for (b in 0..fn.body.BlockCount()) { @Expect(flow.VisitCount(b), 1) }
+        let observed = [ArenaInterval(1, 0)]
+        flow.Visit({ e => if (e == load) { observed[0] = flow.Range(result) } })
+        let num = ArenaNumberFor(fn.body, result)
+        @Expect(observed[0].lo, num.Rank(0))
+        @Expect(observed[0].hi, num.Rank(UInt64(depth)))
+    }
+
+    @TestCase
+    func escapedScalarKeepsReachingStoresUntilClobbered(): Unit {
+        for (differs in [false, true]) {
+            let f = OptPackageFixture()
+            let fn = f.Fn("caller", params: [f.bool])
+            let refType = ArenaOptRef(f.types, f.int)
+            let clobber = f.Decl("clobber", [refType], f.unit)
+            let addr = fn.Value(refType)
+            fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(f.int)])
+            let left = fn.Block()
+            let right = fn.Block()
+            let merge = fn.Block()
+            fn.body.AppendExpr(fn.entry, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
+            for (arm in [left, right]) {
+                let bits = if (differs && arm == right) { 9u64 } else { 7u64 }
+                fn.body.AppendExpr(arm, ExprKind.STORE, [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: bits), addr])
+                fn.Jump(arm, merge)
+            }
+            let before = fn.Value(f.int)
+            let after = fn.Value(f.int)
+            fn.body.AppendExpr(merge, ExprKind.LOAD, [addr], result: before)
+            fn.Apply(merge, clobber, args: [addr], result: fn.Value(f.unit))
+            fn.body.AppendExpr(merge, ExprKind.LOAD, [addr], result: after)
+            fn.Exit(merge)
+            let facts = ArenaConstAnalysis(fn.body)
+            if (differs) {
+                @Expect(facts.Value(before).tag, ArenaConstCell.Top)
+            } else {
+                @Expect(facts.Value(before).tag, ArenaConstCell.Int)
+                @Expect(facts.Value(before).value, 7u64)
+            }
+            @Expect(facts.Value(after).tag, ArenaConstCell.Top)
+        }
+    }
+
+    @TestCase
+    func parallelCleanupPublishesEveryChangedBody(): Unit {
+        for (jobs in [1, 4]) {
+            let f = CleanupFixture()
+            for (_ in 0..96) { f.BranchOnNot(f.Body()) }
+            f.pkg.RebuildGlobalUses()
+            @Assert(f.pkg.funcUses.contains(f.never))
+            let opts = GlobalOptions()
+            opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+            ArenaRunConstantPropagation(f.pkg, jobs, opts: opts)
+            for (id in 1u32..f.types.FunctionCount()) {
+                let body = f.pkg.GetBody(id).getOrThrow()
+                @Expect(body.ReadGroup(body.RootGroup()).blockLen, 1u32)
+                @Expect(body.ReadBlock(2).group, ARENA_INVALID_ID)
+            }
+            @Expect(!f.pkg.funcUses.contains(f.never))
+        }
+    }
+}

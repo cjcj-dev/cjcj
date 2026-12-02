@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import cjcj::utils.OverflowStrategy
+import std.collection.HashMap
 
 public struct ArenaConstCell {
     public static let Bottom: UInt8 = 0
@@ -22,6 +23,7 @@ public struct ArenaConstCell {
 
 private let unknown = ArenaConstCell(ArenaConstCell.Top)
 private let bottom = ArenaConstCell(ArenaConstCell.Bottom)
+private let escapedSlot = ARENA_INVALID_ID - 1
 
 private func ArenaConstJoin(lhs: ArenaConstCell, rhs: ArenaConstCell): ArenaConstCell {
     if (lhs.tag == ArenaConstCell.Bottom) { return rhs }
@@ -160,7 +162,10 @@ public class ArenaConstAnalysis {
     private let slots: Array<UInt32>
     private let incoming: Array<ArenaConstCell>
     private let memory: Array<ArenaConstCell>
-    private let escaping: Array<UInt64>
+    // A direct store to an escaped address is still known until a call or
+    // indirect write. Keep only these exceptional facts outside the dense row.
+    private let escapedMemory = HashMap<ValId, ArenaConstCell>()
+    private let escapedIncoming = HashMap<BlockId, Array<(ValId, ArenaConstCell)>>()
     private let reached: Array<UInt64>
     private let targets: Array<BlockId>
 
@@ -181,27 +186,24 @@ public class ArenaConstAnalysis {
                 cells[Int64(i)] = Literal(body, id)
                 ArenaSetBit(constants, i, cells[Int64(i)].IsConstant())
             }
-            if (def != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(def).kind) == ExprKind.ALLOCATE) {
-                slots[Int64(i)] = count
-                count++
-            }
-        }
-        escaping = Array<UInt64>(ArenaWords(count), repeat: 0)
-        for (i in 0u32..body.ValueCount()) {
-            let slot = slots[Int64(i)]
-            if (slot == ARENA_INVALID_ID) { continue }
-            let id = body.ValueIdAt(i)
-            let parent = body.ReadBlock(body.ReadLink(body.ReadValue(id).defExpr).parent).group
-            for (j in 0u32..body.ReadValue(id).userLen) {
+            if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.ALLOCATE) { continue }
+            let ty = UInt32(body.WordAt(body.Payload(def), 0))
+            if (ty == ARENA_INVALID_ID || ScalarTag(ArenaWireTypeKind(body.Types().ReadType(ty).kind)) ==
+                ArenaConstCell.Top) { continue }
+            let group = body.ReadBlock(body.ReadLink(def).parent).group
+            var loaded = false
+            var escapes = false
+            for (j in 0..body.ReadValue(id).userLen) {
                 let use = body.User(id, j)
-                let row = body.ReadExpr(use)
-                let kind = ArenaExprKind(row.kind)
-                if (body.ReadBlock(body.ReadLink(use).parent).group != parent || (kind != ExprKind.LOAD &&
-                    kind != ExprKind.DEBUGEXPR && !(kind == ExprKind.STORE && row.op0 != id))) {
-                    ArenaSetBit(escaping, slot, true)
-                    break
+                let kind = ArenaKind(body, use)
+                if (kind == ExprKind.LOAD) { loaded = true }
+                if (body.ReadBlock(body.ReadLink(use).parent).group != group || (kind != ExprKind.LOAD &&
+                    kind != ExprKind.DEBUGEXPR && !(kind == ExprKind.STORE && body.Operand(use, 0) != id))) {
+                    escapes = true
                 }
             }
+            if (!loaded) { continue }
+            if (escapes) { slots[Int64(i)] = escapedSlot } else { slots[Int64(i)] = count; count++ }
         }
         memory = Array<ArenaConstCell>(Int64(count), repeat: unknown)
         incoming = Array<ArenaConstCell>(memory.size * Int64(body.BlockCount()), repeat: bottom)
@@ -241,6 +243,19 @@ public class ArenaConstAnalysis {
             changed = changed || !old.Same(joined)
             incoming[base + i] = joined
         }
+        if (let Some(previous) <- escapedIncoming.get(block)) {
+            for (i in 0..previous.size) {
+                let (id, old) = previous[i]
+                let joined = ArenaConstJoin(old, escapedMemory.get(id) ?? unknown)
+                if (!old.Same(joined)) {
+                    previous[i] = (id, joined)
+                    changed = true
+                }
+            }
+        } else if (!Reached(block) && !escapedMemory.isEmpty()) {
+            let entries = escapedMemory.iterator()
+            escapedIncoming[block] = Array<(ValId, ArenaConstCell)>(escapedMemory.size, { _ => entries.next().getOrThrow() })
+        }
         if (changed) {
             ArenaSetBit(reached, block, true)
             flow.Schedule(block)
@@ -260,7 +275,8 @@ public class ArenaConstAnalysis {
         if (kind == ExprKind.CONSTANT) { return Value(row.op0) }
         if (kind == ExprKind.LOAD) {
             let slot = slots[Int64(ArenaValueIndex(row.op0))]
-            return if (slot != ARENA_INVALID_ID) { memory[Int64(slot)] } else { unknown }
+            if (slot == escapedSlot) { return escapedMemory.get(row.op0) ?? unknown }
+            return if (slot == ARENA_INVALID_ID) { unknown } else { memory[Int64(slot)] }
         }
         let major = ExprKindMajor(kind)
         if (major != ExprMajorKind.UNARY_EXPR && major != ExprMajorKind.BINARY_EXPR && kind != ExprKind.NUMERIC_CAST) {
@@ -355,16 +371,14 @@ public class ArenaConstAnalysis {
             ArenaStrategy(body, expr) != OverflowStrategy.NA)
     }
 
-    private func InvalidateEscaped(): Unit {
-        for (i in 0..memory.size) {
-            if (ArenaBit(escaping, UInt32(i))) { memory[i] = unknown }
-        }
-    }
-
     private func Visit(block: BlockId): Unit {
         if (!Reached(block)) { return }
         let base = Int64(block) * memory.size
         for (i in 0..memory.size) { memory[i] = incoming[base + i] }
+        escapedMemory.clear()
+        if (let Some(previous) <- escapedIncoming.get(block)) {
+            for ((id, fact) in previous) { if (fact.tag != ArenaConstCell.Top) { escapedMemory[id] = fact } }
+        }
         var expr = body.ReadBlock(block).firstExpr
         while (expr != ARENA_INVALID_ID) {
             let row = body.ReadExpr(expr)
@@ -373,22 +387,32 @@ public class ArenaConstAnalysis {
             let evaluated = if (row.result == ARENA_INVALID_ID) { unknown } else { Evaluate(expr, scalarOp, row) }
             if (row.result != ARENA_INVALID_ID) { Define(row.result, evaluated) }
             if (kind == ExprKind.ALLOCATE && row.result != ARENA_INVALID_ID) {
-                memory[Int64(slots[Int64(ArenaValueIndex(row.result))])] = unknown
+                let slot = slots[ArenaIndexOfValue(row.result)]
+                if (slot == escapedSlot) { escapedMemory.remove(row.result) }
+                else if (slot != ARENA_INVALID_ID) { memory[Int64(slot)] = unknown }
             } else if (kind == ExprKind.STORE) {
                 let slot = slots[Int64(ArenaValueIndex(row.op1))]
-                if (slot == ARENA_INVALID_ID) { InvalidateEscaped() } else { memory[Int64(slot)] = Value(row.op0) }
+                if (slot == escapedSlot) {
+                    let fact = Value(row.op0)
+                    if (fact.tag == ArenaConstCell.Top) { escapedMemory.remove(row.op1) } else { escapedMemory[row.op1] = fact }
+                } else if (slot != ARENA_INVALID_ID) {
+                    memory[Int64(slot)] = Value(row.op0)
+                } else if (!escapedMemory.isEmpty()) {
+                    let def = body.ReadValue(row.op1).defExpr
+                    if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.ALLOCATE) { escapedMemory.clear() }
+                }
             } else {
                 match (kind) {
                     case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.INVOKE | ExprKind.TRY_INVOKE |
                         ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC |
                         ExprKind.SPAWN | ExprKind.TRY_SPAWN | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
-                        InvalidateEscaped()
+                        escapedMemory.clear()
                     case _ => ()
                 }
             }
             let groups = body.OwnedGroups(expr)
             if (groups.len != 0) {
-                InvalidateEscaped()
+                escapedMemory.clear()
                 for (i in 0u32..groups.len) { Join(body.ReadGroup(body.IdAt(groups, i)).entry) }
             }
             if (body.IsTerminator(expr)) {
@@ -439,7 +463,7 @@ public class ArenaConstAnalysis {
                 changed++
             }
         }
-        ChirArenaVerifier.Verify(body)
+        if (ChirArenaVerifier.ShouldVerifyByDefault()) { ChirArenaVerifier.Verify(body) }
         return changed
     }
 
