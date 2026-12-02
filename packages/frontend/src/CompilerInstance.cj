@@ -52,6 +52,25 @@ func RegisterMacroCallDiagInfos(diag: DiagnosticEngine, pkg: Package): Unit {
     }
 }
 
+private struct ManglingDeclKey <: Hashable & Equatable<ManglingDeclKey> {
+    let packageName: String
+    let declaration: Decl
+
+    init(packageName: String, declaration: Decl) {
+        this.packageName = packageName
+        this.declaration = declaration
+    }
+
+    public operator func ==(other: ManglingDeclKey): Bool {
+        return packageName == other.packageName && refEq(declaration, other.declaration)
+    }
+
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return packageName.hashCode() * 31 + declaration.hashCode()
+    }
+}
+
 private class PendingMangledDecl {
     public let astDecl: Decl
     public let mangledName: String
@@ -1404,18 +1423,16 @@ public class CompilerInstance {
         }
     }
 
-    private func ManglingHelpFunction(baseMangler: RealBaseMangler): Unit {
+    internal func CollectManglingDecls(): ArrayList<(String, Decl)> {
         let topDecls = ArrayList<(String, Decl)>()
+        let seen = HashSet<ManglingDeclKey>()
         let deduplicatedEmplace = { decl: Decl, pkgName: String =>
             if (decl.TestAttr(Attribute.IMPORTED) && !decl.isUsedImports) {
                 return
             }
-            for (topDecl in topDecls) {
-                if (topDecl[0] == pkgName && refEq(topDecl[1], decl)) {
-                    return
-                }
+            if (seen.add(ManglingDeclKey(pkgName, decl))) {
+                topDecls.add((pkgName, decl))
             }
-            topDecls.add((pkgName, decl))
         }
 
         for (pkg in GetPackages()) {
@@ -1446,12 +1463,16 @@ public class CompilerInstance {
                 }
             }
         }
+        return topDecls
+    }
+
+    private func ManglingHelpFunction(baseMangler: RealBaseMangler): Unit {
         let parallelNum = if (invocation.globalOptions.disableManglingConcurrency) {
             1
         } else {
             Int64(invocation.globalOptions.GetJobs())
         }
-        DoMangling(baseMangler, parallelNum, topDecls)
+        DoMangling(baseMangler, parallelNum, CollectManglingDecls())
     }
 
     private func DoNewMangling(
@@ -1526,10 +1547,7 @@ public class CompilerInstance {
     ): Unit {
         let mergeMangledDecls = { pendingDecls: ArrayList<PendingMangledDecl> =>
             for (pending in pendingDecls) {
-                if (mangledName2DeclMap.contains(pending.mangledName)) {
-                    mangledName2DeclMap.remove(pending.mangledName)
-                }
-                mangledName2DeclMap.add(pending.mangledName, pending.astDecl)
+                mangledName2DeclMap[pending.mangledName] = pending.astDecl
             }
         }
         if (parallelNum == 1) {

@@ -148,30 +148,24 @@ private class VectorDownward {
     }
 }
 
-private class FlatBufferTableState {
-    public let fieldLocations: ArrayList<Int64> = ArrayList<Int64>()
-    public let objectStart: Int64
-
-    // flatbuffer_builder.h:325-329,409-413,1285-1288 (FieldLoc/TrackField/table start state).
-    public init(fieldCount: Int64, objectStart: Int64) {
-        this.objectStart = objectStart
-        for (_ in 0..fieldCount) {
-            fieldLocations.add(0)
-        }
-    }
-}
-
 public class FlatBufferBuilder <: Resource {
     private let buffer: VectorDownward = VectorDownward()
     private var stringPool: Option<HashMap<String, FlatBufferOffset>> = None
-    private let vtableOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
+    private let vtableOffsets = HashMap<UInt64, ArrayList<Int64>>()
+    private let vtableHashMask: UInt64
+    private var fieldLocations: Array<Int64> = []
+    private var fieldCount: Int64 = 0
+    private var highestField: Int64 = -1
     private var minAlign: Int64 = 1
-    private var currentTable: Option<FlatBufferTableState> = None
+    private var objectStart: Option<Int64> = None
     private var finished: Bool = false
     private var closed: Bool = false
 
     // flatbuffer_builder.h:84-112 (FlatBufferBuilderImpl constructor state).
-    public init() {}
+    public init() { vtableHashMask = UInt64.Max }
+
+    // A reduced hash lets tests exercise distinct layouts in one bucket.
+    internal init(vtableHashMask: UInt64) { this.vtableHashMask = vtableHashMask }
 
     // flatbuffer_builder.h:166-176 (Clear).
     public func Clear(): Unit {
@@ -182,7 +176,7 @@ public class FlatBufferBuilder <: Resource {
         }
         vtableOffsets.clear()
         minAlign = 1
-        currentTable = None
+        objectStart = None
         finished = false
 
     }
@@ -246,12 +240,13 @@ public class FlatBufferBuilder <: Resource {
             stringPool = Some(HashMap<String, FlatBufferOffset>())
         }
         let pool = stringPool.getOrThrow()
-        let sizeBeforeString = buffer.size
-        let offset = CreateString(value)
-        if (pool.contains(value)) {
-            PopBytes(buffer.size - sizeBeforeString)
-            return pool[value]
+        if (let Some(offset) <- pool.get(value)) {
+            if (objectStart.isSome()) {
+                throw IllegalStateException("flatbuffer object is nested")
+            }
+            return offset
         }
+        let offset = CreateString(value)
         pool[value] = offset
         return offset
     }
@@ -355,10 +350,17 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:407-413 (StartTable); fieldCount sizes the generated binding's slots.
     public func StartTable(fieldCount: Int64): Unit {
-        if (currentTable.isSome()) {
+        if (objectStart.isSome()) {
             throw IllegalArgumentException("flatbuffer table already started")
         }
-        currentTable = Some(FlatBufferTableState(fieldCount, buffer.size))
+        if (fieldCount > fieldLocations.size) {
+            fieldLocations = Array<Int64>(max(fieldCount, fieldLocations.size * 2), repeat: 0)
+        } else {
+            for (idx in 0..(highestField + 1)) { fieldLocations[idx] = 0 }
+        }
+        this.fieldCount = fieldCount
+        highestField = -1
+        objectStart = Some(buffer.size)
     }
 
     // flatbuffer_builder.h:343-346 (AddOffset).
@@ -469,7 +471,7 @@ public class FlatBufferBuilder <: Resource {
     // the buffer and return its offset. Used for struct members of a union, whose
     // value field is a uoffset to the struct rather than an inline table field.
     public func CreateStructBytes(bytes: ArrayList<UInt8>, alignment: Int64): FlatBufferOffset {
-        if (currentTable.isSome()) {
+        if (objectStart.isSome()) {
             throw IllegalStateException("flatbuffer object is nested")
         }
         Prep(alignment, bytes.size)
@@ -489,47 +491,41 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:415-483 (EndTable, including vtable construction/dedup/backpatch).
     public func EndTable(): FlatBufferOffset {
-        if (let None <- currentTable) {
+        if (let None <- objectStart) {
             throw IllegalArgumentException("flatbuffer table not started")
         }
         PrependI32(0)
         let tableOffset = buffer.size
-        let state = currentTable.getOrThrow()
-        let objectSize = tableOffset - state.objectStart
-        var highestField: Int64 = -1
-        var idx: Int64 = state.fieldLocations.size - 1
-        while (idx >= 0) {
-            if (state.fieldLocations[idx] != 0) {
-                highestField = idx
-                break
+        let objectSize = UInt16(tableOffset - objectStart.getOrThrow())
+        let vtableSize = 4 + (highestField + 1) * 2
+        let encodedVTableSize = UInt16(vtableSize)
+
+        // Stage the candidate in the downward buffer. Tail-relative offsets survive growth.
+        // Pop only the candidate bytes when an earlier vtable matches.
+        let _ = buffer.makeSpace(vtableSize)
+        let candidate = buffer.size
+        WriteVTableWord(candidate, 0, encodedVTableSize)
+        WriteVTableWord(candidate, 2, objectSize)
+        for (idx in 0..(highestField + 1)) {
+            let loc = fieldLocations[idx]
+            WriteVTableWord(candidate, 4 + idx * 2, UInt16(if (loc == 0) { 0 } else { tableOffset - loc }))
+        }
+        let hash = HashVTable(candidate, vtableSize) & vtableHashMask
+        var vtableUse = candidate
+        if (let Some(bucket) <- vtableOffsets.get(hash)) {
+            for (previous in bucket) {
+                if (VTableEquals(candidate, previous, vtableSize)) {
+                    buffer.pop(vtableSize)
+                    vtableUse = previous
+                    break
+                }
             }
-            idx--
+            if (vtableUse == candidate) { bucket.add(candidate) }
+        } else {
+            vtableOffsets[hash] = ArrayList<Int64>([candidate])
         }
-        let fieldCount = highestField + 1
-        let vtableSize = 4 + fieldCount * 2
-        let vtable = ArrayList<UInt8>()
-        AppendU16(vtable, UInt16(vtableSize))
-        AppendU16(vtable, UInt16(objectSize))
-        idx = 0
-        while (idx < fieldCount) {
-            let loc = state.fieldLocations[idx]
-            let fieldOffset = if (loc == 0) { 0 } else { tableOffset - loc }
-            AppendU16(vtable, UInt16(fieldOffset))
-            idx++
-        }
-        var vtableUse: FlatBufferOffset = UInt32(buffer.size + vtableSize)
-        for (vtableOffset in vtableOffsets) {
-            if (VTableEquals(vtable, vtableOffset)) {
-                vtableUse = vtableOffset
-                break
-            }
-        }
-        if (vtableUse == UInt32(buffer.size + vtableSize)) {
-            buffer.push(vtable.toArray())
-            vtableOffsets.add(vtableUse)
-        }
-        PatchI32(tableOffset, Int32(vtableUse) - Int32(tableOffset))
-        currentTable = None
+        PatchI32(tableOffset, Int32(UInt32(vtableUse)) - Int32(tableOffset))
+        objectStart = None
         return UInt32(tableOffset)
     }
 
@@ -591,7 +587,7 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:676-684 (StartVector).
     private func StartVector(elementSize: Int64, elementCount: Int64, alignment: Int64): Unit {
-        if (currentTable.isSome()) {
+        if (objectStart.isSome()) {
             throw IllegalStateException("flatbuffer object is nested")
         }
         Prep(4, elementSize * elementCount)
@@ -603,41 +599,46 @@ public class FlatBufferBuilder <: Resource {
         if (finished) {
             throw IllegalStateException("flatbuffer is already finished")
         }
-        if (currentTable.isSome()) {
+        if (objectStart.isSome()) {
             throw IllegalStateException("flatbuffer object is nested")
         }
     }
 
+    private func WriteVTableWord(offset: Int64, displacement: Int64, word: UInt16): Unit {
+        buffer.writeAt(offset, displacement, UInt8(word & 0xffu16))
+        buffer.writeAt(offset, displacement + 1, UInt8(word >> 8))
+    }
+
+    @OverflowWrapping
+    private func HashVTable(offset: Int64, size: Int64): UInt64 {
+        var hash = 14695981039346656037u64
+        for (idx in 0..size) {
+            hash = (hash ^ UInt64(buffer.readAt(offset, idx))) * 1099511628211u64
+        }
+        return hash
+    }
+
     // flatbuffer_builder.h:453-468 (vt size check and memcmp during vtable dedup).
-    private func VTableEquals(vtable: ArrayList<UInt8>, vtableOffset: FlatBufferOffset): Bool {
-        if (Int64(vtableOffset) < vtable.size || Int64(vtableOffset) > buffer.size) {
+    private func VTableEquals(candidate: Int64, previous: Int64, size: Int64): Bool {
+        if (Int64(BufferReadU16AtOffset(previous, 0)) != size) {
             return false
         }
-        if (BufferReadU16AtOffset(Int64(vtableOffset), 0) != UInt16(vtable.size)) {
-            return false
-        }
-        var idx: Int64 = 0
-        while (idx < vtable.size) {
-            if (buffer.readAt(Int64(vtableOffset), idx) != vtable[idx]) {
+        for (idx in 2..size) {
+            if (buffer.readAt(candidate, idx) != buffer.readAt(previous, idx)) {
                 return false
             }
-            idx++
         }
         return true
     }
 
-    // flatbuffer_builder.h:301 (PopBytes) and vector_downward.h:204-207 (pop).
-    private func PopBytes(amount: Int64): Unit {
-        buffer.pop(amount)
-    }
-
     // flatbuffer_builder.h:325-341 (TrackField/AddElement field-location recording).
     private func Slot(field: Int64): Unit {
-        let state = currentTable.getOrThrow()
-        if (field < 0 || field >= state.fieldLocations.size) {
+        if (objectStart.isNone()) { throw IllegalStateException("flatbuffer table not started") }
+        if (field < 0 || field >= fieldCount) {
             throw IllegalArgumentException("flatbuffer field index out of range")
         }
-        state.fieldLocations[field] = buffer.size
+        fieldLocations[field] = buffer.size
+        if (field > highestField) { highestField = field }
     }
 
     // flatbuffer_builder.h:285-291,514-520 and base.h:458-461 (alignment/padding).
@@ -747,10 +748,4 @@ public class FlatBufferBuilder <: Resource {
         buffer.writeAt(offset, 2, UInt8((bits >> 16) & 0xffu32))
         buffer.writeAt(offset, 3, UInt8((bits >> 24) & 0xffu32))
     }
-}
-
-// flatbuffer_builder.h:426-450 and base.h:441-444 (vtable voffset_t writes).
-private func AppendU16(out: ArrayList<UInt8>, value: UInt16): Unit {
-    out.add(UInt8(value & 0xffu16))
-    out.add(UInt8((value >> 8) & 0xffu16))
 }

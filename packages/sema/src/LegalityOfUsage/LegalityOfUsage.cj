@@ -4,8 +4,10 @@ import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.Ptr
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
+import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.MakeRange as BasicMakeRange
+import cjcj::option.{BackendType, IsUnsafeBackend}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
 import cjcj::sema.FFI.*
@@ -328,8 +330,8 @@ private func CheckStaticMembersInGenericDecl(decl: Decl, out: ArrayList<StaticMe
 }
 
 // Results, including diagnostics, are private to each read-only checker until the ordered join.
-private func RunLegalityChecks<T>(roots: ArrayList<Node>, threadNum: Int64,
-    check: (Node) -> ArrayList<T>): ArrayList<T> {
+private func RunLegalityChecks<T, Root>(roots: ArrayList<Root>, threadNum: Int64,
+    check: (Root) -> ArrayList<T>): ArrayList<T> {
     let out = ArrayList<T>()
     if (threadNum <= 1 || roots.size <= 1) {
         for (root in roots) { out.add(all: check(root)) }
@@ -364,7 +366,7 @@ public func CheckStaticMembersWithGeneric(pkg: Package, threadNum!: Int64 = 1): 
         for (decl in file.decls) { roots.add(decl) }
         for (decl in file.exportedInternalDecls) { roots.add(decl) }
     }
-    return RunLegalityChecks<StaticMemberGenericIssue>(roots, threadNum, { node =>
+    return RunLegalityChecks<StaticMemberGenericIssue, Node>(roots, threadNum, { node =>
         let issues = ArrayList<StaticMemberGenericIssue>()
         CheckStaticMembersInGenericDecl((node as Decl).getOrThrow(), issues)
         issues
@@ -441,7 +443,7 @@ private func CheckPackageSubscripts(pkg: Package, threadNum: Int64): ArrayList<S
         VisitAction.SKIP_CHILDREN
     })
     collector.Walk()
-    let issues = RunLegalityChecks<SubscriptLegalityIssue>(roots, threadNum,
+    let issues = RunLegalityChecks<SubscriptLegalityIssue, Node>(roots, threadNum,
         { node => CheckSubscriptLegality(node) })
     let seen = HashSet<Int64>()
     let ordered = ArrayList<SubscriptLegalityIssue>()
@@ -623,6 +625,138 @@ private func CheckAllInvocationHasImpl(ctx: ASTContext, root: Node, diag: BasicD
     walker.Walk()
 }
 
+// Keep each pass at its original position relative to diagnostics and mutating passes.
+private func ReplayLegalityDiagnostics(diag: BasicDiagnosticEngine, roots: ArrayList<Node>, threadNum: Int64,
+    check: (Node, BasicDiagnosticEngine) -> Unit): Unit {
+    let diagnostics = RunLegalityChecks<Array<BasicDiagnostic>, Node>(roots, threadNum, { root =>
+        let worker = diag.ForkForBody()
+        check(root, worker)
+        ArrayList<Array<BasicDiagnostic>>([worker.TakeBodyEmissions()])
+    })
+    for (batch in diagnostics) {
+        for (diagnostic in batch) { diag.HandleDiagnostic(diagnostic) }
+    }
+}
+
+private func CheckLocalTypeReferencesByFile(diag: BasicDiagnosticEngine, impl: TypeCheckerImpl, pkg: Package,
+    threadNum: Int64): Unit {
+    if (threadNum <= 1 || pkg.files.size <= 1) {
+        CheckLocalTypeReferences(diag, impl, pkg)
+        return
+    }
+    if (let Some(instance) <- impl.ci) {
+        if (instance.globalOptions.enableLocalMode) { return }
+    }
+    let roots = ArrayList<Node>(pkg.files.size)
+    for (file in pkg.files) { roots.add(file) }
+    ReplayLegalityDiagnostics(diag, roots, threadNum, { root, worker =>
+        let signatures = HashMap<Ptr<Ty>, Bool>()
+        Walker(root, localVisits: true, visitPre: { node: Node =>
+            if (node.astKind == ASTKind.REF_TYPE || node.astKind == ASTKind.QUALIFIED_TYPE) {
+                if (let Some(ty) <- node.GetTy()) {
+                    if (!ty.typeArgs.isEmpty() || ty.IsFunc()) {
+                        let key = Ptr<Ty>(ty)
+                        let local = if (let Some(value) <- signatures.get(key)) {
+                            value
+                        } else {
+                            let value = HasLocalSignature(ty)
+                            signatures[key] = value
+                            value
+                        }
+                        if (local) {
+                            DiagnoseRefactor(worker, BasicDiagKindRefactor.sema_local_api_disabled, node,
+                                arguments: [node.ToString()]).Emit()
+                            return VisitAction.SKIP_CHILDREN
+                        }
+                    }
+                }
+            }
+            return VisitAction.WALK_CHILDREN
+        }).Walk()
+    })
+}
+
+private func CheckUnsafeAndInoutByRoot(pkg: Package, diag: BasicDiagnosticEngine, backend: BackendType,
+    threadNum: Int64): Unit {
+    if (threadNum <= 1) {
+        CheckLegalityOfUnsafeAndInout(pkg, diag, backendType: backend)
+        return
+    }
+    // Take the package walker's immediate children in traversal order, including synthesized decls.
+    let roots = ArrayList<Node>()
+    Walker(pkg, localVisits: true, visitPre: { node: Node =>
+        roots.add(node)
+        return VisitAction.SKIP_CHILDREN
+    }).WalkChildren(pkg)
+    if (roots.size <= 1) {
+        CheckLegalityOfUnsafeAndInout(pkg, diag, backendType: backend)
+        return
+    }
+    // Bound task setup when the package owns many synthesized declarations.
+    let batchSize = max(1, (roots.size - 1) / (threadNum * 4) + 1)
+    let batches = ArrayList<ArrayList<Node>>()
+    var start = 0
+    while (start < roots.size) {
+        let end = min(roots.size, start + batchSize)
+        let batch = ArrayList<Node>(end - start)
+        for (idx in start..end) { batch.add(roots[idx]) }
+        batches.add(batch)
+        start = end
+    }
+    let checkUnsafe = IsUnsafeBackend(backend)
+    let emissions = RunLegalityChecks<(Int64, BasicDiagnostic), ArrayList<Node>>(batches, threadNum, { batch =>
+        let worker = diag.ForkForBody()
+        let out = ArrayList<(Int64, BasicDiagnostic)>()
+        let walker = Walker(batch[0], localVisits: true, visitPre: { node: Node =>
+            if (checkUnsafe && (let Some(call) <- (node as CallExpr))) {
+                if (call.resolvedFunction.isSome() && !call.TestAttr(Attribute.UNSAFE)) {
+                    CheckUnsafeInvoke(call, worker, backendType: backend)
+                    for (diagnostic in worker.TakeBodyEmissions()) { out.add((node.objectId, diagnostic)) }
+                }
+            } else if ((let Some(arg) <- (node as FuncArg)) && arg.withInout) {
+                if ((let Some(expr) <- arg.expr) && (expr.astKind == ASTKind.REF_EXPR ||
+                    expr.astKind == ASTKind.MEMBER_ACCESS) && (let Some(ty) <- expr.GetTy()) &&
+                    Ty.IsMetCType(ty) && IsZeroSizedTy(ty)) {
+                    DiagnoseRefactor(worker, BasicDiagKindRefactor.sema_inout_modify_cstring_or_zerosized, arg,
+                        arguments: ["zero-sized type"]).Emit()
+                    for (diagnostic in worker.TakeBodyEmissions()) { out.add((node.objectId, diagnostic)) }
+                }
+            }
+            return VisitAction.WALK_CHILDREN
+        })
+        for (root in batch) { walker.WalkNode(root) }
+        out
+    })
+    // The original walker visits a shared node once. Each checked node emits at most one diagnostic.
+    let seen = HashSet<Int64>()
+    for ((id, diagnostic) in emissions) {
+        if (seen.add(id)) { diag.HandleDiagnostic(diagnostic) }
+    }
+}
+
+private func CheckAccessLevelByFile(pkg: Package, diag: BasicDiagnosticEngine, threadNum: Int64): Unit {
+    if (threadNum <= 1 || pkg.files.size <= 1) {
+        CheckAccessLevelValidity(pkg, diag)
+        return
+    }
+    let roots = ArrayList<Node>(pkg.files.size)
+    for (file in pkg.files) { roots.add(file) }
+    // Pattern access checks use an ordinary Walker. An empty body overlay gives those walks
+    // private visitation marks and zero ownership of existing AST nodes.
+    WithParallelBodySema({ =>
+        ReplayLegalityDiagnostics(diag, roots, threadNum, { root, worker =>
+            let file = (root as File).getOrThrow()
+            BodyTypeckResults(file, 0, 0, 0i32, []).Run<Unit>({ =>
+                for (decl in file.decls) {
+                    if (!decl.TestAttr(Attribute.PRIVATE) && !decl.TestAttr(Attribute.FROM_COMMON_PART)) {
+                        CheckNonPrivateDeclAccessLevelValidity(decl, worker)
+                    }
+                }
+            })
+        })
+    })
+}
+
 public func CheckLegalityOfUsage(
     ctx: ASTContext,
     pkg: Package,
@@ -635,21 +769,27 @@ public func CheckLegalityOfUsage(
 ): LegalityOfUsageResult {
     let result = LegalityOfUsageResult()
     let threadNum = if (opts.codegenDebugMode) { 1 } else { Int64(opts.GetJobs()) }
-    CheckLocalTypeReferences(diag, impl, pkg)
+    // These modes keep diagnostic state on the original engine, including range errors.
+    let diagnosticJobs = if (diag.GetEnableDiagnose() && !diag.IsCheckRangeErrorCodeRatherICE()) { threadNum } else { 1 }
+    CheckLocalTypeReferencesByFile(diag, impl, pkg, diagnosticJobs)
+    // Reference legality desugars C-function lambdas and updates the checking stack.
     TypeCheckReferenceCheckLegalityOfReference(diag, typeManager, impl, ctx, pkg)
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
     EmitLegalityOfUsage(diag, result)
     result.staticMemberGenericIssues.clear()
+    // Deprecation override checks can populate the TypeManager subtype caches.
     TypeCheckReferenceCheckUsageOfDeprecated(diag, typeManager, pkg)
+    // Initialization publishes AST attributes used by subsequent checks.
     CheckInitialization(ctx, diag, pkg, opts: opts)
     AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg))
     EmitLegalityOfUsage(diag, result)
     result.globalVarInitializationIssues.clear()
-    CheckLegalityOfUnsafeAndInout(pkg, diag, backendType: opts.backend)
+    CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, diagnosticJobs)
     // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:90-93.
     checkInheritance(pkg)
     checkClosures(ctx, pkg)
-    CheckAccessLevelValidity(pkg, diag)
+    CheckAccessLevelByFile(pkg, diag, diagnosticJobs)
+    // Invocation checks perform type instantiation and field lookup through the shared TypeManager.
     CheckAllInvocationHasImpl(ctx, pkg, diag, typeManager)
     AppendSubscriptIssues(result.subscriptLegalityIssues, CheckPackageSubscripts(pkg, threadNum))
     return result

@@ -2657,6 +2657,7 @@ extend TypeChecker {
         for (ctx in activeContexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
                 checkedPackages.add(pkg.fullPackageName)
+                // Literal range checking initializes values and may replace the literal type.
                 CheckOverflow(pkg)
                 let manager = impl.importManager.getOrThrow()
                 if (let Some(diagValue) <- impl.diag) {
