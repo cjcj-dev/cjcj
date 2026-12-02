@@ -5,35 +5,41 @@ public let SCOPE_SEPARATOR: String = "0"
 public let SCOPE_NAME_SPLIT: String = "0"
 public let CHILD_SCOPE_SEPARATOR: String = "_"
 
-public func GetScopeNameWithoutTail(scopeName: String): String {
-    let found = lastIndexOf(scopeName, CHILD_SCOPE_SEPARATOR)
-    if (found >= 0) {
-        return scopeName[0..found]
+// The historical search sliced one byte at a time. Preserve its boundary
+// exception on a non-ASCII byte while scanning ASCII without making slices.
+private func ScopeSeparatorIndex(name: String, separator: UInt8, reverse: Bool): Int64 {
+    var i = if (reverse) { name.size - 1 } else { 0 }
+    while (i >= 0 && i < name.size) {
+        let byte = name[i]
+        if (byte == separator) { return i }
+        if (byte >= 128) { let _ = name[i..i + 1] }
+        if (reverse) { i-- } else { i++ }
     }
-    return scopeName
+    return -1
+}
+
+public func GetScopeNameWithoutTail(scopeName: String): String {
+    let i = ScopeSeparatorIndex(scopeName, b'_', true)
+    return if (i < 0) { scopeName } else { scopeName[0..i] }
 }
 
 public func GetParentScopeName(scopeName: String): String {
-    if (scopeName == "A") {
-        return ""
-    }
-    if (scopeName == TOPLEVEL_SCOPE_NAME) {
-        return "A"
-    }
-    let found = lastIndexOf(scopeName, SCOPE_NAME_SPLIT)
-    if (found < 0) {
-        return TOPLEVEL_SCOPE_NAME
-    }
-    return scopeName[0..found]
+    if (scopeName == "A") { return "" }
+    if (scopeName == TOPLEVEL_SCOPE_NAME) { return "A" }
+    let i = ScopeSeparatorIndex(scopeName, b'0', true)
+    return if (i < 0) { TOPLEVEL_SCOPE_NAME } else { scopeName[0..i] }
+}
+
+private func ReplaceScopeSeparator(name: String, i: Int64, separator: UInt8): String {
+    let bytes = name.toArray()
+    bytes[i] = separator
+    return unsafe { String.withRawData(bytes) }
 }
 
 public func GetChildScopeName(scopeName: String): String {
-    let found = lastIndexOf(scopeName, CHILD_SCOPE_SEPARATOR)
-    if (found < 0) {
-        return scopeName
-    }
-    let first = indexOf(scopeName, CHILD_SCOPE_SEPARATOR)
-    return scopeName[0..first] + SCOPE_NAME_SPLIT + scopeName[(first + CHILD_SCOPE_SEPARATOR.size)..]
+    if (ScopeSeparatorIndex(scopeName, b'_', true) < 0) { return scopeName }
+    let i = ScopeSeparatorIndex(scopeName, b'_', false)
+    return ReplaceScopeSeparator(scopeName, i, b'0')
 }
 
 public func GetScopeGate(ctx: ASTContext, scopeName: String): Option<Symbol> {
@@ -41,45 +47,9 @@ public func GetScopeGate(ctx: ASTContext, scopeName: String): Option<Symbol> {
 }
 
 public func GetScopeGateName(scopeNameOrGateName: String): String {
-    var currentScope = scopeNameOrGateName
-    let childFound = lastIndexOf(scopeNameOrGateName, CHILD_SCOPE_SEPARATOR)
-    if (childFound >= 0) {
-        currentScope = scopeNameOrGateName[0..childFound]
-    }
-    let scopeFound = lastIndexOf(currentScope, SCOPE_NAME_SPLIT)
-    if (scopeFound >= 0) {
-        return currentScope[0..scopeFound] + CHILD_SCOPE_SEPARATOR +
-            currentScope[(scopeFound + SCOPE_NAME_SPLIT.size)..]
-    }
-    return ""
-}
-
-private func lastIndexOf(value: String, needle: String): Int64 {
-    if (needle.isEmpty() || value.size < needle.size) {
-        return -1
-    }
-    var idx = value.size - needle.size
-    while (idx >= 0) {
-        if (value[idx..(idx + needle.size)] == needle) {
-            return idx
-        }
-        idx--
-    }
-    return -1
-}
-
-private func indexOf(value: String, needle: String): Int64 {
-    if (needle.isEmpty() || value.size < needle.size) {
-        return -1
-    }
-    var idx: Int64 = 0
-    while (idx <= value.size - needle.size) {
-        if (value[idx..(idx + needle.size)] == needle) {
-            return idx
-        }
-        idx++
-    }
-    return -1
+    let tail = GetScopeNameWithoutTail(scopeNameOrGateName)
+    let i = ScopeSeparatorIndex(tail, b'0', true)
+    return if (i < 0) { "" } else { ReplaceScopeSeparator(tail, i, b'_') }
 }
 
 public func CopyNodeScopeInfo(target: Node, source: Node): Unit {
