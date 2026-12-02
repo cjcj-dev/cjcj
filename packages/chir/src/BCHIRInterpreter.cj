@@ -5,7 +5,7 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Position as BasicPosition
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex}
 import std.collection.*
 
 public class BCHIRInterpreter {
@@ -391,7 +391,7 @@ public class BCHIRInterpreter {
                     return Finish(IException(InterpreterValue.MakeInvalid()))
                 }
             } else if (IsUnaryOp(opCode)) {
-                if (!EvaluateUnary(opCode)) {
+                if (!EvaluateUnary(opCode, pc)) {
                     return Finish(IException(InterpreterValue.MakeInvalid()))
                 }
                 pc += 1 + GetOpCodeArgSize(opCode)
@@ -1060,13 +1060,24 @@ public class BCHIRInterpreter {
         return ISuccess(value)
     }
 
-    private func EvaluateUnary(opCode: OpCode): Bool {
+    private func EvaluateUnary(opCode: OpCode, opIndex: Int64): Bool {
         let operand = interpStack.ArgsPopIVal()
         if (operand.IsIntLike()) {
             let value = operand.GetInt()
+            let throwingNeg = opCode == OpCode.UN_NEG_EXC || (opCode == OpCode.UN_NEG &&
+                bchir.GetLinkedByteCode().Get(opIndex + 2) == OverflowStrategyIndex(OverflowStrategy.THROWING))
+            if (throwingNeg) {
+                let overflow = if (IsUnsignedIntegerValueKind(operand.kind)) { value != 0 } else {
+                    value == (Int64.Min >> (64 - IValUtils.SizeOf(operand.kind, is32BitPointer: is32BitPointer)))
+                }
+                if (overflow) {
+                    RaiseOverflowException(opIndex)
+                    return false
+                }
+            }
             let result = match (opCode) {
-                case OpCode.UN_NEG => InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
-                case OpCode.UN_NEG_EXC => InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
+                case OpCode.UN_NEG | OpCode.UN_NEG_EXC =>
+                    InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
                 case OpCode.UN_BITNOT => InterpreterValue.MakeInt(operand.kind, -value - 1, is32BitPointer: is32BitPointer)
                 case OpCode.UN_INC => InterpreterValue.MakeInt(operand.kind, value + 1, is32BitPointer: is32BitPointer)
                 case OpCode.UN_DEC => InterpreterValue.MakeInt(operand.kind, value - 1, is32BitPointer: is32BitPointer)
@@ -1152,32 +1163,31 @@ public class BCHIRInterpreter {
             }
             let sizedKind = SizedIntegerKind(typeKind, is32BitPointer)
             if (IsUnsignedIntegerTypeKind(sizedKind)) {
-                let unsignedLhs = if (lhs >= 0) { UInt64(lhs) } else { UInt64.Max - UInt64(-(lhs + 1)) }
-                let unsignedRhs = if (rhs >= 0) { UInt64(rhs) } else { UInt64.Max - UInt64(-(rhs + 1)) }
-                let checked = OverflowChecker.IsUIntOverflow(sizedKind, exprKind, unsignedLhs, unsignedRhs, strategy)
-                let value = if (checked.value <= UInt64(Int64.Max)) {
-                    Int64(checked.value)
-                } else {
-                    -Int64(UInt64.Max - checked.value) - 1
-                }
-                return PushIfNotOverflow(checked.isOverflow, value, strategy, left.kind, true, opIndex)
+                let checked = OverflowChecker.IsUIntOverflow(sizedKind, exprKind,
+                    BCHIRUInt64FromCell(lhs), BCHIRUInt64FromCell(rhs), strategy)
+                return PushIfNotOverflow(checked.isOverflow, BCHIRCellFromUInt64(checked.value), strategy,
+                    left.kind, true, opIndex)
             }
             let checked = OverflowChecker.IsIntOverflow(sizedKind, exprKind, lhs, rhs, strategy)
             return PushIfNotOverflow(checked.isOverflow, checked.value, strategy, left.kind, false, opIndex)
         }
         if (opCode == OpCode.BIN_EXP || opCode == OpCode.BIN_EXP_EXC) {
-            let unsignedRhs = if (rhs >= 0) { UInt64(rhs) } else { UInt64.Max - UInt64(-(rhs + 1)) }
-            let checked = OverflowChecker.IsExpOverflow(lhs, unsignedRhs, strategy)
+            let checked = OverflowChecker.IsExpOverflow(lhs, BCHIRUInt64FromCell(rhs), strategy)
             return PushIfNotOverflow(checked.isOverflow, checked.value, strategy, left.kind, false, opIndex)
         }
+        let unsigned = IsUnsignedIntegerTypeKind(typeKind)
         let result = match (opCode) {
             case OpCode.BIN_BITAND => InterpreterValue.MakeInt(left.kind, lhs & rhs, is32BitPointer: is32BitPointer)
             case OpCode.BIN_BITOR => InterpreterValue.MakeInt(left.kind, lhs | rhs, is32BitPointer: is32BitPointer)
             case OpCode.BIN_BITXOR => InterpreterValue.MakeInt(left.kind, lhs ^ rhs, is32BitPointer: is32BitPointer)
-            case OpCode.BIN_LT => InterpreterValue.MakeBool(lhs < rhs)
-            case OpCode.BIN_GT => InterpreterValue.MakeBool(lhs > rhs)
-            case OpCode.BIN_LE => InterpreterValue.MakeBool(lhs <= rhs)
-            case OpCode.BIN_GE => InterpreterValue.MakeBool(lhs >= rhs)
+            case OpCode.BIN_LT => InterpreterValue.MakeBool(
+                if (unsigned) { BCHIRUInt64FromCell(lhs) < BCHIRUInt64FromCell(rhs) } else { lhs < rhs })
+            case OpCode.BIN_GT => InterpreterValue.MakeBool(
+                if (unsigned) { BCHIRUInt64FromCell(lhs) > BCHIRUInt64FromCell(rhs) } else { lhs > rhs })
+            case OpCode.BIN_LE => InterpreterValue.MakeBool(
+                if (unsigned) { BCHIRUInt64FromCell(lhs) <= BCHIRUInt64FromCell(rhs) } else { lhs <= rhs })
+            case OpCode.BIN_GE => InterpreterValue.MakeBool(
+                if (unsigned) { BCHIRUInt64FromCell(lhs) >= BCHIRUInt64FromCell(rhs) } else { lhs >= rhs })
             case OpCode.BIN_EQUAL => InterpreterValue.MakeBool(lhs == rhs)
             case OpCode.BIN_NOTEQ => InterpreterValue.MakeBool(lhs != rhs)
             case _ => InterpreterValue.MakeInvalid()
@@ -1219,19 +1229,19 @@ public class BCHIRInterpreter {
         opCode: OpCode, left: InterpreterValue, right: InterpreterValue, opIndex: Int64
     ): Bool {
         let shiftValue = right.GetInt()
-        if ((right.kind == InterpreterValueKind.IINT8 || right.kind == InterpreterValueKind.IINT16 ||
-            right.kind == InterpreterValueKind.IINT32 || right.kind == InterpreterValueKind.IINT64 ||
-            right.kind == InterpreterValueKind.IINTNAT) && shiftValue < 0) {
+        if (shiftValue < 0 && !IsUnsignedIntegerValueKind(right.kind)) {
             RaiseArithmeticExceptionMsg(opIndex, "Overshift: Value of right operand is less than 0!")
             return false
         }
-        if (shiftValue >= IValUtils.SizeOf(left.kind, is32BitPointer: is32BitPointer)) {
+        if (shiftValue < 0 || shiftValue >= IValUtils.SizeOf(left.kind, is32BitPointer: is32BitPointer)) {
             RaiseArithmeticExceptionMsg(opIndex,
                 "Overshift: Value of right operand is greater than or equal to the width of left operand!")
             return false
         }
         let result = if (opCode == OpCode.BIN_LSHIFT || opCode == OpCode.BIN_LSHIFT_EXC) {
             left.GetInt() << shiftValue
+        } else if (IsUnsignedIntegerValueKind(left.kind)) {
+            BCHIRCellFromUInt64(BCHIRUInt64FromCell(left.GetInt()) >> shiftValue)
         } else {
             left.GetInt() >> shiftValue
         }
@@ -1460,6 +1470,13 @@ private func CastIntegerToTypeKind(raw: Int64, sourceKind: TypeKind, targetKind:
         return None
     }
     if (IsFloatTypeKind(targetKind)) {
+        if (IsUnsignedIntegerTypeKind(sourceKind)) {
+            let unsignedRaw = BCHIRUInt64FromCell(
+                if (sourceKind == TypeKind.TYPE_UINT_NATIVE && is32BitPointer) { TruncateUnsigned(raw, 32) } else { raw })
+            let converted = if (targetKind == TypeKind.TYPE_FLOAT32) { Float64(Float32(unsignedRaw)) }
+                else { Float64(unsignedRaw) }
+            return FloatValueForTypeKind(targetKind, converted)
+        }
         return FloatValueForTypeKind(targetKind, Float64(raw))
     }
     return None
@@ -1553,6 +1570,12 @@ private func IsSignedIntegerTypeKind(kind: TypeKind): Bool {
 private func IsUnsignedIntegerTypeKind(kind: TypeKind): Bool {
     let idx = TypeKindIndex(kind)
     return idx >= TypeKindIndex(TypeKind.TYPE_UINT8) && idx <= TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)
+}
+
+private func IsUnsignedIntegerValueKind(kind: InterpreterValueKind): Bool {
+    let idx = InterpreterValueKindIndex(kind)
+    return idx >= InterpreterValueKindIndex(InterpreterValueKind.IUINT8) &&
+        idx <= InterpreterValueKindIndex(InterpreterValueKind.IUINTNAT)
 }
 
 private func IsFloatTypeKind(kind: TypeKind): Bool {

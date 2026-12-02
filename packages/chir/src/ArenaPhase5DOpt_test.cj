@@ -3,6 +3,8 @@ package cjcj::chir
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::option.OptimizationLevel
+import cjcj::utils.OverflowStrategy
+import cjcj::utils.OverflowStrategyIndex
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -1271,6 +1273,86 @@ class ArenaPhase5DOptTest {
             }
         }
         @Expect(diag.GetErrorCount(), 0)
+    }
+
+    @TestCase
+    func interpreterNativeArithmeticUsesTargetWidth(): Unit {
+        let nativeSigned = TypeKindIndex(TypeKind.TYPE_INT_NATIVE)
+        let nativeUnsigned = TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)
+        let throwing = OverflowStrategyIndex(OverflowStrategy.THROWING)
+        let plain = OverflowStrategyIndex(OverflowStrategy.NA)
+        for ((literal, kind, raw, is32BitPointer, overflow) in [
+            (OpCode.INTNAT, nativeSigned, -2147483648i64, true, true),
+            (OpCode.INTNAT, nativeSigned, -2147483648i64, false, false),
+            (OpCode.INT8, TypeKindIndex(TypeKind.TYPE_INT8), Int64(Int8.Min), false, true),
+            (OpCode.INT16, TypeKindIndex(TypeKind.TYPE_INT16), Int64(Int16.Min), false, true),
+            (OpCode.INT32, TypeKindIndex(TypeKind.TYPE_INT32), Int64(Int32.Min), false, true),
+            (OpCode.INT64, TypeKindIndex(TypeKind.TYPE_INT64), Int64.Min, false, true),
+            (OpCode.INTNAT, nativeSigned, Int64.Min, false, true),
+            (OpCode.UINTNAT, nativeUnsigned, 0i64, false, false),
+            (OpCode.UINTNAT, nativeUnsigned, -1i64, false, true)
+        ]) {
+            for (op in [OpCode.UN_NEG_EXC, OpCode.UN_NEG]) {
+                let diag = BasicDiagnosticEngine()
+                diag.SetSourceManager(BasicSourceManager())
+                diag.DisableDiagnose()
+                let args = if (op == OpCode.UN_NEG_EXC) { [kind, throwing, 0] } else { [kind, throwing] }
+                let result = try {
+                    RunIntegerOp([(literal, raw)], op, args, diag, is32BitPointer: is32BitPointer)
+                } catch (_: OverflowException) {
+                    INotRun
+                }
+                match (result) {
+                    case ISuccess(value) =>
+                        @Expect(overflow, false)
+                        if (!overflow) { @Expect(value.GetInt(), -raw) }
+                    case IException(_) => @Expect(overflow, true)
+                    case _ => @Expect(false)
+                }
+                let diagnostics = diag.GetStoredDiags()
+                @Expect(diagnostics.size, if (overflow) { 1 } else { 0 })
+                for (error in diagnostics) {
+                    @Expect(error.subDiags.size, 1)
+                    for (note in error.subDiags) { @Expect(note.subDiagMessage, "OverflowException") }
+                }
+            }
+        }
+
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        for ((literal, kind) in [(OpCode.UINTNAT, TypeKind.TYPE_UINT_NATIVE), (OpCode.UINT64, TypeKind.TYPE_UINT64)]) {
+            let typeCell = TypeKindIndex(kind)
+            let max = (literal, BCHIRCellFromUInt64(UInt64.Max))
+            let shift = RunIntegerOp([max, (OpCode.INT64, 1)], OpCode.BIN_RSHIFT,
+                [typeCell, plain, TypeKindIndex(TypeKind.TYPE_INT64)], diag)
+            if (let ISuccess(value) <- shift) { @Expect(value.GetInt(), 0x7fff_ffff_ffff_ffffi64) }
+            else { @Expect(false) }
+            let greater = RunIntegerOp([max, (literal, 0)], OpCode.BIN_GT, [typeCell, plain], diag)
+            if (let ISuccess(value) <- greater) { @Expect(value.GetBool(), true) }
+            else { @Expect(false) }
+            for (floatKind in [TypeKind.TYPE_FLOAT32, TypeKind.TYPE_FLOAT64]) {
+                let cast = RunIntegerOp([(literal, Int64.Min)], OpCode.TYPECAST,
+                    [typeCell, TypeKindIndex(floatKind), plain], diag)
+                if (let ISuccess(value) <- cast) { @Expect(value.GetFloat(), 9223372036854775808.0) }
+                else { @Expect(false) }
+            }
+        }
+        @Expect(diag.GetErrorCount(), 0)
+    }
+
+    private func RunIntegerOp(operands: Array<(OpCode, Int64)>, op: OpCode, args: Array<Int64>,
+        diag: BasicDiagnosticEngine, is32BitPointer!: Bool = false): IResult {
+        let bchir = BCHIR()
+        let code = bchir.GetLinkedByteCode()
+        for ((literal, raw) in operands) {
+            code.PushOp(literal)
+            if (BCHIRIsWideIntegerOp(literal)) { code.Push8Bytes(raw) }
+            else { code.PushCell(raw) }
+        }
+        code.PushOp(op)
+        for (arg in args) { code.PushCell(arg) }
+        code.PushOp(OpCode.EXIT)
+        return BCHIRInterpreter(bchir, diag, is32BitPointer: is32BitPointer).Run()
     }
 
     private func StoreConstEvalGlobal(f: OptPackageFixture, initializer: OptBodyFixture, name: String,
