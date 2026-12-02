@@ -3,6 +3,7 @@ package cjcj::chir
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import std.collection.*
+import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
@@ -650,6 +651,7 @@ class ArenaClosureConversionTest {
         let normal = body.CreateBlock(root)
         let exceptional = body.CreateBlock(root)
         let shared = body.CreateBlock(root)
+        body.SetCatchTypes(exceptional, [])
         let sharedValue = body.ReadBlock(shared).value
         let callbackSlot = f.Allocate(body, entry, callback)
         let slot = f.Result(body, entry, ExprKind.TRY_ALLOCATE,
@@ -675,10 +677,19 @@ class ArenaClosureConversionTest {
         let selected = f.Result(body, shared, ExprKind.LOAD, [callbackSlot], callback)
         f.Result(body, shared, ExprKind.APPLY, [selected], f.unit, payload: ccCall)
         body.AppendExpr(shared, ExprKind.EXIT, [])
+        // The native CHIR reader expects each serialized package to have a literal initializer.
+        let (literalInit, literalEntry, _) = f.Function("_C11literalInit", callback)
+        literalInit.AppendExpr(literalEntry, ExprKind.EXIT, [])
+        f.types.SetPackageInitFuncIds(ARENA_INVALID_ID, literalInit.FunctionId())
         f.Run()
 
+        let wire = f.pkg.ToWirePackage()
+        // Hand the same converted fixture to the native codegen verifier when requested.
+        if (let Some(path) <- getVariable("CJCJ_CHIR_NATIVE_TEST_FIXTURE")) {
+            CHIRSerializer.Serialize(wire, path)
+        }
         let code = BCHIR()
-        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
+        CHIR2BCHIR.CompilePackage(wire, code, BasicSourceManager())
         let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
         let cells = linked.GetLinkedByteCode()
         var frame = 0

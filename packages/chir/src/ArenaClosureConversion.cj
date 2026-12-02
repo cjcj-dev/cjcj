@@ -1220,18 +1220,20 @@ private class ArenaClosureConversionPass {
         return reached
     }
 
-    private func ReturnCopyPoints(body: ChirFuncArena, group: GroupId, alloc: ExprId): ArrayList<ExprId> {
+    private func ReturnCopyPoints(body: ChirFuncArena, group: GroupId, alloc: ExprId, box: ValId): Array<(ExprId, ValId)> {
         let normal = ReachableAfterAllocation(body, alloc, 0)
         let exceptional = ReachableAfterAllocation(body, alloc, 1)
-        let copies = ArrayList<ExprId>()
+        let copies = ArrayList<(ExprId, ValId)>()
         var hasBox = ARENA_INVALID_ID
+        var boxSlot = ARENA_INVALID_ID
         for (block in Blocks(body, group)) {
             let term = body.ReadBlock(block).lastExpr
             if (!normal.contains(block) || term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) {
                 continue
             }
+            var currentBox = box
             if (exceptional.contains(block)) {
-                if (hasBox == ARENA_INVALID_ID) { hasBox = TrackReturnBox(body, group, alloc) }
+                if (hasBox == ARENA_INVALID_ID) { (hasBox, boxSlot) = TrackReturnBox(body, group, alloc, box) }
                 let loc = body.ReadExpr(term).packedLoc
                 let flag = Insert(body, block, term, ExprKind.LOAD, [hasBox],
                     ty: types.TypeArgument(ValueType(body, hasBox), 0), loc: loc)
@@ -1239,21 +1241,22 @@ private class ArenaClosureConversionPass {
                 let rawExit = body.CreateBlock(group)
                 // Keep the copy after all effects in the original exit block.
                 body.MoveExpr(term, copyExit)
+                currentBox = Insert(body, copyExit, term, ExprKind.LOAD, [boxSlot], ty: ValueType(body, box), loc: loc)
                 body.AppendExpr(rawExit, ExprKind.EXIT, [], loc: loc)
                 body.AppendExpr(block, ExprKind.BRANCH, [flag, body.ReadBlock(copyExit).value,
                     body.ReadBlock(rawExit).value], payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))], loc: loc)
             }
-            copies.add(term)
+            copies.add((term, currentBox))
         }
-        return copies
+        return copies.toArray()
     }
 
-    private func TrackReturnBox(body: ChirFuncArena, group: GroupId, alloc: ExprId): ValId {
+    private func TrackReturnBox(body: ChirFuncArena, group: GroupId, alloc: ExprId, box: ValId): (ValId, ValId) {
         let allocBlock = body.ReadLink(alloc).parent
         let loc = body.ReadExpr(alloc).packedLoc
         let originalEntry = body.ReadGroup(group).entry
         let entryRow = body.ReadBlock(originalEntry)
-        // Allocate the flag once even when a backedge targets the original entry.
+        // Allocate the slots once even when a backedge targets the original entry.
         let entry = if (entryRow.predLen == 0) { originalEntry } else {
             let preheader = body.CreateBlock(group)
             body.SetGroupEntry(group, preheader)
@@ -1261,10 +1264,16 @@ private class ArenaClosureConversionPass {
             preheader
         }
         let boolType = MakeType(UInt8(TypeKindIndex(TypeKind.TYPE_BOOLEAN)), [])
-        let hasBox = Insert(body, entry, body.ReadBlock(entry).firstExpr, ExprKind.ALLOCATE, [],
+        let firstEntry = body.ReadBlock(entry).firstExpr
+        let hasBox = Insert(body, entry, firstEntry, ExprKind.ALLOCATE, [],
             ty: Ref(boolType), payload: [UInt64(boolType)], loc: loc)
+        // Both lowerers initialize an allocated reference slot to null.
+        let boxType = ValueType(body, box)
+        let boxSlot = Insert(body, entry, firstEntry, ExprKind.ALLOCATE, [],
+            ty: Ref(boxType), payload: [UInt64(boxType)], loc: loc)
         // Reset for each attempt, including a retry after a successful allocation.
-        Insert(body, allocBlock, alloc, ExprKind.STORE, [BoolConstant(body, boolType, false), hasBox], loc: loc)
+        let clear = BoolConstant(body, allocBlock, alloc, boolType, false, loc)
+        Insert(body, allocBlock, alloc, ExprKind.STORE, [clear, hasBox], loc: loc)
         let first = body.FirstSuccessor(alloc)
         let normal = body.Operand(alloc, first)
         let successor = body.ReadValue(normal).meta
@@ -1275,17 +1284,21 @@ private class ArenaClosureConversionPass {
             body.AppendExpr(edge, ExprKind.GOTO, [normal], loc: loc)
             edge
         } else { successor }
-        Insert(body, success, body.ReadBlock(success).firstExpr, ExprKind.STORE,
-            [BoolConstant(body, boolType, true), hasBox], loc: loc)
-        return hasBox
+        let firstSuccess = body.ReadBlock(success).firstExpr
+        Insert(body, success, firstSuccess, ExprKind.STORE, [box, boxSlot], loc: loc)
+        let set = BoolConstant(body, success, firstSuccess, boolType, true, loc)
+        Insert(body, success, firstSuccess, ExprKind.STORE, [set, hasBox], loc: loc)
+        return (hasBox, boxSlot)
     }
 
-    private func BoolConstant(body: ChirFuncArena, ty: ChirTypeId, value: Bool): ValId {
+    private func BoolConstant(body: ChirFuncArena, block: BlockId, before: ExprId, ty: ChirTypeId, value: Bool,
+        loc: UInt64): ValId {
         var row = ConstSlot()
         row.kind = UInt8(LiteralKindIndex(LiteralKind.BOOL))
         row.typeId = ty
         row.bits = if (value) { 1u64 } else { 0u64 }
-        return body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(row))
+        let literal = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(row))
+        return Insert(body, block, before, ExprKind.CONSTANT, [literal], ty: ty, loc: loc)
     }
 
     private func BoxMutableCapture(body: ChirFuncArena, capture: ValId): ValId {
@@ -1344,13 +1357,14 @@ private class ArenaClosureConversionPass {
                     returnValue: slot)
                 slot
             } else { capture }
-            let copies = if (op == ExprKind.TRY_ALLOCATE) { ReturnCopyPoints(body, group, alloc).toArray() }
-                else { Expressions(body, group) }
-            for (point in copies) {
+            let copies = if (op == ExprKind.TRY_ALLOCATE) { ReturnCopyPoints(body, group, alloc, box) }
+                else { Expressions(body, group).map({ point => (point, box) }) }
+            for ((point, currentBox) in copies) {
                 if (op == ExprKind.ALLOCATE && ArenaKind(body, point) != ExprKind.EXIT) { continue }
                 let parent = body.ReadLink(point).parent
                 let loc = body.ReadExpr(point).packedLoc
-                let field = Insert(body, parent, point, ExprKind.GET_ELEMENT_REF, [box], ty: ty, payload: [0u64], loc: loc)
+                let field = Insert(body, parent, point, ExprKind.GET_ELEMENT_REF, [currentBox], ty: ty,
+                    payload: [0u64], loc: loc)
                 let current = Insert(body, parent, point, ExprKind.LOAD, [field], ty: valueType, loc: loc)
                 Insert(body, parent, point, ExprKind.STORE, [current, slot], loc: loc)
             }
