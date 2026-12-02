@@ -103,15 +103,16 @@ private func FoldFloat(kind: ExprKind, ty: TypeKind, lhs: UInt64, rhs: UInt64): 
 
 private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs: ArenaConstCell,
     strategy: OverflowStrategy): ArenaConstCell {
-    // Signed division under NA returns the wrapped minimum on MIN / -1.
-    let divisionWraps = kind == ExprKind.DIV && strategy == OverflowStrategy.NA
-    let checked = !divisionWraps && strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING
+    let checked = strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING
     let x = lhs.value
     let y = rhs.value
     let tag = ScalarTag(ty)
     if (tag != ArenaConstCell.Int && tag != ArenaConstCell.UInt) { return unknown }
     if ((kind == ExprKind.DIV || kind == ExprKind.MOD) && y == 0) { return unknown }
     let width = IntegerWidth(ty)
+    if ((kind == ExprKind.DIV || kind == ExprKind.MOD) && strategy == OverflowStrategy.NA &&
+        tag == ArenaConstCell.Int && y == UInt64.Max && (SignExtend64(x) == (Int64.Min >> (64u64 - width)) ||
+        (ty == TypeKind.TYPE_INT_NATIVE && SignExtend64(x) == Int64(Int32.Min)))) { return unknown }
     var bits: UInt64 = 0
     match (kind) {
         case ExprKind.BITNOT => bits = x ^ UInt64.Max
@@ -135,8 +136,7 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
             bits = IntegerBits(result.value)
         case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD | ExprKind.NEG =>
             if (tag == ArenaConstCell.Int) {
-                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y),
-                    if (divisionWraps) { OverflowStrategy.WRAPPING } else { strategy })
+                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y), strategy)
                 if (checked && result.isOverflow) { return unknown }
                 bits = IntegerBits(result.value)
             } else {
@@ -223,7 +223,7 @@ public class ArenaConstAnalysis {
         if (literal.kind < 1 || literal.kind > 4 || literal.typeId == ARENA_INVALID_ID) { return unknown }
         let ty = ArenaWireTypeKind(body.Types().ReadType(literal.typeId).kind)
         let tag = ScalarTag(ty)
-        if (tag == ArenaConstCell.Top) { return unknown }
+        if (tag == ArenaConstCell.Top || ty == TypeKind.TYPE_FLOAT16) { return unknown }
         let bits = if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty))) }
             else if (tag == ArenaConstCell.UInt) { CutOffHighBits(literal.bits, ty) }
             else if (tag == ArenaConstCell.Float) { CutOffHighBits(Float64.fromBits(literal.bits), ty).toBits() }
@@ -351,7 +351,8 @@ public class ArenaConstAnalysis {
         if (op == ExprKind.LSHIFT || op == ExprKind.RSHIFT) {
             return (rhs.tag == ArenaConstCell.Int || rhs.tag == ArenaConstCell.UInt) && rhs.value >= IntegerWidth(KindOf(row.result))
         }
-        return rhs.tag == dst
+        return rhs.tag == dst && (rhs.value == 0 || (op != ExprKind.DIV && op != ExprKind.MOD) ||
+            ArenaStrategy(body, expr) != OverflowStrategy.NA)
     }
 
     private func InvalidateEscaped(): Unit {

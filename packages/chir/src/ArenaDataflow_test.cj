@@ -463,22 +463,39 @@ class ArenaDataflowTest {
 
     @TestCase
     func Float32ComparisonRoundsBeforeFolding(): Unit {
-        for (half in [false, true]) {
-            let f = FlowFixture()
-            let ty = if (half) { f.c.GetFloat16Ty() } else { f.c.GetFloat32Ty() }
-            let exact = if (half) { 2048.0 } else { 16777216.0 }
-            let a = f.Constant(f.entry, ty, FloatLiteral(exact + 1.0))
-            let b = f.Constant(f.entry, ty, FloatLiteral(exact))
-            let eq = f.b.CreateBinaryExpression(ExprKind.EQUAL, f.c.GetBoolTy(), a, b, f.entry)
-            f.entry.AppendExpression(eq)
-            f.Exit(f.entry)
-            let body = f.Import()
-            let result = body.ReadExpr(f.ID(body, eq)).result
-            ArenaConstAnalysis(body).Rewrite()
-            let folded = body.ReadValue(result).defExpr
-            @Assert(ArenaExprKind(body.ReadExpr(folded).kind), ExprKind.CONSTANT)
-            @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
+        let f = FlowFixture()
+        let ty = f.c.GetFloat32Ty()
+        let a = f.Constant(f.entry, ty, FloatLiteral(16777217.0))
+        let b = f.Constant(f.entry, ty, FloatLiteral(16777216.0))
+        let eq = f.b.CreateBinaryExpression(ExprKind.EQUAL, f.c.GetBoolTy(), a, b, f.entry)
+        f.entry.AppendExpression(eq)
+        f.Exit(f.entry)
+        let body = f.Import()
+        let result = body.ReadExpr(f.ID(body, eq)).result
+        ArenaConstAnalysis(body).Rewrite()
+        let folded = body.ReadValue(result).defExpr
+        @Assert(ArenaExprKind(body.ReadExpr(folded).kind), ExprKind.CONSTANT)
+        @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
+    }
+
+    @TestCase
+    func Float16ComparisonPreservedWithoutFolding(): Unit {
+        let f = FlowFixture()
+        let ty = f.c.GetFloat16Ty()
+        let a = f.Constant(f.entry, ty, FloatLiteral(2049.0))
+        let b = f.Constant(f.entry, ty, FloatLiteral(2048.0))
+        let eq = f.b.CreateBinaryExpression(ExprKind.EQUAL, f.c.GetBoolTy(), a, b, f.entry)
+        f.entry.AppendExpression(eq)
+        f.Exit(f.entry)
+        let body = f.Import()
+        let id = f.ID(body, eq)
+        let analysis = ArenaConstAnalysis(body)
+        for (value in [body.Operand(id, 0), body.Operand(id, 1), body.ReadExpr(id).result]) {
+            @Expect(analysis.Value(value).tag, ArenaConstCell.Top)
         }
+        analysis.Rewrite()
+        @Expect(body.IsDeleted(id), false)
+        @Expect(ArenaExprKind(body.ReadExpr(id).kind), ExprKind.EQUAL)
     }
 
     @TestCase
@@ -506,14 +523,46 @@ class ArenaDataflowTest {
             let analysis = ArenaConstAnalysis(body)
             let id = f.ID(body, load)
             let fact = analysis.Value(body.ReadExpr(f.ID(body, term)).result)
-            @Expect(fact.tag, ArenaConstCell.Int)
-            @Expect(SignExtend64(fact.value), if (op == ExprKind.DIV) { Int64.Min } else { 0 })
-            @Expect(analysis.ResolvedTarget(f.BlockID(left)), f.BlockID(merge))
-            @Expect(analysis.Reached(f.BlockID(error)), false)
+            @Expect(fact.tag, ArenaConstCell.Top)
+            @Expect(analysis.ResolvedTarget(f.BlockID(left)), ARENA_INVALID_ID)
+            @Expect(analysis.Reached(f.BlockID(error)), true)
             @Expect(analysis.Value(body.ReadExpr(id).result).tag, ArenaConstCell.Top)
             analysis.Rewrite()
             @Expect(body.IsDeleted(id), false)
             @Expect(ArenaExprKind(body.ReadExpr(id).kind), ExprKind.LOAD)
+        }
+    }
+
+    @TestCase
+    func DefaultStrategyDivMinNegOneStaysUnfoldedAndTryDivKeepsBothEdges(): Unit {
+        for (op in [ExprKind.DIV, ExprKind.MOD]) {
+            for (divisor in [-1, 0]) {
+                let f = FlowFixture()
+                let ty = f.c.GetInt64Ty()
+                let x = f.Constant(f.entry, ty, IntLiteral(Int64.Min))
+                let y = f.Constant(f.entry, ty, IntLiteral(divisor))
+                let plain = f.b.CreateBinaryExpression(op, ty, x, y, f.entry)
+                f.entry.AppendExpression(plain)
+                let normal = f.b.CreateBlock(f.group)
+                let error = f.b.CreateBlock(f.group)
+                let term = f.b.CreateTryBinaryExpression(ty, op, x, y, normal, error, f.entry)
+                f.entry.AppendExpression(term)
+                f.Exit(normal)
+                f.Exit(error)
+                let body = f.Import()
+                let analysis = ArenaConstAnalysis(body)
+                let id = f.ID(body, plain)
+                let tid = f.ID(body, term)
+                for (expr in [id, tid]) { @Expect(analysis.Value(body.ReadExpr(expr).result).tag, ArenaConstCell.Top) }
+                @Expect(analysis.Reached(f.BlockID(normal)), divisor == -1)
+                @Expect(analysis.Reached(f.BlockID(error)), true)
+                analysis.Rewrite()
+                @Expect(body.IsDeleted(id), false)
+                @Expect(ArenaExprKind(body.ReadExpr(id).kind), op)
+                @Expect(body.ReadBlock(f.BlockID(f.entry)).lastExpr, tid)
+                @Expect(ArenaTarget(body, tid, body.FirstSuccessor(tid)), f.BlockID(normal))
+                @Expect(ArenaTarget(body, tid, body.FirstSuccessor(tid) + 1), f.BlockID(error))
+            }
         }
     }
 
@@ -592,6 +641,42 @@ class ArenaDataflowTest {
         @Expect(check.UninitializedUse(f.ID(body, uninitialized)), true)
         @Expect(check.UninitializedUse(f.ID(body, initialized)), false)
         @Expect(check.UninitializedUse(f.ID(body, sibling)), true)
+    }
+
+    @TestCase
+    func TupleToStructProjectionUsesElementPrefixWithoutSiblingFalsePositive(): Unit {
+        let f = FlowFixture()
+        let intTy = f.c.GetInt64Ty()
+        let def = f.b.CreateStructDef("flow", "S")
+        let ty = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        def.AddInstanceVar(MemberVarInfo("value", intTy))
+        let tupleTy = f.c.GetTupleTy(ArrayList<Type>([ty, intTy]))
+        let slot = f.Allocate(tupleTy)
+        let makeS = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), ty), "makeS")
+        let value = f.b.CreateApply(ty, makeS, FuncCallContext(), f.entry)
+        f.entry.AppendExpression(value)
+        f.entry.AppendExpression(f.b.CreateStoreElementRef(value.GetResult().getOrThrow(), slot, ArrayList<UInt64>([0]), f.entry))
+        let field = f.b.CreateGetElementRef(f.c.GetRefTy(intTy), slot, ArrayList<UInt64>([0, 0]), f.entry)
+        f.entry.AppendExpression(field)
+        let load = f.LoadAt(f.entry, field.GetResult().getOrThrow())
+
+        let partial = f.Allocate(tupleTy)
+        let path = ArrayList<UInt64>([0, 0])
+        f.entry.AppendExpression(f.b.CreateStoreElementRef(load.GetResult().getOrThrow(), partial, path, f.entry))
+        let next = f.b.CreateBlock(f.group)
+        f.entry.AppendExpression(f.b.CreateGoTo(next, f.entry))
+        next.AppendExpression(f.b.CreateStoreElementRef(value.GetResult().getOrThrow(), partial, ArrayList<UInt64>([0]), next))
+        let leaf = f.b.CreateGetElementRef(f.c.GetRefTy(ty), partial, ArrayList<UInt64>([0]), next)
+        next.AppendExpression(leaf)
+        f.Exit(next)
+        let body = f.Import()
+        let check = ArenaVarInitCheck(body)
+        @Expect(check.UninitializedUse(f.ID(body, field)), false)
+        @Expect(check.UninitializedUse(f.ID(body, load)), false)
+        let leafID = body.ReadExpr(f.ID(body, leaf)).result
+        @Expect(check.MaybeInitialized(f.BlockID(next), leafID), true)
+        @Expect(check.MaybeUninitialized(f.BlockID(next), leafID), true)
     }
 
     private func OperandKey(body: ChirFuncArena, value: ValId): String {

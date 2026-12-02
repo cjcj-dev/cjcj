@@ -4,12 +4,14 @@ private class ArenaInitSlots {
     private let body: ChirBodyReader
     private let locations: Array<ArenaSpan>
     let elements: Array<ArenaSpan>
+    let partial: Array<UInt64>
     var count: UInt32 = 0
 
     init(body: ChirBodyReader) {
         this.body = body
         locations = Array<ArenaSpan>(Int64(body.ValueCount()), repeat: ArenaSpan())
         elements = Array<ArenaSpan>(Int64(body.ExprCount()), repeat: ArenaSpan())
+        partial = Array<UInt64>(ArenaWords(body.ExprCount()), repeat: 0)
         for (id in 0u32..body.ExprCount()) {
             if (body.IsDeleted(id)) { continue }
             let row = body.ReadExpr(id)
@@ -54,7 +56,8 @@ private class ArenaInitSlots {
                 field = body.Types().TypeArgument(field, UInt32(index))
                 depth++
             }
-            if (depth != path.len || depth == 0) { continue }
+            if (depth == 0 || (depth < path.len && ArenaWireTypeKind(body.Types().ReadType(field).kind) == TypeKind.TYPE_TUPLE)) { continue }
+            ArenaSetBit(partial, use, depth < path.len)
             let element = ArenaSpan(start: start, len: SlotCount(field))
             elements[Int64(use)] = element
             if (kind == ExprKind.GET_ELEMENT_REF && row.result != ARENA_INVALID_ID) {
@@ -118,9 +121,10 @@ public class ArenaVarInitCheck {
         return false
     }
 
-    private func SetInitialized(span: ArenaSpan, initialized: Bool): Unit {
+    private func SetInitialized(span: ArenaSpan, initialized: Bool, projection!: ExprId = ARENA_INVALID_ID): Unit {
         for (i in 0u32..span.len) {
             ArenaSetBit(scratch, span.start + i, initialized)
+            if (projection != ARENA_INVALID_ID && ArenaBit(slots.partial, projection)) { continue } // May still have unwritten fields.
             ArenaSetBit(scratch, span.start + i, !initialized, offset: words)
         }
     }
@@ -168,7 +172,7 @@ public class ArenaVarInitCheck {
                     AttributeInfoBits(body.ReadValue(row.op1).attrBits).Test(Attribute.READONLY)) {
                     ArenaSetBit(assignments, expr, true)
                 }
-                SetInitialized(span, true)
+                SetInitialized(span, true, projection: if (kind == ExprKind.STORE) { body.ReadValue(row.op1).defExpr } else { expr })
             } else if (diagnose && (kind == ExprKind.LOAD || (kind == ExprKind.GET_ELEMENT_REF && CheckElement(row.op0)))) {
                 let element = slots.elements[Int64(expr)]
                 let span = if (element.len != 0) { element } else { slots.Location(row.op0) }
