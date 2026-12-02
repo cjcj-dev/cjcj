@@ -252,7 +252,8 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
             HandleStoreElemRefExpr(state, expression)
         } else if (kind == ExprKind.APPLY) {
             HandleApplyExpr(state, expression)
-        } else if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC || kind == ExprKind.SPAWN) {
+        } else if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC || kind == ExprKind.SPAWN ||
+            kind == ExprKind.VARRAY_BUILDER) {
             InvalidateAliasedAllocations(state)
         } else if (kind == ExprKind.INTRINSIC) {
             HandleIntrinsicExpr(state, expression)

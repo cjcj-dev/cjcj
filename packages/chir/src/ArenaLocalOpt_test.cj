@@ -327,6 +327,57 @@ public class ArenaLocalOptTest {
         }
     }
 
+    @TestCase public func arenaVArrayBuilderInitFuncKillsCapturedSlot(): Unit {
+        CheckVArrayBuilderCapture(false)
+    }
+
+    @TestCase public func packageEntryFallbackVArrayBuilderInitFuncKillsCapturedSlot(): Unit {
+        CheckVArrayBuilderCapture(true)
+    }
+
+    private func CheckVArrayBuilderCapture(fallback: Bool): Unit {
+        let f = ArenaOptFixture()
+        if (fallback) { AddInitializerCall(f) }
+        let b = f.builder
+        let slot = f.Allocate(f.entry)
+        let ty = f.context.GetFuncTy(ArrayList<Type>([f.intTy]), f.intTy)
+        let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "initFunc")
+        let index = b.CreateParameter(f.intTy, INVALID_LOCATION, lambda)
+        lambda.AddParam(index)
+        f.entry.AppendExpression(lambda)
+        let body = b.CreateBlockGroup(f.fn)
+        lambda.InitBody(body)
+        let block = b.CreateBlock(body)
+        body.SetEntryBlock(block)
+        let ret = f.Allocate(block).AsLocalVar().getOrThrow()
+        lambda.SetReturnValue(ret)
+        block.AppendExpression(b.CreateStore(f.Constant(block, 2), slot, block))
+        block.AppendExpression(b.CreateStore(index, ret, block))
+        f.Exit(block)
+
+        let size = f.Constant(f.entry, 1)
+        let item = b.CreateConstant(f.intTy, NullLiteral(), f.entry)
+        f.entry.AppendExpression(item)
+        f.entry.AppendExpression(b.CreateStore(size, slot, f.entry))
+        let arrayTy = f.context.GetVArrayTy(f.intTy, 1u64)
+        f.entry.AppendExpression(b.CreateVArrayBuilder(arrayTy, size, item.GetResult().getOrThrow(),
+            lambda.GetResult().getOrThrow(), f.entry))
+        let load = f.Load(f.entry, slot)
+        let loaded = load.GetResult().getOrThrow()
+        let consume = f.Callee("consume", param: Some(f.intTy))
+        let use = b.CreateApply(f.intTy, consume, FuncCallContext(args: ArrayList<Value>([loaded])), f.entry)
+        f.entry.AppendExpression(use)
+        f.Exit(f.entry)
+
+        if (fallback) {
+            RunPackageFallback(f, loads: true)
+        } else {
+            @Expect(f.Run("rle", true), 0)
+        }
+        @Expect(load.GetParentBlock().isSome(), true)
+        @Expect(refEq(use.GetOperand(1), loaded), true)
+    }
+
     private func CheckCallbackCapture(writes: Bool, fallback: Bool): Unit {
         let f = ArenaOptFixture()
         if (fallback) { AddInitializerCall(f) }

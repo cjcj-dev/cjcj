@@ -381,7 +381,7 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
                 let lambda = AppliedLambda(expr)
                 if (lambda != ARENA_INVALID_ID) { PrepareLambda(lambda) }
             case ExprKind.INVOKE | ExprKind.INVOKESTATIC | ExprKind.SPAWN | ExprKind.TRY_INVOKE |
-                ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_SPAWN => InvalidateAliased()
+                ExprKind.TRY_INVOKESTATIC | ExprKind.TRY_SPAWN | ExprKind.VARRAY_BUILDER => InvalidateAliased()
             case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC =>
                 InvalidateAliased()
                 let intrinsic = UInt16(arena.WordAt(arena.Payload(expr), 1))
