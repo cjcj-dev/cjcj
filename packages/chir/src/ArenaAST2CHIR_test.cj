@@ -1,0 +1,565 @@
+package cjcj::chir
+
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::ast.{
+    Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
+    CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncBody,
+    CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
+    CreateRefExpr, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, Expr,
+    File as AstFile, ForInExpr, FuncArg, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
+    GenericParamDecl, GenericsTy, InterfaceBody, InterfaceDecl, InterfaceTy, JumpExpr, LambdaExpr, LitConstKind,
+    MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Position as AstPosition,
+    PrimitiveTy, RangeExpr, RefExpr, SpawnExpr, SrcIdentifier, StructBody, StructDecl, StructTy, SubscriptExpr,
+    ThrowExpr, TokenKind, TryExpr, TupleTy, Ty, TypeKind as AstTypeKind, UnaryExpr, VArrayTy,
+    VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
+}
+import cjcj::basic.{DiagnosticEngine, SourceManager}
+
+private class ArenaASTFixture {
+    let ast = AstPackage("arena_payload")
+    let file = AstFile()
+    let intTy = PrimitiveTy(AstTypeKind.TYPE_INT64)
+    let boolTy = PrimitiveTy(AstTypeKind.TYPE_BOOLEAN)
+    let unitTy = PrimitiveTy(AstTypeKind.TYPE_UNIT)
+    let sources = SourceManager()
+
+    init() {
+        file.fileName = "body.cj"
+        file.filePath = file.fileName
+        let id = sources.AddSource(file.filePath, "", packageName: Some(ast.fullPackageName))
+        file.begin = AstPosition(id, 1, 1)
+        file.end = file.begin
+        file.curPackage = ast
+        ast.files.add(file)
+    }
+
+    func Integer(n: Int64): Expr { CreateLitConstExpr(LitConstKind.INTEGER, n.toString(), intTy) }
+    func Boolean(flag: Bool): Expr { CreateLitConstExpr(LitConstKind.BOOL, if (flag) { "true" } else { "false" }, boolTy) }
+
+    func Block(nodes: Array<Node>, ty: Ty): AstBlock {
+        return CreateBlock(ArrayList<Node>(nodes), Some(ty))
+    }
+
+    func Add(name: String, nodes: Array<Node>, result: Ty, params!: Array<FuncParam> = []): FuncDecl {
+        let sig = FuncTy(Array<Ty>(params.size, { i => params[i].GetTy().getOrThrow() }), result)
+        let astBody = Block(nodes, result)
+        let list = CreateFuncParamList(ArrayList<FuncParam>(params), None)
+        let body = CreateFuncBody(ArrayList<FuncParamList>([list]), None, Some(astBody), Some(sig))
+        let fn = CreateFuncDecl(name, Some(body), None)
+        Publish(fn, name)
+        return fn
+    }
+
+    func Publish(decl: Decl, name: String): Unit {
+        decl.curFile = file
+        decl.fullPackageName = ast.fullPackageName
+        decl.mangledName = name
+        decl.rawMangleName = name
+        decl.EnableAttr(AstAttr.GLOBAL)
+        file.decls.add(decl)
+    }
+
+    func Binary(kind: TokenKind, lhs: Expr, rhs: Expr, ty!: Option<Ty> = None): Expr {
+        let expr = CreateBinaryExpr(lhs, rhs, kind)
+        expr.SetTy(ty ?? intTy)
+        return expr
+    }
+
+    func Parameter(name: String, ty: Ty): FuncParam {
+        return CreateFuncParam(name, None, None, Some(ty))
+    }
+
+    func Call(fn: FuncDecl, result: Ty, args: Array<Expr>): Expr {
+        let values = ArrayList<FuncArg>()
+        for (expr in args) {
+            let arg = FuncArg()
+            arg.expr = expr
+            values.add(arg)
+        }
+        return CreateCallExpr(CreateRefExpr(fn), values, Some(fn), Some(result), CallKind.CALL_INVALID)
+    }
+
+    func Arena(workers!: Int64 = 1): (ChirArenaPackage, Package, CHIRContext) {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources)
+        let result = lower.BuildArenaPackage(ast, workers: workers)
+        for (body in result.ToWirePackage().functions) { body.Freeze(verify: true) }
+        return (result, lower.GetPackage().getOrThrow(), context)
+    }
+
+    func Legacy(): ChirArenaPackage {
+        let builder = CHIRBuilder(CHIRContext())
+        let lower = FaithfulAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, diag: Some(DiagnosticEngine()))
+        if (!lower.ToCHIRPackage(ast)) { throw IllegalStateException(lower.GetFailureReason()) }
+        return ChirArenaPackage.BuildFromLegacyPackage(lower.GetPackage().getOrThrow())
+    }
+}
+
+private func ArenaASTBody(pkg: ChirArenaPackage, name: String): ChirFuncArena {
+    let types = pkg.typeArena
+    for (i in 0..types.FunctionCount()) {
+        if (types.ReadString(types.ReadFunction(i).name) == GLOBAL_VALUE_PREFIX + name) {
+            return pkg.GetBody(i).getOrThrow()
+        }
+    }
+    throw IllegalStateException("missing function " + name)
+}
+
+private func ArenaASTBytes(pkg: ChirArenaPackage): Array<UInt8> {
+    let data = ChirArenaSerializer.Serialize(pkg.ToWirePackage())
+    try {
+        return Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } })
+    } finally { data.close() }
+}
+
+private func ArenaASTShape(body: ChirFuncArena): ArrayList<ArrayList<Int64>> {
+    body.Freeze(verify: true)
+    let fingerprint = ArrayList<ArrayList<Int64>>()
+    for (i in 0..body.BlockCount()) {
+        let block = body.ReadBlock(i)
+        let entries = ArrayList<Int64>([Int64(block.exprCount), Int64(block.predLen)])
+        var expr = block.firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            let row = body.ReadExpr(expr)
+            entries.add(Int64(row.kind))
+            entries.add(if (row.result == ARENA_INVALID_ID) { -1 } else {
+                Int64(body.Types().ReadType(body.ReadValue(row.result).typeId).kind)
+            })
+            for (j in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
+                entries.add(Int64(body.ReadValue(body.Operand(expr, j)).meta))
+            }
+            expr = body.ReadLink(expr).next
+        }
+        fingerprint.add(entries)
+    }
+    return fingerprint
+}
+
+private func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
+    let code = BCHIR()
+    CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), code, f.sources)
+    let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
+    let cells = linked.GetLinkedByteCode()
+    for (i in 0..cells.Size()) {
+        if (cells.GetMangledNameAnnotation(i) == name && cells.Get(i) == OpCodeIndex(OpCode.FRAME)) {
+            if (let ISuccess(value) <- BCHIRInterpreter(linked, DiagnosticEngine()).Run(baseIndex: i)) {
+                return value.GetInt()
+            }
+            throw IllegalStateException("BCHIR execution failed")
+        }
+    }
+    throw IllegalStateException("BCHIR function was not linked")
+}
+
+@Test
+class ArenaAST2CHIRTest {
+    private func Shape(f: ArenaASTFixture, name: String): Unit {
+        let (native, _, _) = f.Arena()
+        let legacy = f.Legacy()
+        @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(legacy, name)))
+    }
+
+    @TestCase
+    func arithmeticProducesEquivalentBCHIR(): Unit {
+        let f = ArenaASTFixture()
+        let product = f.Binary(TokenKind.MUL, f.Integer(6), f.Integer(7))
+        f.Add("arithmetic", [product], f.intTy)
+        Shape(f, "arithmetic")
+        let (arena, _, _) = f.Arena()
+        @Expect(ArenaASTExecute(f, arena, "arithmetic"), 42)
+        @Expect(ArenaASTExecute(f, f.Legacy(), "arithmetic"), 42)
+    }
+
+    @TestCase
+    func integerBitwiseOpsMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let shifted = f.Binary(TokenKind.LSHIFT, f.Integer(2), f.Integer(3))
+        let masked = f.Binary(TokenKind.BITAND, shifted, f.Integer(31))
+        f.Add("bitwise", [f.Binary(TokenKind.BITXOR, masked, f.Integer(6))], f.intTy)
+        Shape(f, "bitwise")
+    }
+
+    @TestCase
+    func unaryParameterMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let parameter = f.Parameter("input", f.intTy)
+        let neg = UnaryExpr()
+        neg.op = TokenKind.SUB
+        neg.expr = CreateRefExpr(parameter)
+        neg.SetTy(f.intTy)
+        f.Add("negate", [neg], f.intTy, params: [parameter])
+        Shape(f, "negate")
+    }
+
+    @TestCase
+    func shortCircuitAndUsesTheRightHandSideOnlyOnTheTrueEdge(): Unit {
+        let f = ArenaASTFixture()
+        let lhs = f.Parameter("enabled", f.boolTy)
+        let conjunction = f.Binary(TokenKind.AND, CreateRefExpr(lhs), f.Boolean(true), ty: Some(f.boolTy))
+        f.Add("short_circuit", [conjunction], f.boolTy, params: [lhs])
+        let fallback = f.Parameter("fallback", f.boolTy)
+        let disjunction = f.Binary(TokenKind.OR, CreateRefExpr(fallback), f.Boolean(false), ty: Some(f.boolTy))
+        f.Add("short_or", [disjunction], f.boolTy, params: [fallback])
+        Shape(f, "short_circuit")
+        Shape(f, "short_or")
+    }
+
+    @TestCase
+    func explicitReturnMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let exit = CreateReturnExpr(f.Integer(13))
+        exit.SetTy(NothingTy())
+        f.Add("returns", [exit], f.intTy)
+        Shape(f, "returns")
+    }
+
+    @TestCase
+    func tupleAndFieldMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let ty = TupleTy([f.intTy, f.boolTy])
+        let tuple = CreateTupleLit(ArrayList<Expr>([f.Integer(8), f.Boolean(false)]), ty)
+        let field = CreateTupleAccess(tuple, 0, indexTy: Some(f.intTy))
+        f.Add("field", [field], f.intTy)
+        Shape(f, "field")
+    }
+
+    @TestCase
+    func ifElseMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let cond = f.Parameter("choose", f.boolTy)
+        let branch = CreateIfExpr(CreateRefExpr(cond), f.Block([f.Integer(3)], f.intTy),
+            Some(f.Block([f.Integer(5)], f.intTy)), Some(f.intTy))
+        f.Add("choose", [branch], f.intTy, params: [cond])
+        Shape(f, "choose")
+    }
+
+    @TestCase
+    func whileWithBreakMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let loop = WhileExpr()
+        loop.SetTy(f.unitTy)
+        loop.condExpr = f.Boolean(true)
+        let stop = JumpExpr()
+        stop.isBreak = true
+        stop.refLoop = loop
+        stop.SetTy(NothingTy())
+        loop.body = f.Block([stop], f.unitTy)
+        f.Add("loop", [loop, f.Integer(4)], f.intTy)
+        Shape(f, "loop")
+    }
+
+    @TestCase
+    func directCallsAndOverloadSelectionMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let a = f.Parameter("arg", f.intTy)
+        let integer = f.Add("choose_int", [CreateRefExpr(a)], f.intTy, params: [a])
+        let b = f.Parameter("arg", f.boolTy)
+        f.Add("choose_bool", [CreateRefExpr(b)], f.boolTy, params: [b])
+        f.Add("selected", [f.Call(integer, f.intTy, [f.Integer(41)])], f.intTy)
+        Shape(f, "selected")
+        let (arena, _, _) = f.Arena()
+        @Expect(ArenaASTExecute(f, arena, "selected"), 41)
+    }
+
+    @TestCase
+    func explicitGenericCallMatchesLegacyInstantiation(): Unit {
+        let f = ArenaASTFixture()
+        let paramDecl = GenericParamDecl()
+        paramDecl.identifier = SrcIdentifier("T")
+        paramDecl.mangledName = "_CN13arena_payload8identity1TE"
+        let t = GenericsTy("T", paramDecl)
+        paramDecl.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(paramDecl)
+        let value = f.Parameter("value", t)
+        let identity = f.Add("identity", [CreateRefExpr(value)], t, params: [value])
+        identity.EnableAttr(AstAttr.GENERIC)
+        identity.funcBody.getOrThrow().generic = generic
+        let call = f.Call(identity, f.intTy, [f.Integer(17)]) as CallExpr
+        let resolved = call.getOrThrow()
+        (resolved.baseFunc.getOrThrow() as RefExpr).getOrThrow().instTys.add(f.intTy)
+        f.Add("instantiate", [resolved], f.intTy)
+        Shape(f, "identity")
+        Shape(f, "instantiate")
+    }
+
+    @TestCase
+    func globalInitializationAndMutationMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let global = VarDecl()
+        global.identifier = SrcIdentifier("answer")
+        global.isVar = true
+        global.toBeCompiled = true
+        global.SetTy(f.intTy)
+        global.initializer = f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2))
+        f.Publish(global, "_CN13arena_payload6answerE")
+        let assign = CreateAssignExpr(CreateRefExpr(global), f.Integer(43), Some(f.unitTy))
+        f.Add("write_global", [assign, CreateRefExpr(global)], f.intTy)
+        Shape(f, "write_global")
+        let (arena, _, _) = f.Arena()
+        let legacy = f.Legacy()
+        @Expect(arena.globals.size, legacy.globals.size)
+        @Expect(ArenaASTShape(arena.GetBody(arena.initFunc).getOrThrow()),
+            ArenaASTShape(legacy.GetBody(legacy.initFunc).getOrThrow()))
+    }
+
+    @TestCase
+    func varrayLiteralAndIndexMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let array = CreateArrayLit(ArrayList<Expr>([f.Integer(11), f.Integer(23)]), VArrayTy(f.intTy, 2))
+        let index = SubscriptExpr()
+        index.baseExpr = array
+        index.indexExprs.add(f.Integer(1))
+        index.SetTy(f.intTy)
+        f.Add("varray", [index], f.intTy)
+        Shape(f, "varray")
+    }
+
+    @TestCase
+    func capturedLambdaGroupMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let capture = f.Parameter("captured", f.intTy)
+        let sig = FuncTy([], f.intTy)
+        let args = CreateFuncParamList(ArrayList<FuncParam>())
+        let astBody = f.Block([CreateRefExpr(capture)], f.intTy)
+        let body = CreateFuncBody(ArrayList<FuncParamList>([args]), None, astBody, sig)
+        let lambda = LambdaExpr(body)
+        lambda.SetTy(sig)
+        f.Add("captured_lambda", [lambda], sig, params: [capture])
+        Shape(f, "captured_lambda")
+    }
+
+    @TestCase
+    func conditionMatchMatchesLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let test = f.Parameter("condition", f.boolTy)
+        let expr = MatchExpr()
+        expr.SetTy(f.intTy)
+        let yes = MatchCaseOther()
+        yes.matchExpr = CreateRefExpr(test)
+        yes.exprOrDecls = f.Block([f.Integer(5)], f.intTy)
+        let no = MatchCaseOther()
+        no.matchExpr = WildcardExpr()
+        no.exprOrDecls = f.Block([f.Integer(7)], f.intTy)
+        expr.matchCaseOthers.add(yes)
+        expr.matchCaseOthers.add(no)
+        f.Add("match_condition", [expr], f.intTy, params: [test])
+        Shape(f, "match_condition")
+    }
+
+    @TestCase
+    func closedRangeLoopMatchesLegacyExecution(): Unit {
+        let f = ArenaASTFixture()
+        let total = VarDecl()
+        total.identifier = SrcIdentifier("total")
+        total.isVar = true
+        total.initializer = f.Integer(0)
+        total.SetTy(f.intTy)
+        let binding = VarPattern(SrcIdentifier("item"), false)
+        let item = binding.varDecl.getOrThrow()
+        item.SetTy(f.intTy)
+        let range = RangeExpr()
+        range.startExpr = f.Integer(1)
+        range.stopExpr = f.Integer(4)
+        let loop = ForInExpr()
+        loop.pattern = binding
+        loop.SetTy(f.unitTy)
+        loop.inExpression = range
+        let next = f.Binary(TokenKind.ADD, CreateRefExpr(total), CreateRefExpr(item))
+        let accumulate = CreateAssignExpr(CreateRefExpr(total), next, Some(f.unitTy))
+        loop.body = f.Block([accumulate], f.unitTy)
+        f.Add("range_sum", [total, loop, CreateRefExpr(total)], f.intTy)
+        let (arena, _, _) = f.Arena()
+        ArenaASTBody(arena, "range_sum").Freeze(verify: true)
+        @Expect(ArenaASTExecute(f, arena, "range_sum"), 10)
+        @Expect(ArenaASTExecute(f, f.Legacy(), "range_sum"), 10)
+    }
+
+    @TestCase
+    func tryCatchFinallyHasVerifiedExceptionEdges(): Unit {
+        let f = ArenaASTFixture()
+        let object = ClassDecl()
+        object.identifier = SrcIdentifier("Object")
+        object.body = ClassBody()
+        object.SetTy(ClassTy("Object", object, []))
+        f.Publish(object, "Object")
+        let divisor = f.Parameter("divisor", f.intTy)
+        let expr = TryExpr()
+        expr.SetTy(f.intTy)
+        expr.tryBlock = f.Block([f.Binary(TokenKind.DIV, f.Integer(45), CreateRefExpr(divisor))], f.intTy)
+        let pattern = WildcardPattern()
+        pattern.SetTy(object.GetTy().getOrThrow())
+        expr.catchPatterns.add(pattern)
+        expr.catchBlocks.add(f.Block([f.Integer(9)], f.intTy))
+        expr.finallyBlock = f.Block([], f.unitTy)
+        f.Add("guarded_divide", [expr], f.intTy, params: [divisor])
+        let failure = f.Parameter("failure", object.GetTy().getOrThrow())
+        let raised = ThrowExpr()
+        raised.expr = CreateRefExpr(failure)
+        raised.SetTy(NothingTy())
+        f.Add("raise_error", [raised], f.unitTy, params: [failure])
+        Shape(f, "raise_error")
+        let (arena, _, _) = f.Arena()
+        let body = ArenaASTBody(arena, "guarded_divide")
+        let legacy = ArenaASTBody(f.Legacy(), "guarded_divide")
+        @Expect(ArenaASTShape(body), ArenaASTShape(legacy))
+        var found = false
+        for (id in 0..body.ExprCount()) {
+            if (ArenaExprKind(body.ReadExpr(id).kind) == ExprKind.TRY_DIV) {
+                let handler = body.Operand(id, body.FirstSuccessor(id) + 1)
+                @Expect(body.ReadBlock(body.ReadValue(handler).meta).flags & ARENA_LANDING_PAD, ARENA_LANDING_PAD)
+                found = true
+            }
+        }
+        @Expect(found, true)
+    }
+
+    @TestCase
+    func nominalDeclarationsAndFieldMutationMatchLegacy(): Unit {
+        let f = ArenaASTFixture()
+        let point = StructDecl()
+        point.identifier = SrcIdentifier("Point")
+        let pointTy = StructTy("Point", point, [])
+        point.SetTy(pointTy)
+        let coordinate = VarDecl()
+        coordinate.identifier = SrcIdentifier("x")
+        coordinate.SetTy(f.intTy)
+        coordinate.outerDecl = point
+        coordinate.EnableAttr(AstAttr.IN_STRUCT)
+        let pointBody = StructBody()
+        pointBody.decls.add(coordinate)
+        point.body = pointBody
+        f.Publish(point, "Point")
+
+        let box = ClassDecl()
+        box.identifier = SrcIdentifier("Box")
+        let boxTy = ClassTy("Box", box, [])
+        box.SetTy(boxTy)
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("value")
+        field.SetTy(f.intTy)
+        field.outerDecl = box
+        field.isVar = true
+        field.EnableAttr(AstAttr.IN_CLASSLIKE)
+        let contents = ClassBody()
+        contents.decls.add(field)
+        box.body = contents
+        f.Publish(box, "Box")
+
+        let iface = InterfaceDecl()
+        iface.identifier = SrcIdentifier("Measured")
+        iface.body = InterfaceBody()
+        iface.SetTy(InterfaceTy("Measured", iface, []))
+        f.Publish(iface, "Measured")
+
+        let state = EnumDecl()
+        state.identifier = SrcIdentifier("State")
+        state.SetTy(EnumTy("State", state, []))
+        let ctor = VarDecl()
+        ctor.identifier = SrcIdentifier("Active")
+        ctor.outerDecl = state
+        ctor.EnableAttr(AstAttr.ENUM_CONSTRUCTOR)
+        state.constructors.add(ctor)
+        f.Publish(state, "State")
+
+        let pointParam = f.Parameter("point", pointTy)
+        let boxParam = f.Parameter("box", boxTy)
+        let update = CreateAssignExpr(Member(boxParam, field), Member(pointParam, coordinate), Some(f.unitTy))
+        f.Add("update_value", [update, Member(boxParam, field)], f.intTy, params: [pointParam, boxParam])
+        let fieldRead = Member(boxParam, field)
+        let self = RefExpr()
+        self.isThis = true
+        self.SetTy(boxTy)
+        fieldRead.baseExpr = self
+        let method = f.Add("read_box_value", [fieldRead], f.intTy)
+        f.file.decls.remove(at: f.file.decls.size - 1)
+        method.DisableAttr(AstAttr.GLOBAL)
+        method.EnableAttr(AstAttr.IN_CLASSLIKE)
+        method.outerDecl = box
+        contents.decls.add(method)
+        Shape(f, "update_value")
+        Shape(f, "read_box_value")
+        let (direct, _, _) = f.Arena()
+        let legacy = f.Legacy()
+        @Expect(direct.definitions.size, legacy.definitions.size)
+        @Expect(direct.definitions.size, 4)
+    }
+
+    private func Member(base: FuncParam, field: VarDecl): MemberAccess {
+        let member = MemberAccess()
+        member.baseExpr = CreateRefExpr(base)
+        member.target = field
+        member.field = field.identifier
+        member.SetTy(field.GetTy().getOrThrow())
+        return member
+    }
+
+    @TestCase
+    func spawnPreservesTheFutureOperandAndResult(): Unit {
+        let f = ArenaASTFixture()
+        let decl = ClassDecl()
+        decl.identifier = SrcIdentifier("Future")
+        decl.body = ClassBody()
+        let ty = ClassTy("Future", decl, [])
+        decl.SetTy(ty)
+        f.Publish(decl, "Future")
+        let future = f.Parameter("future", ty)
+        let desugared = VarDecl()
+        desugared.initializer = CreateRefExpr(future)
+        let launch = SpawnExpr()
+        launch.futureObj = desugared
+        launch.SetTy(ty)
+        f.Add("launch", [launch], ty, params: [future])
+        Shape(f, "launch")
+    }
+
+    @TestCase
+    func eightWorkersEmitIdenticalWireBytes(): Unit {
+        let f = ArenaASTFixture()
+        for (i in 0..24) {
+            let add = f.Binary(TokenKind.ADD, f.Integer(i), f.Integer(97 - i))
+            f.Add("parallel_" + i.toString(), [add], f.intTy)
+        }
+        let (serial, _, _) = f.Arena()
+        let (parallel, _, _) = f.Arena(workers: 8)
+        let bytes = ArenaASTBytes(parallel)
+        @Expect(ArenaASTBytes(serial), bytes)
+        @Expect(serial.typeArena.TypeCount(), parallel.typeArena.TypeCount())
+        let restored = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
+        @Expect(ArenaASTShape(ArenaASTBody(restored, "parallel_23")),
+            ArenaASTShape(ArenaASTBody(serial, "parallel_23")))
+    }
+
+    @TestCase
+    func coldPackageRetainsNoBodyGraphsAfterPublication(): Unit {
+        let f = ArenaASTFixture()
+        let local = VarDecl()
+        local.identifier = SrcIdentifier("temporary")
+        local.isVar = true
+        local.SetTy(f.intTy)
+        let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(9), Some(f.unitTy))
+        let parameter = f.Parameter("offset", f.intTy)
+        let signature = FuncTy([f.intTy], f.intTy)
+        let args = CreateFuncParamList(ArrayList<FuncParam>([parameter]), None)
+        let sum = f.Binary(TokenKind.ADD, CreateRefExpr(local), CreateRefExpr(parameter))
+        let lambdaBody = CreateFuncBody(ArrayList<FuncParamList>([args]), None, f.Block([sum], f.intTy), signature)
+        let capture = LambdaExpr(lambdaBody)
+        capture.SetTy(signature)
+        f.Add("compatibility", [local, assign, capture, CreateRefExpr(local)], f.intTy)
+        f.Add("native", [f.Integer(8)], f.intTy)
+        let (_, cold, context) = f.Arena(workers: 8)
+        for (fn in cold.GetGlobalFunctionsRef()) {
+            @Expect(fn.GetBody().isNone(), true)
+            @Expect(fn.GetReturnValue().isNone(), true)
+            @Expect(fn.GetUsersCount(), 0)
+        }
+        for (global in cold.GetGlobalVarsRef()) { @Expect(global.GetUsersCount(), 0) }
+        @Expect(context.GetAllocatedExpressions().isEmpty(), true)
+        for (value in context.GetAllocatedValues()) {
+            if (let Some(param) <- (value as Parameter)) { @Expect(param.GetOwnerLambda().isNone(), true) }
+        }
+    }
+}
