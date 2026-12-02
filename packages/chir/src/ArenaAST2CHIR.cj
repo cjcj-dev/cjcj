@@ -888,6 +888,27 @@ private func ArenaBuildPackageAccessLevel(level: AstAccessLevel): AccessLevel {
     }
 }
 
+public struct ArenaAST2CHIRBuildResult {
+    public let arena: ChirArenaPackage
+    // Counts source functions and global initializer bodies translated by this build.
+    public let directTranslatedCount: Int64
+    public let fallbackTranslatedCount: Int64
+
+    init(arena: ChirArenaPackage, directTranslatedCount: Int64, fallbackTranslatedCount: Int64) {
+        this.arena = arena
+        this.directTranslatedCount = directTranslatedCount
+        this.fallbackTranslatedCount = fallbackTranslatedCount
+    }
+}
+
+func VerifyDirectArenaASTTerminators(body: ChirFuncArena): Unit {
+    for (i in 0..body.BlockCount()) {
+        let block = body.ReadBlock(i)
+        ArenaRequire(block.exprCount == 0 || body.IsTerminator(block.lastExpr),
+            "non-empty direct arena AST block ends without a terminator")
+    }
+}
+
 // Declaration ordering, global initialization and incremental inputs follow
 // FaithfulAST2CHIR. Body publication is independent of the declaration graph.
 public class ArenaAST2CHIR {
@@ -907,6 +928,8 @@ public class ArenaAST2CHIR {
     private var outputPackage: Option<Package> = None
     private var failure: Bool = false
     private var failureReason: String = ""
+    private var directTranslatedCount: Int64 = 0
+    private var fallbackTranslatedCount: Int64 = 0
 
     private let globalCache: FaithfulAST2CHIRNodeMap = FaithfulAST2CHIRNodeMap()
     private let deserializedDefs: HashMap<String, CustomTypeDef> = HashMap<String, CustomTypeDef>()
@@ -978,6 +1001,10 @@ public class ArenaAST2CHIR {
 
     // Returns editable arena bodies and leaves the cold declarations in GetPackage().
     public func BuildArenaPackage(node: AstPackage, workers!: Int64 = 1): ChirArenaPackage {
+        return BuildArenaPackageWithStats(node, workers: workers).arena
+    }
+
+    public func BuildArenaPackageWithStats(node: AstPackage, workers!: Int64 = 1): ArenaAST2CHIRBuildResult {
         ArenaRequire(workers >= 1, "arena AST lowering needs at least one worker")
         ArenaRequire(outputPackage.isNone(), "arena AST lowering already owns a package")
         if (!opts.IsCompilingCJMPSpecific()) {
@@ -1028,23 +1055,34 @@ public class ArenaAST2CHIR {
             if (!scheduled.contains(fn.nodeId) && !deferred.contains(fn.nodeId)) { PublishFallback(arena, fn) }
         }
         for ((decl, fn) in initializerBodies) {
-            let trans = CreateTranslator()
-            if (let Some(varDecl) <- (decl as AstVarDecl)) {
-                let global = RequireGlobalVar(globalCache.Get(varDecl))
-                if ((let Some(work) <- ArenaTranslator.PrepareInitializer(varDecl, global, fn, arena.typeArena,
-                    chirType, builder.context, globalCache, opts)) && (let Some(body) <- work.Run())) {
-                    work.PublishMetadata(arena)
-                    PublishBody(arena, body)
-                    ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
-                    continue
+            let oldCount = cold.GetGlobalFunctionsRef().size
+            var published = false
+            try {
+                let trans = CreateTranslator()
+                if (let Some(varDecl) <- (decl as AstVarDecl)) {
+                    let global = RequireGlobalVar(globalCache.Get(varDecl))
+                    if ((let Some(work) <- ArenaTranslator.PrepareInitializer(varDecl, global, fn, arena.typeArena,
+                        chirType, builder.context, globalCache, opts)) && (let Some(body) <- work.Run())) {
+                        PublishDirectBody(arena, work, body)
+                        published = true
+                        continue
+                    }
+                    EnsureInitializerEntry(fn)
+                    trans.TranslateInitializerToFunctionImpl(fn, varDecl, global)
+                } else {
+                    trans.TranslateGlobalVarWithPatternInitializer(fn, (decl as AstVarWithPatternDecl).getOrThrow())
                 }
-                EnsureInitializerEntry(fn)
-                trans.TranslateInitializerToFunctionImpl(fn, varDecl, global)
-            } else {
-                trans.TranslateGlobalVarWithPatternInitializer(fn, (decl as AstVarWithPatternDecl).getOrThrow())
+                MergeColdAllocations()
+                PublishFallback(arena, fn)
+                fallbackTranslatedCount++
+                published = true
+            } finally {
+                if (!published) {
+                    MergeColdAllocations()
+                    ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
+                    ReleaseNewLegacyBodies(oldCount)
+                }
             }
-            MergeColdAllocations()
-            PublishFallback(arena, fn)
         }
         initializerBodies.clear()
         TranslateFunctionBodies(arena, bodies, workers)
@@ -1058,7 +1096,7 @@ public class ArenaAST2CHIR {
         FillArenaMetadata(arena)
         maybeUnreachable.clear()
         arena.RebuildGlobalUses()
-        return arena
+        return ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
     }
 
     private func MergeColdAllocations(): Unit {
@@ -2203,11 +2241,25 @@ public class ArenaAST2CHIR {
         let oldCount = CurrentPackage().GetGlobalFunctionsRef().size
         let trans = CreateTranslator()
         trans.SetTopLevel(decl)
-        let _ = Translator.TranslateASTNode(decl, trans)
-        MergeColdAllocations()
-        PublishFallback(arena, fn)
+        try {
+            let _ = Translator.TranslateASTNode(decl, trans)
+            MergeColdAllocations()
+            PublishFallback(arena, fn)
+            let functions = CurrentPackage().GetGlobalFunctionsRef()
+            for (i in oldCount..functions.size) { PublishFallback(arena, functions[i]) }
+            fallbackTranslatedCount++
+        } finally {
+            MergeColdAllocations()
+            ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
+            ReleaseNewLegacyBodies(oldCount)
+        }
+    }
+
+    private func ReleaseNewLegacyBodies(oldCount: Int64): Unit {
         let functions = CurrentPackage().GetGlobalFunctionsRef()
-        for (i in oldCount..functions.size) { PublishFallback(arena, functions[i]) }
+        for (i in oldCount..functions.size) {
+            ChirArenaImporter.ReleaseLegacyBody(functions[i], Some(builder.context))
+        }
     }
 
     private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>, workerCount: Int64): Unit {
@@ -2238,9 +2290,7 @@ public class ArenaAST2CHIR {
             let work = pending[i]
             if (arena.HasBody(arena.typeArena.PreparedFunction(work.shell))) { continue }
             if (let Some(body) <- output[i]) {
-                work.PublishMetadata(arena)
-                PublishBody(arena, body)
-                ChirArenaImporter.ReleaseLegacyBody(work.shell, Some(builder.context))
+                PublishDirectBody(arena, work, body)
             } else {
                 TranslateFallbackDecl(arena, work.decl, work.shell)
             }
@@ -2248,8 +2298,18 @@ public class ArenaAST2CHIR {
         pending.clear()
     }
 
-    private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena): Unit {
-        if (chirWFC) { ChirArenaVerifier.Verify(body) }
+    private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena): Unit {
+        work.PublishMetadata(arena)
+        PublishBody(arena, body, direct: true)
+        directTranslatedCount++
+        ChirArenaImporter.ReleaseLegacyBody(work.shell, Some(builder.context))
+    }
+
+    private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena, direct!: Bool = false): Unit {
+        if (chirWFC) {
+            ChirArenaVerifier.Verify(body)
+            if (direct) { VerifyDirectArenaASTTerminators(body) }
+        }
         arena.AddFunctionBody(body.FunctionId(), body)
     }
 

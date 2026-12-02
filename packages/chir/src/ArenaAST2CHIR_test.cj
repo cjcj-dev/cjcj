@@ -5,7 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
     Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
-    CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncBody,
+    CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
     CreateRefExpr, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, Expr,
     File as AstFile, ForInExpr, FuncArg, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
@@ -16,6 +16,9 @@ import cjcj::ast.{
     VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
 }
 import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::sema.TypeManager
+import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
+import cjcj::utils.OverflowStrategy
 
 private class ArenaASTFixture {
     let ast = AstPackage("arena_payload")
@@ -73,21 +76,33 @@ private class ArenaASTFixture {
 
     func Call(fn: FuncDecl, result: Ty, args: Array<Expr>): Expr {
         let values = ArrayList<FuncArg>()
+        let typedArgs = ArrayList<Option<FuncArg>>()
         for (expr in args) {
-            let arg = FuncArg()
-            arg.expr = expr
+            let arg = CreateFuncArg(expr)
             values.add(arg)
+            typedArgs.add(Some(arg))
         }
-        return CreateCallExpr(CreateRefExpr(fn), values, Some(fn), Some(result), CallKind.CALL_INVALID)
+        let call = CreateCallExpr(CreateRefExpr(fn), values, Some(fn), Some(result), CallKind.CALL_DECLARED_FUNCTION)
+        call.desugarArgs = Some(typedArgs)
+        return call
+    }
+
+    func Lowerer(context: CHIRContext): ArenaAST2CHIR {
+        let builder = CHIRBuilder(context)
+        return ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true)
+    }
+
+    func Build(workers!: Int64 = 1): (ArenaAST2CHIRBuildResult, Package, CHIRContext) {
+        let context = CHIRContext()
+        let lower = Lowerer(context)
+        let result = lower.BuildArenaPackageWithStats(ast, workers: workers)
+        for (body in result.arena.ToWirePackage().functions) { body.Freeze(verify: true) }
+        return (result, lower.GetPackage().getOrThrow(), context)
     }
 
     func Arena(workers!: Int64 = 1): (ChirArenaPackage, Package, CHIRContext) {
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources)
-        let result = lower.BuildArenaPackage(ast, workers: workers)
-        for (body in result.ToWirePackage().functions) { body.Freeze(verify: true) }
-        return (result, lower.GetPackage().getOrThrow(), context)
+        let (result, cold, context) = Build(workers: workers)
+        return (result.arena, cold, context)
     }
 
     func Legacy(): ChirArenaPackage {
@@ -138,20 +153,24 @@ private func ArenaASTShape(body: ChirFuncArena): ArrayList<ArrayList<Int64>> {
     return fingerprint
 }
 
-private func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
+private func ArenaASTRun(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): IResult {
     let code = BCHIR()
     CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), code, f.sources)
     let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
     let cells = linked.GetLinkedByteCode()
+    let diag = DiagnosticEngine()
+    diag.SetSourceManager(f.sources)
     for (i in 0..cells.Size()) {
         if (cells.GetMangledNameAnnotation(i) == name && cells.Get(i) == OpCodeIndex(OpCode.FRAME)) {
-            if (let ISuccess(value) <- BCHIRInterpreter(linked, DiagnosticEngine()).Run(baseIndex: i)) {
-                return value.GetInt()
-            }
-            throw IllegalStateException("BCHIR execution failed")
+            return BCHIRInterpreter(linked, diag).Run(baseIndex: i)
         }
     }
     throw IllegalStateException("BCHIR function was not linked")
+}
+
+private func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
+    if (let ISuccess(value) <- ArenaASTRun(f, pkg, name)) { return value.GetInt() }
+    throw IllegalStateException("BCHIR execution failed")
 }
 
 @Test
@@ -267,6 +286,12 @@ class ArenaAST2CHIRTest {
     @TestCase
     func explicitGenericCallMatchesLegacyInstantiation(): Unit {
         let f = ArenaASTFixture()
+        AddGenericCall(f)
+        Shape(f, "identity")
+        Shape(f, "instantiate")
+    }
+
+    private func AddGenericCall(f: ArenaASTFixture): Unit {
         let paramDecl = GenericParamDecl()
         paramDecl.identifier = SrcIdentifier("T")
         paramDecl.mangledName = "_CN13arena_payload8identity1TE"
@@ -280,22 +305,17 @@ class ArenaAST2CHIRTest {
         identity.funcBody.getOrThrow().generic = generic
         let call = f.Call(identity, f.intTy, [f.Integer(17)]) as CallExpr
         let resolved = call.getOrThrow()
-        (resolved.baseFunc.getOrThrow() as RefExpr).getOrThrow().instTys.add(f.intTy)
+        let base = (resolved.baseFunc.getOrThrow() as RefExpr).getOrThrow()
+        // Sema specializes the reference's function type and records its type arguments.
+        base.SetTy(FuncTy([f.intTy], f.intTy))
+        base.instTys.add(f.intTy)
         f.Add("instantiate", [resolved], f.intTy)
-        Shape(f, "identity")
-        Shape(f, "instantiate")
     }
 
     @TestCase
     func globalInitializationAndMutationMatchLegacy(): Unit {
         let f = ArenaASTFixture()
-        let global = VarDecl()
-        global.identifier = SrcIdentifier("answer")
-        global.isVar = true
-        global.toBeCompiled = true
-        global.SetTy(f.intTy)
-        global.initializer = f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2))
-        f.Publish(global, "_CN13arena_payload6answerE")
+        let global = AddGlobalInitializer(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
         let assign = CreateAssignExpr(CreateRefExpr(global), f.Integer(43), Some(f.unitTy))
         f.Add("write_global", [assign, CreateRefExpr(global)], f.intTy)
         Shape(f, "write_global")
@@ -304,6 +324,44 @@ class ArenaAST2CHIRTest {
         @Expect(arena.globals.size, legacy.globals.size)
         @Expect(ArenaASTShape(arena.GetBody(arena.initFunc).getOrThrow()),
             ArenaASTShape(legacy.GetBody(legacy.initFunc).getOrThrow()))
+    }
+
+    private func AddGlobalInitializer(f: ArenaASTFixture, initializer: Expr): VarDecl {
+        let global = VarDecl()
+        global.identifier = SrcIdentifier("answer")
+        global.begin = f.file.begin
+        global.end = f.file.end
+        global.isVar = true
+        global.toBeCompiled = true
+        global.SetTy(f.intTy)
+        global.initializer = initializer
+        f.Publish(global, "_CN13arena_payload6answerE")
+        return global
+    }
+
+    @TestCase
+    func routineAnnotationsAllowDirectCallsAndGlobalInitializers(): Unit {
+        let f = ArenaASTFixture()
+        let callee = f.Add("ordinary", [f.Integer(42)], f.intTy)
+        f.Add("caller", [f.Call(callee, f.intTy, [])], f.intTy)
+        AddGenericCall(f)
+        let global = AddGlobalInitializer(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
+        f.Add("read_global", [CreateRefExpr(global)], f.intTy)
+        let (result, _, _) = f.Build()
+        @Expect(result.directTranslatedCount, 6)
+        @Expect(result.fallbackTranslatedCount, 0)
+        @Expect(ArenaASTExecute(f, result.arena, "caller"), 42)
+        @Expect(ArenaASTExecute(f, result.arena, "instantiate"), 17)
+        for ((name, tag) in [("caller", ARENA_FUNCTION), ("instantiate", ARENA_FUNCTION),
+            ("read_global", ARENA_GLOBAL)]) {
+            let body = ArenaASTBody(result.arena, name)
+            var annotated = false
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                if (ArenaValueTag(value) == tag && body.ValueAnnotations(value).len > 0) { annotated = true }
+            }
+            @Expect(annotated, true)
+        }
     }
 
     @TestCase
@@ -353,6 +411,46 @@ class ArenaAST2CHIRTest {
     @TestCase
     func closedRangeLoopMatchesLegacyExecution(): Unit {
         let f = ArenaASTFixture()
+        let range = RangeExpr()
+        range.startExpr = f.Integer(1)
+        range.stopExpr = f.Integer(4)
+        CheckRangeSum(f, range)
+    }
+
+    @TestCase
+    func afterTypeCheckClosedRangeTranslatesDirectly(): Unit {
+        let f = ArenaASTFixture()
+        let decl = StructDecl()
+        decl.identifier = SrcIdentifier("Range")
+        let param = GenericParamDecl()
+        param.SetTy(GenericsTy("T", param))
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        decl.generic = generic
+        let params = [f.Parameter("start", f.intTy), f.Parameter("stop", f.intTy), f.Parameter("step", f.intTy),
+            f.Parameter("hasStart", f.boolTy), f.Parameter("hasStop", f.boolTy), f.Parameter("closed", f.boolTy)]
+        let signature = FuncTy([f.intTy, f.intTy, f.intTy, f.boolTy, f.boolTy, f.boolTy], f.unitTy)
+        let args = CreateFuncParamList(ArrayList<FuncParam>(params), None)
+        let fnBody = CreateFuncBody(ArrayList<FuncParamList>([args]), None, None, Some(signature))
+        let ctor = CreateFuncDecl("init", Some(fnBody), Some(signature))
+        ctor.EnableAttr(AstAttr.CONSTRUCTOR)
+        ctor.outerDecl = decl
+        let contents = StructBody()
+        contents.decls.add(ctor)
+        decl.body = contents
+
+        let range = RangeExpr()
+        range.decl = decl
+        range.SetTy(StructTy("Range", decl, [f.intTy]))
+        range.startExpr = f.Integer(1)
+        range.stopExpr = f.Integer(4)
+        DesugarRangeExpr(TypeManager(), range)
+        let constructor = (range.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+        @Expect(constructor.callKind == CallKind.CALL_OBJECT_CREATION, true)
+        CheckRangeSum(f, range)
+    }
+
+    private func CheckRangeSum(f: ArenaASTFixture, range: RangeExpr): Unit {
         let total = VarDecl()
         total.identifier = SrcIdentifier("total")
         total.isVar = true
@@ -361,9 +459,6 @@ class ArenaAST2CHIRTest {
         let binding = VarPattern(SrcIdentifier("item"), false)
         let item = binding.varDecl.getOrThrow()
         item.SetTy(f.intTy)
-        let range = RangeExpr()
-        range.startExpr = f.Integer(1)
-        range.stopExpr = f.Integer(4)
         let loop = ForInExpr()
         loop.pattern = binding
         loop.SetTy(f.unitTy)
@@ -372,9 +467,10 @@ class ArenaAST2CHIRTest {
         let accumulate = CreateAssignExpr(CreateRefExpr(total), next, Some(f.unitTy))
         loop.body = f.Block([accumulate], f.unitTy)
         f.Add("range_sum", [total, loop, CreateRefExpr(total)], f.intTy)
-        let (arena, _, _) = f.Arena()
-        ArenaASTBody(arena, "range_sum").Freeze(verify: true)
-        @Expect(ArenaASTExecute(f, arena, "range_sum"), 10)
+        let (result, _, _) = f.Build()
+        @Expect(result.directTranslatedCount, 1)
+        @Expect(result.fallbackTranslatedCount, 0)
+        @Expect(ArenaASTExecute(f, result.arena, "range_sum"), 10)
         @Expect(ArenaASTExecute(f, f.Legacy(), "range_sum"), 10)
     }
 
@@ -498,6 +594,66 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
+    func genericUpperBoundFieldUsesTheDeclaringClass(): Unit {
+        let f = ArenaASTFixture()
+        let base = ClassDecl()
+        base.identifier = SrcIdentifier("Base")
+        let baseTy = ClassTy("Base", base, [])
+        base.SetTy(baseTy)
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("field")
+        field.outerDecl = base
+        field.SetTy(f.intTy)
+        field.EnableAttr(AstAttr.IN_CLASSLIKE)
+        let contents = ClassBody()
+        contents.decls.add(field)
+        base.body = contents
+        f.Publish(base, "Base")
+
+        let param = GenericParamDecl()
+        param.identifier = SrcIdentifier("T")
+        param.mangledName = "_CN13arena_payload10read_bound1TE"
+        let t = GenericsTy("T", param)
+        t.upperBounds.add(baseTy)
+        param.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let receiver = f.Parameter("receiver", t)
+        let read = f.Add("read_bound", [Member(receiver, field)], f.intTy, params: [receiver])
+        read.EnableAttr(AstAttr.GENERIC)
+        read.funcBody.getOrThrow().generic = generic
+
+        let (result, _, _) = f.Build()
+        @Expect(result.directTranslatedCount, 1)
+        @Expect(result.fallbackTranslatedCount, 0)
+        let body = ArenaASTBody(result.arena, "read_bound")
+        @Expect(ArenaASTShape(body), ArenaASTShape(ArenaASTBody(f.Legacy(), "read_bound")))
+        let types = result.arena.typeArena
+        var fields = 0
+        for (i in 0..body.ExprCount()) {
+            if (ArenaKind(body, i) != ExprKind.GET_ELEMENT_BY_NAME) { continue }
+            fields++
+            let operand = body.ReadValue(body.Operand(i, 0))
+            @Expect(ArenaKind(body, operand.defExpr) == ExprKind.CAST_TO_CONCRETE, true)
+            let source = body.ReadValue(body.Operand(operand.defExpr, 0))
+            @Expect(types.ReadType(source.typeId).kind, UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)))
+            @Expect(types.ReadType(operand.typeId).kind, UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)))
+            let declaringType = types.ReadType(types.TypeArgument(operand.typeId, 0))
+            @Expect(declaringType.kind, UInt8(TypeKindIndex(TypeKind.TYPE_CLASS)))
+            @Expect(types.ReadString(types.ReadDefinition(declaringType.defId).sourceName), "Base")
+        }
+        @Expect(fields, 1)
+
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let bytes = ChirArenaSerializer.Serialize(result.arena.ToWirePackage())
+        try {
+            @Assert(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, builder), true)
+        } finally { bytes.close() }
+        UpdateMemberVarPath(builder).RunOnPackage(context.GetCurPackage().getOrThrow())
+    }
+
+    @TestCase
     func spawnPreservesTheFutureOperandAndResult(): Unit {
         let f = ArenaASTFixture()
         let decl = ClassDecl()
@@ -519,18 +675,150 @@ class ArenaAST2CHIRTest {
     @TestCase
     func eightWorkersEmitIdenticalWireBytes(): Unit {
         let f = ArenaASTFixture()
-        for (i in 0..24) {
-            let add = f.Binary(TokenKind.ADD, f.Integer(i), f.Integer(97 - i))
-            f.Add("parallel_" + i.toString(), [add], f.intTy)
+        let record = StructDecl()
+        record.identifier = SrcIdentifier("Record")
+        let ty = StructTy("Record", record, [])
+        record.SetTy(ty)
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("value")
+        field.outerDecl = record
+        field.SetTy(f.intTy)
+        field.EnableAttr(AstAttr.IN_STRUCT)
+        let contents = StructBody()
+        contents.decls.add(field)
+        record.body = contents
+        f.Publish(record, "Record")
+        for (i in 0..80) {
+            let name = "parallel_" + i.toString()
+            if (i == 65 || i == 76) {
+                let local = VarDecl()
+                local.identifier = SrcIdentifier("temporary")
+                local.isVar = true
+                local.SetTy(f.intTy)
+                let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(i), Some(f.unitTy))
+                f.Add(name, [local, assign, CreateRefExpr(local)], f.intTy)
+            } else if (i % 2 == 0) {
+                let param = f.Parameter("record", ty)
+                f.Add(name, [Member(param, field)], f.intTy, params: [param])
+            } else {
+                f.Add(name, [f.Binary(TokenKind.ADD, f.Integer(i), f.Integer(97 - i))], f.intTy)
+            }
         }
-        let (serial, _, _) = f.Arena()
-        let (parallel, _, _) = f.Arena(workers: 8)
+        let (serialBuild, _, _) = f.Build()
+        let (parallelBuild, _, _) = f.Build(workers: 8)
+        for (result in [serialBuild, parallelBuild]) {
+            @Expect(result.directTranslatedCount, 78)
+            @Expect(result.fallbackTranslatedCount, 2)
+        }
+        let serial = serialBuild.arena
+        let parallel = parallelBuild.arena
         let bytes = ArenaASTBytes(parallel)
         @Expect(ArenaASTBytes(serial), bytes)
         @Expect(serial.typeArena.TypeCount(), parallel.typeArena.TypeCount())
         let restored = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
-        @Expect(ArenaASTShape(ArenaASTBody(restored, "parallel_23")),
-            ArenaASTShape(ArenaASTBody(serial, "parallel_23")))
+        for (name in ["parallel_63", "parallel_64", "parallel_65", "parallel_78", "parallel_79"]) {
+            @Expect(ArenaASTShape(ArenaASTBody(restored, name)), ArenaASTShape(ArenaASTBody(serial, name)))
+        }
+    }
+
+    @TestCase
+    func directArithmeticExecutesExplicitOverflowStrategies(): Unit {
+        let f = ArenaASTFixture()
+        for ((name, strategy) in [("throwing", OverflowStrategy.THROWING), ("wrapping", OverflowStrategy.WRAPPING),
+            ("saturating", OverflowStrategy.SATURATING)]) {
+            let add = CreateBinaryExpr(f.Integer(Int64.Max), f.Integer(1), TokenKind.ADD)
+            add.SetTy(f.intTy)
+            add.overflowStrategy = strategy
+            f.Add(name + "_above_max", [add], f.intTy)
+            let sub = CreateBinaryExpr(f.Integer(Int64.Min), f.Integer(1), TokenKind.SUB)
+            sub.SetTy(f.intTy)
+            sub.overflowStrategy = strategy
+            f.Add(name + "_below_min", [sub], f.intTy)
+        }
+        let (result, _, _) = f.Build()
+        @Expect(result.directTranslatedCount, 6)
+        @Expect(result.fallbackTranslatedCount, 0)
+        for (arena in [result.arena, f.Legacy()]) {
+            @Expect(match (ArenaASTRun(f, arena, "throwing_above_max")) { case IException(_) => true case _ => false }, true)
+            @Expect(match (ArenaASTRun(f, arena, "throwing_below_min")) { case IException(_) => true case _ => false }, true)
+            @Expect(ArenaASTExecute(f, arena, "wrapping_above_max"), Int64.Min)
+            @Expect(ArenaASTExecute(f, arena, "wrapping_below_min"), Int64.Max)
+            @Expect(ArenaASTExecute(f, arena, "saturating_above_max"), Int64.Max)
+            @Expect(ArenaASTExecute(f, arena, "saturating_below_min"), Int64.Min)
+        }
+    }
+
+    @TestCase
+    func directVerifierRejectsAnUnterminatedNonEmptyBlock(): Unit {
+        let types = ChirTypeArena()
+        let ty = types.ImportType(CHIRContext().GetInt64Ty())
+        var constant = ConstSlot()
+        constant.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
+        constant.typeId = ty
+        constant.bits = 1
+        let body = ChirFuncArena(types)
+        let group = body.CreateGroup()
+        body.SetRootGroup(group)
+        let block = body.CreateBlock(group)
+        body.SetGroupEntry(group, block)
+        VerifyDirectArenaASTTerminators(body)
+        let literal = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(constant))
+        let result = body.CreateValue(ARENA_LOCAL, ty)
+        body.AppendExpr(block, ExprKind.CONSTANT, [literal], result: result)
+        ChirArenaVerifier.Verify(body)
+        @ExpectThrows[IllegalArgumentException](VerifyDirectArenaASTTerminators(body))
+        body.AppendExpr(block, ExprKind.EXIT, [])
+        VerifyDirectArenaASTTerminators(body)
+    }
+
+    private func UndesugaredResourceTry(f: ArenaASTFixture): TryExpr {
+        let resource = VarDecl()
+        resource.identifier = SrcIdentifier("resource")
+        resource.SetTy(f.intTy)
+        resource.initializer = f.Integer(1)
+        let expr = TryExpr()
+        expr.SetTy(f.intTy)
+        expr.resourceSpec.add(resource)
+        expr.tryBlock = f.Block([f.Integer(42)], f.intTy)
+        return expr
+    }
+
+    private func CheckResourceTranslationThrows(f: ArenaASTFixture, lower: ArenaAST2CHIR): Unit {
+        var failure = ""
+        try {
+            let _ = lower.BuildArenaPackage(f.ast)
+        } catch (e: IllegalArgumentException) {
+            failure = e.message
+        }
+        @Assert(failure, "faithful AST2CHIR try-with-resources reached CHIR without after-type-check desugar")
+    }
+
+    @TestCase
+    func failedFallbackDeclReleasesThePartialLegacyBody(): Unit {
+        let f = ArenaASTFixture()
+        let decl = f.Add("bad_resource", [UndesugaredResourceTry(f)], f.intTy)
+        let lower = f.Lowerer(CHIRContext())
+        CheckResourceTranslationThrows(f, lower)
+        let cold = lower.GetPackage().getOrThrow()
+        for (fn in cold.GetGlobalFunctionsRef()) {
+            if (fn.GetIdentifier() != GLOBAL_VALUE_PREFIX + decl.mangledName) { continue }
+            @Expect(fn.GetBody().isNone(), true)
+            @Expect(fn.GetReturnValue().isNone(), true)
+            return
+        }
+        throw IllegalStateException("failing fallback shell was not registered")
+    }
+
+    @TestCase
+    func failedFallbackInitializerReleasesThePartialLegacyBody(): Unit {
+        let f = ArenaASTFixture()
+        let decl = AddGlobalInitializer(f, UndesugaredResourceTry(f))
+        let lower = f.Lowerer(CHIRContext())
+        CheckResourceTranslationThrows(f, lower)
+        let global = (lower.GetGlobalCache().Get(decl) as GlobalVar).getOrThrow()
+        let initializer = global.GetInitFunc().getOrThrow()
+        @Expect(initializer.GetBody().isNone(), true)
+        @Expect(initializer.GetReturnValue().isNone(), true)
     }
 
     @TestCase

@@ -2,6 +2,8 @@ package cjcj::chir
 
 import std.collection.*
 import std.sort.sort
+import cjcj::basic.Linkage as BasicLinkage
+import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::ast.{
     ASTKind, Attribute as AstAttr, ArrayLit, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
     CallKind, Decl, DoWhileExpr, ExceptTypePattern, Expr, ForInExpr, ForInKind, FuncDecl, IfExpr,
@@ -23,6 +25,7 @@ private struct ArenaASTNodeInfo {
     var constant: ConstId = ARENA_INVALID_ID
     var name: StrId = ARENA_INVALID_ID
     var resultType: ChirTypeId = ARENA_INVALID_ID
+    var memberBaseType: ChirTypeId = ARENA_INVALID_ID
     var symbol: Option<GlobalValue> = None
 }
 
@@ -69,9 +72,11 @@ class ArenaTranslator {
     private let symbols = HashMap<Int64, ValId>()
     private let metadata = HashMap<Int64, ArenaASTNodeInfo>()
     private let instantiations = HashMap<Int64, Array<ChirTypeId>>()
+    private let callArguments = HashMap<Int64, Array<Expr>>()
     private let exceptions = HashMap<Int64, ArenaTryPlan>()
     private let sourceFiles = HashSet<UInt64>()
     private let external = HashMap<Int64, ValId>()
+    private let symbolAnnotations = HashMap<Int64, (Option<DebugLocation>, Option<BasicLinkage>)>()
     private let lambdaNames = ArrayList<(ExprId, String)>()
     private let localNames = ArrayList<ValId>()
     private let unreachable = ArrayList<(BlockId, ExprId)>()
@@ -243,7 +248,7 @@ class ArenaTranslator {
                 let target = call.resolvedFunction ?? throw ArenaUnsupportedBody()
                 let fn = (PrepareSymbol(target, globals) as Function).getOrThrow()
                 if (fn.GetParentCustomTypeDef().isSome() || fn.GetNumOfParams() != call.args.size ||
-                    !call.defaultArgs.isEmpty() || call.desugarArgs.isSome()) {
+                    !call.defaultArgs.isEmpty()) {
                     throw ArenaUnsupportedBody()
                 }
                 let base = (call.baseFunc.getOrThrow() as RefExpr) ?? throw ArenaUnsupportedBody()
@@ -254,10 +259,16 @@ class ArenaTranslator {
                     })
                 }
                 data.symbol = Some(fn)
-                for (arg in call.args) {
-                    if (arg.withInout) { throw ArenaUnsupportedBody() }
-                    PrepareNode(arg.expr.getOrThrow(), chirType, globals, locals)
-                }
+                let ordered = call.desugarArgs
+                if ((let Some(args) <- ordered) && args.size != call.args.size) { throw ArenaUnsupportedBody() }
+                callArguments[call.objectId] = Array<Expr>(call.args.size, { i =>
+                    let arg = if (let Some(args) <- ordered) { args[i] ?? throw ArenaUnsupportedBody() }
+                        else { call.args[i] }
+                    if (arg.withInout || arg.TestAttr(AstAttr.HAS_INITIAL)) { throw ArenaUnsupportedBody() }
+                    let argument = arg.expr ?? throw ArenaUnsupportedBody()
+                    PrepareNode(argument, chirType, globals, locals)
+                    argument
+                })
             case lambda: LambdaExpr =>
                 let signature = (chirType.TranslateType(lambda) as FuncType).getOrThrow()
                 if (signature.IsCFunc() || lambda.TestAttr(AstAttr.MOCK_SUPPORTED)) { throw ArenaUnsupportedBody() }
@@ -292,8 +303,25 @@ class ArenaTranslator {
                 let field = (expr.target ?? throw ArenaUnsupportedBody()) as VarDecl
                 let target = field ?? throw ArenaUnsupportedBody()
                 let base = expr.baseExpr ?? throw ArenaUnsupportedBody()
-                if (target.outerDecl.isNone() || target.TestAttr(AstAttr.STATIC) ||
-                    (base as MemberAccess).isSome()) { throw ArenaUnsupportedBody() }
+                let owner = target.outerDecl ?? throw ArenaUnsupportedBody()
+                if (target.TestAttr(AstAttr.STATIC) || (base as MemberAccess).isSome()) {
+                    throw ArenaUnsupportedBody()
+                }
+                if (base.GetTy().map({ ty => ty.IsGeneric() }) ?? false) {
+                    let generic = (chirType.TranslateType(base).StripAllRefs() as GenericType) ??
+                        throw ArenaUnsupportedBody()
+                    let def = chirType.TryGetGlobalNominalCache(owner) ?? throw ArenaUnsupportedBody()
+                    for (bound in generic.GetUpperBounds()) {
+                        if ((let Some(cls) <- (bound.StripAllRefs() as ClassType)) &&
+                            cls.GetClassDef().nodeId == def.nodeId && !bound.IsGenericRelated()) {
+                            let concrete = context.WithModal(cls, ASTModal2CHIRModal(base.resolvedMode))
+                            data.memberBaseType = types.ImportType(context.GetRefTy(concrete))
+                            break
+                        }
+                    }
+                    // Inherited bounds and bounds with residual generic arguments need legacy substitution.
+                    if (data.memberBaseType == ARENA_INVALID_ID) { throw ArenaUnsupportedBody() }
+                }
                 data.name = types.strings.Intern(target.identifier.Val())
                 data.refTy = types.ImportType(context.GetRefTy(chirType.TranslateType(expr)))
             case expr: SpawnExpr =>
@@ -303,9 +331,7 @@ class ArenaTranslator {
                     PrepareNode(desugared, chirType, globals, locals)
                 }
             case expr: ForInExpr =>
-                let range = PrepareClosedRange(expr)
-                let start = range.startExpr.getOrThrow()
-                let stop = range.stopExpr.getOrThrow()
+                let (start, stop, _) = PrepareClosedRange(expr)
                 let ty = chirType.TranslateType(start)
                 if (!ty.IsInteger()) { throw ArenaUnsupportedBody() }
                 PrepareNode(start, chirType, globals, locals)
@@ -390,7 +416,21 @@ class ArenaTranslator {
     private func PrepareSymbol(target: Decl, globals: FaithfulAST2CHIRNodeMap): GlobalValue {
         let value = globals.TryGet(target) ?? throw ArenaUnsupportedBody()
         let symbol = (value as GlobalValue) ?? throw ArenaUnsupportedBody()
-        if (symbol.GetAnnotations().isSome()) { throw ArenaUnsupportedBody() }
+        if (let Some(entries) <- symbol.GetAnnotations()) {
+            var warning: Option<DebugLocation> = None
+            var linkage: Option<BasicLinkage> = None
+            for ((_, annotation) in entries) {
+                match (annotation) {
+                    case loc: DebugLocationInfoForWarning =>
+                        let location = DebugLocationInfoForWarning.Extract(loc)
+                        types.strings.Intern(location.GetAbsPath())
+                        warning = Some(location)
+                    case info: LinkTypeInfo => linkage = Some(LinkTypeInfo.Extract(info))
+                    case _ => throw ArenaUnsupportedBody()
+                }
+            }
+            symbolAnnotations[symbol.nodeId] = (warning, linkage)
+        }
         types.ImportOptionalType(symbol.GetType())
         if (let Some(fn) <- (symbol as Function)) {
             if (target.TestAttr(AstAttr.INTRINSIC) || target.TestAttr(AstAttr.FOREIGN)) {
@@ -514,6 +554,16 @@ class ArenaTranslator {
         }
         let id = body.CreateValue(tag, types.PreparedType(symbol.GetType().getOrThrow()), meta: meta)
         CopySymbolMetadata(id, symbol)
+        if (let Some((warning, linkage)) <- symbolAnnotations.get(symbol.nodeId)) {
+            let annotations = ArrayList<ArenaAnnotationSlot>()
+            if (let Some(loc) <- warning) {
+                annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, Encode(loc)))
+            }
+            if (let Some(info) <- linkage) {
+                annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(BasicLinkageIndex(info))))
+            }
+            body.SetValueAnnotations(id, annotations.toArray())
+        }
         external[symbol.nodeId] = id
         return id
     }
@@ -696,7 +746,7 @@ class ArenaTranslator {
                 let loc = Location(expr)
                 if (let Some(member) <- (left as MemberAccess)) {
                     let field = metadata[member.objectId]
-                    let base = MemberBase(member)
+                    let base = MemberBase(member, field)
                     if (RefBase(body.ReadValue(base).typeId) == ARENA_INVALID_ID ||
                         body.ReadValue(value).typeId != field.ty) { throw ArenaUnsupportedBody() }
                     EmitValue(ExprKind.STORE_ELEMENT_BY_NAME, unit, [value, base],
@@ -709,20 +759,27 @@ class ArenaTranslator {
         }
     }
 
-    private func MemberBase(expr: MemberAccess): ValId {
+    private func MemberBase(expr: MemberAccess, data: ArenaASTNodeInfo): ValId {
         let base = expr.baseExpr.getOrThrow()
-        if (let Some(reference) <- (base as RefExpr)) {
-            let value = Address(reference)
-            let ty = body.ReadValue(value).typeId
-            let element = RefBase(ty)
-            if (element == ARENA_INVALID_ID || RefBase(element) == ARENA_INVALID_ID) { return value }
-            return Load(value, Location(base))
+        let value = if (let Some(reference) <- (base as RefExpr)) {
+            let address = Address(reference)
+            let element = RefBase(body.ReadValue(address).typeId)
+            if (element != ARENA_INVALID_ID && RefBase(element) != ARENA_INVALID_ID) {
+                Load(address, Location(base))
+            } else { address }
+        } else { Arg(base) }
+        let ty = body.ReadValue(value).typeId
+        let element = RefBase(ty)
+        let kind = types.ReadType(if (element == ARENA_INVALID_ID) { ty } else { element }).kind
+        if (kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
+            if (data.memberBaseType == ARENA_INVALID_ID) { throw ArenaUnsupportedBody() }
+            return EmitValue(ExprKind.CAST_TO_CONCRETE, data.memberBaseType, [value], loc: Location(expr))
         }
-        return Arg(base)
+        return value
     }
 
     private func TranslateMember(expr: MemberAccess, data: ArenaASTNodeInfo): ValId {
-        let base = MemberBase(expr)
+        let base = MemberBase(expr, data)
         let path = body.StoreIds([data.name]).Pack()
         let loc = Location(expr)
         if (RefBase(body.ReadValue(base).typeId) == ARENA_INVALID_ID) {
@@ -847,14 +904,15 @@ class ArenaTranslator {
         let sigRow = types.ReadType(sig)
         let formals = types.ReadFunction(types.PreparedFunction(fn)).genericParams
         let substitution = instantiations.get(expr.objectId) ?? Array<ChirTypeId>()
-        if (sigRow.argLen != UInt32(expr.args.size) + 1 || formals.len > UInt32(substitution.size) ||
+        let arguments = callArguments[expr.objectId]
+        if (sigRow.argLen != UInt32(arguments.size) + 1 || formals.len > UInt32(substitution.size) ||
             SubstituteCallType(types.TypeArgument(sig, sigRow.argLen - 1), formals, substitution) != data.ty ||
             types.ReadType(data.ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
             throw ArenaUnsupportedBody()
         }
-        let args = Array<ValId>(expr.args.size + 1, { i =>
+        let args = Array<ValId>(arguments.size + 1, { i =>
             if (i == 0) { return callee }
-            let value = Arg(expr.args[i - 1].expr.getOrThrow())
+            let value = Arg(arguments[i - 1])
             let expected = SubstituteCallType(types.TypeArgument(sig, UInt32(i - 1)), formals, substitution)
             if (body.ReadValue(value).typeId != expected) {
                 throw ArenaUnsupportedBody()
@@ -1174,22 +1232,45 @@ class ArenaTranslator {
         return Load(slot, 0)
     }
 
-    private func PrepareClosedRange(expr: ForInExpr): RangeExpr {
+    private func PrepareClosedRange(expr: ForInExpr): (Expr, Expr, Int64) {
         let range = (expr.inExpression.getOrThrow() as RangeExpr) ?? throw ArenaUnsupportedBody()
         match (expr.forInKind) {
             case ForInKind.FORIN_INVALID => ()
             case _ => throw ArenaUnsupportedBody()
         }
-        if (range.desugarExpr.isSome() || !range.isClosed ||
-            range.startExpr.isNone() || range.stopExpr.isNone() || expr.body.isNone()) {
+        if (!range.isClosed || expr.body.isNone()) {
             throw ArenaUnsupportedBody()
         }
-        if (let Some(step) <- range.stepExpr) {
-            let lit = (step as LitConstExpr) ?? throw ArenaUnsupportedBody()
+        var start = range.startExpr ?? throw ArenaUnsupportedBody()
+        var stop = range.stopExpr ?? throw ArenaUnsupportedBody()
+        var step = range.stepExpr
+        if (let Some(desugared) <- range.desugarExpr) {
+            let call = (desugared as CallExpr) ?? throw ArenaUnsupportedBody()
+            let ctor = call.resolvedFunction ?? throw ArenaUnsupportedBody()
+            let decl = range.decl ?? throw ArenaUnsupportedBody()
+            let callee = ((call.baseFunc ?? throw ArenaUnsupportedBody()) as RefExpr) ?? throw ArenaUnsupportedBody()
+            if (call.callKind != CallKind.CALL_OBJECT_CREATION || callee.ref.target != Some(ctor) ||
+                !IsInstanceConstructor(ctor) || ctor.outerDecl != Some(decl) ||
+                !(range.GetTy().map({ ty => ty.IsRange() }) ?? false) || call.args.size != 6) {
+                throw ArenaUnsupportedBody()
+            }
+            for (i in 3..6) {
+                let flagExpr = call.args[i].expr ?? throw ArenaUnsupportedBody()
+                let flag = (flagExpr as LitConstExpr) ?? throw ArenaUnsupportedBody()
+                if (flag.kind != LitConstKind.BOOL || !flag.constNumValue.asBoolean) { throw ArenaUnsupportedBody() }
+            }
+            start = call.args[0].expr ?? throw ArenaUnsupportedBody()
+            stop = call.args[1].expr ?? throw ArenaUnsupportedBody()
+            step = Some(call.args[2].expr ?? throw ArenaUnsupportedBody())
+        }
+        if (let Some(expr) <- step) {
+            let lit = (expr as LitConstExpr) ?? throw ArenaUnsupportedBody()
+            if (lit.kind != LitConstKind.INTEGER) { throw ArenaUnsupportedBody() }
             let n = lit.constNumValue.asInt.`Int64`()
             if (n != 1 && n != -1) { throw ArenaUnsupportedBody() }
+            return (start, stop, n)
         }
-        return range
+        return (start, stop, 1)
     }
 
     private func RangeBinding(pattern: Pattern): Option<VarDecl> {
@@ -1202,14 +1283,13 @@ class ArenaTranslator {
     }
 
     private func TranslateClosedRange(expr: ForInExpr, data: ArenaASTNodeInfo): ValId {
-        let range = PrepareClosedRange(expr)
-        let start = Arg(range.startExpr.getOrThrow())
-        let stop = Arg(range.stopExpr.getOrThrow())
+        let (startExpr, stopExpr, direction) = PrepareClosedRange(expr)
+        let start = Arg(startExpr)
+        let stop = Arg(stopExpr)
         let ty = data.resultType
         if (body.ReadValue(start).typeId != ty || body.ReadValue(stop).typeId != ty) {
             throw ArenaUnsupportedBody()
         }
-        let direction = range.stepExpr.map({ step => step.constNumValue.asInt.`Int64`() }) ?? 1
         let loc = Location(expr)
         let state = Allocate(ty, data.refTy, 0)
         body.SetExprAnnotations(body.ReadValue(state).defExpr,
