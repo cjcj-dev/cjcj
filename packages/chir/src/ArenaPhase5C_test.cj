@@ -1,0 +1,810 @@
+package cjcj::chir
+
+import std.collection.*
+import std.core.Box as CoreBox
+import std.unittest.*
+import std.unittest.testmacro.*
+import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor, DiagSeverityIndex, SourceManager}
+import cjcj::utils.OverflowStrategy
+import cjcj::option.GlobalOptions
+import cjcj::flatbuffers.DetachedBuffer
+
+private class Phase5Fixture {
+    let c = CHIRContext()
+    let b: CHIRBuilder
+    let pkg: Package
+    let sm = SourceManager()
+    let file: UInt32
+
+    init() {
+        b = CHIRBuilder(c)
+        pkg = b.CreatePackage("phase5")
+        file = UInt32(sm.AddSource("phase5.cj", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np\n"))
+    }
+    func Location(line: UInt32): DebugLocation { DebugLocation("phase5.cj", file, Position(line, 1), Position(line, 2)) }
+    func Func(name: String, args!: Array<Type> = []): (Function, BlockGroup, Block) {
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(args), c.GetUnitTy()), name, packageName: pkg.GetName())
+        for (ty in args) { b.CreateParameter(ty, INVALID_LOCATION, fn) }
+        let group = b.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let entry = b.CreateBlock(group)
+        group.SetEntryBlock(entry)
+        return (fn, group, entry)
+    }
+    func Lit(block: Block, ty: Type, value: UInt64): Value {
+        let expr = b.CreateConstant(ty, IntLiteral(value), block)
+        block.AppendExpression(expr)
+        return expr.GetResult().getOrThrow()
+    }
+    func Binary(block: Block, ty: Type, kind: ExprKind, x: Value, y: Value,
+        strategy!: OverflowStrategy = OverflowStrategy.NA, line!: UInt32 = 1): Value {
+        let e = b.CreateBinaryExpression(kind, ty, x, y, block, overflowStrategy: strategy)
+        e.SetDebugLocation(Location(line))
+        block.AppendExpression(e)
+        return e.GetResult().getOrThrow()
+    }
+    func Exit(block: Block): Unit { block.AppendExpression(b.CreateExit(None, block)) }
+    func Diag(): DiagnosticEngine {
+        let diag = DiagnosticEngine()
+        diag.SetSourceManager(sm)
+        diag.SetIsEmitter(false)
+        return diag
+    }
+    func Import(): ChirArenaPackage { ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2) }
+    func Decode(buffer: DetachedBuffer): ChirArenaPackage {
+        try {
+            let bytes = Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
+            return ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
+        } finally { buffer.close() }
+    }
+    func Legacy(): Array<Diagnostic> {
+        let diag = Diag()
+        UnreachableBlockAnalysis(diag, pkg).RunOnPackage(1)
+        let wrapper = ConstAnalysisWrapper(b)
+        wrapper.RunOnPackage(pkg, diag, 1)
+        VarInitCheck(diag).RunOnPackage(pkg)
+        UnreachableBranchCheck(wrapper, diag, pkg.GetName()).RunOnPackage(pkg, 1)
+        return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+    }
+    func Arena(jobs: Int64, unused!: Bool = false): Array<Diagnostic> {
+        let arena = Import()
+        let diag = Diag()
+        ArenaRulesChecking(diag).RunOnPackage(arena, jobs, headers: Some(ArenaRuleHeaders.FromDeclarations(arena, pkg)), reportUnused: unused)
+        for (i in 0..arena.typeArena.FunctionCount()) {
+            if (let Some(body) <- arena.GetBody(i)) { body.Freeze(verify: true) }
+        }
+        return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+    }
+}
+
+@Test
+class ArenaPhase5CTest {
+    private func Parity(f: Phase5Fixture, expected: Int64): Unit {
+        let legacy = f.Legacy()
+        @Assert(legacy.size, expected)
+        for (jobs in [1, 4]) {
+            let diagnostics = f.Arena(jobs)
+            @Assert(diagnostics.size, expected)
+            for (i in 0..expected) {
+                @Expect(diagnostics[i].rKind == legacy[i].rKind)
+                @Expect(diagnostics[i].mainHint.range == legacy[i].mainHint.range)
+                @Expect(DiagSeverityIndex(diagnostics[i].diagSeverity), DiagSeverityIndex(legacy[i].diagSeverity))
+                @Expect(diagnostics[i].mainHint.str, legacy[i].mainHint.str)
+                @Expect(diagnostics[i].errorMessage, legacy[i].errorMessage)
+            }
+        }
+    }
+
+    @TestCase func divisorsReplayInFunctionOrder(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        for (i in 0..8) {
+            let (fn, _, block) = f.Func("div${i}", args: [ty])
+            f.Binary(block, ty, if (i % 2 == 0) { ExprKind.DIV } else { ExprKind.MOD }, fn.GetParam(0),
+                f.Lit(block, ty, 0), line: UInt32(8 - i))
+            f.Exit(block)
+        }
+        Parity(f, 8)
+        let reports = f.Arena(3)
+        @Assert(reports.size, 8)
+        for (i in 0..8) {
+            // CompilerDiagnosticHandler prepends each report to the category.
+            @Expect(reports[i].mainHint.range == ToRange(f.Location(UInt32(i + 1))))
+        }
+    }
+
+    @TestCase func throwingOverflowMatchesLegacy(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt8Ty()
+        let (_, _, block) = f.Func("overflow")
+        f.Binary(block, ty, ExprKind.ADD, f.Lit(block, ty, 127), f.Lit(block, ty, 1),
+            strategy: OverflowStrategy.THROWING)
+        f.Exit(block)
+        Parity(f, 1)
+    }
+
+    @TestCase func shiftsDiagnoseNegativeAndWidth(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt16Ty()
+        let (fn, _, block) = f.Func("shift", args: [ty])
+        f.Binary(block, ty, ExprKind.LSHIFT, fn.GetParam(0), f.Lit(block, ty, UInt64.Max), line: 1)
+        f.Binary(block, ty, ExprKind.RSHIFT, fn.GetParam(0), f.Lit(block, ty, 16), line: 2)
+        f.Exit(block)
+        Parity(f, 2)
+    }
+
+    @TestCase func unreachableTryShiftAndFloatComparisonSkipDivisorDiagnostic(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt16Ty()
+        let arr = f.c.GetVArrayTy(ty, 2)
+        let dead = { block: Block =>
+            f.Binary(block, ty, ExprKind.DIV, f.Lit(block, ty, 1), f.Lit(block, ty, 0), line: 6)
+            f.Exit(block)
+        }
+        for (kind in [ExprKind.LSHIFT, ExprKind.RSHIFT]) {
+            let (_, group, entry) = f.Func("shift${ExprKindIndex(kind)}")
+            let ok = f.b.CreateBlock(group)
+            let error = f.b.CreateBlock(group)
+            let one = f.Lit(entry, ty, 1)
+            entry.AppendExpression(f.b.CreateTryBinaryExpression(ty, kind, one, one, ok, error, entry))
+            dead(error)
+            f.Exit(ok)
+        }
+        for (floatTy in [f.c.GetFloat16Ty(), f.c.GetFloat32Ty(), f.c.GetFloat64Ty()]) {
+            let (_, group, entry) = f.Func("float${TypeKindIndex(floatTy.GetTypeKind())}")
+            let ok = f.b.CreateBlock(group)
+            let positive = f.b.CreateBlock(group)
+            let one = f.b.CreateConstant(floatTy, FloatLiteral(1.0), entry)
+            let zero = f.b.CreateConstant(floatTy, FloatLiteral(0.0), entry)
+            entry.AppendExpression(one)
+            entry.AppendExpression(zero)
+            let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, one.GetResult().getOrThrow(), zero.GetResult().getOrThrow())
+            entry.AppendExpression(f.b.CreateBranch(cond, positive, ok, entry))
+            dead(positive)
+            f.Exit(ok)
+        }
+        let (fn, group, entry) = f.Func("castAndGet", args: [f.c.GetInt8Ty(), arr])
+        let get = f.b.CreateBlock(group)
+        let ok = f.b.CreateBlock(group)
+        let error = f.b.CreateBlock(group)
+        let cast = f.b.CreateTryNumericCast(ty, fn.GetParam(0), get, error, entry)
+        entry.AppendExpression(cast)
+        let args = ArrayList<Value>([fn.GetParam(1), f.Lit(get, f.c.GetInt64Ty(), 1)])
+        get.AppendExpression(f.b.CreateTryIntrinsic(ty, IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET, args: args), ok, error, get))
+        dead(error)
+        // A reachable division ensures that the diagnostic still runs.
+        f.Binary(ok, ty, ExprKind.DIV, f.Lit(ok, ty, 1), f.Lit(ok, ty, 0), line: 9)
+        f.Exit(ok)
+        let reports = f.Arena(4)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].rKind == DiagKindRefactor.chir_divisor_is_zero)
+        @Expect(reports[0].mainHint.range == ToRange(f.Location(9)))
+    }
+
+    @TestCase func constantFloatArithmeticComparisonPrunesDeadDivisor(): Unit {
+        let f = Phase5Fixture()
+        for (ty in [f.c.GetFloat16Ty(), f.c.GetFloat32Ty(), f.c.GetFloat64Ty()]) {
+            let (_, group, entry) = f.Func("sum${TypeKindIndex(ty.GetTypeKind())}")
+            let dead = f.b.CreateBlock(group)
+            let live = f.b.CreateBlock(group)
+            let one = f.b.CreateConstant(ty, FloatLiteral(1.0), entry)
+            let zero = f.b.CreateConstant(ty, FloatLiteral(0.0), entry)
+            entry.AppendExpression(one)
+            entry.AppendExpression(zero)
+            let x = one.GetResult().getOrThrow()
+            let sum = f.Binary(entry, ty, ExprKind.ADD, x, x)
+            let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, sum, zero.GetResult().getOrThrow())
+            entry.AppendExpression(f.b.CreateBranch(cond, dead, live, entry))
+            let intTy = f.c.GetInt64Ty()
+            f.Binary(dead, intTy, ExprKind.DIV, f.Lit(dead, intTy, 1), f.Lit(dead, intTy, 0), line: 6)
+            f.Exit(dead)
+            f.Exit(live)
+        }
+        let pkg = f.Import()
+        for (id in 0..pkg.typeArena.FunctionCount()) {
+            let body = pkg.GetBody(id).getOrThrow()
+            let flow = ArenaRangeAnalysis(body, refine: false)
+            let branch = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).lastExpr
+            @Expect(!flow.IsReachable(body.ReadValue(body.Operand(branch, 1)).meta))
+            @Expect(flow.IsReachable(body.ReadValue(body.Operand(branch, 2)).meta))
+        }
+        for (report in f.Arena(2)) { @Expect(report.rKind != DiagKindRefactor.chir_divisor_is_zero) }
+    }
+
+    @TestCase func signedAndUnsignedWrappingStayInType(): Unit {
+        let f = Phase5Fixture()
+        let (_, _, block) = f.Func("wrap")
+        for ((ty, limit) in [(f.c.GetUInt8Ty(), 255u64), (f.c.GetInt8Ty(), 127u64),
+            (f.c.GetUInt64Ty(), UInt64.Max), (f.c.GetInt64Ty(), UInt64(Int64.Max))]) {
+            f.Binary(block, ty, ExprKind.ADD, f.Lit(block, ty, limit), f.Lit(block, ty, 1),
+                strategy: OverflowStrategy.WRAPPING)
+        }
+        f.Exit(block)
+        Parity(f, 0)
+        let body = f.Import().GetBody(0).getOrThrow()
+        let flow = ArenaRangeAnalysis(body)
+        let visited = CoreBox<Int64>(0)
+        flow.Visit({ e =>
+            if (ArenaKind(body, e) == ExprKind.ADD) {
+                let v = body.ReadExpr(e).result
+                let r = flow.Range(v)
+                @Expect(r.Single())
+                // Zero is the lowest unsigned rank. Signed minima also have rank zero.
+                @Expect(r.lo, 0u64)
+                visited.value++
+            }
+        })
+        @Expect(visited.value, 4)
+        body.Freeze(verify: true)
+    }
+
+    private func AddBranch(f: Phase5Fixture, skip: Bool): Unit {
+        let (fn, group, entry) = f.Func("branch")
+        if (skip) { fn.SetSkipCheck(SkipKind.SKIP_DCE_WARNING) }
+        let yes = f.b.CreateBlock(group)
+        let no = f.b.CreateBlock(group)
+        let cond = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(false), entry)
+        entry.AppendExpression(cond)
+        let br = f.b.CreateBranch(cond.GetResult().getOrThrow(), yes, no, entry)
+        br.SetSourceExpr(SourceExpr.IF_EXPR)
+        yes.SetDebugLocation(f.Location(3))
+        no.SetDebugLocation(f.Location(4))
+        entry.AppendExpression(br)
+        f.Exit(yes)
+        f.Exit(no)
+    }
+
+    @TestCase func unreachableBranchLocationMatchesLegacy(): Unit {
+        let f = Phase5Fixture()
+        AddBranch(f, false)
+        Parity(f, 1)
+    }
+
+    @TestCase func functionSkipSuppressesBranchWarning(): Unit {
+        let f = Phase5Fixture()
+        AddBranch(f, true)
+        Parity(f, 0)
+    }
+
+    @TestCase func disconnectedCodeUsesTerminalHint(): Unit {
+        let f = Phase5Fixture()
+        let (_, group, entry) = f.Func("disconnected")
+        let orphan = f.b.CreateBlock(group)
+        orphan.SetDebugLocation(f.Location(2))
+        let expr = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(9), orphan)
+        expr.SetDebugLocation(f.Location(5))
+        orphan.AppendExpression(expr)
+        f.Exit(orphan)
+        f.Exit(entry)
+        Parity(f, 1)
+        let report = f.Arena(2)[0]
+        @Assert(report.otherHints.size, 1)
+        @Expect(report.otherHints[0].range == ToRange(f.Location(2)))
+    }
+
+    @TestCase func knownComparisonAndBranchFoldTogether(): Unit {
+        let f = Phase5Fixture()
+        let (_, group, entry) = f.Func("fold")
+        let ty = f.c.GetInt64Ty()
+        let cond = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, f.Lit(entry, ty, 2), f.Lit(entry, ty, 7))
+        let left = f.b.CreateBlock(group)
+        let right = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateBranch(cond, left, right, entry))
+        f.Exit(left)
+        f.Exit(right)
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let comparison = body.ReadBlock(0).lastExpr - 1
+        let value = body.ReadExpr(comparison).result
+        let target = body.Operand(body.ReadBlock(0).lastExpr, 1)
+        let legacy = AnalysisWrapper<RangeAnalysis, RangeDomain>(f.b)
+        let diag = f.Diag()
+        legacy.RunOnPackage(f.pkg, false, 1, { fn, b, _ => RangeAnalysis(fn, b, diag) })
+        RangePropagation(f.b, legacy, diag, false).RunOnPackage(f.pkg, false)
+        @Assert(entry.GetTerminator().getOrThrow().GetExprKind() == ExprKind.GOTO)
+        @Expect(refEq((entry.GetTerminator().getOrThrow() as GoTo).getOrThrow().GetDestination(), left))
+        @Expect(entry.GetExpressionByIdx(2).GetExprKind() == ExprKind.CONSTANT)
+        ArenaRangePropagation.RunOnPackage(pkg, 2)
+        let verified = body.Freeze(verify: true)
+        let term = verified.ReadBlock(0).lastExpr
+        @Assert(ArenaKind(body, term) == ExprKind.GOTO)
+        @Expect(verified.Operand(term, 0), target)
+        let folded = verified.ReadValue(value).defExpr
+        @Assert(ArenaKind(body, folded) == ExprKind.CONSTANT)
+        @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
+    }
+
+    @TestCase func branchFactsDoNotLeakThroughJoin(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetUInt64Ty()
+        let (fn, group, entry) = f.Func("refine", args: [ty])
+        let x = fn.GetParam(0)
+        let c = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, x, f.Lit(entry, ty, 8))
+        let left = f.b.CreateBlock(group)
+        let right = f.b.CreateBlock(group)
+        let join = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateBranch(c, left, right, entry))
+        left.AppendExpression(f.b.CreateGoTo(join, left))
+        right.AppendExpression(f.b.CreateGoTo(join, right))
+        f.Exit(join)
+        let body = f.Import().GetBody(0).getOrThrow()
+        let flow = ArenaRangeAnalysis(body)
+        let arg = body.Operand(body.ReadBlock(0).lastExpr - 1, 0)
+        let checked = CoreBox<Int64>(0)
+        flow.Visit({ e =>
+            let block = body.ReadLink(e).parent
+            if (block > 0) {
+                let range = flow.Range(arg)
+                @Expect(range.lo, if (block == 2) { 8u64 } else { 0u64 })
+                @Expect(range.hi, if (block == 1) { 7u64 } else { UInt64.Max })
+                checked.value++
+            }
+        })
+        @Expect(checked.value, 3)
+        body.Freeze(verify: true)
+    }
+
+    private func ArrayFixture(f: Phase5Fixture, index: Int64): ChirArenaPackage {
+        let ty = f.c.GetInt64Ty()
+        let array = f.c.GetVArrayTy(ty, 4)
+        let (fn, _, entry) = f.Func("varray", args: [array])
+        let arg = f.Lit(entry, ty, BCHIRUInt64FromCell(index))
+        let get = f.b.CreateIntrinsic(ty, IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET,
+            args: ArrayList<Value>([fn.GetParam(0), arg])), entry)
+        get.SetDebugLocation(f.Location(1))
+        entry.AppendExpression(get)
+        f.Exit(entry)
+        return f.Import()
+    }
+
+    @TestCase func boundsProofRetainsOtherAnnotations(): Unit {
+        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let body = pkg.GetBody(0).getOrThrow()
+        body.SetExprAnnotations(1, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, 1)])
+        @Expect(ArenaRangePropagation.RunOnPackage(pkg, 2), 1)
+        let rows = body.ExprAnnotations(1)
+        @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1), 0u64)
+        @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_SKIP_CHECK, 0), 1u64)
+        @Expect(ArenaRangePropagation.RunOnPackage(pkg, 2), 0)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase func outOfBoundsKeepsCheckAndMatchesDiagnostic(): Unit {
+        for (index in [-1, 4]) {
+            let f = Phase5Fixture()
+            let pkg = ArrayFixture(f, index)
+            let body = pkg.GetBody(0).getOrThrow()
+            Parity(f, 1)
+            ArenaRangePropagation.RunOnPackage(pkg, 2)
+            @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(1), CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1), 1u64)
+            body.Freeze(verify: true)
+        }
+    }
+
+    @TestCase func nonSingletonOutOfBoundsIntervalEmitsIndexDiagnostic(): Unit {
+        for ((lo, hi) in [(3, 4), (-3, -1), (1, 3), (-1, 1)]) {
+            let f = Phase5Fixture()
+            let ty = f.c.GetInt64Ty()
+            let array = f.c.GetVArrayTy(ty, 2)
+            let (fn, group, entry) = f.Func("index", args: [array, f.c.GetBoolTy()])
+            let left = f.b.CreateBlock(group)
+            let right = f.b.CreateBlock(group)
+            let join = f.b.CreateBlock(group)
+            let alloc = f.b.CreateAllocate(f.c.GetRefTy(ty), ty, entry)
+            entry.AppendExpression(alloc)
+            let cell = alloc.GetResult().getOrThrow()
+            entry.AppendExpression(f.b.CreateBranch(fn.GetParam(1), left, right, entry))
+            for ((b, n) in [(left, lo), (right, hi)]) {
+                b.AppendExpression(f.b.CreateStore(f.Lit(b, ty, BCHIRUInt64FromCell(n)), cell, b))
+                b.AppendExpression(f.b.CreateGoTo(join, b))
+            }
+            let load = f.b.CreateLoad(ty, cell, join)
+            join.AppendExpression(load)
+            let args = ArrayList<Value>([fn.GetParam(0), load.GetResult().getOrThrow()])
+            let get = f.b.CreateIntrinsic(ty, IntrisicCallContext(kind: IntrinsicKind.VARRAY_GET, args: args), join)
+            get.SetDebugLocation(f.Location(7))
+            join.AppendExpression(get)
+            f.Exit(join)
+            let reports = f.Arena(2)
+            if (hi < 0 || lo >= 2) {
+                @Assert(reports.size, 1)
+                @Expect(reports[0].rKind == DiagKindRefactor.chir_idx_out_of_bounds)
+                @Expect(reports[0].mainHint.range == ToRange(f.Location(7)))
+                @Expect(reports[0].mainHint.str.contains("[${lo}, ${hi}]"))
+            } else { @Expect(reports.size, 0) }
+        }
+    }
+
+    @TestCase func arrayMethodIndexUsesInitializedLength(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let def = f.b.CreateStructDef("std.core", "Array")
+        def.SetSrcCodeIdentifier("Array")
+        f.pkg.AddStruct(def)
+        let array = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(array)
+        for (name in ["data", "start", "length"]) { def.AddInstanceVar(MemberVarInfo(name, ty)) }
+        let addr = f.c.GetRefTy(array)
+        let unit = f.c.GetUnitTy()
+        let ctor = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([addr]), unit),
+            "arrayInit", srcCodeIdentifier: "init", packageName: "std.core")
+        let get = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([addr, ty]), ty),
+            "arrayGet", srcCodeIdentifier: "get", packageName: "std.core")
+        ctor.SetOuterDeclaredOrExtendedDef(def)
+        get.SetOuterDeclaredOrExtendedDef(def)
+        let (_, _, block) = f.Func("emptyArray")
+        let alloc = f.b.CreateAllocate(addr, array, block)
+        block.AppendExpression(alloc)
+        let cell = alloc.GetResult().getOrThrow()
+        block.AppendExpression(f.b.CreateApply(unit, ctor, FuncCallContext(args: ArrayList<Value>([cell])), block))
+        let access = f.b.CreateApply(ty, get, FuncCallContext(args: ArrayList<Value>([cell, f.Lit(block, ty, 0)])), block)
+        access.SetDebugLocation(f.Location(3))
+        block.AppendExpression(access)
+        f.Exit(block)
+        Parity(f, 1)
+    }
+
+    @TestCase func safeIntervalMarksCheckedArithmetic(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetUInt8Ty()
+        let (fn, group, entry) = f.Func("safeAdd", args: [ty])
+        let small = f.b.CreateBlock(group)
+        let wide = f.b.CreateBlock(group)
+        let flag = f.Binary(entry, f.c.GetBoolTy(), ExprKind.LT, fn.GetParam(0), f.Lit(entry, ty, 100))
+        entry.AppendExpression(f.b.CreateBranch(flag, small, wide, entry))
+        for (block in [small, wide]) {
+            f.Binary(block, ty, ExprKind.ADD, fn.GetParam(0), f.Lit(block, ty, 2), strategy: OverflowStrategy.THROWING)
+            f.Exit(block)
+        }
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        ArenaRangePropagation.RunOnPackage(pkg, 2)
+        for (block in 1u32..3u32) {
+            let e = body.ReadLink(body.ReadBlock(block).lastExpr).prev
+            @Expect(ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0),
+                if (block == 1) { 1u64 } else { 0u64 })
+        }
+        body.Freeze(verify: true)
+    }
+
+    @TestCase func readOnlyAssignmentMatchesVariableInitialization(): Unit {
+        let f = Phase5Fixture()
+        let (_, _, entry) = f.Func("assign")
+        DuplicateAssignment(f, entry)
+        Parity(f, 1)
+    }
+
+    private func DuplicateAssignment(f: Phase5Fixture, entry: Block, firstLine!: UInt32 = 1): Unit {
+        let ty = f.c.GetInt64Ty()
+        let alloc = f.b.CreateAllocate(f.c.GetRefTy(ty), ty, entry)
+        entry.AppendExpression(alloc)
+        let value = alloc.GetResult().getOrThrow()
+        value.EnableAttr(Attribute.READONLY)
+        let debug = f.b.CreateDebug(f.c.GetUnitTy(), value, "x", entry)
+        entry.AppendExpression(debug)
+        let number = f.Lit(entry, ty, 1)
+        for (i in 0u32..2u32) {
+            let store = f.b.CreateStore(number, value, entry)
+            store.SetDebugLocation(f.Location(firstLine + i))
+            entry.AppendExpression(store)
+        }
+        f.Exit(entry)
+    }
+
+    @TestCase func nothingParamFunctionSkipsDuplicateLetAssignmentDiagnostic(): Unit {
+        let f = Phase5Fixture()
+        let (_, _, entry) = f.Func("never", args: [f.c.GetNothingType()])
+        DuplicateAssignment(f, entry)
+        let (skipped, _, other) = f.Func("skipVic")
+        skipped.SetSkipCheck(SkipKind.SKIP_VIC)
+        DuplicateAssignment(f, other)
+        @Expect(f.Arena(2).size, 0)
+    }
+
+    @TestCase func lambdaInsideConstantFalseBranchStillReportsDuplicateLetAssignment(): Unit {
+        let f = Phase5Fixture()
+        let (fn, group, entry) = f.Func("host")
+        let dead = f.b.CreateBlock(group)
+        let live = f.b.CreateBlock(group)
+        let cond = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(false), entry)
+        entry.AppendExpression(cond)
+        entry.AppendExpression(f.b.CreateBranch(cond.GetResult().getOrThrow(), dead, live, entry))
+        for (never in [false, true]) {
+            let args = ArrayList<Type>()
+            if (never) { args.add(f.c.GetNothingType()) }
+            let sig = f.c.GetFuncTy(args, f.c.GetUnitTy())
+            let lambda = f.b.CreateLambda(sig, sig, dead, identifier: "inner${never}")
+            dead.AppendExpression(lambda)
+            if (never) { f.b.CreateParameter(f.c.GetNothingType(), INVALID_LOCATION, lambda) }
+            let nested = f.b.CreateBlockGroup(fn)
+            lambda.InitBody(nested)
+            let block = f.b.CreateBlock(nested)
+            nested.SetEntryBlock(block)
+            DuplicateAssignment(f, block, firstLine: if (never) { 5u32 } else { 1u32 })
+        }
+        f.Exit(dead)
+        f.Exit(live)
+        let reports = f.Arena(2)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].rKind == DiagKindRefactor.chir_cannot_assign_initialized_let_variable)
+        @Expect(reports[0].mainHint.range.begin == ToPosition(f.Location(2)))
+    }
+
+    @TestCase func lambdaAfterNothingReturningCallSkipsDuplicateLetAssignment(): Unit {
+        let f = Phase5Fixture()
+        let (fn, _, entry) = f.Func("host")
+        let nothing = f.c.GetNothingType()
+        let callee = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), nothing), "never", packageName: "phase5")
+        entry.AppendExpression(f.b.CreateApply(nothing, callee, FuncCallContext(), entry))
+        let sig = f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy())
+        let lambda = f.b.CreateLambda(sig, sig, entry, identifier: "inner")
+        entry.AppendExpression(lambda)
+        let nested = f.b.CreateBlockGroup(fn)
+        lambda.InitBody(nested)
+        let block = f.b.CreateBlock(nested)
+        nested.SetEntryBlock(block)
+        DuplicateAssignment(f, block)
+        f.Exit(entry)
+
+        let diag = f.Diag()
+        let ok = ArenaRulesChecking(diag).RunOnPackage(f.Import(), 2, reportUnused: false)
+        for (report in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
+            @Expect(report.rKind != DiagKindRefactor.chir_cannot_assign_initialized_let_variable)
+        }
+        @Expect(ok)
+    }
+
+    @TestCase func nothingParameterSuppressesBodyAnalysis(): Unit {
+        let f = Phase5Fixture()
+        let (fn, _, entry) = f.Func("never", args: [f.c.GetNothingType()])
+        let debug = f.b.CreateDebug(f.c.GetUnitTy(), fn.GetParam(0), "impossible", entry)
+        debug.SetDebugLocation(f.Location(3))
+        entry.AppendExpression(debug)
+        let ty = f.c.GetInt8Ty()
+        f.Binary(entry, ty, ExprKind.ADD, f.Lit(entry, ty, 127), f.Lit(entry, ty, 1),
+            strategy: OverflowStrategy.THROWING)
+        f.Exit(entry)
+        let reports = f.Arena(2, unused: true)
+        let diag = f.Diag()
+        let legacy = DeadCodeElimination(f.b, diag, f.pkg)
+        legacy.NothingTypeExprElimination(f.pkg)
+        legacy.ReportUnusedCode(f.pkg, GlobalOptions())
+        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].rKind == DiagKindRefactor.chir_dce_unreachable_function)
+        @Expect(reports[0].mainHint.range == ToRange(f.Location(3)))
+        var matched = false
+        for (report in expected) {
+            if (report.rKind == reports[0].rKind && report.mainHint.range == reports[0].mainHint.range) { matched = true }
+        }
+        @Expect(matched)
+    }
+
+    @TestCase func nothingParamConstructorSkipsReadOnlyFieldAndUninitializedDiagnostics(): Unit {
+        let f = Phase5Fixture()
+        let def = f.b.CreateStructDef("phase5", "Record")
+        f.pkg.AddStruct(def)
+        let ty = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let intTy = f.c.GetInt64Ty()
+        for (name in ["writtenTwice", "neverWritten"]) {
+            let member = MemberVarInfo(name, intTy, isReadOnly: true)
+            member.loc = f.Location(2)
+            def.AddInstanceVar(member)
+        }
+        let (fn, _, entry) = f.Func("init", args: [f.c.GetRefTy(ty), f.c.GetNothingType()])
+        fn.SetOuterDeclaredOrExtendedDef(def)
+        fn.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
+        fn.SetDebugLocation(f.Location(3))
+        let value = f.Lit(entry, intTy, 7)
+        for (line in [4u32, 5u32]) {
+            let store = f.b.CreateStoreElementRef(value, fn.GetParam(0), ArrayList<UInt64>([0]), entry)
+            store.SetDebugLocation(f.Location(line))
+            entry.AppendExpression(store)
+        }
+        f.Exit(entry)
+        @Expect(f.Arena(2).size, 0)
+    }
+
+    @TestCase func constructorFieldJoinReportsDeclarationAndAssignmentLines(): Unit {
+        let f = Phase5Fixture()
+        let def = f.b.CreateStructDef("phase5", "Record")
+        f.pkg.AddStruct(def)
+        let ty = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let member = MemberVarInfo("field", f.c.GetInt64Ty())
+        member.loc = f.Location(2)
+        def.AddInstanceVar(member)
+        let (fn, group, entry) = f.Func("init", args: [f.c.GetRefTy(ty), f.c.GetBoolTy()])
+        fn.SetOuterDeclaredOrExtendedDef(def)
+        fn.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
+        fn.SetDebugLocation(f.Location(3))
+        let assign = f.b.CreateBlock(group)
+        let join = f.b.CreateBlock(group)
+        entry.AppendExpression(f.b.CreateBranch(fn.GetParam(1), assign, join, entry))
+        let store = f.b.CreateStoreElementRef(f.Lit(assign, f.c.GetInt64Ty(), 7), fn.GetParam(0),
+            ArrayList<UInt64>([0]), assign)
+        store.SetDebugLocation(f.Location(4))
+        assign.AppendExpression(store)
+        assign.AppendExpression(f.b.CreateGoTo(join, assign))
+        f.Exit(join)
+        Parity(f, 1)
+        let report = f.Arena(3)[0]
+        let reference = f.Legacy()[0]
+        @Expect(report.rKind == DiagKindRefactor.chir_class_uninitialized_field)
+        @Assert(report.subDiags.size, reference.subDiags.size)
+        for (i in 0..reference.subDiags.size) { @Expect(report.subDiags[i].subDiagMessage, reference.subDiags[i].subDiagMessage) }
+    }
+
+    @TestCase func unusedWarningUsesExpressionAnnotationAndSuppression(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, _, entry) = f.Func("unused", args: [ty])
+        f.Binary(entry, ty, ExprKind.SUB, fn.GetParam(0), f.Lit(entry, ty, 1), line: 3)
+        let ignored = f.Binary(entry, ty, ExprKind.ADD, fn.GetParam(0), f.Lit(entry, ty, 1), line: 4)
+        ignored.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
+        f.Exit(entry)
+        let diag = f.Diag()
+        DeadCodeElimination(f.b, diag, f.pkg).ReportUnusedCode(f.pkg, GlobalOptions())
+        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+        let reports = f.Arena(2, unused: true)
+        @Assert(reports.size, 1)
+        @Assert(expected.size, 1)
+        @Expect(reports[0].rKind == expected[0].rKind)
+        @Expect(reports[0].mainHint.range == expected[0].mainHint.range)
+        @Expect(reports[0].errorMessage, expected[0].errorMessage)
+    }
+
+    @TestCase func unusedShiftConsultsStableConstantFacts(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, _, block) = f.Func("safeShift", args: [ty])
+        let x = f.Lit(block, ty, 7)
+        let one = f.Lit(block, ty, 1)
+        f.Binary(block, ty, ExprKind.LSHIFT, x, one, line: 4)
+        f.Binary(block, ty, ExprKind.LSHIFT, x, fn.GetParam(0), line: 5)
+        f.Exit(block)
+        let reports = f.Arena(3, unused: true)
+        let diag = f.Diag()
+        let wrapper = ConstAnalysisWrapper(f.b)
+        wrapper.RunOnPackage(f.pkg, diag, 1)
+        UnreachableBranchCheck(wrapper, diag, f.pkg.GetName()).RunOnPackage(f.pkg, 1)
+        DeadCodeElimination(f.b, diag, f.pkg).ReportUnusedCode(f.pkg, GlobalOptions())
+        let expected = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+        @Assert(expected.size, 1)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].rKind == expected[0].rKind)
+        @Expect(reports[0].errorMessage, expected[0].errorMessage)
+        @Expect(reports[0].mainHint.range == expected[0].mainHint.range)
+    }
+
+    @TestCase func cr01RoundTripAfterRangeFoldAndRedundantGetOrThrowElimination(): Unit {
+        for (fold in [true, false]) {
+            let f = Phase5Fixture()
+            let ty = f.c.GetInt64Ty()
+            let (fn, group, entry) = f.Func("edit", args: [ty, f.c.GetBoolTy()])
+            let a = f.b.CreateBlock(group)
+            let b = f.b.CreateBlock(group)
+            let join = f.b.CreateBlock(group)
+            let ok = f.b.CreateBlock(group)
+            entry.AppendExpression(f.b.CreateBranch(fn.GetParam(1), a, b, entry))
+            if (fold) {
+                let yes = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(true), b)
+                b.AppendExpression(yes)
+                b.AppendExpression(f.b.CreateBranch(yes.GetResult().getOrThrow(), ok, join, b))
+            } else {
+                let helper = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([ty]), ty), "getOrThrow",
+                    srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+                let args = FuncCallContext(args: ArrayList<Value>([fn.GetParam(0)]))
+                b.AppendExpression(f.b.CreateApply(ty, helper, args, b))
+                b.AppendExpression(f.b.CreateTryApply(ty, helper, args, ok, join, b))
+            }
+            a.AppendExpression(f.b.CreateGoTo(join, a))
+            f.Exit(join)
+            f.Exit(ok)
+            // The producer connected B before A. Decoding visits the blocks in
+            // A,B order and retains B,A in its separate CR01 metadata.
+            let pkg = f.Decode(CHIRSerializer.Serialize(f.pkg))
+            @Assert(pkg.wireMetadata.predecessorOrder.size, 1)
+            let body = pkg.GetBody(0).getOrThrow()
+            body.Unfreeze()
+            let changes = if (fold) { ArenaRangePropagation.RunOnPackage(pkg, 2) }
+                else { ArenaLocalOptRunner.RunOnPackage(pkg, 2) }
+            @Expect(changes, 1)
+            @Expect(pkg.wireMetadata.predecessorOrder.size, 0)
+            let copy = f.Decode(CHIRSerializer.Serialize(pkg.ToWirePackage())).GetBody(0).getOrThrow()
+            @Assert(copy.ReadBlock(3).predLen, 1u32)
+            @Expect(copy.Predecessor(3, 0), 1u32)
+        }
+    }
+
+    @TestCase func cr01DefaultRunRespectsSkipDceWarningAndConstructorDebugLocation(): Unit {
+        for (skip in [true, false]) {
+            let f = Phase5Fixture()
+            AddBranch(f, skip)
+            let pkg = f.Decode(CHIRSerializer.Serialize(f.pkg))
+            let diag = f.Diag()
+            ArenaRulesChecking(diag).RunOnPackage(pkg, 2)
+            let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+            @Expect(reports.size, if (skip) { 0 } else { 1 })
+        }
+        let f = Phase5Fixture()
+        let def = f.b.CreateStructDef("phase5", "Record")
+        f.pkg.AddStruct(def)
+        let ty = f.c.GetStructTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let member = MemberVarInfo("field", f.c.GetInt64Ty())
+        member.loc = f.Location(2)
+        def.AddInstanceVar(member)
+        let (ctor, _, entry) = f.Func("init", args: [f.c.GetRefTy(ty)])
+        ctor.SetOuterDeclaredOrExtendedDef(def)
+        ctor.SetFuncKind(FuncKind.STRUCT_CONSTRUCTOR)
+        ctor.SetDebugLocation(f.Location(4))
+        ctor.SetDebugLocationInfoForWarning(f.Location(8))
+        f.Exit(entry)
+        let native = f.Decode(CHIRSerializer.Serialize(f.pkg))
+        let diag = f.Diag()
+        ArenaRulesChecking(diag).RunOnPackage(native, 2)
+        let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
+        let legacy = f.Legacy()
+        @Assert(legacy.size, 1)
+        for (rs in [reports, f.Arena(2)]) {
+            @Assert(rs.size, 1)
+            @Expect(rs[0].rKind == DiagKindRefactor.chir_class_uninitialized_field)
+            @Expect(rs[0].mainHint.range == legacy[0].mainHint.range)
+            @Expect(rs[0].mainHint.range.begin.line, 4)
+            @Assert(rs[0].subDiags.size, legacy[0].subDiags.size)
+            @Expect(rs[0].subDiags[0].subDiagMessage, legacy[0].subDiags[0].subDiagMessage)
+        }
+        // Unprepared declarations are lookup misses even when they own methods.
+        let empty = ChirArenaPackage(ChirTypeArena())
+        def.AddMethod(ctor)
+        ArenaRuleHeaders.FromDeclarations(empty, f.pkg)
+        @Expect(empty.typeArena.DefinitionCount(), 0u32)
+        @Expect(empty.typeArena.FunctionCount(), 0u32)
+    }
+
+    @TestCase func localRunnerUsesPublishedBodiesAndAllThreePasses(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let helper = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>([ty]), ty), "getOrThrow",
+            srcCodeIdentifier: "getOrThrow", packageName: "std.core")
+        let owners = ArrayList<Function>()
+        for (i in 0..3) {
+            let (fn, _, block) = f.Func("local${i}")
+            owners.add(fn)
+            let alloc = f.b.CreateAllocate(f.c.GetRefTy(ty), ty, block)
+            block.AppendExpression(alloc)
+            let addr = alloc.GetResult().getOrThrow()
+            block.AppendExpression(f.b.CreateStore(f.Lit(block, ty, 7), addr, block))
+            let load = f.b.CreateLoad(ty, addr, block)
+            block.AppendExpression(load)
+            for (_ in 0..2) {
+                let apply = f.b.CreateApply(ty, helper,
+                    FuncCallContext(args: ArrayList<Value>([load.GetResult().getOrThrow()])), block)
+                block.AppendExpression(apply)
+            }
+            f.Exit(block)
+        }
+        let pkg = f.Import()
+        let bodies = Array<ChirFuncArena>(owners.size, { i => pkg.GetBody(pkg.FindFunctionId(owners[i]).getOrThrow()).getOrThrow() })
+        for (fn in owners) {
+            @Expect(RedundantLoadElimination().RunOnFunction(fn), 1)
+            @Expect(RedundantGetOrThrowElimination(f.b).RunOnFunc(fn), 1)
+        }
+        UselessAllocateElimination.RunOnPackage(f.pkg, builder: Some(f.b))
+        @Expect(ArenaLocalOptRunner.RunOnPackage(pkg, 4), 9)
+        for (i in 0..owners.size) {
+            let body = bodies[i]
+            @Expect(refEq(body, pkg.GetBody(body.FunctionId()).getOrThrow()))
+            let legacy = owners[i].GetBody().getOrThrow().GetEntryBlock().getOrThrow().GetExpressions()
+            let verified = body.Freeze(verify: true)
+            @Expect(Int64(verified.ReadBlock(0).exprCount), legacy.size)
+            var e = verified.ReadBlock(0).firstExpr
+            for (expr in legacy) {
+                @Expect(ArenaKind(body, e) == expr.GetExprKind())
+                e = verified.ReadLink(e).next
+            }
+        }
+    }
+}

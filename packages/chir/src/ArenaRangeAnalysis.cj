@@ -1,0 +1,652 @@
+package cjcj::chir
+
+import cjcj::utils.OverflowStrategy
+import std.collection.ArrayList
+
+// Bounds are inclusive ranks. Flipping the sign bit maps signed machine
+// integers into unsigned order, including Int64.Min and UInt64.Max.
+public struct ArenaInterval {
+    public let lo: UInt64
+    public let hi: UInt64
+
+    public init(lo: UInt64, hi: UInt64) { this.lo = lo; this.hi = hi }
+    public func Single(): Bool { lo == hi }
+}
+
+struct ArenaNumber {
+    let kind: UInt8
+    let width: UInt64
+    let mask: UInt64
+    let sign: UInt64
+
+    init(kind: UInt8) {
+        this.kind = kind
+        width = match (kind) {
+            case 1 | 6 => 8u64
+            case 2 | 7 => 16u64
+            case 3 | 8 => 32u64
+            case 4 | 9 => 64u64
+            case 5 | 10 => UInt64(sizeOf<IntNative>() * 8)
+            case 15 => 1u64
+            case _ => 0u64
+        }
+        mask = if (width == 64 || (kind >= 11 && kind <= 13)) { UInt64.Max } else { (1u64 << width) - 1 }
+        sign = if (kind >= 1 && kind <= 5) { 1u64 << (width - 1) } else { 0u64 }
+    }
+
+    func IsFloat(): Bool { kind >= 11 && kind <= 13 }
+    func IndexTarget(r: ArenaInterval, length: UInt64): UInt32 {
+        if (width <= 1) { return ARENA_INVALID_ID }
+        if (r.hi < sign || (r.lo >= sign && Bits(r.lo) >= length)) { return 1 }
+        if (r.lo >= sign && Bits(r.hi) < length) { return 0 }
+        return ARENA_INVALID_ID
+    }
+    func Cast(rank: UInt64, target: ArenaNumber, strategy: OverflowStrategy): IntOverflowResult {
+        let ty = ArenaWireTypeKind(target.kind)
+        return if (sign != 0) { OverflowChecker.IsTypecastOverflowForInt(BCHIRCellFromUInt64(Bits(rank)), ty, strategy) }
+            else { OverflowChecker.IsTypecastOverflowForInt(Bits(rank), ty, strategy) }
+    }
+    func Top(): ArenaInterval { ArenaInterval(0, mask) }
+    func Rank(bits: UInt64): UInt64 { (bits & mask) ^ sign }
+    func Bits(rank: UInt64): UInt64 {
+        let raw = rank ^ sign
+        return if ((raw & sign) != 0) { raw | (UInt64.Max ^ mask) } else { raw }
+    }
+    func Text(rank: UInt64): String {
+        return if (sign != 0) { BCHIRCellFromUInt64(Bits(rank)).toString() } else { Bits(rank).toString() }
+    }
+}
+
+func ArenaNumberFor(body: ChirFuncArena, value: ValId): ArenaNumber {
+    if (value == ARENA_INVALID_ID) { return ArenaNumber(0) }
+    let ty = body.ReadValue(value).typeId
+    return ArenaNumber(if (ty == ARENA_INVALID_ID) { 0u8 } else { body.Types().ReadType(ty).kind })
+}
+
+func ArenaCallableEntry(body: ChirFuncArena, group: GroupId): BlockId {
+    let row = body.ReadGroup(group)
+    for (i in 0..row.paramLen) {
+        let param = body.IdAt(ArenaSpan(start: row.paramStart, len: row.paramLen), i)
+        if (ArenaNumberFor(body, param).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) { return ARENA_INVALID_ID }
+    }
+    return row.entry
+}
+
+func ArenaCompare(kind: ExprKind): Bool {
+    match (kind) {
+        case ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.GT | ExprKind.GE | ExprKind.LT | ExprKind.LE => true
+        case _ => false
+    }
+}
+
+func ArenaArith(kind: ExprKind): Bool {
+    match (kind) {
+        case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD => true
+        case _ => false
+    }
+}
+
+func ArenaOverflow(body: ChirFuncArena, expr: ExprId): OverflowStrategy {
+    let span = body.Payload(expr)
+    return match (if (span.len == 0) { 0u64 } else { body.WordAt(span, 0) }) {
+        case 1 => OverflowStrategy.CHECKED
+        case 2 => OverflowStrategy.WRAPPING
+        case 3 => OverflowStrategy.THROWING
+        case 4 => OverflowStrategy.SATURATING
+        case _ => OverflowStrategy.NA
+    }
+}
+
+func ArenaArithmeticPoint(num: ArenaNumber, kind: ExprKind, x: UInt64, y: UInt64,
+    strategy: OverflowStrategy): UIntOverflowResult {
+    let ty = ArenaWireTypeKind(num.kind)
+    if (num.sign == 0) {
+        return OverflowChecker.IsUIntOverflow(ty, kind, num.Bits(x), num.Bits(y), strategy)
+    }
+    let r = OverflowChecker.IsIntOverflow(ty, kind, BCHIRCellFromUInt64(num.Bits(x)),
+        BCHIRCellFromUInt64(num.Bits(y)), strategy)
+    return UIntOverflowResult(r.isOverflow, BCHIRUInt64FromCell(r.value))
+}
+
+private func IsArenaArray(body: ChirFuncArena, ty: ChirTypeId): Bool {
+    if (ty == ARENA_INVALID_ID) { return false }
+    let row = body.Types().ReadType(ty)
+    if (row.defId == ARENA_INVALID_ID || row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) { return false }
+    let decl = body.Types().ReadDefinition(row.defId)
+    return decl.packageName != ARENA_INVALID_ID && decl.sourceName != ARENA_INVALID_ID &&
+        body.Types().ReadString(decl.packageName) == "std.core" && body.Types().ReadString(decl.sourceName) == "Array"
+}
+
+private enum ArenaArrayMethod { | Other | Init | Slice | Size | Access }
+private func ArrayMethod(body: ChirFuncArena, e: ExprId): ArenaArrayMethod {
+    let kind = ArenaKind(body, e)
+    if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return ArenaArrayMethod.Other }
+    let callee = body.Operand(e, 0)
+    if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ArenaArrayMethod.Other }
+    let types = body.Types()
+    let fn = types.ReadFunction(body.ReadValue(callee).meta)
+    if (fn.owner == ARENA_INVALID_ID || fn.packageName == ARENA_INVALID_ID || fn.sourceName == ARENA_INVALID_ID ||
+        types.ReadString(fn.packageName) != "std.core" || !IsArenaArray(body, types.ReadDefinition(fn.owner).typeId) ||
+        fn.signature == ARENA_INVALID_ID || ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.STATIC)) { return ArenaArrayMethod.Other }
+    let args = types.ReadType(fn.signature).argLen
+    let i64 = { i: UInt32 => types.ReadType(types.TypeArgument(fn.signature, i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) }
+    match (types.ReadString(fn.sourceName)) {
+        case "init" => return ArenaArrayMethod.Init
+        case "slice" => if (args == 4 && i64(1) && i64(2)) { return ArenaArrayMethod.Slice }
+        case "$sizeget" => if (args == 2) { return ArenaArrayMethod.Size }
+        case "get" => if (args == 3 && i64(1)) { return ArenaArrayMethod.Access }
+        case "[]" => if (args >= 3 && i64(1)) { return ArenaArrayMethod.Access }
+        case _ => ()
+    }
+    return ArenaArrayMethod.Other
+}
+
+private func CompareBounds(kind: ExprKind, x: ArenaInterval, y: ArenaInterval, same: Bool): ArenaInterval {
+    let (yes, no) = match (kind) {
+        case ExprKind.LT => (x.hi < y.lo, same || x.lo >= y.hi)
+        case ExprKind.LE => (same || x.hi <= y.lo, x.lo > y.hi)
+        case ExprKind.GT => (x.lo > y.hi, same || x.hi <= y.lo)
+        case ExprKind.GE => (same || x.lo >= y.hi, x.hi < y.lo)
+        case ExprKind.EQUAL => (same || (x.Single() && y.Single() && x.lo == y.lo), x.hi < y.lo || y.hi < x.lo)
+        case _ => (x.hi < y.lo || y.hi < x.lo, same || (x.Single() && y.Single() && x.lo == y.lo))
+    }
+    if (yes) { return ArenaInterval(1, 1) }
+    if (no) { return ArenaInterval(0, 0) }
+    return ArenaInterval(0, 1)
+}
+
+private struct ArenaIncomingRange {
+    let index: Int64
+    var bounds: ArenaInterval
+    let next: UInt32
+    init(index: Int64, bounds: ArenaInterval, next: UInt32) {
+        this.index = index; this.bounds = bounds; this.next = next
+    }
+}
+
+// One dense scratch row per function. First arrival at a block stores only its
+// non-top facts in a primitive pool. Later arrivals can only widen those facts.
+public class ArenaRangeAnalysis {
+    let body: ChirFuncArena
+    private let refine: Bool
+    private let initial: Array<ArenaInterval>
+    private let state: Array<ArenaInterval>
+    private let numbers: Array<ArenaNumber>
+    private let cells: Array<Bool>
+    private let arrayLengths: Array<Bool>
+    private let methods: Array<ArenaArrayMethod>
+    private let touched = ArrayList<Int64>()
+    private let written: Array<Bool>
+    private let heads: Array<UInt32>
+    private let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
+    private let visits: Array<Int64>
+    private let queued: Array<Bool>
+    private let pending = ArrayList<BlockId>()
+
+    public init(body: ChirFuncArena, refine!: Bool = true) {
+        this.body = body
+        this.refine = refine
+        let values = Int64(body.ValueCount())
+        let formats = Array<ArenaNumber>(values, { i => ArenaNumberFor(body, body.ValueIdAt(UInt32(i))) })
+        numbers = formats
+        arrayLengths = Array<Bool>(values, repeat: false)
+        methods = Array<ArenaArrayMethod>(Int64(body.ExprCount()), { i =>
+            if (body.IsDeleted(UInt32(i))) { ArenaArrayMethod.Other } else { ArrayMethod(body, UInt32(i)) }
+        })
+        cells = Array<Bool>(values, repeat: false)
+        written = Array<Bool>(values, repeat: false)
+        initial = Array<ArenaInterval>(values, { i =>
+            let value = body.ValueIdAt(UInt32(i))
+            if (ArenaValueTag(value) == ARENA_LITERAL) {
+                let row = body.Types().ReadConstant(body.ReadValue(value).meta)
+                if (row.kind == 3 && formats[i].IsFloat()) {
+                    let bits = CutOffHighBits(Float64.fromBits(row.bits), ArenaWireTypeKind(formats[i].kind)).toBits()
+                    return ArenaInterval(bits, bits)
+                }
+                if ((row.kind == 1 || row.kind == 2) && formats[i].width != 0) {
+                    let rank = formats[i].Rank(row.bits)
+                    return ArenaInterval(rank, rank)
+                }
+            }
+            formats[i].Top()
+        })
+        state = initial.clone()
+        let blocks = Int64(body.BlockCount())
+        heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
+        visits = Array<Int64>(blocks, repeat: 0)
+        queued = Array<Bool>(blocks, repeat: false)
+        for (i in 0..values) {
+            let value = body.ValueIdAt(UInt32(i))
+            if (IsArenaArray(body, body.ReadValue(value).typeId)) {
+                arrayLengths[i] = true
+                numbers[i] = ArenaNumber(4)
+                initial[i] = numbers[i].Top()
+            }
+            if (PrivateCell(value)) {
+                let ty = UInt32(body.WordAt(body.Payload(body.ReadValue(value).defExpr), 0))
+                numbers[i] = ArenaNumber(body.Types().ReadType(ty).kind)
+                if (IsArenaArray(body, ty)) { numbers[i] = ArenaNumber(4); arrayLengths[i] = true }
+                cells[i] = numbers[i].width != 0 || numbers[i].IsFloat()
+                initial[i] = numbers[i].Top()
+            }
+        }
+        initial.copyTo(state)
+        if (body.RootGroup() != ARENA_INVALID_ID) { Seed(body.RootGroup()) }
+        while (!pending.isEmpty()) {
+            let block = pending[pending.size - 1]
+            pending.remove(at: pending.size - 1)
+            queued[Int64(block)] = false
+            visits[Int64(block)]++
+            Restore(block)
+            Walk(block, None)
+        }
+    }
+
+    private func PrivateCell(value: ValId): Bool {
+        let row = body.ReadValue(value)
+        if (row.defExpr == ARENA_INVALID_ID || ArenaKind(body, row.defExpr) != ExprKind.ALLOCATE) { return false }
+        let group = body.ReadBlock(body.ReadLink(row.defExpr).parent).group
+        for (i in 0..row.userLen) {
+            let e = body.User(value, i)
+            if (body.ReadBlock(body.ReadLink(e).parent).group != group) { return false }
+            match (ArenaKind(body, e)) {
+                case ExprKind.DEBUGEXPR | ExprKind.LOAD => ()
+                case ExprKind.STORE => if (body.Operand(e, 1) != value || body.Operand(e, 0) == value) { return false }
+                case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                    // Only the receiver may name this private array cell.
+                    if (body.FirstSuccessor(e) < 2 || body.Operand(e, 1) != value) { return false }
+                    for (j in 2u32..body.FirstSuccessor(e)) { if (body.Operand(e, j) == value) { return false } }
+                    match (methods[Int64(e)]) {
+                        case ArenaArrayMethod.Other => return false
+                        case _ => ()
+                    }
+                case _ => return false
+            }
+        }
+        return true
+    }
+
+    private func Seed(group: GroupId): Unit {
+        let entry = ArenaCallableEntry(body, group)
+        if (entry != ARENA_INVALID_ID && !IsReachable(entry)) { Queue(entry) }
+    }
+
+    private func Queue(block: BlockId): Unit {
+        if (!queued[Int64(block)]) { pending.add(block); queued[Int64(block)] = true }
+    }
+    public func IsReachable(block: BlockId): Bool { visits[Int64(block)] > 0 || queued[Int64(block)] }
+    public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
+
+    private func Write(i: Int64, bounds: ArenaInterval): Unit {
+        if (!written[i] && (initial[i].lo != bounds.lo || initial[i].hi != bounds.hi)) {
+            written[i] = true
+            touched.add(i)
+        }
+        state[i] = bounds
+    }
+
+    func ArrayAccessLength(e: ExprId): Option<UInt64> {
+        match (methods[Int64(e)]) {
+            case ArenaArrayMethod.Access =>
+                if (body.FirstSuccessor(e) >= 3) {
+                    let cell = body.Operand(e, 1)
+                    let i = ArenaIndexOfValue(cell)
+                    let length = Range(cell)
+                    if (arrayLengths[i] && length.Single() && length.lo >= numbers[i].sign) {
+                        return Some(numbers[i].Bits(length.lo))
+                    }
+                }
+            case _ => ()
+        }
+        return None
+    }
+
+    func VArrayTarget(e: ExprId): UInt32 {
+        ArenaVArrayTarget(body, e, { index, length, _ =>
+            ArenaNumberFor(body, index).IndexTarget(Range(index), length)
+        })
+    }
+
+    private func Restore(block: BlockId): Unit {
+        for (i in touched) { state[i] = initial[i]; written[i] = false }
+        touched.clear()
+        var link = heads[Int64(block)]
+        while (link != ARENA_INVALID_ID) {
+            let fact = facts[link]
+            Write(fact.index, fact.bounds)
+            link = fact.next
+        }
+    }
+
+    private func Merge(block: BlockId): Unit {
+        let b = Int64(block)
+        if (!IsReachable(block)) {
+            for (i in touched) {
+                if (state[i].lo != initial[i].lo || state[i].hi != initial[i].hi) {
+                    heads[b] = facts.Add(ArenaIncomingRange(i, state[i], heads[b]))
+                }
+            }
+            Queue(block)
+            return
+        }
+        var link = heads[b]
+        while (link != ARENA_INVALID_ID) {
+            var fact = facts[link]
+            let rhs = state[fact.index]
+            let old = fact.bounds
+            if (rhs.lo < old.lo || rhs.hi > old.hi) {
+                let widen = visits[b] >= 4
+                let lo = if (widen && rhs.lo < old.lo) { 0u64 } else { min(old.lo, rhs.lo) }
+                let hi = if (widen && rhs.hi > old.hi) { numbers[fact.index].mask } else { max(old.hi, rhs.hi) }
+                fact.bounds = ArenaInterval(lo, hi)
+                facts[link] = fact
+                Queue(block)
+            }
+            link = fact.next
+        }
+    }
+
+    // The visitor sees the stable operand and result intervals. Edits must be
+    // deferred until traversal completes.
+    public func Visit(visit: (ExprId) -> Unit): Unit {
+        for (b in 0..body.BlockCount()) {
+            if (IsReachable(b)) { Restore(b); Walk(b, Some(visit)) }
+        }
+    }
+
+    private func Walk(block: BlockId, visit: Option<(ExprId) -> Unit>): Unit {
+        var e = body.ReadBlock(block).firstExpr
+        while (e != ARENA_INVALID_ID) {
+            let kind = ArenaKind(body, e)
+            let result = body.ReadExpr(e).result
+            match (methods[Int64(e)]) {
+                case ArenaArrayMethod.Init =>
+                    let n = body.FirstSuccessor(e)
+                    if (n >= 2) {
+                        let i = ArenaIndexOfValue(body.Operand(e, 1))
+                        if (cells[i] && arrayLengths[i]) {
+                            let length = if (kind == ExprKind.TRY_APPLY) { numbers[i].Top() }
+                                else if (n == 2) { ArenaInterval(numbers[i].sign, numbers[i].sign) }
+                                else if (n == 4 || n == 5) {
+                                    let arg = body.Operand(e, if (n == 4) { 2u32 } else { 4u32 })
+                                    if (ArenaNumberFor(body, arg).kind == 4) { Range(arg) } else { numbers[i].Top() }
+                                } else { numbers[i].Top() }
+                            Write(i, length)
+                        }
+                    }
+                case _ => ()
+            }
+            if (kind == ExprKind.STORE) {
+                let cell = ArenaIndexOfValue(body.Operand(e, 1))
+                if (cells[cell]) {
+                    let src = body.Operand(e, 0)
+                    Write(cell, if (arrayLengths[cell] && !arrayLengths[ArenaIndexOfValue(src)]) { numbers[cell].Top() } else { Range(src) })
+                }
+            } else if (result != ARENA_INVALID_ID) {
+                let i = ArenaIndexOfValue(result)
+                Write(i, if (cells[i]) { numbers[i].Top() } else { Evaluate(e, kind, numbers[i]) })
+            }
+            if (let Some(action) <- visit) { action(e) }
+            else {
+                let groups = body.OwnedGroups(e)
+                for (j in 0..groups.len) { Seed(body.IdAt(groups, j)) }
+                if (body.IsTerminator(e)) { Edges(e) }
+            }
+            // Nothing-valued non-null instructions cannot complete normally.
+            if (!body.IsTerminator(e) && result != ARENA_INVALID_ID &&
+                numbers[ArenaIndexOfValue(result)].kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
+                kind != ExprKind.CONSTANT) { break }
+            e = body.ReadLink(e).next
+        }
+    }
+
+    private func Evaluate(e: ExprId, kind: ExprKind, num: ArenaNumber): ArenaInterval {
+        let n = body.FirstSuccessor(e)
+        if ((!num.IsFloat() && num.width == 0) || n == 0) { return num.Top() }
+        let left = body.Operand(e, 0)
+        let x = Range(left)
+        match (methods[Int64(e)]) {
+            case ArenaArrayMethod.Size =>
+                if (n == 2 && arrayLengths[ArenaIndexOfValue(body.Operand(e, 1))]) { return Range(body.Operand(e, 1)) }
+            case ArenaArrayMethod.Slice =>
+                if (n == 4 && ArenaNumberFor(body, body.Operand(e, 3)).kind == 4) { return Range(body.Operand(e, 3)) }
+            case _ => ()
+        }
+        if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
+        if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
+        let right = if (n > 1) { body.Operand(e, 1) } else { left }
+        let y = Range(right)
+        let lhsNum = ArenaNumberFor(body, left)
+        if (num.IsFloat()) {
+            if (!x.Single() || !y.Single()) { return num.Top() }
+            let a = Float64.fromBits(x.lo)
+            let b = Float64.fromBits(y.lo)
+            let value = match (kind) {
+                case ExprKind.ADD => a + b
+                case ExprKind.SUB => a - b
+                case ExprKind.MUL => a * b
+                case ExprKind.DIV => a / b
+                case ExprKind.NEG => -a
+                case ExprKind.NUMERIC_CAST =>
+                    if (lhsNum.IsFloat()) { a } else if (lhsNum.width > 1) {
+                        let bits = lhsNum.Bits(x.lo)
+                        let v = if (lhsNum.sign != 0) { Float64(BCHIRCellFromUInt64(bits)) } else { Float64(bits) }
+                        // Narrow only when the intermediate integer conversion is exact.
+                        if (num.kind != 13 && (v >= 9007199254740992.0 || v <= -9007199254740992.0)) { return num.Top() }
+                        v
+                    } else { return num.Top() }
+                case _ => return num.Top()
+            }
+            if (((value.toBits() >> 52) & 0x7ff) == 0x7ff) { return num.Top() }
+            let bits = CutOffHighBits(value, ArenaWireTypeKind(num.kind)).toBits()
+            return ArenaInterval(bits, bits)
+        }
+        // Float facts carry exact IEEE values only. A join with different bits
+        // is unknown, including when both outcomes come from the same operand.
+        if (ArenaCompare(kind) && n == 2 && lhsNum.IsFloat()) {
+            if (!x.Single() || !y.Single()) { return num.Top() }
+            let a = Float64.fromBits(x.lo)
+            let b = Float64.fromBits(y.lo)
+            let truth = match (kind) {
+                case ExprKind.LT => a < b
+                case ExprKind.LE => a <= b
+                case ExprKind.GT => a > b
+                case ExprKind.GE => a >= b
+                case ExprKind.EQUAL => a == b
+                case _ => a != b
+            }
+            let bit = if (truth) { 1u64 } else { 0u64 }
+            return ArenaInterval(bit, bit)
+        }
+        if (ArenaCompare(kind) && n == 2 && (lhsNum.kind == 16 || (left == right &&
+            lhsNum.kind != 0 && (lhsNum.kind < 11 || lhsNum.kind > 13)))) {
+            return CompareBounds(kind, ArenaInterval(0, 0), ArenaInterval(0, 0), true)
+        }
+        if (ArenaCompare(kind) && lhsNum.width != 0 && n == 2) {
+            if (!refine && left != right && (!x.Single() || !y.Single())) { return num.Top() }
+            return CompareBounds(kind, x, y, left == right)
+        }
+        if (kind == ExprKind.NOT && num.kind == 15) { return ArenaInterval(1 - x.hi, 1 - x.lo) }
+        if (num.kind == 15 && kind == ExprKind.AND) { return ArenaInterval(x.lo & y.lo, x.hi & y.hi) }
+        if (num.kind == 15 && kind == ExprKind.OR) { return ArenaInterval(x.lo | y.lo, x.hi | y.hi) }
+        let op = PlainExprKind(kind)
+        if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
+            if (kind == ExprKind.NUMERIC_CAST && x.Single() && lhsNum.IsFloat() && num.width > 1) {
+                let value = Float64.fromBits(x.lo)
+                let half = Float64(1u64 << (num.width - 1))
+                let (lo, end) = if (num.sign != 0) { (-half, half) } else { (0.0, 2.0 * half) }
+                if (value >= lo && value < end) {
+                    let bits = if (num.sign != 0) { BCHIRUInt64FromCell(Int64(value)) } else { UInt64(value) }
+                    let rank = num.Rank(bits)
+                    return ArenaInterval(rank, rank)
+                }
+            }
+            if (x.Single() && lhsNum.width > 1 && num.width > 1) {
+                let strategy = ArenaOverflow(body, e)
+                let cast = lhsNum.Cast(x.lo, num, strategy)
+                if (!cast.isOverflow || strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) {
+                    let rank = num.Rank(BCHIRUInt64FromCell(cast.value))
+                    return ArenaInterval(rank, rank)
+                }
+            }
+            return num.Top()
+        }
+        if (op == ExprKind.BITNOT) {
+            return ArenaInterval(num.mask - x.hi, num.mask - x.lo)
+        }
+        if (op == ExprKind.BITAND || op == ExprKind.BITOR || op == ExprKind.BITXOR ||
+            op == ExprKind.LSHIFT || op == ExprKind.RSHIFT || op == ExprKind.EXP) {
+            if (!x.Single() || !y.Single() || lhsNum.width < 2) { return num.Top() }
+            let rhs = ArenaNumberFor(body, right)
+            let a = lhsNum.Bits(x.lo)
+            let b = rhs.Bits(y.lo)
+            let bits = match (op) {
+                case ExprKind.BITAND => a & b
+                case ExprKind.BITOR => a | b
+                case ExprKind.BITXOR => a ^ b
+                case ExprKind.LSHIFT => if (b < lhsNum.width) { a << b } else { return num.Top() }
+                case ExprKind.RSHIFT =>
+                    if (b >= lhsNum.width) { return num.Top() }
+                    if (lhsNum.sign != 0 && x.lo < lhsNum.sign) {
+                        if (rhs.sign == 0) { return num.Top() }
+                        BCHIRUInt64FromCell(BCHIRCellFromUInt64(a) >> b)
+                    } else { a >> b }
+                case _ =>
+                    if (lhsNum.kind != UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) || rhs.sign != 0) { return num.Top() }
+                    let strategy = ArenaOverflow(body, e)
+                    let exp = OverflowChecker.IsExpOverflow(BCHIRCellFromUInt64(a), b, strategy)
+                    if (exp.isOverflow && strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING) {
+                        return num.Top()
+                    }
+                    BCHIRUInt64FromCell(exp.value)
+            }
+            let rank = num.Rank(bits)
+            return ArenaInterval(rank, rank)
+        }
+        if (!ArenaArith(op) || num.kind == 15) { return num.Top() }
+        let zero = ArenaInterval(num.sign, num.sign)
+        if ((op == ExprKind.MUL && ((x.Single() && x.lo == num.sign) || (y.Single() && y.lo == num.sign))) ||
+            (op == ExprKind.MOD && y.Single() && num.Bits(y.lo) == 1)) { return zero }
+        if ((op == ExprKind.DIV || op == ExprKind.MOD) && y.lo <= num.sign && y.hi >= num.sign) { return num.Top() }
+        let point = x.Single() && y.Single()
+        if (!point && (!refine || (op != ExprKind.ADD && op != ExprKind.SUB))) { return num.Top() }
+        let strategy = ArenaOverflow(body, e)
+        let low = ArenaArithmeticPoint(num, op, x.lo, if (op == ExprKind.SUB) { y.hi } else { y.lo }, strategy)
+        let high = ArenaArithmeticPoint(num, op, x.hi, if (op == ExprKind.SUB) { y.lo } else { y.hi }, strategy)
+        if ((low.isOverflow || high.isOverflow) && (!point || (strategy != OverflowStrategy.WRAPPING &&
+            strategy != OverflowStrategy.SATURATING))) { return num.Top() }
+        return ArenaInterval(num.Rank(low.value), num.Rank(high.value))
+    }
+
+    // Returns the successor ordinal (default is zero for MULTIBRANCH).
+    public func Selected(e: ExprId): UInt32 {
+        let kind = ArenaKind(body, e)
+        if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
+        let cond = body.Operand(e, 0)
+        let number = ArenaNumberFor(body, cond)
+        let r = Range(cond)
+        if (!r.Single() || number.width == 0) { return ARENA_INVALID_ID }
+        if (kind == ExprKind.BRANCH) { return if (r.lo == 0) { 1u32 } else { 0u32 } }
+        let span = body.Payload(e)
+        for (i in 1u32..span.len) {
+            if (number.Rank(body.WordAt(span, i)) == r.lo) { return i }
+        }
+        return 0u32
+    }
+
+    // Exceptional integer operations can choose an edge without replacing the
+    // terminator. The checked operation still defines its result on success.
+    private func ExceptionalTarget(e: ExprId): UInt32 {
+        if (body.OperandCount(e) - body.FirstSuccessor(e) != 2) { return ARENA_INVALID_ID }
+        let kind = ArenaKind(body, e)
+        let num = ArenaNumberFor(body, body.ReadExpr(e).result)
+        if (num.kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
+            (kind == ExprKind.TRY_APPLY || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC)) { return 1 }
+        let op = PlainExprKind(kind)
+        if (kind == ExprKind.TRY_LSHIFT || kind == ExprKind.TRY_RSHIFT) {
+            let amount = body.Operand(e, 1)
+            let rhs = ArenaNumberFor(body, amount)
+            return rhs.IndexTarget(Range(amount), num.width)
+        }
+        if (kind == ExprKind.TRY_NUMERIC_CAST) {
+            let source = body.Operand(e, 0)
+            let from = ArenaNumberFor(body, source)
+            if (from.width <= 1 || num.width <= 1) { return ARENA_INVALID_ID }
+            let r = Range(source)
+            let strategy = ArenaOverflow(body, e)
+            if (strategy != OverflowStrategy.THROWING) { return 0 }
+            let low = from.Cast(r.lo, num, strategy)
+            let high = from.Cast(r.hi, num, strategy)
+            if (!low.isOverflow && !high.isOverflow) { return 0 }
+            if (low.isOverflow && high.isOverflow && (r.hi < from.sign || r.lo >= from.sign)) { return 1 }
+            return ARENA_INVALID_ID
+        }
+        if (kind == ExprKind.TRY_INTRINSIC) {
+            return VArrayTarget(e)
+        }
+        if (!ArenaArith(op) || num.width == 0 || num.kind == 15) { return ARENA_INVALID_ID }
+        let x = Range(body.Operand(e, 0))
+        let y = if (op == ExprKind.NEG) { x } else { Range(body.Operand(e, 1)) }
+        if ((op == ExprKind.DIV || op == ExprKind.MOD) && y.Single() && num.Bits(y.lo) == 0) { return 1 }
+        if (!x.Single() || !y.Single()) { return ARENA_INVALID_ID }
+        let strategy = ArenaOverflow(body, e)
+        let result = ArenaArithmeticPoint(num, op, x.lo, y.lo, strategy)
+        if (result.isOverflow && strategy == OverflowStrategy.CHECKED) { return ARENA_INVALID_ID }
+        return if (result.isOverflow && strategy == OverflowStrategy.THROWING) { 1u32 } else { 0u32 }
+    }
+
+    private func Edges(e: ExprId): Unit {
+        let first = body.FirstSuccessor(e)
+        let branch = Selected(e)
+        let selected = if (branch == ARENA_INVALID_ID) { ExceptionalTarget(e) } else { branch }
+        for (i in first..body.OperandCount(e)) {
+            let ordinal = i - first
+            if (selected != ARENA_INVALID_ID && selected != ordinal) { continue }
+            let dest = body.ReadValue(body.Operand(e, i)).meta
+            if (refine && ArenaKind(body, e) == ExprKind.BRANCH) {
+                RefineEdge(body.Operand(e, 0), ordinal == 0, dest)
+            } else { Merge(dest) }
+        }
+    }
+
+    private func RefineEdge(cond: ValId, truth: Bool, dest: BlockId): Unit {
+        let at = ArenaIndexOfValue(cond)
+        let saved = state[at]
+        let bit = if (truth) { 1u64 } else { 0u64 }
+        Write(at, ArenaInterval(bit, bit))
+        let def = body.ReadValue(cond).defExpr
+        if (def != ARENA_INVALID_ID && ArenaCompare(ArenaKind(body, def))) {
+            let l = body.Operand(def, 0)
+            let r = body.Operand(def, 1)
+            if (l != r && ArenaNumberFor(body, l).width != 0) {
+                let x = Range(l)
+                let y = Range(r)
+                let k = ArenaKind(body, def)
+                if ((k == ExprKind.EQUAL && truth) || (k == ExprKind.NOTEQUAL && !truth)) {
+                    let common = ArenaInterval(max(x.lo, y.lo), min(x.hi, y.hi))
+                    Write(ArenaIndexOfValue(l), common)
+                    Write(ArenaIndexOfValue(r), common)
+                } else if (k != ExprKind.EQUAL && k != ExprKind.NOTEQUAL) {
+                    let less = (k == ExprKind.LT || k == ExprKind.LE) == truth
+                    let strict = (k == ExprKind.LT || k == ExprKind.GT) == truth
+                    let a = ArenaIndexOfValue(if (less) { l } else { r })
+                    let b = ArenaIndexOfValue(if (less) { r } else { l })
+                    let delta = if (strict) { 1u64 } else { 0u64 }
+                    if (state[b].hi >= delta && state[a].lo <= UInt64.Max - delta) {
+                        let floor = state[a].lo + delta
+                        Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta)))
+                        Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi))
+                    }
+                }
+                if (state[ArenaIndexOfValue(l)].lo <= state[ArenaIndexOfValue(l)].hi &&
+                    state[ArenaIndexOfValue(r)].lo <= state[ArenaIndexOfValue(r)].hi) { Merge(dest) }
+                state[ArenaIndexOfValue(l)] = x
+                state[ArenaIndexOfValue(r)] = y
+                state[at] = saved
+                return
+            }
+        }
+        Merge(dest)
+        state[at] = saved
+    }
+}
