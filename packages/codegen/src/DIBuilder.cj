@@ -81,7 +81,11 @@ private let INST_VIRTUAL_FUNC: String = "$InstVirtualFunc"
 private let GENERIC_VIRTUAL_FUNC: String = "$GenericVirtualFunc"
 
 public class DIBuilder {
-    private let cgMod: CGModule
+    // Shared by modules with no debug consumers. Every entry point returns before
+    // mutating builder state when raw is null, so it owns no module or context.
+    internal static let disabled = DIBuilder()
+    private let owner: Option<CGModule>
+    private prop cgMod: CGModule { get() { owner.getOrThrow() } }
     private let raw: LLVMDIBuilderRef
     private let enabled: Bool
     private let enableLineInfo: Bool
@@ -100,8 +104,15 @@ public class DIBuilder {
     private let typeCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
     private let enumCtorCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
 
+    private init() {
+        owner = None
+        raw = LLVMNullDIBuilder()
+        enabled = false
+        enableLineInfo = false
+    }
+
     public init(cgMod: CGModule) {
-        this.cgMod = cgMod
+        owner = cgMod
         let options = cgMod.GetCGContext().GetCompileOptions()
         enabled = options.enableCompileDebug || options.enableCoverage
         enableLineInfo = options.displayLineInfo
@@ -151,7 +162,7 @@ public class DIBuilder {
     }
 
     public func SetSubprogram(chirFunc: Function, function: LLVMValueRef): Unit {
-        if (!enabled && !enableLineInfo) {
+        if (raw.isNull() || (!enabled && !enableLineInfo)) {
             return
         }
         // Reset the parameter number when generating a brand new one.
@@ -242,7 +253,7 @@ public class DIBuilder {
 
     // Mirrors CodeGen/DIBuilder.cpp:154-185 DIBuilder::CreateGlobalVar.
     public func CreateGlobalVar(variable: GlobalVar): Unit {
-        if (!cgMod.GetCGContext().GetCompileOptions().enableCompileDebug ||
+        if (raw.isNull() || !cgMod.GetCGContext().GetCompileOptions().enableCompileDebug ||
             variable.TestAttr(Attribute.NO_DEBUG_INFO)) {
             return
         }
@@ -286,7 +297,7 @@ public class DIBuilder {
     }
 
     public func CreateAnonymousTypeForGenericType(typeTemplate: LLVMValueRef, ty: Type): Unit {
-        if (!cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
+        if (raw.isNull() || !cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
             return
         }
         let isInterface = ty.IsClass() && StaticCast<ClassType>(ty).GetClassDef().IsInterface()
@@ -311,6 +322,7 @@ public class DIBuilder {
     }
 
     public func FinalizeSubProgram(function: LLVMValueRef): Unit {
+        if (raw.isNull()) { return }
         let subprogram = unsafe { LLVMGetSubprogram(function) }
         if (subprogram.isNull()) {
             return
@@ -327,6 +339,7 @@ public class DIBuilder {
     }
 
     public func EmitDeclare(debugNode: Debug, curBB: LLVMBasicBlockRef, pointerWrapper!: Bool = false): Unit {
+        if (raw.isNull()) { return }
         CJC_ASSERT(cgMod.GetCGContext().GetCompileOptions().enableCompileDebug)
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
         let subprogram = unsafe { LLVMGetSubprogram(parent) }
@@ -371,6 +384,7 @@ public class DIBuilder {
 
     public func EmitUnBoxDeclare(exprNode: Expression, ty: Type, name: String, value: LLVMValueRef,
         curBB: LLVMBasicBlockRef): Unit {
+        if (raw.isNull()) { return }
         let position = exprNode.GetDebugLocation()
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
         let scope = GetOrCreateScope(position, unsafe { LLVMGetSubprogram(parent) })
@@ -396,6 +410,7 @@ public class DIBuilder {
     // Mirrors CodeGen/DIBuilder.cpp:368-378 DIBuilder::EmitGenericDeclare.
     public func EmitGenericDeclare(genericTy: GenericType, arg: LLVMValueRef,
         curBB: LLVMBasicBlockRef, index: Int64): Unit {
+        if (raw.isNull()) { return }
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
         let scope = unsafe { LLVMGetSubprogram(parent) }
         let name = "$G_${index}"
@@ -519,6 +534,7 @@ public class DIBuilder {
     }
 
     public func CreateDILoc(chirNode: CHIRExprWrapper, removable!: Bool = false): LLVMMetadataRef {
+        if (raw.isNull()) { return LLVMNullMetadata() }
         CJC_ASSERT(enabled || enableLineInfo)
         let currentBB = chirNode.GetExpression().GetParentBlock() ?? return LLVMNullMetadata()
         let rawBB = cgMod.GetMappedBB(currentBB) ?? return LLVMNullMetadata()
@@ -529,6 +545,7 @@ public class DIBuilder {
 
     func CreateDILoc(rawBB: LLVMBasicBlockRef, position: DebugLocation, kind: ExprKind,
         parent: Option<Function>, removable!: Bool = false): LLVMMetadataRef {
+        if (raw.isNull()) { return LLVMNullMetadata() }
         let function = unsafe { LLVMGetBasicBlockParent(rawBB) }
         let subprogram = unsafe { LLVMGetSubprogram(function) }
         if (subprogram.isNull()) {
