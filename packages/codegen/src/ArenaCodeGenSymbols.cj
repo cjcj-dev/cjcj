@@ -84,11 +84,19 @@ class ArenaCodeGenSymbols {
     }
 
     func FunctionReference(id: FuncId, name: StrId): Function {
+        if (name == ARENA_INVALID_ID) {
+            let canonical = pkg.typeArena.ReadFunction(id).name
+            if (let Some(fn) <- functionReferences.get(ReferenceKey(id, canonical))) { return fn }
+        }
         return functionReferences.get(ReferenceKey(id, name)) ??
             throw IllegalStateException("arena function ${id} (name ${name}) has no package or context declaration")
     }
 
     func GlobalReference(id: GlobalId, name: StrId): GlobalVar {
+        if (name == ARENA_INVALID_ID) {
+            let canonical = pkg.typeArena.ReadGlobal(id).name
+            if (let Some(global) <- globalReferences.get(ReferenceKey(id, canonical))) { return global }
+        }
         return globalReferences.get(ReferenceKey(id, name)) ??
             throw IllegalStateException("arena global ${id} (name ${name}) has no package or context declaration")
     }

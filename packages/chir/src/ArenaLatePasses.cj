@@ -371,6 +371,30 @@ func ArenaDropFunctionBody(pkg: ChirArenaPackage, id: FuncId): Unit {
     pkg.typeArena.SetFunction(id, row)
 }
 
+// Move parameter records together because the old and new slot ranges can overlap.
+func ArenaRemapDetachedParameters(pkg: ChirArenaPackage, detachedParams: HashMap<UInt64, ValId>): Unit {
+    if (detachedParams.isEmpty()) { return }
+    let params = HashMap<UInt64, WireDeclExtra>()
+    for ((old, replacement) in detachedParams) {
+        if (let Some(extra) <- pkg.wireMetadata.params.get(old)) {
+            params[(old & 0xffffffff00000000u64) | UInt64(replacement)] = extra
+            pkg.wireMetadata.params.remove(old)
+        }
+    }
+    for ((key, extra) in params) { pkg.wireMetadata.params[key] = extra }
+    let hosts = ArrayList<(FuncId, WireDeclExtra)>()
+    for ((helper, extra) in pkg.wireMetadata.funcs) {
+        if (extra.hostFunc == ARENA_INVALID_ID) { continue }
+        let key = (UInt64(extra.hostFunc) << 32) | UInt64(extra.hostParam)
+        if (let Some(param) <- detachedParams.get(key)) {
+            var mapped = extra
+            mapped.hostParam = param
+            hosts.add((helper, mapped))
+        }
+    }
+    for ((id, extra) in hosts) { pkg.wireMetadata.funcs[id] = extra }
+}
+
 public class ArenaReplaceSrcCodeImportedVal {
     public init() {}
 
@@ -391,33 +415,17 @@ public class ArenaReplaceSrcCodeImportedVal {
             let root = body.ReadGroup(body.RootGroup())
             let span = ArenaSpan(start: root.paramStart, len: root.paramLen)
             let prefix = UInt64(id) << 32
-            let params = HashMap<UInt64, WireDeclExtra>()
             var slot = 0u32
             for (i in 0..span.len) {
                 let old = prefix | UInt64(body.IdAt(span, i))
                 let replacement = (UInt32(ARENA_PARAMETER) << 29) | slot
                 detachedParams[old] = replacement
-                if (let Some(extra) <- pkg.wireMetadata.params.get(old)) {
-                    params[prefix | UInt64(replacement)] = extra
-                    pkg.wireMetadata.params.remove(old)
-                }
                 // WireDeclaration allocates a helper value immediately after its parameter.
                 slot += ArenaDeclarationParamWidth(types, fn.defaultHelpers, i)
             }
-            for ((key, extra) in params) { pkg.wireMetadata.params[key] = extra }
             ArenaDropFunctionBody(pkg, id)
         }
-        let hosts = ArrayList<(FuncId, WireDeclExtra)>()
-        for ((helper, extra) in pkg.wireMetadata.funcs) {
-            if (extra.hostFunc == ARENA_INVALID_ID) { continue }
-            let key = (UInt64(extra.hostFunc) << 32) | UInt64(extra.hostParam)
-            if (let Some(param) <- detachedParams.get(key)) {
-                var mapped = extra
-                mapped.hostParam = param
-                hosts.add((helper, mapped))
-            }
-        }
-        for ((id, extra) in hosts) { pkg.wireMetadata.funcs[id] = extra }
+        ArenaRemapDetachedParameters(pkg, detachedParams)
         for (id in pkg.globals) {
             var row = types.ReadGlobal(id)
             if ((row.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) { continue }

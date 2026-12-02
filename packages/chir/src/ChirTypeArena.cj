@@ -243,6 +243,7 @@ public class ChirTypeArena <: ChirTypeReader {
     private let funcSymbols = HashMap<ArenaFunctionSymbol, FuncId>()
     private let globalSymbols = HashMap<UInt64, GlobalId>()
     private var distinctFunctionDefinitions = false
+    private let referenceOnlyDefs = HashSet<DefId>()
     private let filledDefs = HashSet<DefId>()
 
     public let invalidType: ChirTypeId = 0
@@ -457,7 +458,7 @@ public class ChirTypeArena <: ChirTypeReader {
         synchronized(mutex) {
             if (distinctDefinitions) { distinctFunctionDefinitions = true }
             let declarations = pkg.GetAllCustomTypeDef()
-            for (def in declarations) { ReserveLegacyDefinition(def) }
+            for (def in declarations) { referenceOnlyDefs.remove(ReserveLegacyDefinition(def)) }
             for (def in declarations) { ImportDefinitionLocked(def) }
             for (fn in pkg.GetGlobalFunctionsRef()) { ImportFunctionDeclLocked(fn) }
             for (global in pkg.GetGlobalVarsRef()) { ImportGlobalLocked(global) }
@@ -671,6 +672,50 @@ public class ChirTypeArena <: ChirTypeReader {
     func PreparedGlobal(global: GlobalVar): GlobalId { globalIds.get(global.nodeId).getOrThrow() }
     func PreparedConstant(literal: LiteralValue): ConstId { constIds.get(literal.nodeId).getOrThrow() }
 
+    func BoundType(ty: Type): Option<ChirTypeId> { synchronized(mutex) { typeIds.get(ty.objectId) } }
+    func IsReferenceOnlyDefinition(id: DefId): Bool { synchronized(mutex) { referenceOnlyDefs.contains(id) } }
+    func BoundDefinition(def: CustomTypeDef): Option<DefId> { synchronized(mutex) { defIds.get(def.nodeId) } }
+    func BoundFunction(fn: Function): Option<FuncId> { synchronized(mutex) { funcIds.get(fn.nodeId) } }
+    func BoundGlobal(global: GlobalVar): Option<GlobalId> { synchronized(mutex) { globalIds.get(global.nodeId) } }
+
+    // Projected declarations already have directory entries. Bind their identities
+    // before a consumer can recursively import their signatures or members.
+    public func BindFunctionShell(fn: Function, id: FuncId): Unit {
+        synchronized(mutex) {
+            ArenaIndex(id, funcs.size)
+            BindShellId(funcIds, fn.nodeId, id)
+        }
+    }
+
+    public func BindGlobalShell(global: GlobalVar, id: GlobalId): Unit {
+        synchronized(mutex) {
+            ArenaIndex(id, globals.size)
+            BindShellId(globalIds, global.nodeId, id)
+        }
+    }
+
+    public func BindDefShell(def: CustomTypeDef, id: DefId): Unit {
+        synchronized(mutex) {
+            ArenaIndex(id, defs.size)
+            BindShellId(defIds, def.nodeId, id)
+            filledDefs.add(id)
+        }
+    }
+
+    public func BindGenericType(ty: GenericType, id: ChirTypeId): Unit {
+        synchronized(mutex) {
+            ArenaRequire(types[id].kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)), "expected generic type slot")
+            BindShellId(typeIds, ty.objectId, id)
+        }
+    }
+
+    private func BindShellId(ids: HashMap<Int64, UInt32>, objectId: Int64, id: UInt32): Unit {
+        if (let Some(existing) <- ids.get(objectId) && existing != id) {
+            throw IllegalStateException("shell already bound to arena ID ${existing}, cannot bind to ${id}")
+        }
+        ids[objectId] = id
+    }
+
     private func ReserveLegacyDefinition(def: CustomTypeDef): DefId {
         if (let Some(id) <- defIds.get(def.nodeId)) { return id }
         var row = DefSlot()
@@ -680,6 +725,7 @@ public class ChirTypeArena <: ChirTypeReader {
         row.packageName = strings.Intern(def.GetPackageName())
         let id = defs.Add(row)
         defIds[def.nodeId] = id
+        referenceOnlyDefs.add(id)
         return id
     }
 

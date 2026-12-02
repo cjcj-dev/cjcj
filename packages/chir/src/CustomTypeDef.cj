@@ -28,6 +28,8 @@ public class MemberVarInfo {
         set(value) { synchronized(metadataInitMutex) { storedAnno = Some(value) } }
     }
 
+    func ClearAnnoInfo(): Unit { synchronized(metadataInitMutex) { storedAnno = None } }
+
     func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
         synchronized(metadataInitMutex) { return storedAnno }
     }
@@ -507,12 +509,12 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     private var srcCodeIdentifier: String
     public let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>(0)
     public var customType: Option<CustomType> = None
-    private var genericDecl: Option<CustomTypeDef> = None
+    var genericDecl: Option<CustomTypeDef> = None
     private let instanceVars: ArrayList<MemberVarInfo> = ArrayList<MemberVarInfo>(0)
     private let staticVars: ArrayList<GlobalVar> = ArrayList<GlobalVar>(0)
     private let methods: ArrayList<Function> = ArrayList<Function>(0)
     public let implementedInterfaceTys: ArrayList<ClassType> = ArrayList<ClassType>(0)
-    private let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
+    let extends: ArrayList<ExtendDef> = ArrayList<ExtendDef>(0)
     private var vtable: Option<VTableInDef> = None
     private var varInitializationFunc: Option<Function> = None
     private var annoInfo: Option<AnnoInfo> = None
@@ -1009,6 +1011,8 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
             return info
         }
     }
+
+    func ClearAnnoInfo(): Unit { synchronized(metadataInitMutex) { annoInfo = None } }
 
     func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
         synchronized(metadataInitMutex) { return annoInfo }

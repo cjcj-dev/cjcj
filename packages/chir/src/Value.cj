@@ -1426,6 +1426,8 @@ public class GlobalVar <: GlobalValue & Hashable & Equatable<GlobalVar> {
         initializer = value
     }
 
+    func ClearInitializer(): Unit { initializer = None }
+
     public func DestroyInitializer(): Unit {
         if (let Some(fn) <- GetInitFunc()) {
             for (user in fn.GetUsers()) {
@@ -1477,7 +1479,7 @@ public class Function <: GlobalValue & Hashable & Equatable<Function> {
     private let params: ArrayList<Parameter> = ArrayList<Parameter>()
     private let genericTypeParams: ArrayList<GenericType> = ArrayList<GenericType>()
     private var returnValue: Option<LocalVar> = None
-    private var genericDecl: Option<Function> = None
+    var genericDecl: Option<Function> = None
     private var paramDftValHostParam: Option<Parameter> = None
     var blockId: UInt64 = 0u64
     var blockGroupId: UInt64 = 0u64

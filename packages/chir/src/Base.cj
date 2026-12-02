@@ -150,7 +150,6 @@ public open class Base <: Hashable & Equatable<Base> {
         return None
     }
 
-    @When[test]
     func ClearAnnotations(): Unit {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) { ClearAnnotationMap() }
@@ -204,7 +203,10 @@ public open class Base <: Hashable & Equatable<Base> {
     // between shared values never hold two locks at the same time.
     public func CopyAttrsFrom(other: Base): Unit {
         if (refEq(this, other)) { return }
-        let bits = other.SnapshotAttrs()
+        SetAttrBits(other.SnapshotAttrs())
+    }
+
+    func SetAttrBits(bits: AttributeInfoBits): Unit {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) {
                 attributes = bits

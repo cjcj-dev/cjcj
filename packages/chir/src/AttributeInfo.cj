@@ -6,8 +6,9 @@ struct AttributeInfoBits {
     private var lo: UInt64
     private var hi: UInt64 = 0u64
 
-    init(lo: UInt64) {
+    init(lo: UInt64, hi!: UInt64 = 0) {
         this.lo = lo
+        this.hi = hi
     }
 
     mut func Enable(attr: Attribute): Unit {

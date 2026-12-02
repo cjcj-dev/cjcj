@@ -5,7 +5,7 @@ import std.collection.*
 public class ClassDef <: CustomTypeDef {
     private var classType: Option<ClassType> = None
     private var isClass: Bool = false
-    private var superClassTy: Option<ClassType> = None
+    var superClassTy: Option<ClassType> = None
     private var annotationTargets: Option<ArrayList<GlobalVar>> = None
 
     public init(packageName: String, identifier: String, isClass!: Bool = true) {
@@ -51,6 +51,8 @@ public class ClassDef <: CustomTypeDef {
         }
         return false
     }
+
+    func ClearAnnotationTargets(): Unit { annotationTargets = None }
 
     public func SetAnnotationTargets(targets: ArrayList<GlobalVar>): Unit {
         let copied = ArrayList<GlobalVar>()
