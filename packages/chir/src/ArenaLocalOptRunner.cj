@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import std.collection.ArrayList
+
 // A worker owns each mutable function for the entire callback. Sparse declaration
 // directories and detached bodies are valid. Join every worker even on failure.
 func ArenaForEachFunction(pkg: ChirArenaPackage, jobs: Int64, visit: (FuncId, ChirFuncArena) -> Unit): Unit {
@@ -23,23 +25,41 @@ func ArenaForEachFunction(pkg: ChirArenaPackage, jobs: Int64, visit: (FuncId, Ch
     if (let Some(e) <- failure) { throw e }
 }
 
+// These passes only drop CFG edges. A saved CR01 predecessor permutation
+// remains valid exactly while its block retains the same predecessor count.
+func RunArenaLocalPass(pkg: ChirArenaPackage, jobs: Int64, run: (ChirFuncArena) -> Int64): Int64 {
+    let changes = Array<Int64>(Int64(pkg.typeArena.FunctionCount()), repeat: 0)
+    try {
+        ArenaForEachFunction(pkg, jobs, { id, body => changes[Int64(id)] = run(body) })
+    } finally {
+        let order = pkg.wireMetadata.predecessorOrder
+        let stale = ArrayList<UInt64>()
+        for ((key, saved) in order) {
+            if (let Some(body) <- pkg.GetBody(UInt32(key >> 32))) {
+                let block = UInt32(key & 0xffffffff)
+                if (saved.size != Int64(body.ReadBlock(block).predLen)) { stale.add(key) }
+            }
+        }
+        for (key in stale) { order.remove(key) }
+    }
+    var count = 0
+    for (n in changes) { count += n }
+    if (count != 0) { pkg.RebuildGlobalUses() }
+    return count
+}
+
 public class ArenaLocalOptRunner {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64, loads!: Bool = true,
         getOrThrow!: Bool = true, allocates!: Bool = true): Int64 {
-        let changes = Array<Int64>(Int64(pkg.typeArena.FunctionCount()), repeat: 0)
-        ArenaForEachFunction(pkg, jobs, { id, body =>
-            let fn = pkg.typeArena.ReadFunction(id)
+        return RunArenaLocalPass(pkg, jobs, { body =>
+            let fn = pkg.typeArena.ReadFunction(body.FunctionId())
             var count = 0
             if (!ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                 if (loads) { count += ArenaRedundantLoadElimination.Run(body) }
                 if (getOrThrow) { count += ArenaRedundantGetOrThrowElimination.Run(body) }
             }
             if (allocates) { count += ArenaUselessAllocateElimination.Run(body) }
-            changes[Int64(id)] = count
+            count
         })
-        var count = 0
-        for (n in changes) { count += n }
-        if (count != 0) { pkg.RebuildGlobalUses() }
-        return count
     }
 }

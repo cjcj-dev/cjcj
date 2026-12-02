@@ -2,15 +2,17 @@ package cjcj::chir
 
 import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, OverflowStrategy, REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC}
+import cjcj::basic.LinkageToInt as BasicLinkageToInt
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::option.{CompileTarget, GlobalOptions, OutputMode}
 import std.collection.*
 import std.sort.sort
 
-// FuncSlot stores the declaration attributes. SkipCheck is a separate annotation
-// on legacy headers and can be supplied at the package conversion boundary.
+// Decode declaration annotations before the workers start. Legacy imports can
+// supplement these rows from declaration shells without importing any bodies.
 public class ArenaRuleHeaders {
     let skips: Array<UInt8>
+    let declarationLocations: Array<UInt64>
     let functionLocations: Array<UInt64>
     let externalFunctions: Array<Bool>
     let globalLocations: Array<UInt64>
@@ -19,10 +21,29 @@ public class ArenaRuleHeaders {
     public init(pkg: ChirArenaPackage) {
         let count = Int64(pkg.typeArena.FunctionCount())
         skips = Array<UInt8>(count, repeat: 0)
+        declarationLocations = Array<UInt64>(count, repeat: 0)
         functionLocations = Array<UInt64>(count, repeat: 0)
         externalFunctions = Array<Bool>(count, repeat: false)
         globalLocations = Array<UInt64>(Int64(pkg.typeArena.GlobalCount()), repeat: 0)
         suppressGlobal = Array<Bool>(globalLocations.size, repeat: false)
+        for ((id, extra) in pkg.wireMetadata.funcs) {
+            let index = Int64(id)
+            declarationLocations[index] = extra.loc
+            functionLocations[index] = extra.loc
+            for (j in 0..extra.annotations.len) {
+                let annotations = pkg.wireMetadata.annotations
+                let row = annotations[ArenaSpanIndex(extra.annotations, j, annotations.size)]
+                if (!row.present) { continue }
+                if (row.kind == CHIRFB_ANNOTATION_SKIP_CHECK) { skips[index] = UInt8(row.bits) }
+                if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.bits != 0) {
+                    functionLocations[index] = row.bits
+                }
+            }
+            externalFunctions[index] = pkg.typeArena.ReadFunction(id).linkage == UInt8(BasicLinkageToInt(BasicLinkage.EXTERNAL))
+        }
+        for ((id, extra) in pkg.wireMetadata.members) {
+            memberLines[id] = pkg.typeArena.DecodeFunctionLocation(extra.loc).GetBeginPos().line
+        }
     }
     public func SetSkip(id: FuncId, kind: SkipKind): Unit { skips[Int64(id)] = UInt8(SkipKindIndex(kind)) }
     public static func FromDeclarations(pkg: ChirArenaPackage, declarations: Package): ArenaRuleHeaders {
@@ -30,6 +51,7 @@ public class ArenaRuleHeaders {
         for (fn in declarations.GetGlobalFunctionsRef()) {
             if (let Some(id) <- pkg.FindFunctionId(fn)) {
                 result.SetSkip(id, fn.GetSkipCheck())
+                result.declarationLocations[Int64(id)] = pkg.typeArena.EncodeFunctionLocation(fn.GetDebugLocation())
                 let loc = fn.GetDebugLocationInfoForWarning()
                 result.functionLocations[Int64(id)] = pkg.typeArena.EncodeFunctionLocation(
                     if (loc.GetBeginPos().IsZero()) { fn.GetDebugLocation() } else { loc })
@@ -37,7 +59,7 @@ public class ArenaRuleHeaders {
             }
         }
         for (global in declarations.GetGlobalVarsRef()) {
-            let id = Int64(pkg.typeArena.PreparedGlobal(global))
+            let id = try { Int64(pkg.typeArena.PreparedGlobal(global)) } catch (_: NoneValueException) { continue }
             let loc = global.GetDebugLocationInfoForWarning()
             result.globalLocations[id] = pkg.typeArena.EncodeFunctionLocation(
                 if (loc.GetBeginPos().IsZero()) { global.GetDebugLocation() } else { loc })
@@ -46,7 +68,13 @@ public class ArenaRuleHeaders {
                 (!global.TestAttr(Attribute.PRIVATE) && global.TestAttr(Attribute.CONST) && !global.IsLocalConst())
         }
         for (def in declarations.GetAllCustomTypeDef()) {
-            let id = pkg.typeArena.ImportDefinition(def)
+            // The prepared nominal type identifies its exact definition, even
+            // when two declarations have the same symbol. Never import a miss.
+            let ty = def.GetType() ?? continue
+            let nominal = (ty as CustomType) ?? continue
+            if (!refEq(nominal.GetCustomTypeDef(), def)) { continue }
+            let typeId = try { pkg.typeArena.PreparedType(ty) } catch (_: NoneValueException) { continue }
+            let id = pkg.typeArena.ReadType(typeId).defId
             let rows = pkg.typeArena.ReadDefinition(id).members
             let members = def.GetDirectInstanceVars()
             for (i in 0..rows.len) {
@@ -67,7 +95,10 @@ private struct ArenaFinding {
     let loc: UInt64
     let a: UInt64
     let b: UInt64
-    init(rule: ArenaRule, expr: ExprId, loc: UInt64, a!: UInt64 = 0, b!: UInt64 = 0) {
+    let upper: UInt64
+    let dimension: UInt32
+    init(rule: ArenaRule, expr: ExprId, loc: UInt64, a!: UInt64 = 0, b!: UInt64 = 0, upper!: UInt64 = 0, dimension!: UInt32 = 0) {
+        this.upper = upper; this.dimension = dimension
         this.rule = rule; this.expr = expr; this.loc = loc; this.a = a; this.b = b
     }
 }
@@ -97,10 +128,11 @@ public class ArenaRulesChecking {
         let count = Int64(pkg.typeArena.FunctionCount())
         let findings = Array<ArrayList<ArenaFinding>>(count, { _ => ArrayList<ArenaFinding>() })
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
+        let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
         if (unused) { pkg.RebuildGlobalUses() }
         ArenaForEachFunction(pkg, jobs, { id, body =>
-            let skip = if (let Some(table) <- headers) { table.skips[Int64(id)] } else { 0u8 }
+            let skip = table.skips[Int64(id)]
             if (body.RootGroup() == ARENA_INVALID_ID) { return }
             let fn = pkg.typeArena.ReadFunction(id)
             let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
@@ -111,7 +143,7 @@ public class ArenaRulesChecking {
                 !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                 constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
             }
-            if (unused) { CollectUnused(pkg, body, flow, skip, options, headers, findings[Int64(id)]) }
+            if (unused) { CollectUnused(pkg, body, flow, skip, options, table, findings[Int64(id)]) }
         })
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
@@ -123,11 +155,11 @@ public class ArenaRulesChecking {
                         case _ => ()
                     }
                 }
-                if (let Some(ctor) <- constructors[i]) { ctor.Replay(diag, headers) }
+                if (let Some(ctor) <- constructors[i]) { ctor.Replay(diag, table) }
             }
         }
         if (diag.GetErrorCount() != 0) { return false }
-        if (unused && (let Some(table) <- headers)) { ReportUnusedGlobals(pkg, table) }
+        if (unused) { ReportUnusedGlobals(pkg, table) }
         for (i in 0..count) {
             if (findings[i].isEmpty()) { continue }
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
@@ -167,7 +199,7 @@ public class ArenaRulesChecking {
             let name = if (fn.sourceName == ARENA_INVALID_ID) { "" } else { body.Types().ReadString(fn.sourceName) }
             if (!name.contains("__ad_") && name != STATIC_INIT_FUNC &&
                 (fn.name == ARENA_INVALID_ID || !body.Types().ReadString(fn.name).contains("$Mocked"))) {
-                CheckAssignments(body, out)
+                CheckAssignments(body, analysis, out)
             }
         }
         let seen = Array<Bool>(Int64(body.BlockCount()), repeat: false)
@@ -299,7 +331,7 @@ public class ArenaRulesChecking {
     }
 
     private func CollectUnused(pkg: ChirArenaPackage, body: ChirFuncArena, analysis: Option<ArenaRangeAnalysis>, skip: UInt8, options: GlobalOptions,
-        headers: Option<ArenaRuleHeaders>, out: ArrayList<ArenaFinding>): Unit {
+        table: ArenaRuleHeaders, out: ArrayList<ArenaFinding>): Unit {
         if (body.RootGroup() == ARENA_INVALID_ID) { return }
         let fn = pkg.typeArena.ReadFunction(body.FunctionId())
         let attrs = (fn.attrBits, fn.attrHigh)
@@ -311,12 +343,10 @@ public class ArenaRulesChecking {
                     ArenaHasAttr((def.attrBits, def.attrHigh), Attribute.GENERIC_INSTANTIATED)
             }
             if (!genericOwner) {
-                if (let Some(table) <- headers) {
-                    let id = body.FunctionId()
-                    let loc = table.functionLocations[Int64(id)]
-                    if (loc != 0 && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)])) {
-                        out.add(ArenaFinding(ArenaRule.UnusedFunction, ARENA_INVALID_ID, loc))
-                    }
+                let id = body.FunctionId()
+                let loc = table.functionLocations[Int64(id)]
+                if (loc != 0 && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)])) {
+                    out.add(ArenaFinding(ArenaRule.UnusedFunction, ARENA_INVALID_ID, loc))
                 }
                 let root = body.ReadGroup(body.RootGroup())
                 for (i in 0..root.paramLen) {
@@ -495,14 +525,14 @@ public class ArenaRulesChecking {
         let expr = body.ReadExpr(e)
         let kind = PlainExprKind(ArenaKind(body, e))
         if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
-            ArenaVArrayDimensions(body, e, { index, length =>
+            ArenaVArrayTarget(body, e, { index, length, dimension =>
                 let num = ArenaNumberFor(body, index)
                 let r = flow.Range(index)
-                if (num.width != 0 && r.Single() && (r.lo < num.sign || num.Bits(r.lo) >= length)) {
-                    out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: num.Bits(r.lo), b: length))
-                    return false
+                let target = num.IndexTarget(r, length)
+                if (target == 1) {
+                    out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: r.lo, b: length, upper: r.hi, dimension: dimension))
                 }
-                return true
+                target
             })
             return
         }
@@ -510,8 +540,8 @@ public class ArenaRulesChecking {
             let index = body.Operand(e, 2)
             let num = ArenaNumberFor(body, index)
             let r = flow.Range(index)
-            if (num.sign != 0 && r.Single() && (r.lo < num.sign || num.Bits(r.lo) >= length)) {
-                out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: num.Bits(r.lo), b: length))
+            if (num.IndexTarget(r, length) == 1) {
+                out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: r.lo, b: length, upper: r.hi))
             }
             return
         }
@@ -780,9 +810,15 @@ public class ArenaRulesChecking {
                 report.Emit()
             case ArenaRule.Bounds =>
                 let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_idx_out_of_bounds, range)
-                let index = BCHIRCellFromUInt64(f.a)
-                report.AddMainHintArguments(if (index < 0) { "array index can not be negative" }
-                    else { "array index ${index} is past the end of array (which contains ${f.b} elements)" })
+                let intrinsic = kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC
+                let first = if (intrinsic && ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(f.expr), 1))) ==
+                    IntrinsicKind.VARRAY_GET) { 1u32 } else { 2u32 }
+                let num = ArenaNumberFor(body, body.Operand(f.expr, first + f.dimension))
+                let hint = if (f.a != f.upper) {
+                    "range of index ${f.dimension} is [${num.Text(f.a)}, ${num.Text(f.upper)}], however the array size is ${f.b}"
+                } else if (f.a < num.sign) { "array index can not be negative" }
+                else { "array index ${num.Text(f.a)} is past the end of array (which contains ${f.b} elements)" }
+                report.AddMainHintArguments(hint)
                 report.Emit()
             case ArenaRule.Shift =>
                 let num = ArenaNumberFor(body, body.Operand(f.expr, 0))
@@ -897,7 +933,10 @@ public class ArenaRulesChecking {
 
     // Each tracked source 'let' has a may-initialized bit. The CFG for variable
     // initialization includes both arms even when constant propagation excludes one.
-    private func CheckAssignments(body: ChirFuncArena, out: ArrayList<ArenaFinding>): Unit {
+    private func CheckAssignments(body: ChirFuncArena, analysis: ArenaRangeAnalysis, out: ArrayList<ArenaFinding>): Unit {
+        let root = body.RootGroup()
+        let rootEntry = body.ReadGroup(root).entry
+        if (rootEntry == ARENA_INVALID_ID || !analysis.IsReachable(rootEntry)) { return }
         let slots = Array<Int64>(Int64(body.ValueCount()), repeat: -1)
         var count = 0
         for (e in 0..body.ExprCount()) {
@@ -918,7 +957,7 @@ public class ArenaRulesChecking {
         let work = ArrayList<BlockId>()
         for (g in 0..body.GroupCount()) {
             let entry = body.ReadGroup(g).entry
-            if (entry != ARENA_INVALID_ID) { work.add(entry); reached[Int64(entry)] = true }
+            if (entry != ARENA_INVALID_ID && (g == root || analysis.IsReachable(entry))) { work.add(entry); reached[Int64(entry)] = true }
         }
         let visit = { block: BlockId, report: Bool =>
             states.copyTo(state, Int64(block) * words, 0, words)
@@ -1224,7 +1263,7 @@ private class ArenaConstructorCheck {
         }
     }
 
-    func Replay(diag: DiagnosticEngine, headers: Option<ArenaRuleHeaders>): Unit {
+    func Replay(diag: DiagnosticEngine, table: ArenaRuleHeaders): Unit {
         for ((effect, span) in reports) {
             let owner = pkg.GetBody(effect.fn).getOrThrow()
             let loc = owner.DecodeLocation(owner.ReadExpr(effect.expr).packedLoc)
@@ -1233,7 +1272,7 @@ private class ArenaConstructorCheck {
                 case ArenaFieldOp.Read => diag.DiagnoseRefactor(DiagKindRefactor.chir_used_before_initialization, ToPosition(loc),
                     pkg.typeArena.ReadString(pkg.typeArena.ReadMember(details[span.start]).name))
                 case _ =>
-                    let packed = if (let Some(table) <- headers) { table.functionLocations[Int64(body.FunctionId())] } else { 0u64 }
+                    let packed = table.declarationLocations[Int64(body.FunctionId())]
                     diag.DiagnoseRefactor(DiagKindRefactor.chir_class_uninitialized_field, ToPosition(pkg.typeArena.DecodeFunctionLocation(packed)))
             }
             var i = span.start
@@ -1242,7 +1281,7 @@ private class ArenaConstructorCheck {
                 let name = pkg.typeArena.ReadString(pkg.typeArena.ReadMember(member).name)
                 match (effect.op) {
                     case ArenaFieldOp.Exit =>
-                        let line = if (let Some(table) <- headers) { table.memberLines.get(member) ?? 0u32 } else { 0u32 }
+                        let line = table.memberLines.get(member) ?? 0u32
                         report.AddNote("in line ${line}, variable '${name}' need to be initialized")
                     case _ => ()
                 }

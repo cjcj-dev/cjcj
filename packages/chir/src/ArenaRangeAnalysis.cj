@@ -30,10 +30,22 @@ struct ArenaNumber {
             case 15 => 1u64
             case _ => 0u64
         }
-        mask = if (width == 64) { UInt64.Max } else { (1u64 << width) - 1 }
+        mask = if (width == 64 || (kind >= 11 && kind <= 13)) { UInt64.Max } else { (1u64 << width) - 1 }
         sign = if (kind >= 1 && kind <= 5) { 1u64 << (width - 1) } else { 0u64 }
     }
 
+    func IsFloat(): Bool { kind >= 11 && kind <= 13 }
+    func IndexTarget(r: ArenaInterval, length: UInt64): UInt32 {
+        if (width <= 1) { return ARENA_INVALID_ID }
+        if (r.hi < sign || (r.lo >= sign && Bits(r.lo) >= length)) { return 1 }
+        if (r.lo >= sign && Bits(r.hi) < length) { return 0 }
+        return ARENA_INVALID_ID
+    }
+    func Cast(rank: UInt64, target: ArenaNumber, strategy: OverflowStrategy): IntOverflowResult {
+        let ty = ArenaWireTypeKind(target.kind)
+        return if (sign != 0) { OverflowChecker.IsTypecastOverflowForInt(BCHIRCellFromUInt64(Bits(rank)), ty, strategy) }
+            else { OverflowChecker.IsTypecastOverflowForInt(Bits(rank), ty, strategy) }
+    }
     func Top(): ArenaInterval { ArenaInterval(0, mask) }
     func Rank(bits: UInt64): UInt64 { (bits & mask) ^ sign }
     func Bits(rank: UInt64): UInt64 {
@@ -176,9 +188,13 @@ public class ArenaRangeAnalysis {
         written = Array<Bool>(values, repeat: false)
         initial = Array<ArenaInterval>(values, { i =>
             let value = body.ValueIdAt(UInt32(i))
-            if (ArenaValueTag(value) == ARENA_LITERAL && formats[i].width != 0) {
+            if (ArenaValueTag(value) == ARENA_LITERAL) {
                 let row = body.Types().ReadConstant(body.ReadValue(value).meta)
-                if (row.kind == 1 || row.kind == 2) {
+                if (row.kind == 3 && formats[i].IsFloat()) {
+                    let bits = CutOffHighBits(Float64.fromBits(row.bits), ArenaWireTypeKind(formats[i].kind)).toBits()
+                    return ArenaInterval(bits, bits)
+                }
+                if ((row.kind == 1 || row.kind == 2) && formats[i].width != 0) {
                     let rank = formats[i].Rank(row.bits)
                     return ArenaInterval(rank, rank)
                 }
@@ -201,7 +217,7 @@ public class ArenaRangeAnalysis {
                 let ty = UInt32(body.WordAt(body.Payload(body.ReadValue(value).defExpr), 0))
                 numbers[i] = ArenaNumber(body.Types().ReadType(ty).kind)
                 if (IsArenaArray(body, ty)) { numbers[i] = ArenaNumber(4); arrayLengths[i] = true }
-                cells[i] = numbers[i].width != 0
+                cells[i] = numbers[i].width != 0 || numbers[i].IsFloat()
                 initial[i] = numbers[i].Top()
             }
         }
@@ -279,6 +295,12 @@ public class ArenaRangeAnalysis {
             case _ => ()
         }
         return None
+    }
+
+    func VArrayTarget(e: ExprId): UInt32 {
+        ArenaVArrayTarget(body, e, { index, length, _ =>
+            ArenaNumberFor(body, index).IndexTarget(Range(index), length)
+        })
     }
 
     private func Restore(block: BlockId): Unit {
@@ -376,7 +398,7 @@ public class ArenaRangeAnalysis {
 
     private func Evaluate(e: ExprId, kind: ExprKind, num: ArenaNumber): ArenaInterval {
         let n = body.FirstSuccessor(e)
-        if (num.width == 0 || n == 0) { return num.Top() }
+        if ((!num.IsFloat() && num.width == 0) || n == 0) { return num.Top() }
         let left = body.Operand(e, 0)
         let x = Range(left)
         match (methods[Int64(e)]) {
@@ -388,9 +410,27 @@ public class ArenaRangeAnalysis {
         }
         if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
         if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
+        if (num.IsFloat()) { return num.Top() }
         let right = if (n > 1) { body.Operand(e, 1) } else { left }
         let y = Range(right)
         let lhsNum = ArenaNumberFor(body, left)
+        // Float facts carry exact IEEE values only. A join with different bits
+        // is unknown, including when both outcomes come from the same operand.
+        if (ArenaCompare(kind) && n == 2 && lhsNum.IsFloat()) {
+            if (!x.Single() || !y.Single()) { return num.Top() }
+            let a = Float64.fromBits(x.lo)
+            let b = Float64.fromBits(y.lo)
+            let truth = match (kind) {
+                case ExprKind.LT => a < b
+                case ExprKind.LE => a <= b
+                case ExprKind.GT => a > b
+                case ExprKind.GE => a >= b
+                case ExprKind.EQUAL => a == b
+                case _ => a != b
+            }
+            let bit = if (truth) { 1u64 } else { 0u64 }
+            return ArenaInterval(bit, bit)
+        }
         if (ArenaCompare(kind) && n == 2 && (lhsNum.kind == 16 || (left == right &&
             lhsNum.kind != 0 && (lhsNum.kind < 11 || lhsNum.kind > 13)))) {
             return CompareBounds(kind, ArenaInterval(0, 0), ArenaInterval(0, 0), true)
@@ -406,11 +446,7 @@ public class ArenaRangeAnalysis {
         if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.TRY_NUMERIC_CAST) {
             if (x.Single() && lhsNum.width > 1 && num.width > 1) {
                 let strategy = ArenaOverflow(body, e)
-                let bits = lhsNum.Bits(x.lo)
-                let target = ArenaWireTypeKind(num.kind)
-                let cast = if (lhsNum.sign != 0) {
-                    OverflowChecker.IsTypecastOverflowForInt(BCHIRCellFromUInt64(bits), target, strategy)
-                } else { OverflowChecker.IsTypecastOverflowForInt(bits, target, strategy) }
+                let cast = lhsNum.Cast(x.lo, num, strategy)
                 if (!cast.isOverflow || strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING) {
                     let rank = num.Rank(BCHIRUInt64FromCell(cast.value))
                     return ArenaInterval(rank, rank)
@@ -490,6 +526,27 @@ public class ArenaRangeAnalysis {
         if (num.kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
             (kind == ExprKind.TRY_APPLY || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC)) { return 1 }
         let op = PlainExprKind(kind)
+        if (kind == ExprKind.TRY_LSHIFT || kind == ExprKind.TRY_RSHIFT) {
+            let amount = body.Operand(e, 1)
+            let rhs = ArenaNumberFor(body, amount)
+            return rhs.IndexTarget(Range(amount), num.width)
+        }
+        if (kind == ExprKind.TRY_NUMERIC_CAST) {
+            let source = body.Operand(e, 0)
+            let from = ArenaNumberFor(body, source)
+            if (from.width <= 1 || num.width <= 1) { return ARENA_INVALID_ID }
+            let r = Range(source)
+            let strategy = ArenaOverflow(body, e)
+            if (strategy != OverflowStrategy.THROWING) { return 0 }
+            let low = from.Cast(r.lo, num, strategy)
+            let high = from.Cast(r.hi, num, strategy)
+            if (!low.isOverflow && !high.isOverflow) { return 0 }
+            if (low.isOverflow && high.isOverflow && (r.hi < from.sign || r.lo >= from.sign)) { return 1 }
+            return ARENA_INVALID_ID
+        }
+        if (kind == ExprKind.TRY_INTRINSIC) {
+            return VArrayTarget(e)
+        }
         if (!ArenaArith(op) || num.width == 0 || num.kind == 15) { return ARENA_INVALID_ID }
         let x = Range(body.Operand(e, 0))
         let y = if (op == ExprKind.NEG) { x } else { Range(body.Operand(e, 1)) }

@@ -23,28 +23,33 @@ private func SetRangeAnnotation(body: ChirFuncArena, e: ExprId, kind: UInt8, bit
 
 // Get uses [array, indices...], set uses [array reference, value, indices...].
 // Every dimension must prove its own lower and upper bound.
-func ArenaVArrayDimensions(body: ChirFuncArena, e: ExprId, check: (ValId, UInt64) -> Bool): Bool {
+func ArenaVArrayTarget(body: ChirFuncArena, e: ExprId, check: (ValId, UInt64, UInt32) -> UInt32): UInt32 {
     let kind = ArenaKind(body, e)
-    if (kind != ExprKind.INTRINSIC && kind != ExprKind.TRY_INTRINSIC) { return false }
+    if (kind != ExprKind.INTRINSIC && kind != ExprKind.TRY_INTRINSIC) { return ARENA_INVALID_ID }
     let intrinsic = ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(e), 1)))
-    if (intrinsic != IntrinsicKind.VARRAY_GET && intrinsic != IntrinsicKind.VARRAY_SET) { return false }
+    if (intrinsic != IntrinsicKind.VARRAY_GET && intrinsic != IntrinsicKind.VARRAY_SET) { return ARENA_INVALID_ID }
     let start = if (intrinsic == IntrinsicKind.VARRAY_GET) { 1u32 } else { 2u32 }
-    if (body.FirstSuccessor(e) <= start) { return false }
+    if (body.FirstSuccessor(e) <= start) { return ARENA_INVALID_ID }
     let types = body.Types()
     var ty = body.ReadValue(body.Operand(e, 0)).typeId
     if (types.ReadType(ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) { ty = types.TypeArgument(ty, 0) }
+    var target = 0u32
     for (i in start..body.FirstSuccessor(e)) {
         let row = types.ReadType(ty)
-        if (row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY)) || !check(body.Operand(e, i), row.auxBits)) {
-            return false
-        }
+        if (row.kind != UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))) { return ARENA_INVALID_ID }
+        let dimension = check(body.Operand(e, i), row.auxBits, i - start)
+        if (dimension == 1 || target == 0) { target = dimension }
         ty = types.TypeArgument(ty, 0)
     }
-    return true
+    return target
 }
 
 public class ArenaRangePropagation {
-    public static func Run(body: ChirFuncArena): Int64 {
+    public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64): Int64 {
+        RunArenaLocalPass(pkg, jobs, { body => Run(body) })
+    }
+
+    private static func Run(body: ChirFuncArena): Int64 {
         let analysis = ArenaRangeAnalysis(body)
         let constants = ArrayList<(ExprId, UInt64)>()
         let branches = ArrayList<(ExprId, ValId)>()
@@ -66,11 +71,7 @@ public class ArenaRangePropagation {
                 if (num.width != 0 && range.Single()) { constants.add((e, num.Bits(range.lo))) }
             }
             if (ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1) != 0 &&
-                ArenaVArrayDimensions(body, e, { index, length =>
-                    let num = ArenaNumberFor(body, index)
-                    let range = analysis.Range(index)
-                    num.width != 0 && range.lo >= num.sign && num.Bits(range.hi) < length
-                })) { bounds.add(e) }
+                analysis.VArrayTarget(e) == 0) { bounds.add(e) }
             if (ArenaArith(PlainExprKind(kind)) && result != ARENA_INVALID_ID &&
                 ArenaOverflow(body, e) == OverflowStrategy.THROWING &&
                 ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0) == 0 &&
