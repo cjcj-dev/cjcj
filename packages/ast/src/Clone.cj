@@ -1699,7 +1699,7 @@ public class ASTCloner {
                 targetDecl.identifierForLsp = sourceDecl.identifierForLsp
                 targetDecl.keywordPos = sourceDecl.keywordPos
                 if (let Some(hash) <- sourceDecl.GetHashOrNone()) {
-                    targetDecl.hash = hash
+                    targetDecl.CopyHashFrom(hash)
                 }
                 targetDecl.toBeCompiled = sourceDecl.toBeCompiled
                 targetDecl.moduleName = sourceDecl.moduleName

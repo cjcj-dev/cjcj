@@ -1189,6 +1189,13 @@ public class CallExpr <: Expr {
 
     public func HasDefaultArgs(): Bool { GetDefaultArgsOrNone().isSome() }
 
+    public func HasNonEmptyDefaultArgs(): Bool {
+        if (let Some(value) <- GetDefaultArgsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetDefaultArgsOrNone(): Option<ArrayList<FuncArg>> {
         return synchronized(LazyFieldLock()) { storedDefaultArgs }
     }
@@ -1255,6 +1262,13 @@ public open class NameReferenceExpr <: Expr {
 
     public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
 
+    public func HasNonEmptyTypeArguments(): Bool {
+        if (let Some(value) <- GetTypeArgumentsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         return synchronized(LazyFieldLock()) { storedTypeArguments }
     }
@@ -1285,6 +1299,13 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public func HasInstantiationTypes(): Bool { GetInstantiationTypesOrNone().isSome() }
+
+    public func HasNonEmptyInstantiationTypes(): Bool {
+        if (let Some(value) <- GetInstantiationTypesOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
 
     public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
         return synchronized(LazyFieldLock()) { storedInstantiationTypes }
@@ -1358,6 +1379,13 @@ public class MemberAccess <: NameReferenceExpr {
 
     public func HasTargets(): Bool { GetTargetsOrNone().isSome() }
 
+    public func HasNonEmptyTargets(): Bool {
+        if (let Some(value) <- GetTargetsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetTargetsOrNone(): Option<ArrayList<Option<FuncDecl>>> {
         return synchronized(LazyFieldLock()) { storedTargets }
     }
@@ -1388,6 +1416,13 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public func HasFoundUpperBoundMap(): Bool { GetFoundUpperBoundMapOrNone().isSome() }
+
+    public func HasNonEmptyFoundUpperBoundMap(): Bool {
+        if (let Some(value) <- GetFoundUpperBoundMapOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
 
     public func GetFoundUpperBoundMapOrNone(): Option<ArrayList<(Decl, ArrayList<Ty>)>> {
         return synchronized(LazyFieldLock()) { storedFoundUpperBoundMap }

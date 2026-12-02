@@ -269,13 +269,11 @@ class ASTCompactionTest {
         modifiers.add(Modifier(TokenKind.PUBLIC, INVALID_POSITION))
         let dependency = VarDecl()
         dependencies.add(Some(dependency))
-        decl.hash.sig = 42
         let clone = (ASTCloner.Clone(decl) as VarDecl).getOrThrow()
         @Expect(clone.HasAnno(annotation.kind), true)
         @Expect(refEq(clone.annotations[0], annotation), false)
         @Expect(clone.GetModifiersOrNone().getOrThrow().size, 1)
         @Expect(refEq(clone.GetDependenciesOrNone().getOrThrow()[0].getOrThrow(), dependency), true)
-        @Expect(refEq(clone.GetHashOrNone().getOrThrow(), decl.hash), true)
         decl.Clear()
         @Expect(decl.HasAnno(annotation.kind), true)
         @Expect(modifiers.size, 1)
@@ -289,6 +287,57 @@ class ASTCompactionTest {
         @Expect(decl.HasAnnotations(), false)
         @Expect(decl.HasModifiers(), false)
         @Expect(decl.HasDependencies(), false)
+    }
+
+    @TestCase
+    func clonedDeclHashCopiesByValueWithoutAliasing(): Unit {
+        let src = VarDecl()
+        src.hash.instVar = 1
+        src.hash.virt = 2
+        src.hash.sig = 42
+        src.hash.srcUse = 3
+        src.hash.bodyHash = 4
+        src.hash.gvid = 5
+        let dst = (ASTCloner.Clone(src) as VarDecl).getOrThrow()
+        @Expect(dst.hash.instVar, 1u64)
+        @Expect(dst.hash.virt, 2u64)
+        @Expect(dst.hash.sig, 42u64)
+        @Expect(dst.hash.srcUse, 3u64)
+        @Expect(dst.hash.bodyHash, 4u64)
+        @Expect(dst.hash.gvid, 5i64)
+        src.hash.sig = 99
+        @Expect(dst.hash.sig, 42u64)
+        @Expect(refEq(src.hash, dst.hash), false)
+
+        let src2 = VarDecl()
+        let dst2 = (ASTCloner.Clone(src2) as VarDecl).getOrThrow()
+        @Expect(src2.GetHashOrNone().isNone(), true)
+        @Expect(dst2.GetHashOrNone().isNone(), true)
+        src2.hash.sig = 42
+        @Expect(dst2.hash.sig, 0u64)
+        @Expect(refEq(src2.hash, dst2.hash), false)
+    }
+
+    @TestCase
+    func hasNonEmptyHelpersDistinguishEmptyBackingFromPopulated(): Unit {
+        let reference = Reference()
+        let member = MemberAccess()
+        @Expect(reference.HasNonEmptyTargets(), false)
+        @Expect(member.HasNonEmptyTargets(), false)
+        @Expect(reference.HasTargets(), false)
+        @Expect(member.HasTargets(), false)
+
+        let referenceTargets = reference.targets
+        let memberTargets = member.targets
+        @Expect(reference.HasTargets(), true)
+        @Expect(member.HasTargets(), true)
+        @Expect(reference.HasNonEmptyTargets(), false)
+        @Expect(member.HasNonEmptyTargets(), false)
+
+        referenceTargets.add(Some(VarDecl()))
+        memberTargets.add(Some(FuncDecl()))
+        @Expect(reference.HasNonEmptyTargets(), true)
+        @Expect(member.HasNonEmptyTargets(), true)
     }
 
     @TestCase

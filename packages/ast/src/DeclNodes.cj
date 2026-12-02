@@ -31,6 +31,13 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
 
     public func HasModifiers(): Bool { GetModifiersOrNone().isSome() }
 
+    public func HasNonEmptyModifiers(): Bool {
+        if (let Some(value) <- GetModifiersOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetModifiersOrNone(): Option<ArrayList<Modifier>> {
         return synchronized(LazyFieldLock()) { storedModifiers }
     }
@@ -61,6 +68,13 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
 
     public func HasAnnotations(): Bool { GetAnnotationsOrNone().isSome() }
 
+    public func HasNonEmptyAnnotations(): Bool {
+        if (let Some(value) <- GetAnnotationsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetAnnotationsOrNone(): Option<ArrayList<Annotation>> {
         return synchronized(LazyFieldLock()) { storedAnnotations }
     }
@@ -84,6 +98,19 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
 
     public func GetHashOrNone(): Option<DeclHash> {
         return synchronized(LazyFieldLock()) { hashOpt }
+    }
+
+    public func CopyHashFrom(source: DeclHash): Unit {
+        synchronized(LazyFieldLock()) {
+            let value = DeclHash()
+            value.instVar = source.instVar
+            value.virt = source.virt
+            value.sig = source.sig
+            value.srcUse = source.srcUse
+            value.bodyHash = source.bodyHash
+            value.gvid = source.gvid
+            hashOpt = Some(value)
+        }
     }
 
     public mut prop hash: DeclHash {
@@ -129,6 +156,13 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func HasDependencies(): Bool { GetDependenciesOrNone().isSome() }
+
+    public func HasNonEmptyDependencies(): Bool {
+        if (let Some(value) <- GetDependenciesOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
 
     public func GetDependenciesOrNone(): Option<ArrayList<Option<Decl>>> {
         return synchronized(LazyFieldLock()) { storedDependencies }

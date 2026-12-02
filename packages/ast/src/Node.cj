@@ -89,8 +89,8 @@ private let nodeKindWHILE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.WHILE_EXPR))
 public open class Node <: Hashable & Equatable<Node> {
     private static let lazyFieldLocks = Array<Mutex>(64, { _ => Mutex() })
 
-    // The stripes protect publication and removal of the backing references.
-    // Callers still own mutations of the collections returned by the properties.
+    // The 64 stripes synchronize lazy backing publication during parallel Sema.
+    // Callers own mutations of the collections returned by the properties.
     internal func LazyFieldLock(): Mutex {
         return lazyFieldLocks[Int64(objectId & 63)]
     }
@@ -232,6 +232,7 @@ public open class Node <: Hashable & Equatable<Node> {
         set(value) { if (value) { EnableAttr(Attribute.HAS_BROKEN) } else { DisableAttr(Attribute.HAS_BROKEN) } }
     }
 
+    // AST clearing runs on one thread between phases, after readers have finished.
     public open func Clear(): Unit {
         DisableAttr(Attribute.INITIALIZED)
         DisableAttr(Attribute.INITIALIZATION_CHECKED)
@@ -773,6 +774,13 @@ public class Reference {
     }
 
     public func HasTargets(): Bool { GetTargetsOrNone().isSome() }
+
+    public func HasNonEmptyTargets(): Bool {
+        if (let Some(value) <- GetTargetsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
         return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }

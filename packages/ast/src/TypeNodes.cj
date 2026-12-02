@@ -84,6 +84,13 @@ public class RefType <: Type {
 
     public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
 
+    public func HasNonEmptyTypeArguments(): Bool {
+        if (let Some(value) <- GetTypeArgumentsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
+
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         return synchronized(LazyFieldLock()) { storedTypeArguments }
     }
@@ -251,6 +258,13 @@ public class QualifiedType <: Type {
     }
 
     public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
+
+    public func HasNonEmptyTypeArguments(): Bool {
+        if (let Some(value) <- GetTypeArgumentsOrNone()) {
+            return !value.isEmpty()
+        }
+        return false
+    }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         return synchronized(LazyFieldLock()) { storedTypeArguments }
