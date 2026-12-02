@@ -190,6 +190,42 @@ class ArenaDeclarationMetaTest {
         @Expect(types.ReadFunction(namedId).owner, recordId)
     }
 
+    @TestCase
+    func arenaSetMemRegionIgnoresBodylessWrapperDuplicate(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_region_declarations")
+        let record = builder.CreateClassDef(pkg.GetName(), "RegionClass")
+        pkg.AddClass(record)
+        record.SetType(context.GetClassTy(record, ArrayList<Type>()))
+        let local = context.GetRefTy(context.GetClassTy(record, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST)))
+        let unit = context.GetUnitTy()
+        let signature = context.GetFuncTy(ArrayList<Type>([local]), unit)
+        let target = builder.CreateFunction(signature, "localTarget", packageName: pkg.GetName())
+        target.EnableAttr(Attribute.IMPORTED)
+        builder.CreateParameter(local, DebugLocation(), target)
+        let stub = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
+        stub.SetWrappedRawMethod(target)
+        let caller = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
+        let param = builder.CreateParameter(local, DebugLocation(), caller)
+        let group = builder.CreateBlockGroup(caller)
+        caller.InitBody(group)
+        let entry = builder.CreateBlock(group)
+        group.SetEntryBlock(entry)
+        entry.AppendExpression(builder.CreateApply(unit, target, FuncCallContext(args: ArrayList<Value>([param])), entry))
+        entry.AppendExpression(builder.CreateExit(None, entry))
+
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let id = arena.typeArena.PreparedFunction(caller)
+        @Assert(arena.typeArena.PreparedFunction(stub), id)
+        ArenaSetMemRegion().RunOnPackage(arena, declarations: Some(pkg))
+        let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
+        let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
+        let beforeExit = body.ReadLink(block.lastExpr).prev
+        @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
+        @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+    }
+
     private func DecodeLegacyArena(pkg: Package): ChirArenaWirePackage {
         let buffer = ChirArenaSerializer.SerializeLegacyPackage(pkg)
         try {
