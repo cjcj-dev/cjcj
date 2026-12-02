@@ -152,26 +152,24 @@ private func FixtureModule(b: CHIRBuilder, pkg: Package, arena: Option<ChirArena
     return CGModule(part, context)
 }
 
+private func VerifiedFixtureIR(mod: CGModule): String {
+    mod.FinalizeDebugInfo()
+    let llvm = mod.GetLLVMModule().getOrThrow()
+    let verified = VerifyModule(llvm)
+    if (!verified.ok) { throw IllegalStateException(verified.message) }
+    return llvm.PrintToString()
+}
+
 private func EmitFixture(b: CHIRBuilder, pkg: Package, functions: Array<Function>, useArena: Bool,
-    debug!: Bool = false, detachFirst!: Bool = false): String {
+    debug!: Bool = false): String {
     let arena: Option<ChirArenaPackage> = if (useArena) { Some(ChirArenaPackage.BuildFromLegacyPackage(pkg)) } else { None }
-    if (detachFirst) {
-        for (fn in pkg.GetGlobalFuncsWithBody()) {
-            b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
-            fn.DestroyFuncBody()
-        }
-    }
     let mod = FixtureModule(b, pkg, arena, debug: debug)
     try {
         for (fn in functions) {
-            if (useArena && !detachFirst) { b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow()) }
+            if (useArena) { b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow()) }
             EmitFunctionIR(mod, fn)
         }
-        mod.FinalizeDebugInfo()
-        let llvm = mod.GetLLVMModule().getOrThrow()
-        let verified = VerifyModule(llvm)
-        if (!verified.ok) { throw IllegalStateException(verified.message) }
-        return llvm.PrintToString()
+        return VerifiedFixtureIR(mod)
     } finally {
         mod.Clear()
     }
@@ -533,9 +531,26 @@ public class ArenaCodeGenTest {
         let (legacyBuilder, legacyPkg, legacyFn, legacyLifted) = BuildArenaFixture()
         let legacy = EmitFixture(legacyBuilder, legacyPkg, [legacyLifted, legacyFn], false)
         let (b, pkg, fn, lifted) = BuildArenaFixture()
-        let arena = EmitFixture(b, pkg, [lifted, fn], true, detachFirst: true)
-        @Expect(fn.GetBody().isNone() && lifted.GetBody().isNone(), true)
-        @Expect(arena, legacy)
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let i64 = b.context.GetInt64Ty()
+        let tuple = b.context.GetTupleTy(ArrayList<Type>([i64, i64]))
+        let tupleId = arena.typeArena.ImportType(tuple)
+        for (decl in pkg.GetGlobalFunctionsRef()) {
+            if (let Some(body) <- decl.GetBody()) { b.context.FreeMemoryInFunc(body) }
+            decl.DestroyFuncBody()
+            @Assert(decl.GetBody().isNone())
+        }
+
+        let mod = FixtureModule(b, pkg, Some(arena))
+        try {
+            let symbols = mod.GetCGContext().GetCGPkgContext().arenaSymbols.getOrThrow()
+            @Assert(refEq(symbols.TypeAt(tupleId), tuple))
+            for (definition in [lifted, fn]) { EmitFunctionIR(mod, definition) }
+            let ir = VerifiedFixtureIR(mod)
+            @Expect(ir.contains("landingpad token"), true)
+            @Expect(ir.contains("__cj_personality_v0$"), true)
+            @Expect(ir, legacy)
+        } finally { mod.Clear() }
     }
 
     @TestCase

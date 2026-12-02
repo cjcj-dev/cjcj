@@ -88,7 +88,7 @@ public class CGPkgContext {
         this.chirData = chirData
         this.options = options
         arenaSymbols = if (let Some(pkg) <- arenaPackage) {
-            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage()))
+            Some(ArenaCodeGenSymbols(pkg, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext()))
         } else { None }
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())

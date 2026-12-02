@@ -23,7 +23,7 @@ class ArenaCodeGenSymbols {
     private let functionReferences = HashMap<UInt64, Function>()
     private let globalReferences = HashMap<UInt64, GlobalVar>()
 
-    init(pkg: ChirArenaPackage, legacy: Package) {
+    init(pkg: ChirArenaPackage, legacy: Package, context: CHIRContext) {
         this.pkg = pkg
         for (fn in legacy.GetGlobalFunctionsRef()) { BindFunction(fn) }
         for (global in legacy.GetGlobalVarsRef()) { BindGlobal(global) }
@@ -31,22 +31,10 @@ class ArenaCodeGenSymbols {
         if (let Some(fn) <- legacy.GetPackageInitFunc()) { BindFunction(fn) }
         if (let Some(fn) <- legacy.GetPackageLiteralInitFunc()) { BindFunction(fn) }
 
-        // Arguments are interned before their containing type. Generic bounds
-        // can refer back to that type, so restore them after all rows exist.
-        let generics = ArrayList<(ChirTypeId, GenericType)>()
+        // Arguments precede their containing type. The context owns the
+        // canonical types (including generic bounds) after bodies are freed.
         for (id in 0..pkg.typeArena.TypeCount()) {
-            if (types.contains(id)) { continue }
-            let row = pkg.typeArena.ReadType(id)
-            let ty = DecodeType(id, row)
-            types[id] = ty
-            if (let Some(generic) <- (ty as GenericType)) { generics.add((id, generic)) }
-        }
-        for ((id, generic) in generics) {
-            let bounds = ArrayList<Type>()
-            for (i in 0..pkg.typeArena.ReadType(id).auxLen) {
-                bounds.add(TypeAt(pkg.typeArena.TypeAuxiliary(id, i)))
-            }
-            generic.SetUpperBounds(bounds)
+            if (!types.contains(id)) { types[id] = DecodeType(context, id, pkg.typeArena.ReadType(id)) }
         }
     }
 
@@ -134,7 +122,7 @@ class ArenaCodeGenSymbols {
         if (let Some(decl) <- def.GetGenericDecl()) { BindDefinition(decl) }
     }
 
-    private func DecodeType(id: ChirTypeId, row: TypeSlot): Type {
+    private func DecodeType(context: CHIRContext, id: ChirTypeId, row: TypeSlot): Type {
         let arena = pkg.typeArena
         let kind = codeGenTypeKinds[Int64(row.kind)]
         let modal = match (row.modal) {
@@ -148,27 +136,47 @@ class ArenaCodeGenSymbols {
         return match (kind) {
             case TypeKind.TYPE_FUNC =>
                 let ret = args.remove(at: args.size - 1)
-                FuncType(args, ret, hasVarLenParam: (row.flags & 1) != 0, isCFunc: (row.flags & 2) != 0, modal: modal)
-            case TypeKind.TYPE_TUPLE => TupleType(args, modal: modal)
-            case TypeKind.TYPE_RAWARRAY => RawArrayType(args[0], dims: row.auxBits, modal: modal)
-            case TypeKind.TYPE_VARRAY => VArrayType(args[0], row.auxBits, modal: modal)
-            case TypeKind.TYPE_REFTYPE => RefType(args[0])
-            case TypeKind.TYPE_BOXTYPE => BoxType(args[0])
-            case TypeKind.TYPE_CPOINTER => CPointerType(args[0], modal: modal)
-            case TypeKind.TYPE_STRUCT => StructType((definitions[row.defId] as StructDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_ENUM => EnumType((definitions[row.defId] as EnumDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_CLASS => ClassType((definitions[row.defId] as ClassDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_GENERIC => GenericType(arena.ReadString(row.nameId), arena.ReadString(UInt32(row.auxBits)), modal: modal)
-            case TypeKind.TYPE_THIS => ThisType(modal: modal)
-            case TypeKind.TYPE_CSTRING => CStringType(modal: modal)
-            case TypeKind.TYPE_BOOLEAN => BooleanType(modal: modal)
-            case TypeKind.TYPE_RUNE => RuneType(modal: modal)
-            case TypeKind.TYPE_UNIT => UnitType(modal: modal)
-            case TypeKind.TYPE_NOTHING => NothingType(modal: modal)
-            case TypeKind.TYPE_VOID => VoidType(modal: modal)
-            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 => FloatType(kind, modal: modal)
-            case TypeKind.TYPE_INVALID => Type(kind)
-            case _ => IntType(kind, modal: modal)
+                context.GetFuncTy(args, ret, hasVarLenParam: (row.flags & 1) != 0,
+                    isCFunc: (row.flags & 2) != 0, modal: modal)
+            case TypeKind.TYPE_TUPLE => context.GetTupleTy(args, modal: modal)
+            case TypeKind.TYPE_RAWARRAY => context.GetRawArrayTy(args[0], dims: row.auxBits, modal: modal)
+            case TypeKind.TYPE_VARRAY => context.GetVArrayTy(args[0], row.auxBits, modal: modal)
+            case TypeKind.TYPE_REFTYPE => context.GetRefTy(args[0])
+            case TypeKind.TYPE_BOXTYPE => context.GetBoxTy(args[0])
+            case TypeKind.TYPE_CPOINTER => context.GetCPointerTy(args[0], modal: modal)
+            case TypeKind.TYPE_STRUCT => context.GetStructTy((definitions[row.defId] as StructDef).getOrThrow(), args, modal: modal)
+            case TypeKind.TYPE_ENUM => context.GetEnumTy((definitions[row.defId] as EnumDef).getOrThrow(), args, modal: modal)
+            case TypeKind.TYPE_CLASS => context.GetClassTy((definitions[row.defId] as ClassDef).getOrThrow(), args, modal: modal)
+            case TypeKind.TYPE_GENERIC => context.GetGenericTy(arena.ReadString(row.nameId),
+                arena.ReadString(UInt32(row.auxBits)), modal: modal)
+            case TypeKind.TYPE_THIS => context.GetThisTy(modal: modal)
+            case TypeKind.TYPE_INVALID => context.GetInvalidTy()
+            case _ => context.WithModal(BuiltinTypeAt(context, kind), modal)
+        }
+    }
+
+    private func BuiltinTypeAt(context: CHIRContext, kind: TypeKind): Type {
+        return match (kind) {
+            case TypeKind.TYPE_INT8 => context.GetInt8Ty()
+            case TypeKind.TYPE_INT16 => context.GetInt16Ty()
+            case TypeKind.TYPE_INT32 => context.GetInt32Ty()
+            case TypeKind.TYPE_INT64 => context.GetInt64Ty()
+            case TypeKind.TYPE_UINT8 => context.GetUInt8Ty()
+            case TypeKind.TYPE_UINT16 => context.GetUInt16Ty()
+            case TypeKind.TYPE_UINT32 => context.GetUInt32Ty()
+            case TypeKind.TYPE_UINT64 => context.GetUInt64Ty()
+            case TypeKind.TYPE_FLOAT16 => context.GetFloat16Ty()
+            case TypeKind.TYPE_FLOAT32 => context.GetFloat32Ty()
+            case TypeKind.TYPE_FLOAT64 => context.GetFloat64Ty()
+            case TypeKind.TYPE_RUNE => context.GetRuneTy()
+            case TypeKind.TYPE_UNIT => context.GetUnitTy()
+            case TypeKind.TYPE_VOID => context.GetVoidTy()
+            case TypeKind.TYPE_CSTRING => context.GetCStringTy()
+            case TypeKind.TYPE_INT_NATIVE => context.GetIntNativeTy()
+            case TypeKind.TYPE_UINT_NATIVE => context.GetUIntNativeTy()
+            case TypeKind.TYPE_BOOLEAN => context.GetBoolTy()
+            case TypeKind.TYPE_NOTHING => context.GetNothingType()
+            case _ => throw IllegalArgumentException("invalid arena builtin type")
         }
     }
 }
