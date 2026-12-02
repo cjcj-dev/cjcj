@@ -741,10 +741,17 @@ public class ArenaRangeAnalysis {
         if (def != ARENA_INVALID_ID && ArenaCompare(ArenaKind(body, def))) {
             let l = body.Operand(def, 0)
             let r = body.Operand(def, 1)
-            if (l != r && ArenaNumberFor(body, l).width != 0) {
+            if (ArenaNumberFor(body, l).width != 0) {
                 let x = Range(l)
                 let y = Range(r)
                 let k = ArenaKind(body, def)
+                // Another guard may have tightened the operands since cond was defined.
+                let possible = CompareBounds(k, x, y, l == r)
+                if (possible.Single()) {
+                    if (possible.lo == bit) { Merge(dest) }
+                    state[at] = saved
+                    return
+                }
                 if ((k == ExprKind.EQUAL && truth) || (k == ExprKind.NOTEQUAL && !truth)) {
                     let common = ArenaInterval(max(x.lo, y.lo), min(x.hi, y.hi))
                     Write(ArenaIndexOfValue(l), common)
@@ -755,14 +762,12 @@ public class ArenaRangeAnalysis {
                     let a = ArenaIndexOfValue(if (less) { l } else { r })
                     let b = ArenaIndexOfValue(if (less) { r } else { l })
                     let delta = if (strict) { 1u64 } else { 0u64 }
-                    if (state[b].hi >= delta && state[a].lo <= UInt64.Max - delta) {
-                        let floor = state[a].lo + delta
-                        Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta)))
-                        Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi))
-                    }
+                    // Feasibility gives a.lo < b.hi on a strict edge, so both offsets fit.
+                    let floor = state[a].lo + delta
+                    Write(a, ArenaInterval(state[a].lo, min(state[a].hi, state[b].hi - delta)))
+                    Write(b, ArenaInterval(max(state[b].lo, floor), state[b].hi))
                 }
-                if (state[ArenaIndexOfValue(l)].lo <= state[ArenaIndexOfValue(l)].hi &&
-                    state[ArenaIndexOfValue(r)].lo <= state[ArenaIndexOfValue(r)].hi) { Merge(dest) }
+                Merge(dest)
                 state[ArenaIndexOfValue(l)] = x
                 state[ArenaIndexOfValue(r)] = y
                 state[at] = saved

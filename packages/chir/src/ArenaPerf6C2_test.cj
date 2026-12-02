@@ -225,6 +225,104 @@ class ArenaPerf6C2Test {
     }
 
     @TestCase
+    func rangeDropsStrictEdgeAfterLoopTightensUInt64Bound(): Unit {
+        let f = OptPackageFixture()
+        let u64 = f.Ty(TypeKind.TYPE_UINT64)
+        let fn = f.Fn("strictEdge", params: [u64, u64, f.bool])
+        let x = fn.params[0]
+        let y = fn.params[1]
+        let zero = ArenaOptLiteral(fn.body, u64, LiteralKind.INT)
+        let one = ArenaOptLiteral(fn.body, u64, LiteralKind.INT, bits: 1)
+        let eight = ArenaOptLiteral(fn.body, u64, LiteralKind.INT, bits: 8)
+        let compare = { block: BlockId, kind: ExprKind, lhs: ValId, rhs: ValId =>
+            let cond = fn.Value(f.bool)
+            fn.body.AppendExpr(block, kind, [lhs, rhs], result: cond, payload: [0u64])
+            cond
+        }
+        let branch = { from: BlockId, cond: ValId, yes: BlockId, no: BlockId =>
+            fn.body.AppendExpr(from, ExprKind.BRANCH, [cond, fn.Target(yes), fn.Target(no)], payload: [0u64])
+        }
+        let header = fn.Block()
+        let step = fn.Block()
+        let reset = fn.Block()
+        let inc = fn.Block()
+        let exit = fn.Block()
+        let checkSaved = fn.Block()
+        let impossible = fn.Block()
+        let witness = fn.Block()
+        let feasible = fn.Block()
+        let done = fn.Block()
+        let addr = fn.Value(ArenaOptRef(f.types, u64))
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(u64)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [zero, addr])
+        let saved = compare(fn.entry, ExprKind.LT, x, y)
+        branch(fn.entry, compare(fn.entry, ExprKind.LE, y, one), header, done)
+
+        let i = fn.Value(u64)
+        let load = fn.body.AppendExpr(header, ExprKind.LOAD, [addr], result: i)
+        branch(header, compare(header, ExprKind.LT, i, eight), step, exit)
+        branch(step, fn.params[2], reset, inc)
+        fn.body.AppendExpr(reset, ExprKind.STORE, [eight, addr])
+        fn.Jump(reset, header)
+        let next = fn.Value(u64)
+        fn.body.AppendExpr(inc, ExprKind.ADD, [i, one], result: next, payload: [0u64])
+        fn.body.AppendExpr(inc, ExprKind.STORE, [next, addr])
+        fn.Jump(inc, header)
+
+        let limit = fn.Value(u64)
+        let sub = fn.body.AppendExpr(exit, ExprKind.SUB, [i, eight], result: limit, payload: [0u64])
+        branch(exit, compare(exit, ExprKind.LE, y, limit), checkSaved, done)
+        let check = branch(checkSaved, saved, impossible, feasible)
+        branch(impossible, compare(impossible, ExprKind.EQUAL, y, zero), witness, done)
+        fn.Exit(witness)
+        fn.Exit(feasible)
+        fn.Exit(done)
+        fn.Verify()
+
+        let flow = ArenaRangeAnalysis(fn.body)
+        @Expect(flow.VisitCount(impossible) > 0)
+        @Expect(flow.IsReachable(checkSaved))
+        @Expect(flow.IsReachable(feasible))
+        @Expect(!flow.IsReachable(impossible))
+        @Expect(!flow.IsReachable(witness))
+        flow.Visit({ e =>
+            if (e == load) {
+                @Expect(flow.Range(i).lo, 0u64)
+                @Expect(flow.Range(i).hi, 8u64)
+            } else if (e == sub) {
+                @Expect(flow.Range(i).lo, 8u64)
+                @Expect(flow.Range(i).hi, 8u64)
+            } else if (e == check) {
+                @Expect(flow.Range(saved).lo, 0u64)
+                @Expect(flow.Range(saved).hi, 1u64)
+                @Expect(flow.Range(y).lo, 0u64)
+                @Expect(flow.Range(y).hi, 0u64)
+            }
+        })
+    }
+
+    @TestCase
+    func rangeDropsStrictEdgesAtInt64Limits(): Unit {
+        for ((op, bound) in [(ExprKind.LT, Int64.Min), (ExprKind.GT, Int64.Max)]) {
+            let f = OptPackageFixture()
+            let fn = f.Fn("signedLimit", params: [f.int])
+            let limit = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: BCHIRUInt64FromCell(bound))
+            let cond = fn.Value(f.bool)
+            let impossible = fn.Block()
+            let feasible = fn.Block()
+            fn.body.AppendExpr(fn.entry, op, [fn.params[0], limit], result: cond, payload: [0u64])
+            fn.body.AppendExpr(fn.entry, ExprKind.BRANCH, [cond, fn.Target(impossible), fn.Target(feasible)],
+                payload: [0u64])
+            fn.Exit(impossible)
+            fn.Exit(feasible)
+            fn.Verify()
+            let flow = ArenaRangeAnalysis(fn.body)
+            @Expect(!flow.IsReachable(impossible))
+            @Expect(flow.IsReachable(feasible))
+        }
+    }
+
+    @TestCase
     func escapedScalarKeepsReachingStoresUntilClobbered(): Unit {
         for (differs in [false, true]) {
             let f = OptPackageFixture()
