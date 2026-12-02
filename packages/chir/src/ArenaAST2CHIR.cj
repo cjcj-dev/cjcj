@@ -901,11 +901,11 @@ public struct ArenaAST2CHIRBuildResult {
     }
 }
 
-func VerifyDirectArenaASTTerminators(body: ChirFuncArena): Unit {
+func VerifyArenaASTTerminators(body: ChirFuncArena): Unit {
     for (i in 0..body.BlockCount()) {
         let block = body.ReadBlock(i)
         ArenaRequire(block.exprCount == 0 || body.IsTerminator(block.lastExpr),
-            "non-empty direct arena AST block ends without a terminator")
+            "non-empty arena AST block ends without a terminator")
     }
 }
 
@@ -1078,6 +1078,7 @@ public class ArenaAST2CHIR {
                 published = true
             } finally {
                 if (!published) {
+                    maybeUnreachable.clear()
                     MergeColdAllocations()
                     ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
                     ReleaseNewLegacyBodies(oldCount)
@@ -1180,6 +1181,8 @@ public class ArenaAST2CHIR {
     public func GetGlobalCache(): FaithfulAST2CHIRNodeMap {
         return globalCache
     }
+
+    func GetPendingUnreachableCount(): Int64 { return maybeUnreachable.size }
 
     public func GetInitFuncsForConstVar(): ArrayList<Function> {
         for (fn in initFuncsForAnnoFactory) {
@@ -2241,6 +2244,7 @@ public class ArenaAST2CHIR {
         let oldCount = CurrentPackage().GetGlobalFunctionsRef().size
         let trans = CreateTranslator()
         trans.SetTopLevel(decl)
+        var published = false
         try {
             let _ = Translator.TranslateASTNode(decl, trans)
             MergeColdAllocations()
@@ -2248,7 +2252,9 @@ public class ArenaAST2CHIR {
             let functions = CurrentPackage().GetGlobalFunctionsRef()
             for (i in oldCount..functions.size) { PublishFallback(arena, functions[i]) }
             fallbackTranslatedCount++
+            published = true
         } finally {
+            if (!published) { maybeUnreachable.clear() }
             MergeColdAllocations()
             ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
             ReleaseNewLegacyBodies(oldCount)
@@ -2300,15 +2306,15 @@ public class ArenaAST2CHIR {
 
     private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena): Unit {
         work.PublishMetadata(arena)
-        PublishBody(arena, body, direct: true)
+        PublishBody(arena, body)
         directTranslatedCount++
         ChirArenaImporter.ReleaseLegacyBody(work.shell, Some(builder.context))
     }
 
-    private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena, direct!: Bool = false): Unit {
+    private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena): Unit {
         if (chirWFC) {
             ChirArenaVerifier.Verify(body)
-            if (direct) { VerifyDirectArenaASTTerminators(body) }
+            VerifyArenaASTTerminators(body)
         }
         arena.AddFunctionBody(body.FunctionId(), body)
     }

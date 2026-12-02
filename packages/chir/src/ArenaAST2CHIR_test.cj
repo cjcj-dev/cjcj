@@ -7,7 +7,7 @@ import cjcj::ast.{
     Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
     CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
-    CreateRefExpr, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, Expr,
+    CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, Expr,
     File as AstFile, ForInExpr, FuncArg, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
     GenericParamDecl, GenericsTy, InterfaceBody, InterfaceDecl, InterfaceTy, JumpExpr, LambdaExpr, LitConstKind,
     MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Position as AstPosition,
@@ -344,11 +344,12 @@ class ArenaAST2CHIRTest {
         let f = ArenaASTFixture()
         let callee = f.Add("ordinary", [f.Integer(42)], f.intTy)
         f.Add("caller", [f.Call(callee, f.intTy, [])], f.intTy)
+        f.Add("ordinary_value", [CreateRefExpr(callee)], callee.GetTy().getOrThrow())
         AddGenericCall(f)
         let global = AddGlobalInitializer(f, f.Binary(TokenKind.ADD, f.Integer(40), f.Integer(2)))
         f.Add("read_global", [CreateRefExpr(global)], f.intTy)
         let (result, _, _) = f.Build()
-        @Expect(result.directTranslatedCount, 6)
+        @Expect(result.directTranslatedCount, 7)
         @Expect(result.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, result.arena, "caller"), 42)
         @Expect(ArenaASTExecute(f, result.arena, "instantiate"), 17)
@@ -361,6 +362,63 @@ class ArenaAST2CHIRTest {
                 if (ArenaValueTag(value) == tag && body.ValueAnnotations(value).len > 0) { annotated = true }
             }
             @Expect(annotated, true)
+        }
+    }
+
+    @TestCase
+    func inheritedGenericStaticMethodValuePreservesGetInstantiateValueArgs(): Unit {
+        let f = ArenaASTFixture()
+        let base = ClassDecl()
+        base.identifier = SrcIdentifier("Base")
+        let param = GenericParamDecl()
+        param.identifier = SrcIdentifier("T")
+        param.mangledName = "_CN13arena_payload4Base1TE"
+        let t = GenericsTy("T", param)
+        param.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        base.generic = generic
+        base.EnableAttr(AstAttr.GENERIC)
+        base.SetTy(ClassTy("Base", base, [t]))
+        f.Publish(base, "Base")
+
+        let sub = ClassDecl()
+        sub.identifier = SrcIdentifier("Sub")
+        sub.SetTy(ClassTy("Sub", sub, []))
+        sub.inheritedTypes.add(CreateRefType(base, Some(ClassTy("Base", base, [f.intTy]))))
+        f.Publish(sub, "Sub")
+
+        let lambdaSig = FuncTy([t], f.boolTy)
+        let params = CreateFuncParamList(ArrayList<FuncParam>([f.Parameter("value", t)]))
+        let lambdaBody = f.Block([f.Boolean(true)], f.boolTy)
+        let lambda = LambdaExpr(CreateFuncBody(ArrayList<FuncParamList>([params]), None, lambdaBody, lambdaSig))
+        lambda.SetTy(lambdaSig)
+        let method = f.Add("base_static", [lambda, f.Boolean(true)], f.boolTy)
+        let get = f.Add("get_method", [CreateRefExpr(method)], method.GetTy().getOrThrow())
+        for ((owner, member) in [(sub, get), (base, method)]) {
+            f.file.decls.remove(at: f.file.decls.size - 1)
+            member.DisableAttr(AstAttr.GLOBAL)
+            member.EnableAttr(AstAttr.IN_CLASSLIKE)
+            member.EnableAttr(AstAttr.STATIC)
+            member.outerDecl = owner
+            let contents = ClassBody()
+            contents.decls.add(member)
+            owner.body = contents
+        }
+
+        let (arena, _, _) = f.Arena()
+        for (pkg in [f.Legacy(), arena]) {
+            let body = ArenaASTBody(pkg, "get_method")
+            var instantiations = 0
+            for (i in 0..body.ExprCount()) {
+                if (ArenaKind(body, i) != ExprKind.GET_INSTANTIATE_VALUE) { continue }
+                instantiations++
+                let args = ArenaSpan.Unpack(body.WordAt(body.Payload(i), 0))
+                @Assert(args.len, 1u32)
+                let arg = pkg.typeArena.ReadType(body.IdAt(args, 0))
+                @Expect(arg.kind, UInt8(TypeKindIndex(TypeKind.TYPE_INT64)))
+            }
+            @Expect(instantiations, 1)
         }
     }
 
@@ -749,7 +807,7 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
-    func directVerifierRejectsAnUnterminatedNonEmptyBlock(): Unit {
+    func verifierRejectsAnUnterminatedNonEmptyBlock(): Unit {
         let types = ChirTypeArena()
         let ty = types.ImportType(CHIRContext().GetInt64Ty())
         var constant = ConstSlot()
@@ -761,14 +819,14 @@ class ArenaAST2CHIRTest {
         body.SetRootGroup(group)
         let block = body.CreateBlock(group)
         body.SetGroupEntry(group, block)
-        VerifyDirectArenaASTTerminators(body)
+        VerifyArenaASTTerminators(body)
         let literal = body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(constant))
         let result = body.CreateValue(ARENA_LOCAL, ty)
         body.AppendExpr(block, ExprKind.CONSTANT, [literal], result: result)
         ChirArenaVerifier.Verify(body)
-        @ExpectThrows[IllegalArgumentException](VerifyDirectArenaASTTerminators(body))
+        @ExpectThrows[IllegalArgumentException](VerifyArenaASTTerminators(body))
         body.AppendExpr(block, ExprKind.EXIT, [])
-        VerifyDirectArenaASTTerminators(body)
+        VerifyArenaASTTerminators(body)
     }
 
     private func UndesugaredResourceTry(f: ArenaASTFixture): TryExpr {
@@ -807,6 +865,23 @@ class ArenaAST2CHIRTest {
             return
         }
         throw IllegalStateException("failing fallback shell was not registered")
+    }
+
+    @TestCase
+    func failedFallbackWithEarlyReturnClearsMaybeUnreachableEntries(): Unit {
+        let f = ArenaASTFixture()
+        let condition = f.Parameter("condition", f.boolTy)
+        let earlyReturn = CreateReturnExpr(f.Integer(7))
+        let nothing = NothingTy()
+        earlyReturn.SetTy(nothing)
+        let branch = CreateIfExpr(CreateRefExpr(condition), f.Block([earlyReturn], nothing), None, Some(f.unitTy))
+        let decl = f.Add("bad_resource_after_return", [branch, UndesugaredResourceTry(f)], f.intTy, params: [condition])
+        let lower = f.Lowerer(CHIRContext())
+        CheckResourceTranslationThrows(f, lower)
+        let shell = (lower.GetGlobalCache().Get(decl) as Function).getOrThrow()
+        @Expect(shell.GetBody().isNone(), true)
+        @Expect(shell.GetReturnValue().isNone(), true)
+        @Expect(lower.GetPendingUnreachableCount(), 0)
     }
 
     @TestCase

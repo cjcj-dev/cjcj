@@ -225,6 +225,12 @@ class ArenaTranslator {
                 if (reference.isSuper || !reference.instTys.isEmpty()) { throw ArenaUnsupportedBody() }
                 if (!reference.isThis) {
                     let target = reference.ref.target ?? throw ArenaUnsupportedBody()
+                    // CallExpr prepares its callee separately. Method values need legacy receiver and type substitution.
+                    if ((let Some(fn) <- (target as FuncDecl)) && (fn.outerDecl.isSome() ||
+                        fn.TestAnyAttr(AstAttr.IN_CLASSLIKE, AstAttr.IN_STRUCT, AstAttr.IN_ENUM) ||
+                        fn.TestAttr(AstAttr.IN_EXTEND) || (fn.GetGeneric().map({ g => !g.typeParameters.isEmpty() }) ?? false))) {
+                        throw ArenaUnsupportedBody()
+                    }
                     if (!locals.contains(target.objectId)) {
                         data.symbol = Some(PrepareSymbol(target, globals))
                     }
