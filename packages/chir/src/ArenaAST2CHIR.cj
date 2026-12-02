@@ -1097,6 +1097,7 @@ public class ArenaAST2CHIR {
             if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
         }
         FillArenaMetadata(arena)
+        CaptureArenaDeclarationMetadata(arena, cold)
         maybeUnreachable.clear()
         arena.RebuildGlobalUses()
         return ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
@@ -2323,7 +2324,7 @@ public class ArenaAST2CHIR {
 
     private func PublishFallback(arena: ChirArenaPackage, fn: Function): Unit {
         if (let Some(group) <- fn.GetBody()) {
-            let id = arena.typeArena.ImportFunctionDecl(fn)
+            let id = arena.FindFunctionId(fn) ?? arena.typeArena.ImportFunctionDecl(fn)
             var declaration = arena.typeArena.ReadFunction(id)
             if (!declaration.defined) {
                 declaration.defined = true
@@ -2337,9 +2338,10 @@ public class ArenaAST2CHIR {
                 FlatForInExpr(builder).RunOnFunc(fn)
                 MergeColdAllocations()
                 if (maybeUnreachable.isEmpty()) {
-                    PublishBody(arena, ChirArenaImporter.ImportFunction(fn, arena.typeArena))
+                    PublishBody(arena, ChirArenaImporter.ImportFunction(fn, arena))
                 } else {
-                    let (body, values, expressions) = ChirArenaImporter.ImportForMaterialization(fn, arena.typeArena)
+                    let (body, values, expressions) = ChirArenaImporter.ImportForMaterialization(fn, arena.typeArena,
+                        pkg: Some(arena))
                     let index = HashMap<Int64, ExprId>()
                     for (i in 0..expressions.size) { index[expressions[i].nodeId] = UInt32(i) }
                     for (i in 0..values.size) {

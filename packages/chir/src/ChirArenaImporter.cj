@@ -9,16 +9,19 @@ let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
 
 public class ChirArenaImporter {
     public static func ImportFunction(fn: Function, typeArena: ChirTypeArena): ChirFuncArena {
-        let body = ChirLegacyBodyImport(typeArena, fn)
-        return body.Run(fn)
+        return ChirLegacyBodyImport(typeArena, fn).Run(fn)
     }
 
-    static func PrepareFunction(fn: Function, types: ChirTypeArena): Unit {
-        ChirLegacyBodyImport(types, fn, preparing: true).Prepare(fn)
+    public static func ImportFunction(fn: Function, pkg: ChirArenaPackage): ChirFuncArena {
+        return ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg)).Run(fn)
     }
 
-    static func ImportPreparedFunction(fn: Function, types: ChirTypeArena): ChirFuncArena {
-        ChirLegacyBodyImport(types, fn, prepared: true).Run(fn)
+    static func PrepareFunction(fn: Function, pkg: ChirArenaPackage): Unit {
+        ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), preparing: true).Prepare(fn)
+    }
+
+    static func ImportPreparedFunction(fn: Function, pkg: ChirArenaPackage): ChirFuncArena {
+        ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true).Run(fn)
     }
 
     static func ReleaseLegacyBody(fn: Function, context: Option<CHIRContext>): Unit {
@@ -42,18 +45,25 @@ public class ChirArenaImporter {
         if (let Some(owner) <- context) { owner.FreeMemoryInFunc(group) }
     }
 
-    static func ImportForMaterialization(fn: Function, types: ChirTypeArena):
+    static func ImportForMaterialization(fn: Function, types: ChirTypeArena, pkg!: Option<ChirArenaPackage> = None):
         (ChirFuncArena, Array<Value>, Array<Expression>) {
-        let importBody = ChirLegacyBodyImport(types, fn)
+        let importBody = ChirLegacyBodyImport(types, fn, pkg: pkg)
         let arena = importBody.Run(fn)
         return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
     }
+}
+
+private func ImportArenaFunctionDecl(types: ChirTypeArena, pkg: Option<ChirArenaPackage>, fn: Function,
+    prepared: Bool): FuncId {
+    if (let Some(owner) <- pkg && let Some(id) <- owner.FindFunctionId(fn)) { return id }
+    return if (prepared) { types.PreparedFunction(fn) } else { types.ImportFunctionDecl(fn) }
 }
 
 // These maps and the worklist are discarded after import. Arena identity is
 // assigned by source traversal, never by legacy node IDs or map iteration.
 private class ChirLegacyBodyImport {
     private let types: ChirTypeArena
+    private let pkg: Option<ChirArenaPackage>
     private let arena: ChirFuncArena
     private let values = HashMap<Int64, ValId>()
     private let legacyValues = ArrayList<(Value, ValId)>()
@@ -66,11 +76,13 @@ private class ChirLegacyBodyImport {
     private let prepared: Bool
     private let preparedValues = HashSet<Int64>()
 
-    init(types: ChirTypeArena, fn: Function, preparing!: Bool = false, prepared!: Bool = false) {
+    init(types: ChirTypeArena, fn: Function, pkg!: Option<ChirArenaPackage> = None,
+        preparing!: Bool = false, prepared!: Bool = false) {
         this.types = types
+        this.pkg = pkg
         this.preparing = preparing
         this.prepared = prepared
-        let id = if (prepared) { types.PreparedFunction(fn) } else { types.ImportFunctionDecl(fn) }
+        let id = ImportArenaFunctionDecl(types, pkg, fn, prepared)
         arena = ChirFuncArena(types, functionId: id)
     }
 
@@ -141,7 +153,7 @@ private class ChirLegacyBodyImport {
     }
 
     private func FunctionDecl(fn: Function): FuncId {
-        if (prepared) { types.PreparedFunction(fn) } else { types.ImportFunctionDecl(fn) }
+        return ImportArenaFunctionDecl(types, pkg, fn, prepared)
     }
 
     private func GlobalDecl(global: GlobalVar): GlobalId {

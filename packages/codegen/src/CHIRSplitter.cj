@@ -253,15 +253,15 @@ private class SubCHIRPackagesCache {
     let importedCFuncsCache: HashMap<String, Int64> = HashMap<String, Int64>()
 }
 
-private func HasFrozenBody(fn: Function, arenaPackage: Option<ChirArenaPackage>): Bool {
-    if (let Some(pkg) <- arenaPackage && let Some(id) <- pkg.FindFunctionId(fn)) { return pkg.HasBody(id) }
-    return false
+private func HasExecutableBody(fn: Function, arenaPackage: Option<ChirArenaPackage>): Bool {
+    if (let Some(pkg) <- arenaPackage) { return GetExecutableArenaBody(pkg, fn).isSome() }
+    return fn.IsFuncWithBody()
 }
 
 func CodeGenDefinedFunctions(pkg: Package, arenaPackage: Option<ChirArenaPackage>): ArrayList<Function> {
     if (arenaPackage.isNone()) { return pkg.GetGlobalFuncsWithBody() }
     let result = ArrayList<Function>()
-    for (fn in pkg.GetGlobalFunctionsRef() where fn.GetBody().isSome() || HasFrozenBody(fn, arenaPackage)) {
+    for (fn in pkg.GetGlobalFunctionsRef() where HasExecutableBody(fn, arenaPackage)) {
         result.add(fn)
     }
     return result
@@ -497,7 +497,7 @@ public class CHIRSplitter {
             if (!subCHIRPackagesCache.funcsCache.contains(initName)) {
                 subCHIRPackagesCache.funcsCache[initName] = targetIndex
             }
-            if (packages[targetIndex].AddFunction(initFn)) {
+            if (HasExecutableBody(initFn, cgPkgCtx.arenaSymbols?.pkg) && packages[targetIndex].AddFunction(initFn)) {
                 packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(initFn)
             }
             if (let Some(literalFn) <- literalInitFunc) {
@@ -505,7 +505,8 @@ public class CHIRSplitter {
                 if (!subCHIRPackagesCache.funcsCache.contains(literalName)) {
                     subCHIRPackagesCache.funcsCache[literalName] = targetIndex
                 }
-                if (packages[targetIndex].AddFunction(literalFn)) {
+                if (HasExecutableBody(literalFn, cgPkgCtx.arenaSymbols?.pkg) &&
+                    packages[targetIndex].AddFunction(literalFn)) {
                     packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(literalFn)
                 }
             }
@@ -553,7 +554,8 @@ public class CHIRSplitter {
 
     private func SplitForeigns(packages: ArrayList<SubCHIRPackage>): Unit {
         let chirPkg = cgPkgCtx.GetCHIRPackage()
-        for (fn in chirPkg.GetGlobalFuncsWithoutBody() where !HasFrozenBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
+        for (fn in chirPkg.GetGlobalFunctionsRef() where !fn.IsPureAbstract() &&
+            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
             if (!fn.TestAttr(Attribute.FOREIGN) || fn.GetPackageName() != chirPkg.GetName()) {
                 continue
             }
@@ -682,7 +684,8 @@ public class CHIRSplitter {
         if (packages.isEmpty()) {
             return
         }
-        for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFuncsWithoutBody() where !HasFrozenBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
+        for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFunctionsRef() where !fn.IsPureAbstract() &&
+            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
             let isCFunc = if (let Some(funcTy) <- fn.GetFuncType()) {
                 funcTy.IsCFunc()
             } else {
@@ -994,10 +997,7 @@ private func InlineCandidate(fn: Function): Bool {
 
 private func SplitFunctionExprNum(fn: Function, arenaPackage: Option<ChirArenaPackage>): Int64 {
     if (let Some(pkg) <- arenaPackage) {
-        if (let Some(id) <- pkg.FindFunctionId(fn) && let Some(body) <- pkg.GetBody(id)) {
-            return Int64(body.ExprCount())
-        }
-        return 0
+        return Int64(GetExecutableArenaBody(pkg, fn)?.ExprCount() ?? 0)
     }
     return fn.GetBody()?.GetExpressionsNum() ?? 0
 }
@@ -1091,8 +1091,7 @@ private class SplitCallGraph {
         for (i in 0..items.size) { ids[items[i].fn.nodeId] = i }
         if (let Some(symbols) <- arenaSymbols) {
             for (i in 0..items.size) {
-                let id = symbols.pkg.FindFunctionId(items[i].fn).getOrThrow()
-                ScanArena(i, symbols.pkg.GetBody(id).getOrThrow(), ids, symbols)
+                ScanArena(i, GetExecutableArenaBody(symbols.pkg, items[i].fn).getOrThrow(), ids, symbols)
             }
         } else {
             for (i in 0..items.size) { Scan(i, ids) }

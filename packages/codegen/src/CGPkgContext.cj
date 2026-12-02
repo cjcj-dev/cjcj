@@ -3,6 +3,7 @@ package cjcj::codegen
 import std.collection.*
 import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.ChirArenaPackage
@@ -63,7 +64,10 @@ public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
     let arenaSymbols: Option<ArenaCodeGenSymbols>
+    let arenaNoHeapAllocChecker: Option<ArenaNoHeapAllocChecker>
+    let arenaNoWriteBarrierRecChecker: Option<ArenaNoWriteBarrierRecChecker>
     private let arenaEmissions = AtomicInt64(0)
+    private let arenaDefinitions = HashSet<FuncId>()
     private var arenaExpected: Int64 = 0
     private let chirBuilder: CHIRBuilder
     private let noHeapAllocChecker: NoHeapAllocChecker
@@ -85,7 +89,9 @@ public class CGPkgContext {
         noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
         cachedMangleMap: CachedMangleMap,
         localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-        arenaPackage!: Option<ChirArenaPackage> = None) {
+        arenaPackage!: Option<ChirArenaPackage> = None,
+        arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
+        arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None) {
         this.chirData = chirData
         this.options = options
         arenaSymbols = if (let Some(pkg) <- arenaPackage) {
@@ -96,6 +102,8 @@ public class CGPkgContext {
         chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
         this.noHeapAllocChecker = noHeapAllocChecker
         this.noWriteBarrierRecChecker = noWriteBarrierRecChecker
+        this.arenaNoHeapAllocChecker = arenaNoHeapAllocChecker
+        this.arenaNoWriteBarrierRecChecker = arenaNoWriteBarrierRecChecker
         this.enableIncrement = enableIncrement
         for (name in cachedMangleMap.importedInlineDecls) { correctedCachedMangleMap.importedInlineDecls.add(name) }
         for (name in cachedMangleMap.newExternalDecls) { correctedCachedMangleMap.newExternalDecls.add(name) }
@@ -113,16 +121,19 @@ public class CGPkgContext {
         let names = HashSet<String>()
         for (part in parts) {
             for (fn in part.chirFuncs) {
-                if (let Some(id) <- symbols.pkg.FindFunctionId(fn)) {
+                if (let Some(body) <- GetExecutableArenaBody(symbols.pkg, fn)) {
+                    let id = body.FunctionId()
                     if (!owners.add(id)) {
                         throw IllegalStateException("multiple CodeGen owners for " + fn.GetIdentifier())
                     }
                     names.add(fn.GetIdentifier())
+                    arenaDefinitions.add(id)
                 }
             }
         }
         for (fn in CodeGenDefinedFunctions(GetCHIRPackage(), Some(symbols.pkg))) {
             let id = symbols.pkg.FindFunctionId(fn).getOrThrow()
+            arenaDefinitions.add(id)
             if (owners.contains(id)) { continue }
             // The legacy splitter emits one definition per linker name.
             if (!names.contains(fn.GetIdentifier())) {
@@ -132,6 +143,8 @@ public class CGPkgContext {
         }
         arenaExpected = owners.size
     }
+
+    func IsArenaDefinition(id: FuncId): Bool { return arenaDefinitions.contains(id) }
 
     func RecordArenaEmission(): Unit { arenaEmissions.fetchAdd(1) }
 

@@ -115,7 +115,7 @@ public class ChirArenaPackage {
         for (fn in pkg.GetGlobalFuncsWithBody()) {
             if (arena.functionIds.contains(fn.nodeId)) { continue }
             arena.functionIds[fn.nodeId] = types.ImportFunctionDecl(fn)
-            ChirArenaImporter.PrepareFunction(fn, types)
+            ChirArenaImporter.PrepareFunction(fn, arena)
             work.add(fn)
         }
 
@@ -125,13 +125,13 @@ public class ChirArenaPackage {
             spawn {
                 var i = worker
                 while (i < work.size) {
-                    imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], types)
+                    imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena)
                     i += workerCount
                 }
             }
         })
         if (workerCount == 1) {
-            for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], types) }
+            for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], arena) }
         }
         var failure: Option<Exception> = None
         for (worker in workers) {
@@ -201,6 +201,8 @@ public class ChirArenaPackage {
     public func FindFunctionId(fn: Function): Option<FuncId> {
         synchronized(bodyMutex) { functionIds.get(fn.nodeId) }
     }
+
+    public func FunctionCount(): UInt32 { typeArena.FunctionCount() }
 
     public func GetBody(id: FuncId): Option<ChirFuncArena> {
         synchronized(bodyMutex) {

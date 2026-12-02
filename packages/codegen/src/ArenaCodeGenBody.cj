@@ -3,6 +3,13 @@ package cjcj::codegen
 import std.collection.*
 import cjcj::chir.*
 
+func GetExecutableArenaBody(pkg: ChirArenaPackage, fn: Function): Option<ChirFuncArena> {
+    let id = pkg.FindFunctionId(fn) ?? return None
+    let body = pkg.GetBody(id) ?? return None
+    if (body.RootGroup() == ARENA_INVALID_ID) { return None }
+    return Some(body)
+}
+
 // The typed operands are scoped to this emission. Existing LLVM lowering
 // helpers use them for ABI queries, source diagnostics and opcode-specific
 // operations. None of the adapters is registered with the CHIR context.

@@ -331,7 +331,7 @@ public class CGModule {
         if (let Some(symbols) <- cgPkgCtx.arenaSymbols) {
             for (fn in subCHIRPackage.chirImportedInlineFuncs) {
                 let owner = symbols.pkg.FindFunctionId(fn).getOrThrow()
-                importedArenaBodies[owner] = symbols.pkg.GetBody(owner).getOrThrow()
+                importedArenaBodies[owner] = GetExecutableArenaBody(symbols.pkg, fn).getOrThrow()
             }
         }
         } catch (e: Exception) {
@@ -952,9 +952,11 @@ public class CGModule {
     }
 
     private func HasFunctionBody(fn: Function): Bool {
-        // Owner IDs survive release of the body by another module worker.
-        if (let Some(symbols) <- cgCtx.GetCGPkgContext().arenaSymbols && symbols.pkg.FindFunctionId(fn).isSome()) {
-            return true
+        let context = cgCtx.GetCGPkgContext()
+        if (let Some(symbols) <- context.arenaSymbols) {
+            // A split module can declare a definition after its owner releases the body.
+            let id = symbols.pkg.FindFunctionId(fn) ?? return false
+            return context.IsArenaDefinition(id) || GetFrozenBody(fn).isSome()
         }
         return fn.IsFuncWithBody()
     }
@@ -1063,7 +1065,7 @@ public class CGModule {
         let symbols = cgCtx.GetCGPkgContext().arenaSymbols ?? return None
         let id = symbols.pkg.FindFunctionId(fn) ?? return None
         if (let Some(body) <- importedArenaBodies.get(id)) { return body }
-        return symbols.pkg.GetBody(id)
+        return GetExecutableArenaBody(symbols.pkg, fn)
     }
 
     func ReleaseBorrowedArenaBody(owner: FuncId): Unit { importedArenaBodies.remove(owner) }
@@ -1087,6 +1089,7 @@ public class CGModule {
 
     func GetCodeGenBody(fn: Function): Option<BlockGroup> {
         if (let Some(body) <- ActiveArenaBody(fn)) { return body.GroupAt(body.reader.RootGroup()) }
+        if (cgCtx.GetCGPkgContext().arenaSymbols.isSome()) { return None }
         return fn.GetBody()
     }
 

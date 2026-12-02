@@ -3,7 +3,6 @@ package cjcj::chir
 import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
-import cjcj::basic.DiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 
 private func ArenaConstraintName(types: ChirTypeReader, fn: FuncId): String {
@@ -15,6 +14,20 @@ private func ArenaConstraintName(types: ChirTypeReader, fn: FuncId): String {
     return types.ReadString(row.name)
 }
 
+private struct ArenaConstraintReport {
+    let fn: FuncId
+    let expr: Option<ExprId>
+    let operation: String
+    let location: DebugLocation
+
+    init(fn: FuncId, expr: Option<ExprId>, operation: String, location: DebugLocation) {
+        this.fn = fn
+        this.expr = expr
+        this.operation = operation
+        this.location = location
+    }
+}
+
 private class ArenaStaticCallConstraints {
     private let diag: BasicDiagnosticEngine
     private var pkg: Option<ChirArenaPackage> = None
@@ -23,7 +36,7 @@ private class ArenaStaticCallConstraints {
     private let cycles = ArrayList<String>()
     private let reported = HashMap<FuncId, HashSet<ExprId>>()
     private let reportMutex = Mutex()
-    private let pending = ArrayList<(FuncId, Option<ExprId>, String)>()
+    private let pending = ArrayList<ArenaConstraintReport>()
     private var deferred = false
     private let recursiveAttr: Attribute
     private let writeBarrier: Bool
@@ -103,10 +116,21 @@ private class ArenaStaticCallConstraints {
 
     // Code generation supplies the operations it actually emits. CHIR alone
     // cannot distinguish a stack reference or optimized store at every site.
-    func CheckFunction(fn: FuncId, expr: Option<ExprId>, operation: String): Unit {
+    func CheckFunction(fn: FuncId, expr: Option<ExprId>, operation: String, body: Option<ChirFuncArena>): Unit {
         synchronized(reportMutex) {
             if (!roots.contains(fn)) { return }
-            if (deferred) { pending.add((fn, expr, operation)) } else { Report(fn, expr, operation) }
+            let current = pkg.getOrThrow()
+            var location = FunctionLocation(current, fn)
+            var action = operation
+            // CodeGen can detach the body before the deferred reports are flushed.
+            let reader = if (body.isSome()) { body } else { current.GetBody(fn) }
+            if (let Some(id) <- expr && let Some(active) <- reader) {
+                let row = active.ReadExpr(id)
+                location = SiteLocation(active, id, row.packedLoc)
+                if (writeBarrier) { action = ExprKindName(ArenaExprKind(row.kind)) }
+            }
+            let report = ArenaConstraintReport(fn, expr, action, location)
+            if (deferred) { pending.add(report) } else { Report(report) }
         }
     }
 
@@ -121,81 +145,80 @@ private class ArenaStaticCallConstraints {
         synchronized(reportMutex) {
             deferred = false
             if (pending.isEmpty()) { return }
-            let current = pkg.getOrThrow()
-            let types = current.typeArena
-            sort(pending, by: { a: (FuncId, Option<ExprId>, String), b: (FuncId, Option<ExprId>, String) =>
-                let left = types.ReadString(types.ReadFunction(a[0]).name)
-                let right = types.ReadString(types.ReadFunction(b[0]).name)
-                if (left < right) { return Ordering.LT }
-                if (left > right) { return Ordering.GT }
-                let apos = ToRangeIfNotZero(SiteLocation(current, a[0], a[1]))[1].begin
-                let bpos = ToRangeIfNotZero(SiteLocation(current, b[0], b[1]))[1].begin
-                if (apos.fileID < bpos.fileID) { return Ordering.LT }
-                if (apos.fileID > bpos.fileID) { return Ordering.GT }
-                if (apos.line < bpos.line) { return Ordering.LT }
-                if (apos.line > bpos.line) { return Ordering.GT }
-                if (apos.column < bpos.column) { return Ordering.LT }
-                if (apos.column > bpos.column) { return Ordering.GT }
-                if (a[2] < b[2]) { return Ordering.LT }
-                if (a[2] > b[2]) { return Ordering.GT }
-                if (a[0] < b[0]) { return Ordering.LT }
-                if (a[0] > b[0]) { return Ordering.GT }
-                if ((a[1] ?? ARENA_INVALID_ID) < (b[1] ?? ARENA_INVALID_ID)) { return Ordering.LT }
-                if ((a[1] ?? ARENA_INVALID_ID) > (b[1] ?? ARENA_INVALID_ID)) { return Ordering.GT }
-                return Ordering.EQ
-            }, stable: true)
-            for ((fn, expr, op) in pending) { Report(fn, expr, op) }
-            pending.clear()
+            try {
+                let current = pkg.getOrThrow()
+                let types = current.typeArena
+                sort(pending, by: { a: ArenaConstraintReport, b: ArenaConstraintReport =>
+                    let left = types.ReadString(types.ReadFunction(a.fn).name)
+                    let right = types.ReadString(types.ReadFunction(b.fn).name)
+                    if (left < right) { return Ordering.LT }
+                    if (left > right) { return Ordering.GT }
+                    let apos = ToRangeIfNotZero(a.location)[1].begin
+                    let bpos = ToRangeIfNotZero(b.location)[1].begin
+                    if (apos.fileID < bpos.fileID) { return Ordering.LT }
+                    if (apos.fileID > bpos.fileID) { return Ordering.GT }
+                    if (apos.line < bpos.line) { return Ordering.LT }
+                    if (apos.line > bpos.line) { return Ordering.GT }
+                    if (apos.column < bpos.column) { return Ordering.LT }
+                    if (apos.column > bpos.column) { return Ordering.GT }
+                    if (a.operation < b.operation) { return Ordering.LT }
+                    if (a.operation > b.operation) { return Ordering.GT }
+                    if (a.fn < b.fn) { return Ordering.LT }
+                    if (a.fn > b.fn) { return Ordering.GT }
+                    if ((a.expr ?? ARENA_INVALID_ID) < (b.expr ?? ARENA_INVALID_ID)) { return Ordering.LT }
+                    if ((a.expr ?? ARENA_INVALID_ID) > (b.expr ?? ARENA_INVALID_ID)) { return Ordering.GT }
+                    return Ordering.EQ
+                }, stable: true)
+                for (report in pending) { Report(report) }
+            } finally {
+                pending.clear()
+            }
         }
     }
 
-    private func SiteLocation(current: ChirArenaPackage, fn: FuncId, expr: Option<ExprId>): DebugLocation {
-        return if ((let Some(id) <- expr) && (let Some(body) <- current.GetBody(fn))) {
-            let annotations = body.ExprAnnotations(id)
-            for (i in 0..annotations.len) {
-                let row = body.ReadAnnotation(annotations, i)
+    private func SiteLocation(body: ChirBodyReader, expr: ExprId, packedLoc: UInt64): DebugLocation {
+        let annotations = body.ExprAnnotations(expr)
+        for (i in 0..annotations.len) {
+            let row = body.ReadAnnotation(annotations, i)
+            if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
+                let warning = body.DecodeLocation(row.bits)
+                if (RuntimeConstraintRange(warning).isSome()) { return warning }
+            }
+        }
+        return body.DecodeLocation(packedLoc)
+    }
+
+    private func FunctionLocation(current: ChirArenaPackage, fn: FuncId): DebugLocation {
+        if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
+            for (i in 0..extra.annotations.len) {
+                let row = current.wireMetadata.annotations[extra.annotations.start + i]
                 if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
-                    let warning = body.DecodeLocation(row.bits)
-                    if (ToRangeIfNotZero(warning)[0]) { return warning }
+                    let warning = current.typeArena.DecodeFunctionLocation(row.bits)
+                    if (RuntimeConstraintRange(warning).isSome()) { return warning }
                 }
             }
-            body.DecodeLocation(body.ReadExpr(id).packedLoc)
-        } else {
-            if (let Some(extra) <- current.wireMetadata.funcs.get(fn)) {
-                for (i in 0..extra.annotations.len) {
-                    let row = current.wireMetadata.annotations[extra.annotations.start + i]
-                    if (row.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && row.present && row.bits != 0) {
-                        let warning = current.typeArena.DecodeFunctionLocation(row.bits)
-                        if (ToRangeIfNotZero(warning)[0]) { return warning }
-                    }
-                }
-            }
-            ArenaFunctionDebugLocation(current, fn)
         }
+        return ArenaFunctionDebugLocation(current, fn)
     }
 
-    private func Report(fn: FuncId, expr: Option<ExprId>, operation: String): Unit {
+    private func Report(site: ArenaConstraintReport): Unit {
         let current = pkg ?? return
+        let fn = site.fn
         let (root, path) = roots.get(fn) ?? return
         let seen = reported.get(fn) ?? HashSet<ExprId>()
         if (seen.isEmpty()) { reported[fn] = seen }
-        if (!seen.add(expr ?? ARENA_INVALID_ID)) { return }
+        if (!seen.add(site.expr ?? ARENA_INVALID_ID)) { return }
         let types = current.typeArena
-        let fnPos = ToRangeIfNotZero(SiteLocation(current, fn, None))
-        let rootPos = ToRangeIfNotZero(SiteLocation(current, root, None))
-        let exprPos = ToRangeIfNotZero(SiteLocation(current, fn, expr))
-        let reportRange = if (exprPos[0]) { exprPos[1] } else { fnPos[1] }
+        let fnPos = RuntimeConstraintRange(FunctionLocation(current, fn))
+        let rootPos = RuntimeConstraintRange(FunctionLocation(current, root))
+        let exprPos = RuntimeConstraintRange(site.location)
         let annotation = if (!writeBarrier) { "NoHeapAlloc" }
             else if ((types.ReadFunction(root).attrHigh & ArenaAttr(recursiveAttr)) != 0) { "NoWriteBarrierRec" }
             else { "NoWriteBarrier" }
         let action = if (writeBarrier) { "write barrier while lowering " } else { "heap allocation " }
-        let report = diag.DiagnoseRefactor(DiagKindRefactor.chir_annotation_not_applicable, reportRange,
-            arguments: [annotation, "static call closure emitted " + action + "'" + operation + "'"])
-        report.AddNote(if (rootPos[0]) { rootPos[1] } else { reportRange },
-            "@" + annotation + " root is '" + ArenaConstraintName(types, root) + "'")
-        report.AddNote(if (fnPos[0]) { fnPos[1] } else { reportRange }, "static call path: " + path)
-        for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
-        report.Emit()
+        let message = "static call closure emitted " + action + "'" + site.operation + "'"
+        EmitRuntimeConstraintDiagnostic(diag, annotation, message, ArenaConstraintName(types, root), path, cycles,
+            exprPos, fnPos, rootPos)
     }
 }
 
@@ -212,32 +235,26 @@ public class ArenaNoHeapAllocChecker {
 
     public func FlushDeferredReports(): Unit { checks.FlushDeferredReports() }
 
-    public func CheckFunction(id: FuncId, expr: Option<ExprId>, operation: String): Unit {
-        checks.CheckFunction(id, expr, operation)
+    public func CheckFunction(id: FuncId, expr: Option<ExprId>, operation: String,
+        body!: Option<ChirFuncArena> = None): Unit {
+        checks.CheckFunction(id, expr, operation, body)
     }
 }
 
 public class ArenaNoWriteBarrierRecChecker {
     private let checks: ArenaStaticCallConstraints
-    private var pkg: Option<ChirArenaPackage> = None
 
     public init(diag: BasicDiagnosticEngine) {
         checks = ArenaStaticCallConstraints(diag, Attribute.NO_WRITE_BARRIER_REC, true)
     }
 
-    public func RunOnPackage(pkg: ChirArenaPackage): Unit {
-        this.pkg = Some(pkg)
-        checks.RunOnPackage(pkg)
-    }
+    public func RunOnPackage(pkg: ChirArenaPackage): Unit { checks.RunOnPackage(pkg) }
 
     public func BeginDeferredReports(): Unit { checks.BeginDeferredReports() }
 
     public func FlushDeferredReports(): Unit { checks.FlushDeferredReports() }
 
-    public func CheckFunction(id: FuncId, expr: Option<ExprId>): Unit {
-        let operation = if ((let Some(body) <- pkg.flatMap({ p => p.GetBody(id) })) && (let Some(site) <- expr)) {
-            ExprKindName(ArenaExprKind(body.ReadExpr(site).kind))
-        } else { "codegen-generated" }
-        checks.CheckFunction(id, expr, operation)
+    public func CheckFunction(id: FuncId, expr: Option<ExprId>, body!: Option<ChirFuncArena> = None): Unit {
+        checks.CheckFunction(id, expr, "codegen-generated", body)
     }
 }

@@ -5,6 +5,7 @@ import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::basic.Linkage as CHIRLinkage
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.Attribute
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.CustomDefKind
@@ -296,14 +297,39 @@ private func ConsumeModuleGenerationResults(results: ArrayList<TaskResult<Unit>>
     if (let Some(e) <- firstFailure) { throw e }
 }
 
+internal func WithDeferredConstraintReports(checkers: ArrayList<(() -> Unit, () -> Unit)>, emit: () -> Unit): Unit {
+    var started = 0
+    var failure: Option<Exception> = None
+    try {
+        for ((begin, _) in checkers) {
+            begin()
+            started++
+        }
+        emit()
+    } catch (e: Exception) {
+        failure = Some(e)
+    } finally {
+        for (i in 0..started) {
+            let (_, flush) = checkers[i]
+            try { flush() } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        }
+    }
+    if (let Some(e) <- failure) { throw e }
+}
+
 public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
     noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-    arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<LLVMModuleHandle> {
+    arenaPackage!: Option<ChirArenaPackage> = None,
+    arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
+    arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None): ArrayList<LLVMModuleHandle> {
     let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, noHeapAllocChecker,
         noWriteBarrierRecChecker, cachedMangleMap, localLoweringChecker: localLoweringChecker,
-        arenaPackage: arenaPackage)
+        arenaPackage: arenaPackage, arenaNoHeapAllocChecker: arenaNoHeapAllocChecker,
+        arenaNoWriteBarrierRecChecker: arenaNoWriteBarrierRecChecker)
     var failed = false
     try {
     let splitter = CHIRSplitter(cgPkgContext)
@@ -325,15 +351,18 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
             }
         }
     }
-    noHeapAllocChecker.BeginDeferredReports()
-    noWriteBarrierRecChecker.BeginDeferredReports()
-    try {
-        GenSubCHIRPackages(cgPkgContext)
-    } finally {
-        // GenSubCHIRPackages drains each phase before returning or throwing.
-        noHeapAllocChecker.FlushDeferredReports()
-        noWriteBarrierRecChecker.FlushDeferredReports()
+    let checkers = ArrayList<(() -> Unit, () -> Unit)>([
+        (noHeapAllocChecker.BeginDeferredReports, noHeapAllocChecker.FlushDeferredReports),
+        (noWriteBarrierRecChecker.BeginDeferredReports, noWriteBarrierRecChecker.FlushDeferredReports)
+    ])
+    if (let Some(checker) <- arenaNoHeapAllocChecker) {
+        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
     }
+    if (let Some(checker) <- arenaNoWriteBarrierRecChecker) {
+        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
+    }
+    // GenSubCHIRPackages drains each phase before returning or throwing.
+    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext) })
     let localizedSymbols = cgPkgContext.GetLocalizedSymbols()
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {

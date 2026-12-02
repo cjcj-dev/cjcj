@@ -3,8 +3,37 @@ package cjcj::chir
 import std.collection.*
 import std.sync.Mutex
 import std.sort.*
+import cjcj::basic.{Diagnostic, Range as BasicRange}
 import cjcj::basic.DiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+
+func RuntimeConstraintRange(loc: DebugLocation): Option<BasicRange> {
+    let (valid, range) = ToRangeIfNotZero(loc)
+    if (valid && range.begin.line > 0 && range.end >= range.begin) { return Some(range) }
+    return None
+}
+
+private func ConstraintRange(value: Base): Option<BasicRange> {
+    let warning = RuntimeConstraintRange(value.GetDebugLocationInfoForWarning())
+    return if (warning.isSome()) { warning } else { RuntimeConstraintRange(value.GetDebugLocation()) }
+}
+
+func EmitRuntimeConstraintDiagnostic(diag: BasicDiagnosticEngine, annotation: String, message: String,
+    rootName: String, path: String, cycles: ArrayList<String>, exprPos: Option<BasicRange>,
+    fnPos: Option<BasicRange>, rootPos: Option<BasicRange>): Unit {
+    let kind = DiagKindRefactor.chir_annotation_not_applicable
+    let reportRange = if (exprPos.isSome()) { exprPos } else if (fnPos.isSome()) { fnPos } else { rootPos }
+    if (let Some(range) <- reportRange) {
+        let report = diag.DiagnoseRefactor(kind, range, arguments: [annotation, message])
+        report.AddNote(rootPos ?? range, "@" + annotation + " root is '" + rootName + "'")
+        report.AddNote(fnPos ?? range, "static call path: " + path)
+        for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
+        report.Emit()
+        return
+    }
+    diag.Diagnose(Diagnostic(true, BasicRange(), kind,
+        arguments: [annotation, message + " (static call path: " + path + ")"])).Emit()
+}
 
 private struct ConstraintExpressionKey <: Hashable & Equatable<ConstraintExpressionKey> {
     private let owner: Int64
@@ -150,39 +179,27 @@ public class NoHeapAllocChecker {
 
     public func FlushDeferredReports(): Unit {
         deferReports = false
-        sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) {
-            ReportFunction(report.fn, report.root, report.expr, report.operation, report.arenaExpr)
+        try {
+            sort(pendingReports, by: CompareConstraintReport, stable: true)
+            for (report in pendingReports) {
+                ReportFunction(report.fn, report.root, report.expr, report.operation, report.arenaExpr)
+            }
+        } finally {
+            pendingReports.clear()
         }
-        pendingReports.clear()
     }
 
     private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>, operation: String,
         arenaExpr: Option<ExprId>): Unit {
-        var reportPos = GetDebugPos(fn)
         if (let Some(currentExpr) <- expr) {
             if (!reportedExpressions.add(ConstraintExpressionKey(fn, currentExpr, arenaExpr))) { return }
-            let exprPos = GetDebugPos(currentExpr)
-            if (exprPos[0]) {
-                reportPos = exprPos
-            }
         } else {
-            if (reportedFunctions.contains(fn.nodeId)) {
-                return
-            }
-            reportedFunctions.add(fn.nodeId)
+            if (!reportedFunctions.add(fn.nodeId)) { return }
         }
-        let fnPos = GetDebugPos(fn)
-        let rootPos = GetDebugPos(root)
-        let reportRange = if (reportPos[0]) { reportPos[1] } else { fnPos[1] }
-        let builder = diag.DiagnoseRefactor(DiagKindRefactor.chir_annotation_not_applicable,
-            reportRange,
-            arguments: ["NoHeapAlloc", "static call closure emitted heap allocation '" + operation + "'"])
-        builder.AddNote(if (rootPos[0]) { rootPos[1] } else { reportRange },
-            "@NoHeapAlloc root is '" + FunctionName(root) + "'")
-        builder.AddNote(if (fnPos[0]) { fnPos[1] } else { reportRange },
-            "static call path: " + (paths.get(fn.nodeId) ?? FunctionName(fn)))
-        builder.Emit()
+        let exprPos = if (let Some(currentExpr) <- expr) { ConstraintRange(currentExpr) } else { None<BasicRange> }
+        EmitRuntimeConstraintDiagnostic(diag, "NoHeapAlloc", "static call closure emitted heap allocation '" +
+            operation + "'", FunctionName(root), paths.get(fn.nodeId) ?? FunctionName(fn), ArrayList<String>(0),
+            exprPos, ConstraintRange(fn), ConstraintRange(root))
     }
 }
 
@@ -291,48 +308,32 @@ public class NoWriteBarrierRecChecker {
 
     public func FlushDeferredReports(): Unit {
         deferReports = false
-        sort(pendingReports, by: CompareConstraintReport, stable: true)
-        for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.arenaExpr) }
-        pendingReports.clear()
+        try {
+            sort(pendingReports, by: CompareConstraintReport, stable: true)
+            for (report in pendingReports) { ReportFunction(report.fn, report.root, report.expr, report.arenaExpr) }
+        } finally {
+            pendingReports.clear()
+        }
     }
 
     private func ReportFunction(fn: Function, root: Function, expr: Option<Expression>,
         arenaExpr: Option<ExprId>): Unit {
         var operation = "codegen-generated"
-        var reportPos = GetDebugPos(fn)
         if (let Some(currentExpr) <- expr) {
             if (!reportedExpressions.add(ConstraintExpressionKey(fn, currentExpr, arenaExpr))) { return }
             operation = ExprKindName(currentExpr.GetExprKind())
-            let exprPos = GetDebugPos(currentExpr)
-            if (exprPos[0]) {
-                reportPos = exprPos
-            }
         } else {
-            if (reportedFunctions.contains(fn.nodeId)) {
-                return
-            }
-            reportedFunctions.add(fn.nodeId)
+            if (!reportedFunctions.add(fn.nodeId)) { return }
         }
-        let fnPos = GetDebugPos(fn)
-        let rootPos = GetDebugPos(root)
         let annotationName = if (root.TestAttr(Attribute.NO_WRITE_BARRIER_REC)) {
             "NoWriteBarrierRec"
         } else {
             "NoWriteBarrier"
         }
-        let reportRange = if (reportPos[0]) { reportPos[1] } else { fnPos[1] }
-        let builder = diag.DiagnoseRefactor(DiagKindRefactor.chir_annotation_not_applicable,
-            reportRange,
-            arguments: [annotationName, "static call closure emitted write barrier while lowering '" +
-                operation + "'"])
-        builder.AddNote(if (rootPos[0]) { rootPos[1] } else { reportRange },
-            "@" + annotationName + " root is '" + FunctionName(root) + "'")
-        builder.AddNote(if (fnPos[0]) { fnPos[1] } else { reportRange },
-            "static call path: " + (paths.get(fn.nodeId) ?? FunctionName(fn)))
-        for (cycle in cycles) {
-            builder.AddNote("recursive static-call cycle: " + cycle)
-        }
-        builder.Emit()
+        let exprPos = if (let Some(currentExpr) <- expr) { ConstraintRange(currentExpr) } else { None<BasicRange> }
+        EmitRuntimeConstraintDiagnostic(diag, annotationName, "static call closure emitted write barrier while lowering '" +
+            operation + "'", FunctionName(root), paths.get(fn.nodeId) ?? FunctionName(fn), cycles,
+            exprPos, ConstraintRange(fn), ConstraintRange(root))
     }
 }
 

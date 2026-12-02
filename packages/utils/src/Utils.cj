@@ -739,7 +739,7 @@ public func ReleasePhaseFreeHeap(phase!: String = ""): UInt64 {
     return released
 }
 
-public func FreeIdleMemoryToOS(): Unit {
+public func FreeIdleMemoryToOS(phase!: String = "idle"): Unit {
     @When[os == "Linux"]
     let _ = unsafe { malloc_trim(0) }
     @When[os == "Windows"]
@@ -751,5 +751,5 @@ public func FreeIdleMemoryToOS(): Unit {
             let _ = malloc_zone_pressure_relief(zone, 0)
         }
     }
-    ReleasePhaseFreeHeap(phase: "idle")
+    ReleasePhaseFreeHeap(phase: phase)
 }
