@@ -19,6 +19,60 @@ private class CoreBody {
     }
 }
 
+private class CoreCloneLandingPadFixture {
+    let src: CoreBody
+    let caller: CoreBody
+    let ty: ChirTypeId
+    let constId: ConstId
+    let host: ValId
+    let capture: ValId
+    let actual: ValId
+    let seed: ValId
+    let landing: BlockId
+
+    init() {
+        let ctx = CHIRContext()
+        let types = ChirTypeArena()
+        ty = types.ImportType(ctx.GetInt64Ty())
+        var row = ConstSlot()
+        row.typeId = ty
+        row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
+        row.bits = 19
+        constId = types.InternConstant(row)
+        src = CoreBody(types)
+        let source = src.arena
+        host = source.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+        source.SetGroupParameters(src.group, [host])
+        let literal = source.CreateValue(ARENA_LITERAL, ty, meta: constId)
+        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
+        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
+        capture = source.CreateValue(ARENA_LOCAL, ty)
+        let child = source.CreateGroup()
+        let childEntry = source.CreateBlock(child)
+        source.SetGroupEntry(child, childEntry)
+        source.AppendExpr(childEntry, ExprKind.EXIT, [capture])
+        let absent = UInt64(ARENA_INVALID_ID)
+        let lambda = source.AppendExpr(src.entry, ExprKind.LAMBDA, [],
+            payload: [absent, absent, absent, 0u64, ArenaSpan().Pack(), UInt64(host), absent])
+        source.SetOwnedGroups(lambda, [child])
+        source.AppendExpr(src.entry, ExprKind.EXIT, [])
+        ChirArenaVerifier.Verify(source)
+
+        caller = CoreBody(types)
+        let dst = caller.arena
+        actual = dst.CreateValue(ARENA_LOCAL, ty)
+        seed = dst.CreateValue(ARENA_LITERAL, ty, meta: constId)
+        dst.AppendExpr(caller.entry, ExprKind.CONSTANT, [seed], result: actual)
+        let ok = dst.CreateBlock(caller.group)
+        landing = dst.CreateBlock(caller.group)
+        dst.SetCatchTypes(landing, [ty])
+        let callee = dst.CreateValue(ARENA_FUNCTION, ty, meta: types.AddFunction(FuncSlot()))
+        dst.AppendExpr(caller.entry, ExprKind.TRY_APPLY, [callee, dst.ReadBlock(ok).value, dst.ReadBlock(landing).value],
+            payload: [ArenaSpan().Pack(), absent, 0u64])
+        dst.AppendExpr(ok, ExprKind.EXIT, [])
+    }
+}
+
 private class CoreImportFixture {
     let ctx = CHIRContext()
     let builder: CHIRBuilder
@@ -369,47 +423,16 @@ class ChirArenaCoreTest {
 
     @TestCase
     func cloneGroupIntoPreservesLandingPadIsolatesLiteralsRemapsLambdaHostAndValidatesCapturesFirst(): Unit {
-        let ctx = CHIRContext()
-        let types = ChirTypeArena()
-        let ty = types.ImportType(ctx.GetInt64Ty())
-        var row = ConstSlot()
-        row.typeId = ty
-        row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
-        row.bits = 19
-        let constId = types.InternConstant(row)
-        let src = CoreBody(types)
+        let fixture = CoreCloneLandingPadFixture()
+        let src = fixture.src
         let source = src.arena
-        let host = source.CreateValue(ARENA_PARAMETER, ty, meta: 0)
-        source.SetGroupParameters(src.group, [host])
-        let literal = source.CreateValue(ARENA_LITERAL, ty, meta: constId)
-        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
-        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
-        let capture = source.CreateValue(ARENA_LOCAL, ty)
-        let child = source.CreateGroup()
-        let childEntry = source.CreateBlock(child)
-        source.SetGroupEntry(child, childEntry)
-        source.AppendExpr(childEntry, ExprKind.EXIT, [capture])
-        let absent = UInt64(ARENA_INVALID_ID)
-        let lambda = source.AppendExpr(src.entry, ExprKind.LAMBDA, [],
-            payload: [absent, absent, absent, 0u64, ArenaSpan().Pack(), UInt64(host), absent])
-        source.SetOwnedGroups(lambda, [child])
-        source.AppendExpr(src.entry, ExprKind.EXIT, [])
-        ChirArenaVerifier.Verify(source)
-
-        let caller = CoreBody(types)
+        let caller = fixture.caller
         let dst = caller.arena
-        let actual = dst.CreateValue(ARENA_LOCAL, ty)
-        let seed = dst.CreateValue(ARENA_LITERAL, ty, meta: constId)
-        dst.AppendExpr(caller.entry, ExprKind.CONSTANT, [seed], result: actual)
-        let ok = dst.CreateBlock(caller.group)
-        let landing = dst.CreateBlock(caller.group)
-        dst.SetCatchTypes(landing, [ty])
-        let callee = dst.CreateValue(ARENA_FUNCTION, ty, meta: types.AddFunction(FuncSlot()))
-        dst.AppendExpr(caller.entry, ExprKind.TRY_APPLY, [callee, dst.ReadBlock(ok).value, dst.ReadBlock(landing).value],
-            payload: [ArenaSpan().Pack(), absent, 0u64])
-        dst.AppendExpr(ok, ExprKind.EXIT, [])
+        let landing = fixture.landing
+        let ty = fixture.ty
+        let actual = fixture.actual
         let args = HashMap<UInt32, ValId>()
-        args[host] = actual
+        args[fixture.host] = actual
         let sizes = [dst.GroupCount(), dst.BlockCount(), dst.ValueCount(), dst.ExprCount()]
         @Expect(ArgumentError({ => ChirArenaClone.CloneGroupInto(source, src.group, dst, landing, args); () }),
             "arena clone is missing an argument or capture mapping")
@@ -419,7 +442,7 @@ class ChirArenaCoreTest {
         @Expect(dst.IdAt(dst.CatchTypes(landing), 0), ty)
         ChirArenaVerifier.Verify(dst)
 
-        args[capture] = actual
+        args[fixture.capture] = actual
         @Expect(ChirArenaClone.CloneGroupInto(source, src.group, dst, landing, args), landing)
         ChirArenaVerifier.Verify(dst)
         @Expect(dst.Predecessor(landing, 0), caller.entry)
@@ -429,16 +452,31 @@ class ChirArenaCoreTest {
         let second = dst.ReadLink(first).next
         let a = dst.Operand(first, 0)
         let b = dst.Operand(second, 0)
-        @Expect(a != b && a != seed && b != seed)
+        @Expect(a != b && a != fixture.seed && b != fixture.seed)
         @Expect(dst.ReadValue(a).userLen, 1u32)
         @Expect(dst.ReadValue(b).userLen, 1u32)
-        @Expect(dst.ReadValue(a).meta, constId)
-        @Expect(dst.ReadValue(b).meta, constId)
+        @Expect(dst.ReadValue(a).meta, fixture.constId)
+        @Expect(dst.ReadValue(b).meta, fixture.constId)
         let clone = dst.ReadLink(second).next
-        @Expect(dst.WordAt(dst.Payload(clone), 5), absent)
+        @Expect(dst.WordAt(dst.Payload(clone), 5), UInt64(ARENA_INVALID_ID))
         let nested = dst.IdAt(dst.OwnedGroups(clone), 0)
         let nestedExit = dst.ReadBlock(dst.ReadGroup(nested).entry).lastExpr
         @Expect(dst.Operand(nestedExit, 0), actual)
+    }
+
+    @TestCase
+    func cloneGroupIntoRejectsBlockCaptureMappingWithoutMutatingDestination(): Unit {
+        let fixture = CoreCloneLandingPadFixture()
+        let src = fixture.src
+        let dst = fixture.caller.arena
+        let landing = fixture.landing
+        let args = HashMap<UInt32, ValId>()
+        args[fixture.host] = fixture.actual
+        args[fixture.capture] = dst.ReadBlock(landing).value
+        let sizes = [dst.GroupCount(), dst.BlockCount(), dst.ValueCount()]
+        @Expect(!ArgumentError({ => ChirArenaClone.CloneGroupInto(src.arena, src.group, dst, landing, args); () }).isEmpty())
+        @Expect([dst.GroupCount(), dst.BlockCount(), dst.ValueCount()] == sizes)
+        @Expect(dst.ReadBlock(landing).exprCount, 0u32)
     }
 
     @TestCase
@@ -505,6 +543,24 @@ class ChirArenaCoreTest {
         @Expect(projected.functions[1].FunctionId(), modal)
         @Expect(projected.globals == [g2, g0])
         @Expect(projected.definitions == [d2, d0])
+    }
+
+    @TestCase
+    func wireImportedPackageExportsFunctionAddedViaAddFunctionBody(): Unit {
+        let types = ChirTypeArena()
+        types.AddFunction(FuncSlot())
+        let f0 = types.AddFunction(FuncSlot())
+        let body0 = ChirFuncArena(types, functionId: f0)
+        let pkg = ChirArenaPackage.BuildFromWirePackage(ChirArenaWirePackage("explicit", types, [body0]))
+        let f1 = types.AddFunction(FuncSlot())
+        let body1 = ChirFuncArena(types, functionId: f1)
+        pkg.AddFunctionBody(f1, body1)
+
+        let exported = pkg.ToWirePackage().functions
+        @Assert(exported.size, 2)
+        @Expect(exported[0].FunctionId(), f0)
+        @Expect(exported[1].FunctionId(), f1)
+        @Expect(refEq(exported[1], body1))
     }
 
     @TestCase

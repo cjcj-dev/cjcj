@@ -44,15 +44,15 @@ public class ChirArenaPackage {
         pkg.globals.add(all: wire.globals)
         pkg.definitions.add(all: wire.definitions)
         pkg.wireGlobalIds = Some(pkg.globals.toArray())
-        pkg.wireFuncIds = Some(Array<FuncId>(wire.functions.size, { i => wire.functions[i].FunctionId() }))
         pkg.wireDeclIds = Some(pkg.definitions.toArray())
         pkg.wireMetadata = wire.metadata
         for (body in wire.functions) { pkg.AddFunctionBody(body.FunctionId(), body) }
+        pkg.wireFuncIds = Some(Array<FuncId>(wire.functions.size, { i => wire.functions[i].FunctionId() }))
         return pkg
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {
-        let ids = wireFuncIds ?? Array<FuncId>(Int64(typeArena.FunctionCount()), { i => UInt32(i) })
+        let ids = synchronized(bodyMutex) { wireFuncIds } ?? Array<FuncId>(Int64(typeArena.FunctionCount()), { i => UInt32(i) })
         let functions = Array<ChirFuncArena>(ids.size, { i =>
             let id = ids[i]
             GetBody(id) ?? WireDeclaration(id)
@@ -206,6 +206,7 @@ public class ChirArenaPackage {
         synchronized(bodyMutex) {
             while (bodies.size <= Int64(id)) { bodies.add(None) }
             ArenaRequire(replace || bodies[Int64(id)].isNone(), "arena function body is already present")
+            if ((let Some(catalog) <- wireFuncIds) && !replace && !catalog.contains(id)) { wireFuncIds = Some(catalog.concat([id])) }
             bodies[Int64(id)] = Some(body)
         }
     }

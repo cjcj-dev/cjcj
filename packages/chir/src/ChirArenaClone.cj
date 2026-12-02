@@ -60,6 +60,10 @@ private class ChirGroupClone {
     }
 
     private func ValidateCaptures(source: GroupId): Unit {
+        for (mapped in substitutions.values()) {
+            dst.ReadValue(mapped)
+            ArenaRequire(ArenaValueTag(mapped) < ARENA_BLOCK, "arena clone mapping requires a data value")
+        }
         let ownedValues = HashSet<ValId>()
         let ownedExprs = HashSet<ExprId>()
         let references = HashSet<ValId>()
