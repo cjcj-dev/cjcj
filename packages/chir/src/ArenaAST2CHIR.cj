@@ -5,7 +5,8 @@ import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
-import cjcj::ast.{GetReceiverMode, HasLocalModifier}
+import cjcj::ast.{GetReceiverMode, HasLocalModifier, MonoItem, TypeSubst}
+import cjcj::sema.TypeManager
 import cjcj::ast.TokenKind as SourceTokenKind
 import cjcj::option.GlobalOptions
 import cjcj::option.OSType
@@ -40,6 +41,7 @@ import cjcj::ast.FuncDecl as AstFuncDecl
 import cjcj::ast.FuncParam as AstFuncParam
 import cjcj::ast.GenericsTy as AstGenericsTy
 import cjcj::ast.IsPackageMemberAccess as AstIsPackageMemberAccess
+import cjcj::ast.IntLiteral as AstIntLiteral
 import cjcj::ast.LitConstExpr as AstLitConstExpr
 import cjcj::ast.LitConstKind as AstLitConstKind
 import cjcj::ast.MemberAccess as AstMemberAccess
@@ -931,6 +933,9 @@ public class ArenaAST2CHIR {
     private var directTranslatedCount: Int64 = 0
     private var fallbackTranslatedCount: Int64 = 0
 
+    private let monoTypeManager: Option<TypeManager>
+    private var mono: Option<ArenaMonoFunctions> = None
+
     private let globalCache: FaithfulAST2CHIRNodeMap = FaithfulAST2CHIRNodeMap()
     private let deserializedDefs: HashMap<String, CustomTypeDef> = HashMap<String, CustomTypeDef>()
     private let deserializedVals: HashMap<String, Value> = HashMap<String, Value>()
@@ -982,7 +987,9 @@ public class ArenaAST2CHIR {
         opts!: GlobalOptions = GlobalOptions(), kind!: IncreKind = IncreKind.INVALID,
         cachedInfo!: CompilationCache = CompilationCache(),
         chirWFC!: Bool = false, chirOptOverO2!: Bool = false,
-        diag!: Option<BasicDiagnosticEngine> = None, isComputingAnnos!: Bool = false) {
+        diag!: Option<BasicDiagnosticEngine> = None, isComputingAnnos!: Bool = false,
+        monoTypeManager!: Option<TypeManager> = None) {
+        this.monoTypeManager = monoTypeManager
         this.builder = builder
         this.chirType = chirType
         this.sourceManager = sourceManager
@@ -1017,6 +1024,9 @@ public class ArenaAST2CHIR {
         }
         let cold = CurrentPackage()
         cold.SetPackageAccessLevel(ArenaBuildPackageAccessLevel(node.accessible))
+        if (let Some(catalog) <- node.monoCatalog) {
+            mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager()))
+        }
         RegisterAllSources()
         CollectImportedDecls(node)
         CollectDeclsInCurPkg(node)
@@ -1030,18 +1040,30 @@ public class ArenaAST2CHIR {
         builder.context.MergeTypes()
         for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
 
+        if (let Some(registry) <- mono) {
+            for (item in registry.catalog.funcItems) {
+                registry.Register(item, CreateMonoFunction(item))
+            }
+        }
         let types = ChirTypeArena()
         types.ImportPackageDecls(cold, distinctDefinitions: true)
         let arena = ChirArenaPackage(types, name: cold.GetName(),
             access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
-        let bodies = ArrayList<AstDecl>()
-        for (decl in globalAndMemberFuncs) {
-            if (NeedTranslate(decl)) { bodies.add(decl) }
-        }
-        bodies.add(all: localConstFuncs.stableOrderValue)
+        let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<Int64>()
-        for (decl in bodies) {
-            if (let Some(fn) <- ChIRFunction(decl)) { scheduled.add(fn.nodeId) }
+        let schedule = { decl: AstDecl =>
+            let fn = ChIRFunction(decl).getOrThrow()
+            if (scheduled.add(fn.nodeId)) { bodies.add((decl, fn, None)) }
+        }
+        for (decl in globalAndMemberFuncs where NeedTranslate(decl)) { schedule(decl) }
+        for (decl in localConstFuncs.stableOrderValue) { schedule(decl) }
+        if (let Some(registry) <- mono) {
+            for (item in registry.catalog.funcItems) {
+                let fn = registry.Shell(item)
+                registry.Bind(types.ImportFunctionDecl(fn), fn)
+                scheduled.add(fn.nodeId)
+                if (fn.GetBody().isSome()) { bodies.add((item.genericDecl, fn, Some(item.subst))) }
+            }
         }
         let deferred = HashSet<Int64>()
         if (let Some(initializer) <- cold.GetPackageInitFunc()) { deferred.add(initializer.nodeId) }
@@ -1059,7 +1081,7 @@ public class ArenaAST2CHIR {
             var published = false
             try {
                 if ((let Some(work) <- ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
-                    chirType, builder.context, globalCache, opts)) && (let Some(body) <- work.Run())) {
+                    chirType, builder.context, globalCache, opts, mono: mono)) && (let Some(body) <- work.Run())) {
                     PublishDirectBody(arena, work, body)
                     published = true
                     continue
@@ -1482,6 +1504,7 @@ public class ArenaAST2CHIR {
     }
 
     private func CollectInstantiatedDecls(decl: AstDecl): Unit {
+        if (mono.isSome()) { return }
         CJC_ASSERT(decl.TestAttr(AstAttribute.GENERIC))
         let curFile = decl.curFile.getOrThrow()
         let curPackage = curFile.curPackage.getOrThrow()
@@ -1768,7 +1791,7 @@ public class ArenaAST2CHIR {
         }
         let classDef = (customTypeDef as ClassDef).getOrThrow()
         var annotation: Option<AstAnnotation> = None
-        for (candidate in decl.annotations) {
+        for (candidate in decl.GetAnnotationsOrNone().getOrThrow()) {
             if (candidate.kind == AstAnnotationKind.ANNOTATION) {
                 annotation = Some(candidate)
                 break
@@ -2192,7 +2215,7 @@ public class ArenaAST2CHIR {
     }
 
     private func PrepareLoweringGenericBounds(root: AstNode): Unit {
-        AstWalker(root, visitPre: { node: AstNode =>
+        AstWalker(root, localVisits: mono.isSome(), visitPre: { node: AstNode =>
             if (let Some(fn) <- (node as AstFuncDecl)) {
                 if (let Some(body) <- fn.funcBody) {
                     if (let Some(generic) <- body.generic) {
@@ -2220,22 +2243,26 @@ public class ArenaAST2CHIR {
         }).Walk()
     }
 
-    private func TranslateFunctionBodies(arena: ChirArenaPackage, decls: ArrayList<AstDecl>, workers: Int64): Unit {
+    private func TranslateFunctionBodies(arena: ChirArenaPackage,
+        bodies: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, workers: Int64): Unit {
         let workerCount = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
         let pending = ArrayList<ArenaTranslator>()
         let scheduled = HashSet<FuncId>()
         // The batch boundaries also order shared interning and must be independent of worker count.
         let batchSize: Int64 = 64
-        for (decl in decls) {
-            let fn = ChIRFunction(decl).getOrThrow()
+        for ((decl, fn, activeSubst) in bodies) {
             let id = arena.typeArena.ImportFunctionDecl(fn)
             if (arena.HasBody(id) || !scheduled.add(id)) { continue }
-            PrepareLoweringGenericBounds(decl)
-            if (kind != IncreKind.INCR && (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                builder.context, globalCache, opts))) {
+            if (activeSubst.isNone()) { PrepareLoweringGenericBounds(decl) }
+            if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
+                (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
+                    builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst))) {
                 pending.add(native)
                 if (pending.size == batchSize) { PublishDirect(arena, pending, workerCount) }
                 continue
+            }
+            if (activeSubst.isSome()) {
+                throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
             }
             PublishDirect(arena, pending, workerCount)
             TranslateFallbackDecl(arena, decl, fn)
@@ -2302,6 +2329,9 @@ public class ArenaAST2CHIR {
             if (let Some(body) <- output[i]) {
                 PublishDirectBody(arena, work, body)
             } else {
+                if (work.activeSubst.isSome()) {
+                    throw IllegalStateException("cannot lower arena specialization " + work.shell.GetIdentifier())
+                }
                 TranslateFallbackDecl(arena, work.decl, work.shell)
             }
         }
@@ -2369,7 +2399,8 @@ public class ArenaAST2CHIR {
             let initFunc = globalVar.GetInitFunc().getOrThrow()
             if ((kind != IncreKind.INCR &&
                 (let Some(work) <- ArenaTranslator.PrepareAnnotationTarget(decl, expr, globalVar, initFunc,
-                    arena.typeArena, chirType, builder.context, globalCache, opts))) && (let Some(body) <- work.Run())) {
+                    arena.typeArena, chirType, builder.context, globalCache, opts, mono: mono))) &&
+                (let Some(body) <- work.Run())) {
                 PublishDirectBody(arena, work, body)
                 continue
             }
@@ -2705,7 +2736,7 @@ public class ArenaAST2CHIR {
         }
         for (decl in decls) {
             funcStack[0] = if (rootIsGlobalDecl) { 0 } else { 1 }
-            AstWalker(decl, visitPre: preVisit, visitPost: postVisit).Walk()
+            AstWalker(decl, localVisits: mono.isSome(), visitPre: preVisit, visitPost: postVisit).Walk()
         }
     }
 
@@ -2734,19 +2765,27 @@ public class ArenaAST2CHIR {
         CollectLocalConstDecl(instLocalconstFuncs, false)
     }
 
+    private func MarkLocalConstForCompilation(decl: AstDecl): Unit {
+        if (mono.isNone()) { decl.toBeCompiled = true }
+    }
+
+    private func WillCompile(decl: AstVarDecl): Bool {
+        return decl.toBeCompiled || (mono.isSome() && localConstVars.HasElement(decl))
+    }
+
     private func FlatternLocalConstVars(): Unit {
         let flatternedLocalConstVars = ElementList()
         for (element in localConstVars.stableOrderValue) {
             if (element.astKind == ASTKind.VAR_DECL) {
-                element.toBeCompiled = true
+                MarkLocalConstForCompilation(element)
                 flatternedLocalConstVars.AddElement(element)
             } else if (let Some(varWithPattern) <- (element as AstVarWithPatternDecl)) {
-                varWithPattern.toBeCompiled = true
+                MarkLocalConstForCompilation(varWithPattern)
                 let allPatterns = ArrayList<AstVarDecl>()
                 FlattenGlobalVarWithPatternDecl(RequirePattern(varWithPattern.irrefutablePattern,
                     "local const var-with-pattern pattern"), allPatterns)
                 for (varDecl in allPatterns) {
-                    varDecl.toBeCompiled = true
+                    MarkLocalConstForCompilation(varDecl)
                     flatternedLocalConstVars.AddElement(varDecl)
                 }
             }
@@ -3068,7 +3107,7 @@ public class ArenaAST2CHIR {
             }
             return AstVisitAction.WALK_CHILDREN
         }
-        AstWalker(root, visitPre: visitor).Walk()
+        AstWalker(root, localVisits: mono.isSome(), visitPre: visitor).Walk()
     }
 
     private func BuildPatternDependencyOwnerMap(): ArenaInitDeclOwnerMap {
@@ -3913,7 +3952,7 @@ public class ArenaAST2CHIR {
     }
 
     private func IsIncrementalNoChange(varDecl: AstVarDecl): Bool {
-        return kind == IncreKind.INCR && !varDecl.toBeCompiled
+        return kind == IncreKind.INCR && !WillCompile(varDecl)
     }
 
     private func TranslateIncrementalNoChangeVar(varDecl: AstVarDecl): Function {
@@ -4409,6 +4448,28 @@ public class ArenaAST2CHIR {
         fn.SetFastNative(funcDecl.isFastNative)
     }
 
+    private func CreateMonoFunction(item: MonoItem): Function {
+        let decl = RequireFuncDecl(item.genericDecl)
+        let receiver = item.ownerMono.map({ owner => chirType.TranslateType(owner.instTy) })
+        let sig = AdjustFuncType(decl, RequireFuncType(chirType.TranslateType(item.instTy)), receiver: receiver)
+        let fn = builder.CreateFunction(sig, item.mangledName, srcCodeIdentifier: EffectiveFunctionSrcIdentifier(decl),
+            rawMangledName: item.mangledName, packageName: GetNameOfDefinedPackage(decl))
+        fn.SetDebugLocation(TranslateLocationWithoutScope(builder.context, decl.begin, decl.end))
+        SetFuncAttributeAndLinkageType(decl, fn)
+        fn.DisableAttr(Attribute.GENERIC)
+        fn.DisableAttr(Attribute.IMPORTED)
+        fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        fn.EnableAttr(Attribute.GENERIC_INSTANTIATED)
+        fn.EnableAttr(Attribute.NO_REFLECT_INFO)
+        if (let Some(source) <- ChIRFunction(decl)) {
+            fn.SetGenericDecl(source)
+            if (let Some(parent) <- source.GetParentCustomTypeDef()) { parent.AddMethod(fn) }
+        }
+        if (!decl.TestAttr(AstAttribute.ABSTRACT)) { fn.InitBody(builder.CreateBlockGroup(fn)) }
+        TranslateFuncParams(decl, fn, cacheSourceParams: false)
+        return fn
+    }
+
     private func CreateFuncSignatureAndSetGlobalCache(funcDecl: AstFuncDecl): Unit {
         if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
             TranslateFunctionGenericUpperBounds(funcDecl)
@@ -4675,7 +4736,7 @@ public class ArenaAST2CHIR {
         let globalVar = builder.CreateGlobalVar(builder.context.GetRefTy(varTy), EffectiveMangledName(decl),
             srcCodeIdentifier: decl.identifier.Val(), rawMangledName: EffectiveRawMangledName(decl),
             packageName: EffectivePackageName(decl))
-        if (kind == IncreKind.INCR && !decl.toBeCompiled && !IsSrcCodeImportedGlobalDecl(decl)) {
+        if (kind == IncreKind.INCR && !WillCompile(decl) && !IsSrcCodeImportedGlobalDecl(decl)) {
             globalVar.EnableAttr(Attribute.IMPORTED)
         } else {
             globalVar.SetDebugLocation(loc)
@@ -4683,7 +4744,7 @@ public class ArenaAST2CHIR {
                 globalVar.EnableAttr(Attribute.COMPILER_ADD)
             }
         }
-        if (kind == IncreKind.INCR && !decl.toBeCompiled) {
+        if (kind == IncreKind.INCR && !WillCompile(decl)) {
             globalVar.EnableAttr(Attribute.NON_RECOMPILE)
         }
         globalVar.SetDebugLocationInfoForWarning(GetDeclLoc(builder.context, decl))
@@ -4699,7 +4760,7 @@ public class ArenaAST2CHIR {
         return globalVar
     }
 
-    private func TranslateFuncParams(funcDecl: AstFuncDecl, fn: Function): Unit {
+    private func TranslateFuncParams(funcDecl: AstFuncDecl, fn: Function, cacheSourceParams!: Bool = true): Unit {
         let funcTy = fn.GetFuncType() ??
             throw IllegalStateException("faithful AST2CHIR function has no FuncType: ${fn.GetIdentifier()}")
         let paramTys = funcTy.GetParamTypes()
@@ -4731,6 +4792,7 @@ public class ArenaAST2CHIR {
             }
             paramIndex++
         }
+        if (!cacheSourceParams) { return }
         let offset: Int64 = if (HasImplicitThisParam(funcDecl)) { 1 } else { 0 }
         var explicitIndex: Int64 = 0
         for (param in body.paramLists[0].params) {
@@ -4739,7 +4801,7 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func AdjustFuncType(funcDecl: AstFuncDecl, funcTy: FuncType): FuncType {
+    private func AdjustFuncType(funcDecl: AstFuncDecl, funcTy: FuncType, receiver!: Option<Type> = None): FuncType {
         if (!HasImplicitThisParam(funcDecl)) {
             return funcTy
         }
@@ -4749,10 +4811,10 @@ public class ArenaAST2CHIR {
         let explicitParamCount = GetExplicitParamCount(funcDecl)
         let astTypeAlreadyHasThis = baseParams.size > explicitParamCount
         let params = ArrayList<Type>()
-        let receiver = chirType.TranslateType(outerDecl)
+        let ownerTy = receiver ?? chirType.TranslateType(outerDecl)
         // Keep the declared receiver mode without --enable-local-mode too (see Translator.GetThisTypeWithModal):
         // otherwise imported mode overloads collapse into one vtable slot key.
-        let receiverTy = builder.WithModal(receiver, ASTModal2CHIRModal(GetReceiverMode(funcDecl)))
+        let receiverTy = builder.WithModal(ownerTy, ASTModal2CHIRModal(GetReceiverMode(funcDecl)))
         params.add(AddRefIfFuncIsMutOrClass(receiverTy, funcDecl))
         var paramIndex: Int64 = if (astTypeAlreadyHasThis) { 1 } else { 0 }
         while (paramIndex < baseParams.size) {
@@ -4849,15 +4911,14 @@ public class ArenaAST2CHIR {
     }
 
     private func ApplyCStructLayoutAttrs(structDef: StructDef, decl: AstDecl): Unit {
-        for (annotation in decl.annotations) {
+        for (annotation in decl.GetAnnotationsOrNone() ?? return) {
             if (annotation.kind != AstAnnotationKind.C) { continue }
             for (arg in annotation.args) {
                 let expr = arg.expr ?? continue
                 let name = arg.name.Val()
                 if (name == "align" || name == "packed") {
                     let literal = (expr as AstLitConstExpr) ?? continue
-                    literal.constNumValue.asInt.InitIntLiteral(literal.stringValue, AstTypeKind.TYPE_INT64)
-                    let value = literal.constNumValue.asInt.`Int64`()
+                    let value = AstIntLiteral(literal.stringValue, AstTypeKind.TYPE_INT64).`Int64`()
                     if (let Some(current) <- structDef.GetAlignment()) {
                         structDef.SetAlignment(Some(if (value > current) { value } else { current }))
                     } else {
