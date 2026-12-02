@@ -1,0 +1,278 @@
+package cjcj::chir
+
+import std.collection.*
+import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::option.GlobalOptions
+
+public class ArenaConstEval {
+    private let diag: BasicDiagnosticEngine
+    private let opts: GlobalOptions
+
+    public init(diag: BasicDiagnosticEngine, opts!: GlobalOptions = GlobalOptions()) {
+        this.diag = diag
+        this.opts = opts
+    }
+
+    public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>): Unit {
+        let bchir = BCHIR()
+        CHIR2BCHIR.CompilePackage(pkg.ToWirePackage(), bchir, diag.GetSourceManager(),
+            initFuncsForConstVar: pkg.initFuncsForConstVar.toArray(), forConstEval: true,
+            incremental: opts.enIncrementalCompilation)
+        dependencies.add(bchir)
+        let linker = BCHIRLinker()
+        let globals = linker.RunForConstEval(dependencies)
+        let linked = linker.GetLinkedBCHIR()
+        linked.Resize(linked.GetLinkedByteCode().Size() + BCHIRInterpreter.INTERNAL_PLAYGROUND_SIZE +
+            BCHIRInterpreter.EXTERNAL_PLAYGROUND_SIZE)
+        let interpreter = BCHIRInterpreter(linked, diag)
+        interpreter.SetGlobalVars(globals)
+        if (let INotRun <- interpreter.Run(baseIndex: 0, expectsReturn: false)) {
+            if (!interpreter.RequiresRuntimeFinalizerRegistration()) {
+                RewriteInitializers(pkg, interpreter, linker)
+            }
+        }
+    }
+
+    private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker): Unit {
+        let types = pkg.typeArena
+        let removed = HashSet<FuncId>()
+        let candidates = ArenaBodies(pkg)
+        for (old in candidates) {
+            let id = old.FunctionId()
+            let row = types.ReadFunction(id)
+            if (row.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+                (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
+            let (body, entry, _) = ArenaCreateFunctionBody(pkg, id)
+            let converter = ArenaInitializerValue(pkg, interpreter, body, entry)
+            let constants = HashMap<GlobalId, ConstId>()
+            var success = true
+            for (block in ArenaGroupBlocks(old, old.RootGroup())) {
+                var expr = old.ReadBlock(block).firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    if (ArenaExprKind(old.ReadExpr(expr).kind) == ExprKind.STORE) {
+                        let dst = old.Operand(expr, 1)
+                        if (ArenaValueTag(dst) == ARENA_GLOBAL) {
+                            let global = old.ReadValue(dst).meta
+                            let decl = types.ReadGlobal(global)
+                            if (decl.initializerKind != 0) {
+                                let varId = linker.GetGVARId(ArenaSymbolName(types, decl.name))
+                                if (varId < 0) {
+                                    success = false
+                                    break
+                                }
+                                let ty = types.TypeArgument(decl.typeId, 0)
+                                let value = interpreter.PeekValueOfGlobal(varId)
+                                if ((let Some(constant) <- converter.Scalar(ty, value)) &&
+                                    value.kind != InterpreterValueKind.INULLPTR) {
+                                    constants[global] = constant
+                                } else if (let Some(replacement) <- converter.Convert(ty, value)) {
+                                    let location = body.CreateValue(ARENA_GLOBAL, decl.typeId, meta: global)
+                                    body.AppendExpr(entry, ExprKind.STORE, [replacement, location])
+                                } else {
+                                    success = false
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    expr = old.ReadLink(expr).next
+                }
+                if (!success) { break }
+            }
+            if (!success) { continue }
+            for ((id, constant) in constants) {
+                var global = types.ReadGlobal(id)
+                global.initializerKind = 1
+                global.initializer = constant
+                types.SetGlobal(id, global)
+            }
+            if (body.ExprCount() == 0 && !opts.enIncrementalCompilation) {
+                removed.add(id)
+                ArenaDropFunctionBody(pkg, id)
+            } else {
+                body.AppendExpr(entry, ExprKind.EXIT, [])
+                pkg.SetBody(id, body)
+            }
+        }
+        if (removed.isEmpty()) { return }
+        pkg.RebuildGlobalUses()
+        for (id in removed) {
+            if (let Some(uses) <- pkg.funcUses.get(id)) {
+                for ((fn, expr) in uses) {
+                    let body = pkg.GetBody(fn).getOrThrow()
+                    if (!body.IsDeleted(expr)) {
+                        body.Unfreeze()
+                        body.RemoveExpr(expr)
+                    }
+                }
+            }
+        }
+        var index = pkg.initFuncsForConstVar.size
+        while (index > 0) {
+            index--
+            if (removed.contains(pkg.initFuncsForConstVar[index])) { pkg.initFuncsForConstVar.remove(at: index) }
+        }
+        pkg.RebuildGlobalUses()
+    }
+}
+
+private class ArenaInitializerValue {
+    private let pkg: ChirArenaPackage
+    private let interpreter: BCHIRInterpreter
+    private let body: ChirFuncArena
+    private let block: BlockId
+    private let types: ChirTypeArena
+
+    init(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, body: ChirFuncArena, block: BlockId) {
+        this.pkg = pkg
+        this.interpreter = interpreter
+        this.body = body
+        this.block = block
+        types = pkg.typeArena
+    }
+
+    func Scalar(ty: ChirTypeId, val: InterpreterValue): Option<ConstId> {
+        let kind = ArenaWireTypeKind(types.ReadType(ty).kind)
+        return match (kind) {
+            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
+                TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
+                TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE =>
+                if (val.IsIntLike()) { Some(ArenaScalarConstant(types, ty, LiteralKind.INT, UInt64(val.GetInt()))) }
+                else { None }
+            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 =>
+                if (val.IsFloatLike()) { Some(ArenaScalarConstant(types, ty, LiteralKind.FLOAT, val.GetFloat().toBits())) }
+                else { None }
+            case TypeKind.TYPE_RUNE =>
+                if (val.kind == InterpreterValueKind.IRUNE) {
+                    Some(ArenaScalarConstant(types, ty, LiteralKind.RUNE, UInt64(val.GetInt())))
+                } else { None }
+            case TypeKind.TYPE_BOOLEAN =>
+                if (val.kind == InterpreterValueKind.IBOOL) {
+                    Some(ArenaScalarConstant(types, ty, LiteralKind.BOOL, if (val.GetBool()) { 1 } else { 0 }))
+                } else { None }
+            case _ =>
+                if (val.kind == InterpreterValueKind.INULLPTR) { Some(ArenaScalarConstant(types, ty, LiteralKind.NULL, 0)) }
+                else { None }
+        }
+    }
+
+    func Convert(ty: ChirTypeId, val: InterpreterValue): Option<ValId> {
+        if (let Some(constant) <- Scalar(ty, val)) { return Some(ArenaConstant(body, block, constant)) }
+        return match (ArenaWireTypeKind(types.ReadType(ty).kind)) {
+            case TypeKind.TYPE_TUPLE => Sequence(ty, val, ExprKind.TUPLE)
+            case TypeKind.TYPE_STRUCT =>
+                let def = types.ReadDefinition(types.ReadType(ty).defId)
+                if (types.ReadString(def.sourceName) == "String" && types.ReadString(def.packageName) == "std.core") {
+                    StringValue(ty, val)
+                } else if (val.kind == InterpreterValueKind.ITUPLE) {
+                    let storage = Aggregate(ty, val.GetElementsRef())
+                    storage.map({ loc => Emit(ty, ExprKind.LOAD, [loc]) })
+                } else { None }
+            case TypeKind.TYPE_ENUM => EnumValue(ty, val)
+            case TypeKind.TYPE_REFTYPE => Reference(ty, val)
+            case TypeKind.TYPE_VARRAY => Sequence(ty, val, ExprKind.VARRAY)
+            case TypeKind.TYPE_UNIT => Some(ArenaConstant(body, block, ArenaScalarConstant(types, ty, LiteralKind.UNIT, 0)))
+            case _ => None
+        }
+    }
+
+    private func Emit(ty: ChirTypeId, kind: ExprKind, operands: Array<ValId>,
+        payload!: Array<UInt64> = []): ValId {
+        let result = body.CreateValue(ARENA_LOCAL, ty)
+        body.AppendExpr(block, kind, operands, result: result, payload: payload)
+        return result
+    }
+
+    private func Sequence(ty: ChirTypeId, val: InterpreterValue, kind: ExprKind): Option<ValId> {
+        let tuple = kind == ExprKind.TUPLE
+        if ((tuple && val.kind != InterpreterValueKind.ITUPLE) ||
+            (!tuple && val.kind != InterpreterValueKind.IARRAY)) { return None }
+        let content = val.GetElementsRef()
+        if (tuple && content.size != Int64(types.ReadType(ty).argLen)) { return None }
+        let elements = ArrayList<ValId>(content.size)
+        for (i in 0..content.size) {
+            let itemType = types.TypeArgument(ty, if (tuple) { UInt32(i) } else { 0u32 })
+            elements.add(Convert(itemType, content[i]) ?? return None)
+        }
+        return Some(Emit(ty, kind, elements.toArray()))
+    }
+
+    private func StringValue(ty: ChirTypeId, val: InterpreterValue): Option<ValId> {
+        if (val.kind != InterpreterValueKind.ITUPLE) { return None }
+        let fields = val.GetElementsRef()
+        if (fields.size < 3 || !fields[1].IsIntLike() || !fields[2].IsIntLike() || fields[1].GetInt() != 0) {
+            return None
+        }
+        let array = interpreter.DereferenceValue(fields[0]) ?? return None
+        if (array.kind != InterpreterValueKind.IARRAY) { return None }
+        let data = array.GetElementsRef()
+        let size = fields[2].GetInt()
+        if (size < 0 || size >= data.size) { return None }
+        let bytes = Array<UInt8>(size, repeat: 0)
+        for (i in 0..size) {
+            if (!data[i + 1].IsIntLike()) { return None }
+            bytes[i] = UInt8(data[i + 1].GetInt())
+        }
+        let text = unsafe { String.fromUtf8Unchecked(bytes) }
+        let constant = ArenaScalarConstant(types, ty, LiteralKind.STRING, UInt64(types.strings.Intern(text)))
+        return Some(ArenaConstant(body, block, constant))
+    }
+
+    private func Reference(ty: ChirTypeId, val: InterpreterValue): Option<ValId> {
+        let declared = types.TypeArgument(ty, 0)
+        if (!ArenaTypeIs(types, declared, TypeKind.TYPE_CLASS)) { return None }
+        let value = interpreter.DereferenceValue(val) ?? return None
+        if (value.kind != InterpreterValueKind.IOBJECT) { return None }
+        let info = interpreter.GetBCHIR().GetClass(value.GetClassId()) ?? return None
+        var actual = declared
+        let def = types.ReadDefinition(types.ReadType(declared).defId)
+        if (info.mangledName != types.ReadString(def.name)[1..]) {
+            actual = ARENA_INVALID_ID
+            for (id in 0..types.DefinitionCount()) {
+                let candidate = types.ReadDefinition(id)
+                if (candidate.kind == 2 && candidate.genericParams.len == 0 &&
+                    types.ReadString(candidate.name)[1..] == info.mangledName) {
+                    actual = candidate.typeId
+                    break
+                }
+            }
+            if (actual == ARENA_INVALID_ID) { return None }
+        }
+        let fields = Aggregate(actual, value.GetElementsRef()) ?? return None
+        return Some(if (actual == declared) { fields } else { Emit(ty, ExprKind.CLASS_STATIC_CAST, [fields]) })
+    }
+
+    private func Aggregate(ty: ChirTypeId, content: ArrayList<InterpreterValue>): Option<ValId> {
+        let fields = ArenaLayoutTypes(types, ty)
+        if (fields.size != content.size) { return None }
+        let storage = Emit(ArenaRefType(types, ty), ExprKind.ALLOCATE, [], payload: [UInt64(ty)])
+        for (i in 0..fields.size) {
+            let member = Convert(fields[i], content[i]) ?? return None
+            body.AppendExpr(block, ExprKind.STORE_ELEMENT_REF, [member, storage], payload: [UInt64(i)])
+        }
+        return Some(storage)
+    }
+
+    private func EnumValue(ty: ChirTypeId, val: InterpreterValue): Option<ValId> {
+        let def = types.ReadDefinition(types.ReadType(ty).defId)
+        let option = ArenaOptionLike(types, def)
+        let tagType = ArenaPrimitive(types, if (option) { TypeKind.TYPE_BOOLEAN } else { TypeKind.TYPE_UINT32 })
+        let trivial = ArenaEnumTrivial(types, def)
+        let items = if (trivial) { ArrayList<InterpreterValue>([val]) }
+            else if (val.kind == InterpreterValueKind.ITUPLE) { val.GetElementsRef() }
+            else { return None }
+        if (items.isEmpty()) { return None }
+        let tag = items[0]
+        let index = if (tag.kind == InterpreterValueKind.IBOOL) { if (tag.GetBool()) { 1i64 } else { 0i64 } }
+            else if (tag.IsIntLike()) { tag.GetInt() } else { return None }
+        if (index < 0 || index >= Int64(def.constructors.len)) { return None }
+        let selector = ArenaConstant(body, block, ArenaScalarConstant(types, tagType,
+            if (option) { LiteralKind.BOOL } else { LiteralKind.INT }, UInt64(index)))
+        if (trivial) { return Some(Emit(ty, ExprKind.CLASS_STATIC_CAST, [selector])) }
+        let payload = ArenaEnumPayloadTypes(types, ty, UInt32(index))
+        if (items.size != payload.size + 1) { return None }
+        let operands = ArrayList<ValId>([selector])
+        for (i in 0..payload.size) { operands.add(Convert(payload[i], items[i + 1]) ?? return None) }
+        return Some(Emit(ty, ExprKind.TUPLE, operands.toArray()))
+    }
+}
