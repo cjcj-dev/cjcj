@@ -267,7 +267,6 @@ foreign {
     func LLVMSetValueName2(value: LLVMValueRef, name: CString, nameLen: UIntNative): Unit
     @FastNative
     func LLVMGetLinkage(global: LLVMValueRef): Int32
-    @FastNative
     func LLVMSetLinkage(global: LLVMValueRef, linkage: Int32): Unit
     @FastNative
     func LLVMGetUnnamedAddress(global: LLVMValueRef): Int32

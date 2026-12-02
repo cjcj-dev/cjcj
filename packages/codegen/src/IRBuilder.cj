@@ -1024,12 +1024,12 @@ public class IRBuilder2 <: Resource {
     }
 
     public func close(): Unit {
+        operands.Release()
+        incomingBlocks.Release()
         if (closed) {
             return
         }
         builder.close()
-        operands.Release()
-        incomingBlocks.Release()
         closed = true
     }
 
