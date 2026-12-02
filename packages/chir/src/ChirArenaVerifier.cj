@@ -1,9 +1,14 @@
 package cjcj::chir
 
 import std.collection.*
+import std.env.getVariable
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 public class ChirArenaVerifier {
+    public static func ShouldVerifyByDefault(): Bool {
+        getVariable("CJCJ_CHIR_ARENA_VERIFY") == Some("1")
+    }
+
     public static func Verify(arena: ChirBodyReader): Unit {
         let state = ChirArenaVerification(arena)
         state.Run()
@@ -379,8 +384,8 @@ private class ChirArenaVerification {
             case 1 =>
                 VerifyArenaParameterDefault(arena, arena.ParameterDefaultValue(id))
             case 2 =>
-                arena.Types().ReadConstant(row.meta)
-                ()
+                ArenaRequire(row.typeId == arena.Types().ReadConstant(row.meta).typeId,
+                    "arena literal value and constant types differ")
             case 3 =>
                 arena.Types().ReadGlobal(row.meta)
                 ()

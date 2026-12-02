@@ -54,6 +54,18 @@ public class ChirStringTable {
         }
     }
 
+    // The package importer calls this only while the string table is read-only.
+    func PreparedId(value: String): StrId {
+        let data = value.toArray()
+        var id = heads.get(value.hashCode()) ?? ARENA_INVALID_ID
+        while (id != ARENA_INVALID_ID) {
+            let row = rows[id]
+            if (Int64(row.len) == data.size && BytesEqual(row.start, data)) { return id }
+            id = next[id]
+        }
+        throw IllegalArgumentException("unprepared arena string: " + value)
+    }
+
     private func BytesEqual(start: UInt32, data: Array<UInt8>): Bool {
         for (i in 0..data.size) {
             if (data[i] != bytes[start + UInt32(i)]) { return false }
@@ -181,7 +193,25 @@ public struct ArenaVirtualMethodSlot {
     public var genericParams: ArenaSpan = ArenaSpan()
 }
 
+private struct ArenaFunctionSymbol <: Hashable & Equatable<ArenaFunctionSymbol> {
+    private let symbol: UInt64
+    private let signature: ChirTypeId
+
+    init(symbol: UInt64, signature: ChirTypeId) {
+        this.symbol = symbol
+        this.signature = signature
+    }
+
+    public operator func ==(other: ArenaFunctionSymbol): Bool {
+        symbol == other.symbol && signature == other.signature
+    }
+
+    public func hashCode(): Int64 { HashCombine(symbol.hashCode(), signature.hashCode()) }
+}
+
+// Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
 public class ChirTypeArena <: ChirTypeReader {
+    private let mutex = Mutex()
     public let strings = ChirStringTable()
     private let types = ArenaBuffer<TypeSlot>(TypeSlot())
     private let arguments = ArenaBuffer<ChirTypeId>(ARENA_INVALID_ID)
@@ -210,8 +240,9 @@ public class ChirTypeArena <: ChirTypeReader {
     private let constIds = HashMap<Int64, ConstId>()
     private let constantHeads = HashMap<Int64, ConstId>()
     private let constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
-    private let funcSymbols = HashMap<UInt64, FuncId>()
+    private let funcSymbols = HashMap<ArenaFunctionSymbol, FuncId>()
     private let globalSymbols = HashMap<UInt64, GlobalId>()
+    private var distinctFunctionDefinitions = false
     private let filledDefs = HashSet<DefId>()
 
     public let invalidType: ChirTypeId = 0
@@ -223,51 +254,64 @@ public class ChirTypeArena <: ChirTypeReader {
         InternType(invalid, [])
     }
 
-    public func TypeCount(): UInt32 { types.size }
-    public func ReadType(id: ChirTypeId): TypeSlot { types[id] }
+    public func TypeCount(): UInt32 { synchronized(mutex) { types.size } }
+    public func ReadType(id: ChirTypeId): TypeSlot { synchronized(mutex) { types[id] } }
     public func ReadString(id: StrId): String { strings.Read(id) }
-    public func ReadFunction(id: FuncId): FuncSlot { funcs[id] }
-    public func ReadGlobal(id: GlobalId): GlobalSlot { globals[id] }
-    public func ReadDefinition(id: DefId): DefSlot { defs[id] }
-    public func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot { constructors[id] }
-    public func AddEnumConstructor(row: ArenaEnumConstructorSlot): UInt32 { constructors.Add(row) }
+    func FunctionCount(): UInt32 { synchronized(mutex) { funcs.size } }
+    func GlobalCount(): UInt32 { synchronized(mutex) { globals.size } }
+    func DefinitionCount(): UInt32 { synchronized(mutex) { defs.size } }
+    public func ReadFunction(id: FuncId): FuncSlot { synchronized(mutex) { funcs[id] } }
+    public func ReadGlobal(id: GlobalId): GlobalSlot { synchronized(mutex) { globals[id] } }
+    public func ReadDefinition(id: DefId): DefSlot { synchronized(mutex) { defs[id] } }
+    public func ReadEnumConstructor(id: UInt32): ArenaEnumConstructorSlot { synchronized(mutex) { constructors[id] } }
+    public func AddEnumConstructor(row: ArenaEnumConstructorSlot): UInt32 { synchronized(mutex) { constructors.Add(row) } }
 
     public func DecodeEnumConstructorAnnoInfo(id: UInt32): AnnoInfo {
-        let row = ReadEnumConstructor(id)
-        let factory = if (row.annoFactoryName == ARENA_INVALID_ID) { "none" } else { ReadString(row.annoFactoryName) }
-        let instances = ArrayList<CustomAnnoInstance>(Int64(row.annoInstances.len))
-        for (i in 0..row.annoInstances.len) {
-            let instance = enumConstructorAnnos[ArenaSpanIndex(row.annoInstances, i, enumConstructorAnnos.size)]
-            let args = ArrayList<String>(Int64(instance.args.len))
-            for (j in 0..instance.args.len) { args.add(ReadString(DeclarationIdAt(instance.args, j))) }
-            instances.add(CustomAnnoInstance(ReadString(instance.className), args, functionLocations.Decode(instance.loc)))
+        synchronized(mutex) {
+            let row = constructors[id]
+            let factory = if (row.annoFactoryName == ARENA_INVALID_ID) { "none" } else { ReadString(row.annoFactoryName) }
+            let instances = ArrayList<CustomAnnoInstance>(Int64(row.annoInstances.len))
+            for (i in 0..row.annoInstances.len) {
+                let instance = enumConstructorAnnos[ArenaSpanIndex(row.annoInstances, i, enumConstructorAnnos.size)]
+                let args = ArrayList<String>(Int64(instance.args.len))
+                for (j in 0..instance.args.len) { args.add(ReadString(DeclarationIdAt(instance.args, j))) }
+                instances.add(CustomAnnoInstance(ReadString(instance.className), args, functionLocations.Decode(instance.loc)))
+            }
+            return AnnoInfo(factory, instances)
         }
-        return AnnoInfo(factory, instances)
     }
-    public func PackageInitFuncId(): FuncId { packageInitFuncId }
-    public func PackageLiteralInitFuncId(): FuncId { packageLiteralInitFuncId }
-    public func EncodeFunctionLocation(loc: DebugLocation): UInt64 { functionLocations.Encode(loc) }
-    public func DecodeFunctionLocation(packed: UInt64): DebugLocation { functionLocations.Decode(packed) }
-    public func ReadConstant(id: ConstId): ConstSlot { constants[id] }
-    public func ReadMember(id: UInt32): ArenaMemberSlot { members[id] }
-    public func ReadVTable(id: UInt32): ArenaVTableSlot { vtables[id] }
-    public func ReadVirtualMethod(id: UInt32): ArenaVirtualMethodSlot { virtualMethods[id] }
+    public func PackageInitFuncId(): FuncId { synchronized(mutex) { packageInitFuncId } }
+    public func PackageLiteralInitFuncId(): FuncId { synchronized(mutex) { packageLiteralInitFuncId } }
+    public func EncodeFunctionLocation(loc: DebugLocation): UInt64 { synchronized(mutex) { functionLocations.Encode(loc) } }
+    public func DecodeFunctionLocation(packed: UInt64): DebugLocation { synchronized(mutex) { functionLocations.Decode(packed) } }
+    public func ReadConstant(id: ConstId): ConstSlot { synchronized(mutex) { constants[id] } }
+    public func ReadMember(id: UInt32): ArenaMemberSlot { synchronized(mutex) { members[id] } }
+    public func ReadVTable(id: UInt32): ArenaVTableSlot { synchronized(mutex) { vtables[id] } }
+    public func ReadVirtualMethod(id: UInt32): ArenaVirtualMethodSlot { synchronized(mutex) { virtualMethods[id] } }
 
     public func TypeArgument(id: ChirTypeId, index: UInt32): ChirTypeId {
-        let row = ReadType(id)
-        return arguments[ArenaSpanIndex(ArenaSpan(start: row.argStart, len: row.argLen), index, arguments.size)]
+        synchronized(mutex) {
+            let row = types[id]
+            return arguments[ArenaSpanIndex(ArenaSpan(start: row.argStart, len: row.argLen), index, arguments.size)]
+        }
     }
 
     public func TypeAuxiliary(id: ChirTypeId, index: UInt32): ChirTypeId {
-        let row = ReadType(id)
-        return auxiliaries[ArenaSpanIndex(ArenaSpan(start: row.auxStart, len: row.auxLen), index, auxiliaries.size)]
+        synchronized(mutex) {
+            let row = types[id]
+            return auxiliaries[ArenaSpanIndex(ArenaSpan(start: row.auxStart, len: row.auxLen), index, auxiliaries.size)]
+        }
     }
 
     public func DeclarationIdAt(span: ArenaSpan, index: UInt32): UInt32 {
-        declIds[ArenaSpanIndex(span, index, declIds.size)]
+        synchronized(mutex) {
+            declIds[ArenaSpanIndex(span, index, declIds.size)]
+        }
     }
 
-    public func ReserveBinder(): UInt32 {
+    public func ReserveBinder(): UInt32 { synchronized(mutex) { ReserveBinderLocked() } }
+
+    private func ReserveBinderLocked(): UInt32 {
         ArenaRequire(binderCount != ARENA_INVALID_ID, "arena binder table exhausted")
         let id = binderCount
         binderCount++
@@ -277,6 +321,10 @@ public class ChirTypeArena <: ChirTypeReader {
     // Type arguments are ordered. For a function, the return type follows its
     // parameters. Mutable bounds and instantiated members live in auxiliary spans.
     public func InternType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        synchronized(mutex) { InternTypeLocked(descriptor, args) }
+    }
+
+    private func InternTypeLocked(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         var hash = HashCombine(Int64(descriptor.kind), Int64(descriptor.modal))
         hash = HashCombine(hash, Int64(descriptor.flags))
         hash = HashCombine(hash, descriptor.auxBits.hashCode())
@@ -317,6 +365,10 @@ public class ChirTypeArena <: ChirTypeReader {
     }
 
     public func SetTypeAuxiliary(id: ChirTypeId, values: Array<ChirTypeId>): Unit {
+        synchronized(mutex) { SetTypeAuxiliaryLocked(id, values) }
+    }
+
+    private func SetTypeAuxiliaryLocked(id: ChirTypeId, values: Array<ChirTypeId>): Unit {
         var row = types[id]
         for (value in values) { ArenaIndex(value, types.size) }
         let span = auxiliaries.Append(values)
@@ -325,7 +377,9 @@ public class ChirTypeArena <: ChirTypeReader {
         types[id] = row
     }
 
-    public func ImportType(ty: Type): ChirTypeId {
+    public func ImportType(ty: Type): ChirTypeId { synchronized(mutex) { ImportTypeLocked(ty) } }
+
+    private func ImportTypeLocked(ty: Type): ChirTypeId {
         if (let Some(id) <- typeIds.get(ty.objectId)) { return id }
         var row = TypeSlot()
         row.kind = UInt8(TypeKindIndex(ty.GetTypeKind()))
@@ -336,20 +390,20 @@ public class ChirTypeArena <: ChirTypeReader {
         if (let Some(array) <- (ty as RawArrayType)) { row.auxBits = array.GetDims() }
         if (let Some(array) <- (ty as VArrayType)) { row.auxBits = array.GetSize() }
         if (let Some(generic) <- (ty as GenericType)) {
-            row.binderId = ReserveBinder()
+            row.binderId = ReserveBinderLocked()
             row.nameId = strings.Intern(generic.GetIdentifier())
             row.auxBits = UInt64(strings.Intern(generic.GetSrcCodeIdentifier()))
         }
         let nominal = ty as CustomType
         if (let Some(custom) <- nominal) { row.defId = ReserveLegacyDefinition(custom.GetCustomTypeDef()) }
         let args = ty.GetTypeArgsRef()
-        let id = InternType(row, Array<ChirTypeId>(args.size, { i => ImportType(args[i]) }))
+        let id = InternTypeLocked(row, Array<ChirTypeId>(args.size, { i => ImportTypeLocked(args[i]) }))
         typeIds[ty.objectId] = id
         if (let Some(generic) <- (ty as GenericType)) {
             let bounds = generic.GetUpperBounds()
-            SetTypeAuxiliary(id, Array<ChirTypeId>(bounds.size, { i => ImportType(bounds[i]) }))
+            SetTypeAuxiliaryLocked(id, Array<ChirTypeId>(bounds.size, { i => ImportTypeLocked(bounds[i]) }))
         }
-        if (let Some(custom) <- nominal) { ImportDefinition(custom.GetCustomTypeDef()) }
+        if (let Some(custom) <- nominal) { ImportDefinitionLocked(custom.GetCustomTypeDef()) }
         return id
     }
 
@@ -358,55 +412,68 @@ public class ChirTypeArena <: ChirTypeReader {
         return ARENA_INVALID_ID
     }
 
+    private func ImportOptionalTypeLocked(ty: Option<Type>): ChirTypeId {
+        if (let Some(value) <- ty) { return ImportTypeLocked(value) }
+        return ARENA_INVALID_ID
+    }
+
     private func StripRefs(id: ChirTypeId): ChirTypeId {
         var current = id
         while (current != ARENA_INVALID_ID && types[current].kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
-            current = TypeArgument(current, 0)
+            let row = types[current]
+            current = arguments[ArenaSpanIndex(ArenaSpan(start: row.argStart, len: row.argLen), 0, arguments.size)]
         }
         return current
     }
 
     func ShouldUpdateInvokeType(previous: ChirTypeId, replacement: ChirTypeId): Bool {
-        let old = StripRefs(previous)
-        let updated = StripRefs(replacement)
-        if (old == updated || old == ARENA_INVALID_ID || updated == ARENA_INVALID_ID) { return false }
-        let classKind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
-        if (types[old].kind != classKind || types[updated].kind != classKind) { return false }
-        let seen = HashSet<DefId>()
-        let pending = ArrayList<DefId>()
-        pending.add(types[old].defId)
-        while (!pending.isEmpty()) {
-            let def = pending.remove(at: pending.size - 1)
-            if (seen.contains(def)) { continue }
-            seen.add(def)
-            let row = defs[def]
-            for (parents in [row.parents, row.extendInterfaces]) {
-                for (i in 0..Int64(parents.len)) {
-                    let parent = types[DeclarationIdAt(parents, UInt32(i))].defId
-                    if (parent == types[updated].defId) { return false }
-                    if (parent != ARENA_INVALID_ID) { pending.add(parent) }
+        synchronized(mutex) {
+            let old = StripRefs(previous)
+            let updated = StripRefs(replacement)
+            if (old == updated || old == ARENA_INVALID_ID || updated == ARENA_INVALID_ID) { return false }
+            let classKind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+            if (types[old].kind != classKind || types[updated].kind != classKind) { return false }
+            let seen = HashSet<DefId>()
+            let pending = ArrayList<DefId>()
+            pending.add(types[old].defId)
+            while (!pending.isEmpty()) {
+                let def = pending.remove(at: pending.size - 1)
+                if (seen.contains(def)) { continue }
+                seen.add(def)
+                let row = defs[def]
+                for (parents in [row.parents, row.extendInterfaces]) {
+                    for (i in 0..Int64(parents.len)) {
+                        let parent = types[declIds[ArenaSpanIndex(parents, UInt32(i), declIds.size)]].defId
+                        if (parent == types[updated].defId) { return false }
+                        if (parent != ARENA_INVALID_ID) { pending.add(parent) }
+                    }
                 }
             }
+            return true
         }
-        return true
     }
 
-    public func ImportPackageDecls(pkg: Package): Unit {
-        let declarations = pkg.GetAllCustomTypeDef()
-        for (def in declarations) { ReserveLegacyDefinition(def) }
-        for (def in declarations) { ImportDefinition(def) }
-        for (fn in pkg.GetGlobalFunctionsRef()) { ImportFunctionDecl(fn) }
-        for (global in pkg.GetGlobalVarsRef()) { ImportGlobal(global) }
-        packageInitFuncId = if (let Some(fn) <- pkg.GetPackageInitFunc()) { ImportFunctionDecl(fn) }
-            else { ARENA_INVALID_ID }
-        packageLiteralInitFuncId = if (let Some(fn) <- pkg.GetPackageLiteralInitFunc()) { ImportFunctionDecl(fn) }
-            else { ARENA_INVALID_ID }
+    public func ImportPackageDecls(pkg: Package, distinctDefinitions!: Bool = false): Unit {
+        synchronized(mutex) {
+            if (distinctDefinitions) { distinctFunctionDefinitions = true }
+            let declarations = pkg.GetAllCustomTypeDef()
+            for (def in declarations) { ReserveLegacyDefinition(def) }
+            for (def in declarations) { ImportDefinitionLocked(def) }
+            for (fn in pkg.GetGlobalFunctionsRef()) { ImportFunctionDeclLocked(fn) }
+            for (global in pkg.GetGlobalVarsRef()) { ImportGlobalLocked(global) }
+            packageInitFuncId = if (let Some(fn) <- pkg.GetPackageInitFunc()) { ImportFunctionDeclLocked(fn) }
+                else { ARENA_INVALID_ID }
+            packageLiteralInitFuncId = if (let Some(fn) <- pkg.GetPackageLiteralInitFunc()) { ImportFunctionDeclLocked(fn) }
+                else { ARENA_INVALID_ID }
+        }
     }
 
-    public func ImportConstant(literal: LiteralValue): ConstId {
+    public func ImportConstant(literal: LiteralValue): ConstId { synchronized(mutex) { ImportConstantLocked(literal) } }
+
+    private func ImportConstantLocked(literal: LiteralValue): ConstId {
         if (let Some(id) <- constIds.get(literal.nodeId)) { return id }
         var row = ConstSlot()
-        row.typeId = ImportOptionalType(literal.GetType())
+        row.typeId = ImportOptionalTypeLocked(literal.GetType())
         row.kind = UInt8(LiteralKindIndex(literal.literalKind))
         row.bits = match (literal) {
             case value: BoolLiteral => if (value.GetVal()) { 1u64 } else { 0u64 }
@@ -416,12 +483,14 @@ public class ChirTypeArena <: ChirTypeReader {
             case value: StringLiteral => UInt64(strings.Intern(value.GetVal()))
             case _ => 0u64
         }
-        let id = InternConstant(row)
+        let id = InternConstantLocked(row)
         constIds[literal.nodeId] = id
         return id
     }
 
-    public func InternConstant(row: ConstSlot): ConstId {
+    public func InternConstant(row: ConstSlot): ConstId { synchronized(mutex) { InternConstantLocked(row) } }
+
+    private func InternConstantLocked(row: ConstSlot): ConstId {
         let hash = HashCombine(HashCombine(Int64(row.kind), Int64(row.typeId)), row.bits.hashCode())
         let head = constantHeads.get(hash) ?? ARENA_INVALID_ID
         var id = head
@@ -441,27 +510,36 @@ public class ChirTypeArena <: ChirTypeReader {
         return (UInt64(strings.Intern(pkg)) << 32) | UInt64(strings.Intern(symbol))
     }
 
-    public func ImportFunctionDecl(fn: Function): FuncId {
+    public func ImportFunctionDecl(fn: Function): FuncId { synchronized(mutex) { ImportFunctionDeclLocked(fn) } }
+
+    private func ImportFunctionDeclLocked(fn: Function): FuncId {
         if (let Some(id) <- funcIds.get(fn.nodeId)) { return id }
-        let key = SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName())
+        let signature = ImportOptionalTypeLocked(fn.GetType())
+        // Importing a signature can visit a nominal definition and its methods.
+        if (let Some(id) <- funcIds.get(fn.nodeId)) { return id }
+        let key = ArenaFunctionSymbol(SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName()),
+            signature)
+        let defined = fn.IsFuncWithBody()
         var id = funcSymbols.get(key) ?? ARENA_INVALID_ID
         if (id == ARENA_INVALID_ID) {
             id = funcs.Add(FuncSlot())
             funcSymbols[key] = id
-        } else if (funcs[id].defined || !fn.IsFuncWithBody()) {
+        } else if (distinctFunctionDefinitions && defined && funcs[id].defined) {
+            id = funcs.Add(FuncSlot())
+        } else if (funcs[id].defined || !defined) {
             funcIds[fn.nodeId] = id
             return id
         }
         funcIds[fn.nodeId] = id
         var row = FuncSlot()
-        row.defined = fn.IsFuncWithBody()
+        row.defined = defined
+        row.signature = signature
         funcs[id] = row
 
         let attrs = fn.SnapshotAttrs()
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
-        row.signature = ImportOptionalType(fn.GetType())
-        if (let Some(sig) <- fn.GetOverrideSrcFuncType()) { row.sourceSignature = ImportType(sig) }
+        if (let Some(sig) <- fn.GetOverrideSrcFuncType()) { row.sourceSignature = ImportTypeLocked(sig) }
         row.name = strings.Intern(fn.GetIdentifier())
         row.sourceName = strings.Intern(fn.GetSrcCodeIdentifier())
         row.linkageName = strings.Intern(fn.GetRawMangledName())
@@ -469,9 +547,9 @@ public class ChirTypeArena <: ChirTypeReader {
         row.kind = UInt8(FuncKindIndex(fn.GetFuncKind()))
         row.linkage = UInt8(LinkageToInt(fn.GetLinkage()))
         row.isCFFIWrapper = fn.IsCFFIWrapper()
-        row.propLoc = EncodeFunctionLocation(fn.GetPropLocation())
-        if (let Some(owner) <- fn.GetParentCustomTypeDef()) { row.owner = ImportDefinition(owner) }
-        if (let Some(decl) <- fn.GetGenericDecl()) { row.genericDecl = ImportFunctionDecl(decl) }
+        row.propLoc = functionLocations.Encode(fn.GetPropLocation())
+        if (let Some(owner) <- fn.GetParentCustomTypeDef()) { row.owner = ImportDefinitionLocked(owner) }
+        if (let Some(decl) <- fn.GetGenericDecl()) { row.genericDecl = ImportFunctionDeclLocked(decl) }
         row.genericParams = ImportGenericParams(fn.GetGenericTypeParamsRef())
         let params = fn.GetParams()
         row.defaultHelpers = declIds.Append(Array<FuncId>(params.size, { i => ImportDefaultHelper(params[i]) }))
@@ -479,9 +557,9 @@ public class ChirTypeArena <: ChirTypeReader {
         return id
     }
 
-    func ImportDefaultHelper(param: Parameter): FuncId {
+    private func ImportDefaultHelper(param: Parameter): FuncId {
         if ((let Some(value) <- param.paramDftValFunc) && (let Some(fn) <- (value as Function))) {
-            return ImportFunctionDecl(fn)
+            return ImportFunctionDeclLocked(fn)
         }
         return ARENA_INVALID_ID
     }
@@ -490,7 +568,9 @@ public class ChirTypeArena <: ChirTypeReader {
         return declIds.Append(Array<ChirTypeId>(params.size, { i => ImportType(params[i]) }))
     }
 
-    public func ImportGlobal(global: GlobalVar): GlobalId {
+    public func ImportGlobal(global: GlobalVar): GlobalId { synchronized(mutex) { ImportGlobalLocked(global) } }
+
+    private func ImportGlobalLocked(global: GlobalVar): GlobalId {
         if (let Some(id) <- globalIds.get(global.nodeId)) { return id }
         let key = SymbolKey(global.GetPackageName(), global.GetIdentifier(), global.GetRawMangledName())
         var id = globalSymbols.get(key) ?? ARENA_INVALID_ID
@@ -506,43 +586,90 @@ public class ChirTypeArena <: ChirTypeReader {
         let attrs = global.SnapshotAttrs()
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
-        row.typeId = ImportOptionalType(global.GetType())
+        row.typeId = ImportOptionalTypeLocked(global.GetType())
         row.name = strings.Intern(global.GetIdentifier())
         row.sourceName = strings.Intern(global.GetSrcCodeIdentifier())
         row.linkageName = strings.Intern(global.GetRawMangledName())
         row.packageName = strings.Intern(global.GetPackageName())
         row.linkage = UInt8(LinkageToInt(global.GetLinkage()))
-        if (let Some(owner) <- global.GetParentCustomTypeDef()) { row.owner = ImportDefinition(owner) }
+        if (let Some(owner) <- global.GetParentCustomTypeDef()) { row.owner = ImportDefinitionLocked(owner) }
         if (let Some(value) <- global.GetInitializer()) {
             row.initializerKind = 1
-            row.initializer = ImportConstant(value)
+            row.initializer = ImportConstantLocked(value)
         } else if (let Some(fn) <- global.GetInitFunc()) {
             row.initializerKind = 2
-            row.initializer = ImportFunctionDecl(fn)
+            row.initializer = ImportFunctionDeclLocked(fn)
         }
         globals[id] = row
         return id
     }
 
-    public func AddFunction(row: FuncSlot): FuncId { funcs.Add(row) }
+    public func AddFunction(row: FuncSlot): FuncId { synchronized(mutex) { funcs.Add(row) } }
 
-    public func SetFunction(id: FuncId, row: FuncSlot): Unit { funcs[id] = row }
+    public func SetFunction(id: FuncId, row: FuncSlot): Unit { synchronized(mutex) { funcs[id] = row } }
 
-    public func AddGlobal(row: GlobalSlot): GlobalId { globals.Add(row) }
+    public func AddGlobal(row: GlobalSlot): GlobalId { synchronized(mutex) { globals.Add(row) } }
 
-    public func SetGlobal(id: GlobalId, row: GlobalSlot): Unit { globals[id] = row }
+    public func SetGlobal(id: GlobalId, row: GlobalSlot): Unit { synchronized(mutex) { globals[id] = row } }
 
-    public func AddMember(row: ArenaMemberSlot): UInt32 { members.Add(row) }
+    public func AddMember(row: ArenaMemberSlot): UInt32 { synchronized(mutex) { members.Add(row) } }
 
-    public func AddVTable(row: ArenaVTableSlot): UInt32 { vtables.Add(row) }
+    public func AddVTable(row: ArenaVTableSlot): UInt32 { synchronized(mutex) { vtables.Add(row) } }
 
-    public func AddVirtualMethod(row: ArenaVirtualMethodSlot): UInt32 { virtualMethods.Add(row) }
+    public func AddVirtualMethod(row: ArenaVirtualMethodSlot): UInt32 { synchronized(mutex) { virtualMethods.Add(row) } }
 
-    public func ReserveDefinition(row: DefSlot): DefId { defs.Add(row) }
+    public func ReserveDefinition(row: DefSlot): DefId { synchronized(mutex) { defs.Add(row) } }
 
-    public func SetDefinition(id: DefId, row: DefSlot): Unit { defs[id] = row }
+    public func SetDefinition(id: DefId, row: DefSlot): Unit { synchronized(mutex) { defs[id] = row } }
 
-    public func StoreDeclarationIds(ids: Array<UInt32>): ArenaSpan { declIds.Append(ids) }
+    public func StoreDeclarationIds(ids: Array<UInt32>): ArenaSpan { synchronized(mutex) { declIds.Append(ids) } }
+
+    public func SetPackageInitFuncIds(initFunc: FuncId, literalInit: FuncId): Unit {
+        synchronized(mutex) {
+            if (initFunc != ARENA_INVALID_ID) { ArenaIndex(initFunc, funcs.size) }
+            if (literalInit != ARENA_INVALID_ID) { ArenaIndex(literalInit, funcs.size) }
+            packageInitFuncId = initFunc
+            packageLiteralInitFuncId = literalInit
+        }
+    }
+
+    public func UpdateDefVTable(def: DefId, tables: Array<UInt32>): Unit {
+        synchronized(mutex) {
+            var row = defs[def]
+            for (table in tables) { ArenaIndex(table, vtables.size) }
+            row.vtables = declIds.Append(tables)
+            defs[def] = row
+        }
+    }
+
+    public func AddDefMethod(def: DefId, method: FuncId): Unit {
+        synchronized(mutex) {
+            var row = defs[def]
+            ArenaIndex(method, funcs.size)
+            let previous = row.methods
+            let ids = Array<FuncId>(Int64(previous.len) + 1, { i =>
+                if (i == Int64(previous.len)) { method } else { declIds[previous.start + UInt32(i)] }
+            })
+            row.methods = declIds.Append(ids)
+            defs[def] = row
+        }
+    }
+
+    public func UpdateMemberType(member: UInt32, typeId: ChirTypeId): Unit {
+        synchronized(mutex) {
+            ArenaIndex(typeId, types.size)
+            var row = members[member]
+            row.typeId = typeId
+            members[member] = row
+        }
+    }
+
+    // Package import prepares these entries in source order, then gives body
+    // workers read-only access until every worker joins.
+    func PreparedType(ty: Type): ChirTypeId { typeIds.get(ty.objectId).getOrThrow() }
+    func PreparedFunction(fn: Function): FuncId { funcIds.get(fn.nodeId).getOrThrow() }
+    func PreparedGlobal(global: GlobalVar): GlobalId { globalIds.get(global.nodeId).getOrThrow() }
+    func PreparedConstant(literal: LiteralValue): ConstId { constIds.get(literal.nodeId).getOrThrow() }
 
     private func ReserveLegacyDefinition(def: CustomTypeDef): DefId {
         if (let Some(id) <- defIds.get(def.nodeId)) { return id }
@@ -551,12 +678,14 @@ public class ChirTypeArena <: ChirTypeReader {
         row.name = strings.Intern(def.GetIdentifier())
         row.sourceName = strings.Intern(def.GetSrcCodeIdentifier())
         row.packageName = strings.Intern(def.GetPackageName())
-        let id = ReserveDefinition(row)
+        let id = defs.Add(row)
         defIds[def.nodeId] = id
         return id
     }
 
-    public func ImportDefinition(def: CustomTypeDef): DefId {
+    public func ImportDefinition(def: CustomTypeDef): DefId { synchronized(mutex) { ImportDefinitionLocked(def) } }
+
+    private func ImportDefinitionLocked(def: CustomTypeDef): DefId {
         let id = ReserveLegacyDefinition(def)
         if (filledDefs.contains(id)) { return id }
         filledDefs.add(id)
@@ -564,20 +693,20 @@ public class ChirTypeArena <: ChirTypeReader {
         let attrs = def.SnapshotAttrs()
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
-        row.typeId = ImportOptionalType(def.GetType())
+        row.typeId = ImportOptionalTypeLocked(def.GetType())
         row.genericParams = ImportGenericParams(def.GetGenericTypeParamsRef())
-        if (let Some(decl) <- def.GetGenericDecl()) { row.genericDecl = ImportDefinition(decl) }
-        if (let Some(initFn) <- def.GetVarInitializationFunc()) { row.initializer = ImportFunctionDecl(initFn) }
+        if (let Some(decl) <- def.GetGenericDecl()) { row.genericDecl = ImportDefinitionLocked(decl) }
+        if (let Some(initFn) <- def.GetVarInitializationFunc()) { row.initializer = ImportFunctionDeclLocked(initFn) }
         if (let Some(cls) <- (def as ClassDef)) {
             row.isInterface = cls.IsInterface()
-            if (let Some(parent) <- cls.GetSuperClassTy()) { row.superClass = ImportType(parent) }
+            if (let Some(parent) <- cls.GetSuperClassTy()) { row.superClass = ImportTypeLocked(parent) }
         }
         if (def is ExtendDef) { row.extendedType = row.typeId }
         let parentTypes = def.GetSuperTypesInCurDef()
-        row.parents = declIds.Append(Array<ChirTypeId>(parentTypes.size, { i => ImportType(parentTypes[i]) }))
+        row.parents = declIds.Append(Array<ChirTypeId>(parentTypes.size, { i => ImportTypeLocked(parentTypes[i]) }))
         let interfaces = ArrayList<ChirTypeId>()
         for (extension in def.GetExtends()) {
-            for (interfaceType in extension.GetImplementedInterfaceTys()) { interfaces.add(ImportType(interfaceType)) }
+            for (interfaceType in extension.GetImplementedInterfaceTys()) { interfaces.add(ImportTypeLocked(interfaceType)) }
         }
         row.extendInterfaces = declIds.Append(interfaces.toArray())
         if (let Some(structDef) <- (def as StructDef)) {
@@ -595,9 +724,9 @@ public class ChirTypeArena <: ChirTypeReader {
         let variables = def.GetDirectInstanceVars()
         row.members = declIds.Append(Array<UInt32>(variables.size, { i => ImportMember(variables[i]) }))
         let staticMembers = def.GetStaticMemberVars()
-        row.staticMembers = declIds.Append(Array<GlobalId>(staticMembers.size, { i => ImportGlobal(staticMembers[i]) }))
+        row.staticMembers = declIds.Append(Array<GlobalId>(staticMembers.size, { i => ImportGlobalLocked(staticMembers[i]) }))
         let methods = def.GetMethods()
-        row.methods = declIds.Append(Array<FuncId>(methods.size, { i => ImportFunctionDecl(methods[i]) }))
+        row.methods = declIds.Append(Array<FuncId>(methods.size, { i => ImportFunctionDeclLocked(methods[i]) }))
         if (let Some(tables) <- def.GetVTableIfPresent()) {
             let ordered = tables.GetTypeVTables()
             row.vtables = declIds.Append(Array<UInt32>(ordered.size, { i => ImportVTable(ordered[i]) }))
@@ -610,9 +739,9 @@ public class ChirTypeArena <: ChirTypeReader {
         var row = ArenaEnumConstructorSlot()
         row.name = strings.Intern(ctor.name)
         row.mangledName = strings.Intern(ctor.mangledName)
-        if (let Some(signature) <- ctor.funcType) { row.signature = ImportType(signature) }
+        if (let Some(signature) <- ctor.funcType) { row.signature = ImportTypeLocked(signature) }
         let payload = ctor.payloadTypes
-        row.payloadTypes = declIds.Append(Array<ChirTypeId>(payload.size, { i => ImportType(payload[i]) }))
+        row.payloadTypes = declIds.Append(Array<ChirTypeId>(payload.size, { i => ImportTypeLocked(payload[i]) }))
         row.annoFactoryName = strings.Intern(ctor.annoInfo.GetAnnoFactoryFuncMangledName())
         let instances = ctor.annoInfo.GetCustomAnnoInstances()
         row.annoInstances = enumConstructorAnnos.Append(Array<EnumConstructorAnnoSlot>(instances.size, { i =>
@@ -624,25 +753,25 @@ public class ChirTypeArena <: ChirTypeReader {
             annotation.loc = functionLocations.Encode(instance.GetDebugLocation())
             annotation
         }))
-        return AddEnumConstructor(row)
+        return constructors.Add(row)
     }
 
     private func ImportMember(member: MemberVarInfo): UInt32 {
         var row = ArenaMemberSlot()
-        row.typeId = ImportType(member.ty)
+        row.typeId = ImportTypeLocked(member.ty)
         row.name = strings.Intern(member.name)
         row.linkageName = strings.Intern(member.rawMangledName)
         let attrs = member.attributeInfo.GetBits()
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
-        if (let Some(fn) <- member.initializerFunc) { row.initializer = ImportFunctionDecl(fn) }
-        if (let Some(owner) <- member.outerDef) { row.owner = ImportDefinition(owner) }
+        if (let Some(fn) <- member.initializerFunc) { row.initializer = ImportFunctionDeclLocked(fn) }
+        if (let Some(owner) <- member.outerDef) { row.owner = ImportDefinitionLocked(owner) }
         return members.Add(row)
     }
 
     private func ImportVTable(table: VTableInType): UInt32 {
         var row = ArenaVTableSlot()
-        if (let Some(parent) <- table.GetSrcParentType()) { row.parent = ImportType(parent) }
+        if (let Some(parent) <- table.GetSrcParentType()) { row.parent = ImportTypeLocked(parent) }
         let methods = table.GetVirtualMethods()
         row.methods = declIds.Append(Array<UInt32>(methods.size, { i => ImportVirtualMethod(methods[i]) }))
         return vtables.Add(row)
@@ -654,11 +783,11 @@ public class ChirTypeArena <: ChirTypeReader {
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
         row.name = strings.Intern(method.GetMethodName())
-        row.signature = ImportType(method.GetMethodSigType())
-        row.originalType = ImportType(method.GetOriginalFuncType())
-        row.parent = ImportType(method.GetInstParentType())
-        row.returnType = ImportType(method.GetMethodInstRetType())
-        if (let Some(fn) <- method.GetVirtualMethod()) { row.implementation = ImportFunctionDecl(fn) }
+        row.signature = ImportTypeLocked(method.GetMethodSigType())
+        row.originalType = ImportTypeLocked(method.GetOriginalFuncType())
+        row.parent = ImportTypeLocked(method.GetInstParentType())
+        row.returnType = ImportTypeLocked(method.GetMethodInstRetType())
+        if (let Some(fn) <- method.GetVirtualMethod()) { row.implementation = ImportFunctionDeclLocked(fn) }
         row.genericParams = ImportGenericParams(method.GetGenericTypeParams())
         return virtualMethods.Add(row)
     }

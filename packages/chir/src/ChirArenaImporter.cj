@@ -4,10 +4,42 @@ import std.collection.*
 import cjcj::utils.OverflowStrategyIndex
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 
+// AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
+let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
+
 public class ChirArenaImporter {
     public static func ImportFunction(fn: Function, typeArena: ChirTypeArena): ChirFuncArena {
         let body = ChirLegacyBodyImport(typeArena, fn)
         return body.Run(fn)
+    }
+
+    static func PrepareFunction(fn: Function, types: ChirTypeArena): Unit {
+        ChirLegacyBodyImport(types, fn, preparing: true).Prepare(fn)
+    }
+
+    static func ImportPreparedFunction(fn: Function, types: ChirTypeArena): ChirFuncArena {
+        ChirLegacyBodyImport(types, fn, prepared: true).Run(fn)
+    }
+
+    static func ReleaseLegacyBody(fn: Function, context: Option<CHIRContext>): Unit {
+        if (let Some(group) <- fn.GetBody()) {
+            ReleaseLegacyGroup(group, context)
+            fn.DestroyFuncBody()
+        }
+    }
+
+    private static func ReleaseLegacyGroup(group: BlockGroup, context: Option<CHIRContext>): Unit {
+        for (block in group.GetBlocksRef()) {
+            for (expr in block.GetExpressionsRef()) {
+                if (let Some(children) <- expr.GetBlockGroupsRef()) {
+                    for (child in children) { ReleaseLegacyGroup(child, context) }
+                }
+            }
+        }
+        group.ClearBlockGroup()
+        // Clear the context allocation lists after removing the legacy edges.
+        // Builders can still own unpublished allocations at this point.
+        if (let Some(owner) <- context) { owner.FreeMemoryInFunc(group) }
     }
 
     static func ImportForMaterialization(fn: Function, types: ChirTypeArena):
@@ -30,9 +62,108 @@ private class ChirLegacyBodyImport {
     private let pending = ArrayList<(BlockId, Expression)>()
     private let defaultParameters = ArrayList<(ValId, Value)>()
 
-    init(types: ChirTypeArena, fn: Function) {
+    private let preparing: Bool
+    private let prepared: Bool
+    private let preparedValues = HashSet<Int64>()
+
+    init(types: ChirTypeArena, fn: Function, preparing!: Bool = false, prepared!: Bool = false) {
         this.types = types
-        arena = ChirFuncArena(types, functionId: types.ImportFunctionDecl(fn))
+        this.preparing = preparing
+        this.prepared = prepared
+        let id = if (prepared) { types.PreparedFunction(fn) } else { types.ImportFunctionDecl(fn) }
+        arena = ChirFuncArena(types, functionId: id)
+    }
+
+    // Walk metadata in package order. The worker phase only builds body-local
+    // rows and reads these shared IDs.
+    func Prepare(fn: Function): Unit {
+        for (param in fn.GetParams()) { PrepareValue(param) }
+        if (let Some(result) <- fn.GetReturnValue()) { PrepareValue(result) }
+        if (let Some(body) <- fn.GetBody()) { PrepareGroup(body) }
+    }
+
+    private func PrepareGroup(group: BlockGroup): Unit {
+        ArenaRequire(!groups.contains(group.nodeId), "legacy body contains a shared or cyclic group")
+        groups[group.nodeId] = ARENA_INVALID_ID
+        PrepareValue(group)
+        for (block in group.GetBlocksRef()) {
+            PrepareValue(block)
+            if (block.IsLandingPadBlock()) {
+                for (ty in block.GetExceptions()) { TypeId(ty) }
+            }
+            for (expr in block.GetExpressionsRef()) {
+                for (i in 0..expr.GetNumOfOperands()) { PrepareValue(expr.GetOperand(i)) }
+                if (let Some(result) <- expr.GetResult()) { PrepareValue(result) }
+                ImportPayload(expr)
+                EncodeLocation(GetDebugLocation(expr))
+                if (let Some(entries) <- expr.GetAnnotations()) { ImportAnnotations(entries) }
+                if (let Some(lambda) <- (expr as Lambda)) {
+                    for (param in lambda.GetParams()) { PrepareValue(param) }
+                    if (let Some(result) <- lambda.GetReturnValue()) { PrepareValue(result) }
+                }
+                if (let Some(children) <- expr.GetBlockGroupsRef()) {
+                    for (child in children) { PrepareGroup(child) }
+                }
+            }
+        }
+    }
+
+    private func PrepareValue(value: Value): Unit {
+        if (preparedValues.contains(value.nodeId)) { return }
+        preparedValues.add(value.nodeId)
+        OptionalTypeId(value.GetType())
+        match (value) {
+            case fn: Function =>
+                FunctionDecl(fn)
+                ()
+            case global: GlobalVar =>
+                GlobalDecl(global)
+                ()
+            case literal: LiteralValue =>
+                Constant(literal)
+                ()
+            case param: Parameter =>
+                if (let Some(helper) <- param.paramDftValFunc) { PrepareValue(helper) }
+            case _ => ()
+        }
+        StringOrAbsent(value.GetIdentifier())
+        StringOrAbsent(value.GetSrcCodeIdentifier())
+        EncodeLocation(GetDebugLocation(value))
+        if (let Some(entries) <- value.GetAnnotations()) { ImportAnnotations(entries) }
+    }
+
+    private func TypeId(ty: Type): ChirTypeId {
+        if (prepared) { types.PreparedType(ty) } else { types.ImportType(ty) }
+    }
+
+    private func OptionalTypeId(ty: Option<Type>): ChirTypeId {
+        if (let Some(value) <- ty) { TypeId(value) } else { ARENA_INVALID_ID }
+    }
+
+    private func FunctionDecl(fn: Function): FuncId {
+        if (prepared) { types.PreparedFunction(fn) } else { types.ImportFunctionDecl(fn) }
+    }
+
+    private func GlobalDecl(global: GlobalVar): GlobalId {
+        if (prepared) { types.PreparedGlobal(global) } else { types.ImportGlobal(global) }
+    }
+
+    private func Constant(literal: LiteralValue): ConstId {
+        if (prepared) { types.PreparedConstant(literal) } else { types.ImportConstant(literal) }
+    }
+
+    private func StringId(text: String): StrId {
+        if (prepared) { types.strings.PreparedId(text) } else { types.strings.Intern(text) }
+    }
+
+    private func EncodeLocation(loc: DebugLocation): UInt64 {
+        if (loc == INVALID_LOCATION) { return 0 }
+        let path = StringId(loc.GetAbsPath())
+        if (preparing) { 0 } else { arena.EncodeLocationWithPath(loc, path) }
+    }
+
+    private func StoreIds(ids: Array<UInt32>): ArenaSpan {
+        if (preparing) { ArenaSpan() } else { arena.StoreIds(ids) }
     }
 
     func Run(fn: Function): ChirFuncArena {
@@ -73,7 +204,7 @@ private class ChirLegacyBodyImport {
             RegisterValue(block, arena.ReadBlock(blockId).value)
             if (block.IsLandingPadBlock()) {
                 let caught = block.GetExceptions()
-                arena.SetCatchTypes(blockId, Array<ChirTypeId>(caught.size, { i => types.ImportType(caught[i]) }))
+                arena.SetCatchTypes(blockId, Array<ChirTypeId>(caught.size, { i => TypeId(caught[i]) }))
             }
         }
         if (let Some(entry) <- group.GetEntryBlock()) {
@@ -101,7 +232,7 @@ private class ChirLegacyBodyImport {
 
     private func ImportParameter(param: Parameter, ordinal: UInt32): ValId {
         if (let Some(id) <- values.get(param.nodeId)) { return id }
-        let id = arena.CreateValue(ARENA_PARAMETER, types.ImportOptionalType(param.GetType()), meta: ordinal)
+        let id = arena.CreateValue(ARENA_PARAMETER, OptionalTypeId(param.GetType()), meta: ordinal)
         RegisterValue(param, id)
         if (let Some(helper) <- param.paramDftValFunc) { defaultParameters.add((id, helper)) }
         return id
@@ -109,16 +240,16 @@ private class ChirLegacyBodyImport {
 
     private func StringOrAbsent(name: String): StrId {
         if (name.isEmpty()) { return ARENA_INVALID_ID }
-        return types.strings.Intern(name)
+        return StringId(name)
     }
 
     private func RegisterValue(legacy: Value, id: ValId): Unit {
         values[legacy.nodeId] = id
         legacyValues.add((legacy, id))
         let attrs = legacy.SnapshotAttrs()
-        arena.SetValueMetadata(id, types.ImportOptionalType(legacy.GetType()), attrs.GetRawAttrs(), attrs.GetHiAttrs(),
+        arena.SetValueMetadata(id, OptionalTypeId(legacy.GetType()), attrs.GetRawAttrs(), attrs.GetHiAttrs(),
             name: StringOrAbsent(legacy.GetIdentifier()), sourceName: StringOrAbsent(legacy.GetSrcCodeIdentifier()),
-            loc: arena.EncodeLocation(GetDebugLocation(legacy)))
+            loc: EncodeLocation(GetDebugLocation(legacy)))
         if (let Some(entries) <- legacy.GetAnnotations()) { arena.SetValueAnnotations(id, ImportAnnotations(entries)) }
     }
 
@@ -160,14 +291,14 @@ private class ChirLegacyBodyImport {
 
     private func ImportValue(value: Value): ValId {
         if (let Some(id) <- values.get(value.nodeId)) { return id }
-        let ty = types.ImportOptionalType(value.GetType())
+        let ty = OptionalTypeId(value.GetType())
         let id = match (value) {
             case param: Parameter => return ImportParameter(param, ARENA_INVALID_ID)
             case local: LocalVar =>
                 arena.CreateValue(ARENA_LOCAL, ty, meta: if (local.IsRetValue()) { 1u32 } else { 0u32 })
-            case literal: LiteralValue => arena.CreateValue(ARENA_LITERAL, ty, meta: types.ImportConstant(literal))
-            case global: GlobalVar => arena.CreateValue(ARENA_GLOBAL, ty, meta: types.ImportGlobal(global))
-            case fn: Function => arena.CreateValue(ARENA_FUNCTION, ty, meta: types.ImportFunctionDecl(fn))
+            case literal: LiteralValue => arena.CreateValue(ARENA_LITERAL, ty, meta: Constant(literal))
+            case global: GlobalVar => arena.CreateValue(ARENA_GLOBAL, ty, meta: GlobalDecl(global))
+            case fn: Function => arena.CreateValue(ARENA_FUNCTION, ty, meta: FunctionDecl(fn))
             case _ => throw IllegalArgumentException("legacy operand belongs to another body")
         }
         RegisterValue(value, id)
@@ -178,7 +309,7 @@ private class ChirLegacyBodyImport {
         let operands = Array<ValId>(expr.GetNumOfOperands(), { i => ImportValue(expr.GetOperand(i)) })
         let result = if (let Some(value) <- expr.GetResult()) { ImportValue(value) } else { ARENA_INVALID_ID }
         let id = arena.AppendExpr(block, expr.GetExprKind(), operands, result: result, payload: ImportPayload(expr),
-            loc: arena.EncodeLocation(GetDebugLocation(expr)))
+            loc: EncodeLocation(GetDebugLocation(expr)))
         ArenaRequire(id == expressions.get(expr.nodeId).getOrThrow(), "legacy expression reservation differs")
         let attrs = expr.SnapshotAttrs()
         arena.SetExprAttributes(id, attrs.GetRawAttrs(), attrs.GetHiAttrs())
@@ -229,7 +360,7 @@ private class ChirLegacyBodyImport {
                 NeedCheckArrayBound.Extract(val))
             case val: NeedCheckCast => BoolAnnotation(CHIRFB_ANNOTATION_NEED_CHECK_CAST, NeedCheckCast.Extract(val))
             case val: DebugLocationInfoForWarning => ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
-                arena.EncodeLocation(DebugLocationInfoForWarning.Extract(val)))
+                EncodeLocation(DebugLocationInfoForWarning.Extract(val)))
             case val: GeneratedFromForIn => BoolAnnotation(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN,
                 GeneratedFromForIn.Extract(val))
             case val: IsAutoEnvClass => BoolAnnotation(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, IsAutoEnvClass.Extract(val))
@@ -246,45 +377,49 @@ private class ChirLegacyBodyImport {
             case val: MatchCaseId => IntegerAnnotation(CHIRFB_ANNOTATION_MATCH_CASE_ID, MatchCaseId.Extract(val))
             case val: WrappedRawMethod =>
                 let method = WrappedRawMethod.Extract(val)
-                let id = if (let Some(fn) <- method) { types.ImportFunctionDecl(fn) } else { ARENA_INVALID_ID }
+                let id = if (let Some(fn) <- method) { FunctionDecl(fn) } else { ARENA_INVALID_ID }
                 ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(id), present: method.isSome())
             case val: OverrideSrcFuncType =>
                 let ty = OverrideSrcFuncType.Extract(val)
-                let id = if (let Some(sig) <- ty) { types.ImportType(sig) } else { ARENA_INVALID_ID }
+                let id = if (let Some(sig) <- ty) { TypeId(sig) } else { ARENA_INVALID_ID }
                 ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(id), present: ty.isSome())
             case val: AnnoFactoryInfo =>
                 let globals = AnnoFactoryInfo.Extract(val)
-                ArenaAnnotationSlot(15, arena.StoreIds(Array<GlobalId>(globals.size, { i => types.ImportGlobal(globals[i]) })).Pack())
+                ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO,
+                    StoreIds(Array<GlobalId>(globals.size, { i => GlobalDecl(globals[i]) })).Pack())
             case _ => None
         }
     }
 
     private func ImportTypeSpan(list: ArrayList<Type>): UInt64 {
-        arena.StoreIds(Array<ChirTypeId>(list.size, { i => types.ImportType(list[i]) })).Pack()
+        StoreIds(Array<ChirTypeId>(list.size, { i => TypeId(list[i]) })).Pack()
     }
 
     private func ImportNamePath(names: ArrayList<String>): Array<UInt64> {
-        return [arena.StoreIds(Array<StrId>(names.size, { i => types.strings.Intern(names[i]) })).Pack()]
+        return [StoreIds(Array<StrId>(names.size, { i => StringId(names[i]) })).Pack()]
     }
 
     private func ImportLambda(lambda: Lambda): Array<UInt64> {
-        let signature = if (let Some(ty) <- lambda.GetFuncType()) { types.ImportType(ty) } else { ARENA_INVALID_ID }
+        let signature = if (let Some(ty) <- lambda.GetFuncType()) { TypeId(ty) } else { ARENA_INVALID_ID }
         let flags = (if (lambda.IsLocalFunc()) { 1u64 } else { 0u64 }) |
             (if (lambda.IsCompileTimeValue()) { 2u64 } else { 0u64 })
         let generics = lambda.GetGenericTypeParams()
-        let host = if (let Some(param) <- lambda.GetParamDftValHostParam()) { ImportValue(param) }
-            else { ARENA_INVALID_ID }
-        let decl = if (let Some(legacy) <- lambda.GetGenericDecl()) { expressions.get(legacy.nodeId).getOrThrow() }
-            else { ARENA_INVALID_ID }
+        var host = ARENA_INVALID_ID
+        if (let Some(param) <- lambda.GetParamDftValHostParam()) {
+            if (preparing) { PrepareValue(param) } else { host = ImportValue(param) }
+        }
+        let decl = if (!preparing && (let Some(legacy) <- lambda.GetGenericDecl())) {
+            expressions.get(legacy.nodeId).getOrThrow()
+        } else { ARENA_INVALID_ID }
         return [UInt64(signature), UInt64(StringOrAbsent(lambda.GetIdentifier())),
             UInt64(StringOrAbsent(lambda.GetSrcCodeIdentifier())), flags,
-            arena.StoreIds(Array<ChirTypeId>(generics.size, { i => types.ImportType(generics[i]) })).Pack(),
+            StoreIds(Array<ChirTypeId>(generics.size, { i => TypeId(generics[i]) })).Pack(),
             UInt64(host), UInt64(decl)]
     }
 
     private func DispatchPayload(inst: ArrayList<Type>, thisType: Option<Type>, overflow: UInt64,
         offset: Option<UInt64>): Array<UInt64> {
-        return [ImportTypeSpan(inst), UInt64(types.ImportOptionalType(thisType)), overflow,
+        return [ImportTypeSpan(inst), UInt64(OptionalTypeId(thisType)), overflow,
             if (offset.isSome()) { 1u64 } else { 0u64 }, offset ?? 0u64]
     }
 
@@ -296,19 +431,19 @@ private class ChirLegacyBodyImport {
             case obj: UnaryExpressionBase => [UInt64(OverflowStrategyIndex(obj.GetOverflowStrategy()))]
             case obj: BinaryExpressionBase => [UInt64(OverflowStrategyIndex(obj.GetOverflowStrategy()))]
             case obj: NumericCastBase => [UInt64(OverflowStrategyIndex(obj.GetOverflowStrategy()))]
-            case obj: AllocateBase => [UInt64(types.ImportType(obj.GetType()))]
-            case obj: RawArrayAllocateBase => [UInt64(types.ImportType(obj.GetElementType()))]
-            case obj: InstanceOf => [UInt64(types.ImportType(obj.GetType()))]
-            case obj: GetRTTIStatic => [UInt64(types.ImportType(obj.GetRTTIType()))]
+            case obj: AllocateBase => [UInt64(TypeId(obj.GetType()))]
+            case obj: RawArrayAllocateBase => [UInt64(TypeId(obj.GetElementType()))]
+            case obj: InstanceOf => [UInt64(TypeId(obj.GetType()))]
+            case obj: GetRTTIStatic => [UInt64(TypeId(obj.GetRTTIType()))]
             case obj: GetElementRef => obj.GetPath().toArray()
             case obj: StoreElementRef => obj.GetPath().toArray()
             case obj: Field => obj.GetPath().toArray()
             case obj: GetElementByName => ImportNamePath(obj.GetNames())
             case obj: StoreElementByName => ImportNamePath(obj.GetNames())
             case obj: FieldByName => ImportNamePath(obj.GetNames())
-            case obj: Apply => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(types.ImportOptionalType(obj.GetThisType())),
+            case obj: Apply => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(OptionalTypeId(obj.GetThisType())),
                 if (obj.IsSuperCall()) { 1u64 } else { 0u64 }]
-            case obj: TryApply => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(types.ImportOptionalType(obj.GetThisType())), 0u64]
+            case obj: TryApply => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(OptionalTypeId(obj.GetThisType())), 0u64]
             case obj: DynamicDispatch => DispatchPayload(obj.GetInstantiatedTypeArgs(), obj.GetThisType(),
                 UInt64(OverflowStrategyIndex(obj.overflowStrategy)), obj.GetStoredVirMethodOffset())
             case obj: DynamicDispatchWithException => DispatchPayload(obj.GetInstantiatedTypeArgs(), obj.GetThisType(),
@@ -317,7 +452,7 @@ private class ChirLegacyBodyImport {
             case obj: TryIntrinsic => [ImportTypeSpan(obj.GetInstantiatedTypeArgs()), UInt64(ArenaIntrinsicOrdinal(obj.GetIntrinsicKind()))]
             case obj: SpawnBase =>
                 if (let Some(fn) <- obj.GetExecuteClosure()) {
-                    [UInt64(types.ImportFunctionDecl(fn)), UInt64(StringOrAbsent(fn.GetIdentifier()))]
+                    [UInt64(FunctionDecl(fn)), UInt64(StringOrAbsent(fn.GetIdentifier()))]
                 } else {
                     [UInt64(ARENA_INVALID_ID), UInt64(ARENA_INVALID_ID)]
                 }

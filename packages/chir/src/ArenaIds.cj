@@ -150,7 +150,14 @@ public interface ChirArenaEditor <: ChirBodyReader {
     func RemoveExpr(expr: ExprId): Unit
     func RemoveBlock(block: BlockId): Unit
     func RemoveGroup(group: GroupId): Unit
+    func SetExprPayload(id: ExprId, payload: Array<UInt64>): Unit
+    func SetExprLocation(id: ExprId, loc: UInt64): Unit
+    func SetBlockAttributes(block: BlockId, low: UInt64, high: UInt64): Unit
+    func UpdateValueType(id: ValId, typeId: ChirTypeId): Unit
+    func DetachOwnedGroups(expr: ExprId): Array<GroupId>
     func Freeze(): ChirBodyReader
+    func Freeze(verify!: Bool): ChirBodyReader
+    func Unfreeze(): Unit
 }
 
 func ArenaRequire(condition: Bool, message: String): Unit {

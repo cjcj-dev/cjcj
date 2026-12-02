@@ -115,14 +115,13 @@ class ArenaLocationTable {
         filePaths = Some(table)
     }
 
-    func Encode(loc: DebugLocation): UInt64 {
+    func Encode(loc: DebugLocation, internedPath!: Option<StrId> = None): UInt64 {
         if (loc == INVALID_LOCATION) { return 0 }
         let file = loc.GetFileID()
-        let path = loc.GetAbsPath()
         let begin = loc.GetBeginPos()
         let end = loc.GetEndPos()
         let scope = loc.GetStoredScope()
-        let pathId = strings.Intern(path)
+        let pathId = internedPath ?? strings.Intern(loc.GetAbsPath())
         if ((let Some(entries) <- scope) && entries.size == 1 && entries[0] == 0 &&
             file < (1u32 << 14) && begin.line == end.line && begin.line < (1u32 << 24) &&
             begin.column < (1u32 << 12) && end.column < (1u32 << 12)) {
@@ -149,6 +148,28 @@ class ArenaLocationTable {
         return (2u64 << 62) | UInt64(fullLocations.Add(row))
     }
 
+    private func CompactPath(file: UInt32): StrId {
+        let path = SparseGet(filePaths, file)
+        ArenaRequire(path.isSome(), "unregistered compact arena location file")
+        return path.getOrThrow()
+    }
+
+    private func FullLocationIndex(packed: UInt64): UInt32 {
+        ArenaRequire((packed & 0x3FFF_FFFF_0000_0000u64) == 0, "invalid full arena location")
+        let index = UInt32(packed & 0xFFFF_FFFFu64)
+        ArenaIndex(index, fullLocations.size)
+        return index
+    }
+
+    func Validate(packed: UInt64): Unit {
+        match (packed >> 62) {
+            case 0 => ArenaRequire(packed == 0, "invalid absent arena location")
+            case 1 => CompactPath(UInt32((packed >> 48) & 0x3FFFu64)); ()
+            case 2 => FullLocationIndex(packed); ()
+            case _ => throw IllegalArgumentException("invalid arena location tag")
+        }
+    }
+
     func Decode(packed: UInt64): DebugLocation {
         return match (packed >> 62) {
             case 0 =>
@@ -159,10 +180,9 @@ class ArenaLocationTable {
                 let line = UInt32((packed >> 24) & 0xFFFFFFu64)
                 let begin = Position(line, UInt32((packed >> 12) & 0xFFFu64))
                 let end = Position(line, UInt32(packed & 0xFFFu64))
-                DebugLocation(strings.Read(SparseGet(filePaths, file).getOrThrow()), file, begin, end)
+                DebugLocation(strings.Read(CompactPath(file)), file, begin, end)
             case 2 =>
-                ArenaRequire((packed & 0x3FFF_FFFF_0000_0000u64) == 0, "invalid full arena location")
-                let row = fullLocations[UInt32(packed & 0xFFFF_FFFFu64)]
+                let row = fullLocations[FullLocationIndex(packed)]
                 let scope = ArrayList<Int64>(Int64(row.scope.len))
                 for (i in 0..Int64(row.scope.len)) { scope.add(scopes[row.scope.start + UInt32(i)]) }
                 DebugLocation(strings.Read(row.path), row.file, Position(row.firstLine, row.firstColumn),
@@ -178,6 +198,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     private let functionId: FuncId
     private var root: GroupId = ARENA_INVALID_ID
     private var frozen = false
+    private var verified = false
     private var removedOperands: Option<ArenaBuffer<ExprId>> = None
     private let exprs = ArenaBuffer<ExprSlot>(ExprSlot())
     private let links = ArenaBuffer<ExprLink>(ExprLink())
@@ -441,6 +462,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     private func Mutable(): Unit {
         if (frozen) { throw IllegalStateException("arena is frozen") }
+        verified = false
     }
 
     public func CreateValue(tag: UInt8, typeId: ChirTypeId, meta!: UInt32 = ARENA_INVALID_ID): ValId {
@@ -590,14 +612,18 @@ public class ChirFuncArena <: ChirArenaEditor {
         }
     }
 
+    public func DetachOwnedGroups(expr: ExprId): Array<GroupId> {
+        let old = OwnedGroups(expr)
+        let children = Array<GroupId>(Int64(old.len), { i => IdAt(old, UInt32(i)) })
+        SetOwnedGroups(expr, [])
+        return children
+    }
+
     public func SetValueMetadata(id: ValId, typeId: ChirTypeId, attrs: UInt64, high: UInt64,
         name!: StrId = ARENA_INVALID_ID, sourceName!: StrId = ARENA_INVALID_ID, loc!: UInt64 = 0): Unit {
         Mutable()
         let i = CheckedValueIndex(id)
-        var row = vals[i]
-        if (ArenaValueTag(id) == ARENA_GROUP) { LiveGroup(row.meta) }
-        if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
-        row.typeId = typeId
+        var row = RetypeValue(id, vals[i], typeId)
         row.attrBits = attrs
         vals[i] = row
         if (high != 0 || valueHigh.isSome()) {
@@ -627,6 +653,32 @@ public class ChirFuncArena <: ChirArenaEditor {
                     valueLocs = Some(table)
                 }
         }
+    }
+
+    public func UpdateValueType(id: ValId, typeId: ChirTypeId): Unit {
+        Mutable()
+        let index = CheckedValueIndex(id)
+        vals[index] = RetypeValue(id, vals[index], typeId)
+    }
+
+    private func RetypeValue(id: ValId, old: ValSlot, typeId: ChirTypeId): ValSlot {
+        var row = old
+        if (ArenaValueTag(id) == ARENA_GROUP) { LiveGroup(row.meta) }
+        if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
+        if (ArenaValueTag(id) == ARENA_LITERAL && row.typeId != typeId) {
+            var literal = typeArena.ReadConstant(row.meta)
+            literal.typeId = typeId
+            row.meta = typeArena.InternConstant(literal)
+        }
+        row.typeId = typeId
+        return row
+    }
+
+    public func SetBlockAttributes(block: BlockId, low: UInt64, high: UInt64): Unit {
+        let id = ReadBlock(block).value
+        let (name, source) = ValueNames(id)
+        SetValueMetadata(id, ReadValue(id).typeId, low, high,
+            name: name, sourceName: source, loc: ValueLocation(id))
     }
 
     public func SetExprAttributes(id: ExprId, low: UInt64, high: UInt64): Unit {
@@ -682,6 +734,11 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func EncodeLocation(loc: DebugLocation): UInt64 {
         Mutable()
         return locations.Encode(loc)
+    }
+
+    func EncodeLocationWithPath(loc: DebugLocation, path: StrId): UInt64 {
+        Mutable()
+        return locations.Encode(loc, internedPath: Some(path))
     }
 
     public func DecodeLocation(packed: UInt64): DebugLocation { locations.Decode(packed) }
@@ -883,6 +940,7 @@ public class ChirFuncArena <: ChirArenaEditor {
                 "expression result already has a definition or is not local")
         }
         var row = ExprSlot()
+        if (loc != 0) { locations.Validate(loc) }
         row.kind = ordinal
         row.packedLoc = loc
         row.result = result
@@ -896,16 +954,8 @@ public class ChirFuncArena <: ChirArenaEditor {
         let wide = count >= UInt32(UInt16.Max)
         row.extraOpLen = if (wide) { UInt16.Max } else { UInt16(overflow) }
         row.firstSuccessor = UInt16(min(first, UInt32(UInt16.Max)))
-        if (wide || !payload.isEmpty()) {
-            row.payloadIdx = extraData.size
-            if (wide) {
-                row.flags |= ARENA_WIDE
-                extraData.Add(UInt64(count))
-                extraData.Add(UInt64(first))
-            }
-            extraData.Add(UInt64(payload.size))
-            extraData.Append(payload)
-        }
+        if (wide) { row.flags |= ARENA_WIDE }
+        row.payloadIdx = StorePayload(payload, wide, count, first)
         let id = exprs.Add(row)
         links.Add(ExprLink())
         Attach(id, block, before)
@@ -939,6 +989,37 @@ public class ChirFuncArena <: ChirArenaEditor {
                 if (typeArena.ShouldUpdateInvokeType(oldType, replacement)) { extraData[payload.start + 1] = UInt64(replacement) }
             }
         }
+    }
+
+    public func SetExprPayload(id: ExprId, payload: Array<UInt64>): Unit {
+        Mutable()
+        var row = Active(id)
+        ArenaRequire(payload.size < Int64(ARENA_INVALID_ID), "arena payload is too large")
+        let wide = (row.flags & ARENA_WIDE) != 0
+        let count = OperandCount(id)
+        let first = FirstSuccessor(id)
+        row.payloadIdx = StorePayload(payload, wide, count, first)
+        exprs[id] = row
+    }
+
+    private func StorePayload(payload: Array<UInt64>, wide: Bool, count: UInt32, first: UInt32): UInt32 {
+        if (!wide && payload.isEmpty()) { return ARENA_INVALID_ID }
+        let index = extraData.size
+        if (wide) {
+            extraData.Add(UInt64(count))
+            extraData.Add(UInt64(first))
+        }
+        extraData.Add(UInt64(payload.size))
+        extraData.Append(payload)
+        return index
+    }
+
+    public func SetExprLocation(id: ExprId, loc: UInt64): Unit {
+        Mutable()
+        var row = Active(id)
+        locations.Validate(loc)
+        row.packedLoc = loc
+        exprs[id] = row
     }
 
     func SetApplyThisType(expr: ExprId, typeId: ChirTypeId): Unit {
@@ -1114,11 +1195,21 @@ public class ChirFuncArena <: ChirArenaEditor {
     }
 
     public func Freeze(): ChirBodyReader {
-        if (!frozen) {
+        Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+    }
+
+    public func Freeze(verify!: Bool): ChirBodyReader {
+        if (verify && !verified) {
             ChirArenaVerifier.Verify(this)
-            frozen = true
+            verified = true
         }
+        frozen = true
         return this
+    }
+
+    public func Unfreeze(): Unit {
+        frozen = false
+        verified = false
     }
 }
 
