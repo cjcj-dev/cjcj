@@ -47,20 +47,10 @@ private func FrozenBody(decl: FuncDecl): Array<String> {
     return facts.toArray()
 }
 
-private func WithholdFinalExpression(decl: FuncDecl, ctx: ASTContext, slots: Array<Int32>): Unit {
-    let nodes = decl.funcBody.getOrThrow().body.getOrThrow().body
-    let id = Int64(ctx.GetNodeId(nodes[nodes.size - 1]).raw)
-    if (id >= slots.size || slots[id] < 0) {
-        throw IllegalStateException("final expression is outside the scheduled body")
-    }
-    // Let the earlier expressions stage edits before a final write forces serial replay.
-    slots[id] = -1
-}
-
 @Test
 public class BodyTypeckResultsTest {
     @TestCase
-    public func parallelBodySemaZeroAstCloneAndReadOnlyParsedNodes(): Unit {
+    public func parallelBodySemaPublishesPersistentFactsBeforeReplay(): Unit {
         let code = """
             package bodyoverlay
 
@@ -71,13 +61,14 @@ public class BodyTypeckResultsTest {
             }
             """
         let parsed: Array<Option<FuncDecl>> = [None]
-        let frozen: Array<Array<String>> = [[]]
+        let packageUnderTest: Array<Option<Package>> = [None]
         let clones = [-1]
         let checkedBeforeApply = [false]
         let observer = BodySemaObserver({ pkg, ctx, slots =>
             let decl = FindBody(pkg, "probe")
             parsed[0] = Some(decl)
-            frozen[0] = FrozenBody(decl)
+            @Assert(pkg.semaTable.isNone())
+            packageUnderTest[0] = Some(pkg)
             clones[0] = ASTCloner.GetCloneCount()
             let base = Int64(ctx.GetNodeId(decl).raw)
             let slot = slots[base]
@@ -99,7 +90,17 @@ public class BodyTypeckResultsTest {
             @Assert(checked, 2)
             @Assert(deferred, 0)
             @Expect(ASTCloner.GetCloneCount() - clones[0], 0)
-            @Expect(FrozenBody(parsed[0].getOrThrow()), frozen[0])
+            let root = parsed[0].getOrThrow()
+            let storage = packageUnderTest[0].getOrThrow().semaTable.getOrThrow()
+            let call = (root.funcBody.getOrThrow().body.getOrThrow().body[1] as CallExpr).getOrThrow()
+            let info = storage.GetCallInfo(call).getOrThrow()
+            @Expect(call.TyKind(), TypeKind.TYPE_INT64)
+            @Expect(refEq(call.GetTy().getOrThrow(), storage.GetTy(call).getOrThrow()))
+            @Expect(refEq(call.resolvedFunction.getOrThrow(), info.resolvedFunction.getOrThrow()))
+            @Expect(call.callKind == info.callKind)
+            let argument = call.args[0]
+            @Expect(refEq(argument.symbol.flatMap { value => value.target }.getOrThrow(),
+                storage.GetSymbolTarget(argument).getOrThrow()))
             checkedBeforeApply[0] = true
         })
         let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
@@ -131,22 +132,26 @@ public class BodyTypeckResultsTest {
         let frozen: Array<Array<String>> = [[]]
         let parsed: Array<Option<FuncDecl>> = [None]
         let checkedBeforeApply = [false]
-        let observer = BodySemaObserver({ pkg, ctx, slots =>
+        let forcedDiscard = [false]
+        let observer = BodySemaObserver({ pkg, _, _ =>
             let decl = FindBody(pkg, "probe")
             parsed[0] = Some(decl)
             frozen[0] = FrozenBody(decl)
-            WithholdFinalExpression(decl, ctx, slots)
         }, { checked, deferred =>
             @Assert(checked, 0)
             @Assert(deferred, 1)
             @Expect(FrozenBody(parsed[0].getOrThrow()), frozen[0])
             checkedBeforeApply[0] = true
+        }, deferAfterCheck: { decl =>
+            let discard = decl.identifier.Val() == "probe"
+            if (discard) { forcedDiscard[0] = true }
+            discard
         })
         let parallel = WithBodySemaObserver<TestCompileResult>(observer, { =>
             CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
         })
         let serial = CompileResolverSource(code, jobs: 1u64, stage: CompileStage.SEMA)
-        @Assert(checkedBeforeApply[0] && parallel.ok && serial.ok)
+        @Assert(forcedDiscard[0] && checkedBeforeApply[0] && parallel.ok && serial.ok)
         let actual = parsed[0].getOrThrow()
         let expected = (FindResolverDecl(serial, "probe") as FuncDecl).getOrThrow()
         @Expect(actual == FindResolverDecl(parallel, "probe"))
@@ -204,7 +209,7 @@ public class BodyTypeckResultsTest {
         let parsed: Array<Option<SubscriptExpr>> = [None]
         let comma = [Position()]
         let observedDefer = [false]
-        let observer = BodySemaObserver({ pkg, ctx, slots =>
+        let observer = BodySemaObserver({ pkg, _, _ =>
             let decl = FindBody(pkg, "probe")
             WalkBodySyntax(decl, { node: Node =>
                 if (let Some(subscript) <- (node as SubscriptExpr)) {
@@ -216,14 +221,13 @@ public class BodyTypeckResultsTest {
                 VisitAction.WALK_CHILDREN
             })
             @Assert(parsed[0].isSome())
-            WithholdFinalExpression(decl, ctx, slots)
         }, { _, deferred =>
             @Expect(deferred, 1)
             let subscript = parsed[0].getOrThrow()
             @Assert(subscript.commaPos.size, 1)
             @Expect(subscript.commaPos[0], comma[0])
             observedDefer[0] = true
-        })
+        }, deferAfterCheck: { decl => decl.identifier.Val() == "probe" })
         let result = WithBodySemaObserver<TestCompileResult>(observer, { =>
             CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
         })

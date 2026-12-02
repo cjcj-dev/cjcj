@@ -672,7 +672,8 @@ public open class VarDeclAbstract <: Decl {
     public var typeNode: Option<Type> = None
     public var colonPos: Position = INVALID_POSITION
     private static let bodyInitializer = BodyField<VarDeclAbstract, Option<Expr>>(
-        { node, value => node.storedInitializer = value }, index: 48)
+        { node, value => node.storedInitializer = value }, index: 48,
+        sema: ({ table, node => table.FindInitializer(node) }, { table, node, value => table.SetInitializer(node, value) }))
     private var storedInitializer: Option<Expr> = None
     public mut prop initializer: Option<Expr> {
         get() { return bodyInitializer.Read(this, storedInitializer) }

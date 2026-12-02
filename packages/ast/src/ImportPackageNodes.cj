@@ -405,6 +405,10 @@ public enum AccessLevel {
 }
 
 public class Package <: Node {
+    public prop semaTable: Option<PackageSemaTable> {
+        get() { semaStorage }
+    }
+
     // Set after the imported CJO's references and type aliases are resolved.
     public var importedAliasesNormalized: Bool = false
     public var fullPackageName: String = "default"

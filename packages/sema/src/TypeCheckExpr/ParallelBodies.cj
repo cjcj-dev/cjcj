@@ -5,6 +5,7 @@ import std.convert.*
 import std.env.getVariable
 import std.sort.*
 import std.sync.{Condition, Mutex}
+import std.time.MonoTime
 import cjcj::ast.*
 import cjcj::basic.Diagnostic
 import cjcj::basic.DiagnosticEngine
@@ -77,9 +78,11 @@ private func GetBodyNodeBudget(largest: Int64, median: Int64, width: Int64): Int
 protected class BodySemaObserver {
     let beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit
     let beforeApply: (Int64, Int64) -> Unit
+    let deferAfterCheck: (FuncDecl) -> Bool
 
     protected init(beforeWorkers: (Package, ASTContext, Array<Int32>) -> Unit,
-        beforeApply: (Int64, Int64) -> Unit) {
+        beforeApply: (Int64, Int64) -> Unit, deferAfterCheck!: (FuncDecl) -> Bool = { _ => false }) {
+        this.deferAfterCheck = deferAfterCheck
         this.beforeWorkers = beforeWorkers
         this.beforeApply = beforeApply
     }
@@ -213,6 +216,10 @@ private func FindBodyOwners(ctx: ASTContext, work: ArrayList<BodyWork>): Array<I
             VisitAction.WALK_CHILDREN
         }, localVisits: false)
     }
+    for (id in 0..ownerSlotByNodeId.size) {
+        let slot = ownerSlotByNodeId[id]
+        if (slot >= 0 && work[Int64(slot)].serial) { ownerSlotByNodeId[id] = PackageSemaTable.SERIAL_SLOT }
+    }
     return ownerSlotByNodeId
 }
 
@@ -263,9 +270,14 @@ extend TypeChecker {
         // Seed IDs after it has finished so those nodes are inside the slice.
         ctx.AssignPackageNodeIds(pkg)
         let ownerSlotByNodeId = FindBodyOwners(ctx, plan.work)
+        let nodes: Array<Node> = if (ownerSlotByNodeId.isEmpty()) { [] } else { ctx.GetPackageSemaNodes(pkg) }
         let observer = bodySemaObserver.get()
         if (let Some(probe) <- observer) { probe.beforeWorkers(pkg, ctx, ownerSlotByNodeId) }
-        RunPackageBodyWorkers(ctx, plan, ownerSlotByNodeId, jobs, trace)
+        if (!nodes.isEmpty()) {
+            let table = ctx.AttachPackageSemaTable(nodes, ownerSlotByNodeId, Int32(plan.work.size))
+            RunPackageBodyWorkers(ctx, plan, table, nodes, ownerSlotByNodeId, jobs, trace,
+                observer.map { probe => probe.deferAfterCheck })
+        }
         let (checked, deferred, threadCount) = if (trace || observer.isSome()) {
             let threads = HashSet<Int64>()
             var checked = 0
@@ -281,14 +293,20 @@ extend TypeChecker {
             (checked, deferred, threads.size)
         } else { (0, 0, 0) }
         if (let Some(probe) <- observer) { probe.beforeApply(checked, deferred) }
-        // Publish every successful worker's AST before serial fallback can
-        // synthesize another declaration. Keep diagnostics and context edits
-        // in their original replay order.
+        // Persistent facts are visible after join. Publish the remaining syntax
+        // edits before replaying diagnostics, context edits and serial bodies.
+        let coldStart: Option<MonoTime> = if (trace) { Some(MonoTime.now()) } else { None }
+        var coldBodies = 0
         for (item in plan.work) {
             if (let Some(delta) <- item.delta) {
                 delta.ApplyToAST()
                 item.delta = None
+                coldBodies++
             }
+        }
+        if (let Some(start) <- coldStart) {
+            let nanos = (MonoTime.now() - start).toNanoseconds()
+            eprintln("parallel_sema package=${pkg.fullPackageName} cold_delta_bodies=${coldBodies} cold_apply_ns=${nanos}")
         }
         for (action in plan.replay) { action() }
         if (trace) {
@@ -384,8 +402,9 @@ extend TypeChecker {
         }
     }
 
-    private func RunPackageBodyWorkers(ctx: ASTContext, plan: PackageBodyPlan,
-        ownerSlotByNodeId: Array<Int32>, jobs: Int64, trace: Bool): Unit {
+    private func RunPackageBodyWorkers(ctx: ASTContext, plan: PackageBodyPlan, table: PackageSemaTable,
+        nodes: Array<Node>, ownerSlotByNodeId: Array<Int32>, jobs: Int64, trace: Bool,
+        deferAfterCheck: Option<(FuncDecl) -> Bool>): Unit {
         let order = ArrayList<BodyWork>()
         for (item in plan.work) {
             if (!item.serial) { order.add(item) }
@@ -415,8 +434,20 @@ extend TypeChecker {
                 var worker = NewBodyWorker(UInt64(ordinal), buffer)
                 let walkerScratch = BodyWalkerScratch()
                 while (let Some(index) <- scheduler.Claim()) {
-                    let checked = try {
-                        worker.CheckBodyTask(workerCtx, order[index], ownerSlotByNodeId, buffer, walkerScratch, trace)
+                    var checked = false
+                    try {
+                        let item = order[index]
+                        let slot = Int32(item.slot)
+                        try (guard = table.BeginSlotWrite(slot)) {
+                            try {
+                                checked = worker.CheckBodyTask(workerCtx, item, ownerSlotByNodeId, buffer,
+                                    walkerScratch, trace, deferAfterCheck)
+                            } finally {
+                                if (!checked) {
+                                    table.ClearRange(slot, item.baseId, item.count, nodes, nodeOffset: item.baseId)
+                                }
+                            }
+                        }
                     } finally {
                         scheduler.Release(index)
                     }
@@ -429,7 +460,7 @@ extend TypeChecker {
                 }
             }))
         }
-        WithParallelBodySema({ =>
+        table.RunBodyWorkers({ =>
             queue.RunAndWaitForAllTasksCompleted()
             for (result in results) { result.get() }
         })
@@ -442,9 +473,10 @@ extend TypeChecker {
     }
 
     private func CheckBodyTask(ctx: ASTContext, item: BodyWork, ownerSlotByNodeId: Array<Int32>,
-        buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch, trace: Bool): Bool {
+        buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch, trace: Bool,
+        deferAfterCheck: Option<(FuncDecl) -> Bool>): Bool {
         let ast = BodyTypeckResults(item.decl, item.baseId, item.count, Int32(item.slot), ownerSlotByNodeId,
-            walkerScratch: walkerScratch)
+            walkerScratch: walkerScratch, persistent: true)
         let trash = ArrayList<(File, Node)>()
         SetBodyTrashBuffer(Some(trash))
         currentBodyResults = Some(ast)
@@ -480,7 +512,10 @@ extend TypeChecker {
                 return false
             }
         }
-        item.delta = Some(ast.Seal())
+        if (let Some(deferBody) <- deferAfterCheck) {
+            if (deferBody(item.decl)) { return false }
+        }
+        item.delta = ast.SealColdEdits()
         item.checked = Some(BodyReplay(diags, trash, ctx.TakeBodyEdits(), impl.typeManager.TakeBodyUsage()))
         return true
     }

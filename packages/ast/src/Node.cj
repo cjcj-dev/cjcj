@@ -99,7 +99,8 @@ public open class Node <: Hashable & Equatable<Node> {
     public var end: Position = INVALID_POSITION
     private var commentsOpt: Option<CommentGroups> = None
     private static let bodySymbol = BodyTypedField<Option<Symbol>>(bodySymbolBit,
-        { edits => edits.symbol }, same: SameBodyReference<Symbol>)
+        { edits => edits.symbol }, same: SameBodyReference<Symbol>,
+        sema: ({ table, node => table.FindSymbol(node) }, { table, node, value => table.SetSymbol(node, value) }))
     private var storedSymbol: Option<Symbol> = None
     public mut prop symbol: Option<Symbol> {
         get() { return bodySymbol.Read(this, storedSymbol) }
@@ -128,13 +129,24 @@ public open class Node <: Hashable & Equatable<Node> {
     let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     // The package coordinator assigns this before publishing syntax to workers.
     var astIdentity: UInt64 = 0
+    public prop nodeId: NodeId {
+        get() { if (astIdentity == 0) { NodeId.INVALID } else { NodeId(UInt32(ASTNodeIdOwner.LocalIndex(astIdentity))) } }
+    }
+    var semaStorage: Option<PackageSemaTable> = None
+
+    func ReadSemaTable(): Option<PackageSemaTable> {
+        let table = semaStorage ?? return None
+        return if (table.CanRead(this)) { Some(table) } else { None }
+    }
     public let astKind: ASTKind
     public let astKindIndex: UInt8
     public var isInMacroCall: Bool = false
     // Concrete Sema mode of this occurrence; shared Ty objects remain unqualified.
     private static let bodyResolvedMode = BodyTypedField<ASTMode>(bodyResolvedModeBit,
-        { edits => edits.resolvedMode }, same: { left, right => left == right })
+        { edits => edits.resolvedMode }, same: { left, right => left == right },
+        sema: ({ table, node => table.FindResolvedMode(node) }, { table, node, value => table.SetResolvedMode(node, value) }))
     private var storedResolvedMode: ASTMode = ASTMode.NOT
+    func StoredResolvedMode(): ASTMode { storedResolvedMode }
     public mut prop resolvedMode: ASTMode {
         get() { return bodyResolvedMode.Read(this, storedResolvedMode) }
         set(value) { if (!bodyResolvedMode.Write(this, storedResolvedMode, value)) { storedResolvedMode = value } }
@@ -202,7 +214,12 @@ public open class Node <: Hashable & Equatable<Node> {
         return objectId.hashCode()
     }
 
+    func StoredTy(): Option<Ty> { ty }
+
     public func GetTy(): Option<Ty> {
+        if (let Some(table) <- semaStorage) {
+            return if (table.CanRead(this)) { table.GetTy(this) } else { ty }
+        }
         if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
             let offset = results.Offset(this)
             if (offset >= 0) {
@@ -221,6 +238,10 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     public func SetTy(newTy: Ty): Unit {
+        if (let Some(table) <- semaStorage) {
+            table.SetTy(this, Some(newTy))
+            return
+        }
         if (let Some(results) <- CurrentBodyResults()) {
             let offset = results.WriteOffset(this)
             if (offset >= 0) {
@@ -240,7 +261,12 @@ public open class Node <: Hashable & Equatable<Node> {
         return ""
     }
 
+    func StoredAttributeBits(): ASTAttributeBits { attributes }
+
     private func AttributeBits(): ASTAttributeBits {
+        if (let Some(table) <- semaStorage) {
+            return if (table.CanRead(this)) { table.GetAttrs(this).GetBits() } else { attributes }
+        }
         if (astIdentity != 0 && (let Some(results) <- CurrentBodyResults())) {
             let offset = results.Offset(this)
             if (offset >= 0 && ((results.editedMask[offset] & bodyAttrsBit) != 0)) { return results.attrs[offset] }
@@ -249,6 +275,10 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     private func SetAttributeBits(bits: ASTAttributeBits): Unit {
+        if (let Some(table) <- semaStorage) {
+            table.SetAttrs(this, bits)
+            return
+        }
         if (let Some(results) <- CurrentBodyResults()) {
             let offset = results.WriteOffset(this)
             if (offset >= 0) {
@@ -272,6 +302,10 @@ public open class Node <: Hashable & Equatable<Node> {
     }
 
     private func SetAttribute(attr: Attribute, enable: Bool): Unit {
+        if (let Some(table) <- semaStorage) {
+            table.SetAttr(this, attr, enable)
+            return
+        }
         if (let Some(results) <- CurrentBodyResults()) {
             let offset = results.WriteOffset(this)
             if (offset >= 0) {
@@ -895,11 +929,18 @@ public class Reference {
     private var storedTarget: Option<Decl> = None
     public mut prop target: Option<Decl> {
         get() {
+            if ((let Some(node) <- owner) && node.semaStorage.isSome() && IsAttachedTo(node)) {
+                return bodyTargetField.Read(node, storedTarget)
+            }
             if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
                 (let Some(value) <- bodyTargetField.Find(results, node)) && IsAttachedTo(node)) { return value }
             return storedTarget
         }
         set(value) {
+            if ((let Some(node) <- owner) && node.semaStorage.isSome() && IsAttachedTo(node)) {
+                let _ = bodyTargetField.Write(node, storedTarget, value)
+                return
+            }
             if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results))) {
                 let offset = results.WriteOffset(node)
                 bodyTargetField.SetChangedAt(results, node, offset, storedTarget, value)
@@ -944,6 +985,10 @@ public class Reference {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
+        if (!IsParallelBodySemaActive()) { return storedTargets }
+        if ((let Some(node) <- owner) && (let Some(table) <- node.semaStorage) && !table.MayHaveColdEdit(node)) {
+            return storedTargets
+        }
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
             (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
         return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }

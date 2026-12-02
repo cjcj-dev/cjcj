@@ -29,7 +29,8 @@ public open class Type <: Node {
     public var typeParameterNameIsRawId: Bool = false
     public var modal: Option<ASTModalInfo> = None
     private static let bodyAliasTy = BodyField<Type, Option<Ty>>(
-        { node, value => node.storedAliasTy = value }, index: 44)
+        { node, value => node.storedAliasTy = value }, index: 44,
+        sema: ({ table, node => table.FindAliasTy(node) }, { table, node, value => table.SetAliasTy(node, value) }))
     private var storedAliasTy: Option<Ty> = Ty.GetInitialTy()
     public mut prop aliasTy: Option<Ty> {
         get() { return bodyAliasTy.Read(this, storedAliasTy) }
