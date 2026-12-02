@@ -1062,6 +1062,35 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func multiBranchFoldingMatchesUIntNativeAt32Bits(): Unit {
+        CheckUIntNativeSwitch(32, true)
+    }
+
+    @TestCase
+    func multiBranchFoldingUsesDefaultForUIntNativeAt64Bits(): Unit {
+        CheckUIntNativeSwitch(64, false)
+    }
+
+    private func CheckUIntNativeSwitch(pointerBits: UInt64, matches: Bool): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("nativeSwitch")
+        let fallback = fn.Block()
+        let matched = fn.Block()
+        let selector = ArenaOptLiteral(fn.body, f.Ty(TypeKind.TYPE_UINT_NATIVE), LiteralKind.INT, bits: 0xffffffffu64)
+        fn.body.AppendExpr(fn.entry, ExprKind.MULTIBRANCH, [selector, fn.Target(fallback), fn.Target(matched)],
+            payload: [1u64, UInt64.Max])
+        fn.Exit(fallback)
+        fn.Exit(matched)
+        fn.Verify()
+        @Assert(ArenaSmallOpts(f.pkg).RunRemoveUnreachableBlocks(pointerBits: pointerBits) > 0)
+        fn.Verify()
+        let jump = fn.body.ReadBlock(fn.entry).lastExpr
+        @Assert(ArenaExprKind(fn.body.ReadExpr(jump).kind) == ExprKind.GOTO)
+        @Expect(fn.body.Operand(jump, 0), fn.Target(if (matches) { matched } else { fallback }))
+        @Expect(fn.body.ReadBlock(if (matches) { fallback } else { matched }).group, ARENA_INVALID_ID)
+    }
+
+    @TestCase
     func cfgMutationAfterWireImportClearsStaleWirePredecessorOrder(): Unit {
         let f = OptPackageFixture()
         let external = f.Decl("mayThrow", [], f.unit)

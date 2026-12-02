@@ -390,7 +390,8 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
     if (count == 0) { return }
     if (propagate) {
         let cleanup = ArenaSmallOpts(modified)
-        cleanup.RunRemoveUnreachableBlocks()
+        let pointerBits = if (opts.target.Is32BitPointer()) { 32u64 } else { 64u64 }
+        cleanup.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
         if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
     }
     for (id in 0..arena.typeArena.FunctionCount()) {

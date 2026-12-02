@@ -582,12 +582,12 @@ public class ArenaSmallOpts {
         })
     }
 
-    public func RunRemoveUnreachableBlocks(): Int64 {
+    public func RunRemoveUnreachableBlocks(pointerBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)): Int64 {
         RunLocal({ body =>
             var changed = 0i64
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr)) { continue }
-                let target = ConstantSuccessor(body, expr)
+                let target = ConstantSuccessor(body, expr, pointerBits)
                 if (target == ARENA_INVALID_ID) { continue }
                 ArenaOptRewrite(body, expr, ExprKind.GOTO, [target], [])
                 changed++
@@ -596,7 +596,7 @@ public class ArenaSmallOpts {
         })
     }
 
-    private func ConstantSuccessor(body: ChirBodyReader, expr: ExprId): ValId {
+    private func ConstantSuccessor(body: ChirBodyReader, expr: ExprId, pointerBits: UInt64): ValId {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
         var condition = body.Operand(expr, 0)
@@ -625,10 +625,16 @@ public class ArenaSmallOpts {
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) &&
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.RUNE))) { return ARENA_INVALID_ID }
         let words = body.Payload(expr)
-        let selector = BCHIRSwitchCaseValue(literal.bits, selectorKind)
+        // Switch equality uses the same unsigned bit patterns for signed and unsigned selectors.
+        let caseKind = match (selectorKind) {
+            case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
+                if (pointerBits == 32) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
+            case _ => selectorKind
+        }
+        let selector = BCHIRSwitchCaseValue(literal.bits, caseKind)
         var matched = ARENA_INVALID_ID
         for (i in 1..words.len) {
-            if (BCHIRSwitchCaseValue(body.WordAt(words, i), selectorKind) == selector) {
+            if (BCHIRSwitchCaseValue(body.WordAt(words, i), caseKind) == selector) {
                 let target = body.Operand(expr, data + i)
                 if (matched != ARENA_INVALID_ID && matched != target) { return ARENA_INVALID_ID }
                 matched = target

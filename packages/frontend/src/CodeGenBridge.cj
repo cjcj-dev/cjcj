@@ -431,7 +431,8 @@ private class ToCHIR {
             if (mergeBlocks) { small.RunMergeBlocks() }
             ArenaNothingTypeExprElimination(arena, jobs)
             ArenaClearMatchMetadata(arena, jobs)
-            small.RunRemoveUnreachableBlocks()
+            let pointerBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
+            small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
             if (mergeBlocks) { small.RunMergeBlocks() }
             if (eliminateFunctions) { small.RunUselessFuncElimination() }
             if (optimize) { small.RunDeadCodeElimination() }
