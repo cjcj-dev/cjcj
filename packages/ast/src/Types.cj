@@ -2,7 +2,7 @@ package cjcj::ast
 
 import std.collection.*
 import std.sort.*
-import std.sync.{AtomicInt64, Mutex}
+import std.sync.AtomicInt64
 import cjcj::utils.Identifiable
 
 private let CORE_PACKAGE_NAME: String = "std.core"
@@ -163,6 +163,25 @@ private func anyTypeMatches(ty: Ty, visited: HashSet<Int64>, pred: (Ty) -> Bool)
     return anyChildTypeMatches(ty, visit)
 }
 
+// The ordinary argument tree is shallow. Fall back once at the root for
+// cycles, deep DAGs and set types, whose members are stored separately.
+private func matchShallowArgs(ty: Ty, pred: (Ty) -> Bool, depth: Int64): Option<Bool> {
+    if (pred(ty)) { return Some(true) }
+    if (ty.IsUnion() || ty.IsIntersection()) { return None }
+    let count = ty.TypeArgCount()
+    if (count == 0) { return Some(false) }
+    if (depth >= 4 || count > 8) { return None }
+    for (i in 0..count) {
+        let found = matchShallowArgs(ty.TypeArgAt(i), pred, depth + 1) ?? return None
+        if (found) { return Some(true) }
+    }
+    return Some(false)
+}
+
+private func containsMatch(ty: Ty, pred: (Ty) -> Bool): Bool {
+    return matchShallowArgs(ty, pred, 0) ?? anyTypeMatches(ty, HashSet<Int64>(), pred)
+}
+
 private func sameGenericArg(left: Ty, right: Ty): Bool {
     return Ptr<Ty>(left) == Ptr<Ty>(right)
 }
@@ -185,41 +204,47 @@ private func containsGenericCandidate(values: ArrayList<GenericsTy>, ty: Generic
     return false
 }
 
-private func collectGenericTyArgs(ty: Ty, out: ArrayList<Ty>, visited: HashSet<Int64>): Unit {
-    if (!visited.add(ty.objectId)) { return }
+private func collectGenericTyArgs(ty: Ty, out: ArrayList<Ty>, depth: Int64, visited: Option<HashSet<Int64>>): Bool {
+    if (let Some(seen) <- visited) {
+        if (!seen.add(ty.objectId)) { return true }
+    } else if (depth >= 8) {
+        return false
+    }
     if (ty.IsGeneric()) {
         if (!containsGenericArg(out, ty)) {
             out.add(ty)
         }
-        return
+        return true
     }
     for (i in 0..ty.TypeArgCount()) {
         let arg = ty.TypeArgAt(i)
-        if (arg.HasGeneric()) {
-            collectGenericTyArgs(arg, out, visited)
-        }
+        if (arg.HasGeneric() && !collectGenericTyArgs(arg, out, depth + 1, visited)) { return false }
     }
+    return true
 }
 
 private func collectCandidateGenericTyArgs(
     ty: Ty,
     candidates: ArrayList<GenericsTy>,
     out: ArrayList<GenericsTy>,
-    visited: HashSet<Int64>
-): Unit {
-    if (!visited.add(ty.objectId)) { return }
+    depth: Int64, visited: Option<HashSet<Int64>>
+): Bool {
+    if (let Some(seen) <- visited) {
+        if (!seen.add(ty.objectId)) { return true }
+    } else if (depth >= 8) {
+        return false
+    }
     if (let Some(genericTy) <- (ty as GenericsTy)) {
         if (containsGenericCandidate(candidates, genericTy) && !containsGenericCandidate(out, genericTy)) {
             out.add(genericTy)
         }
-        return
+        return true
     }
     for (i in 0..ty.TypeArgCount()) {
         let arg = ty.TypeArgAt(i)
-        if (arg.HasGeneric()) {
-            collectCandidateGenericTyArgs(arg, candidates, out, visited)
-        }
+        if (arg.HasGeneric() && !collectCandidateGenericTyArgs(arg, candidates, out, depth + 1, visited)) { return false }
     }
+    return true
 }
 
 private func HashNominalTy(ty: Ty, declHash: Int64): Int64 {
@@ -271,11 +296,6 @@ private let tyKindIndexVARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY)
 
 public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     private static let noArgs: Array<Ty> = []
-    private static let collectionLocks = Array<Mutex>(64, { _ => Mutex() })
-    protected prop collectionLock: Mutex {
-        get() { collectionLocks[objectId & 63] }
-    }
-
     private static let nextObjectId = AtomicInt64(1)
 
     private let objectIdValue: Int64
@@ -303,39 +323,30 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public let kind: TypeKind
     public let kindIndex: UInt8
     public var name: String = ""
-    private var storedTypeArgs: Option<ArrayList<Ty>> = None
+    private let storedTypeArgs: Option<ArrayList<Ty>>
     public open prop typeArgs: ArrayList<Ty> {
-        get() {
-            if (let Some(values) <- storedTypeArgs) { return values }
-            synchronized(collectionLock) {
-                if (let Some(values) <- storedTypeArgs) { return values }
-                let values = ArrayList<Ty>(0)
-                storedTypeArgs = Some(values)
-                return values
-            }
-        }
+        get() { storedTypeArgs.getOrThrow() }
     }
 
     public func HasStoredTypeArgs(): Bool { return storedTypeArgs.isSome() }
     public func HasTypeArgs(): Bool { return TypeArgCount() != 0 }
-    public open func TypeArgCount(): Int64 {
-        return if (let Some(args) <- storedTypeArgs) { args.size } else { 0 }
-    }
-    public open func TypeArgAt(i: Int64): Ty {
-        if (let Some(args) <- storedTypeArgs) { return args[i] }
-        throw IndexOutOfBoundsException("type argument index")
-    }
+    public open func TypeArgCount(): Int64 { return storedTypeArgs.getOrThrow().size }
+    public open func TypeArgAt(i: Int64): Ty { return storedTypeArgs.getOrThrow()[i] }
     public var mangleAdapterId: Int64 = -1
     protected var invalid: Bool = false
     protected var generic: Bool = false
 
     public init(kind: TypeKind, argCapacity!: Int64 = 0, args!: Array<Ty> = noArgs) {
-        if (argCapacity != 0 || !args.isEmpty()) {
+        if (kind == TypeKind.TYPE_FUNC) {
+            storedTypeArgs = None
+        } else {
             let values = ArrayList<Ty>(max(argCapacity, args.size))
             for (arg in args) { values.add(arg) }
             storedTypeArgs = Some(values)
-            invalid = anyInvalid(values)
-            generic = anyGeneric(values)
+            if (!args.isEmpty()) {
+                invalid = anyInvalid(values)
+                generic = anyGeneric(values)
+            }
         }
         objectIdValue = nextObjectId.fetchAdd(1)
         this.kind = kind
@@ -475,7 +486,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsPlaceholder(): Bool {
-        if (let Some(gen) <- (this as GenericsTy)) {
+        if (IsGeneric() && (let Some(gen) <- (this as GenericsTy))) {
             return gen.isPlaceholder
         }
         return false
@@ -490,10 +501,8 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsCoreOptionType(): Bool {
-        if (let Some(enumTy) <- (this as EnumTy)) {
-            if (hasCoreEnumDecl(enumTy.declPtr, STD_LIB_OPTION) && enumTy.typeArgs.size == 1) {
-                return true
-            }
+        if (IsEnum() && TypeArgCount() == 1 && (let Some(enumTy) <- (this as EnumTy))) {
+            return hasCoreEnumDecl(enumTy.declPtr, STD_LIB_OPTION)
         }
         return false
     }
@@ -569,21 +578,18 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func IsAny(): Bool {
-        if (let Some(interfaceTy) <- (this as InterfaceTy)) {
-            if (hasCoreInterfaceDecl(interfaceTy.declPtr, "Any")) {
-                return true
-            }
-        }
-        return kindIndex == tyKindIndexANY || (kindIndex == tyKindIndexINTERFACE && name == "Any")
+        if (kindIndex == tyKindIndexANY) { return true }
+        if (kindIndex != tyKindIndexINTERFACE) { return false }
+        if (name == "Any") { return true }
+        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, "Any") }
+        return false
     }
 
     public func IsCType(): Bool {
-        if (let Some(interfaceTy) <- (this as InterfaceTy)) {
-            if (hasCoreInterfaceDecl(interfaceTy.declPtr, CTYPE_NAME)) {
-                return true
-            }
-        }
-        return kindIndex == tyKindIndexINTERFACE && name == CTYPE_NAME
+        if (kindIndex != tyKindIndexINTERFACE) { return false }
+        if (name == CTYPE_NAME) { return true }
+        if (let Some(it) <- (this as InterfaceTy)) { return hasCoreInterfaceDecl(it.declPtr, CTYPE_NAME) }
+        return false
     }
 
     public func IsNothing(): Bool {
@@ -609,7 +615,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func Contains(ty: Ty): Bool {
-        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => refEq(child, ty) })
+        return containsMatch(this, { child: Ty => refEq(child, ty) })
     }
 
     public func HasInvalidTy(): Bool {
@@ -619,13 +625,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func HasIdealTy(): Bool {
         if (IsIdeal()) { return true }
         if (!HasTypeChildren()) { return false }
-        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIdeal() })
+        return containsMatch(this, { child: Ty => child.IsIdeal() })
     }
 
     public func HasQuestTy(): Bool {
         if (IsQuest()) { return true }
         if (!HasTypeChildren()) { return false }
-        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsQuest() })
+        return containsMatch(this, { child: Ty => child.IsQuest() })
     }
 
     public func HasGeneric(): Bool {
@@ -635,7 +641,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func HasIntersectionTy(): Bool {
         if (IsIntersection()) { return true }
         if (!HasTypeChildren()) { return false }
-        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.IsIntersection() })
+        return containsMatch(this, { child: Ty => child.IsIntersection() })
     }
 
     public func HasTypeChildren(): Bool {
@@ -646,10 +652,14 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         return false
     }
 
+    private static func hasPlaceholderOrigin(ty: Ty): Bool {
+        if (ty.IsFunc() && (let Some(fn) <- (ty as FuncTy))) { return fn.constructedWithPlaceholder }
+        return ty.IsPlaceholder()
+    }
+
     public func HasPlaceholder(visited!: Option<HashSet<Int64>> = None): Bool {
-        if (IsPlaceholder()) { return true }
-        if (!HasTypeChildren()) { return false }
-        return anyTypeMatches(this, visited ?? HashSet<Int64>(), { child: Ty => child.IsPlaceholder() })
+        if (let Some(seen) <- visited) { return anyTypeMatches(this, seen, hasPlaceholderOrigin) }
+        return containsMatch(this, hasPlaceholderOrigin)
     }
 
     @OverflowWrapping
@@ -669,7 +679,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public func HasAliasTy(): Bool {
         if (kind == TypeKind.TYPE) { return true }
         if (!HasTypeChildren()) { return false }
-        return anyTypeMatches(this, HashSet<Int64>(), { child: Ty => child.kind == TypeKind.TYPE })
+        return containsMatch(this, { child: Ty => child.kind == TypeKind.TYPE })
     }
 
     public func IsTyArgsSingleton(): Bool {
@@ -678,13 +688,17 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func GetGenericTyArgs(): ArrayList<Ty> {
         let out = ArrayList<Ty>(0)
-        if (IsGeneric() || HasTypeArgs()) { collectGenericTyArgs(this, out, HashSet<Int64>()) }
+        if ((IsGeneric() || HasTypeArgs()) && !collectGenericTyArgs(this, out, 0, None)) {
+            collectGenericTyArgs(this, out, 0, Some(HashSet<Int64>()))
+        }
         return out
     }
 
     public func GetGenericTyArgs(candidates: ArrayList<GenericsTy>): ArrayList<GenericsTy> {
         let out = ArrayList<GenericsTy>(0)
-        if (IsGeneric() || HasTypeArgs()) { collectCandidateGenericTyArgs(this, candidates, out, HashSet<Int64>()) }
+        if ((IsGeneric() || HasTypeArgs()) && !collectCandidateGenericTyArgs(this, candidates, out, 0, None)) {
+            collectCandidateGenericTyArgs(this, candidates, out, 0, Some(HashSet<Int64>()))
+        }
         return out
     }
 
@@ -784,14 +798,14 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public static func IsMetCType(ty: Ty): Bool {
-        if (let Some(varrayTy) <- (ty as VArrayTy)) {
+        if (ty.kindIndex == tyKindIndexVARRAY && (let Some(varrayTy) <- (ty as VArrayTy))) {
             if (!varrayTy.typeArgs.isEmpty() && Ty.IsTyCorrect(varrayTy.typeArgs[0])) {
                 return Ty.IsMetCType(varrayTy.typeArgs[0])
             }
             return false
         }
         let isCType = Ty.IsPrimitiveCType(ty) || ty.IsPointer() || ty.IsCString() ||
-            ty.IsCFunc() || Ty.IsCStructType(ty)
+            ty.IsCFunc() || (ty.IsStruct() && Ty.IsCStructType(ty))
         return isCType || ty.kindIndex == tyKindIndexQUEST
     }
 
@@ -1216,6 +1230,7 @@ public class FuncTyConfig {
 }
 
 public class FuncTy <: Ty {
+    private static let defaultConfig = FuncTyConfig()
     private let paramModes: Array<ASTMode>
     public let retMode: ASTMode
 
@@ -1225,7 +1240,7 @@ public class FuncTy <: Ty {
 
     public func CopyConfig(): FuncTyConfig {
         let cfg = FuncTyConfig()
-        cfg.paramModes = paramModes.clone()
+        if (!paramModes.isEmpty()) { cfg.paramModes = paramModes.clone() }
         cfg.retMode = retMode
         cfg.isC = isC
         cfg.isClosureTy = isClosureTy
@@ -1265,13 +1280,13 @@ public class FuncTy <: Ty {
     public var hasVariableLenArg: Bool = false
     public var noCast: Bool = false
 
-    public init(paramVector: Array<Ty>, retType: Ty, cfg!: FuncTyConfig = FuncTyConfig()) {
+    public init(paramVector: Array<Ty>, retType: Ty, cfg!: FuncTyConfig = defaultConfig) {
         super(TypeKind.TYPE_FUNC)
         paramTys = ArrayList<Ty>(paramVector.size)
         if (!cfg.paramModes.isEmpty() && cfg.paramModes.size != paramVector.size) {
             throw IllegalArgumentException("function parameter/mode arity mismatch")
         }
-        paramModes = cfg.paramModes.clone()
+        paramModes = if (cfg.paramModes.isEmpty()) { cfg.paramModes } else { cfg.paramModes.clone() }
         retMode = cfg.retMode
         retTy = retType
         name = "Function"
@@ -1441,21 +1456,8 @@ public class IntersectionTy <: Ty {
 
 public open class ClassLikeTy <: Ty {
     public var commonDecl: Option<ClassLikeDecl> = None
-    private var storedDirectSubtypes: Option<ArrayList<Ty>> = None
-    public prop directSubtypes: ArrayList<Ty> {
-        get() {
-            if (let Some(values) <- storedDirectSubtypes) { return values }
-            synchronized(collectionLock) {
-                if (let Some(values) <- storedDirectSubtypes) { return values }
-                let values = ArrayList<Ty>(0)
-                storedDirectSubtypes = Some(values)
-                return values
-            }
-        }
-    }
-    public func HasDirectSubtypes(): Bool {
-        return if (let Some(values) <- storedDirectSubtypes) { !values.isEmpty() } else { false }
-    }
+    public let directSubtypes = ArrayList<Ty>(0)
+    public func HasDirectSubtypes(): Bool { return !directSubtypes.isEmpty() }
 
     public init(kind: TypeKind, decl: ClassLikeDecl, args: Array<Ty>) {
         super(kind, args: args)
@@ -1708,21 +1710,8 @@ public class TypeAliasTy <: Ty {
 
 public class GenericsTy <: Ty {
     public var decl: Option<GenericParamDecl> = None
-    private var storedUpperBounds: Option<ArrayList<Ty>> = None
-    public prop upperBounds: ArrayList<Ty> {
-        get() {
-            if (let Some(values) <- storedUpperBounds) { return values }
-            synchronized(collectionLock) {
-                if (let Some(values) <- storedUpperBounds) { return values }
-                let values = ArrayList<Ty>(0)
-                storedUpperBounds = Some(values)
-                return values
-            }
-        }
-    }
-    public func HasUpperBounds(): Bool {
-        return if (let Some(values) <- storedUpperBounds) { !values.isEmpty() } else { false }
-    }
+    public let upperBounds = ArrayList<Ty>(0)
+    public func HasUpperBounds(): Bool { return !upperBounds.isEmpty() }
     public var isUpperBoundLegal: Bool = true
     public var lowerBound: Option<Ty> = None
     public var isAliasParam: Bool = false
@@ -1765,21 +1754,8 @@ public class GenericsTy <: Ty {
 public open class EnumTy <: Ty {
     public var declPtr: Option<EnumDecl> = None
     public var decl: Option<EnumDecl> = None
-    private var storedFieldMap: Option<HashMap<String, Int64>> = None
-    public prop fieldMap: HashMap<String, Int64> {
-        get() {
-            if (let Some(values) <- storedFieldMap) { return values }
-            synchronized(collectionLock) {
-                if (let Some(values) <- storedFieldMap) { return values }
-                let values = HashMap<String, Int64>(0)
-                storedFieldMap = Some(values)
-                return values
-            }
-        }
-    }
-    public func HasFieldMap(): Bool {
-        return if (let Some(values) <- storedFieldMap) { !values.isEmpty() } else { false }
-    }
+    public let fieldMap = HashMap<String, Int64>(0)
+    public func HasFieldMap(): Bool { return !fieldMap.isEmpty() }
     public var hasCorrespondRefEnumTy: Bool = false
 
     public init(name: String, decl: EnumDecl, typeArgs: Array<Ty>) {

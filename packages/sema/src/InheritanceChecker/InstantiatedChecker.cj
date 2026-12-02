@@ -533,8 +533,11 @@ func CheckCStruct(checker: StructInheritanceChecker, ty: Ty, typeArg: Type): Uni
         return
     }
     if (ty.IsPointer()) {
-        if (!ty.typeArgs.isEmpty() && !ty.typeArgs[0].IsGeneric() && !Ty.IsMetCType(ty.typeArgs[0])) {
-            Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+        if (ty.HasTypeArgs()) {
+            let element = ty.TypeArgAt(0)
+            if (!element.IsGeneric() && !Ty.IsMetCType(element)) {
+                Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+            }
         }
         return
     }

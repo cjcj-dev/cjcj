@@ -122,6 +122,11 @@ public class TyArena {
         return ty.ArenaId(owner)
     }
 
+    // Cache probes need only the published owner, even while the store replaces its arena.
+    public static func OwnsId(owner: Int64, ty: Ty): Bool {
+        return ty.ArenaId(owner) != TyId.INVALID
+    }
+
     public func Attach(ty: Ty, id: TyId): Unit {
         ty.AttachArenaId(owner, id)
     }

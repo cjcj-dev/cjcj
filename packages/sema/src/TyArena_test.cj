@@ -97,10 +97,60 @@ class TyArenaTest {
             let ptr = unsafe { CJ_MCC_getTypeByQualifiedName(name.value) }
             @Assert(!ptr.isNull())
             let info = unsafe { CPointer<SubtypeKeyTypeInfo>(ptr).read() }
-            @Expect(info.fieldCount, 2u16)
+            @Expect(info.fieldCount, 3u16)
             @Expect(info.flags & 1u8, 0u8)
             @Expect(info.bitmap, UIntNative(1) << (sizeOf<UIntNative>() * 8 - 1))
         }
+    }
+
+    @TestCase
+    func wrappedEditedPlaceholderFunctionStaysLocal(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = FuncTy([integer], worker.AllocTyVar())
+        fn.retTy = integer
+        let wrapper = TupleTy([fn])
+        @Expect(wrapper.HasPlaceholder())
+        let tuple = worker.GetTupleTy([wrapper])
+        @Expect(tuple.tyId == TyId.INVALID)
+        @Expect(!refEq(tuple, parent.GetTupleTy([wrapper])))
+        scope.Close()
+    }
+
+    @TestCase
+    func subtypeIdCacheDetectsInPlaceOptionArgMutation(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let decl = EnumDecl()
+        decl.fullPackageName = "std.core"
+        decl.identifier = SrcIdentifier("Option")
+        let option = tm.GetEnumTy(decl, typeArgs: [integer])
+        @Assert(tm.IsSubtype(integer, option))
+        option.typeArgs[0] = TypeManager.GetBoolTy()
+        @Expect(!tm.IsSubtype(integer, option))
+    }
+
+    @TestCase
+    func sharedTypeManagerConcurrentFactoriesDisableLocalCache(): Unit {
+        let shared = TypeManager()
+        @Expect(!shared.AllowsLocalCache)
+        @Expect(!shared.ForkForBody(0).AllowsLocalCache)
+        @Expect(shared.ForkForBodyLight(1).AllowsLocalCache)
+    }
+
+    @TestCase
+    func workerLocalCacheRetainsOriginalDescriptorAcrossCollision(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let array = worker.GetArrayTy(integer, 1u64)
+        let dims = (1u64 << 60) + 1u64
+        array.dims = dims
+        let other = worker.GetArrayTy(integer, dims)
+        @Expect(!refEq(array, other))
+        @Expect(refEq(parent.GetArrayTy(integer, dims), other))
     }
 
     @TestCase
