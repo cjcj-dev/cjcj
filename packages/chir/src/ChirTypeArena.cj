@@ -532,6 +532,7 @@ public class ChirTypeArena <: ChirTypeReader {
         }
         funcIds[fn.nodeId] = id
         var row = FuncSlot()
+        row.owner = funcs[id].owner
         row.defined = defined
         row.signature = signature
         funcs[id] = row

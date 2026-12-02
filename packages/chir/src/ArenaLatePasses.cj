@@ -127,8 +127,12 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
     for ((fn, id) in functions) {
         if (let Some(index) <- indices.get(id)) {
             let previous = canonical[index][0]
+            let paramCount = fn.GetNumOfParams()
+            let previousParamCount = previous.GetNumOfParams()
             if (!previous.IsFuncWithBody() && (fn.IsFuncWithBody() ||
-                (previous.GetNumOfParams() == 0 && fn.GetNumOfParams() != 0))) {
+                (previousParamCount == 0 && paramCount != 0) ||
+                (previousParamCount == paramCount && previous.GetParamDftValHostParam().isNone() &&
+                    fn.GetParamDftValHostParam().isSome()))) {
                 canonical[index] = (fn, id)
             }
         } else {
