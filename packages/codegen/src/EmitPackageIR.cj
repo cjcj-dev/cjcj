@@ -5,6 +5,7 @@ import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
 import cjcj::basic.Linkage as CHIRLinkage
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.Attribute
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.CustomDefKind
@@ -300,10 +301,13 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
     localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-    arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<LLVMModuleHandle> {
+    arenaPackage!: Option<ChirArenaPackage> = None,
+    arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
+    arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None): ArrayList<LLVMModuleHandle> {
     let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, noHeapAllocChecker,
         noWriteBarrierRecChecker, cachedMangleMap, localLoweringChecker: localLoweringChecker,
-        arenaPackage: arenaPackage)
+        arenaPackage: arenaPackage, arenaNoHeapAllocChecker: arenaNoHeapAllocChecker,
+        arenaNoWriteBarrierRecChecker: arenaNoWriteBarrierRecChecker)
     var failed = false
     try {
     let splitter = CHIRSplitter(cgPkgContext)
@@ -327,12 +331,16 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     }
     noHeapAllocChecker.BeginDeferredReports()
     noWriteBarrierRecChecker.BeginDeferredReports()
+    arenaNoHeapAllocChecker?.BeginDeferredReports()
+    arenaNoWriteBarrierRecChecker?.BeginDeferredReports()
     try {
         GenSubCHIRPackages(cgPkgContext)
     } finally {
         // GenSubCHIRPackages drains each phase before returning or throwing.
         noHeapAllocChecker.FlushDeferredReports()
         noWriteBarrierRecChecker.FlushDeferredReports()
+        arenaNoHeapAllocChecker?.FlushDeferredReports()
+        arenaNoWriteBarrierRecChecker?.FlushDeferredReports()
     }
     let localizedSymbols = cgPkgContext.GetLocalizedSymbols()
     let localizedSymbolsVec = ArrayList<String>()

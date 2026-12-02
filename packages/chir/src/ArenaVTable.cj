@@ -44,7 +44,6 @@ public class ArenaVTable {
     private let pkg: ChirArenaPackage
     private let builder: CHIRBuilder
     private let wrappers = HashMap<String, Function>()
-    private let wrapperIds = HashMap<Int64, FuncId>()
     private let mutWrappers = HashMap<DefId, HashMap<FuncId, ArrayList<FuncId>>>()
     private let wrappedIds = HashSet<FuncId>()
 
@@ -177,6 +176,9 @@ public class ArenaVTable {
         for (def in definitions) {
             if (!def.TestAttr(Attribute.SKIP_ANALYSIS)) { CreateMutWrappers(def) }
             UpdateTables(def)
+        }
+        if (let Some(declarations) <- builder.context.GetCurPackage()) {
+            CaptureArenaDeclarationMetadata(pkg, declarations)
         }
     }
 
@@ -319,7 +321,7 @@ public class ArenaVTable {
 
 
     private func FunctionId(fn: Function): FuncId {
-        return wrapperIds.get(fn.nodeId) ?? pkg.typeArena.ImportFunctionDecl(fn)
+        return pkg.FindFunctionId(fn) ?? pkg.typeArena.ImportFunctionDecl(fn)
     }
 
     private func RegisterDeclaration(owner: CustomTypeDef, wrapper: Function, defined: Bool): FuncId {
@@ -341,7 +343,7 @@ public class ArenaVTable {
         }))
         fn.linkage = UInt8(BasicLinkageIndex(wrapper.GetLinkTypeInfo()))
         let id = types.AddFunction(fn)
-        wrapperIds[wrapper.nodeId] = id
+        pkg.RegisterFunctionId(wrapper, id)
         types.AddDefMethod(def, id)
         ArenaSetFunctionLinkage(pkg, id, fn.linkage)
         return id

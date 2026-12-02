@@ -27,6 +27,7 @@ import cjcj::incremental_compilation.{ASTCache, ASTCacheCalculator, CompilationC
 import cjcj::macro_pkg.{GetMethodPointer, MacroExpansion, OpenSymbolTable, OpenSymbolTableSafely, RuntimeInit}
 import cjcj::parse.ASTHasher
 import cjcj::utils.FreeIdleMemoryToOS
+import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
@@ -376,7 +377,7 @@ public class CompilerInstance {
             info.gim = None
             info.srcPkgs.clear()
             info.pkgCtxMap.clear()
-            FreeIdleMemoryToOS()
+            FreeIdleMemoryToOS(phase: "post-ast2chir")
         }
     }
 
@@ -911,7 +912,7 @@ public class CompilerInstance {
             }
         }
         chirData.getOrThrow().ClearRealPackages()
-        FreeIdleMemoryToOS()
+        FreeIdleMemoryToOS(phase: "post-sema")
         var ret = true
         let sourcePackagesCHIR = GetSourcePackages()
         let pkgsOrderedCHIR = packageManager.getOrThrow().GetBuildOrders()
@@ -1193,14 +1194,16 @@ public class CompilerInstance {
                 break
             }
         }
+        ReleasePhaseFreeHeap(phase: "post-codegen")
     }
 
     public func FreeCHIRData(): Unit {
         if (let Some(data) <- chirData) {
             data.SetCurrentCHIRPackage(None)
             data.SetCurrentRealCHIRPackage(None)
+            chirData = None
+            ReleasePhaseFreeHeap(phase: "post-codegen")
         }
-        chirData = None
     }
 
     // C++ CompilerInstance.h:534-536 HasTypeChecker — typeChecker != nullptr.

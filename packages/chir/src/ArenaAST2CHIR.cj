@@ -1097,6 +1097,7 @@ public class ArenaAST2CHIR {
             if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
         }
         FillArenaMetadata(arena)
+        CaptureArenaDeclarationMetadata(arena, cold)
         maybeUnreachable.clear()
         arena.RebuildGlobalUses()
         return ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)

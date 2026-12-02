@@ -875,22 +875,34 @@ public class IRBuilder2 <: Resource {
     public func CheckNoHeapAlloc(operation: String): Unit {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
+        let context = GetCGContext().GetCGPkgContext()
+        if (let Some(checker) <- context.arenaNoHeapAllocChecker &&
+            let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunction)) {
+            checker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
+            return
+        }
         var currentExpression: Option<Expression> = None
         if (let Some(exprWrapper) <- chirExpr) {
             currentExpression = Some(exprWrapper.GetExpression())
         }
-        GetCGContext().GetCGPkgContext().GetNoHeapAllocChecker().CheckFunction(
+        context.GetNoHeapAllocChecker().CheckFunction(
             chirFunction, currentExpression, operation, arenaExpr: arenaExprId)
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
+        let context = GetCGContext().GetCGPkgContext()
+        if (let Some(checker) <- context.arenaNoWriteBarrierRecChecker &&
+            let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunction)) {
+            checker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
+            return
+        }
         var currentExpression: Option<Expression> = None
         if (let Some(exprWrapper) <- chirExpr) {
             currentExpression = Some(exprWrapper.GetExpression())
         }
-        GetCGContext().GetCGPkgContext().GetNoWriteBarrierRecChecker().CheckFunction(
+        context.GetNoWriteBarrierRecChecker().CheckFunction(
             chirFunction, currentExpression, arenaExpr: arenaExprId)
     }
 

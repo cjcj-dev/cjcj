@@ -59,22 +59,43 @@ public func BuildArenaPhase5BPackage(declarations: Package, jobs!: Int64 = 1, de
     context!: Option<CHIRContext> = None): ChirArenaPackage {
     let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(declarations, jobs, detachLegacy: detachLegacy,
         context: context)
+    CaptureArenaDeclarationMetadata(pkg, declarations)
+    return pkg
+}
+
+public func CaptureArenaDeclarationMetadata(pkg: ChirArenaPackage, declarations: Package): Unit {
     let functions = ArenaDeclarationFunctions(pkg, declarations)
     ArenaCaptureAnnotations(pkg, declarations, functions)
     for ((fn, id) in functions) { ArenaCaptureFunctionABI(pkg, fn, id) }
-    return pkg
 }
 
 func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Array<(Function, FuncId)> {
     let types = pkg.typeArena
-    let byName = HashMap<String, FuncId>()
-    for (id in 0..types.FunctionCount()) {
-        let name = types.ReadFunction(id).name
-        if (name != ARENA_INVALID_ID) { byName[types.ReadString(name)] = id }
+    let shells = declarations.GetGlobalFunctionsRef()
+    let functions = ArrayList<(Function, FuncId)>(shells.size)
+    var byName: Option<HashMap<String, FuncId>> = None
+    for (fn in shells) {
+        if (let Some(id) <- pkg.FindFunctionId(fn)) {
+            functions.add((fn, id))
+            continue
+        }
+        let prepared: Option<FuncId> = try { Some(types.PreparedFunction(fn)) } catch (_: NoneValueException) { None }
+        if (let Some(id) <- prepared) {
+            functions.add((fn, id))
+            continue
+        }
+        // A decoded package may have IDs only for the serialized symbols.
+        if (byName.isNone()) {
+            let ids = HashMap<String, FuncId>()
+            for (id in 0..types.FunctionCount()) {
+                let name = types.ReadFunction(id).name
+                if (name != ARENA_INVALID_ID) { ids[types.ReadString(name)] = id }
+            }
+            byName = Some(ids)
+        }
+        functions.add((fn, byName.getOrThrow()[fn.GetIdentifier()]))
     }
-    return declarations.GetGlobalFunctionsRef().toArray().map({ fn =>
-        (fn, pkg.FindFunctionId(fn) ?? byName.get(fn.GetIdentifier()) ?? types.PreparedFunction(fn))
-    })
+    return functions.toArray()
 }
 
 private func ArenaDeclarationParamWidth(types: ChirTypeArena, defaults: ArenaSpan, index: UInt32): UInt32 {
@@ -97,7 +118,7 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
     extra.groupCounter = fn.blockGroupId
     if (extra.hostFunc == ARENA_INVALID_ID && (let Some(host) <- fn.GetParamDftValHostFunc()) &&
         (let Some(param) <- fn.GetParamDftValHostParam())) {
-        let hostId = types.PreparedFunction(host)
+        let hostId = pkg.FindFunctionId(host) ?? types.PreparedFunction(host)
         let defaults = types.ReadFunction(hostId).defaultHelpers
         let params = host.GetParams()
         var slot = 0u32

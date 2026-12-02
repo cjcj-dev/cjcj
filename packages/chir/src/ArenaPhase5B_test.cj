@@ -495,7 +495,8 @@ public class ArenaPhase5BTest {
         let name = pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(before).name)
         let shell = f.pkg.TryGetGlobalFunc(name).getOrThrow()
         @Assert(shell.GetBody().isNone())
-        @Assert(pkg.FindFunctionId(shell).isNone())
+        @Assert(pkg.FindFunctionId(shell), Some(before))
+        @Expect(pkg.wireMetadata.funcs[before].factory != ARENA_INVALID_ID)
         ArenaCFFIFuncWrapper().RunOnPackage(pkg, declarations: Some(f.pkg))
         @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), true)
         @Expect(pkg.typeArena.FunctionCount(), count)
@@ -515,7 +516,7 @@ public class ArenaPhase5BTest {
         let shell = f.pkg.TryGetGlobalFunc(name).getOrThrow()
         @Assert(shell.GetWrappedRawMethod().isSome())
         @Assert(shell.GetBody().isNone())
-        @Assert(pkg.FindFunctionId(shell).isNone())
+        @Assert(pkg.FindFunctionId(shell), Some(id))
         let completed = try {
             ArenaSetMemRegion().RunOnPackage(pkg, declarations: Some(f.pkg))
             true

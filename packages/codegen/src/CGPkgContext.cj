@@ -3,6 +3,7 @@ package cjcj::codegen
 import std.collection.*
 import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
+import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.ChirArenaPackage
@@ -63,6 +64,8 @@ public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
     let arenaSymbols: Option<ArenaCodeGenSymbols>
+    let arenaNoHeapAllocChecker: Option<ArenaNoHeapAllocChecker>
+    let arenaNoWriteBarrierRecChecker: Option<ArenaNoWriteBarrierRecChecker>
     private let arenaEmissions = AtomicInt64(0)
     private var arenaExpected: Int64 = 0
     private let chirBuilder: CHIRBuilder
@@ -85,7 +88,9 @@ public class CGPkgContext {
         noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
         cachedMangleMap: CachedMangleMap,
         localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-        arenaPackage!: Option<ChirArenaPackage> = None) {
+        arenaPackage!: Option<ChirArenaPackage> = None,
+        arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
+        arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None) {
         this.chirData = chirData
         this.options = options
         arenaSymbols = if (let Some(pkg) <- arenaPackage) {
@@ -96,6 +101,8 @@ public class CGPkgContext {
         chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
         this.noHeapAllocChecker = noHeapAllocChecker
         this.noWriteBarrierRecChecker = noWriteBarrierRecChecker
+        this.arenaNoHeapAllocChecker = arenaNoHeapAllocChecker
+        this.arenaNoWriteBarrierRecChecker = arenaNoWriteBarrierRecChecker
         this.enableIncrement = enableIncrement
         for (name in cachedMangleMap.importedInlineDecls) { correctedCachedMangleMap.importedInlineDecls.add(name) }
         for (name in cachedMangleMap.newExternalDecls) { correctedCachedMangleMap.newExternalDecls.add(name) }

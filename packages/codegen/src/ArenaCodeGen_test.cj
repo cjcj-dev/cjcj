@@ -422,7 +422,7 @@ private func EmitAliasedSpawn(useArena: Bool): String {
     return EmitFixture(b, pkg, [first, second, fn], useArena)
 }
 
-private func SplitFixture(builder: CHIRBuilder): Function {
+private func FixtureConstraintOperations(builder: CHIRBuilder, entry: Block): Unit {
     let c = builder.context
     let object = builder.CreateClassDef(fixtureName, "ObjectWithRef")
     c.GetCurPackage().getOrThrow().AddClass(object)
@@ -430,11 +430,6 @@ private func SplitFixture(builder: CHIRBuilder): Function {
     object.SetType(ty)
     let refTy = c.GetRefTy(ty)
     object.AddInstanceVar(MemberVarInfo("child", refTy))
-    let leaf = FixtureFunction(builder, "shared_leaf", ArrayList<Type>())
-    leaf.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-    leaf.EnableAttr(Attribute.NO_HEAP_ALLOC)
-    leaf.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
-    let entry = FixtureBody(builder, leaf).GetEntryBlock().getOrThrow()
     let allocation = builder.CreateAllocate(refTy, ty, entry)
     allocation.SetDebugLocation(FixtureLocation(4))
     allocation.SetDebugLocationInfoForWarning(FixtureLocation(40))
@@ -444,6 +439,16 @@ private func SplitFixture(builder: CHIRBuilder): Function {
     store.SetDebugLocation(FixtureLocation(6))
     store.SetDebugLocationInfoForWarning(FixtureLocation(60))
     entry.AppendNonTerminatorExpression(store)
+}
+
+private func SplitFixture(builder: CHIRBuilder): Function {
+    let c = builder.context
+    let leaf = FixtureFunction(builder, "shared_leaf", ArrayList<Type>())
+    leaf.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+    leaf.EnableAttr(Attribute.NO_HEAP_ALLOC)
+    leaf.EnableAttr(Attribute.NO_WRITE_BARRIER_REC)
+    let entry = FixtureBody(builder, leaf).GetEntryBlock().getOrThrow()
+    FixtureConstraintOperations(builder, entry)
     entry.AppendTerminator(builder.CreateExit(None, entry))
 
     let i64 = c.GetInt64Ty()
@@ -563,24 +568,7 @@ public class ArenaCodeGenTest {
             exit.SetDebugLocation(FixtureLocation(7))
             entry.AppendTerminator(exit)
         }
-        let initFn = FixtureFunction(b, "_CGP18arena_codegen_testiiHv", ArrayList<Type>())
-        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
-        let initEntry = FixtureBody(b, initFn).GetEntryBlock().getOrThrow()
-        initFn.ReplaceReturnValue(None, b)
-        initEntry.AppendTerminator(b.CreateExit(None, initEntry))
-        pkg.SetPackageInitFunc(initFn)
-
-        // The package reset wrapper calls this implicit std.core declaration.
-        let c = b.context
-        let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
-        let anyTy = c.GetClassTy(anyDef, ArrayList<Type>())
-        anyDef.SetType(anyTy)
-        let ptr = c.GetCPointerTy(c.GetUnitTy())
-        let args = ArrayList<Type>([c.GetRefTy(anyTy), c.GetCPointerTy(c.GetUInt8Ty()), ptr, ptr])
-        let report = b.CreateFunction(c.GetFuncTy(args, c.GetInt32Ty()), "reportResetFailureV1",
-            srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
-        report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        report.EnableAttr(Attribute.IMPORTED)
+        BuildPackageInitFixture(b, pkg)
         let defined = pkg.GetGlobalFuncsWithBody()
         let arena: Option<ChirArenaPackage> = if (detach) {
             let frozen = ChirArenaPackage.BuildFromLegacyPackage(pkg)
@@ -617,6 +605,95 @@ public class ArenaCodeGenTest {
             @Assert(emitted, defined.size)
             return mod.PrintToString()
         } finally { ClearPackageModules(modules) }
+    }
+
+    private func BuildPackageInitFixture(b: CHIRBuilder, pkg: Package): Unit {
+        let initFn = FixtureFunction(b, "_CGP18arena_codegen_testiiHv", ArrayList<Type>())
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        let initEntry = FixtureBody(b, initFn).GetEntryBlock().getOrThrow()
+        initFn.ReplaceReturnValue(None, b)
+        initEntry.AppendTerminator(b.CreateExit(None, initEntry))
+        pkg.SetPackageInitFunc(initFn)
+
+        // The package reset wrapper calls this implicit std.core declaration.
+        let c = b.context
+        let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
+        let anyTy = c.GetClassTy(anyDef, ArrayList<Type>())
+        anyDef.SetType(anyTy)
+        let ptr = c.GetCPointerTy(c.GetUnitTy())
+        let args = ArrayList<Type>([c.GetRefTy(anyTy), c.GetCPointerTy(c.GetUInt8Ty()), ptr, ptr])
+        let report = b.CreateFunction(c.GetFuncTy(args, c.GetInt32Ty()), "reportResetFailureV1",
+            srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
+        report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+        report.EnableAttr(Attribute.IMPORTED)
+    }
+
+    private func EmitArenaConstraintDiagnostics(constraints: Array<Attribute>, callsLeaf: Bool): Array<Diagnostic> {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        BuildPackageInitFixture(b, pkg)
+        let leaf = FixtureFunction(b, "arena_constraint_leaf", ArrayList<Type>())
+        let entry = FixtureBody(b, leaf).GetEntryBlock().getOrThrow()
+        FixtureConstraintOperations(b, entry)
+        entry.AppendTerminator(b.CreateExit(None, entry))
+        let root = FixtureFunction(b, "arena_constraint_root", ArrayList<Type>())
+        for (attr in constraints) { root.EnableAttr(attr) }
+        let rootEntry = FixtureBody(b, root).GetEntryBlock().getOrThrow()
+        if (callsLeaf) {
+            rootEntry.AppendNonTerminatorExpression(
+                b.CreateApply(b.context.GetUnitTy(), leaf, FuncCallContext(), rootEntry))
+        }
+        rootEntry.AppendTerminator(b.CreateExit(None, rootEntry))
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        CaptureArenaDeclarationMetadata(arena, pkg)
+        let leafId = arena.FindFunctionId(leaf).getOrThrow()
+        @Assert(arena.HasBody(leafId))
+        for (fn in pkg.GetGlobalFuncsWithBody()) {
+            b.context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
+            fn.DestroyFuncBody()
+        }
+        @Assert(leaf.GetBody().isNone() && root.GetBody().isNone())
+
+        let diag = DiagnosticEngine().ForkForBody()
+        let heap = ArenaNoHeapAllocChecker(diag)
+        let barrier = ArenaNoWriteBarrierRecChecker(diag)
+        heap.RunOnPackage(arena)
+        barrier.RunOnPackage(arena)
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.outputMode = OutputMode.STATIC_LIB
+        let modules = GenPackageModules(CHIRData(b.context, pkg), options, false, NoHeapAllocChecker(diag),
+            NoWriteBarrierRecChecker(diag), arenaPackage: Some(arena), arenaNoHeapAllocChecker: Some(heap),
+            arenaNoWriteBarrierRecChecker: Some(barrier))
+        try {
+            @Expect(arena.HasBody(leafId), false)
+            return diag.TakeBodyEmissions()
+        } finally { ClearPackageModules(modules) }
+    }
+
+    @TestCase
+    public func arenaOnlyCodeGenReportsNoHeapAllocViolation(): Unit {
+        let reports = EmitArenaConstraintDiagnostics([Attribute.NO_HEAP_ALLOC], true)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].errorMessage.contains("NoHeapAlloc"))
+        @Expect(reports[0].errorMessage.contains("heap allocation"))
+        @Expect(reports[0].mainHint.range.begin.line, 40)
+    }
+
+    @TestCase
+    public func arenaOnlyCodeGenReportsNoWriteBarrierRecViolation(): Unit {
+        let reports = EmitArenaConstraintDiagnostics([Attribute.NO_WRITE_BARRIER_REC], true)
+        @Assert(reports.size, 1)
+        @Expect(reports[0].errorMessage.contains("NoWriteBarrierRec"))
+        @Expect(reports[0].errorMessage.contains(ExprKindName(ExprKind.STORE_ELEMENT_REF)))
+        @Expect(reports[0].mainHint.range.begin.line, 60)
+    }
+
+    @TestCase
+    public func arenaOnlyCodeGenAcceptsCleanConstrainedFunction(): Unit {
+        let reports = EmitArenaConstraintDiagnostics([Attribute.NO_HEAP_ALLOC, Attribute.NO_WRITE_BARRIER_REC], false)
+        @Expect(reports.isEmpty())
     }
 
     @TestCase
