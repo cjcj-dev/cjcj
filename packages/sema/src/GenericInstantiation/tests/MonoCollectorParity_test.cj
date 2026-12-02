@@ -4,7 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
-import cjcj::compiler_unittest.{CompileSource, RequireFirstPackage}
+import cjcj::compiler_unittest.{CompileSource, RequireFirstPackage, TestCompileResult}
 import cjcj::frontend.CompileStage
 import cjcj::mangle.CHIRMangler
 import cjcj::option.OptimizationLevel
@@ -15,7 +15,10 @@ private func monoSignature(source: Decl, ty: Ty, name: String): String {
 }
 
 private func checkParity(code: String): MonoCatalog {
-    let result = CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA)
+    return checkParity(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA))
+}
+
+private func checkParity(result: TestCompileResult): MonoCatalog {
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
     let ci = result.instance.faithfulSemaInstance.getOrThrow()
@@ -58,9 +61,9 @@ private func checkParity(code: String): MonoCatalog {
             if ((let Some(decl) <- (node as Decl)) && (decl.IsNominalDecl() || decl is FuncDecl)) {
                 let ty = GetDeclTy(decl).getOrThrow()
                 var original = PartialInstantiation.GetGeneralDecl(decl)
-                // Generic methods of a specialized class have an intermediate,
-                // partially instantiated declaration in the legacy manager.
-                while (original.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+                // A method or local function may first have been copied as part
+                // of its enclosing specialization and then specialized itself.
+                while (IsInDeclWithAttribute(original, Attribute.GENERIC_INSTANTIATED)) {
                     original = PartialInstantiation.GetGeneralDecl(original)
                 }
                 expected.add(monoSignature(original, ty, reference.Mangle(decl)))
@@ -94,6 +97,70 @@ class MonoCollectorTest {
             main(): Int64 { id<Int64>(again<Int64>(id<Int64>(3), true)) }
             """)
         @Expect(catalog.funcItems.size, 2)
+    }
+
+    @TestCase
+    func nestedLexicalGenericParity(): Unit {
+        let catalog = checkParity("""
+            func outer<T>(x: T): T {
+                func inner<U>(a: T, b: U): T { a }
+                inner<Int64>(inner<Bool>(x, true), 0)
+            }
+            main(): Int64 { if (outer<Bool>(true)) { outer<Int64>(7) } else { 0 } }
+            """)
+        @Expect(catalog.funcItems.size, 6)
+        var checked = 0
+        for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "inner") {
+            @Expect(item.subst.entries.size, 2)
+            let signature = (item.instTy as FuncTy).getOrThrow()
+            @Expect(refEq(signature.retTy, signature.paramTys[0]))
+            if (signature.retTy.kind == TypeKind.TYPE_INT64 && signature.paramTys[1].kind == TypeKind.TYPE_BOOLEAN) {
+                checked++
+            }
+        }
+        @Expect(checked, 1)
+    }
+
+    @TestCase
+    func sameNamedFileExtendParity(): Unit {
+        let result = CompileSource("""
+            class Holder<T> {}
+            extend<T> Holder<T> { func first(): Int64 { 1 } }
+            extend Holder<Int64> { func second(): Int64 { 2 } }
+            main(): Int64 { Holder<Int64>().first() }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let first = pkg.files[0]
+        // CompileSource type-checks one file. Place its concrete extend in a
+        // same-named file before either implementation builds a mangler context.
+        let later = File()
+        later.fileName = first.fileName
+        later.curPackage = pkg
+        pkg.files.add(later)
+        var pos = 0
+        while (!(first.decls[pos] is ExtendDecl && first.decls[pos].GetGeneric().isNone())) { pos++ }
+        let ext = (first.decls[pos] as ExtendDecl).getOrThrow()
+        first.decls.remove(at: pos)
+        later.decls.add(ext)
+        Walker(ext, localVisits: true, visitPre: { node: Node =>
+            node.curFile = later
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+
+        let catalog = checkParity(result)
+        let reference = CHIRMangler(false)
+        let ctx = reference.PrepareContextForPackage(pkg)
+        reference.CollectLocalDecls(ctx, pkg)
+        @Expect(ctx.GetIndexOfExtend(later, ext).getOrThrow(), 0)
+        var checked = 0
+        for (item in catalog.nominalItems where item.genericDecl is ExtendDecl) {
+            let clone = (PartialInstantiation.GetInstantiatedDecl(item.genericDecl)[0] as ExtendDecl).getOrThrow()
+            @Expect(ctx.GetIndexOfExtend(first, clone).getOrThrow(), 1)
+            @Expect(item.mangledName, reference.Mangle(clone))
+            checked++
+        }
+        @Expect(checked, 1)
     }
 
     @TestCase

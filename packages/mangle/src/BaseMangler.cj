@@ -92,6 +92,7 @@ public open class BaseMangler {
     // (ConcurrentHashMap.remove keeps removed values reachable).
     public let manglerCtxTable: HashMap<String, ManglerContext>
     private let activeSubst: Option<TypeSubst>
+    private let localFuncOrdinal: (FuncDecl) -> Int64
     private let instanceFile: Option<File>
     private let instanceExtendIndex: Option<Int64>
 
@@ -102,15 +103,18 @@ public open class BaseMangler {
     public init(delimiter: String) {
         moduleDelimiter = delimiter
         manglerCtxTable = HashMap<String, ManglerContext>()
+        localFuncOrdinal = { _ => 0 }
         activeSubst = None
         instanceFile = None
         instanceExtendIndex = None
     }
 
-    protected init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>) {
+    protected init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>,
+        localFuncOrdinal!: (FuncDecl) -> Int64 = { _ => 0 }) {
         moduleDelimiter = base.moduleDelimiter
         manglerCtxTable = base.manglerCtxTable
         exportIdMode = base.exportIdMode
+        this.localFuncOrdinal = localFuncOrdinal
         activeSubst = subst
         instanceFile = file
         instanceExtendIndex = extendIndex
@@ -119,8 +123,8 @@ public open class BaseMangler {
     // A call-local view shares lookup tables but never writes the generic declaration
     // or publishes substitution state into a mangler used by another worker.
     public func MangleDeclWithSubst(decl: Decl, subst: TypeSubst, file!: Option<File> = None,
-        extendIndex!: Option<Int64> = None): String {
-        return SubstitutingMangler(this, subst, file, extendIndex).Mangle(decl)
+        extendIndex!: Option<Int64> = None, localFuncOrdinal!: (FuncDecl) -> Int64 = { _ => 0 }): String {
+        return SubstitutingMangler(this, subst, file, extendIndex, localFuncOrdinal).Mangle(decl)
     }
 
     public func ClearManglerCtxTable(): Unit {
@@ -648,8 +652,22 @@ public open class BaseMangler {
         if (ty.typeArgs.isEmpty()) {
             return unsupportedTy(ty.kind, "RawArray type has no element type")
         }
-        return MANGLE_TYPE_ARRAY_PREFIX + DecimalToManglingNumber("${(ty as ArrayTy).getOrThrow().dims}") +
-            MangleSemaType(ty.typeArgs[0], genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+        var dims = (ty as ArrayTy).getOrThrow().dims
+        var elem = ty.typeArgs[0]
+        if (let Some(subst) <- activeSubst) {
+            while (true) {
+                if ((let Some(param) <- (elem as GenericsTy)) && (let Some(value) <- subst.Get(param))) {
+                    elem = value
+                } else if ((let Some(inner) <- (elem as ArrayTy)) && !inner.typeArgs.isEmpty()) {
+                    dims += inner.dims
+                    elem = inner.typeArgs[0]
+                } else {
+                    break
+                }
+            }
+        }
+        return MANGLE_TYPE_ARRAY_PREFIX + DecimalToManglingNumber("${dims}") +
+            MangleSemaType(elem, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
     }
 
     public func MangleVArrayType(ty: Ty, genericsTypeStack: ArrayList<String>, declare: Bool,
@@ -923,7 +941,9 @@ public open class BaseMangler {
             } else {
                 throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
             }
-            let index = if (let Some(value) <- ctx.GetIndexOfFunc(outerNode, decl)) {
+            let index = if (activeSubst.isSome() && decl.TestAttr(Attribute.GENERIC)) {
+                ctx.CountFuncs(outerNode, decl.identifier.Val()) + localFuncOrdinal(decl)
+            } else if (let Some(value) <- ctx.GetIndexOfFunc(outerNode, decl)) {
                 value
             } else {
                 throw IllegalArgumentException("Index of local function is not found: " + decl.identifier.Val())
@@ -1342,8 +1362,9 @@ public open class BaseMangler {
 private class SubstitutingMangler <: BaseMangler {
     private let base: BaseMangler
 
-    init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>) {
-        super(base, subst, file, extendIndex)
+    init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>,
+        localFuncOrdinal: (FuncDecl) -> Int64) {
+        super(base, subst, file, extendIndex, localFuncOrdinal: localFuncOrdinal)
         this.base = base
     }
 

@@ -2,7 +2,7 @@ package cjcj::sema.GenericInstantiation
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::mangle.BaseMangler
+import cjcj::mangle.{BaseMangler, ManglerContext}
 import cjcj::sema.*
 import cjcj::utils.BOX_DECL_PREFIX
 
@@ -24,8 +24,11 @@ private class MonoCollector {
     private let work = ArrayList<(Node, TypeSubst, Option<MonoItem>, Int64)>()
     private let importedRoots = HashSet<Int64>()
     private let layouts = HashSet<Int64>()
+    private let extendContext: ManglerContext
     private let extendCounts = HashMap<String, Int64>()
     private let extendIndices = HashMap<MonoKey, Int64>()
+    private let localFuncOrdinals = HashMap<MonoKey, Int64>()
+    private let localFuncCounts = HashMap<MonoKey, HashMap<String, Int64>>()
     private var current = 0
 
     init(pkg: Package, tm: TypeManager, mangler: BaseMangler, policy: InstantiationPolicy) {
@@ -33,6 +36,22 @@ private class MonoCollector {
         this.pkg = pkg
         this.tm = tm
         this.mangler = mangler
+        let pkgName = ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
+        extendContext = mangler.manglerCtxTable.get(pkgName) ?? SourceExtendContext(pkg)
+    }
+
+    private static func SourceExtendContext(pkg: Package): ManglerContext {
+        let ctx = ManglerContext()
+        // All clones belong to the first file. Only later files sharing its name
+        // can contribute to their offset when no prepared context was supplied.
+        for (i in 1..pkg.files.size where pkg.files[i].fileName == pkg.files[0].fileName) {
+            let file = pkg.files[i]
+            Walker(file, localVisits: true, visitPre: { node: Node =>
+                if (let Some(ext) <- (node as ExtendDecl)) { ctx.SaveExtend2CurFile(file, ext) }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
+        return ctx
     }
 
     func Collect(): MonoCatalog {
@@ -59,14 +78,15 @@ private class MonoCollector {
         var index: Option<Int64> = None
         if (decl is ExtendDecl) {
             let group = concrete.String()
-            let next = extendCounts.get(group) ?? 0
+            let next = extendCounts.get(group) ?? extendContext.CountExtendsInLaterSameNamedFiles(pkg.files[0], group)
             extendCounts[group] = next + 1
             extendIndices[MonoKey(decl, subst)] = next
             index = next
         } else if (let Some(parent) <- owner) {
             index = extendIndices.get(MonoKey(parent.genericDecl, parent.subst))
         }
-        let name = mangler.MangleDeclWithSubst(decl, subst, file: pkg.files[0], extendIndex: index)
+        let name = mangler.MangleDeclWithSubst(decl, subst, file: pkg.files[0], extendIndex: index,
+            localFuncOrdinal: { fn => LocalFuncOrdinal(fn, subst) })
         let item = MonoItem(decl, subst, name, concrete, owner)
         catalog.Add(item)
         work.add((decl, subst, Some(item), current))
@@ -91,7 +111,8 @@ private class MonoCollector {
         }
     }
 
-    private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None): Option<MonoItem> {
+    private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None,
+        lexicalSubst!: Option<TypeSubst> = None): Option<MonoItem> {
         if (!policy.RequireInstantiation(decl)) { return None }
         let mapping = GenerateTypeMapping(decl, args)
         if ((let Some(params) <- decl.GetGeneric()) && mapping.entries.size != params.typeParameters.size) {
@@ -105,7 +126,47 @@ private class MonoCollector {
                 mapping.Put(parent.subst.entries.KeyAt(i).value, parent.subst.entries.ValueAt(i))
             }
         }
+        if (let Some(active) <- lexicalSubst) {
+            var outer = decl.outerDecl
+            while ((let Some(scope) <- outer) && !scope.IsNominalDecl()) {
+                CopyScopeBindings(scope, active, mapping)
+                outer = scope.outerDecl
+            }
+        }
         return Enqueue(decl, mapping, owner)
+    }
+
+    private func CopyScopeBindings(scope: Decl, active: TypeSubst, into: TypeSubst): Unit {
+        if (let Some(generic) <- scope.GetGeneric()) {
+            for (param in generic.typeParameters) {
+                if ((let Some(ty) <- param.GetTy().flatMap({ t => t as GenericsTy })) &&
+                    (let Some(value) <- active.Get(ty))) {
+                    into.Put(ty, value)
+                }
+            }
+        }
+    }
+
+    // A local specialization is registered after the source functions of the
+    // same name, in the scope of this particular enclosing specialization.
+    private func LocalFuncOrdinal(fn: FuncDecl, active: TypeSubst): Int64 {
+        let bindings = TypeSubst()
+        var outer = fn.outerDecl
+        while (let Some(scope) <- outer) {
+            CopyScopeBindings(scope, active, bindings)
+            outer = scope.outerDecl
+        }
+        let scopeKey = MonoKey(fn.outerDecl.getOrThrow(), bindings)
+        CopyScopeBindings(fn, active, bindings)
+        let key = MonoKey(fn, bindings)
+        if (let Some(ordinal) <- localFuncOrdinals.get(key)) { return ordinal }
+        let counts = localFuncCounts.get(scopeKey) ?? HashMap<String, Int64>()
+        let name = fn.identifier.Val()
+        let ordinal = counts.get(name) ?? 0
+        counts[name] = ordinal + 1
+        localFuncCounts[scopeKey] = counts
+        localFuncOrdinals[key] = ordinal
+        return ordinal
     }
 
     private func Walk(root: Node, subst: TypeSubst, item: Option<MonoItem>): Unit {
@@ -246,6 +307,6 @@ private class MonoCollector {
         if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
             for (ty in types) { args.add(tm.GetInstantiatedTy(ty, subst)) }
         }
-        Instantiate(target, args, owner: owner)
+        Instantiate(target, args, owner: owner, lexicalSubst: subst)
     }
 }

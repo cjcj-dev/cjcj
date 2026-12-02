@@ -3,10 +3,37 @@ package cjcj::sema.GenericInstantiation
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
+import cjcj::mangle.BaseMangler
 import cjcj::sema.TypeManager
 
 @Test
 class MonoCatalogTest {
+    @TestCase
+    func substitutedRawArrayDimensions(): Unit {
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let array = tm.GetArrayTy(t, 2u64)
+        let subst = TypeSubst([(t, tm.GetArrayTy(integer, 3u64))])
+        let concrete = tm.GetInstantiatedTy(array, subst)
+        @Assert(refEq(concrete, tm.GetArrayTy(integer, 5u64)))
+
+        let param = FuncParam()
+        let params = FuncParamList()
+        params.params.add(param)
+        let body = FuncBody()
+        body.paramLists.add(params)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("accept")
+        fn.fullPackageName = "arrays"
+        fn.funcBody = body
+        let mangler = BaseMangler()
+        param.SetTy(array)
+        let actual = mangler.MangleDeclWithSubst(fn, subst)
+        param.SetTy(concrete)
+        @Expect(actual, mangler.Mangle(fn))
+    }
+
     @TestCase
     func parameterIdentityAndInsertionOrder(): Unit {
         let tm = TypeManager()
