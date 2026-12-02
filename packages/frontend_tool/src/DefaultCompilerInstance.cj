@@ -6,7 +6,6 @@ import cjcj::ast.PrintNode
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{OutputMode, TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil
-import cjcj::utils.CJC_ASSERT
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.STANDARD_LIBS
 
@@ -265,7 +264,7 @@ public open class DefaultCompilerInstance <: Resource {
     }
 
     public func CodegenOnePackage(enableIncrement: Bool,
-        cachedMangleMap!: CachedMangleMap = CachedMangleMap()): Bool {
+        cachedMangleMap!: CachedMangleMap = CachedMangleMap(), multiPackage!: Bool = false): Bool {
         if (invocation.globalOptions.disableCodeGen) {
             return true
         }
@@ -275,7 +274,7 @@ public open class DefaultCompilerInstance <: Resource {
                     pkg.fullPackageName, ".frontend_tool.codegen"))
             }
         }
-        return EmitLLVMSimilarBytecode(core, enableIncrement, cachedMangleMap)
+        return EmitLLVMSimilarBytecode(core, enableIncrement, cachedMangleMap, multiPackage: multiPackage)
     }
 
     protected func SaveCjos(pkgs: ArrayList<Package>): Bool {
@@ -294,33 +293,23 @@ public open class DefaultCompilerInstance <: Resource {
         cachedMangleMap!: CachedMangleMap = CachedMangleMap()): Bool {
         var failed = false
         try {
-        invocation.globalOptions.frontendOutputFiles.clear()
-        let chirPkgs = core.GetAllCHIRPackages()
-        if (chirPkgs.size <= 1) {
-            return CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap)
-        }
-        var ret = true
-        if (invocation.globalOptions.enIncrementalCompilation) {
-            core.cachedInfo.bitcodeFilesName.clear()
-        }
-        for (pkg in chirPkgs) {
-            core.chirData.getOrThrow().SetCurrentCHIRPackage(Some(pkg))
-            var foundCurrentRealPackage = false
-            for (realPackage in core.chirData.getOrThrow().GetAllRealCHIRPackages()) {
-                if (realPackage.GetName() == pkg.name) {
-                    core.chirData.getOrThrow().SetCurrentRealCHIRPackage(Some(realPackage))
-                    foundCurrentRealPackage = true
-                    break
+            invocation.globalOptions.frontendOutputFiles.clear()
+            var remaining = core.GetAllCHIRPackages().size
+            if (remaining <= 1) {
+                return CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap)
+            }
+            if (invocation.globalOptions.enIncrementalCompilation) {
+                core.cachedInfo.bitcodeFilesName.clear()
+            }
+            if (invocation.globalOptions.disableCodeGen) { return true }
+            while (remaining > 0 && core.chirData.isSome()) {
+                remaining--
+                if (!ActivateNextCodegenPackage()) { return false }
+                if (!CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap, multiPackage: true)) {
+                    return false
                 }
             }
-            CJC_ASSERT(foundCurrentRealPackage)
-            core.chirData.getOrThrow().ActivateCodegenFuncsForPackage(pkg)
-            if (!CodegenOnePackage(enableIncrement, cachedMangleMap: cachedMangleMap)) {
-                ret = false
-                break
-            }
-        }
-        return ret
+            return core.chirData.isNone()
         } catch (e: Exception) {
             failed = true
             throw e
@@ -331,6 +320,20 @@ public open class DefaultCompilerInstance <: Resource {
                 if (!failed) { throw e }
             }
         }
+    }
+
+    private func ActivateNextCodegenPackage(): Bool {
+        let data = core.chirData.getOrThrow()
+        let pkg = data.GetAllCHIRPackages()[0]
+        for (realPackage in data.GetAllRealCHIRPackages()) {
+            if (realPackage.GetName() == pkg.name) {
+                data.SetCurrentCHIRPackage(Some(pkg))
+                data.SetCurrentRealCHIRPackage(Some(realPackage))
+                data.ActivateCodegenFuncsForPackage(pkg)
+                return true
+            }
+        }
+        return false
     }
 
     private func PreMangleExportDecls(pkgs: ArrayList<Package>): Unit {
