@@ -256,13 +256,30 @@ public class ArenaConstEval {
         for (fn in importedFunctions) {
             let code = fn.definition
             let refs = importedReferences.get(fn.name) ?? HashSet<String>()
-            for ((offset, name) in code.GetMangledNamesAnnotations()) {
+            var offset = 0i64
+            while (offset < code.Size()) {
                 let op = OpCodeFromIndex(code.Get(offset))
-                if (op == OpCode.GVAR && importedGlobals.contains(name)) {
-                    if (!importedGlobals[name]) { imported.remove(fn.name) }
-                } else if (op == OpCode.FUNC || op == OpCode.GVAR) {
-                    // The linker resolves GVAR without a global definition as a function.
-                    refs.add(name)
+                if (op == OpCode.INVOKE || op == OpCode.INVOKE_EXC) {
+                    imported.remove(fn.name)
+                }
+                if (op == OpCode.CAPPLY) { imported.remove(fn.name) }
+                // APPLY and APPLY_EXC can only call function values from linked FUNC or GVAR references.
+                if (op == OpCode.FUNC || op == OpCode.GVAR) {
+                    let name = code.GetMangledNameAnnotation(offset)
+                    if (op == OpCode.GVAR && importedGlobals.contains(name)) {
+                        if (!importedGlobals[name]) { imported.remove(fn.name) }
+                    } else {
+                        // The linker resolves GVAR without a global definition as a function.
+                        refs.add(name)
+                    }
+                }
+                // Match the linker's instruction layout so operand cells are never read as opcodes.
+                offset += match (op) {
+                    case OpCode.SWITCH => 4 + 3 * code.Get(offset + 2)
+                    case OpCode.SYSCALL => 4 + code.Get(offset + 2)
+                    case OpCode.CAPPLY => 3 + code.Get(offset + 1)
+                    case OpCode.GETREF | OpCode.STOREINREF | OpCode.FIELD_TPL => 2 + code.Get(offset + 1)
+                    case _ => 1 + GetOpCodeArgSize(op)
                 }
             }
             importedReferences[fn.name] = refs

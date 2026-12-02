@@ -1411,6 +1411,87 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func constEvalCrossPackageDepFuncWithInvokeExcludedWhileSafeScalarFolds(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        let className = "_CrossPackageDispatchCell"
+        let dependency = BCHIR()
+        dependency.packageName = "producer"
+        let cellInfo = BCHIRSClassInfo()
+        cellInfo.finalizerKnown = true
+        cellInfo.vtable["get"] = "getImpl"
+        dependency.AddSClass(className, cellInfo)
+        let placeholder = BCHIRDefinition()
+        BCHIRPushOpWithName(placeholder, OpCode.NULLPTR, "initB")
+        dependency.AddGlobalVar("B", placeholder)
+        let scalar = BCHIRDefinition()
+        scalar.PushOp(OpCode.INT64)
+        scalar.Push8Bytes(67)
+        dependency.AddGlobalVar("S", scalar)
+        for ((name, global) in [("getImpl", "B"), ("readS", "S")]) {
+            let reader = BCHIRDefinition()
+            reader.PushOp(OpCode.DROP)
+            BCHIRPushOpWithName(reader, OpCode.GVAR, global)
+            reader.PushCell(0)
+            reader.PushOp(OpCode.DEREF)
+            reader.PushOp(OpCode.RETURN)
+            dependency.AddFunction(name, reader)
+        }
+
+        for (op in [OpCode.INVOKE, OpCode.INVOKE_EXC]) {
+            let dispatch = BCHIRDefinition()
+            dispatch.PushOp(OpCode.DROP)
+            BCHIRPushOpWithName(dispatch, OpCode.ALLOCATE_CLASS, className)
+            dispatch.PushCell(0)
+            dispatch.PushCell(0)
+            BCHIRPushOpWithName(dispatch, op, "get")
+            dispatch.PushCell(1)
+            dispatch.PushCell(0)
+            if (op == OpCode.INVOKE_EXC) { dispatch.PushCell(dispatch.NextIndex() + 2) }
+            dispatch.PushOp(OpCode.RETURN)
+            if (op == OpCode.INVOKE_EXC) { dispatch.PushOp(OpCode.ABORT) }
+            dependency.AddFunction("dispatch", dispatch)
+
+            let q = Phase5BFixture(packageName: "consumer")
+            let def = q.b.CreateClassDef(dependency.packageName, className)
+            def.EnableAttr(Attribute.IMPORTED)
+            let cell = q.c.GetClassTy(def, ArrayList<Type>())
+            def.SetType(cell)
+            let ref = q.c.GetRefTy(cell)
+            let (initA, entryA) = q.Define("initA")
+            initA.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+            initA.EnableAttr(Attribute.CONST)
+            let a = q.b.CreateGlobalVar(q.c.GetRefTy(ref), "A")
+            a.EnableAttr(Attribute.CONST)
+            a.SetInitFunc(initA)
+            let (initS, entryS, s) = ScalarConstInitializer(q, "resultS")
+            for ((name, ty, entry, target) in [("dispatch", ref, entryA, a),
+                ("readS", q.c.GetInt64Ty(), entryS, s)]) {
+                let reader = q.b.CreateFunction(q.c.GetFuncTy(ArrayList<Type>(), ty), name,
+                    packageName: dependency.packageName)
+                reader.EnableAttr(Attribute.IMPORTED)
+                reader.EnableAttr(Attribute.CONST)
+                let call = q.b.CreateApply(ty, reader, FuncCallContext(), entry)
+                entry.AppendExpression(call)
+                entry.AppendExpression(q.b.CreateStore(call.GetResult().getOrThrow(), target, entry))
+                q.Exit(entry)
+            }
+            let consumer = BuildArenaPhase5BPackage(q.pkg)
+            let originalA = Phase5BBody(consumer, initA)
+            let dependencies = ArrayList<BCHIR>([dependency])
+            pass.RunOnPackage(consumer, dependencies)
+            @Expect(dependencies[1].initFuncsForConsts.toArray(), ["resultSInit"])
+            @Expect(refEq(Phase5BBody(consumer, initA), originalA))
+            @Expect(consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(a)).initializerKind, 2u8)
+            @Expect(!consumer.HasBody(consumer.typeArena.PreparedFunction(initS)))
+            let row = consumer.typeArena.ReadGlobal(consumer.typeArena.PreparedGlobal(s))
+            @Assert(row.initializerKind, 1u8)
+            @Expect(consumer.typeArena.ReadConstant(row.initializer).bits, 67u64)
+        }
+    }
+
+    @TestCase
     public func constEvalFunctionArgGlobalReadRespectsProducerScheduleOrder(): Unit {
         let dependency = BCHIR()
         dependency.packageName = "dependency"
