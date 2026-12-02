@@ -267,7 +267,8 @@ private func HasSelfRecursiveInstantiation(
     currentMapping: Option<TypeSubst>,
     triggeredInside: Bool
 ): Bool {
-    for (arg in instTy.typeArgs) {
+    for (i in 0..instTy.TypeArgCount()) {
+        let arg = instTy.TypeArgAt(i)
         if (ContainsRecursiveInstantiationArg(checker, genericTy, arg, currentMapping, triggeredInside)) {
             return true
         }
@@ -532,18 +533,23 @@ func CheckCStruct(checker: StructInheritanceChecker, ty: Ty, typeArg: Type): Uni
         return
     }
     if (ty.IsPointer()) {
-        if (!ty.typeArgs.isEmpty() && !ty.typeArgs[0].IsGeneric() && !Ty.IsMetCType(ty.typeArgs[0])) {
-            Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+        if (ty.HasTypeArgs()) {
+            let element = ty.TypeArgAt(0)
+            if (!element.IsGeneric() && !Ty.IsMetCType(element)) {
+                Diagnose(checker.diag, typeArg, DiagKind.sema_illegal_cpointer_generic_type).Emit()
+            }
         }
         return
     }
     if (let Some(funcTy) <- (ty as FuncTy)) {
-        for (arg in funcTy.typeArgs) {
+        for (arg in funcTy.paramTys) {
             CheckCStruct(checker, arg, typeArg)
         }
+        CheckCStruct(checker, funcTy.retTy, typeArg)
         return
     }
-    for (arg in ty.typeArgs) {
+    for (i in 0..ty.TypeArgCount()) {
+        let arg = ty.TypeArgAt(i)
         if (arg.IsStruct()) {
             CheckCStruct(checker, arg, typeArg)
         }
