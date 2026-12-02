@@ -158,6 +158,18 @@ public class Walker {
         return VisitAction.WALK_CHILDREN
     }
 
+    private func walkOptionalList<T>(list: Option<ArrayList<T>>): VisitAction where T <: Node {
+        if (let Some(nodes) <- list) {
+            let size = nodes.size
+            var index = 0
+            while (wkHasNext(nodes, size, index)) {
+                if (stopIf(WalkNode(nodes[index]))) { return VisitAction.STOP_NOW }
+                index++
+            }
+        }
+        return VisitAction.WALK_CHILDREN
+    }
+
     private func walkMacroInvocation(invocation: MacroInvocation): VisitAction {
         if (let Some(decl) <- invocation.decl) {
             return WalkNode(decl)
@@ -170,14 +182,7 @@ public class Walker {
         if (walkExprDesugar && (let Some(expr) <- (curNode as Expr))) {
             if (stopIf(walkExprOption(expr.desugarExpr))) { return VisitAction.STOP_NOW }
         } else if (let Some(decl) <- (curNode as Decl)) {
-            let wkXs1 = decl.annotations
-            let wkN1 = wkXs1.size
-            var wkI1 = 0
-            while (wkHasNext(wkXs1, wkN1, wkI1)) {
-                let annotation = wkXs1[wkI1]
-                if (stopIf(WalkNode(annotation))) { return VisitAction.STOP_NOW }
-                wkI1 += 1
-            }
+            if (stopIf(walkOptionalList(decl.GetAnnotationsOrNone()))) { return VisitAction.STOP_NOW }
             if (let Some(array) <- decl.annotationsArray) {
                 if (stopIf(WalkNode(array))) { return VisitAction.STOP_NOW }
             }
@@ -387,28 +392,14 @@ public class Walker {
                 }
             case ASTKind.FUNC_DECL =>
                 if (let Some(funcDecl) <- (curNode as FuncDecl)) {
-                    let wkXs17 = funcDecl.modifiers
-                    let wkN17 = wkXs17.size
-                    var wkI17 = 0
-                    while (wkHasNext(wkXs17, wkN17, wkI17)) {
-                        let modifier = wkXs17[wkI17]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI17 += 1
-                    }
+                    if (stopIf(walkOptionalList(funcDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(body) <- funcDecl.funcBody) {
                         if (stopIf(WalkNode(body))) { return VisitAction.STOP_NOW }
                     }
                 }
             case ASTKind.MACRO_DECL =>
                 if (let Some(macroDecl) <- (curNode as MacroDecl)) {
-                    let wkXs18 = macroDecl.modifiers
-                    let wkN18 = wkXs18.size
-                    var wkI18 = 0
-                    while (wkHasNext(wkXs18, wkN18, wkI18)) {
-                        let modifier = wkXs18[wkI18]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI18 += 1
-                    }
+                    if (stopIf(walkOptionalList(macroDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(desugarDecl) <- macroDecl.desugarDecl) {
                         if (stopIf(WalkNode(desugarDecl))) { return VisitAction.STOP_NOW }
                     } else if (let Some(body) <- macroDecl.funcBody) {
@@ -425,28 +416,14 @@ public class Walker {
                 }
             case ASTKind.PRIMARY_CTOR_DECL =>
                 if (let Some(primaryCtor) <- (curNode as PrimaryCtorDecl)) {
-                    let wkXs19 = primaryCtor.modifiers
-                    let wkN19 = wkXs19.size
-                    var wkI19 = 0
-                    while (wkHasNext(wkXs19, wkN19, wkI19)) {
-                        let modifier = wkXs19[wkI19]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI19 += 1
-                    }
+                    if (stopIf(walkOptionalList(primaryCtor.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(body) <- primaryCtor.funcBody) {
                         if (stopIf(WalkNode(body))) { return VisitAction.STOP_NOW }
                     }
                 }
             case ASTKind.PROP_DECL =>
                 if (let Some(propDecl) <- (curNode as PropDecl)) {
-                    let wkXs20 = propDecl.modifiers
-                    let wkN20 = wkXs20.size
-                    var wkI20 = 0
-                    while (wkHasNext(wkXs20, wkN20, wkI20)) {
-                        let modifier = wkXs20[wkI20]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI20 += 1
-                    }
+                    if (stopIf(walkOptionalList(propDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (stopIf(walkTypeOption(propDecl.typeNode))) { return VisitAction.STOP_NOW }
                     let wkXs21 = propDecl.getters
                     let wkN21 = wkXs21.size
@@ -473,14 +450,7 @@ public class Walker {
                 }
             case ASTKind.VAR_DECL =>
                 if (let Some(varDecl) <- (curNode as VarDecl)) {
-                    let wkXs23 = varDecl.modifiers
-                    let wkN23 = wkXs23.size
-                    var wkI23 = 0
-                    while (wkHasNext(wkXs23, wkN23, wkI23)) {
-                        let modifier = wkXs23[wkI23]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI23 += 1
-                    }
+                    if (stopIf(walkOptionalList(varDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (stopIf(walkTypeOption(varDecl.typeNode))) { return VisitAction.STOP_NOW }
                     if (stopIf(walkExprOption(varDecl.initializer))) { return VisitAction.STOP_NOW }
                 }
@@ -507,14 +477,7 @@ public class Walker {
                 }
             case ASTKind.CLASS_DECL =>
                 if (let Some(classDecl) <- (curNode as ClassDecl)) {
-                    let wkXs27 = classDecl.modifiers
-                    let wkN27 = wkXs27.size
-                    var wkI27 = 0
-                    while (wkHasNext(wkXs27, wkN27, wkI27)) {
-                        let modifier = wkXs27[wkI27]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI27 += 1
-                    }
+                    if (stopIf(walkOptionalList(classDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(generic) <- classDecl.generic) {
                         if (stopIf(WalkNode(generic))) { return VisitAction.STOP_NOW }
                     }
@@ -532,14 +495,7 @@ public class Walker {
                 }
             case ASTKind.STRUCT_DECL =>
                 if (let Some(structDecl) <- (curNode as StructDecl)) {
-                    let wkXs29 = structDecl.modifiers
-                    let wkN29 = wkXs29.size
-                    var wkI29 = 0
-                    while (wkHasNext(wkXs29, wkN29, wkI29)) {
-                        let modifier = wkXs29[wkI29]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI29 += 1
-                    }
+                    if (stopIf(walkOptionalList(structDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(generic) <- structDecl.generic) {
                         if (stopIf(WalkNode(generic))) { return VisitAction.STOP_NOW }
                     }
@@ -557,14 +513,7 @@ public class Walker {
                 }
             case ASTKind.INTERFACE_DECL =>
                 if (let Some(interfaceDecl) <- (curNode as InterfaceDecl)) {
-                    let wkXs31 = interfaceDecl.modifiers
-                    let wkN31 = wkXs31.size
-                    var wkI31 = 0
-                    while (wkHasNext(wkXs31, wkN31, wkI31)) {
-                        let modifier = wkXs31[wkI31]
-                        if (stopIf(WalkNode(modifier))) { return VisitAction.STOP_NOW }
-                        wkI31 += 1
-                    }
+                    if (stopIf(walkOptionalList(interfaceDecl.GetModifiersOrNone()))) { return VisitAction.STOP_NOW }
                     if (let Some(generic) <- interfaceDecl.generic) {
                         if (stopIf(WalkNode(generic))) { return VisitAction.STOP_NOW }
                     }
@@ -905,25 +854,11 @@ public class Walker {
             case ASTKind.MEMBER_ACCESS =>
                 if (let Some(member) <- (curNode as MemberAccess)) {
                     if (stopIf(walkExprOption(member.baseExpr))) { return VisitAction.STOP_NOW }
-                    let wkXs49 = member.typeArguments
-                    let wkN49 = wkXs49.size
-                    var wkI49 = 0
-                    while (wkHasNext(wkXs49, wkN49, wkI49)) {
-                        let ty = wkXs49[wkI49]
-                        if (stopIf(WalkNode(ty))) { return VisitAction.STOP_NOW }
-                        wkI49 += 1
-                    }
+                    if (stopIf(walkOptionalList(member.GetTypeArgumentsOrNone()))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.REF_EXPR =>
                 if (let Some(refExpr) <- (curNode as RefExpr)) {
-                    let wkXs50 = refExpr.typeArguments
-                    let wkN50 = wkXs50.size
-                    var wkI50 = 0
-                    while (wkHasNext(wkXs50, wkN50, wkI50)) {
-                        let ty = wkXs50[wkI50]
-                        if (stopIf(WalkNode(ty))) { return VisitAction.STOP_NOW }
-                        wkI50 += 1
-                    }
+                    if (stopIf(walkOptionalList(refExpr.GetTypeArgumentsOrNone()))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.PAREN_EXPR =>
                 if (let Some(parenExpr) <- (curNode as ParenExpr)) {
@@ -1029,14 +964,7 @@ public class Walker {
                 }
             case ASTKind.REF_TYPE =>
                 if (let Some(refType) <- (curNode as RefType)) {
-                    let wkXs54 = refType.typeArguments
-                    let wkN54 = wkXs54.size
-                    var wkI54 = 0
-                    while (wkHasNext(wkXs54, wkN54, wkI54)) {
-                        let ty = wkXs54[wkI54]
-                        if (stopIf(WalkNode(ty))) { return VisitAction.STOP_NOW }
-                        wkI54 += 1
-                    }
+                    if (stopIf(walkOptionalList(refType.GetTypeArgumentsOrNone()))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.PAREN_TYPE =>
                 if (let Some(parenType) <- (curNode as ParenType)) {
@@ -1045,14 +973,7 @@ public class Walker {
             case ASTKind.QUALIFIED_TYPE =>
                 if (let Some(qualified) <- (curNode as QualifiedType)) {
                     if (stopIf(walkTypeOption(qualified.baseType))) { return VisitAction.STOP_NOW }
-                    let wkXs55 = qualified.typeArguments
-                    let wkN55 = wkXs55.size
-                    var wkI55 = 0
-                    while (wkHasNext(wkXs55, wkN55, wkI55)) {
-                        let ty = wkXs55[wkI55]
-                        if (stopIf(WalkNode(ty))) { return VisitAction.STOP_NOW }
-                        wkI55 += 1
-                    }
+                    if (stopIf(walkOptionalList(qualified.GetTypeArgumentsOrNone()))) { return VisitAction.STOP_NOW }
                 }
             case ASTKind.OPTION_TYPE =>
                 if (let Some(optionType) <- (curNode as OptionType)) {

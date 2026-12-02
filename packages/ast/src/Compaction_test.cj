@@ -1,5 +1,6 @@
 package cjcj::ast
 
+import std.collection.ArrayList
 import std.sync.Barrier
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -95,5 +96,238 @@ class ASTCompactionTest {
         @Expect(symbol.children.capacity, 0)
         @Expect(reference.targets.capacity, 0)
         @Expect(ty.typeArgs.capacity, 0)
+    }
+
+    @TestCase
+    func freshAndClonedHotNodesAllocateZeroBackingLists(): Unit {
+        let qualified = QualifiedType()
+        qualified.baseType = RefType("Outer")
+        let call = CallExpr()
+        call.desugarArgs = Some(ArrayList<Option<FuncArg>>(0))
+        let member = MemberAccess()
+        let receiver = RefExpr()
+        receiver.isThis = true
+        member.baseExpr = receiver
+        let sources: Array<Node> = [RefExpr(), member, RefType(), qualified, call, VarDecl()]
+        let annotationKind = Annotation().kind
+
+        for (source in sources) {
+            let clone = ASTCloner.Clone(source)
+            for (node in [source, clone]) {
+                for (afterClear in [false, true]) {
+                    if (afterClear) { node.Clear() }
+                    let _ = Walker(node).Walk()
+                    let _ = node.Children()
+                    let _ = node.ToString()
+                    @Expect(node.GetTargets().isEmpty(), true)
+                    if (let Some(expr) <- (node as Expr)) {
+                        @Expect(expr.GetConstNumValue().isNone(), true)
+                    }
+                    if (let Some(nameRef) <- (node as NameReferenceExpr)) {
+                        @Expect(nameRef.HasTypeArguments(), false)
+                        @Expect(nameRef.HasInstantiationTypes(), false)
+                    }
+                    match (node) {
+                        case expr: RefExpr =>
+                            @Expect(expr.ref.HasTargets(), false)
+                        case access: MemberAccess =>
+                            @Expect(access.HasTargets(), false)
+                            @Expect(access.HasFoundUpperBoundMap(), false)
+                            let base = (access.baseExpr.getOrThrow() as RefExpr).getOrThrow()
+                            @Expect(base.HasTypeArguments(), false)
+                            @Expect(base.HasInstantiationTypes(), false)
+                            @Expect(base.ref.HasTargets(), false)
+                        case refType: RefType =>
+                            @Expect(refType.HasTypeArguments(), false)
+                            @Expect(refType.ref.HasTargets(), false)
+                        case qualifiedType: QualifiedType =>
+                            @Expect(qualifiedType.HasTypeArguments(), false)
+                        case callExpr: CallExpr =>
+                            @Expect(callExpr.HasDefaultArgs(), false)
+                        case decl: VarDecl =>
+                            @Expect(decl.HasAnno(annotationKind), false)
+                            @Expect(decl.HasModifiers(), false)
+                            @Expect(decl.HasAnnotations(), false)
+                            @Expect(decl.HasDependencies(), false)
+                            @Expect(decl.GetHashOrNone().isNone(), true)
+                        case _ => ()
+                    }
+                }
+            }
+        }
+    }
+
+    @TestCase
+    func concurrentFirstLazyListReadPublishesSingleList(): Unit {
+        for (_ in 0..64) {
+            let expr = RefExpr()
+            let decl = VarDecl()
+            let member = MemberAccess()
+            let next = Barrier(8)
+            let values = raceFirstRead({ =>
+                let typeArgs = expr.typeArguments
+                next.wait()
+                let instTypes = expr.instantiationTypes
+                next.wait()
+                let annotations = decl.annotations
+                next.wait()
+                let modifiers = decl.modifiers
+                next.wait()
+                let bounds = member.foundUpperBoundMap
+                next.wait()
+                let number = expr.constNumValue
+                next.wait()
+                let hash = decl.hash
+                next.wait()
+                let targets = expr.ref.targets
+                (typeArgs, instTypes, annotations, modifiers, bounds, number, hash, targets)
+            })
+            let first = values[0]
+            for (value in values) {
+                @Expect(refEq(first[0], value[0]), true)
+                @Expect(refEq(first[1], value[1]), true)
+                @Expect(refEq(first[2], value[2]), true)
+                @Expect(refEq(first[3], value[3]), true)
+                @Expect(refEq(first[4], value[4]), true)
+                @Expect(refEq(first[5], value[5]), true)
+                @Expect(refEq(first[6], value[6]), true)
+                @Expect(refEq(first[7], value[7]), true)
+            }
+            @Expect(refEq(expr.instTys, first[1]), true)
+        }
+    }
+
+    @TestCase
+    func clearingInstantiationTypesResetsBackingAndEmptiesViews(): Unit {
+        let refExpr = RefExpr()
+        let empty = refExpr.instantiationTypes
+        refExpr.ClearInstantiationTypes()
+        @Expect(refExpr.HasInstantiationTypes(), false)
+        let populated = refExpr.instTys
+        @Expect(refEq(empty, populated), false)
+        populated.add(Ty.GetInitialTy())
+        refExpr.Clear()
+        @Expect(refExpr.GetInstantiationTypesOrNone().isNone(), true)
+        @Expect(populated.isEmpty(), true)
+        @Expect(refEq(populated, refExpr.instantiationTypes), false)
+    }
+
+    @TestCase
+    func clearingReferenceTargetsDropsBackingAndEmptiesViews(): Unit {
+        let member = MemberAccess()
+        let memberTargets = member.targets
+        let target = FuncDecl()
+        memberTargets.add(None)
+        memberTargets.add(Some(target))
+        let listed = member.GetTargets()
+        @Assert(listed.size, 2)
+        @Expect(listed[0].isNone(), true)
+        @Expect(refEq(listed[1].getOrThrow(), target), true)
+        member.Clear()
+        @Expect(memberTargets.isEmpty(), true)
+        @Expect(member.HasTargets(), false)
+        @Expect(member.GetTargets().isEmpty(), true)
+
+        let refType = RefType()
+        let referenceTargets = refType.ref.targets
+        referenceTargets.add(Some(target))
+        @Expect(refEq(refType.GetTargets()[0].getOrThrow(), target), true)
+        refType.Clear()
+        @Expect(referenceTargets.isEmpty(), true)
+        @Expect(refType.ref.HasTargets(), false)
+        @Expect(refType.GetTargets().isEmpty(), true)
+    }
+
+    @TestCase
+    func memberUpperBoundsCloneInOrderAndClearViews(): Unit {
+        let member = MemberAccess()
+        let target = FuncDecl()
+        let first = ArrayList<Ty>(0)
+        let second = ArrayList<Ty>(0)
+        let original = member.foundUpperBoundMap
+        original.add((target, first))
+        original.add((target, second))
+        let clone = (ASTCloner.Clone(member) as MemberAccess).getOrThrow()
+        let cloned = clone.GetFoundUpperBoundMapOrNone().getOrThrow()
+        @Assert(cloned.size, 2)
+        @Expect(refEq(cloned[0][1], first), true)
+        @Expect(refEq(cloned[1][1], second), true)
+        member.Clear()
+        @Expect(member.HasFoundUpperBoundMap(), false)
+        @Expect(original.isEmpty(), true)
+        @Expect(cloned.size, 2)
+    }
+
+    @TestCase
+    func declarationCollectionsKeepSyntaxOnClearAndReleaseOnRequest(): Unit {
+        let decl = VarDecl()
+        let annotations = decl.annotations
+        let modifiers = decl.modifiers
+        let dependencies = decl.dependencies
+        let annotation = Annotation()
+        annotations.add(annotation)
+        modifiers.add(Modifier(TokenKind.PUBLIC, INVALID_POSITION))
+        let dependency = VarDecl()
+        dependencies.add(Some(dependency))
+        decl.hash.sig = 42
+        let clone = (ASTCloner.Clone(decl) as VarDecl).getOrThrow()
+        @Expect(clone.HasAnno(annotation.kind), true)
+        @Expect(refEq(clone.annotations[0], annotation), false)
+        @Expect(clone.GetModifiersOrNone().getOrThrow().size, 1)
+        @Expect(refEq(clone.GetDependenciesOrNone().getOrThrow()[0].getOrThrow(), dependency), true)
+        @Expect(refEq(clone.GetHashOrNone().getOrThrow(), decl.hash), true)
+        decl.Clear()
+        @Expect(decl.HasAnno(annotation.kind), true)
+        @Expect(modifiers.size, 1)
+        @Expect(dependencies.size, 1)
+        decl.ClearAnnotations()
+        decl.ClearModifiers()
+        decl.ClearDependencies()
+        @Expect(annotations.isEmpty(), true)
+        @Expect(modifiers.isEmpty(), true)
+        @Expect(dependencies.isEmpty(), true)
+        @Expect(decl.HasAnnotations(), false)
+        @Expect(decl.HasModifiers(), false)
+        @Expect(decl.HasDependencies(), false)
+    }
+
+    @TestCase
+    func defaultArgumentClonePreservesDesugaredIdentity(): Unit {
+        let call = CallExpr()
+        let defaultArg = FuncArg()
+        let original = call.defaultArgs
+        original.add(defaultArg)
+        let desugared = ArrayList<Option<FuncArg>>(0)
+        desugared.add(Some(defaultArg))
+        call.desugarArgs = Some(desugared)
+        let clone = (ASTCloner.Clone(call) as CallExpr).getOrThrow()
+        let cloned = clone.GetDefaultArgsOrNone().getOrThrow()[0]
+        @Expect(refEq(cloned, defaultArg), false)
+        @Expect(refEq(cloned, clone.desugarArgs.getOrThrow()[0].getOrThrow()), true)
+        call.ClearDefaultArgs()
+        @Expect(call.HasDefaultArgs(), false)
+        @Expect(original.isEmpty(), true)
+    }
+
+    @TestCase
+    func typeArgumentClearDropsEachBackingAndEmptiesViews(): Unit {
+        let expr = RefExpr()
+        let refType = RefType()
+        let qualified = QualifiedType()
+        let arg = PrimitiveType("Int64")
+        let lists = [expr.typeArguments, refType.typeArguments, qualified.typeArguments]
+        for (list in lists) { list.add(arg) }
+        let nodes: Array<Node> = [expr, refType, qualified]
+        for (node in nodes) {
+            let child = node.Children()[0]
+            @Expect(refEq(child, arg), true)
+        }
+        expr.ClearTypeArguments()
+        refType.ClearTypeArguments()
+        qualified.ClearTypeArguments()
+        @Expect(expr.HasTypeArguments(), false)
+        @Expect(refType.HasTypeArguments(), false)
+        @Expect(qualified.HasTypeArguments(), false)
+        for (list in lists) { @Expect(list.isEmpty(), true) }
     }
 }

@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.AtomicInt64
+import std.sync.{AtomicInt64, Mutex}
 
 public enum ForInKind {
     | FORIN_INVALID
@@ -87,6 +87,14 @@ private let nodeKindTYPE_ALIAS_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE_ALI
 private let nodeKindWHILE_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.WHILE_EXPR))
 
 public open class Node <: Hashable & Equatable<Node> {
+    private static let lazyFieldLocks = Array<Mutex>(64, { _ => Mutex() })
+
+    // The stripes protect publication and removal of the backing references.
+    // Callers still own mutations of the collections returned by the properties.
+    internal func LazyFieldLock(): Mutex {
+        return lazyFieldLocks[Int64(objectId & 63)]
+    }
+
     public var begin: Position = INVALID_POSITION
     public var end: Position = INVALID_POSITION
     private var commentsOpt: Option<CommentGroups> = None
@@ -365,14 +373,20 @@ public open class Node <: Hashable & Equatable<Node> {
     public func GetTargets(): ArrayList<Option<Decl>> {
         let out = ArrayList<Option<Decl>>()
         if (let Some(refType) <- (this as RefType)) {
-            for (target in refType.ref.targets) { out.add(target) }
+            if (let Some(targets) <- refType.ref.GetTargetsOrNone()) {
+                for (target in targets) { out.add(target) }
+            }
         } else if (let Some(refExpr) <- (this as RefExpr)) {
-            for (target in refExpr.ref.targets) { out.add(target) }
+            if (let Some(targets) <- refExpr.ref.GetTargetsOrNone()) {
+                for (target in targets) { out.add(target) }
+            }
         } else if (let Some(member) <- (this as MemberAccess)) {
-            for (target in member.targets) {
-                match (target) {
-                    case Some(funcDecl) => out.add(Some(funcDecl))
-                    case None => out.add(None)
+            if (let Some(targets) <- member.GetTargetsOrNone()) {
+                for (target in targets) {
+                    match (target) {
+                        case Some(funcDecl) => out.add(Some(funcDecl))
+                        case None => out.add(None)
+                    }
                 }
             }
         }
@@ -737,9 +751,42 @@ public class Annotation <: Node {
 }
 
 public class Reference {
+    private static let targetsLocks = Array<Mutex>(64, { _ => Mutex() })
+    private static let nextTargetsStripe = AtomicInt64(0)
+    // References can be renamed after construction, so keep their stripe independent of the identifier.
+    private let targetsStripe = UInt8(nextTargetsStripe.fetchAdd(1) & 63)
     public var identifier: SrcIdentifier = SrcIdentifier()
     public var target: Option<Decl> = None
-    public let targets: ArrayList<Option<Decl>> = ArrayList<Option<Decl>>(0)
+    private var storedTargets: Option<ArrayList<Option<Decl>>> = None
+    public prop targets: ArrayList<Option<Decl>> {
+        get() {
+            return synchronized(targetsLocks[Int64(targetsStripe)]) {
+                if (let Some(value) <- storedTargets) {
+                    value
+                } else {
+                    let value = ArrayList<Option<Decl>>(0)
+                    storedTargets = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasTargets(): Bool { GetTargetsOrNone().isSome() }
+
+    public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
+        return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }
+    }
+
+    public func ClearTargets(): Unit {
+        synchronized(targetsLocks[Int64(targetsStripe)]) {
+            if (let Some(value) <- storedTargets) {
+                value.clear()
+                storedTargets = None
+            }
+        }
+    }
+
 
     public init() {}
 

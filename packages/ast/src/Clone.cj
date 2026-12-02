@@ -347,12 +347,14 @@ public class ASTCloner {
                                 { value: Decl => targetMember.target = value })
                             TargetAddrMapInsert(sourceMember.callOrPattern,
                                 { value: Node => targetMember.callOrPattern = value })
-                            var idx: Int64 = 0
-                            while (idx < sourceMember.targets.size) {
-                                let targetIdx = idx
-                                TargetAddrMapInsert(sourceMember.targets[targetIdx],
-                                    { value: FuncDecl => targetMember.targets[targetIdx] = Some(value) })
-                                idx++
+                            if (let Some(targets) <- sourceMember.GetTargetsOrNone()) {
+                                var idx: Int64 = 0
+                                while (idx < targets.size) {
+                                    let targetIdx = idx
+                                    TargetAddrMapInsert(targets[targetIdx],
+                                        { value: FuncDecl => targetMember.targets[targetIdx] = Some(value) })
+                                    idx++
+                                }
                             }
                         }
                     }
@@ -842,8 +844,10 @@ public class ASTCloner {
         CopyNodeField(source, target)
         target.ref = cloneReference(source.ref)
         target.leftAnglePos = source.leftAnglePos
-        for (typeArg in source.typeArguments) {
-            target.typeArguments.add(CloneType(typeArg, visitFunc))
+        if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArg in typeArgs) {
+                target.typeArguments.add(CloneType(typeArg, visitFunc))
+            }
         }
         target.rightAnglePos = source.rightAnglePos
         target.commaPos = source.commaPos
@@ -857,8 +861,10 @@ public class ASTCloner {
         target.baseType = CloneType(source.baseType, visitFunc)
         target.field = cloneSrcIdentifier(source.field)
         target.target = source.target
-        for (typeArg in source.typeArguments) {
-            target.typeArguments.add(CloneType(typeArg, visitFunc))
+        if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
+            for (typeArg in typeArgs) {
+                target.typeArguments.add(CloneType(typeArg, visitFunc))
+            }
         }
         return target
     }
@@ -1130,16 +1136,24 @@ public class ASTCloner {
         target.dotPos = source.dotPos
         target.field = cloneSrcIdentifier(source.field)
         target.target = source.target
-        for (decl in source.targets) { target.targets.add(decl) }
+        if (let Some(targets) <- source.GetTargetsOrNone()) {
+            for (decl in targets) { target.targets.add(decl) }
+        }
         target.isPattern = source.isPattern
         target.isAlone = source.isAlone
-        for (ty in source.instTys) { target.instTys.add(ty) }
+        if (let Some(instTypes) <- source.GetInstantiationTypesOrNone()) {
+            for (ty in instTypes) { target.instTys.add(ty) }
+        }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
-        for (entry in source.foundUpperBoundMap) { target.foundUpperBoundMap.add(entry) }
+        if (let Some(upperBounds) <- source.GetFoundUpperBoundMapOrNone()) {
+            for (entry in upperBounds) { target.foundUpperBoundMap.add(entry) }
+        }
         target.isExposedAccess = source.isExposedAccess
-        for (ty in source.typeArguments) {
-            target.typeArguments.add(CloneType(ty, visitFunc))
+        if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
+            for (ty in typeArgs) {
+                target.typeArguments.add(CloneType(ty, visitFunc))
+            }
         }
         return target
     }
@@ -1158,10 +1172,12 @@ public class ASTCloner {
             cloneTable[arg] = cloned
         }
         if (let Some(sourceDesugarArgs) <- source.desugarArgs) {
-            for (arg in source.defaultArgs) {
-                let cloned = (CloneNode(arg, visitFunc) as FuncArg).getOrThrow()
-                target.defaultArgs.add(cloned)
-                cloneTable[arg] = cloned
+            if (let Some(defaultArgs) <- source.GetDefaultArgsOrNone()) {
+                for (arg in defaultArgs) {
+                    let cloned = (CloneNode(arg, visitFunc) as FuncArg).getOrThrow()
+                    target.defaultArgs.add(cloned)
+                    cloneTable[arg] = cloned
+                }
             }
             let clonedDesugarArgs = ArrayList<Option<FuncArg>>(sourceDesugarArgs.size)
             for (sourceArg in sourceDesugarArgs) {
@@ -1280,15 +1296,21 @@ public class ASTCloner {
         let target = RefExpr(cloneSrcIdentifier(source.ref.identifier))
         target.leftAnglePos = source.leftAnglePos
         target.ref.target = source.ref.target
-        for (decl in source.ref.targets) { target.ref.targets.add(decl) }
-        for (ty in source.typeArguments) {
-            target.typeArguments.add(CloneType(ty, visitFunc))
+        if (let Some(targets) <- source.ref.GetTargetsOrNone()) {
+            for (decl in targets) { target.ref.targets.add(decl) }
+        }
+        if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
+            for (ty in typeArgs) {
+                target.typeArguments.add(CloneType(ty, visitFunc))
+            }
         }
         target.rightAnglePos = source.rightAnglePos
         target.isSuper = source.isSuper
         target.isThis = source.isThis
         target.isAlone = source.isAlone
-        for (ty in source.instTys) { target.instTys.add(ty) }
+        if (let Some(instTypes) <- source.GetInstantiationTypesOrNone()) {
+            for (ty in instTypes) { target.instTys.add(ty) }
+        }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
         return target
@@ -1655,11 +1677,15 @@ public class ASTCloner {
 
         if (let Some(sourceDecl) <- (source as Decl)) {
             if (let Some(targetDecl) <- (target as Decl)) {
-                for (modifier in sourceDecl.modifiers) {
-                    if (let Some(cloned) <- (CloneNode(modifier, visitFunc) as Modifier)) { targetDecl.modifiers.add(cloned) }
+                if (let Some(modifiers) <- sourceDecl.GetModifiersOrNone()) {
+                    for (modifier in modifiers) {
+                        if (let Some(cloned) <- (CloneNode(modifier, visitFunc) as Modifier)) { targetDecl.modifiers.add(cloned) }
+                    }
                 }
-                for (annotation in sourceDecl.annotations) {
-                    if (let Some(cloned) <- (CloneNode(annotation, visitFunc) as Annotation)) { targetDecl.annotations.add(cloned) }
+                if (let Some(annotations) <- sourceDecl.GetAnnotationsOrNone()) {
+                    for (annotation in annotations) {
+                        if (let Some(cloned) <- (CloneNode(annotation, visitFunc) as Annotation)) { targetDecl.annotations.add(cloned) }
+                    }
                 }
                 if (let Some(array) <- sourceDecl.annotationsArray) {
                     targetDecl.annotationsArray = CloneNode(array, visitFunc) as ArrayLit
@@ -1672,7 +1698,9 @@ public class ASTCloner {
                 }
                 targetDecl.identifierForLsp = sourceDecl.identifierForLsp
                 targetDecl.keywordPos = sourceDecl.keywordPos
-                targetDecl.hash = sourceDecl.hash
+                if (let Some(hash) <- sourceDecl.GetHashOrNone()) {
+                    targetDecl.hash = hash
+                }
                 targetDecl.toBeCompiled = sourceDecl.toBeCompiled
                 targetDecl.moduleName = sourceDecl.moduleName
                 targetDecl.fullPackageName = sourceDecl.fullPackageName
@@ -1682,7 +1710,9 @@ public class ASTCloner {
                 targetDecl.doNotExport = sourceDecl.doNotExport
                 targetDecl.isUsedImports = sourceDecl.isUsedImports
                 targetDecl.specificImplementation = sourceDecl.specificImplementation
-                for (dependency in sourceDecl.dependencies) { targetDecl.dependencies.add(dependency) }
+                if (let Some(dependencies) <- sourceDecl.GetDependenciesOrNone()) {
+                    for (dependency in dependencies) { targetDecl.dependencies.add(dependency) }
+                }
                 targetDecl.checkFlag = sourceDecl.checkFlag
                 targetDecl.captureIndex = sourceDecl.captureIndex
             }
@@ -2095,7 +2125,9 @@ public class ASTCloner {
             if (let Some(dst) <- (target as RefType)) {
                 dst.ref = cloneReference(src.ref)
                 dst.leftAnglePos = src.leftAnglePos
-                for (ty in src.typeArguments) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                if (let Some(typeArgs) <- src.GetTypeArgumentsOrNone()) {
+                    for (ty in typeArgs) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                }
                 dst.rightAnglePos = src.rightAnglePos
             }
         }
@@ -2118,7 +2150,9 @@ public class ASTCloner {
                 dst.dotPos = src.dotPos
                 dst.field = cloneSrcIdentifier(src.field)
                 dst.leftAnglePos = src.leftAnglePos
-                for (ty in src.typeArguments) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                if (let Some(typeArgs) <- src.GetTypeArgumentsOrNone()) {
+                    for (ty in typeArgs) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                }
                 dst.rightAnglePos = src.rightAnglePos
                 dst.target = src.target
             }
@@ -2189,7 +2223,9 @@ public class ASTCloner {
         let target = Reference()
         target.identifier = cloneSrcIdentifier(source.identifier)
         target.target = source.target
-        for (decl in source.targets) { target.targets.add(decl) }
+        if (let Some(targets) <- source.GetTargetsOrNone()) {
+            for (decl in targets) { target.targets.add(decl) }
+        }
         return target
     }
 
@@ -2413,10 +2449,12 @@ public class ASTCloner {
                 dst.resolvedFunction = src.resolvedFunction
                 dst.callKind = src.callKind
                 if (let Some(sourceDesugarArgs) <- src.desugarArgs) {
-                    for (arg in src.defaultArgs) {
-                        if (let Some(cloned) <- (CloneNode(arg, visitFunc) as FuncArg)) {
-                            dst.defaultArgs.add(cloned)
-                            cloneTable[arg] = cloned
+                    if (let Some(defaultArgs) <- src.GetDefaultArgsOrNone()) {
+                        for (arg in defaultArgs) {
+                            if (let Some(cloned) <- (CloneNode(arg, visitFunc) as FuncArg)) {
+                                dst.defaultArgs.add(cloned)
+                                cloneTable[arg] = cloned
+                            }
                         }
                     }
                     let clonedDesugarArgs = ArrayList<Option<FuncArg>>(sourceDesugarArgs.size)
@@ -2439,9 +2477,13 @@ public class ASTCloner {
         if (let Some(src) <- (source as NameReferenceExpr)) {
             if (let Some(dst) <- (target as NameReferenceExpr)) {
                 dst.leftAnglePos = src.leftAnglePos
-                for (ty in src.typeArguments) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                if (let Some(typeArgs) <- src.GetTypeArgumentsOrNone()) {
+                    for (ty in typeArgs) { if (let Some(cloned) <- (CloneNode(ty, visitFunc) as Type)) { dst.typeArguments.add(cloned) } }
+                }
                 dst.rightAnglePos = src.rightAnglePos
-                for (ty in src.instTys) { dst.instTys.add(ty) }
+                if (let Some(instTypes) <- src.GetInstantiationTypesOrNone()) {
+                    for (ty in instTypes) { dst.instTys.add(ty) }
+                }
                 dst.callOrPattern = src.callOrPattern
                 dst.matchedParentTy = src.matchedParentTy
                 dst.aliasTarget = src.aliasTarget
@@ -2454,9 +2496,13 @@ public class ASTCloner {
                 dst.baseExpr = cloneExpr(src.baseExpr, visitFunc)
                 dst.dotPos = src.dotPos
                 dst.field = cloneSrcIdentifier(src.field)
-                for (decl in src.targets) { dst.targets.add(decl) }
+                if (let Some(targets) <- src.GetTargetsOrNone()) {
+                    for (decl in targets) { dst.targets.add(decl) }
+                }
                 dst.target = src.target
-                for (entry in src.foundUpperBoundMap) { dst.foundUpperBoundMap.add(entry) }
+                if (let Some(upperBounds) <- src.GetFoundUpperBoundMapOrNone()) {
+                    for (entry in upperBounds) { dst.foundUpperBoundMap.add(entry) }
+                }
                 dst.isExposedAccess = src.isExposedAccess
                 dst.isPattern = src.isPattern
             }

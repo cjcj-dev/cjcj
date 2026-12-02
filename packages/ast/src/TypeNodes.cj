@@ -67,7 +67,36 @@ public class InvalidType <: Type {
 public class RefType <: Type {
     public var ref: Reference = Reference()
     public var leftAnglePos: Position = INVALID_POSITION
-    public let typeArguments: ArrayList<Type> = ArrayList<Type>(0)
+    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    public prop typeArguments: ArrayList<Type> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedTypeArguments) {
+                    value
+                } else {
+                    let value = ArrayList<Type>(0)
+                    storedTypeArguments = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
+
+    public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
+        return synchronized(LazyFieldLock()) { storedTypeArguments }
+    }
+
+    public func ClearTypeArguments(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedTypeArguments) {
+                value.clear()
+                storedTypeArguments = None
+            }
+        }
+    }
+
     public var rightAnglePos: Position = INVALID_POSITION
 
     public init() {
@@ -89,7 +118,7 @@ public class RefType <: Type {
     public override func Clear(): Unit {
         super.Clear()
         ref.target = None
-        ref.targets.clear()
+        ref.ClearTargets()
     }
 
     public override func GetTypeArgs(): ArrayList<Type> {
@@ -111,19 +140,22 @@ public class RefType <: Type {
 
     public override func Children(): ArrayList<Node> {
         let out = ArrayList<Node>()
-        for (ty in typeArguments) { out.add(ty) }
+        if (let Some(args) <- GetTypeArgumentsOrNone()) {
+            for (ty in args) { out.add(ty) }
+        }
         return out
     }
 
     public override func ToString(): String {
-        if (typeArguments.isEmpty()) {
-            return ref.identifier.Val()
-        }
+        let args = GetTypeArgumentsOrNone()
+        if (args.isNone()) { return ref.identifier.Val() }
+        let typeArgs = args.getOrThrow()
+        if (typeArgs.isEmpty()) { return ref.identifier.Val() }
         let builder = StringBuilder(ref.identifier.Val())
         var curSpanBegin = ref.identifier.End()
         builder.append(NextSpan("<", curSpanBegin, leftAnglePos, offset: 1))
         curSpanBegin = leftAnglePos + Position(0, 0, 1)
-        for (arg in typeArguments) {
+        for (arg in typeArgs) {
             builder.append(NextSpan(arg.ToString(), curSpanBegin, arg.end))
             curSpanBegin = arg.end
         }
@@ -203,7 +235,36 @@ public class QualifiedType <: Type {
     public var dotPos: Position = INVALID_POSITION
     public var field: SrcIdentifier = SrcIdentifier()
     public var leftAnglePos: Position = INVALID_POSITION
-    public let typeArguments: ArrayList<Type> = ArrayList<Type>(0)
+    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    public prop typeArguments: ArrayList<Type> {
+        get() {
+            return synchronized(LazyFieldLock()) {
+                if (let Some(value) <- storedTypeArguments) {
+                    value
+                } else {
+                    let value = ArrayList<Type>(0)
+                    storedTypeArguments = Some(value)
+                    value
+                }
+            }
+        }
+    }
+
+    public func HasTypeArguments(): Bool { GetTypeArgumentsOrNone().isSome() }
+
+    public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
+        return synchronized(LazyFieldLock()) { storedTypeArguments }
+    }
+
+    public func ClearTypeArguments(): Unit {
+        synchronized(LazyFieldLock()) {
+            if (let Some(value) <- storedTypeArguments) {
+                value.clear()
+                storedTypeArguments = None
+            }
+        }
+    }
+
     public var rightAnglePos: Position = INVALID_POSITION
     public var target: Option<Decl> = None
 
@@ -223,7 +284,9 @@ public class QualifiedType <: Type {
     public override func Children(): ArrayList<Node> {
         let out = ArrayList<Node>()
         if (let Some(base) <- baseType) { out.add(base) }
-        for (ty in typeArguments) { out.add(ty) }
+        if (let Some(args) <- GetTypeArgumentsOrNone()) {
+            for (ty in args) { out.add(ty) }
+        }
         return out
     }
 
@@ -236,9 +299,9 @@ public class QualifiedType <: Type {
         var out = baseType.getOrThrow().ToString()
         out += "."
         out += field.GetRawText()
-        if (!typeArguments.isEmpty()) {
+        if ((let Some(typeArgs) <- GetTypeArgumentsOrNone()) && !typeArgs.isEmpty()) {
             let parts = ArrayList<String>()
-            for (arg in typeArguments) {
+            for (arg in typeArgs) {
                 parts.add(arg.ToString())
             }
             out += "<" + JoinStrings(parts, ", ") + ">"
