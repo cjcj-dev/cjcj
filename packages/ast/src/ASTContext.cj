@@ -593,6 +593,14 @@ public class NodeReachabilityMap {
 }
 
 public class ASTContext {
+    public var semaTable: Option<PackageSemaTable> = None
+
+    public func GetSemaTable(): Option<PackageSemaTable> {
+        if (let Some(table) <- semaTable) { return table }
+        if (let Some(parent) <- bodyParent) { return parent.GetSemaTable() }
+        return None
+    }
+
     public var curPackage: Option<Package> = None
     public var fullPackageName: String = ""
     public let symbolTable: ArrayList<Symbol>
@@ -603,7 +611,8 @@ public class ASTContext {
     public let currentCheckingNodes: ArrayList<Node> = ArrayList<Node>()
     private let nodeIds: ASTNodeIdOwner
     private let factOwner: UInt32
-    private let isBodyFork: Bool
+    // Only the root context can extend this package's shared NodeId space.
+    let nodeIdPackage: Option<Package>
     public let targetTypeMap: NodeFactMap<Ty>
     private let bodyLastTargetTypes: NodeFactMap<Ty>
     public prop lastTargetTypeMap: NodeFactMap<Ty> { get() { bodyLastTargetTypes } }
@@ -630,7 +639,7 @@ public class ASTContext {
     public init(pkg: Package) {
         nodeIds = ASTNodeIdOwner()
         factOwner = nodeIds.id
-        isBodyFork = false
+        nodeIdPackage = Some(pkg)
         invertedIndex = InvertedIndex()
         searcher = Searcher(invertedIndex)
         targetTypeMap = NodeFactMap<Ty>(factOwner)
@@ -665,7 +674,7 @@ public class ASTContext {
         // A snapshot made before seeding keeps its rows sparse even if the
         // coordinator later assigns IDs to the same nodes.
         factOwner = if (overlay || !nodeIds.seeded) { SPARSE_FACT_OWNER } else { parent.factOwner }
-        isBodyFork = true
+        nodeIdPackage = None
         invertedIndex = if (overlay) { parent.invertedIndex } else { parent.invertedIndex.Clone() }
         searcher = Searcher(invertedIndex)
         targetTypeMap = NodeFactMap<Ty>(factOwner)
@@ -924,7 +933,7 @@ public class ASTContext {
     // Run at the package declaration barrier, before any body workers start.
     // Callers can inspect and update facts after the IDs and fact tables are ready.
     public func AssignPackageNodeIds(pkg: Package, visit!: Option<(Node) -> Unit> = None): Unit {
-        if (isBodyFork || pkg.objectId != curPackage.getOrThrow().objectId) {
+        if (nodeIdPackage.isNone() || pkg.objectId != curPackage.getOrThrow().objectId) {
             throw IllegalStateException("Only the package coordinator can assign node IDs")
         }
         if (!nodeIds.seeded) {
@@ -940,7 +949,7 @@ public class ASTContext {
     }
 
     public func AssignOwnedSubtreeNodeIds(owner: Node): Unit {
-        if (isBodyFork || GetNodeId(owner).raw == NodeId.INVALID.raw) { return }
+        if (nodeIdPackage.isNone() || GetNodeId(owner).raw == NodeId.INVALID.raw) { return }
         let pkg = curPackage ?? return ()
         AssignSyntaxNodeIds(pkg, owner)
     }
@@ -957,7 +966,7 @@ public class ASTContext {
         bodyFuncArgReachable.PromoteLocalFacts()
     }
 
-    private func IsForeignSyntax(pkg: Package, node: Node): Bool {
+    func IsForeignSyntax(pkg: Package, node: Node): Bool {
         if ((let Some(file) <- node.curFile) && (let Some(filePackage) <- file.curPackage)) {
             return filePackage.objectId != pkg.objectId
         }
@@ -965,10 +974,16 @@ public class ASTContext {
     }
 
     func AssignNodeId(node: Node): Unit {
-        if (node.astIdentity == 0) { node.astIdentity = nodeIds.Allocate() }
+        if (node.astIdentity == 0) {
+            if (nodeIdPackage.isNone()) { throw IllegalStateException("Only the package coordinator can assign node IDs") }
+            node.astIdentity = nodeIds.Allocate()
+        }
     }
 
-    public func GetAssignedNodeCount(): Int64 { return nodeIds.Count() }
+    public func GetAssignedNodeCount(): Int64 {
+        if (nodeIdPackage.isNone()) { throw IllegalStateException("Assigned node count belongs to the package coordinator") }
+        return nodeIds.Count()
+    }
 
     public func GetNodeId(node: Node): NodeId {
         let identity = node.astIdentity
