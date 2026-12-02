@@ -13,7 +13,7 @@ func ArenaAnnotationBits(body: ChirFuncArena, span: ArenaSpan, kind: UInt8, fall
     return fallback
 }
 
-private func SetRangeAnnotation(body: ChirFuncArena, e: ExprId, kind: UInt8, bits: UInt64): Unit {
+func ArenaSetExprAnnotation(body: ChirFuncArena, e: ExprId, kind: UInt8, bits: UInt64): Unit {
     let rows = ArrayList<ArenaAnnotationSlot>()
     for (i in 0..body.ExprAnnotations(e).len) {
         let row = body.ReadAnnotation(body.ExprAnnotations(e), i)
@@ -117,8 +117,8 @@ public class ArenaRangePropagation {
                 ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0) == 0 &&
                 ProvesNoOverflow(body, analysis, e)) { overflow.add(e) }
         })
-        for (e in bounds) { SetRangeAnnotation(body, e, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0) }
-        for (e in overflow) { SetRangeAnnotation(body, e, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1) }
+        for (e in bounds) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0) }
+        for (e in overflow) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1) }
         for ((e, bits) in constants) { FoldConstant(body, e, bits) }
         for ((e, target) in branches) {
             let parent = body.ReadLink(e).parent

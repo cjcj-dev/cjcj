@@ -812,8 +812,18 @@ public func GetInstParentCustomTyOfCallee(value: Value, args: ArrayList<Value>, 
             return Some(derefThisType)
         }
     } else if (let Some(genericType) <- (derefThisType as GenericType)) {
-        CJC_ASSERT(!genericType.GetUpperBounds().isEmpty())
-        let genericParents = GetSuperTypesRecusively(genericType, builder)
+        // A modal generic view can have no upper bounds. Use the typed receiver
+        // to recover the declaring class or one of its instantiated parents.
+        var lookupType: Type = genericType
+        if (!callee.TestAttr(Attribute.STATIC) && !args.isEmpty() &&
+            (let Some(receiver) <- (args[0].GetType().getOrThrow().StripAllRefs() as ClassType)) &&
+            genericType.GetUpperBounds().isEmpty()) {
+            if (typeAndDefIsEquivalent(receiver, calleeParentDef)) {
+                return Some(receiver)
+            }
+            lookupType = receiver
+        }
+        let genericParents = GetSuperTypesRecusively(lookupType, builder)
         let matchedGeneric = ArrayList<ClassType>()
         for (parentTy in genericParents) {
             if (typeAndDefIsEquivalent(parentTy, calleeParentDef)) {

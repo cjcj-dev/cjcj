@@ -412,6 +412,14 @@ private class ArenaInlineExpansion {
         let end = dst.ExprCount()
         for (expr in first..end) {
             let kind = ArenaExprKind(dst.ReadExpr(expr).kind)
+            if (kind == ExprKind.DEBUGEXPR) {
+                dst.RemoveExpr(expr)
+                continue
+            }
+            if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
+                PreserveBoundsLocation(expr)
+            }
+            dst.SetExprLocation(expr, callRow.packedLoc)
             if (!bindings.isEmpty() && (kind == ExprKind.CAST_TO_CONCRETE || kind == ExprKind.CAST_TO_GENERIC)) {
                 FixInstantiatedCast(expr, kind)
                 continue
@@ -435,6 +443,16 @@ private class ArenaInlineExpansion {
         }
         dst.RemoveExpr(call)
         dst.AppendExpr(callerBlock, ExprKind.GOTO, [dst.ReadBlock(entry).value], loc: callRow.packedLoc)
+    }
+
+    private func PreserveBoundsLocation(expr: ExprId): Unit {
+        let intrinsic = ArenaIntrinsicKind(UInt16(dst.WordAt(dst.Payload(expr), 1)))
+        let loc = dst.ReadExpr(expr).packedLoc
+        let warning = CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING
+        if ((intrinsic == IntrinsicKind.VARRAY_GET || intrinsic == IntrinsicKind.VARRAY_SET) && loc != 0 &&
+            ArenaAnnotationBits(dst, dst.ExprAnnotations(expr), warning, 0) == 0) {
+            ArenaSetExprAnnotation(dst, expr, warning, loc)
+        }
     }
 
     private func MoveSuffix(first: ExprId, to: BlockId): Unit {

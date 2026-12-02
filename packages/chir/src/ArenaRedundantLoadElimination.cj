@@ -376,9 +376,9 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 InvalidateAliased()
                 let value = arena.Operand(expr, 0)
-                if (ArenaValueTag(value) == ARENA_FUNCTION) {
+                if (arena.FirstSuccessor(expr) > 1 && ArenaValueTag(value) == ARENA_FUNCTION) {
                     let fn = arena.Types().ReadFunction(arena.ReadValue(value).meta)
-                    if (fn.owner != ARENA_INVALID_ID && !ArenaHasAttr(arena.ValueAttributes(value), Attribute.STATIC)) {
+                    if (fn.owner != ARENA_INVALID_ID && !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC)) {
                         KillStruct(arena.Operand(expr, 1))
                     }
                 }

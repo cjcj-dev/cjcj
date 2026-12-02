@@ -229,6 +229,78 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func redundantLoadsHandleStaticMemberCallWithoutReceiver(): Unit {
+        let f = OptPackageFixture()
+        let owner = f.types.ReadType(f.Nominal("Mock")).defId
+        let method = f.Decl("get", [], f.unit, owner: owner, attrs: OptTestAttr(Attribute.STATIC))
+        let caller = f.Fn("caller", ret: f.int)
+        let address = caller.Value(ArenaOptRef(f.types, f.int))
+        let literal = ArenaOptLiteral(caller.body, f.int, LiteralKind.INT, bits: 7)
+        caller.body.AppendExpr(caller.entry, ExprKind.ALLOCATE, [], result: address, payload: [UInt64(f.int)])
+        caller.body.AppendExpr(caller.entry, ExprKind.STORE, [literal, address])
+        caller.Apply(caller.entry, method)
+        let result = caller.Value(f.int)
+        let load = caller.body.AppendExpr(caller.entry, ExprKind.LOAD, [address], result: result)
+        let exit = caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        caller.body.Unfreeze()
+
+        @Expect(ArenaRedundantLoadElimination.Run(caller.body), 1)
+        @Expect(caller.body.IsDeleted(load))
+        @Expect(caller.body.Operand(exit, 0), literal)
+        caller.Verify()
+    }
+
+    @TestCase
+    func inliningKeepsCallerDebugAndUsesCallLocationInNestedGroups(): Unit {
+        let f = OptPackageFixture()
+        let callee = f.Fn("callee", params: [f.int])
+        let calleeLoc = callee.body.EncodeLocation(
+            DebugLocation("callee.cj", 1, Position(3, 1), Position(3, 2)))
+        callee.body.AppendExpr(callee.entry, ExprKind.DEBUGEXPR, callee.params,
+            result: callee.Value(f.unit), payload: [optAbsent], loc: calleeLoc)
+        let closureTy = f.Ty(TypeKind.TYPE_FUNC, args: [f.int, f.unit])
+        let child = callee.body.CreateGroup()
+        let childEntry = callee.body.CreateBlock(child)
+        callee.body.SetGroupEntry(child, childEntry)
+        let param = callee.body.CreateValue(ARENA_PARAMETER, f.int, meta: 0)
+        callee.body.SetGroupParameters(child, [param])
+        callee.body.AppendExpr(childEntry, ExprKind.DEBUGEXPR, [param],
+            result: callee.Value(f.unit), payload: [optAbsent], loc: calleeLoc)
+        callee.body.AppendExpr(childEntry, ExprKind.EXIT, [], loc: calleeLoc)
+        let lambda = callee.body.AppendExpr(callee.entry, ExprKind.LAMBDA, [], result: callee.Value(closureTy),
+            payload: [UInt64(closureTy), optAbsent, optAbsent, 0u64, 0u64, optAbsent, optAbsent], loc: calleeLoc)
+        callee.body.SetOwnedGroups(lambda, [child])
+        callee.Exit(callee.entry)
+        callee.Verify()
+
+        let caller = f.Fn("caller", params: [f.int])
+        let callerLoc = caller.body.EncodeLocation(
+            DebugLocation("caller.cj", 2, Position(7, 1), Position(7, 2)))
+        let callLoc = caller.body.EncodeLocation(
+            DebugLocation("caller.cj", 2, Position(8, 1), Position(8, 2)))
+        let debug = caller.body.AppendExpr(caller.entry, ExprKind.DEBUGEXPR, caller.params,
+            result: caller.Value(f.unit), payload: [optAbsent], loc: callerLoc)
+        let call = caller.Apply(caller.entry, callee.id, args: caller.params)
+        caller.body.SetExprLocation(call, callLoc)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
+        caller.Verify()
+        @Expect(callee.Count(ExprKind.DEBUGEXPR), 2)
+        @Expect(caller.Count(ExprKind.DEBUGEXPR), 1)
+        @Expect(caller.body.ReadExpr(debug).packedLoc, callerLoc)
+        let clonedLambda = caller.First(ExprKind.LAMBDA)
+        @Assert(clonedLambda != ARENA_INVALID_ID)
+        @Expect(caller.body.ReadExpr(clonedLambda).packedLoc, callLoc)
+        let clonedGroup = caller.body.IdAt(caller.body.OwnedGroups(clonedLambda), 0)
+        let nestedExit = caller.body.ReadBlock(caller.body.ReadGroup(clonedGroup).entry).firstExpr
+        @Expect(ArenaExprKind(caller.body.ReadExpr(nestedExit).kind), ExprKind.EXIT)
+        @Expect(caller.body.ReadExpr(nestedExit).packedLoc, callLoc)
+    }
+
+    @TestCase
     func inlinesApplyAndSubstitutesGenericSlotAndResult(): Unit {
         let f = OptPackageFixture()
         var binder = TypeSlot()

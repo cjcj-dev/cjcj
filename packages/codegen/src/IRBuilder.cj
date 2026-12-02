@@ -859,17 +859,20 @@ public class IRBuilder2 <: Resource {
                 FixedCGTypeOfFuncArg(cgMod, operand, loadInst)
             }
             if (let Some((pointerType, boxedValue)) <- cgMod.GetBoxedValuesToLoad(operand)) {
+                let elementType = unsafe { LLVMGetElementType(pointerType) }
+                let managedPointerType = unsafe { LLVMPointerType(elementType, 1u32) }
                 if (chirExpression.GetExprKind() == ExprKind.STORE_ELEMENT_REF &&
                     chirExpression.GetOperand(1) == operand) {
                     let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
                     let gep = CreateGEP(i8Type, boxedValue, ArrayList<LLVMValueRef>([GetInt64(Int64(GetPayloadOffset()))]))
-                    let castToCurrentValue = CreateBitCast(gep, pointerType)
+                    // The debug box's payload remains in managed memory.
+                    TrackBasePtr(gep, boxedValue)
+                    let castToCurrentValue = CreateBitCast(gep, managedPointerType)
                     FixedCGTypeOfFuncArg(cgMod, operand, castToCurrentValue)
                     continue
                 }
                 let payload = GetPayloadFromObject(boxedValue)
-                let elementType = unsafe { LLVMGetElementType(pointerType) }
-                let castedPtr = CreateBitCast(payload, unsafe { LLVMPointerType(elementType, 1u32) })
+                let castedPtr = CreateBitCast(payload, managedPointerType)
                 if (chirExpression.GetExprKind() == ExprKind.STORE && chirExpression.GetOperand(1) == operand) {
                     FixedCGTypeOfFuncArg(cgMod, operand, castedPtr)
                     continue
@@ -2305,7 +2308,8 @@ public class IRBuilder2 <: Resource {
     }
 
     public func AttachColdBranchWeights(branchInst: LLVMValueRef, trueIsCold: Bool): Unit {
-        if (branchInst.isNull()) {
+        if (branchInst.isNull() || unsafe { LLVMSelfhostIsBranchInst(branchInst) == 0 ||
+            LLVMGetNumSuccessors(branchInst) != 2 }) {
             return
         }
         let md = if (trueIsCold) {

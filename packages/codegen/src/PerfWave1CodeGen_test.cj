@@ -1454,6 +1454,67 @@ public class PerfWave1CodeGenTest {
     }
 
     @TestCase
+    public func boxedDebugFieldStoreKeepsManagedAddressSpace(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let module = NewModule(builder, pkgName: "boxed_debug_store_test")
+        try (ir = IRBuilder2(module)) {
+            let int = context.GetInt64Ty()
+            let aggregate = context.GetTupleTy(ArrayList<Type>([int]))
+            let signature = context.GetFuncTy(ArrayList<Type>([aggregate, int]), context.GetUnitTy())
+            let chirFn = builder.CreateFunction(signature, "store")
+            let destination = builder.CreateParameter(aggregate, INVALID_LOCATION, chirFn)
+            let value = builder.CreateParameter(int, INVALID_LOCATION, chirFn)
+            let store = StoreElementRef(value, destination, ArrayList<UInt64>([0u64]), None)
+
+            let ctx = module.GetLLVMContext().raw
+            let boxedType = CGType.GetRefType(module.GetLLVMContext())
+            let voidTy = unsafe { LLVMVoidTypeInContext(ctx) }
+            let i64Ty = unsafe { LLVMInt64TypeInContext(ctx) }
+            let fn = module.GetOrInsertFunction("store", TwoParamFunction(voidTy, boxedType, i64Ty))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let box = unsafe { LLVMGetParam(fn, 0u32) }
+            let layout = CGType.GetOrCreate(module, aggregate).GetLLVMType()
+            module.SetBoxedValuesToLoad(destination, unsafe { LLVMPointerType(layout, 0u32) }, box)
+            ir.CreateLoadInstForParameter(store)
+            let address = module.GetMappedCGValue(destination).GetRawValue()
+            ir.CreateRetVoid()
+
+            @Expect(unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(address)) }, 1u32)
+            @Expect(module.GetCGContext().GetBasePtrOf(address).map({ base => base.toUIntNative() }),
+                Some(box.toUIntNative()))
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func coldBranchWeightsRequireConditionalBranch(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()), pkgName: "cold_weights_guard_test")
+        try (ir = IRBuilder2(module)) {
+            let voidTy = unsafe { LLVMVoidTypeInContext(module.GetLLVMContext().raw) }
+            let fn = module.GetOrInsertFunction("unconditional", ZeroParamFunction(voidTy))
+            let entry = ir.CreateEntryBasicBlock(fn, "entry")
+            let exit = ir.CreateBasicBlockAtEnd(fn, "exit")
+            ir.SetInsertPoint(entry)
+            let br = ir.CreateBr(exit)
+            ir.AttachColdBranchWeights(br, true)
+            ir.SetInsertPoint(exit)
+            let ret = ir.CreateRetVoid()
+            ir.AttachColdBranchWeights(ret, false)
+
+            @Expect(LLVMGetInstructionMetadata(module.GetLLVMContext(), br, "prof").isNone())
+            @Expect(LLVMGetInstructionMetadata(module.GetLLVMContext(), ret, "prof").isNone())
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func coldBranchWeightsAndColdAttrEmittedOnChecks(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

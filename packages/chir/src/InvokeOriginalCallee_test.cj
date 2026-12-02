@@ -14,6 +14,68 @@ import cjcj::ast.TypeKind as AstTypeKind
 @Test
 public class InvokeOriginalCalleeTest {
     @TestCase
+    public func VirtualParentUsesTypedReceiverForModalGeneric(): Unit {
+        CheckVirtualParentForModalGeneric(false)
+    }
+
+    @TestCase
+    public func VirtualParentUsesInheritedReceiverForModalGeneric(): Unit {
+        CheckVirtualParentForModalGeneric(true)
+    }
+
+    private func CheckVirtualParentForModalGeneric(inherited: Bool): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let unit = context.GetUnitTy()
+        let owner = builder.CreateClassDef("dispatch", "Equal", isClass: false)
+        owner.EnableAttr(Attribute.GENERIC)
+        let formal = context.GetGenericTy("Equal.T", "T")
+        let declaration = context.GetClassTy(owner, ArrayList<Type>([formal]))
+        owner.AddGenericTypeParam(formal)
+        owner.SetType(declaration)
+        let maybe = ModalInfo(CHIRMode.MAYBE)
+        let methodType = context.GetFuncTy(ArrayList<Type>([
+            context.GetRefTy(context.WithModal(declaration, maybe)), context.WithModal(formal, maybe)]), unit)
+        let method = builder.CreateFunction(methodType, "_CNEqual", srcCodeIdentifier: "equal",
+            packageName: "dispatch")
+        method.SetOuterDeclaredOrExtendedDef(owner)
+        owner.AddMethod(method)
+
+        let actual = context.GetGenericTy("Array.T", "T")
+        let modalActual = context.GetGenericTy("Array.T", "T", modal: maybe)
+        let instantiated = context.GetClassTy(owner, ArrayList<Type>([actual]))
+        let receiverClass = if (inherited) {
+            let child = builder.CreateClassDef("dispatch", "Equatable", isClass: false)
+            child.EnableAttr(Attribute.GENERIC)
+            let childFormal = context.GetGenericTy("Equatable.T", "T")
+            child.AddGenericTypeParam(childFormal)
+            child.SetType(context.GetClassTy(child, ArrayList<Type>([childFormal])))
+            child.AddImplementedInterfaceTy(context.GetClassTy(owner, ArrayList<Type>([childFormal])))
+            context.GetClassTy(child, ArrayList<Type>([actual]), modal: maybe)
+        } else {
+            instantiated
+        }
+        let receiver = context.GetRefTy(receiverClass)
+        let callerType = context.GetFuncTy(ArrayList<Type>([receiver, actual]), unit)
+        let caller = builder.CreateFunction(callerType, "_CNcaller", packageName: "dispatch")
+        let group = builder.CreateBlockGroup(caller)
+        caller.InitBody(group)
+        let block = builder.CreateBlock(group)
+        group.SetEntryBlock(block)
+        let object = builder.CreateParameter(receiver, INVALID_LOCATION, caller)
+        let arg = builder.CreateParameter(actual, INVALID_LOCATION, caller)
+        let call = InvokeCallContext(method, object,
+            FuncCallContext(args: ArrayList<Value>([arg]), thisType: Some(modalActual)))
+        let invoke = builder.CreateInvoke(unit, call, block)
+        block.AppendExpression(invoke)
+        let parent = invoke.GetInstSrcParentCustomTypeOfMethod(builder)
+        @Expect(parent.GetClassDef().nodeId, owner.nodeId)
+        let args = parent.GetTypeArgs()
+        @Assert(args.size, 1)
+        @Expect(args[0].GetDataType(builder).IsEqual(actual))
+    }
+
+    @TestCase
     public func VirtualCalleeIsOriginalDecl(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
