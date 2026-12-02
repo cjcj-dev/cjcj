@@ -129,7 +129,7 @@ private class ArenaCCFixture {
         })
         let slot = Allocate(body, block, body.ReadValue(value).typeId)
         body.SetGroupParameters(group, params, returnValue: slot)
-        body.AppendExpr(block, ExprKind.STORE, [value, slot])
+        Result(body, block, ExprKind.STORE, [value, slot], unit)
         body.AppendExpr(block, ExprKind.EXIT, [])
     }
 
@@ -425,20 +425,25 @@ class ArenaClosureConversionTest {
     @TestCase
     func spawnExecuteClosureAndRTTIPayloadRemainResolvable(): Unit {
         let f = ArenaCCFixture()
-        let sig = f.Signature([], f.intType)
+        var row = TypeSlot()
+        row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        row.binderId = f.types.ReserveBinder()
+        row.nameId = f.types.strings.Intern("_C4host_T")
+        row.auxBits = UInt64(f.types.strings.Intern("T"))
+        let generic = f.types.InternType(row, [])
         let base = f.Class("$CiSpawnBase", closure: true)
         let closure = f.Ref(f.Class("$CiSpawnChild", parent: base, closure: true))
         let future = f.Ref(f.Class("Future", packageName: "std.core"))
         let (execute, e, _) = f.Function("_C7execute", f.Signature([f.Ref(base)], f.intType))
         f.Return(execute, execute.RootGroup(), e, f.Int(execute, e, 7))
-        let (body, entry, args) = f.Function("_C4host", f.Signature([sig, closure], f.unit))
+        let (body, entry, args) = f.Function("_C4host", f.Signature([generic, closure], f.unit), generics: [generic])
         let root = body.RootGroup()
         let success = body.CreateBlock(root)
         let failure = body.CreateBlock(root)
         let fn = execute.FunctionId()
         let payload = [UInt64(fn), UInt64(f.types.ReadFunction(fn).name)]
         body.SetGroupParameters(root, args, returnValue: f.Allocate(body, entry, f.unit))
-        f.Result(body, entry, ExprKind.GET_RTTI_STATIC, [], f.unit, payload: [UInt64(sig)])
+        f.Result(body, entry, ExprKind.GET_RTTI_STATIC, [], f.unit, payload: [UInt64(generic)])
         f.Result(body, entry, ExprKind.GET_RTTI, [args[1]], f.unit)
         f.Result(body, entry, ExprKind.SPAWN, [args[1]], future, payload: payload)
         let result = f.Result(body, entry, ExprKind.TRY_SPAWN,
@@ -632,6 +637,56 @@ class ArenaClosureConversionTest {
         @Assert(ArenaKind(body, field), ExprKind.GET_ELEMENT_REF)
         @Assert(body.Operand(field, 0), slot)
         @Assert(body.ReadLink(failed).prev, ARENA_INVALID_ID)
+    }
+
+    @TestCase
+    func tryAllocateReturnSlotCaptureWithSharedExitCopiesOnlyOnNormalPath(): Unit {
+        let f = ArenaCCFixture()
+        let sig = f.Signature([], f.intType)
+        let boolType = f.Type(TypeKind.TYPE_BOOLEAN, [])
+        let (body, entry, params) = f.Function("_C4host", f.Signature([boolType], f.intType))
+        let root = body.RootGroup()
+        let normal = body.CreateBlock(root)
+        let exceptional = body.CreateBlock(root)
+        let normalPred = body.CreateBlock(root)
+        let shared = body.CreateBlock(root)
+        let sharedValue = body.ReadBlock(shared).value
+        let slot = f.Result(body, entry, ExprKind.TRY_ALLOCATE,
+            [body.ReadBlock(normal).value, body.ReadBlock(exceptional).value],
+            f.Ref(f.intType), payload: [UInt64(f.intType)])
+        body.SetGroupParameters(root, params, returnValue: slot)
+        f.Result(body, normal, ExprKind.STORE, [f.Int(body, normal, 7), slot], f.unit)
+        let (lambda, group, child, _) = f.Lambda(body, normal, "_CLretCapture", sig)
+        f.Return(body, group, child, f.Result(body, child, ExprKind.LOAD, [slot], f.intType))
+        f.Result(body, normal, ExprKind.APPLY, [lambda], f.intType, payload: ccCall)
+        let branch = body.AppendExpr(normal, ExprKind.BRANCH, [params[0], sharedValue, body.ReadBlock(normalPred).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
+        let normalJump = body.AppendExpr(normalPred, ExprKind.GOTO, [sharedValue])
+        let exceptionJump = body.AppendExpr(exceptional, ExprKind.GOTO, [sharedValue])
+        let returned = body.AppendExpr(shared, ExprKind.EXIT, [])
+        f.Run()
+
+        @Assert(body.ReadLink(returned).prev, ARENA_INVALID_ID)
+        @Assert(body.ReadLink(exceptionJump).prev, ARENA_INVALID_ID)
+        let edge = body.ReadValue(body.Operand(branch, 1)).meta
+        @Assert(edge != shared)
+        @Assert(body.Operand(branch, 2), body.ReadBlock(normalPred).value)
+        let edgeJump = body.ReadBlock(edge).lastExpr
+        @Assert(ArenaKind(body, edgeJump), ExprKind.GOTO)
+        @Assert(body.Operand(edgeJump, 0), sharedValue)
+        let ret = body.ReadGroup(root).returnValue
+        for (jump in [normalJump, edgeJump]) {
+            let store = body.ReadLink(jump).prev
+            @Assert(ArenaKind(body, store), ExprKind.STORE)
+            @Assert(body.Operand(store, 1), ret)
+            let load = body.ReadLink(store).prev
+            @Assert(ArenaKind(body, load), ExprKind.LOAD)
+            @Assert(body.Operand(store, 0), body.ReadExpr(load).result)
+            let field = body.ReadLink(load).prev
+            @Assert(ArenaKind(body, field), ExprKind.GET_ELEMENT_REF)
+            @Assert(body.Operand(load, 0), body.ReadExpr(field).result)
+            @Assert(body.Operand(field, 0), slot)
+        }
     }
 
     @TestCase
@@ -831,6 +886,8 @@ class ArenaClosureConversionTest {
         @Assert(receiver.modal, 1u8)
         let alloc = f.Instructions(target, ExprKind.ALLOCATE)[0]
         @Assert(target.WordAt(target.Payload(alloc), 0), UInt64(generic))
+        @Assert(target.ReadValue(target.ReadExpr(alloc).result).typeId, f.Ref(generic))
+        @Assert(target.ReadValue(target.ReadGroup(target.RootGroup()).returnValue).typeId, f.Ref(generic))
         let call = f.Instructions(body, ExprKind.APPLY)[0]
         let inst = ArenaSpan.Unpack(body.WordAt(body.Payload(call), 0))
         @Assert(inst.len, 1u32)

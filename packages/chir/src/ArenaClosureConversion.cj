@@ -247,11 +247,12 @@ private class ArenaClosureConversionPass {
         return result
     }
 
-    private func Substitute(ty: ChirTypeId, mapping: HashMap<ChirTypeId, ChirTypeId>): ChirTypeId {
+    private func Substitute(ty: ChirTypeId, mapping: HashMap<ChirTypeId, ChirTypeId>,
+        callThisType!: Bool = false): ChirTypeId {
         if (ty == ARENA_INVALID_ID || mapping.isEmpty()) { return ty }
         if (let Some(replacement) <- mapping.get(ty)) { return replacement }
         let row = types.ReadType(ty)
-        if (row.kind == ccThisKind || row.kind == ccRefKind) {
+        if (row.kind == ccThisKind || (callThisType && row.kind == ccRefKind)) {
             let base = StripRefs(ty)
             let baseRow = types.ReadType(base)
             if (baseRow.kind == ccThisKind && (let Some(replacement) <- mapping.get(WithMode(base, 0)))) {
@@ -268,8 +269,19 @@ private class ArenaClosureConversionPass {
         }
         let args = Args(ty)
         if (args.isEmpty()) { return ty }
-        let updated = args.map({ arg => Substitute(arg, mapping) })
+        let updated = args.map({ arg => Substitute(arg, mapping, callThisType: callThisType) })
         return if (updated == args) { ty } else { types.InternType(row, updated) }
+    }
+
+    private func SubstituteCallThisType(body: ChirFuncArena, expr: ExprId,
+        mapping: HashMap<ChirTypeId, ChirTypeId>): Unit {
+        // Rewrite the payload separately from types shared with values in the clone map.
+        let old = UInt32(Word(body, expr, 1))
+        let updated = Substitute(old, mapping, callThisType: true)
+        if (old == updated) { return }
+        let words = Words(body, expr)
+        words[1] = UInt64(updated)
+        body.SetExprPayload(expr, words)
     }
 
     private func GenericMap(params: Array<ChirTypeId>, args: Array<ChirTypeId>): HashMap<ChirTypeId, ChirTypeId> {
@@ -973,7 +985,7 @@ private class ArenaClosureConversionPass {
                     case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch | ArenaPayloadFormat.Intrinsic |
                         ArenaPayloadFormat.Instantiation =>
                         for (ty in Ids(body, ArenaSpan.Unpack(Word(body, expr, 0)))) { record(ty) }
-                        if (DirectCall(kind) || Dispatch(kind)) { record(UInt32(Word(body, expr, 1))) }
+                        if (DirectCall(kind) || Dispatch(kind)) { SubstituteCallThisType(body, expr, substitutions) }
                     case _ => ()
                 }
             }
@@ -1189,6 +1201,75 @@ private class ArenaClosureConversionPass {
         return false
     }
 
+    private func ReachableAfterAllocation(body: ChirFuncArena, alloc: ExprId, edge: UInt32): HashSet<BlockId> {
+        let start = body.ReadValue(body.Operand(alloc, body.FirstSuccessor(alloc) + edge)).meta
+        let pending = ArrayList<BlockId>([start])
+        let reached = HashSet<BlockId>()
+        reached.add(start)
+        var i = 0
+        while (i < pending.size) {
+            let term = body.ReadBlock(pending[i]).lastExpr
+            i++
+            // A retry starts a new allocation, with its own success and exception paths.
+            if (term == ARENA_INVALID_ID || term == alloc) { continue }
+            for (j in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                let successor = body.ReadValue(body.Operand(term, j)).meta
+                if (reached.add(successor)) { pending.add(successor) }
+            }
+        }
+        return reached
+    }
+
+    private func ReturnCopyPoints(body: ChirFuncArena, group: GroupId, alloc: ExprId): ArrayList<ExprId> {
+        let normalOnly = ReachableAfterAllocation(body, alloc, 0)
+        let exceptional = ReachableAfterAllocation(body, alloc, 1)
+        for (block in exceptional) { normalOnly.remove(block) }
+        let copies = ArrayList<ExprId>()
+        let pending = ArrayList<BlockId>()
+        let seen = HashSet<BlockId>()
+        for (block in Blocks(body, group)) {
+            let term = body.ReadBlock(block).lastExpr
+            if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { continue }
+            if (normalOnly.contains(block)) { copies.add(term) }
+            if (exceptional.contains(block) && seen.add(block)) { pending.add(block) }
+        }
+        var i = 0
+        while (i < pending.size) {
+            let block = pending[i]
+            i++
+            let row = body.ReadBlock(block)
+            let preds = Array<BlockId>(Int64(row.predLen), { j => body.Predecessor(block, UInt32(j)) })
+            for (pred in preds) {
+                if (body.ReadBlock(pred).lastExpr != alloc && exceptional.contains(pred) && seen.add(pred)) {
+                    pending.add(pred)
+                }
+            }
+            if (!preds.any({ pred => normalOnly.contains(pred) && body.ReadBlock(pred).lastExpr != alloc })) { continue }
+            // An unwind edge must still target a landing pad after inserting a jump.
+            let landingPad = (row.flags & ARENA_LANDING_PAD) != 0
+            let catches = Ids(body, body.CatchTypes(block))
+            if (landingPad) { body.SetCatchTypes(block, [], landingPad: false) }
+            for (pred in preds) {
+                let term = body.ReadBlock(pred).lastExpr
+                let copy = term != alloc && normalOnly.contains(pred)
+                if (!copy && !landingPad) { continue }
+                let first = body.FirstSuccessor(term)
+                if (!landingPad && body.OperandCount(term) == first + 1) {
+                    copies.add(term)
+                    continue
+                }
+                let edge = body.CreateBlock(group)
+                if (landingPad) { body.SetCatchTypes(edge, catches) }
+                for (j in first..body.OperandCount(term)) {
+                    if (body.Operand(term, j) == row.value) { body.ReplaceSuccessor(term, j - first, edge) }
+                }
+                let jump = body.AppendExpr(edge, ExprKind.GOTO, [row.value], loc: body.ReadExpr(term).packedLoc)
+                if (copy) { copies.add(jump) }
+            }
+        }
+        return copies
+    }
+
     private func BoxMutableCapture(body: ChirFuncArena, capture: ValId): ValId {
         let row = body.ReadValue(capture)
         let ty = row.typeId
@@ -1239,35 +1320,21 @@ private class ArenaClosureConversionPass {
         let group = body.ReadBlock(block).group
         let groupRow = body.ReadGroup(group)
         if (groupRow.returnValue == capture) {
-            let normalBlocks = HashSet<BlockId>()
             let slot = if (op == ExprKind.TRY_ALLOCATE) {
-                let normal = body.ReadValue(body.Operand(alloc, body.FirstSuccessor(alloc))).meta
-                let pending = ArrayList<BlockId>([normal])
-                normalBlocks.add(normal)
-                var i = 0
-                while (i < pending.size) {
-                    let term = body.ReadBlock(pending[i]).lastExpr
-                    i++
-                    // A loop through this allocation cannot make its own exception edge normal.
-                    if (term == ARENA_INVALID_ID || term == alloc) { continue }
-                    for (j in body.FirstSuccessor(term)..body.OperandCount(term)) {
-                        let successor = body.ReadValue(body.Operand(term, j)).meta
-                        if (normalBlocks.add(successor)) { pending.add(successor) }
-                    }
-                }
                 let slot = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: ty, payload: [UInt64(valueType)], loc: loc)
                 body.SetGroupParameters(group, Ids(body, ArenaSpan(start: groupRow.paramStart, len: groupRow.paramLen)),
                     returnValue: slot)
                 slot
             } else { capture }
-            for (ret in Expressions(body, group)) {
-                if (ArenaKind(body, ret) != ExprKind.EXIT) { continue }
-                let parent = body.ReadLink(ret).parent
-                if (op == ExprKind.TRY_ALLOCATE && !normalBlocks.contains(parent)) { continue }
-                let loc = body.ReadExpr(ret).packedLoc
-                let field = Insert(body, parent, ret, ExprKind.GET_ELEMENT_REF, [box], ty: ty, payload: [0u64], loc: loc)
-                let current = Insert(body, parent, ret, ExprKind.LOAD, [field], ty: valueType, loc: loc)
-                Insert(body, parent, ret, ExprKind.STORE, [current, slot], loc: loc)
+            let copies = if (op == ExprKind.TRY_ALLOCATE) { ReturnCopyPoints(body, group, alloc).toArray() }
+                else { Expressions(body, group) }
+            for (point in copies) {
+                if (op == ExprKind.ALLOCATE && ArenaKind(body, point) != ExprKind.EXIT) { continue }
+                let parent = body.ReadLink(point).parent
+                let loc = body.ReadExpr(point).packedLoc
+                let field = Insert(body, parent, point, ExprKind.GET_ELEMENT_REF, [box], ty: ty, payload: [0u64], loc: loc)
+                let current = Insert(body, parent, point, ExprKind.LOAD, [field], ty: valueType, loc: loc)
+                Insert(body, parent, point, ExprKind.STORE, [current, slot], loc: loc)
             }
         } else if (op == ExprKind.ALLOCATE) { body.RemoveExpr(alloc) }
         return box
