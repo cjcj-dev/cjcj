@@ -59,6 +59,10 @@ class ArenaDeclarationMetaTest {
         let signature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
         let empty = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
         let named = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        empty.AddFeature("first")
+        empty.AddFeature("shared")
+        named.AddFeature("second")
+        named.AddFeature("shared")
         let param = builder.CreateParameter(int, DebugLocation(), named)
         param.SetIdentifier("%shared_value")
         param.SetSrcCodeIdentifier("value")
@@ -74,6 +78,8 @@ class ArenaDeclarationMetaTest {
         @Assert(second.ValueCount(), 1u32)
         @Expect(WireParamNames(emptyFirst.types, first), WireParamNames(namedFirst.types, second))
         @Expect(WireParamNames(namedFirst.types, second), ["%shared_value", "value"])
+        @Expect(WireFunctionFeatures(emptyFirst, first.FunctionId()), ["first", "shared", "second"])
+        @Expect(WireFunctionFeatures(namedFirst, second.FunctionId()), ["second", "shared", "first"])
     }
 
     @TestCase
@@ -135,6 +141,7 @@ class ArenaDeclarationMetaTest {
         let int = context.GetInt64Ty()
         let helperSignature = context.GetFuncTy(ArrayList<Type>(), int)
         let stub = builder.CreateFunction(helperSignature, "helper", packageName: pkg.GetName())
+        stub.AddFeature("f")
         let helper = builder.CreateFunction(helperSignature, "helper", packageName: pkg.GetName())
         let hostSignature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
         let host = builder.CreateFunction(hostSignature, "host", packageName: pkg.GetName())
@@ -148,6 +155,7 @@ class ArenaDeclarationMetaTest {
             let hostId = hostBody.FunctionId()
             let param = hostBody.ValueIdAt(0)
             let helperId = hostBody.ReadValue(hostBody.ParameterDefaultValue(param)).meta
+            @Expect(WireFunctionFeatures(wire, helperId), ["f"])
             @Expect(wire.metadata.funcs[helperId].hostFunc, hostId)
             @Expect(wire.metadata.funcs[helperId].hostParam, param)
         }
@@ -196,6 +204,13 @@ class ArenaDeclarationMetaTest {
         @Assert(ArenaValueTag(param), ARENA_PARAMETER)
         let (identifier, sourceName) = body.ValueNames(param)
         return [types.ReadString(identifier), types.ReadString(sourceName)]
+    }
+
+    private func WireFunctionFeatures(wire: ChirArenaWirePackage, id: FuncId): Array<String> {
+        let features = wire.metadata.funcs[id].features
+        return Array<String>(Int64(features.len), { i =>
+            wire.types.ReadString(wire.types.DeclarationIdAt(features, UInt32(i)))
+        })
     }
 
     @TestCase
