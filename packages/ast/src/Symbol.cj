@@ -50,21 +50,21 @@ public class Symbol <: Identifiable {
     public var hashID: HashID = HashID()
     public var scopeLevel: UInt32 = 0u32
     public var astKind: ASTKind = ASTKind.NODE
-    private let bodyAllocation = CurrentBodyAllocation()
-    private static let bodyTarget = BodyField<Symbol, Option<Decl>>(
-        { symbol, value => symbol.storedTarget = value })
+    private let bodyAllocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
     private var storedTarget: Option<Decl> = None
     public mut prop target: Option<Decl> {
         get() {
-            if (let Some(owner) <- node) { return bodyTarget.Read(owner, storedTarget) }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(edit) <- results.symbolTargets.get(symbolId))) { return edit.value }
             return storedTarget
         }
         set(value) {
             if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
                 let owner = node ?? throw ForeignBodyWriteException()
-                if (bodyTarget.Write(this, owner, value)) { return }
-                // A pre-existing symbol must not borrow the identity of fresh syntax.
-                throw ForeignBodyWriteException()
+                let offset = results.WriteOffset(owner)
+                if (offset < 0) { throw ForeignBodyWriteException() }
+                results.symbolTargets[symbolId] = BodyReceiverEdit(offset, this, value)
+                return
             }
             storedTarget = value
         }

@@ -193,7 +193,7 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     private static let bodyCheckFlag = BodyField<Decl, InheritanceVisitStatus>(
-        { node, value => node.storedCheckFlag = value })
+        { node, value => node.storedCheckFlag = value }, index: 47)
     private var storedCheckFlag: InheritanceVisitStatus = InheritanceVisitStatus.UNVISITED
     public mut prop checkFlag: InheritanceVisitStatus {
         get() { return bodyCheckFlag.Read(this, storedCheckFlag) }
@@ -672,7 +672,7 @@ public open class VarDeclAbstract <: Decl {
     public var typeNode: Option<Type> = None
     public var colonPos: Position = INVALID_POSITION
     private static let bodyInitializer = BodyField<VarDeclAbstract, Option<Expr>>(
-        { node, value => node.storedInitializer = value })
+        { node, value => node.storedInitializer = value }, index: 48)
     private var storedInitializer: Option<Expr> = None
     public mut prop initializer: Option<Expr> {
         get() { return bodyInitializer.Read(this, storedInitializer) }
@@ -843,7 +843,7 @@ public class FuncBody <: Node {
     public var doubleArrowPos: Position = INVALID_POSITION
     public var colonPos: Position = INVALID_POSITION
     private static let bodyRetType = BodyField<FuncBody, Option<Type>>(
-        { node, value => node.storedRetType = value })
+        { node, value => node.storedRetType = value }, index: 49)
     private var storedRetType: Option<Type> = None
     public mut prop retType: Option<Type> {
         get() { return bodyRetType.Read(this, storedRetType) }
@@ -852,14 +852,17 @@ public class FuncBody <: Node {
     public var body: Option<Block> = None
     public var generic: Option<Generic> = None
     private static let bodyFuncDecl = BodyField<FuncBody, Option<FuncDecl>>(
-        { node, value => node.storedFuncDecl = value })
+        { node, value => node.storedFuncDecl = value }, index: 50)
     private var storedFuncDecl: Option<FuncDecl> = None
     public mut prop funcDecl: Option<FuncDecl> {
         get() { return bodyFuncDecl.Read(this, storedFuncDecl) }
-        set(value) { if (!bodyFuncDecl.Write(this, this, value)) { storedFuncDecl = value } }
+        set(value) {
+            if (SameBodyReference(funcDecl, value)) { return }
+            if (!bodyFuncDecl.Write(this, this, value)) { storedFuncDecl = value }
+        }
     }
     private static let bodyCapturedVars = BodyField<FuncBody, ArrayList<NameReferenceExpr>>(
-        { node, value => node.storedCapturedVars = value })
+        { node, value => node.storedCapturedVars = value }, index: 51)
     private var storedCapturedVars = ArrayList<NameReferenceExpr>(0)
     public prop capturedVars: ArrayList<NameReferenceExpr> {
         get() {
@@ -872,30 +875,40 @@ public class FuncBody <: Node {
     }
 
     private func MutableCapturedVars(): ArrayList<NameReferenceExpr> {
-        return bodyCapturedVars.Edit(this, this, storedCapturedVars,
-            { value => ArrayList<NameReferenceExpr>(value.toArray()) }, { value => value }) ?? storedCapturedVars
+        let results = CurrentBodyResults() ?? return storedCapturedVars
+        return bodyCapturedVars.Edit(results, this, this,
+            { => ArrayList<NameReferenceExpr>(storedCapturedVars.toArray()) }, { value => value }) ?? storedCapturedVars
     }
     public var outerFunc: Option<FuncBody> = None
     private static let bodyParentClassLike = BodyField<FuncBody, Option<ClassLikeDecl>>(
-        { node, value => node.storedParentClassLike = value })
+        { node, value => node.storedParentClassLike = value }, index: 52)
     private var storedParentClassLike: Option<ClassLikeDecl> = None
     public mut prop parentClassLike: Option<ClassLikeDecl> {
         get() { return bodyParentClassLike.Read(this, storedParentClassLike) }
-        set(value) { if (!bodyParentClassLike.Write(this, this, value)) { storedParentClassLike = value } }
+        set(value) {
+            if (SameBodyReference(parentClassLike, value)) { return }
+            if (!bodyParentClassLike.Write(this, this, value)) { storedParentClassLike = value }
+        }
     }
     private static let bodyParentStruct = BodyField<FuncBody, Option<StructDecl>>(
-        { node, value => node.storedParentStruct = value })
+        { node, value => node.storedParentStruct = value }, index: 53)
     private var storedParentStruct: Option<StructDecl> = None
     public mut prop parentStruct: Option<StructDecl> {
         get() { return bodyParentStruct.Read(this, storedParentStruct) }
-        set(value) { if (!bodyParentStruct.Write(this, this, value)) { storedParentStruct = value } }
+        set(value) {
+            if (SameBodyReference(parentStruct, value)) { return }
+            if (!bodyParentStruct.Write(this, this, value)) { storedParentStruct = value }
+        }
     }
     private static let bodyParentEnum = BodyField<FuncBody, Option<EnumDecl>>(
-        { node, value => node.storedParentEnum = value })
+        { node, value => node.storedParentEnum = value }, index: 54)
     private var storedParentEnum: Option<EnumDecl> = None
     public mut prop parentEnum: Option<EnumDecl> {
         get() { return bodyParentEnum.Read(this, storedParentEnum) }
-        set(value) { if (!bodyParentEnum.Write(this, this, value)) { storedParentEnum = value } }
+        set(value) {
+            if (SameBodyReference(parentEnum, value)) { return }
+            if (!bodyParentEnum.Write(this, this, value)) { storedParentEnum = value }
+        }
     }
     private static let bodyCaptureKind = BodyField<FuncBody, CaptureKind>(
         { node, value => node.storedCaptureKind = value })

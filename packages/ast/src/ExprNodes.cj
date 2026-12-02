@@ -4,6 +4,7 @@ import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_NULLPTR_CHECK
 import cjcj::utils.Stoi
 import std.collection.*
+import std.sync.AtomicInt64
 
 private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
     let parts = ArrayList<String>(0)
@@ -39,36 +40,41 @@ private func exprJoinFuncArgs(values: ArrayList<FuncArg>, delimiter: String): St
 
 public open class Expr <: Node {
     private static let bodyExpectedLocalMode = BodyField<Expr, Option<ASTMode>>(
-        { node, value => node.storedExpectedLocalMode = value })
+        { node, value => node.storedExpectedLocalMode = value }, index: 14)
     private var storedExpectedLocalMode: Option<ASTMode> = None
     public mut prop expectedLocalMode: Option<ASTMode> {
         get() { return bodyExpectedLocalMode.Read(this, storedExpectedLocalMode) }
         set(value) { if (!bodyExpectedLocalMode.Write(this, this, value)) { storedExpectedLocalMode = value } }
     }
-    private static let bodyDesugarExpr = BodyField<Expr, Option<Expr>>(
-        { node, value => node.storedDesugarExpr = value })
+    private static let bodyDesugarExpr = BodyTypedField<Option<Expr>>(bodyDesugarExprBit,
+        { edits => edits.desugarExpr }, same: SameBodyReference<Expr>)
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
-        set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
+        set(value) { if (!bodyDesugarExpr.Write(this, storedDesugarExpr, value)) { storedDesugarExpr = value } }
     }
     private static let bodySourceExpr = BodyField<Expr, Option<Expr>>(
-        { node, value => node.storedSourceExpr = value })
+        { node, value => node.storedSourceExpr = value }, index: 15)
     private var storedSourceExpr: Option<Expr> = None
     public mut prop sourceExpr: Option<Expr> {
         get() { return bodySourceExpr.Read(this, storedSourceExpr) }
         set(value) { if (!bodySourceExpr.Write(this, this, value)) { storedSourceExpr = value } }
     }
-    private static let bodyMapExpr = BodyField<Expr, Option<Expr>>(
-        { node, value => node.storedMapExpr = value })
+    private static let bodyMapExpr = BodyTypedField<Option<Expr>>(bodyMapExprBit,
+        { edits => edits.mapExpr }, same: SameBodyReference<Expr>)
     private var storedMapExpr: Option<Expr> = None
     public mut prop mapExpr: Option<Expr> {
         get() { return bodyMapExpr.Read(this, storedMapExpr) }
-        set(value) { if (!bodyMapExpr.Write(this, this, value)) { storedMapExpr = value } }
+        set(value) { if (!bodyMapExpr.Write(this, storedMapExpr, value)) { storedMapExpr = value } }
     }
+    func ApplyExprBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
+        if (row.Has(bodyDesugarExprBit)) { storedDesugarExpr = edits.desugarExpr[row.offset] }
+        if (row.Has(bodyMapExprBit)) { storedMapExpr = edits.mapExpr[row.offset] }
+    }
+
     public var semiPos: Position = INVALID_POSITION
     private static let bodyConstNumValue = BodyField<Expr, Option<ConstNumValue>>(
-        { node, value => node.constNumValueOpt = value })
+        { node, value => node.constNumValueOpt = value }, index: 16)
     private var constNumValueOpt: Option<ConstNumValue> = None
 
     private static func CopyConstNum(stored: Option<ConstNumValue>): Option<ConstNumValue> {
@@ -87,14 +93,17 @@ public open class Expr <: Node {
     }
 
     public func GetConstNumValue(): Option<ConstNumValue> {
-        return synchronized(LazyFieldLock()) { bodyConstNumValue.Read(this, constNumValueOpt) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyConstNumValue.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { constNumValueOpt }
     }
 
     public mut prop constNumValue: ConstNumValue {
         get() {
-            if (let Some(value) <- bodyConstNumValue.Edit(this, this, constNumValueOpt, CopyConstNum, EnsureConstNum)) {
-                return value.getOrThrow()
-            }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(value) <- bodyConstNumValue.Edit(results, this, this,
+                    { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt) } },
+                    EnsureConstNum))) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- constNumValueOpt) {
                     value
@@ -123,28 +132,28 @@ public open class Expr <: Node {
         }
     }
     private static let bodyOverflowStrategy = BodyField<Expr, OverflowStrategy>(
-        { node, value => node.storedOverflowStrategy = value })
+        { node, value => node.storedOverflowStrategy = value }, index: 17)
     private var storedOverflowStrategy: OverflowStrategy = OverflowStrategy.NA
     public mut prop overflowStrategy: OverflowStrategy {
         get() { return bodyOverflowStrategy.Read(this, storedOverflowStrategy) }
         set(value) { if (!bodyOverflowStrategy.Write(this, this, value)) { storedOverflowStrategy = value } }
     }
     private static let bodyIsConst = BodyField<Expr, Bool>(
-        { node, value => node.storedIsConst = value })
+        { node, value => node.storedIsConst = value }, index: 18)
     private var storedIsConst: Bool = false
     public mut prop isConst: Bool {
         get() { return bodyIsConst.Read(this, storedIsConst) }
         set(value) { if (!bodyIsConst.Write(this, this, value)) { storedIsConst = value } }
     }
     private static let bodyIsBaseFunc = BodyField<Expr, Bool>(
-        { node, value => node.storedIsBaseFunc = value })
+        { node, value => node.storedIsBaseFunc = value }, index: 19)
     private var storedIsBaseFunc: Bool = false
     public mut prop isBaseFunc: Bool {
         get() { return bodyIsBaseFunc.Read(this, storedIsBaseFunc) }
         set(value) { if (!bodyIsBaseFunc.Write(this, this, value)) { storedIsBaseFunc = value } }
     }
     private static let bodyIsInFlowExpr = BodyField<Expr, Bool>(
-        { node, value => node.storedIsInFlowExpr = value })
+        { node, value => node.storedIsInFlowExpr = value }, index: 62)
     private var storedIsInFlowExpr: Bool = false
     public mut prop isInFlowExpr: Bool {
         get() { return bodyIsInFlowExpr.Read(this, storedIsInFlowExpr) }
@@ -473,18 +482,23 @@ public class Handler {
     public var commandPattern: Option<Pattern> = None
     public var block: Option<Block> = None
     public var desugaredLambda: Option<LambdaExpr> = None
-    private static let bodyCommandResultTy = BodyField<Handler, Option<Ty>>(
-        { node, value => node.storedCommandResultTy = value })
+    private static let nextBodyId = AtomicInt64(0)
+    private let bodyId = nextBodyId.fetchAdd(1)
+    private let bodyAllocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
     private var storedCommandResultTy: Option<Ty> = None
     public mut prop commandResultTy: Option<Ty> {
         get() {
-            if (let Some(owner) <- commandPattern) { return bodyCommandResultTy.Read(owner, storedCommandResultTy) }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(edit) <- results.handlerResults.get(bodyId))) { return edit.value }
             return storedCommandResultTy
         }
         set(value) {
-            if (CurrentBodyResults().isSome()) {
+            if ((let Some(results) <- CurrentBodyResults()) && bodyAllocation != results.allocation) {
                 let owner = commandPattern ?? throw ForeignBodyWriteException()
-                if (bodyCommandResultTy.Write(this, owner, value)) { return }
+                let offset = results.WriteOffset(owner)
+                if (offset < 0) { throw ForeignBodyWriteException() }
+                results.handlerResults[bodyId] = BodyReceiverEdit(offset, this, value)
+                return
             }
             storedCommandResultTy = value
         }
@@ -616,7 +630,7 @@ public class ResumeExpr <: Expr {
     public var throwingPos: Position = INVALID_POSITION
     public var throwingExpr: Option<Expr> = None
     private static let bodyEnclosing = BodyField<ResumeExpr, Option<Handler>>(
-        { node, value => node.storedEnclosing = value })
+        { node, value => node.storedEnclosing = value }, index: 20)
     private var storedEnclosing: Option<Handler> = None
     public mut prop enclosing: Option<Handler> {
         get() { return bodyEnclosing.Read(this, storedEnclosing) }
@@ -647,7 +661,7 @@ public class ReturnExpr <: Expr {
     public var returnPos: Position = INVALID_POSITION
     public var expr: Option<Expr> = None
     private static let bodyRefFuncBody = BodyField<ReturnExpr, Option<FuncBody>>(
-        { node, value => node.storedRefFuncBody = value })
+        { node, value => node.storedRefFuncBody = value }, index: 21)
     private var storedRefFuncBody: Option<FuncBody> = None
     public mut prop refFuncBody: Option<FuncBody> {
         get() { return bodyRefFuncBody.Read(this, storedRefFuncBody) }
@@ -671,7 +685,7 @@ public class ReturnExpr <: Expr {
 
 public class JumpExpr <: Expr {
     private static let bodyRefLoop = BodyField<JumpExpr, Option<Expr>>(
-        { node, value => node.storedRefLoop = value })
+        { node, value => node.storedRefLoop = value }, index: 22)
     private var storedRefLoop: Option<Expr> = None
     public mut prop refLoop: Option<Expr> {
         get() { return bodyRefLoop.Read(this, storedRefLoop) }
@@ -776,7 +790,7 @@ public class DoWhileExpr <: Expr {
 
 public open class OverloadableExpr <: Expr {
     private static let bodyOp = BodyField<OverloadableExpr, TokenKind>(
-        { node, value => node.storedOp = value })
+        { node, value => node.storedOp = value }, index: 23)
     private var storedOp: TokenKind = TokenKind.ILLEGAL
     public mut prop op: TokenKind {
         get() { return bodyOp.Read(this, storedOp) }
@@ -787,7 +801,7 @@ public open class OverloadableExpr <: Expr {
 
 public class AssignExpr <: OverloadableExpr {
     private static let bodyLeftValue = BodyField<AssignExpr, Option<Expr>>(
-        { node, value => node.storedLeftValue = value })
+        { node, value => node.storedLeftValue = value }, index: 24)
     private var storedLeftValue: Option<Expr> = None
     public mut prop leftValue: Option<Expr> {
         get() { return bodyLeftValue.Read(this, storedLeftValue) }
@@ -795,7 +809,7 @@ public class AssignExpr <: OverloadableExpr {
     }
     public var assignPos: Position = INVALID_POSITION
     private static let bodyRightExpr = BodyField<AssignExpr, Option<Expr>>(
-        { node, value => node.storedRightExpr = value })
+        { node, value => node.storedRightExpr = value }, index: 25)
     private var storedRightExpr: Option<Expr> = None
     public mut prop rightExpr: Option<Expr> {
         get() { return bodyRightExpr.Read(this, storedRightExpr) }
@@ -944,7 +958,7 @@ public class SubscriptExpr <: OverloadableExpr {
     public let commaPos: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     private static let bodyIsTupleAccess = BodyField<SubscriptExpr, Bool>(
-        { node, value => node.storedIsTupleAccess = value })
+        { node, value => node.storedIsTupleAccess = value }, index: 26)
     private var storedIsTupleAccess: Bool = false
     public mut prop isTupleAccess: Bool {
         get() { return bodyIsTupleAccess.Read(this, storedIsTupleAccess) }
@@ -977,7 +991,7 @@ public class SubscriptExpr <: OverloadableExpr {
         for (indexExpr in indexExprs) {
             indexExpr.Clear()
         }
-        commaPos.clear()
+        // Comma positions belong to the parsed index list across retries.
         super.Clear()
     }
 }
@@ -1054,7 +1068,7 @@ extend LitConstKind <: Equatable<LitConstKind> {
 
 public class LitConstExpr <: Expr {
     private static let bodyRef = BodyField<LitConstExpr, Option<RefType>>(
-        { node, value => node.storedRef = value })
+        { node, value => node.storedRef = value }, index: 27)
     private var storedRef: Option<RefType> = None
     public mut prop ref: Option<RefType> {
         get() { return bodyRef.Read(this, storedRef) }
@@ -1215,7 +1229,7 @@ public class LitConstExpr <: Expr {
 
 public class FuncArg <: Node {
     private static let bodyCheckedMode = BodyField<FuncArg, Option<ASTMode>>(
-        { node, value => node.storedCheckedMode = value })
+        { node, value => node.storedCheckedMode = value }, index: 28)
     private var storedCheckedMode: Option<ASTMode> = None
     public mut prop checkedMode: Option<ASTMode> {
         get() { return bodyCheckedMode.Read(this, storedCheckedMode) }
@@ -1224,7 +1238,7 @@ public class FuncArg <: Node {
     public var name: SrcIdentifier = SrcIdentifier()
     public var colonPos: Position = INVALID_POSITION
     private static let bodyExpr = BodyField<FuncArg, Option<Expr>>(
-        { node, value => node.storedExpr = value })
+        { node, value => node.storedExpr = value }, index: 29)
     private var storedExpr: Option<Expr> = None
     public mut prop expr: Option<Expr> {
         get() { return bodyExpr.Read(this, storedExpr) }
@@ -1309,7 +1323,7 @@ extend CallKind <: Equatable<CallKind> {
 
 public class CallExpr <: Expr {
     private static let bodyBaseFunc = BodyField<CallExpr, Option<Expr>>(
-        { node, value => node.storedBaseFunc = value })
+        { node, value => node.storedBaseFunc = value }, index: 30)
     private var storedBaseFunc: Option<Expr> = None
     public mut prop baseFunc: Option<Expr> {
         get() { return bodyBaseFunc.Read(this, storedBaseFunc) }
@@ -1319,34 +1333,42 @@ public class CallExpr <: Expr {
     public let args: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var modal: Option<ASTModalInfo> = None
-    private static let bodyResolvedFunction = BodyField<CallExpr, Option<FuncDecl>>(
-        { node, value => node.storedResolvedFunction = value })
+    private static let bodyResolvedFunction = BodyTypedField<Option<FuncDecl>>(bodyResolvedFunctionBit,
+        { edits => edits.resolvedFunction }, same: SameBodyReference<FuncDecl>)
     private var storedResolvedFunction: Option<FuncDecl> = None
     public mut prop resolvedFunction: Option<FuncDecl> {
         get() { return bodyResolvedFunction.Read(this, storedResolvedFunction) }
-        set(value) { if (!bodyResolvedFunction.Write(this, this, value)) { storedResolvedFunction = value } }
+        set(value) { if (!bodyResolvedFunction.Write(this, storedResolvedFunction, value)) { storedResolvedFunction = value } }
     }
-    private static let bodyCallKind = BodyField<CallExpr, CallKind>(
-        { node, value => node.storedCallKind = value })
+    private static let bodyCallKind = BodyTypedField<CallKind>(bodyCallKindBit,
+        { edits => edits.callKind }, same: { left, right => left == right })
     private var storedCallKind: CallKind = CallKind.CALL_INVALID
     public mut prop callKind: CallKind {
         get() { return bodyCallKind.Read(this, storedCallKind) }
-        set(value) { if (!bodyCallKind.Write(this, this, value)) { storedCallKind = value } }
+        set(value) { if (!bodyCallKind.Write(this, storedCallKind, value)) { storedCallKind = value } }
     }
+    func ApplyCallBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
+        if (row.Has(bodyResolvedFunctionBit)) { storedResolvedFunction = edits.resolvedFunction[row.offset] }
+        if (row.Has(bodyCallKindBit)) { storedCallKind = edits.callKind[row.offset] }
+    }
+
     private static let bodyDesugarArgs = BodyField<CallExpr, Option<ArrayList<Option<FuncArg>>>>(
-        { node, value => node.storedDesugarArgs = value })
+        { node, value => node.storedDesugarArgs = value }, index: 31)
     private var storedDesugarArgs: Option<ArrayList<Option<FuncArg>>> = None
     public mut prop desugarArgs: Option<ArrayList<Option<FuncArg>>> {
         get() { return bodyDesugarArgs.Read(this, storedDesugarArgs) }
         set(value) { if (!bodyDesugarArgs.Write(this, this, value)) { storedDesugarArgs = value } }
     }
     private static let bodyDefaultArgs = BodyField<CallExpr, Option<ArrayList<FuncArg>>>(
-        { node, value => node.storedDefaultArgs = value })
+        { node, value => node.storedDefaultArgs = value }, index: 32,
+        clearBacking: { node => ClearBodyList(node.storedDefaultArgs) })
     private var storedDefaultArgs: Option<ArrayList<FuncArg>> = None
     public prop defaultArgs: ArrayList<FuncArg> {
         get() {
-            if (let Some(value) <- bodyDefaultArgs.Edit(this, this, storedDefaultArgs, CopyBodyList<FuncArg>,
-                EnsureBodyList<FuncArg>)) { return value.getOrThrow() }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(value) <- bodyDefaultArgs.Edit(results, this, this,
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedDefaultArgs) } },
+                    EnsureBodyList<FuncArg>))) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedDefaultArgs) {
                     value
@@ -1369,16 +1391,17 @@ public class CallExpr <: Expr {
     }
 
     public func GetDefaultArgsOrNone(): Option<ArrayList<FuncArg>> {
-        return synchronized(LazyFieldLock()) { bodyDefaultArgs.Read(this, storedDefaultArgs) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyDefaultArgs.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { storedDefaultArgs }
     }
 
     public func ClearDefaultArgs(): Unit {
-        if (bodyDefaultArgs.Write(this, this, None)) { return }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            bodyDefaultArgs.Clear(results, this, this, None, ClearBodyList<FuncArg>)) { return }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedDefaultArgs) {
-                value.clear()
-                storedDefaultArgs = None
-            }
+            ClearBodyList(storedDefaultArgs)
+            storedDefaultArgs = None
         }
     }
 
@@ -1431,12 +1454,15 @@ public class CallExpr <: Expr {
 public open class NameReferenceExpr <: Expr {
     public var leftAnglePos: Position = INVALID_POSITION
     private static let bodyTypeArguments = BodyField<NameReferenceExpr, Option<ArrayList<Type>>>(
-        { node, value => node.storedTypeArguments = value })
+        { node, value => node.storedTypeArguments = value }, index: 33,
+        clearBacking: { node => ClearBodyList(node.storedTypeArguments) })
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {
-            if (let Some(value) <- bodyTypeArguments.Edit(this, this, storedTypeArguments, CopyBodyList<Type>,
-                EnsureBodyList<Type>)) { return value.getOrThrow() }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
+                    EnsureBodyList<Type>))) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTypeArguments) {
                     value
@@ -1459,27 +1485,39 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        return synchronized(LazyFieldLock()) { bodyTypeArguments.Read(this, storedTypeArguments) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { storedTypeArguments }
     }
 
     public func ClearTypeArguments(): Unit {
-        if (bodyTypeArguments.Write(this, this, None)) { return }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedTypeArguments) {
-                value.clear()
-                storedTypeArguments = None
-            }
+            ClearBodyList(storedTypeArguments)
+            storedTypeArguments = None
         }
     }
 
     public var rightAnglePos: Position = INVALID_POSITION
-    private static let bodyInstantiationTypes = BodyField<NameReferenceExpr, Option<ArrayList<Ty>>>(
-        { node, value => node.storedInstantiationTypes = value })
+    private static let bodyInstantiationTypes = BodyTypedField<Option<ArrayList<Ty>>>(bodyInstantiationTypesBit, { edits => edits.instantiationTypes })
     private var storedInstantiationTypes: Option<ArrayList<Ty>> = None
     public prop instantiationTypes: ArrayList<Ty> {
         get() {
-            if (let Some(value) <- bodyInstantiationTypes.Edit(this, this, storedInstantiationTypes, CopyBodyList<Ty>,
-                EnsureBodyList<Ty>)) { return value.getOrThrow() }
+            if (let Some(results) <- CurrentBodyResults()) {
+                let offset = results.WriteOffset(this)
+                if (offset >= 0) {
+                    let edited = results.typed.instantiationTypes.get(Int32(offset))
+                    if ((let Some(value) <- edited) && (let Some(list) <- value)) { return list }
+                    let list = if (edited.isSome()) {
+                        ArrayList<Ty>(0)
+                    } else {
+                        synchronized(LazyFieldLock()) { CopyBodyList(storedInstantiationTypes).getOrThrow() }
+                    }
+                    bodyInstantiationTypes.SetAt(results, this, offset, Some(list))
+                    return list
+                }
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedInstantiationTypes) {
                     value
@@ -1502,45 +1540,60 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
-        return synchronized(LazyFieldLock()) { bodyInstantiationTypes.Read(this, storedInstantiationTypes) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyInstantiationTypes.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { storedInstantiationTypes }
     }
 
     public func ClearInstantiationTypes(): Unit {
-        if (bodyInstantiationTypes.Write(this, this, None)) { return }
-        synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedInstantiationTypes) {
-                value.clear()
-                storedInstantiationTypes = None
+        if (let Some(results) <- CurrentBodyResults()) {
+            let offset = results.WriteOffset(this)
+            if (offset >= 0) {
+                if (let Some(value) <- results.typed.instantiationTypes.get(Int32(offset))) {
+                    ClearBodyList(value)
+                }
+                bodyInstantiationTypes.SetAt(results, this, offset, None)
+                results.editedMask[offset] |= bodyClearInstantiationTypesBit
+                return
             }
         }
+        synchronized(LazyFieldLock()) {
+            ClearBodyList(storedInstantiationTypes)
+            storedInstantiationTypes = None
+        }
+    }
+
+    func ApplyInstantiationTypes(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
+        if (row.Has(bodyClearInstantiationTypesBit)) { ClearBodyList(storedInstantiationTypes) }
+        storedInstantiationTypes = edits.instantiationTypes[row.offset]
     }
 
     public prop instTys: ArrayList<Ty> {
         get() { return instantiationTypes }
     }
     private static let bodyCallOrPattern = BodyField<NameReferenceExpr, Option<Node>>(
-        { node, value => node.storedCallOrPattern = value })
+        { node, value => node.storedCallOrPattern = value }, index: 34)
     private var storedCallOrPattern: Option<Node> = None
     public mut prop callOrPattern: Option<Node> {
         get() { return bodyCallOrPattern.Read(this, storedCallOrPattern) }
         set(value) { if (!bodyCallOrPattern.Write(this, this, value)) { storedCallOrPattern = value } }
     }
     private static let bodyMatchedParentTy = BodyField<NameReferenceExpr, Option<Ty>>(
-        { node, value => node.storedMatchedParentTy = value })
+        { node, value => node.storedMatchedParentTy = value }, index: 35)
     private var storedMatchedParentTy: Option<Ty> = None
     public mut prop matchedParentTy: Option<Ty> {
         get() { return bodyMatchedParentTy.Read(this, storedMatchedParentTy) }
         set(value) { if (!bodyMatchedParentTy.Write(this, this, value)) { storedMatchedParentTy = value } }
     }
     private static let bodyAliasTarget = BodyField<NameReferenceExpr, Option<TypeAliasDecl>>(
-        { node, value => node.storedAliasTarget = value })
+        { node, value => node.storedAliasTarget = value }, index: 36)
     private var storedAliasTarget: Option<TypeAliasDecl> = None
     public mut prop aliasTarget: Option<TypeAliasDecl> {
         get() { return bodyAliasTarget.Read(this, storedAliasTarget) }
         set(value) { if (!bodyAliasTarget.Write(this, this, value)) { storedAliasTarget = value } }
     }
     private static let bodyIsAlone = BodyField<NameReferenceExpr, Bool>(
-        { node, value => node.storedIsAlone = value })
+        { node, value => node.storedIsAlone = value }, index: 37)
     private var storedIsAlone: Bool = true
     public mut prop isAlone: Bool {
         get() { return bodyIsAlone.Read(this, storedIsAlone) }
@@ -1585,7 +1638,7 @@ public open class NameReferenceExpr <: Expr {
 
 public class MemberAccess <: NameReferenceExpr {
     private static let bodyBaseExpr = BodyField<MemberAccess, Option<Expr>>(
-        { node, value => node.storedBaseExpr = value })
+        { node, value => node.storedBaseExpr = value }, index: 38)
     private var storedBaseExpr: Option<Expr> = None
     public mut prop baseExpr: Option<Expr> {
         get() { return bodyBaseExpr.Read(this, storedBaseExpr) }
@@ -1593,19 +1646,22 @@ public class MemberAccess <: NameReferenceExpr {
     }
     public var dotPos: Position = INVALID_POSITION
     private static let bodyField = BodyField<MemberAccess, SrcIdentifier>(
-        { node, value => node.storedField = value })
+        { node, value => node.storedField = value }, index: 39)
     private var storedField: SrcIdentifier = SrcIdentifier()
     public mut prop field: SrcIdentifier {
         get() { return bodyField.Read(this, storedField) }
         set(value) { if (!bodyField.Write(this, this, value)) { storedField = value } }
     }
     private static let bodyTargets = BodyField<MemberAccess, Option<ArrayList<Option<FuncDecl>>>>(
-        { node, value => node.storedTargets = value })
+        { node, value => node.storedTargets = value }, index: 40,
+        clearBacking: { node => ClearBodyList(node.storedTargets) })
     private var storedTargets: Option<ArrayList<Option<FuncDecl>>> = None
     public prop targets: ArrayList<Option<FuncDecl>> {
         get() {
-            if (let Some(value) <- bodyTargets.Edit(this, this, storedTargets, CopyBodyList<Option<FuncDecl>>,
-                EnsureBodyList<Option<FuncDecl>>)) { return value.getOrThrow() }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(value) <- bodyTargets.Edit(results, this, this,
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTargets) } },
+                    EnsureBodyList<Option<FuncDecl>>))) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTargets) {
                     value
@@ -1628,33 +1684,35 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<FuncDecl>>> {
-        return synchronized(LazyFieldLock()) { bodyTargets.Read(this, storedTargets) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyTargets.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { storedTargets }
     }
 
     public func ClearTargets(): Unit {
-        if (bodyTargets.Write(this, this, None)) { return }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            bodyTargets.Clear(results, this, this, None, ClearBodyList<Option<FuncDecl>>)) { return }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedTargets) {
-                value.clear()
-                storedTargets = None
-            }
+            ClearBodyList(storedTargets)
+            storedTargets = None
         }
     }
 
-    private static let bodyTarget = BodyField<MemberAccess, Option<Decl>>(
-        { node, value => node.storedTarget = value })
     private var storedTarget: Option<Decl> = None
     public mut prop target: Option<Decl> {
-        get() { return bodyTarget.Read(this, storedTarget) }
-        set(value) { if (!bodyTarget.Write(this, this, value)) { storedTarget = value } }
+        get() { return bodyTargetField.Read(this, storedTarget) }
+        set(value) { if (!bodyTargetField.Write(this, storedTarget, value)) { storedTarget = value } }
     }
     private static let bodyFoundUpperBoundMap = BodyField<MemberAccess, Option<ArrayList<(Decl, ArrayList<Ty>)>>>(
-        { node, value => node.storedFoundUpperBoundMap = value })
+        { node, value => node.storedFoundUpperBoundMap = value }, index: 41,
+        clearBacking: { node => ClearBodyList(node.storedFoundUpperBoundMap) })
     private var storedFoundUpperBoundMap: Option<ArrayList<(Decl, ArrayList<Ty>)>> = None
     public prop foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> {
         get() {
-            if (let Some(value) <- bodyFoundUpperBoundMap.Edit(this, this, storedFoundUpperBoundMap, CopyBodyList<(Decl, ArrayList<Ty>)>,
-                EnsureBodyList<(Decl, ArrayList<Ty>)>)) { return value.getOrThrow() }
+            if ((let Some(results) <- CurrentBodyResults()) &&
+                (let Some(value) <- bodyFoundUpperBoundMap.Edit(results, this, this,
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedFoundUpperBoundMap) } },
+                    EnsureBodyList<(Decl, ArrayList<Ty>)>))) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedFoundUpperBoundMap) {
                     value
@@ -1677,21 +1735,22 @@ public class MemberAccess <: NameReferenceExpr {
     }
 
     public func GetFoundUpperBoundMapOrNone(): Option<ArrayList<(Decl, ArrayList<Ty>)>> {
-        return synchronized(LazyFieldLock()) { bodyFoundUpperBoundMap.Read(this, storedFoundUpperBoundMap) }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            (let Some(value) <- bodyFoundUpperBoundMap.Find(results, this))) { return value }
+        return synchronized(LazyFieldLock()) { storedFoundUpperBoundMap }
     }
 
     public func ClearFoundUpperBoundMap(): Unit {
-        if (bodyFoundUpperBoundMap.Write(this, this, None)) { return }
+        if ((let Some(results) <- CurrentBodyResults()) &&
+            bodyFoundUpperBoundMap.Clear(results, this, this, None, ClearBodyList<(Decl, ArrayList<Ty>)>)) { return }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedFoundUpperBoundMap) {
-                value.clear()
-                storedFoundUpperBoundMap = None
-            }
+            ClearBodyList(storedFoundUpperBoundMap)
+            storedFoundUpperBoundMap = None
         }
     }
 
     private static let bodyIsExposedAccess = BodyField<MemberAccess, Bool>(
-        { node, value => node.storedIsExposedAccess = value })
+        { node, value => node.storedIsExposedAccess = value }, index: 61)
     private var storedIsExposedAccess: Bool = false
     public mut prop isExposedAccess: Bool {
         get() { return bodyIsExposedAccess.Read(this, storedIsExposedAccess) }
@@ -1848,7 +1907,7 @@ public class ArrayLit <: Expr {
     public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightSquarePos: Position = INVALID_POSITION
     private static let bodyInitFunc = BodyField<ArrayLit, Option<FuncDecl>>(
-        { node, value => node.storedInitFunc = value })
+        { node, value => node.storedInitFunc = value }, index: 42)
     private var storedInitFunc: Option<FuncDecl> = None
     public mut prop initFunc: Option<FuncDecl> {
         get() { return bodyInitFunc.Read(this, storedInitFunc) }
@@ -1874,7 +1933,7 @@ public class ArrayExpr <: Expr {
     public let commaPosVector: ArrayList<Position> = ArrayList<Position>(0)
     public var rightParenPos: Position = INVALID_POSITION
     private static let bodyInitFunc = BodyField<ArrayExpr, Option<FuncDecl>>(
-        { node, value => node.storedInitFunc = value })
+        { node, value => node.storedInitFunc = value }, index: 43)
     private var storedInitFunc: Option<FuncDecl> = None
     public mut prop initFunc: Option<FuncDecl> {
         get() { return bodyInitFunc.Read(this, storedInitFunc) }

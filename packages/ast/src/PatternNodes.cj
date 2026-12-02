@@ -21,7 +21,7 @@ private func joinPatternTypeStrings(values: ArrayList<Type>, delimiter: String):
 
 public open class Pattern <: Node {
     private static let bodyCtxExpr = BodyField<Pattern, Option<Expr>>(
-        { node, value => node.storedCtxExpr = value })
+        { node, value => node.storedCtxExpr = value }, index: 55)
     private var storedCtxExpr: Option<Expr> = None
     public mut prop ctxExpr: Option<Expr> {
         get() { return bodyCtxExpr.Read(this, storedCtxExpr) }
@@ -54,7 +54,7 @@ public class InvalidPattern <: Pattern {
 public class ConstPattern <: Pattern {
     public var literal: Option<Expr> = None
     private static let bodyOperatorCallExpr = BodyField<ConstPattern, Option<CallExpr>>(
-        { node, value => node.storedOperatorCallExpr = value })
+        { node, value => node.storedOperatorCallExpr = value }, index: 56)
     private var storedOperatorCallExpr: Option<CallExpr> = None
     public mut prop operatorCallExpr: Option<CallExpr> {
         get() { return bodyOperatorCallExpr.Read(this, storedOperatorCallExpr) }
@@ -90,7 +90,7 @@ public class WildcardPattern <: Pattern {
 public class VarPattern <: Pattern {
     public var varDecl: Option<VarDecl> = None
     private static let bodyDesugarExpr = BodyField<VarPattern, Option<Expr>>(
-        { node, value => node.storedDesugarExpr = value })
+        { node, value => node.storedDesugarExpr = value }, index: 57)
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
@@ -165,7 +165,7 @@ public class TypePattern <: Pattern {
     public var colonPos: Position = INVALID_POSITION
     public var typeNode: Option<Type> = None
     private static let bodyDesugarExpr = BodyField<TypePattern, Option<Expr>>(
-        { node, value => node.storedDesugarExpr = value })
+        { node, value => node.storedDesugarExpr = value }, index: 58)
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
@@ -173,7 +173,7 @@ public class TypePattern <: Pattern {
     }
     public var desugarVarPattern: Option<VarPattern> = None
     private static let bodyNeedRuntimeTypeCheck = BodyField<TypePattern, Bool>(
-        { node, value => node.storedNeedRuntimeTypeCheck = value })
+        { node, value => node.storedNeedRuntimeTypeCheck = value }, index: 59)
     private var storedNeedRuntimeTypeCheck: Bool = true
     public mut prop needRuntimeTypeCheck: Bool {
         get() { return bodyNeedRuntimeTypeCheck.Read(this, storedNeedRuntimeTypeCheck) }
@@ -248,7 +248,7 @@ public class EnumPattern <: Pattern {
 public class VarOrEnumPattern <: Pattern {
     public var identifier: SrcIdentifier = SrcIdentifier()
     private static let bodyPattern = BodyField<VarOrEnumPattern, Option<Pattern>>(
-        { node, value => node.storedPattern = value })
+        { node, value => node.storedPattern = value }, index: 60)
     private var storedPattern: Option<Pattern> = None
     public mut prop pattern: Option<Pattern> {
         get() { return bodyPattern.Read(this, storedPattern) }

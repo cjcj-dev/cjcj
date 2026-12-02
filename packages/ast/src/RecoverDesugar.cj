@@ -137,6 +137,7 @@ public func RecoverToCallExpr(ce: CallExpr): Unit {
         if ((let Some(baseFunc) <- callExpr.baseFunc) &&
             (let Some(member) <- (baseFunc as MemberAccess)) && member.field == "()") {
             // The discarded call is kept for diagnostics. Detach its borrowed children.
+            RequirePrivateBodySyntax(callExpr)
             member.baseExpr = None
             callExpr.args.clear()
             if (let Some(file) <- ce.curFile) {

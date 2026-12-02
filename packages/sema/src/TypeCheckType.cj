@@ -366,8 +366,9 @@ private func RestoreTypes(source: ArrayList<Type>, backup: ArrayList<Type>): Uni
 // C++ src/Sema/TypeCheckType.cpp:195-224 TypeCheckerImpl::CheckRefTypeWithRealTarget.
 private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeManager,
     refType: RefType): Bool {
+    // Each explicit argument is cloned by BackupTypes.
+    if (IsBodySemaWorker()) { throw BodySemaCloneException() }
     let backup = ArrayList<Type>()
-    // CheckRefType calls this only when the reference has explicit arguments.
     let typeArgs = refType.typeArguments
     BackupTypes(typeArgs, backup)
     let target = refType.ref.target

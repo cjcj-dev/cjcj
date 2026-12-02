@@ -6868,6 +6868,7 @@ extend TypeChecker {
                     ma.baseExpr.getOrThrow().SetTy(maybeSolution)
                     return GetObjMemberAccessTarget(ctx, ma, maybeSolution)
                 }
+                impl.typeManager.RequireOwnedBodyPlaceholder(genericsTy)
                 let constraint = impl.typeManager.constraints.GetOrCreate(genericsTy)
                 genericsTy.upperBounds.clear()
                 for (upperBound in constraint.ubs.values) {

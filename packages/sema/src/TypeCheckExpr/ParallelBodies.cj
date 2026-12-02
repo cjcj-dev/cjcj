@@ -99,7 +99,8 @@ internal class BodyWork {
     var baseId = -1
     var count = 0
     var serial = false
-    var delta: Option<BodyDelta> = None
+    var delta: Option<BodyTypeckDelta> = None
+    var checked: Option<BodyReplay> = None
 
     init(decl: FuncDecl, slot: Int64) {
         this.decl = decl
@@ -107,17 +108,15 @@ internal class BodyWork {
     }
 }
 
-internal class BodyDelta {
-    let ast: BodyTypeckResults
+internal class BodyReplay {
     let diags: Array<Diagnostic>
     let trashBin: ArrayList<(File, Node)>
     let contextEdits: (ASTContext) -> Unit
     let typeUsage: (TypeManager) -> Unit
     let threadId: Int64
 
-    init(ast: BodyTypeckResults, diags: Array<Diagnostic>, trashBin: ArrayList<(File, Node)>,
+    init(diags: Array<Diagnostic>, trashBin: ArrayList<(File, Node)>,
         contextEdits: (ASTContext) -> Unit, typeUsage: (TypeManager) -> Unit) {
-        this.ast = ast
         this.diags = diags
         this.trashBin = trashBin
         this.contextEdits = contextEdits
@@ -271,9 +270,9 @@ extend TypeChecker {
             var checked = 0
             var deferred = 0
             for (item in plan.work) {
-                if (let Some(delta) <- item.delta) {
+                if (let Some(replay) <- item.checked) {
                     checked++
-                    threads.add(delta.threadId)
+                    threads.add(replay.threadId)
                 } else if (!item.serial) {
                     deferred++
                 }
@@ -285,7 +284,10 @@ extend TypeChecker {
         // synthesize another declaration. Keep diagnostics and context edits
         // in their original replay order.
         for (item in plan.work) {
-            if (let Some(delta) <- item.delta) { delta.ast.ApplyToAST() }
+            if (let Some(delta) <- item.delta) {
+                delta.ApplyToAST()
+                item.delta = None
+            }
         }
         for (action in plan.replay) { action() }
         if (trace) { TracePackageBodies(pkg, checked, deferred, threadCount) }
@@ -313,13 +315,13 @@ extend TypeChecker {
         let item = BodyWork(fd, plan.work.size)
         plan.work.add(item)
         plan.AddReplay({ =>
-            if (let Some(delta) <- item.delta) {
+            if (let Some(replay) <- item.checked) {
                 item.decl.EnableAttr(Attribute.IS_CHECK_VISITED)
-                delta.contextEdits(ctx)
-                item.delta = None
-                for ((file, node) in delta.trashBin) { AddToFileTrash(file, node) }
-                delta.typeUsage(impl.typeManager)
-                for (diag in delta.diags) { plan.diagnostics.HandleDiagnostic(diag) }
+                replay.contextEdits(ctx)
+                item.checked = None
+                for ((file, node) in replay.trashBin) { AddToFileTrash(file, node) }
+                replay.typeUsage(impl.typeManager)
+                for (diag in replay.diags) { plan.diagnostics.HandleDiagnostic(diag) }
             } else {
                 let buffer = impl.diag.getOrThrow()
                 TypeCheckTopLevelDecl(ctx, item.decl)
@@ -374,9 +376,10 @@ extend TypeChecker {
                 var workerCtx = ctx.ForkForBodyOverlay()
                 var buffer = plan.diagnostics.ForkForBody()
                 var worker = NewBodyWorker(UInt64(ordinal), buffer)
+                let walkerScratch = BodyWalkerScratch()
                 while (let Some(index) <- scheduler.Claim()) {
                     let checked = try {
-                        worker.CheckBodyTask(workerCtx, order[index], ownerSlotByNodeId, buffer)
+                        worker.CheckBodyTask(workerCtx, order[index], ownerSlotByNodeId, buffer, walkerScratch)
                     } finally {
                         scheduler.Release(index)
                     }
@@ -402,8 +405,9 @@ extend TypeChecker {
     }
 
     private func CheckBodyTask(ctx: ASTContext, item: BodyWork, ownerSlotByNodeId: Array<Int32>,
-        buffer: DiagnosticEngine): Bool {
-        let ast = BodyTypeckResults(item.decl, item.baseId, item.count, Int32(item.slot), ownerSlotByNodeId)
+        buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch): Bool {
+        let ast = BodyTypeckResults(item.decl, item.baseId, item.count, Int32(item.slot), ownerSlotByNodeId,
+            walkerScratch: walkerScratch)
         let trash = ArrayList<(File, Node)>()
         SetBodyTrashBuffer(Some(trash))
         currentBodyResults = Some(ast)
@@ -427,7 +431,8 @@ extend TypeChecker {
                 return false
             }
         }
-        item.delta = Some(BodyDelta(ast, diags, trash, ctx.TakeBodyEdits(), impl.typeManager.TakeBodyUsage()))
+        item.delta = Some(ast.Seal())
+        item.checked = Some(BodyReplay(diags, trash, ctx.TakeBodyEdits(), impl.typeManager.TakeBodyUsage()))
         return true
     }
 }
