@@ -189,8 +189,10 @@ class ArenaRpoWorklist {
     private var cursor: Int64
     private var count = 0i64
 
-    init(body: ChirBodyReader) {
-        order = ArenaDataflowFramework(body)
+    init(body: ChirBodyReader) { this(ArenaDataflowFramework(body)) }
+
+    init(order: ArenaDataflowFramework) {
+        this.order = order
         pending = Array<Bool>(order.OrderCount(), repeat: false)
         cursor = pending.size
     }
@@ -235,7 +237,8 @@ public class ArenaRangeAnalysis {
     private let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
     private let visits: Array<Int64>
     private let reached: Array<Bool>
-    private let work: ArenaRpoWorklist
+    private let firstVisits: ArenaRpoWorklist
+    private let revisits: ArenaRpoWorklist
 
     public init(body: ChirFuncArena, refine!: Bool = true) {
         this.body = body
@@ -269,7 +272,9 @@ public class ArenaRangeAnalysis {
         let blocks = Int64(body.BlockCount())
         heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         visits = Array<Int64>(blocks, repeat: 0)
-        work = ArenaRpoWorklist(body)
+        let order = ArenaDataflowFramework(body)
+        firstVisits = ArenaRpoWorklist(order)
+        revisits = ArenaRpoWorklist(order)
         reached = Array<Bool>(blocks, repeat: false)
         for (i in 0..values) {
             let value = body.ValueIdAt(UInt32(i))
@@ -288,8 +293,10 @@ public class ArenaRangeAnalysis {
         }
         initial.copyTo(state)
         if (body.RootGroup() != ARENA_INVALID_ID) { Seed(body.RootGroup()) }
-        while (!work.IsEmpty()) {
-            let block = work.Pop()
+        // Give pending first visits a chance to contribute bounds before repeated
+        // transfers at a loop header trigger widening. Both queues retain RPO.
+        while (!firstVisits.IsEmpty() || !revisits.IsEmpty()) {
+            let block = if (firstVisits.IsEmpty()) { revisits.Pop() } else { firstVisits.Pop() }
             visits[Int64(block)]++
             Restore(block)
             Walk(block, None)
@@ -327,7 +334,7 @@ public class ArenaRangeAnalysis {
 
     private func Queue(block: BlockId): Unit {
         reached[Int64(block)] = true
-        work.Schedule(block)
+        if (visits[Int64(block)] == 0) { firstVisits.Schedule(block) } else { revisits.Schedule(block) }
     }
     public func IsReachable(block: BlockId): Bool { reached[Int64(block)] }
     func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }

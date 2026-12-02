@@ -126,6 +126,57 @@ class ArenaPerf6C2Test {
     }
 
     @TestCase
+    func rangeKeepsBoundFromBothLoopBackedges(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("boundedLoop", params: [f.bool, f.bool])
+        let addr = fn.Value(ArenaOptRef(f.types, f.int))
+        let zero = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let one = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        let eight = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 8)
+        let header = fn.Block()
+        let b = fn.Block()
+        let a = fn.Block()
+        let c = fn.Block()
+        let d = fn.Block()
+        let exit = fn.Block()
+        let branch = { from: BlockId, cond: ValId, yes: BlockId, no: BlockId =>
+            fn.body.AppendExpr(from, ExprKind.BRANCH, [cond, fn.Target(yes), fn.Target(no)], payload: [0u64])
+        }
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(f.int)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [zero, addr])
+        fn.Jump(fn.entry, header)
+        let i = fn.Value(f.int)
+        let bounded = fn.Value(f.bool)
+        fn.body.AppendExpr(header, ExprKind.LOAD, [addr], result: i)
+        let check = fn.body.AppendExpr(header, ExprKind.LE, [i, eight], result: bounded, payload: [0u64])
+        branch(header, fn.params[0], b, a)
+        branch(b, fn.params[1], a, c)
+        fn.body.AppendExpr(a, ExprKind.STORE, [eight, addr])
+        fn.Jump(a, header)
+        let less = fn.Value(f.bool)
+        fn.body.AppendExpr(c, ExprKind.LT, [i, eight], result: less, payload: [0u64])
+        branch(c, less, d, exit)
+        let next = fn.Value(f.int)
+        fn.body.AppendExpr(d, ExprKind.ADD, [i, one], result: next, payload: [0u64])
+        fn.body.AppendExpr(d, ExprKind.STORE, [next, addr])
+        fn.Jump(d, header)
+        fn.Exit(exit)
+        fn.Verify()
+
+        let flow = ArenaRangeAnalysis(fn.body)
+        let num = ArenaNumberFor(fn.body, i)
+        let observed = [ArenaInterval(1, 0), ArenaInterval(1, 0)]
+        flow.Visit({ e => if (e == check) {
+            observed[0] = flow.Range(i)
+            observed[1] = flow.Range(bounded)
+        } })
+        @Expect(num.Bits(observed[0].lo), 0u64)
+        @Expect(num.Bits(observed[0].hi), 8u64)
+        @Expect(observed[1].lo, 1u64)
+        @Expect(observed[1].hi, 1u64)
+    }
+
+    @TestCase
     func escapedScalarKeepsReachingStoresUntilClobbered(): Unit {
         for (differs in [false, true]) {
             let f = OptPackageFixture()
