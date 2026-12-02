@@ -16,12 +16,12 @@ public class ArenaConstEval {
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,
         initFuncs!: Option<Array<FuncId>> = None): Unit {
         let wire = ArenaPhase5BWirePackage(pkg)
-        let (initializers, unresolved) = CollectSafeConstBodiesAndFilter(pkg, initFuncs, wire.globals)
+        let (initializers, excluded) = CollectSafeConstBodiesAndFilter(pkg, wire, dependencies, initFuncs)
         // BCHIR lowers const bodies even when their initializers are unscheduled.
-        let input = if (unresolved.isEmpty()) { wire } else {
+        let input = if (excluded.isEmpty()) { wire } else {
             let functions = ArrayList<ChirFuncArena>()
             for (body in wire.functions) {
-                if (!unresolved.contains(body.FunctionId())) { functions.add(body) }
+                if (!excluded.contains(body.FunctionId())) { functions.add(body) }
             }
             ChirArenaWirePackage(wire.name, wire.types, functions.toArray(), globals: wire.globals,
                 definitions: wire.definitions, initFunc: wire.initFunc, literalInit: wire.literalInit,
@@ -60,67 +60,37 @@ public class ArenaConstEval {
         }
     }
 
-    private func Initializers(pkg: ChirArenaPackage, globals: Array<GlobalId>,
-        unresolved: HashSet<FuncId>): Array<FuncId> {
-        let types = pkg.typeArena
-        let candidates = ArrayList<FuncId>()
-        let owners = HashMap<GlobalId, FuncId>()
-        let candidateIds = HashSet<FuncId>()
-        for (id in globals) {
-            let row = types.ReadGlobal(id)
-            if (row.initializerKind != 2 || (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
-            let fn = types.ReadFunction(row.initializer)
-            if (fn.defined && fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) &&
-                (fn.attrBits & ArenaAttr(Attribute.CONST)) != 0) {
-                owners[id] = row.initializer
-                if (candidateIds.add(row.initializer)) { candidates.add(row.initializer) }
-            }
-        }
+    private func Initializers(pkg: ChirArenaPackage, owners: HashMap<GlobalId, FuncId>,
+        candidates: ArrayList<FuncId>, reads: HashMap<FuncId, HashSet<GlobalId>>): Array<FuncId> {
         let result = ArrayList<FuncId>()
-        if ((let Some(body) <- pkg.GetBody(pkg.initFunc)) && body.RootGroup() != ARENA_INVALID_ID) {
-            FollowInitCalls(pkg, pkg.initFunc, candidateIds, HashSet<FuncId>(), result)
+        if (FollowInitCalls(pkg, pkg.initFunc, HashSet<FuncId>(candidates), HashSet<FuncId>(), result)) {
+            return result.toArray()
         }
-        if (result.isEmpty()) {
-            let ordered = HashMap<FuncId, Bool>()
-            let seeds = if (pkg.initFuncsForConstVar.isEmpty()) { candidates } else { pkg.initFuncsForConstVar }
-            for (id in seeds) { OrderByGlobalReads(pkg, id, owners, ordered, result, unresolved) }
-        }
+        let ordered = HashSet<FuncId>()
+        let seeds = if (pkg.initFuncsForConstVar.isEmpty()) { candidates } else { pkg.initFuncsForConstVar }
+        for (id in seeds) { OrderByGlobalReads(id, owners, reads, ordered, result) }
         return result.toArray()
     }
 
     private func FollowInitCalls(pkg: ChirArenaPackage, id: FuncId, candidates: HashSet<FuncId>,
-        seen: HashSet<FuncId>, result: ArrayList<FuncId>): Unit {
-        if (!seen.add(id)) { return }
+        seen: HashSet<FuncId>, result: ArrayList<FuncId>): Bool {
+        if (id == ARENA_INVALID_ID || !seen.add(id)) { return false }
         if (candidates.contains(id)) {
             result.add(id)
-            return
+            return true
         }
-        let body = pkg.GetBody(id) ?? return ()
-        if (body.RootGroup() == ARENA_INVALID_ID) { return }
-        let blocks = ArrayList<BlockId>()
-        let pending = ArrayList<(BlockId, Bool)>([(body.ReadGroup(body.RootGroup()).entry, false)])
-        let visited = HashSet<BlockId>()
-        while (!pending.isEmpty()) {
-            let (block, finished) = pending.remove(at: pending.size - 1)
-            if (finished) {
-                blocks.add(block)
-                continue
-            }
-            if (!visited.add(block)) { continue }
-            pending.add((block, true))
-            let term = body.ReadBlock(block).lastExpr
-            if (term != ARENA_INVALID_ID) {
-                var i = body.OperandCount(term)
-                while (i > body.FirstSuccessor(term)) {
-                    i--
-                    pending.add((body.ReadValue(body.Operand(term, i)).meta, false))
-                }
-            }
-        }
-        blocks.reverse()
-        for (block in blocks) {
-            // The terminator is the last expression in the arena block.
-            var expr = body.ReadBlock(block).firstExpr
+        let body = pkg.GetBody(id) ?? return false
+        if (body.RootGroup() == ARENA_INVALID_ID) { return false }
+        let entry = body.ReadGroup(body.RootGroup()).entry
+        let edges = HashMap<BlockId, Array<BlockId>>()
+        let calls = HashMap<BlockId, ArrayList<FuncId>>()
+        var hasAlternatives = false
+        for (block in ArenaGroupBlocks(body, body.RootGroup())) {
+            let row = body.ReadBlock(block)
+            let successors = InitSuccessors(body, row.lastExpr, candidates)
+            edges[block] = successors
+            hasAlternatives = hasAlternatives || successors.size > 1
+            var expr = row.firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let kind = ArenaExprKind(body.ReadExpr(expr).kind)
                 if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
@@ -129,13 +99,84 @@ public class ArenaConstEval {
                         let fn = pkg.typeArena.ReadFunction(callee)
                         if (candidates.contains(callee) || fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
                             (fn.attrBits & ArenaAttr(Attribute.INITIALIZER)) != 0) {
-                            FollowInitCalls(pkg, callee, candidates, seen, result)
+                            let inBlock = calls.get(block) ?? ArrayList<FuncId>()
+                            inBlock.add(callee)
+                            calls[block] = inBlock
                         }
                     }
                 }
                 expr = body.ReadLink(expr).next
             }
         }
+        if (calls.isEmpty()) { return false }
+
+        let blocks = ArrayList<BlockId>()
+        VisitInitPaths(edges, entry, blocks)
+        blocks.reverse()
+        for (block in blocks) {
+            let inBlock = calls.get(block) ?? continue
+            if (hasAlternatives && block != entry && VisitInitPaths(edges, entry, blocks, avoid: block)) { continue }
+            for (callee in inBlock) { FollowInitCalls(pkg, callee, candidates, seen, result) }
+        }
+        // The package initializer is authoritative even if every call is conditional or dead.
+        return true
+    }
+
+    private func InitSuccessors(body: ChirFuncArena, term: ExprId, candidates: HashSet<FuncId>): Array<BlockId> {
+        if (term == ARENA_INVALID_ID) { return [] }
+        let first = body.FirstSuccessor(term)
+        let kind = ArenaExprKind(body.ReadExpr(term).kind)
+        if (kind == ExprKind.BRANCH) {
+            if ((let Some(condition) <- ArenaConstOf(body, body.Operand(term, 0))) &&
+                condition.kind == UInt8(LiteralKindIndex(LiteralKind.BOOL))) {
+                let edge = if (condition.bits != 0) { first } else { first + 1 }
+                return [body.ReadValue(body.Operand(term, edge)).meta]
+            }
+        } else if (kind == ExprKind.MULTIBRANCH) {
+            if (let Some(condition) <- ArenaConstOf(body, body.Operand(term, 0))) {
+                let ty = ArenaWireTypeKind(body.Types().ReadType(condition.typeId).kind)
+                let key = BCHIRSwitchCaseValue(condition.bits, ty)
+                let cases = body.Payload(term)
+                for (i in 1u32..cases.len) {
+                    if (key == BCHIRSwitchCaseValue(body.WordAt(cases, i), ty)) {
+                        return [body.ReadValue(body.Operand(term, first + i)).meta]
+                    }
+                }
+                return [body.ReadValue(body.Operand(term, first)).meta]
+            }
+        } else if (kind == ExprKind.TRY_APPLY && candidates.contains(DirectCallee(body, term))) {
+            // The interpreter publishes values only after every scheduled initializer returns normally.
+            return [body.ReadValue(body.Operand(term, first)).meta]
+        }
+        return Array<BlockId>(Int64(body.OperandCount(term) - first), { i =>
+            body.ReadValue(body.Operand(term, first + UInt32(i))).meta
+        })
+    }
+
+    // Collect postorder, or check whether an exit or cycle can bypass a particular call block.
+    private func VisitInitPaths(edges: HashMap<BlockId, Array<BlockId>>, entry: BlockId, order: ArrayList<BlockId>,
+        avoid!: BlockId = ARENA_INVALID_ID): Bool {
+        let pending = ArrayList<(BlockId, Bool)>([(entry, false)])
+        let finished = HashMap<BlockId, Bool>()
+        while (!pending.isEmpty()) {
+            let (block, leaving) = pending.remove(at: pending.size - 1)
+            if (block == avoid) { continue }
+            if (leaving) {
+                finished[block] = true
+                if (avoid == ARENA_INVALID_ID) { order.add(block) }
+                continue
+            }
+            if (let Some(done) <- finished.get(block)) {
+                if (!done && avoid != ARENA_INVALID_ID) { return true }
+                continue
+            }
+            let successors = edges[block]
+            if (successors.isEmpty() && avoid != ARENA_INVALID_ID) { return true }
+            finished[block] = false
+            pending.add((block, true))
+            for (succ in successors) { pending.add((succ, false)) }
+        }
+        return false
     }
 
     private func DirectCallee(body: ChirFuncArena, expr: ExprId): FuncId {
@@ -143,91 +184,166 @@ public class ArenaConstEval {
         return if (ArenaValueTag(value) == ARENA_FUNCTION) { body.ReadValue(value).meta } else { ARENA_INVALID_ID }
     }
 
-    private func CollectSafeConstBodiesAndFilter(pkg: ChirArenaPackage, candidateInitFuncs: Option<Array<FuncId>>,
-        globals: Array<GlobalId>): (Array<FuncId>, HashSet<FuncId>) {
-        let callers = HashMap<FuncId, ArrayList<FuncId>>()
-        let unresolved = HashSet<FuncId>()
-        let pending = ArrayList<FuncId>()
-        for (body in ArenaBodies(pkg)) {
+    private func CollectSafeConstBodiesAndFilter(pkg: ChirArenaPackage, wire: ChirArenaWirePackage,
+        dependencies: ArrayList<BCHIR>, candidateInitFuncs: Option<Array<FuncId>>): (Array<FuncId>, HashSet<FuncId>) {
+        let types = pkg.typeArena
+        let owners = HashMap<GlobalId, FuncId>()
+        let candidates = ArrayList<FuncId>()
+        let candidateIds = HashSet<FuncId>()
+        for (id in wire.globals) {
+            let row = types.ReadGlobal(id)
+            if (row.initializerKind != 2 || (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
+            owners[id] = row.initializer
+            let fn = types.ReadFunction(row.initializer)
+            if (fn.defined && fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) &&
+                (fn.attrBits & ArenaAttr(Attribute.CONST)) != 0 && candidateIds.add(row.initializer)) {
+                candidates.add(row.initializer)
+            }
+        }
+
+        let local = HashMap<FuncId, ChirFuncArena>()
+        for (body in wire.functions) {
             let id = body.FunctionId()
-            for (expr in 0..body.ExprCount()) {
-                if (body.IsDeleted(expr)) { continue }
-                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-                if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
-                    let callee = DirectCallee(body, expr)
-                    if ((let Some(target) <- pkg.GetBody(callee)) && target.RootGroup() != ARENA_INVALID_ID) {
-                        let incoming = callers.get(callee) ?? ArrayList<FuncId>()
-                        incoming.add(id)
-                        callers[callee] = incoming
-                    } else if (unresolved.add(id)) { pending.add(id) }
-                } else if ((kind == ExprKind.INVOKE || kind == ExprKind.TRY_INVOKE) && unresolved.add(id)) {
-                    pending.add(id)
+            let fn = types.ReadFunction(id)
+            if (fn.defined && body.RootGroup() != ARENA_INVALID_ID) { local[id] = body }
+        }
+        let imported = HashSet<String>()
+        for (dependency in dependencies) {
+            for (fn in dependency.GetFunctions()) { imported.add(fn.name) }
+        }
+        let excluded = HashSet<FuncId>()
+        let reads = HashMap<FuncId, HashSet<GlobalId>>()
+        let references = HashMap<FuncId, HashSet<FuncId>>()
+        let callers = HashMap<FuncId, HashSet<FuncId>>()
+        for ((id, body) in local) {
+            let bodyReads = HashSet<GlobalId>()
+            let bodyReferences = HashSet<FuncId>()
+            for (block in 0..body.BlockCount()) {
+                let row = body.ReadBlock(block)
+                if (row.group == ARENA_INVALID_ID) { continue }
+                let written = HashSet<GlobalId>()
+                var expr = row.firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                    if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
+                        let target = DirectCallee(body, expr)
+                        if (target == ARENA_INVALID_ID) {
+                            excluded.add(id)
+                        } else if (local.contains(target)) {
+                            let incoming = callers.get(target) ?? HashSet<FuncId>()
+                            incoming.add(id)
+                            callers[target] = incoming
+                        }
+                    } else if (kind == ExprKind.INVOKE || kind == ExprKind.TRY_INVOKE) {
+                        excluded.add(id)
+                    }
+                    for (index in 0..body.OperandCount(expr)) {
+                        let value = body.Operand(expr, index)
+                        let tag = ArenaValueTag(value)
+                        if (tag == ARENA_FUNCTION) {
+                            let target = body.ReadValue(value).meta
+                            if (local.contains(target)) {
+                                bodyReferences.add(target)
+                            } else if (!IsResolvedConstImport(body, value, imported, kind == ExprKind.APPLY && index == 0)) {
+                                excluded.add(id)
+                            }
+                        } else if (tag == ARENA_GLOBAL && kind != ExprKind.DEBUGEXPR) {
+                            let global = body.ReadValue(value).meta
+                            if (kind == ExprKind.STORE && index == 1) {
+                                written.add(global)
+                            } else if (owners.contains(global) && !written.contains(global)) {
+                                bodyReads.add(global)
+                            }
+                        }
+                    }
+                    expr = body.ReadLink(expr).next
+                }
+            }
+            reads[id] = bodyReads
+            references[id] = bodyReferences
+        }
+        let pendingReads = ArrayList<(FuncId, GlobalId)>()
+        for ((id, globals) in reads) {
+            for (global in globals) { pendingReads.add((id, global)) }
+        }
+        while (!pendingReads.isEmpty()) {
+            let (id, global) = pendingReads.remove(at: pendingReads.size - 1)
+            let incoming = callers.get(id) ?? continue
+            for (caller in incoming) {
+                if (reads[caller].add(global)) { pendingReads.add((caller, global)) }
+            }
+        }
+
+        let schedule = candidateInitFuncs ?? Initializers(pkg, owners, candidates, reads)
+        let positions = HashMap<FuncId, Int64>()
+        for (i in 0..schedule.size) {
+            let id = schedule[i]
+            if (!local.contains(id)) {
+                excluded.add(id)
+            } else if ((types.ReadFunction(id).attrBits & ArenaAttr(Attribute.CONST)) != 0 &&
+                !positions.contains(id)) {
+                positions[id] = i
+            }
+        }
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((id, bodyReads) in reads) {
+                if (excluded.contains(id)) { continue }
+                if (references[id].any({ target => excluded.contains(target) }) ||
+                    bodyReads.any({ global => UnavailableProducer(id, owners[global], positions, excluded) })) {
+                    excluded.add(id)
+                    changed = true
                 }
             }
         }
-        // Propagate to all callers, including callers in recursive cycles.
-        while (!pending.isEmpty()) {
-            let id = pending.remove(at: pending.size - 1)
-            if (let Some(incoming) <- callers.get(id)) {
-                for (caller in incoming) {
-                    if (unresolved.add(caller)) { pending.add(caller) }
-                }
-            }
+        let safe = ArrayList<FuncId>(schedule.size)
+        for (id in schedule) {
+            if (!excluded.contains(id)) { safe.add(id) }
         }
-        let initializers = ArrayList<FuncId>()
-        for (id in candidateInitFuncs ?? Initializers(pkg, globals, unresolved)) {
-            if (!unresolved.contains(id)) { initializers.add(id) }
-        }
-        return (initializers.toArray(), unresolved)
+        return (safe.toArray(), excluded)
     }
 
-    private func OrderByGlobalReads(pkg: ChirArenaPackage, id: FuncId, owners: HashMap<GlobalId, FuncId>,
-        ordered: HashMap<FuncId, Bool>, result: ArrayList<FuncId>, unresolved: HashSet<FuncId>): Bool {
-        if (let Some(done) <- ordered.get(id)) { return done }
-        ordered[id] = false
-        if (!FollowGlobalReads(pkg, id, owners, ordered, result, unresolved, HashSet<FuncId>())) { return false }
-        ordered[id] = true
+    private func ConstBchirName(types: ChirTypeReader, name: StrId): String {
+        let symbol = ArenaSymbolName(types, name)
+        return if (name != ARENA_INVALID_ID && types.ReadString(name).startsWith("$")) { symbol[1..] } else { symbol }
+    }
+
+    private func IsResolvedConstImport(body: ChirFuncArena, value: ValId, imported: HashSet<String>,
+        plainCallee: Bool): Bool {
+        let types = body.Types()
+        let fn = types.ReadFunction(body.ReadValue(value).meta)
+        if ((fn.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) { return false }
+        if (imported.contains(ConstBchirName(types, fn.name))) { return true }
+        if (!plainCallee) { return false }
+        let source = body.ValueNames(value)[1]
+        if (source == ARENA_INVALID_ID) { return false }
+        let name = types.ReadString(source)
+        // These APPLY operands lower to the SIMD intrinsic implemented by the const interpreter.
+        return name == "std.core:CJ_CORE_CanUseSIMD" ||
+            (name == "CJ_CORE_CanUseSIMD" && (fn.attrBits & ArenaAttr(Attribute.FOREIGN)) != 0)
+    }
+
+    private func OrderByGlobalReads(id: FuncId, owners: HashMap<GlobalId, FuncId>,
+        reads: HashMap<FuncId, HashSet<GlobalId>>, ordered: HashSet<FuncId>, result: ArrayList<FuncId>): Unit {
+        if (!ordered.add(id)) { return }
+        if (let Some(globals) <- reads.get(id)) {
+            for (global in globals) { OrderByGlobalReads(owners[global], owners, reads, ordered, result) }
+        }
         result.add(id)
-        return true
     }
 
-    private func FollowGlobalReads(pkg: ChirArenaPackage, id: FuncId, owners: HashMap<GlobalId, FuncId>,
-        ordered: HashMap<FuncId, Bool>, result: ArrayList<FuncId>, unresolved: HashSet<FuncId>,
-        seen: HashSet<FuncId>): Bool {
-        if (unresolved.contains(id)) { return false }
-        if (!seen.add(id)) { return true }
-        let body = pkg.GetBody(id) ?? return false
-        if (body.RootGroup() == ARENA_INVALID_ID) { return false }
-        var safe = true
-        for (block in ArenaGroupBlocks(body, body.RootGroup())) {
-            let written = HashSet<GlobalId>()
-            var expr = body.ReadBlock(block).firstExpr
-            while (expr != ARENA_INVALID_ID) {
-                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-                if (kind == ExprKind.LOAD || kind == ExprKind.STORE) {
-                    let value = body.Operand(expr, if (kind == ExprKind.STORE) { 1u32 } else { 0u32 })
-                    if (ArenaValueTag(value) == ARENA_GLOBAL) {
-                        let global = body.ReadValue(value).meta
-                        if (kind == ExprKind.STORE) {
-                            written.add(global)
-                        } else if ((let Some(dep) <- owners.get(global)) && !written.contains(global) &&
-                            !OrderByGlobalReads(pkg, dep, owners, ordered, result, unresolved)) { safe = false }
-                    }
-                } else if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
-                    if (!FollowGlobalReads(pkg, DirectCallee(body, expr), owners, ordered, result, unresolved, seen)) {
-                        safe = false
-                    }
-                }
-                expr = body.ReadLink(expr).next
-            }
-        }
-        return safe
+    private func UnavailableProducer(id: FuncId, producer: FuncId, positions: HashMap<FuncId, Int64>,
+        excluded: HashSet<FuncId>): Bool {
+        if (excluded.contains(producer)) { return true }
+        let before = positions.get(producer) ?? return true
+        return before >= (positions.get(id) ?? Int64.Max)
     }
 
     private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker,
         scheduled: HashSet<FuncId>): Unit {
         let types = pkg.typeArena
-        let removed = HashSet<FuncId>()
+        let scalar = ArrayList<FuncId>()
         let candidates = ArenaBodies(pkg)
         for (old in candidates) {
             let id = old.FunctionId()
@@ -278,15 +394,18 @@ public class ArenaConstEval {
                 global.initializer = constant
                 types.SetGlobal(id, global)
             }
-            if (body.ExprCount() == 0 && !opts.enIncrementalCompilation) {
-                removed.add(id)
-                ArenaDropFunctionBody(pkg, id)
-            } else {
-                body.AppendExpr(entry, ExprKind.EXIT, [])
-                pkg.SetBody(id, body)
-            }
+            if (body.ExprCount() == 0 && !opts.enIncrementalCompilation) { scalar.add(id) }
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            pkg.SetBody(id, body)
         }
         pkg.RebuildGlobalUses()
+        let removed = HashSet<FuncId>()
+        for (id in scalar) {
+            if (CanRemoveInitializer(pkg, id)) {
+                removed.add(id)
+                ArenaDropFunctionBody(pkg, id)
+            }
+        }
         if (removed.isEmpty()) { return }
         for (id in removed) {
             if (let Some(uses) <- pkg.funcUses.get(id)) {
@@ -294,7 +413,15 @@ public class ArenaConstEval {
                     let body = pkg.GetBody(fn).getOrThrow()
                     if (!body.IsDeleted(expr)) {
                         body.Unfreeze()
-                        body.RemoveExpr(expr)
+                        let row = body.ReadExpr(expr)
+                        if (ArenaExprKind(row.kind) == ExprKind.TRY_APPLY) {
+                            let block = body.ReadLink(expr).parent
+                            let normal = body.Operand(expr, body.FirstSuccessor(expr))
+                            body.RemoveExpr(expr)
+                            body.AppendExpr(block, ExprKind.GOTO, [normal], loc: row.packedLoc)
+                        } else {
+                            body.RemoveExpr(expr)
+                        }
                     }
                 }
             }
@@ -305,6 +432,22 @@ public class ArenaConstEval {
             if (removed.contains(pkg.initFuncsForConstVar[index])) { pkg.initFuncsForConstVar.remove(at: index) }
         }
         pkg.RebuildGlobalUses()
+    }
+
+    private func CanRemoveInitializer(pkg: ChirArenaPackage, id: FuncId): Bool {
+        let uses = pkg.funcUses.get(id) ?? return true
+        for ((fn, expr) in uses) {
+            let body = pkg.GetBody(fn).getOrThrow()
+            let row = body.ReadExpr(expr)
+            let kind = ArenaExprKind(row.kind)
+            if ((kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) || DirectCallee(body, expr) != id ||
+                (row.result != ARENA_INVALID_ID && body.ReadValue(row.result).userLen != 0)) { return false }
+            for (index in 1u32..body.FirstSuccessor(expr)) {
+                let operand = body.Operand(expr, index)
+                if (ArenaValueTag(operand) == ARENA_FUNCTION && body.ReadValue(operand).meta == id) { return false }
+            }
+        }
+        return true
     }
 }
 
