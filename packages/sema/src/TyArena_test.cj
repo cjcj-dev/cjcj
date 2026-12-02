@@ -120,6 +120,27 @@ class TyArenaTest {
     }
 
     @TestCase
+    func nestedPlaceholderInFuncRetTupleStaysLocalAfterRetReplacement(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let scope = TyVarScope(worker)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let fn = worker.GetFunctionTy([integer], TupleTy([worker.AllocTyVar()]))
+        @Assert(fn.isEphemeralInterned)
+        fn.retTy = integer
+        let wrapper = TupleTy([fn])
+        @Expect(wrapper.HasPlaceholder())
+        @Expect(worker.GetTupleTy([wrapper]).tyId == TyId.INVALID)
+        scope.Close()
+    }
+
+    @TestCase
+    func bareFuncKindBaseTyHasTypeArgsReturnsFalse(): Unit {
+        @Expect(!Ty(TypeKind.TYPE_FUNC).HasTypeArgs())
+        @Expect(Ty(TypeKind.TYPE_FUNC).TypeArgCount() == 0)
+    }
+
+    @TestCase
     func subtypeIdCacheDetectsInPlaceOptionArgMutation(): Unit {
         let tm = TypeManager()
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)

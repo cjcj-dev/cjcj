@@ -330,7 +330,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
 
     public func HasStoredTypeArgs(): Bool { return storedTypeArgs.isSome() }
     public func HasTypeArgs(): Bool { return TypeArgCount() != 0 }
-    public open func TypeArgCount(): Int64 { return storedTypeArgs.getOrThrow().size }
+    public open func TypeArgCount(): Int64 { return if (let Some(args) <- storedTypeArgs) { args.size } else { 0 } }
     public open func TypeArgAt(i: Int64): Ty { return storedTypeArgs.getOrThrow()[i] }
     public var mangleAdapterId: Int64 = -1
     protected var invalid: Bool = false
@@ -1294,9 +1294,9 @@ public class FuncTy <: Ty {
         isClosureTy = cfg.isClosureTy
         hasVariableLenArg = cfg.hasVariableLenArg
         noCast = cfg.noCast
-        var placeholder = retType.IsPlaceholder()
+        var placeholder = retType.HasPlaceholder()
         for (param in paramVector) {
-            placeholder = placeholder || param.IsPlaceholder()
+            placeholder = placeholder || param.HasPlaceholder()
             paramTys.add(param)
         }
         constructedWithPlaceholder = placeholder
