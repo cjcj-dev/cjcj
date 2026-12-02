@@ -279,18 +279,85 @@ private func RewriteForInConstants(body: ChirFuncArena, facts: ArenaConstAnalysi
             ArenaOptRewrite(body, expr, ExprKind.GOTO, [body.ReadBlock(target).value], [])
         } else {
             let result = body.ReadExpr(expr).result
-            if (result == ARENA_INVALID_ID || kind == ExprKind.CONSTANT || body.IsTerminator(expr)) { continue }
+            if (result == ARENA_INVALID_ID || kind == ExprKind.CONSTANT) { continue }
+            let target = facts.ResolvedTarget(block)
+            let checked = PlainExprKind(kind) != kind || kind == ExprKind.TRY_NUMERIC_CAST
+            if (body.IsTerminator(expr) && (!checked || target == ARENA_INVALID_ID)) { continue }
             let cell = facts.Value(result)
             if (!cell.IsConstant()) { continue }
             let literalKind = if (cell.tag == ArenaConstCell.BoolValue) { LiteralKind.BOOL }
                 else if (cell.tag == ArenaConstCell.Float) { LiteralKind.FLOAT }
                 else if (cell.tag == ArenaConstCell.RuneValue) { LiteralKind.RUNE } else { LiteralKind.INT }
             let literal = ArenaOptLiteral(body, body.ReadValue(result).typeId, literalKind, bits: cell.value)
+            let loc = body.ReadExpr(expr).packedLoc
             ArenaOptRewrite(body, expr, ExprKind.CONSTANT, [literal], [])
+            if (checked) { body.AppendExpr(block, ExprKind.GOTO, [body.ReadBlock(target).value], loc: loc) }
         }
         changes++
     }
     return changes
+}
+
+// Follow every CFG edge, also retaining owners and definitions referenced by live metadata.
+private func SweepForInUnreachable(body: ChirFuncArena): Unit {
+    let live = HashSet<ValId>()
+    let work = ArrayList<ValId>()
+    let mark = { value: ValId =>
+        if (value != ARENA_INVALID_ID && live.add(value)) { work.add(value) }
+    }
+    let markParent = { expr: ExprId =>
+        if (expr != ARENA_INVALID_ID) { mark(body.ReadBlock(body.ReadLink(expr).parent).value) }
+    }
+    mark(body.ReadGroup(body.RootGroup()).value)
+    for (i in 0..body.ValueCount()) {
+        let value = body.ValueIdAt(i)
+        if (ArenaValueTag(value) == ARENA_PARAMETER) { mark(body.ParameterDefaultValue(value)) }
+    }
+    var i = 0i64
+    while (i < work.size) {
+        let value = work[i]
+        i++
+        let row = body.ReadValue(value)
+        if (ArenaValueTag(value) == ARENA_GROUP) {
+            let group = body.ReadGroup(row.meta)
+            if (group.entry != ARENA_INVALID_ID) { mark(body.ReadBlock(group.entry).value) }
+            mark(group.returnValue)
+            markParent(group.ownerExpr)
+        } else if (ArenaValueTag(value) == ARENA_BLOCK) {
+            let block = body.ReadBlock(row.meta)
+            mark(body.ReadGroup(block.group).value)
+            var expr = block.firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                for (j in 0..body.OperandCount(expr)) { mark(body.Operand(expr, j)) }
+                let children = body.OwnedGroups(expr)
+                for (j in 0..children.len) { mark(body.ReadGroup(body.IdAt(children, j)).value) }
+                if (ArenaKind(body, expr) == ExprKind.LAMBDA) { markParent(UInt32(body.WordAt(body.Payload(expr), 6))) }
+                expr = body.ReadLink(expr).next
+            }
+        } else { markParent(row.defExpr) }
+    }
+    for (block in 0..body.BlockCount()) {
+        if (live.contains(body.ReadBlock(block).value)) { continue }
+        var expr = body.ReadBlock(block).lastExpr
+        while (expr != ARENA_INVALID_ID) {
+            let prev = body.ReadLink(expr).prev
+            let result = body.ReadExpr(expr).result
+            if (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0) {
+                body.ReplaceUses(result, body.CreateValue(ARENA_LOCAL, body.ReadValue(result).typeId))
+            }
+            if (body.OwnedGroups(expr).len != 0) { body.DetachOwnedGroups(expr) }
+            body.RemoveExpr(expr)
+            expr = prev
+        }
+    }
+    for (block in 0..body.BlockCount()) {
+        let row = body.ReadBlock(block)
+        if (row.group != ARENA_INVALID_ID && !live.contains(row.value)) { body.RemoveBlock(block) }
+    }
+    for (group in 0..body.GroupCount()) {
+        let row = body.ReadGroup(group)
+        if ((row.flags & ARENA_GROUP_FLAG_DELETED) == 0 && !live.contains(row.value)) { body.RemoveGroup(group) }
+    }
 }
 
 public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, opts!: GlobalOptions): Unit {
@@ -302,13 +369,16 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
         body.Unfreeze()
         let facts = ArenaConstAnalysis(body)
         let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
+        if (!propagate && changes != 0) { SweepForInUnreachable(body) }
         if (changes != 0) { modified.AddFunctionBody(body.FunctionId(), body) }
         return changes
     })
     if (count == 0) { return }
-    let cleanup = ArenaSmallOpts(modified)
-    cleanup.RunRemoveUnreachableBlocks()
-    if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
+    if (propagate) {
+        let cleanup = ArenaSmallOpts(modified)
+        cleanup.RunRemoveUnreachableBlocks()
+        if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
+    }
     for (id in 0..arena.typeArena.FunctionCount()) {
         if (let Some(body) <- modified.GetBody(id)) { ArenaOptClearWirePredecessors(arena, body) }
     }

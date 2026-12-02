@@ -334,6 +334,55 @@ class ArenaRulesCleanupTest {
     }
 
     @TestCase
+    func disabledPropagationFoldsForInTryAddAndKeepsLiteralBranch(): Unit {
+        let f = CleanupFixture()
+        let body = f.Body()
+        let group = body.RootGroup()
+        let success = body.CreateBlock(group)
+        let failure = body.CreateBlock(group)
+        let yes = body.CreateBlock(group)
+        let no = body.CreateBlock(group)
+        let intTy = CleanupType(f.types, TypeKind.TYPE_INT64)
+        let one = ArenaOptLiteral(body, intTy, LiteralKind.INT, bits: 1)
+        let two = ArenaOptLiteral(body, intTy, LiteralKind.INT, bits: 2)
+        let cond = ArenaOptLiteral(body, f.boolean, LiteralKind.BOOL, bits: 1)
+        let generated = [ArenaAnnotationSlot(CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)]
+        // Trigger cleanup even when the checked operation is left intact.
+        let negated = body.CreateValue(ARENA_LOCAL, f.boolean)
+        let negate = body.AppendExpr(0, ExprKind.NOT, [cond], result: negated, payload: [0u64])
+        body.SetExprAnnotations(negate, generated)
+        let sum = body.CreateValue(ARENA_LOCAL, intTy)
+        let add = body.AppendExpr(0, ExprKind.TRY_ADD, [one, two, body.ReadBlock(success).value,
+            body.ReadBlock(failure).value], result: sum, payload: [3u64])
+        body.SetExprAnnotations(add, generated)
+        let use = body.AppendExpr(success, ExprKind.DEBUGEXPR, [sum], payload: [UInt64(ARENA_INVALID_ID)])
+        let branch = body.AppendExpr(success, ExprKind.BRANCH, [cond, body.ReadBlock(yes).value,
+            body.ReadBlock(no).value], payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
+        for (block in [failure, yes, no]) { body.AppendExpr(block, ExprKind.EXIT, []) }
+        let opts = GlobalOptions()
+        opts.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+        let flag = CreateOptionTable().ParseOptionArg("--fno-chir-constant-propagation").getOrThrow()
+        @Assert(ParseAction(opts, flag).success)
+        f.Verify()
+        ArenaRunConstantPropagation(f.pkg, 1, opts: opts)
+        f.Verify()
+        @Expect(body.ReadBlock(success).lastExpr, branch)
+        @Expect(body.ReadBlock(no).group, group)
+        @Expect(body.ReadBlock(failure).group, ARENA_INVALID_ID)
+        let constant = body.ReadValue(sum).defExpr
+        @Assert(ArenaKind(body, constant) == ExprKind.CONSTANT)
+        @Expect(f.types.ReadConstant(body.ReadValue(body.Operand(constant, 0)).meta).bits, 3u64)
+        @Expect(body.Operand(use, 0), sum)
+        let jump = body.ReadBlock(0).lastExpr
+        @Assert(ArenaKind(body, jump) == ExprKind.GOTO)
+        @Expect(ArenaTarget(body, jump, 0), success)
+        @Assert(ArenaKind(body, branch) == ExprKind.BRANCH)
+        @Expect(body.Operand(branch, 0), cond)
+        @Expect(ArenaTarget(body, branch, 1), yes)
+        @Expect(ArenaTarget(body, branch, 2), no)
+    }
+
+    @TestCase
     func findFunctionIdRegistersDefinedAndColdAstShells(): Unit {
         let ast = AstPackage("cleanup")
         let sources = SourceManager()
