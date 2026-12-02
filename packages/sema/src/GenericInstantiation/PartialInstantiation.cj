@@ -2061,12 +2061,12 @@ public class PartialInstantiation {
                         let targetTargets = targetMemberAccess.GetTargetsOrNone()
                         CJC_ASSERT((sourceTargets.map({ items => items.size }) ?? 0) ==
                             (targetTargets.map({ items => items.size }) ?? 0))
-                        if ((let Some(sourceItems) <- sourceTargets) && (let Some(targetItems) <- targetTargets)) {
+                        if ((let Some(sourceItems) <- sourceTargets) && targetTargets.isSome()) {
                             var targetIndex: Int64 = 0
                             while (targetIndex < sourceItems.size) {
                                 let capturedIndex = targetIndex
                                 TargetAddrMapInsert(sourceItems[capturedIndex],
-                                    { value: FuncDecl => targetItems[capturedIndex] = Some(value) })
+                                    { value: FuncDecl => targetMemberAccess.targets[capturedIndex] = Some(value) })
                                 targetIndex++
                             }
                         }

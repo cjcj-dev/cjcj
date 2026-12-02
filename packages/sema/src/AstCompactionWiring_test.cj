@@ -3,6 +3,7 @@ package cjcj::sema
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagnosticEngine
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -40,5 +41,30 @@ class AstCompactionWiringTest {
         }
         println("Sema reference fixture: ${unallocated}/${references * 3} collections unallocated")
         @Expect(unallocated, references * 3)
+    }
+
+    @TestCase
+    func getInstanationTysFirstAppendPersistsOnNode(): Unit {
+        let reference = RefExpr()
+        let ty = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        GetInstanationTys(reference).add(ty)
+        @Assert(reference.HasNonEmptyInstantiationTypes())
+        @Expect(refEq(reference.instTys[0], ty))
+    }
+
+    @TestCase
+    func modifyTargetOfRefPreservesHeldTargetsReference(): Unit {
+        let reference = RefExpr()
+        let held = reference.ref.targets
+        held.add(Some(VarDecl()))
+        let replacement = VarDecl()
+        let updated = ArrayList<Option<Decl>>()
+        updated.add(Some(replacement))
+
+        ModifyTargetOfRef(reference, replacement, updated)
+
+        @Expect(refEq(held, reference.ref.targets))
+        @Assert(held.size, 1)
+        @Expect(refEq(held[0].getOrThrow(), replacement))
     }
 }

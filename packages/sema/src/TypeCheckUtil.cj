@@ -388,7 +388,9 @@ public func ModifyTargetOfRef(refExpr: RefExpr, target: Decl, targets: ArrayList
     for (candidate in targets) {
         copiedTargets.add(candidate)
     }
-    refExpr.ref.ClearTargets()
+    if (let Some(existing) <- refExpr.ref.GetTargetsOrNone()) {
+        existing.clear()
+    }
     for (candidate in copiedTargets) {
         refExpr.ref.targets.add(candidate)
     }
@@ -553,7 +555,10 @@ public func GetInstantiationTypesOrNone(expr: Expr): Option<ArrayList<Ty>> {
 }
 
 public func GetInstanationTys(expr: Expr): ArrayList<Ty> {
-    return GetInstantiationTypesOrNone(expr) ?? ArrayList<Ty>(0)
+    if (let Some(refExpr) <- (expr as NameReferenceExpr)) {
+        return refExpr.instTys
+    }
+    return ArrayList<Ty>(0)
 }
 
 public func GetRealTarget(decl: Decl): Decl {
