@@ -1,9 +1,14 @@
 package cjcj::chir
 
 import std.collection.*
+import std.env.getVariable
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 public class ChirArenaVerifier {
+    public static func ShouldVerifyByDefault(): Bool {
+        getVariable("CJCJ_CHIR_ARENA_VERIFY") == Some("1")
+    }
+
     public static func Verify(arena: ChirBodyReader): Unit {
         let state = ChirArenaVerification(arena)
         state.Run()
