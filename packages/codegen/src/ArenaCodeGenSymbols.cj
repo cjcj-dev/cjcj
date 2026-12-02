@@ -84,6 +84,10 @@ class ArenaCodeGenSymbols {
     }
 
     func FunctionReference(id: FuncId, name: StrId): Function {
+        if (name == ARENA_INVALID_ID) {
+            let canonical = pkg.typeArena.ReadFunction(id).name
+            if (let Some(fn) <- functionReferences.get(ReferenceKey(id, canonical))) { return fn }
+        }
         return functionReferences.get(ReferenceKey(id, name)) ??
             throw IllegalStateException("arena function ${id} (name ${name}) has no package or context declaration")
     }

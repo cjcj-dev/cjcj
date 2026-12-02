@@ -28,6 +28,8 @@ public class MemberVarInfo {
         set(value) { synchronized(metadataInitMutex) { storedAnno = Some(value) } }
     }
 
+    func ClearAnnoInfo(): Unit { synchronized(metadataInitMutex) { storedAnno = None } }
+
     func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
         synchronized(metadataInitMutex) { return storedAnno }
     }
@@ -1009,6 +1011,8 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
             return info
         }
     }
+
+    func ClearAnnoInfo(): Unit { synchronized(metadataInitMutex) { annoInfo = None } }
 
     func GetAnnoInfoIfPresent(): Option<AnnoInfo> {
         synchronized(metadataInitMutex) { return annoInfo }

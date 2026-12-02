@@ -204,6 +204,11 @@ class ArenaDeclarationSyncTest {
         f.cold.SetPackageLiteralInitFunc(initFn)
         let arena = BuildArenaPhase5BPackage(f.cold)
         let types = arena.typeArena
+        let methodId = types.PreparedFunction(method)
+        let decl = ChirFuncArena(types, functionId: methodId)
+        let declParam = decl.CreateValue(ARENA_PARAMETER, types.PreparedType(otherBinder), meta: 0)
+        decl.SetValueAnnotations(declParam, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1)])
+        arena.AddFunctionBody(methodId, decl)
         let extent = types.TypeCount()
         let fresh = ColdSyncFixture()
         SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
@@ -242,6 +247,7 @@ class ArenaDeclarationSyncTest {
         }
         types.SetPackageInitFuncIds(ARENA_INVALID_ID, ARENA_INVALID_ID)
         SyncArenaDeclarationsToColdPackage(arena, pkg, fresh.builder)
+        @Expect(!arena.HasBody(methodId) && fn.GetParam(0).GetNeverOverflowInfo())
         @Expect(s.GetExtends().size, 1)
         @Expect(pkg.GetPackageInitFunc().isNone() && pkg.GetPackageLiteralInitFunc().isNone())
         @Expect(refEq(pkg.GetImportedClasses()[0].GetGenericTypeParamsRef()[0], t))
@@ -269,6 +275,134 @@ class ArenaDeclarationSyncTest {
         }
         @Expect(types.FunctionCount(), 1u32)
         @Expect(types.GlobalCount(), 1u32)
+    }
+
+    @TestCase
+    func shellBindingsRejectConflictsAndAllowAliases(): Unit {
+        let f = ColdSyncFixture()
+        let types = ChirTypeArena()
+        let fa = types.AddFunction(FuncSlot())
+        let fb = types.AddFunction(FuncSlot())
+        let fn = f.builder.CreateFunction(f.signature, "fn")
+        let fnAlias = f.builder.CreateFunction(f.signature, "fnAlias")
+        types.BindFunctionShell(fn, fa)
+        types.BindFunctionShell(fn, fa)
+        types.BindFunctionShell(fnAlias, fa)
+        @ExpectThrows[IllegalStateException](types.BindFunctionShell(fn, fb))
+        @Expect(types.ImportFunctionDecl(fn), fa)
+        @Expect(types.ImportFunctionDecl(fnAlias), fa)
+
+        let ga = types.AddGlobal(GlobalSlot())
+        let gb = types.AddGlobal(GlobalSlot())
+        let gv = f.builder.CreateGlobalVar(f.unit, "gv")
+        let gvAlias = f.builder.CreateGlobalVar(f.unit, "gvAlias")
+        types.BindGlobalShell(gv, ga)
+        types.BindGlobalShell(gv, ga)
+        types.BindGlobalShell(gvAlias, ga)
+        @ExpectThrows[IllegalStateException](types.BindGlobalShell(gv, gb))
+        @Expect(types.ImportGlobal(gv), ga)
+        @Expect(types.ImportGlobal(gvAlias), ga)
+
+        let da = types.ReserveDefinition(DefSlot())
+        let db = types.ReserveDefinition(DefSlot())
+        let def = StructDef("sync", "S")
+        let defAlias = StructDef("sync", "SAlias")
+        types.BindDefShell(def, da)
+        types.BindDefShell(def, da)
+        types.BindDefShell(defAlias, da)
+        @ExpectThrows[IllegalStateException](types.BindDefShell(def, db))
+        @Expect(types.ImportDefinition(def), da)
+        @Expect(types.ImportDefinition(defAlias), da)
+
+        let ta = types.ImportType(GenericType("A", "A"))
+        let tb = types.ImportType(GenericType("B", "B"))
+        let ty = GenericType("T", "T")
+        let tyAlias = GenericType("T", "T")
+        types.BindGenericType(ty, ta)
+        types.BindGenericType(ty, ta)
+        types.BindGenericType(tyAlias, ta)
+        @ExpectThrows[IllegalStateException](types.BindGenericType(ty, tb))
+        @Expect(types.ImportType(ty), ta)
+        @Expect(types.ImportType(tyAlias), ta)
+    }
+
+    @TestCase
+    func importedOperandAliasesProjectIntoEmptyContext(): Unit {
+        let f = ColdSyncFixture()
+        let host = f.builder.CreateFunction(f.signature, "host")
+        let group = f.builder.CreateBlockGroup(host)
+        host.InitBody(group)
+        let entry = f.builder.CreateBlock(group)
+        for (name in ["first", "second"]) {
+            let fn = f.builder.CreateFunction(f.signature, name, rawMangledName: "rawFn", packageName: "dep")
+            fn.EnableAttr(Attribute.IMPORTED)
+            let gv = f.builder.CreateGlobalVar(f.builder.context.GetRefTy(f.unit), name,
+                rawMangledName: "rawGV", packageName: "dep")
+            gv.EnableAttr(Attribute.IMPORTED)
+            entry.AppendNonTerminatorExpression(f.builder.CreateApply(f.unit, fn, FuncCallContext(), entry))
+            entry.AppendNonTerminatorExpression(f.builder.CreateLoad(f.unit, gv, entry))
+        }
+        entry.AppendTerminator(f.builder.CreateExit(None, entry))
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.cold, 1)
+        let fresh = ColdSyncFixture()
+        let fnId = arena.typeArena.PreparedFunction(f.cold.TryGetGlobalFunc("@first").getOrThrow())
+        let gvId = arena.typeArena.PreparedGlobal(f.cold.TryGetGlobalVar("@first").getOrThrow())
+        for (_ in 0..2) {
+            SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+            for (name in ["@first", "@second"]) {
+                let fn = fresh.cold.TryGetGlobalFunc(name).getOrThrow()
+                let gv = fresh.cold.TryGetGlobalVar(name).getOrThrow()
+                @Expect(fn.TestAttr(Attribute.IMPORTED) && gv.TestAttr(Attribute.IMPORTED))
+                @Expect(arena.typeArena.ImportFunctionDecl(fn), fnId)
+                @Expect(arena.typeArena.ImportGlobal(gv), gvId)
+            }
+            @Expect(fresh.cold.GetGlobalFunctionsRef().size, 3)
+            @Expect(fresh.cold.GetGlobalVarsRef().size, 2)
+        }
+    }
+
+    @TestCase
+    func resyncClearsMetadataAndRebuildsReferenceOnlyExtension(): Unit {
+        let f = ColdSyncFixture()
+        let ctx = f.builder.context
+        let owner = f.builder.CreateStruct(INVALID_LOCATION, "S", "S", "sync", false)
+        let ty = ctx.GetStructTy(owner, ArrayList<Type>())
+        owner.SetType(ty)
+        let ext = f.builder.CreateExtendDef("dep", "Ext")
+        ext.EnableAttr(Attribute.IMPORTED)
+        ext.SetExtendedType(ty)
+        let fn = f.builder.CreateFunction(f.signature, "method")
+        fn.SetOuterDeclaredOrExtendedDef(ext)
+        let arena = BuildArenaPhase5BPackage(f.cold)
+        let id = arena.typeArena.PreparedFunction(fn)
+        var meta = arena.wireMetadata.funcs[id]
+        meta.originalSig = arena.typeArena.ImportType(f.signature)
+        meta.features = arena.typeArena.StoreDeclarationIds([arena.typeArena.strings.Intern("feature")])
+        meta.factory = arena.typeArena.strings.Intern("factory")
+        meta.annotations = arena.wireMetadata.annotations.Append([ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1)])
+        arena.wireMetadata.funcs[id] = meta
+        let fresh = ColdSyncFixture()
+        SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+        let shell = fresh.cold.TryGetGlobalFunc("@method").getOrThrow()
+        let target = fresh.cold.GetStructs()[0]
+        @Assert(fresh.cold.GetAllExtendDef().isEmpty())
+        @Assert(target.GetExtends().size, 1)
+        @Assert(shell.originalLambdaInfo.isSome() && shell.GetNeverOverflowInfo())
+        @Assert(shell.GetFeatures().toArray(), ["feature"])
+        @Assert(shell.GetAnnoInfo().GetAnnoFactoryFuncMangledName(), "factory")
+        for (remove in [false, true]) {
+            arena.wireMetadata.funcs[id] = meta
+            SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+            @Assert(shell.originalLambdaInfo.isSome() && shell.GetNeverOverflowInfo())
+            if (remove) { arena.wireMetadata.funcs.remove(id) } else { arena.wireMetadata.funcs[id] = WireDeclExtra() }
+            SyncArenaDeclarationsToColdPackage(arena, fresh.cold, fresh.builder)
+            @Expect(refEq(shell, fresh.cold.TryGetGlobalFunc("@method").getOrThrow()))
+            @Expect(target.GetExtends().size, 1)
+            @Expect(refEq(target.GetExtends()[0], shell.GetParentCustomTypeDef().getOrThrow()))
+            @Expect(shell.originalLambdaInfo.isNone() && !shell.GetNeverOverflowInfo())
+            @Expect(shell.GetFeatures().isEmpty())
+            @Expect(shell.GetAnnoInfo().GetAnnoFactoryFuncMangledName(), "none")
+        }
     }
 
     @TestCase
@@ -333,13 +467,24 @@ class ArenaDeclarationSyncTest {
         var obsoleteType = TypeSlot()
         obsoleteType.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
         obsoleteType.defId = obsoleteClass
-        types.InternType(obsoleteType, [])
+        let erasedTy = types.InternType(obsoleteType, [])
+        var survivingSig = TypeSlot()
+        survivingSig.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+        var survivor = FuncSlot()
+        survivor.signature = types.InternType(survivingSig, [erasedTy])
+        survivor.name = types.strings.Intern("@surviving")
+        types.AddFunction(survivor)
         SyncArenaDeclarationsToColdPackage(arena, f.cold, f.builder)
         @Assert(f.cold.GetGlobalFuncsWithBody().isEmpty() && !arena.HasBody(deleted))
         @Assert(f.cold.TryGetGlobalFunc("@obsolete").isNone() && f.cold.TryGetClassDef("@Gone").isNone())
         @Assert(f.cold.TryGetGlobalVar("@erased").isNone())
         @Expect(f.cold.GetAllClassDef().isEmpty())
         @Expect(ctx.GetAllocatedClasses().toArray().any({ cls => types.BoundDefinition(cls) == Some(obsoleteClass) }))
+        let fn = f.cold.TryGetGlobalFunc("@surviving").getOrThrow()
+        let result = (fn.GetReturnType().getOrThrow() as ClassType).getOrThrow()
+        @Expect(types.ImportDefinition(result.GetClassDef()), obsoleteClass)
+        SyncArenaDeclarationsToColdPackage(arena, f.cold, f.builder)
+        @Expect(refEq(fn.GetReturnType().getOrThrow(), result))
         @Assert(refEq(structDef.GetDirectInstanceVar(0).ty, boxed))
         @Assert(enumDef.GetCtor(0).payloadTypes[0] is BoxType)
         @Assert(scalar.GetInitFunc().isNone())

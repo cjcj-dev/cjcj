@@ -683,21 +683,21 @@ public class ChirTypeArena <: ChirTypeReader {
     public func BindFunctionShell(fn: Function, id: FuncId): Unit {
         synchronized(mutex) {
             ArenaIndex(id, funcs.size)
-            funcIds[fn.nodeId] = id
+            BindShellId(funcIds, fn.nodeId, id)
         }
     }
 
     public func BindGlobalShell(global: GlobalVar, id: GlobalId): Unit {
         synchronized(mutex) {
             ArenaIndex(id, globals.size)
-            globalIds[global.nodeId] = id
+            BindShellId(globalIds, global.nodeId, id)
         }
     }
 
     public func BindDefShell(def: CustomTypeDef, id: DefId): Unit {
         synchronized(mutex) {
             ArenaIndex(id, defs.size)
-            defIds[def.nodeId] = id
+            BindShellId(defIds, def.nodeId, id)
             filledDefs.add(id)
         }
     }
@@ -705,8 +705,15 @@ public class ChirTypeArena <: ChirTypeReader {
     public func BindGenericType(ty: GenericType, id: ChirTypeId): Unit {
         synchronized(mutex) {
             ArenaRequire(types[id].kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)), "expected generic type slot")
-            typeIds[ty.objectId] = id
+            BindShellId(typeIds, ty.objectId, id)
         }
+    }
+
+    private func BindShellId(ids: HashMap<Int64, UInt32>, objectId: Int64, id: UInt32): Unit {
+        if (let Some(existing) <- ids.get(objectId) && existing != id) {
+            throw IllegalStateException("shell already bound to arena ID ${existing}, cannot bind to ${id}")
+        }
+        ids[objectId] = id
     }
 
     private func ReserveLegacyDefinition(def: CustomTypeDef): DefId {

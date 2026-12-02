@@ -23,6 +23,8 @@ private class ColdDeclarationProjection {
     let defs = HashMap<DefId, CustomTypeDef>()
     let funcs = HashMap<FuncId, Function>()
     let globals = HashMap<GlobalId, GlobalVar>()
+    let functionAliases = HashSet<UInt64>()
+    let globalAliases = HashSet<UInt64>()
     let existingGenerics = HashMap<ChirTypeId, GenericType>()
     let usedGenerics = ArrayList<ChirTypeId>()
     let decoded = HashMap<ChirTypeId, Type>()
@@ -58,11 +60,12 @@ private class ColdDeclarationProjection {
         ReserveFunctions()
         ReserveGlobals()
         for (id in 0..types.DefinitionCount()) {
-            if (let Some(def) <- defs.get(id)) { FillDefinition(id, def) }
+            if (types.ReadDefinition(id).name != ARENA_INVALID_ID) { FillDefinition(id, defs[id]) }
         }
         for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
         for ((id, fn) in funcs) { FillFunction(id, fn) }
         for ((id, global) in globals) { FillGlobal(id, global) }
+        RestoreOperandAliases()
         FillGenericBounds()
         for ((id, fn) in funcs) {
             if (let Some(extra) <- arena.wireMetadata.funcs.get(id)) {
@@ -92,7 +95,9 @@ private class ColdDeclarationProjection {
     func RemoveOldExtensionLinks(): Unit {
         let removed = HashSet<Int64>()
         let owners = HashMap<Int64, ArrayList<ExtendDef>>()
-        for (ext in cold.GetAllExtendDef()) {
+        let extensions = cold.GetAllExtendDef()
+        for (ext in context.GetAllocatedExtends() where types.BoundDefinition(ext).isSome()) { extensions.add(ext) }
+        for (ext in extensions) {
             if (let Some(target) <- ext.GetExtendedType() && let Some(list) <- ExtensionList(target)) {
                 removed.add(ext.nodeId)
                 owners[target.objectId] = list
@@ -134,7 +139,7 @@ private class ColdDeclarationProjection {
         for (id in 0..types.DefinitionCount()) {
             let row = types.ReadDefinition(id)
             if (row.name == ARENA_INVALID_ID) {
-                if (!existingDefs.contains(id)) { erased.add(id) }
+                if (let Some(def) <- existingDefs.get(id)) { defs[id] = def } else { erased.add(id) }
                 continue
             }
             let name = Name(row.name)
@@ -172,7 +177,9 @@ private class ColdDeclarationProjection {
                     case TypeKind.TYPE_ENUM => 1u8
                     case _ => throw IllegalArgumentException("non-nominal type references erased definition")
                 }
-                types.BindDefShell(NewDefinition(descriptor, "", "", ""), ty.defId)
+                let placeholder = NewDefinition(descriptor, "", "", "")
+                types.BindDefShell(placeholder, ty.defId)
+                defs[ty.defId] = placeholder
             }
         }
     }
@@ -224,6 +231,7 @@ private class ColdDeclarationProjection {
                     if (registered.isSome() || hadBody) { preferred.add(id) }
                 } else {
                     // CodeGen references coalesced imported symbols by (ID, linker name).
+                    functionAliases.add(AliasKey(id, types.strings.Intern(fn.GetIdentifier())))
                     aliases.add(fn)
                     types.BindFunctionShell(fn, id)
                 }
@@ -269,7 +277,10 @@ private class ColdDeclarationProjection {
             if (let Some(id) <- types.BoundGlobal(global)) {
                 let row = types.ReadGlobal(id)
                 if (row.name == ARENA_INVALID_ID) { continue }
-                if (Name(row.name) == global.GetIdentifier()) { old[id] = global } else { aliases.add(global) }
+                if (Name(row.name) == global.GetIdentifier()) { old[id] = global } else {
+                    globalAliases.add(AliasKey(id, types.strings.Intern(global.GetIdentifier())))
+                    aliases.add(global)
+                }
             }
         }
         let ordered = ArrayList<GlobalVar>()
@@ -290,6 +301,62 @@ private class ColdDeclarationProjection {
         }
         ordered.add(all: aliases)
         cold.SetAllGlobalVars(ordered)
+    }
+
+    func AliasKey(id: UInt32, name: StrId): UInt64 { (UInt64(id) << 32) | UInt64(name) }
+
+    // Coalesced imports have one directory row, but each operand retains its
+    // own symbol name, type and ABI annotations, including after a wire import.
+    func RestoreOperandAliases(): Unit {
+        for (body in ArenaBodies(arena)) {
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                let tag = ArenaValueTag(value)
+                if (tag != ARENA_FUNCTION && tag != ARENA_GLOBAL) { continue }
+                let (name, source) = body.ValueNames(value)
+                if (name == ARENA_INVALID_ID) { continue }
+                let row = body.ReadValue(value)
+                let id = row.meta
+                let key = AliasKey(id, name)
+                let canonical: GlobalValue = if (tag == ARENA_FUNCTION) { funcs.get(id) ?? continue }
+                    else { globals.get(id) ?? continue }
+                let attrs = body.ValueAttributes(value)
+                if (!canonical.TestAttr(Attribute.IMPORTED) && !ArenaHasAttr(attrs, Attribute.IMPORTED)) { continue }
+                let alias: GlobalValue = if (tag == ARENA_FUNCTION) {
+                    if (types.ReadFunction(id).name == name || !functionAliases.add(key)) { continue }
+                    let fn = Function(Sig(row.typeId), Name(name), Name(source), canonical.GetRawMangledName(),
+                        canonical.GetPackageName())
+                    let original = funcs[id]
+                    fn.SetFuncKind(original.GetFuncKind())
+                    fn.SetCFFIWrapper(original.IsCFFIWrapper())
+                    fn.genericDecl = original.genericDecl
+                    fn.GetGenericTypeParamsRef().add(all: original.GetGenericTypeParamsRef())
+                    types.BindFunctionShell(fn, id)
+                    cold.AddGlobalFunc(fn)
+                    fn
+                } else {
+                    if (types.ReadGlobal(id).name == name || !globalAliases.add(key)) { continue }
+                    let global = GlobalVar(Ty(row.typeId), Name(name), Name(source), canonical.GetRawMangledName(),
+                        canonical.GetPackageName())
+                    types.BindGlobalShell(global, id)
+                    cold.AddGlobalVar(global)
+                    global
+                }
+                context.RegisterValue(alias)
+                alias.CopyBaseInfoFrom(canonical)
+                alias.SetLinkage(canonical.GetLinkage())
+                alias.declaredParent = canonical.GetParentCustomTypeDef()
+                alias.SetFeatures(canonical.GetFeatures())
+                alias.SetAnnoInfo(canonical.GetAnnoInfo())
+                alias.SetAttrBits(AttributeInfoBits(attrs[0], hi: attrs[1]))
+                alias.EnableAttr(Attribute.IMPORTED)
+                let annotations = body.ValueAnnotations(value)
+                for (j in 0..annotations.len) {
+                    SetAnnotation(alias, body.ReadAnnotation(annotations, j), { loc => body.DecodeLocation(loc) },
+                        { span, index => body.IdAt(span, index) })
+                }
+            }
+        }
     }
 
     func Ty(id: ChirTypeId): Type {
@@ -390,20 +457,14 @@ private class ColdDeclarationProjection {
         value.SetSrcCodeIdentifier(Name(source))
         value.SetRawMangledName(Name(linkageName))
         value.declaredParent = defs.get(owner)
-        if (value.GetLinkage() != coldLinkages[Int64(linkage)]) {
-            value.SetLinkage(coldLinkages[Int64(linkage)])
-            value.SetLinkTypeInfo(coldBasicLinkages[Int64(linkage)])
-        }
+        value.ClearAnnotations()
+        value.SetLinkage(coldLinkages[Int64(linkage)])
+        value.SetLinkTypeInfo(coldBasicLinkages[Int64(linkage)])
         value.SetAttrBits(AttributeInfoBits(low, hi: high))
-        if (let Some(extra) <- metadata) {
-            Metadata(value, extra)
-            if (extra.factory != ARENA_INVALID_ID || extra.instances.len != 0) {
-                value.SetAnnoInfo(arena.wireMetadata.Anno(types, extra))
-            }
-            let features = ArrayList<String>()
-            for (id in Ids(extra.features)) { features.add(Name(id)) }
-            if (!features.isEmpty()) { value.SetFeatures(features) }
-        }
+        let extra = metadata ?? WireDeclExtra()
+        Metadata(value, extra)
+        value.SetAnnoInfo(arena.wireMetadata.Anno(types, extra))
+        value.SetFeatures(ArrayList<String>(Ids(extra.features).map({ id => Name(id) })))
     }
 
     func FillFunction(id: FuncId, fn: Function): Unit {
@@ -427,7 +488,7 @@ private class ColdDeclarationProjection {
         if (let Some(meta) <- extra && meta.originalSig != ARENA_INVALID_ID) {
             fn.originalLambdaInfo = Some(FuncSigInfo(Sig(meta.originalSig), funcName: Name(meta.originalName),
                 genericTypeParams: Generics(meta.originalGenerics)))
-        }
+        } else { fn.originalLambdaInfo = None }
         FillParameters(id, fn, row)
     }
 
@@ -468,6 +529,9 @@ private class ColdDeclarationProjection {
                 let (low, high) = body.ValueAttributes(value)
                 param.SetAttrBits(AttributeInfoBits(low, hi: high))
                 param.SetDebugLocation(body.DecodeLocation(body.ValueLocation(value)))
+                // A declaration-only body is detached after its first projection.
+                // Replace parameter annotations while its arena value is available.
+                param.ClearAnnotations()
                 let annotations = body.ValueAnnotations(value)
                 for (j in 0..annotations.len) {
                     SetAnnotation(param, body.ReadAnnotation(annotations, j), { loc => body.DecodeLocation(loc) },
@@ -479,9 +543,7 @@ private class ColdDeclarationProjection {
             }
             let key = (UInt64(id) << 32) | UInt64(paramId)
             parameters[key] = param
-            if (let Some(meta) <- arena.wireMetadata.params.get(key)) {
-                param.SetAnnoInfo(arena.wireMetadata.Anno(types, meta))
-            }
+            param.SetAnnoInfo(arena.wireMetadata.Anno(types, arena.wireMetadata.params.get(key) ?? WireDeclExtra()))
             fn.AddParam(param)
             param.paramDftValFunc = None
             if (let Some(defaultFunc) <- funcs.get(helper)) { defaultFunc.SetParamDftValHostParam(param) }
@@ -558,6 +620,9 @@ private class ColdDeclarationProjection {
             }
             e.SetCtors(ctors)
         }
+        def.ClearAnnotations()
+        def.ClearAnnoInfo()
+        if (let Some(cls) <- (def as ClassDef)) { cls.ClearAnnotationTargets() }
         if (let Some(meta) <- arena.wireMetadata.defs.get(id)) {
             Metadata(def, meta)
             if (meta.factory != ARENA_INVALID_ID || meta.instances.len != 0) {
@@ -584,6 +649,7 @@ private class ColdDeclarationProjection {
             member.isReadOnly = member.TestAttr(Attribute.READONLY)
             member.outerDef = defs.get(field.owner)
             member.initializerFunc = funcs.get(field.initializer)
+            member.ClearAnnoInfo()
             if (let Some(meta) <- arena.wireMetadata.members.get(m)) {
                 member.annoInfo = arena.wireMetadata.Anno(types, meta)
                 if (meta.loc != 0) { member.loc = types.DecodeFunctionLocation(meta.loc) }

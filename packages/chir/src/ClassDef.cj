@@ -52,6 +52,8 @@ public class ClassDef <: CustomTypeDef {
         return false
     }
 
+    func ClearAnnotationTargets(): Unit { annotationTargets = None }
+
     public func SetAnnotationTargets(targets: ArrayList<GlobalVar>): Unit {
         let copied = ArrayList<GlobalVar>()
         for (target in targets) {
