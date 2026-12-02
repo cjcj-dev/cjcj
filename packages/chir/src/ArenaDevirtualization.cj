@@ -350,23 +350,45 @@ class ArenaDispatchTables {
 public class ArenaDevirtualization {
     public static func RunOnPackage(pkg: ChirArenaPackage, closedWorld!: Bool = false,
         jobs!: Int64 = Int64(GetHardwareConcurrency())): Int64 {
-        let tables = ArenaDispatchTables(pkg.typeArena, forResolution: true)
-        let name = pkg.typeArena.strings.Intern(pkg.name)
-        let counts = Array<Int64>(Int64(pkg.typeArena.FunctionCount()), repeat: 0)
-        ArenaForEachFunction(pkg, jobs, { id, body => counts[Int64(id)] = Run(body, tables, closedWorld, name) })
-        var changed = 0i64
-        for (count in counts) { changed += count }
-        if (changed != 0) { pkg.RebuildGlobalUses() }
+        let (changed, _) = RunOnPackageWithCandidates(pkg, closedWorld: closedWorld, jobs: jobs)
         return changed
     }
 
+    public static func RunOnPackageWithCandidates(pkg: ChirArenaPackage, instantiatedOnly!: Bool = false,
+        closedWorld!: Bool = false, jobs!: Int64 = Int64(GetHardwareConcurrency())): (Int64, Bool) {
+        let tables = ArenaDispatchTables(pkg.typeArena, forResolution: true)
+        let name = pkg.typeArena.strings.Intern(pkg.name)
+        let counts = Array<Option<Int64>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
+        ArenaForEachFunction(pkg, jobs, { id, body =>
+            if (instantiatedOnly) {
+                let fn = pkg.typeArena.ReadFunction(id)
+                if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
+                    if (fn.owner == ARENA_INVALID_ID) { return }
+                    let owner = pkg.typeArena.ReadDefinition(fn.owner)
+                    if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+                }
+            }
+            counts[Int64(id)] = Run(body, tables, closedWorld, name)
+        })
+        var changed = 0i64
+        var hadCandidates = false
+        for (count in counts) {
+            if (let Some(n) <- count) {
+                hadCandidates = true
+                changed += n
+            }
+        }
+        if (changed != 0) { pkg.RebuildGlobalUses() }
+        return (changed, hadCandidates)
+    }
+
     private static func Run(body: ChirFuncArena, tables: ArenaDispatchTables, closedWorld: Bool,
-        packageName: StrId): Int64 {
+        packageName: StrId): Option<Int64> {
         let calls = ArrayList<ExprId>()
         for (expr in 0..body.ExprCount()) {
             if (!body.IsDeleted(expr) && ArenaOptDispatch(ArenaExprKind(body.ReadExpr(expr).kind))) { calls.add(expr) }
         }
-        if (calls.isEmpty()) { return 0 }
+        if (calls.isEmpty()) { return None }
         let analysis = ArenaTypeAnalysis(body)
         var changed = 0i64
         for (expr in calls) {
@@ -389,7 +411,7 @@ public class ArenaDevirtualization {
             body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
             body.Unfreeze()
         }
-        return changed
+        return Some(changed)
     }
 
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,

@@ -525,8 +525,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         small.RunUnitUnify()
     }
     if (devirtualize && options.cjcjOptimization) {
-        ArenaDevirtualization.RunOnPackage(arena, jobs: jobs)
-        dump("Devirtualization")
+        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: true, jobs: jobs)
+        if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
         let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel))
@@ -561,8 +561,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
     if (devirtualize) {
-        ArenaDevirtualization.RunOnPackage(arena, jobs: jobs)
-        dump("Devirtualization")
+        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, jobs: jobs)
+        if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {
         small.RunArrayLambdaOpt()

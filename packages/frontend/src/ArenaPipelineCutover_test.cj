@@ -256,7 +256,6 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 if (phase != CandidateEmitCHIRPhase.RAW) {
                     let optimized = phase == CandidateEmitCHIRPhase.OPT
                     stages.add(all: ["RulesChecking", "RunArrayListConstStartOpt"])
-                    if (optimized) { stages.add("Devirtualization") }
                     stages.add(all: ["FunctionInline", "MergingBlockAfterInline"])
                     if (optimized) { stages.add("UselessFuncElimination") }
                     stages.add(all: ["RedundantLoadElimination", "RangePropagation", "MergingBlockAfterRangeAnalysis"])
@@ -274,6 +273,54 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     let snapshot = String.fromUtf8(FSFile.readFrom(directory + "/" + file))
                     @Expect(snapshot.contains("dumpProbe"))
                     @Expect(snapshot.contains("block "))
+                }
+            } finally {
+                instance.FreeCHIRData()
+                let _ = removeIfExists(root, recursive: true)
+            }
+        }
+    }
+
+    @TestCase
+    func devirtualizationDumpRequiresCandidates(): Unit {
+        if (!RunChild("devirtualizationDumpRequiresCandidates")) { return }
+        for (withVirtualCall in [false, true]) {
+            let root = Directory.createTemp(".").toString()
+            let source = if (withVirtualCall) {
+                """
+                public interface DumpTarget { func value(): Int64 }
+                public func dumpProbe(target: DumpTarget): Int64 { target.value() }
+                """
+            } else {
+                "public func dumpProbe(value: Int64): Int64 { value }"
+            }
+            let instance = NewInstance(root, "package arena_cutover\n" + source, level: OptimizationLevel.O2)
+            try {
+                @Assert(instance.Compile(stage: CompileStage.MANGLING))
+                let opts = instance.invocation.globalOptions
+                opts.dumpCHIR = true
+                opts.emitCHIRPhase = CandidateEmitCHIRPhase.OPT
+                opts.cjcjOptimization = true
+                opts.pluginPaths.add("dump-probe")
+                instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
+                instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, builder =>
+                    // Imported standard-library bodies can contribute virtual calls of their own.
+                    for (fn in builder.context.GetCurPackage().getOrThrow().GetGlobalFuncsWithBody()) {
+                        if (fn.IsSrcCodeImported()) { fn.RemoveBody() }
+                    }
+                })
+                @Assert(instance.PerformCHIRCompilation())
+                let directory = opts.output + "_CHIR"
+                let dumps = ArrayList<String>()
+                for (file in Directory.readFrom(directory)) {
+                    if (file.name.endsWith("_Devirtualization" + CHIR_READABLE_FILE_EXTENSION)) {
+                        dumps.add(file.name)
+                    }
+                }
+                @Expect(dumps.size, if (withVirtualCall) { 1 } else { 0 })
+                if (withVirtualCall && dumps.size == 1) {
+                    let snapshot = String.fromUtf8(FSFile.readFrom(directory + "/" + dumps[0]))
+                    @Expect(snapshot.split("\n").filter({ line => line.contains(" = Invoke ") }).size, 1)
                 }
             } finally {
                 instance.FreeCHIRData()
