@@ -15,7 +15,7 @@ import cjcj::ast.{
     ThrowExpr, TokenKind, TryExpr, TupleTy, Ty, TypeKind as AstTypeKind, UnaryExpr, VArrayTy,
     VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
 }
-import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::basic.{DiagnosticEngine, Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt, SourceManager}
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
 import cjcj::utils.OverflowStrategy
@@ -179,6 +179,43 @@ class ArenaAST2CHIRTest {
         let (native, _, _) = f.Arena()
         let legacy = f.Legacy()
         @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(legacy, name)))
+    }
+
+    @TestCase
+    func publishDirectBodyPreservesDefiningShellLinkage(): Unit {
+        let f = ArenaASTFixture()
+        let stubParam = f.Parameter("input", f.intTy)
+        let stubParams = CreateFuncParamList(ArrayList<FuncParam>([stubParam]), None)
+        let stubType = FuncTy([f.intTy], f.intTy)
+        let stubBody = CreateFuncBody(ArrayList<FuncParamList>([stubParams]), None, None, Some(stubType))
+        let stubDecl = CreateFuncDecl("identity", Some(stubBody), None)
+        stubDecl.EnableAttr(AstAttr.FOREIGN)
+        stubDecl.linkage = BasicLinkage.EXTERNAL_WEAK
+        f.Publish(stubDecl, "identity")
+
+        let param = f.Parameter("input", f.intTy)
+        let decl = f.Add("identity", [CreateRefExpr(param)], f.intTy, params: [param])
+        decl.linkage = BasicLinkage.INTERNAL
+        let lower = f.Lowerer(CHIRContext())
+        let stats = lower.BuildArenaPackageWithStats(f.ast)
+        @Assert(stats.directTranslatedCount > 0)
+
+        let cache = lower.GetGlobalCache()
+        let stub = (cache.Get(stubDecl) as Function).getOrThrow()
+        let definition = (cache.Get(decl) as Function).getOrThrow()
+        let shells = lower.GetPackage().getOrThrow().GetGlobalFunctionsRef()
+        @Assert(refEq(shells[0], stub) && refEq(shells[1], definition))
+        @Assert(!stub.IsFuncWithBody() && !definition.IsFuncWithBody())
+        @Assert(stub.GetNumOfParams(), 1)
+        @Assert(definition.GetNumOfParams(), stub.GetNumOfParams())
+        let types = stats.arena.typeArena
+        let id = types.PreparedFunction(definition)
+        @Assert(types.PreparedFunction(stub), id)
+        @Assert(stats.arena.HasBody(id))
+        @Assert(stub.GetLinkTypeInfo(), BasicLinkage.EXTERNAL_WEAK)
+        @Assert(definition.GetLinkTypeInfo(), BasicLinkage.INTERNAL)
+        // BuildArenaPackageWithStats captures declaration metadata after releasing the legacy bodies.
+        @Expect(types.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
     }
 
     @TestCase
