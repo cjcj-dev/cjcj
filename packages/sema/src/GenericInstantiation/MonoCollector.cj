@@ -1,0 +1,251 @@
+package cjcj::sema.GenericInstantiation
+
+import std.collection.*
+import cjcj::ast.*
+import cjcj::mangle.BaseMangler
+import cjcj::sema.*
+import cjcj::utils.BOX_DECL_PREFIX
+
+// Call after type checking and desugaring, with the compilation's instantiation
+// options, or inherit those installed by SetOptLevel. Publish at the fixed point.
+public func CollectPackageMonoItems(pkg: Package, typeManager: TypeManager, mangler: BaseMangler,
+    policy!: InstantiationPolicy = CurrentInstantiationPolicy()): MonoCatalog {
+    let catalog = MonoCollector(pkg, typeManager, mangler, policy).Collect()
+    pkg.monoCatalog = catalog
+    return catalog
+}
+
+private class MonoCollector {
+    private let policy: InstantiationPolicy
+    private let pkg: Package
+    private let tm: TypeManager
+    private let mangler: BaseMangler
+    private let catalog = MonoCatalog()
+    private let work = ArrayList<(Node, TypeSubst, Option<MonoItem>, Int64)>()
+    private let importedRoots = HashSet<Int64>()
+    private let layouts = HashSet<Int64>()
+    private let extendCounts = HashMap<String, Int64>()
+    private let extendIndices = HashMap<MonoKey, Int64>()
+    private var current = 0
+
+    init(pkg: Package, tm: TypeManager, mangler: BaseMangler, policy: InstantiationPolicy) {
+        this.policy = policy
+        this.pkg = pkg
+        this.tm = tm
+        this.mangler = mangler
+    }
+
+    func Collect(): MonoCatalog {
+        let empty = TypeSubst()
+        for (file in pkg.files) {
+            // Walker also visits exported internal declarations in source order.
+            work.add((file, empty, None, -1))
+        }
+        while (current < work.size) {
+            let (root, subst, item, _) = work[current]
+            Walk(root, subst, item)
+            current++
+        }
+        return catalog
+    }
+
+    private func Enqueue(decl: Decl, subst: TypeSubst, owner: Option<MonoItem>): Option<MonoItem> {
+        if (subst.IsEmpty() || (!decl.IsNominalDecl() && !(decl is FuncDecl))) { return None }
+        if (let Some(existing) <- catalog.Find(decl, subst)) { return existing }
+        let ty = GetDeclTy(decl) ?? return None
+        let concrete = tm.GetInstantiatedTy(ty, subst)
+        if (!Ty.IsTyCorrect(concrete) || concrete.HasGeneric()) { return None }
+        CheckRecursionLimit(decl)
+        var index: Option<Int64> = None
+        if (decl is ExtendDecl) {
+            let group = concrete.String()
+            let next = extendCounts.get(group) ?? 0
+            extendCounts[group] = next + 1
+            extendIndices[MonoKey(decl, subst)] = next
+            index = next
+        } else if (let Some(parent) <- owner) {
+            index = extendIndices.get(MonoKey(parent.genericDecl, parent.subst))
+        }
+        let name = mangler.MangleDeclWithSubst(decl, subst, file: pkg.files[0], extendIndex: index)
+        let item = MonoItem(decl, subst, name, concrete, owner)
+        catalog.Add(item)
+        work.add((decl, subst, Some(item), current))
+        return item
+    }
+
+    private func CheckRecursionLimit(decl: Decl): Unit {
+        // Dedup terminates ordinary recursion. Count repeats along this path so
+        // independent specializations and long acyclic call chains stay valid.
+        if (current < 128) { return }
+        var parent = current
+        var count = 0
+        while (parent >= 0) {
+            let (ancestor, _, _, previous) = work[parent]
+            if (ancestor == decl) {
+                count++
+                if (count >= 128) {
+                    throw IllegalStateException("monomorphization recursion limit at " + decl.identifier.Val())
+                }
+            }
+            parent = previous
+        }
+    }
+
+    private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None): Option<MonoItem> {
+        if (!policy.RequireInstantiation(decl)) { return None }
+        let mapping = GenerateTypeMapping(decl, args)
+        if ((let Some(params) <- decl.GetGeneric()) && mapping.entries.size != params.typeParameters.size) {
+            return None
+        }
+        for (i in 0..mapping.entries.size) {
+            if (mapping.entries.ValueAt(i).HasGeneric()) { return None }
+        }
+        if (let Some(parent) <- owner) {
+            for (i in 0..parent.subst.entries.size) {
+                mapping.Put(parent.subst.entries.KeyAt(i).value, parent.subst.entries.ValueAt(i))
+            }
+        }
+        return Enqueue(decl, mapping, owner)
+    }
+
+    private func Walk(root: Node, subst: TypeSubst, item: Option<MonoItem>): Unit {
+        let owner = if ((let Some(current) <- item) && current.genericDecl.IsNominalDecl()) {
+            item
+        } else { item.flatMap({ current => current.ownerMono }) }
+        // Desugared expressions replace their original children for reachability.
+        // Use the same local visit set for these explicit edges and Walker children.
+        let loweredRoots = ArrayList<Node>()
+        let walker = Walker(root, localVisits: true, visitPre: { node: Node =>
+            if ((let Some(expr) <- (node as Expr)) && (let Some(lowered) <- expr.desugarExpr)) {
+                loweredRoots.add(lowered)
+                return VisitAction.SKIP_CHILDREN
+            }
+            if (node != root && node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
+            if (node.astKind == ASTKind.GENERIC_PARAM_DECL || node.astKind == ASTKind.GENERIC_CONSTRAINT ||
+                node.astKind == ASTKind.PRIMARY_CTOR_DECL || node.astKind == ASTKind.MODIFIER ||
+                (node.astKind == ASTKind.FUNC_ARG && node.TestAttr(Attribute.HAS_INITIAL))) {
+                return VisitAction.SKIP_CHILDREN
+            }
+            if ((let Some(cls) <- (node as ClassDecl)) && cls.identifier.Val().startsWith(BOX_DECL_PREFIX)) {
+                return VisitAction.SKIP_CHILDREN
+            }
+            if ((let Some(parent) <- owner) && (let Some(decl) <- (node as Decl)) && decl != root &&
+                decl.outerDecl == Some(parent.genericDecl)) {
+                if (IsStaticVar(decl) || IsStaticInitializer(decl) ||
+                    (!(decl is VarDecl) && !decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+                        !policy.RequireInstantiation(decl, eager: true))) {
+                    return VisitAction.SKIP_CHILDREN
+                }
+                if (decl is FuncDecl) {
+                    Enqueue(decl, parent.subst, owner)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            }
+            if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
+                (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
+                CollectDefaultHelper(fn, helper, subst, owner)
+            }
+            if (let Some(ty) <- node.GetTy()) {
+                let concrete = tm.GetInstantiatedTy(ty, subst)
+                CollectType(concrete)
+                if ((let Some(ref) <- (node as NameReferenceExpr)) && Ty.IsTyCorrect(concrete)) {
+                    CollectReference(ref, subst, owner)
+                } else if ((let Some(array) <- (node as ArrayExpr)) && concrete.IsArray() &&
+                    (let Some(initFunc) <- array.initFunc)) {
+                    Instantiate(initFunc, concrete.typeArgs)
+                } else if ((let Some(lit) <- (node as ArrayLit)) && (let Some(initFunc) <- lit.initFunc)) {
+                    Instantiate(initFunc, concrete.typeArgs)
+                }
+            }
+            VisitAction.WALK_CHILDREN
+        })
+        let _ = walker.Walk()
+        var i = 0
+        while (i < loweredRoots.size) {
+            let _ = walker.WalkNode(loweredRoots[i])
+            i++
+        }
+    }
+
+    private func CollectDefaultHelper(fn: FuncDecl, helper: FuncDecl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
+        let args = ArrayList<Ty>()
+        if (let Some(params) <- fn.GetGeneric()) {
+            for (param in params.typeParameters) {
+                args.add(tm.GetInstantiatedTy(param.GetTy().getOrThrow(), subst))
+            }
+        }
+        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner) }
+        else { Enqueue(helper, subst, owner) }
+    }
+
+    private func CollectType(ty: Ty): Unit {
+        if (!Ty.IsTyCorrect(ty) || ty.HasGeneric() || ty.HasIntersectionTy() || !layouts.add(ty.objectId)) { return }
+        for (arg in ty.typeArgs) { CollectType(arg) }
+        if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.GetGeneric().isSome()) {
+            Instantiate(decl, ty.typeArgs)
+        }
+        for (ext in tm.GetTyUsedExtends(ty)) { CollectOwner(ext, ty) }
+    }
+
+    private func CollectOwner(decl: Decl, base: Ty): Option<MonoItem> {
+        if (decl.GetGeneric().isNone() || base.HasGeneric()) { return None }
+        let targetTy = GetDeclTy(decl) ?? return None
+        let promoted = Promotion(tm).Promote(base, targetTy)
+        if (promoted.IsEmpty()) { return None }
+        let receiver = promoted.values[0]
+        if ((let Some(ext) <- (decl as ExtendDecl)) && !tm.CheckExtendWithConstraint(receiver, Some(ext))) {
+            return None
+        }
+        return Instantiate(decl, tm.GetTypeArgs(receiver))
+    }
+
+    private func CollectReference(ref: NameReferenceExpr, subst: TypeSubst, context: Option<MonoItem>): Unit {
+        let referenced = ref.GetTarget() ?? return
+        let target = GetRealTarget(referenced)
+        if (target.IsBuiltIn()) { return }
+        var receiver = context.map({ item => item.instTy })
+        if ((let Some(access) <- (ref as MemberAccess)) && (let Some(base) <- access.baseExpr)) {
+            receiver = base.GetTy().map({ ty => tm.GetInstantiatedTy(ty, subst) })
+        }
+        let matched = ref.matchedParentTy.map({ ty => tm.GetInstantiatedTy(ty, subst) })
+        var owner: Option<MonoItem> = None
+        if (let Some(outer) <- GetOuterStructDecl(target)) {
+            // The extend recorder resolves against the actual receiver. Its matched
+            // parent may still mention a type parameter of an inherited method.
+            if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
+                if (outer is ExtendDecl) {
+                    owner = CollectOwner(outer, base)
+                } else if (outer is InterfaceDecl && (let Some(fn) <- (target as FuncDecl)) &&
+                    (let Some(ext) <- FindImplementationExtend(tm, base, fn, matched))) {
+                    CollectOwner(ext, base)
+                }
+            }
+            if (outer.GetGeneric().isSome() && owner.isNone()) {
+                if ((let Some(base) <- matched) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
+                    owner = CollectOwner(outer, base)
+                } else if (let Some(base) <- receiver) {
+                    owner = CollectOwner(outer, base)
+                }
+                if (owner.isNone()) { return }
+            }
+        }
+        if (!policy.RequireInstantiation(target)) { return }
+        if (IsClassOrEnumConstructor(target)) {
+            let ty = tm.GetInstantiatedTy(ref.GetTy().getOrThrow(), subst)
+            let base = if (let Some(fn) <- (ty as FuncTy)) { fn.retTy } else { ty }
+            CollectType(base)
+            return
+        }
+        if (target.GetGeneric().isNone() && owner.isNone()) {
+            if (target.TestAttr(Attribute.SRC_IMPORTED) && importedRoots.add(target.objectId)) {
+                work.add((target, TypeSubst(), None, current))
+            }
+            return
+        }
+        let args = ArrayList<Ty>()
+        if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
+            for (ty in types) { args.add(tm.GetInstantiatedTy(ty, subst)) }
+        }
+        Instantiate(target, args, owner: owner)
+    }
+}

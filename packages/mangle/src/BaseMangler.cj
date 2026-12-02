@@ -90,12 +90,37 @@ public open class BaseMangler {
     public var exportIdMode: Bool = false
     // BaseMangler.h:184 unordered_map<string, Ptr<ManglerContext>>. HashMap so clear drops values
     // (ConcurrentHashMap.remove keeps removed values reachable).
-    public let manglerCtxTable: HashMap<String, ManglerContext> = HashMap<String, ManglerContext>()
+    public let manglerCtxTable: HashMap<String, ManglerContext>
+    private let activeSubst: Option<TypeSubst>
+    private let instanceFile: Option<File>
+    private let instanceExtendIndex: Option<Int64>
 
-    public init() {}
+    public init() {
+        this(MANGLE_DOLLAR_PREFIX)
+    }
 
     public init(delimiter: String) {
         moduleDelimiter = delimiter
+        manglerCtxTable = HashMap<String, ManglerContext>()
+        activeSubst = None
+        instanceFile = None
+        instanceExtendIndex = None
+    }
+
+    protected init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>) {
+        moduleDelimiter = base.moduleDelimiter
+        manglerCtxTable = base.manglerCtxTable
+        exportIdMode = base.exportIdMode
+        activeSubst = subst
+        instanceFile = file
+        instanceExtendIndex = extendIndex
+    }
+
+    // A call-local view shares lookup tables but never writes the generic declaration
+    // or publishes substitution state into a mangler used by another worker.
+    public func MangleDeclWithSubst(decl: Decl, subst: TypeSubst, file!: Option<File> = None,
+        extendIndex!: Option<Int64> = None): String {
+        return SubstitutingMangler(this, subst, file, extendIndex).Mangle(decl)
     }
 
     public func ClearManglerCtxTable(): Unit {
@@ -140,10 +165,11 @@ public open class BaseMangler {
 
     public func MangleFunctionDecl(funcDecl: FuncDecl, prefix: ArrayList<Node>,
         genericsTypeStack: ArrayList<String>, _: Bool): String {
-        if (!funcDecl.mangledName.isEmpty()) {
+        if (activeSubst.isNone() && !funcDecl.mangledName.isEmpty()) {
             return funcDecl.mangledName
         }
-        if (funcDecl.TestAttr(Attribute.GENERIC_INSTANTIATED) && prefix.isEmpty()) {
+        if ((funcDecl.TestAttr(Attribute.GENERIC_INSTANTIATED) ||
+            (activeSubst.isSome() && funcDecl.TestAttr(Attribute.GENERIC))) && prefix.isEmpty()) {
             let newPrefix = ArrayList<Node>()
             var outerDecl = funcDecl.outerDecl
             while (let Some(outer) <- outerDecl) {
@@ -191,7 +217,7 @@ public open class BaseMangler {
 
     public func DeclName(decl: Decl, prefix: ArrayList<Node>, genericsTypeStack: ArrayList<String>,
         declare: Bool, withSuffix!: Bool = true): String {
-        if (!decl.mangledName.isEmpty() && isMangledToExportForTestBefore(decl, prefix)) {
+        if (activeSubst.isNone() && !decl.mangledName.isEmpty() && isMangledToExportForTestBefore(decl, prefix)) {
             return decl.mangledName
         }
         var newMangled = MANGLE_CANGJIE_PREFIX + MANGLE_NESTED_PREFIX
@@ -425,7 +451,7 @@ public open class BaseMangler {
         }
         let outer = outerMostNode ?? node
         if (outer.TestAttr(Attribute.PRIVATE)) {
-            let file = if (let Some(value) <- outer.curFile) {
+            let file = if (let Some(file) <- instanceFile) { file } else if (let Some(value) <- outer.curFile) {
                 value
             } else {
                 throw IllegalArgumentException("Private prefix node has no current file.")
@@ -501,6 +527,10 @@ public open class BaseMangler {
             return primitive
         }
         if (ty.kind == TypeKind.TYPE_GENERICS) {
+            if ((let Some(subst) <- activeSubst) && (let Some(param) <- (ty as GenericsTy)) &&
+                (let Some(concrete) <- subst.Get(param))) {
+                return MangleSemaType(concrete, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+            }
             if (declare || isCollectGTy) {
                 return MangleGenericType(ty, genericsTypeStack, declare: declare)
             }
@@ -828,26 +858,23 @@ public open class BaseMangler {
         } else {
             throw IllegalArgumentException("Extend declaration extended type has no semantic type.")
         }
-        let targetFile = if (let Some(value) <- extendDecl.curFile) {
+        let targetFile = if (let Some(file) <- instanceFile) { file } else if (let Some(value) <- extendDecl.curFile) {
             value
         } else {
             throw IllegalArgumentException("Extend declaration has no current file.")
         }
-        let ctxValue = if (let Some(value) <- manglerCtxTable.get(
-            ManglerContext.ReduceUnitTestPackageName(extendDecl.fullPackageName))) {
-            value
-        } else {
-            throw IllegalArgumentException("Mangler context not prepared for package: " + extendDecl.fullPackageName)
-        }
-        let extendIndex = if (let Some(value) <- ctxValue.GetIndexOfExtend(targetFile, extendDecl)) {
-            value
-        } else {
-            throw IllegalArgumentException("Extend declaration not registered in mangler context.")
-        }
+        let extendIndex = instanceExtendIndex ?? LookupExtendIndex(extendDecl, targetFile)
         var mangled = MANGLE_EXTEND_PREFIX + MangleSemaType(extTy, genericsTypeStack, declare: declare)
         mangled += MANGLE_FILE_ID_PREFIX + fileIdFor(targetFile)
         mangled += MANGLE_COUNT_PREFIX + DecimalToManglingNumber("${extendIndex}")
         return mangled
+    }
+
+    private func LookupExtendIndex(decl: ExtendDecl, file: File): Int64 {
+        let ctx = manglerCtxTable.get(ManglerContext.ReduceUnitTestPackageName(decl.fullPackageName)) ??
+            throw IllegalArgumentException("Mangler context not prepared for package: " + decl.fullPackageName)
+        return ctx.GetIndexOfExtend(file, decl) ??
+            throw IllegalArgumentException("Extend declaration not registered in mangler context.")
     }
 
     public func MangleLambda(lambda: LambdaExpr, prefix: ArrayList<Node>): String {
@@ -1309,5 +1336,18 @@ public open class BaseMangler {
             left++
             right--
         }
+    }
+}
+
+private class SubstitutingMangler <: BaseMangler {
+    private let base: BaseMangler
+
+    init(base: BaseMangler, subst: TypeSubst, file: Option<File>, extendIndex: Option<Int64>) {
+        super(base, subst, file, extendIndex)
+        this.base = base
+    }
+
+    public override func MangleEntryFunction(decl: FuncDecl): Option<String> {
+        return base.MangleEntryFunction(decl)
     }
 }

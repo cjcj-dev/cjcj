@@ -2,17 +2,8 @@ package cjcj::sema.GenericInstantiation
 
 import std.collection.*
 import cjcj::ast.*
-import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.*
-import cjcj::option.GlobalOptions as OptionGlobalOptions
-import cjcj::option.OptimizationLevel
-import cjcj::option.OutputMode
-import cjcj::option.enumIndex
 import cjcj::utils.CJC_ASSERT
-
-private var currentOptLevel: OptimizationLevel = OptimizationLevel.O0
-private var currentOutputMode: OutputMode = OutputMode.EXECUTABLE
-private var currentEnableLocalMode = false
 
 private let ins2generic: HashMap<Int64, Decl> = HashMap<Int64, Decl>()
 private let generic2ins: HashMap<Int64, ArrayList<Decl>> = HashMap<Int64, ArrayList<Decl>>()
@@ -58,92 +49,6 @@ private func registerInstantiation(genericDecl: Decl, instantiatedDecl: Decl): U
         values.add(instantiatedDecl)
     }
     ins2generic[instantiatedDecl.objectId] = genericDecl
-}
-
-public func SetOptLevel(opts: OptionGlobalOptions): Unit {
-    currentOptLevel = opts.optimizationLevel
-    currentOutputMode = opts.outputMode
-    currentEnableLocalMode = opts.enableLocalMode
-}
-
-private func IsCPointerFrozenMember(decl: Decl): Bool {
-    if (decl.fullPackageName != "std.core" || decl.astKind != ASTKind.FUNC_DECL ||
-        !decl.HasAnno(AstAnnotationKind.FROZEN)) {
-        return false
-    }
-    if (let Some(outer) <- decl.outerDecl) {
-        if (let Some(extendDecl) <- (outer as ExtendDecl)) {
-            if (let Some(extendedType) <- extendDecl.extendedType) {
-                if (let Some(extendedTy) <- extendedType.GetTy()) {
-                    return extendedTy.IsPointer()
-                }
-            }
-        }
-    }
-    return false
-}
-
-// A non-local compilation does not need unreferenced local-mode overloads.
-func IsDeferredLocalFrozenMember(decl: Decl): Bool {
-    if (currentEnableLocalMode || !decl.IsFuncOrProp() || !decl.HasAnno(AstAnnotationKind.FROZEN) ||
-        !IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {
-        return false
-    }
-    if (HasModalInputs(decl) || HasLocalModifier(decl, TokenKind.EXCLAVE)) {
-        return true
-    }
-    if (let Some(ty) <- decl.GetTy()) {
-        return HasLocalSignature(ty)
-    }
-    return false
-}
-
-public func RequireInstantiation(decl: Decl, eager!: Bool = false): Bool {
-    if (currentOutputMode == OutputMode.CHIR || decl.IsCommonMatchedWithSpecific()) {
-        return false
-    }
-    if (eager && IsDeferredLocalFrozenMember(decl)) {
-        return false
-    }
-    if (IsCPointerFrozenMember(decl)) {
-        return true
-    }
-    if (decl.astKind == ASTKind.INTERFACE_DECL) {
-        return false
-    }
-    if (decl.IsNominalDecl()) {
-        if (enumIndex(currentOptLevel) >= enumIndex(OptimizationLevel.O2) && !decl.TestAttr(Attribute.IMPORTED)) {
-            return true
-        }
-        if (decl.TestAttr(Attribute.GENERIC)) {
-            for (member in decl.GetMemberDecls()) {
-                if (RequireInstantiation(member, eager: eager)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-    if (IsVirtualMember(decl)) {
-        return false
-    }
-    if (decl.IsConst()) {
-        return true
-    }
-    if (decl.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL) && decl.HasAnno(AstAnnotationKind.FROZEN)) {
-        return true
-    }
-    if (enumIndex(currentOptLevel) < enumIndex(OptimizationLevel.O2)) {
-        return false
-    }
-    if (!IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {
-        return true
-    }
-    return decl.HasAnno(AstAnnotationKind.FROZEN)
-}
-
-public func GetOptLevel(): OptimizationLevel {
-    return currentOptLevel
 }
 
 public func IsOpenDecl(decl: Decl): Bool {
