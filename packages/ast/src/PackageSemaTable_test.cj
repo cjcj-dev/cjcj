@@ -103,6 +103,101 @@ private func semaWriteRejected(action: () -> Unit): Bool {
 @Test
 class PackageSemaTableTest {
     @TestCase
+    func referenceTargetsPublishToConcurrentOptionalReaders(): Unit {
+        let refs = Array<Reference>(128, { _ => Reference() })
+        let start = Barrier(2)
+        let writer = spawn {
+            Array<ArrayList<Option<Decl>>>(refs.size, { i =>
+                start.wait()
+                refs[i].targets
+            })
+        }
+        let reader = spawn {
+            Array<Option<ArrayList<Option<Decl>>>>(refs.size, { i =>
+                start.wait()
+                refs[i].GetTargetsOrNone()
+            })
+        }
+        let published = writer.get()
+        let observed = reader.get()
+        for (i in 0..refs.size) {
+            if (let Some(list) <- observed[i]) { @Expect(refEq(list, published[i])) }
+            @Expect(refEq(refs[i].GetTargetsOrNone().getOrThrow(), published[i]))
+        }
+    }
+
+    @TestCase
+    func joinedPackageLazyReadsIgnoreAnotherPackagesBodyPhase(): Unit {
+        let active = SemaFixture(1, 1)
+        let pkg = Package("joined")
+        let file = File()
+        let decl = VarDecl()
+        let ref = RefExpr()
+        decl.initializer = Some(ref)
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, { i => if (i < Int64(decl.nodeId.raw)) { -1 } else { 0 } })
+        let joined = ctx.AttachPackageSemaTable(nodes, slots, 1)
+        joined.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = joined.BeginSlotWrite(0)) {
+                    joined.SetConstNumValue(ref, None)
+                    joined.SetNameRefInfo(ref, NameRefResolution())
+                }
+            }
+            worker.get()
+        })
+        active.table.RunBodyWorkers({ =>
+            let first = spawn { (ref.constNumValue, ref.instantiationTypes) }
+            let second = spawn { (ref.constNumValue, ref.instantiationTypes) }
+            let (number, types) = first.get()
+            let (otherNumber, otherTypes) = second.get()
+            @Expect(refEq(number, otherNumber) && refEq(types, otherTypes))
+            @Expect(refEq(ref.GetConstNumValue().getOrThrow(), number))
+            @Expect(refEq(ref.GetInstantiationTypesOrNone().getOrThrow(), types))
+        })
+    }
+
+    @TestCase
+    func replacingAttachedReferencesPreservesBothTargets(): Unit {
+        let pkg = Package("replacingRefs")
+        let file = File()
+        let decl = VarDecl()
+        let expr = RefExpr()
+        let ty = RefType()
+        decl.initializer = Some(expr)
+        decl.typeNode = Some(ty)
+        file.decls.add(decl)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+        let a = VarDecl()
+        let b = VarDecl()
+        let oldExprRef = expr.ref
+        let oldTypeRef = ty.ref
+        oldExprRef.target = Some(a)
+        oldTypeRef.target = Some(a)
+        @Assert(refEq(table.GetTarget(expr).getOrThrow(), a))
+        @Assert(refEq(table.GetTarget(ty).getOrThrow(), a))
+        let newExprRef = Reference()
+        let newTypeRef = Reference()
+        newExprRef.target = Some(b)
+        newTypeRef.target = Some(b)
+        expr.ref = newExprRef
+        ty.ref = newTypeRef
+        @Expect(refEq(expr.GetTarget().getOrThrow(), b))
+        @Expect(refEq(oldExprRef.target.getOrThrow(), a))
+        @Expect(refEq(ty.GetTarget().getOrThrow(), b))
+        @Expect(refEq(oldTypeRef.target.getOrThrow(), a))
+    }
+
+    @TestCase
     func attachedGettersReadWorkerFactsWithoutAstWriteBack(): Unit {
         let pkg = Package("attached")
         let file = File()

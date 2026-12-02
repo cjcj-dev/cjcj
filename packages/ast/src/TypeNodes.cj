@@ -77,7 +77,7 @@ public class RefType <: Type {
         get() { return storedRef }
         set(value) {
             RequirePrivateBodySyntax(this)
-            value.SetOwner(this)
+            value.SetOwner(this, replacing: storedRef)
             storedRef = value
         }
     }

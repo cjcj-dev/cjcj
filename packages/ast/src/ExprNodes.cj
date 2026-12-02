@@ -107,7 +107,7 @@ public open class Expr <: Node {
     public mut prop constNumValue: ConstNumValue {
         get() {
             if (let Some(table) <- semaStorage) {
-                if (!IsParallelBodySemaActive()) {
+                if (!table.IsBodyPhaseActive()) {
                     if (let Some(stored) <- table.FindConstNumStorage(this)) {
                         return stored.GetOrCreate({ => ConstNumValue() })
                     }
@@ -119,8 +119,7 @@ public open class Expr <: Node {
                     table.SetConstNumValue(this, value)
                     return value.getOrThrow()
                 }
-            }
-            if ((let Some(results) <- CurrentBodyResults()) &&
+            } else if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyConstNumValue.Edit(results, this, this,
                     { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt) } },
                     EnsureConstNum))) { return value.getOrThrow() }
@@ -1566,11 +1565,11 @@ public open class NameReferenceExpr <: Expr {
     public prop instantiationTypes: ArrayList<Ty> {
         get() {
             if (let Some(table) <- semaStorage) {
-                if (!IsParallelBodySemaActive()) {
+                if (!table.IsBodyPhaseActive()) {
                     if (let Some(info) <- table.GetNameRefInfo(this)) { return info.EnsureInstantiationTypes() }
                 } else {
                     let info = EditNameRef(table)
-                    let types = if (let Some(existing) <- info.storedInstantiationTypes) {
+                    let types = if (let Some(existing) <- info.GetStoredInstantiationTypes(table)) {
                         if (info.typesEdited) { return existing }
                         table.RememberTypeList(this, existing)
                         ArrayList<Ty>(existing.toArray())
@@ -1580,8 +1579,7 @@ public open class NameReferenceExpr <: Expr {
                     table.SetNameRefInfo(this, info.WithTypes(Some(types)))
                     return types
                 }
-            }
-            if (let Some(results) <- CurrentBodyResults()) {
+            } else if (let Some(results) <- CurrentBodyResults()) {
                 let offset = results.WriteOffset(this)
                 if (offset >= 0) {
                     let edited = results.typed.instantiationTypes.get(Int32(offset))
@@ -1619,7 +1617,7 @@ public open class NameReferenceExpr <: Expr {
     public func GetInstantiationTypesOrNone(): Option<ArrayList<Ty>> {
         if (let Some(table) <- semaStorage) {
             if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) {
-                return info.storedInstantiationTypes
+                return info.GetStoredInstantiationTypes(table)
             }
             return synchronized(LazyFieldLock()) { storedInstantiationTypes }
         }
@@ -1631,9 +1629,9 @@ public open class NameReferenceExpr <: Expr {
     public func ClearInstantiationTypes(): Unit {
         if (let Some(table) <- semaStorage) {
             let info = EditNameRef(table)
-            if (info.typesEdited || !IsParallelBodySemaActive()) {
-                ClearBodyList(info.storedInstantiationTypes)
-            } else if (let Some(original) <- info.storedInstantiationTypes) {
+            if (info.typesEdited || !table.IsBodyPhaseActive()) {
+                ClearBodyList(info.GetStoredInstantiationTypes(table))
+            } else if (let Some(original) <- info.GetStoredInstantiationTypes(table)) {
                 table.RememberTypeList(this, original)
             }
             table.SetNameRefInfo(this, info.WithTypes(None, cleared: true))
@@ -2154,7 +2152,7 @@ public class RefExpr <: NameReferenceExpr {
         get() { return storedRef }
         set(value) {
             RequirePrivateBodySyntax(this)
-            value.SetOwner(this)
+            value.SetOwner(this, replacing: storedRef)
             storedRef = value
         }
     }

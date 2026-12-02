@@ -1,9 +1,9 @@
 package cjcj::ast
 
 import std.collection.{ArrayList, HashMap}
-import std.sync.{AtomicInt64, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
-private var parallelBodySemaActive = false
+private let parallelBodySemaActive = AtomicBool(false)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
@@ -20,13 +20,13 @@ public class BodySemaCloneException <: Exception {
 // The callback starts and joins every worker before returning or unwinding.
 public func WithParallelBodySema(run: () -> Unit): Unit {
     synchronized(bodySemaPhase) {
-        parallelBodySemaActive = true
-        try { run() } finally { parallelBodySemaActive = false }
+        parallelBodySemaActive.store(true)
+        try { run() } finally { parallelBodySemaActive.store(false) }
     }
 }
 
 func IsParallelBodySemaActive(): Bool {
-    return parallelBodySemaActive
+    return parallelBodySemaActive.load()
 }
 
 func CurrentBodyResults(): Option<BodyTypeckResults> {

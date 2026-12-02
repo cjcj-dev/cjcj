@@ -43,8 +43,8 @@ class SemaLazyValue<T> {
         this.lock = lock
     }
 
-    func Get(): Option<T> {
-        if (IsParallelBodySemaActive()) { return value }
+    func Get(table!: Option<PackageSemaTable> = None): Option<T> {
+        if ((let Some(owner) <- table) && owner.IsBodyPhaseActive()) { return value }
         return synchronized(lock) { value }
     }
 
@@ -62,11 +62,13 @@ class SemaLazyValue<T> {
 
 public struct NameRefResolution {
     private let types: SemaLazyValue<ArrayList<Ty>>
-    prop storedInstantiationTypes: Option<ArrayList<Ty>> { get() { types.Get() } }
+    func GetStoredInstantiationTypes(table: PackageSemaTable): Option<ArrayList<Ty>> {
+        return types.Get(table: table)
+    }
     let typesEdited: Bool
     let typesCleared: Bool
     public prop instantiationTypes: Option<ArrayList<Ty>> {
-        get() { storedInstantiationTypes.map { types => ArrayList<Ty>(types.toArray()) } }
+        get() { types.Get().map { types => ArrayList<Ty>(types.toArray()) } }
     }
     public let callOrPattern: Option<Node>
     public let matchedParentTy: Option<Ty>
@@ -222,13 +224,15 @@ public class PackageSemaTable {
         })
     }
 
+    func IsBodyPhaseActive(): Bool { return workersActive }
+
     // Only lists handed out before the barrier require reconciliation. Leave
     // the rest of the name-reference facts in their original worker bucket.
     private func PublishRetainedTypeLists(): Unit {
         for (bucket in buckets) {
             for ((id, original) in bucket.retainedTypeLists) {
                 let info = bucket.nameRefInfo[id]
-                let types = ApplyBodyList(Some(original), info.storedInstantiationTypes, info.typesCleared)
+                let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(this), info.typesCleared)
                 bucket.nameRefInfo[id] = info.WithTypes(types)
             }
             bucket.retainedTypeLists.clear()
@@ -484,7 +488,7 @@ public class PackageSemaTable {
     public func GetConstNumValue(node: Node): Option<ConstNumValue> { FindConstNumValue(node) ?? None }
 
     func FindConstNumValue(node: Node): Option<Option<ConstNumValue>> {
-        return FindConstNumStorage(node).map { stored => stored.Get() }
+        return FindConstNumStorage(node).map { stored => stored.Get(table: this) }
     }
 
     func FindConstNumStorage(node: Node): Option<SemaLazyValue<ConstNumValue>> {

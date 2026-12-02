@@ -880,9 +880,14 @@ public class Reference {
     private let allocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     private var owner: Option<Node> = None
 
-    func SetOwner(node: Node): Unit {
+    func SetOwner(node: Node, replacing!: Option<Reference> = None): Unit {
         if ((let Some(results) <- CurrentBodyResults()) && allocation != results.allocation) {
             throw ForeignBodyWriteException()
+        }
+        if ((let Some(previous) <- replacing) && !refEq(this, previous) && (let Some(table) <- node.semaStorage)) {
+            let previousTarget = previous.target
+            table.SetTarget(node, storedTarget)
+            previous.storedTarget = previousTarget
         }
         owner = Some(node)
     }
@@ -985,10 +990,6 @@ public class Reference {
     }
 
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
-        if (!IsParallelBodySemaActive()) { return storedTargets }
-        if ((let Some(node) <- owner) && (let Some(table) <- node.semaStorage) && !table.MayHaveColdEdit(node)) {
-            return storedTargets
-        }
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
             (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
         return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }
