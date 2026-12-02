@@ -279,6 +279,24 @@ private struct SubtypeCacheKey <: Hashable & Equatable<SubtypeCacheKey> {
     }
 }
 
+internal struct SubtypeIdKey <: Hashable & Equatable<SubtypeIdKey> {
+    private let pair: UInt64
+    private let flags: UInt8
+
+    public init(leaf: TyId, root: TyId, implicitBoxed: Bool, allowOptionBox: Bool) {
+        pair = (UInt64(leaf.raw) << 32) | UInt64(root.raw)
+        flags = (if (implicitBoxed) { 1u8 } else { 0u8 }) | (if (allowOptionBox) { 2u8 } else { 0u8 })
+    }
+
+    public operator func ==(other: SubtypeIdKey): Bool { return pair == other.pair && flags == other.flags }
+    public operator func !=(other: SubtypeIdKey): Bool { return !(this == other) }
+
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return Int64(((pair >> 32) * 131 + UInt64(UInt32(pair))) * 131 + UInt64(flags))
+    }
+}
+
 private let noDescriptorArgs: Array<Ty> = []
 private let defaultFunctionConfig = FuncTyConfig()
 
@@ -332,6 +350,7 @@ private struct TypeDescriptor {
         for (i in start..ArgCount()) {
             let ty = if (i == -1) { ret.getOrThrow() } else { Argument(i) }
             if (ty.IsPlaceholder()) { return true }
+            if ((let Some(fn) <- (ty as FuncTy)) && fn.constructedWithPlaceholder) { return true }
             if (!ty.HasTypeChildren()) { continue }
             if (visited.isNone()) { visited = Some(HashSet<Int64>()) }
             if (ty.HasPlaceholder(visited: visited)) { return true }
@@ -362,11 +381,11 @@ private struct TypeDescriptor {
         if (ty.isC != config.isC || ty.hasVariableLenArg != config.hasVariableLenArg ||
             ty.isClosureTy != config.isClosureTy || ty.noCast != config.noCast ||
             !refEq(ty.retTy, ret.getOrThrow()) || ty.paramTys.size != args.size ||
-            ty.typeArgs.size != args.size + 1 || !refEq(ty.typeArgs[args.size], ty.retTy)) {
+            ty.retMode != config.retMode) {
             return false
         }
         for (i in 0..args.size) {
-            if (!refEq(ty.paramTys[i], args[i]) || !refEq(ty.typeArgs[i], args[i])) { return false }
+            if (!refEq(ty.paramTys[i], args[i]) || ty.ParamMode(i).WireValue() != Mode(i)) { return false }
         }
         return true
     }
@@ -436,12 +455,15 @@ private class CanonicalTypeStore {
         this.publishIds = publishIds
     }
 
+    public func OwnsId(ty: Ty): Bool { return arena.IdOf(ty) != TyId.INVALID }
+    public prop generation: Int64 { get() { arena.owner } }
+
     private func IdOf(ty: Ty): TyId {
         let local = arena.IdOf(ty)
         let snapshotChildren = !publishIds && ty.HasTypeChildren()
         if (local != TyId.INVALID && !snapshotChildren) { return local }
         let (generation, snapshot) = if ((let Some(gen) <- (ty as GenericsTy)) &&
-            gen.IsPlaceholder() && gen.typeArgs.isEmpty()) {
+            gen.IsPlaceholder() && !gen.HasTypeArgs()) {
             (gen.placeholderGeneration, noPlaceholderSnapshot)
         } else if (snapshotChildren) {
             ty.PlaceholderGenerationSnapshot()
@@ -461,34 +483,49 @@ private class CanonicalTypeStore {
         return id
     }
 
+    private func ArgumentId(desc: TypeDescriptor, i: Int64, owned: Bool): TyId {
+        let arg = desc.Argument(i)
+        return if (owned) { arg.tyId } else { IdOf(arg) }
+    }
+
+    public func LocalIndex(desc: TypeDescriptor): Option<Int64> {
+        for (i in 0..desc.ArgCount()) {
+            if (!OwnsId(desc.Argument(i))) { return None }
+        }
+        if ((let Some(ret) <- desc.ret) && !OwnsId(ret)) { return None }
+        let ret = if (let Some(ty) <- desc.ret) { ty.tyId.raw } else { TyId.INVALID.raw }
+        let hash = Hash(desc, desc.ArgCount(), desc.ModeCount(), ret, true)
+        return Some(Int64((hash ^ (hash >> 32)) & 2047))
+    }
+
     @OverflowWrapping
-    private func Hash(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32): UInt64 {
+    private func Hash(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, owned: Bool): UInt64 {
         var hash = MixDescriptorHash((UInt64(desc.kindIndex) << 16) | UInt64(desc.flags), desc.payload)
         hash = MixDescriptorHash(hash, UInt64(ret))
         hash = MixDescriptorHash(hash, UInt64(argLen))
         if (desc.IsSet()) {
             var sum = 0u64
             for (i in 0..argLen) {
-                let raw = UInt64(IdOf(desc.Argument(i)).raw)
+                let raw = UInt64(ArgumentId(desc, i, owned).raw)
                 sum += raw * (raw + 0x9e3779b9u64)
             }
             hash = MixDescriptorHash(hash, sum)
         } else {
             for (i in 0..argLen) {
-                hash = MixDescriptorHash(hash, UInt64(IdOf(desc.Argument(i)).raw))
+                hash = MixDescriptorHash(hash, UInt64(ArgumentId(desc, i, owned).raw))
             }
         }
         for (i in 0..modeLen) { hash = MixDescriptorHash(hash, UInt64(desc.Mode(i))) }
         return hash
     }
 
-    private func MatchSet(desc: TypeDescriptor, slot: TySlot, argLen: Int64): Bool {
+    private func MatchSet(desc: TypeDescriptor, slot: TySlot, argLen: Int64, owned: Bool): Bool {
         // Preserve multiplicity in the key and insertion order in the stored slice.
         for (i in 0..argLen) {
-            let id = IdOf(desc.Argument(i))
+            let id = ArgumentId(desc, i, owned)
             var balance: Int64 = 0
             for (j in 0..argLen) {
-                if (IdOf(desc.Argument(j)) == id) { balance++ }
+                if (ArgumentId(desc, j, owned) == id) { balance++ }
                 if (arena.Argument(slot, j) == id) { balance-- }
             }
             if (balance != 0) { return false }
@@ -496,7 +533,7 @@ private class CanonicalTypeStore {
         return true
     }
 
-    private func MatchesSlot(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
+    private func MatchesSlot(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot, owned: Bool): Bool {
         if (slot.kind != desc.kindIndex || slot.flags != desc.flags || slot.payload != desc.payload ||
             slot.returnTyId != ret || Int64(slot.argLen) != argLen || Int64(slot.modeLen) != modeLen) {
             return false
@@ -505,8 +542,8 @@ private class CanonicalTypeStore {
             if (arena.Mode(slot, i) != desc.Mode(i)) { return false }
         }
         for (i in 0..argLen) {
-            if (arena.Argument(slot, i) != IdOf(desc.Argument(i))) {
-                return desc.IsSet() && MatchSet(desc, slot, argLen)
+            if (arena.Argument(slot, i) != ArgumentId(desc, i, owned)) {
+                return desc.IsSet() && MatchSet(desc, slot, argLen, owned)
             }
         }
         return true
@@ -531,16 +568,46 @@ private class CanonicalTypeStore {
         return true
     }
 
-    private func Matches(ty: Ty, desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
-        if (!MatchesSlot(desc, argLen, modeLen, ret, slot)) { return false }
+    private func MatchesLive(ty: Ty, desc: TypeDescriptor, argLen: Int64): Bool {
         if (let Some(fn) <- (ty as FuncTy)) { return desc.MatchesFunction(fn) }
         if (desc.IsSet()) {
-            if (!ty.typeArgs.isEmpty()) { return false }
+            if (ty.HasTypeArgs()) { return false }
             if (let Some(union) <- (ty as UnionTy)) { return MatchesArguments(desc, union.tys, argLen) }
             return MatchesArguments(desc, (ty as IntersectionTy).getOrThrow().tys, argLen)
         }
-        if (let Some(tupleTy) <- (ty as TupleTy)) { return tupleTy.isClosureTy == (desc.flags == TySlot.CLOSURE) && MatchesArguments(desc, tupleTy.typeArgs, argLen) }
-        return MatchesArguments(desc, ty.typeArgs, argLen)
+        if (ty.TypeArgCount() != argLen) { return false }
+        for (i in 0..argLen) {
+            if (!refEq(ty.TypeArgAt(i), desc.Argument(i))) { return false }
+        }
+        if (let Some(tuple) <- (ty as TupleTy)) { return tuple.isClosureTy == (desc.flags == TySlot.CLOSURE) }
+        if (let Some(array) <- (ty as ArrayTy)) { return array.dims == desc.payload }
+        if (let Some(vector) <- (ty as VArrayTy)) { return vector.size == DecodeVArraySize(desc.payload) }
+        if (let Some(owner) <- desc.decl) {
+            if (let Some(gen) <- (ty as GenericsTy)) {
+                let decl = gen.decl ?? return false
+                return !gen.isPlaceholder && refEq(decl, owner)
+            }
+            let live: Decl = match (ty) {
+                case t: ClassTy => t.declPtr ?? return false
+                case t: InterfaceTy => t.declPtr ?? return false
+                case t: StructTy => t.declPtr ?? return false
+                case t: EnumTy => t.declPtr ?? return false
+                case t: TypeAliasTy => t.declPtr ?? return false
+                case _ => return false
+            }
+            return ty.name == desc.name && refEq(live, owner)
+        }
+        return true
+    }
+
+    // Arena slices are immutable after publication. Check the original key too:
+    // a mutable candidate in a colliding bucket can now look like a different key.
+    public func MatchesLocal(ty: Ty, desc: TypeDescriptor): Bool {
+        if (!OwnsId(ty)) { return false }
+        let ret = if (let Some(result) <- desc.ret) { result.tyId.raw } else { TyId.INVALID.raw }
+        let count = desc.ArgCount()
+        return MatchesSlot(desc, count, desc.ModeCount(), ret, arena.Get(ty.tyId), true) &&
+            MatchesLive(ty, desc, count)
     }
 
     public func Intern(desc: TypeDescriptor): Ty {
@@ -548,13 +615,13 @@ private class CanonicalTypeStore {
             let argLen = desc.ArgCount()
             let modeLen = desc.ModeCount()
             let ret = if (let Some(ty) <- desc.ret) { IdOf(ty).raw } else { TyId.INVALID.raw }
-            let hash = Hash(desc, argLen, modeLen, ret)
+            let hash = Hash(desc, argLen, modeLen, ret, false)
             let head = heads.get(hash) ?? TyId.INVALID.raw
             var raw = head
             while (raw != TyId.INVALID.raw) {
                 let entry = entries[Int64(raw) - TyArena.BuiltinCount()]
-                if ((let Some(ty) <- entry.ty) && Matches(ty, desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
-                    (desc.decl.isNone() || desc.kind == TypeKind.TYPE_GENERICS || ty.name == desc.name)) {
+                if ((let Some(ty) <- entry.ty) && MatchesSlot(desc, argLen, modeLen, ret, arena.Get(TyId(raw)), false) &&
+                    MatchesLive(ty, desc, argLen)) {
                     return ty
                 }
                 raw = entry.next
@@ -690,6 +757,9 @@ public class TypeManager {
     private var checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
     private let tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
     private let tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+    private let localTypes = Array<Option<Ty>>(2048, repeat: None)
+    private let subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
+    private var subtypeGeneration: Int64 = -1
     private let subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
     private let declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
@@ -970,14 +1040,20 @@ public class TypeManager {
 
     private func InternType(desc: TypeDescriptor): Ty {
         if (desc.HasPlaceholder()) { return ephemeralTypes.Intern(desc) }
-        return canonicalTypes.Intern(desc)
+        let index = canonicalTypes.LocalIndex(desc) ?? return canonicalTypes.Intern(desc)
+        if ((let Some(cached) <- localTypes[index]) && canonicalTypes.MatchesLocal(cached, desc)) {
+            return cached
+        }
+        let ty = canonicalTypes.Intern(desc)
+        if (canonicalTypes.OwnsId(ty)) { localTypes[index] = Some(ty) }
+        return ty
     }
 
     public func GetGenericsTy(gpd: GenericParamDecl): GenericsTy {
         let raw = gpd.identifier.Val()
         let name = if (raw.isEmpty()) { "T" } else { raw }
         let desc = TypeDescriptor(TypeKind.TYPE_GENERICS, decl: Some(gpd), name: name)
-        return (canonicalTypes.Intern(desc) as GenericsTy).getOrThrow()
+        return (InternType(desc) as GenericsTy).getOrThrow()
     }
 
     public func GetEnumTy(ed: EnumDecl, typeArgs!: Array<Ty> = noDescriptorArgs): EnumTy {
@@ -1137,13 +1213,16 @@ public class TypeManager {
         return instTys.values[0]
     }
 
-    private static func NeedsInstantiation(ty: Ty): Bool {
+    private static func NeedsInstantiation(ty: Ty, visited!: Option<HashSet<Int64>> = None): Bool {
         // Set types keep their elements in tys and historically do not set HasGeneric().
         if (ty.HasGeneric() || ty.IsUnion() || ty.IsIntersection()) { return true }
         // The public ArrayTy constructor does not fold nested dimensions.
         if (ty.IsArray() && ty.typeArgs.size == 1 && ty.typeArgs[0] is ArrayTy) { return true }
-        for (arg in ty.typeArgs) {
-            if (NeedsInstantiation(arg)) { return true }
+        if (!ty.HasTypeArgs()) { return false }
+        let seen = visited ?? HashSet<Int64>()
+        if (!seen.add(ty.objectId)) { return false }
+        for (i in 0..ty.TypeArgCount()) {
+            if (NeedsInstantiation(ty.TypeArgAt(i), visited: seen)) { return true }
         }
         return false
     }
@@ -1452,9 +1531,7 @@ public class TypeManager {
                 return out
             }
         }
-        for (arg in ty.typeArgs) {
-            out.add(arg)
-        }
+        for (i in 0..ty.TypeArgCount()) { out.add(ty.TypeArgAt(i)) }
         return out
     }
 
@@ -2423,7 +2500,7 @@ public class TypeManager {
         ephemeralTypes.Clear()
         if (ownsCanonicalTypes) { canonicalTypes.Clear() }
         unsolvedTyVars.clear()
-        subtypeCache.clear()
+        for (i in 0..localTypes.size) { localTypes[i] = None }
         declInstantiationStatus.clear()
     }
 
@@ -2435,7 +2512,7 @@ public class TypeManager {
         tyToSuperTysMap.clear()
         overrideCache.clear()
         declInstantiationStatus.clear()
-        subtypeCache.clear()
+        ClearSubtypeCache()
         ClearRecordUsedExtends()
     }
 
@@ -2467,7 +2544,7 @@ public class TypeManager {
         overrideCache.clear()
         tyExtendInterfaceTyMap.clear()
         tyToSuperTysMap.clear()
-        subtypeCache.clear()
+        ClearSubtypeCache()
         declInstantiationStatus.clear()
     }
 
@@ -2977,7 +3054,7 @@ public class TypeManager {
         let pooled = Ptr<GenericsTy>(tv)
         CJC_ASSERT(!tyVarPool.contains(pooled))
         ephemeralTypes.ForgetPlaceholder(tv)
-        tv.upperBounds.clear()
+        if (tv.HasUpperBounds()) { tv.upperBounds.clear() }
         tyVarPool.add(pooled)
         removeTyVarScopeDepth(tv)
         var idx: Int64 = 0
@@ -3305,7 +3382,23 @@ public class TypeManager {
         }
     }
 
+    public func ClearSubtypeCache(): Unit {
+        subtypeCache.clear()
+        subtypeIdCache.clear()
+        subtypeGeneration = canonicalTypes.generation
+    }
+
+    private func subtypeKey(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Option<SubtypeIdKey> {
+        // A fork can outlive a parent Clear(), which restarts the ID sequence.
+        if (subtypeGeneration != canonicalTypes.generation) { ClearSubtypeCache() }
+        if (!canonicalTypes.OwnsId(leaf) || !canonicalTypes.OwnsId(root)) { return None }
+        return Some(SubtypeIdKey(leaf.tyId, root.tyId, implicitBoxed, allowOptionBox))
+    }
+
     private func getSubtypeCache(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Option<Bool> {
+        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
+            return subtypeIdCache.get(key)
+        }
         return subtypeCache.get(SubtypeCacheKey(leaf, root,
             implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox))
     }
@@ -3315,11 +3408,19 @@ public class TypeManager {
     }
 
     private func setSubtypeCache(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool, value: Bool): Unit {
+        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
+            subtypeIdCache[key] = value
+            return
+        }
         subtypeCache[SubtypeCacheKey(leaf, root,
             implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)] = value
     }
 
     private func removeSubtypeCache(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Unit {
+        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
+            subtypeIdCache.remove(key)
+            return
+        }
         subtypeCache.remove(SubtypeCacheKey(leaf, root,
             implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox))
     }
@@ -3334,6 +3435,7 @@ public class TypeManager {
     private func isGenericSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Bool {
         if (let Some(genTy) <- (leaf as GenericsTy)) {
             if (root.IsAny() && !implicitBoxed) {
+                if (!genTy.HasUpperBounds()) { return false }
                 for (upper in genTy.upperBounds) {
                     if (upper.IsClass()) {
                         return true
@@ -3341,20 +3443,18 @@ public class TypeManager {
                 }
                 return false
             }
-            for (upper in genTy.upperBounds) {
-                if (SameTy(upper, root)) {
-                    return true
+            if (genTy.HasUpperBounds()) {
+                for (upper in genTy.upperBounds) {
+                    if (SameTy(upper, root)) { return true }
                 }
             }
-            if (!genTy.isUpperBoundLegal) {
-                return false
-            }
-            if (genTy.isAliasParam) {
-                return true
-            }
-            for (upper in genTy.upperBounds) {
-                if (IsSubtype(upper, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
-                    return true
+            if (!genTy.isUpperBoundLegal) { return false }
+            if (genTy.isAliasParam) { return true }
+            if (genTy.HasUpperBounds()) {
+                for (upper in genTy.upperBounds) {
+                    if (IsSubtype(upper, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
+                        return true
+                    }
                 }
             }
         }
@@ -3584,8 +3684,8 @@ public class TypeManager {
                     if (leftGen.isPlaceholder || rightGen.isPlaceholder) {
                         return false
                     }
-                    if (leftGen.upperBounds.isEmpty() && rightGen.upperBounds.isEmpty()) {
-                        return true
+                    if (!leftGen.HasUpperBounds() || !rightGen.HasUpperBounds()) {
+                        return leftGen.HasUpperBounds() == rightGen.HasUpperBounds()
                     }
                     if (leftGen.upperBounds.size != rightGen.upperBounds.size) {
                         return false
@@ -3787,6 +3887,7 @@ public class TypeManager {
 
     private func GetAllUpperBounds(genTy: GenericsTy): TySet {
         let out = TySet()
+        if (!genTy.HasUpperBounds()) { return out }
         let worklist = ArrayList<Ty>()
         for (upper in genTy.upperBounds) {
             if (out.Add(upper) && upper.IsGeneric()) {
@@ -3797,6 +3898,7 @@ public class TypeManager {
             let last = worklist[worklist.size - 1]
             worklist.remove(at: worklist.size - 1)
             if (let Some(currentGen) <- (last as GenericsTy)) {
+                if (!currentGen.HasUpperBounds()) { continue }
                 for (upper in currentGen.upperBounds) {
                     if (out.Add(upper) && upper.IsGeneric()) {
                         worklist.add(upper)
@@ -4248,6 +4350,10 @@ public class TypeManager {
                         continue
                     }
                     if (let Some(genericTy) <- (typeTy as GenericsTy)) {
+                        if (!genericTy.HasUpperBounds()) {
+                            if (typeNotMatch) { return false }
+                            continue
+                        }
                         var satisfyConstraint = false
                         for (assumptionUpper in genericTy.upperBounds) {
                             if (IsSubtype(assumptionUpper, upperBoundTy)) {

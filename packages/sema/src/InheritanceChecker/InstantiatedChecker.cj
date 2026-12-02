@@ -267,7 +267,8 @@ private func HasSelfRecursiveInstantiation(
     currentMapping: Option<TypeSubst>,
     triggeredInside: Bool
 ): Bool {
-    for (arg in instTy.typeArgs) {
+    for (i in 0..instTy.TypeArgCount()) {
+        let arg = instTy.TypeArgAt(i)
         if (ContainsRecursiveInstantiationArg(checker, genericTy, arg, currentMapping, triggeredInside)) {
             return true
         }
@@ -538,12 +539,14 @@ func CheckCStruct(checker: StructInheritanceChecker, ty: Ty, typeArg: Type): Uni
         return
     }
     if (let Some(funcTy) <- (ty as FuncTy)) {
-        for (arg in funcTy.typeArgs) {
+        for (arg in funcTy.paramTys) {
             CheckCStruct(checker, arg, typeArg)
         }
+        CheckCStruct(checker, funcTy.retTy, typeArg)
         return
     }
-    for (arg in ty.typeArgs) {
+    for (i in 0..ty.TypeArgCount()) {
+        let arg = ty.TypeArgAt(i)
         if (arg.IsStruct()) {
             CheckCStruct(checker, arg, typeArg)
         }

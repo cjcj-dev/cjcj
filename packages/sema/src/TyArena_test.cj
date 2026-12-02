@@ -7,8 +7,102 @@ import std.time.MonoTime
 import std.unittest.*
 import std.unittest.testmacro.*
 
+foreign {
+    func CJ_MCC_getTypeByQualifiedName(name: CString): CPointer<UInt8>
+}
+
+// Native TypeInfo prefix through its immediate reference bitmap.
+@C
+private struct SubtypeKeyTypeInfo {
+    var name: CPointer<UInt8> = CPointer<UInt8>()
+    var kind: UInt8 = 0
+    var flags: UInt8 = 0
+    var fieldCount: UInt16 = 0
+    var size: UInt32 = 0
+    var bitmap: UIntNative = 0
+}
+
 @Test
 class TyArenaTest {
+    @TestCase
+    func funcTyDoesNotEagerlyAllocateTypeArgs(): Unit {
+        let tm = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let fn = tm.GetFunctionTy([integer], boolean)
+        let ty: Ty = fn
+        @Expect(!fn.HasStoredTypeArgs())
+        @Expect(ty.HasTypeArgs() && ty.TypeArgCount() == 2)
+        let initial = ty.typeArgs
+        @Expect(refEq(initial[0], integer) && refEq(initial[1], boolean))
+        fn.retTy = integer
+        fn.paramTys[0] = boolean
+        let current = ty.typeArgs
+        @Expect(refEq(current[0], boolean) && refEq(current[1], integer))
+        @Expect(refEq(ty.TypeArgAt(0), boolean) && refEq(ty.TypeArgAt(1), integer))
+        @Expect(!fn.HasStoredTypeArgs())
+    }
+
+    @TestCase
+    func workerLocalCacheRejectsPostPublicationMutationAndForeignOwner(): Unit {
+        let parent = TypeManager()
+        let worker = parent.ForkForBodyLight(1)
+        let foreignManager = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let local = worker.GetTupleTy([integer])
+        let other = foreignManager.GetTupleTy([TypeManager.GetBoolTy()])
+        @Expect(local.tyId == other.tyId)
+        let fn = worker.GetFunctionTy([local], integer)
+        @Expect(refEq(worker.GetFunctionTy([local], integer), fn))
+        fn.isC = true
+        let native = worker.GetFunctionTy([local], integer)
+        @Expect(!refEq(native, fn) && !native.isC)
+        let scope = TyVarScope(worker)
+        native.retTy = worker.AllocTyVar()
+        let fresh = worker.GetFunctionTy([local], integer)
+        @Expect(!refEq(fresh, native) && refEq(fresh.retTy, integer))
+        let foreignArg = worker.GetFunctionTy([other], integer)
+        @Expect(!refEq(foreignArg, fresh) && refEq(foreignArg.paramTys[0], other))
+        @Expect(worker.GetTyArgument(foreignArg, 0) != local.tyId)
+        @Expect(!worker.IsSubtype(other, local))
+        scope.Close()
+    }
+
+    @TestCase
+    func subtypeIdCacheIsolatesFlagsAndForeignOwners(): Unit {
+        let parent = TypeManager()
+        let tm = parent.ForkForBodyLight(1)
+        let foreignManager = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let decl = EnumDecl()
+        decl.fullPackageName = "std.core"
+        decl.identifier = SrcIdentifier("Option")
+        let option = tm.GetEnumTy(decl, typeArgs: [integer])
+        let other = foreignManager.GetEnumTy(decl, typeArgs: [boolean])
+        @Assert(option.tyId == other.tyId)
+        @Expect(!tm.IsSubtype(integer, option, implicitBoxed: false))
+        @Expect(!tm.IsSubtype(integer, option, allowOptionBox: false))
+        @Expect(tm.IsSubtype(integer, option))
+        @Expect(!tm.IsSubtype(integer, other))
+        @Expect(tm.IsSubtype(integer, option))
+        tm.ClearSubtypeCache()
+        @Expect(!tm.IsSubtype(integer, other))
+        @Expect(tm.IsSubtype(integer, option))
+        parent.Clear()
+        let reused = parent.GetEnumTy(decl, typeArgs: [boolean])
+        @Expect(reused.tyId == option.tyId && !tm.IsSubtype(integer, reused))
+
+        try (name = unsafe { LibC.mallocCString("cjcj/sema:SubtypeIdKey") }.asResource()) {
+            let ptr = unsafe { CJ_MCC_getTypeByQualifiedName(name.value) }
+            @Assert(!ptr.isNull())
+            let info = unsafe { CPointer<SubtypeKeyTypeInfo>(ptr).read() }
+            @Expect(info.fieldCount, 2u16)
+            @Expect(info.flags & 1u8, 0u8)
+            @Expect(info.bitmap, UIntNative(1) << (sizeOf<UIntNative>() * 8 - 1))
+        }
+    }
+
     @TestCase
     func builtinIdsIncludeZeroAndDistinguishSentinels(): Unit {
         let manager = TypeManager()

@@ -2,7 +2,7 @@ package cjcj::ast
 
 import std.sync.AtomicInt64
 
-public struct TyId <: Equatable<TyId> {
+public struct TyId <: Hashable & Equatable<TyId> {
     public static let INVALID = TyId(0xFFFF_FFFFu32)
     public let raw: UInt32
 
@@ -10,6 +10,7 @@ public struct TyId <: Equatable<TyId> {
         this.raw = raw
     }
 
+    public func hashCode(): Int64 { return Int64(raw) }
     public operator func ==(other: TyId): Bool { return raw == other.raw }
     public operator func !=(other: TyId): Bool { return raw != other.raw }
 }
@@ -57,7 +58,7 @@ public class TyArena {
         TySlot(kind, payload: UInt64(kind))
     })
 
-    private let owner = nextOwner.fetchAdd(1)
+    public let owner = nextOwner.fetchAdd(1)
     private var slots: Array<TySlot> = []
     private var argPool: Array<UInt32> = []
     private var modePool: Array<UInt8> = []
