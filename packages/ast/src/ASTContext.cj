@@ -593,6 +593,14 @@ public class NodeReachabilityMap {
 }
 
 public class ASTContext {
+    public var semaTable: Option<PackageSemaTable> = None
+
+    public func GetSemaTable(): Option<PackageSemaTable> {
+        if (let Some(table) <- semaTable) { return table }
+        if (let Some(parent) <- bodyParent) { return parent.GetSemaTable() }
+        return None
+    }
+
     public var curPackage: Option<Package> = None
     public var fullPackageName: String = ""
     public let symbolTable: ArrayList<Symbol>
