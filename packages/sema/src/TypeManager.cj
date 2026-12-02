@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sort.sort
 import std.sync.{AtomicInt64, Mutex}
 import std.env.getVariable
 import cjcj::ast.*
@@ -960,30 +961,18 @@ public class TypeManager {
                 fileMap[name] = ArrayList<Decl>()
             }
             if (let Some(values) <- fileMap.get(name)) {
+                let seen = HashSet<Decl>(values)
+                let oldSize = values.size
                 for (decl in decls) {
-                    var found = false
-                    for (value in values) {
-                        if (SameDecl(value, decl)) {
-                            found = true
-                            break
-                        }
-                    }
-                    if (!found) {
-                        var idx: Int64 = 0
-                        while (idx < values.size) {
-                            if (CompNodeByPos(decl, values[idx])) {
-                                values.add(decl, at: idx)
-                                break
-                            }
-                            idx++
-                        }
-                        if (idx < values.size) {
-                            RecordTypeAlias(decl, name)
-                            continue
-                        }
-                        values.add(decl)
-                    }
+                    if (seen.add(decl)) { values.add(decl) }
                     RecordTypeAlias(decl, name)
+                }
+                if (values.size != oldSize) {
+                    sort(values, by: { left: Decl, right: Decl =>
+                        if (CompNodeByPos(left, right)) { Ordering.LT } else if (CompNodeByPos(right, left)) {
+                            Ordering.GT
+                        } else { Ordering.EQ }
+                    })
                 }
             }
         }
@@ -1747,7 +1736,7 @@ public class TypeManager {
         return supers
     }
 
-    private func getResolvedImportedDeclsByName(file: File, name: String): ArrayList<Decl> {
+    internal func getResolvedImportedDeclsByName(file: File, name: String): ArrayList<Decl> {
         let out = ArrayList<Decl>()
         if (let Some(fileMap) <- resolvedImportedDeclsMap.get(file.fileHash)) {
             if (let Some(decls) <- fileMap.get(name)) {

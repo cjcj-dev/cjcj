@@ -805,7 +805,7 @@ public class ASTWriter <: Resource {
 
     private func SaveDecl(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
         preSavedDecls.remove(key)
-        let fullPkgName = builder.CreateString(if (decl.fullPackageName.isEmpty()) { currentPackageName } else {
+        let fullPkgName = builder.CreateSharedString(if (decl.fullPackageName.isEmpty()) { currentPackageName } else {
             decl.fullPackageName
         })
         let identifier = builder.CreateString(decl.identifier.Val())
