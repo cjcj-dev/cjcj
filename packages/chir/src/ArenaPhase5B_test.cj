@@ -762,6 +762,30 @@ public class ArenaPhase5BTest {
             fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
             fn.EnableAttr(Attribute.CONST)
         }
+        if (call == "invoke" || call == "tryInvoke") {
+            let (method, methodEntry) = f.Define("readVirtual", parameters: [ref])
+            method.EnableAttr(Attribute.VIRTUAL)
+            method.EnableAttr(Attribute.CONST)
+            def.AddMethod(method)
+            f.Exit(methodEntry)
+            let (helper, entry) = f.Define("dispatchB")
+            helper.EnableAttr(Attribute.CONST)
+            let receiver = f.b.CreateAllocate(ref, cell, entry)
+            entry.AppendExpression(receiver)
+            let context = InvokeCallContext(method, receiver.GetResult().getOrThrow(), FuncCallContext(thisType: Some(ref)))
+            if (call == "tryInvoke") {
+                let group = helper.GetBody().getOrThrow()
+                let success = f.b.CreateBlock(group)
+                let failure = f.b.CreateBlock(group)
+                entry.AppendExpression(f.b.CreateTryInvoke(f.c.GetUnitTy(), context, success, failure, entry))
+                f.Exit(success)
+                f.Exit(failure)
+            } else {
+                entry.AppendExpression(f.b.CreateInvoke(f.c.GetUnitTy(), context, entry))
+                f.Exit(entry)
+            }
+            entryA.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), helper, FuncCallContext(), entryA))
+        }
         let read: Expression = if (call == "helper") {
             let (helper, entry) = f.Define("readB", result: Some(ref))
             helper.EnableAttr(Attribute.CONST)
@@ -889,6 +913,81 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func constEvalTryApplyAndDiamondCfgPackageInitPreserveDependencyOrder(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        for (shape in ["tryApply", "diamond", "empty"]) {
+            let (f, initA, initB) = ConstEvalDependencyFixture()
+            let (packageInit, entry) = f.Define("packageInit")
+            f.pkg.SetPackageInitFunc(packageInit)
+            let group = packageInit.GetBody().getOrThrow()
+            if (shape == "tryApply") {
+                let callA = f.b.CreateBlock(group)
+                let success = f.b.CreateBlock(group)
+                let failure = f.b.CreateBlock(group)
+                entry.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initB, FuncCallContext(), callA, failure, entry))
+                callA.AppendExpression(f.b.CreateTryApply(f.c.GetUnitTy(), initA, FuncCallContext(), success, failure, callA))
+                f.Exit(success)
+                f.Exit(failure)
+            } else if (shape == "diamond") {
+                let join = f.b.CreateBlock(group)
+                let callB = f.b.CreateBlock(group)
+                let condition = f.b.CreateConstant(f.c.GetBoolTy(), BoolLiteral(false), entry)
+                entry.AppendExpression(condition)
+                entry.AppendExpression(f.b.CreateBranch(condition.GetResult().getOrThrow(), join, callB, entry))
+                callB.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initB, FuncCallContext(), callB))
+                callB.AppendExpression(f.b.CreateGoTo(join, callB))
+                join.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), initA, FuncCallContext(), join))
+                f.Exit(join)
+            } else {
+                f.Exit(entry)
+            }
+            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let idA = pkg.typeArena.PreparedFunction(initA)
+            @Assert(pkg.initFuncsForConstVar.toArray(), [idA, pkg.typeArena.PreparedFunction(initB)])
+            // A fallback seeded only with B cannot mask a missed TRY_APPLY to A.
+            if (shape == "tryApply") { pkg.initFuncsForConstVar.remove(at: 0) }
+            let dependencies = ArrayList<BCHIR>()
+            pass.RunOnPackage(pkg, dependencies)
+            ExpectConstDependency(pkg, idA)
+            @Expect(dependencies[0].initFuncsForConsts.toArray(), ["initB", "initA"])
+        }
+    }
+
+    @TestCase
+    public func constEvalUniformUnresolvedAndInvokeFilteringPreservesIndependentInit(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        for (call in ["unknown", "invoke", "tryInvoke"]) {
+            for (mode in ["packageInit", "explicit", "fallback"]) {
+                let (f, initA, initB) = ConstEvalDependencyFixture(call: call)
+                if (mode == "packageInit") {
+                    let (packageInit, entry) = f.Define("packageInit")
+                    for (fn in [initB, initA]) {
+                        entry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), fn, FuncCallContext(), entry))
+                    }
+                    f.Exit(entry)
+                    f.pkg.SetPackageInitFunc(packageInit)
+                }
+                let pkg = BuildArenaPhase5BPackage(f.pkg)
+                let originalA = Phase5BBody(pkg, initA)
+                let originalB = Phase5BBody(pkg, initB)
+                let idB = originalB.FunctionId()
+                let dependencies = ArrayList<BCHIR>()
+                let explicit: Option<Array<FuncId>> = if (mode == "explicit") { Some([idB]) } else { None }
+                pass.RunOnPackage(pkg, dependencies, initFuncs: explicit)
+                @Expect(refEq(Phase5BBody(pkg, initA), originalA))
+                @Expect(!refEq(Phase5BBody(pkg, initB), originalB))
+                @Expect(dependencies[0].initFuncsForConsts.toArray(), ["initB"])
+                @Expect(!dependencies[0].GetFunctions().any({ entry => entry.name == "initA" || entry.name == "dispatchB" }))
+                ExpectConstDependency(pkg, idB)
+            }
+        }
+    }
+
+    @TestCase
     public func constEvalDoesNotPublishPartialResultsAfterAnInitializerAborts(): Unit {
         let f = Phase5BFixture()
         let (external, externalEntry) = f.Define("unsupportedConstCall", cfunc: true)
@@ -990,7 +1089,7 @@ public class ArenaPhase5BTest {
         }
     }
 
-    private func ImportedDefaultHostFixture(): Phase5BFixture {
+    private func ImportedDefaultHostFixture(): (Phase5BFixture, Function) {
         let f = Phase5BFixture()
         let int = f.c.GetInt64Ty()
         let (host, entry) = f.Define("importedDefaultHost", parameters: [int, int])
@@ -1008,7 +1107,7 @@ public class ArenaPhase5BTest {
             helperEntry.AppendExpression(f.b.CreateStore(f.Number(helperEntry, i), result, helperEntry))
             f.Exit(helperEntry)
         }
-        return f
+        return (f, host)
     }
 
     private func ExpectDetachedDefaultHostLinks(pkg: ChirArenaPackage): Unit {
@@ -1016,7 +1115,10 @@ public class ArenaPhase5BTest {
         @Assert(original.RootGroup() != ARENA_INVALID_ID)
         ArenaReplaceSrcCodeImportedVal().Run(pkg)
         @Expect(pkg.HasBody(original.FunctionId()), false)
-        let out = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
+        ExpectDefaultHostLinks(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))
+    }
+
+    private func ExpectDefaultHostLinks(out: ChirArenaWirePackage): Unit {
         let decl = Phase5BFunctionNamed(out, "importedDefaultHost")
         @Assert(decl.RootGroup(), ARENA_INVALID_ID)
         for (i in 0..2) {
@@ -1035,14 +1137,33 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
-        let f = ImportedDefaultHostFixture()
+        let (f, _) = ImportedDefaultHostFixture()
         let decoded = Phase5BDecode(CHIRSerializer.Serialize(f.pkg))
         ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
     }
 
     @TestCase
     public func cleanupDirectImportedFunctionWithDefaultHelperPreservesReverseHostLink(): Unit {
-        ExpectDetachedDefaultHostLinks(BuildArenaPhase5BPackage(ImportedDefaultHostFixture().pkg))
+        let (f, _) = ImportedDefaultHostFixture()
+        ExpectDetachedDefaultHostLinks(BuildArenaPhase5BPackage(f.pkg))
+    }
+
+    @TestCase
+    public func bodylessDeclaredImportedHostPreservesPhysicalParamAnnotationsAcrossCR01(): Unit {
+        let (f, host) = ImportedDefaultHostFixture()
+        host.DestroyFuncBody()
+        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let id = pkg.typeArena.PreparedFunction(host)
+        @Assert(!pkg.HasBody(id))
+        let wire = ArenaPhase5BWirePackage(pkg)
+        let decl = Phase5BFunctionNamed(wire, "importedDefaultHost")
+        for (i in 0..2) {
+            let helper = Phase5BFunctionNamed(wire, "defaultHelper${i}").FunctionId()
+            let param = wire.metadata.funcs[helper].hostParam
+            @Expect(ArenaValueIndex(param), UInt32(2 * i))
+            @Expect(decl.ParameterDefault(param), helper)
+        }
+        ExpectDefaultHostLinks(Phase5BRoundTrip(wire))
     }
 
     @TestCase

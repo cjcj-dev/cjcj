@@ -77,6 +77,11 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
     })
 }
 
+private func ArenaDeclarationParamWidth(types: ChirTypeArena, defaults: ArenaSpan, index: UInt32): UInt32 {
+    // WireDeclaration allocates the default helper value immediately after its parameter.
+    return if (index < defaults.len && types.DeclarationIdAt(defaults, index) != ARENA_INVALID_ID) { 2u32 } else { 1u32 }
+}
+
 private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId): Unit {
     let types = pkg.typeArena
     ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
@@ -105,8 +110,7 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
                 } else { (UInt32(ARENA_PARAMETER) << 29) | slot }
                 break
             }
-            slot += if (UInt32(i) < defaults.len &&
-                types.DeclarationIdAt(defaults, UInt32(i)) != ARENA_INVALID_ID) { 2u32 } else { 1u32 }
+            slot += ArenaDeclarationParamWidth(types, defaults, UInt32(i))
         }
     }
     if (let Some(info) <- fn.originalLambdaInfo) {
@@ -162,13 +166,16 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         metadata.funcs[id] = ArenaCaptureAnno(pkg, metadata.funcs.get(id) ?? WireDeclExtra(), fn.GetAnnoInfo())
         let params = fn.GetParams()
         let body = pkg.GetBody(id)
+        let defaults = types.ReadFunction(id).defaultHelpers
+        var slot = 0u32
         for (i in 0..params.size) {
-            let param = if (let Some(fnBody) <- body) {
+            let param = if ((let Some(fnBody) <- body) && fnBody.RootGroup() != ARENA_INVALID_ID) {
                 let root = fnBody.ReadGroup(fnBody.RootGroup())
                 fnBody.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), UInt32(i))
-            } else { (UInt32(ARENA_PARAMETER) << 29) | UInt32(i) }
+            } else { (UInt32(ARENA_PARAMETER) << 29) | slot }
             let key = (UInt64(id) << 32) | UInt64(param)
             metadata.params[key] = ArenaCaptureAnno(pkg, metadata.params.get(key) ?? WireDeclExtra(), params[i].GetAnnoInfo())
+            slot += ArenaDeclarationParamWidth(types, defaults, UInt32(i))
         }
     }
 }
@@ -279,8 +286,7 @@ public class ArenaReplaceSrcCodeImportedVal {
                     pkg.wireMetadata.params.remove(old)
                 }
                 // WireDeclaration allocates a helper value immediately after its parameter.
-                slot += if (i < fn.defaultHelpers.len &&
-                    types.DeclarationIdAt(fn.defaultHelpers, i) != ARENA_INVALID_ID) { 2u32 } else { 1u32 }
+                slot += ArenaDeclarationParamWidth(types, fn.defaultHelpers, i)
             }
             for ((key, extra) in params) { pkg.wireMetadata.params[key] = extra }
             ArenaDropFunctionBody(pkg, id)
