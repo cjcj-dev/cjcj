@@ -331,27 +331,41 @@ class ArenaMonoLoweringTest {
         @Expect(BuildOrReportApply(m, "initHolder"), "compatibility lowering cannot bind catalog specialization of constant")
     }
 
-    @TestCase
-    func fallbackArrayRejectsGenericInitFunc(): Unit {
-        let m = MonoFixture()
+    private func AddMakeArray(m: MonoFixture, element: Ty): FuncDecl {
         let f = m.f
-        let t = m.Formal("T")
-        let buffer = f.Parameter("buffer", m.tm.GetArrayTy(t, 1))
-        let initFn = f.Parameter("initFn", m.tm.GetFunctionTy([f.intTy], t))
+        let e = m.Formal("E")
+        let buffer = f.Parameter("buffer", m.tm.GetArrayTy(e, 1))
+        let initFn = f.Parameter("initFn", m.tm.GetFunctionTy([f.intTy], e))
         let helper = f.Add("initArray", [CreateRefExpr(buffer)], buffer.GetTy().getOrThrow(), params: [buffer, initFn])
-        m.GenericDecl(helper, [t])
-        let callback = f.Parameter("callback", m.tm.GetFunctionTy([f.intTy], f.intTy))
+        m.GenericDecl(helper, [e])
+        let callback = f.Parameter("callback", m.tm.GetFunctionTy([f.intTy], element))
         let array = ArrayExpr()
-        let arrayTy = m.tm.GetArrayTy(f.intTy, 1)
+        let arrayTy = m.tm.GetArrayTy(element, 1)
         array.SetTy(arrayTy)
         array.args.add(CreateFuncArg(f.Integer(2)))
         array.args.add(CreateFuncArg(CreateRefExpr(callback)))
         array.initFunc = helper
-        f.Add("makeArray", [array], arrayTy, params: [callback])
+        return f.Add("makeArray", [array], arrayTy, params: [callback])
+    }
+
+    @TestCase
+    func fallbackArrayRejectsGenericInitFunc(): Unit {
+        let m = MonoFixture()
+        AddMakeArray(m, m.f.intTy)
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
         @Expect(BuildOrReportApply(m, "makeArray"), "compatibility lowering cannot bind catalog specialization of initArray")
         m.f.ast.monoCatalog = None
+        @Expect(BuildOrReportApply(m, "makeArray"), "emitted Apply to @initArray")
+    }
+
+    @TestCase
+    func fallbackArrayAllowsGenericTemplateInitFunc(): Unit {
+        let m = MonoFixture()
+        let t = m.Formal("T")
+        m.GenericDecl(AddMakeArray(m, t), [t])
+        m.Prepare()
+        @Assert(m.Collect().funcItems.size, 0)
         @Expect(BuildOrReportApply(m, "makeArray"), "emitted Apply to @initArray")
     }
 

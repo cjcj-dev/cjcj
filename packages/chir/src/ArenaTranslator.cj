@@ -217,7 +217,9 @@ class ArenaMonoFunctions {
         return if (required) { Some(mapping) } else { None }
     }
 
-    private func CheckFallbackCallee(ref: Option<NameReferenceExpr>, target: Option<FuncDecl>, result: Option<Ty>): Unit {
+    private func CheckFallbackCallee(ref: Option<NameReferenceExpr>, target: Option<FuncDecl>, result: Option<Ty>,
+        initTypeArgs!: Option<ArrayList<Ty>> = None): Unit {
+        if ((let Some(args) <- initTypeArgs) && args.any({ ty => ty.HasGeneric() })) { return }
         if ((let Some(fn) <- target) && !fn.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
             ConcreteBindings(ref, fn, result, None).isSome()) {
             throw IllegalStateException("compatibility lowering cannot bind catalog specialization of " + fn.identifier.Val())
@@ -256,8 +258,12 @@ class ArenaMonoFunctions {
                     }
                 case ref: NameReferenceExpr =>
                     CheckFallbackCallee(ref, GetRealTarget(ref.GetTarget()).flatMap({ d => d as FuncDecl }), ref.GetTy())
-                case array: ArrayExpr => CheckFallbackCallee(None, array.initFunc, array.GetTy())
-                case lit: ArrayLit => CheckFallbackCallee(None, lit.initFunc, lit.GetTy())
+                case array: ArrayExpr =>
+                    let ty = array.GetTy()
+                    CheckFallbackCallee(None, array.initFunc, ty, initTypeArgs: ty.map({ t => t.typeArgs }))
+                case lit: ArrayLit =>
+                    let ty = lit.GetTy()
+                    CheckFallbackCallee(None, lit.initFunc, ty, initTypeArgs: ty.map({ t => t.typeArgs }))
                 case _ => ()
             }
             VisitAction.WALK_CHILDREN
