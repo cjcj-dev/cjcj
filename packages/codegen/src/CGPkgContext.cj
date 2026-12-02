@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import std.collection.*
+import std.env.getVariable
 import std.sync.{AtomicInt64, Mutex}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
@@ -137,7 +138,9 @@ public class CGPkgContext {
     func CheckArenaEmissions(): Unit {
         if (arenaSymbols.isSome()) {
             let actual = arenaEmissions.load()
-            eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
+            if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
+                eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
+            }
             if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
         }
     }

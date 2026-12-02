@@ -7,6 +7,7 @@ import cjcj::basic.Errorln as Errorf
 import cjcj::basic.Infoln as Infof
 import std.collection.*
 import std.convert.*
+import std.env.getVariable
 import std.fs.File
 
 private let OVERFLOW_NAMES: Array<(String, OverflowStrategy)> = [
@@ -718,31 +719,37 @@ foreign {
     func malloc_zone_pressure_relief(zone: UIntNative, goal: UIntNative): UIntNative
 }
 
-@When[os == "Linux"]
-public func FreeIdleMemoryToOS(): Unit {
-    unsafe {
-        let _ = malloc_trim(0)
-    }
+foreign {
+    func CJCJ_ReleaseFreeHeap(keepBytes: UIntNative): UIntNative
 }
 
-@When[os == "Windows"]
-public func FreeIdleMemoryToOS(): Unit {
-    unsafe {
-        let _ = _heapmin()
+public func ReleasePhaseFreeHeap(phase!: String = ""): UInt64 {
+    if (getVariable("CJCJ_PHASE_RELEASE_HEAP") == Some("0")) { return 0 }
+    var keepBytes = UIntNative(0)
+    if (let Some(raw) <- getVariable("CJCJ_PHASE_RELEASE_HEAP_KEEP_MB")) {
+        let mib = UInt64.tryParse(raw, radix: 10) ?? 0
+        if (mib <= UInt64(UIntNative.Max) / (1024 * 1024)) {
+            keepBytes = UIntNative(mib * 1024 * 1024)
+        }
     }
+    let released = unsafe { UInt64(CJCJ_ReleaseFreeHeap(keepBytes)) }
+    if (getVariable("CJCJ_PHASE_RELEASE_HEAP_TRACE") == Some("1")) {
+        eprintln("CJCJ_PHASE_RELEASE_HEAP phase=${phase} released=${released}")
+    }
+    return released
 }
 
-@When[os == "macOS"]
 public func FreeIdleMemoryToOS(): Unit {
-    unsafe {
+    @When[os == "Linux"]
+    let _ = unsafe { malloc_trim(0) }
+    @When[os == "Windows"]
+    let _ = unsafe { _heapmin() }
+    @When[os == "macOS"]
+    let _ = unsafe {
         let zone = malloc_default_zone()
         if (zone != 0) {
             let _ = malloc_zone_pressure_relief(zone, 0)
         }
     }
-}
-
-@When[os != "Linux" && os != "Windows" && os != "macOS"]
-public func FreeIdleMemoryToOS(): Unit {
-    ()
+    ReleasePhaseFreeHeap(phase: "idle")
 }
