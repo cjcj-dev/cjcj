@@ -287,7 +287,9 @@ private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: Expres
         }
     }
 
-    let typedValueState = if (valueToStore.toUIntNative() == value.GetRawValue().toUIntNative()) {
+    let typedValueState = if (!irBuilder.GetCGModule().valStateCensusEnabled) {
+        CGValueRepresentationState.UNKNOWN
+    } else if (valueToStore.toUIntNative() == value.GetRawValue().toUIntNative()) {
         value.GetRepresentationState()
     } else {
         InferCGValueRepresentationState(valueToStore)
@@ -305,7 +307,9 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
     if (isVolatileReference) {
         return irBuilder.CallReferenceVolatileStore(value.GetRawValue(), addr.GetRawValue())
     }
-    ReportTypedStoreDestinationProvenance(irBuilder, value, addr)
+    if (irBuilder.GetCGModule().valStateCensusEnabled) {
+        ReportTypedStoreDestinationProvenance(irBuilder, value, addr)
+    }
     if (let Some(genericStore) <- irBuilder.TryCreateGenericStore(value, addr, boxType: boxType, strength: strength, writeKind: writeKind)) {
         return genericStore
     }
@@ -396,7 +400,7 @@ private func ReportTypedStoreDestinationProvenance(irBuilder: IRBuilder2, value:
     if (!IsManagedRefStoreValue(value)) {
         return
     }
-    CGValueRepresentationCensus.FirePositiveControlIfRequested()
+    CGValueRepresentationCensus.FirePositiveControlIfRequested(irBuilder.GetCGModule().valStatePositiveControl)
     CGValueRepresentationCensus.RecordNonHeapStore(value.GetRepresentationState())
 }
 

@@ -575,6 +575,86 @@ public class CodeGenFieldInfo {
     }
 }
 
+// Keep the fixed names used by instruction helpers for the process lifetime.
+private let instructionNames = CacheInstructionNames()
+
+private func CacheInstructionNames(): HashMap<String, CString> {
+    let names = HashMap<String, CString>()
+    for (name in ["bitcast", "trunc", "zext", "sext", "zextortrunc", "sextortrunc",
+        "fptrunc", "fpext", "fptoui", "fptosi", "uitofp", "sitofp", "ptrtoint", "inttoptr", "ptrcast",
+        "addrspacecast", "landingpad", "catchpad", "cleanuppad", "catchswitch", "sret", "call",
+        "and", "icmpeq", "icmpsgt", "typed.copy.leaf", "val.is-zero", "vec2", "ti.arg", "ti"]) {
+        names[name] = unsafe { LibC.mallocCString(name) }
+    }
+    return names
+}
+
+private struct InstructionName <: Resource {
+    let value: CString
+    private let owned: Option<CStringResource>
+
+    init(name: String) {
+        if (name.isEmpty()) {
+            value = EMPTY_CSTRING
+            owned = None
+        } else if (let Some(cached) <- instructionNames.get(name)) {
+            value = cached
+            owned = None
+        } else {
+            let resource = unsafe { LibC.mallocCString(name) }.asResource()
+            value = resource.value
+            owned = Some(resource)
+        }
+    }
+
+    public func isClosed(): Bool { return owned?.isClosed() ?? false }
+    public func close(): Unit {
+        if (let Some(resource) <- owned) {
+            resource.close()
+        }
+    }
+}
+
+private let intrinsicIDs = LLVMNameIDCache({ name, size => unsafe { LLVMLookupIntrinsicID(name, size) } })
+
+private struct LLVMOperandScratch {
+    private var data = CPointer<CPointer<Unit>>()
+    private var capacity: Int64 = 0
+
+    mut func Copy(operands: ArrayList<CPointer<Unit>>): CPointer<CPointer<Unit>> {
+        let count = operands.size
+        if (count == 0) {
+            return CPointer<CPointer<Unit>>()
+        }
+        if (count > capacity) {
+            let doubled = capacity * 2
+            let minimum = if (doubled < 8) { 8 } else { doubled }
+            let nextCapacity = if (count > minimum) { count } else { minimum }
+            let next = unsafe { LibC.malloc<CPointer<Unit>>(count: nextCapacity) }
+            if (next.isNull()) {
+                throw IllegalStateException("unable to allocate LLVM operand scratch buffer")
+            }
+            if (!data.isNull()) {
+                unsafe { LibC.free(data) }
+            }
+            data = next
+            capacity = nextCapacity
+        }
+        for (i in 0..count) {
+            unsafe { (data + i).write(operands[i]) }
+        }
+        return data
+    }
+
+    mut func Release(): Unit {
+        if (!data.isNull()) {
+            unsafe { LibC.free(data) }
+            data = CPointer<CPointer<Unit>>()
+            capacity = 0
+        }
+    }
+}
+
 public class IRBuilder2 <: Resource {
     private let cgMod: CGModule
     private let builder: LLVMBuilderHandle
@@ -587,6 +667,10 @@ public class IRBuilder2 <: Resource {
     private var cgFunction: Option<CGFunction> = None
     private let basePtrs: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private var closed: Bool = false
+    // LLVM copies the arrays synchronously. Between Copy and the native call, helpers must
+    // not emit more IR through this builder. PHIs need a second array for incoming blocks.
+    private var operands = LLVMOperandScratch()
+    private var incomingBlocks = LLVMOperandScratch()
 
     public init(cgMod: CGModule) {
         this.cgMod = cgMod
@@ -766,10 +850,7 @@ public class IRBuilder2 <: Resource {
     public func CreateLoadInstForParameter(chirExpression: Expression): Unit {
         for (operand in chirExpression.GetNonSuccessorOperands()) {
             if (let Some((elementType, valueToLoad)) <- cgMod.GetValuesToLoad(operand)) {
-                var loadInst = LLVMNullValue()
-                try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-                    loadInst = unsafe { LLVMBuildLoad2(builder.raw, elementType, valueToLoad, nameCString.value) }
-                }
+                let loadInst = unsafe { LLVMBuildLoad2(builder.raw, elementType, valueToLoad, EMPTY_CSTRING) }
                 SetMemoryAlignment(loadInst, valueToLoad)
                 if (let Some(basePtr) <-
                     GetCGContext().GetBasePtrOf(cgMod.GetMappedCGValue(operand).GetRawValue())) {
@@ -947,6 +1028,8 @@ public class IRBuilder2 <: Resource {
             return
         }
         builder.close()
+        operands.Release()
+        incomingBlocks.Release()
         closed = true
     }
 
@@ -1001,7 +1084,7 @@ public class IRBuilder2 <: Resource {
         if (name.isEmpty()) {
             result = unsafe { LLVMBuildAlloca(builder.raw, valueType, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+            try (nameCString = InstructionName(name)) {
                 result = unsafe { LLVMBuildAlloca(builder.raw, valueType, nameCString.value) }
             }
         }
@@ -1146,7 +1229,7 @@ public class IRBuilder2 <: Resource {
         if (rawName.isEmpty()) {
             loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(rawName) }.asResource()) {
+            try (nameCString = InstructionName(rawName)) {
                 loadResult = unsafe { LLVMBuildLoad2(builder.raw, rawElementType, rawAddr, nameCString.value) }
             }
         }
@@ -2092,7 +2175,7 @@ public class IRBuilder2 <: Resource {
             return
         }
         var leaf = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("typed.copy.leaf") }.asResource()) {
+        try (nameCString = InstructionName("typed.copy.leaf")) {
             leaf = unsafe { LLVMBuildLoad2(builder.raw, aggregateType, source, nameCString.value) }
         }
         SetMemoryAlignment(leaf, source)
@@ -2265,7 +2348,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildICmp(builder.raw, LLVMIntPredicateValue(predicate), left, right, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildICmp(builder.raw, LLVMIntPredicateValue(predicate), left, right, nameCString.value) }
         }
         return result
@@ -2286,7 +2369,7 @@ public class IRBuilder2 <: Resource {
             }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe {
                 LLVMBuildFCmp(builder.raw, LLVMRealPredicateValue(LLVMRealPredicate.OLT), left, right,
                     nameCString.value)
@@ -2302,7 +2385,7 @@ public class IRBuilder2 <: Resource {
             }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe {
                 LLVMBuildFCmp(builder.raw, LLVMRealPredicateValue(LLVMRealPredicate.UNE), left, right,
                     nameCString.value)
@@ -2476,7 +2559,7 @@ public class IRBuilder2 <: Resource {
     public func CreateBinaryTyped(kind: ExprKind, left: LLVMValueRef, right: LLVMValueRef,
         operandType: Option<Type>, resultType: Option<Type>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             let compareType = if (operandType.isSome()) { operandType } else { resultType }
             if (IsFloatOperand(compareType)) {
                 result = match (kind) {
@@ -2536,7 +2619,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateUnaryTyped(kind: ExprKind, value: LLVMValueRef, operandType: Option<Type>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = match (kind) {
                 case ExprKind.NEG => if (IsFloatOperand(operandType)) {
                     unsafe { LLVMBuildFNeg(builder.raw, value, nameCString.value) }
@@ -2651,44 +2734,10 @@ public class IRBuilder2 <: Resource {
     public func CreateCall(callee: LLVMValueRef, calleeType: LLVMTypeRef, args: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        if (name.isEmpty()) {
-            if (args.isEmpty()) {
-                return unsafe {
-                    LLVMSelfhostCreateCall(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
-                        EMPTY_CSTRING)
-                }
-            }
-            try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < args.size) {
-                    unsafe { (argPtr.value + idx).write(args[idx]) }
-                    idx++
-                }
-                result = unsafe {
-                    LLVMSelfhostCreateCall(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
-                        EMPTY_CSTRING)
-                }
-            }
-            return result
-        }
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            if (args.isEmpty()) {
-                result = unsafe {
-                    LLVMSelfhostCreateCall(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
-                        nameCString.value)
-                }
-            } else {
-                try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
-                    var idx: Int64 = 0
-                    while (idx < args.size) {
-                        unsafe { (argPtr.value + idx).write(args[idx]) }
-                        idx++
-                    }
-                    result = unsafe {
-                        LLVMSelfhostCreateCall(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
-                            nameCString.value)
-                    }
-                }
+        try (nameCString = InstructionName(name)) {
+            let argsPtr = operands.Copy(args)
+            result = unsafe {
+                LLVMSelfhostCreateCall(builder.raw, calleeType, callee, argsPtr, UInt32(args.size), nameCString.value)
             }
         }
         return result
@@ -2697,44 +2746,11 @@ public class IRBuilder2 <: Resource {
     public func CreateInvoke(callee: LLVMValueRef, calleeType: LLVMTypeRef, normalDest: LLVMBasicBlockRef,
         unwindDest: LLVMBasicBlockRef, args: ArrayList<LLVMValueRef>, name!: String = ""): LLVMValueRef {
         var result = LLVMNullValue()
-        if (name.isEmpty()) {
-            if (args.isEmpty()) {
-                return unsafe {
-                    LLVMBuildInvoke2(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
-                        normalDest, unwindDest, EMPTY_CSTRING)
-                }
-            }
-            try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < args.size) {
-                    unsafe { (argPtr.value + idx).write(args[idx]) }
-                    idx++
-                }
-                result = unsafe {
-                    LLVMBuildInvoke2(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
-                        normalDest, unwindDest, EMPTY_CSTRING)
-                }
-            }
-            return result
-        }
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            if (args.isEmpty()) {
-                result = unsafe {
-                    LLVMBuildInvoke2(builder.raw, calleeType, callee, CPointer<LLVMValueRef>(), 0u32,
-                        normalDest, unwindDest, nameCString.value)
-                }
-            } else {
-                try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
-                    var idx: Int64 = 0
-                    while (idx < args.size) {
-                        unsafe { (argPtr.value + idx).write(args[idx]) }
-                        idx++
-                    }
-                    result = unsafe {
-                        LLVMBuildInvoke2(builder.raw, calleeType, callee, argPtr.value, UInt32(args.size),
-                            normalDest, unwindDest, nameCString.value)
-                    }
-                }
+        try (nameCString = InstructionName(name)) {
+            let argsPtr = operands.Copy(args)
+            result = unsafe {
+                LLVMBuildInvoke2(builder.raw, calleeType, callee, argsPtr, UInt32(args.size),
+                    normalDest, unwindDest, nameCString.value)
             }
         }
         return result
@@ -3470,24 +3486,10 @@ public class IRBuilder2 <: Resource {
             ReportUnknownLLVMIntrinsic(intrinsicName)
         }
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
-            if (overloadedTypes.isEmpty()) {
-                return unsafe {
-                    LLVMGetIntrinsicDeclaration(moduleHandle.raw, intrinsicID, CPointer<LLVMTypeRef>(), 0)
-                }
+            let typePtr = operands.Copy(overloadedTypes)
+            return unsafe {
+                LLVMGetIntrinsicDeclaration(moduleHandle.raw, intrinsicID, typePtr, UIntNative(overloadedTypes.size))
             }
-            var result = LLVMNullValue()
-            try (typePtr = LibC.malloc<LLVMTypeRef>(count: overloadedTypes.size).asResource()) {
-                var typeIdx: Int64 = 0
-                while (typeIdx < overloadedTypes.size) {
-                    unsafe { (typePtr.value + typeIdx).write(overloadedTypes[typeIdx]) }
-                    typeIdx++
-                }
-                result = unsafe {
-                    LLVMGetIntrinsicDeclaration(moduleHandle.raw, intrinsicID, typePtr.value,
-                        UIntNative(overloadedTypes.size))
-                }
-            }
-            return result
         }
         return LLVMNullValue()
     }
@@ -3501,21 +3503,9 @@ public class IRBuilder2 <: Resource {
         if (intrinsicID == 0u32) {
             return LLVMNullType()
         }
-        if (overloadedTypes.isEmpty()) {
-            return unsafe { LLVMIntrinsicGetType(GetLLVMContext().raw, intrinsicID, CPointer<LLVMTypeRef>(), 0) }
-        }
-        var result = LLVMNullType()
-        try (typePtr = LibC.malloc<LLVMTypeRef>(count: overloadedTypes.size).asResource()) {
-            var typeIdx: Int64 = 0
-            while (typeIdx < overloadedTypes.size) {
-                unsafe { (typePtr.value + typeIdx).write(overloadedTypes[typeIdx]) }
-                typeIdx++
-            }
-            result = unsafe {
-                LLVMIntrinsicGetType(GetLLVMContext().raw, intrinsicID, typePtr.value, UIntNative(overloadedTypes.size))
-            }
-        }
-        return result
+        let context = GetLLVMContext().raw
+        let typePtr = operands.Copy(overloadedTypes)
+        return unsafe { LLVMIntrinsicGetType(context, intrinsicID, typePtr, UIntNative(overloadedTypes.size)) }
     }
 
     public func CallIntrinsicFloatToIntegerSat(destTy: LLVMTypeRef, sourceValue: LLVMValueRef,
@@ -4816,57 +4806,27 @@ public class IRBuilder2 <: Resource {
 
     public func CreateGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
-        if (indices.isEmpty()) {
-            return pointer
-        }
-        var result = LLVMNullValue()
-        try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < indices.size) {
-                unsafe { (idxPtr.value + idx).write(indices[idx]) }
-                idx++
-            }
-            if (name.isEmpty()) {
-                result = unsafe {
-                    LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size), EMPTY_CSTRING)
-                }
-            } else {
-                try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-                    result = unsafe {
-                        LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
-                            nameCString.value)
-                    }
-                }
-            }
-        }
-        PropagateBasePtr(pointer, result)
-        return result
+        return CreateIndexedGEP(elementType, pointer, indices, name, false)
     }
 
     public func CreateInBoundsGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
+        return CreateIndexedGEP(elementType, pointer, indices, name, true)
+    }
+
+    private func CreateIndexedGEP(elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: ArrayList<LLVMValueRef>,
+        name: String, inBounds: Bool): LLVMValueRef {
         if (indices.isEmpty()) {
             return pointer
         }
         var result = LLVMNullValue()
-        try (idxPtr = LibC.malloc<LLVMValueRef>(count: indices.size).asResource()) {
-            var idx: Int64 = 0
-            while (idx < indices.size) {
-                unsafe { (idxPtr.value + idx).write(indices[idx]) }
-                idx++
-            }
-            if (name.isEmpty()) {
-                result = unsafe {
-                    LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
-                        EMPTY_CSTRING)
-                }
+        try (nameCString = InstructionName(name)) {
+            let idxPtr = operands.Copy(indices)
+            let count = UInt32(indices.size)
+            result = if (inBounds) {
+                unsafe { LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr, count, nameCString.value) }
             } else {
-                try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-                    result = unsafe {
-                        LLVMBuildInBoundsGEP2(builder.raw, elementType, pointer, idxPtr.value, UInt32(indices.size),
-                            nameCString.value)
-                    }
-                }
+                unsafe { LLVMBuildGEP2(builder.raw, elementType, pointer, idxPtr, count, nameCString.value) }
             }
         }
         PropagateBasePtr(pointer, result)
@@ -4879,7 +4839,7 @@ public class IRBuilder2 <: Resource {
         if (name.isEmpty()) {
             result = unsafe { LLVMBuildStructGEP2(builder.raw, elementType, pointer, index, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+            try (nameCString = InstructionName(name)) {
                 result = unsafe { LLVMBuildStructGEP2(builder.raw, elementType, pointer, index, nameCString.value) }
             }
         }
@@ -5507,7 +5467,7 @@ public class IRBuilder2 <: Resource {
         let optBB = blocks[1]
         var isValNull = LLVMNullValue()
         if (IsFPType(elemType)) {
-            try (name = unsafe { LibC.mallocCString("val.is-zero") }.asResource()) {
+            try (name = InstructionName("val.is-zero")) {
                 isValNull = unsafe { LLVMBuildFCmp(builder.raw, LLVMRealPredicateValue(LLVMRealPredicate.OEQ),
                     elemValue, LLVMConstReal(elemType, 0.0), name.value) }
             }
@@ -5659,7 +5619,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildPhi(builder.raw, valueType, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildPhi(builder.raw, valueType, nameCString.value) }
         }
         return result
@@ -5673,17 +5633,9 @@ public class IRBuilder2 <: Resource {
         if (values.isEmpty()) {
             return
         }
-        try (valuePtr = LibC.malloc<LLVMValueRef>(count: values.size).asResource()) {
-            try (blockPtr = LibC.malloc<LLVMBasicBlockRef>(count: blocks.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < values.size) {
-                    unsafe { (valuePtr.value + idx).write(values[idx]) }
-                    unsafe { (blockPtr.value + idx).write(blocks[idx]) }
-                    idx++
-                }
-                unsafe { LLVMAddIncoming(phi, valuePtr.value, blockPtr.value, UInt32(values.size)) }
-            }
-        }
+        let valuePtr = operands.Copy(values)
+        let blockPtr = incomingBlocks.Copy(blocks)
+        unsafe { LLVMAddIncoming(phi, valuePtr, blockPtr, UInt32(values.size)) }
         // baseprop: CreatePHI has no operands yet; propagate when incomings land.
         // C++ IRBuilder.h:183-191 only BitCast; PHI join is selfhost guard.
         PropagateBasePtrFromOperands(phi, values)
@@ -5695,7 +5647,7 @@ public class IRBuilder2 <: Resource {
         if (name.isEmpty()) {
             result = unsafe { LLVMBuildSelect(builder.raw, cond, trueValue, falseValue, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+            try (nameCString = InstructionName(name)) {
                 result = unsafe { LLVMBuildSelect(builder.raw, cond, trueValue, falseValue, nameCString.value) }
             }
         }
@@ -5709,7 +5661,7 @@ public class IRBuilder2 <: Resource {
         if (name.isEmpty()) {
             result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+            try (nameCString = InstructionName(name)) {
                 result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, nameCString.value) }
             }
         }
@@ -5733,7 +5685,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildTrunc(builder.raw, value, destType, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildTrunc(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5744,7 +5696,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildZExt(builder.raw, value, destType, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildZExt(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5768,7 +5720,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildSExt(builder.raw, value, destType, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildSExt(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5789,7 +5741,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateFPTrunc(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "fptrunc"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildFPTrunc(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5797,7 +5749,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateFPExt(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "fpext"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildFPExt(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5805,7 +5757,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateFPToUI(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "fptoui"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildFPToUI(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5813,7 +5765,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateFPToSI(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "fptosi"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildFPToSI(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5821,7 +5773,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateUIToFP(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "uitofp"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildUIToFP(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5829,7 +5781,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateSIToFP(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "sitofp"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildSIToFP(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5837,7 +5789,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreatePtrToInt(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "ptrtoint"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildPtrToInt(builder.raw, value, destType, nameCString.value) }
         }
         // baseprop: keep base across integer relay so CreateIntToPtr can restore it.
@@ -5849,7 +5801,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateIntToPtr(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "inttoptr"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildIntToPtr(builder.raw, value, destType, nameCString.value) }
         }
         // baseprop: integer→pointer cannot invent a base. Propagate if present;
@@ -5870,7 +5822,7 @@ public class IRBuilder2 <: Resource {
         if (name.isEmpty()) {
             result = unsafe { LLVMSelfhostCreatePointerCast(builder.raw, value, destType, EMPTY_CSTRING) }
         } else {
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+            try (nameCString = InstructionName(name)) {
                 result = unsafe { LLVMSelfhostCreatePointerCast(builder.raw, value, destType, nameCString.value) }
             }
         }
@@ -5901,7 +5853,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateAddrSpaceCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "addrspacecast"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildAddrSpaceCast(builder.raw, value, destType, nameCString.value) }
         }
         return result
@@ -5925,7 +5877,7 @@ public class IRBuilder2 <: Resource {
     public func CreateLandingPad(landingPadType: LLVMTypeRef, numClauses: UInt32,
         name!: String = "landingpad"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe {
                 LLVMBuildLandingPad(builder.raw, landingPadType, LLVMNullValue(), numClauses, nameCString.value)
             }
@@ -5999,26 +5951,13 @@ public class IRBuilder2 <: Resource {
     private func CreateFuncletPad(parentPad: LLVMValueRef, args: ArrayList<LLVMValueRef>, isCatch: Bool,
         name!: String): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-            if (args.isEmpty()) {
-                result = if (isCatch) {
-                    unsafe { LLVMBuildCatchPad(builder.raw, parentPad, CPointer<LLVMValueRef>(), 0u32, nameCString.value) }
-                } else {
-                    unsafe { LLVMBuildCleanupPad(builder.raw, parentPad, CPointer<LLVMValueRef>(), 0u32, nameCString.value) }
-                }
+        try (nameCString = InstructionName(name)) {
+            let argsPtr = operands.Copy(args)
+            let count = UInt32(args.size)
+            result = if (isCatch) {
+                unsafe { LLVMBuildCatchPad(builder.raw, parentPad, argsPtr, count, nameCString.value) }
             } else {
-                try (argPtr = LibC.malloc<LLVMValueRef>(count: args.size).asResource()) {
-                    var idx: Int64 = 0
-                    while (idx < args.size) {
-                        unsafe { (argPtr.value + idx).write(args[idx]) }
-                        idx++
-                    }
-                    result = if (isCatch) {
-                        unsafe { LLVMBuildCatchPad(builder.raw, parentPad, argPtr.value, UInt32(args.size), nameCString.value) }
-                    } else {
-                        unsafe { LLVMBuildCleanupPad(builder.raw, parentPad, argPtr.value, UInt32(args.size), nameCString.value) }
-                    }
-                }
+                unsafe { LLVMBuildCleanupPad(builder.raw, parentPad, argsPtr, count, nameCString.value) }
             }
         }
         return result
@@ -6027,7 +5966,7 @@ public class IRBuilder2 <: Resource {
     public func CreateCatchSwitch(parentPad: LLVMValueRef, unwindBlock: LLVMBasicBlockRef, handlerCountHint: UInt32,
         name!: String = "catchswitch"): LLVMValueRef {
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildCatchSwitch(builder.raw, parentPad, unwindBlock, handlerCountHint, nameCString.value) }
         }
         return result
@@ -6057,7 +5996,7 @@ public class IRBuilder2 <: Resource {
             return unsafe { LLVMBuildExtractValue(builder.raw, aggregate, index, EMPTY_CSTRING) }
         }
         var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             result = unsafe { LLVMBuildExtractValue(builder.raw, aggregate, index, nameCString.value) }
         }
         return result
@@ -6103,7 +6042,7 @@ public class IRBuilder2 <: Resource {
         unsafe { LLVMSetAlignment(vector1, 1u32) }
         let poison = unsafe { LLVMGetPoison(vectorType) }
         var inserted = LLVMNullValue()
-        try (name = unsafe { LibC.mallocCString("") }.asResource()) {
+        try (name = InstructionName("")) {
             inserted = unsafe { LLVMBuildInsertElement(builder.raw, poison, byte, GetInt32(0), name.value) }
         }
         let maskValues = ArrayList<LLVMValueRef>()
@@ -6114,7 +6053,7 @@ public class IRBuilder2 <: Resource {
         }
         var vector2 = LLVMNullValue()
         try (maskPtr = LibC.malloc<LLVMValueRef>(count: maskValues.size).asResource(),
-            name = unsafe { LibC.mallocCString("vec2") }.asResource()) {
+            name = InstructionName("vec2")) {
             var maskIndex: Int64 = 0
             while (maskIndex < maskValues.size) {
                 unsafe { (maskPtr.value + maskIndex).write(maskValues[maskIndex]) }
@@ -6911,7 +6850,7 @@ public class IRBuilder2 <: Resource {
         let ptr = CreateStructGEP(typeInfoType, CreateBitCast(typeInfo, typeInfoPtrType), UInt32(TypeInfoLayout.instanceSizeIndex),
             name: "ti.size")
         var sizeValue = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
+        try (nameCString = InstructionName("")) {
             sizeValue = unsafe {
                 LLVMBuildLoad2(builder.raw, LLVMInt32TypeInContext(GetLLVMContext().raw), ptr, nameCString.value)
             }
@@ -7110,18 +7049,18 @@ public class IRBuilder2 <: Resource {
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
         var typedTypeInfo = LLVMNullValue()
-        try (typedTypeInfoName = unsafe { LibC.mallocCString("") }.asResource()) {
+        try (typedTypeInfoName = InstructionName("")) {
             typedTypeInfo = unsafe { LLVMBuildBitCast(builder.raw, typeInfo, typeInfoPtrType, typedTypeInfoName.value) }
         }
         let typeArgsPtr = CreateStructGEP(typeInfoType, typedTypeInfo, UInt32(TypeInfoLayout.typeArgsIndex), name: "ti.typeArgs")
         var typeArgsRaw = LLVMNullValue()
-        try (typeArgsName = unsafe { LibC.mallocCString("") }.asResource()) {
+        try (typeArgsName = InstructionName("")) {
             typeArgsRaw = unsafe { LLVMBuildLoad2(builder.raw, i8PtrType, typeArgsPtr, typeArgsName.value) }
         }
         let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
         LLVMSetInstructionMetadata(GetLLVMContext(), typeArgsRaw, "invariant.load", metadata)
         var typedTypeArgs = LLVMNullValue()
-        try (typedTypeArgsName = unsafe { LibC.mallocCString("") }.asResource()) {
+        try (typedTypeArgsName = InstructionName("")) {
             typedTypeArgs = unsafe {
                 LLVMBuildBitCast(builder.raw, typeArgsRaw, unsafe { LLVMPointerType(typeInfoPtrType, 0u32) },
                     typedTypeArgsName.value)
@@ -7149,7 +7088,7 @@ public class IRBuilder2 <: Resource {
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(index), 0) })
         let typeInfoSlot = CreateInBoundsGEP(typeInfoPtrType, tiArray, indices)
         var typeInfo = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        try (nameCString = InstructionName(name)) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
         let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
@@ -7172,7 +7111,7 @@ public class IRBuilder2 <: Resource {
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), UInt64(index), 0) })
         let typeInfoSlot = CreateInBoundsGEP(typeInfoPtrType, typeArgs, indices, name: "ti.arg")
         var argTypeInfo = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("ti.arg") }.asResource()) {
+        try (nameCString = InstructionName("ti.arg")) {
             argTypeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
         let metadata = LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>())
@@ -7187,7 +7126,7 @@ public class IRBuilder2 <: Resource {
         // CJBarrierLowering.cpp:1217-1227 uncolorIfGCPtr before reading the object header.
         let typeInfoSlot = CreateBitCast(obj, typeInfoSlotType, name: "obj.ti.slot")
         var typeInfo = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString("ti") }.asResource()) {
+        try (nameCString = InstructionName("ti")) {
             typeInfo = unsafe { LLVMBuildLoad2(builder.raw, typeInfoPtrType, typeInfoSlot, nameCString.value) }
         }
         return typeInfo
@@ -7484,12 +7423,8 @@ public class IRBuilder2 <: Resource {
         return result
     }
 
-    private func LookupIntrinsicID(intrinsicName: String): UInt32 {
-        var intrinsicID = 0u32
-        try (nameCString = unsafe { LibC.mallocCString(intrinsicName) }.asResource()) {
-            intrinsicID = unsafe { LLVMLookupIntrinsicID(nameCString.value, UIntNative(intrinsicName.size)) }
-        }
-        return intrinsicID
+    func LookupIntrinsicID(intrinsicName: String): UInt32 {
+        return intrinsicIDs.Get(intrinsicName)
     }
 
     private func IsBasicBlockNamedAllocas(block: LLVMBasicBlockRef): Bool {

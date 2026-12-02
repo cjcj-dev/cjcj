@@ -8,12 +8,10 @@ import cjcj::chir.Function
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_ZEROEXT_ATTR: String = "zeroext"
 
-private func GetAttributeKind(attrName: String): UInt32 {
-    var attrKind: UInt32 = 0u32
-    try (attrCString = unsafe { LibC.mallocCString(attrName) }.asResource()) {
-        attrKind = unsafe { LLVMGetEnumAttributeKindForName(attrCString.value, UIntNative(attrName.size)) }
-    }
-    return attrKind
+private let attributeKinds = LLVMNameIDCache({ name, size => unsafe { LLVMGetEnumAttributeKindForName(name, size) } })
+
+func GetAttributeKind(attrName: String): UInt32 {
+    return attributeKinds.Get(attrName)
 }
 
 private func GetLLVMValueContext(value: LLVMValueRef): LLVMContextRef {
@@ -87,23 +85,8 @@ public func GetAttributeAtIndex(llvmValue: LLVMValueRef, idx: UInt32, attrName: 
     if (attrKind == 0u32) {
         return GetStringAttributeAtIndex(llvmValue, idx, attrName)
     }
-    let attrCount = unsafe { LLVMGetAttributeCountAtIndex(llvmValue, idx) }
-    if (attrCount == 0u32) {
-        return LLVMNullAttribute()
-    }
-    try (attrs = LibC.malloc<LLVMAttributeRef>(count: Int64(attrCount)).asResource()) {
-        unsafe { LLVMGetAttributesAtIndex(llvmValue, idx, attrs.value) }
-        var attrIdx: Int64 = 0
-        while (attrIdx < Int64(attrCount)) {
-            let attr = unsafe { (attrs.value + attrIdx).read() }
-            if (!attr.isNull() && unsafe { LLVMIsStringAttribute(attr) } == 0 &&
-                unsafe { LLVMGetEnumAttributeKind(attr) } == attrKind) {
-                return attr
-            }
-            attrIdx++
-        }
-    }
-    return LLVMNullAttribute()
+    // LLVM's enum-kind lookup also accepts type and integer attributes such as byval and align.
+    return unsafe { LLVMGetEnumAttributeAtIndex(llvmValue, idx, attrKind) }
 }
 
 public func HasAttributeAtIndex(llvmValue: LLVMValueRef, idx: UInt32, attrName: String): Bool {

@@ -10,26 +10,29 @@ private func LLVMGetModuleContextHandle(module: LLVMModuleHandle): Option<LLVMCo
     return module.context
 }
 
+private let globalMetadataKindIDs = LLVMNameIDCache({ name, size => unsafe { LLVMGetMDKindID(name, UInt32(size)) } })
+
 public func LLVMGetMDKindID(context: LLVMContextHandle, name: String): UInt32 {
     if (context.raw.isNull() || name.isEmpty()) {
         return 0u32
     }
-    var result: UInt32 = 0u32
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe { LLVMGetMDKindIDInContext(context.raw, nameCString.value, UInt32(name.size)) }
+    let kinds = context.metadataKindIDs
+    if (let Some(kind) <- kinds.get(name)) {
+        return kind
     }
-    return result
+    var kind = 0u32
+    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
+        kind = unsafe { LLVMGetMDKindIDInContext(context.raw, nameCString.value, UInt32(name.size)) }
+        kinds[name] = kind
+    }
+    return kind
 }
 
 public func LLVMGetGlobalMDKindID(name: String): UInt32 {
     if (name.isEmpty()) {
         return 0u32
     }
-    var result: UInt32 = 0u32
-    try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-        result = unsafe { LLVMGetMDKindID(nameCString.value, UInt32(name.size)) }
-    }
-    return result
+    return globalMetadataKindIDs.Get(name)
 }
 
 public func LLVMCreateMDString(context: LLVMContextHandle, value: String): LLVMMetadataRef {

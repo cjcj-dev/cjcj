@@ -23,13 +23,14 @@ private class ExpressionGeneratorImpl <: IRGeneratorImpl {
             return
         }
 
-        let irBuilder = IRBuilder2(cgMod)
-        if (let Some(parentBlock) <- chirExprs[0].GetParentBlock()) {
-            if (let Some(mappedBlock) <- cgMod.GetMappedBB(parentBlock)) {
-                irBuilder.SetInsertPoint(mappedBlock)
+        try (irBuilder = IRBuilder2(cgMod)) {
+            if (let Some(parentBlock) <- chirExprs[0].GetParentBlock()) {
+                if (let Some(mappedBlock) <- cgMod.GetMappedBB(parentBlock)) {
+                    irBuilder.SetInsertPoint(mappedBlock)
+                }
             }
+            EmitExpressionIR(cgMod, irBuilder, chirExprs)
         }
-        EmitExpressionIR(cgMod, irBuilder, chirExprs)
     }
 }
 
@@ -101,7 +102,7 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expre
         }
     }
     let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.nodeId)
-    return CGValueFromProducer(rawRet, resultType, isSRetArg: sretResult)
+    return cgMod.ValueFromProducer(rawRet, resultType, sretResult)
 }
 
 private func ShouldUsePointerResultCGType(valueType: Type, resultType: CGType, rawRet: LLVMValueRef): Bool {

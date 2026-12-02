@@ -16,9 +16,6 @@ public func EraseUselessInstsAndDeclarationsImpl(cgMod: CGModule): Unit {
         }
         EraseUnusedGVsAndFunctions(cgMod, moduleHandle.raw, declarationsOnly: true)
     }
-
-    let irBuilder = IRBuilder2(cgMod)
-    irBuilder.ClearInsertionPoint()
 }
 
 public func EraseUselessGVAndFunctionsImpl(cgMod: CGModule): Unit {

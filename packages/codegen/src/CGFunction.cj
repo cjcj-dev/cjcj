@@ -60,8 +60,8 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
     try (nameCString = unsafe { LibC.mallocCString("entry") }.asResource()) {
         bb = unsafe { LLVMAppendBasicBlockInContext(cgMod.GetLLVMContext().raw, wrapperF, nameCString.value) }
     }
-    let builder = IRBuilder2(cgMod, bb)
-    try (unwindBlockScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
+    try (builder = IRBuilder2(cgMod, bb),
+        unwindBlockScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
         if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
             let allocasBB = builder.CreateEntryBasicBlockBeforeFirst(wrapperF, "allocas")
             builder.SetInsertPoint(allocasBB)
@@ -420,93 +420,93 @@ public class CGFunction <: CGValue {
         let entryBlock = unsafe { LLVMGetFirstBasicBlock(function) }
         CJC_ASSERT(!entryBlock.isNull())
 
-        let builder = IRBuilder2(cgMod)
-        let structAllocas = ArrayList<LLVMValueRef>()
-        var inst = unsafe { LLVMGetFirstInstruction(entryBlock) }
-        while (!inst.isNull()) {
-            if (unsafe { LLVMGetInstructionOpcode(inst) } == LLVM_ALLOCA_OPCODE) {
-                let allocatedType = unsafe { LLVMGetAllocatedType(inst) }
-                if (!allocatedType.isNull() && unsafe { LLVMGetTypeKind(allocatedType) } == LLVM_STRUCT_TYPE_KIND &&
-                    builder.IsTypeContainsRef(allocatedType)) {
-                    structAllocas.add(inst)
+        try (builder = IRBuilder2(cgMod)) {
+            let structAllocas = ArrayList<LLVMValueRef>()
+            var inst = unsafe { LLVMGetFirstInstruction(entryBlock) }
+            while (!inst.isNull()) {
+                if (unsafe { LLVMGetInstructionOpcode(inst) } == LLVM_ALLOCA_OPCODE) {
+                    let allocatedType = unsafe { LLVMGetAllocatedType(inst) }
+                    if (!allocatedType.isNull() && unsafe { LLVMGetTypeKind(allocatedType) } == LLVM_STRUCT_TYPE_KIND &&
+                        builder.IsTypeContainsRef(allocatedType)) {
+                        structAllocas.add(inst)
+                    }
                 }
+                inst = unsafe { LLVMGetNextInstruction(inst) }
             }
-            inst = unsafe { LLVMGetNextInstruction(inst) }
-        }
 
-        let loopInfo = unsafe { LLVMSelfhostCreateLoopInfo(function) }
-        CJC_ASSERT(!loopInfo.isNull())
-        for (alloca in structAllocas) {
-            let basicBlocks = ArrayList<LLVMBasicBlockRef>()
-            var useRef = unsafe { LLVMSelfhostGetFirstUse(alloca) }
-            while (!useRef.isNull()) {
-                let userInstruction = unsafe { LLVMSelfhostGetUserInstruction(useRef) }
-                if (!userInstruction.isNull()) {
-                    let userBlock = unsafe { LLVMGetInstructionParent(userInstruction) }
-                    if (!userBlock.isNull()) {
-                        var containsUserBlock = false
-                        for (basicBlock in basicBlocks) {
-                            if (basicBlock.toUIntNative() == userBlock.toUIntNative()) {
-                                containsUserBlock = true
-                                break
+            let loopInfo = unsafe { LLVMSelfhostCreateLoopInfo(function) }
+            CJC_ASSERT(!loopInfo.isNull())
+            for (alloca in structAllocas) {
+                let basicBlocks = ArrayList<LLVMBasicBlockRef>()
+                var useRef = unsafe { LLVMSelfhostGetFirstUse(alloca) }
+                while (!useRef.isNull()) {
+                    let userInstruction = unsafe { LLVMSelfhostGetUserInstruction(useRef) }
+                    if (!userInstruction.isNull()) {
+                        let userBlock = unsafe { LLVMGetInstructionParent(userInstruction) }
+                        if (!userBlock.isNull()) {
+                            var containsUserBlock = false
+                            for (basicBlock in basicBlocks) {
+                                if (basicBlock.toUIntNative() == userBlock.toUIntNative()) {
+                                    containsUserBlock = true
+                                    break
+                                }
+                            }
+                            if (!containsUserBlock) {
+                                basicBlocks.add(userBlock)
                             }
                         }
-                        if (!containsUserBlock) {
-                            basicBlocks.add(userBlock)
+                    }
+                    useRef = unsafe { LLVMSelfhostGetNextUse(useRef) }
+                }
+
+                let nearestCommonAncestor = if (basicBlocks.isEmpty()) {
+                    unsafe { LLVMGetInstructionParent(alloca) }
+                } else {
+                    CGFunction.GetNearestCommonAncestorOfBasicBlocks(basicBlocks)
+                }
+                CJC_ASSERT(!nearestCommonAncestor.isNull())
+                var insertPoint = unsafe { LLVMGetBasicBlockTerminator(nearestCommonAncestor) }
+                useRef = unsafe { LLVMSelfhostGetFirstUse(alloca) }
+                while (!useRef.isNull()) {
+                    let userInstruction = unsafe { LLVMSelfhostGetUserInstruction(useRef) }
+                    if (!userInstruction.isNull() &&
+                        unsafe { LLVMGetInstructionParent(userInstruction) }.toUIntNative() ==
+                        nearestCommonAncestor.toUIntNative() &&
+                        unsafe { LLVMSelfhostInstructionComesBefore(userInstruction, insertPoint) } != 0) {
+                        insertPoint = userInstruction
+                    }
+                    useRef = unsafe { LLVMSelfhostGetNextUse(useRef) }
+                }
+                CJC_ASSERT(!insertPoint.isNull())
+
+                let loopRef = unsafe { LLVMSelfhostLoopInfoGetLoopFor(loopInfo, unsafe {
+                    LLVMGetInstructionParent(insertPoint)
+                }) }
+                if (!loopRef.isNull()) {
+                    let outermostLoop = unsafe { LLVMSelfhostLoopGetOutermostLoop(loopRef) }
+                    let header = unsafe { LLVMSelfhostLoopGetHeader(outermostLoop) }
+                    let predecessorCount = unsafe { LLVMSelfhostGetBasicBlockPredecessorCount(header) }
+                    try (predecessors = LibC.malloc<LLVMBasicBlockRef>(count: Int64(predecessorCount)).asResource()) {
+                        unsafe { LLVMSelfhostGetBasicBlockPredecessors(header, predecessors.value) }
+                        var predecessorIdx: UInt32 = 0u32
+                        while (predecessorIdx < predecessorCount) {
+                            let predecessor = unsafe { (predecessors.value + Int64(predecessorIdx)).read() }
+                            if (unsafe { LLVMSelfhostLoopContainsBasicBlock(outermostLoop, predecessor) } == 0) {
+                                let predecessorTerminator = unsafe { LLVMGetBasicBlockTerminator(predecessor) }
+                                CJC_ASSERT(!predecessorTerminator.isNull())
+                                builder.SetInsertPointBefore(predecessorTerminator)
+                                builder.CreateCJMemSetStructWith0(alloca)
+                            }
+                            predecessorIdx++
                         }
                     }
+                } else {
+                    builder.SetInsertPointBefore(insertPoint)
+                    builder.CreateCJMemSetStructWith0(alloca)
                 }
-                useRef = unsafe { LLVMSelfhostGetNextUse(useRef) }
             }
-
-            let nearestCommonAncestor = if (basicBlocks.isEmpty()) {
-                unsafe { LLVMGetInstructionParent(alloca) }
-            } else {
-                CGFunction.GetNearestCommonAncestorOfBasicBlocks(basicBlocks)
-            }
-            CJC_ASSERT(!nearestCommonAncestor.isNull())
-            var insertPoint = unsafe { LLVMGetBasicBlockTerminator(nearestCommonAncestor) }
-            useRef = unsafe { LLVMSelfhostGetFirstUse(alloca) }
-            while (!useRef.isNull()) {
-                let userInstruction = unsafe { LLVMSelfhostGetUserInstruction(useRef) }
-                if (!userInstruction.isNull() &&
-                    unsafe { LLVMGetInstructionParent(userInstruction) }.toUIntNative() ==
-                    nearestCommonAncestor.toUIntNative() &&
-                    unsafe { LLVMSelfhostInstructionComesBefore(userInstruction, insertPoint) } != 0) {
-                    insertPoint = userInstruction
-                }
-                useRef = unsafe { LLVMSelfhostGetNextUse(useRef) }
-            }
-            CJC_ASSERT(!insertPoint.isNull())
-
-            let loopRef = unsafe { LLVMSelfhostLoopInfoGetLoopFor(loopInfo, unsafe {
-                LLVMGetInstructionParent(insertPoint)
-            }) }
-            if (!loopRef.isNull()) {
-                let outermostLoop = unsafe { LLVMSelfhostLoopGetOutermostLoop(loopRef) }
-                let header = unsafe { LLVMSelfhostLoopGetHeader(outermostLoop) }
-                let predecessorCount = unsafe { LLVMSelfhostGetBasicBlockPredecessorCount(header) }
-                try (predecessors = LibC.malloc<LLVMBasicBlockRef>(count: Int64(predecessorCount)).asResource()) {
-                    unsafe { LLVMSelfhostGetBasicBlockPredecessors(header, predecessors.value) }
-                    var predecessorIdx: UInt32 = 0u32
-                    while (predecessorIdx < predecessorCount) {
-                        let predecessor = unsafe { (predecessors.value + Int64(predecessorIdx)).read() }
-                        if (unsafe { LLVMSelfhostLoopContainsBasicBlock(outermostLoop, predecessor) } == 0) {
-                            let predecessorTerminator = unsafe { LLVMGetBasicBlockTerminator(predecessor) }
-                            CJC_ASSERT(!predecessorTerminator.isNull())
-                            builder.SetInsertPointBefore(predecessorTerminator)
-                            builder.CreateCJMemSetStructWith0(alloca)
-                        }
-                        predecessorIdx++
-                    }
-                }
-            } else {
-                builder.SetInsertPointBefore(insertPoint)
-                builder.CreateCJMemSetStructWith0(alloca)
-            }
+            unsafe { LLVMSelfhostDisposeLoopInfo(loopInfo) }
         }
-        unsafe { LLVMSelfhostDisposeLoopInfo(loopInfo) }
-        builder.close()
     }
 
     private static func GetNearestCommonAncestorOfBasicBlocks(
