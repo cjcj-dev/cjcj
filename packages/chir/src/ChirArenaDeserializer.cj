@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, Table, ReadScalar, VerifierTemplate}
+import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, Table, ReadScalar, VerifierOptions, VerifierTemplate}
 import cjcj::utils.FileUtil
 
 public class ChirArenaDeserializer {
@@ -11,12 +11,32 @@ public class ChirArenaDeserializer {
         return Deserialize(data)
     }
 
+    public static func Deserialize(data: CPointer<UInt8>, size: Int64): ChirArenaWirePackage {
+        ArenaRequire(!data.isNull() && size >= 8 && size < VerifierOptions().maxSize, "invalid CR01 buffer")
+        return Deserialize(Array<UInt8>(size, { i => unsafe { data.read(i) } }))
+    }
+
     public static func Deserialize(data: Array<UInt8>): ChirArenaWirePackage {
         ArenaRequire(HasCurrentConstructorABI(data), "invalid CR01 file identifier")
-        let verifier = VerifierTemplate(data)
+        var options = VerifierOptions()
+        options.maxTables = UInt32.Max
+        let verifier = VerifierTemplate(data, opts: options)
         ArenaRequire(verifier.VerifyBuffer({ p, v => PackageFormat_CHIRPackage(data, p).Verify(v) }),
             "invalid CR01 FlatBuffer")
-        return ArenaWireDecoder(data, GetCHIRPackage(data)).Run()
+        return ArenaWireDecoder(data, GetCHIRPackage(data), options).Run()
+    }
+
+    // Compatibility conversion for callers that still consume a legacy package.
+    public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder): Bool {
+        let data = ChirArenaSerializer.Serialize(pkg)
+        try {
+            builder.MergeAllocatedInstance()
+            builder.GetChirContext().FreeWholePackage()
+            builder.GetChirContext().Init()
+            return CHIRDeserializer.Deserialize(data.GetBufferPointer(), data.size, builder)
+        } finally {
+            data.close()
+        }
     }
 }
 
@@ -121,10 +141,10 @@ private class ArenaWireDecoder {
     private let pendingHosts = HashMap<FuncId, UInt32>()
     let parameters = HashMap<UInt32, (FuncId, ValId)>()
 
-    init(data: Array<UInt8>, pkg: PackageFormat_CHIRPackage) {
+    init(data: Array<UInt8>, pkg: PackageFormat_CHIRPackage, options: VerifierOptions) {
         this.pkg = pkg
         this.data = data
-        verifier = VerifierTemplate(data)
+        verifier = VerifierTemplate(data, opts: options)
         values = WireDirectory(pkg.GetValues_type(), pkg.GetValues(), CHIRFB_VALUE_ELEM_MAX, verifier)
         exprs = WireDirectory(pkg.GetExprs_type(), pkg.GetExprs(), CHIRFB_EXPRESSION_ELEM_MAX, verifier)
         defs = WireDirectory(pkg.GetDefs_type(), pkg.GetDefs(), CHIRFB_CUSTOM_TYPE_DEF_ELEM_MAX, verifier)

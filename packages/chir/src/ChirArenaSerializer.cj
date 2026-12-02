@@ -95,6 +95,40 @@ class WireMetadata {
 let arenaFastNativeHighBit = 1u64 << UInt64(AttributeIndex(Attribute.FAST_NATIVE) % 64)
 
 public class ChirArenaSerializer {
+    // The frontend's plugin caller still owns declaration shells.
+    public static func SerializeLegacyPackage(pkg: Package): DetachedBuffer {
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let types = arena.typeArena
+        let metadata = arena.wireMetadata
+        for ((fn, id) in ArenaDeclarationFunctions(arena, pkg)) {
+            var extra = metadata.funcs[id]
+            extra.features = types.StoreDeclarationIds(fn.GetFeatures().toArray().map(types.strings.Intern))
+            if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
+                let span = extra.annotations
+                let annotations = WireList<ArenaAnnotationSlot>(span.len, { i =>
+                    metadata.annotations[span.start + i]
+                })
+                annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD,
+                    UInt64(types.ImportFunctionDecl(method))))
+                extra.annotations = metadata.annotations.Append(annotations.toArray())
+            }
+            metadata.funcs[id] = extra
+        }
+        for (global in pkg.GetGlobalVarsRef()) {
+            let id = types.PreparedGlobal(global)
+            var extra = metadata.globals[id]
+            extra.features = types.StoreDeclarationIds(global.GetFeatures().toArray().map(types.strings.Intern))
+            metadata.globals[id] = extra
+        }
+        for (def in pkg.GetAllCustomTypeDef()) {
+            let id = types.ImportDefinition(def)
+            var extra = metadata.defs[id]
+            extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
+            metadata.defs[id] = extra
+        }
+        return Serialize(ArenaPhase5BWirePackage(arena))
+    }
+
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {
         let builder = FlatBufferBuilder()
         try {

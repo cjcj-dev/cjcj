@@ -1,7 +1,7 @@
 package cjcj::frontend
 
-import cjcj::chir.{BuiltinType, CHIRBuilder, CHIRDeserializer, CHIRSerializer, CustomDefKind, CustomType,
-    Function, GetBuiltinTypeWithVTable, GlobalVar}
+import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaDeserializer,
+    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, Function, GetBuiltinTypeWithVTable, GlobalVar}
 import cjcj::chir.Block as CHIRBlock
 import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Expression as CHIRExpression
@@ -16,10 +16,10 @@ struct PluginResult {
     let size: Int64
     let success: Bool
 
-    init() {
-        data = CPointer<UInt8>()
-        size = 0
-        success = false
+    init(data!: CPointer<UInt8> = CPointer<UInt8>(), size!: Int64 = 0, success!: Bool = false) {
+        this.data = data
+        this.size = size
+        this.success = success
     }
 }
 
@@ -54,17 +54,24 @@ class ExecutePlugin <: Resource {
                 handle = RuntimeHandle()
             }
         } finally {
+            pluginResult = PluginResult()
             serializedData.close()
         }
     }
 
     func SerializePackage(pkg: PluginCHIRPackage): Bool {
+        return SetSerializedData(ChirArenaSerializer.SerializeLegacyPackage(pkg))
+    }
+
+    func SerializePackage(pkg: ChirArenaWirePackage): Bool {
+        return SetSerializedData(ChirArenaSerializer.Serialize(pkg))
+    }
+
+    private func SetSerializedData(data: DetachedBuffer): Bool {
         serializedData.close()
-        serializedData = CHIRSerializer.Serialize(pkg)
-        if (serializedData.isEmpty()) {
-            return false
-        }
-        return true
+        pluginResult = PluginResult()
+        serializedData = data
+        return !serializedData.isEmpty()
     }
 
     func Execute(pluginPath: String): Bool {
@@ -77,8 +84,22 @@ class ExecutePlugin <: Resource {
             return false
         }
         let execute = CFunc<(CPointer<UInt8>, Int64) -> PluginResult>(functionPointer)
-        pluginResult = unsafe { execute(serializedData.GetBufferPointer(), serializedData.size) }
+        return Execute({ data, size => unsafe { execute(data, size) } })
+    }
+
+    func Execute(execute: (CPointer<UInt8>, Int64) -> PluginResult): Bool {
+        if (serializedData.isEmpty()) { return false }
+        pluginResult = execute(serializedData.GetBufferPointer(), serializedData.size)
         return pluginResult.success
+    }
+
+    func DeserializePluginResult(): Option<ChirArenaWirePackage> {
+        if (!pluginResult.success) { return None }
+        try {
+            return Some(ChirArenaDeserializer.Deserialize(pluginResult.data, pluginResult.size))
+        } catch (_: Exception) {
+            return None
+        }
     }
 
     func DeserializePluginResult(
@@ -87,14 +108,11 @@ class ExecutePlugin <: Resource {
         initFuncsForConstVar: ArrayList<Function>,
         maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
     ): Option<PluginCHIRPackage> {
+        let pkg = DeserializePluginResult()
+        if (pkg.isNone()) { return None }
         CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
-
-        builder.MergeAllocatedInstance()
-        builder.GetChirContext().FreeWholePackage()
-        builder.GetChirContext().Init()
-
         try {
-            if (!CHIRDeserializer.Deserialize(pluginResult.data, pluginResult.size, builder)) {
+            if (!ChirArenaDeserializer.RestoreLegacyPackage(pkg.getOrThrow(), builder)) {
                 return None
             }
         } catch (e: Exception) {
@@ -215,6 +233,7 @@ class ExecutePlugin <: Resource {
         }
         let freeSerializedMemory = CFunc<() -> Unit>(functionPointer)
         unsafe { freeSerializedMemory() }
+        pluginResult = PluginResult()
         return true
     }
 }
