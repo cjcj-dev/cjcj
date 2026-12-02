@@ -43,7 +43,6 @@ public class ArenaConstEval {
         CHIR2BCHIR.CompilePackage(input, bchir, diag.GetSourceManager(),
             initFuncsForConstVar: initializers, forConstEval: true,
             incremental: opts.enIncrementalCompilation)
-        dependencies.add(bchir)
         // The linker silently skips initializer names with no compiled body.
         let compiled = HashSet<String>()
         for (entry in bchir.GetFunctions()) { compiled.add(entry.name) }
@@ -51,9 +50,14 @@ public class ArenaConstEval {
         for (i in 0..initializers.size) {
             if (compiled.contains(bchir.initFuncsForConsts[i])) { scheduled.add(initializers[i]) }
         }
-        if (scheduled.isEmpty()) { return }
+        if (scheduled.isEmpty()) {
+            dependencies.add(bchir)
+            return
+        }
         let linker = BCHIRLinker()
-        let globals = linker.RunForConstEval(dependencies)
+        let inputs = ArrayList<BCHIR>(dependencies)
+        inputs.add(bchir)
+        let globals = linker.RunForConstEval(inputs)
         let linked = linker.GetLinkedBCHIR()
         // A normal linker EXIT returns INotRun without a value. Require the
         // interpreter to reach the end of the entire sequence of init calls.
@@ -68,8 +72,15 @@ public class ArenaConstEval {
         let errors = diag.GetErrorCount()
         if ((let ISuccess(value) <- interpreter.Run(baseIndex: 0)) && value.kind == InterpreterValueKind.IBOOL &&
             value.GetBool() && diag.GetErrorCount() == errors && !interpreter.RequiresRuntimeFinalizerRegistration()) {
-            RewriteInitializers(pkg, interpreter, linker, scheduled)
+            let rewritten = RewriteInitializers(pkg, interpreter, linker, scheduled)
+            if (!rewritten.isEmpty()) {
+                let scalars = BCHIR()
+                let literals = ChirArenaWirePackage(wire.name, wire.types, [], globals: rewritten.toArray())
+                CHIR2BCHIR.CompilePackage(literals, scalars, diag.GetSourceManager(), forConstEval: true)
+                for (entry in scalars.GetGlobalVars()) { bchir.AddGlobalVar(entry.name, entry.definition) }
+            }
         }
+        dependencies.add(bchir)
     }
 
     private func Initializers(pkg: ChirArenaPackage, owners: HashMap<GlobalId, FuncId>,
@@ -226,15 +237,41 @@ public class ArenaConstEval {
                 coreFunctions.contains(ConstBchirName(types, fn.name)))) { local[id] = body }
         }
         let imported = HashSet<String>()
+        let importedFunctions = ArrayList<BCHIRNamedDefinition>()
         let importedGlobals = HashMap<String, Bool>()
         for (dependency in dependencies) {
-            for (fn in dependency.GetFunctions()) { imported.add(fn.name) }
+            for (fn in dependency.GetFunctions()) {
+                imported.add(fn.name)
+                importedFunctions.add(fn)
+            }
             for (entry in dependency.GetGlobalVars()) {
                 // The linker takes the first definition and executes only this package's initializer list.
                 if (importedGlobals.contains(entry.name)) { continue }
                 let code = entry.definition
                 importedGlobals[entry.name] = code.Size() > 0 &&
                     (code.Get(0) != OpCodeIndex(OpCode.NULLPTR) || code.GetMangledNameAnnotation(0).isEmpty())
+            }
+        }
+        let importedReferences = HashMap<String, HashSet<String>>()
+        for (fn in importedFunctions) {
+            let code = fn.definition
+            let refs = importedReferences.get(fn.name) ?? HashSet<String>()
+            for ((offset, name) in code.GetMangledNamesAnnotations()) {
+                let op = OpCodeFromIndex(code.Get(offset))
+                if (op == OpCode.GVAR && importedGlobals.contains(name)) {
+                    if (!importedGlobals[name]) { imported.remove(fn.name) }
+                } else if (op == OpCode.FUNC || op == OpCode.GVAR) {
+                    // The linker resolves GVAR without a global definition as a function.
+                    refs.add(name)
+                }
+            }
+            importedReferences[fn.name] = refs
+        }
+        var importsChanged = true
+        while (importsChanged) {
+            importsChanged = false
+            for ((name, refs) in importedReferences) {
+                if (refs.any({ target => !imported.contains(target) }) && imported.remove(name)) { importsChanged = true }
             }
         }
         let excluded = HashSet<FuncId>()
@@ -386,9 +423,10 @@ public class ArenaConstEval {
     }
 
     private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker,
-        scheduled: HashSet<FuncId>): Unit {
+        scheduled: HashSet<FuncId>): HashSet<GlobalId> {
         let types = pkg.typeArena
         let scalar = ArrayList<FuncId>()
+        let rewritten = HashSet<GlobalId>()
         let candidates = ArenaBodies(pkg)
         for (old in candidates) {
             let id = old.FunctionId()
@@ -438,6 +476,7 @@ public class ArenaConstEval {
                 global.initializerKind = 1
                 global.initializer = constant
                 types.SetGlobal(id, global)
+                rewritten.add(id)
             }
             if (body.ExprCount() == 0 && !opts.enIncrementalCompilation) { scalar.add(id) }
             body.AppendExpr(entry, ExprKind.EXIT, [])
@@ -451,7 +490,7 @@ public class ArenaConstEval {
                 ArenaDropFunctionBody(pkg, id)
             }
         }
-        if (removed.isEmpty()) { return }
+        if (removed.isEmpty()) { return rewritten }
         for (id in removed) {
             if (let Some(uses) <- pkg.funcUses.get(id)) {
                 for ((fn, expr) in uses) {
@@ -477,6 +516,7 @@ public class ArenaConstEval {
             if (removed.contains(pkg.initFuncsForConstVar[index])) { pkg.initFuncsForConstVar.remove(at: index) }
         }
         pkg.RebuildGlobalUses()
+        return rewritten
     }
 
     private func CanRemoveInitializer(pkg: ChirArenaPackage, id: FuncId): Bool {
