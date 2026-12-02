@@ -230,6 +230,13 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                 opts.dumpCHIR = true
                 opts.chirDebugOptimizer = true
                 opts.jobs = MaybeUInt64(4u64)
+                opts.cjcjOptimization = true
+                opts.sancovOption.inline8bitCounters = true
+                if (phase == CandidateEmitCHIRPhase.RAW) {
+                    opts.pluginPaths.add("dump-probe")
+                    instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
+                    instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, _ => () })
+                }
                 if (phase == CandidateEmitCHIRPhase.NA) {
                     opts.enIncrementalCompilation = true
                     CheckPipeline(instance)
@@ -243,17 +250,28 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     @Expect(instance.chirData.getOrThrow().GetCurrentRealCHIRPackage().getOrThrow()
                         .GetGlobalFuncsWithBody().isEmpty())
                 }
-                let stages = if (phase == CandidateEmitCHIRPhase.RAW) { ["CreateVTable"] } else {
-                    ["CreateVTable", "FunctionInline", "RedundantLoadElimination", "RangePropagation",
-                        "EraseUselessDebugExpr", "CFFIFuncWrapper"]
+                let stages = ArrayList<String>(["AST_CHIR"])
+                if (phase == CandidateEmitCHIRPhase.RAW) { stages.add("PLUGIN") }
+                stages.add(all: ["CreateVTable", "SetMemoryRegion", "Canonicalization"])
+                if (phase != CandidateEmitCHIRPhase.RAW) {
+                    let optimized = phase == CandidateEmitCHIRPhase.OPT
+                    stages.add(all: ["RulesChecking", "RunArrayListConstStartOpt"])
+                    if (optimized) { stages.add("Devirtualization") }
+                    stages.add(all: ["FunctionInline", "MergingBlockAfterInline"])
+                    if (optimized) { stages.add("UselessFuncElimination") }
+                    stages.add(all: ["RedundantLoadElimination", "RangePropagation", "MergingBlockAfterRangeAnalysis"])
+                    if (optimized) { stages.add("Devirtualization") }
+                    stages.add(all: ["ArrayLambdaOpt", "RedundantFutureOpt", "Optimization", "ClosureConversion",
+                        "Sanitizer_Coverage", "EraseUselessDebugExpr", "CFFIFuncWrapper"])
                 }
                 let directory = opts.output + "_CHIR"
                 let files = ArrayList<String>()
                 for (file in Directory.readFrom(directory)) { files.add(file.name) }
-                for (stage in stages) {
-                    let matches = files.filter({ name => name.endsWith("_" + stage + CHIR_READABLE_FILE_EXTENSION) })
-                    @Assert(matches.size, 1)
-                    let snapshot = String.fromUtf8(FSFile.readFrom(directory + "/" + matches[0]))
+                @Expect(files.size, stages.size)
+                for (i in 0..stages.size) {
+                    let file = i.toString() + "_" + stages[i] + CHIR_READABLE_FILE_EXTENSION
+                    @Assert(files.contains(file))
+                    let snapshot = String.fromUtf8(FSFile.readFrom(directory + "/" + file))
                     @Expect(snapshot.contains("dumpProbe"))
                     @Expect(snapshot.contains("block "))
                 }

@@ -95,6 +95,15 @@ public class ChirArenaPackage {
             if (let Some(info) <- stored) {
                 body.SetValueMetadata(param, ty, info.attrBits, info.attrHigh, name: info.name, sourceName: info.sourceName,
                     loc: body.EncodeLocation(typeArena.DecodeFunctionLocation(info.loc)))
+                if (info.annotations.len != 0) {
+                    body.SetValueAnnotations(param, Array<ArenaAnnotationSlot>(Int64(info.annotations.len), { i =>
+                        let entry = wireMetadata.annotations[info.annotations.start + UInt32(i)]
+                        let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                            body.EncodeLocation(typeArena.DecodeFunctionLocation(entry.bits))
+                        } else { entry.bits }
+                        ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
+                    }))
+                }
             }
             if (i >= row.defaultHelpers.len) { continue }
             let helper = typeArena.DeclarationIdAt(row.defaultHelpers, i)

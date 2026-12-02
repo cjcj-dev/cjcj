@@ -479,20 +479,30 @@ public class ArenaReplaceSrcCodeImportedVal {
         let detachedParams = HashMap<UInt64, ValId>()
         for (body in ArenaBodies(pkg)) {
             let id = body.FunctionId()
-            let fn = types.ReadFunction(id)
+            var fn = types.ReadFunction(id)
             if ((fn.attrBits & ArenaAttr(Attribute.IMPORTED)) == 0) { continue }
             let root = body.ReadGroup(body.RootGroup())
             let span = ArenaSpan(start: root.paramStart, len: root.paramLen)
+            let params = ArrayList<WireParameter>(Int64(span.len))
+            let helpers = Array<FuncId>(Int64(span.len), repeat: ARENA_INVALID_ID)
             let prefix = UInt64(id) << 32
             var slot = 0u32
             for (i in 0..span.len) {
-                let old = prefix | UInt64(body.IdAt(span, i))
+                let param = body.IdAt(span, i)
+                params.add(WireParameter(types, body, param, pkg.wireMetadata))
+                let old = prefix | UInt64(param)
                 let replacement = (UInt32(ARENA_PARAMETER) << 29) | slot
                 detachedParams[old] = replacement
+                let helper = body.ParameterDefault(param)
+                helpers[Int64(i)] = helper
                 // WireDeclaration allocates a helper value immediately after its parameter.
-                slot += ArenaDeclarationParamWidth(types, fn.defaultHelpers, i)
+                slot += if (helper == ARENA_INVALID_ID) { 1u32 } else { 2u32 }
             }
-            ArenaDropFunctionBody(pkg, id)
+            pkg.wireMetadata.declarationParams[id] = params.toArray()
+            fn.defaultHelpers = types.StoreDeclarationIds(helpers)
+            pkg.DetachBody(id)
+            fn.defined = false
+            types.SetFunction(id, fn)
         }
         ArenaRemapDetachedParameters(pkg, detachedParams)
         for (id in pkg.globals) {

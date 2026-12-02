@@ -288,6 +288,7 @@ class ToCHIR {
             ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: jobs)
             ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: jobs)
             ArenaSetMemRegion().RunOnPackage(arena, jobs: jobs, declarations: Some(cold))
+            DumpCHIRToFile(arena, "SetMemoryRegion")
         }
         DumpCHIRToFile(arena, "Canonicalization")
         if (options.emitCHIRPhase == CandidateEmitCHIRPhase.RAW) {
@@ -347,6 +348,7 @@ class ToCHIR {
         if (options.IsSancovOptionEnabled()) {
             try (recorder = ProfileRecorder("CHIR", "Sanitizer Coverage")) {
                 if (!ArenaSanitizerCoverage(options).RunOnPackage(arena, diag)) { return None }
+                DumpCHIRToFile(arena, "Sanitizer_Coverage")
             }
         }
         ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
@@ -519,16 +521,24 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     small.RunUnit2Void()
     if (optimize) {
         small.RunArrayListOpt()
+        dump("RunArrayListConstStartOpt")
         small.RunUnitUnify()
     }
-    if (devirtualize && options.cjcjOptimization) { ArenaDevirtualization.RunOnPackage(arena, jobs: jobs) }
+    if (devirtualize && options.cjcjOptimization) {
+        ArenaDevirtualization.RunOnPackage(arena, jobs: jobs)
+        dump("Devirtualization")
+    }
     if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
         let inliner = ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel))
         inliner.RunOnPackage()
         small.GetEffectMap().Merge(inliner.GetEffectMap())
         dump("FunctionInline")
         if (mergeBlocks) { small.RunMergeBlocks() }
-        if (eliminateFunctions) { small.RunUselessFuncElimination() }
+        dump("MergingBlockAfterInline")
+        if (eliminateFunctions) {
+            small.RunUselessFuncElimination()
+            dump("UselessFuncElimination")
+        }
     }
     let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
     let getOrThrow = options.enableChirRGetOrThrowE || optimize
@@ -547,11 +557,21 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         dump("RangePropagation")
         if (diag.GetErrorCount() != 0) { return false }
         if (mergeBlocks) { small.RunMergeBlocks() }
+        dump("MergingBlockAfterRangeAnalysis")
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
-    if (devirtualize) { ArenaDevirtualization.RunOnPackage(arena, jobs: jobs) }
-    if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) { small.RunArrayLambdaOpt() }
-    if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_FUTURE)) { small.RunRedundantFutureOpt() }
+    if (devirtualize) {
+        ArenaDevirtualization.RunOnPackage(arena, jobs: jobs)
+        dump("Devirtualization")
+    }
+    if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {
+        small.RunArrayLambdaOpt()
+        dump("ArrayLambdaOpt")
+    }
+    if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_FUTURE)) {
+        small.RunRedundantFutureOpt()
+        dump("RedundantFutureOpt")
+    }
     if (optimize && !options.interpFullBchir) { small.RunGetRefToArrayElem() }
     return true
 }

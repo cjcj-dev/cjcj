@@ -75,6 +75,7 @@ struct WireParameter {
     let name: StrId
     let sourceName: StrId
     let loc: UInt64
+    let annotations: ArenaSpan
 
     init(types: ChirTypeArena, param: Parameter) {
         let attrs = param.SnapshotAttrs()
@@ -84,6 +85,26 @@ struct WireParameter {
         name = types.strings.Intern(param.GetIdentifier())
         sourceName = types.strings.Intern(param.GetSrcCodeIdentifier())
         loc = types.EncodeFunctionLocation(param.GetDebugLocation())
+        annotations = ArenaSpan()
+    }
+
+    init(types: ChirTypeArena, body: ChirBodyReader, param: ValId, metadata: WireMetadata) {
+        typeId = body.ReadValue(param).typeId
+        let (low, high) = body.ValueAttributes(param)
+        attrBits = low
+        attrHigh = high
+        let (identifier, sourceIdentifier) = body.ValueNames(param)
+        name = identifier
+        sourceName = sourceIdentifier
+        loc = types.EncodeFunctionLocation(body.DecodeLocation(body.ValueLocation(param)))
+        let span = body.ValueAnnotations(param)
+        annotations = metadata.annotations.Append(Array<ArenaAnnotationSlot>(Int64(span.len), { i =>
+            let entry = body.ReadAnnotation(span, UInt32(i))
+            let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                types.EncodeFunctionLocation(body.DecodeLocation(entry.bits))
+            } else { entry.bits }
+            ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
+        }))
     }
 }
 

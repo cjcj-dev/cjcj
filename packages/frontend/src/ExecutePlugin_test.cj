@@ -11,6 +11,7 @@ import cjcj::chir.Expression as CHIRExpression
 import cjcj::chir.Function as PluginCHIRFunction
 import cjcj::chir.GlobalVar as PluginCHIRGlobal
 import cjcj::chir.Package as PluginCHIRPackage
+import cjcj::chir.Parameter as PluginCHIRParameter
 import cjcj::chir.Position as ChirPosition
 import cjcj::chir.Type as PluginCHIRType
 import cjcj::option.{CandidateEmitCHIRPhase, TempFileManager}
@@ -68,6 +69,27 @@ class ExecutePluginTest {
                     param.SetSrcCodeIdentifier(name)
                     param.EnableAttr(ChirAttribute.NO_DEBUG_INFO)
                 }
+                let imported = builder.CreateFunction(signature, "imported", packageName: pkg.GetName())
+                imported.EnableAttr(ChirAttribute.IMPORTED)
+                let body = builder.CreateBlockGroup(imported)
+                imported.InitBody(body)
+                let entry = builder.CreateBlock(body)
+                body.SetEntryBlock(entry)
+                entry.AppendExpression(builder.CreateExit(None, entry))
+                for (i in 0..2) {
+                    let line = UInt32(11 + i)
+                    let loc = DebugLocation("imported.cj", 2u32, ChirPosition(line, 3), ChirPosition(line, 8),
+                        scopeInfo: ArrayList<Int64>([0, i + 1]))
+                    let param = builder.CreateParameter(int, loc, imported)
+                    param.SetIdentifier("%imported_arg" + i.toString())
+                    param.SetSrcCodeIdentifier("arg" + i.toString())
+                    param.EnableAttr(if (i == 0) { ChirAttribute.NO_DEBUG_INFO } else { ChirAttribute.CONST })
+                    param.SetDebugLocationInfoForWarning(declarationLocation)
+                }
+                let defaultHelper = builder.CreateFunction(context.GetFuncTy(ArrayList<PluginCHIRType>(), int),
+                    "default_arg", packageName: pkg.GetName())
+                defaultHelper.SetParamDftValHostParam(imported.GetParam(0))
+                let importedParams = imported.GetParams().toArray()
                 let global = builder.CreateGlobalVar(context.GetRefTy(int), "state", packageName: pkg.GetName())
                 global.AddFeature("global_feature")
                 let record = builder.CreateStructDef(pkg.GetName(), "Record")
@@ -75,12 +97,15 @@ class ExecutePluginTest {
                 record.SetDebugLocation(declarationLocation)
                 pkg.AddStruct(record)
                 let arena = BuildArenaPhase5BPackage(pkg, detachLegacy: true, context: Some(context))
+                @Assert(arena.HasBody(arena.FindFunctionId(imported).getOrThrow()))
 
                 let seen = Box<Option<PluginCHIRPackage>>(None)
                 instance.metaTransformPluginBuilder.SetIsCppPlugin(true)
                 instance.metaTransformPluginBuilder.RegisterCHIRPluginCallback({ _, target =>
                     let restored = target.context.GetCurPackage().getOrThrow()
                     CheckProductionDeclarations(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
+                    CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier(),
+                        true)
                     seen.value = Some(restored)
                 })
                 let compiler = ToCHIR(instance, ASTPackage(pkg.GetName()))
@@ -94,13 +119,35 @@ class ExecutePluginTest {
                 @Expect(wire.phase, ToCHIRPhaseIndex(expected))
                 let reader = CHIRBuilder(PluginCHIRContext())
                 @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, reader))
-                CheckProductionDeclarations(reader.context.GetCurPackage().getOrThrow(), named.GetIdentifier(),
-                    signatureOnly.GetIdentifier())
+                let restored = reader.context.GetCurPackage().getOrThrow()
+                CheckProductionDeclarations(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
+                CheckImportedParams(restored, imported.GetIdentifier(), importedParams, defaultHelper.GetIdentifier(),
+                    phase == CandidateEmitCHIRPhase.RAW)
             } finally {
                 instance.FreeCHIRData()
                 let _ = removeIfExists(root, recursive: true)
             }
         }
+    }
+
+    private func CheckImportedParams(pkg: PluginCHIRPackage, name: String, expected: Array<PluginCHIRParameter>,
+        defaultHelper: String, hasBody: Bool): Unit {
+        let fn = pkg.TryGetGlobalFunc(name).getOrThrow()
+        @Expect(fn.GetBody().isSome(), hasBody)
+        @Assert(fn.GetNumOfParams(), expected.size)
+        for (i in 0..expected.size) {
+            let param = fn.GetParam(i)
+            @Expect(param.GetIdentifier(), expected[i].GetIdentifier())
+            @Expect(param.GetSrcCodeIdentifier(), expected[i].GetSrcCodeIdentifier())
+            @Expect(param.GetAttributeInfo().GetRawAttrs(), expected[i].GetAttributeInfo().GetRawAttrs())
+            @Expect(param.GetDebugLocation() == expected[i].GetDebugLocation())
+            @Expect(param.GetDebugLocationInfoForWarning() == expected[i].GetDebugLocationInfoForWarning())
+            @Expect(param.GetType().getOrThrow().ToString(), expected[i].GetType().getOrThrow().ToString())
+        }
+        let helper = pkg.TryGetGlobalFunc(defaultHelper).getOrThrow()
+        @Expect(refEq(fn.GetParam(0).paramDftValFunc.getOrThrow(), helper))
+        @Expect(refEq(helper.GetParamDftValHostParam().getOrThrow(), fn.GetParam(0)))
+        @Expect(fn.GetParam(1).paramDftValFunc.isNone())
     }
 
     private func CheckProductionDeclarations(pkg: PluginCHIRPackage, named: String, signatureOnly: String): Unit {
