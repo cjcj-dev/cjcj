@@ -95,6 +95,67 @@ class WireMetadata {
 let arenaFastNativeHighBit = 1u64 << UInt64(AttributeIndex(Attribute.FAST_NATIVE) % 64)
 
 public class ChirArenaSerializer {
+    // The frontend's plugin caller still owns declaration shells.
+    public static func SerializeLegacyPackage(pkg: Package): DetachedBuffer {
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let types = arena.typeArena
+        let metadata = arena.wireMetadata
+        for ((fn, id) in ArenaCanonicalDeclarations(arena, ArenaDeclarationFunctions(arena, pkg))) {
+            AddDeclarationBody(arena, fn, id)
+            var extra = metadata.funcs[id]
+            if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
+                let span = extra.annotations
+                let annotations = WireList<ArenaAnnotationSlot>(span.len, { i =>
+                    metadata.annotations[span.start + i]
+                })
+                annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD,
+                    UInt64(types.ImportFunctionDecl(method))))
+                extra.annotations = metadata.annotations.Append(annotations.toArray())
+            }
+            metadata.funcs[id] = extra
+        }
+        for (global in pkg.GetGlobalVarsRef()) {
+            let id = types.PreparedGlobal(global)
+            var extra = metadata.globals[id]
+            extra.features = types.StoreDeclarationIds(global.GetFeatures().toArray().map(types.strings.Intern))
+            metadata.globals[id] = extra
+        }
+        for (def in pkg.GetAllCustomTypeDef()) {
+            let id = types.ImportDefinition(def)
+            var extra = metadata.defs[id]
+            extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
+            metadata.defs[id] = extra
+        }
+        return Serialize(ArenaPhase5BWirePackage(arena))
+    }
+
+    private static func AddDeclarationBody(arena: ChirArenaPackage, fn: Function, id: FuncId): Unit {
+        let types = arena.typeArena
+        if (types.ReadFunction(id).defined) { return }
+        arena.AddFunctionBody(id, DeclarationBody(types, id, fn.GetParams()))
+    }
+
+    private static func DeclarationBody(types: ChirTypeArena, id: FuncId, params: ArrayList<Parameter>): ChirFuncArena {
+        let body = ChirFuncArena(types, functionId: id)
+        for (i in 0..params.size) {
+            let param = params[i]
+            let ty = types.ImportType(param.GetType().getOrThrow())
+            let ordinal = UInt32(i)
+            let value = body.CreateValue(ARENA_PARAMETER, ty, meta: ordinal)
+            let attrs = param.SnapshotAttrs()
+            body.SetValueMetadata(value, ty, attrs.GetRawAttrs(), attrs.GetHiAttrs(),
+                name: types.strings.Intern(param.GetIdentifier()), sourceName: types.strings.Intern(param.GetSrcCodeIdentifier()),
+                loc: body.EncodeLocation(GetDebugLocation(param)))
+            // Keep the same slot order used by declaration annotations and default-helper hosts.
+            if ((let Some(defaultValue) <- param.paramDftValFunc) && (let Some(defaultFunc) <- (defaultValue as Function))) {
+                let helper = types.ImportFunctionDecl(defaultFunc)
+                let helperValue = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(helper).signature, meta: helper)
+                body.SetParameterDefaultValue(value, helperValue)
+            }
+        }
+        return body
+    }
+
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {
         let builder = FlatBufferBuilder()
         try {

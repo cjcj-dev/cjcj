@@ -715,7 +715,7 @@ public class ArenaSetMemRegion {
     public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1, declarations!: Option<Package> = None): Unit {
         let wrappers = HashSet<FuncId>()
         if (let Some(shells) <- declarations) {
-            for ((fn, id) in ArenaDeclarationFunctions(pkg, shells)) {
+            for ((fn, id) in ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells))) {
                 if (fn.GetWrappedRawMethod().isSome()) { wrappers.add(id) }
             }
         }

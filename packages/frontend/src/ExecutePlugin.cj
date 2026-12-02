@@ -1,7 +1,7 @@
 package cjcj::frontend
 
-import cjcj::chir.{BuiltinType, CHIRBuilder, CHIRDeserializer, CHIRSerializer, CustomDefKind, CustomType,
-    Function, GetBuiltinTypeWithVTable, GlobalVar}
+import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaDeserializer,
+    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, Function, GetBuiltinTypeWithVTable, GlobalVar}
 import cjcj::chir.Block as CHIRBlock
 import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Expression as CHIRExpression
@@ -16,10 +16,10 @@ struct PluginResult {
     let size: Int64
     let success: Bool
 
-    init() {
-        data = CPointer<UInt8>()
-        size = 0
-        success = false
+    init(data!: CPointer<UInt8> = CPointer<UInt8>(), size!: Int64 = 0, success!: Bool = false) {
+        this.data = data
+        this.size = size
+        this.success = success
     }
 }
 
@@ -54,17 +54,24 @@ class ExecutePlugin <: Resource {
                 handle = RuntimeHandle()
             }
         } finally {
+            pluginResult = PluginResult()
             serializedData.close()
         }
     }
 
     func SerializePackage(pkg: PluginCHIRPackage): Bool {
+        return SetSerializedData(ChirArenaSerializer.SerializeLegacyPackage(pkg))
+    }
+
+    func SerializePackage(pkg: ChirArenaWirePackage): Bool {
+        return SetSerializedData(ChirArenaSerializer.Serialize(pkg))
+    }
+
+    private func SetSerializedData(data: DetachedBuffer): Bool {
         serializedData.close()
-        serializedData = CHIRSerializer.Serialize(pkg)
-        if (serializedData.isEmpty()) {
-            return false
-        }
-        return true
+        pluginResult = PluginResult()
+        serializedData = data
+        return !serializedData.isEmpty()
     }
 
     func Execute(pluginPath: String): Bool {
@@ -77,31 +84,66 @@ class ExecutePlugin <: Resource {
             return false
         }
         let execute = CFunc<(CPointer<UInt8>, Int64) -> PluginResult>(functionPointer)
-        pluginResult = unsafe { execute(serializedData.GetBufferPointer(), serializedData.size) }
+        return Execute({ data, size => unsafe { execute(data, size) } })
+    }
+
+    func Execute(execute: (CPointer<UInt8>, Int64) -> PluginResult): Bool {
+        if (serializedData.isEmpty()) { return false }
+        pluginResult = execute(serializedData.GetBufferPointer(), serializedData.size)
         return pluginResult.success
+    }
+
+    func DeserializePluginResult(): Option<ChirArenaWirePackage> {
+        if (!pluginResult.success) { return None }
+        try {
+            return Some(ChirArenaDeserializer.Deserialize(pluginResult.data, pluginResult.size))
+        } catch (_: Exception) {
+            return None
+        }
     }
 
     func DeserializePluginResult(
         srcCodeImportedFuncs: ArrayList<Function>,
         srcCodeImportedVars: ArrayList<GlobalVar>,
         initFuncsForConstVar: ArrayList<Function>,
-        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
+        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>,
+        validateRebind!: (CHIRBuilder) -> Unit = { _ => () }
     ): Option<PluginCHIRPackage> {
-        CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
-
-        builder.MergeAllocatedInstance()
-        builder.GetChirContext().FreeWholePackage()
-        builder.GetChirContext().Init()
-
+        let pkg = DeserializePluginResult()
+        if (pkg.isNone()) { return None }
+        let restoredFuncs = ArrayList<Function>()
+        let restoredVars = ArrayList<GlobalVar>()
+        let restoredInits = ArrayList<Function>()
+        let restoredUnreachable = HashMap<CHIRBlock, CHIRExpression>()
         try {
-            if (!CHIRDeserializer.Deserialize(pluginResult.data, pluginResult.size, builder)) {
+            CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
+            if (!ChirArenaDeserializer.RestoreLegacyPackage(pkg.getOrThrow(), builder, rebind: { target =>
+                try {
+                    StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
+                    validateRebind(target)
+                } finally {
+                    if (!refEq(target, builder)) {
+                        restoredFuncs.clear()
+                        restoredVars.clear()
+                        restoredInits.clear()
+                        restoredUnreachable.clear()
+                    }
+                }
+            })) {
                 return None
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return None
         }
 
-        StringToCHIRPtr(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
+        srcCodeImportedFuncs.clear()
+        srcCodeImportedFuncs.add(all: restoredFuncs)
+        srcCodeImportedVars.clear()
+        srcCodeImportedVars.add(all: restoredVars)
+        initFuncsForConstVar.clear()
+        initFuncsForConstVar.add(all: restoredInits)
+        maybeUnreachable.clear()
+        for ((block, terminator) in restoredUnreachable) { maybeUnreachable[block] = terminator }
         return builder.GetChirContext().GetCurPackage()
     }
 
@@ -111,18 +153,19 @@ class ExecutePlugin <: Resource {
         initFuncsForConstVar: ArrayList<Function>,
         maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
     ): Unit {
+        srcCodeImportedFuncNames.clear()
+        srcCodeImportedVarNames.clear()
+        initFuncsForConstVarNames.clear()
+        unreachableBlockNames.clear()
         for (function in srcCodeImportedFuncs) {
             srcCodeImportedFuncNames.add(function.GetIdentifierWithoutPrefix())
         }
-        srcCodeImportedFuncs.clear()
         for (variable in srcCodeImportedVars) {
             srcCodeImportedVarNames.add(variable.GetIdentifierWithoutPrefix())
         }
-        srcCodeImportedVars.clear()
         for (function in initFuncsForConstVar) {
             initFuncsForConstVarNames.add(function.GetIdentifierWithoutPrefix())
         }
-        initFuncsForConstVar.clear()
         for ((block, terminator) in maybeUnreachable) {
             let functionName = block.GetTopLevelFunc().getOrThrow().GetIdentifierWithoutPrefix()
             let blockName = block.GetIdentifierWithoutPrefix()
@@ -131,10 +174,10 @@ class ExecutePlugin <: Resource {
                 unreachableBlockNames[functionName] = (blockName, terminatorName)
             }
         }
-        maybeUnreachable.clear()
     }
 
     private func StringToCHIRPtr(
+        builder: CHIRBuilder,
         srcCodeImportedFuncs: ArrayList<Function>,
         srcCodeImportedVars: ArrayList<GlobalVar>,
         initFuncsForConstVar: ArrayList<Function>,
@@ -215,6 +258,7 @@ class ExecutePlugin <: Resource {
         }
         let freeSerializedMemory = CFunc<() -> Unit>(functionPointer)
         unsafe { freeSerializedMemory() }
+        pluginResult = PluginResult()
         return true
     }
 }

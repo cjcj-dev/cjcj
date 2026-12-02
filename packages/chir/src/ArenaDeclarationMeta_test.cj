@@ -8,6 +8,283 @@ import std.unittest.testmacro.*
 @Test
 class ArenaDeclarationMetaTest {
     @TestCase
+    func legacyArenaWireUsesPhysicalParamsForTypeOnlyMethods(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("type_only_methods")
+        let record = builder.CreateStructDef(pkg.GetName(), "Record")
+        record.SetType(context.GetStructTy(record, ArrayList<Type>()))
+        pkg.AddStruct(record)
+        let int = context.GetInt64Ty()
+        let signature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
+        let named = Function(signature, "@named", "named", "", pkg.GetName())
+        let empty = Function(signature, "@empty", "empty", "", pkg.GetName())
+        record.AddMethod(named)
+        record.AddMethod(empty)
+        let param = builder.CreateParameter(int, DebugLocation(), named)
+        param.SetIdentifier("%method_value")
+        param.SetSrcCodeIdentifier("value")
+        let loc = DebugLocation("method.cj", 1u32, Position(7, 1), Position(7, 9))
+        param.SetAnnoInfo(AnnoInfo("methodFactory", ArrayList<CustomAnnoInstance>([
+            CustomAnnoInstance("MethodParameterAnnotation", ArrayList<String>(["argument"]), loc)
+        ])))
+        @Assert(pkg.GetGlobalFunctionsRef().isEmpty())
+
+        let wire = DecodeLegacyArena(pkg)
+        let methods = wire.types.ReadDefinition(wire.definitions[0]).methods
+        @Assert(methods.len, 2u32)
+        let namedId = wire.types.DeclarationIdAt(methods, 0)
+        let emptyId = wire.types.DeclarationIdAt(methods, 1)
+        let decoded = ChirArenaPackage.BuildFromWirePackage(wire)
+        let namedBody = decoded.GetBody(namedId).getOrThrow()
+        @Assert(namedBody.ValueCount(), 1u32)
+        @Expect(WireParamNames(wire.types, namedBody), ["%method_value", "value"])
+        let key = (UInt64(namedId) << 32) | UInt64(namedBody.ValueIdAt(0))
+        let anno = wire.metadata.Anno(wire.types, wire.metadata.params[key])
+        @Expect(anno.GetAnnoFactoryFuncMangledName(), "methodFactory")
+        @Assert(anno.GetCustomAnnoInstances().size, 1)
+        let instance = anno.GetCustomAnnoInstances()[0]
+        @Expect(instance.GetAnnoClassName(), "MethodParameterAnnotation")
+        @Expect(instance.GetArgValues().toArray(), ["argument"])
+        @Expect(instance.GetDebugLocation().GetBeginPos(), loc.GetBeginPos())
+        @Expect(decoded.GetBody(emptyId).getOrThrow().ValueCount(), 0u32)
+    }
+
+    @TestCase
+    func legacyArenaWirePrefersPhysicalParamsInEitherDeclarationOrder(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_declarations")
+        let int = context.GetInt64Ty()
+        let signature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
+        let empty = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let named = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        empty.AddFeature("first")
+        empty.AddFeature("shared")
+        named.AddFeature("second")
+        named.AddFeature("shared")
+        let param = builder.CreateParameter(int, DebugLocation(), named)
+        param.SetIdentifier("%shared_value")
+        param.SetSrcCodeIdentifier("value")
+
+        let emptyFirst = DecodeLegacyArena(pkg)
+        pkg.SetAllGlobalFuncs(ArrayList<Function>([named, empty]))
+        let namedFirst = DecodeLegacyArena(pkg)
+        @Assert(emptyFirst.functions.size, 1)
+        @Assert(namedFirst.functions.size, 1)
+        let first = emptyFirst.functions[0]
+        let second = namedFirst.functions[0]
+        @Assert(first.ValueCount(), 1u32)
+        @Assert(second.ValueCount(), 1u32)
+        @Expect(WireParamNames(emptyFirst.types, first), WireParamNames(namedFirst.types, second))
+        @Expect(WireParamNames(namedFirst.types, second), ["%shared_value", "value"])
+        @Expect(WireFunctionFeatures(emptyFirst, first.FunctionId()), ["first", "shared", "second"])
+        @Expect(WireFunctionFeatures(namedFirst, second.FunctionId()), ["second", "shared", "first"])
+    }
+
+    @TestCase
+    func legacyArenaWirePreservesTwoDefaultHelperHostsInEitherDeclarationOrder(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_default_declarations")
+        let int = context.GetInt64Ty()
+        let signature = context.GetFuncTy(ArrayList<Type>([int, int]), context.GetUnitTy())
+        let empty = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let named = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let helperSignature = context.GetFuncTy(ArrayList<Type>(), int)
+        let first = builder.CreateFunction(helperSignature, "defaultFirst", packageName: pkg.GetName())
+        let second = builder.CreateFunction(helperSignature, "defaultSecond", packageName: pkg.GetName())
+        for ((helper, name) in [(first, "first"), (second, "second")]) {
+            let param = builder.CreateParameter(int, DebugLocation(), named)
+            param.SetIdentifier("%" + name)
+            param.SetSrcCodeIdentifier(name)
+            param.SetAnnoInfo(AnnoInfo(name + "Factory", ArrayList<CustomAnnoInstance>()))
+            helper.SetParamDftValHostParam(param)
+        }
+
+        for (shells in [[named, empty, first, second], [empty, named, first, second]]) {
+            pkg.SetAllGlobalFuncs(ArrayList<Function>(shells))
+            let wire = DecodeLegacyArena(pkg)
+            @Assert(wire.functions.size, 3)
+            let host = wire.functions[0]
+            let id = host.FunctionId()
+            let types = wire.types
+            let helpers = types.ReadFunction(id).defaultHelpers
+            @Assert(helpers.len, 2u32)
+            @Assert(host.ValueCount(), 4u32)
+            let names = ["first", "second"]
+            let helperDecls = [first, second]
+            for (i in 0..names.size) {
+                let param = host.ValueIdAt(UInt32(i))
+                @Assert(ArenaValueTag(param), ARENA_PARAMETER)
+                let (identifier, sourceName) = host.ValueNames(param)
+                let name = names[i]
+                @Expect(types.ReadString(identifier), "%" + name)
+                @Expect(types.ReadString(sourceName), name)
+                let helper = types.DeclarationIdAt(helpers, UInt32(i))
+                @Expect(types.ReadString(types.ReadFunction(helper).name), helperDecls[i].GetIdentifier())
+                @Expect(host.ReadValue(host.ParameterDefaultValue(param)).meta, helper)
+                @Expect(wire.metadata.funcs[helper].hostFunc, id)
+                @Expect(wire.metadata.funcs[helper].hostParam, param)
+                let key = (UInt64(id) << 32) | UInt64(param)
+                let anno = wire.metadata.Anno(types, wire.metadata.params[key])
+                @Expect(anno.GetAnnoFactoryFuncMangledName(), name + "Factory")
+            }
+        }
+    }
+
+    @TestCase
+    func legacyArenaWirePreservesDuplicateDefaultHelperHostInEitherDeclarationOrder(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_default_helpers")
+        let int = context.GetInt64Ty()
+        let helperSignature = context.GetFuncTy(ArrayList<Type>(), int)
+        let stub = builder.CreateFunction(helperSignature, "helper", packageName: pkg.GetName())
+        stub.AddFeature("f")
+        let helper = builder.CreateFunction(helperSignature, "helper", packageName: pkg.GetName())
+        let hostSignature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
+        let host = builder.CreateFunction(hostSignature, "host", packageName: pkg.GetName())
+        helper.SetParamDftValHostParam(builder.CreateParameter(int, DebugLocation(), host))
+
+        for (shells in [[stub, helper, host], [helper, stub, host]]) {
+            pkg.SetAllGlobalFuncs(ArrayList<Function>(shells))
+            let wire = DecodeLegacyArena(pkg)
+            @Assert(wire.functions.size, 2)
+            let hostBody = wire.functions.filter({ body => body.ValueCount() == 2 })[0]
+            let hostId = hostBody.FunctionId()
+            let param = hostBody.ValueIdAt(0)
+            let helperId = hostBody.ReadValue(hostBody.ParameterDefaultValue(param)).meta
+            @Expect(WireFunctionFeatures(wire, helperId), ["f"])
+            @Expect(wire.metadata.funcs[helperId].hostFunc, hostId)
+            @Expect(wire.metadata.funcs[helperId].hostParam, param)
+        }
+    }
+
+    @TestCase
+    func legacyArenaWirePreservesMethodOwnerWhenGlobalDeclarationAddsParams(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_method_owner")
+        let record = builder.CreateStructDef(pkg.GetName(), "Record")
+        record.SetType(context.GetStructTy(record, ArrayList<Type>()))
+        pkg.AddStruct(record)
+        let int = context.GetInt64Ty()
+        let signature = context.GetFuncTy(ArrayList<Type>([int]), context.GetUnitTy())
+        let empty = Function(signature, "@shared", "", "", pkg.GetName())
+        record.AddMethod(empty)
+        let named = builder.CreateFunction(signature, "shared", packageName: pkg.GetName())
+        let param = builder.CreateParameter(int, DebugLocation(), named)
+        let helper = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), int), "helper", packageName: pkg.GetName())
+        helper.SetParamDftValHostParam(param)
+
+        let wire = DecodeLegacyArena(pkg)
+        @Assert(wire.functions.size, 2)
+        @Assert(wire.definitions.size, 1)
+        let recordId = wire.definitions[0]
+        let types = wire.types
+        let methods = types.ReadDefinition(recordId).methods
+        let namedId = wire.functions.filter({ body => body.ValueCount() == 2 })[0].FunctionId()
+        @Assert(methods.len, 1u32)
+        @Expect(types.DeclarationIdAt(methods, 0), namedId)
+        @Expect(types.ReadFunction(namedId).owner, recordId)
+    }
+
+    @TestCase
+    func arenaSetMemRegionIgnoresBodylessWrapperDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: false, definingWrapper: false)
+    }
+
+    @TestCase
+    func detachedDefinitionIgnoresBodylessWrapperDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: false)
+    }
+
+    @TestCase
+    func detachedWrapperWinsOverBodylessPlainDuplicate(): Unit {
+        CheckDuplicateRegionDeclarations(detachLegacy: true, definingWrapper: true)
+    }
+
+    private func CheckDuplicateRegionDeclarations(detachLegacy!: Bool, definingWrapper!: Bool): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("duplicate_region_declarations")
+        let record = builder.CreateClassDef(pkg.GetName(), "RegionClass")
+        pkg.AddClass(record)
+        record.SetType(context.GetClassTy(record, ArrayList<Type>()))
+        let local = context.GetRefTy(context.GetClassTy(record, ArrayList<Type>(), modal: ModalInfo(CHIRMode.MUST)))
+        let unit = context.GetUnitTy()
+        let signature = context.GetFuncTy(ArrayList<Type>([local]), unit)
+        let target = builder.CreateFunction(signature, "localTarget", packageName: pkg.GetName())
+        target.EnableAttr(Attribute.IMPORTED)
+        builder.CreateParameter(local, DebugLocation(), target)
+        let stub = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
+        builder.CreateParameter(local, DebugLocation(), stub)
+        stub.SetLinkTypeInfo(BasicLinkage.EXTERNAL_WEAK)
+        let caller = builder.CreateFunction(signature, "caller", packageName: pkg.GetName())
+        caller.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        if (definingWrapper) { caller.SetWrappedRawMethod(target) } else { stub.SetWrappedRawMethod(target) }
+        let param = builder.CreateParameter(local, DebugLocation(), caller)
+        let group = builder.CreateBlockGroup(caller)
+        caller.InitBody(group)
+        let entry = builder.CreateBlock(group)
+        group.SetEntryBlock(entry)
+        entry.AppendExpression(builder.CreateApply(unit, target, FuncCallContext(args: ArrayList<Value>([param])), entry))
+        entry.AppendExpression(builder.CreateExit(None, entry))
+
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1, detachLegacy: detachLegacy)
+        let types = arena.typeArena
+        let id = types.PreparedFunction(caller)
+        @Assert(types.PreparedFunction(stub), id)
+        @Assert(!stub.IsFuncWithBody())
+        @Assert(caller.IsFuncWithBody(), !detachLegacy)
+        CaptureArenaDeclarationMetadata(arena, pkg)
+        @Expect(types.ReadFunction(id).linkage, UInt8(BasicLinkageToInt(BasicLinkage.INTERNAL)))
+        if (!definingWrapper) {
+            let metadata = arena.wireMetadata
+            let annotations = metadata.funcs[id].annotations
+            for (i in 0..annotations.len) {
+                let annotation = metadata.annotations[annotations.start + i]
+                @Expect(!(annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && annotation.present))
+            }
+        }
+        ArenaSetMemRegion().RunOnPackage(arena, declarations: Some(pkg))
+        let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
+        let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
+        let beforeExit = body.ReadLink(block.lastExpr).prev
+        if (definingWrapper) {
+            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.APPLY)
+            @Expect(block.firstExpr, beforeExit)
+        } else {
+            @Expect(ArenaExprKind(body.ReadExpr(block.firstExpr).kind), ExprKind.START_REGION)
+            @Expect(ArenaExprKind(body.ReadExpr(beforeExit).kind), ExprKind.END_REGION)
+        }
+    }
+
+    private func DecodeLegacyArena(pkg: Package): ChirArenaWirePackage {
+        let buffer = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        try {
+            return ChirArenaDeserializer.Deserialize(buffer.GetBufferPointer(), buffer.size)
+        } finally {
+            buffer.close()
+        }
+    }
+
+    private func WireParamNames(types: ChirTypeArena, body: ChirFuncArena): Array<String> {
+        let param = body.ValueIdAt(0)
+        @Assert(ArenaValueTag(param), ARENA_PARAMETER)
+        let (identifier, sourceName) = body.ValueNames(param)
+        return [types.ReadString(identifier), types.ReadString(sourceName)]
+    }
+
+    private func WireFunctionFeatures(wire: ChirArenaWirePackage, id: FuncId): Array<String> {
+        let features = wire.metadata.funcs[id].features
+        return Array<String>(Int64(features.len), { i =>
+            wire.types.ReadString(wire.types.DeclarationIdAt(features, UInt32(i)))
+        })
+    }
+
+    @TestCase
     func capturesBodylessOverloadsByRegisteredIdAndPreservesParameterABI(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

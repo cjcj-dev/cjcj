@@ -2312,6 +2312,7 @@ public class ArenaAST2CHIR {
         work.PublishMetadata(arena)
         PublishBody(arena, body)
         directTranslatedCount++
+        arena.RecordDefinedDeclaration(body.FunctionId(), work.shell)
         ChirArenaImporter.ReleaseLegacyBody(work.shell, Some(builder.context))
     }
 

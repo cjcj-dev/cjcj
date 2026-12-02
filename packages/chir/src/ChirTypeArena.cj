@@ -629,12 +629,13 @@ public class ChirTypeArena <: ChirTypeReader {
             funcSymbols[key] = id
         } else if (distinctFunctionDefinitions && defined && funcs[id].defined) {
             id = funcs.Add(FuncSlot())
-        } else if (funcs[id].defined || !defined) {
+        } else if (funcs[id].defined || (!defined && (fn.GetNumOfParams() == 0 || funcs[id].defaultHelpers.len != 0))) {
             funcIds[fn.nodeId] = id
             return id
         }
         funcIds[fn.nodeId] = id
         var row = FuncSlot()
+        row.owner = funcs[id].owner
         row.defined = defined
         row.signature = signature
         funcs[id] = row

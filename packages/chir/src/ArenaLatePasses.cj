@@ -71,16 +71,19 @@ public func BuildArenaPhase5BPackage(declarations: Package, jobs!: Int64 = 1, de
 
 public func CaptureArenaDeclarationMetadata(pkg: ChirArenaPackage, declarations: Package): Unit {
     let functions = ArenaDeclarationFunctions(pkg, declarations)
-    ArenaCaptureAnnotations(pkg, declarations, functions)
-    ArenaCaptureFunctionABIs(pkg, functions)
+    let canonical = ArenaCanonicalDeclarations(pkg, functions)
+    ArenaCaptureAnnotations(pkg, declarations, canonical)
+    ArenaCaptureFunctionMetadata(pkg, functions, canonical)
 }
 
 func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Array<(Function, FuncId)> {
     let types = pkg.typeArena
-    let shells = declarations.GetGlobalFunctionsRef()
+    let shells = declarations.GetGlobalFunctionsRef().clone()
+    for (def in declarations.GetAllCustomTypeDef()) {
+        shells.add(all: def.GetMethods())
+    }
     let functions = ArrayList<(Function, FuncId)>(shells.size)
     var byName: Option<HashMap<String, ArrayList<FuncId>>> = None
-    let decodedShells = HashMap<FuncId, Int64>()
     for (fn in shells) {
         if (let Some(id) <- pkg.FindFunctionId(fn)) {
             functions.add((fn, id))
@@ -118,13 +121,33 @@ func ArenaDeclarationFunctions(pkg: ChirArenaPackage, declarations: Package): Ar
             resolved = Some(id)
         }
         let id = resolved ?? throw IllegalStateException("missing arena function declaration: " + name)
-        if (let Some(previous) <- decodedShells.get(id) && previous != fn.nodeId) {
-            throw IllegalStateException("multiple declaration shells for arena function: " + name)
-        }
-        decodedShells[id] = fn.nodeId
         functions.add((fn, id))
     }
     return functions.toArray()
+}
+
+func ArenaCanonicalDeclarations(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Array<(Function, FuncId)> {
+    let canonical = ArrayList<(Function, FuncId)>(functions.size)
+    let indices = HashMap<FuncId, Int64>()
+    for ((fn, id) in functions) {
+        if (let Some(index) <- indices.get(id)) {
+            let previous = canonical[index][0]
+            let previousDefined = pkg.IsDefinedDeclaration(id, previous) || previous.IsFuncWithBody()
+            let defined = pkg.IsDefinedDeclaration(id, fn) || fn.IsFuncWithBody()
+            let paramCount = fn.GetNumOfParams()
+            let previousParamCount = previous.GetNumOfParams()
+            if (!previousDefined && (defined ||
+                (previousParamCount == 0 && paramCount != 0) ||
+                (previousParamCount == paramCount && previous.GetParamDftValHostParam().isNone() &&
+                    fn.GetParamDftValHostParam().isSome()))) {
+                canonical[index] = (fn, id)
+            }
+        } else {
+            indices[id] = canonical.size
+            canonical.add((fn, id))
+        }
+    }
+    return canonical.toArray()
 }
 
 private func ArenaDeclarationString(types: ChirTypeReader, id: StrId): String {
@@ -178,14 +201,35 @@ private func ArenaDeclarationParamWidth(types: ChirTypeArena, defaults: ArenaSpa
     return if (index < defaults.len && types.DeclarationIdAt(defaults, index) != ARENA_INVALID_ID) { 2u32 } else { 1u32 }
 }
 
-private func ArenaCaptureFunctionABIs(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Unit {
+private func ArenaCaptureFunctionMetadata(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>,
+    canonical: Array<(Function, FuncId)>): Unit {
+    for ((fn, id) in canonical) { ArenaCaptureFunctionABI(pkg, fn, id) }
+
+    let types = pkg.typeArena
+    let metadata = pkg.wireMetadata
     let ids = HashMap<Int64, FuncId>()
     for ((fn, id) in functions) { ids[fn.nodeId] = id }
-    for ((fn, id) in functions) { ArenaCaptureFunctionABI(pkg, fn, id, ids) }
+
+    let featuresById = HashMap<FuncId, ArrayList<StrId>>()
+    for ((fn, id) in functions) {
+        ArenaCaptureFunctionHost(pkg, fn, id, ids)
+        let declaredFeatures = fn.GetFeatures()
+        if (declaredFeatures.isEmpty()) { continue }
+        let features = featuresById.get(id) ?? ArrayList<StrId>()
+        if (features.isEmpty()) { featuresById[id] = features }
+        for (feature in declaredFeatures) {
+            let featureId = types.strings.Intern(feature)
+            if (!features.contains(featureId)) { features.add(featureId) }
+        }
+    }
+    for ((id, features) in featuresById) {
+        var extra = metadata.funcs[id]
+        extra.features = types.StoreDeclarationIds(features.toArray())
+        metadata.funcs[id] = extra
+    }
 }
 
-private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId,
-    ids: HashMap<Int64, FuncId>): Unit {
+private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId): Unit {
     let types = pkg.typeArena
     ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
     ArenaSetFunctionAnnotation(pkg, id,
@@ -200,6 +244,18 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
     extra.localCounter = fn.localId
     extra.blockCounter = fn.blockId
     extra.groupCounter = fn.blockGroupId
+    if (let Some(info) <- fn.originalLambdaInfo) {
+        extra.originalSig = types.ImportType(info.funcType)
+        extra.originalName = types.strings.Intern(info.funcName)
+        extra.originalGenerics = types.StoreDeclarationIds(info.genericTypeParams.toArray().map({ t => types.ImportType(t) }))
+    }
+    pkg.wireMetadata.funcs[id] = extra
+}
+
+private func ArenaCaptureFunctionHost(pkg: ChirArenaPackage, fn: Function, id: FuncId,
+    ids: HashMap<Int64, FuncId>): Unit {
+    let types = pkg.typeArena
+    var extra = pkg.wireMetadata.funcs[id]
     if (extra.hostFunc == ARENA_INVALID_ID && (let Some(host) <- fn.GetParamDftValHostFunc()) &&
         (let Some(param) <- fn.GetParamDftValHostParam())) {
         let hostId = ids.get(host.nodeId) ?? pkg.FindFunctionId(host) ?? types.PreparedFunction(host)
@@ -213,17 +269,12 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
                     let root = body.ReadGroup(body.RootGroup())
                     body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), UInt32(i))
                 } else { (UInt32(ARENA_PARAMETER) << 29) | slot }
-                break
+                pkg.wireMetadata.funcs[id] = extra
+                return
             }
             slot += ArenaDeclarationParamWidth(types, defaults, UInt32(i))
         }
     }
-    if (let Some(info) <- fn.originalLambdaInfo) {
-        extra.originalSig = types.ImportType(info.funcType)
-        extra.originalName = types.strings.Intern(info.funcName)
-        extra.originalGenerics = types.StoreDeclarationIds(info.genericTypeParams.toArray().map({ t => types.ImportType(t) }))
-    }
-    pkg.wireMetadata.funcs[id] = extra
 }
 
 private func ArenaCaptureAnno(pkg: ChirArenaPackage, extra: WireDeclExtra, info: AnnoInfo): WireDeclExtra {
@@ -610,7 +661,8 @@ public class ArenaCFFIFuncWrapper {
     public func RunOnPackage(pkg: ChirArenaPackage, declarations!: Option<Package> = None): Unit {
         let types = pkg.typeArena
         if (let Some(shells) <- declarations) {
-            ArenaCaptureFunctionABIs(pkg, ArenaDeclarationFunctions(pkg, shells))
+            let functions = ArenaDeclarationFunctions(pkg, shells)
+            ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(pkg, functions))
         }
         pkg.RebuildGlobalUses()
         let bodies = HashMap<FuncId, ChirFuncArena>()
@@ -760,7 +812,9 @@ public class ArenaAnnotationChecker {
     public func Run(declarations!: Option<Package> = None): Bool {
         pkg.RebuildGlobalUses()
         targets.clear()
-        if (let Some(shells) <- declarations) { ArenaCaptureAnnotations(pkg, shells, ArenaDeclarationFunctions(pkg, shells)) }
+        if (let Some(shells) <- declarations) {
+            ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells)))
+        }
         CheckWire()
         return diag.GetErrorCount() == 0
     }
