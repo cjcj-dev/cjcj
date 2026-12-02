@@ -282,6 +282,19 @@ class ArenaPhase5CTest {
         @Expect(report.otherHints[0].range == ToRange(f.Location(2)))
     }
 
+    @TestCase func disconnectedCodeWithIncompleteTerminalHintIsSilent(): Unit {
+        let f = Phase5Fixture()
+        let (_, group, entry) = f.Func("incompleteHint")
+        let orphan = f.b.CreateBlock(group)
+        orphan.SetDebugLocation(DebugLocation("phase5.cj", f.file, Position(5, 1), Position()))
+        let expr = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(9), orphan)
+        expr.SetDebugLocation(DebugLocation("phase5.cj", f.file, Position(5, 2), Position(5, 3)))
+        orphan.AppendExpression(expr)
+        f.Exit(orphan)
+        f.Exit(entry)
+        Parity(f, 0)
+    }
+
     @TestCase func knownComparisonAndBranchFoldTogether(): Unit {
         let f = Phase5Fixture()
         let (_, group, entry) = f.Func("fold")
@@ -312,6 +325,27 @@ class ArenaPhase5CTest {
         let folded = verified.ReadValue(value).defExpr
         @Assert(ArenaKind(body, folded) == ExprKind.CONSTANT)
         @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
+    }
+
+    @TestCase func nativeShiftComparisonFoldsAtTargetWidth(): Unit {
+        for (width in [32u64, 64u64]) {
+            let f = Phase5Fixture()
+            let (_, _, entry) = f.Func("nativeShift")
+            let ty = f.c.GetUIntNativeTy()
+            let value = f.Lit(entry, ty, 0x80000000)
+            let amount = f.Lit(entry, f.c.GetInt64Ty(), 1)
+            let shifted = f.Binary(entry, ty, ExprKind.LSHIFT, value, amount)
+            f.Binary(entry, f.c.GetBoolTy(), ExprKind.EQUAL, shifted, f.Lit(entry, ty, 0))
+            f.Exit(entry)
+            let pkg = f.Import()
+            let body = pkg.GetBody(0).getOrThrow()
+            let result = body.ReadExpr(body.ReadBlock(0).lastExpr - 1).result
+            @Expect(ArenaRangePropagation.RunOnPackage(pkg, 2, targetPtrBits: width), 2)
+            let folded = body.Freeze(verify: true).ReadValue(result).defExpr
+            @Assert(ArenaKind(body, folded) == ExprKind.CONSTANT)
+            @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits,
+                if (width == 32) { 1u64 } else { 0u64 })
+        }
     }
 
     @TestCase func branchFactsDoNotLeakThroughJoin(): Unit {

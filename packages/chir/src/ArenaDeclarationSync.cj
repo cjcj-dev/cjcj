@@ -416,7 +416,7 @@ private class ColdDeclarationProjection {
             case TypeKind.TYPE_STRUCT => context.GetStructTy((defs[row.defId] as StructDef).getOrThrow(), args, modal: modal)
             case TypeKind.TYPE_ENUM => context.GetEnumTy((defs[row.defId] as EnumDef).getOrThrow(), args, modal: modal)
             case TypeKind.TYPE_CLASS => context.GetClassTy((defs[row.defId] as ClassDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_GENERIC => existingGenerics.get(id) ?? GenericType(Name(row.nameId), Name(UInt32(row.auxBits)), modal: modal)
+            case TypeKind.TYPE_GENERIC => existingGenerics.get(id) ?? DecodeGeneric(id, row, modal)
             case TypeKind.TYPE_THIS => context.GetThisTy(modal: modal)
             case TypeKind.TYPE_INVALID => context.GetInvalidTy()
             case _ => context.GetBuiltinTy(kind, modal)
@@ -427,6 +427,17 @@ private class ColdDeclarationProjection {
             usedGenerics.add(id)
         }
         return ty
+    }
+
+    func DecodeGeneric(id: ChirTypeId, row: TypeSlot, modal: ModalInfo): GenericType {
+        let name = Name(row.nameId)
+        let source = Name(UInt32(row.auxBits))
+        // Layout substitution normalizes binders through the context interner.
+        let canonical = context.GetGenericTy(name, source, modal: modal)
+        if (let Some(bound) <- types.BoundType(canonical) && bound != id) {
+            return GenericType(name, source, modal: modal)
+        }
+        return canonical
     }
 
     func FillGenericBounds(): Unit {

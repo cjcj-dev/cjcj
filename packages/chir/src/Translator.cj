@@ -8917,6 +8917,18 @@ public class Translator {
                 }
             }
         }
+        if (out.isEmpty() && calleeDecl.TestAttr(AstAttribute.GENERIC)) {
+            // Sema can leave instTys empty for an inferred variadic call while
+            // retaining the instantiated signature on the call base.
+            let declared = RequireFuncType(chirTy.TranslateType(calleeDecl))
+            let instantiated = RequireFuncType(chirTy.TranslateType(CallBaseFuncTy(expr, calleeDecl)))
+            let (matched, mapping) = declared.CalculateGenericTyMapping(instantiated)
+            if (matched) {
+                for (param in TranslateFuncGenericParams(calleeDecl)) {
+                    out.add(mapping.get(param) ?? return ArrayList<Type>())
+                }
+            }
+        }
         return out
     }
 

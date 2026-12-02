@@ -88,7 +88,9 @@ public class ArenaVTable {
                 affected.add(def.nodeId)
             }
         }
-        for (def in definitions) { if (affected.contains(def.nodeId)) { UpdateTables(def) } }
+        for (def in definitions) {
+            if (affected.contains(def.nodeId)) { UpdateTables(def, setSourceTypes: false) }
+        }
     }
 
     private func SplitOperator(def: CustomTypeDef, parent: ClassType, entry: VirtualMethodInfo, index: Int64): Unit {
@@ -515,7 +517,7 @@ public class ArenaVTable {
         pkg.AddFunctionBody(id, body)
     }
 
-    private func UpdateTables(def: CustomTypeDef): Unit {
+    private func UpdateTables(def: CustomTypeDef, setSourceTypes!: Bool = true): Unit {
         let types = pkg.typeArena
         let id = types.ImportDefinition(def)
         let tables = def.GetDefVTable().GetTypeVTables()
@@ -533,7 +535,8 @@ public class ArenaVTable {
                 var fn = types.ReadFunction(implementation)
                 if (!IsPureAbstract(method)) {
                     if (!method.TestAttr(Attribute.VIRTUAL)) { method.EnableAttr(Attribute.FINAL) }
-                    if (j < sourceTable.size) {
+                    // The source ABI belongs to the vtable's final entry after wrapping.
+                    if (setSourceTypes && j < sourceTable.size) {
                         let signature = sourceTable[j].GetOriginalFuncType()
                         method.SetOverrideSrcFuncType(signature)
                         fn.sourceSignature = types.ImportType(signature)

@@ -5,50 +5,23 @@ import std.collection.*
 
 public class IValUtils {
     // Mirrors C++ InterpreterValueUtils.h:153-170.
-    @When[arch == "x86_64" || arch == "aarch64"]
-    public static func SizeOf(kind: InterpreterValueKind): Int64 {
+    public static func SizeOf(kind: InterpreterValueKind, is32BitPointer!: Bool = sizeOf<IntNative>() == 4): Int64 {
         return match (kind) {
             case InterpreterValueKind.IINT8 | InterpreterValueKind.IUINT8 => 8
             case InterpreterValueKind.IINT16 | InterpreterValueKind.IUINT16 => 16
             case InterpreterValueKind.IINT32 | InterpreterValueKind.IUINT32 => 32
-            case InterpreterValueKind.IINT64 | InterpreterValueKind.IUINT64 |
-                InterpreterValueKind.IINTNAT | InterpreterValueKind.IUINTNAT => 64
-            case _ => CJC_ABORT(); 0
-        }
-    }
-
-    // Mirrors C++ InterpreterValueUtils.h:153-170.
-    @When[arch != "x86_64" && arch != "aarch64"]
-    public static func SizeOf(kind: InterpreterValueKind): Int64 {
-        return match (kind) {
-            case InterpreterValueKind.IINT8 | InterpreterValueKind.IUINT8 => 8
-            case InterpreterValueKind.IINT16 | InterpreterValueKind.IUINT16 => 16
-            case InterpreterValueKind.IINT32 | InterpreterValueKind.IUINT32 |
-                InterpreterValueKind.IINTNAT | InterpreterValueKind.IUINTNAT => 32
             case InterpreterValueKind.IINT64 | InterpreterValueKind.IUINT64 => 64
+            case InterpreterValueKind.IINTNAT | InterpreterValueKind.IUINTNAT => if (is32BitPointer) { 32 } else { 64 }
             case _ => CJC_ABORT(); 0
         }
     }
 
-    @When[arch == "x86_64" || arch == "aarch64"]
-    public static func PrimitiveUIntNat(value: Int64): InterpreterValue {
-        return InterpreterValue.MakeUInt(InterpreterValueKind.IUINTNAT, value)
+    public static func PrimitiveUIntNat(value: Int64, is32BitPointer!: Bool = sizeOf<IntNative>() == 4): InterpreterValue {
+        return InterpreterValue.MakeUInt(InterpreterValueKind.IUINTNAT, value, is32BitPointer: is32BitPointer)
     }
 
-    @When[arch != "x86_64" && arch != "aarch64"]
-    public static func PrimitiveUIntNat(value: Int64): InterpreterValue {
-        return InterpreterValue.MakeUInt(InterpreterValueKind.IUINTNAT, value & 0xffffffff)
-    }
-
-    @When[arch == "x86_64" || arch == "aarch64"]
-    public static func PrimitiveIntNat(value: Int64): InterpreterValue {
-        return InterpreterValue.MakeInt(InterpreterValueKind.IINTNAT, value)
-    }
-
-    @When[arch != "x86_64" && arch != "aarch64"]
-    @OverflowWrapping
-    public static func PrimitiveIntNat(value: Int64): InterpreterValue {
-        return InterpreterValue.MakeInt(InterpreterValueKind.IINTNAT, Int64(Int32(value)))
+    public static func PrimitiveIntNat(value: Int64, is32BitPointer!: Bool = sizeOf<IntNative>() == 4): InterpreterValue {
+        return InterpreterValue.MakeInt(InterpreterValueKind.IINTNAT, value, is32BitPointer: is32BitPointer)
     }
 
     public static func FromLiteral(literal: LiteralValue): InterpreterValue {

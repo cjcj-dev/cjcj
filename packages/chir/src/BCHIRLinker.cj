@@ -4,6 +4,7 @@ import std.collection.*
 
 public class BCHIRLinker {
     private let topBchir: BCHIR = BCHIR()
+    private let is32BitPointer: Bool
     private let functionBodyIndex: HashMap<String, Int64> = HashMap<String, Int64>()
     private let functionPlaceholders: HashMap<String, ArrayList<Int64>> = HashMap<String, ArrayList<Int64>>()
     private let fileNameIds: HashMap<String, Int64> = HashMap<String, Int64>()
@@ -17,7 +18,9 @@ public class BCHIRLinker {
     private var nextMethodId: Int64 = 1
     private var dummyAbortFuncIdx: Int64 = 0
 
-    public init() {}
+    public init(is32BitPointer!: Bool = sizeOf<IntNative>() == 4) {
+        this.is32BitPointer = is32BitPointer
+    }
 
     public func Run(packages: ArrayList<BCHIR>): BCHIR {
         let topDef = topBchir.GetLinkedByteCode()
@@ -147,12 +150,12 @@ public class BCHIRLinker {
             case OpCode.UINT16 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT16, definition.Get(1))
             case OpCode.UINT32 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT32, definition.Get(1))
             case OpCode.UINT64 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT64, definition.Get8Bytes(1))
-            case OpCode.UINTNAT => IValUtils.PrimitiveUIntNat(definition.Get8Bytes(1))
+            case OpCode.UINTNAT => IValUtils.PrimitiveUIntNat(definition.Get8Bytes(1), is32BitPointer: is32BitPointer)
             case OpCode.INT8 => InterpreterValue.MakeInt(InterpreterValueKind.IINT8, definition.Get(1))
             case OpCode.INT16 => InterpreterValue.MakeInt(InterpreterValueKind.IINT16, definition.Get(1))
             case OpCode.INT32 => InterpreterValue.MakeInt(InterpreterValueKind.IINT32, definition.Get(1))
             case OpCode.INT64 => InterpreterValue.MakeInt(InterpreterValueKind.IINT64, definition.Get8Bytes(1))
-            case OpCode.INTNAT => IValUtils.PrimitiveIntNat(definition.Get8Bytes(1))
+            case OpCode.INTNAT => IValUtils.PrimitiveIntNat(definition.Get8Bytes(1), is32BitPointer: is32BitPointer)
             case OpCode.FLOAT16 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT16,
                 Float64(Float32.fromBits(UInt32(definition.Get(1)))))
             case OpCode.FLOAT32 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT32,

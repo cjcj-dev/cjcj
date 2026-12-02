@@ -19,14 +19,14 @@ struct ArenaNumber {
     let mask: UInt64
     let sign: UInt64
 
-    init(kind: UInt8) {
+    init(kind: UInt8, targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)) {
         this.kind = kind
         width = match (kind) {
             case 1 | 6 => 8u64
             case 2 | 7 => 16u64
             case 3 | 8 => 32u64
             case 4 | 9 => 64u64
-            case 5 | 10 => UInt64(sizeOf<IntNative>() * 8)
+            case 5 | 10 => targetPtrBits
             case 15 => 1u64
             case _ => 0u64
         }
@@ -35,6 +35,14 @@ struct ArenaNumber {
     }
 
     func IsFloat(): Bool { kind >= 11 && kind <= 13 }
+    func OverflowType(): TypeKind {
+        // OverflowChecker uses fixed widths for its arithmetic and cast rules.
+        return match (kind) {
+            case 5 => if (width == 32) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 }
+            case 10 => if (width == 32) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
+            case _ => ArenaWireTypeKind(kind)
+        }
+    }
     func IndexTarget(r: ArenaInterval, length: UInt64): UInt32 {
         if (width <= 1) { return ARENA_INVALID_ID }
         if (r.hi < sign || (r.lo >= sign && Bits(r.lo) >= length)) { return 1 }
@@ -42,7 +50,7 @@ struct ArenaNumber {
         return ARENA_INVALID_ID
     }
     func Cast(rank: UInt64, target: ArenaNumber, strategy: OverflowStrategy): IntOverflowResult {
-        let ty = ArenaWireTypeKind(target.kind)
+        let ty = target.OverflowType()
         return if (sign != 0) { OverflowChecker.IsTypecastOverflowForInt(BCHIRCellFromUInt64(Bits(rank)), ty, strategy) }
             else { OverflowChecker.IsTypecastOverflowForInt(Bits(rank), ty, strategy) }
     }
@@ -57,10 +65,12 @@ struct ArenaNumber {
     }
 }
 
-func ArenaNumberFor(body: ChirFuncArena, value: ValId): ArenaNumber {
+func ArenaNumberFor(body: ChirFuncArena, value: ValId,
+    targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)): ArenaNumber {
     if (value == ARENA_INVALID_ID) { return ArenaNumber(0) }
     let ty = body.ReadValue(value).typeId
-    return ArenaNumber(if (ty == ARENA_INVALID_ID) { 0u8 } else { body.Types().ReadType(ty).kind })
+    return ArenaNumber(if (ty == ARENA_INVALID_ID) { 0u8 } else { body.Types().ReadType(ty).kind },
+        targetPtrBits: targetPtrBits)
 }
 
 func ArenaCallableEntry(body: ChirFuncArena, group: GroupId): BlockId {
@@ -99,7 +109,7 @@ func ArenaOverflow(body: ChirFuncArena, expr: ExprId): OverflowStrategy {
 
 func ArenaArithmeticPoint(num: ArenaNumber, kind: ExprKind, x: UInt64, y: UInt64,
     strategy: OverflowStrategy): UIntOverflowResult {
-    let ty = ArenaWireTypeKind(num.kind)
+    let ty = num.OverflowType()
     if (num.sign == 0) {
         return OverflowChecker.IsUIntOverflow(ty, kind, num.Bits(x), num.Bits(y), strategy)
     }
@@ -239,6 +249,7 @@ class ArenaRpoWorklist {
 // non-top facts in a primitive pool. Later arrivals can only widen those facts.
 public class ArenaRangeAnalysis {
     let body: ChirFuncArena
+    private let targetPtrBits: UInt64
     private let refine: Bool
     private let initial: Array<ArenaInterval>
     private let state: Array<ArenaInterval>
@@ -255,11 +266,12 @@ public class ArenaRangeAnalysis {
     private var widenedAny: Bool = false
     private var narrowing = false
 
-    public init(body: ChirFuncArena, refine!: Bool = true) {
+    public init(body: ChirFuncArena, refine!: Bool = true, targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)) {
         this.body = body
         this.refine = refine
+        this.targetPtrBits = targetPtrBits
         let values = Int64(body.ValueCount())
-        let formats = Array<ArenaNumber>(values, { i => ArenaNumberFor(body, body.ValueIdAt(UInt32(i))) })
+        let formats = Array<ArenaNumber>(values, { i => ArenaNumberFor(body, body.ValueIdAt(UInt32(i)), targetPtrBits: targetPtrBits) })
         numbers = formats
         arrayLengths = Array<Bool>(values, repeat: false)
         let names = ArenaArrayNames((body.Types() as ChirTypeArena).getOrThrow().strings)
@@ -298,7 +310,7 @@ public class ArenaRangeAnalysis {
             }
             if (PrivateCell(value)) {
                 let ty = UInt32(body.WordAt(body.Payload(body.ReadValue(value).defExpr), 0))
-                numbers[i] = ArenaNumber(body.Types().ReadType(ty).kind)
+                numbers[i] = ArenaNumber(body.Types().ReadType(ty).kind, targetPtrBits: targetPtrBits)
                 if (names.IsArray(body, ty)) { numbers[i] = ArenaNumber(4); arrayLengths[i] = true }
                 cells[i] = numbers[i].width != 0 || numbers[i].IsFloat()
                 initial[i] = numbers[i].Top()
@@ -421,9 +433,17 @@ public class ArenaRangeAnalysis {
         return None
     }
 
-    func VArrayTarget(e: ExprId): UInt32 {
-        ArenaVArrayTarget(body, e, { index, length, _ =>
-            ArenaNumberFor(body, index).IndexTarget(Range(index), length)
+    func Number(value: ValId): ArenaNumber {
+        ArenaNumberFor(body, value, targetPtrBits: targetPtrBits)
+    }
+
+    func VArrayTarget(e: ExprId, outOfBounds!: (ArenaNumber, ArenaInterval, UInt64, UInt32) -> Unit = { _, _, _, _ => }): UInt32 {
+        ArenaVArrayTarget(body, e, { index, length, dimension =>
+            let num = Number(index)
+            let range = Range(index)
+            let target = num.IndexTarget(range, length)
+            if (target == 1) { outOfBounds(num, range, length, dimension) }
+            target
         })
     }
 
@@ -492,7 +512,7 @@ public class ArenaRangeAnalysis {
                                 else if (n == 2) { ArenaInterval(numbers[i].sign, numbers[i].sign) }
                                 else if (n == 4 || n == 5) {
                                     let arg = body.Operand(e, if (n == 4) { 2u32 } else { 4u32 })
-                                    if (ArenaNumberFor(body, arg).kind == 4) { Range(arg) } else { numbers[i].Top() }
+                                    if (Number(arg).kind == 4) { Range(arg) } else { numbers[i].Top() }
                                 } else { numbers[i].Top() }
                             Write(i, length)
                         }
@@ -532,14 +552,14 @@ public class ArenaRangeAnalysis {
             case ArenaArrayMethod.Size =>
                 if (n == 2 && arrayLengths[ArenaIndexOfValue(body.Operand(e, 1))]) { return Range(body.Operand(e, 1)) }
             case ArenaArrayMethod.Slice =>
-                if (n == 4 && ArenaNumberFor(body, body.Operand(e, 3)).kind == 4) { return Range(body.Operand(e, 3)) }
+                if (n == 4 && Number(body.Operand(e, 3)).kind == 4) { return Range(body.Operand(e, 3)) }
             case _ => ()
         }
         if (kind == ExprKind.CONSTANT && arrayLengths[ArenaIndexOfValue(body.ReadExpr(e).result)]) { return num.Top() }
         if (kind == ExprKind.CONSTANT || (kind == ExprKind.LOAD && cells[ArenaIndexOfValue(left)])) { return x }
         let right = if (n > 1) { body.Operand(e, 1) } else { left }
         let y = Range(right)
-        let lhsNum = ArenaNumberFor(body, left)
+        let lhsNum = Number(left)
         if (num.IsFloat()) {
             if (!x.Single() || !y.Single()) { return num.Top() }
             let a = Float64.fromBits(x.lo)
@@ -620,7 +640,7 @@ public class ArenaRangeAnalysis {
         if (op == ExprKind.BITAND || op == ExprKind.BITOR || op == ExprKind.BITXOR ||
             op == ExprKind.LSHIFT || op == ExprKind.RSHIFT || op == ExprKind.EXP) {
             if (!x.Single() || !y.Single() || lhsNum.width < 2) { return num.Top() }
-            let rhs = ArenaNumberFor(body, right)
+            let rhs = Number(right)
             let a = lhsNum.Bits(x.lo)
             let b = rhs.Bits(y.lo)
             let bits = match (op) {
@@ -666,7 +686,7 @@ public class ArenaRangeAnalysis {
         let kind = ArenaKind(body, e)
         if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
         let cond = body.Operand(e, 0)
-        let number = ArenaNumberFor(body, cond)
+        let number = Number(cond)
         let r = Range(cond)
         if (!r.Single() || number.width == 0) { return ARENA_INVALID_ID }
         if (kind == ExprKind.BRANCH) { return if (r.lo == 0) { 1u32 } else { 0u32 } }
@@ -682,18 +702,18 @@ public class ArenaRangeAnalysis {
     private func ExceptionalTarget(e: ExprId): UInt32 {
         if (body.OperandCount(e) - body.FirstSuccessor(e) != 2) { return ARENA_INVALID_ID }
         let kind = ArenaKind(body, e)
-        let num = ArenaNumberFor(body, body.ReadExpr(e).result)
+        let num = Number(body.ReadExpr(e).result)
         if (num.kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING)) &&
             (kind == ExprKind.TRY_APPLY || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC)) { return 1 }
         let op = PlainExprKind(kind)
         if (kind == ExprKind.TRY_LSHIFT || kind == ExprKind.TRY_RSHIFT) {
             let amount = body.Operand(e, 1)
-            let rhs = ArenaNumberFor(body, amount)
+            let rhs = Number(amount)
             return rhs.IndexTarget(Range(amount), num.width)
         }
         if (kind == ExprKind.TRY_NUMERIC_CAST) {
             let source = body.Operand(e, 0)
-            let from = ArenaNumberFor(body, source)
+            let from = Number(source)
             if (from.width <= 1 || num.width <= 1) { return ARENA_INVALID_ID }
             let r = Range(source)
             let strategy = ArenaOverflow(body, e)
@@ -741,7 +761,7 @@ public class ArenaRangeAnalysis {
         if (def != ARENA_INVALID_ID && ArenaCompare(ArenaKind(body, def))) {
             let l = body.Operand(def, 0)
             let r = body.Operand(def, 1)
-            if (ArenaNumberFor(body, l).width != 0) {
+            if (Number(l).width != 0) {
                 let x = Range(l)
                 let y = Range(r)
                 let k = ArenaKind(body, def)

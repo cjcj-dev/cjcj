@@ -457,9 +457,12 @@ public class ArenaSmallOpts {
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr) || body.IsTerminator(expr)) { continue }
                 let row = body.ReadExpr(expr)
+                let kind = ArenaExprKind(row.kind)
+                // These producers carry runtime type information in Unit-typed values.
+                if (kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC) { continue }
                 let result = row.result
                 if (result != ARENA_INVALID_ID && !protectedValues.contains(result) &&
-                    body.ReadValue(result).userLen != 0 && ArenaExprKind(row.kind) != ExprKind.CONSTANT &&
+                    body.ReadValue(result).userLen != 0 && kind != ExprKind.CONSTANT &&
                     ArenaOptKind(types, body.ReadValue(result).typeId, TypeKind.TYPE_UNIT)) { candidates.add(result) }
             }
             candidates.toArray()
@@ -665,12 +668,12 @@ public class ArenaSmallOpts {
         return true
     }
 
-    public func RunRemoveUnreachableBlocks(): Int64 {
+    public func RunRemoveUnreachableBlocks(pointerBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)): Int64 {
         RunLocal({ body =>
             var changed = 0i64
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr)) { continue }
-                let target = ConstantSuccessor(body, expr)
+                let target = ConstantSuccessor(body, expr, pointerBits)
                 if (target == ARENA_INVALID_ID) { continue }
                 ArenaOptRewrite(body, expr, ExprKind.GOTO, [target], [])
                 changed++
@@ -679,7 +682,7 @@ public class ArenaSmallOpts {
         })
     }
 
-    private func ConstantSuccessor(body: ChirBodyReader, expr: ExprId): ValId {
+    private func ConstantSuccessor(body: ChirBodyReader, expr: ExprId, pointerBits: UInt64): ValId {
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.BRANCH && kind != ExprKind.MULTIBRANCH) { return ARENA_INVALID_ID }
         var condition = body.Operand(expr, 0)
@@ -708,10 +711,11 @@ public class ArenaSmallOpts {
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.INT)) &&
             literal.kind != UInt8(LiteralKindIndex(LiteralKind.RUNE))) { return ARENA_INVALID_ID }
         let words = body.Payload(expr)
-        let selector = BCHIRSwitchCaseValue(literal.bits, selectorKind)
+        let is32BitPointer = pointerBits == 32
+        let selector = BCHIRSwitchCaseValue(literal.bits, selectorKind, is32BitPointer: is32BitPointer)
         var matched = ARENA_INVALID_ID
         for (i in 1..words.len) {
-            if (BCHIRSwitchCaseValue(body.WordAt(words, i), selectorKind) == selector) {
+            if (BCHIRSwitchCaseValue(body.WordAt(words, i), selectorKind, is32BitPointer: is32BitPointer) == selector) {
                 let target = body.Operand(expr, data + i)
                 if (matched != ARENA_INVALID_ID && matched != target) { return ARENA_INVALID_ID }
                 matched = target

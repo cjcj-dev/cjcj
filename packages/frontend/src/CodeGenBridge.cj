@@ -5,6 +5,15 @@ import std.env.getVariable
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.Apply as ChirApply
 import cjcj::chir.TryApply as ChirTryApply
+import cjcj::chir.{
+    ArenaAST2CHIR, ArenaAnnotationChecker, ArenaCFFIFuncWrapper, ArenaClearMatchMetadata,
+    ArenaClearUnreachableMarkBlock, ArenaClosureConversion, ArenaConstEval, ArenaDevirtualization,
+    ArenaEraseDebugExpr, ArenaFunctionInline, ArenaInlinePolicy, ArenaLocalOptRunner, ArenaMarkClassHasInited,
+    ArenaNoHeapAllocChecker, ArenaNoSideEffectMarker, ArenaNoWriteBarrierRecChecker, ArenaNothingTypeExprElimination,
+    ArenaRangePropagation, ArenaReplaceSrcCodeImportedVal, ArenaRuleHeaders, ArenaRulesChecking,
+    ArenaRunConstantPropagation, ArenaSanitizerCoverage, ArenaSetMemRegion, ArenaSmallOpts, ArenaUpdateMemberVarPath,
+    ArenaVTable, ArenaBoxRecursionValueType, SyncArenaDeclarationsToColdPackage
+}
 import cjcj::chir.AnalysisWrapper
 import cjcj::chir.AnnotationChecker
 import cjcj::chir.ArrayListConstStartOpt
@@ -93,7 +102,7 @@ import cjcj::codegen.GenPackageModules as CodegenGenPackageModules
 import cjcj::codegen.LLVMModuleHandle as LLVMModuleHandle
 import cjcj::codegen.SavePackageModule
 import cjcj::meta_transformation.TryRunCHIRMetaTransforms
-import cjcj::option.OptimizationFlag
+import cjcj::option.{OptimizationFlag, OSType}
 import cjcj::option.CandidateEmitCHIRPhase
 import cjcj::option.OutputMode
 import cjcj::option.TempFileInfo
@@ -106,6 +115,7 @@ import cjcj::utils.DEFAULT_PACKAGE_NAME
 import cjcj::utils.FileUtil
 import cjcj::utils.ProfileRecorder
 import cjcj::utils.REFLECT_PACKAGE_NAME
+import cjcj::utils.ReleasePhaseFreeHeap
 import cjcj::utils.{TaskQueue, TaskResult}
 
 // C++: CHIR/CHIR.cpp:55-92.
@@ -267,9 +277,21 @@ private func UpdateEffectMapToString(oldMap: ChirOptEffectCHIRMap, newMap: OptEf
     }
 }
 
+func UseArenaCHIRPipeline(options: GlobalOptions): Bool {
+    return getVariable("CJCJ_CHIR_ARENA_PIPELINE") != Some("0") &&
+        !options.enIncrementalCompilation && options.pluginPaths.isEmpty() &&
+        !options.NeedDumpCHIRToFile() && !options.NeedDumpCHIRToScreen() && !options.chirDebugOptimizer &&
+        options.outputMode != OutputMode.CHIR && !options.IsEmitCHIREnable() &&
+        !options.saveTemps
+}
+
 public func BuildRealCHIRForASTPackage(instance: CompilerInstance, pkg: RealASTPackage): Option<RealCHIRPackage> {
     let convertor = ToCHIR(instance, pkg)
-    let result = convertor.Run()
+    let result = if (UseArenaCHIRPipeline(instance.invocation.globalOptions)) {
+        convertor.RunArenaPipeline()
+    } else {
+        convertor.Run()
+    }
     if (result.isSome()) {
         instance.chirInfo.optEffectMap.clear()
         for ((source, affected) in convertor.GetOptEffectMap()) {
@@ -372,6 +394,114 @@ private class ToCHIR {
             DumpCHIRToFile("AST_CHIR")
         }
         return true
+    }
+
+    public func RunArenaPipeline(): Option<RealCHIRPackage> {
+        let options = instance.invocation.globalOptions
+        let jobs = Int64(options.GetJobs())
+        let diag = instance.diag.AsBasicDiagnosticEngine()
+        let (arena, cold) = TranslateToArena(options, jobs) ?? return None
+        ClearASTResources()
+
+        try (recorder = ProfileRecorder("CHIR", "Canonicalization")) {
+            let definitions = cold.GetAllCustomTypeDef()
+            GenerateVTable(cold, definitions, builder, options, "GenerateVTable").CreateVTable()
+            let vtables = ArenaVTable(arena, builder)
+            vtables.UpdateOperatorVirFunc(cold)
+            vtables.CreateWrapperBodies(definitions, targetIsWin: options.target.os == OSType.WINDOWS)
+            vtables.UpdateFuncCall(jobs: jobs)
+
+            ArenaMarkClassHasInited().RunOnPackage(arena, jobs: jobs)
+            ArenaUpdateMemberVarPath().RunOnPackage(arena, jobs: jobs)
+            ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: jobs)
+            ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: jobs)
+            ArenaSetMemRegion().RunOnPackage(arena, jobs: jobs, declarations: Some(cold))
+        }
+        let mergeBlocks = !options.enableCompileDebug && !options.enableCoverage
+        let optimize = options.IsCHIROptimizationLevelOverO2()
+        let eliminateFunctions = optimize && !options.enableCoverage && cold.GetName() != REFLECT_PACKAGE_NAME
+        let small = ArenaSmallOpts(arena)
+        try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
+            // Keep unreachable and match metadata live until diagnostics consume it.
+            if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs,
+                headers: Some(ArenaRuleHeaders.FromDeclarations(arena, cold)), options: options)) {
+                return None
+            }
+            ArenaClearUnreachableMarkBlock(arena, jobs)
+            if (mergeBlocks) { small.RunMergeBlocks() }
+            ArenaNothingTypeExprElimination(arena, jobs)
+            ArenaClearMatchMetadata(arena, jobs)
+            let pointerBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
+            small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
+            if (mergeBlocks) { small.RunMergeBlocks() }
+            if (eliminateFunctions) { small.RunUselessFuncElimination() }
+            if (optimize) { small.RunDeadCodeElimination() }
+            ArenaRunConstantPropagation(arena, jobs, opts: options)
+        }
+        try (recorder = ProfileRecorder("CHIR", "CHIR Opt")) {
+            if (!RunArenaOptimization(arena, small, options, diag, jobs, mergeBlocks, eliminateFunctions)) {
+                return None
+            }
+        }
+        let recorder = ProfileRecorder("CHIR", "ClosureConversion")
+        let closure = try {
+            ArenaClosureConversion.RunOnPackage(arena, opts: options)
+        } finally {
+            recorder.close()
+        }
+        for (name in closure.changedRawMangles) { ccOutFuncsRawMangle.add(name) }
+        if (options.IsConstEvalEnabled() && options.commonPartCjos.isEmpty()) {
+            try (recorder = ProfileRecorder("CHIR", "ConstEval")) {
+                // Lowering records the first-run order independently of the runtime init guard.
+                ArenaConstEval(diag, opts: options, is32BitPointer: options.target.Is32BitPointer())
+                    .RunOnPackage(arena, ArrayList<BCHIR>(), initFuncs: Some(arena.initFuncsForConstVar.toArray()))
+            }
+        }
+        ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),
+            uselessLambda: closure.uselessLambdas.toArray())
+        if (!ArenaAnnotationChecker(arena, diag).Run()) { return None }
+        if (options.IsSancovOptionEnabled()) {
+            try (recorder = ProfileRecorder("CHIR", "Sanitizer Coverage")) {
+                if (!ArenaSanitizerCoverage(options).RunOnPackage(arena, diag)) { return None }
+            }
+        }
+        ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
+        ArenaCFFIFuncWrapper().RunOnPackage(arena)
+        SyncArenaDeclarationsToColdPackage(arena, cold, builder)
+        instance.chirData.getOrThrow().SetArenaPackage(cold.GetName(), arena)
+        ReleasePhaseFreeHeap(phase: "post-chir-sync")
+        return Some(cold)
+    }
+
+    private func TranslateToArena(options: GlobalOptions, jobs: Int64): Option<(ChirArenaPackage, RealCHIRPackage)> {
+        let recorder = ProfileRecorder("CHIR", "AST to CHIR Translation")
+        try {
+            let source = pkg.getOrThrow()
+            let translator = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache(), localSlots: true),
+                instance.GetSourceManager(),
+                gim: instance.gim,
+                importedPkgs: instance.importManager.getOrThrow().GetAllImportedPackages(),
+                directImportedPkgs: instance.importManager.getOrThrow().GetCurImportedPackages(source.fullPackageName),
+                overrideSrcFuncResolver: Some({ funcDecl =>
+                    match (instance.faithfulSemaInstance) {
+                        case Some(sema) => sema.typeManager.GetTopOverriddenFuncDecl(Some(funcDecl))
+                        case None => None
+                    }
+                }),
+                opts: options, kind: instance.kind, cachedInfo: instance.cachedInfo,
+                chirWFC: options.chirWFC, chirOptOverO2: options.IsCHIROptimizationLevelOverO2(),
+                diag: Some(instance.diag.AsBasicDiagnosticEngine()))
+            let result = try {
+                translator.BuildArenaPackageWithStats(source, workers: jobs)
+            } catch (e: IllegalStateException) {
+                if (translator.HasFailed() || instance.diag.GetErrorCount() != 0) { return None }
+                throw e
+            }
+            if (instance.diag.GetErrorCount() != 0) { return None }
+            return Some((result.arena, translator.GetPackage().getOrThrow()))
+        } finally {
+            recorder.close()
+        }
     }
 
     public func Run(): Option<RealCHIRPackage> {
@@ -1078,6 +1208,40 @@ private class ToCHIR {
     }
 }
 
+private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts, options: GlobalOptions,
+    diag: BasicDiagnosticEngine, jobs: Int64, mergeBlocks: Bool, eliminateFunctions: Bool): Bool {
+    let optimize = options.IsCHIROptimizationLevelOverO2()
+    let devirtualize = options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
+    small.RunUnit2Void()
+    if (optimize) {
+        small.RunArrayListOpt()
+        small.RunUnitUnify()
+    }
+    if (devirtualize && options.cjcjOptimization) { ArenaDevirtualization.RunOnPackage(arena) }
+    if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
+        ArenaFunctionInline(arena, policy: ArenaInlinePolicy(optimizationLevel: options.optimizationLevel)).RunOnPackage()
+        if (mergeBlocks) { small.RunMergeBlocks() }
+        if (eliminateFunctions) { small.RunUselessFuncElimination() }
+    }
+    let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
+    let getOrThrow = options.enableChirRGetOrThrowE || optimize
+    if (loads || getOrThrow) {
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: loads, getOrThrow: getOrThrow, allocates: false)
+    }
+    if (optimize) {
+        let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
+        ArenaRangePropagation.RunOnPackage(arena, jobs, targetPtrBits: targetPtrBits, diag: Some(diag))
+        if (diag.GetErrorCount() != 0) { return false }
+        if (mergeBlocks) { small.RunMergeBlocks() }
+        ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
+    }
+    if (devirtualize) { ArenaDevirtualization.RunOnPackage(arena) }
+    if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) { small.RunArrayLambdaOpt() }
+    if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_FUTURE)) { small.RunRedundantFutureOpt() }
+    if (optimize && !options.interpFullBchir) { small.RunGetRefToArrayElem() }
+    return true
+}
+
 private func RulesChecking(pkg: RealCHIRPackage, builder: ChirBuilder, options: GlobalOptions,
     diag: BasicDiagnosticEngine, effectMap: ChirOptEffectCHIRMap,
     maybeUnreachable: HashMap<ChirBlock, ChirExpression>): Bool {
@@ -1170,28 +1334,44 @@ public func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
     if (instance.diag.GetErrorCount() != 0) {
         return llvmModules
     }
-    let currentRealPackage = instance.chirData.getOrThrow().GetCurrentRealCHIRPackage()
+    let data = instance.chirData.getOrThrow()
+    let currentRealPackage = data.GetCurrentRealCHIRPackage()
     if (let None <- currentRealPackage) {
         return llvmModules
     }
     let realPackage = currentRealPackage.getOrThrow()
     let codegenOptions = ConvertFrontendOptionsToCodegenOptions(instance.invocation.globalOptions)
     instance.invocation.globalOptions.UpdateCachedDirName(realPackage.GetName())
-    let codegenData = CodegenCHIRData(instance.chirData.getOrThrow().GetRealCHIRContext(), realPackage)
-    let noHeapAllocChecker = NoHeapAllocChecker(instance.diag.AsBasicDiagnosticEngine())
-    noHeapAllocChecker.RunOnPackage(realPackage)
-    let noWriteBarrierRecChecker = NoWriteBarrierRecChecker(instance.diag.AsBasicDiagnosticEngine())
-    noWriteBarrierRecChecker.RunOnPackage(realPackage)
-    // Option.cj SupportsLocalModeLowering: the authoritative Local Mode target gate is CodeGen's own
-    // emission point, so it sees exactly the IR that SetMemRegion and ModalWrite selection produced.
+    let codegenData = CodegenCHIRData(data.GetRealCHIRContext(), realPackage)
+    let diag = instance.diag.AsBasicDiagnosticEngine()
+    let noHeapAllocChecker = NoHeapAllocChecker(diag)
+    let noWriteBarrierRecChecker = NoWriteBarrierRecChecker(diag)
+    let arenaPackage = data.GetArenaPackage()
+    let checks: (Option<ArenaNoHeapAllocChecker>, Option<ArenaNoWriteBarrierRecChecker>) =
+        if (let Some(arena) <- arenaPackage) {
+            let heap = ArenaNoHeapAllocChecker(diag)
+            let barrier = ArenaNoWriteBarrierRecChecker(diag)
+            heap.RunOnPackage(arena)
+            barrier.RunOnPackage(arena)
+            (Some(heap), Some(barrier))
+        } else {
+            noHeapAllocChecker.RunOnPackage(realPackage)
+            noWriteBarrierRecChecker.RunOnPackage(realPackage)
+            (None, None)
+        }
+    let (arenaNoHeapAllocChecker, arenaNoWriteBarrierRecChecker) = checks
+    // CodeGen checks the target at the operation that needs local mode support.
     let localLoweringChecker = LocalLoweringTargetChecker(instance.invocation.globalOptions.SupportsLocalModeLowering())
     let generated = GenWithLocalLoweringDiagnostics(instance.diag, localLoweringChecker, { =>
-        let arenaPackage: Option<ChirArenaPackage> = if (getVariable("CJCJ_CHIR_ARENA_CODEGEN") == Some("1")) {
+        let codegenArena: Option<ChirArenaPackage> = if (arenaPackage.isSome()) {
+            arenaPackage
+        } else if (getVariable("CJCJ_CHIR_ARENA_CODEGEN") == Some("1")) {
             Some(ChirArenaPackage.BuildFromLegacyPackage(realPackage))
         } else { None }
         CodegenGenPackageModules(codegenData, codegenOptions, enableIncrement,
             noHeapAllocChecker, noWriteBarrierRecChecker, cachedMangleMap: cachedMangleMap,
-            localLoweringChecker: localLoweringChecker, arenaPackage: arenaPackage)
+            localLoweringChecker: localLoweringChecker, arenaPackage: codegenArena,
+            arenaNoHeapAllocChecker: arenaNoHeapAllocChecker, arenaNoWriteBarrierRecChecker: arenaNoWriteBarrierRecChecker)
     })
     let packageModules = match (generated) {
         case Some(modules) => modules
@@ -1329,6 +1509,7 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
     } finally {
         try {
             ClearPackageModules(llvmModules)
+            ReleasePhaseFreeHeap(phase: "post-emit-bc")
         } catch (e: Exception) {
             if (!failed) { throw e }
         }

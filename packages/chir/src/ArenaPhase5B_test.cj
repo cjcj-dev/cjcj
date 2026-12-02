@@ -656,6 +656,7 @@ public class ArenaPhase5BTest {
             let row = decoded.types.ReadFunction(body.FunctionId())
             if (!row.defined || (row.attrBits & ArenaAttr(Attribute.OPERATOR)) == 0) { continue }
             @Expect(row.linkage, UInt8(LinkageToInt(Linkage.INTERNAL)))
+            @Expect(row.sourceSignature, ARENA_INVALID_ID)
             let op = body.ReadLink(body.ReadBlock(Phase5BEntry(body)).firstExpr).next
             @Expect(ArenaExprKind(body.ReadExpr(op).kind), ExprKind.ADD)
             strategies.add(body.WordAt(body.Payload(op), 0))
@@ -672,7 +673,7 @@ public class ArenaPhase5BTest {
         let global = f.b.CreateGlobalVar(f.c.GetRefTy(f.c.GetInt64Ty()), "answer")
         global.EnableAttr(Attribute.CONST)
         global.SetInitFunc(fn)
-        block.AppendExpression(f.b.CreateStore(f.Number(block, 67), global, block))
+        block.AppendExpression(f.b.CreateStore(f.Number(block, -67), global, block))
         f.Exit(block)
         let (packageInit, entry) = f.Define("packageInit")
         f.pkg.SetPackageInitFunc(packageInit)

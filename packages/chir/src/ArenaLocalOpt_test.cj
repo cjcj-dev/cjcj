@@ -43,7 +43,7 @@ private class ArenaOptFixture {
         return expr.GetResult().getOrThrow()
     }
 
-    func Load(block: Block, addr: Value): Load {
+    func AppendLoad(block: Block, addr: Value): Load {
         let load = builder.CreateLoad(intTy, addr, block)
         block.AppendExpression(load)
         return load
@@ -145,7 +145,7 @@ public class ArenaLocalOptTest {
             block.AppendExpression(ptr)
             block.AppendExpression(b.CreateStore(f.Constant(block, 11), address, block))
         }
-        let first = f.Load(block, address)
+        let first = f.AppendLoad(block, address)
         let normal = b.CreateBlock(f.body)
         let exceptional = b.CreateBlock(f.body)
         let args = FuncCallContext(args: ArrayList<Value>())
@@ -155,13 +155,13 @@ public class ArenaLocalOptTest {
             if (mode == "call") {
                 block.AppendExpression(b.CreateApply(f.intTy, f.Callee("effect"), args, block))
             }
-            if (let Some((value, pointer)) <- indirect) {
-                block.AppendExpression(b.CreateStore(value, pointer, block))
+            if (let Some((stored, pointer)) <- indirect) {
+                block.AppendExpression(b.CreateStore(stored, pointer, block))
             }
             block.AppendExpression(b.CreateBranch(f.condition, normal, exceptional, block))
         }
-        let left = f.Load(normal, address)
-        let right = f.Load(exceptional, address)
+        let left = f.AppendLoad(normal, address)
+        let right = f.AppendLoad(exceptional, address)
         f.Exit(normal)
         f.Exit(exceptional)
         let count = f.Run("rle", arena)
@@ -199,7 +199,7 @@ public class ArenaLocalOptTest {
         }
         left.AppendExpression(b.CreateGoTo(join, left))
         right.AppendExpression(b.CreateGoTo(join, right))
-        let load = f.Load(join, address)
+        let load = f.AppendLoad(join, address)
         f.Exit(join)
         @Expect(f.Run("rle", arena), if (conflict) { 0 } else { 1 })
         @Expect(load.GetParentBlock().isSome(), conflict)
@@ -229,7 +229,7 @@ public class ArenaLocalOptTest {
         } else {
             let field = b.CreateGetElementRef(c.GetRefTy(f.intTy), address, path, f.entry)
             f.entry.AppendExpression(field)
-            f.Load(f.entry, field.GetResult().getOrThrow())
+            f.AppendLoad(f.entry, field.GetResult().getOrThrow())
         }
         let after = b.CreateLoad(ty, address, f.entry)
         f.entry.AppendExpression(after)
@@ -306,7 +306,7 @@ public class ArenaLocalOptTest {
             let addr = f.Allocate(block)
             let value = f.Constant(block, 32)
             block.AppendExpression(b.CreateStore(value, addr, block))
-            let load = f.Load(block, addr)
+            let load = f.AppendLoad(block, addr)
             f.Exit(block)
             f.Exit(f.entry)
             @Expect(f.Run("rle", arena), 1)
@@ -362,7 +362,7 @@ public class ArenaLocalOptTest {
         let arrayTy = f.context.GetVArrayTy(f.intTy, 1u64)
         f.entry.AppendExpression(b.CreateVArrayBuilder(arrayTy, size, item.GetResult().getOrThrow(),
             lambda.GetResult().getOrThrow(), f.entry))
-        let load = f.Load(f.entry, slot)
+        let load = f.AppendLoad(f.entry, slot)
         let loaded = load.GetResult().getOrThrow()
         let consume = f.Callee("consume", param: Some(f.intTy))
         let use = b.CreateApply(f.intTy, consume, FuncCallContext(args: ArrayList<Value>([loaded])), f.entry)
@@ -399,7 +399,7 @@ public class ArenaLocalOptTest {
         if (writes) {
             block.AppendExpression(b.CreateStore(f.Constant(block, 2), addr, block))
         } else {
-            f.Load(block, addr)
+            f.AppendLoad(block, addr)
         }
         f.Exit(block)
 
@@ -411,7 +411,7 @@ public class ArenaLocalOptTest {
         f.Exit(runEntry)
         let args = FuncCallContext(args: ArrayList<Value>([lambda.GetResult().getOrThrow()]))
         f.entry.AppendExpression(b.CreateApply(unit, run, args, f.entry))
-        let load = f.Load(f.entry, addr)
+        let load = f.AppendLoad(f.entry, addr)
         let loaded = load.GetResult().getOrThrow()
         let use = b.CreateStore(loaded, addr, f.entry)
         f.entry.AppendExpression(use)
@@ -433,7 +433,7 @@ public class ArenaLocalOptTest {
             let address = f.Allocate(f.entry)
             let value = f.Constant(f.entry, 2)
             f.entry.AppendExpression(b.CreateStore(value, address, f.entry))
-            let selector = f.Load(f.entry, address)
+            let selector = f.AppendLoad(f.entry, address)
             let same = b.CreateBlock(f.body)
             let other = b.CreateBlock(f.body)
             let jump = b.CreateMultiBranch(selector.GetResult().getOrThrow(), same, ArrayList<UInt64>([2u64, 3u64]),
@@ -464,7 +464,7 @@ public class ArenaLocalOptTest {
         let slot = f.Allocate(f.entry)
         let selector = f.Constant(f.entry, 1)
         f.entry.AppendExpression(b.CreateStore(selector, slot, f.entry))
-        let load = f.Load(f.entry, slot)
+        let load = f.AppendLoad(f.entry, slot)
         let defaultTarget = b.CreateBlock(f.body)
         let caseTarget = b.CreateBlock(f.body)
         let jump = b.CreateMultiBranch(load.GetResult().getOrThrow(), defaultTarget, ArrayList<UInt64>([1u64]),
@@ -729,7 +729,7 @@ public class ArenaLocalOptTest {
             let escaped = f.Allocate(f.entry)
             let value = f.Constant(f.entry, 13)
             f.entry.AppendExpression(f.builder.CreateStore(value, addr, f.entry))
-            let read = f.Load(f.entry, addr)
+            let read = f.AppendLoad(f.entry, addr)
             let escape = f.builder.CreateIntrinsic(f.context.GetCPointerTy(f.intTy),
                 IntrisicCallContext(kind: IntrinsicKind.INOUT_PARAM, args: ArrayList<Value>([escaped])), f.entry)
             f.entry.AppendExpression(escape)

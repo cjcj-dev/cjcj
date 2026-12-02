@@ -19,10 +19,13 @@ private let arenaConstBchirFunctions = [
 public class ArenaConstEval {
     private let diag: BasicDiagnosticEngine
     private let opts: GlobalOptions
+    private let is32BitPointer: Bool
 
-    public init(diag: BasicDiagnosticEngine, opts!: GlobalOptions = GlobalOptions()) {
+    public init(diag: BasicDiagnosticEngine, opts!: GlobalOptions = GlobalOptions(),
+        is32BitPointer!: Bool = sizeOf<IntNative>() == 4) {
         this.diag = diag
         this.opts = opts
+        this.is32BitPointer = is32BitPointer
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,
@@ -42,7 +45,7 @@ public class ArenaConstEval {
         let bchir = BCHIR()
         CHIR2BCHIR.CompilePackage(input, bchir, diag.GetSourceManager(),
             initFuncsForConstVar: initializers, forConstEval: true,
-            incremental: opts.enIncrementalCompilation)
+            incremental: opts.enIncrementalCompilation, is32BitPointer: is32BitPointer)
         // The linker silently skips initializer names with no compiled body.
         let compiled = HashSet<String>()
         for (entry in bchir.GetFunctions()) { compiled.add(entry.name) }
@@ -54,7 +57,7 @@ public class ArenaConstEval {
             dependencies.add(bchir)
             return
         }
-        let linker = BCHIRLinker()
+        let linker = BCHIRLinker(is32BitPointer: is32BitPointer)
         let inputs = ArrayList<BCHIR>(dependencies)
         inputs.add(bchir)
         let globals = linker.RunForConstEval(inputs)
@@ -67,7 +70,7 @@ public class ArenaConstEval {
         code.PushOp(OpCode.EXIT)
         linked.Resize(code.Size() + BCHIRInterpreter.INTERNAL_PLAYGROUND_SIZE +
             BCHIRInterpreter.EXTERNAL_PLAYGROUND_SIZE)
-        let interpreter = BCHIRInterpreter(linked, diag)
+        let interpreter = BCHIRInterpreter(linked, diag, is32BitPointer: is32BitPointer)
         interpreter.SetGlobalVars(globals)
         let errors = diag.GetErrorCount()
         if ((let ISuccess(value) <- interpreter.Run(baseIndex: 0)) && value.kind == InterpreterValueKind.IBOOL &&
@@ -76,7 +79,8 @@ public class ArenaConstEval {
             if (!rewritten.isEmpty()) {
                 let scalars = BCHIR()
                 let literals = ChirArenaWirePackage(wire.name, wire.types, [], globals: rewritten.toArray())
-                CHIR2BCHIR.CompilePackage(literals, scalars, diag.GetSourceManager(), forConstEval: true)
+                CHIR2BCHIR.CompilePackage(literals, scalars, diag.GetSourceManager(), forConstEval: true,
+                    is32BitPointer: is32BitPointer)
                 for (entry in scalars.GetGlobalVars()) { bchir.AddGlobalVar(entry.name, entry.definition) }
             }
         }
@@ -157,12 +161,13 @@ public class ArenaConstEval {
                 return [body.ReadValue(body.Operand(term, edge)).meta]
             }
         } else if (kind == ExprKind.MULTIBRANCH) {
-            if (let Some(condition) <- ArenaConstOf(body, body.Operand(term, 0))) {
-                let ty = ArenaWireTypeKind(body.Types().ReadType(condition.typeId).kind)
-                let key = BCHIRSwitchCaseValue(condition.bits, ty)
+            let selector = body.Operand(term, 0)
+            if (let Some(condition) <- ArenaConstOf(body, selector)) {
+                let ty = ArenaWireTypeKind(body.Types().ReadType(body.ReadValue(selector).typeId).kind)
+                let key = BCHIRSwitchCaseValue(condition.bits, ty, is32BitPointer: is32BitPointer)
                 let cases = body.Payload(term)
                 for (i in 1u32..cases.len) {
-                    if (key == BCHIRSwitchCaseValue(body.WordAt(cases, i), ty)) {
+                    if (key == BCHIRSwitchCaseValue(body.WordAt(cases, i), ty, is32BitPointer: is32BitPointer)) {
                         return [body.ReadValue(body.Operand(term, first + i)).meta]
                     }
                 }
@@ -568,6 +573,7 @@ private class ArenaInitializerValue {
         types = pkg.typeArena
     }
 
+    @OverflowWrapping
     func Scalar(ty: ChirTypeId, val: InterpreterValue): Option<ConstId> {
         let kind = ArenaWireTypeKind(types.ReadType(ty).kind)
         return match (kind) {
