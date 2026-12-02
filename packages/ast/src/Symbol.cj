@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sync.Mutex
 import std.sync.AtomicInt64
 import std.sync.AtomicUInt32
 import cjcj::utils.Identifiable
@@ -35,14 +36,34 @@ public struct HashID <: Hashable & Equatable<HashID> {
 
 public class Symbol <: Identifiable {
     public var name: String = ""
-    public var id: Option<Symbol> = None
+    public let symbolId: SymbolId
+    private var selfId = false
+    private var otherId: Option<Symbol> = None
+    public mut prop id: Option<Symbol> {
+        get() { if (selfId) { Some(this) } else { otherId } }
+        set(value) {
+            selfId = if (let Some(link) <- value) { refEq(this, link) } else { false }
+            otherId = if (selfId) { None } else { value }
+        }
+    }
     public var node: Option<Node> = None
     public var scopeName: String = ""
     public var hashID: HashID = HashID()
     public var scopeLevel: UInt32 = 0u32
     public var astKind: ASTKind = ASTKind.NODE
     public var target: Option<Decl> = None
-    public let children: ArrayList<Symbol> = ArrayList<Symbol>(0)
+    private static let childrenMutex = Mutex()
+    private var storedChildren: Option<ArrayList<Symbol>> = None
+    public prop children: ArrayList<Symbol> {
+        get() {
+            synchronized(childrenMutex) {
+                if (let Some(list) <- storedChildren) { return list }
+                let list = ArrayList<Symbol>(0)
+                storedChildren = list
+                return list
+            }
+        }
+    }
     private let lockedPtrSortKey: AtomicInt64 = AtomicInt64(-1)
 
     // All Ptr wrappers for this reference share the first atomically published key.
@@ -62,31 +83,40 @@ public class Symbol <: Identifiable {
         get() { Int64(hashID.fieldID) }
     }
 
-    public init() {}
+    private init(hash: HashID) {
+        hashID = hash
+        symbolId = SymbolId.Allocate()
+    }
+
+    public init() { this(HashID()) }
+
+    private static func InitialHash(node: Option<Node>): HashID {
+        if (let Some(value) <- node) {
+            if (let Some(file) <- value.curFile) { return SymbolApi.NextHashID(file.fileHash) }
+            return SymbolApi.NextHashID(0)
+        }
+        return HashID()
+    }
 
     public init(name: String, node!: Option<Node> = None) {
+        this(InitialHash(node))
         this.name = name
         this.node = node
         if (let Some(value) <- node) {
             scopeName = value.scopeName
             scopeLevel = value.scopeLevel
             astKind = value.astKind
-            if (let Some(file) <- value.curFile) {
-                hashID = SymbolApi.NextHashID(file.fileHash)
-            } else {
-                hashID = SymbolApi.NextHashID(0)
-            }
         }
     }
 
     public init(fileHash: UInt64, name: String, node: Node, scopeLevel: UInt32, scopeName: String) {
+        this(SymbolApi.NextHashID(fileHash))
         this.name = name
-        id = this
+        selfId = true
         this.node = node
         this.scopeLevel = scopeLevel
         this.scopeName = scopeName
         astKind = node.astKind
-        hashID = SymbolApi.NextHashID(fileHash)
     }
 
     public func UnbindTarget(): Unit {

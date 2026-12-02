@@ -1,6 +1,7 @@
 package cjcj::mangle
 
 import std.collection.*
+import std.sync.Mutex
 import cjcj::ast.*
 
 private func GetDeclKey(node: Node): Option<Node> {
@@ -11,19 +12,309 @@ private func GetDeclKey(node: Node): Option<Node> {
     return None
 }
 
-// Original AST identity keys and vectors, BaseMangler.h:160-172.
+private func GetVariableKey(node: Node): Option<Node> {
+    if (node is VarDeclAbstract && !node.TestAttr(Attribute.GLOBAL)) { return None }
+    return GetDeclKey(node)
+}
+
+// Each group's first row records its size. Later rows carry their ordinal.
+// The same probe table indexes first rows by scope/spelling and later rows by
+// group/declaration. Replaying rows in insertion order preserves duplicates.
+public struct MangleEntrySlot {
+    let group: Int32
+    let ordinal: Int32
+    var count: Int32
+
+    init(group: Int32, ordinal: Int32) {
+        this.group = group
+        this.ordinal = ordinal
+        this.count = if (ordinal == 0) { 1 } else { 0 }
+    }
+}
+
+private struct MangleRow<T> where T <: Node {
+    let owner: Node
+    let name: String
+    let value: T
+    var slot: MangleEntrySlot
+
+    init(owner: Node, name: String, value: T, slot: MangleEntrySlot) {
+        this.owner = owner
+        this.name = name
+        this.value = value
+        this.slot = slot
+    }
+}
+
+private type PlainGroups<T> = HashMap<Node, ArrayList<T>>
+private type NamedGroups<T> = HashMap<Node, HashMap<String, ArrayList<T>>>
+
+private class FlatGroups<T> where T <: Node {
+    var rows: Array<MangleRow<T>>
+    var size: Int64 = 1
+    private var buckets: Array<Int32> = []
+    private var indexed: Int64 = 1
+
+    init(owner: Node, name: String, value: T) {
+        rows = [MangleRow<T>(owner, name, value, MangleEntrySlot(0, 0))]
+    }
+
+    private func Append(row: MangleRow<T>): Unit {
+        if (size == rows.size) {
+            let grown = Array<MangleRow<T>>(2 * size, repeat: row)
+            rows.copyTo(grown)
+            rows = grown
+        } else {
+            rows[size] = row
+        }
+        size++
+    }
+
+    private func GroupHash(owner: Node, name: String): Int64 {
+        return if (name.isEmpty()) { owner.objectId } else { owner.objectId ^ name.hashCode() }
+    }
+
+    private func GroupBucket(owner: Node, name: String, hash: Int64): Int64 {
+        let mask = buckets.size - 1
+        var bucket = hash & mask
+        while (buckets[bucket] >= 0) {
+            let row = rows[Int64(buckets[bucket])]
+            if (row.slot.ordinal == 0 && row.owner.objectId == owner.objectId && row.name == name) { break }
+            bucket = (bucket + 1) & mask
+        }
+        return bucket
+    }
+
+    private func ValueHash(group: Int32, value: T): Int64 {
+        return Int64(group) * 2654435761 ^ value.objectId
+    }
+
+    private func ValueBucket(group: Int32, value: T, hash: Int64): Int64 {
+        let mask = buckets.size - 1
+        var bucket = hash & mask
+        while (buckets[bucket] >= 0) {
+            let row = rows[Int64(buckets[bucket])]
+            if (row.slot.group == group && row.value.objectId == value.objectId) { break }
+            bucket = (bucket + 1) & mask
+        }
+        return bucket
+    }
+
+    private func Grow(): Unit {
+        if (buckets.isEmpty()) {
+            buckets = Array<Int32>(4, repeat: -1)
+            buckets[GroupHash(rows[0].owner, rows[0].name) & 3] = 0
+            return
+        }
+        let grown = Array<Int32>(2 * buckets.size, repeat: -1)
+        let mask = grown.size - 1
+        // Only indexed rows need reinsertion. Each key points to its first save.
+        for (i in buckets where i >= 0) {
+            let row = rows[Int64(i)]
+            let hash = if (row.slot.ordinal == 0) {
+                GroupHash(row.owner, row.name)
+            } else {
+                ValueHash(row.slot.group, row.value)
+            }
+            var bucket = hash & mask
+            while (grown[bucket] >= 0) { bucket = (bucket + 1) & mask }
+            grown[bucket] = i
+        }
+        buckets = grown
+    }
+
+    func Add(owner: Node, name: String, value: T): Unit {
+        if (size >= Int64(Int32.Max)) { throw IllegalStateException("mangler table is full") }
+        let index = Int32(size)
+        let hash = GroupHash(owner, name)
+        if (indexed >= buckets.size / 2) { Grow() }
+        let bucket = GroupBucket(owner, name, hash)
+        let group = buckets[bucket]
+        if (group < 0) {
+            Append(MangleRow<T>(owner, name, value, MangleEntrySlot(index, 0)))
+            buckets[bucket] = index
+            indexed++
+        } else {
+            let key = Int64(group)
+            var first = rows[key]
+            let ordinal = first.slot.count
+            let valueHash = ValueHash(group, value)
+            let valueBucket = ValueBucket(group, value, valueHash)
+            Append(MangleRow<T>(owner, name, value, MangleEntrySlot(group, ordinal)))
+            first.slot.count = ordinal + 1
+            rows[key] = first
+            if (first.value.objectId != value.objectId && buckets[valueBucket] < 0) {
+                buckets[valueBucket] = index
+                indexed++
+            }
+        }
+    }
+
+    func Find(owner: Node, name: String): Int32 {
+        if (buckets.isEmpty()) {
+            let row = rows[0]
+            return if (row.owner.objectId == owner.objectId && row.name == name) { 0 } else { -1 }
+        }
+        return buckets[GroupBucket(owner, name, GroupHash(owner, name))]
+    }
+
+    func Index(group: Int32, value: T): Option<Int64> {
+        let first = rows[Int64(group)]
+        if (first.value.objectId == value.objectId) { return 0 }
+        if (first.slot.count > 1) {
+            let i = buckets[ValueBucket(group, value, ValueHash(group, value))]
+            if (i >= 0) { return Int64(rows[Int64(i)].slot.ordinal) }
+        }
+        return None
+    }
+}
+
+// A retained public map becomes authoritative. The index lock covers saves,
+// lookups, and the complete copy-and-publish transition. Callers synchronize
+// their own mutations through references returned by the public getters.
+private class MangleIndex<T> where T <: Node {
+    private let mutex = Mutex()
+    private var flat: Option<FlatGroups<T>> = None
+    private var plain: Option<PlainGroups<T>> = None
+    private var named: Option<NamedGroups<T>> = None
+
+    func PlainMap(): PlainGroups<T> {
+        synchronized(mutex) {
+            if (let Some(map) <- plain) { return map }
+            let map = PlainGroups<T>()
+            if (let Some(f) <- flat) {
+                for (i in 0..f.size) { Append(map, f.rows[i].owner, f.rows[i].value) }
+            }
+            plain = map
+            flat = None
+            return map
+        }
+    }
+
+    private func MaterializeNamed(): NamedGroups<T> {
+        if (let Some(map) <- named) { return map }
+        let map = NamedGroups<T>()
+        if (let Some(f) <- flat) {
+            for (i in 0..f.size) {
+                let row = f.rows[i]
+                Append(Names(map, row.owner), row.name, row.value)
+            }
+        }
+        named = map
+        flat = None
+        return map
+    }
+
+    func NamedMap(): NamedGroups<T> {
+        synchronized(mutex) { return MaterializeNamed() }
+    }
+
+    func HasNamedMap(): Bool {
+        synchronized(mutex) { return named.isSome() }
+    }
+
+    func EnsureNamedOwner(owner: Node): Unit {
+        synchronized(mutex) { let _ = Names(MaterializeNamed(), owner) }
+    }
+
+    private func Names(map: NamedGroups<T>, owner: Node): HashMap<String, ArrayList<T>> {
+        if (let Some(names) <- map.get(owner)) { return names }
+        let names = HashMap<String, ArrayList<T>>()
+        map[owner] = names
+        return names
+    }
+
+    private func Append<K>(map: HashMap<K, ArrayList<T>>, key: K, value: T): Unit where K <: Hashable & Equatable<K> {
+        if (let Some(values) <- map.get(key)) {
+            values.add(value)
+        } else {
+            let values = ArrayList<T>()
+            values.add(value)
+            map[key] = values
+        }
+    }
+
+    func Add(owner: Node, name: String, value: T): Unit {
+        synchronized(mutex) {
+            if (let Some(map) <- plain) {
+                Append(map, owner, value)
+            } else if (let Some(map) <- named) {
+                Append(Names(map, owner), name, value)
+            } else if (let Some(f) <- flat) {
+                f.Add(owner, name, value)
+            } else {
+                flat = FlatGroups<T>(owner, name, value)
+            }
+        }
+    }
+
+    private func ExposedGroup(owner: Node, name: String): Option<ArrayList<T>> {
+        if (let Some(map) <- plain) { return map.get(owner) }
+        if (let Some(map) <- named) {
+            if (let Some(groups) <- map.get(owner)) { return groups.get(name) }
+        }
+        return None
+    }
+
+    func Count(owner: Node, name: String): Option<Int64> {
+        synchronized(mutex) {
+            if (let Some(f) <- flat) {
+                let group = f.Find(owner, name)
+                if (group >= 0) { return Int64(f.rows[Int64(group)].slot.count) }
+            } else if (let Some(values) <- ExposedGroup(owner, name)) { return values.size }
+            return None
+        }
+    }
+
+    func Index(owner: Node, name: String, target: T, requireGroup!: Bool = false): Option<Int64> {
+        synchronized(mutex) {
+            if (let Some(f) <- flat) {
+                let group = f.Find(owner, name)
+                if (group >= 0) { return f.Index(group, target) }
+            } else if (let Some(values) <- ExposedGroup(owner, name)) {
+                for (i in 0..values.size) {
+                    if (values[i].objectId == target.objectId) { return i }
+                }
+                return None
+            }
+            if (requireGroup) { throw NoneValueException("Value does not exist.") }
+            return None
+        }
+    }
+}
+
 public class ManglerContext {
-    public let file2GlobalWildcardVar = HashMap<Node, ArrayList<VarWithPatternDecl>>()
-    public let node2LocalWildcardVar = HashMap<Node, ArrayList<VarWithPatternDecl>>()
-    public let node2Lambda = HashMap<Node, ArrayList<LambdaExpr>>()
-    public let node2LocalVar = HashMap<Node, HashMap<String, ArrayList<VarDeclAbstract>>>()
-    public let node2LocalFunc = HashMap<Node, HashMap<String, ArrayList<FuncDecl>>>()
-    public let file2ExtendDecl = HashMap<Node, HashMap<String, ArrayList<ExtendDecl>>>()
+    private let globalWildcards = MangleIndex<VarWithPatternDecl>()
+    public prop file2GlobalWildcardVar: HashMap<Node, ArrayList<VarWithPatternDecl>> {
+        get() { globalWildcards.PlainMap() }
+    }
+    private let localWildcards = MangleIndex<VarWithPatternDecl>()
+    public prop node2LocalWildcardVar: HashMap<Node, ArrayList<VarWithPatternDecl>> {
+        get() { localWildcards.PlainMap() }
+    }
+    private let lambdas = MangleIndex<LambdaExpr>()
+    public prop node2Lambda: HashMap<Node, ArrayList<LambdaExpr>> {
+        get() { lambdas.PlainMap() }
+    }
+    private let variables = MangleIndex<VarDeclAbstract>()
+    public prop node2LocalVar: HashMap<Node, HashMap<String, ArrayList<VarDeclAbstract>>> {
+        get() { variables.NamedMap() }
+    }
+    private let functions = MangleIndex<FuncDecl>()
+    public prop node2LocalFunc: HashMap<Node, HashMap<String, ArrayList<FuncDecl>>> {
+        get() { functions.NamedMap() }
+    }
+    private let extensions = MangleIndex<ExtendDecl>()
+    public prop file2ExtendDecl: HashMap<Node, HashMap<String, ArrayList<ExtendDecl>>> {
+        get() { extensions.NamedMap() }
+    }
+    internal func HasExtendMap(): Bool { extensions.HasNamedMap() }
+
     public let fileIndexes = ArrayList<UInt64>()
 
     public static func ReduceUnitTestPackageName(pkgName: String): String {
         let suffix = "$test"
-        return if (EndsWith(pkgName, suffix)) { pkgName[0..pkgName.size - suffix.size] } else { pkgName }
+        return if (pkgName.endsWith(suffix)) { pkgName[0..pkgName.size - suffix.size] } else { pkgName }
     }
 
     public static func CheckAllElementsWildcard(root: Pattern): Bool {
@@ -40,8 +331,7 @@ public class ManglerContext {
 
     public func SaveGlobalWildcardVar(file: File, vpd: VarWithPatternDecl): Unit {
         if (CheckAllElementsWildcard(vpd.irrefutablePattern.getOrThrow())) {
-            if (!file2GlobalWildcardVar.contains(file)) { file2GlobalWildcardVar[file] = ArrayList<VarWithPatternDecl>() }
-            file2GlobalWildcardVar[file].add(vpd)
+            globalWildcards.Add(file, "", vpd)
         }
     }
 
@@ -51,11 +341,7 @@ public class ManglerContext {
                 if (let Some(outer) <- fd.outerDecl) {
                     if (!outer.IsNominalDecl()) {
                         if (let Some(key) <- GetDeclKey(outer)) {
-                            if (!node2LocalFunc.contains(key)) { node2LocalFunc[key] = HashMap<String, ArrayList<FuncDecl>>() }
-                            let names = node2LocalFunc[key]
-                            let name = fd.identifier.Val()
-                            if (!names.contains(name)) { names[name] = ArrayList<FuncDecl>() }
-                            names[name].add(fd)
+                            functions.Add(key, fd.identifier.Val(), fd)
                         }
                     }
                 }
@@ -65,11 +351,7 @@ public class ManglerContext {
             Walker(key, visitPre: { child: Node =>
                 if (let Some(fd) <- (child as FuncDecl)) {
                     if (child != key) {
-                        if (!node2LocalFunc.contains(key)) { node2LocalFunc[key] = HashMap<String, ArrayList<FuncDecl>>() }
-                        let names = node2LocalFunc[key]
-                        let name = fd.identifier.Val()
-                        if (!names.contains(name)) { names[name] = ArrayList<FuncDecl>() }
-                        names[name].add(fd)
+                        functions.Add(key, fd.identifier.Val(), fd)
                     }
                 }
                 VisitAction.WALK_CHILDREN
@@ -78,19 +360,11 @@ public class ManglerContext {
     }
 
     public func SaveLocalWildcardVar2Decl(node: Node): Unit {
-        var key: Option<Node> = None
-        if (let Some(lambda) <- (node as LambdaExpr)) { if (let Some(body) <- lambda.funcBody) { key = body } }
-        else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body } }
-        else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body } }
-        else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL)) { key = vda }
-        }
-        if (let Some(root) <- key) {
+        if (let Some(root) <- GetVariableKey(node)) {
             Walker(root, visitPre: { child: Node =>
                 if (let Some(vda) <- (child as VarWithPatternDecl)) {
                     if (child != root) {
-                        if (!node2LocalWildcardVar.contains(root)) { node2LocalWildcardVar[root] = ArrayList<VarWithPatternDecl>() }
-                        node2LocalWildcardVar[root].add(vda)
+                        localWildcards.Add(root, "", vda)
                     }
                 } else if (child is FuncBody && child != root) { return VisitAction.SKIP_CHILDREN }
                 VisitAction.WALK_CHILDREN
@@ -99,22 +373,11 @@ public class ManglerContext {
     }
 
     public func SaveVar2CurDecl(node: Node): Unit {
-        var key: Option<Node> = None
-        if (let Some(lambda) <- (node as LambdaExpr)) { if (let Some(body) <- lambda.funcBody) { key = body } }
-        else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body } }
-        else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body } }
-        else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL)) { key = vda }
-        }
-        if (let Some(root) <- key) {
+        if (let Some(root) <- GetVariableKey(node)) {
             Walker(root, visitPre: { child: Node =>
                 if (let Some(vda) <- (child as VarDeclAbstract)) {
                     if (child != root) {
-                        if (!node2LocalVar.contains(root)) { node2LocalVar[root] = HashMap<String, ArrayList<VarDeclAbstract>>() }
-                        let names = node2LocalVar[root]
-                        let name = vda.identifier.Val()
-                        if (!names.contains(name)) { names[name] = ArrayList<VarDeclAbstract>() }
-                        names[name].add(vda)
+                        variables.Add(root, vda.identifier.Val(), vda)
                     }
                 } else if (child is FuncBody && child != root) { return VisitAction.SKIP_CHILDREN }
                 VisitAction.WALK_CHILDREN
@@ -122,60 +385,63 @@ public class ManglerContext {
         }
     }
 
-    public func SaveLambda2CurDecl(node: Node): Unit {
-        let keys = ArrayList<Node>()
-        if (let Some(lambda) <- (node as LambdaExpr)) { keys.add(lambda.funcBody.getOrThrow()) }
-        else if (let Some(fd) <- (node as FuncDecl)) {
-            keys.add(fd.funcBody.getOrThrow())
-            if (let Some(array) <- fd.annotationsArray) { keys.add(array) }
-        } else if (let Some(ctor) <- (node as PrimaryCtorDecl)) {
-            keys.add(ctor.funcBody.getOrThrow())
-            if (let Some(array) <- ctor.annotationsArray) { keys.add(array) }
-        } else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL) || (if (let Some(outer) <- vda.outerDecl) {
-                outer.astKind == ASTKind.CLASS_DECL || outer.astKind == ASTKind.INTERFACE_DECL ||
-                outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.ENUM_DECL
-            } else { false })) {
-                keys.add(vda)
-                if (let Some(array) <- vda.annotationsArray) { keys.add(array) }
+    private func HasLambdaScope(decl: VarDeclAbstract): Bool {
+        if (decl.TestAttr(Attribute.GLOBAL)) { return true }
+        if (let Some(outer) <- decl.outerDecl) {
+            return match (outer.astKind) {
+                case ASTKind.CLASS_DECL | ASTKind.INTERFACE_DECL | ASTKind.STRUCT_DECL | ASTKind.ENUM_DECL => true
+                case _ => false
             }
         }
-        for (key in keys) {
-            Walker(key, visitPre: { child: Node =>
-                if (let Some(lambda) <- (child as LambdaExpr)) {
-                    if (child != key) {
-                        if (!node2Lambda.contains(key)) { node2Lambda[key] = ArrayList<LambdaExpr>() }
-                        node2Lambda[key].add(lambda)
-                    }
-                } else if (child is FuncBody && child != key) { return VisitAction.SKIP_CHILDREN }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
+        return false
+    }
+
+    public func SaveLambda2CurDecl(node: Node): Unit {
+        if (let Some(lambda) <- (node as LambdaExpr)) { CollectLambdas(lambda.funcBody.getOrThrow()) }
+        else if (let Some(fd) <- (node as FuncDecl)) {
+            CollectLambdas(fd.funcBody.getOrThrow())
+            if (let Some(array) <- fd.annotationsArray) { CollectLambdas(array) }
+        } else if (let Some(ctor) <- (node as PrimaryCtorDecl)) {
+            CollectLambdas(ctor.funcBody.getOrThrow())
+            if (let Some(array) <- ctor.annotationsArray) { CollectLambdas(array) }
+        } else if (let Some(vda) <- (node as VarDeclAbstract)) {
+            if (HasLambdaScope(vda)) {
+                CollectLambdas(vda)
+                if (let Some(array) <- vda.annotationsArray) { CollectLambdas(array) }
+            }
         }
     }
 
+    private func CollectLambdas(key: Node): Unit {
+        Walker(key, visitPre: { child: Node =>
+            if (let Some(lambda) <- (child as LambdaExpr)) {
+                if (child != key) {
+                    lambdas.Add(key, "", lambda)
+                }
+            } else if (child is FuncBody && child != key) { return VisitAction.SKIP_CHILDREN }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+
     public func SaveExtend2CurFile(file: File, node: ExtendDecl): Unit {
-        if (!file2ExtendDecl.contains(file)) { file2ExtendDecl[file] = HashMap<String, ArrayList<ExtendDecl>>() }
-        let names = file2ExtendDecl[file]
-        let name = node.extendedType.getOrThrow().GetTy().getOrThrow().String()
-        if (!names.contains(name)) { names[name] = ArrayList<ExtendDecl>() }
-        names[name].add(node)
+        let name = try {
+            node.extendedType.getOrThrow().GetTy().getOrThrow().String()
+        } catch (e: Exception) {
+            extensions.EnsureNamedOwner(file)
+            throw e
+        }
+        extensions.Add(file, name, node)
     }
 
     public func GetIndexOfGlobalWildcardVar(file: File, target: VarWithPatternDecl): Option<Int64> {
         if (file.fileHash == 0) { return None }
-        if (let Some(values) <- file2GlobalWildcardVar.get(file)) {
-            for (i in 0..values.size) { if (values[i] == target) { return i } }
-        }
-        return None
+        return globalWildcards.Index(file, "", target)
     }
 
     public func GetIndexOfExtend(file: File, target: ExtendDecl): Option<Int64> {
         let extendedTy = target.extendedType.getOrThrow().GetTy().getOrThrow().String()
-        let values = file2ExtendDecl[file][extendedTy]
-        for (i in 0..values.size) {
-            if (values[i] == target) {
-                return i + CountExtendsInLaterSameNamedFiles(file, extendedTy)
-            }
+        if (let Some(i) <- extensions.Index(file, extendedTy, target, requireGroup: true)) {
+            return i + CountExtendsInLaterSameNamedFiles(file, extendedTy)
         }
         return None
     }
@@ -196,57 +462,29 @@ public class ManglerContext {
                 if (!afterFile || other.fileName != file.fileName) {
                     continue
                 }
-                if (let Some(otherFile) <- file2ExtendDecl.get(other)) {
-                    if (let Some(otherExtends) <- otherFile.get(extendedTy)) {
-                        count += otherExtends.size
-                    }
-                }
+                count += extensions.Count(other, extendedTy) ?? 0
             }
         }
         return count
     }
 
     public func GetIndexOfLocalWildcardVar(node: Node, target: VarWithPatternDecl): Option<Int64> {
-        var key: Option<Node> = None
-        if (let Some(lambda) <- (node as LambdaExpr)) { if (let Some(body) <- lambda.funcBody) { key = body } }
-        else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body } }
-        else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body } }
-        else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL)) { key = vda }
-        }
-        if (let Some(root) <- key) {
-            if (let Some(values) <- node2LocalWildcardVar.get(root)) {
-                for (i in 0..values.size) { if (values[i] == target) { return i } }
-            }
+        if (let Some(root) <- GetVariableKey(node)) {
+            return localWildcards.Index(root, "", target)
         }
         return None
     }
 
     public func GetIndexOfVar(node: Node, target: VarDeclAbstract): Option<Int64> {
-        var key: Option<Node> = None
-        if (let Some(lambda) <- (node as LambdaExpr)) { if (let Some(body) <- lambda.funcBody) { key = body } }
-        else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body } }
-        else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body } }
-        else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL)) { key = vda }
-        }
-        if (let Some(root) <- key) {
-            if (let Some(names) <- node2LocalVar.get(root)) {
-                if (let Some(values) <- names.get(target.identifier.Val())) {
-                    for (i in 0..values.size) { if (values[i] == target) { return i } }
-                }
-            }
+        if (let Some(root) <- GetVariableKey(node)) {
+            return variables.Index(root, target.identifier.Val(), target)
         }
         return None
     }
 
     public func GetIndexOfFunc(node: Node, target: FuncDecl): Option<Int64> {
         if (let Some(key) <- GetDeclKey(node)) {
-            if (let Some(names) <- node2LocalFunc.get(key)) {
-                if (let Some(values) <- names.get(target.identifier.Val())) {
-                    for (i in 0..values.size) { if (values[i] == target) { return i } }
-                }
-            }
+            return functions.Index(key, target.identifier.Val(), target)
         }
         return None
     }
@@ -258,22 +496,15 @@ public class ManglerContext {
         else if (let Some(fd) <- (node as FuncDecl)) { if (let Some(body) <- fd.funcBody) { key = body }; annotation = fd.annotationsArray }
         else if (let Some(ctor) <- (node as PrimaryCtorDecl)) { if (let Some(body) <- ctor.funcBody) { key = body }; annotation = ctor.annotationsArray }
         else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (vda.TestAttr(Attribute.GLOBAL) || (if (let Some(outer) <- vda.outerDecl) {
-                outer.astKind == ASTKind.CLASS_DECL || outer.astKind == ASTKind.INTERFACE_DECL ||
-                outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.ENUM_DECL
-            } else { false })) { key = vda; annotation = vda.annotationsArray }
+            if (HasLambdaScope(vda)) { key = vda; annotation = vda.annotationsArray }
         }
         var offset: Int64 = 0
         if (let Some(root) <- key) {
-            if (let Some(values) <- node2Lambda.get(root)) {
-                for (i in 0..values.size) { if (values[i] == target) { return i } }
-                offset = values.size
-            }
+            if (let Some(i) <- lambdas.Index(root, "", target)) { return i }
+            offset = lambdas.Count(root, "") ?? 0
         }
         if (let Some(root) <- annotation) {
-            if (let Some(values) <- node2Lambda.get(root)) {
-                for (i in 0..values.size) { if (values[i] == target) { return offset + i } }
-            }
+            if (let Some(i) <- lambdas.Index(root, "", target)) { return offset + i }
         }
         throw IllegalArgumentException("index of lambda has no value")
     }
