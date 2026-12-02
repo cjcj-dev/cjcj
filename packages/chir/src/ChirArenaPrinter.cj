@@ -129,6 +129,10 @@ private class ArenaTextPrinter {
             }
             text.append(ValueName(body, body.Operand(id, i)))
         }
+        if (kind == ExprKind.DEBUGEXPR) {
+            let source = UInt32(body.WordAt(payload, 0))
+            if (source != ARENA_INVALID_ID) { text.append(", ${types.ReadString(source)}") }
+        }
         text.append("\n")
         let children = body.OwnedGroups(id)
         for (i in 0..children.len) { Group(body, body.IdAt(children, i), indent + "  ") }
@@ -146,6 +150,8 @@ private class ArenaTextPrinter {
         if (kind == TypeKind.TYPE_FUNC) {
             return "(" + String.join(args[..(args.size - 1)], delimiter: ", ") + ") -> " + args[args.size - 1]
         }
+        if (kind == TypeKind.TYPE_VARRAY) { return "${name}<${args[0]}, ${row.auxBits}>" }
+        if (kind == TypeKind.TYPE_RAWARRAY) { return "${name}<${args[0]}> (dims=${row.auxBits})" }
         return name + "<" + String.join(args, delimiter: ", ") + ">"
     }
 

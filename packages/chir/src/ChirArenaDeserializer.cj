@@ -27,13 +27,24 @@ public class ChirArenaDeserializer {
     }
 
     // Compatibility conversion for callers that still consume a legacy package.
-    public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder): Bool {
+    public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder,
+        rebind!: (CHIRBuilder) -> Unit = { _ => () }): Bool {
+        if (pkg.literalInit == ARENA_INVALID_ID) { return false }
         let data = ChirArenaSerializer.Serialize(pkg)
         try {
+            let staged = CHIRBuilder(CHIRContext())
+            let ptr = data.GetBufferPointer()
+            if (!CHIRDeserializer.Deserialize(ptr, data.size, staged)) { return false }
+            rebind(staged)
+
+            // Replay the checked buffer in the owner's context to preserve its type identities
+            // and builder allocation tracking.
             builder.MergeAllocatedInstance()
             builder.GetChirContext().FreeWholePackage()
             builder.GetChirContext().Init()
-            return CHIRDeserializer.Deserialize(data.GetBufferPointer(), data.size, builder)
+            if (!CHIRDeserializer.Deserialize(ptr, data.size, builder)) { return false }
+            rebind(builder)
+            return true
         } finally {
             data.close()
         }

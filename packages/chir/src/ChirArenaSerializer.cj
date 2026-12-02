@@ -101,6 +101,10 @@ public class ChirArenaSerializer {
         let types = arena.typeArena
         let metadata = arena.wireMetadata
         for ((fn, id) in ArenaDeclarationFunctions(arena, pkg)) {
+            let row = types.ReadFunction(id)
+            if (!row.defined && !arena.HasBody(id)) {
+                arena.AddFunctionBody(id, DeclarationBody(types, id, row.defaultHelpers, fn.GetParams()))
+            }
             var extra = metadata.funcs[id]
             extra.features = types.StoreDeclarationIds(fn.GetFeatures().toArray().map(types.strings.Intern))
             if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
@@ -127,6 +131,30 @@ public class ChirArenaSerializer {
             metadata.defs[id] = extra
         }
         return Serialize(ArenaPhase5BWirePackage(arena))
+    }
+
+    private static func DeclarationBody(types: ChirTypeArena, id: FuncId, defaults: ArenaSpan,
+        params: ArrayList<Parameter>): ChirFuncArena {
+        let body = ChirFuncArena(types, functionId: id)
+        for (i in 0..params.size) {
+            let param = params[i]
+            let ty = types.ImportType(param.GetType().getOrThrow())
+            let ordinal = UInt32(i)
+            let value = body.CreateValue(ARENA_PARAMETER, ty, meta: ordinal)
+            let attrs = param.SnapshotAttrs()
+            body.SetValueMetadata(value, ty, attrs.GetRawAttrs(), attrs.GetHiAttrs(),
+                name: types.strings.Intern(param.GetIdentifier()), sourceName: types.strings.Intern(param.GetSrcCodeIdentifier()),
+                loc: body.EncodeLocation(GetDebugLocation(param)))
+            // Keep the same slot order used by declaration annotations and default-helper hosts.
+            if (ordinal < defaults.len) {
+                let helper = types.DeclarationIdAt(defaults, ordinal)
+                if (helper != ARENA_INVALID_ID) {
+                    let helperValue = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(helper).signature, meta: helper)
+                    body.SetParameterDefaultValue(value, helperValue)
+                }
+            }
+        }
+        return body
     }
 
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {
