@@ -196,8 +196,15 @@ public interface ModuleEmission {
     func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
 }
 
-// Mirrors EmitPackageIR.cpp:467-492.
+// Callers that retain the context expect to find the resulting names in it.
 internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
+    let names = HashSet<String>()
+    GenSubCHIRPackages(cgPkgContext, names)
+    for (name in names) { cgPkgContext.AddLocalizedSymbol(name) }
+}
+
+// GenPackageModules owns the result directly and releases its context after emission.
+private func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols: HashSet<String>): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
         let cgModules = cgPkgContext.GetCGModules()
         let options = cgPkgContext.GetGlobalOptions()
@@ -261,18 +268,10 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
         } else {
             None
         }
-        for (index in 0..cgModules.size) {
-            let cgModule = cgModules[index]
-            SetSymbolLinkageType(cgModule)
-            cgModule.EraseUselessGVAndFunctions()
-            if (let Some(write) <- writer) {
-                // ReleaseLLVMModule normally does this immediately before writing.
-                cgModule.FinalizeDebugInfo()
-                write(cgModule.GetLLVMModule().getOrThrow(), index, cgModules.size)
-            }
-        }
+        localizedSymbols.add(all: cgPkgContext.GetLocalizedSymbols())
+        FinalizeSplitModules(cgPkgContext, localizedSymbols, writer)
         if (options.target.IsWasm()) {
-            EmitWasmRoots(cgModules, cgPkgContext.GetLocalizedSymbols())
+            EmitWasmRoots(cgModules, localizedSymbols)
         }
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
@@ -281,6 +280,51 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
         }
         CGValueRepresentationCensus.Dump()
     }
+}
+
+// CollectCrossModuleReferences has published the complete owner-reference set. Both
+// linkage and DCE now touch only the worker's module and read that immutable set.
+private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: HashSet<String>,
+    writer: Option<FinalizedModuleWriter>): Unit {
+    let modules = pkgCtx.GetCGModules()
+    let finish = { index: Int64, names: ArrayList<String> =>
+        localizedSymbols.add(all: names)
+        if (let Some(write) <- writer) {
+            let module = modules[index]
+            module.FinalizeDebugInfo()
+            write(module.GetLLVMModule().getOrThrow(), index, modules.size)
+        }
+    }
+    let width = GetModuleGenerationWidth(pkgCtx)
+    if (width <= 1 || IsModuleGenerationSerial(pkgCtx.GetGlobalOptions())) {
+        for (i in 0..modules.size) {
+            finish(i, FinalizeModuleLinkage(modules[i]))
+        }
+        return
+    }
+    let queue = TaskQueue(width)
+    let results = ArrayList<TaskResult<ArrayList<String>>>()
+    for (i in 0..modules.size) {
+        let module = modules[i]
+        results.add(queue.AddTask<ArrayList<String>>({ => FinalizeModuleLinkage(module) },
+            priority: UInt64(modules.size - i)))
+    }
+    queue.RunInBackground()
+    try {
+        // Consume in split order as soon as each module is ready.
+        for (i in 0..modules.size) {
+            finish(i, results[i].get())
+        }
+    } finally {
+        // Also join on a writer or worker failure before the caller frees modules.
+        queue.WaitForAllTasksCompleted()
+    }
+}
+
+private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
+    let names = SetSymbolLinkageType(module)
+    module.EraseUselessGVAndFunctions()
+    return names
 }
 
 // Definitions must finish successfully before finalization; both phases must
@@ -362,8 +406,8 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
         checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
     }
     // GenSubCHIRPackages drains each phase before returning or throwing.
-    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext) })
-    let localizedSymbols = cgPkgContext.GetLocalizedSymbols()
+    let localizedSymbols = HashSet<String>()
+    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext, localizedSymbols) })
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {
         localizedSymbolsVec.add(symbol)
@@ -440,107 +484,97 @@ private func RetainCrossModuleODROwner(value: LLVMValueRef, pkgCtx: CGPkgContext
     }
 }
 
-private func SetSymbolLinkageType(cgMod: CGModule): Unit {
-    let moduleHandle = cgMod.GetLLVMModule() ?? return
+private func SetSymbolLinkageType(cgMod: CGModule): ArrayList<String> {
+    let names = ArrayList<String>()
+    let moduleHandle = cgMod.GetLLVMModule() ?? return names
     let pkgCtx = cgMod.GetCGContext().GetCGPkgContext()
-    let linkageTypeKind = LLVMGetMDKindID(cgMod.GetLLVMContext(), "LinkageType")
-    var globalObject = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
-    while (!globalObject.isNull()) {
-        var hasLinkageType = false
-        if (linkageTypeKind != 0u32) {
-            try (countPtr = LibC.malloc<UIntNative>().asResource()) {
-                unsafe { countPtr.value.write(UIntNative(0)) }
-                let entries = unsafe { LLVMGlobalCopyAllMetadata(globalObject, countPtr.value) }
-                let count = unsafe { countPtr.value.read() }
-                if (!entries.isNull()) {
-                    var idx: UInt32 = 0u32
-                    while (idx < UInt32(count)) {
-                        if (unsafe { LLVMValueMetadataEntriesGetKind(entries, idx) } == linkageTypeKind) {
-                            hasLinkageType = true
-                            break
-                        }
-                        idx++
-                    }
-                    unsafe { LLVMDisposeValueMetadataEntries(entries) }
+    let context = cgMod.GetLLVMContext()
+    let kind = LLVMGetMDKindID(context, "LinkageType")
+    // LLVM uniques the LinkageType tuples in this context. Decode each distinct
+    // tuple once, including its string operand, while the module is alive.
+    let decoded = HashMap<UIntNative, LLVMLinkage>()
+    try (count = LibC.malloc<UIntNative>().asResource()) {
+        let visit = { value: LLVMValueRef =>
+            if (let Some(linkage) <- ReadSymbolLinkage(value, context, kind, count.value, decoded)) {
+                unsafe { LLVMGlobalEraseMetadata(value, kind) }
+                if (unsafe { LLVMIsDeclaration(value) } == 0) {
+                    ApplySymbolLinkage(value, linkage, pkgCtx, names)
                 }
             }
+            // Some ODR definitions have no LinkageType annotation.
+            RetainCrossModuleODROwner(value, pkgCtx)
         }
-        if (hasLinkageType) {
-            let linkageType = GetLinkageTypeOfGlobalObject(globalObject)
-            LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), globalObject, "LinkageType")
-            if (unsafe { LLVMIsDeclaration(globalObject) } == 0) {
-                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) {
-                    unsafe { LLVMSetLinkage(globalObject, LLVMLinkageValue(linkageType)) }
-                } else if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Internal) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Private)) {
-                    let symName = LLVMCStringToString(unsafe { LLVMGetValueName(globalObject) }) ?? ""
-                    cgMod.GetCGContext().AddLocalizedSymbol(symName)
-                    if (!pkgCtx.IsCrossModuleReferenced(symName)) {
-                        let curLinkage = unsafe { LLVMGetLinkage(globalObject) }
-                        if (curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.WeakODR) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceAny) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.WeakAny)) {
-                            unsafe { LLVMSetLinkage(globalObject, LLVMLinkageValue(linkageType)) }
-                        }
-                    }
-                }
-            }
+        var global = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
+        while (!global.isNull()) {
+            visit(global)
+            global = unsafe { LLVMGetNextGlobal(global) }
         }
-        RetainCrossModuleODROwner(globalObject, pkgCtx)
-        globalObject = unsafe { LLVMGetNextGlobal(globalObject) }
+        var fn = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
+        while (!fn.isNull()) {
+            visit(fn)
+            fn = unsafe { LLVMGetNextFunction(fn) }
+        }
     }
-    var functionObject = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
-    while (!functionObject.isNull()) {
-        var hasLinkageType = false
-        if (linkageTypeKind != 0u32) {
-            try (countPtr = LibC.malloc<UIntNative>().asResource()) {
-                unsafe { countPtr.value.write(UIntNative(0)) }
-                let entries = unsafe { LLVMGlobalCopyAllMetadata(functionObject, countPtr.value) }
-                let count = unsafe { countPtr.value.read() }
-                if (!entries.isNull()) {
-                    var idx: UInt32 = 0u32
-                    while (idx < UInt32(count)) {
-                        if (unsafe { LLVMValueMetadataEntriesGetKind(entries, idx) } == linkageTypeKind) {
-                            hasLinkageType = true
-                            break
-                        }
-                        idx++
-                    }
-                    unsafe { LLVMDisposeValueMetadataEntries(entries) }
-                }
-            }
+    return names
+}
+
+private func ReadSymbolLinkage(value: LLVMValueRef, context: LLVMContextHandle, kind: UInt32,
+    count: CPointer<UIntNative>, decoded: HashMap<UIntNative, LLVMLinkage>): Option<LLVMLinkage> {
+    let entries = unsafe { LLVMGlobalCopyAllMetadata(value, count) }
+    if (entries.isNull()) { return None }
+    try {
+        for (i in 0u32..UInt32(unsafe { count.read() })) {
+            if (unsafe { LLVMValueMetadataEntriesGetKind(entries, i) } != kind) { continue }
+            let md = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, i) }
+            let key = md.toUIntNative()
+            if (let Some(linkage) <- decoded.get(key)) { return linkage }
+            let linkage = DecodeSymbolLinkage(context, md)
+            decoded[key] = linkage
+            return linkage
         }
-        if (hasLinkageType) {
-            let linkageType = GetLinkageTypeOfGlobalObject(functionObject)
-            LLVMEraseGlobalMetadata(cgMod.GetLLVMContext(), functionObject, "LinkageType")
-            if (unsafe { LLVMIsDeclaration(functionObject) } == 0) {
-                if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.WeakODR) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceAny) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.LinkOnceODR)) {
-                    unsafe { LLVMSetLinkage(functionObject, LLVMLinkageValue(linkageType)) }
-                } else if (LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Internal) ||
-                    LLVMLinkageValue(linkageType) == LLVMLinkageValue(LLVMLinkage.Private)) {
-                    let symName = LLVMCStringToString(unsafe { LLVMGetValueName(functionObject) }) ?? ""
-                    cgMod.GetCGContext().AddLocalizedSymbol(symName)
-                    if (!pkgCtx.IsCrossModuleReferenced(symName)) {
-                        let curLinkage = unsafe { LLVMGetLinkage(functionObject) }
-                        if (curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.WeakODR) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.LinkOnceAny) &&
-                            curLinkage != LLVMLinkageValue(LLVMLinkage.WeakAny)) {
-                            unsafe { LLVMSetLinkage(functionObject, LLVMLinkageValue(linkageType)) }
-                        }
-                    }
-                }
+        return None
+    } finally {
+        unsafe { LLVMDisposeValueMetadataEntries(entries) }
+    }
+}
+
+private func DecodeSymbolLinkage(context: LLVMContextHandle, md: LLVMMetadataRef): LLVMLinkage {
+    let operands = LLVMGetMDNodeOperands(LLVMMetadataToValue(context, md))
+    if (operands.isEmpty()) { throw IllegalArgumentException("unexpected LinkageType metadata") }
+    let name = LLVMGetMDStringValue(operands[0]) ?? throw IllegalArgumentException("unexpected LinkageType metadata")
+    return match (name) {
+        case "AvailableExternallyLinkage" => LLVMLinkage.AvailableExternally
+        case "WeakODRLinkage" => LLVMLinkage.WeakODR
+        case "LinkOnceAnyLinkage" => LLVMLinkage.LinkOnceAny
+        case "LinkOnceODRLinkage" => LLVMLinkage.LinkOnceODR
+        case "InternalLinkage" => LLVMLinkage.Internal
+        case "PrivateLinkage" => LLVMLinkage.Private
+        case "ExternalLinkage" => LLVMLinkage.External
+        case "WeakAnyLinkage" => LLVMLinkage.WeakAny
+        case "AppendingLinkage" => LLVMLinkage.Appending
+        case "ExternalWeakLinkage" => LLVMLinkage.ExternalWeak
+        case "CommonLinkage" => LLVMLinkage.Common
+        case _ => throw IllegalArgumentException("unexpected LinkageType metadata: " + name)
+    }
+}
+
+private func ApplySymbolLinkage(value: LLVMValueRef, linkage: LLVMLinkage, pkgCtx: CGPkgContext,
+    names: ArrayList<String>): Unit {
+    match (linkage) {
+        case AvailableExternally | WeakODR | LinkOnceAny | LinkOnceODR =>
+            unsafe { LLVMSetLinkage(value, LLVMLinkageValue(linkage)) }
+        case Internal | Private =>
+            let name = LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
+            names.add(name)
+            if (pkgCtx.IsCrossModuleReferenced(name)) { return }
+            let current = unsafe { LLVMGetLinkage(value) }
+            if (current != LLVMLinkageValue(LLVMLinkage.LinkOnceODR) &&
+                current != LLVMLinkageValue(LLVMLinkage.WeakODR) &&
+                current != LLVMLinkageValue(LLVMLinkage.LinkOnceAny) &&
+                current != LLVMLinkageValue(LLVMLinkage.WeakAny)) {
+                unsafe { LLVMSetLinkage(value, LLVMLinkageValue(linkage)) }
             }
-        }
-        RetainCrossModuleODROwner(functionObject, pkgCtx)
-        functionObject = unsafe { LLVMGetNextFunction(functionObject) }
+        case _ => ()
     }
 }
 

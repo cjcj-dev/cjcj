@@ -87,8 +87,8 @@ public class CGContext {
     private let llvmUsedGVs: HashSet<String> = HashSet<String>()
     private let callBasesToInline: ArrayList<(LLVMValueRef, LLVMValueRef)> = ArrayList<(LLVMValueRef, LLVMValueRef)>()
     private let callBasesToReplace: ArrayList<CallBaseToReplaceInfo> = ArrayList<CallBaseToReplaceInfo>()
-    private let virtualCallInfo4LICMMap: ArrayList<(CGFunction, ArrayList<VirtualCallInfo4LICM>)> =
-        ArrayList<(CGFunction, ArrayList<VirtualCallInfo4LICM>)>()
+    private let virtualCallInfo4LICMMap: HashMap<UIntNative, ArrayList<VirtualCallInfo4LICM>> =
+        HashMap<UIntNative, ArrayList<VirtualCallInfo4LICM>>()
     private let dependentPartialOrderOfTypes: ArrayList<PartialOrderPair> = ArrayList<PartialOrderPair>()
     private let debugLocOfRetExpr: HashMap<UIntNative, ArrayList<DebugLocation>> =
         HashMap<UIntNative, ArrayList<DebugLocation>>()
@@ -223,10 +223,8 @@ public class CGContext {
     }
 
     public func AddVirtualCallInfo4LICM(cgfunc: CGFunction, info: VirtualCallInfo4LICM): Unit {
-        for ((mappedCGFunc, vec) in virtualCallInfo4LICMMap) {
-            if (!refEq(mappedCGFunc, cgfunc)) {
-                continue
-            }
+        let key = cgfunc.GetRawFunction().toUIntNative()
+        if (let Some(vec) <- virtualCallInfo4LICMMap.get(key)) {
             var idx = vec.size - 1
             while (idx >= 0) {
                 if (vec[idx].prepForVirtualCallBB.toUIntNative() == info.prepForVirtualCallBB.toUIntNative()) {
@@ -239,34 +237,24 @@ public class CGContext {
         }
         let vec = ArrayList<VirtualCallInfo4LICM>()
         vec.add(info)
-        virtualCallInfo4LICMMap.add((cgfunc, vec))
+        virtualCallInfo4LICMMap[key] = vec
     }
 
     public func SetGetOuterTypeInst(cgfunc: CGFunction, prepForVirtualCallBB: LLVMBasicBlockRef,
         getOuterTypeInst: LLVMValueRef): Unit {
-        for ((mappedCGFunc, vec) in virtualCallInfo4LICMMap) {
-            if (!refEq(mappedCGFunc, cgfunc)) {
-                continue
+        let vec = virtualCallInfo4LICMMap.get(cgfunc.GetRawFunction().toUIntNative()) ?? return
+        var idx = vec.size - 1
+        while (idx >= 0) {
+            if (vec[idx].prepForVirtualCallBB.toUIntNative() == prepForVirtualCallBB.toUIntNative()) {
+                vec[idx].SetGetOuterTypeInst(getOuterTypeInst)
+                return
             }
-            var idx = vec.size - 1
-            while (idx >= 0) {
-                if (vec[idx].prepForVirtualCallBB.toUIntNative() == prepForVirtualCallBB.toUIntNative()) {
-                    vec[idx].SetGetOuterTypeInst(getOuterTypeInst)
-                    return
-                }
-                idx--
-            }
-            return
+            idx--
         }
     }
 
     public func GetVirtualCallInfo4LICM(cgfunc: CGFunction): ArrayList<VirtualCallInfo4LICM> {
-        for ((mappedCGFunc, vec) in virtualCallInfo4LICMMap) {
-            if (refEq(mappedCGFunc, cgfunc)) {
-                return vec
-            }
-        }
-        return ArrayList<VirtualCallInfo4LICM>()
+        return virtualCallInfo4LICMMap.get(cgfunc.GetRawFunction().toUIntNative()) ?? ArrayList<VirtualCallInfo4LICM>()
     }
 
     public func AddDebugLocOfRetExpr(funcValue: LLVMValueRef, debugLoc: DebugLocation): Unit {

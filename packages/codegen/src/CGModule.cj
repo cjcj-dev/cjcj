@@ -1369,6 +1369,13 @@ public class CGModule {
     }
 
     public func InitDebugInfo(): Unit {
+        if (!cgCtx.IsLineInfoEnabled() && !cgCtx.GetCGPkgContext().IsIncrementEnabled() &&
+            !cgCtx.GetCompileOptions().enIncrementalCompilation) {
+            // GlobalVariableGenerator calls CreateGlobalVar unconditionally. Keep its
+            // no-op receiver, without constructing any native LLVM debug state.
+            diBuilder = DIBuilder.disabled
+            return
+        }
         if (let Some(moduleHandle) <- module) {
             AddUInt32ModuleFlag(moduleHandle.raw, "Debug Info Version",
                 UInt64(unsafe { LLVMDebugMetadataVersion() }))
