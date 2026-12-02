@@ -63,7 +63,8 @@ private func IntegerWidth(ty: TypeKind): UInt64 {
     match (ty) {
         case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 => 8u64
         case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 => 16u64
-        case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 => 32u64
+        case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE => 32u64
+        case TypeKind.TYPE_BOOLEAN => 1u64
         case _ => 64u64
     }
 }
@@ -102,7 +103,9 @@ private func FoldFloat(kind: ExprKind, ty: TypeKind, lhs: UInt64, rhs: UInt64): 
 
 private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs: ArenaConstCell,
     strategy: OverflowStrategy): ArenaConstCell {
-    let checked = strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING
+    // Signed division under NA returns the wrapped minimum on MIN / -1.
+    let divisionWraps = kind == ExprKind.DIV && strategy == OverflowStrategy.NA
+    let checked = !divisionWraps && strategy != OverflowStrategy.WRAPPING && strategy != OverflowStrategy.SATURATING
     let x = lhs.value
     let y = rhs.value
     let tag = ScalarTag(ty)
@@ -132,7 +135,8 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
             bits = IntegerBits(result.value)
         case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.DIV | ExprKind.MOD | ExprKind.NEG =>
             if (tag == ArenaConstCell.Int) {
-                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y), strategy)
+                let result = OverflowChecker.IsIntOverflow(ty, kind, SignExtend64(x), SignExtend64(y),
+                    if (divisionWraps) { OverflowStrategy.WRAPPING } else { strategy })
                 if (checked && result.isOverflow) { return unknown }
                 bits = IntegerBits(result.value)
             } else {
@@ -219,9 +223,11 @@ public class ArenaConstAnalysis {
         if (literal.kind < 1 || literal.kind > 4 || literal.typeId == ARENA_INVALID_ID) { return unknown }
         let ty = ArenaWireTypeKind(body.Types().ReadType(literal.typeId).kind)
         let tag = ScalarTag(ty)
-        if (tag == ArenaConstCell.Top || ty == TypeKind.TYPE_FLOAT16) { return unknown }
+        if (tag == ArenaConstCell.Top) { return unknown }
         let bits = if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty))) }
-            else if (tag == ArenaConstCell.UInt) { CutOffHighBits(literal.bits, ty) } else { literal.bits }
+            else if (tag == ArenaConstCell.UInt) { CutOffHighBits(literal.bits, ty) }
+            else if (tag == ArenaConstCell.Float) { CutOffHighBits(Float64.fromBits(literal.bits), ty).toBits() }
+            else { literal.bits }
         return ArenaConstCell(tag, value: bits)
     }
 
@@ -312,13 +318,22 @@ public class ArenaConstAnalysis {
         }
         if (kind == ExprKind.MULTIBRANCH && (condition.tag == ArenaConstCell.Int || condition.tag == ArenaConstCell.UInt ||
             condition.tag == ArenaConstCell.RuneValue || condition.tag == ArenaConstCell.BoolValue)) {
-            let payload = body.Payload(expr)
-            for (i in 1u32..payload.len) {
-                if (body.WordAt(payload, i) == condition.value) { return 1 + i }
-            }
-            return 1u32
+            let ty = KindOf(body.Operand(expr, 0))
+            let mask = UInt64.Max >> (64u64 - IntegerWidth(ty))
+            let selected = SwitchOperand(body.Payload(expr), condition.value, mask)
+            // A body reader has no target triple. Native switches must agree on both supported widths.
+            if ((ty == TypeKind.TYPE_INT_NATIVE || ty == TypeKind.TYPE_UINT_NATIVE) &&
+                selected != SwitchOperand(body.Payload(expr), condition.value, 0xffffffffu64)) { return ARENA_INVALID_ID }
+            return selected
         }
         return ARENA_INVALID_ID
+    }
+
+    private func SwitchOperand(payload: ArenaSpan, selector: UInt64, mask: UInt64): UInt32 {
+        for (i in 1u32..payload.len) {
+            if ((body.WordAt(payload, i) & mask) == (selector & mask)) { return 1 + i }
+        }
+        return 1u32
     }
 
     // Checked integer operations with concrete, correctly typed operands either

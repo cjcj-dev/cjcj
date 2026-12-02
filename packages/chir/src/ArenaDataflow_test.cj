@@ -440,6 +440,160 @@ class ArenaDataflowTest {
         }
     }
 
+    @TestCase
+    func NarrowIntMultiBranchMatchesMaskedCase(): Unit {
+        for (word in [0xffu64, 0x1ffu64]) {
+            let f = FlowFixture()
+            let fallback = f.b.CreateBlock(f.group)
+            let hit = f.b.CreateBlock(f.group)
+            let selector = f.Constant(f.entry, f.c.GetInt8Ty(), IntLiteral(-1))
+            f.entry.AppendExpression(f.b.CreateMultiBranch(selector, fallback, ArrayList<UInt64>([word]),
+                ArrayList<Block>([hit]), f.entry))
+            f.Exit(fallback)
+            f.Exit(hit)
+            let body = f.Import()
+            let analysis = ArenaConstAnalysis(body)
+            @Expect(analysis.ResolvedTarget(f.BlockID(f.entry)), f.BlockID(hit))
+            analysis.Rewrite()
+            let term = body.ReadBlock(f.BlockID(f.entry)).lastExpr
+            @Expect(ArenaExprKind(body.ReadExpr(term).kind), ExprKind.GOTO)
+            @Expect(ArenaTarget(body, term, 0), f.BlockID(hit))
+        }
+    }
+
+    @TestCase
+    func Float32ComparisonRoundsBeforeFolding(): Unit {
+        for (half in [false, true]) {
+            let f = FlowFixture()
+            let ty = if (half) { f.c.GetFloat16Ty() } else { f.c.GetFloat32Ty() }
+            let exact = if (half) { 2048.0 } else { 16777216.0 }
+            let a = f.Constant(f.entry, ty, FloatLiteral(exact + 1.0))
+            let b = f.Constant(f.entry, ty, FloatLiteral(exact))
+            let eq = f.b.CreateBinaryExpression(ExprKind.EQUAL, f.c.GetBoolTy(), a, b, f.entry)
+            f.entry.AppendExpression(eq)
+            f.Exit(f.entry)
+            let body = f.Import()
+            let result = body.ReadExpr(f.ID(body, eq)).result
+            ArenaConstAnalysis(body).Rewrite()
+            let folded = body.ReadValue(result).defExpr
+            @Assert(ArenaExprKind(body.ReadExpr(folded).kind), ExprKind.CONSTANT)
+            @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
+        }
+    }
+
+    @TestCase
+    func DefaultStrategyTryDivMinNegOneKeepsNormalEdge(): Unit {
+        for (op in [ExprKind.DIV, ExprKind.MOD]) {
+            let f = FlowFixture()
+            let ty = f.c.GetInt64Ty()
+            let slot = f.Allocate(ty)
+            let left = f.b.CreateBlock(f.group)
+            let right = f.b.CreateBlock(f.group)
+            let merge = f.b.CreateBlock(f.group)
+            let error = f.b.CreateBlock(f.group)
+            f.entry.AppendExpression(f.b.CreateBranch(f.Condition(), left, right, f.entry))
+            f.Store(left, slot, 1)
+            let x = f.Constant(left, ty, IntLiteral(Int64.Min))
+            let y = f.Constant(left, ty, IntLiteral(-1))
+            let term = f.b.CreateTryBinaryExpression(ty, op, x, y, merge, error, left)
+            left.AppendExpression(term)
+            f.Store(right, slot, 2)
+            right.AppendExpression(f.b.CreateGoTo(merge, right))
+            let load = f.LoadAt(merge, slot)
+            f.Exit(merge)
+            f.Exit(error)
+            let body = f.Import()
+            let analysis = ArenaConstAnalysis(body)
+            let id = f.ID(body, load)
+            let fact = analysis.Value(body.ReadExpr(f.ID(body, term)).result)
+            @Expect(fact.tag, ArenaConstCell.Int)
+            @Expect(SignExtend64(fact.value), if (op == ExprKind.DIV) { Int64.Min } else { 0 })
+            @Expect(analysis.ResolvedTarget(f.BlockID(left)), f.BlockID(merge))
+            @Expect(analysis.Reached(f.BlockID(error)), false)
+            @Expect(analysis.Value(body.ReadExpr(id).result).tag, ArenaConstCell.Top)
+            analysis.Rewrite()
+            @Expect(body.IsDeleted(id), false)
+            @Expect(ArenaExprKind(body.ReadExpr(id).kind), ExprKind.LOAD)
+        }
+    }
+
+    @TestCase
+    func VolatileReferenceFieldLoadSurvivesDCE(): Unit {
+        let f = FlowFixture()
+        let queue = f.b.CreateClassDef("std.core", "ReferenceQueue", "ReferenceQueue")
+        let queueTy = f.c.GetClassTy(queue, ArrayList<Type>())
+        queue.SetType(queueTy)
+        let reference = f.b.CreateClassDef("std.core", "Reference", "Reference")
+        let refTy = f.c.GetClassTy(reference, ArrayList<Type>())
+        reference.SetType(refTy)
+        let queueRef = f.c.GetRefTy(queueTy)
+        reference.AddInstanceVar(MemberVarInfo("_queue", queueRef))
+        let base = f.Allocate(refTy)
+        let field = f.b.CreateGetElementRef(f.c.GetRefTy(queueRef), base, ArrayList<UInt64>([0]), f.entry)
+        f.entry.AppendExpression(field)
+        let load = f.b.CreateLoad(queueRef, field.GetResult().getOrThrow(), f.entry)
+        f.entry.AppendExpression(load)
+        let local = f.LoadAt(f.entry, f.Allocate(f.c.GetInt64Ty()))
+        f.Exit(f.entry)
+        let body = f.Import()
+        let fieldID = f.ID(body, field)
+        let loadID = f.ID(body, load)
+        let localID = f.ID(body, local)
+        ArenaCFGSimplify.RunDCE(body)
+        @Expect(body.IsDeleted(loadID), false)
+        @Expect(body.IsDeleted(fieldID), false)
+        @Expect(body.IsDeleted(localID), true)
+    }
+
+    @TestCase
+    func TryAllocateLoopResetsReadOnlySlotOnNormalEdge(): Unit {
+        let f = FlowFixture()
+        let header = f.b.CreateBlock(f.group)
+        let success = f.b.CreateBlock(f.group)
+        let error = f.b.CreateBlock(f.group)
+        f.entry.AppendExpression(f.b.CreateGoTo(header, f.entry))
+        let ty = f.c.GetInt64Ty()
+        let alloc = f.b.CreateTryAllocate(f.c.GetRefTy(ty), ty, success, error, header)
+        header.AppendExpression(alloc)
+        let slot = alloc.GetResult().getOrThrow()
+        slot.EnableAttr(Attribute.READONLY)
+        f.Store(success, slot, 1)
+        success.AppendExpression(f.b.CreateGoTo(header, success))
+        f.Exit(error)
+        let body = f.Import()
+        let check = ArenaVarInitCheck(body)
+        let id = body.ReadExpr(f.ID(body, alloc)).result
+        @Expect(check.MaybeInitialized(f.BlockID(success), id), false)
+        @Expect(check.MaybeUninitialized(f.BlockID(success), id), true)
+        @Expect(check.MaybeInitialized(f.BlockID(error), id), true)
+        for (expr in 0u32..body.ExprCount()) { @Expect(check.ReassignedReadOnly(expr), false) }
+    }
+
+    @TestCase
+    func UninitializedTupleElementRefDetected(): Unit {
+        let f = FlowFixture()
+        let ty = f.c.GetInt64Ty()
+        let slot = f.Allocate(f.c.GetTupleTy(ArrayList<Type>([ty, ty])))
+        let refTy = f.c.GetRefTy(ty)
+        let first = f.b.CreateGetElementRef(refTy, slot, ArrayList<UInt64>([0]), f.entry)
+        f.entry.AppendExpression(first)
+        let address = first.GetResult().getOrThrow()
+        let uninitialized = f.LoadAt(f.entry, address)
+        let value = f.Constant(f.entry, ty, IntLiteral(1))
+        f.entry.AppendExpression(f.b.CreateStoreElementRef(value, slot, ArrayList<UInt64>([0]), f.entry))
+        let initialized = f.LoadAt(f.entry, address)
+        let second = f.b.CreateGetElementRef(refTy, slot, ArrayList<UInt64>([1]), f.entry)
+        f.entry.AppendExpression(second)
+        let sibling = f.LoadAt(f.entry, second.GetResult().getOrThrow())
+        f.Exit(f.entry)
+        let body = f.Import()
+        let check = ArenaVarInitCheck(body)
+        @Expect(check.UninitializedUse(f.ID(body, first)), true)
+        @Expect(check.UninitializedUse(f.ID(body, uninitialized)), true)
+        @Expect(check.UninitializedUse(f.ID(body, initialized)), false)
+        @Expect(check.UninitializedUse(f.ID(body, sibling)), true)
+    }
+
     private func OperandKey(body: ChirFuncArena, value: ValId): String {
         let row = body.ReadValue(value)
         let tag = ArenaValueTag(value)

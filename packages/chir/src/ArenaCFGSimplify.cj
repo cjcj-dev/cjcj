@@ -14,9 +14,15 @@ private func ArenaDeadIfUnused(body: ChirBodyReader, expr: ExprId): Bool {
     let kind = ArenaExprKind(body.ReadExpr(expr).kind)
     match (kind) {
         case ExprKind.CONSTANT | ExprKind.TUPLE | ExprKind.FIELD | ExprKind.VARRAY | ExprKind.LAMBDA |
-            ExprKind.LOAD | ExprKind.GET_ELEMENT_REF | ExprKind.NOT | ExprKind.BITNOT |
+            ExprKind.GET_ELEMENT_REF | ExprKind.NOT | ExprKind.BITNOT |
             ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR | ExprKind.AND | ExprKind.OR |
             ExprKind.LT | ExprKind.LE | ExprKind.GT | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL => true
+        case ExprKind.LOAD =>
+            // Field and external addresses may require a volatile or weak runtime read.
+            let def = body.ReadValue(body.Operand(expr, 0)).defExpr
+            if (def == ARENA_INVALID_ID) { return false }
+            let producer = ArenaExprKind(body.ReadExpr(def).kind)
+            producer == ExprKind.ALLOCATE || producer == ExprKind.TRY_ALLOCATE
         case ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP | ExprKind.NEG =>
             let strategy = ArenaStrategy(body, expr)
             strategy == OverflowStrategy.WRAPPING || strategy == OverflowStrategy.SATURATING ||
