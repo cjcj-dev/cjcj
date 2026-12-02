@@ -890,7 +890,7 @@ private func ArenaBuildPackageAccessLevel(level: AstAccessLevel): AccessLevel {
 
 public struct ArenaAST2CHIRBuildResult {
     public let arena: ChirArenaPackage
-    // Counts source functions and global initializer bodies translated by this build.
+    // Counts source functions and AST global initializer bodies, including annotation targets.
     public let directTranslatedCount: Int64
     public let fallbackTranslatedCount: Int64
 
@@ -969,7 +969,7 @@ public class ArenaAST2CHIR {
     private let initFuncsForConstVar: ArrayList<Function> = ArrayList<Function>()
     private let initFuncsForAnnoFactory: ArrayList<Function> = ArrayList<Function>()
     private let annoFactoryFuncs: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>()
-    private let annotationTargets: HashMap<GlobalVar, AstExpr> = HashMap<GlobalVar, AstExpr>()
+    private let annotationTargets = HashMap<GlobalVar, (AstDecl, AstExpr)>()
     private let classDeclWithAnnotation: ArrayList<(AstClassDecl, ClassDef)> = ArrayList<(AstClassDecl, ClassDef)>()
     private let maybeUnreachable: HashMap<Block, Expression> = HashMap<Block, Expression>()
     private let isComputingAnnos: Bool
@@ -1058,15 +1058,15 @@ public class ArenaAST2CHIR {
             let oldCount = cold.GetGlobalFunctionsRef().size
             var published = false
             try {
+                if ((let Some(work) <- ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
+                    chirType, builder.context, globalCache, opts)) && (let Some(body) <- work.Run())) {
+                    PublishDirectBody(arena, work, body)
+                    published = true
+                    continue
+                }
                 let trans = CreateTranslator()
                 if (let Some(varDecl) <- (decl as AstVarDecl)) {
                     let global = RequireGlobalVar(globalCache.Get(varDecl))
-                    if ((let Some(work) <- ArenaTranslator.PrepareInitializer(varDecl, global, fn, arena.typeArena,
-                        chirType, builder.context, globalCache, opts)) && (let Some(body) <- work.Run())) {
-                        PublishDirectBody(arena, work, body)
-                        published = true
-                        continue
-                    }
                     EnsureInitializerEntry(fn)
                     trans.TranslateInitializerToFunctionImpl(fn, varDecl, global)
                 } else {
@@ -1088,7 +1088,7 @@ public class ArenaAST2CHIR {
         initializerBodies.clear()
         TranslateFunctionBodies(arena, bodies, workers)
         TranslateVecDecl(globalAndStaticVars, CreateTranslator())
-        TranslateAnnotationRelatedDecls()
+        TranslateAnnotationRelatedDecls(arena)
         packageInitializerBlocks.clear()
         MergeColdAllocations()
         for (fn in cold.GetGlobalFunctionsRef()) {
@@ -1786,7 +1786,7 @@ public class ArenaAST2CHIR {
                 let initFunc = CreateInitFuncForAnnotationTargetVar(globalVar)
                 globalVar.SetInitFunc(initFunc)
                 initFuncsForConstVar.add(initFunc)
-                annotationTargets[globalVar] = children[index]
+                annotationTargets[globalVar] = (decl, children[index])
             }
             classDef.SetAnnotationTargets(vars)
         }
@@ -2244,6 +2244,7 @@ public class ArenaAST2CHIR {
     }
 
     private func TranslateFallbackDecl(arena: ChirArenaPackage, decl: AstDecl, fn: Function): Unit {
+        // Compatibility for AST forms or compilation modes the direct translator cannot represent yet.
         let oldCount = CurrentPackage().GetGlobalFunctionsRef().size
         let trans = CreateTranslator()
         trans.SetTopLevel(decl)
@@ -2363,9 +2364,15 @@ public class ArenaAST2CHIR {
     }
 
     // C++: CHIR/AST2CHIR/AST2CHIR.cpp:365-390.
-    private func TranslateAnnotationRelatedDecls(): Unit {
-        for ((globalVar, expr) in annotationTargets) {
+    private func TranslateAnnotationRelatedDecls(arena: ChirArenaPackage): Unit {
+        for ((globalVar, (decl, expr)) in annotationTargets) {
             let initFunc = globalVar.GetInitFunc().getOrThrow()
+            if ((kind != IncreKind.INCR &&
+                (let Some(work) <- ArenaTranslator.PrepareAnnotationTarget(decl, expr, globalVar, initFunc,
+                    arena.typeArena, chirType, builder.context, globalCache, opts))) && (let Some(body) <- work.Run())) {
+                PublishDirectBody(arena, work, body)
+                continue
+            }
             let entry = initFunc.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
             let trans = CreateTranslator()
             trans.SetCurrentBlock(entry)
@@ -2377,6 +2384,7 @@ public class ArenaAST2CHIR {
             CJC_ASSERT(parentBlock.GetTerminator().isNone())
             let createdExpression2202 = builder.CreateExit(None, parentBlock)
             parentBlock.AppendExpression(createdExpression2202)
+            fallbackTranslatedCount++
         }
         for ((decl, funcDef) in annoFactoryFuncs) {
             let trans = CreateTranslator()
