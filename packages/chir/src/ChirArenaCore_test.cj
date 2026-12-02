@@ -60,7 +60,7 @@ private class CoreImportFixture {
         builder.MergeAllocatedInstance()
     }
 
-    private func MakeBody(fn: Function): Block {
+    func MakeBody(fn: Function): Block {
         let group = builder.CreateBlockGroup(fn)
         fn.InitBody(group)
         let block = builder.CreateBlock(group)
@@ -162,6 +162,95 @@ class ChirArenaCoreTest {
         parallel.RebuildGlobalUses()
         @Expect(!parallel.HasBody(last))
         @Expect(parallel.funcUses.get(modal).getOrThrow().size, 30)
+    }
+
+    @TestCase
+    func rebuildGlobalUsesCapturesSpawnExecuteClosureAndAnnotations(): Unit {
+        let fixture = CoreImportFixture()
+        let b = fixture.builder
+        let ctx = fixture.ctx
+        let unit = ctx.GetUnitTy()
+        let sig = ctx.GetFuncTy(ArrayList<Type>(), unit)
+        let owner = b.CreateFunction(sig, "spawn_owner")
+        let entry = fixture.MakeBody(owner)
+        let group = owner.GetBody().getOrThrow()
+        let success = b.CreateBlock(group)
+        let error = b.CreateBlock(group)
+        let spawned = b.CreateFunction(sig, "execute_spawn")
+        let tried = b.CreateFunction(sig, "execute_try_spawn")
+        let wrapped = b.CreateFunction(sig, "annotation_method")
+        for (fn in [spawned, tried, wrapped]) {
+            let block = fixture.MakeBody(fn)
+            block.AppendTerminator(b.CreateExit(None, block))
+        }
+        let factory = b.CreateGlobalVar(ctx.GetRefTy(ctx.GetInt64Ty()), "annotation_global")
+        let object = b.CreateConstant(ctx.GetInt64Ty(), IntLiteral(7), entry)
+        entry.AppendExpression(object)
+        let spawnExpr = b.CreateSpawn(unit, object.GetResult().getOrThrow(), entry)
+        spawnExpr.SetExecuteClosure(spawned)
+        spawnExpr.Set<WrappedRawMethod, Option<Function>>(Some(wrapped))
+        spawnExpr.Set<AnnoFactoryInfo, ArrayList<GlobalVar>>(ArrayList<GlobalVar>([factory]))
+        entry.AppendExpression(spawnExpr)
+        let tryExpr = b.CreateTrySpawn(unit, object.GetResult().getOrThrow(), success, error, entry)
+        tryExpr.SetExecuteClosure(tried)
+        entry.AppendTerminator(tryExpr)
+        for (block in [success, error]) { block.AppendTerminator(b.CreateExit(None, block)) }
+        b.MergeAllocatedInstance()
+
+        let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(fixture.pkg, 8)
+        let ownerId = pkg.FindFunctionId(owner).getOrThrow()
+        let body = pkg.GetBody(ownerId).getOrThrow()
+        ChirArenaVerifier.Verify(body)
+        pkg.RebuildGlobalUses()
+        for ((fn, expr) in [(spawned, 1u32), (tried, 2u32), (wrapped, 1u32)]) {
+            @Expect(fn.GetUsersCount(), 0)
+            let id = pkg.FindFunctionId(fn).getOrThrow()
+            let uses = pkg.funcUses.get(id) ?? ArrayList<(FuncId, ExprId)>()
+            @Assert(uses.size, 1)
+            @Expect(uses[0][0], ownerId)
+            @Expect(uses[0][1], expr)
+        }
+        @Expect(factory.GetUsersCount(), 0)
+        let factoryId = pkg.typeArena.ImportGlobal(factory)
+        let uses = pkg.globalUses.get(factoryId) ?? ArrayList<(FuncId, ExprId)>()
+        @Assert(uses.size, 1)
+        @Expect(uses[0][0], ownerId)
+        @Expect(uses[0][1], 1u32)
+    }
+
+    @TestCase
+    func parallelImportFailureLeavesLegacyBodiesIntact(): Unit {
+        let fixture = CoreImportFixture()
+        let pkg = fixture.pkg
+        let funcs = pkg.GetGlobalFuncsWithBody()
+        let groups = Array<BlockGroup>(funcs.size, { i => funcs[i].GetBody().getOrThrow() })
+        let blocks = Array<Block>(funcs.size, { i => funcs[i].GetEntryBlock().getOrThrow() })
+        let exprCounts = Array<Int64>(funcs.size, { i => blocks[i].GetExpressionsRef().size })
+        let broken = blocks[blocks.size - 1].GetExpressionsRef()[4]
+        // Prepare succeeds, but the worker sees two operands and only one legacy user.
+        fixture.modal.RemoveUserOnly(broken)
+        let nodes = fixture.ctx.GetAllNodesNum()
+        let users = fixture.modal.GetUsersCount()
+        for (workers in [1i64, 8i64]) {
+            @Expect(ArgumentError({ =>
+                ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, workers, detachLegacy: true,
+                    context: Some(fixture.ctx))
+                ()
+            }), "legacy arena user count differs")
+            @Expect(pkg.GetGlobalFuncsWithBody().size, funcs.size)
+            @Expect(fixture.ctx.GetAllNodesNum(), nodes)
+            @Expect(fixture.modal.GetUsersCount(), users)
+            for (i in 0..funcs.size) {
+                @Expect(refEq(funcs[i].GetBody().getOrThrow(), groups[i]))
+                @Expect(refEq(groups[i].GetEntryBlock().getOrThrow(), blocks[i]))
+                @Expect(blocks[i].GetExpressionsRef().size, exprCounts[i])
+            }
+        }
+        fixture.modal.AddUserOnly(broken)
+        let retry = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 8, detachLegacy: true,
+            context: Some(fixture.ctx))
+        @Expect(retry.HasBody(retry.FindFunctionId(fixture.modal).getOrThrow()))
+        @Expect(pkg.GetGlobalFuncsWithBody().isEmpty())
     }
 
     @TestCase
@@ -279,6 +368,161 @@ class ChirArenaCoreTest {
     }
 
     @TestCase
+    func cloneGroupIntoPreservesLandingPadIsolatesLiteralsRemapsLambdaHostAndValidatesCapturesFirst(): Unit {
+        let ctx = CHIRContext()
+        let types = ChirTypeArena()
+        let ty = types.ImportType(ctx.GetInt64Ty())
+        var row = ConstSlot()
+        row.typeId = ty
+        row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
+        row.bits = 19
+        let constId = types.InternConstant(row)
+        let src = CoreBody(types)
+        let source = src.arena
+        let host = source.CreateValue(ARENA_PARAMETER, ty, meta: 0)
+        source.SetGroupParameters(src.group, [host])
+        let literal = source.CreateValue(ARENA_LITERAL, ty, meta: constId)
+        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
+        source.AppendExpr(src.entry, ExprKind.CONSTANT, [literal])
+        let capture = source.CreateValue(ARENA_LOCAL, ty)
+        let child = source.CreateGroup()
+        let childEntry = source.CreateBlock(child)
+        source.SetGroupEntry(child, childEntry)
+        source.AppendExpr(childEntry, ExprKind.EXIT, [capture])
+        let absent = UInt64(ARENA_INVALID_ID)
+        let lambda = source.AppendExpr(src.entry, ExprKind.LAMBDA, [],
+            payload: [absent, absent, absent, 0u64, ArenaSpan().Pack(), UInt64(host), absent])
+        source.SetOwnedGroups(lambda, [child])
+        source.AppendExpr(src.entry, ExprKind.EXIT, [])
+        ChirArenaVerifier.Verify(source)
+
+        let caller = CoreBody(types)
+        let dst = caller.arena
+        let actual = dst.CreateValue(ARENA_LOCAL, ty)
+        let seed = dst.CreateValue(ARENA_LITERAL, ty, meta: constId)
+        dst.AppendExpr(caller.entry, ExprKind.CONSTANT, [seed], result: actual)
+        let ok = dst.CreateBlock(caller.group)
+        let landing = dst.CreateBlock(caller.group)
+        dst.SetCatchTypes(landing, [ty])
+        let callee = dst.CreateValue(ARENA_FUNCTION, ty, meta: types.AddFunction(FuncSlot()))
+        dst.AppendExpr(caller.entry, ExprKind.TRY_APPLY, [callee, dst.ReadBlock(ok).value, dst.ReadBlock(landing).value],
+            payload: [ArenaSpan().Pack(), absent, 0u64])
+        dst.AppendExpr(ok, ExprKind.EXIT, [])
+        let args = HashMap<UInt32, ValId>()
+        args[host] = actual
+        let sizes = [dst.GroupCount(), dst.BlockCount(), dst.ValueCount(), dst.ExprCount()]
+        @Expect(ArgumentError({ => ChirArenaClone.CloneGroupInto(source, src.group, dst, landing, args); () }),
+            "arena clone is missing an argument or capture mapping")
+        @Expect([dst.GroupCount(), dst.BlockCount(), dst.ValueCount(), dst.ExprCount()] == sizes)
+        @Expect(dst.ReadBlock(landing).exprCount, 0u32)
+        @Expect(dst.ReadBlock(landing).flags & ARENA_LANDING_PAD, ARENA_LANDING_PAD)
+        @Expect(dst.IdAt(dst.CatchTypes(landing), 0), ty)
+        ChirArenaVerifier.Verify(dst)
+
+        args[capture] = actual
+        @Expect(ChirArenaClone.CloneGroupInto(source, src.group, dst, landing, args), landing)
+        ChirArenaVerifier.Verify(dst)
+        @Expect(dst.Predecessor(landing, 0), caller.entry)
+        @Expect(dst.ReadBlock(landing).flags & ARENA_LANDING_PAD, ARENA_LANDING_PAD)
+        @Expect(dst.IdAt(dst.CatchTypes(landing), 0), ty)
+        let first = dst.ReadBlock(landing).firstExpr
+        let second = dst.ReadLink(first).next
+        let a = dst.Operand(first, 0)
+        let b = dst.Operand(second, 0)
+        @Expect(a != b && a != seed && b != seed)
+        @Expect(dst.ReadValue(a).userLen, 1u32)
+        @Expect(dst.ReadValue(b).userLen, 1u32)
+        @Expect(dst.ReadValue(a).meta, constId)
+        @Expect(dst.ReadValue(b).meta, constId)
+        let clone = dst.ReadLink(second).next
+        @Expect(dst.WordAt(dst.Payload(clone), 5), absent)
+        let nested = dst.IdAt(dst.OwnedGroups(clone), 0)
+        let nestedExit = dst.ReadBlock(dst.ReadGroup(nested).entry).lastExpr
+        @Expect(dst.Operand(nestedExit, 0), actual)
+    }
+
+    @TestCase
+    func updateValueTypeKeepsLiteralConstSlotSyncedAndRejectsBadLocation(): Unit {
+        let ctx = CHIRContext()
+        let types = ChirTypeArena()
+        let int32 = types.ImportType(ctx.GetInt32Ty())
+        let int64 = types.ImportType(ctx.GetInt64Ty())
+        var row = ConstSlot()
+        row.typeId = int32
+        row.kind = UInt8(LiteralKindIndex(LiteralKind.INT))
+        row.bits = 42
+        let original = types.InternConstant(row)
+        let body = CoreBody(types)
+        let arena = body.arena
+        let literal = arena.CreateValue(ARENA_LITERAL, int32, meta: original)
+        let expr = arena.AppendExpr(body.entry, ExprKind.CONSTANT, [literal])
+        arena.UpdateValueType(literal, int64)
+        let updated = arena.ReadValue(literal)
+        @Expect(updated.typeId, int64)
+        @Expect(types.ReadConstant(updated.meta).typeId, int64)
+        @Expect(types.ReadConstant(updated.meta).bits, row.bits)
+        @Expect(types.ReadConstant(original).typeId, int32)
+        arena.SetValueMetadata(literal, int32, 0, 0)
+        @Expect(arena.ReadValue(literal).meta, original)
+
+        let loc = DebugLocation("arena.cj", 3, Position(4, 5), Position(8, 9))
+        let encoded = arena.EncodeLocation(loc)
+        arena.SetExprLocation(expr, encoded)
+        for (invalid in [3u64 << 62, 1u64, 1u64 << 62, 2u64 << 62 | 1u64, 2u64 << 62 | 1u64 << 32]) {
+            @Expect(!ArgumentError({ => arena.SetExprLocation(expr, invalid) }).isEmpty())
+            @Expect(arena.ReadExpr(expr).packedLoc, encoded)
+        }
+        @Expect(arena.DecodeLocation(arena.ReadExpr(expr).packedLoc) == loc)
+        ChirArenaVerifier.Verify(arena)
+        arena.CreateValue(ARENA_LITERAL, int64, meta: original)
+        @Expect(ArgumentError({ => ChirArenaVerifier.Verify(arena) }), "arena literal value and constant types differ")
+    }
+
+    @TestCase
+    func wireCatalogPreservesExplicitOrderAndSignatureDisambiguatesSameRawName(): Unit {
+        let fixture = CoreImportFixture()
+        let pkg = ChirArenaPackage.BuildFromLegacyPackageParallel(fixture.pkg, 1)
+        let types = pkg.typeArena
+        let modal = pkg.FindFunctionId(fixture.modal).getOrThrow()
+        let heap = pkg.FindFunctionId(fixture.heap).getOrThrow()
+        let decl = fixture.builder.CreateFunction(fixture.heap.GetFuncType().getOrThrow(), "heap_external",
+            rawMangledName: "shared", packageName: fixture.pkg.GetName())
+        @Expect(types.ImportFunctionDecl(decl), heap)
+        @Expect(heap != modal)
+
+        let g0 = types.AddGlobal(GlobalSlot())
+        types.AddGlobal(GlobalSlot())
+        let g2 = types.AddGlobal(GlobalSlot())
+        let d0 = types.ReserveDefinition(DefSlot())
+        types.ReserveDefinition(DefSlot())
+        let d2 = types.ReserveDefinition(DefSlot())
+        let wire = ChirArenaWirePackage("explicit", types,
+            [pkg.GetBody(heap).getOrThrow(), pkg.GetBody(modal).getOrThrow()],
+            globals: [g2, g0], definitions: [d2, d0])
+        let projected = ChirArenaPackage.BuildFromWirePackage(wire).ToWirePackage()
+        @Assert(projected.functions.size, 2)
+        @Expect(projected.functions[0].FunctionId(), heap)
+        @Expect(projected.functions[1].FunctionId(), modal)
+        @Expect(projected.globals == [g2, g0])
+        @Expect(projected.definitions == [d2, d0])
+    }
+
+    @TestCase
+    func freezeVerifyTrueStillVerifiesPreviouslyFrozenInvalidArena(): Unit {
+        let variable = "CJCJ_CHIR_ARENA_VERIFY"
+        let previous = getVariable(variable)
+        let broken = CoreBody(ChirTypeArena())
+        broken.arena.CreateGroup()
+        try {
+            removeVariable(variable)
+            broken.arena.Freeze()
+            @Expect(ArgumentError({ => broken.arena.Freeze(verify: true); () }), "unreachable arena group")
+        } finally {
+            if (let Some(value) <- previous) { setVariable(variable, value) } else { removeVariable(variable) }
+        }
+    }
+
+    @TestCase
     func freezeVerifierGatedByDefaultAndEnabledByEnv(): Unit {
         let variable = "CJCJ_CHIR_ARENA_VERIFY"
         let previous = getVariable(variable)
@@ -288,7 +532,6 @@ class ChirArenaCoreTest {
             removeVariable(variable)
             @Expect(!ChirArenaVerifier.ShouldVerifyByDefault())
             broken.arena.Freeze()
-            @Expect(refEq((broken.arena.Freeze(verify: true) as ChirFuncArena).getOrThrow(), broken.arena))
             broken.arena.Unfreeze()
             @Expect(VerificationFails({ => broken.arena.Freeze(verify: true); () }))
             @Expect(VerificationFails({ => ChirArenaVerifier.Verify(broken.arena) }))
@@ -301,11 +544,10 @@ class ChirArenaCoreTest {
     }
 
     private func VerificationFails(verify: () -> Unit): Bool {
-        return try {
-            verify()
-            false
-        } catch (e: IllegalArgumentException) {
-            e.message == "unreachable arena group"
-        }
+        ArgumentError(verify) == "unreachable arena group"
+    }
+
+    private func ArgumentError(action: () -> Unit): String {
+        return try { action(); "" } catch (e: IllegalArgumentException) { e.message }
     }
 }

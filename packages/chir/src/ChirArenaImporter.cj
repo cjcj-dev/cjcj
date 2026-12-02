@@ -4,6 +4,9 @@ import std.collection.*
 import cjcj::utils.OverflowStrategyIndex
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 
+// AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
+let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
+
 public class ChirArenaImporter {
     public static func ImportFunction(fn: Function, typeArena: ChirTypeArena): ChirFuncArena {
         let body = ChirLegacyBodyImport(typeArena, fn)
@@ -72,7 +75,7 @@ private class ChirLegacyBodyImport {
     }
 
     // Walk metadata in package order. The worker phase only builds body-local
-    // rows and reads these shared IDs, even when legacy bodies are detached.
+    // rows and reads these shared IDs.
     func Prepare(fn: Function): Unit {
         for (param in fn.GetParams()) { PrepareValue(param) }
         if (let Some(result) <- fn.GetReturnValue()) { PrepareValue(result) }
@@ -382,7 +385,8 @@ private class ChirLegacyBodyImport {
                 ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(id), present: ty.isSome())
             case val: AnnoFactoryInfo =>
                 let globals = AnnoFactoryInfo.Extract(val)
-                ArenaAnnotationSlot(15, StoreIds(Array<GlobalId>(globals.size, { i => GlobalDecl(globals[i]) })).Pack())
+                ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO,
+                    StoreIds(Array<GlobalId>(globals.size, { i => GlobalDecl(globals[i]) })).Pack())
             case _ => None
         }
     }

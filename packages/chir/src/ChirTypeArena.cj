@@ -193,6 +193,23 @@ public struct ArenaVirtualMethodSlot {
     public var genericParams: ArenaSpan = ArenaSpan()
 }
 
+private struct ArenaFunctionSymbol <: Hashable & Equatable<ArenaFunctionSymbol> {
+    private let symbol: UInt64
+    private let signature: ChirTypeId
+
+    init(symbol: UInt64, signature: ChirTypeId) {
+        this.symbol = symbol
+        this.signature = signature
+    }
+
+    public operator func ==(other: ArenaFunctionSymbol): Bool {
+        symbol == other.symbol && signature == other.signature
+    }
+
+    public func hashCode(): Int64 { HashCombine(symbol.hashCode(), signature.hashCode()) }
+}
+
+// Public Intern* operations deduplicate under the lock. New IDs follow insertion order.
 public class ChirTypeArena <: ChirTypeReader {
     private let mutex = Mutex()
     public let strings = ChirStringTable()
@@ -223,7 +240,7 @@ public class ChirTypeArena <: ChirTypeReader {
     private let constIds = HashMap<Int64, ConstId>()
     private let constantHeads = HashMap<Int64, ConstId>()
     private let constantNext = ArenaBuffer<ConstId>(ARENA_INVALID_ID)
-    private let funcSymbols = HashMap<UInt64, FuncId>()
+    private let funcSymbols = HashMap<ArenaFunctionSymbol, FuncId>()
     private let globalSymbols = HashMap<UInt64, GlobalId>()
     private var distinctFunctionDefinitions = false
     private let filledDefs = HashSet<DefId>()
@@ -497,7 +514,11 @@ public class ChirTypeArena <: ChirTypeReader {
 
     private func ImportFunctionDeclLocked(fn: Function): FuncId {
         if (let Some(id) <- funcIds.get(fn.nodeId)) { return id }
-        let key = SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName())
+        let signature = ImportOptionalTypeLocked(fn.GetType())
+        // Importing a signature can visit a nominal definition and its methods.
+        if (let Some(id) <- funcIds.get(fn.nodeId)) { return id }
+        let key = ArenaFunctionSymbol(SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName()),
+            signature)
         let defined = fn.IsFuncWithBody()
         var id = funcSymbols.get(key) ?? ARENA_INVALID_ID
         if (id == ARENA_INVALID_ID) {
@@ -512,12 +533,12 @@ public class ChirTypeArena <: ChirTypeReader {
         funcIds[fn.nodeId] = id
         var row = FuncSlot()
         row.defined = defined
+        row.signature = signature
         funcs[id] = row
 
         let attrs = fn.SnapshotAttrs()
         row.attrBits = attrs.GetRawAttrs()
         row.attrHigh = attrs.GetHiAttrs()
-        row.signature = ImportOptionalTypeLocked(fn.GetType())
         if (let Some(sig) <- fn.GetOverrideSrcFuncType()) { row.sourceSignature = ImportTypeLocked(sig) }
         row.name = strings.Intern(fn.GetIdentifier())
         row.sourceName = strings.Intern(fn.GetSrcCodeIdentifier())

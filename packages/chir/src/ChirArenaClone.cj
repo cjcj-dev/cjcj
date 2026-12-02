@@ -41,10 +41,13 @@ private class ChirGroupClone {
             "arena clone needs an entry and an attached destination block")
         ArenaRequire(target.lastExpr == ARENA_INVALID_ID || !dst.IsTerminator(target.lastExpr),
             "arena clone destination already has a terminator")
+        ValidateCaptures(source)
         // A back edge to the source entry must bypass an existing prologue.
         let separateEntry = target.exprCount != 0 && src.ReadBlock(group.entry).predLen != 0
         let entry = if (separateEntry) { dst.CreateBlock(target.group) } else { block }
-        ReserveGroup(source, target.group, entry: entry, keepEntryMetadata: !separateEntry && target.exprCount != 0)
+        let keepMetadata = target.exprCount != 0 || (target.flags & ARENA_LANDING_PAD) != 0 ||
+            dst.CatchTypes(block).len != 0
+        ReserveGroup(source, target.group, entry: entry, keepEntryMetadata: !separateEntry && keepMetadata)
         for ((expr, _) in work) {
             let result = src.ReadExpr(expr).result
             if (result != ARENA_INVALID_ID) { ReserveLocal(result) }
@@ -54,6 +57,61 @@ private class ChirGroupClone {
         for ((expr, parent) in work) { CloneExpr(expr, parent) }
         for ((param, helper) in defaults) { dst.SetParameterDefaultValue(param, Value(helper)) }
         return entry
+    }
+
+    private func ValidateCaptures(source: GroupId): Unit {
+        let ownedValues = HashSet<ValId>()
+        let ownedExprs = HashSet<ExprId>()
+        let references = HashSet<ValId>()
+        let genericDecls = HashSet<ExprId>()
+        let pending = ArrayList<GroupId>()
+        let seen = HashSet<GroupId>()
+        pending.add(source)
+        var i = 0i64
+        while (i < pending.size) {
+            let group = pending[i]
+            i++
+            ArenaRequire(!seen.contains(group), "arena clone encountered a shared group")
+            seen.add(group)
+            let row = src.ReadGroup(group)
+            ownedValues.add(row.value)
+            ownedValues.add(row.returnValue)
+            let params = ArenaSpan(start: row.paramStart, len: row.paramLen)
+            for (j in 0..params.len) {
+                let param = src.IdAt(params, j)
+                if (group == source && substitutions.contains(param)) { continue }
+                ownedValues.add(param)
+                references.add(src.ParameterDefaultValue(param))
+            }
+            let blocks = ArenaSpan(start: row.blockStart, len: row.blockLen)
+            for (j in 0..blocks.len) {
+                let block = src.ReadBlock(src.IdAt(blocks, j))
+                ownedValues.add(block.value)
+                var expr = block.firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    let row = src.ReadExpr(expr)
+                    ownedExprs.add(expr)
+                    ownedValues.add(row.result)
+                    for (k in 0..src.OperandCount(expr)) { references.add(src.Operand(expr, k)) }
+                    if (ArenaExprKind(row.kind) == ExprKind.LAMBDA) {
+                        let payload = src.Payload(expr)
+                        references.add(UInt32(src.WordAt(payload, 5)))
+                        genericDecls.add(UInt32(src.WordAt(payload, 6)))
+                    }
+                    let children = src.OwnedGroups(expr)
+                    for (k in 0..children.len) { pending.add(src.IdAt(children, k)) }
+                    expr = src.ReadLink(expr).next
+                }
+            }
+        }
+        for (id in references) {
+            if (ownedValues.contains(id) || id == ARENA_INVALID_ID) { continue }
+            let tag = ArenaValueTag(id)
+            if (tag != ARENA_LITERAL && tag != ARENA_GLOBAL && tag != ARENA_FUNCTION) { Capture(id) }
+        }
+        for (id in genericDecls) {
+            if (id != ARENA_INVALID_ID && !ownedExprs.contains(id)) { CapturedGenericDecl(id) }
+        }
     }
 
     private func ReserveGroup(source: GroupId, target: GroupId, entry!: BlockId = ARENA_INVALID_ID,
@@ -124,34 +182,42 @@ private class ChirGroupClone {
             dst.ReadValue(mapped)
             return mapped
         }
-        return NewValue(id, src.ReadValue(id).meta)
+        let value = NewValue(id, src.ReadValue(id).meta)
+        values[id] = value
+        return value
     }
 
     private func NewValue(id: ValId, meta: UInt32): ValId {
         let value = dst.CreateValue(ArenaValueTag(id), TypeId(src.ReadValue(id).typeId), meta: meta)
-        values[id] = value
         CopyValueMetadata(id, value)
+        return value
+    }
+
+    private func NewLiteral(id: ValId): ValId {
+        let arena = (dst.Types() as ChirTypeArena).getOrThrow()
+        var literal = arena.ReadConstant(src.ReadValue(id).meta)
+        literal.typeId = TypeId(literal.typeId)
+        return NewValue(id, arena.InternConstant(literal))
+    }
+
+    private func Capture(id: ValId): ValId {
+        let mapped = substitutions.get(id)
+        ArenaRequire(mapped.isSome(), "arena clone is missing an argument or capture mapping")
+        let value = mapped.getOrThrow()
+        dst.ReadValue(value)
         return value
     }
 
     private func Value(id: ValId): ValId {
         if (id == ARENA_INVALID_ID) { return id }
         if (let Some(mapped) <- values.get(id)) { return mapped }
-        let row = src.ReadValue(id)
-        return match (ArenaValueTag(id)) {
-            case 2 =>
-                let arena = (dst.Types() as ChirTypeArena).getOrThrow()
-                var literal = arena.ReadConstant(row.meta)
-                literal.typeId = TypeId(literal.typeId)
-                NewValue(id, arena.InternConstant(literal))
-            case 3 | 4 => NewValue(id, row.meta)
-            case _ =>
-                let mapped = substitutions.get(id)
-                ArenaRequire(mapped.isSome(), "arena clone is missing an argument or capture mapping")
-                let value = mapped.getOrThrow()
-                dst.ReadValue(value)
-                value
+        let value = match (ArenaValueTag(id)) {
+            case 2 => NewLiteral(id)
+            case 3 | 4 => NewValue(id, src.ReadValue(id).meta)
+            case _ => return Capture(id)
         }
+        values[id] = value
+        return value
     }
 
     private func TypeId(id: ChirTypeId): ChirTypeId {
@@ -180,7 +246,7 @@ private class ChirGroupClone {
                 Location(row.bits)
             } else if (row.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE) {
                 UInt64(TypeId(UInt32(row.bits)))
-            } else if (row.kind == 15) {
+            } else if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
                 CopyIds(row.bits, { id => id })
             } else { row.bits }
             ArenaAnnotationSlot(row.kind, bits, present: row.present)
@@ -195,6 +261,10 @@ private class ChirGroupClone {
     private func GenericDecl(id: ExprId): ExprId {
         if (id == ARENA_INVALID_ID) { return id }
         if (let Some(mapped) <- exprs.get(id)) { return mapped }
+        return CapturedGenericDecl(id)
+    }
+
+    private func CapturedGenericDecl(id: ExprId): ExprId {
         if ((let Some(body) <- (src as ChirFuncArena)) && refEq(body, dst)) { return id }
         if (let Some(mapped) <- substitutions.get(src.ReadExpr(id).result)) {
             let def = dst.ReadValue(mapped).defExpr
@@ -219,7 +289,8 @@ private class ChirGroupClone {
             case ArenaPayloadFormat.Lambda =>
                 words[0] = UInt64(TypeId(UInt32(words[0])))
                 words[4] = CopyIds(words[4], TypeId)
-                words[5] = UInt64(Value(UInt32(words[5])))
+                let host = Value(UInt32(words[5]))
+                words[5] = UInt64(if (ArenaValueTag(host) == ARENA_PARAMETER) { host } else { ARENA_INVALID_ID })
                 words[6] = UInt64(GenericDecl(UInt32(words[6])))
             case _ => ()
         }
@@ -229,7 +300,11 @@ private class ChirGroupClone {
     private func CloneExpr(source: ExprId, block: BlockId): Unit {
         let row = src.ReadExpr(source)
         let kind = ArenaExprKind(row.kind)
-        let operands = Array<ValId>(Int64(src.OperandCount(source)), { i => Value(src.Operand(source, UInt32(i))) })
+        let operands = if (kind == ExprKind.CONSTANT) {
+            [NewLiteral(src.Operand(source, 0))]
+        } else {
+            Array<ValId>(Int64(src.OperandCount(source)), { i => Value(src.Operand(source, UInt32(i))) })
+        }
         let expr = dst.AppendExpr(block, kind, operands, result: Value(row.result), payload: Payload(source, kind),
             loc: Location(row.packedLoc))
         ArenaRequire(expr == exprs.get(source).getOrThrow(), "arena clone expression reservation differs")

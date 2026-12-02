@@ -384,8 +384,8 @@ private class ChirArenaVerification {
             case 1 =>
                 VerifyArenaParameterDefault(arena, arena.ParameterDefaultValue(id))
             case 2 =>
-                arena.Types().ReadConstant(row.meta)
-                ()
+                ArenaRequire(row.typeId == arena.Types().ReadConstant(row.meta).typeId,
+                    "arena literal value and constant types differ")
             case 3 =>
                 arena.Types().ReadGlobal(row.meta)
                 ()

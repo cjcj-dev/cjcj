@@ -24,6 +24,9 @@ public class ChirArenaPackage {
     private let access: UInt8
     private let phase: UInt8
     private let path: String
+    private var wireGlobalIds: Option<Array<GlobalId>> = None
+    private var wireFuncIds: Option<Array<FuncId>> = None
+    private var wireDeclIds: Option<Array<DefId>> = None
     var wireMetadata = WireMetadata()
 
     public init(typeArena: ChirTypeArena, name!: String = "", access!: UInt8 = 0,
@@ -40,18 +43,25 @@ public class ChirArenaPackage {
         pkg.typeArena.SetPackageInitFuncIds(wire.initFunc, wire.literalInit)
         pkg.globals.add(all: wire.globals)
         pkg.definitions.add(all: wire.definitions)
+        pkg.wireGlobalIds = Some(pkg.globals.toArray())
+        pkg.wireFuncIds = Some(Array<FuncId>(wire.functions.size, { i => wire.functions[i].FunctionId() }))
+        pkg.wireDeclIds = Some(pkg.definitions.toArray())
         pkg.wireMetadata = wire.metadata
         for (body in wire.functions) { pkg.AddFunctionBody(body.FunctionId(), body) }
         return pkg
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {
-        let functions = Array<ChirFuncArena>(Int64(typeArena.FunctionCount()), { i =>
-            GetBody(UInt32(i)) ?? WireDeclaration(UInt32(i))
+        let ids = wireFuncIds ?? Array<FuncId>(Int64(typeArena.FunctionCount()), { i => UInt32(i) })
+        let functions = Array<ChirFuncArena>(ids.size, { i =>
+            let id = ids[i]
+            GetBody(id) ?? WireDeclaration(id)
         })
-        let wire = ChirArenaWirePackage(name, typeArena, functions,
-            globals: Array<GlobalId>(Int64(typeArena.GlobalCount()), { i => UInt32(i) }),
-            definitions: Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) }),
+        let globalIds = if (let Some(catalog) <- wireGlobalIds) { catalog.clone() }
+            else { Array<GlobalId>(Int64(typeArena.GlobalCount()), { i => UInt32(i) }) }
+        let declIds = if (let Some(catalog) <- wireDeclIds) { catalog.clone() }
+            else { Array<DefId>(Int64(typeArena.DefinitionCount()), { i => UInt32(i) }) }
+        let wire = ChirArenaWirePackage(name, typeArena, functions, globals: globalIds, definitions: declIds,
             access: access, phase: phase, path: path)
         wire.metadata = wireMetadata
         return wire
@@ -100,6 +110,8 @@ public class ChirArenaPackage {
         let arena = ChirArenaPackage(types, name: pkg.GetName(), access: UInt8(AccessLevelIndex(pkg.GetPackageAccessLevel())))
         arena.ImportPackageMetadata(pkg)
         let work = ArrayList<Function>()
+        // Ordered pre-registration followed by read-only Prepared* lookups
+        // gives every worker count the same shared IDs.
         for (fn in pkg.GetGlobalFuncsWithBody()) {
             if (arena.functionIds.contains(fn.nodeId)) { continue }
             arena.functionIds[fn.nodeId] = types.ImportFunctionDecl(fn)
@@ -113,13 +125,13 @@ public class ChirArenaPackage {
             spawn {
                 var i = worker
                 while (i < work.size) {
-                    imported[i] = ImportBody(work[i], types, detachLegacy, context)
+                    imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], types)
                     i += workerCount
                 }
             }
         })
         if (workerCount == 1) {
-            for (i in 0..work.size) { imported[i] = ImportBody(work[i], types, detachLegacy, context) }
+            for (i in 0..work.size) { imported[i] = ChirArenaImporter.ImportPreparedFunction(work[i], types) }
         }
         var failure: Option<Exception> = None
         for (worker in workers) {
@@ -130,14 +142,11 @@ public class ChirArenaPackage {
             let fn = body.getOrThrow()
             arena.AddFunctionBody(fn.FunctionId(), fn)
         }
+        // Release the input only after every body has been imported and published.
+        if (detachLegacy) {
+            for (fn in work) { ChirArenaImporter.ReleaseLegacyBody(fn, context) }
+        }
         return arena
-    }
-
-    private static func ImportBody(fn: Function, types: ChirTypeArena, detachLegacy: Bool,
-        context: Option<CHIRContext>): ChirFuncArena {
-        let body = ChirArenaImporter.ImportPreparedFunction(fn, types)
-        if (detachLegacy) { ChirArenaImporter.ReleaseLegacyBody(fn, context) }
-        return body
     }
 
     private func ImportPackageMetadata(pkg: Package): Unit {
@@ -207,10 +216,11 @@ public class ChirArenaPackage {
         }
     }
 
-    // Run after body editors have joined. Each operand occurrence gets an entry.
+    // Run after body editors have joined. Each reference occurrence gets an entry.
     public func RebuildGlobalUses(): Unit {
         funcUses.clear()
         globalUses.clear()
+        let functionCount = UInt64(typeArena.FunctionCount())
         for (i in 0..bodies.size) {
             if (let Some(body) <- bodies[i]) {
                 let owner = UInt32(i)
@@ -222,6 +232,24 @@ public class ChirArenaPackage {
                             case 4 => RecordUse(funcUses, body.ReadValue(value).meta, owner, expr)
                             case 3 => RecordUse(globalUses, body.ReadValue(value).meta, owner, expr)
                             case _ => ()
+                        }
+                    }
+                    let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                    if (kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN) {
+                        let execute = body.WordAt(body.Payload(expr), 0)
+                        if (execute < functionCount) {
+                            RecordUse(funcUses, UInt32(execute), owner, expr)
+                        }
+                    }
+                    let annotations = body.ExprAnnotations(expr)
+                    for (j in 0..annotations.len) {
+                        let row = body.ReadAnnotation(annotations, j)
+                        if (!row.present) { continue }
+                        if (row.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && row.bits < functionCount) {
+                            RecordUse(funcUses, UInt32(row.bits), owner, expr)
+                        } else if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                            let ids = ArenaSpan.Unpack(row.bits)
+                            for (k in 0..ids.len) { RecordUse(globalUses, body.IdAt(ids, k), owner, expr) }
                         }
                     }
                 }

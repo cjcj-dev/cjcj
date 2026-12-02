@@ -891,7 +891,7 @@ class ChirArenaTest {
     }
 
     private func FreezeError(arena: ChirArenaEditor): String {
-        return try { arena.Freeze(); "" } catch (e: IllegalArgumentException) { e.message }
+        return try { arena.Freeze(verify: true); "" } catch (e: IllegalArgumentException) { e.message }
     }
 
     @TestCase
