@@ -107,6 +107,18 @@ private func DceSkipped(body: ChirFuncArena, span: ArenaSpan): Bool {
     ArenaAnnotationBits(body, span, CHIRFB_ANNOTATION_SKIP_CHECK, 0) == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))
 }
 
+private func ArenaNothingResult(body: ChirFuncArena, e: ExprId): Bool {
+    ArenaKind(body, e) != ExprKind.CONSTANT &&
+        ArenaNumberFor(body, body.ReadExpr(e).result).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))
+}
+
+private func ArenaAssignmentFirstSuccessor(body: ChirFuncArena, e: ExprId): UInt32 {
+    let first = body.FirstSuccessor(e)
+    // A throwing instruction with a Nothing result can only take its error edge.
+    if (body.OperandCount(e) - first == 2 && ArenaNothingResult(body, e)) { return first + 1 }
+    return first
+}
+
 private func ArenaRuleToken(kind: ExprKind): String {
     match (kind) {
         case ExprKind.ADD => "+"
@@ -984,8 +996,9 @@ public class ArenaRulesChecking {
                         }
                     }
                 }
+                if (!body.IsTerminator(e) && ArenaNothingResult(body, e)) { break }
                 if (!report && body.IsTerminator(e)) {
-                    for (j in body.FirstSuccessor(e)..body.OperandCount(e)) {
+                    for (j in ArenaAssignmentFirstSuccessor(body, e)..body.OperandCount(e)) {
                         let next = body.ReadValue(body.Operand(e, j)).meta
                         var changed = !reached[Int64(next)]
                         for (w in 0..words) {
@@ -1077,6 +1090,7 @@ private class ArenaConstructorCheck {
     private let lines = ArrayList<(Int64, UInt32)>()
     private let lineBits = HashMap<UInt64, Int64>()
     private let effects = ArrayList<ArenaFieldEffect>()
+    private let terminators: Array<ExprId>
     private let starts: Array<Int64>
     private let reports = ArrayList<(ArenaFieldEffect, ArenaSpan)>()
     private let details = ArenaBuffer<UInt32>(0)
@@ -1085,6 +1099,7 @@ private class ArenaConstructorCheck {
         this.pkg = pkg
         this.body = body
         fn = pkg.typeArena.ReadFunction(body.FunctionId())
+        terminators = Array<ExprId>(Int64(body.BlockCount()), repeat: ARENA_INVALID_ID)
         starts = Array<Int64>(Int64(body.BlockCount()) + 1, repeat: 0)
         if (fn.owner == ARENA_INVALID_ID || !ArenaConstructor(fn)) { return }
         let chain = ArrayList<DefSlot>()
@@ -1108,7 +1123,7 @@ private class ArenaConstructorCheck {
         let activeInit = HashSet<FuncId>()
         for (b in 0..body.BlockCount()) {
             starts[Int64(b)] = effects.size
-            if (body.ReadBlock(b).group == body.RootGroup()) { Collect(body, b, activeInit) }
+            if (body.ReadBlock(b).group == body.RootGroup()) { terminators[Int64(b)] = Collect(body, b, activeInit) }
         }
         starts[Int64(body.BlockCount())] = effects.size
         Solve()
@@ -1127,10 +1142,9 @@ private class ArenaConstructorCheck {
         return -1
     }
 
-    private func Collect(owner: ChirFuncArena, b: BlockId, active: HashSet<FuncId>): Unit {
+    private func Collect(owner: ChirFuncArena, b: BlockId, active: HashSet<FuncId>): ExprId {
         let id = owner.FunctionId()
         var e = owner.ReadBlock(b).firstExpr
-        var nothing = false
         while (e != ARENA_INVALID_ID) {
             let kind = ArenaKind(owner, e)
             if (kind == ExprKind.STORE_ELEMENT_REF) {
@@ -1165,14 +1179,15 @@ private class ArenaConstructorCheck {
                         active.remove(called)
                     }
                 }
-            } else if (kind == ExprKind.EXIT && id == body.FunctionId() && !nothing &&
+            } else if (kind == ExprKind.EXIT && id == body.FunctionId() &&
                 ArenaAnnotationBits(owner, owner.ExprAnnotations(e), CHIRFB_ANNOTATION_SKIP_CHECK, 0) != UInt64(SkipKindIndex(SkipKind.SKIP_FORIN_EXIT))) {
                 effects.add(ArenaFieldEffect(ArenaFieldOp.Exit, id, e))
             }
-            if ((kind == ExprKind.APPLY || kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC) &&
-                ArenaNumberFor(owner, owner.ReadExpr(e).result).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) { nothing = true }
+            if (owner.IsTerminator(e)) { return e }
+            if (ArenaNothingResult(owner, e)) { break }
             e = owner.ReadLink(e).next
         }
+        return ARENA_INVALID_ID
     }
 
     private func Solve(): Unit {
@@ -1195,9 +1210,9 @@ private class ArenaConstructorCheck {
             queued[block] = false
             rows.copyTo(state, block * words, 0, words)
             for (i in starts[block]..starts[block + 1]) { Transfer(state, effects[i], false) }
-            let e = body.ReadBlock(b).lastExpr
+            let e = terminators[block]
             if (e == ARENA_INVALID_ID) { continue }
-            for (j in body.FirstSuccessor(e)..body.OperandCount(e)) {
+            for (j in ArenaAssignmentFirstSuccessor(body, e)..body.OperandCount(e)) {
                 let next = body.ReadValue(body.Operand(e, j)).meta
                 let n = Int64(next)
                 var changed = !reached[n]

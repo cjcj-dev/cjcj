@@ -530,6 +530,30 @@ class ArenaPhase5CTest {
         @Expect(reports[0].mainHint.range.begin == ToPosition(f.Location(2)))
     }
 
+    @TestCase func lambdaAfterNothingReturningCallSkipsDuplicateLetAssignment(): Unit {
+        let f = Phase5Fixture()
+        let (fn, _, entry) = f.Func("host")
+        let nothing = f.c.GetNothingType()
+        let callee = f.b.CreateFunction(f.c.GetFuncTy(ArrayList<Type>(), nothing), "never", packageName: "phase5")
+        entry.AppendExpression(f.b.CreateApply(nothing, callee, FuncCallContext(), entry))
+        let sig = f.c.GetFuncTy(ArrayList<Type>(), f.c.GetUnitTy())
+        let lambda = f.b.CreateLambda(sig, sig, entry, identifier: "inner")
+        entry.AppendExpression(lambda)
+        let nested = f.b.CreateBlockGroup(fn)
+        lambda.InitBody(nested)
+        let block = f.b.CreateBlock(nested)
+        nested.SetEntryBlock(block)
+        DuplicateAssignment(f, block)
+        f.Exit(entry)
+
+        let diag = f.Diag()
+        let ok = ArenaRulesChecking(diag).RunOnPackage(f.Import(), 2, reportUnused: false)
+        for (report in diag.GetCategoryDiagnostic(DiagCategory.CHIR)) {
+            @Expect(report.rKind != DiagKindRefactor.chir_cannot_assign_initialized_let_variable)
+        }
+        @Expect(ok)
+    }
+
     @TestCase func nothingParameterSuppressesBodyAnalysis(): Unit {
         let f = Phase5Fixture()
         let (fn, _, entry) = f.Func("never", args: [f.c.GetNothingType()])
