@@ -90,15 +90,12 @@ public class ArenaRuleHeaders {
                 (!global.TestAttr(Attribute.PRIVATE) && global.TestAttr(Attribute.CONST) && !global.IsLocalConst())
         }
         for (def in declarations.GetAllCustomTypeDef()) {
-            // The prepared nominal type identifies its exact definition, even
-            // when two declarations have the same symbol. Never import a miss.
-            let ty = def.GetType() ?? continue
-            let nominal = (ty as CustomType) ?? continue
-            if (!refEq(nominal.GetCustomTypeDef(), def)) { continue }
-            let typeId = try { pkg.typeArena.PreparedType(ty) } catch (_: NoneValueException) { continue }
-            let id = pkg.typeArena.ReadType(typeId).defId
+            // A type slot can be shared by nominal aliases. The shell binding
+            // identifies the declaration that owns these source locations.
+            let id = pkg.typeArena.BoundDefinition(def) ?? continue
             let rows = pkg.typeArena.ReadDefinition(id).members
             let members = def.GetDirectInstanceVars()
+            if (Int64(rows.len) != members.size) { continue }
             for (i in 0..rows.len) {
                 result.memberLines[pkg.typeArena.DeclarationIdAt(rows, i)] = members[Int64(i)].loc.GetBeginPos().line
             }
@@ -951,8 +948,9 @@ public class ArenaRulesChecking {
                         report.Emit()
                 }
             case ArenaRule.Dead =>
-                let hint = ToRange(body.DecodeLocation(f.a))
-                if (IsCrossPackage(hint.begin, packageName, diag) || IsCrossPackage(range.begin, packageName, diag)) { return }
+                let (hasHint, hint) = ToRangeIfNotZero(body.DecodeLocation(f.a))
+                if (range.begin.IsZero() || range.end.IsZero() || IsCrossPackage(range.begin, packageName, diag) ||
+                    (hasHint && IsCrossPackage(hint.begin, packageName, diag))) { return }
                 let op = ExprKindMajor(kind) == ExprMajorKind.BINARY_EXPR || ExprKindMajor(kind) == ExprMajorKind.UNARY_EXPR
                 let call = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY || kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC
                 let report = if ((f.b & 1) != 0 && (op || call)) {
@@ -961,7 +959,10 @@ public class ArenaRulesChecking {
                     r.AddMainHintArguments(token)
                     r
                 } else { diag.DiagnoseRefactor(DiagKindRefactor.chir_dce_unreachable_expression_hint, range) }
-                if ((f.b & 2) != 0 || range.begin.fileID != hint.begin.fileID || range.end < hint.begin || hint.end < range.begin) { report.AddHint(hint) }
+                if (hasHint && ((f.b & 2) != 0 || range.begin.fileID != hint.begin.fileID ||
+                    range.end < hint.begin || hint.end < range.begin)) {
+                    report.AddHint(hint)
+                }
                 report.Emit()
         }
     }

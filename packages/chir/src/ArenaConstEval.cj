@@ -568,6 +568,7 @@ private class ArenaInitializerValue {
         types = pkg.typeArena
     }
 
+    @OverflowWrapping
     func Scalar(ty: ChirTypeId, val: InterpreterValue): Option<ConstId> {
         let kind = ArenaWireTypeKind(types.ReadType(ty).kind)
         return match (kind) {

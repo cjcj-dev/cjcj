@@ -1125,14 +1125,17 @@ class ArenaPhase5DOptTest {
         let b = fn.Value(f.unit)
         let first = fn.Apply(fn.entry, external, result: a)
         let second = fn.Apply(fn.entry, external, result: b)
-        let use = fn.body.AppendExpr(fn.entry, ExprKind.TUPLE, [a, b],
-            result: fn.Value(f.Ty(TypeKind.TYPE_TUPLE, args: [f.unit, f.unit])))
+        let rtti = fn.Value(f.unit)
+        fn.body.AppendExpr(fn.entry, ExprKind.GET_RTTI_STATIC, [], result: rtti, payload: [UInt64(f.int)])
+        let use = fn.body.AppendExpr(fn.entry, ExprKind.TUPLE, [a, b, rtti],
+            result: fn.Value(f.Ty(TypeKind.TYPE_TUPLE, args: [f.unit, f.unit, f.unit])))
         fn.Exit(fn.entry)
         fn.Verify()
         @Assert(ArenaSmallOpts(f.pkg).RunUnitUnify(), 2)
         fn.Verify()
         let value = fn.body.Operand(use, 0)
         @Expect(fn.body.Operand(use, 1), value)
+        @Expect(fn.body.Operand(use, 2), rtti)
         @Expect(fn.body.ReadValue(value).defExpr, fn.body.ReadBlock(fn.entry).firstExpr)
         @Expect(!fn.body.IsDeleted(first) && !fn.body.IsDeleted(second))
     }

@@ -1187,6 +1187,7 @@ public class CompilerInstance {
                 break
             }
         }
+        data.RemoveArenaPackage(packageName)
         let packages = data.GetAllRealCHIRPackages()
         for (i in 0..packages.size) {
             if (packages[i].GetName() == packageName) {
@@ -1200,7 +1201,7 @@ public class CompilerInstance {
     public func FreeCHIRData(): Unit {
         if (let Some(data) <- chirData) {
             data.SetCurrentCHIRPackage(None)
-            data.SetCurrentRealCHIRPackage(None)
+            data.ClearRealPackages()
             chirData = None
             ReleasePhaseFreeHeap(phase: "post-codegen")
         }

@@ -7,7 +7,7 @@ import std.fs.File as FSFile
 import std.fs.removeIfExists
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::option.{MaybeUInt64, OptimizationLevel, OutputMode}
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationLevel, OutputMode}
 
 @Test
 class ParallelCHIRParityTest {
@@ -19,6 +19,8 @@ class ParallelCHIRParityTest {
         opts.srcFiles.add(root + "/input.cj")
         opts.output = root + "/result.a"
         opts.outputMode = OutputMode.STATIC_LIB
+        // OPT emission exercises the legacy bodies and their use lists.
+        opts.emitCHIRPhase = CandidateEmitCHIRPhase.OPT
         opts.optimizationLevel = OptimizationLevel.O2
         opts.jobs = MaybeUInt64(jobs)
         opts.SetCompilationCachedPath()

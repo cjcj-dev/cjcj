@@ -393,9 +393,12 @@ public class ArenaSmallOpts {
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr) || body.IsTerminator(expr)) { continue }
                 let row = body.ReadExpr(expr)
+                let kind = ArenaExprKind(row.kind)
+                // These producers carry runtime type information in Unit-typed values.
+                if (kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC) { continue }
                 let result = row.result
                 if (result == ARENA_INVALID_ID || protectedValues.contains(result) ||
-                    body.ReadValue(result).userLen == 0 || ArenaExprKind(row.kind) == ExprKind.CONSTANT) { continue }
+                    body.ReadValue(result).userLen == 0 || kind == ExprKind.CONSTANT) { continue }
                 let typeId = body.ReadValue(result).typeId
                 if (!ArenaOptKind(types, typeId, TypeKind.TYPE_UNIT)) { continue }
                 if (unit == ARENA_INVALID_ID) {
