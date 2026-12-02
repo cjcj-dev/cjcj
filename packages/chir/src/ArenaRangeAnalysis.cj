@@ -181,6 +181,19 @@ private struct ArenaIncomingRange {
     }
 }
 
+// A reached block with an empty fact list has the initial state. An
+// unreached block is bottom and contributes no outgoing edges.
+private class ArenaRangeInputs {
+    let reached: Array<Bool>
+    let heads: Array<UInt32>
+    let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
+
+    init(blocks: Int64) {
+        reached = Array<Bool>(blocks, repeat: false)
+        heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
+    }
+}
+
 // Ranks are dense. A forward edge adds a bit ahead of the cursor, and
 // a backedge moves the cursor back to the earliest block needing transfer.
 class ArenaRpoWorklist {
@@ -198,6 +211,8 @@ class ArenaRpoWorklist {
     }
 
     func InGroupCFG(block: BlockId): Bool { order.Rank(block) != ARENA_INVALID_ID }
+
+    func IsBackedge(from: BlockId, to: BlockId): Bool { order.Rank(to) <= order.Rank(from) }
 
     func Schedule(block: BlockId): Unit {
         let rank = Int64(order.Rank(block))
@@ -233,12 +248,12 @@ public class ArenaRangeAnalysis {
     private let methods: Array<ArenaArrayMethod>
     private let touched = ArrayList<Int64>()
     private let written: Array<Bool>
-    private let heads: Array<UInt32>
-    private let facts = ArenaBuffer<ArenaIncomingRange>(ArenaIncomingRange(0, ArenaInterval(0, 0), ARENA_INVALID_ID))
+    private var inputs: ArenaRangeInputs
     private let visits: Array<Int64>
-    private let reached: Array<Bool>
-    private let firstVisits: ArenaRpoWorklist
-    private let revisits: ArenaRpoWorklist
+    private let work: ArenaRpoWorklist
+    private var ascendingBlock: BlockId = ARENA_INVALID_ID
+    private var widenedAny: Bool = false
+    private var narrowing = false
 
     public init(body: ChirFuncArena, refine!: Bool = true) {
         this.body = body
@@ -270,12 +285,10 @@ public class ArenaRangeAnalysis {
         })
         state = initial.clone()
         let blocks = Int64(body.BlockCount())
-        heads = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
+        inputs = ArenaRangeInputs(blocks)
         visits = Array<Int64>(blocks, repeat: 0)
         let order = ArenaDataflowFramework(body)
-        firstVisits = ArenaRpoWorklist(order)
-        revisits = ArenaRpoWorklist(order)
-        reached = Array<Bool>(blocks, repeat: false)
+        work = ArenaRpoWorklist(order)
         for (i in 0..values) {
             let value = body.ValueIdAt(UInt32(i))
             if (names.IsArray(body, body.ReadValue(value).typeId)) {
@@ -293,14 +306,53 @@ public class ArenaRangeAnalysis {
         }
         initial.copyTo(state)
         if (body.RootGroup() != ARENA_INVALID_ID) { Seed(body.RootGroup()) }
-        // Give pending first visits a chance to contribute bounds before repeated
-        // transfers at a loop header trigger widening. Both queues retain RPO.
-        while (!firstVisits.IsEmpty() || !revisits.IsEmpty()) {
-            let block = if (firstVisits.IsEmpty()) { revisits.Pop() } else { firstVisits.Pop() }
-            visits[Int64(block)]++
-            Restore(block)
-            Walk(block, None)
+        while (!work.IsEmpty()) {
+            ascendingBlock = work.Pop()
+            visits[Int64(ascendingBlock)]++
+            Restore(ascendingBlock, inputs)
+            Walk(ascendingBlock, None)
         }
+        if (widenedAny) { Narrow(order) }
+    }
+
+    private func Narrow(order: ArenaDataflowFramework): Unit {
+        narrowing = true
+        for (_ in 0..4) {
+            // Compute F(previous) into fresh rows. Every reachable predecessor
+            // transfers from the same post-fixpoint, including late backedges.
+            let previous = inputs
+            inputs = ArenaRangeInputs(visits.size)
+            Seed(body.RootGroup())
+            for (rank in 0..order.OrderCount()) {
+                let block = order.BlockAt(rank)
+                if (previous.reached[Int64(block)]) {
+                    visits[Int64(block)]++
+                    Restore(block, previous)
+                    Walk(block, None)
+                }
+            }
+            if (SameInputs(previous)) { break }
+        }
+        narrowing = false
+    }
+
+    private func SameInputs(previous: ArenaRangeInputs): Bool {
+        for (b in 0..visits.size) {
+            if (inputs.reached[b] != previous.reached[b]) { return false }
+            if (!inputs.reached[b]) { continue }
+            Restore(UInt32(b), previous)
+            var count = 0i64
+            var link = inputs.heads[b]
+            while (link != ARENA_INVALID_ID) {
+                let fact = inputs.facts[link]
+                let old = state[fact.index]
+                if (old.lo != fact.bounds.lo || old.hi != fact.bounds.hi) { return false }
+                if (written[fact.index]) { count++ }
+                link = fact.next
+            }
+            if (count != touched.size) { return false }
+        }
+        return true
     }
 
     private func PrivateCell(value: ValId): Bool {
@@ -329,14 +381,19 @@ public class ArenaRangeAnalysis {
 
     private func Seed(group: GroupId): Unit {
         let entry = ArenaCallableEntry(body, group)
-        if (entry != ARENA_INVALID_ID && !IsReachable(entry)) { Queue(entry) }
+        // A callable entry always receives the initial state, even if a
+        // backedge reached it before its owning expression was replayed.
+        if (entry != ARENA_INVALID_ID && (!IsReachable(entry) || inputs.heads[Int64(entry)] != ARENA_INVALID_ID)) {
+            inputs.heads[Int64(entry)] = ARENA_INVALID_ID
+            Queue(entry)
+        }
     }
 
     private func Queue(block: BlockId): Unit {
-        reached[Int64(block)] = true
-        if (visits[Int64(block)] == 0) { firstVisits.Schedule(block) } else { revisits.Schedule(block) }
+        inputs.reached[Int64(block)] = true
+        if (!narrowing) { work.Schedule(block) }
     }
-    public func IsReachable(block: BlockId): Bool { reached[Int64(block)] }
+    public func IsReachable(block: BlockId): Bool { inputs.reached[Int64(block)] }
     func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
@@ -370,12 +427,12 @@ public class ArenaRangeAnalysis {
         })
     }
 
-    private func Restore(block: BlockId): Unit {
+    private func Restore(block: BlockId, from: ArenaRangeInputs): Unit {
         for (i in touched) { state[i] = initial[i]; written[i] = false }
         touched.clear()
-        var link = heads[Int64(block)]
+        var link = from.heads[Int64(block)]
         while (link != ARENA_INVALID_ID) {
-            let fact = facts[link]
+            let fact = from.facts[link]
             Write(fact.index, fact.bounds)
             link = fact.next
         }
@@ -386,23 +443,26 @@ public class ArenaRangeAnalysis {
         if (!IsReachable(block)) {
             for (i in touched) {
                 if (state[i].lo != initial[i].lo || state[i].hi != initial[i].hi) {
-                    heads[b] = facts.Add(ArenaIncomingRange(i, state[i], heads[b]))
+                    inputs.heads[b] = inputs.facts.Add(ArenaIncomingRange(i, state[i], inputs.heads[b]))
                 }
             }
             Queue(block)
             return
         }
-        var link = heads[b]
+        var link = inputs.heads[b]
         while (link != ARENA_INVALID_ID) {
-            var fact = facts[link]
+            var fact = inputs.facts[link]
             let rhs = state[fact.index]
             let old = fact.bounds
             if (rhs.lo < old.lo || rhs.hi > old.hi) {
-                let widen = visits[b] >= 4
+                // Every cycle crosses a backward RPO edge. Forward edges can
+                // keep the guard's exact bounds, even after repeated visits.
+                let widen = !narrowing && visits[b] >= 4 && work.IsBackedge(ascendingBlock, block)
                 let lo = if (widen && rhs.lo < old.lo) { 0u64 } else { min(old.lo, rhs.lo) }
                 let hi = if (widen && rhs.hi > old.hi) { numbers[fact.index].mask } else { max(old.hi, rhs.hi) }
+                if (widen && (lo < min(old.lo, rhs.lo) || hi > max(old.hi, rhs.hi))) { widenedAny = true }
                 fact.bounds = ArenaInterval(lo, hi)
-                facts[link] = fact
+                inputs.facts[link] = fact
                 Queue(block)
             }
             link = fact.next
@@ -413,7 +473,7 @@ public class ArenaRangeAnalysis {
     // deferred until traversal completes.
     public func Visit(visit: (ExprId) -> Unit): Unit {
         for (b in 0..body.BlockCount()) {
-            if (IsReachable(b)) { Restore(b); Walk(b, Some(visit)) }
+            if (IsReachable(b)) { Restore(b, inputs); Walk(b, Some(visit)) }
         }
     }
 

@@ -117,6 +117,7 @@ class ArenaPerf6C2Test {
         let load = fn.body.AppendExpr(head, ExprKind.LOAD, [addr], result: result)
         fn.Exit(head)
         let flow = ArenaRangeAnalysis(fn.body)
+        @Expect(fn.body.BlockCount(), 73u32)
         for (b in 0..fn.body.BlockCount()) { @Expect(flow.VisitCount(b), 1) }
         let observed = [ArenaInterval(1, 0)]
         flow.Visit({ e => if (e == load) { observed[0] = flow.Range(result) } })
@@ -172,6 +173,53 @@ class ArenaPerf6C2Test {
         } })
         @Expect(num.Bits(observed[0].lo), 0u64)
         @Expect(num.Bits(observed[0].hi), 8u64)
+        @Expect(observed[1].lo, 1u64)
+        @Expect(observed[1].hi, 1u64)
+    }
+
+    @TestCase
+    func rangeKeepsBoundInChainedLoops(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("chainedLoops", params: [f.bool])
+        let addr = fn.Value(ArenaOptRef(f.types, f.int))
+        let zero = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let one = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        let four = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 4)
+        let header = fn.Block()
+        let left = fn.Block()
+        let right = fn.Block()
+        let inc = fn.Block()
+        let exit = fn.Block()
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: addr, payload: [UInt64(f.int)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [zero, addr])
+        fn.Jump(fn.entry, header)
+        fn.body.AppendExpr(header, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
+        fn.body.AppendExpr(right, ExprKind.STORE, [one, addr])
+        fn.Jump(right, header)
+
+        let i = fn.Value(f.int)
+        let bounded = fn.Value(f.bool)
+        let less = fn.Value(f.bool)
+        fn.body.AppendExpr(left, ExprKind.LOAD, [addr], result: i)
+        let check = fn.body.AppendExpr(left, ExprKind.LE, [i, four], result: bounded, payload: [0u64])
+        fn.body.AppendExpr(left, ExprKind.LT, [i, four], result: less, payload: [0u64])
+        fn.body.AppendExpr(left, ExprKind.BRANCH, [less, fn.Target(inc), fn.Target(exit)], payload: [0u64])
+        let next = fn.Value(f.int)
+        fn.body.AppendExpr(inc, ExprKind.ADD, [i, one], result: next, payload: [0u64])
+        fn.body.AppendExpr(inc, ExprKind.STORE, [next, addr])
+        fn.Jump(inc, left)
+        fn.Exit(exit)
+        fn.Verify()
+
+        let flow = ArenaRangeAnalysis(fn.body)
+        let num = ArenaNumberFor(fn.body, i)
+        let observed = [ArenaInterval(1, 0), ArenaInterval(1, 0)]
+        flow.Visit({ e => if (e == check) {
+            observed[0] = flow.Range(i)
+            observed[1] = flow.Range(bounded)
+        } })
+        @Expect(num.Bits(observed[0].lo), 0u64)
+        @Expect(num.Bits(observed[0].hi), 4u64)
         @Expect(observed[1].lo, 1u64)
         @Expect(observed[1].hi, 1u64)
     }
