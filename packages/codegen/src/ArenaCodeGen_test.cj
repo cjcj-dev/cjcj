@@ -553,6 +553,120 @@ public class ArenaCodeGenTest {
         } finally { mod.Clear() }
     }
 
+    private func ProductionFixtureIR(detach: Bool): String {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        for (name in ["productionFirst", "productionSecond"]) {
+            let fn = FixtureFunction(b, name, ArrayList<Type>())
+            let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+            let exit = b.CreateExit(None, entry)
+            exit.SetDebugLocation(FixtureLocation(7))
+            entry.AppendTerminator(exit)
+        }
+        let initFn = FixtureFunction(b, "_CGP18arena_codegen_testiiHv", ArrayList<Type>())
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        let initEntry = FixtureBody(b, initFn).GetEntryBlock().getOrThrow()
+        initFn.ReplaceReturnValue(None, b)
+        initEntry.AppendTerminator(b.CreateExit(None, initEntry))
+        pkg.SetPackageInitFunc(initFn)
+
+        // The package reset wrapper calls this implicit std.core declaration.
+        let c = b.context
+        let anyDef = b.CreateClassDef("std.core", "Any", "Any", isClass: false)
+        let anyTy = c.GetClassTy(anyDef, ArrayList<Type>())
+        anyDef.SetType(anyTy)
+        let ptr = c.GetCPointerTy(c.GetUnitTy())
+        let args = ArrayList<Type>([c.GetRefTy(anyTy), c.GetCPointerTy(c.GetUInt8Ty()), ptr, ptr])
+        let report = b.CreateFunction(c.GetFuncTy(args, c.GetInt32Ty()), "reportResetFailureV1",
+            srcCodeIdentifier: "reportResetFailureV1", packageName: "std.core")
+        report.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+        report.EnableAttr(Attribute.IMPORTED)
+        let defined = pkg.GetGlobalFuncsWithBody()
+        let arena: Option<ChirArenaPackage> = if (detach) {
+            let frozen = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+            for (fn in pkg.GetGlobalFunctionsRef()) {
+                fn.DestroyFuncBody()
+                @Assert(fn.GetBody().isNone())
+            }
+            Some(frozen)
+        } else { None }
+        let options = GlobalOptions()
+        options.target = TripleInfo()
+        options.target.arch = ArchType.X86_64
+        options.outputMode = OutputMode.STATIC_LIB
+        options.enableCompileDebug = true
+        let diag = DiagnosticEngine()
+        let modules = GenPackageModules(CHIRData(b.context, pkg), options, false, NoHeapAllocChecker(diag),
+            NoWriteBarrierRecChecker(diag), arenaPackage: arena)
+        try {
+            @Assert(modules.size, 1)
+            let mod = modules[0]
+            let verified = VerifyModule(mod)
+            if (!verified.ok) { throw IllegalStateException(verified.message) }
+            var emitted = 0
+            for (fn in defined) {
+                try (name = unsafe { LibC.mallocCString(GetCodeGenGlobalName(fn)) }.asResource()) {
+                    let raw = unsafe { LLVMGetNamedFunction(mod.raw, name.value) }
+                    if (!raw.isNull() && unsafe { LLVMIsDeclaration(raw) } == 0) {
+                        @Assert(!unsafe { LLVMGetSubprogram(raw) }.isNull())
+                        emitted++
+                    }
+                }
+            }
+            @Assert(defined.size > 0)
+            @Assert(emitted, defined.size)
+            return mod.PrintToString()
+        } finally { ClearPackageModules(modules) }
+    }
+
+    @TestCase
+    public func genPackageModulesProductionEntrySucceedsAfterDestroyFuncBody(): Unit {
+        let legacy = ProductionFixtureIR(false)
+        @Expect(ProductionFixtureIR(true), legacy)
+    }
+
+    @TestCase
+    public func arenaSymbolsBindUnregisteredStructAndDistinctGenericBinders(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage(fixtureName)
+        let record = b.CreateStructDef(fixtureName, "Record")
+        record.AddInstanceVar(MemberVarInfo("value", c.GetInt64Ty()))
+        let recordTy = c.GetStructTy(record, ArrayList<Type>())
+        record.SetType(recordTy)
+        let fn = FixtureFunction(b, "usesRecord", ArrayList<Type>())
+        let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+        let field = b.CreateConstant(c.GetInt64Ty(), IntLiteral(c.GetInt64Ty(), 1u64), entry)
+        entry.AppendNonTerminatorExpression(field)
+        entry.AppendNonTerminatorExpression(b.CreateTuple(recordTy, ArrayList<Value>([field.GetResult().getOrThrow()]), entry))
+        let first = c.GetGenericTy("T")
+        let second = GenericType("T")
+        let iface = b.CreateClassDef(fixtureName, "Bound", isClass: false)
+        let bound = c.GetClassTy(iface, ArrayList<Type>())
+        iface.SetType(bound)
+        second.SetUpperBounds(ArrayList<Type>([bound]))
+        for (ty in [first, second]) {
+            entry.AppendNonTerminatorExpression(b.CreateIntrinsic(c.GetInt64Ty(),
+                IntrisicCallContext(kind: IntrinsicKind.SIZE_OF, instTypeArgs: ArrayList<Type>([ty])), entry))
+        }
+        entry.AppendTerminator(b.CreateExit(None, entry))
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let firstId = arena.typeArena.ImportType(first)
+        let secondId = arena.typeArena.ImportType(second)
+        let recordId = arena.typeArena.ImportType(recordTy)
+        fn.DestroyFuncBody()
+        @Assert(pkg.GetAllStructDef().isEmpty())
+        @Assert(arena.typeArena.ReadType(firstId).binderId != arena.typeArena.ReadType(secondId).binderId)
+        let symbols = ArenaCodeGenSymbols(arena, pkg, c)
+        @Assert(refEq(symbols.TypeAt(recordId), recordTy))
+        @Assert(refEq(symbols.TypeAt(firstId), first))
+        let other = (symbols.TypeAt(secondId) as GenericType).getOrThrow()
+        @Expect(other.GetIdentifier(), first.GetIdentifier())
+        @Expect(other.GetModalInfo(), first.GetModalInfo())
+        @Assert(!refEq(other, first))
+        @Assert(refEq(other.GetUpperBounds()[0], bound))
+    }
+
     @TestCase
     public func arenaTupleEmissionReadsFlatUsersWithoutValueUsers(): Unit {
         let legacy = EmitSomeReturn(false)

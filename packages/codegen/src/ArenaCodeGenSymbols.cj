@@ -31,10 +31,49 @@ class ArenaCodeGenSymbols {
         if (let Some(fn) <- legacy.GetPackageInitFunc()) { BindFunction(fn) }
         if (let Some(fn) <- legacy.GetPackageLiteralInitFunc()) { BindFunction(fn) }
 
+        BindContextDefinitions(context)
+        for (table in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
+            for ((_, bucket) in table) {
+                for (ty in bucket where ty is GenericType) { BindType(ty) }
+            }
+        }
+        for (value in context.GetAllocatedValues()) {
+            if (let Some(fn) <- value.AsFunction()) { BindFunction(fn) }
+            if (let Some(global) <- (value as GlobalVar)) { BindGlobal(global) }
+        }
+
         // Arguments precede their containing type. The context owns the
         // canonical types (including generic bounds) after bodies are freed.
+        let newGenerics = ArrayList<ChirTypeId>()
         for (id in 0..pkg.typeArena.TypeCount()) {
-            if (!types.contains(id)) { types[id] = DecodeType(context, id, pkg.typeArena.ReadType(id)) }
+            if (types.contains(id)) { continue }
+            let row = pkg.typeArena.ReadType(id)
+            let ty = DecodeType(context, id, row)
+            types[id] = ty
+            if (ty is GenericType && row.auxLen > 0) { newGenerics.add(id) }
+        }
+        // A bound can refer back to its binder or to a later type slot.
+        for (id in newGenerics) {
+            let bounds = ArrayList<Type>()
+            for (i in 0..pkg.typeArena.ReadType(id).auxLen) {
+                bounds.add(TypeAt(pkg.typeArena.TypeAuxiliary(id, i)))
+            }
+            (TypeAt(id) as GenericType).getOrThrow().SetUpperBounds(bounds)
+        }
+    }
+
+    private func BindContextDefinitions(context: CHIRContext): Unit {
+        for (def in context.GetAllocatedStructs()) { BindDefinition(def) }
+        for (def in context.GetAllocatedEnums()) { BindDefinition(def) }
+        for (def in context.GetAllocatedClasses()) { BindDefinition(def) }
+        for (def in context.GetAllocatedExtends()) { BindDefinition(def) }
+        // A builder interns nominal types before MergeAllocatedInstance publishes its definitions.
+        for (table in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
+            for ((_, bucket) in table) {
+                for (ty in bucket) {
+                    if (let Some(custom) <- (ty as CustomType)) { BindDefinition(custom.GetCustomTypeDef()) }
+                }
+            }
         }
     }
 
@@ -45,11 +84,13 @@ class ArenaCodeGenSymbols {
     }
 
     func FunctionReference(id: FuncId, name: StrId): Function {
-        return functionReferences.get(ReferenceKey(id, name)).getOrThrow()
+        return functionReferences.get(ReferenceKey(id, name)) ??
+            throw IllegalStateException("arena function ${id} (name ${name}) has no package or context declaration")
     }
 
     func GlobalReference(id: GlobalId, name: StrId): GlobalVar {
-        return globalReferences.get(ReferenceKey(id, name)).getOrThrow()
+        return globalReferences.get(ReferenceKey(id, name)) ??
+            throw IllegalStateException("arena global ${id} (name ${name}) has no package or context declaration")
     }
 
     // The declaration table coalesces imported declarations by raw mangled
@@ -147,7 +188,10 @@ class ArenaCodeGenSymbols {
             case TypeKind.TYPE_STRUCT => context.GetStructTy((definitions[row.defId] as StructDef).getOrThrow(), args, modal: modal)
             case TypeKind.TYPE_ENUM => context.GetEnumTy((definitions[row.defId] as EnumDef).getOrThrow(), args, modal: modal)
             case TypeKind.TYPE_CLASS => context.GetClassTy((definitions[row.defId] as ClassDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_GENERIC => context.GetGenericTy(arena.ReadString(row.nameId),
+            // ImportType maps a registered binder's object identity to its exact slot, including
+            // binderId and modal. An unregistered binder needs its own object for that slot:
+            // the context factory interns by identifier and modal alone.
+            case TypeKind.TYPE_GENERIC => GenericType(arena.ReadString(row.nameId),
                 arena.ReadString(UInt32(row.auxBits)), modal: modal)
             case TypeKind.TYPE_THIS => context.GetThisTy(modal: modal)
             case TypeKind.TYPE_INVALID => context.GetInvalidTy()

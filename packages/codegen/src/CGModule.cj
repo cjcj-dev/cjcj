@@ -1211,13 +1211,6 @@ public class CGModule {
 
     public func MapFunctionParameters(chirFunc: Function, cgFunc: CGFunction): Unit {
         let rawFunction = cgFunc.GetRawFunction()
-        // The legacy emitter installs the subprogram before mapping parameters.
-        // Detached arena definitions need the same line table, including at -O2.
-        // The synthesized headered entry emits a second body without a subprogram.
-        if (ActiveArenaBody(chirFunc).isSome() && unsafe { LLVMGetSubprogram(rawFunction) }.isNull() &&
-            !HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_TI_ATTR) && let Some(builder) <- diBuilder) {
-            builder.SetSubprogram(chirFunc, rawFunction)
-        }
         MaybeAttachExceptionPersonality(rawFunction, chirFunc)
         if (let Some(chirTy) <- chirFunc.GetType()) {
             if (let Some(funcTy) <- (chirTy as FuncType)) {

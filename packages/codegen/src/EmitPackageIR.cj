@@ -318,8 +318,11 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
         cgPkgContext.SetArenaOwners(subPackages)
         // The package still owns declaration shells for linkage. Drop the
         // legacy instructions and their external use edges before lowering.
-        for (fn in cgPkgContext.GetCHIRPackage().GetGlobalFuncsWithBody()) {
-            cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
+        for (fn in cgPkgContext.GetCHIRPackage().GetGlobalFunctionsRef()) {
+            if (let Some(body) <- fn.GetBody()) {
+                cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body)
+                fn.DestroyFuncBody()
+            }
         }
     }
     noHeapAllocChecker.BeginDeferredReports()
