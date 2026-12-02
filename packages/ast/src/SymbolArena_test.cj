@@ -3,9 +3,6 @@ package cjcj::ast
 import std.unittest.*
 import std.unittest.testmacro.*
 
-foreign {
-    func CJ_MCC_getTypeByQualifiedName(name: CString): CPointer<UInt8>
-}
 
 @C
 private struct SlotTypeInfo {
