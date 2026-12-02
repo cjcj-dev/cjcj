@@ -11,7 +11,7 @@ func ArenaForEachFunction(pkg: ChirArenaPackage, jobs: Int64, visit: (FuncId, Ch
     let run = { start: Int64 =>
         var i = start
         while (i < count) {
-            let id = FuncId(i)
+            let id = UInt32(i)
             if (let Some(body) <- pkg.GetBody(id)) { visit(id, body) }
             i += workers
         }

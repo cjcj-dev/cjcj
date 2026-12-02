@@ -239,7 +239,7 @@ public func ArenaNothingTypeExprElimination(arena: ChirArenaPackage, jobs: Int64
     let metadata = arena.wireMetadata
     for (i in 0..skips.size) {
         if (!skips[i]) { continue }
-        let id = FuncId(i)
+        let id = UInt32(i)
         var extra = metadata.funcs.get(id) ?? WireDeclExtra()
         let entries = ArrayList<ArenaAnnotationSlot>()
         for (j in 0..extra.annotations.len) {

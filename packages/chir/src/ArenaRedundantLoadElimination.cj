@@ -191,8 +191,7 @@ public class ArenaRedundantLoadElimination {
         let values = Int64(arena.ValueCount())
         let slots = Array<Int64>(values, repeat: -1)
         var count = 0
-        for (i in 0..Int64(arena.ExprCount())) {
-            let expr = ExprId(i)
+        for (expr in 0..arena.ExprCount()) {
             let kind = ArenaKind(arena, expr)
             if (arena.IsDeleted(expr) || (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE)) { continue }
             let result = arena.ReadExpr(expr).result
