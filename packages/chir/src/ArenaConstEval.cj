@@ -57,7 +57,7 @@ public class ArenaConstEval {
             dependencies.add(bchir)
             return
         }
-        let linker = BCHIRLinker()
+        let linker = BCHIRLinker(is32BitPointer: is32BitPointer)
         let inputs = ArrayList<BCHIR>(dependencies)
         inputs.add(bchir)
         let globals = linker.RunForConstEval(inputs)

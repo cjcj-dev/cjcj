@@ -307,12 +307,11 @@ private class ArenaBytecodeBody {
         for (i in 1u32..span.len) {
             let key = BCHIRSwitchCaseValue(body.WordAt(span, i), kind, is32BitPointer: is32BitPointer)
             var j = cases.size
-            cases.add((key, i))
-            while (j > 0 && cases[j - 1][0] >= key) {
-                cases[j] = cases[j - 1]
+            while (j > 0 && cases[j - 1][0] > key) {
                 j--
             }
-            cases[j] = (key, i)
+            if (j > 0 && cases[j - 1][0] == key) { continue }
+            cases.add((key, i), at: j)
         }
         code.PushOp(OpCode.SWITCH)
         code.PushCell(TypeKindIndex(kind))

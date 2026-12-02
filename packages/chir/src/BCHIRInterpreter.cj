@@ -49,7 +49,7 @@ public class BCHIRInterpreter {
                 interpStack.ArgsPush(InterpreterValue.MakeInt(IntOpKind(opCode), code.Get8Bytes(pc + 1)))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.INTNAT) {
-                interpStack.ArgsPush(IValUtils.PrimitiveIntNat(code.Get8Bytes(pc + 1)))
+                interpStack.ArgsPush(IValUtils.PrimitiveIntNat(code.Get8Bytes(pc + 1), is32BitPointer: is32BitPointer))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (IsSmallUIntOp(opCode)) {
                 interpStack.ArgsPush(InterpreterValue.MakeUInt(UIntOpKind(opCode), code.Get(pc + 1)))
@@ -58,7 +58,7 @@ public class BCHIRInterpreter {
                 interpStack.ArgsPush(InterpreterValue.MakeUInt(UIntOpKind(opCode), code.Get8Bytes(pc + 1)))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.UINTNAT) {
-                interpStack.ArgsPush(IValUtils.PrimitiveUIntNat(code.Get8Bytes(pc + 1)))
+                interpStack.ArgsPush(IValUtils.PrimitiveUIntNat(code.Get8Bytes(pc + 1), is32BitPointer: is32BitPointer))
                 pc += 1 + GetOpCodeArgSize(opCode)
             } else if (opCode == OpCode.FLOAT16 || opCode == OpCode.FLOAT32) {
                 let value = Float64(Float32.fromBits(UInt32(code.Get(pc + 1))))
@@ -586,11 +586,12 @@ public class BCHIRInterpreter {
     private func CastOrRaiseExceptionForInt(value: InterpreterValue, sourceKind: TypeKind,
         targetKind: TypeKind, strategy: OverflowStrategy, opIndex: Int64): Option<InterpreterValue> {
         let raw = ValueAsInt(value) ?? return None
+        let sizedKind = SizedIntegerKind(targetKind, is32BitPointer)
         let result = if (IsUnsignedIntegerTypeKind(sourceKind)) {
             let unsignedRaw = if (raw >= 0) { UInt64(raw) } else { UInt64.Max - UInt64(-(raw + 1)) }
-            OverflowChecker.IsTypecastOverflowForInt(unsignedRaw, targetKind, strategy)
+            OverflowChecker.IsTypecastOverflowForInt(unsignedRaw, sizedKind, strategy)
         } else {
-            OverflowChecker.IsTypecastOverflowForInt(raw, targetKind, strategy)
+            OverflowChecker.IsTypecastOverflowForInt(raw, sizedKind, strategy)
         }
         if (result.isOverflow && strategy == OverflowStrategy.THROWING) {
             RaiseOverflowException(opIndex)
@@ -599,14 +600,14 @@ public class BCHIRInterpreter {
         if (targetKind == TypeKind.TYPE_RUNE) {
             return InterpreterValue.MakeRune(Rune(result.value))
         }
-        return IntegerValueForTypeKind(targetKind, result.value)
+        return IntegerValueForTypeKind(targetKind, result.value, is32BitPointer)
     }
 
     // Mirrors C++ BCHIRInterpreter.cpp:841-855.
     private func CastOrRaiseExceptionForFloat(value: InterpreterValue, targetKind: TypeKind,
         opIndex: Int64): Option<InterpreterValue> {
         let raw = value.GetFloat()
-        if (IsTypecastOverflowForFloat(raw, targetKind)) {
+        if (IsTypecastOverflowForFloat(raw, SizedIntegerKind(targetKind, is32BitPointer))) {
             RaiseOverflowException(opIndex)
             return None
         }
@@ -620,7 +621,7 @@ public class BCHIRInterpreter {
         } else {
             Int64(raw)
         }
-        return IntegerValueForTypeKind(targetKind, converted)
+        return IntegerValueForTypeKind(targetKind, converted, is32BitPointer)
     }
 
     // Mirrors C++ BCHIRInterpreter.cpp:857-903.
@@ -630,7 +631,7 @@ public class BCHIRInterpreter {
             return CastOrRaiseExceptionForInt(value, sourceKind, targetKind, strategy, opIndex)
         }
         if (IsFloatTypeKind(targetKind)) {
-            return CastValueToTypeKind(value, sourceKind, targetKind, strategy)
+            return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
         FailWith(opIndex, "interpreter cannot perform integer typecast",
             BasicDiagKind.interp_cannot_interp_node, "InterpretTypeCastForInt")
@@ -644,7 +645,7 @@ public class BCHIRInterpreter {
             return CastOrRaiseExceptionForFloat(value, targetKind, opIndex)
         }
         if (IsFloatTypeKind(targetKind)) {
-            return CastValueToTypeKind(value, sourceKind, targetKind, strategy)
+            return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
         FailWith(opIndex, "interpreter cannot perform float typecast",
             BasicDiagKind.interp_cannot_interp_node, "InterpretTypeCastForFloat")
@@ -656,7 +657,7 @@ public class BCHIRInterpreter {
         strategy: OverflowStrategy, opIndex: Int64): Option<InterpreterValue> {
         if (sourceKind == TypeKind.TYPE_RUNE) {
             CJC_ASSERT(targetKind == TypeKind.TYPE_UINT32 || targetKind == TypeKind.TYPE_UINT64)
-            return CastValueToTypeKind(value, sourceKind, targetKind, strategy)
+            return CastValueToTypeKind(value, sourceKind, targetKind, strategy, is32BitPointer)
         }
         if (IsIntegerTypeKind(sourceKind) || sourceKind == TypeKind.TYPE_BOOLEAN) {
             return InterpretTypeCastForInt(value, sourceKind, targetKind, strategy, opIndex)
@@ -1064,11 +1065,11 @@ public class BCHIRInterpreter {
         if (operand.IsIntLike()) {
             let value = operand.GetInt()
             let result = match (opCode) {
-                case OpCode.UN_NEG => InterpreterValue.MakeInt(operand.kind, -value)
-                case OpCode.UN_NEG_EXC => InterpreterValue.MakeInt(operand.kind, -value)
-                case OpCode.UN_BITNOT => InterpreterValue.MakeInt(operand.kind, -value - 1)
-                case OpCode.UN_INC => InterpreterValue.MakeInt(operand.kind, value + 1)
-                case OpCode.UN_DEC => InterpreterValue.MakeInt(operand.kind, value - 1)
+                case OpCode.UN_NEG => InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
+                case OpCode.UN_NEG_EXC => InterpreterValue.MakeInt(operand.kind, -value, is32BitPointer: is32BitPointer)
+                case OpCode.UN_BITNOT => InterpreterValue.MakeInt(operand.kind, -value - 1, is32BitPointer: is32BitPointer)
+                case OpCode.UN_INC => InterpreterValue.MakeInt(operand.kind, value + 1, is32BitPointer: is32BitPointer)
+                case OpCode.UN_DEC => InterpreterValue.MakeInt(operand.kind, value - 1, is32BitPointer: is32BitPointer)
                 case _ => InterpreterValue.MakeInvalid()
             }
             if (!result.IsInvalid()) {
@@ -1149,10 +1150,11 @@ public class BCHIRInterpreter {
             } else {
                 ExprKind.MOD
             }
-            if (IsUnsignedIntegerTypeKind(typeKind)) {
+            let sizedKind = SizedIntegerKind(typeKind, is32BitPointer)
+            if (IsUnsignedIntegerTypeKind(sizedKind)) {
                 let unsignedLhs = if (lhs >= 0) { UInt64(lhs) } else { UInt64.Max - UInt64(-(lhs + 1)) }
                 let unsignedRhs = if (rhs >= 0) { UInt64(rhs) } else { UInt64.Max - UInt64(-(rhs + 1)) }
-                let checked = OverflowChecker.IsUIntOverflow(typeKind, exprKind, unsignedLhs, unsignedRhs, strategy)
+                let checked = OverflowChecker.IsUIntOverflow(sizedKind, exprKind, unsignedLhs, unsignedRhs, strategy)
                 let value = if (checked.value <= UInt64(Int64.Max)) {
                     Int64(checked.value)
                 } else {
@@ -1160,7 +1162,7 @@ public class BCHIRInterpreter {
                 }
                 return PushIfNotOverflow(checked.isOverflow, value, strategy, left.kind, true, opIndex)
             }
-            let checked = OverflowChecker.IsIntOverflow(typeKind, exprKind, lhs, rhs, strategy)
+            let checked = OverflowChecker.IsIntOverflow(sizedKind, exprKind, lhs, rhs, strategy)
             return PushIfNotOverflow(checked.isOverflow, checked.value, strategy, left.kind, false, opIndex)
         }
         if (opCode == OpCode.BIN_EXP || opCode == OpCode.BIN_EXP_EXC) {
@@ -1169,9 +1171,9 @@ public class BCHIRInterpreter {
             return PushIfNotOverflow(checked.isOverflow, checked.value, strategy, left.kind, false, opIndex)
         }
         let result = match (opCode) {
-            case OpCode.BIN_BITAND => InterpreterValue.MakeInt(left.kind, lhs & rhs)
-            case OpCode.BIN_BITOR => InterpreterValue.MakeInt(left.kind, lhs | rhs)
-            case OpCode.BIN_BITXOR => InterpreterValue.MakeInt(left.kind, lhs ^ rhs)
+            case OpCode.BIN_BITAND => InterpreterValue.MakeInt(left.kind, lhs & rhs, is32BitPointer: is32BitPointer)
+            case OpCode.BIN_BITOR => InterpreterValue.MakeInt(left.kind, lhs | rhs, is32BitPointer: is32BitPointer)
+            case OpCode.BIN_BITXOR => InterpreterValue.MakeInt(left.kind, lhs ^ rhs, is32BitPointer: is32BitPointer)
             case OpCode.BIN_LT => InterpreterValue.MakeBool(lhs < rhs)
             case OpCode.BIN_GT => InterpreterValue.MakeBool(lhs > rhs)
             case OpCode.BIN_LE => InterpreterValue.MakeBool(lhs <= rhs)
@@ -1195,9 +1197,9 @@ public class BCHIRInterpreter {
             return false
         }
         let value = if (isUnsigned) {
-            InterpreterValue.MakeUInt(kind, result)
+            InterpreterValue.MakeUInt(kind, result, is32BitPointer: is32BitPointer)
         } else {
-            InterpreterValue.MakeInt(kind, result)
+            InterpreterValue.MakeInt(kind, result, is32BitPointer: is32BitPointer)
         }
         if (strategy == OverflowStrategy.CHECKED) {
             let fields = ArrayList<InterpreterValue>()
@@ -1223,7 +1225,7 @@ public class BCHIRInterpreter {
             RaiseArithmeticExceptionMsg(opIndex, "Overshift: Value of right operand is less than 0!")
             return false
         }
-        if (shiftValue >= IValUtils.SizeOf(left.kind)) {
+        if (shiftValue >= IValUtils.SizeOf(left.kind, is32BitPointer: is32BitPointer)) {
             RaiseArithmeticExceptionMsg(opIndex,
                 "Overshift: Value of right operand is greater than or equal to the width of left operand!")
             return false
@@ -1233,7 +1235,7 @@ public class BCHIRInterpreter {
         } else {
             left.GetInt() >> shiftValue
         }
-        interpStack.ArgsPush(InterpreterValue.MakeInt(left.kind, result))
+        interpStack.ArgsPush(InterpreterValue.MakeInt(left.kind, result, is32BitPointer: is32BitPointer))
         return true
     }
 
@@ -1386,12 +1388,10 @@ private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): B
         case TypeKind.TYPE_INT16 => (Float64(Int16.Min), Float64(Int16.Max))
         case TypeKind.TYPE_INT32 => (Float64(Int32.Min), Float64(Int32.Max))
         case TypeKind.TYPE_INT64 => (Float64(Int64.Min), Float64(Int64.Max))
-        case TypeKind.TYPE_INT_NATIVE => (Float64(IntNative.Min), Float64(IntNative.Max))
         case TypeKind.TYPE_UINT8 => (0.0, Float64(UInt8.Max))
         case TypeKind.TYPE_UINT16 => (0.0, Float64(UInt16.Max))
         case TypeKind.TYPE_UINT32 => (0.0, Float64(UInt32.Max))
         case TypeKind.TYPE_UINT64 => (0.0, Float64(UInt64.Max))
-        case TypeKind.TYPE_UINT_NATIVE => (0.0, Float64(UIntNative.Max))
         case _ => return false
     }
     let bMax = value > bounds[1]
@@ -1400,7 +1400,7 @@ private func IsTypecastOverflowForFloat(value: Float64, targetKind: TypeKind): B
 }
 
 private func CastValueToTypeKind(value: InterpreterValue, sourceKind: TypeKind,
-    targetKind: TypeKind, strategy: OverflowStrategy): Option<InterpreterValue> {
+    targetKind: TypeKind, strategy: OverflowStrategy, is32BitPointer: Bool): Option<InterpreterValue> {
     if (sourceKind == TypeKind.TYPE_RUNE) {
         if (value.kind != InterpreterValueKind.IRUNE) {
             return None
@@ -1415,13 +1415,13 @@ private func CastValueToTypeKind(value: InterpreterValue, sourceKind: TypeKind,
     }
     if (IsIntegerTypeKind(sourceKind) || sourceKind == TypeKind.TYPE_BOOLEAN) {
         if (let Some(raw) <- ValueAsInt(value)) {
-            return CastIntegerToTypeKind(raw, sourceKind, targetKind, strategy)
+            return CastIntegerToTypeKind(raw, sourceKind, targetKind, strategy, is32BitPointer)
         }
         return None
     }
     if (IsFloatTypeKind(sourceKind)) {
         if (value.IsFloatLike()) {
-            return CastFloatToTypeKind(value.GetFloat(), targetKind)
+            return CastFloatToTypeKind(value.GetFloat(), targetKind, is32BitPointer)
         }
         return None
     }
@@ -1439,7 +1439,7 @@ private func ValueAsInt(value: InterpreterValue): Option<Int64> {
 }
 
 private func CastIntegerToTypeKind(raw: Int64, sourceKind: TypeKind, targetKind: TypeKind,
-    strategy: OverflowStrategy): Option<InterpreterValue> {
+    strategy: OverflowStrategy, is32BitPointer: Bool): Option<InterpreterValue> {
     if (targetKind == TypeKind.TYPE_RUNE) {
         if (let Some(converted) <- CastIntegerToUnsigned(raw, sourceKind, TypeKind.TYPE_UINT32, strategy)) {
             return InterpreterValue.MakeRune(Rune(converted))
@@ -1447,14 +1447,15 @@ private func CastIntegerToTypeKind(raw: Int64, sourceKind: TypeKind, targetKind:
         return None
     }
     if (IsIntegerTypeKind(targetKind)) {
+        let sizedKind = SizedIntegerKind(targetKind, is32BitPointer)
         if (IsSignedIntegerTypeKind(targetKind)) {
-            if (let Some(converted) <- CastIntegerToSigned(raw, sourceKind, targetKind, strategy)) {
-                return IntegerValueForTypeKind(targetKind, converted)
+            if (let Some(converted) <- CastIntegerToSigned(raw, sourceKind, sizedKind, strategy)) {
+                return IntegerValueForTypeKind(targetKind, converted, is32BitPointer)
             }
             return None
         }
-        if (let Some(converted) <- CastIntegerToUnsigned(raw, sourceKind, targetKind, strategy)) {
-            return IntegerValueForTypeKind(targetKind, converted)
+        if (let Some(converted) <- CastIntegerToUnsigned(raw, sourceKind, sizedKind, strategy)) {
+            return IntegerValueForTypeKind(targetKind, converted, is32BitPointer)
         }
         return None
     }
@@ -1496,9 +1497,9 @@ private func CastIntegerToUnsigned(raw: Int64, sourceKind: TypeKind, targetKind:
     return result.value
 }
 
-private func CastFloatToTypeKind(raw: Float64, targetKind: TypeKind): Option<InterpreterValue> {
+private func CastFloatToTypeKind(raw: Float64, targetKind: TypeKind, is32BitPointer: Bool): Option<InterpreterValue> {
     if (IsIntegerTypeKind(targetKind)) {
-        return IntegerValueForTypeKind(targetKind, Int64(raw))
+        return IntegerValueForTypeKind(targetKind, Int64(raw), is32BitPointer)
     }
     if (IsFloatTypeKind(targetKind)) {
         return FloatValueForTypeKind(targetKind, raw)
@@ -1506,18 +1507,18 @@ private func CastFloatToTypeKind(raw: Float64, targetKind: TypeKind): Option<Int
     return None
 }
 
-private func IntegerValueForTypeKind(targetKind: TypeKind, raw: Int64): Option<InterpreterValue> {
+private func IntegerValueForTypeKind(targetKind: TypeKind, raw: Int64, is32BitPointer: Bool): Option<InterpreterValue> {
     return match (targetKind) {
         case TypeKind.TYPE_INT8 => InterpreterValue.MakeInt(InterpreterValueKind.IINT8, TruncateSigned(raw, 8))
         case TypeKind.TYPE_INT16 => InterpreterValue.MakeInt(InterpreterValueKind.IINT16, TruncateSigned(raw, 16))
         case TypeKind.TYPE_INT32 => InterpreterValue.MakeInt(InterpreterValueKind.IINT32, TruncateSigned(raw, 32))
         case TypeKind.TYPE_INT64 => InterpreterValue.MakeInt(InterpreterValueKind.IINT64, raw)
-        case TypeKind.TYPE_INT_NATIVE => IValUtils.PrimitiveIntNat(raw)
+        case TypeKind.TYPE_INT_NATIVE => IValUtils.PrimitiveIntNat(raw, is32BitPointer: is32BitPointer)
         case TypeKind.TYPE_UINT8 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT8, TruncateUnsigned(raw, 8))
         case TypeKind.TYPE_UINT16 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT16, TruncateUnsigned(raw, 16))
         case TypeKind.TYPE_UINT32 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT32, TruncateUnsigned(raw, 32))
         case TypeKind.TYPE_UINT64 => InterpreterValue.MakeUInt(InterpreterValueKind.IUINT64, raw)
-        case TypeKind.TYPE_UINT_NATIVE => IValUtils.PrimitiveUIntNat(raw)
+        case TypeKind.TYPE_UINT_NATIVE => IValUtils.PrimitiveUIntNat(raw, is32BitPointer: is32BitPointer)
         case _ => None
     }
 }
@@ -1528,6 +1529,14 @@ private func FloatValueForTypeKind(targetKind: TypeKind, raw: Float64): Option<I
         case TypeKind.TYPE_FLOAT32 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT32, raw)
         case TypeKind.TYPE_FLOAT64 => InterpreterValue.MakeFloat(InterpreterValueKind.IFLOAT64, raw)
         case _ => None
+    }
+}
+
+private func SizedIntegerKind(kind: TypeKind, is32BitPointer: Bool): TypeKind {
+    return match (kind) {
+        case TypeKind.TYPE_INT_NATIVE => if (is32BitPointer) { TypeKind.TYPE_INT32 } else { TypeKind.TYPE_INT64 }
+        case TypeKind.TYPE_UINT_NATIVE => if (is32BitPointer) { TypeKind.TYPE_UINT32 } else { TypeKind.TYPE_UINT64 }
+        case _ => kind
     }
 }
 

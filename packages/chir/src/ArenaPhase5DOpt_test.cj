@@ -1173,6 +1173,106 @@ class ArenaPhase5DOptTest {
         @Expect(diag.GetErrorCount(), 0)
     }
 
+    @TestCase
+    func constEvalNativeMultiBranchKeepsFirstNormalizedKey(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let cases = [2u64, 0xffffffffu64, UInt64.Max]
+        for ((is32BitPointer, selectorBits, expected) in [(true, 0xffffffffu64, 11u64), (false, UInt64.Max, 22u64)]) {
+            let f = OptPackageFixture()
+            let native = f.Ty(TypeKind.TYPE_UINT_NATIVE)
+            let select = f.Fn("select", params: [native], ret: f.int, attrs: OptTestAttr(Attribute.CONST))
+            let fallback = select.Block()
+            let first = select.Block()
+            let second = select.Block()
+            let slot = select.Value(ArenaOptRef(f.types, f.int))
+            select.body.SetGroupParameters(select.group, select.params, returnValue: slot)
+            select.body.AppendExpr(select.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+            select.body.AppendExpr(select.entry, ExprKind.MULTIBRANCH,
+                [select.params[0], select.Target(fallback), select.Target(first), select.Target(second)], payload: cases)
+            for ((block, bits) in [(fallback, 33u64), (first, 11u64), (second, 22u64)]) {
+                let value = ArenaOptLiteral(select.body, f.int, LiteralKind.INT, bits: bits)
+                select.body.AppendExpr(block, ExprKind.STORE, [value, slot])
+                select.Exit(block)
+            }
+            select.Verify()
+
+            let root = f.Fn("packageInit")
+            let defaultInit = root.Block()
+            let firstInit = root.Block()
+            let secondInit = root.Block()
+            f.types.SetPackageInitFuncIds(root.id, ARENA_INVALID_ID)
+            let selector = ArenaOptLiteral(root.body, native, LiteralKind.INT, bits: selectorBits)
+            root.body.AppendExpr(root.entry, ExprKind.MULTIBRANCH,
+                [selector, root.Target(defaultInit), root.Target(firstInit), root.Target(secondInit)], payload: cases)
+            for ((block, name) in [(defaultInit, "fallback"), (firstInit, "first"), (secondInit, "second")]) {
+                let initializer = f.Fn(name + "Init", attrs: OptTestAttr(Attribute.CONST), kind: FuncKind.GLOBALVAR_INIT)
+                let input = ArenaOptLiteral(initializer.body, native, LiteralKind.INT, bits: selectorBits)
+                let result = initializer.Value(f.int)
+                initializer.Apply(initializer.entry, select.id, args: [input], result: result)
+                StoreConstEvalGlobal(f, initializer, name, result)
+                root.Apply(block, initializer.id)
+                root.Exit(block)
+            }
+            root.Verify()
+
+            // Scheduling chooses which global is initialized. The bytecode chooses its value.
+            ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>())
+            let selected = if (is32BitPointer) { 1 } else { 2 }
+            for (i in 0..f.pkg.globals.size) {
+                let row = f.types.ReadGlobal(f.pkg.globals[i])
+                if (i == selected) {
+                    @Assert(row.initializerKind, 1u8)
+                    @Expect(f.types.ReadConstant(row.initializer).bits, expected)
+                } else {
+                    @Expect(row.initializerKind, 2u8)
+                }
+            }
+        }
+        @Expect(diag.GetErrorCount(), 0)
+    }
+
+    @TestCase
+    func interpreterNativeIntegersUseTargetWidth(): Unit {
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let signed = 0xffffffffi64
+        let unsigned = BCHIRCellFromUInt64(UInt64.Max)
+        for (is32BitPointer in [true, false]) {
+            let expectedSigned = if (is32BitPointer) { -1i64 } else { signed }
+            let expectedUnsigned = if (is32BitPointer) { 0xffffffffu64 } else { UInt64.Max }
+            @Expect(NormalizeIntegerForKind(InterpreterValueKind.IINTNAT, signed, is32BitPointer: is32BitPointer),
+                expectedSigned)
+            @Expect(BCHIRUInt64FromCell(NormalizeIntegerForKind(InterpreterValueKind.IUINTNAT, unsigned,
+                is32BitPointer: is32BitPointer)), expectedUnsigned)
+            @Expect(IValUtils.PrimitiveIntNat(signed, is32BitPointer: is32BitPointer).GetInt(), expectedSigned)
+            @Expect(BCHIRUInt64FromCell(IValUtils.PrimitiveUIntNat(unsigned, is32BitPointer: is32BitPointer).GetInt()),
+                expectedUnsigned)
+            for ((op, raw, expected) in [(OpCode.INTNAT, signed, expectedSigned),
+                (OpCode.UINTNAT, unsigned, BCHIRCellFromUInt64(expectedUnsigned))]) {
+                let bchir = BCHIR()
+                let code = bchir.GetLinkedByteCode()
+                code.PushOp(op)
+                code.Push8Bytes(raw)
+                code.PushOp(OpCode.EXIT)
+                let result = BCHIRInterpreter(bchir, diag, is32BitPointer: is32BitPointer).Run()
+                if (let ISuccess(value) <- result) {
+                    @Expect(value.GetInt(), expected)
+                } else {
+                    @Assert(false)
+                }
+                let initializer = BCHIRDefinition()
+                initializer.PushOp(op)
+                initializer.Push8Bytes(raw)
+                bchir.AddGlobalVar("native", initializer)
+                let linker = BCHIRLinker(is32BitPointer: is32BitPointer)
+                let globals = linker.RunForConstEval(ArrayList<BCHIR>([bchir]))
+                @Expect(globals[linker.GetGVARId("native")].GetInt(), expected)
+            }
+        }
+        @Expect(diag.GetErrorCount(), 0)
+    }
+
     private func StoreConstEvalGlobal(f: OptPackageFixture, initializer: OptBodyFixture, name: String,
         value: ValId): GlobalId {
         var row = GlobalSlot()
