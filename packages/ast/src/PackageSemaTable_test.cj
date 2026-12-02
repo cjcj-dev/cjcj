@@ -150,7 +150,31 @@ class PackageSemaTableTest {
             }
             worker.get()
         })
+        let source = RefExpr()
+        source.constNumValue.asBoolean = false
+        let bodyRoot = active.nodes[2]
+        let results = BodyTypeckResults(bodyRoot, Int64(bodyRoot.nodeId.raw), 1, 0, [-1i32, -1i32, 0i32])
         active.table.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = active.table.BeginSlotWrite(0)) {
+                    results.Run<Unit>({ =>
+                        @Assert(IsBodySemaWorker())
+                        var copyRejected = false
+                        var typesRejected = false
+                        try { ref.CopyConstNumValueFrom(source) } catch (_: ForeignBodyWriteException) {
+                            copyRejected = true
+                        }
+                        try { let _ = ref.instantiationTypes } catch (_: ForeignBodyWriteException) {
+                            typesRejected = true
+                        }
+                        @Expect(copyRejected)
+                        @Expect(typesRejected)
+                    })
+                }
+            }
+            worker.get()
+            @Expect(ref.GetConstNumValue().isNone())
+            @Expect(ref.GetInstantiationTypesOrNone().isNone())
             let first = spawn { (ref.constNumValue, ref.instantiationTypes) }
             let second = spawn { (ref.constNumValue, ref.instantiationTypes) }
             let (number, types) = first.get()
@@ -195,6 +219,46 @@ class PackageSemaTableTest {
         @Expect(refEq(oldExprRef.target.getOrThrow(), a))
         @Expect(refEq(ty.GetTarget().getOrThrow(), b))
         @Expect(refEq(oldTypeRef.target.getOrThrow(), a))
+    }
+
+    @TestCase
+    func transferringAttachedReferencesPreservesBothTargets(): Unit {
+        let pkg = Package("transferringRefs")
+        let file = File()
+        let src = VarDecl()
+        let dst = VarDecl()
+        let srcExpr = RefExpr()
+        let dstExpr = RefExpr()
+        let srcType = RefType()
+        let dstType = RefType()
+        src.initializer = Some(srcExpr)
+        dst.initializer = Some(dstExpr)
+        src.typeNode = Some(srcType)
+        dst.typeNode = Some(dstType)
+        file.decls.add(src)
+        file.decls.add(dst)
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+        table.SetTarget(srcExpr, Some(src))
+        table.SetTarget(srcType, Some(src))
+        table.SetTarget(dstExpr, Some(dst))
+        table.SetTarget(dstType, Some(dst))
+        let oldExprRef = dstExpr.ref
+        let oldTypeRef = dstType.ref
+        @Assert(refEq(srcExpr.GetTarget().getOrThrow(), src))
+        @Assert(refEq(srcType.GetTarget().getOrThrow(), src))
+
+        dstExpr.ref = srcExpr.ref
+        dstType.ref = srcType.ref
+
+        @Expect(refEq(dstExpr.ref, srcExpr.ref) && SameBodyReference(dstExpr.GetTarget(), Some<Decl>(src)))
+        @Expect(refEq(dstType.ref, srcType.ref) && SameBodyReference(dstType.GetTarget(), Some<Decl>(src)))
+        @Expect(refEq(oldExprRef.target.getOrThrow(), dst))
+        @Expect(refEq(oldTypeRef.target.getOrThrow(), dst))
     }
 
     @TestCase

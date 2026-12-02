@@ -107,7 +107,7 @@ public open class Expr <: Node {
     public mut prop constNumValue: ConstNumValue {
         get() {
             if (let Some(table) <- semaStorage) {
-                if (!table.IsBodyPhaseActive()) {
+                if (!(table.IsBodyPhaseActive() || IsBodySemaWorker())) {
                     if (let Some(stored) <- table.FindConstNumStorage(this)) {
                         return stored.GetOrCreate({ => ConstNumValue() })
                     }
@@ -1565,7 +1565,7 @@ public open class NameReferenceExpr <: Expr {
     public prop instantiationTypes: ArrayList<Ty> {
         get() {
             if (let Some(table) <- semaStorage) {
-                if (!table.IsBodyPhaseActive()) {
+                if (!(table.IsBodyPhaseActive() || IsBodySemaWorker())) {
                     if (let Some(info) <- table.GetNameRefInfo(this)) { return info.EnsureInstantiationTypes() }
                 } else {
                     let info = EditNameRef(table)

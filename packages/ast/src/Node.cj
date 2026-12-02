@@ -885,8 +885,9 @@ public class Reference {
             throw ForeignBodyWriteException()
         }
         if ((let Some(previous) <- replacing) && !refEq(this, previous) && (let Some(table) <- node.semaStorage)) {
+            let incomingTarget = this.target
             let previousTarget = previous.target
-            table.SetTarget(node, storedTarget)
+            table.SetTarget(node, incomingTarget)
             previous.storedTarget = previousTarget
         }
         owner = Some(node)
