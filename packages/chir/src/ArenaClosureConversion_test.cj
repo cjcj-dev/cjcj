@@ -437,8 +437,9 @@ class ArenaClosureConversionTest {
         let failure = body.CreateBlock(root)
         let fn = execute.FunctionId()
         let payload = [UInt64(fn), UInt64(f.types.ReadFunction(fn).name)]
-        f.Result(body, entry, ExprKind.GET_RTTI_STATIC, [], f.intType, payload: [UInt64(sig)])
-        f.Result(body, entry, ExprKind.GET_RTTI, [args[0]], f.intType)
+        body.SetGroupParameters(root, args, returnValue: f.Allocate(body, entry, f.unit))
+        f.Result(body, entry, ExprKind.GET_RTTI_STATIC, [], f.unit, payload: [UInt64(sig)])
+        f.Result(body, entry, ExprKind.GET_RTTI, [args[1]], f.unit)
         f.Result(body, entry, ExprKind.SPAWN, [args[1]], future, payload: payload)
         let result = f.Result(body, entry, ExprKind.TRY_SPAWN,
             [args[1], body.ReadBlock(success).value, body.ReadBlock(failure).value], future, payload: payload)
@@ -588,6 +589,52 @@ class ArenaClosureConversionTest {
     }
 
     @TestCase
+    func tryAllocateReturnSlotCaptureKeepsRetValMetaAndExceptionExitClean(): Unit {
+        let f = ArenaCCFixture()
+        let sig = f.Signature([], f.intType)
+        let (body, entry, _) = f.Function("_C4host", sig)
+        let root = body.RootGroup()
+        let normal = body.CreateBlock(root)
+        let exceptional = body.CreateBlock(root)
+        let normalExit = body.CreateBlock(root)
+        let exceptionalExit = body.CreateBlock(root)
+        let slot = f.Result(body, entry, ExprKind.TRY_ALLOCATE,
+            [body.ReadBlock(normal).value, body.ReadBlock(exceptional).value],
+            f.Ref(f.intType), payload: [UInt64(f.intType)])
+        body.SetGroupParameters(root, [], returnValue: slot)
+        @Assert(body.ReadValue(slot).meta, 1u32)
+        body.AppendExpr(normal, ExprKind.STORE, [f.Int(body, normal, 7), slot])
+        let (lambda, group, child, _) = f.Lambda(body, normal, "_CLretCapture", sig)
+        f.Return(body, group, child, f.Result(body, child, ExprKind.LOAD, [slot], f.intType))
+        f.Result(body, normal, ExprKind.APPLY, [lambda], f.intType, payload: ccCall)
+        body.AppendExpr(normal, ExprKind.GOTO, [body.ReadBlock(normalExit).value])
+        body.AppendExpr(exceptional, ExprKind.GOTO, [body.ReadBlock(exceptionalExit).value])
+        let returned = body.AppendExpr(normalExit, ExprKind.EXIT, [])
+        let failed = body.AppendExpr(exceptionalExit, ExprKind.EXIT, [])
+        f.Run()
+
+        let wire = f.RoundTrip(f.pkg.ToWirePackage())
+        let decoded = wire.functions[0]
+        let box = decoded.ReadExpr(f.Instructions(decoded, ExprKind.TRY_ALLOCATE)[0]).result
+        let ret = decoded.ReadGroup(decoded.RootGroup()).returnValue
+        @Assert(box != ret)
+        @Assert(decoded.ReadValue(box).meta, 0u32)
+        @Assert(decoded.ReadValue(ret).meta, 1u32)
+        let retType = decoded.ReadValue(ret).typeId
+        @Assert(wire.types.ReadType(retType).kind, UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)))
+        @Assert(wire.types.ReadType(wire.types.TypeArgument(retType, 0)).kind, UInt8(TypeKindIndex(TypeKind.TYPE_INT64)))
+        let store = body.ReadLink(returned).prev
+        @Assert(ArenaKind(body, store), ExprKind.STORE)
+        @Assert(body.Operand(store, 1), body.ReadGroup(root).returnValue)
+        let load = body.ReadValue(body.Operand(store, 0)).defExpr
+        @Assert(ArenaKind(body, load), ExprKind.LOAD)
+        let field = body.ReadValue(body.Operand(load, 0)).defExpr
+        @Assert(ArenaKind(body, field), ExprKind.GET_ELEMENT_REF)
+        @Assert(body.Operand(field, 0), slot)
+        @Assert(body.ReadLink(failed).prev, ARENA_INVALID_ID)
+    }
+
+    @TestCase
     func localFunctionWithDefaultArgHelperLiftsAndRemapsHostParamMetadata(): Unit {
         let f = ArenaCCFixture()
         let helperSig = f.Signature([], f.intType)
@@ -628,6 +675,71 @@ class ArenaClosureConversionTest {
             let decodedExtra = wire.metadata.funcs.get(decodedHelper).getOrThrow()
             @Assert(decodedExtra.hostFunc, fn.FunctionId())
             @Assert(decodedExtra.hostParam, decodedParam)
+        }
+        @Assert(found)
+    }
+
+    @TestCase
+    func existingFunctionDefaultHelperRemapsHostParamAcrossCR01RoundTrip(): Unit {
+        let f = ArenaCCFixture()
+        let sig = f.Signature([f.intType], f.intType)
+        let (body, entry, input) = f.Function("_C5outer", sig)
+        let (helper, helperEntry, _) = f.Function("_C7default", f.Signature([], f.intType))
+        f.Return(helper, helper.RootGroup(), helperEntry, f.Int(helper, helperEntry, 7))
+        let (lambda, group, child, params) = f.Lambda(body, entry, "_CLexistingDefault", sig, localFunc: true)
+        let helperRef = f.Reference(body, helper.FunctionId())
+        body.SetParameterDefaultValue(params[0], helperRef)
+        var extra = WireDeclExtra()
+        extra.hostFunc = body.FunctionId()
+        extra.hostParam = params[0]
+        f.pkg.wireMetadata.funcs[helper.FunctionId()] = extra
+        var paramExtra = WireDeclExtra()
+        paramExtra.factory = f.types.strings.Intern("_C7factory")
+        var instance = WireAnnoInstance()
+        instance.name = f.types.strings.Intern("ParamAnnotation")
+        instance.args = f.types.StoreDeclarationIds([f.types.strings.Intern("marker")])
+        paramExtra.instances = f.pkg.wireMetadata.instances.Append([instance])
+        f.pkg.wireMetadata.params[(UInt64(body.FunctionId()) << 32) | UInt64(params[0])] = paramExtra
+        let sum = f.Result(body, child, ExprKind.ADD, [params[0], input[0]], f.intType,
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
+        f.Return(body, group, child, sum)
+        let sink = f.Global(body, "storedDefault", sig)
+        body.AppendExpr(entry, ExprKind.STORE, [lambda, sink])
+        f.Return(body, body.RootGroup(), entry,
+            f.Result(body, entry, ExprKind.APPLY, [lambda, input[0]], f.intType, payload: ccCall))
+        body.Freeze(verify: true)
+        helper.Freeze(verify: true)
+
+        let imported = ChirArenaPackage.BuildFromWirePackage(f.RoundTrip(f.pkg.ToWirePackage()))
+        ArenaClosureConversion.RunOnPackage(imported)
+        let (output, error): (Option<ChirArenaWirePackage>, String) = try {
+            (Some(f.RoundTrip(imported.ToWirePackage())), "")
+        } catch (e: IllegalArgumentException) {
+            (None, e.message)
+        }
+        @Assert(error, "")
+        let decoded = output.getOrThrow()
+        var found = false
+        for (fn in decoded.functions) {
+            if (decoded.types.ReadString(decoded.types.ReadFunction(fn.FunctionId()).name) != "@_CLexistingDefault") {
+                continue
+            }
+            found = true
+            let row = fn.ReadGroup(fn.RootGroup())
+            @Assert(row.paramLen, 2u32)
+            let param = fn.IdAt(ArenaSpan(start: row.paramStart, len: row.paramLen), 1)
+            let helperId = fn.ParameterDefault(param)
+            @Assert(decoded.types.ReadString(decoded.types.ReadFunction(helperId).name), "@_C7default")
+            let host = decoded.metadata.funcs.get(helperId).getOrThrow()
+            @Assert(host.hostFunc, fn.FunctionId())
+            @Assert(host.hostParam, param)
+            let key = (UInt64(fn.FunctionId()) << 32) | UInt64(param)
+            let anno = decoded.metadata.Anno(decoded.types, decoded.metadata.params.get(key).getOrThrow())
+            @Assert(anno.GetAnnoFactoryFuncMangledName(), "_C7factory")
+            let instances = anno.GetCustomAnnoInstances()
+            @Assert(instances.size, 1)
+            @Assert(instances[0].GetAnnoClassName(), "ParamAnnotation")
+            @Assert(instances[0].GetArgValues().toArray(), ["marker"])
         }
         @Assert(found)
     }
@@ -688,8 +800,15 @@ class ArenaClosureConversionTest {
         method.owner = f.types.ReadType(owner).defId
         f.types.SetFunction(id, method)
         f.types.AddDefMethod(method.owner, id)
+        let (callee, calleeEntry, calleeParams) = f.Function("_C6callee", callback)
+        f.Return(callee, callee.RootGroup(), calleeEntry, calleeParams[0])
+        var modalThis = f.types.ReadType(selfType)
+        modalThis.modal = 1
+        let refThis = f.Ref(f.types.InternType(modalThis, []))
         let (lambda, group, child, params) = f.Lambda(body, entry, "_CLthis", callback)
-        f.Return(body, group, child, params[0])
+        let called = f.Result(body, child, ExprKind.APPLY, [f.Reference(body, callee.FunctionId()), params[0]],
+            selfType, payload: [0u64, UInt64(refThis), 0u64])
+        f.Return(body, group, child, called)
         f.Return(body, body.RootGroup(), entry,
             f.Result(body, entry, ExprKind.APPLY, [lambda, input[1]], selfType, payload: ccCall))
         f.Run()
@@ -705,12 +824,48 @@ class ArenaClosureConversionTest {
         @Assert(f.types.TypeArgument(lifted.signature, 0), generic)
         @Assert(f.types.TypeArgument(lifted.signature, 1), generic)
         let target = f.pkg.GetBody(fn).getOrThrow()
+        let nestedCall = f.Instructions(target, ExprKind.APPLY)[0]
+        let receiver = f.types.ReadType(UInt32(target.WordAt(target.Payload(nestedCall), 1)))
+        @Assert(receiver.kind, UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)))
+        @Assert(receiver.nameId, f.types.ReadType(generic).nameId)
+        @Assert(receiver.modal, 1u8)
         let alloc = f.Instructions(target, ExprKind.ALLOCATE)[0]
         @Assert(target.WordAt(target.Payload(alloc), 0), UInt64(generic))
         let call = f.Instructions(body, ExprKind.APPLY)[0]
         let inst = ArenaSpan.Unpack(body.WordAt(body.Payload(call), 0))
         @Assert(inst.len, 1u32)
         @Assert(body.IdAt(inst, 0), selfType)
+    }
+
+    @TestCase
+    func lambdaNestedInCFuncInsideInheritableClassDoesNotCaptureThis(): Unit {
+        let f = ArenaCCFixture()
+        let owner = f.Class("VirtualHost", virtual: true)
+        let sig = f.Signature([], f.intType)
+        let cSig = f.Type(TypeKind.TYPE_FUNC, [f.intType], flags: 2)
+        let (body, entry, _) = f.Function("_C6method", f.Signature([f.Ref(owner)], f.intType))
+        let id = body.FunctionId()
+        var method = f.types.ReadFunction(id)
+        method.owner = f.types.ReadType(owner).defId
+        f.types.SetFunction(id, method)
+        f.types.AddDefMethod(method.owner, id)
+        let (native, nativeGroup, nativeEntry, _) = f.Lambda(body, entry, "_CLnative", cSig)
+        let (inner, innerGroup, innerEntry, _) = f.Lambda(body, nativeEntry, "_CLinner", sig)
+        f.Return(body, innerGroup, innerEntry, f.Int(body, innerEntry, 3))
+        f.Return(body, nativeGroup, nativeEntry,
+            f.Result(body, nativeEntry, ExprKind.APPLY, [inner], f.intType, payload: ccCall))
+        f.Return(body, body.RootGroup(), entry,
+            f.Result(body, entry, ExprKind.APPLY, [native], f.intType, payload: ccCall))
+        f.Run()
+
+        let innerId = f.FindFunction("_CLinner")
+        @Assert(f.types.ReadFunction(innerId).genericParams.len, 0u32)
+        let nativeId = f.FindFunction("_CLnative")
+        @Assert(f.types.ReadFunction(nativeId).owner, ARENA_INVALID_ID)
+        let target = f.pkg.GetBody(nativeId).getOrThrow()
+        let call = f.Instructions(target, ExprKind.APPLY)[0]
+        @Assert(target.ReadValue(target.Operand(call, 0)).meta, innerId)
+        @Assert(ArenaSpan.Unpack(target.WordAt(target.Payload(call), 0)).len, 0u32)
     }
 
     @TestCase

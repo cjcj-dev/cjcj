@@ -59,6 +59,7 @@ private class ArenaClosureConversionPass {
     private let globalEnvs = HashMap<FuncId, DefId>()
     private let lambdaNames = HashMap<String, Int64>()
     private let liftedDefaultHelpers = HashSet<FuncId>()
+    private let existingDefaultHosts = HashMap<UInt64, ArrayList<FuncId>>()
     private let genericRelated = HashMap<ChirTypeId, Bool>()
     private let converted = HashMap<ChirTypeId, ChirTypeId>()
     private let specialized = HashMap<ChirTypeId, ChirTypeId>()
@@ -87,6 +88,13 @@ private class ArenaClosureConversionPass {
     func Run(): ArenaClosureConversionResult {
         let originalFunctions = types.FunctionCount()
         let originalDefinitions = types.DefinitionCount()
+        for ((helper, metadata) in pkg.wireMetadata.funcs) {
+            if (metadata.hostFunc == ARENA_INVALID_ID || metadata.hostParam == ARENA_INVALID_ID) { continue }
+            let key = (UInt64(metadata.hostFunc) << 32) | UInt64(metadata.hostParam)
+            let helpers = existingDefaultHosts.get(key) ?? ArrayList<FuncId>()
+            helpers.add(helper)
+            existingDefaultHosts[key] = helpers
+        }
         for (id in 0..originalFunctions) {
             if (let Some(body) <- pkg.GetBody(id)) { body.Unfreeze() }
         }
@@ -243,9 +251,12 @@ private class ArenaClosureConversionPass {
         if (ty == ARENA_INVALID_ID || mapping.isEmpty()) { return ty }
         if (let Some(replacement) <- mapping.get(ty)) { return replacement }
         let row = types.ReadType(ty)
-        if (row.kind == ccThisKind && row.modal != 0 &&
-            (let Some(replacement) <- mapping.get(WithMode(ty, 0)))) {
-            return WithMode(replacement, row.modal)
+        if (row.kind == ccThisKind || row.kind == ccRefKind) {
+            let base = StripRefs(ty)
+            let baseRow = types.ReadType(base)
+            if (baseRow.kind == ccThisKind && (let Some(replacement) <- mapping.get(WithMode(base, 0)))) {
+                return WithMode(replacement, baseRow.modal)
+            }
         }
         if (row.kind == ccGenericKind) {
             for ((from, to) in mapping) {
@@ -735,9 +746,11 @@ private class ArenaClosureConversionPass {
     private func LambdaGenerics(body: ChirFuncArena, lambda: ExprId): Array<ChirTypeId> {
         let owner = body.FunctionId()
         let scopes = ArrayList<Array<ChirTypeId>>()
+        var inCFunc = !IsCJFunction(types.ReadFunction(owner).signature)
         var current = lambda
         while (current != ARENA_INVALID_ID) {
             if (ArenaKind(body, current) == ExprKind.LAMBDA) {
+                inCFunc = inCFunc || !IsCJFunction(UInt32(Word(body, current, 0)))
                 scopes.add(Ids(body, ArenaSpan.Unpack(Word(body, current, 4))))
             }
             let block = body.ReadLink(current).parent
@@ -746,7 +759,7 @@ private class ArenaClosureConversionPass {
         let args = ArrayList<ChirTypeId>(VisibleGenerics(owner))
         for (i in 0..scopes.size) { args.add(all: scopes[scopes.size - 1 - i]) }
         let outside = HostClass(owner)
-        if (outside != ARENA_INVALID_ID) {
+        if (!inCFunc && outside != ARENA_INVALID_ID) {
             let parent = types.ReadDefinition(types.ReadType(outside).defId)
             if (parent.isInterface || ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.VIRTUAL) ||
                 ArenaHasAttr((parent.attrBits, parent.attrHigh), Attribute.ABSTRACT)) {
@@ -891,7 +904,9 @@ private class ArenaClosureConversionPass {
         }
         let typeMap = CloneTypes(source, groups, mapping)
         ChirArenaClone.CloneGroupInto(source, group, target, entry, substitutions, typeMap: Some(typeMap))
-        UpdateFunctionDefaults(target, root)
+        let original = source.ReadGroup(group)
+        UpdateFunctionDefaults(target, root, oldHost: source.FunctionId(),
+            oldParams: Ids(source, ArenaSpan(start: original.paramStart, len: original.paramLen)))
         pkg.AddFunctionBody(fn, target)
         if (requiresClass) {
             if (pkg.srcCodeImportedFuncs.contains(source.FunctionId())) {
@@ -966,21 +981,36 @@ private class ArenaClosureConversionPass {
         return mapping
     }
 
-    private func UpdateFunctionDefaults(body: ChirFuncArena, group: GroupId): Unit {
+    private func UpdateFunctionDefaults(body: ChirFuncArena, group: GroupId, oldHost!: FuncId = ARENA_INVALID_ID,
+        oldParams!: Array<ValId> = []): Unit {
         let row = body.ReadGroup(group)
         let params = Ids(body, ArenaSpan(start: row.paramStart, len: row.paramLen))
         var fn = types.ReadFunction(body.FunctionId())
         let helpers = params.map({ param => body.ParameterDefault(param) })
         fn.defaultHelpers = types.StoreDeclarationIds(helpers)
         types.SetFunction(body.FunctionId(), fn)
+        let offset = params.size - oldParams.size
         for (i in 0..params.size) {
+            let oldParam = if (i >= offset) { oldParams[i - offset] } else { ARENA_INVALID_ID }
+            if (oldParam != ARENA_INVALID_ID) {
+                let key = (UInt64(oldHost) << 32) | UInt64(oldParam)
+                if (let Some(metadata) <- pkg.wireMetadata.params.get(key)) {
+                    pkg.wireMetadata.params[(UInt64(body.FunctionId()) << 32) | UInt64(params[i])] = metadata
+                }
+                if (let Some(existing) <- existingDefaultHosts.get(key)) {
+                    for (helper in existing) { SetDefaultHelperHost(helper, body.FunctionId(), params[i]) }
+                }
+            }
             let helper = helpers[i]
-            if (!liftedDefaultHelpers.contains(helper)) { continue }
-            var extra = pkg.wireMetadata.funcs.get(helper).getOrThrow()
-            extra.hostFunc = body.FunctionId()
-            extra.hostParam = params[i]
-            pkg.wireMetadata.funcs[helper] = extra
+            if (liftedDefaultHelpers.contains(helper)) { SetDefaultHelperHost(helper, body.FunctionId(), params[i]) }
         }
+    }
+
+    private func SetDefaultHelperHost(helper: FuncId, host: FuncId, param: ValId): Unit {
+        var extra = pkg.wireMetadata.funcs.get(helper).getOrThrow()
+        extra.hostFunc = host
+        extra.hostParam = param
+        pkg.wireMetadata.funcs[helper] = extra
     }
 
     private func CaptureName(body: ChirFuncArena, value: ValId, index: Int64): String {
@@ -1191,7 +1221,7 @@ private class ArenaClosureConversionPass {
             capture
         } else {
             let box = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: Ref(classTy),
-                payload: [UInt64(classTy)], loc: loc)
+                payload: [UInt64(classTy)], loc: loc, valueMeta: 0)
             let (nameId, sourceName) = body.ValueNames(capture)
             body.SetValueMetadata(box, Ref(classTy), 0, 0, name: nameId, sourceName: sourceName)
             box
@@ -1209,7 +1239,22 @@ private class ArenaClosureConversionPass {
         let group = body.ReadBlock(block).group
         let groupRow = body.ReadGroup(group)
         if (groupRow.returnValue == capture) {
+            let normalBlocks = HashSet<BlockId>()
             let slot = if (op == ExprKind.TRY_ALLOCATE) {
+                let normal = body.ReadValue(body.Operand(alloc, body.FirstSuccessor(alloc))).meta
+                let pending = ArrayList<BlockId>([normal])
+                normalBlocks.add(normal)
+                var i = 0
+                while (i < pending.size) {
+                    let term = body.ReadBlock(pending[i]).lastExpr
+                    i++
+                    // A loop through this allocation cannot make its own exception edge normal.
+                    if (term == ARENA_INVALID_ID || term == alloc) { continue }
+                    for (j in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                        let successor = body.ReadValue(body.Operand(term, j)).meta
+                        if (normalBlocks.add(successor)) { pending.add(successor) }
+                    }
+                }
                 let slot = Insert(body, block, alloc, ExprKind.ALLOCATE, [], ty: ty, payload: [UInt64(valueType)], loc: loc)
                 body.SetGroupParameters(group, Ids(body, ArenaSpan(start: groupRow.paramStart, len: groupRow.paramLen)),
                     returnValue: slot)
@@ -1218,6 +1263,7 @@ private class ArenaClosureConversionPass {
             for (ret in Expressions(body, group)) {
                 if (ArenaKind(body, ret) != ExprKind.EXIT) { continue }
                 let parent = body.ReadLink(ret).parent
+                if (op == ExprKind.TRY_ALLOCATE && !normalBlocks.contains(parent)) { continue }
                 let loc = body.ReadExpr(ret).packedLoc
                 let field = Insert(body, parent, ret, ExprKind.GET_ELEMENT_REF, [box], ty: ty, payload: [0u64], loc: loc)
                 let current = Insert(body, parent, ret, ExprKind.LOAD, [field], ty: valueType, loc: loc)

@@ -576,8 +576,17 @@ public class ChirFuncArena <: ChirArenaEditor {
             ArenaRequire(ArenaValueTag(value) == ARENA_PARAMETER, "expected an arena parameter")
         }
         if (returnValue != ARENA_INVALID_ID) {
-            CheckedValueIndex(returnValue)
+            let i = CheckedValueIndex(returnValue)
             ArenaRequire(ArenaValueTag(returnValue) == ARENA_LOCAL, "expected a local return slot")
+            var value = vals[i]
+            value.meta = 1
+            vals[i] = value
+        }
+        if (row.returnValue != ARENA_INVALID_ID && row.returnValue != returnValue) {
+            let i = CheckedValueIndex(row.returnValue)
+            var value = vals[i]
+            value.meta = 0
+            vals[i] = value
         }
         let span = idPool.Append(parameters)
         row.paramStart = span.start
