@@ -718,7 +718,11 @@ public func ChkVarPattern(ctx: ASTContext, target: Ty, pattern: VarPattern,
                 }
                 pattern.SetTy(TypeManager.GetInvalidTy())
                 varDecl.SetTy(TypeManager.GetInvalidTy())
-                varDecl.fullPackageName = pattern.GetFullPackageName()
+                let pkgName = pattern.GetFullPackageName()
+                if (varDecl.fullPackageName != pkgName) {
+                    RequirePrivateBodySyntax(varDecl)
+                    varDecl.fullPackageName = pkgName
+                }
                 varDecl.EnableAttr(Attribute.IS_CHECK_VISITED)
                 return false
             }

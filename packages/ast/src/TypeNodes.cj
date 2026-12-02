@@ -82,8 +82,11 @@ public class RefType <: Type {
     }
     public var leftAnglePos: Position = INVALID_POSITION
     private static let bodyTypeArguments = BodyField<RefType, Option<ArrayList<Type>>>(
-        { node, value => node.storedTypeArguments = value }, index: 45,
-        clearBacking: { node => ClearBodyList(node.storedTypeArguments) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+            }
+        }, index: 45)
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {
@@ -269,8 +272,11 @@ public class QualifiedType <: Type {
     public var field: SrcIdentifier = SrcIdentifier()
     public var leftAnglePos: Position = INVALID_POSITION
     private static let bodyTypeArguments = BodyField<QualifiedType, Option<ArrayList<Type>>>(
-        { node, value => node.storedTypeArguments = value }, index: 46,
-        clearBacking: { node => ClearBodyList(node.storedTypeArguments) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+            }
+        }, index: 46)
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {

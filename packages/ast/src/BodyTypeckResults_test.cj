@@ -77,6 +77,74 @@ public class BodyTypeckResultsStorageTest {
         @Expect(literal.constNumValue.asInt.`Int64`(), 127)
     }
     @TestCase
+    public func clearFuncBodyPreservesCapturedVarsHandleAcrossCommitAndDefer(): Unit {
+        let ctx = ASTContext(Package("captured"))
+        let body = FuncBody()
+        ctx.AssignNodeId(body)
+        let capture = RefExpr()
+        body.AddCapturedVar(capture)
+        let saved = body.capturedVars
+        let slots: Array<Int32> = [0]
+        let deferred = BodyTypeckResults(body, 0, 1, 0, slots)
+        let committed = BodyTypeckResults(body, 0, 1, 0, slots)
+
+        WithParallelBodySema({ =>
+            var rejected = false
+            try {
+                deferred.Run<Unit>({ =>
+                    body.Clear()
+                    @Expect(body.capturedVars.isEmpty())
+                    RequirePrivateBodySyntax(body)
+                })
+            } catch (_: ForeignBodyWriteException) {
+                rejected = true
+            }
+            @Assert(rejected)
+            committed.Run<Unit>({ =>
+                body.Clear()
+                @Expect(body.capturedVars.isEmpty())
+            })
+        })
+        @Expect(refEq(saved, body.capturedVars))
+        @Assert(saved.size, 1)
+        @Expect(refEq(saved[0], capture))
+
+        committed.ApplyToAST()
+        @Expect(refEq(saved, body.capturedVars))
+        @Expect(saved.isEmpty())
+    }
+
+    @TestCase
+    public func applyingBodyDeltaTwiceRejectsSecondPublication(): Unit {
+        let ctx = ASTContext(Package("publication"))
+        let expr = RefExpr()
+        ctx.AssignNodeId(expr)
+        let original = expr.instTys
+        original.add(PrimitiveTy(TypeKind.TYPE_INT32))
+        let replacement = PrimitiveTy(TypeKind.TYPE_INT64)
+        let slots: Array<Int32> = [0]
+        let results = BodyTypeckResults(expr, 0, 1, 0, slots)
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                expr.ClearInstantiationTypes()
+                expr.instTys.add(replacement)
+            })
+        })
+        let delta = results.Seal()
+        delta.ApplyToAST()
+        let installed = expr.instTys
+        @Expect(original.isEmpty())
+        @Expect(!refEq(original, installed))
+
+        var rejected = false
+        try { delta.ApplyToAST() } catch (_: IllegalStateException) { rejected = true }
+        @Expect(rejected)
+        @Expect(refEq(installed, expr.instTys))
+        @Assert(installed.size, 1)
+        @Expect(refEq(installed[0], replacement))
+    }
+
+    @TestCase
     public func twoWorkersKeepRetainedListsPrivateUntilCommitOrDefer(): Unit {
         let ctx = ASTContext(Package("retained"))
         let left = RefExpr()

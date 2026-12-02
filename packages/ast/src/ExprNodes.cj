@@ -484,7 +484,7 @@ public class Handler {
     public var desugaredLambda: Option<LambdaExpr> = None
     private static let nextBodyId = AtomicInt64(0)
     private let bodyId = nextBodyId.fetchAdd(1)
-    private let bodyAllocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
+    private let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     private var storedCommandResultTy: Option<Ty> = None
     public mut prop commandResultTy: Option<Ty> {
         get() {
@@ -1360,8 +1360,11 @@ public class CallExpr <: Expr {
         set(value) { if (!bodyDesugarArgs.Write(this, this, value)) { storedDesugarArgs = value } }
     }
     private static let bodyDefaultArgs = BodyField<CallExpr, Option<ArrayList<FuncArg>>>(
-        { node, value => node.storedDefaultArgs = value }, index: 32,
-        clearBacking: { node => ClearBodyList(node.storedDefaultArgs) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedDefaultArgs = ApplyBodyList(node.storedDefaultArgs, value, cleared)
+            }
+        }, index: 32)
     private var storedDefaultArgs: Option<ArrayList<FuncArg>> = None
     public prop defaultArgs: ArrayList<FuncArg> {
         get() {
@@ -1454,8 +1457,11 @@ public class CallExpr <: Expr {
 public open class NameReferenceExpr <: Expr {
     public var leftAnglePos: Position = INVALID_POSITION
     private static let bodyTypeArguments = BodyField<NameReferenceExpr, Option<ArrayList<Type>>>(
-        { node, value => node.storedTypeArguments = value }, index: 33,
-        clearBacking: { node => ClearBodyList(node.storedTypeArguments) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+            }
+        }, index: 33)
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {
@@ -1564,8 +1570,10 @@ public open class NameReferenceExpr <: Expr {
     }
 
     func ApplyInstantiationTypes(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
-        if (row.Has(bodyClearInstantiationTypesBit)) { ClearBodyList(storedInstantiationTypes) }
-        storedInstantiationTypes = edits.instantiationTypes[row.offset]
+        synchronized(LazyFieldLock()) {
+            storedInstantiationTypes = ApplyBodyList(storedInstantiationTypes, edits.instantiationTypes[row.offset],
+                row.Has(bodyClearInstantiationTypesBit))
+        }
     }
 
     public prop instTys: ArrayList<Ty> {
@@ -1653,8 +1661,11 @@ public class MemberAccess <: NameReferenceExpr {
         set(value) { if (!bodyField.Write(this, this, value)) { storedField = value } }
     }
     private static let bodyTargets = BodyField<MemberAccess, Option<ArrayList<Option<FuncDecl>>>>(
-        { node, value => node.storedTargets = value }, index: 40,
-        clearBacking: { node => ClearBodyList(node.storedTargets) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedTargets = ApplyBodyList(node.storedTargets, value, cleared)
+            }
+        }, index: 40)
     private var storedTargets: Option<ArrayList<Option<FuncDecl>>> = None
     public prop targets: ArrayList<Option<FuncDecl>> {
         get() {
@@ -1704,8 +1715,11 @@ public class MemberAccess <: NameReferenceExpr {
         set(value) { if (!bodyTargetField.Write(this, storedTarget, value)) { storedTarget = value } }
     }
     private static let bodyFoundUpperBoundMap = BodyField<MemberAccess, Option<ArrayList<(Decl, ArrayList<Ty>)>>>(
-        { node, value => node.storedFoundUpperBoundMap = value }, index: 41,
-        clearBacking: { node => ClearBodyList(node.storedFoundUpperBoundMap) })
+        { node, value, cleared =>
+            synchronized(node.LazyFieldLock()) {
+                node.storedFoundUpperBoundMap = ApplyBodyList(node.storedFoundUpperBoundMap, value, cleared)
+            }
+        }, index: 41)
     private var storedFoundUpperBoundMap: Option<ArrayList<(Decl, ArrayList<Ty>)>> = None
     public prop foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> {
         get() {

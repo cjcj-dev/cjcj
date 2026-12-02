@@ -617,6 +617,27 @@ class TyArenaTest {
     }
 
     @TestCase
+    func workerIdealReplacementPreservesSharedCompositeIdentity(): Unit {
+        let worker = TypeManager().ForkForBodyLight(1)
+        let ideal = TypeManager.GetPrimitiveTy(TypeKind.TYPE_IDEAL_INT)
+        let array = ArrayTy(ideal, 1u64)
+        let tuple = TupleTy([array, array])
+        let results = BodyTypeckResults(VarDecl(), 0, 0, 0, [])
+
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                let replacement = worker.ReplaceIdealTy(tuple)
+                @Expect(!refEq(replacement, tuple))
+                @Expect(refEq(replacement.typeArgs[0], replacement.typeArgs[1]))
+                @Expect(!refEq(replacement.typeArgs[0], array))
+                @Expect(replacement.typeArgs[0].typeArgs[0].kind, TypeKind.TYPE_INT64)
+                @Expect(refEq(tuple.typeArgs[0], array) && refEq(tuple.typeArgs[1], array))
+                @Expect(refEq(array.typeArgs[0], ideal))
+            })
+        })
+    }
+
+    @TestCase
     func mutatedCanonicalUnionIsNotReused(): Unit {
         let parent = TypeManager()
         let worker = parent.ForkForBodyLight(1)

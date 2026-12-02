@@ -2294,10 +2294,10 @@ public class TypeManager {
     }
 
     public func ReplaceIdealTy(ty: Ty): Ty {
-        return ReplaceIdealTy(ty, IsBodySemaWorker())
+        return ReplaceIdealTy(ty, IsBodySemaWorker(), None)
     }
 
-    private func ReplaceIdealTy(ty: Ty, functional: Bool): Ty {
+    private func ReplaceIdealTy(ty: Ty, functional: Bool, memo: Option<HashMap<Int64, Ty>>): Ty {
         if (!Ty.IsTyCorrect(ty)) {
             return ty
         }
@@ -2314,15 +2314,24 @@ public class TypeManager {
         }
         let nonInterned = ty.tyId == TyId.INVALID && !ty.isEphemeralInterned
         if (!functional && nonInterned) {
-            for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i], functional) }
+            for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i], false, None) }
             return ty
         }
+        if (!functional) { return ReplaceIdealComposite(ty, false, None, nonInterned) }
+        let replacements = memo ?? HashMap<Int64, Ty>()
+        if (let Some(replacement) <- replacements.get(ty.objectId)) { return replacement }
+        let replacement = ReplaceIdealComposite(ty, true, Some(replacements), nonInterned)
+        replacements[ty.objectId] = replacement
+        return replacement
+    }
 
+    private func ReplaceIdealComposite(ty: Ty, functional: Bool, memo: Option<HashMap<Int64, Ty>>,
+        nonInterned: Bool): Ty {
         // Rebuild only if an argument changes, keeping the published descriptor
         // and the object it indexes consistent.
         var args: Array<Ty> = []
         for (i in 0..ty.typeArgs.size) {
-            let arg = ReplaceIdealTy(ty.typeArgs[i], functional)
+            let arg = ReplaceIdealTy(ty.typeArgs[i], functional, memo)
             if (args.isEmpty() && !refEq(arg, ty.typeArgs[i])) {
                 args = ty.typeArgs.toArray()
             }

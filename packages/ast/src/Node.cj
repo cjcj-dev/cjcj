@@ -125,7 +125,7 @@ public open class Node <: Hashable & Equatable<Node> {
     public var visitedByWalkerID: UInt32 = 0u32
     public var mangleAdapterId: Int64 = -1
     public let objectId: Int64
-    let bodyAllocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
+    let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     // The package coordinator assigns this before publishing syntax to workers.
     var astIdentity: UInt64 = 0
     public let astKind: ASTKind
@@ -843,7 +843,7 @@ public class Reference {
     private static let nextTargetsStripe = AtomicInt64(0)
     // References can be renamed after construction, so keep their stripe independent of the identifier.
     private let targetsStripe = UInt8(nextTargetsStripe.fetchAdd(1) & 63)
-    private let allocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
+    private let allocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     private var owner: Option<Node> = None
 
     func SetOwner(node: Node): Unit {
@@ -910,8 +910,11 @@ public class Reference {
     }
 
     private static let bodyTargets = BodyField<Reference, Option<ArrayList<Option<Decl>>>>(
-        { ref, value => ref.storedTargets = value }, index: 13,
-        clearBacking: { ref => ClearBodyList(ref.storedTargets) })
+        { ref, value, cleared =>
+            synchronized(targetsLocks[Int64(ref.targetsStripe)]) {
+                ref.storedTargets = ApplyBodyList(ref.storedTargets, value, cleared)
+            }
+        }, index: 13)
     private var storedTargets: Option<ArrayList<Option<Decl>>> = None
     public prop targets: ArrayList<Option<Decl>> {
         get() {

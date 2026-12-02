@@ -50,7 +50,7 @@ public class Symbol <: Identifiable {
     public var hashID: HashID = HashID()
     public var scopeLevel: UInt32 = 0u32
     public var astKind: ASTKind = ASTKind.NODE
-    private let bodyAllocation = if (parallelBodySemaActive) { CurrentBodyAllocation() } else { 0 }
+    private let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     private var storedTarget: Option<Decl> = None
     public mut prop target: Option<Decl> {
         get() {

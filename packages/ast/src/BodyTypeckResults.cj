@@ -1,9 +1,9 @@
 package cjcj::ast
 
 import std.collection.{ArrayList, HashMap}
-import std.sync.{AtomicInt64, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
-var parallelBodySemaActive = false
+private let parallelBodySemaActive = AtomicBool(false)
 private let bodySemaPhase = Mutex()
 private let activeBodyResults = ThreadLocal<BodyTypeckResults>()
 private let nextBodyAllocation = AtomicInt64(1)
@@ -20,13 +20,17 @@ public class BodySemaCloneException <: Exception {
 // The callback starts and joins every worker before returning or unwinding.
 public func WithParallelBodySema(run: () -> Unit): Unit {
     synchronized(bodySemaPhase) {
-        parallelBodySemaActive = true
-        try { run() } finally { parallelBodySemaActive = false }
+        parallelBodySemaActive.store(true)
+        try { run() } finally { parallelBodySemaActive.store(false) }
     }
 }
 
+func IsParallelBodySemaActive(): Bool {
+    return parallelBodySemaActive.load()
+}
+
 func CurrentBodyResults(): Option<BodyTypeckResults> {
-    if (!parallelBodySemaActive) { return None }
+    if (!IsParallelBodySemaActive()) { return None }
     return activeBodyResults.get()
 }
 
@@ -38,7 +42,9 @@ func CurrentBodyAllocation(): Int64 {
 }
 
 private func RequireBodyCommitPhase(): Unit {
-    if (parallelBodySemaActive) { throw IllegalStateException("body commit requires joined workers") }
+    if (IsParallelBodySemaActive()) {
+        throw IllegalStateException("body commit requires joined workers")
+    }
 }
 
 // A queue worker reuses these stamps across its bodies. Walker IDs can also be
@@ -143,7 +149,9 @@ public class BodyTypeckResults {
     }
 
     public func Run<T>(check: () -> T): T {
-        if (!parallelBodySemaActive || sealed) { throw IllegalStateException("body checking requires active scratch") }
+        if (!IsParallelBodySemaActive() || sealed) {
+            throw IllegalStateException("body checking requires active scratch")
+        }
         let previous = activeBodyResults.get()
         activeBodyResults.set(Some(this))
         try { return check() } finally { activeBodyResults.set(previous) }
@@ -273,6 +281,7 @@ public class BodyTypeckDelta {
     private let edits: HashMap<UInt64, BodyEdit>
     private let symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>
     private let handlerResults: HashMap<Int64, BodyReceiverEdit<Handler, Option<Ty>>>
+    private var applied = false
 
     init(rows: ArrayList<BodyNodeEdit>, typed: BodyTypedEdits, edits: HashMap<UInt64, BodyEdit>,
         symbolTargets: HashMap<SymbolId, BodyReceiverEdit<Symbol, Option<Decl>>>,
@@ -286,6 +295,8 @@ public class BodyTypeckDelta {
 
     public func ApplyToAST(): Unit {
         RequireBodyCommitPhase()
+        if (applied) { throw IllegalStateException("body delta already applied") }
+        applied = true
         for (row in rows) {
             row.node.ApplyBodyFacts(row.ty, row.Has(bodyAttrsBit), row.attrs)
             row.node.ApplyBodyFields(row, typed)
@@ -373,21 +384,18 @@ abstract class BodyEdit {
 
 private class TypedBodyEdit<R, T> <: BodyEdit {
     private let receiver: R
-    private let store: (R, T) -> Unit
-    private let clearBacking: Option<(R) -> Unit>
+    private let store: (R, T, Bool) -> Unit
     var value: T
     var cleared = false
 
-    init(receiver: R, store: (R, T) -> Unit, value: T, clearBacking: Option<(R) -> Unit>) {
+    init(receiver: R, store: (R, T, Bool) -> Unit, value: T) {
         this.receiver = receiver
         this.store = store
         this.value = value
-        this.clearBacking = clearBacking
     }
 
     public override func Apply(): Unit {
-        if (cleared && (let Some(clear) <- clearBacking)) { clear(receiver) }
-        store(receiver, value)
+        store(receiver, value, cleared)
     }
 }
 
@@ -396,14 +404,16 @@ private class TypedBodyEdit<R, T> <: BodyEdit {
 class BodyField<R, T> {
     private let index: UInt64
     private let bit: UInt64
-    private let store: (R, T) -> Unit
-    private let clearBacking: Option<(R) -> Unit>
+    private let store: (R, T, Bool) -> Unit
 
-    init(store: (R, T) -> Unit, index!: Int64 = -1, clearBacking!: Option<(R) -> Unit> = None) {
+    init(store: (R, T) -> Unit, index!: Int64 = -1) {
+        this({ receiver, value, _ => store(receiver, value) }, index: index)
+    }
+
+    init(store: (R, T, Bool) -> Unit, index!: Int64 = -1) {
         this.index = UInt64(if (index >= 0) { index } else { nextColdBodyField.fetchAdd(1) })
         bit = if (this.index < 63) { 1u64 << this.index } else { bodyColdBit }
         this.store = store
-        this.clearBacking = clearBacking
     }
 
     private func Key(offset: Int64): UInt64 { return (UInt64(offset) << 32) | index }
@@ -425,7 +435,7 @@ class BodyField<R, T> {
 
     private func Put(results: BodyTypeckResults, offset: Int64, receiver: R, value: T): TypedBodyEdit<R, T> {
         let key = Key(offset)
-        let edit = TypedBodyEdit<R, T>(receiver, store, value, clearBacking)
+        let edit = TypedBodyEdit<R, T>(receiver, store, value)
         results.edits[key] = edit
         results.editedMask[offset] |= bit
         if (bit == bodyColdBit) { results.hasAnyColdEdit = true }
@@ -490,6 +500,22 @@ func EnsureBodyList<T>(list: Option<ArrayList<T>>): Option<ArrayList<T>> {
 
 func ClearBodyList<T>(list: Option<ArrayList<T>>): Unit {
     if (let Some(value) <- list) { value.clear() }
+}
+
+func WriteBackBodyList<T>(backing: ArrayList<T>, value: ArrayList<T>): Unit {
+    backing.clear()
+    backing.add(all: value)
+}
+
+func ApplyBodyList<T>(backing: Option<ArrayList<T>>, value: Option<ArrayList<T>>,
+    cleared: Bool): Option<ArrayList<T>> {
+    if (cleared) {
+        ClearBodyList(backing)
+    } else if ((let Some(list) <- backing) && (let Some(updated) <- value)) {
+        WriteBackBodyList(list, updated)
+        return backing
+    }
+    return value
 }
 
 // Construction of synthetic syntax is allowed only in the task that owns it.

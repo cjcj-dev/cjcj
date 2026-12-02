@@ -862,8 +862,8 @@ public class FuncBody <: Node {
         }
     }
     private static let bodyCapturedVars = BodyField<FuncBody, ArrayList<NameReferenceExpr>>(
-        { node, value => node.storedCapturedVars = value }, index: 51)
-    private var storedCapturedVars = ArrayList<NameReferenceExpr>(0)
+        { node, value => WriteBackBodyList(node.storedCapturedVars, value) }, index: 51)
+    private let storedCapturedVars = ArrayList<NameReferenceExpr>(0)
     public prop capturedVars: ArrayList<NameReferenceExpr> {
         get() {
             return bodyCapturedVars.Read(this, storedCapturedVars)
