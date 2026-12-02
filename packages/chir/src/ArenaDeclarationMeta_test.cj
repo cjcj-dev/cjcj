@@ -458,6 +458,28 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
+    func unusedArenaGlobalWithFileOnlyDeclarationLocationIsIgnored(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let cold = builder.CreatePackage("arena_global_missing_range")
+        let diag = DiagnosticEngine().ForkForBody()
+        diag.SetSourceManager(SourceManager())
+        let file = UInt32(diag.GetSourceManager().AddSource("global.cj", "", packageName: cold.GetName()))
+        let intTy = context.GetInt64Ty()
+        let global = builder.CreateGlobalVar(intTy, "generated", srcCodeIdentifier: "generated", packageName: cold.GetName())
+        global.EnableAttr(Attribute.PRIVATE)
+        global.EnableAttr(Attribute.CONST)
+        global.SetInitializer(IntLiteral(intTy, 1))
+        global.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        let location = DebugLocation("global.cj", file, Position(), Position())
+        global.SetDebugLocation(location)
+        let arena = BuildArenaPhase5BPackage(cold)
+        @Assert(arena.typeArena.EncodeFunctionLocation(location) != 0)
+        @Assert(ArenaRulesChecking(diag).RunOnPackage(arena, 1))
+        @Expect(diag.TakeBodyEmissions().size, 0)
+    }
+
+    @TestCase
     func capturesSameNameGenericOverloadsByBinderSharingAfterWireRoundTrip(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

@@ -58,7 +58,7 @@ public class ArenaRuleHeaders {
                 if (!annotation.present) { continue }
                 if (annotation.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING && annotation.bits != 0) {
                     let warning = pkg.typeArena.DecodeFunctionLocation(annotation.bits)
-                    if (!warning.GetBeginPos().IsZero()) { globalLocations[index] = annotation.bits }
+                    if (ToRangeIfNotZero(warning)[0]) { globalLocations[index] = annotation.bits }
                 }
                 if ((annotation.kind == CHIRFB_ANNOTATION_SKIP_CHECK &&
                     annotation.bits == UInt64(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))) ||
@@ -86,7 +86,7 @@ public class ArenaRuleHeaders {
             let id = try { Int64(pkg.typeArena.PreparedGlobal(global)) } catch (_: NoneValueException) { continue }
             let loc = global.GetDebugLocationInfoForWarning()
             result.globalLocations[id] = pkg.typeArena.EncodeFunctionLocation(
-                if (loc.GetBeginPos().IsZero()) { global.GetDebugLocation() } else { loc })
+                if (ToRangeIfNotZero(loc)[0]) { loc } else { global.GetDebugLocation() })
             result.suppressGlobal[id] = global.GetSkipCheck() == SkipKind.SKIP_DCE_WARNING ||
                 global.GetLinkTypeInfo() == BasicLinkage.EXTERNAL ||
                 (!global.TestAttr(Attribute.PRIVATE) && global.TestAttr(Attribute.CONST) && !global.IsLocalConst())
@@ -527,8 +527,8 @@ public class ArenaRulesChecking {
                 users.size == 1 && ArenaKind(pkg.GetBody(users[0][0]).getOrThrow(), users[0][1]) == ExprKind.STORE
             } else { ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.READONLY) || ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.CONST) }
             if (unused) {
-                let range = ToRange(pkg.typeArena.DecodeFunctionLocation(table.globalLocations[i]))
-                if (!IsCrossPackage(range.begin, pkg.name, diag)) {
+                let (valid, range) = ToRangeIfNotZero(pkg.typeArena.DecodeFunctionLocation(table.globalLocations[i]))
+                if (valid && !IsCrossPackage(range.begin, pkg.name, diag)) {
                     diag.DiagnoseRefactor(DiagKindRefactor.chir_dce_unused_variable, range, pkg.typeArena.ReadString(row.sourceName)).Emit()
                 }
             }
