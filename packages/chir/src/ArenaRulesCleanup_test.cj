@@ -15,7 +15,7 @@ private func CleanupType(types: ChirTypeArena, kind: TypeKind, args!: Array<Chir
     return types.InternType(row, args)
 }
 
-private class CleanupFixture {
+class CleanupFixture {
     let types = ChirTypeArena()
     let pkg: ChirArenaPackage
     let nothing: ChirTypeId

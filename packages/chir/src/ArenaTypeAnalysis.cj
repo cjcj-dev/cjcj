@@ -1,7 +1,5 @@
 package cjcj::chir
 
-import std.collection.*
-
 private let ARENA_TYPE_UNSEEN = ARENA_INVALID_ID - 1
 
 func ArenaOptFinal(types: ChirTypeReader, typeId: ChirTypeId): Bool {
@@ -28,27 +26,36 @@ public class ArenaTypeAnalysis {
     private let types: ChirTypeReader
     private let concrete: Array<ChirTypeId>
     private let reachable: Array<Bool>
-    private let allocations = ArrayList<ValId>()
-    private let trackedLoads: Array<Bool>
-    private let blockWork = ArrayList<BlockId>()
-    private let incoming: Array<ChirTypeId>
-    private let queued: Array<Bool>
+    private let slots: Array<UInt32>
+    private let work: ArenaRpoWorklist
+    private let incoming: Array<Array<ChirTypeId>>
+    private let scratch: Array<Array<ChirTypeId>>
 
     public init(body: ChirBodyReader) {
         this.body = body
         types = body.Types()
         concrete = Array<ChirTypeId>(Int64(body.ValueCount()), repeat: ARENA_TYPE_UNSEEN)
+        slots = Array<UInt32>(concrete.size, repeat: ARENA_INVALID_ID)
         reachable = Array<Bool>(Int64(body.BlockCount()), repeat: false)
-        trackedLoads = Array<Bool>(Int64(body.ExprCount()), repeat: false)
-        incoming = Array<ChirTypeId>(Int64(body.BlockCount()), repeat: ARENA_TYPE_UNSEEN)
-        queued = Array<Bool>(Int64(body.BlockCount()), repeat: false)
-        if (body.RootGroup() != ARENA_INVALID_ID) { MarkReachable(body.RootGroup()) }
+        incoming = Array<Array<ChirTypeId>>(reachable.size, repeat: [])
+        scratch = Array<Array<ChirTypeId>>(Int64(body.GroupCount()), repeat: [])
+        work = ArenaRpoWorklist(body)
+        let counts = Array<UInt32>(Int64(body.GroupCount()), repeat: 0)
         for (i in 0..body.ValueCount()) {
             let value = body.ValueIdAt(i)
             if (ArenaValueTag(value) != ARENA_LOCAL) { concrete[Int64(i)] = StaticType(body.ReadValue(value).typeId) }
-            if (TrackAllocation(value)) { allocations.add(value) }
+            if (TrackAllocation(value)) {
+                let block = body.ReadLink(body.ReadValue(value).defExpr).parent
+                let group = Int64(body.ReadBlock(block).group)
+                slots[Int64(i)] = counts[group]
+                counts[group]++
+            }
         }
-        Solve()
+        for (g in 0..counts.size) {
+            scratch[g] = Array<ChirTypeId>(Int64(counts[g]), repeat: ARENA_TYPE_UNSEEN)
+        }
+        if (body.RootGroup() != ARENA_INVALID_ID) { Seed(body.RootGroup()) }
+        while (!work.IsEmpty()) { Visit(work.Pop()) }
     }
 
     public func ConcreteType(value: ValId): ChirTypeId {
@@ -83,32 +90,12 @@ public class ArenaTypeAnalysis {
         return ARENA_INVALID_ID
     }
 
-    private func MarkReachable(group: GroupId): Unit {
+    private func Seed(group: GroupId): Unit {
         let entry = body.ReadGroup(group).entry
-        if (entry == ARENA_INVALID_ID) { return }
-        let pending = ArrayList<BlockId>()
-        EnqueueReachable(entry, pending)
-        var i = 0i64
-        while (i < pending.size) {
-            let row = body.ReadBlock(pending[i])
-            i++
-            var expr = row.firstExpr
-            while (expr != ARENA_INVALID_ID) {
-                let children = body.OwnedGroups(expr)
-                for (j in 0..children.len) { EnqueueReachable(body.ReadGroup(body.IdAt(children, j)).entry, pending) }
-                for (j in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
-                    EnqueueReachable(body.ReadValue(body.Operand(expr, j)).meta, pending)
-                }
-                expr = body.ReadLink(expr).next
-            }
-        }
-    }
-
-    private func EnqueueReachable(block: BlockId, pending: ArrayList<BlockId>): Unit {
-        if (block != ARENA_INVALID_ID && !reachable[Int64(block)]) {
-            reachable[Int64(block)] = true
-            pending.add(block)
-        }
+        if (entry == ARENA_INVALID_ID || reachable[Int64(entry)]) { return }
+        incoming[Int64(entry)] = Array<ChirTypeId>(scratch[Int64(group)].size, repeat: ARENA_INVALID_ID)
+        reachable[Int64(entry)] = true
+        work.Schedule(entry)
     }
 
     private func TrackAllocation(value: ValId): Bool {
@@ -121,7 +108,7 @@ public class ArenaTypeAnalysis {
         }
         let def = body.ReadExpr(row.defExpr)
         if (ArenaExprKind(def.kind) != ExprKind.ALLOCATE ||
-            !reachable[Int64(body.ReadLink(row.defExpr).parent)]) { return false }
+            !work.InGroupCFG(body.ReadLink(row.defExpr).parent)) { return false }
         let group = body.ReadBlock(body.ReadLink(row.defExpr).parent).group
         var hasLoad = false
         for (i in 0..row.userLen) {
@@ -135,28 +122,60 @@ public class ArenaTypeAnalysis {
                 case _ => return false
             }
         }
-        if (!hasLoad) { return false }
-        for (i in 0..row.userLen) {
-            let user = body.User(value, i)
-            if (ArenaExprKind(body.ReadExpr(user).kind) == ExprKind.LOAD) { trackedLoads[Int64(user)] = true }
-        }
-        return true
+        return hasLoad
     }
 
-    private func Solve(): Unit {
-        var changed = true
-        while (changed) {
-            changed = false
-            for (expr in 0..body.ExprCount()) {
-                if (body.IsDeleted(expr) || trackedLoads[Int64(expr)] ||
-                    !reachable[Int64(body.ReadLink(expr).parent)]) { continue }
-                let result = body.ReadExpr(expr).result
-                if (result != ARENA_INVALID_ID && Update(result, Transfer(expr, result))) { changed = true }
+    // Transfer all of this group's private slots in instruction order. SSA
+    // facts also flow to users in other blocks (including captured values).
+    private func Visit(block: BlockId): Unit {
+        let row = body.ReadBlock(block)
+        let state = scratch[Int64(row.group)]
+        incoming[Int64(block)].copyTo(state)
+        var expr = row.firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            let instruction = body.ReadExpr(expr)
+            let result = instruction.result
+            let kind = ArenaExprKind(instruction.kind)
+            if (kind == ExprKind.STORE) {
+                let slot = slots[ArenaIndexOfValue(instruction.op1)]
+                if (slot != ARENA_INVALID_ID) { state[Int64(slot)] = Fact(instruction.op0) }
             }
-            for (allocation in allocations) {
-                if (SolveAllocation(allocation)) { changed = true }
+            if (result != ARENA_INVALID_ID) {
+                let slot = slots[ArenaIndexOfValue(result)]
+                if (slot != ARENA_INVALID_ID) { state[Int64(slot)] = ARENA_INVALID_ID }
+                let source = if (kind == ExprKind.LOAD) { slots[ArenaIndexOfValue(instruction.op0)] } else { ARENA_INVALID_ID }
+                let fact = if (source == ARENA_INVALID_ID) { Transfer(expr, result) } else { state[Int64(source)] }
+                if (Update(result, fact)) {
+                    for (j in 0..body.ReadValue(result).userLen) {
+                        let user = body.ReadLink(body.User(result, j)).parent
+                        if (user != block && reachable[Int64(user)]) { work.Schedule(user) }
+                    }
+                }
             }
+            let groups = body.OwnedGroups(expr)
+            for (j in 0..groups.len) { Seed(body.IdAt(groups, j)) }
+            for (j in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
+                Merge(ArenaTarget(body, expr, j), state)
+            }
+            expr = body.ReadLink(expr).next
         }
+    }
+
+    private func Merge(dest: BlockId, state: Array<ChirTypeId>): Unit {
+        let b = Int64(dest)
+        if (!reachable[b]) {
+            reachable[b] = true
+            incoming[b] = state.clone()
+            work.Schedule(dest)
+            return
+        }
+        let next = incoming[b]
+        var changed = false
+        for (i in 0..state.size) {
+            let merged = Join(next[i], state[i])
+            if (merged != next[i]) { next[i] = merged; changed = true }
+        }
+        if (changed) { work.Schedule(dest) }
     }
 
     private func Transfer(expr: ExprId, result: ValId): ChirTypeId {
@@ -185,48 +204,5 @@ public class ArenaTypeAnalysis {
             case _ => ()
         }
         return ARENA_INVALID_ID
-    }
-
-    private func SolveAllocation(value: ValId): Bool {
-        let def = body.ReadValue(value).defExpr
-        let entry = body.ReadGroup(body.ReadBlock(body.ReadLink(def).parent).group).entry
-        let group = body.ReadGroup(body.ReadBlock(entry).group)
-        let blocks = ArenaSpan(start: group.blockStart, len: group.blockLen)
-        for (i in 0..blocks.len) { incoming[Int64(body.IdAt(blocks, i))] = ARENA_TYPE_UNSEEN }
-        incoming[Int64(entry)] = ARENA_INVALID_ID
-        blockWork.add(entry)
-        queued[Int64(entry)] = true
-        var changed = false
-        while (!blockWork.isEmpty()) {
-            let block = blockWork.remove(at: blockWork.size - 1)
-            queued[Int64(block)] = false
-            var state = incoming[Int64(block)]
-            var expr = body.ReadBlock(block).firstExpr
-            while (expr != ARENA_INVALID_ID) {
-                let row = body.ReadExpr(expr)
-                let kind = ArenaExprKind(row.kind)
-                if (expr == def) {
-                    state = ARENA_INVALID_ID
-                } else if (kind == ExprKind.STORE && body.Operand(expr, 1) == value) {
-                    state = Fact(body.Operand(expr, 0))
-                } else if (kind == ExprKind.LOAD && body.Operand(expr, 0) == value &&
-                    row.result != ARENA_INVALID_ID && Update(row.result, state)) {
-                    changed = true
-                }
-                for (j in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
-                    let dest = Int64(body.ReadValue(body.Operand(expr, j)).meta)
-                    let merged = Join(incoming[dest], state)
-                    if (merged != incoming[dest]) {
-                        incoming[dest] = merged
-                        if (!queued[dest]) {
-                            queued[dest] = true
-                            blockWork.add(UInt32(dest))
-                        }
-                    }
-                }
-                expr = body.ReadLink(expr).next
-            }
-        }
-        return changed
     }
 }
