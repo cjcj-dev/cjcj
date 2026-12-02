@@ -336,7 +336,7 @@ private func HandleAliasForRefType(diag: BasicDiagnosticEngine, tm: TypeManager,
     let innerTypeAliasTarget = GetLastTypeAliasTarget(aliasDecl)
     if (let Some(realTarget) <- innerTypeAliasTarget.typeNode.getOrThrow().GetTarget()) {
         let typeMapping = GenerateTypeMappingForTypeAliasUse(tm, aliasDecl, refType)
-        SubstituteTypeArguments(tm, innerTypeAliasTarget, refType.GetTypeArgumentsOrNone().getOrThrow(), typeMapping)
+        SubstituteTypeArguments(tm, innerTypeAliasTarget, refType.typeArguments, typeMapping)
         return Some(realTarget)
     }
     return target
@@ -368,7 +368,7 @@ private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeMan
     refType: RefType): Bool {
     let backup = ArrayList<Type>()
     // CheckRefType calls this only when the reference has explicit arguments.
-    let typeArgs = refType.GetTypeArgumentsOrNone().getOrThrow()
+    let typeArgs = refType.typeArguments
     BackupTypes(typeArgs, backup)
     let target = refType.ref.target
     let realTarget = HandleAliasForRefType(diag, tm, refType, target)

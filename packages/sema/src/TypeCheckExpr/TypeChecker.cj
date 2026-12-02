@@ -307,7 +307,7 @@ extend TypeChecker {
             if (let Some(varDecl) <- (decl as VarDecl)) {
                 varDecl.EnableAttr(Attribute.IS_CAPTURE)
                 if (varDecl.isVar) {
-                    curFuncBody.capturedVars.add(nre)
+                    curFuncBody.AddCapturedVar(nre)
                     curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
                 }
             } else if (let Some(funcDecl) <- (decl as FuncDecl)) {
@@ -1064,7 +1064,7 @@ public class TypeChecker {
     internal let localModeEnabled: Bool
     internal var currentFuncBody: Option<FuncBody> = None
     internal var bodyPlan: Option<PackageBodyPlan> = None
-    internal var currentBodyOwnedNodes: Option<HashSet<Int64>> = None
+    internal var currentBodyResults: Option<BodyTypeckResults> = None
     internal var currentWorkDecl: Option<FuncDecl> = None
     internal var bodyRootStarted = false
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
@@ -1466,6 +1466,7 @@ extend TypeChecker {
             if (needReset) {
                 eraseSuper = false
                 ctx.DeleteInvertedIndexes(body.body[0])
+                RequirePrivateBodySyntax(body)
                 body.body.remove(at: 0)
                 firstExprOrDeclPtr = None
             }
@@ -1845,6 +1846,7 @@ extend TypeChecker {
         if (block.body.isEmpty()) {
             superCall.begin = funcBody.begin
         }
+        RequirePrivateBodySyntax(block)
         block.body.add(superCall, at: 0)
     }
 
@@ -3964,7 +3966,7 @@ extend TypeChecker {
 
     internal func SynthesizeDecl(ctx: ASTContext, decl: Decl): Ty {
         if (bodyRootStarted && IsCurrentWorkDecl(decl)) { return decl.GetTy().getOrThrow() }
-        if ((let Some(owned) <- currentBodyOwnedNodes) && !owned.contains(decl.objectId)) {
+        if ((let Some(results) <- currentBodyResults) && !results.Owns(decl)) {
             if ((decl.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_CHECK_VISITED)) &&
                 Ty.IsTyCorrect(decl.GetTy()) && !decl.GetTy().getOrThrow().HasQuestTy()) {
                 return decl.GetTy().getOrThrow()
@@ -7284,7 +7286,7 @@ extend TypeChecker {
                 if (targetTy.HasQuestTy()) {
                     be.SetTy(TypeManager.GetInvalidTy())
                     be.EnableAttr(Attribute.IS_BROKEN)
-                    if ((let Some(owned) <- currentBodyOwnedNodes) && !owned.contains(funcDecl.objectId)) {
+                    if ((let Some(results) <- currentBodyResults) && !results.Owns(funcDecl)) {
                         throw DeferBodyToSerialException()
                     }
                     funcDecl.EnableAttr(Attribute.IS_BROKEN)

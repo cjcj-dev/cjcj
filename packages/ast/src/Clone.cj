@@ -1,6 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sync.AtomicInt64
 
 public func DefaultVisitFunc(source: Node, target: Node): Unit {
     let _ = source
@@ -47,6 +48,7 @@ func CloneCommentGroups(source: CommentGroups): CommentGroups {
 }
 
 public func CopyBasicInfo(source: Node, target: Node): Unit {
+    RequirePrivateBodySyntax(target)
     target.begin = source.begin
     target.end = source.end
     target.curMacroCall = source.curMacroCall
@@ -115,16 +117,22 @@ public func CloneGeneric(source: Generic, visitFunc: (Node, Node) -> Unit): Gene
 }
 
 public class ASTCloner {
+    private static let cloneCount = AtomicInt64(0)
+
+    public static func GetCloneCount(): Int64 { return cloneCount.load() }
+
     private var targetAddr2targetAddr: ArrayList<(Node, (Node) -> Unit)> = ArrayList<(Node, (Node) -> Unit)>()
     private var source2cloned: HashMap<Node, Node> = HashMap<Node, Node>()
 
     public init() {}
 
     public static func Clone(node: Node): Node {
-        return ASTCloner().CloneWithRearrange(node, DefaultVisitFunc)
+        return Clone(node, DefaultVisitFunc)
     }
 
     public static func Clone(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        if (CurrentBodyResults().isSome()) { throw BodySemaCloneException() }
+        cloneCount.fetchAdd(1)
         return ASTCloner().CloneWithRearrange(node, visitFunc)
     }
 

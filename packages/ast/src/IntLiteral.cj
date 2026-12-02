@@ -204,6 +204,15 @@ public class IntLiteral {
         literalType = other.literalType
     }
 
+    func CopyBodyStateFrom(other: IntLiteral): Unit {
+        Assign(other)
+        sint64Val = other.sint64Val
+        suint64Val = other.suint64Val
+        wint64Val = other.wint64Val
+        wuint64Val = other.wuint64Val
+        outOfMax = other.outOfMax
+    }
+
     public func Sign(): Int64 { return sign }
     public func SetSign(input: Int64): Unit { sign = input }
     public func `Int64`(): Int64 { return int64Val }

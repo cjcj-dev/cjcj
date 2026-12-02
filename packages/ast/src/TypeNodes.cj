@@ -28,7 +28,13 @@ public open class Type <: Node {
     public var typeParameterName: String = ""
     public var typeParameterNameIsRawId: Bool = false
     public var modal: Option<ASTModalInfo> = None
-    public var aliasTy: Option<Ty> = Ty.GetInitialTy()
+    private static let bodyAliasTy = BodyField<Type, Option<Ty>>(
+        { node, value => node.storedAliasTy = value })
+    private var storedAliasTy: Option<Ty> = Ty.GetInitialTy()
+    public mut prop aliasTy: Option<Ty> {
+        get() { return bodyAliasTy.Read(this, storedAliasTy) }
+        set(value) { if (!bodyAliasTy.Write(this, this, value)) { storedAliasTy = value } }
+    }
 
     public init() {
         super(ASTKind.TYPE)
@@ -65,11 +71,23 @@ public class InvalidType <: Type {
 }
 
 public class RefType <: Type {
-    public var ref: Reference = Reference()
+    private var storedRef: Reference = Reference()
+    public mut prop ref: Reference {
+        get() { return storedRef }
+        set(value) {
+            RequirePrivateBodySyntax(this)
+            value.SetOwner(this)
+            storedRef = value
+        }
+    }
     public var leftAnglePos: Position = INVALID_POSITION
+    private static let bodyTypeArguments = BodyField<RefType, Option<ArrayList<Type>>>(
+        { node, value => node.storedTypeArguments = value })
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {
+            if (let Some(value) <- bodyTypeArguments.Edit(this, this, storedTypeArguments, CopyBodyList<Type>,
+                EnsureBodyList<Type>)) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTypeArguments) {
                     value
@@ -92,10 +110,11 @@ public class RefType <: Type {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        return synchronized(LazyFieldLock()) { storedTypeArguments }
+        return synchronized(LazyFieldLock()) { bodyTypeArguments.Read(this, storedTypeArguments) }
     }
 
     public func ClearTypeArguments(): Unit {
+        if (bodyTypeArguments.Write(this, this, None)) { return }
         synchronized(LazyFieldLock()) {
             if (let Some(value) <- storedTypeArguments) {
                 value.clear()
@@ -108,10 +127,12 @@ public class RefType <: Type {
 
     public init() {
         super(ASTKind.REF_TYPE)
+        storedRef.SetOwner(this)
     }
 
     public init(id: SrcIdentifier) {
         super(ASTKind.REF_TYPE)
+        storedRef.SetOwner(this)
         ref = Reference(id)
         begin = id.Begin()
         end = id.End()
@@ -119,6 +140,7 @@ public class RefType <: Type {
 
     public init(name: String) {
         super(ASTKind.REF_TYPE)
+        storedRef.SetOwner(this)
         ref = Reference(name)
     }
 
@@ -242,9 +264,13 @@ public class QualifiedType <: Type {
     public var dotPos: Position = INVALID_POSITION
     public var field: SrcIdentifier = SrcIdentifier()
     public var leftAnglePos: Position = INVALID_POSITION
+    private static let bodyTypeArguments = BodyField<QualifiedType, Option<ArrayList<Type>>>(
+        { node, value => node.storedTypeArguments = value })
     private var storedTypeArguments: Option<ArrayList<Type>> = None
     public prop typeArguments: ArrayList<Type> {
         get() {
+            if (let Some(value) <- bodyTypeArguments.Edit(this, this, storedTypeArguments, CopyBodyList<Type>,
+                EnsureBodyList<Type>)) { return value.getOrThrow() }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTypeArguments) {
                     value
@@ -267,10 +293,11 @@ public class QualifiedType <: Type {
     }
 
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
-        return synchronized(LazyFieldLock()) { storedTypeArguments }
+        return synchronized(LazyFieldLock()) { bodyTypeArguments.Read(this, storedTypeArguments) }
     }
 
     public func ClearTypeArguments(): Unit {
+        if (bodyTypeArguments.Write(this, this, None)) { return }
         synchronized(LazyFieldLock()) {
             if (let Some(value) <- storedTypeArguments) {
                 value.clear()
@@ -280,7 +307,13 @@ public class QualifiedType <: Type {
     }
 
     public var rightAnglePos: Position = INVALID_POSITION
-    public var target: Option<Decl> = None
+    private static let bodyTarget = BodyField<QualifiedType, Option<Decl>>(
+        { node, value => node.storedTarget = value })
+    private var storedTarget: Option<Decl> = None
+    public mut prop target: Option<Decl> {
+        get() { return bodyTarget.Read(this, storedTarget) }
+        set(value) { if (!bodyTarget.Write(this, this, value)) { storedTarget = value } }
+    }
 
     public init() {
         super(ASTKind.QUALIFIED_TYPE)

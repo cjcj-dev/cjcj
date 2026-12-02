@@ -45,6 +45,8 @@ class ASTNodeIdOwner {
         return identity
     }
 
+    func Count(): Int64 { return Int64(nextLocal) }
+
     static func LocalIndex(identity: UInt64): Int64 {
         return Int64(identity & 0xFFFF_FFFFu64)
     }

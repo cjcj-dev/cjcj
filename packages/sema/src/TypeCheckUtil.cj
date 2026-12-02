@@ -388,9 +388,7 @@ public func ModifyTargetOfRef(refExpr: RefExpr, target: Decl, targets: ArrayList
     for (candidate in targets) {
         copiedTargets.add(candidate)
     }
-    if (let Some(existing) <- refExpr.ref.GetTargetsOrNone()) {
-        existing.clear()
-    }
+    if (refExpr.ref.HasTargets()) { refExpr.ref.targets.clear() }
     for (candidate in copiedTargets) {
         refExpr.ref.targets.add(candidate)
     }
