@@ -10,23 +10,83 @@ public class TrieNode {
     public var prefix: String = ""
     public var depth: UInt32 = 0u32
     public var parent: Option<TrieNode> = None
-    public let next: TreeMap<UInt8, TrieNode> = TreeMap<UInt8, TrieNode>()
-    public let suffixes: HashSet<String> = HashSet<String>()
-    public let ids: SymbolSet = SymbolSet()
+    public var next: Option<TreeMap<UInt8, TrieNode>> = None
+    public var suffixes: Option<HashSet<String>> = None
+    public var ids: Option<SymbolSet> = None
+
     public init() {}
 
     public init(c: UInt8) {
         this.c = c
     }
+
+    internal func HasChildren(): Bool { !next.isEmpty() }
+
+    internal func GetOrAddChild(byte: UInt8): TrieNode {
+        let children = if (let Some(values) <- next) {
+            values
+        } else {
+            let values = TreeMap<UInt8, TrieNode>()
+            next = Some(values)
+            values
+        }
+        if (let Some(child) <- children.get(byte)) { return child }
+        let child = TrieNode(byte)
+        children[byte] = child
+        return child
+    }
+
+    internal func AddId(symbol: Ptr<Symbol>): Unit {
+        if (let Some(values) <- ids) {
+            values.add(symbol)
+        } else {
+            let values = SymbolSet()
+            values.add(symbol)
+            ids = Some(values)
+        }
+    }
+
+    internal func AddSuffix(suffix: String): Unit {
+        if (let Some(values) <- suffixes) {
+            values.add(suffix)
+        } else {
+            let values = HashSet<String>()
+            values.add(suffix)
+            suffixes = Some(values)
+        }
+    }
+}
+
+// Collection reads remain usable when the backing collection is absent.
+extend Option<TreeMap<UInt8, TrieNode>> {
+    public func get(byte: UInt8): Option<TrieNode> {
+        if (let Some(children) <- this) { return children.get(byte) }
+        return None
+    }
+
+    public func isEmpty(): Bool {
+        if (let Some(children) <- this) { return children.isEmpty() }
+        return true
+    }
+}
+
+extend Option<SymbolSet> {
+    public func contains(value: Ptr<Symbol>): Bool {
+        if (let Some(values) <- this) { return values.contains(value) }
+        return false
+    }
 }
 
 public class Trie {
     public var root: TrieNode = TrieNode(82u8)
+    private let recordSuffixes: Bool
 
-    public init() {}
+    public init(recordSuffixes!: Bool = true) {
+        this.recordSuffixes = recordSuffixes
+    }
 
     public func Clone(): Trie {
-        let out = Trie()
+        let out = Trie(recordSuffixes: recordSuffixes)
         out.root = CloneNode(root, None)
         return out
     }
@@ -36,10 +96,16 @@ public class Trie {
         out.value = node.value
         out.prefix = node.prefix
         out.depth = node.depth
-        out.parent = parent
-        for (suffix in node.suffixes) { out.suffixes.add(suffix) }
-        for (id in node.ids) { out.ids.add(id) }
-        for ((key, child) in node.next) { out.next[key] = CloneNode(child, Some(out)) }
+        if (node.parent.isSome()) { out.parent = parent }
+        if (let Some(suffixes) <- node.suffixes) {
+            out.suffixes = Some(HashSet<String>(suffixes))
+        }
+        out.ids = node.ids.map { values => values.Copy() }
+        if (let Some(children) <- node.next) {
+            let copied = TreeMap<UInt8, TrieNode>()
+            for ((key, child) in children) { copied[key] = CloneNode(child, Some(out)) }
+            out.next = Some(copied)
+        }
         return out
     }
 
@@ -53,105 +119,75 @@ public class Trie {
     }
 
     public func Insert(value: String): Unit {
-        var node = root
-        var prefix = ""
-        var idx: Int64 = 0
-        for (byte in value.toArray()) {
-            if (!node.next.contains(byte)) {
-                node.next[byte] = TrieNode(byte)
-            }
-            node = node.next.get(byte).getOrThrow()
-            prefix = value[..(idx + 1)]
-            node.prefix = prefix
-            if (idx + 1 < value.size) {
-                node.suffixes.add(value[(idx + 1)..])
-            }
-            idx++
-        }
-        node.value = value
+        Insert(value, None)
     }
 
     public func Insert(value: String, symbol: Symbol): Unit {
+        Insert(value, Some(Ptr<Symbol>(symbol)))
+    }
+
+    private func Insert(value: String, id: Option<Ptr<Symbol>>): Unit {
         var node = root
-        var prefix = ""
-        var idx: Int64 = 0
-        for (byte in value.toArray()) {
-            if (!node.next.contains(byte)) {
-                node.next[byte] = TrieNode(byte)
+        for (idx in 0..value.size) {
+            let child = node.GetOrAddChild(value[idx])
+            if (let Some(symbol) <- id) {
+                child.depth = node.depth + 1u32
+                child.parent = node
+                child.AddId(symbol)
             }
-            let child = node.next.get(byte).getOrThrow()
-            child.depth = node.depth + 1u32
-            child.parent = node
-            child.ids.add(Ptr<Symbol>(symbol))
+            child.prefix = value[..idx + 1]
+            if (recordSuffixes && idx + 1 < value.size) {
+                child.AddSuffix(value[idx + 1..])
+            }
             node = child
-            prefix = value[..(idx + 1)]
-            node.prefix = prefix
-            if (idx + 1 < value.size) {
-                node.suffixes.add(value[(idx + 1)..])
-            }
-            idx++
         }
         node.value = value
     }
 
     public func Delete(value: String, symbol: Symbol): Unit {
         var node = root
-        for (byte in value.toArray()) {
-            if (node.next.isEmpty()) {
-                return
-            }
-            let child = node.next.get(byte).getOrThrow()
-            child.ids.remove(Ptr<Symbol>(symbol))
-            node = child
+        let id = Ptr<Symbol>(symbol)
+        for (idx in 0..value.size) {
+            node = node.next.get(value[idx]) ?? return ()
+            if (let Some(values) <- node.ids) { values.remove(id) }
         }
     }
 
     public func PrefixMatch(prefix: String): ArrayList<String> {
         let out = ArrayList<String>()
-        let prefixRoot = GetPrefixRootNode(prefix)
-        if (let None <- prefixRoot) {
-            return out
-        }
-        collect(prefixRoot.getOrThrow(), out)
+        if (let Some(node) <- GetPrefixRootNode(prefix)) { collect(node, out) }
         return out
     }
 
     public func GetPrefixRootNode(prefix: String): Option<TrieNode> {
         var node = root
-        for (byte in prefix.toArray()) {
-            if (let Some(child) <- node.next.get(byte)) {
-                node = child
-            } else {
-                return None
-            }
+        for (idx in 0..prefix.size) {
+            node = node.next.get(prefix[idx]) ?? return None
         }
         return node
     }
 
     public func SuffixMatch(suffix: String): ArrayList<String> {
         let out = ArrayList<String>()
-        collectSuffix(root, suffix, out)
+        if (recordSuffixes) { collectSuffix(root, suffix, out) }
         return out
     }
 
     private func collect(node: TrieNode, out: ArrayList<String>): Unit {
-        if (!node.value.isEmpty()) {
-            out.add(node.value)
-        }
-        for ((_, child) in node.next) {
-            collect(child, out)
+        if (!node.value.isEmpty()) { out.add(node.value) }
+        if (let Some(children) <- node.next) {
+            for ((_, child) in children) { collect(child, out) }
         }
     }
 
     private func collectSuffix(node: TrieNode, suffix: String, out: ArrayList<String>): Unit {
-        if (node.suffixes.contains(suffix)) {
-            out.add(node.prefix + suffix)
+        if (let Some(values) <- node.suffixes) {
+            if (values.contains(suffix)) { out.add(node.prefix + suffix) }
         }
-        for ((_, child) in node.next) {
-            collectSuffix(child, suffix, out)
+        if (let Some(children) <- node.next) {
+            for ((_, child) in children) { collectSuffix(child, suffix, out) }
         }
     }
-
 }
 
 public class PosSearchApi {
@@ -222,87 +258,72 @@ public class PosSearchApi {
 
     public static func GetIDsGreaterThanPos(posTrie: Trie, pos: Position,
         isClose!: Bool = true): SymbolSet {
+        let out = SymbolSet()
+        VisitGreaterThan(posTrie, pos, isClose, { values => for (symbol in values) { out.add(symbol) } })
+        return out
+    }
+
+    internal static func VisitGreaterThan(posTrie: Trie, pos: Position, isClose: Bool,
+        visit: (SymbolSet) -> Unit): Unit {
         let posStr = PosToStr(pos)
         var node = FindCommonRootInPosTrie(posTrie, posStr)
-        let out = SymbolSet()
         var close = isClose
         while (Int64(node.depth) > MAX_DIGITS_FILE) {
-            if (Int64(node.depth) == GetMaxDigitsPostion()) {
-                if (let Some(parent) <- node.parent) {
-                    node = parent
-                    continue
-                }
-                break
-            }
-            let target = posStr.toArray()[Int64(node.depth)]
-            for ((key, child) in node.next) {
-                let selected = if (close) { !(key < target) } else { target < key }
-                if (selected) {
-                    for (symbol in child.ids) {
-                        out.add(symbol)
+            if (Int64(node.depth) != GetMaxDigitsPostion()) {
+                let target = posStr[Int64(node.depth)]
+                if (let Some(children) <- node.next) {
+                    for ((key, child) in children) {
+                        if (if (close) { key >= target } else { key > target }) {
+                            if (let Some(values) <- child.ids) { visit(values) }
+                        }
                     }
                 }
+                close = false
             }
-            close = false
-            if (let Some(parent) <- node.parent) {
-                node = parent
-            } else {
-                break
-            }
+            node = node.parent ?? return ()
         }
-        return out
     }
 
     public static func GetIDsLessThanPos(posTrie: Trie, pos: Position,
         isClose!: Bool = true): SymbolSet {
+        let out = SymbolSet()
+        VisitLessThan(posTrie, pos, isClose, { values => for (symbol in values) { out.add(symbol) } })
+        return out
+    }
+
+    internal static func VisitLessThan(posTrie: Trie, pos: Position, isClose: Bool,
+        visit: (SymbolSet) -> Unit): Unit {
         let posStr = PosToStr(pos)
         var node = FindCommonRootInPosTrie(posTrie, posStr)
-        let out = SymbolSet()
         let close = Box<Bool>(isClose)
         while (Int64(node.depth) > MAX_DIGITS_FILE) {
             if (Int64(node.depth) == GetMaxDigitsPostion()) {
-                CJC_ASSERT(node.next.isEmpty())
-                if (let Some(parent) <- node.parent) {
-                    node = parent
-                    continue
-                }
-                break
-            }
-            GetIDsLessThanPosOfDepth(node, posStr, out, close)
-            if (let Some(parent) <- node.parent) {
-                node = parent
+                CJC_ASSERT(!node.HasChildren())
             } else {
-                break
+                VisitLessThanOfDepth(node, posStr, close, visit)
             }
+            node = node.parent ?? return ()
         }
-        return out
     }
 
     public static func GetIDsLessThanPosOfDepth(
         n: TrieNode, posStr: String, ids: SymbolSet, isClose: Box<Bool>): Unit {
-        let target = posStr.toArray()[Int64(n.depth)]
-        var endIter = 0u8
-        var foundEndIter = false
-        for ((key, _) in n.next) {
-            if (!(key < target) && (!foundEndIter || key < endIter)) {
-                endIter = key
-                foundEndIter = true
-            }
-        }
-        var includeEndIter = false
-        if (foundEndIter) {
-            if (isClose.value) {
-                if (endIter == target) {
-                    includeEndIter = true
+        VisitLessThanOfDepth(n, posStr, isClose, { values => for (symbol in values) { ids.add(symbol) } })
+    }
+
+    private static func VisitLessThanOfDepth(
+        n: TrieNode, posStr: String, isClose: Box<Bool>, visit: (SymbolSet) -> Unit): Unit {
+        let target = posStr[Int64(n.depth)]
+        if (let Some(children) <- n.next) {
+            for ((key, child) in children) {
+                if (key >= target) {
+                    if (isClose.value && key == target) {
+                        if (let Some(values) <- child.ids) { visit(values) }
+                    }
+                    isClose.value = false
+                    break
                 }
-                isClose.value = false
-            }
-        }
-        for ((key, child) in n.next) {
-            if (!foundEndIter || key < endIter || (includeEndIter && key == endIter)) {
-                for (symbol in child.ids) {
-                    ids.add(symbol)
-                }
+                if (let Some(values) <- child.ids) { visit(values) }
             }
         }
     }
@@ -403,10 +424,55 @@ extend SearchOrder <: Equatable<SearchOrder> {
     }
 }
 
+// Normally the index owns every candidate. Fallback scans may also encounter
+// entries added directly to symbolTable. Give those entries temporary IDs
+// without mutating the index shared by body workers.
+private class SearchSymbols {
+    let index: InvertedIndex
+    private let table: ArrayList<Symbol>
+    private let indexedCount: Int64
+
+    init(ctx: ASTContext) {
+        index = ctx.invertedIndex
+        table = ctx.symbolTable
+        indexedCount = index.SymbolCount
+    }
+
+    func At(id: UInt32): Symbol {
+        let i = Int64(id)
+        return if (i < indexedCount) { index.SymbolAt(id) } else { table[i - indexedCount] }
+    }
+
+    func Match(ctx: ASTContext, query: Option<Query>): SymbolIdSet {
+        let keys = ArrayList<UInt64>(0)
+        let unindexed = HashMap<UInt32, UInt32>(0)
+        for (i in 0..table.size) {
+            let symbol = table[i]
+            if (ctx.IsSymbolDeleted(symbol)) { continue }
+            if ((let Some(matcher) <- query) && !matcher.Match(symbol)) { continue }
+            var id = index.LocalId(symbol) ?? unindexed.get(symbol.symbolId.raw) ?? UInt32.Max
+            if (id == UInt32.Max) {
+                id = UInt32(indexedCount + i)
+                unindexed[symbol.symbolId.raw] = id
+            }
+            keys.add(SymbolIdSet.Key(symbol, id))
+        }
+        return SymbolIdSet.FromKeys(keys)
+    }
+}
+
 public class Searcher {
-    private let cache: HashMap<String, ArrayList<Symbol>> = HashMap<String, ArrayList<Symbol>>()
+    private let cache = HashMap<String, Array<UInt32>>()
+    private var cacheIndex: Option<InvertedIndex> = None
+    private var cacheGeneration: UInt64 = 0
+    private var hasDetachedCache = false
 
     public init() {}
+
+    internal init(index: InvertedIndex) {
+        cacheIndex = Some(index)
+        cacheGeneration = index.generation
+    }
 
     public func Search(ctx: ASTContext, query: String, order!: SearchOrder = SearchOrder.POS_DESC): ArrayList<Symbol> {
         let parsed = ParseQuery(query)
@@ -430,19 +496,54 @@ public class Searcher {
     }
 
     public func Search(ctx: ASTContext, query: Query, order!: SearchOrder = SearchOrder.POS_DESC): ArrayList<Symbol> {
+        let index = ctx.invertedIndex
+        BindCache(index)
         let key = NormalizeQuery(query, order: order)
-        let cached = FindInSearchCache(query, key)
-        if (cached[1]) {
-            return cached[0]
+        if (let Some(ids) <- cache.get(key)) {
+            let out = ArrayList<Symbol>(ids.size)
+            for (id in ids) {
+                let symbol = index.SymbolAt(id)
+                if (!ctx.IsSymbolDeleted(symbol) && InFiles(query, symbol)) { out.add(symbol) }
+            }
+            return out
         }
-        let ids = PerformSearch(ctx, query)
-        let out = FilterAndSortSearchResult(ctx, ids, query, order: order)
-        cache[key] = out
+        let symbols = SearchSymbols(ctx)
+        let ids = PerformSearch(ctx, symbols, query)
+        let out = FilterAndSortSearchResult(ctx, symbols, ids, query, order: order)
+        if (let Some(encoded) <- EncodeCacheEntry(index, out)) { cache[key] = encoded }
         return out
+    }
+
+    private func BindCache(index: InvertedIndex): Unit {
+        if (let Some(previous) <- cacheIndex) {
+            if (refEq(previous, index) && cacheGeneration == index.generation) { return }
+        }
+        let detached: Option<HashMap<String, ArrayList<Symbol>>> = if (hasDetachedCache) {
+            Some(GetCache())
+        } else {
+            None
+        }
+        cache.clear()
+        cacheIndex = Some(index)
+        cacheGeneration = index.generation
+        hasDetachedCache = false
+        if (let Some(values) <- detached) { SetCache(values) }
+    }
+
+    private func EncodeCacheEntry(index: InvertedIndex, values: ArrayList<Symbol>): Option<Array<UInt32>> {
+        let ids = Array<UInt32>(values.size, repeat: 0u32)
+        for (i in 0..values.size) {
+            ids[i] = index.LocalId(values[i]) ?? return None
+        }
+        return ids
     }
 
     public func InvalidateCache(): Unit {
         cache.clear()
+        if (hasDetachedCache) {
+            cacheIndex = None
+            hasDetachedCache = false
+        }
     }
 
     public func InvalidateCacheBut(query: String): Unit {
@@ -459,21 +560,37 @@ public class Searcher {
 
     public func SetCache(newCache: HashMap<String, ArrayList<Symbol>>): Unit {
         cache.clear()
+        let index = if ((let Some(bound) <- cacheIndex) && !hasDetachedCache) {
+            bound
+        } else {
+            let detached = InvertedIndex()
+            cacheIndex = Some(detached)
+            hasDetachedCache = true
+            detached
+        }
+        cacheGeneration = index.generation
         for ((key, values) in newCache) {
-            cache[key] = values
+            if (hasDetachedCache) {
+                for (symbol in values) { let _ = index.Register(symbol) }
+            }
+            if (let Some(ids) <- EncodeCacheEntry(index, values)) { cache[key] = ids }
         }
     }
 
     public func GetCache(): HashMap<String, ArrayList<Symbol>> {
         let out = HashMap<String, ArrayList<Symbol>>()
-        for ((key, values) in cache) {
-            out[key] = values
+        if ((let Some(index) <- cacheIndex) && cacheGeneration == index.generation) {
+            for ((key, ids) in cache) {
+                let values = ArrayList<Symbol>(ids.size)
+                for (id in ids) { values.add(index.SymbolAt(id)) }
+                out[key] = values
+            }
         }
         return out
     }
 
     public func GetScopeNamesByPrefix(ctx: ASTContext, prefix: String): ArrayList<String> {
-        if (!ctx.invertedIndex.scopeNameIndexes.isEmpty()) {
+        if (ctx.invertedIndex.HasScopeNames) {
             return ctx.invertedIndex.scopeNameTrie.PrefixMatch(prefix)
         }
         let out = ArrayList<String>()
@@ -498,31 +615,12 @@ public class Searcher {
         return normalized
     }
 
-    // Mirrors AST/Searcher.cpp:307-328 Searcher::FindInSearchCache.
-    private func FindInSearchCache(query: Query, normalizedQuery: String): (ArrayList<Symbol>, Bool) {
-        let results = ArrayList<Symbol>()
-        if (let Some(values) <- cache.get(normalizedQuery)) {
-            if (!query.HasFileHashFilter()) {
-                return (values, true)
-            }
-            for (symbol in values) {
-                if (InFiles(query, symbol)) {
-                    results.add(symbol)
-                }
-            }
-            return (results, true)
-        }
-        return (results, false)
-    }
-
-    private func FilterAndSortSearchResult(ctx: ASTContext, ids: SymbolSet, query: Query,
+    private func FilterAndSortSearchResult(ctx: ASTContext, symbols: SearchSymbols, ids: SymbolIdSet, query: Query,
         order!: SearchOrder = SearchOrder.POS_DESC): ArrayList<Symbol> {
-        let out = ArrayList<Symbol>()
-        for (id in ids) {
-            let symbol = id.value
-            if (!ctx.IsSymbolDeleted(symbol) && InFiles(query, symbol)) {
-                out.add(symbol)
-            }
+        let out = ArrayList<Symbol>(ids.size)
+        for (i in 0..ids.size) {
+            let symbol = symbols.At(ids.IdAt(i))
+            if (!ctx.IsSymbolDeleted(symbol) && InFiles(query, symbol)) { out.add(symbol) }
         }
         sort(out, by: { left: Symbol, right: Symbol =>
             let leftBeforeRight = if (order == SearchOrder.POS_ASC) {
@@ -548,274 +646,116 @@ public class Searcher {
         return !query.HasFileHashFilter() || query.fileHashes.contains(symbol.hashID.hash64)
     }
 
-    private func PerformSearch(ctx: ASTContext, query: Query): SymbolSet {
+    private func PerformSearch(ctx: ASTContext, symbols: SearchSymbols, query: Query): SymbolIdSet {
         if (let Some(compound) <- (query as CompoundQuery)) {
             if (compound.children.isEmpty()) {
-                return AllLiveSymbols(ctx)
+                return symbols.Match(ctx, None)
             }
             if (compound.kind == QueryKind.AND) {
-                var out = PerformSearch(ctx, compound.children[0])
-                var idx: Int64 = 1
-                while (idx < compound.children.size) {
-                    out = Intersection(out, PerformSearch(ctx, compound.children[idx]))
-                    idx++
+                var out = PerformSearch(ctx, symbols, compound.children[0])
+                for (i in 1..compound.children.size) {
+                    if (out.IsEmpty()) { break }
+                    out = out.Intersection(PerformSearch(ctx, symbols, compound.children[i]))
                 }
                 return out
             }
             if (compound.kind == QueryKind.OR) {
-                var out = SymbolSet()
-                for (child in compound.children) {
-                    out = Union(out, PerformSearch(ctx, child))
-                }
+                var out = SymbolIdSet()
+                for (child in compound.children) { out = out.Union(PerformSearch(ctx, symbols, child)) }
                 return out
             }
             if (compound.kind == QueryKind.NOT) {
                 if (compound.children.size == 1) {
-                    return Difference(AllLiveSymbols(ctx), PerformSearch(ctx, compound.children[0]))
+                    return symbols.Match(ctx, None).Difference(PerformSearch(ctx, symbols, compound.children[0]))
                 }
-                return Difference(PerformSearch(ctx, compound.children[0]), PerformSearch(ctx, compound.children[1]))
+                return PerformSearch(ctx, symbols, compound.children[0])
+                    .Difference(PerformSearch(ctx, symbols, compound.children[1]))
             }
-            return FilterByMatcher(ctx, compound)
+            return symbols.Match(ctx, Some(query))
         }
-        return GetIDs(ctx, query)
+        return GetIDs(ctx, symbols, query)
     }
 
-    // Mirrors AST/Searcher.cpp:634-656 Searcher::GetIDs.
-    private func GetIDs(ctx: ASTContext, query: Query): SymbolSet {
-        if (let Some(nameQuery) <- (query as NameQuery)) {
-            return GetIDsByName(ctx, nameQuery)
-        }
-        if (let Some(scopeQuery) <- (query as ScopeQuery)) {
-            return GetIDsByScopeName(ctx, scopeQuery)
-        }
-        if (let Some(kindQuery) <- (query as ASTKindQuery)) {
-            return GetIDsByASTKind(ctx, kindQuery)
-        }
-        if (let Some(levelQuery) <- (query as ScopeLevelQuery)) {
-            return GetIDsByScopeLevel(ctx, levelQuery)
-        }
+    private func GetIDs(ctx: ASTContext, symbols: SearchSymbols, query: Query): SymbolIdSet {
+        let index = symbols.index
         if (let Some(positionQuery) <- (query as PositionQuery)) {
-            return GetIDsByPos(ctx, positionQuery)
+            if (index.posBeginTrie.root.HasChildren() && index.posEndTrie.root.HasChildren()) {
+                return GetIDsByPos(index, positionQuery)
+            }
+        } else if (index.HasPostings) {
+            if (let Some(nameQuery) <- (query as NameQuery)) { return GetIDsByName(index, nameQuery) }
+            if (let Some(scopeQuery) <- (query as ScopeQuery)) { return GetIDsByScopeName(index, scopeQuery) }
+            if (let Some(kindQuery) <- (query as ASTKindQuery)) { return GetIDsByASTKind(index, kindQuery) }
+            if (let Some(levelQuery) <- (query as ScopeLevelQuery)) { return GetIDsByScopeLevel(index, levelQuery) }
         }
-        return FilterByMatcher(ctx, query)
+        return symbols.Match(ctx, Some(query))
     }
 
-    private func GetIDsByName(ctx: ASTContext, query: NameQuery): SymbolSet {
-        if (ctx.invertedIndex.nameIndexes.isEmpty()) {
-            return FilterByMatcher(ctx, query)
+    private func GetIDsByName(index: InvertedIndex, query: NameQuery): SymbolIdSet {
+        if (query.value.isEmpty()) { return index.AllNames() }
+        if (query.matchKind == MatchKind.PRECISE) { return index.ByName(query.value) }
+        let names = if (query.matchKind == MatchKind.PREFIX) {
+            index.nameTrie.PrefixMatch(query.value)
+        } else {
+            index.nameTrie.SuffixMatch(query.value)
         }
-        if (query.value.isEmpty()) {
-            return ValuesFromStringIndex(ctx.invertedIndex.nameIndexes)
-        }
-        if (query.matchKind == MatchKind.PRECISE) {
-            return SymbolsForKey(ctx.invertedIndex.nameIndexes, query.value)
-        }
-        if (query.matchKind == MatchKind.PREFIX) {
-            return GetIDsByNamePrefix(ctx, query.value)
-        }
-        return GetIDsByNameSuffix(ctx, query.value)
+        return index.NamesMatching(names)
     }
 
-    // Mirrors AST/Searcher.cpp:384-392 Searcher::GetIDsByNamePrefix.
-    private func GetIDsByNamePrefix(ctx: ASTContext, prefix: String): SymbolSet {
-        return SymbolsForKeys(ctx.invertedIndex.nameIndexes, ctx.invertedIndex.nameTrie.PrefixMatch(prefix))
+    private func GetIDsByScopeName(index: InvertedIndex, query: ScopeQuery): SymbolIdSet {
+        if (query.matchKind == MatchKind.SUFFIX) { return SymbolIdSet() }
+        if (query.value.isEmpty()) { return index.AllNames(scopes: true) }
+        if (query.matchKind == MatchKind.PRECISE) { return index.ByScope(query.value) }
+        return index.NamesMatching(index.scopeNameTrie.PrefixMatch(query.value), scopes: true)
     }
 
-    // Mirrors AST/Searcher.cpp:394-402 Searcher::GetIDsByNameSuffix.
-    private func GetIDsByNameSuffix(ctx: ASTContext, suffix: String): SymbolSet {
-        return SymbolsForKeys(ctx.invertedIndex.nameIndexes, ctx.invertedIndex.nameTrie.SuffixMatch(suffix))
+    private func GetIDsByScopeLevel(index: InvertedIndex, query: ScopeLevelQuery): SymbolIdSet {
+        if (query.comparator == PositionCompare.EQ) { return index.ByScopeLevel(query.level) }
+        if (query.comparator == PositionCompare.LT) { return index.BelowScopeLevel(UInt64(query.level)) }
+        if (query.comparator == PositionCompare.LE) { return index.BelowScopeLevel(UInt64(query.level) + 1) }
+        return SymbolIdSet()
     }
 
-    private func GetIDsByScopeName(ctx: ASTContext, query: ScopeQuery): SymbolSet {
-        if (ctx.invertedIndex.scopeNameIndexes.isEmpty()) {
-            return FilterByMatcher(ctx, query)
+    private func GetIDsByASTKind(index: InvertedIndex, query: ASTKindQuery): SymbolIdSet {
+        if (query.matchKind == MatchKind.PREFIX) { return SymbolIdSet() }
+        if (query.matchKind == MatchKind.PRECISE && !query.valueText.isEmpty()) {
+            return index.ByAstKind(query.valueText)
         }
-        if (query.matchKind == MatchKind.SUFFIX) {
-            return SymbolSet()
-        }
-        if (query.value.isEmpty()) {
-            return ValuesFromStringIndex(ctx.invertedIndex.scopeNameIndexes)
-        }
-        if (query.matchKind == MatchKind.PRECISE) {
-            return SymbolsForKey(ctx.invertedIndex.scopeNameIndexes, query.value)
-        }
-        var out = SymbolSet()
-        for (scopeName in ctx.invertedIndex.scopeNameTrie.PrefixMatch(query.value)) {
-            out = Union(out, SymbolsForKey(ctx.invertedIndex.scopeNameIndexes, scopeName))
+        return index.AstKindsMatching(query.valueText)
+    }
+
+    private func GetIDsByPos(index: InvertedIndex, query: PositionQuery): SymbolIdSet {
+        if (query.comparator == PositionCompare.EQ) { return GetIDsByPosEQ(index, query.pos) }
+        let less = query.comparator == PositionCompare.LT || query.comparator == PositionCompare.LE
+        let out = CollectPositionIds(index, query.pos, less, false)
+        if (query.comparator == PositionCompare.LE || query.comparator == PositionCompare.GE) {
+            return out.Union(GetIDsByPosEQ(index, query.pos))
         }
         return out
     }
 
-    private func GetIDsByScopeLevel(ctx: ASTContext, query: ScopeLevelQuery): SymbolSet {
-        if (ctx.invertedIndex.scopeLevelIndexes.isEmpty()) {
-            return FilterByMatcher(ctx, query)
-        }
-        var out = SymbolSet()
-        if (query.comparator == PositionCompare.EQ) {
-            if (let Some(values) <- ctx.invertedIndex.scopeLevelIndexes.get(query.level)) {
-                out = Union(out, values)
-            }
-            return out
-        }
-        if (query.comparator == PositionCompare.LT || query.comparator == PositionCompare.LE) {
-            var currentLevel: UInt32 = 0u32
-            while (currentLevel < query.level || (query.comparator == PositionCompare.LE && currentLevel == query.level)) {
-                if (let Some(values) <- ctx.invertedIndex.scopeLevelIndexes.get(currentLevel)) {
-                    out = Union(out, values)
-                }
-                if (currentLevel == UInt32.Max) {
-                    break
-                }
-                currentLevel++
+    private func CollectPositionIds(index: InvertedIndex, pos: Position, less: Bool, close: Bool): SymbolIdSet {
+        let keys = ArrayList<UInt64>(0)
+        let visit = { values: SymbolSet =>
+            for (ptr in values) {
+                if (let Some(id) <- index.LocalId(ptr.value)) { keys.add(SymbolIdSet.Key(ptr.value, id)) }
             }
         }
-        return out
+        if (less) {
+            PosSearchApi.VisitLessThan(if (close) { index.posBeginTrie } else { index.posEndTrie }, pos, close, visit)
+        } else {
+            PosSearchApi.VisitGreaterThan(if (close) { index.posEndTrie } else { index.posBeginTrie }, pos, close, visit)
+        }
+        return SymbolIdSet.FromKeys(keys)
     }
 
-    private func GetIDsByASTKind(ctx: ASTContext, query: ASTKindQuery): SymbolSet {
-        if (ctx.invertedIndex.astKindIndexes.isEmpty()) {
-            return FilterByMatcher(ctx, query)
-        }
-        if (query.matchKind == MatchKind.PREFIX) {
-            return SymbolSet()
-        }
-        if (query.valueText.isEmpty()) {
-            return ValuesFromStringIndex(ctx.invertedIndex.astKindIndexes)
-        }
-        if (query.matchKind == MatchKind.PRECISE) {
-            return SymbolsForKey(ctx.invertedIndex.astKindIndexes, query.valueText)
-        }
-        return SymbolsForKeys(ctx.invertedIndex.astKindIndexes, GetAstKindsBySuffix(ctx, query.valueText))
-    }
-
-    // Mirrors AST/Searcher.cpp:450-453 Searcher::GetAstKindsBySuffix.
-    private func GetAstKindsBySuffix(ctx: ASTContext, suffix: String): ArrayList<String> {
-        return ctx.invertedIndex.astKindTrie.SuffixMatch(suffix)
-    }
-
-    private func GetIDsByPos(ctx: ASTContext, query: PositionQuery): SymbolSet {
-        if (ctx.invertedIndex.posBeginTrie.root.next.isEmpty() || ctx.invertedIndex.posEndTrie.root.next.isEmpty()) {
-            return FilterByMatcher(ctx, query)
-        }
-        if (query.comparator == PositionCompare.EQ) {
-            return GetIDsByPosEQ(ctx, query.pos)
-        }
-        if (query.comparator == PositionCompare.LT) {
-            return GetIDsByPosLT(ctx, query.pos)
-        }
-        if (query.comparator == PositionCompare.LE) {
-            return GetIDsByPosLT(ctx, query.pos, contain: true)
-        }
-        if (query.comparator == PositionCompare.GT) {
-            return GetIDsByPosGT(ctx, query.pos)
-        }
-        return GetIDsByPosGT(ctx, query.pos, contain: true)
-    }
-
-    private func GetIDsByPosEQ(ctx: ASTContext, pos: Position, isLeftClose!: Bool = true,
-        isRightClose!: Bool = true): SymbolSet {
-        let beginIDs = PosSearchApi.GetIDsLessThanPos(ctx.invertedIndex.posBeginTrie, pos, isClose: isLeftClose)
-        let endIDs = PosSearchApi.GetIDsGreaterThanPos(ctx.invertedIndex.posEndTrie, pos, isClose: isRightClose)
-        if (!endIDs.isEmpty()) {
-            return Intersection(beginIDs, endIDs)
-        }
-        if (beginIDs.isEmpty()) {
-            return SymbolSet()
-        }
-        let out = SymbolSet()
-        var remaining: Int64 = -1
-        var initialized = false
-        for (symbol in beginIDs) {
-            if (!initialized) {
-                remaining = Int64(symbol.value.scopeLevel)
-                initialized = true
-            }
-            if (remaining >= 0) {
-                out.add(symbol)
-                remaining--
-            } else {
-                break
-            }
-        }
-        return out
-    }
-
-    private func GetIDsByPosLT(ctx: ASTContext, pos: Position,
-        contain!: Bool = false): SymbolSet {
-        let out = PosSearchApi.GetIDsLessThanPos(ctx.invertedIndex.posEndTrie, pos, isClose: false)
-        if (contain) {
-            return Union(out, GetIDsByPosEQ(ctx, pos))
-        }
-        return out
-    }
-
-    private func GetIDsByPosGT(ctx: ASTContext, pos: Position,
-        contain!: Bool = false): SymbolSet {
-        let out = PosSearchApi.GetIDsGreaterThanPos(ctx.invertedIndex.posBeginTrie, pos, isClose: false)
-        if (contain) {
-            return Union(out, GetIDsByPosEQ(ctx, pos))
-        }
-        return out
-    }
-
-    private func SymbolsForKeys(map: HashMap<String, SymbolSet>,
-        keys: ArrayList<String>): SymbolSet {
-        var out = SymbolSet()
-        for (key in keys) {
-            out = Union(out, SymbolsForKey(map, key))
-        }
-        return out
-    }
-
-    private func SymbolsForKey(map: HashMap<String, SymbolSet>,
-        key: String): SymbolSet {
-        if (let Some(values) <- map.get(key)) {
-            return values.Copy()
-        }
-        return SymbolSet()
-    }
-
-    private func ValuesFromStringIndex(
-        map: HashMap<String, SymbolSet>): SymbolSet {
-        let all = ArrayList<Ptr<Symbol>>()
-        for ((_, values) in map) {
-            for (value in values) {
-                all.add(value)
-            }
-        }
-        return SymbolSet.FromList(all)
-    }
-
-    private func FilterByMatcher(ctx: ASTContext, query: Query): SymbolSet {
-        let all = ArrayList<Ptr<Symbol>>()
-        for (symbol in ctx.symbolTable) {
-            if (!ctx.IsSymbolDeleted(symbol) && query.Match(symbol)) {
-                all.add(Ptr<Symbol>(symbol))
-            }
-        }
-        return SymbolSet.FromList(all)
-    }
-
-    private func AllLiveSymbols(ctx: ASTContext): SymbolSet {
-        let all = ArrayList<Ptr<Symbol>>()
-        for (symbol in ctx.symbolTable) {
-            if (!ctx.IsSymbolDeleted(symbol)) {
-                all.add(Ptr<Symbol>(symbol))
-            }
-        }
-        return SymbolSet.FromList(all)
-    }
-
-    private func Intersection(left: SymbolSet, right: SymbolSet): SymbolSet {
-        return SymbolSet.Intersection(left, right)
-    }
-
-    private func Union(left: SymbolSet, right: SymbolSet): SymbolSet {
-        return SymbolSet.Union(left, right)
-    }
-
-    private func Difference(left: SymbolSet, right: SymbolSet): SymbolSet {
-        return SymbolSet.Difference(left, right)
+    private func GetIDsByPosEQ(index: InvertedIndex, pos: Position): SymbolIdSet {
+        let beginIDs = CollectPositionIds(index, pos, true, true)
+        let endIDs = CollectPositionIds(index, pos, false, true)
+        if (!endIDs.IsEmpty()) { return beginIDs.Intersection(endIDs) }
+        if (beginIDs.IsEmpty()) { return beginIDs }
+        let count = min(beginIDs.size, Int64(index.SymbolAt(beginIDs.IdAt(0)).scopeLevel) + 1)
+        return beginIDs.Take(count)
     }
 
     private func AddUniqueString(out: ArrayList<String>, value: String): Unit {

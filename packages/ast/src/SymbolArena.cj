@@ -1,7 +1,8 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.AtomicUInt32
+import std.sync.{AtomicReference, AtomicUInt32, AtomicUInt64}
+import std.sort.*
 
 public struct SymbolId <: Hashable & Equatable<SymbolId> {
     public static let INVALID = SymbolId(0)
@@ -22,6 +23,163 @@ public struct SymbolId <: Hashable & Equatable<SymbolId> {
     public operator func ==(other: SymbolId): Bool { raw == other.raw }
     public operator func !=(other: SymbolId): Bool { raw != other.raw }
     public func hashCode(): Int64 { Int64(raw) }
+}
+
+private class SymbolSortKeyWords {
+    let bits: Array<AtomicUInt64>
+
+    init(old: Array<AtomicUInt64>, size: Int64) {
+        bits = Array<AtomicUInt64>(size, { i => if (i < old.size) { old[i] } else { AtomicUInt64(0) } })
+    }
+}
+
+// A stripe shares one atomic publication word per 64 symbols. Readers only
+// access the inline key after observing its bit. Growing the directory keeps
+// existing words so readers holding an older directory see the same bits.
+internal class SymbolSortKeyPublication {
+    private let words = AtomicReference<SymbolSortKeyWords>(SymbolSortKeyWords([], 0))
+
+    func Contains(slot: Int64): Bool {
+        let bits = words.load().bits
+        let word = slot >> 6
+        return word < bits.size && (bits[word].load() & (1u64 << (slot & 63))) != 0
+    }
+
+    // The caller holds the stripe mutex.
+    func Publish(slot: Int64): Unit {
+        let word = slot >> 6
+        var bits = words.load().bits
+        if (word >= bits.size) {
+            let grown = SymbolSortKeyWords(bits, max(word + 1, bits.size * 2))
+            words.store(grown)
+            bits = grown.bits
+        }
+        let _ = bits[word].fetchOr(1u64 << (slot & 63))
+    }
+}
+
+// The high half is the immutable Ptr key and the low half is the identity
+// within one InvertedIndex. Inverting the local ID puts later registrations
+// first for equal Ptr keys while keeping each symbol distinct.
+internal class SymbolIdSet {
+    private let items: ArrayList<UInt64>
+
+    init(capacity!: Int64 = 0) {
+        items = ArrayList<UInt64>(capacity)
+    }
+
+    static func Key(symbol: Symbol, id: UInt32): UInt64 {
+        return (UInt64(symbol.GetPtrSortKey()) << 32) | UInt64(0xFFFFFFFFu32 - id)
+    }
+
+    prop size: Int64 { get() { items.size } }
+    func IsEmpty(): Bool { items.isEmpty() }
+    func IdAt(i: Int64): UInt32 { 0xFFFFFFFFu32 - UInt32(items[i] & 0xFFFFFFFFu64) }
+
+    private func LowerBound(key: UInt64): Int64 {
+        var low: Int64 = 0
+        var high = items.size
+        while (low < high) {
+            let mid = low + (high - low) / 2
+            if (items[mid] < key) { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
+    func Add(key: UInt64): Unit {
+        if (items.isEmpty() || items[items.size - 1] < key) {
+            items.add(key)
+            return
+        }
+        let pos = LowerBound(key)
+        if (items[pos] != key) { items.add(key, at: pos) }
+    }
+
+    func Remove(key: UInt64): Unit {
+        let pos = LowerBound(key)
+        if (pos < size && items[pos] == key) { items.remove(at: pos) }
+    }
+
+    func Copy(): SymbolIdSet {
+        let out = SymbolIdSet(capacity: size)
+        out.items.add(all: items)
+        return out
+    }
+
+    func Take(count: Int64): SymbolIdSet {
+        let out = SymbolIdSet(capacity: count)
+        for (i in 0..count) { out.items.add(items[i]) }
+        return out
+    }
+
+    func AppendTo(out: ArrayList<UInt64>): Unit {
+        out.add(all: items)
+    }
+
+    static func FromKeys(keys: ArrayList<UInt64>): SymbolIdSet {
+        sort(keys)
+        let out = SymbolIdSet(capacity: keys.size)
+        for (key in keys) {
+            if (out.items.isEmpty() || out.items[out.size - 1] != key) { out.items.add(key) }
+        }
+        return out
+    }
+
+    func Union(right: SymbolIdSet): SymbolIdSet {
+        if (IsEmpty()) { return right }
+        if (right.IsEmpty()) { return this }
+        return Merge(right, keepLeft: true, keepShared: true, keepRight: true, capacity: size + right.size)
+    }
+
+    func Intersection(right: SymbolIdSet): SymbolIdSet {
+        if (size * 16 < right.size) { return Select(right, true) }
+        if (right.size * 16 < size) { return right.Select(this, true) }
+        return Merge(right, keepLeft: false, keepShared: true, keepRight: false, capacity: min(size, right.size))
+    }
+
+    func Difference(right: SymbolIdSet): SymbolIdSet {
+        if (size * 16 < right.size) { return Select(right, false) }
+        return Merge(right, keepLeft: true, keepShared: false, keepRight: false, capacity: size)
+    }
+
+    private func Select(right: SymbolIdSet, shared: Bool): SymbolIdSet {
+        let out = SymbolIdSet(capacity: size)
+        for (key in items) {
+            let pos = right.LowerBound(key)
+            let found = pos < right.size && right.items[pos] == key
+            if (found == shared) { out.items.add(key) }
+        }
+        return out
+    }
+
+    private func Merge(right: SymbolIdSet, keepLeft!: Bool, keepShared!: Bool, keepRight!: Bool,
+        capacity!: Int64): SymbolIdSet {
+        let out = SymbolIdSet(capacity: capacity)
+        var i: Int64 = 0
+        var j: Int64 = 0
+        while (i < size && j < right.size) {
+            let leftKey = items[i]
+            let rightKey = right.items[j]
+            if (leftKey < rightKey) {
+                if (keepLeft) { out.items.add(leftKey) }
+                i++
+            } else if (rightKey < leftKey) {
+                if (keepRight) { out.items.add(rightKey) }
+                j++
+            } else {
+                if (keepShared) { out.items.add(leftKey) }
+                i++
+                j++
+            }
+        }
+        if (keepLeft) {
+            for (k in i..size) { out.items.add(items[k]) }
+        }
+        if (keepRight) {
+            for (k in j..right.size) { out.items.add(right.items[k]) }
+        }
+        return out
+    }
 }
 
 public struct SymbolSlot {
