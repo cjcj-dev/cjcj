@@ -92,6 +92,36 @@ public class ArenaLocalOptTest {
         @Expect(run(true), legacy)
     }
 
+    private func DefineUnitFunction(builder: CHIRBuilder, context: CHIRContext, fn: Function): Block {
+        let group = builder.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let block = builder.CreateBlock(group)
+        group.SetEntryBlock(block)
+        let ret = builder.CreateAllocate(context.GetRefTy(context.GetUnitTy()), context.GetUnitTy(), block)
+        block.AppendExpression(ret)
+        fn.SetReturnValue(ret.GetResult().getOrThrow())
+        return block
+    }
+
+    private func AddInitializerCall(f: ArenaOptFixture): Unit {
+        let c = f.context
+        let b = f.builder
+        let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
+        let initializer = b.CreateFunction(ty, "initializeMember", packageName: f.pkg.GetName())
+        initializer.SetFuncKind(FuncKind.INSTANCEVAR_INIT)
+        f.Exit(DefineUnitFunction(b, c, initializer))
+        f.entry.AppendExpression(b.CreateApply(c.GetUnitTy(), initializer, FuncCallContext(), f.entry))
+    }
+
+    private func RunPackageFallback(f: ArenaOptFixture, loads!: Bool = false, getOrThrow!: Bool = false): Unit {
+        f.CheckIR()
+        let funcs = f.pkg.GetGlobalFuncsWithBody()
+        @Expect(funcs.contains(f.fn), true)
+        @Expect(RedundantLoadElimination().GetParallelFunctions(funcs).contains(f.fn), false)
+        ChirArenaMaterializer.RunOnPackage(f.pkg, f.builder, 1, loads: loads, getOrThrow: getOrThrow)
+        f.CheckIR()
+    }
+
     private func LoadCase(mode: String, arena: Bool): String {
         let f = ArenaOptFixture()
         let b = f.builder
@@ -222,7 +252,16 @@ public class ArenaLocalOptTest {
     }
 
     @TestCase public func tupleElementStoreInvalidatesRoot(): Unit {
+        CheckTupleElementStore(false)
+    }
+
+    @TestCase public func packageEntryFallbackTupleStoreElementRefInvalidatesRoot(): Unit {
+        CheckTupleElementStore(true)
+    }
+
+    private func CheckTupleElementStore(fallback: Bool): Unit {
         let f = ArenaOptFixture()
+        if (fallback) { AddInitializerCall(f) }
         let b = f.builder
         let block = f.entry
         let ty = f.context.GetTupleTy(ArrayList<Type>([f.intTy, f.intTy]))
@@ -241,7 +280,11 @@ public class ArenaLocalOptTest {
         block.AppendExpression(field)
         f.Exit(block)
 
-        @Expect(f.Run("rle", true), 0)
+        if (fallback) {
+            RunPackageFallback(f, loads: true)
+        } else {
+            @Expect(f.Run("rle", true), 0)
+        }
         @Expect(load.GetParentBlock().isSome(), true)
         @Expect(refEq(field.GetOperand(0), value), true)
     }
@@ -274,36 +317,62 @@ public class ArenaLocalOptTest {
 
     @TestCase public func callbackArgumentInvalidatesCapturedSlot(): Unit {
         for (writes in [true, false]) {
-            let f = ArenaOptFixture()
-            let b = f.builder
-            let c = f.context
-            let addr = f.Allocate(f.entry)
-            f.entry.AppendExpression(b.CreateStore(f.Constant(f.entry, 1), addr, f.entry))
-            let ty = c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy())
-            let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "callback")
-            f.entry.AppendExpression(lambda)
-            let body = b.CreateBlockGroup(f.fn)
-            lambda.InitBody(body)
-            let block = b.CreateBlock(body)
-            body.SetEntryBlock(block)
-            let ret = b.CreateAllocate(c.GetRefTy(c.GetUnitTy()), c.GetUnitTy(), block)
-            block.AppendExpression(ret)
-            lambda.SetReturnValue(ret.GetResult().getOrThrow())
-            if (writes) {
-                block.AppendExpression(b.CreateStore(f.Constant(block, 2), addr, block))
-            } else {
-                f.Load(block, addr)
-            }
-            f.Exit(block)
-            let run = f.Callee("run", param: Some(ty))
-            let args = FuncCallContext(args: ArrayList<Value>([lambda.GetResult().getOrThrow()]))
-            f.entry.AppendExpression(b.CreateApply(f.intTy, run, args, f.entry))
-            let load = f.Load(f.entry, addr)
-            f.Exit(f.entry)
-
-            @Expect(f.Run("rle", true), 0)
-            @Expect(load.GetParentBlock().isSome(), true)
+            CheckCallbackCapture(writes, false)
         }
+    }
+
+    @TestCase public func packageEntryFallbackIndirectLambdaWriteKillsOuterSlot(): Unit {
+        for (writes in [true, false]) {
+            CheckCallbackCapture(writes, true)
+        }
+    }
+
+    private func CheckCallbackCapture(writes: Bool, fallback: Bool): Unit {
+        let f = ArenaOptFixture()
+        if (fallback) { AddInitializerCall(f) }
+        let b = f.builder
+        let c = f.context
+        let addr = f.Allocate(f.entry)
+        f.entry.AppendExpression(b.CreateStore(f.Constant(f.entry, 1), addr, f.entry))
+        let unit = c.GetUnitTy()
+        let ty = c.GetFuncTy(ArrayList<Type>(), unit)
+        let lambda = b.CreateLambda(ty, ty, f.entry, identifier: "callback")
+        f.entry.AppendExpression(lambda)
+        let body = b.CreateBlockGroup(f.fn)
+        lambda.InitBody(body)
+        let block = b.CreateBlock(body)
+        body.SetEntryBlock(block)
+        let ret = b.CreateAllocate(c.GetRefTy(unit), unit, block)
+        block.AppendExpression(ret)
+        lambda.SetReturnValue(ret.GetResult().getOrThrow())
+        if (writes) {
+            block.AppendExpression(b.CreateStore(f.Constant(block, 2), addr, block))
+        } else {
+            f.Load(block, addr)
+        }
+        f.Exit(block)
+
+        let runTy = c.GetFuncTy(ArrayList<Type>([ty]), unit)
+        let run = b.CreateFunction(runTy, "run", packageName: f.pkg.GetName())
+        let callback = b.CreateParameter(ty, INVALID_LOCATION, run)
+        let runEntry = DefineUnitFunction(b, c, run)
+        runEntry.AppendExpression(b.CreateApply(unit, callback, FuncCallContext(), runEntry))
+        f.Exit(runEntry)
+        let args = FuncCallContext(args: ArrayList<Value>([lambda.GetResult().getOrThrow()]))
+        f.entry.AppendExpression(b.CreateApply(unit, run, args, f.entry))
+        let load = f.Load(f.entry, addr)
+        let loaded = load.GetResult().getOrThrow()
+        let use = b.CreateStore(loaded, addr, f.entry)
+        f.entry.AppendExpression(use)
+        f.Exit(f.entry)
+
+        if (fallback) {
+            RunPackageFallback(f, loads: true)
+        } else {
+            @Expect(f.Run("rle", true), 0)
+        }
+        @Expect(load.GetParentBlock().isSome(), true)
+        @Expect(refEq(use.GetOperand(0), loaded), true)
     }
 
     @TestCase public func materializerPreservesSwitchAndMetadata(): Unit {
@@ -408,6 +477,64 @@ public class ArenaLocalOptTest {
         }
     }
 
+    @TestCase public func packageEntryMixedReplayMatchesLegacyParallelDuplicateOperandUsers(): Unit {
+        let expected = MixedDuplicateOperandUsers(false)
+        let actual = MixedDuplicateOperandUsers(true)
+        @Assert(actual.size, expected.size)
+        for (i in 0..expected.size) {
+            @Expect(actual[i], expected[i])
+        }
+    }
+
+    private func MixedDuplicateOperandUsers(arena: Bool): ArrayList<Int64> {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage("mixedDuplicateUsers")
+        let refTy = c.GetRefTy(c.GetInt64Ty())
+        let shared = b.CreateGlobalVar(refTy, "shared")
+        let unit = c.GetUnitTy()
+        let ty = c.GetFuncTy(ArrayList<Type>(), unit)
+        let consume = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([refTy, refTy]), unit), "consume")
+        let originalUsers = ArrayList<Expression>()
+        for (name in ["A", "B"]) {
+            let fn = b.CreateFunction(ty, name)
+            if (name == "A") { fn.SetFuncKind(FuncKind.INSTANCEVAR_INIT) }
+            let block = DefineUnitFunction(b, c, fn)
+            let alloc = b.CreateAllocate(c.GetRefTy(refTy), refTy, block)
+            let slot = alloc.GetResult().getOrThrow()
+            let store = b.CreateStore(shared, slot, block)
+            let load = b.CreateLoad(refTy, slot, block)
+            let args = FuncCallContext(args: ArrayList<Value>([shared, load.GetResult().getOrThrow()]))
+            let use = b.CreateApply(unit, consume, args, block)
+            block.AppendExpressions(ArrayList<Expression>([alloc, store, load, use, b.CreateExit(None, block)]))
+            originalUsers.add(store)
+            originalUsers.add(use)
+        }
+        let funcs = pkg.GetGlobalFuncsWithBody()
+        let legacy = RedundantLoadElimination()
+        let independent = legacy.GetParallelFunctions(funcs)
+        @Assert(funcs.size, 2)
+        @Assert(independent.size, 1)
+        @Expect(refEq(independent[0], funcs[1]), true)
+        if (arena) {
+            ChirArenaMaterializer.RunOnPackage(pkg, b, 2, loads: true)
+        } else {
+            @Expect(legacy.RunOnPackage(pkg, threadNum: 2), 2)
+        }
+
+        @Assert(shared.GetUsersCount(), 6)
+        let order = ArrayList<Int64>()
+        for (user in shared.GetUsers()) {
+            var index = 0
+            while (index < originalUsers.size && !refEq(originalUsers[index], user)) {
+                index++
+            }
+            @Assert(index < originalUsers.size, true)
+            order.add(index)
+        }
+        return order
+    }
+
     private func GetOrThrow(mode: String, arena: Bool): String {
         let f = ArenaOptFixture()
         let b = f.builder
@@ -479,7 +606,16 @@ public class ArenaLocalOptTest {
     @TestCase public func getOrThrowTryBecomesGoTo(): Unit { Compare({ arena => GetOrThrow("tryRedundant", arena) }) }
 
     @TestCase public func getOrThrowTrySharedSuccessorKeepsUnwrap(): Unit {
+        CheckSharedSuccessorUnwrap(false)
+    }
+
+    @TestCase public func packageEntryFallbackSharedSuccessorTryApplyKeepsUnwrap(): Unit {
+        CheckSharedSuccessorUnwrap(true)
+    }
+
+    private func CheckSharedSuccessorUnwrap(fallback: Bool): Unit {
         let f = ArenaOptFixture()
+        if (fallback) { AddInitializerCall(f) }
         let b = f.builder
         let callee = f.Callee("getOrThrow", packageName: "std.core", param: Some(f.intTy))
         let slot = f.Allocate(f.entry)
@@ -493,7 +629,11 @@ public class ArenaLocalOptTest {
         join.AppendExpression(use)
         f.Exit(join)
 
-        @Expect(f.Run("getOrThrow", true), 0)
+        if (fallback) {
+            RunPackageFallback(f, getOrThrow: true)
+        } else {
+            @Expect(f.Run("getOrThrow", true), 0)
+        }
         @Expect(unwrap.GetParentBlock().isSome(), true)
         @Expect(refEq(use.GetOperand(0), value), true)
     }

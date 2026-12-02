@@ -117,14 +117,21 @@ public class ChirArenaMaterializer {
         ApplyVerifiedEdits(builder)
     }
 
-    private func ApplyVerifiedEdits(builder: CHIRBuilder): Unit {
+    private func ApplyVerifiedEdits(builder: CHIRBuilder, orderGlobalUsers!: Bool = false): Unit {
         // Each boundary instance belongs to the imported body for its entire
         // lifetime. Materialization consumes the edit journal.
+        let globalUsers: Option<ArrayList<(Value, Expression)>> =
+            if (orderGlobalUsers) { Some(ArrayList<(Value, Expression)>()) } else { None }
         for (edit in edits) {
             match (edit.kind) {
                 case ArenaLocalEditKind.Replace =>
                     let from = values[ArenaIndexOfValue(edit.first)]
                     let to = values[ArenaIndexOfValue(edit.second)]
+                    if (let Some(users) <- globalUsers && to.IsGlobal()) {
+                        for (user in from.GetUsers()) {
+                            users.add((to, user))
+                        }
+                    }
                     from.ReplaceWith(to, owner.GetBody())
                 case ArenaLocalEditKind.Remove => expressions[Int64(edit.first)].RemoveSelfFromBlock()
                 case ArenaLocalEditKind.GoTo =>
@@ -144,6 +151,12 @@ public class ChirArenaMaterializer {
                     }
             }
         }
+        // Parallel legacy load elimination moves every occurrence of each affected user.
+        if (let Some(users) <- globalUsers) {
+            for ((value, user) in users) {
+                value.MoveUserToTail(user)
+            }
+        }
         edits.clear()
     }
 
@@ -160,7 +173,16 @@ public class ChirArenaMaterializer {
         if (loads) {
             let legacy = RedundantLoadElimination()
             stages.add(("RedundantLoadElimination", { body => body.RunRedundantLoadElimination() },
-                { fn => let _ = legacy.RunOnFunction(fn) }))
+                { fn =>
+                    if (threadNum > 1) {
+                        // Use the package pass's global-user replay for this serial fallback.
+                        let fallback = Package(pkg.GetName())
+                        fallback.AddGlobalFunc(fn)
+                        let _ = legacy.RunOnPackage(fallback, threadNum: threadNum)
+                    } else {
+                        let _ = legacy.RunOnFunction(fn)
+                    }
+                }))
         }
         if (getOrThrow) {
             let legacy = RedundantGetOrThrowElimination(builder)
@@ -217,11 +239,11 @@ public class ChirArenaMaterializer {
                 }
             }
             try (timer = ProfileRecorder("CHIR Opt", "ArenaMaterialize")) {
-                // Both replay paths append to shared user lists in package order.
+                // Both paths replay shared users in package order.
                 for (i in next..end) {
                     let fn = funcs[i]
                     if (let Some(body) <- bodies.get(fn.nodeId)) {
-                        body.ApplyVerifiedEdits(builder)
+                        body.ApplyVerifiedEdits(builder, orderGlobalUsers: loads && threadNum > 1)
                     } else if (!fn.TestAttr(Attribute.SKIP_ANALYSIS)) {
                         for ((_, _, legacy) in stages) {
                             legacy(fn)

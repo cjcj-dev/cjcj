@@ -2,6 +2,11 @@ package cjcj::chir
 
 import std.collection.*
 
+internal interface SuccessorSlotAnalysis<Domain> where Domain <: AbstractDomain<Domain> {
+    func JoinSuccessorSlotState(successorState: Domain, state: Domain, terminator: Expression,
+        successorIndex: Int64): Bool
+}
+
 public class Engine<Domain> where Domain <: AbstractDomain<Domain> {
     private let functionValue: Function
     private let analysis: Analysis<Domain>
@@ -34,11 +39,15 @@ public class Engine<Domain> where Domain <: AbstractDomain<Domain> {
 
 private class FunctionWorklist<Domain> where Domain <: AbstractDomain<Domain> {
     private let analysis: Analysis<Domain>
+    private let slotAnalysis: Option<SuccessorSlotAnalysis<Domain>>
     private let entrySets = BlockEntryStates<Domain>()
     private let lambdas = ArrayList<Lambda>()
     private let lambdaEnv = HashMap<Int64, Domain>()
 
-    init(analysis: Analysis<Domain>) { this.analysis = analysis }
+    init(analysis: Analysis<Domain>) {
+        this.analysis = analysis
+        slotAnalysis = analysis as SuccessorSlotAnalysis<Domain>
+    }
 
     func Run(functionValue: Function, body: BlockGroup, entry: Block): Results<Domain> {
         let start = entrySets.AddGroup(body, analysis)
@@ -110,7 +119,13 @@ private class FunctionWorklist<Domain> where Domain <: AbstractDomain<Domain> {
                 let succ = target ?? terminator.GetSuccessor(i)
                 if (succ.TestAttr(Attribute.UNREACHABLE)) { continue }
                 let slot = entrySets.Index(succ)
-                if (analysis.JoinSuccessorState(entrySets.states[slot].getOrThrow(), state, terminator, succ)) {
+                let successorState = entrySets.states[slot].getOrThrow()
+                let changed = if (let Some(edges) <- slotAnalysis && target.isNone()) {
+                    edges.JoinSuccessorSlotState(successorState, state, terminator, i)
+                } else {
+                    analysis.JoinSuccessorState(successorState, state, terminator, succ)
+                }
+                if (changed) {
                     let local = slot - offset
                     if (!queued[local]) {
                         queue[tail % queue.size] = local
