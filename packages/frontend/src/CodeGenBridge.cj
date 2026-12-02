@@ -16,6 +16,7 @@ import cjcj::chir.CHIRPrinter as ChirCHIRPrinter
 import cjcj::chir.CHIRSerializer
 import cjcj::chir.CHIRType
 import cjcj::chir.CHIRTypeCache
+import cjcj::chir.ChirArenaMaterializer
 import cjcj::chir.ChirArenaPackage
 import cjcj::chir.CallGraphAnalysis
 import cjcj::chir.BCHIR
@@ -675,21 +676,45 @@ private class ToCHIR {
                 Devirtualization(currentPackage, devirtInfo, instantiatedOnly: true, inlineFrozen: false)
             }
             RunFunctionInline(currentPackage, devirtInfo)
-            if (options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)) {
-                RedundantLoadElimination().RunOnPackage(currentPackage, isDebug: options.chirDebugOptimizer,
-                    threadNum: Int64(options.GetJobs()))
-                DumpCHIRToFile("RedundantLoadElimination")
-            }
+            let arenaOpt = getVariable("CJCJ_CHIR_ARENA_OPT") == Some("1") && !options.chirDebugOptimizer
+            let threadNum = Int64(options.GetJobs())
+            let loads = options.IsOptimizationExisted(OptimizationFlag.REDUNDANT_LOAD)
             // Upstream CHIR.cpp RedundantGetOrThrowElimination runs at CHIR O2 and above (cangjie_compiler
             // !2344); the historical opt-in flag still enables it at lower levels.
-            if (options.enableChirRGetOrThrowE || options.IsCHIROptimizationLevelOverO2()) {
-                RedundantGetOrThrowElimination(builder).RunOnPackage(currentPackage, isDebug: options.chirDebugOptimizer,
-                    threadNum: Int64(options.GetJobs()))
+            let getOrThrow = options.enableChirRGetOrThrowE || options.IsCHIROptimizationLevelOverO2()
+            if (arenaOpt) {
+                let split = loads && getOrThrow && options.NeedDumpCHIRToFile()
+                ChirArenaMaterializer.RunOnPackage(currentPackage, builder, threadNum,
+                    loads: loads, getOrThrow: getOrThrow && !split)
+                if (loads) { DumpCHIRToFile("RedundantLoadElimination") }
+                if (split) {
+                    ChirArenaMaterializer.RunOnPackage(currentPackage, builder, threadNum, getOrThrow: true)
+                }
+            } else {
+                if (loads) {
+                    try (timer = ProfileRecorder("CHIR Opt", "RedundantLoadElimination")) {
+                        RedundantLoadElimination().RunOnPackage(currentPackage, isDebug: options.chirDebugOptimizer,
+                            threadNum: threadNum)
+                    }
+                    DumpCHIRToFile("RedundantLoadElimination")
+                }
+                if (getOrThrow) {
+                    try (timer = ProfileRecorder("CHIR Opt", "RedundantGetOrThrowElimination")) {
+                        RedundantGetOrThrowElimination(builder).RunOnPackage(currentPackage,
+                            isDebug: options.chirDebugOptimizer, threadNum: threadNum)
+                    }
+                }
             }
             RunRangePropagation(currentPackage)
             if (options.IsCHIROptimizationLevelOverO2()) {
-                UselessAllocateElimination.RunOnPackage(currentPackage, isDebug: options.chirDebugOptimizer,
-                    threadNum: Int64(options.GetJobs()), builder: Some(builder))
+                if (arenaOpt) {
+                    ChirArenaMaterializer.RunOnPackage(currentPackage, builder, threadNum, allocates: true)
+                } else {
+                    try (timer = ProfileRecorder("CHIR Opt", "UselessAllocateElimination")) {
+                        UselessAllocateElimination.RunOnPackage(currentPackage, isDebug: options.chirDebugOptimizer,
+                            threadNum: threadNum, builder: Some(builder))
+                    }
+                }
             }
             Devirtualization(currentPackage, devirtInfo)
             RunArrayLambdaOpt(currentPackage)

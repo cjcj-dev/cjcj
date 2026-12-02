@@ -86,7 +86,8 @@ public class GetOrThrowResultDomain <: AbstractDomain<GetOrThrowResultDomain> {
     }
 }
 
-public class GetOrThrowResultAnalysis <: Analysis<GetOrThrowResultDomain> {
+public class GetOrThrowResultAnalysis <: Analysis<GetOrThrowResultDomain> &
+    SuccessorSlotAnalysis<GetOrThrowResultDomain> {
     private let argIdxMap: HashMap<Value, Int64> = HashMap<Value, Int64>()
 
     public init(functionValue: Function, isDebug!: Bool = false) {
@@ -142,18 +143,25 @@ public class GetOrThrowResultAnalysis <: Analysis<GetOrThrowResultDomain> {
         return None
     }
 
-    // A getOrThrow TryApply only produces its result on the success edge; the error edge keeps the
-    // incoming state (upstream GetOrThrowResultAnalysis.cpp JoinSuccessorState, cangjie_compiler !2344).
     public override func JoinSuccessorState(successorState: GetOrThrowResultDomain,
         state: GetOrThrowResultDomain, terminator: Expression, successor: Block): Bool {
-        if (IsGetOrThrowFunction(terminator)) {
-            if (let Some(tryApply) <- (terminator as TryApply)) {
-                if (tryApply.GetSuccessBlock().nodeId == successor.nodeId) {
-                    let successState = state.Clone()
-                    PropagateExpressionEffect(successState, terminator)
-                    return successorState.Join(successState)
-                }
-            }
+        // A block-only caller can identify the success edge when its destination is unique.
+        if (let Some(tryApply) <- (terminator as TryApply) &&
+            tryApply.GetSuccessBlock().nodeId == successor.nodeId &&
+            tryApply.GetErrorBlock().nodeId != successor.nodeId) {
+            return JoinSuccessorSlotState(successorState, state, terminator, 0)
+        }
+        return successorState.Join(state)
+    }
+
+    public func JoinSuccessorSlotState(successorState: GetOrThrowResultDomain,
+        state: GetOrThrowResultDomain, terminator: Expression, successorIndex: Int64): Bool {
+        // The unwrap result exists only on slot 0, even when both slots target the same block.
+        if (successorIndex == 0 && terminator.GetExprKind() == ExprKind.TRY_APPLY &&
+            IsGetOrThrowFunction(terminator)) {
+            let successState = state.Clone()
+            PropagateExpressionEffect(successState, terminator)
+            return successorState.Join(successState)
         }
         return successorState.Join(state)
     }

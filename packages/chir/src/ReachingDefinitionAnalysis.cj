@@ -252,7 +252,8 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
             HandleStoreElemRefExpr(state, expression)
         } else if (kind == ExprKind.APPLY) {
             HandleApplyExpr(state, expression)
-        } else if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC || kind == ExprKind.SPAWN) {
+        } else if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC || kind == ExprKind.SPAWN ||
+            kind == ExprKind.VARRAY_BUILDER) {
             InvalidateAliasedAllocations(state)
         } else if (kind == ExprKind.INTRINSIC) {
             HandleIntrinsicExpr(state, expression)
@@ -297,7 +298,14 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
                 }
             }
             for (allocation in trackedAllocations) {
+                let definition = allocation.AsLocalVar().getOrThrow().GetExpr().getOrThrow()
+                let group = definition.GetParentBlockGroup().getOrThrow()
                 for (user in allocation.GetUsers()) {
+                    // A closure can access the slot even when it is passed to an opaque callee.
+                    if (let Some(userGroup) <- user.GetParentBlockGroup() && userGroup != group) {
+                        aliasedAllocations.add(allocation)
+                        break
+                    }
                     let kind = user.GetExprKind()
                     if (kind == ExprKind.LOAD || kind == ExprKind.DEBUGEXPR) {
                         continue
@@ -314,7 +322,7 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
                     // A field reference that is only read (or used by Debug) cannot let
                     // unrelated calls write through it. Keep the normal GetElementRef
                     // invalidation at the point where a mutable field address is formed.
-                    if (kind == ExprKind.GET_ELEMENT_REF && IsReadOnlyFieldRefUse(user)) {
+                    if (kind == ExprKind.GET_ELEMENT_REF && IsReadOnlyFieldRefUse(user, group)) {
                         continue
                     }
                     aliasedAllocations.add(allocation)
@@ -324,9 +332,12 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
         }
     }
 
-    private func IsReadOnlyFieldRefUse(fieldRef: Expression): Bool {
+    private func IsReadOnlyFieldRefUse(fieldRef: Expression, group: BlockGroup): Bool {
         let result = fieldRef.GetResult() ?? return false
         for (user in result.GetUsers()) {
+            if (let Some(userGroup) <- user.GetParentBlockGroup() && userGroup != group) {
+                return false
+            }
             if (user.GetExprKind() != ExprKind.LOAD && user.GetExprKind() != ExprKind.DEBUGEXPR) {
                 return false
             }
@@ -464,7 +475,7 @@ public class ReachingDefinitionAnalysis <: Analysis<ReachingDefinitionDomain> {
     private func HandleStoreElemRefExpr(state: ReachingDefinitionDomain, storeElemRef: Expression): Unit {
         // Preserve the existing escaped-address invalidation in addition to canonical root tracking.
         InvalidateAliasedAllocations(state)
-        KillTrackedStructReachingDefs(state, GetRootRefLocation(storeElemRef.GetOperand(1)))
+        state.Invalidate(GetRootRefLocation(storeElemRef.GetOperand(1)))
     }
 
     private func HandleApplyExpr(state: ReachingDefinitionDomain, apply: Expression): Unit {
