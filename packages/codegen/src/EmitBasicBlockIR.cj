@@ -21,9 +21,10 @@ private class BasicBlockGeneratorImpl <: IRGeneratorImpl {
     }
 
     public func EmitIR(): Unit {
-        let builder = IRBuilder2(cgMod)
-        CreateBasicBlocks(builder)
-        CreateBasicBlocksIRs(builder)
+        try (builder = IRBuilder2(cgMod)) {
+            CreateBasicBlocks(builder)
+            CreateBasicBlocksIRs(builder)
+        }
     }
 
     private func CreateBasicBlocks(builder: IRBuilder2): Unit {
@@ -89,8 +90,7 @@ func EmitLandingPad(cgMod: CGModule, block: Block): Unit {
     if (!block.IsLandingPadBlock()) {
         return
     }
-    let irBuilder = IRBuilder2(cgMod)
-    try (scope = CodeGenBlockScope(irBuilder, block)) {
+    try (irBuilder = IRBuilder2(cgMod), scope = CodeGenBlockScope(irBuilder, block)) {
         let landingPad = irBuilder.CreateLandingPad(irBuilder.GetLandingPadType(), 0u32)
         let exceptions = block.GetExceptions()
         if (exceptions.isEmpty()) {

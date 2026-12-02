@@ -1,5 +1,9 @@
 package cjcj::codegen
 
+import std.collection.HashMap
+import std.collection.concurrent.ConcurrentHashMap
+import std.sync.Mutex
+
 public type LLVMContextRef = CPointer<Unit>
 public type LLVMModuleRef = CPointer<Unit>
 public type LLVMTypeRef = CPointer<Unit>
@@ -155,17 +159,24 @@ foreign {
     func LLVMDisposeModule(module: LLVMModuleRef): Unit
     func LLVMSetDataLayout(module: LLVMModuleRef, dataLayout: CString): Unit
     func LLVMSetTarget(module: LLVMModuleRef, triple: CString): Unit
+    @FastNative
     func LLVMGetModuleContext(module: LLVMModuleRef): LLVMContextRef
     func LLVMSetSourceFileName(module: LLVMModuleRef, name: CString, len: UIntNative): Unit
+    @FastNative
     func LLVMGetSourceFileName(module: LLVMModuleRef, len: CPointer<UIntNative>): CString
     func LLVMAddModuleFlag(module: LLVMModuleRef, behavior: Int32, key: CString, keyLen: UIntNative,
         value: LLVMMetadataRef): Unit
+    @FastNative
     func LLVMGetFirstNamedMetadata(module: LLVMModuleRef): LLVMNamedMDNodeRef
+    @FastNative
     func LLVMGetLastNamedMetadata(module: LLVMModuleRef): LLVMNamedMDNodeRef
+    @FastNative
     func LLVMGetNextNamedMetadata(namedMDNode: LLVMNamedMDNodeRef): LLVMNamedMDNodeRef
+    @FastNative
     func LLVMGetPreviousNamedMetadata(namedMDNode: LLVMNamedMDNodeRef): LLVMNamedMDNodeRef
     func LLVMGetNamedMetadata(module: LLVMModuleRef, name: CString, nameLen: UIntNative): LLVMNamedMDNodeRef
     func LLVMGetOrInsertNamedMetadata(module: LLVMModuleRef, name: CString, nameLen: UIntNative): LLVMNamedMDNodeRef
+    @FastNative
     func LLVMGetNamedMetadataName(namedMDNode: LLVMNamedMDNodeRef, nameLen: CPointer<UIntNative>): CString
     func LLVMGetNamedMetadataNumOperands(module: LLVMModuleRef, name: CString): UInt32
     func LLVMGetNamedMetadataOperands(module: LLVMModuleRef, name: CString, dest: CPointer<LLVMValueRef>): Unit
@@ -196,23 +207,33 @@ foreign {
         elementCount: UInt32, packed: Int32): LLVMTypeRef
     func LLVMGetTypeByName2(context: LLVMContextRef, name: CString): LLVMTypeRef
     func LLVMStructCreateNamed(context: LLVMContextRef, name: CString): LLVMTypeRef
+    @FastNative
     func LLVMGetStructName(structTy: LLVMTypeRef): CString
     func LLVMSelfhostSetStructBodyForCJ(structTy: LLVMTypeRef, elementTypes: CPointer<LLVMTypeRef>, elementCount: UInt32,
         packed: Int32): Unit
+    @FastNative
     func LLVMIsLiteralStruct(structTy: LLVMTypeRef): Int32
+    @FastNative
     func LLVMIsOpaqueStruct(structTy: LLVMTypeRef): Int32
     func LLVMTypeIsSized(ty: LLVMTypeRef): Int32
     func LLVMFunctionType(returnType: LLVMTypeRef, paramTypes: CPointer<LLVMTypeRef>, paramCount: UInt32, isVarArg: Int32): LLVMTypeRef
     @FastNative
     func LLVMGetTypeKind(valueType: LLVMTypeRef): Int32
+    @FastNative
     func LLVMCountStructElementTypes(structTy: LLVMTypeRef): UInt32
+    @FastNative
     func LLVMStructGetTypeAtIndex(structTy: LLVMTypeRef, index: UInt32): LLVMTypeRef
     func LLVMGetStructElementTypes(structTy: LLVMTypeRef, dest: CPointer<LLVMTypeRef>): Unit
+    @FastNative
     func LLVMGetArrayLength(arrayTy: LLVMTypeRef): UInt32
 
+    @FastNative
     func LLVMGetElementType(valueType: LLVMTypeRef): LLVMTypeRef
+    @FastNative
     func LLVMGetReturnType(functionType: LLVMTypeRef): LLVMTypeRef
+    @FastNative
     func LLVMIsFunctionVarArg(functionType: LLVMTypeRef): Int32
+    @FastNative
     func LLVMCountParamTypes(functionType: LLVMTypeRef): UInt32
     func LLVMGetParamTypes(functionType: LLVMTypeRef, dest: CPointer<LLVMTypeRef>): Unit
 
@@ -223,7 +244,9 @@ foreign {
         paramCount: UIntNative): LLVMValueRef
     func LLVMIntrinsicGetType(context: LLVMContextRef, id: UInt32, paramTypes: CPointer<LLVMTypeRef>,
         paramCount: UIntNative): LLVMTypeRef
+    @FastNative
     func LLVMGetFirstFunction(module: LLVMModuleRef): LLVMValueRef
+    @FastNative
     func LLVMGetNextFunction(fn: LLVMValueRef): LLVMValueRef
     func LLVMDeleteFunction(fn: LLVMValueRef): Unit
     func LLVMSetGC(fn: LLVMValueRef, name: CString): Unit
@@ -231,27 +254,44 @@ foreign {
     func LLVMGetNamedGlobal(module: LLVMModuleRef, name: CString): LLVMValueRef
     func LLVMGetNamedGlobalAlias(module: LLVMModuleRef, name: CString, nameLen: UIntNative): LLVMValueRef
     func LLVMGetNamedGlobalIFunc(module: LLVMModuleRef, name: CString, nameLen: UIntNative): LLVMValueRef
+    @FastNative
     func LLVMGlobalGetValueType(global: LLVMValueRef): LLVMTypeRef
+    @FastNative
     func LLVMGetFirstGlobal(module: LLVMModuleRef): LLVMValueRef
+    @FastNative
     func LLVMGetNextGlobal(global: LLVMValueRef): LLVMValueRef
     func LLVMDeleteGlobal(global: LLVMValueRef): Unit
+    @FastNative
     func LLVMGetGlobalParent(global: LLVMValueRef): LLVMModuleRef
     func LLVMGetValueName(value: LLVMValueRef): CString
     func LLVMSetValueName2(value: LLVMValueRef, name: CString, nameLen: UIntNative): Unit
+    @FastNative
     func LLVMGetLinkage(global: LLVMValueRef): Int32
     func LLVMSetLinkage(global: LLVMValueRef, linkage: Int32): Unit
+    @FastNative
     func LLVMGetUnnamedAddress(global: LLVMValueRef): Int32
+    @FastNative
     func LLVMSetUnnamedAddress(global: LLVMValueRef, unnamedAddr: Int32): Unit
+    @FastNative
     func LLVMIsDeclaration(global: LLVMValueRef): Int32
+    @FastNative
     func LLVMIsGlobalConstant(global: LLVMValueRef): Int32
+    @FastNative
     func LLVMSetGlobalConstant(global: LLVMValueRef, isConstant: Int32): Unit
+    @FastNative
     func LLVMGetVisibility(global: LLVMValueRef): Int32
+    @FastNative
     func LLVMSetVisibility(global: LLVMValueRef, visibility: Int32): Unit
+    @FastNative
     func LLVMGetThreadLocalMode(global: LLVMValueRef): Int32
+    @FastNative
     func LLVMSetThreadLocalMode(global: LLVMValueRef, mode: Int32): Unit
+    @FastNative
     func LLVMGetInitializer(global: LLVMValueRef): LLVMValueRef
     func LLVMSetInitializer(global: LLVMValueRef, constantVal: LLVMValueRef): Unit
+    @FastNative
     func LLVMGetAlignment(value: LLVMValueRef): UInt32
+    @FastNative
     func LLVMSetAlignment(value: LLVMValueRef, bytes: UInt32): Unit
     func LLVMSetSection(global: LLVMValueRef, section: CString): Unit
     func LLVMGetOrInsertComdat(module: LLVMModuleRef, name: CString): LLVMComdatRef
@@ -261,38 +301,59 @@ foreign {
     func LLVMGlobalClearMetadata(global: LLVMValueRef): Unit
     func LLVMGlobalCopyAllMetadata(value: LLVMValueRef, numEntries: CPointer<UIntNative>): LLVMValueMetadataEntry
     func LLVMDisposeValueMetadataEntries(entries: LLVMValueMetadataEntry): Unit
+    @FastNative
     func LLVMValueMetadataEntriesGetKind(entries: LLVMValueMetadataEntry, index: UInt32): UInt32
+    @FastNative
     func LLVMValueMetadataEntriesGetMetadata(entries: LLVMValueMetadataEntry, index: UInt32): LLVMMetadataRef
     func LLVMGlobalObjectAddStringAttribute(gv: LLVMValueRef, k: CString, kLen: UInt32, v: CString,
         vLen: UInt32): Unit
     func LLVMSelfhostGlobalVariableAddDebugInfo(gv: LLVMValueRef, expression: LLVMMetadataRef): Unit
     func LLVMSelfhostGlobalVariableAddEnumAttribute(gv: LLVMValueRef, kindId: UInt32): Unit
+    @FastNative
     func LLVMCountParams(fn: LLVMValueRef): UInt32
     func LLVMGetParam(fn: LLVMValueRef, index: UInt32): LLVMValueRef
     func LLVMGetPreviousParam(arg: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMHasPersonalityFn(fn: LLVMValueRef): Int32
+    @FastNative
     func LLVMGetPersonalityFn(fn: LLVMValueRef): LLVMValueRef
     func LLVMSetPersonalityFn(fn: LLVMValueRef, personalityFn: LLVMValueRef): Unit
     func LLVMCountBasicBlocks(fn: LLVMValueRef): UInt32
     func LLVMGetBasicBlocks(fn: LLVMValueRef, basicBlocks: CPointer<LLVMBasicBlockRef>): Unit
+    @FastNative
     func LLVMGetFirstBasicBlock(fn: LLVMValueRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMGetNextBasicBlock(block: LLVMBasicBlockRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMGetEntryBasicBlock(fn: LLVMValueRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMGetBasicBlockParent(block: LLVMBasicBlockRef): LLVMValueRef
     func LLVMGetBasicBlockName(block: LLVMBasicBlockRef): CString
+    @FastNative
     func LLVMGetBasicBlockTerminator(block: LLVMBasicBlockRef): LLVMValueRef
+    @FastNative
     func LLVMGetNumSuccessors(term: LLVMValueRef): UInt32
+    @FastNative
     func LLVMGetSuccessor(term: LLVMValueRef, index: UInt32): LLVMBasicBlockRef
     func LLVMSetSuccessor(term: LLVMValueRef, index: UInt32, block: LLVMBasicBlockRef): Unit
     func LLVMDeleteBasicBlock(block: LLVMBasicBlockRef): Unit
+    @FastNative
     func LLVMGetFirstInstruction(block: LLVMBasicBlockRef): LLVMValueRef
+    @FastNative
     func LLVMGetNextInstruction(inst: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMGetCalledValue(inst: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMGetInstructionParent(inst: LLVMValueRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMGetInstructionOpcode(inst: LLVMValueRef): Int32
+    @FastNative
     func LLVMIsTailCall(call: LLVMValueRef): Int32
+    @FastNative
     func LLVMGetFirstUse(value: LLVMValueRef): LLVMUseRef
+    @FastNative
     func LLVMGetNextUse(useRef: LLVMUseRef): LLVMUseRef
+    @FastNative
     func LLVMGetUser(useRef: LLVMUseRef): LLVMValueRef
     func LLVMSelfhostGetNearestCommonAncestorOfBasicBlocks(basicBlocks: CPointer<LLVMBasicBlockRef>,
         count: UInt32): LLVMBasicBlockRef
@@ -308,23 +369,32 @@ foreign {
     func LLVMSelfhostGetBasicBlockPredecessors(block: LLVMBasicBlockRef,
         predecessors: CPointer<LLVMBasicBlockRef>): Unit
     func LLVMSelfhostBasicBlockGetUniqueSuccessor(block: LLVMBasicBlockRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMSelfhostIsBranchInst(inst: LLVMValueRef): Int32
     func LLVMSelfhostSplitBasicBlock(block: LLVMBasicBlockRef, beforeInst: LLVMValueRef,
         name: CString): LLVMBasicBlockRef
     func LLVMSelfhostRemoveUnreachableBlocks(fn: LLVMValueRef): Unit
     func LLVMSelfhostInstructionComesBefore(inst: LLVMValueRef, other: LLVMValueRef): Int32
     func LLVMSelfhostInstructionMoveBefore(inst: LLVMValueRef, other: LLVMValueRef): Unit
+    @FastNative
     func LLVMSelfhostIsCallInst(inst: LLVMValueRef): Int32
+    @FastNative
     func LLVMSelfhostIsInvokeInst(inst: LLVMValueRef): Int32
+    @FastNative
     func LLVMSelfhostIsConstant(value: LLVMValueRef): Int32
+    @FastNative
     func LLVMSelfhostIsConstantInt(value: LLVMValueRef): Int32
     // AddrSpaceCastOperator covers both instructions and constant expressions.
+    @FastNative
     func LLVMSelfhostIsAddrSpaceCastOperator(value: LLVMValueRef): Int32
+    @FastNative
     func LLVMSelfhostAddrSpaceCastOperatorGetOperand(value: LLVMValueRef): LLVMValueRef
     func LLVMSelfhostIsNullConstant(value: LLVMValueRef): Int32
     func LLVMSelfhostCallBaseHasStructRetAttr(callBase: LLVMValueRef): Int32
     func LLVMSelfhostFunctionHasStructRetAttr(fn: LLVMValueRef): Int32
+    @FastNative
     func LLVMSelfhostCallBaseArgSize(callBase: LLVMValueRef): UInt32
+    @FastNative
     func LLVMSelfhostCallBaseGetArgOperand(callBase: LLVMValueRef, index: UInt32): LLVMValueRef
     func LLVMSelfhostCallBaseGetStructRetAttr(callBase: LLVMValueRef): LLVMAttributeRef
     func LLVMSelfhostCreateCallGraphWrapperPass(module: LLVMModuleRef): LLVMSelfhostCallGraphRef
@@ -338,16 +408,20 @@ foreign {
     func LLVMSelfhostGlobalObjectHasEmptySection(globalObject: LLVMValueRef): Int32
     func LLVMSelfhostCallBaseAddAttributeAtIndex(callBase: LLVMValueRef, index: UInt32,
         attr: LLVMAttributeRef): Unit
+    @FastNative
     func LLVMSelfhostInvokeGetNormalDest(invokeInst: LLVMValueRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMSelfhostInvokeGetUnwindDest(invokeInst: LLVMValueRef): LLVMBasicBlockRef
     func LLVMSelfhostBasicBlockGetFirstInsertionPoint(block: LLVMBasicBlockRef): LLVMValueRef
     func LLVMSelfhostMarkNoTail(call: LLVMValueRef): Unit
+    @FastNative
     func LLVMSelfhostGetInsertPointInstruction(builder: LLVMBuilderRef): LLVMValueRef
     func LLVMSelfhostCreateCall(builder: LLVMBuilderRef, functionTy: LLVMTypeRef, callee: LLVMValueRef,
         args: CPointer<LLVMValueRef>, argCount: UInt32, name: CString): LLVMValueRef
     func LLVMSelfhostCreatePointerCast(builder: LLVMBuilderRef, value: LLVMValueRef, destType: LLVMTypeRef,
         name: CString): LLVMValueRef
     func LLVMSelfhostSetAnyRegCallingConv(inst: LLVMValueRef): Unit
+    @FastNative
     func LLVMSelfhostGetGEPResultElementType(gep: LLVMValueRef): LLVMTypeRef
     func LLVMSelfhostStripInBoundsOffsets(value: LLVMValueRef): LLVMValueRef
     func LLVMSelfhostBuilderSetFastMath(builder: LLVMBuilderRef): Unit
@@ -369,8 +443,11 @@ foreign {
     func LLVMSelfhostCreateCopyNoRefStruct(builder: LLVMBuilderRef, module: LLVMModuleRef, aggType: LLVMTypeRef,
         dest: LLVMValueRef, source: LLVMValueRef, size: LLVMValueRef, sizeType: LLVMTypeRef): LLVMValueRef
     func LLVMSelfhostGetPrimitiveSizeInBits(ty: LLVMTypeRef): UInt64
+    @FastNative
     func LLVMSelfhostGetFirstUse(value: LLVMValueRef): LLVMUseRef
+    @FastNative
     func LLVMSelfhostGetNextUse(useRef: LLVMUseRef): LLVMUseRef
+    @FastNative
     func LLVMSelfhostGetUserInstruction(useRef: LLVMUseRef): LLVMValueRef
     func LLVMReplaceAllUsesWith(oldValue: LLVMValueRef, newValue: LLVMValueRef): Unit
     func LLVMInstructionEraseFromParent(inst: LLVMValueRef): Unit
@@ -401,9 +478,12 @@ foreign {
         count: UIntNative): LLVMMetadataRef
     func LLVMMetadataAsValue(context: LLVMContextRef, metadata: LLVMMetadataRef): LLVMValueRef
     func LLVMValueAsMetadata(value: LLVMValueRef): LLVMMetadataRef
+    @FastNative
     func LLVMGetMDString(value: LLVMValueRef, len: CPointer<UInt32>): CString
+    @FastNative
     func LLVMGetMDNodeNumOperands(value: LLVMValueRef): UInt32
     func LLVMGetMDNodeOperands(value: LLVMValueRef, dest: CPointer<LLVMValueRef>): Unit
+    @FastNative
     func LLVMHasMetadata(value: LLVMValueRef): Int32
     func LLVMGetMetadata(value: LLVMValueRef, kindID: UInt32): LLVMValueRef
     func LLVMSetMetadata(value: LLVMValueRef, kindID: UInt32, node: LLVMValueRef): Unit
@@ -412,22 +492,39 @@ foreign {
     @FastNative
     func LLVMGetTypeContext(ty: LLVMTypeRef): LLVMContextRef
     func LLVMGetValueContext(value: LLVMValueRef): LLVMContextRef
+    @FastNative
     func LLVMIsAMDNode(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAMDString(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAGlobalVariable(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAGlobalObject(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAAllocaInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAFunction(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAArgument(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAInstruction(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAConstant(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsACallInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAInvokeInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsASelectInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsALoadInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAConstantPointerNull(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAGetElementPtrInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsABitCastInst(value: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMIsAAddrSpaceCastInst(value: LLVMValueRef): LLVMValueRef
     @FastNative
     func LLVMGetIntTypeWidth(integerTy: LLVMTypeRef): UInt32
@@ -437,11 +534,14 @@ foreign {
     func LLVMGetCurrentDebugLocation2(builder: LLVMBuilderRef): LLVMMetadataRef
     func LLVMSetCurrentDebugLocation2(builder: LLVMBuilderRef, location: LLVMMetadataRef): Unit
     func LLVMInstructionSetDebugLoc(inst: LLVMValueRef, location: LLVMMetadataRef): Unit
+    @FastNative
     func LLVMGetInsertBlock(builder: LLVMBuilderRef): LLVMBasicBlockRef
+    @FastNative
     func LLVMClearInsertionPosition(builder: LLVMBuilderRef): Unit
     func LLVMAppendBasicBlockInContext(context: LLVMContextRef, fn: LLVMValueRef, name: CString): LLVMBasicBlockRef
     func LLVMInsertBasicBlockInContext(context: LLVMContextRef, insertBeforeBB: LLVMBasicBlockRef,
         name: CString): LLVMBasicBlockRef
+    @FastNative
     func LLVMPositionBuilderAtEnd(builder: LLVMBuilderRef, block: LLVMBasicBlockRef): Unit
     func LLVMPositionBuilderBefore(builder: LLVMBuilderRef, inst: LLVMValueRef): Unit
     func LLVMBuildRetVoid(builder: LLVMBuilderRef): LLVMValueRef
@@ -456,6 +556,7 @@ foreign {
         name: CString): LLVMValueRef
     func LLVMBuildLoad2(builder: LLVMBuilderRef, valueType: LLVMTypeRef, pointer: LLVMValueRef, name: CString): LLVMValueRef
     func LLVMBuildStore(builder: LLVMBuilderRef, value: LLVMValueRef, pointer: LLVMValueRef): LLVMValueRef
+    @FastNative
     func LLVMSetVolatile(memoryAccessInst: LLVMValueRef, isVolatile: Int32): Unit
     func LLVMBuildMemSet(builder: LLVMBuilderRef, pointer: LLVMValueRef, value: LLVMValueRef, len: LLVMValueRef,
         align: UInt32): LLVMValueRef
@@ -523,10 +624,14 @@ foreign {
         numArgs: UInt32, name: CString): LLVMValueRef
     func LLVMBuildCatchSwitch(builder: LLVMBuilderRef, parentPad: LLVMValueRef, unwindBlock: LLVMBasicBlockRef,
         numHandlers: UInt32, name: CString): LLVMValueRef
+    @FastNative
     func LLVMGetNumClauses(landingPad: LLVMValueRef): UInt32
+    @FastNative
     func LLVMGetClause(landingPad: LLVMValueRef, index: UInt32): LLVMValueRef
     func LLVMAddClause(landingPad: LLVMValueRef, clauseVal: LLVMValueRef): Unit
+    @FastNative
     func LLVMIsCleanup(landingPad: LLVMValueRef): Int32
+    @FastNative
     func LLVMSetCleanup(landingPad: LLVMValueRef, value: Int32): Unit
     func LLVMAddHandler(catchSwitch: LLVMValueRef, dest: LLVMBasicBlockRef): Unit
     func LLVMBuildGEP2(builder: LLVMBuilderRef, elementType: LLVMTypeRef, pointer: LLVMValueRef, indices: CPointer<LLVMValueRef>, numIndices: UInt32, name: CString): LLVMValueRef
@@ -547,13 +652,21 @@ foreign {
     func LLVMCreateTypeAttribute(context: LLVMContextRef, kindID: UInt32, attrType: LLVMTypeRef): LLVMAttributeRef
     func LLVMCreateStringAttribute(context: LLVMContextRef, key: CString, keyLen: UInt32, attrValue: CString,
         attrValueLen: UInt32): LLVMAttributeRef
+    @FastNative
     func LLVMGetEnumAttributeKind(attr: LLVMAttributeRef): UInt32
+    @FastNative
     func LLVMGetEnumAttributeValue(attr: LLVMAttributeRef): UInt64
+    @FastNative
     func LLVMGetTypeAttributeValue(attr: LLVMAttributeRef): LLVMTypeRef
+    @FastNative
     func LLVMGetStringAttributeKind(attr: LLVMAttributeRef, len: CPointer<UInt32>): CString
+    @FastNative
     func LLVMGetStringAttributeValue(attr: LLVMAttributeRef, len: CPointer<UInt32>): CString
+    @FastNative
     func LLVMIsEnumAttribute(attr: LLVMAttributeRef): Int32
+    @FastNative
     func LLVMIsStringAttribute(attr: LLVMAttributeRef): Int32
+    @FastNative
     func LLVMIsTypeAttribute(attr: LLVMAttributeRef): Int32
     func LLVMAddAttributeAtIndex(fn: LLVMValueRef, index: UInt32, attr: LLVMAttributeRef): Unit
     func LLVMAddCallSiteAttribute(callSite: LLVMValueRef, index: UInt32, attr: LLVMAttributeRef): Unit
@@ -562,6 +675,7 @@ foreign {
     func LLVMGetEnumAttributeAtIndex(fn: LLVMValueRef, index: UInt32, kindID: UInt32): LLVMAttributeRef
     func LLVMSetOperand(user: LLVMValueRef, index: UInt32, value: LLVMValueRef): Unit
     func LLVMGetOperand(value: LLVMValueRef, index: UInt32): LLVMValueRef
+    @FastNative
     func LLVMGetNumOperands(value: LLVMValueRef): Int32
     func LLVMGetStringAttributeAtIndex(fn: LLVMValueRef, index: UInt32, key: CString,
         keyLen: UInt32): LLVMAttributeRef
@@ -776,14 +890,64 @@ public func getZExtValue(constantVal: LLVMValueRef): UInt64 {
     return unsafe { LLVMConstIntGetZExtValue(constantVal) }
 }
 
+// These IDs are process-wide. Serialize cache misses so LLVM sees each name once.
+class LLVMNameIDCache {
+    private let ids = ConcurrentHashMap<String, UInt32>()
+    private let missLock = Mutex()
+    private let lookup: (CString, UIntNative) -> UInt32
+
+    init(lookup: (CString, UIntNative) -> UInt32) {
+        this.lookup = lookup
+    }
+
+    func Get(name: String): UInt32 {
+        if (let Some(id) <- ids.get(name)) {
+            return id
+        }
+        var result = 0u32
+        synchronized(missLock) {
+            if (let Some(id) <- ids.get(name)) {
+                return id
+            }
+            try (rawName = unsafe { LibC.mallocCString(name) }.asResource()) {
+                result = lookup(rawName.value, UIntNative(name.size))
+                ids[name] = result
+            }
+        }
+        return result
+    }
+}
+
+// Borrowed handles for compiler-owned contexts share the owner's metadata kind IDs.
+private let metadataKindsByContext = HashMap<UIntNative, HashMap<String, UInt32>>()
+private let metadataKindsLock = Mutex()
+
 public class LLVMContextHandle <: Resource {
     public let raw: LLVMContextRef
     private let owned: Bool
     private var closed: Bool = false
 
+    // Owned by the same compilation unit as the LLVM context.
+    let metadataKindIDs: HashMap<String, UInt32>
+    var typeInfoType = LLVMNullType()
+    var typeTemplateType = LLVMNullType()
+    var extensionDefType = LLVMNullType()
+
     public init(raw: LLVMContextRef, owned!: Bool = true) {
         this.raw = raw
         this.owned = owned
+        metadataKindIDs = synchronized(metadataKindsLock) {
+            let key = raw.toUIntNative()
+            if (!owned && let Some(kinds) <- metadataKindsByContext.get(key)) {
+                kinds
+            } else {
+                let kinds = HashMap<String, UInt32>()
+                if (owned && !raw.isNull()) {
+                    metadataKindsByContext[key] = kinds
+                }
+                kinds
+            }
+        }
     }
 
     public static func Create(): LLVMContextHandle {
@@ -797,6 +961,9 @@ public class LLVMContextHandle <: Resource {
             return
         }
         if (owned && !raw.isNull()) {
+            synchronized(metadataKindsLock) {
+                metadataKindsByContext.remove(raw.toUIntNative())
+            }
             unsafe { LLVMContextDispose(raw) }
         }
         closed = true

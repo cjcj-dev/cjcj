@@ -174,8 +174,7 @@ public func InferCGValueRepresentationState(value: LLVMValueRef): CGValueReprese
 }
 
 public func CGValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg!: Bool = false): CGValue {
-    return CGValue(rawVal, cgType, isSRetArg: isSRetArg,
-        representationState: InferCGValueRepresentationState(rawVal))
+    return cgType.GetCGModule().ValueFromProducer(rawVal, cgType, isSRetArg)
 }
 
 public class CGValueRepresentationCensus {
@@ -200,10 +199,11 @@ public class CGValueRepresentationCensus {
     }
 
     public static func FirePositiveControlIfRequested(): Unit {
-        if ((getVariable("CJCJ_CGVALSTATE_POSCTRL") ?? "") != "1") {
-            return
-        }
-        if (posctrlFired.swap(true)) {
+        FirePositiveControlIfRequested((getVariable("CJCJ_CGVALSTATE_POSCTRL") ?? "") == "1")
+    }
+
+    static func FirePositiveControlIfRequested(requested: Bool): Unit {
+        if (!requested || posctrlFired.swap(true)) {
             return
         }
         let _ = nonheapTotal.fetchAdd(1)
@@ -211,16 +211,16 @@ public class CGValueRepresentationCensus {
         eprintln("[CGVALSTATE] posctrl UNKNOWN_NONHEAP_STORE +1")
     }
 
+    static func GetCounts(): (Int64, Int64, Int64, Int64, Int64) {
+        return (nonheapTotal.load(), plainSafe.load(), plainUnsafe.load(), coloured.load(), unknown.load())
+    }
+
     public static func Dump(): Unit {
         FirePositiveControlIfRequested()
         if ((getVariable("CJCJ_CGVALSTATE_DUMP") ?? "") != "1") {
             return
         }
-        let total = nonheapTotal.load()
-        let safe = plainSafe.load()
-        let unsafeCount = plainUnsafe.load()
-        let colouredCount = coloured.load()
-        let unknownCount = unknown.load()
+        let (total, safe, unsafeCount, colouredCount, unknownCount) = GetCounts()
         var ratio = "n/a"
         if (total > 0) {
             ratio = "${(unknownCount * 100) / total}%"
@@ -277,6 +277,8 @@ public class MTableInterfaceInfo {
 
 public class CGModule {
     private let cgCtx: CGContext
+    let valStateCensusEnabled: Bool
+    let valStatePositiveControl: Bool
     private var module: Option<LLVMModuleHandle> = None
     private var cachedTargetData: Option<LLVMTargetDataHandle> = None
     private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
@@ -318,6 +320,9 @@ public class CGModule {
     private let delayGenTypeTemplate: ArrayList<CGType> = ArrayList<CGType>()
 
     public init(subCHIRPackage: SubCHIRPackage, cgPkgCtx: CGPkgContext) {
+        valStatePositiveControl = (getVariable("CJCJ_CGVALSTATE_POSCTRL") ?? "") == "1"
+        let dumpCensus = (getVariable("CJCJ_CGVALSTATE_DUMP") ?? "") == "1"
+        valStateCensusEnabled = dumpCensus || valStatePositiveControl
         cgCtx = CGContext(subCHIRPackage, cgPkgCtx)
         try {
         let moduleName = "${subCHIRPackage.subCHIRPackageIdx}-" + cgPkgCtx.GetCurrentPkgName()
@@ -338,6 +343,14 @@ public class CGModule {
             try { Clear() } catch (_: Exception) { () }
             throw e
         }
+    }
+
+    func ValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg: Bool): CGValue {
+        if (valStateCensusEnabled) {
+            return CGValue(rawVal, cgType, isSRetArg: isSRetArg,
+                representationState: InferCGValueRepresentationState(rawVal))
+        }
+        return CGValue(rawVal, cgType, isSRetArg: isSRetArg)
     }
 
     public func GetCGContext(): CGContext { return cgCtx }
