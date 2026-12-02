@@ -3,6 +3,15 @@
  * InvokeRuntime::CallRuntime (InvokeUtilCJNative.cpp:151-168).  A self-hosted
  * compiler must apply the same default before its process runtime starts.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0600 /* InitOnceExecuteOnce */
+#endif
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 700
 #endif
@@ -14,7 +23,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -110,6 +122,43 @@ int CJCJ_EnsureAltSignalStack(void)
     return 0;
 }
 #endif
+
+/* The stage-0 SDK may predate the runtime's phase-boundary release API. */
+typedef size_t (*ReleaseFreeHeapFn)(size_t);
+static ReleaseFreeHeapFn releaseFreeHeap;
+
+#ifdef _WIN32
+static INIT_ONCE releaseFreeHeapOnce = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK ResolveReleaseFreeHeap(PINIT_ONCE once, PVOID parameter, PVOID* context)
+{
+    (void)once;
+    (void)parameter;
+    (void)context;
+    HMODULE runtime = GetModuleHandleA("libcangjie-runtime.dll");
+    if (runtime != NULL) {
+        releaseFreeHeap = (ReleaseFreeHeapFn)GetProcAddress(runtime, "CJ_MCC_ReleaseFreeHeap");
+    }
+    return TRUE;
+}
+#else
+static pthread_once_t releaseFreeHeapOnce = PTHREAD_ONCE_INIT;
+
+static void ResolveReleaseFreeHeap(void)
+{
+    releaseFreeHeap = (ReleaseFreeHeapFn)dlsym(RTLD_DEFAULT, "CJ_MCC_ReleaseFreeHeap");
+}
+#endif
+
+size_t CJCJ_ReleaseFreeHeap(size_t keepBytes)
+{
+#ifdef _WIN32
+    InitOnceExecuteOnce(&releaseFreeHeapOnce, ResolveReleaseFreeHeap, NULL, NULL);
+#else
+    pthread_once(&releaseFreeHeapOnce, ResolveReleaseFreeHeap);
+#endif
+    return releaseFreeHeap == NULL ? 0 : releaseFreeHeap(keepBytes);
+}
 
 #define UNIT_LEN 2
 #define KB 1024
