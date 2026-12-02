@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import std.collection.*
 import cjcj::chir.ExprMajorKind
 import cjcj::chir.ExprId
 import cjcj::chir.Expression
@@ -8,47 +7,6 @@ import cjcj::chir.Function
 import cjcj::chir.LocalVar
 import cjcj::chir.Type
 import cjcj::chir.TypeKind
-
-private class ExpressionGeneratorImpl <: IRGeneratorImpl {
-    private let cgMod: CGModule
-    private let chirExprs: ArrayList<Expression>
-
-    public init(cgMod: CGModule, chirExprs: ArrayList<Expression>) {
-        this.cgMod = cgMod
-        this.chirExprs = chirExprs
-    }
-
-    public func EmitIR(): Unit {
-        if (chirExprs.isEmpty()) {
-            return
-        }
-
-        try (irBuilder = IRBuilder2(cgMod)) {
-            if (let Some(parentBlock) <- chirExprs[0].GetParentBlock()) {
-                if (let Some(mappedBlock) <- cgMod.GetMappedBB(parentBlock)) {
-                    irBuilder.SetInsertPoint(mappedBlock)
-                }
-            }
-            EmitExpressionIR(cgMod, irBuilder, chirExprs)
-        }
-    }
-}
-
-public func EmitExpressionIR(cgMod: CGModule, chirExprs: ArrayList<Expression>): Unit {
-    IRGenerator(ExpressionGeneratorImpl(cgMod, chirExprs)).EmitIR()
-}
-
-public func EmitExpressionIR(cgMod: CGModule, irBuilder: IRBuilder2, chirExprs: ArrayList<Expression>): Unit {
-    if (!chirExprs.isEmpty() && let Some(fn) <- chirExprs[0].GetTopLevelFunc()) {
-        PrepareExpressionBlock(cgMod, irBuilder, fn)
-    }
-    for (chirExpr in chirExprs) {
-        let rawRet = EmitOneExpression(cgMod, irBuilder, chirExpr)
-        if (!rawRet.isNull() && let Some(result) <- chirExpr.GetResult()) {
-            cgMod.SetOrUpdateMappedCGValue(result, GetExpressionResult(cgMod, irBuilder, chirExpr, result, rawRet))
-        }
-    }
-}
 
 func PrepareExpressionBlock(cgMod: CGModule, irBuilder: IRBuilder2, fn: Function): Unit {
     let cgFunc = cgMod.GetOrInsertCGFunction(fn)

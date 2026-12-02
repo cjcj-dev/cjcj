@@ -1,162 +1,77 @@
 package cjcj::chir
 
-import std.collection.*
-import std.unittest.*
 import std.unittest.testmacro.*
 
-private func NewRefMapJoinState(): ConstDomain {
-    let state = ConstDomain(ChildrenMap(), AllocatedRefMap(), None, AllocatedObjMap(),
-        ArrayList<Ref>(), ArrayList<AbstractObject>())
-    state.SetReachable(true)
-    return state
-}
-
 @Test
-public class RefMapJoinTest {
-    @TestCase
-    public func ExistingTopIsNotOverwrittenByIncomingNarrowRef(): Unit {
-        let lhs = NewRefMapJoinState()
-        let rhs = NewRefMapJoinState()
-        let key = Ref("key", false)
-        let narrow = Ref("narrow", false)
-        let top = Ref.GetTopRefInstance()
-        lhs.refMap.Set(key, RefMapValue.RefTarget(top))
-        rhs.refMap.Set(key, RefMapValue.RefTarget(narrow))
-        @Expect(lhs.Join(rhs), false)
-        @Expect(lhs.refMap.Size(), 1)
-        let actual = match (lhs.refMap.GetAt(0)[1]) {
-            case RefMapValue.RefTarget(value) => value
-            case _ => throw IllegalStateException("Expected reference target")
+class RefMapJoinTest {
+    private func Facts(left: UInt64, right: UInt64, reachLeft!: Bool = true): (ArenaConstCell, ArenaConstCell) {
+        let f = OptPackageFixture()
+        let word = f.Ty(TypeKind.TYPE_UINT64)
+        let fn = f.Fn("join", params: [f.bool, word])
+        let body = fn.body
+        let addrType = ArenaOptRef(f.types, word)
+        let first = fn.Value(addrType)
+        let second = fn.Value(addrType)
+        for (slot in [first, second]) {
+            body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(word)])
         }
-        @Expect(refEq(actual, top), true)
-        let incoming = match (rhs.refMap.GetAt(0)[1]) {
-            case RefMapValue.RefTarget(value) => value
-            case _ => throw IllegalStateException("Expected incoming reference target")
+
+        let other = fn.Block()
+        let origin = fn.Block()
+        let join = fn.Block()
+        if (reachLeft) {
+            body.AppendExpr(fn.entry, ExprKind.BRANCH, [fn.params[0], fn.Target(origin), fn.Target(other)], payload: [0u64])
+        } else {
+            fn.Jump(fn.entry, other)
         }
-        @Expect(refEq(incoming, narrow), true)
+        for ((block, bits) in [(origin, left), (other, right)]) {
+            let literal = body.CreateValue(ARENA_LITERAL, word,
+                meta: ArenaScalarConstant(f.types, word, LiteralKind.INT, bits))
+            let stable = body.CreateValue(ARENA_LITERAL, word,
+                meta: ArenaScalarConstant(f.types, word, LiteralKind.INT, 17))
+            let incoming = if (bits == UInt64.Max) { fn.params[1] } else { literal }
+            body.AppendExpr(block, ExprKind.STORE, [incoming, first])
+            body.AppendExpr(block, ExprKind.STORE, [stable, second])
+            fn.Jump(block, join)
+        }
+        let a = fn.Value(word)
+        let b = fn.Value(word)
+        body.AppendExpr(join, ExprKind.LOAD, [first], result: a)
+        body.AppendExpr(join, ExprKind.LOAD, [second], result: b)
+        fn.Exit(join)
+        fn.Verify()
+        let flow = ArenaConstAnalysis(body)
+        return (flow.Value(a), flow.Value(b))
     }
 
     @TestCase
-    public func MixedJoinPreservesIdentityOrderAndRepeatedJoinStability(): Unit {
-        let lhs = NewRefMapJoinState()
-        let rhs = NewRefMapJoinState()
-        // Equal display IDs are distinct Ref identities, as in the production map.
-        let first = Ref("same-id", false)
-        let second = Ref("same-id", false)
-        let third = Ref("third", false)
-        let narrow = Ref("value", false)
-        let top = Ref.GetTopRefInstance()
-        let obj = AbstractObject.GetTopObjInstance()
-        lhs.refMap.Set(first, RefMapValue.RefTarget(narrow))
-        rhs.refMap.Set(first, RefMapValue.RefTarget(top))
-        rhs.refMap.Set(second, RefMapValue.ObjectTarget(obj))
-        rhs.refMap.Set(third, RefMapValue.RefTarget(narrow))
-        @Expect(lhs.Join(rhs), true)
-        @Expect(lhs.refMap.Size(), 3)
-        @Expect(refEq(lhs.refMap.GetAt(0)[0], first), true)
-        @Expect(refEq(lhs.refMap.GetAt(1)[0], second), true)
-        @Expect(refEq(lhs.refMap.GetAt(2)[0], third), true)
-        let joined = match (lhs.refMap.GetAt(0)[1]) {
-            case RefMapValue.RefTarget(value) => value
-            case _ => throw IllegalStateException("Expected joined reference target")
-        }
-        @Expect(refEq(joined, top), true)
-        let insertedObj = match (lhs.refMap.GetAt(1)[1]) {
-            case RefMapValue.ObjectTarget(value) => value
-            case _ => throw IllegalStateException("Expected inserted object target")
-        }
-        @Expect(refEq(insertedObj, obj), true)
-        let insertedRef = match (lhs.refMap.GetAt(2)[1]) {
-            case RefMapValue.RefTarget(value) => value
-            case _ => throw IllegalStateException("Expected inserted reference target")
-        }
-        @Expect(refEq(insertedRef, narrow), true)
-        @Expect(lhs.Join(rhs), false)
-        @Expect(lhs.refMap.Size(), 3)
-        @Expect(rhs.refMap.Size(), 3)
-        @Expect(refEq(rhs.refMap.GetAt(1)[0], second), true)
+    func UnknownIsNotOverwrittenByIncomingConstant(): Unit {
+        let (merged, independent) = Facts(UInt64.Max, 4)
+        @Expect(merged.tag, ArenaConstCell.Top)
+        @Expect(independent.value, 17u64)
     }
 
     @TestCase
-    public func UnreachableInputDoesNotInsertAndBottomTargetCopies(): Unit {
-        let lhs = NewRefMapJoinState()
-        let rhs = NewRefMapJoinState()
-        let key = Ref("unreachable", false)
-        rhs.refMap.Set(key, RefMapValue.RefTarget(Ref.GetTopRefInstance()))
-        rhs.SetReachable(false)
-        @Expect(lhs.Join(rhs), false)
-        @Expect(lhs.refMap.Size(), 0)
-        rhs.SetReachable(true)
-        lhs.SetReachable(false)
-        @Expect(lhs.Join(rhs), true)
-        @Expect(lhs.IsBottom(), false)
-        @Expect(lhs.refMap.Size(), 1)
-        @Expect(refEq(lhs.refMap.GetAt(0)[0], key), true)
-        @Expect(lhs.Join(rhs), false)
+    func ConflictingValuesLeaveIndependentAllocationStable(): Unit {
+        let (merged, independent) = Facts(4, 9)
+        @Expect(merged.tag, ArenaConstCell.Top)
+        @Expect(independent.IsConstant())
+        @Expect(independent.value, 17u64)
     }
 
     @TestCase
-    public func IdentityIndexFollowsInsertCloneCopyClearAndJoin(): Unit {
-        let a = Ref("same-id", false)
-        let b = Ref("same-id", false)
-        let c = Ref("c", false)
-        let top = Ref.GetTopRefInstance()
-        let map = RefMap()
-        map.Set(a, RefMapValue.RefTarget(c))
-        map.Set(b, RefMapValue.RefTarget(c))
-        map.Set(c, RefMapValue.RefTarget(c))
-        // Hit overwrites in place; FindOrInsert hit keeps the value; equal names stay distinct keys.
-        map.Set(b, RefMapValue.RefTarget(top))
-        @Expect(map.FindOrInsert(a, RefMapValue.RefTarget(top)), Some(0))
-        @Expect(map.Size(), 3)
-        @Expect(map.Find(a), Some(0))
-        @Expect(map.Find(b), Some(1))
-        @Expect(map.Find(c), Some(2))
-        @Expect(refEq(map.GetAt(1)[0], b), true)
-        @Expect(IsRefTarget(map.Get(a), c), true)
-        @Expect(IsRefTarget(map.Get(b), top), true)
-        // Clone owns its index: appends to the clone are invisible to the source.
-        let clone = map.Clone()
-        let d = Ref("d", false)
-        @Expect(clone.FindOrInsert(d, RefMapValue.RefTarget(top)), Option<Int64>.None)
-        @Expect(clone.Find(d), Some(3))
-        @Expect(map.Find(d), Option<Int64>.None)
-        @Expect(clone.Find(b), Some(1))
-        // CopyFrom that permutes and truncates: [a, b, c] <- [c, a].
-        let src = RefMap()
-        src.Set(c, RefMapValue.RefTarget(top))
-        src.Set(a, RefMapValue.RefTarget(c))
-        map.CopyFrom(src)
-        @Expect(map.Size(), 2)
-        @Expect(map.Find(c), Some(0))
-        @Expect(map.Find(a), Some(1))
-        @Expect(map.Find(b), Option<Int64>.None)
-        @Expect(refEq(map.GetAt(0)[0], c), true)
-        @Expect(refEq(map.GetAt(1)[0], a), true)
-        map.Set(b, RefMapValue.RefTarget(c))
-        @Expect(map.Find(b), Some(2))
-        // Join into a state whose map came from CopyFrom finds existing keys through the index.
-        let lhs = NewRefMapJoinState()
-        let rhs = NewRefMapJoinState()
-        lhs.refMap.CopyFrom(map)
-        rhs.refMap.Set(a, RefMapValue.RefTarget(top))
-        rhs.refMap.Set(d, RefMapValue.RefTarget(c))
-        @Expect(lhs.Join(rhs), true)
-        @Expect(lhs.refMap.Size(), 4)
-        @Expect(lhs.refMap.Find(a), Some(1))
-        @Expect(IsRefTarget(lhs.refMap.Get(a), top), true)
-        @Expect(lhs.refMap.Find(d), Some(3))
-        map.Clear()
-        @Expect(map.Size(), 0)
-        @Expect(map.Find(a), Option<Int64>.None)
-        map.Set(c, RefMapValue.RefTarget(top))
-        @Expect(map.Find(c), Some(0))
+    func UnreachableInputDoesNotOverwriteFirstReachableValue(): Unit {
+        let (merged, independent) = Facts(UInt64.Max, 9, reachLeft: false)
+        @Expect(merged.IsConstant())
+        @Expect(merged.value, 9u64)
+        @Expect(independent.value, 17u64)
     }
-}
 
-private func IsRefTarget(value: Option<RefMapValue>, expected: Ref): Bool {
-    return match (value) {
-        case Some(RefMapValue.RefTarget(actual)) => refEq(actual, expected)
-        case _ => false
+    @TestCase
+    func IdenticalIncomingValuesStayConstant(): Unit {
+        let (merged, independent) = Facts(4, 4)
+        @Expect(merged.IsConstant())
+        @Expect(merged.value, 4u64)
+        @Expect(independent.value, 17u64)
     }
 }

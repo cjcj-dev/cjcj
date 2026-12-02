@@ -18,7 +18,7 @@ import cjcj::utils.OverflowStrategy
 @Test
 class ArenaTranslatorZeroFallbackTest {
     private func SameShape(f: ArenaASTFixture, native: ChirArenaPackage, name: String): Unit {
-        @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(f.Legacy(), name)))
+        @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(f.Fallback(), name)))
     }
 
     @TestCase
@@ -40,7 +40,7 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "cast")
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             @Expect(ArenaASTExecute(f, arena, "cast"), 42)
         }
     }
@@ -59,7 +59,7 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "deferred")
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             @Expect(ArenaASTExecute(f, arena, "deferred"), 42)
         }
     }
@@ -95,7 +95,7 @@ class ArenaTranslatorZeroFallbackTest {
         let (stats, _, _) = f.Build()
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             @Expect(ArenaASTExecute(f, arena, "sum_range"), 12)
         }
     }
@@ -110,7 +110,7 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "destructure")
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             @Expect(ArenaASTExecute(f, arena, "destructure"), 42)
         }
     }
@@ -273,7 +273,7 @@ class ArenaTranslatorZeroFallbackTest {
         let (stats, _, _) = f.Build()
         @Expect(stats.directTranslatedCount, 1)
         @Expect(stats.fallbackTranslatedCount, 0)
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             let result = ArenaASTExecuteValue(f, arena, "payload_case")
             @Assert(result.kind == InterpreterValueKind.ITUPLE, true)
             let fields = result.GetElements()
@@ -457,7 +457,7 @@ class ArenaTranslatorZeroFallbackTest {
 
         let (stats, _, _) = f.Build()
         @Expect(stats.fallbackTranslatedCount, 0)
-        for (arena in [stats.arena, f.Legacy()]) {
+        for (arena in [stats.arena, f.Fallback()]) {
             ArenaUpdateMemberVarPath().RunOnPackage(arena)
             let values = ArenaASTExecuteValue(f, arena, "read_field").GetElements()
             @Assert(values.size, 2)

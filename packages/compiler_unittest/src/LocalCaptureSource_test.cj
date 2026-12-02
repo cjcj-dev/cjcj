@@ -2,13 +2,27 @@ package cjcj::compiler_unittest
 
 import cjcj::ast.{ASTMode, CallExpr, FuncParam, FuncTy, RefExpr, VarDecl, VisitAction, Walker}
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
-import cjcj::chir.{Allocate, CHIRMode, ClassType, IsCapturedClassInCC, RefType}
+import cjcj::chir.{ARENA_INVALID_ID, ArenaExprKind, CHIRMode, ChirTypeArena, ChirTypeId, ExprKind, IsCapturedClassInCC,
+    TypeKind, TypeKindIndex}
 import cjcj::frontend.CompileStage
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 public class LocalCaptureSourceTest {
+    private func Mode(types: ChirTypeArena, id: ChirTypeId): CHIRMode {
+        var current = id
+        while (types.ReadType(current).kind == UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
+            current = types.TypeArgument(current, 0)
+        }
+        return match (types.ReadType(current).modal) {
+            case 0u8 => CHIRMode.NONE
+            case 1u8 => CHIRMode.MAYBE
+            case 2u8 => CHIRMode.MUST
+            case _ => throw IllegalStateException("invalid Arena local mode")
+        }
+    }
+
     private func CheckSource(plain: String, slot: ASTMode, data: CHIRMode, box: CHIRMode): Unit {
         // Only the source type varies. In particular 'cell' and 'incoming' carry no suffix.
         let t = plain + slot.Suffix()
@@ -49,26 +63,32 @@ public class LocalCaptureSourceTest {
         @Assert(result.diag.GetErrorCount(), 0u64)
         var boxes = 0
         var functions = 0
-        for (pkg in result.instance.chirData.getOrThrow().GetAllRealCHIRPackages()) {
-            for (fn in pkg.GetGlobalFuncsWithBody()) {
-                if (fn.GetSrcCodeIdentifier() != "probe") { continue }
-                functions++
-                @Expect(fn.GetParam(0).GetType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
-                @Expect(fn.GetReturnType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
-                for (block in fn.GetBody().getOrThrow().GetBlocks()) {
-                    for (expr in block.GetExpressions()) {
-                        if ((let Some(a) <- (expr as Allocate)) && (let Some(cls) <- (a.GetType() as ClassType)) &&
-                            cls.GetClassDef().Get<IsCapturedClassInCC, Bool>()) {
-                            let fields = cls.GetClassDef().GetDirectInstanceVars()
-                            @Assert(fields.size, 1)
-                            @Expect(fields[0].ty.StripAllRefs().GetModalInfo().local, data)
-                            let ref = (a.GetResult().getOrThrow().GetType().getOrThrow() as RefType).getOrThrow()
-                            @Expect(refEq(ref.GetBaseType(), cls), true)
-                            @Expect(cls.GetModalInfo().local, box)
-                            boxes++
-                        }
-                    }
-                }
+        let chir = result.instance.chirData.getOrThrow()
+        let pkg = chir.GetCurrentRealCHIRPackage().getOrThrow()
+        let arena = chir.GetArenaPackage().getOrThrow()
+        let types = arena.typeArena
+        for (fn in pkg.GetGlobalFunctions()) {
+            if (fn.GetSrcCodeIdentifier() != "probe") { continue }
+            functions++
+            @Expect(fn.GetParam(0).GetType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
+            @Expect(fn.GetReturnType().getOrThrow().StripAllRefs().GetModalInfo().local, data)
+            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            for (id in 0..body.ExprCount() where !body.IsDeleted(id) && ArenaExprKind(body.ReadExpr(id).kind) == ExprKind.ALLOCATE) {
+                let cls = UInt32(body.WordAt(body.Payload(id), 0))
+                let row = types.ReadType(cls)
+                if (row.defId == ARENA_INVALID_ID) { continue }
+                let def = types.ReadDefinition(row.defId)
+                let name = types.ReadString(def.name)
+                if (!name.startsWith("$Captured_")) { continue }
+                @Expect(pkg.TryGetClassDef(name).getOrThrow().Get<IsCapturedClassInCC, Bool>())
+                @Assert(def.members.len, 1u32)
+                let field = types.ReadMember(types.DeclarationIdAt(def.members, 0))
+                @Expect(Mode(types, field.typeId), data)
+                let ref = body.ReadValue(body.ReadExpr(id).result).typeId
+                @Assert(types.ReadType(ref).kind, UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE)))
+                @Expect(types.TypeArgument(ref, 0), cls)
+                @Expect(Mode(types, cls), box)
+                boxes++
             }
         }
         @Expect(functions, 1)

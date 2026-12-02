@@ -86,8 +86,25 @@ public class ChirArenaPackage {
         let body = ChirFuncArena(typeArena, functionId: id)
         if (row.signature == ARENA_INVALID_ID) { return body }
         let sig = typeArena.ReadType(row.signature)
-        for (i in 0..(max(1u32, sig.argLen) - 1)) {
-            let param = body.CreateValue(ARENA_PARAMETER, typeArena.TypeArgument(row.signature, i), meta: i)
+        let declared = wireMetadata.declarationParams.get(id)
+        let count = if (let Some(params) <- declared) { UInt32(params.size) } else { max(1u32, sig.argLen) - 1 }
+        for (i in 0..count) {
+            let stored = declared.map({ params => params[Int64(i)] })
+            let ty = if (let Some(param) <- stored) { param.typeId } else { typeArena.TypeArgument(row.signature, i) }
+            let param = body.CreateValue(ARENA_PARAMETER, ty, meta: i)
+            if (let Some(info) <- stored) {
+                body.SetValueMetadata(param, ty, info.attrBits, info.attrHigh, name: info.name, sourceName: info.sourceName,
+                    loc: body.EncodeLocation(typeArena.DecodeFunctionLocation(info.loc)))
+                if (info.annotations.len != 0) {
+                    body.SetValueAnnotations(param, Array<ArenaAnnotationSlot>(Int64(info.annotations.len), { i =>
+                        let entry = wireMetadata.annotations[info.annotations.start + UInt32(i)]
+                        let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                            body.EncodeLocation(typeArena.DecodeFunctionLocation(entry.bits))
+                        } else { entry.bits }
+                        ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
+                    }))
+                }
+            }
             if (i >= row.defaultHelpers.len) { continue }
             let helper = typeArena.DeclarationIdAt(row.defaultHelpers, i)
             if (helper != ARENA_INVALID_ID) {

@@ -899,7 +899,8 @@ public class CHIRContext {
                     restoreTypes.add(generic.SaveUpperBounds())
                 }
                 if (let Some(builtin) <- (ty as BuiltinType)) {
-                    restoreTypes.add(builtin.SaveExtends())
+                    // Builtin types survive replay, but their reverse extends belong to the old package.
+                    restoreTypes.add(builtin.SaveAndClearExtends())
                 }
             }
         }

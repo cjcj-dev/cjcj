@@ -630,3 +630,100 @@ private class ArenaBchirTypes {
         return result
     }
 }
+
+private let CONST_EXCEPTIONS: Array<String> = [
+    "@_CNat19ArithmeticExceptionE",
+    "@_CNat5ErrorE",
+    "@_CNat9ExceptionE",
+    "@_CNat24IllegalArgumentExceptionE",
+    "@_CNat25IndexOutOfBoundsExceptionE",
+    "@_CNat18NoneValueExceptionE",
+    "@_CNat17OverflowExceptionE",
+]
+
+private let CONST_FUNCTIONS: Array<String> = [
+    "@_CNat19ArithmeticException6<init>Hv",
+    "@_CNat19ArithmeticException6<init>HRNat6StringE",
+    "@_CNat9Exception6<init>Hv",
+    "@_CNat9Exception6<init>HRNat6StringE",
+    "@_CNat5Error6<init>Hv",
+    "@_CNat5Error6<init>HRNat6StringE",
+    "@_CNat24IllegalArgumentException6<init>Hv",
+    "@_CNat24IllegalArgumentException6<init>HRNat6StringE",
+    "@_CNat25IndexOutOfBoundsException6<init>Hv",
+    "@_CNat25IndexOutOfBoundsException6<init>HRNat6StringE",
+    "@_CNat17OverflowException6<init>Hv",
+    "@_CNat17OverflowException6<init>HRNat6StringE",
+    "@_CNat5ArrayIhE5cloneHv",
+    "@_CNat6String7toArrayHv",
+]
+
+extend CHIR2BCHIR {
+    public static func CompilePackage(pkg: ChirArenaWirePackage, dest: BCHIR, sourceManager: BasicSourceManager,
+        initFuncsForConstVar!: Array<FuncId> = [], forConstEval!: Bool = false, incremental!: Bool = false,
+        is32BitPointer!: Bool = sizeOf<IntNative>() == 4): Unit {
+        ChirArena2BCHIR(dest, sourceManager, is32BitPointer: is32BitPointer)
+            .Compile(pkg, initFuncsForConstVar, forConstEval, incremental, CONST_EXCEPTIONS, CONST_FUNCTIONS)
+    }
+
+    func CHIRPos2BCHIRPos(loc: DebugLocation): BCHIRCodePosition {
+        let fileName = sourceManager.GetSource(UInt64(loc.GetFileID())).path
+        let fileIndex = if (let Some(index) <- fileNameToIndexMemoization.get(fileName)) {
+            index
+        } else {
+            let index = bchir.AddFileName(fileName)
+            fileNameToIndexMemoization[fileName] = index
+            index
+        }
+        return BCHIRCodePosition(fileIndex, Int64(loc.GetBeginPos().line), Int64(loc.GetBeginPos().column))
+    }
+
+    public func GetStringIdx(value: String): Int64 {
+        if (let Some(index) <- stringMemo.get(value)) {
+            return index
+        }
+        let next = bchir.AddString(value)
+        stringMemo[value] = next
+        return next
+    }
+
+    public func GetTypeIdx(ty: Type): Int64 {
+        let key = ty.objectId
+        if (let Some(index) <- typeMemo.get(key)) {
+            return index
+        }
+        let next = bchir.AddType(ty)
+        typeMemo[key] = next
+        match (ty.GetTypeKind()) {
+            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
+                TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
+                TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE | TypeKind.TYPE_FLOAT16 |
+                TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 | TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE |
+                TypeKind.TYPE_NOTHING | TypeKind.TYPE_CSTRING | TypeKind.TYPE_ENUM | TypeKind.TYPE_STRUCT |
+                TypeKind.TYPE_UNIT => ()
+            case TypeKind.TYPE_CPOINTER =>
+                let cPointerTy = (ty as CPointerType).getOrThrow()
+                let _ = GetTypeIdx(cPointerTy.GetElementType())
+            case TypeKind.TYPE_TUPLE =>
+                let tupleTy = (ty as TupleType).getOrThrow()
+                for (elementTy in tupleTy.GetTypeArgs()) {
+                    let _ = GetTypeIdx(elementTy)
+                }
+            case TypeKind.TYPE_FUNC =>
+                let funcTy = (ty as FuncType).getOrThrow()
+                for (paramTy in funcTy.GetParamTypes()) {
+                    let _ = GetTypeIdx(paramTy)
+                }
+                let _ = GetTypeIdx(funcTy.GetReturnType())
+            case TypeKind.TYPE_RAWARRAY =>
+                let rawArrayTy = (ty as RawArrayType).getOrThrow()
+                let _ = GetTypeIdx(rawArrayTy.GetElementType())
+            case TypeKind.TYPE_REFTYPE =>
+                let refTy = (ty as RefType).getOrThrow()
+                let _ = GetTypeIdx(refTy.GetBaseType())
+            case TypeKind.TYPE_CLASS => ()
+            case _ => ()
+        }
+        return next
+    }
+}

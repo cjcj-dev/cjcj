@@ -184,9 +184,11 @@ abstract class ArenaLocalFlow {
 }
 
 public class ArenaRedundantLoadElimination {
-    public static func Run(arena: ChirFuncArena): Int64 { Run(ArenaLocalEdits(arena)) }
+    public static func Run(arena: ChirFuncArena, isDebug!: Bool = false): Int64 {
+        Run(ArenaLocalEdits(arena), isDebug)
+    }
 
-    static func Run(editor: ArenaLocalEdits): Int64 {
+    static func Run(editor: ArenaLocalEdits, isDebug: Bool): Int64 {
         let arena = editor.arena
         let values = Int64(arena.ValueCount())
         let slots = Array<Int64>(values, repeat: -1)
@@ -204,7 +206,7 @@ public class ArenaRedundantLoadElimination {
             }
         }
         if (count == 0) { return 0 }
-        return ArenaReachingLoads(editor, slots, count).Run()
+        return ArenaReachingLoads(editor, slots, count, isDebug).Run()
     }
 
     private static func CanTrack(types: ChirTypeReader, ty: ChirTypeId): Bool {
@@ -222,12 +224,14 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
     private let aliased: ArrayList<Int64> = ArrayList<Int64>()
     private let removed = ArrayList<ExprId>()
     private let captureSeen: Array<UInt32>
+    private let isDebug: Bool
     private var captureEpoch: UInt32 = 0
 
-    init(editor: ArenaLocalEdits, slots: Array<Int64>, width: Int64) {
+    init(editor: ArenaLocalEdits, slots: Array<Int64>, width: Int64, isDebug: Bool) {
         super(editor.arena, width * 2)
         this.editor = editor
         this.slots = slots
+        this.isDebug = isDebug
         captureSeen = Array<UInt32>(Int64(arena.ExprCount()), repeat: 0)
         for (i in 0..slots.size) {
             if (slots[i] >= 0 && Escapes(arena.ValueIdAt(UInt32(i)))) { aliased.add(slots[i]) }
@@ -404,11 +408,27 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
         if (store != ARENA_NO_FACT) {
             let value = arena.Operand(store, 0)
             editor.UpdateStaticReceiver(result, value)
-            editor.Replace(result, value)
-            removed.add(expr)
+            ReplaceLoad(expr, result, value)
         } else if (previous != expr) {
-            editor.Replace(result, arena.ReadExpr(previous).result)
-            removed.add(expr)
+            ReplaceLoad(expr, result, arena.ReadExpr(previous).result)
+        }
+    }
+
+    private func ReplaceLoad(expr: ExprId, result: ValId, value: ValId): Unit {
+        editor.Replace(result, value)
+        removed.add(expr)
+        if (isDebug) {
+            let types = arena.Types()
+            let row = arena.ReadValue(value)
+            let tag = ArenaValueTag(value)
+            let name = if (tag == ARENA_GLOBAL) { types.ReadGlobal(row.meta).name }
+                else if (tag == ARENA_FUNCTION) { types.ReadFunction(row.meta).name }
+                else { arena.ValueNames(value)[0] }
+            let identifier = if (name == ARENA_INVALID_ID) { "" } else { types.ReadString(name) }
+            let replacement = if (identifier.isEmpty()) { "%" + ArenaValueIndex(value).toString() }
+                else { identifier }
+            let loc = arena.DecodeLocation(arena.ReadExpr(expr).packedLoc)
+            println("[RLE] replaced Load " + loc.ToString() + " with " + replacement + ".")
         }
     }
 

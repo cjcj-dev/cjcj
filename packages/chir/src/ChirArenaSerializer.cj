@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::flatbuffers.{FlatBufferBuilder, DetachedBuffer, WriteFlatBufferToFile}
 
 // A package directory gives independent session ID spaces an explicit wire order.
-// Include a body-less arena for an imported function with signature parameters.
+// Include a body-less arena for an imported function and its declared parameters.
 public class ChirArenaWirePackage {
     public let name: String
     public let types: ChirTypeArena
@@ -68,12 +68,53 @@ struct WireAnnoInstance {
     var loc: UInt64 = 0
 }
 
+struct WireParameter {
+    let typeId: ChirTypeId
+    let attrBits: UInt64
+    let attrHigh: UInt64
+    let name: StrId
+    let sourceName: StrId
+    let loc: UInt64
+    let annotations: ArenaSpan
+
+    init(types: ChirTypeArena, param: Parameter) {
+        let attrs = param.SnapshotAttrs()
+        typeId = types.ImportType(param.GetType().getOrThrow())
+        attrBits = attrs.GetRawAttrs()
+        attrHigh = attrs.GetHiAttrs()
+        name = types.strings.Intern(param.GetIdentifier())
+        sourceName = types.strings.Intern(param.GetSrcCodeIdentifier())
+        loc = types.EncodeFunctionLocation(param.GetDebugLocation())
+        annotations = ArenaSpan()
+    }
+
+    init(types: ChirTypeArena, body: ChirBodyReader, param: ValId, metadata: WireMetadata) {
+        typeId = body.ReadValue(param).typeId
+        let (low, high) = body.ValueAttributes(param)
+        attrBits = low
+        attrHigh = high
+        let (identifier, sourceIdentifier) = body.ValueNames(param)
+        name = identifier
+        sourceName = sourceIdentifier
+        loc = types.EncodeFunctionLocation(body.DecodeLocation(body.ValueLocation(param)))
+        let span = body.ValueAnnotations(param)
+        annotations = metadata.annotations.Append(Array<ArenaAnnotationSlot>(Int64(span.len), { i =>
+            let entry = body.ReadAnnotation(span, UInt32(i))
+            let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
+                types.EncodeFunctionLocation(body.DecodeLocation(entry.bits))
+            } else { entry.bits }
+            ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
+        }))
+    }
+}
+
 class WireMetadata {
     let funcs = HashMap<FuncId, WireDeclExtra>()
     let globals = HashMap<GlobalId, WireDeclExtra>()
     let defs = HashMap<DefId, WireDeclExtra>()
     let members = HashMap<UInt32, WireDeclExtra>()
     let params = HashMap<UInt64, WireDeclExtra>()
+    let declarationParams = HashMap<FuncId, Array<WireParameter>>()
     let ctors = HashMap<UInt32, WireDeclExtra>()
     let predecessorOrder = HashMap<UInt64, Array<BlockId>>()
     // CR01 stores the local value's own Base.loc independently of its defining expression.
@@ -101,7 +142,6 @@ public class ChirArenaSerializer {
         let types = arena.typeArena
         let metadata = arena.wireMetadata
         for ((fn, id) in ArenaCanonicalDeclarations(arena, ArenaDeclarationFunctions(arena, pkg))) {
-            AddDeclarationBody(arena, fn, id)
             var extra = metadata.funcs[id]
             if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
                 let span = extra.annotations
@@ -114,46 +154,7 @@ public class ChirArenaSerializer {
             }
             metadata.funcs[id] = extra
         }
-        for (global in pkg.GetGlobalVarsRef()) {
-            let id = types.PreparedGlobal(global)
-            var extra = metadata.globals[id]
-            extra.features = types.StoreDeclarationIds(global.GetFeatures().toArray().map(types.strings.Intern))
-            metadata.globals[id] = extra
-        }
-        for (def in pkg.GetAllCustomTypeDef()) {
-            let id = types.ImportDefinition(def)
-            var extra = metadata.defs[id]
-            extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
-            metadata.defs[id] = extra
-        }
         return Serialize(ArenaPhase5BWirePackage(arena))
-    }
-
-    private static func AddDeclarationBody(arena: ChirArenaPackage, fn: Function, id: FuncId): Unit {
-        let types = arena.typeArena
-        if (types.ReadFunction(id).defined) { return }
-        arena.AddFunctionBody(id, DeclarationBody(types, id, fn.GetParams()))
-    }
-
-    private static func DeclarationBody(types: ChirTypeArena, id: FuncId, params: ArrayList<Parameter>): ChirFuncArena {
-        let body = ChirFuncArena(types, functionId: id)
-        for (i in 0..params.size) {
-            let param = params[i]
-            let ty = types.ImportType(param.GetType().getOrThrow())
-            let ordinal = UInt32(i)
-            let value = body.CreateValue(ARENA_PARAMETER, ty, meta: ordinal)
-            let attrs = param.SnapshotAttrs()
-            body.SetValueMetadata(value, ty, attrs.GetRawAttrs(), attrs.GetHiAttrs(),
-                name: types.strings.Intern(param.GetIdentifier()), sourceName: types.strings.Intern(param.GetSrcCodeIdentifier()),
-                loc: body.EncodeLocation(GetDebugLocation(param)))
-            // Keep the same slot order used by declaration annotations and default-helper hosts.
-            if ((let Some(defaultValue) <- param.paramDftValFunc) && (let Some(defaultFunc) <- (defaultValue as Function))) {
-                let helper = types.ImportFunctionDecl(defaultFunc)
-                let helperValue = body.CreateValue(ARENA_FUNCTION, types.ReadFunction(helper).signature, meta: helper)
-                body.SetParameterDefaultValue(value, helperValue)
-            }
-        }
-        return body
     }
 
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {

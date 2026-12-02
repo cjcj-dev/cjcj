@@ -1,5 +1,9 @@
 package cjcj::chir
 
+import cjcj::ast.ASTMode
+import cjcj::ast.PrimitiveTy as AstPrimitiveTy
+import cjcj::ast.TypeKind as AstTypeKind
+import cjcj::option.GlobalOptions
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
 import std.collection.*
@@ -997,5 +1001,291 @@ class ArenaClosureConversionTest {
         @Assert(f.types.ReadType(boxAllocations[0]).modal, 0u8)
         let member = f.types.DeclarationIdAt(f.types.ReadDefinition(box).members, 0)
         @Assert(f.types.ReadMember(member).typeId, modalArray)
+    }
+}
+
+// A function owning `var v: T` that an escaping lambda reads and the function later reassigns, so
+// ClosureConversion must box `v`. `capturedModal` is the modal of T (official !2370 inputs).
+private class ModalCaptureFixture {
+    let builder = CHIRBuilder(CHIRContext())
+    let pkg: Package
+    let fn: Function
+    let valueTy: Type
+    let arena: ChirArenaPackage
+
+    init(copyable: Bool, capturedModal: ModalInfo) {
+        let ctx = builder.context
+        pkg = builder.CreatePackage("modal_capture")
+        if (copyable) {
+            valueTy = builder.WithModal(ctx.GetInt64Ty(), capturedModal)
+        } else {
+            let owner = builder.CreateClass(DebugLocation(), "Holder", "Holder", "modal_capture", true, false)
+            let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
+            owner.SetType(clsTy)
+            valueTy = builder.WithModal(ctx.GetRefTy(clsTy), capturedModal)
+        }
+        fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>([valueTy, valueTy]), ctx.GetUnitTy()), "capture",
+            srcCodeIdentifier: "capture", packageName: "modal_capture")
+        pkg.SetPackageInitFunc(fn)
+        pkg.SetPackageLiteralInitFunc(fn)
+        let initial = builder.CreateParameter(valueTy, DebugLocation(), fn)
+        let updated = builder.CreateParameter(valueTy, DebugLocation(), fn)
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let local = builder.CreateAllocate(ctx.GetRefTy(valueTy), valueTy, entry)
+        let captured = local.GetResult().getOrThrow()
+        entry.AppendExpressions(ArrayList<Expression>([local, builder.CreateStore(initial, captured, entry)]))
+        let closureTy = ctx.GetFuncTy(ArrayList<Type>(), valueTy)
+        let closure = builder.CreateLambda(closureTy, closureTy, entry, identifier: "_CN13modal_capture7captureEL_E")
+        let closureBody = builder.CreateBlockGroup(fn)
+        closure.InitBody(closureBody)
+        let closureEntry = builder.CreateBlock(closureBody)
+        closureBody.SetEntryBlock(closureEntry)
+        let closureSlot = builder.CreateAllocate(ctx.GetRefTy(valueTy), valueTy, closureEntry)
+        closure.SetReturnValue(closureSlot.GetResult().getOrThrow())
+        let read = builder.CreateLoad(valueTy, captured, closureEntry)
+        closureEntry.AppendExpressions(ArrayList<Expression>([closureSlot, read,
+            builder.CreateStore(read.GetResult().getOrThrow(), closure.GetReturnValue().getOrThrow(), closureEntry),
+            builder.CreateExit(None, closureEntry)]))
+        // A stored closure escapes, so the capture survives LambdaInline and must be boxed.
+        let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
+        entry.AppendExpressions(ArrayList<Expression>([closure,
+            builder.CreateStore(closure.GetResult().getOrThrow(), sink, entry),
+            builder.CreateStore(updated, captured, entry), builder.CreateExit(None, entry)]))
+        arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        ArenaClosureConversion.RunOnPackage(arena)
+    }
+
+
+}
+
+@Test
+class ArenaModalClosureBoxTest {
+    private func BoxMode(f: ModalCaptureFixture): UInt8 {
+        let arena = f.arena
+        let fn = f.fn
+        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let boxes = ArrayList<ChirTypeId>()
+        for (id in 0..body.ExprCount() where !body.IsDeleted(id) && ArenaKind(body, id) == ExprKind.ALLOCATE) {
+            let ty = UInt32(body.WordAt(body.Payload(id), 0))
+            let row = arena.typeArena.ReadType(ty)
+            if (row.defId == ARENA_INVALID_ID) { continue }
+            let def = arena.typeArena.ReadDefinition(row.defId)
+            if (!ArenaSymbolName(arena.typeArena, def.sourceName).startsWith("$Captured_")) { continue }
+            let result = body.ReadExpr(id).result
+            @Expect(arena.typeArena.TypeArgument(body.ReadValue(result).typeId, 0), ty)
+            @Expect(arena.typeArena.ReadType(def.typeId).modal, 0u8)
+            boxes.add(ty)
+        }
+        @Assert(boxes.size, 1)
+        body.Freeze(verify: true)
+        return arena.typeArena.ReadType(boxes[0]).modal
+    }
+    @TestCase
+    func captureBoxFollowsLocalityOfNonCopyableValue(): Unit {
+        for (mode in [CHIRMode.NONE, CHIRMode.MUST, CHIRMode.MAYBE]) {
+            @Expect(BoxMode(ModalCaptureFixture(false, ModalInfo(mode))), UInt8(ModalInfo(mode).HashIndex()))
+        }
+    }
+
+    @TestCase
+    func copyableModalCaptureOpensNoRegion(): Unit {
+        @Expect(BoxMode(ModalCaptureFixture(true, ModalInfo(CHIRMode.MAYBE))), 0u8)
+    }
+
+    @TestCase
+    func withModalInternsAndRestoresIdentity(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let ctx = builder.context
+        let owner = builder.CreateClass(DebugLocation(), "Holder", "Holder", "modal_capture", true, false)
+        let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
+        owner.SetType(clsTy)
+        let must = builder.WithModal(clsTy, ModalInfo(CHIRMode.MUST))
+        @Expect(refEq(must, builder.WithModal(clsTy, ModalInfo(CHIRMode.MUST))), true)
+        @Expect(refEq(must, clsTy), false)
+        @Expect(refEq(builder.WithModal(must, ModalInfo()), clsTy), true)
+        @Expect(clsTy.Hash() == must.Hash(), false)
+        // Ref wrappers are looked through and kept.
+        let refMust = (builder.WithModal(ctx.GetRefTy(clsTy), ModalInfo(CHIRMode.MUST)) as RefType).getOrThrow()
+        @Expect(refEq(refMust.GetBaseType(), must), true)
+        let maybeInt = builder.WithModal(ctx.GetInt64Ty(), ModalInfo(CHIRMode.MAYBE))
+        @Expect(maybeInt.ToString(), "Int64 @local?")
+        @Expect(maybeInt.IsLocalRegion(), false)
+        @Expect(refEq(builder.WithModal(maybeInt, ModalInfo()), ctx.GetInt64Ty()), true)
+    }
+
+    @TestCase
+    func translateResolvedModeFromAstType(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let chirType = CHIRType(builder, CHIRTypeCache())
+        let astInt = AstPrimitiveTy(AstTypeKind.TYPE_INT64)
+        @Expect(refEq(chirType.TranslateType(astInt, ASTMode.NOT), builder.context.GetInt64Ty()), true)
+        @Expect(chirType.TranslateType(astInt, ASTMode.FULL).GetModalInfo() == ModalInfo(CHIRMode.MUST), true)
+        @Expect(chirType.TranslateType(astInt, ASTMode.HALF).GetModalInfo() == ModalInfo(CHIRMode.MAYBE), true)
+        // The unmoded translation is unchanged by a moded request.
+        @Expect(refEq(chirType.TranslateType(astInt), builder.context.GetInt64Ty()), true)
+    }
+}
+
+private class CapturedReturnFixture {
+    let builder = CHIRBuilder(CHIRContext())
+    let pkg: Package
+    let fn: Function
+    let captured: LocalVar
+    let updated: Parameter
+    let normal = ArrayList<Block>()
+    let arena: ChirArenaPackage
+    let body: ChirFuncArena
+    let exceptionalId: BlockId
+    let capturedId: ValId
+    let exceptional: Block
+
+    init(captureReturn: Bool, debug: Bool) {
+        let ctx = builder.context
+        pkg = builder.CreatePackage("captured_receiver")
+        let owner = builder.CreateClass(DebugLocation(), "Receiver", "Receiver", "captured_receiver", true, false)
+        let clsTy = ctx.GetClassTy(owner, ArrayList<Type>())
+        owner.SetType(clsTy)
+        let refTy = ctx.GetRefTy(clsTy)
+        fn = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>([refTy, refTy, ctx.GetBoolTy(),
+            ctx.GetBoolTy()]), refTy), "Receiver.init", srcCodeIdentifier: "init", packageName: "captured_receiver")
+        fn.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        owner.AddMethod(fn)
+        pkg.SetPackageInitFunc(fn)
+        pkg.SetPackageLiteralInitFunc(fn)
+        let initial = builder.CreateParameter(refTy, DebugLocation(), fn)
+        updated = builder.CreateParameter(refTy, DebugLocation(), fn)
+        let first = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
+        let second = builder.CreateParameter(ctx.GetBoolTy(), DebugLocation(), fn)
+        let body = builder.CreateBlockGroup(fn)
+        fn.InitBody(body)
+        let entry = builder.CreateBlock(body)
+        body.SetEntryBlock(entry)
+        let slot = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, entry)
+        fn.SetReturnValue(slot.GetResult().getOrThrow())
+        entry.AppendExpressions(ArrayList<Expression>([slot,
+            builder.CreateStore(initial, fn.GetReturnValue().getOrThrow(), entry)]))
+        if (captureReturn) {
+            captured = fn.GetReturnValue().getOrThrow()
+        } else {
+            let local = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, entry)
+            captured = local.GetResult().getOrThrow()
+            entry.AppendExpressions(ArrayList<Expression>([local, builder.CreateStore(initial, captured, entry)]))
+        }
+        // A stored closure escapes: LambdaInline cannot erase the capture.
+        let closureTy = ctx.GetFuncTy(ArrayList<Type>(), refTy)
+        let closure = builder.CreateLambda(closureTy, closureTy, entry,
+            identifier: "_CN17captured_receiver15captureReceiverEL_E")
+        let closureBody = builder.CreateBlockGroup(fn)
+        closure.InitBody(closureBody)
+        let closureEntry = builder.CreateBlock(closureBody)
+        closureBody.SetEntryBlock(closureEntry)
+        let closureSlot = builder.CreateAllocate(ctx.GetRefTy(refTy), refTy, closureEntry)
+        closure.SetReturnValue(closureSlot.GetResult().getOrThrow())
+        let read = builder.CreateLoad(refTy, captured, closureEntry)
+        closureEntry.AppendExpressions(ArrayList<Expression>([closureSlot, read,
+            builder.CreateStore(read.GetResult().getOrThrow(), closure.GetReturnValue().getOrThrow(), closureEntry),
+            builder.CreateExit(None, closureEntry)]))
+        let sink = builder.CreateGlobalVar(ctx.GetRefTy(closureTy), "savedClosure")
+        entry.AppendExpressions(ArrayList<Expression>([closure,
+            builder.CreateStore(closure.GetResult().getOrThrow(), sink, entry)]))
+        let choose = builder.CreateBlock(body)
+        normal.add(builder.CreateBlock(body))
+        normal.add(builder.CreateBlock(body))
+        exceptional = builder.CreateBlock(body)
+        entry.AppendExpression(builder.CreateBranch(first, normal[0], choose, entry))
+        choose.AppendExpression(builder.CreateBranch(second, normal[1], exceptional, choose))
+        for (block in normal) {
+            block.AppendExpressions(ArrayList<Expression>([builder.CreateStore(updated, captured, block),
+                builder.CreateExit(None, block)]))
+        }
+        exceptional.AppendExpression(builder.CreateRaiseException(initial, exceptional))
+        let opts = GlobalOptions()
+        opts.enableCompileDebug = debug
+        arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+        let (imported, values, _) = ChirArenaImporter.ImportForMaterialization(fn, arena.typeArena, pkg: Some(arena))
+        this.body = imported
+        exceptionalId = imported.ReadValue(imported.ValueIdAt(UInt32(FindInput(values, exceptional)))).meta
+        capturedId = imported.ValueIdAt(UInt32(FindInput(values, captured)))
+        arena.SetBody(imported.FunctionId(), imported)
+        ArenaClosureConversion.RunOnPackage(arena, opts: opts)
+    }
+    private static func FindInput(values: Array<Value>, value: Value): Int64 {
+        for (i in 0..values.size) {
+            if (refEq(values[i], value)) { return i }
+        }
+        throw IllegalStateException("missing input value")
+    }
+}
+
+@Test
+class ArenaCapturedConstructorReturnTest {
+    private func CheckReturn(body: ChirFuncArena): Unit {
+        let group = body.ReadGroup(body.RootGroup())
+        let slot = group.returnValue
+        @Expect(ArenaKind(body, body.ReadValue(slot).defExpr), ExprKind.ALLOCATE)
+        let updated = body.IdAt(ArenaSpan(start: group.paramStart, len: group.paramLen), 1)
+        var exits = 0i64
+        var writes = 0i64
+        for (block in 0..body.BlockCount()) {
+            let term = body.ReadBlock(block).lastExpr
+            if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { continue }
+            exits++
+            let copy = body.ReadLink(term).prev
+            @Assert(ArenaKind(body, copy), ExprKind.STORE)
+            @Expect(body.Operand(copy, 1), slot)
+            let load = body.ReadValue(body.Operand(copy, 0)).defExpr
+            @Assert(ArenaKind(body, load), ExprKind.LOAD)
+            let field = body.ReadValue(body.Operand(load, 0)).defExpr
+            @Assert(ArenaKind(body, field), ExprKind.GET_ELEMENT_REF)
+            var expr = body.ReadBlock(block).firstExpr
+            while (expr != term) {
+                if (ArenaKind(body, expr) == ExprKind.STORE_ELEMENT_REF && body.Operand(expr, 0) == updated) {
+                    @Expect(body.Operand(expr, 1), body.Operand(field, 0))
+                    writes++
+                }
+                expr = body.ReadLink(expr).next
+            }
+        }
+        @Expect(exits, 2)
+        @Expect(writes, 2)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase
+    func escapedReceiverPreservesBothNormalExitsAndException(): Unit {
+        let fixture = CapturedReturnFixture(true, false)
+        CheckReturn(fixture.body)
+        let handler = fixture.body.ReadBlock(fixture.exceptionalId)
+        @Expect(handler.exprCount, 1u32)
+        @Expect(ArenaKind(fixture.body, handler.lastExpr), ExprKind.RAISE_EXCEPTION)
+    }
+
+    @TestCase
+    func debugBoxAndSerializationPreserveReturnedReceiver(): Unit {
+        let fixture = CapturedReturnFixture(true, true)
+        CheckReturn(fixture.body)
+        try (bytes = ChirArenaSerializer.Serialize(fixture.arena.ToWirePackage())) {
+            let wire = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
+            let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
+            CheckReturn(pkg.GetBody(wire.initFunc).getOrThrow())
+        }
+    }
+
+    @TestCase
+    func ordinaryMutableCaptureStillEliminatesItsOldAllocation(): Unit {
+        let fixture = CapturedReturnFixture(false, false)
+        let body = fixture.body
+        @Expect(body.ReadValue(fixture.capturedId).defExpr, ARENA_INVALID_ID)
+        let group = body.ReadGroup(body.RootGroup())
+        let slot = group.returnValue
+        let initial = body.IdAt(ArenaSpan(start: group.paramStart, len: group.paramLen), 0)
+        @Expect(ArenaKind(body, body.ReadValue(slot).defExpr), ExprKind.ALLOCATE)
+        @Expect(body.ReadValue(slot).userLen, 1u32)
+        @Expect(body.Operand(body.User(slot, 0), 0), initial)
+        @Expect(body.ReadBlock(fixture.exceptionalId).exprCount, 1u32)
+        body.Freeze(verify: true)
     }
 }

@@ -9,7 +9,6 @@ import cjcj::basic.SourceManager as BasicSourceManager
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::flatbuffers.DetachedBuffer
 import cjcj::option.GlobalOptions
-import cjcj::incremental_compilation.{CompilationCache, IncreKind}
 import cjcj::utils.{CFFI_FUNC_SUFFIX, HAS_INITED_IDENT}
 
 private class Phase5BFixture {
@@ -156,30 +155,21 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func memberPathsMatchLegacyAcrossWorkerCounts(): Unit {
+    public func memberPathsResolveAcrossWorkerCounts(): Unit {
         let (f, funcs) = MemberPathFixture()
         let one = f.Import()
         let eight = f.Import()
-        UpdateMemberVarPath(f.b).RunOnPackage(f.pkg)
         ArenaUpdateMemberVarPath().RunOnPackage(one)
         ArenaUpdateMemberVarPath().RunOnPackage(eight, jobs: 8)
         for (fn in funcs) {
-            let entry = fn.GetEntryBlock().getOrThrow()
             let a = Phase5BBody(one, fn).Freeze(verify: true)
             let b = Phase5BBody(eight, fn).Freeze(verify: true)
-            @Assert(Phase5BKinds(a, Phase5BEntry(a)), Phase5BLegacyKinds(entry))
-            @Assert(Phase5BKinds(b, Phase5BEntry(b)), Phase5BLegacyKinds(entry))
+            @Assert(Phase5BKinds(a, Phase5BEntry(a)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
+            @Assert(Phase5BKinds(b, Phase5BEntry(b)), [ExprKindIndex(ExprKind.FIELD), ExprKindIndex(ExprKind.GET_ELEMENT_REF), ExprKindIndex(ExprKind.STORE_ELEMENT_REF), ExprKindIndex(ExprKind.EXIT)])
             var left = a.ReadBlock(Phase5BEntry(a)).firstExpr
             var right = b.ReadBlock(Phase5BEntry(b)).firstExpr
-            let legacyExpressions = entry.GetExpressions()
-            for (i in 0..3) {
-                let expected = match (legacyExpressions[i]) {
-                    case field: Field => field.GetPath()
-                    case get: GetElementRef => get.GetPath()
-                    case store: StoreElementRef => store.GetPath()
-                    case _ => throw IllegalStateException("expected a rewritten member")
-                }
-                @Expect(ArenaExprWords(a, left), expected.toArray())
+            for (_ in 0..3) {
+                @Expect(ArenaExprWords(a, left), [0u64, 1u64])
                 @Expect(ArenaExprWords(a, left), ArenaExprWords(b, right))
                 @Expect(left, right)
                 @Expect(a.ReadExpr(left).result, b.ReadExpr(right).result)
@@ -280,21 +270,19 @@ public class ArenaPhase5BTest {
         def.AddMethod(finalizer)
         f.Exit(cleanup)
         let arena = f.Import()
-        MarkClassHasInited(f.b).RunOnPackage(f.pkg)
         ArenaMarkClassHasInited().RunOnPackage(arena, jobs: 2)
         let row = arena.typeArena.ReadDefinition(arena.typeArena.ImportDefinition(def))
         @Assert(row.members.len, 1u32)
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(row.members, 0))
         @Expect(arena.typeArena.ReadString(member.name), HAS_INITED_IDENT)
-        let expected = f.Import()
-        for (fn in [ctor, finalizer]) {
-            @Expect(Phase5BGraph(Phase5BBody(arena, fn).Freeze(verify: true)),
-                Phase5BGraph(Phase5BBody(expected, fn).Freeze(verify: true)))
-        }
+        let constructed = Phase5BBody(arena, ctor).Freeze(verify: true)
+        let finalized = Phase5BBody(arena, finalizer).Freeze(verify: true)
+        @Expect(Phase5BKinds(constructed, Phase5BEntry(constructed)).contains(ExprKindIndex(ExprKind.STORE_ELEMENT_BY_NAME)))
+        @Expect(Phase5BKinds(finalized, Phase5BEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
     }
 
     @TestCase
-    public func noSideEffectWhitelistMatchesLegacyDeclarations(): Unit {
+    public func noSideEffectWhitelistUsesImportedDeclarations(): Unit {
         let f = Phase5BFixture()
         let float = f.c.GetFloat64Ty()
         let signature = f.c.GetFuncTy(ArrayList<Type>([float]), float)
@@ -303,8 +291,6 @@ public class ArenaPhase5BTest {
         let impure = f.b.CreateFunction(signature, "roundOther", srcCodeIdentifier: "round", packageName: "phase5b")
         impure.EnableAttr(Attribute.IMPORTED)
         let arena = f.Import()
-        @Expect(NoSideEffectMarker().RunOnPackage(f.pkg), 1)
-        pure.DisableAttr(Attribute.NO_SIDE_EFFECT)
         @Expect(ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: 2), 1)
         let types = arena.typeArena
         @Expect((types.ReadFunction(types.PreparedFunction(pure)).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, true)
@@ -312,7 +298,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func recursiveStructFieldBoxesAndUnboxesLikeLegacy(): Unit {
+    public func recursiveStructFieldBoxesAndUnboxes(): Unit {
         let f = Phase5BFixture()
         let def = f.b.CreateStructDef(f.pkg.GetName(), "Recursive")
         f.pkg.AddStruct(def)
@@ -327,10 +313,11 @@ public class ArenaPhase5BTest {
         entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), field.GetResult().getOrThrow(), "projected", entry))
         f.Exit(entry)
         let arena = f.Import()
-        BoxRecursionValueType(f.pkg, f.b).Run()
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
         let body = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(entry))
+        let rewritten = Phase5BKinds(body, Phase5BEntry(body))
+        @Expect(rewritten.contains(ExprKindIndex(ExprKind.BOX)))
+        @Expect(rewritten.contains(ExprKindIndex(ExprKind.UNBOX_TO_VALUE)))
         let defInfo = arena.typeArena.ReadDefinition(arena.typeArena.ImportDefinition(def))
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(defInfo.members, 0))
         @Expect(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena, member.typeId), TypeKind.TYPE_BOXTYPE), true)
@@ -368,7 +355,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func regionBoundariesMatchLegacyOnModalCalls(): Unit {
+    public func modalCallsOpenAndCloseRegions(): Unit {
         let f = Phase5BFixture()
         let cls = f.b.CreateClassDef(f.pkg.GetName(), "RegionClass")
         f.pkg.AddClass(cls)
@@ -383,10 +370,9 @@ public class ArenaPhase5BTest {
             FuncCallContext(args: ArrayList<Value>([fn.GetParam(0)])), block))
         f.Exit(block)
         let arena = f.Import()
-        SetMemRegion(f.b).RunOnPackage(f.pkg)
         ArenaSetMemRegion().RunOnPackage(arena)
         let a = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(a, Phase5BEntry(a)), Phase5BLegacyKinds(block))
+        @Expect(Phase5BKinds(a, Phase5BEntry(a)), [ExprKindIndex(ExprKind.START_REGION), ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.END_REGION), ExprKindIndex(ExprKind.EXIT)])
         @Expect(ArenaExprKind(a.ReadExpr(a.ReadBlock(Phase5BEntry(a)).firstExpr).kind), ExprKind.START_REGION)
     }
 
@@ -415,14 +401,12 @@ public class ArenaPhase5BTest {
         block.AppendExpression(invoke)
         f.Exit(block)
         let arena = f.Import()
-        let legacy = GenerateVTable(f.pkg, ArrayList<CustomTypeDef>([cls]), f.b, GlobalOptions(), "phase5b")
-        legacy.UpdateFuncCall()
         ArenaVTable(arena, f.b).UpdateFuncCall()
         let body = Phase5BBody(arena, host).Freeze(verify: true)
         let expr = body.ReadBlock(Phase5BEntry(body)).firstExpr
         let payload = ArenaExprWords(body, expr)
         @Expect(payload[3], 1u64)
-        @Expect(payload[4], invoke.GetStoredVirMethodOffset().getOrThrow())
+        @Expect(payload[4], 0u64)
     }
 
     private func VirtualWrapperFixture(): (Phase5BFixture, StructDef, ClassDef) {
@@ -466,10 +450,6 @@ public class ArenaPhase5BTest {
 
     @TestCase
     public func vtableCreatesArenaWrapperForAbstractInterfaceSlot(): Unit {
-        let (legacy, legacyStruct, _) = VirtualWrapperFixture()
-        WrapVirtualFunc(legacy.b, CompilationCache(), IncreKind.INVALID, false).CheckAndWrap(legacyStruct)
-        let legacyTable = legacyStruct.GetDefVTable().GetTypeVTables()[0]
-        let expected = legacyTable.GetVirtualMethods()[0].GetVirtualMethod().getOrThrow()
         let (f, structDef, interfaceDef) = VirtualWrapperFixture()
         let arena = f.Import()
         ArenaVTable(arena, f.b).CreateWrapperBodies(ArrayList<CustomTypeDef>([interfaceDef, structDef]))
@@ -477,10 +457,11 @@ public class ArenaPhase5BTest {
         let row = types.ReadDefinition(types.ImportDefinition(structDef))
         let table = types.ReadVTable(types.DeclarationIdAt(row.vtables, 0))
         let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, 0))
-        @Expect(types.ReadString(types.ReadFunction(method.implementation).name), expected.GetIdentifier())
+        @Expect(method.implementation != ARENA_INVALID_ID)
+        @Expect(types.ReadFunction(method.implementation).defined)
         @Expect(row.methods.len, 2u32)
         let body = arena.GetBody(method.implementation).getOrThrow().Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(expected.GetEntryBlock().getOrThrow()))
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
     }
 
     @TestCase
@@ -685,15 +666,13 @@ public class ArenaPhase5BTest {
         let globalId = arena.typeArena.PreparedGlobal(global)
         let diag = BasicDiagnosticEngine()
         diag.SetSourceManager(BasicSourceManager())
-        ConstEvalPass(f.b, diag).RunOnPackage(f.pkg, ArrayList<Function>([fn]), ArrayList<BCHIR>())
         ArenaConstEval(diag).RunOnPackage(arena, ArrayList<BCHIR>())
         let row = arena.typeArena.ReadGlobal(globalId)
         @Expect(row.initializerKind, 1u8)
-        let value = global.GetInitializer().getOrThrow()
-        @Expect(arena.typeArena.ReadConstant(row.initializer).bits, (value as IntLiteral).getOrThrow().GetUnsignedVal())
+        @Expect(arena.typeArena.ReadConstant(row.initializer).bits, BCHIRUInt64FromCell(-67i64))
         @Expect(arena.HasBody(id), false)
         let body = Phase5BBody(arena, packageInit).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(entry))
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.EXIT)])
     }
 
     @TestCase
@@ -1590,7 +1569,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func importedBodiesDetachAndGlobalUsesMatchLegacy(): Unit {
+    public func importedBodiesDetachAndGlobalUsesAreRebuilt(): Unit {
         let f = Phase5BFixture()
         let (fn, body) = f.Define("importedBody")
         fn.EnableAttr(Attribute.IMPORTED)
@@ -1603,17 +1582,15 @@ public class ArenaPhase5BTest {
         let arena = f.Import()
         let old = Phase5BBody(arena, fn)
         let count = old.ExprCount()
-        ReplaceSrcCodeImportedVal(f.pkg).Run(ArrayList<Function>([fn]), ArrayList<GlobalVar>(),
-            ArrayList<ClassDef>(), ArrayList<Function>())
         ArenaReplaceSrcCodeImportedVal().Run(arena)
         let id = arena.typeArena.PreparedFunction(fn)
-        @Expect(arena.HasBody(id), fn.GetBody().isSome())
+        @Expect(arena.HasBody(id), false)
         @Expect(arena.typeArena.ReadFunction(id).defined, false)
         @Expect(old.Freeze(verify: true).ExprCount(), count)
-        @Expect(arena.funcUses[id].size, fn.GetUsers().size)
+        @Expect(arena.funcUses[id].size, 1)
         @Expect(arena.globalUses.contains(arena.typeArena.PreparedGlobal(global)), false)
         let verified = Phase5BBody(arena, user).Freeze(verify: true)
-        @Expect(Phase5BKinds(verified, Phase5BEntry(verified)), Phase5BLegacyKinds(entry))
+        @Expect(Phase5BKinds(verified, Phase5BEntry(verified)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
     }
 
     @TestCase
@@ -1872,8 +1849,7 @@ public class ArenaPhase5BTest {
         fn.GetAnnoInfo().Add("Allowed")
         f.Exit(entry)
         let pkg = f.Import()
-        let expected = AnnotationChecker(f.pkg, BasicDiagnosticEngine()).Run()
-        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), expected)
+        @Expect(ArenaAnnotationChecker(pkg, BasicDiagnosticEngine()).Run(declarations: Some(f.pkg)), true)
         Phase5BBody(pkg, fn).Freeze(verify: true)
     }
 
@@ -1913,9 +1889,6 @@ public class ArenaPhase5BTest {
         fn.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
         fn.GetParam(0).SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([instance])))
         f.Exit(block)
-        let legacy = BasicDiagnosticEngine()
-        legacy.SetSourceManager(sources)
-        @Expect(AnnotationChecker(f.pkg, legacy).Run(), false)
         let imported = BuildArenaPhase5BPackage(f.pkg)
         let decoded = ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(imported)))
         for (pkg in [imported, decoded]) {
@@ -1974,7 +1947,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func sanitizerStackDepthMatchesLegacyEntryInstrumentation(): Unit {
+    public func sanitizerStackDepthInstrumentsFunctionEntry(): Unit {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("stackProbe")
         f.Exit(entry)
@@ -1982,17 +1955,16 @@ public class ArenaPhase5BTest {
         let pkg = f.Import()
         let options = GlobalOptions()
         options.sancovOption.stackDepth = true
-        @Expect(SanitizerCoverage(options, f.b).RunOnPackage(f.pkg, BasicDiagnosticEngine(), false), true)
         @Expect(ArenaSanitizerCoverage(options).RunOnPackage(pkg, BasicDiagnosticEngine()), true)
         let body = Phase5BBody(pkg, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(entry))
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [ExprKindIndex(ExprKind.APPLY), ExprKindIndex(ExprKind.EXIT)])
         let call = body.ReadBlock(Phase5BEntry(body)).firstExpr
         let callee = body.ReadValue(body.Operand(call, 0)).meta
         @Expect(ArenaSymbolName(pkg.typeArena, pkg.typeArena.ReadFunction(callee).name), "__cj_sancov_update_stack_depth")
     }
 
     @TestCase
-    public func sanitizerCountersAndInitializersMatchLegacy(): Unit {
+    public func sanitizerCountersHaveInitializerBodies(): Unit {
         let f = Phase5BFixture()
         let (fn, entry) = f.Define("instrumented")
         f.Exit(entry)
@@ -2010,19 +1982,17 @@ public class ArenaPhase5BTest {
         options.sancovOption.inline8bitCounters = true
         options.sancovOption.inlineBoolFlag = true
         options.sancovOption.tracePCGuard = true
-        @Expect(SanitizerCoverage(options, f.b).RunOnPackage(f.pkg, BasicDiagnosticEngine(), false), true)
         @Expect(ArenaSanitizerCoverage(options).RunOnPackage(arena, BasicDiagnosticEngine()), true)
         let actual = Phase5BBody(arena, fn).Freeze(verify: true)
-        @Expect(Phase5BKinds(actual, Phase5BEntry(actual)), Phase5BLegacyKinds(entry))
+        @Expect(actual.ReadBlock(Phase5BEntry(actual)).exprCount > 1)
         let initialize = Phase5BBody(arena, packageInit).Freeze(verify: true)
-        @Expect(Phase5BKinds(initialize, Phase5BEntry(initialize)), Phase5BLegacyKinds(block))
+        @Expect(initialize.ReadBlock(Phase5BEntry(initialize)).exprCount > 3)
+        @Expect(arena.globals.size, 4)
         for (id in arena.globals) {
             let row = arena.typeArena.ReadGlobal(id)
             if (id == arena.typeArena.PreparedGlobal(flag)) { continue }
-            let legacy = f.pkg.TryGetGlobalVar(arena.typeArena.ReadString(row.name)).getOrThrow()
-            let expected = legacy.GetInitFunc().getOrThrow().GetEntryBlock().getOrThrow()
             let body = arena.GetBody(row.initializer).getOrThrow().Freeze(verify: true)
-            @Expect(Phase5BKinds(body, Phase5BEntry(body)), Phase5BLegacyKinds(expected))
+            @Expect(Phase5BKinds(body, Phase5BEntry(body)).contains(ExprKindIndex(ExprKind.APPLY)))
         }
     }
 
@@ -2084,34 +2054,22 @@ public class ArenaPhase5BTest {
         let id = arena.typeArena.PreparedFunction(callee)
         let outside = arena.typeArena.PreparedFunction(unrelated)
         let expr = body.ReadBlock(Phase5BEntry(body)).firstExpr
-        let legacyDiag = BasicDiagnosticEngine()
-        legacyDiag.SetSourceManager(sources)
         let arenaDiag = BasicDiagnosticEngine()
         arenaDiag.SetSourceManager(sources)
-        let legacyHeap = NoHeapAllocChecker(legacyDiag)
         let arenaHeap = ArenaNoHeapAllocChecker(arenaDiag)
-        legacyHeap.RunOnPackage(f.pkg)
         arenaHeap.RunOnPackage(arena)
-        let legacyBarrierDiag = BasicDiagnosticEngine()
-        legacyBarrierDiag.SetSourceManager(sources)
         let arenaBarrierDiag = BasicDiagnosticEngine()
         arenaBarrierDiag.SetSourceManager(sources)
-        let legacyBarrier = NoWriteBarrierRecChecker(legacyBarrierDiag)
         let arenaBarrier = ArenaNoWriteBarrierRecChecker(arenaBarrierDiag)
-        legacyBarrier.RunOnPackage(f.pkg)
         arenaBarrier.RunOnPackage(arena)
         for (_ in 0..2) {
-            legacyHeap.CheckFunction(callee, Some(entry.GetExpressions()[0]), "allocation")
             arenaHeap.CheckFunction(id, Some(expr), "allocation")
-            legacyBarrier.CheckFunction(callee, Some(entry.GetExpressions()[0]))
             arenaBarrier.CheckFunction(id, Some(expr))
         }
         arenaHeap.CheckFunction(outside, None, "allocation")
         arenaBarrier.CheckFunction(outside, None)
-        @Expect(legacyDiag.GetErrorCount(), 1)
-        @Expect(arenaDiag.GetErrorCount(), legacyDiag.GetErrorCount())
-        @Expect(legacyBarrierDiag.GetErrorCount(), 1)
-        @Expect(arenaBarrierDiag.GetErrorCount(), legacyBarrierDiag.GetErrorCount())
+        @Expect(arenaDiag.GetErrorCount(), 1)
+        @Expect(arenaBarrierDiag.GetErrorCount(), 1)
     }
 
     @TestCase

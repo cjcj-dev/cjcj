@@ -5,7 +5,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{GlobalOptions, TripleInfo}
 
 // Exercise the real call emitter for Ref<Tuple>, complementing the public
@@ -20,8 +19,8 @@ public class AggregateArgumentOwnerTest {
         options.host = TripleInfo()
         options.target = TripleInfo()
         let diag = DiagnosticEngine()
-        let pkgContext = CGPkgContext(CHIRData(context, pkg), options, false,
-            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag), CachedMangleMap())
+        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+            diag)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         try {
             let tuple = context.GetTupleTy(ArrayList<Type>([context.GetInt64Ty(), context.GetInt64Ty()]))

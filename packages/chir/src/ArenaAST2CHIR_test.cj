@@ -16,6 +16,7 @@ import cjcj::ast.{
     VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
 }
 import cjcj::basic.{DiagnosticEngine, Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt, SourceManager}
+import cjcj::incremental_compilation.IncreKind
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
 import cjcj::utils.OverflowStrategy
@@ -59,6 +60,7 @@ class ArenaASTFixture {
         decl.curFile = file
         decl.fullPackageName = ast.fullPackageName
         decl.mangledName = name
+        decl.toBeCompiled = true
         decl.rawMangleName = name
         decl.EnableAttr(AstAttr.GLOBAL)
         file.decls.add(decl)
@@ -105,11 +107,11 @@ class ArenaASTFixture {
         return (result.arena, cold, context)
     }
 
-    func Legacy(): ChirArenaPackage {
+    func Fallback(): ChirArenaPackage {
         let builder = CHIRBuilder(CHIRContext())
-        let lower = FaithfulAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, diag: Some(DiagnosticEngine()))
-        if (!lower.ToCHIRPackage(ast)) { throw IllegalStateException(lower.GetFailureReason()) }
-        return ChirArenaPackage.BuildFromLegacyPackage(lower.GetPackage().getOrThrow())
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources,
+            diag: Some(DiagnosticEngine()), kind: IncreKind.INCR, chirWFC: true)
+        return lower.BuildArenaPackage(ast)
     }
 }
 
@@ -181,7 +183,7 @@ func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): I
 class ArenaAST2CHIRTest {
     private func Shape(f: ArenaASTFixture, name: String): Unit {
         let (native, _, _) = f.Arena()
-        let legacy = f.Legacy()
+        let legacy = f.Fallback()
         @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(legacy, name)))
     }
 
@@ -230,7 +232,7 @@ class ArenaAST2CHIRTest {
         Shape(f, "arithmetic")
         let (arena, _, _) = f.Arena()
         @Expect(ArenaASTExecute(f, arena, "arithmetic"), 42)
-        @Expect(ArenaASTExecute(f, f.Legacy(), "arithmetic"), 42)
+        @Expect(ArenaASTExecute(f, f.Fallback(), "arithmetic"), 42)
     }
 
     @TestCase
@@ -361,7 +363,7 @@ class ArenaAST2CHIRTest {
         f.Add("write_global", [assign, CreateRefExpr(global)], f.intTy)
         Shape(f, "write_global")
         let (arena, _, _) = f.Arena()
-        let legacy = f.Legacy()
+        let legacy = f.Fallback()
         @Expect(arena.globals.size, legacy.globals.size)
         @Expect(ArenaASTShape(arena.GetBody(arena.initFunc).getOrThrow()),
             ArenaASTShape(legacy.GetBody(legacy.initFunc).getOrThrow()))
@@ -448,7 +450,7 @@ class ArenaAST2CHIRTest {
         }
 
         let (arena, _, _) = f.Arena()
-        for (pkg in [f.Legacy(), arena]) {
+        for (pkg in [f.Fallback(), arena]) {
             let body = ArenaASTBody(pkg, "get_method")
             var instantiations = 0
             for (i in 0..body.ExprCount()) {
@@ -570,7 +572,7 @@ class ArenaAST2CHIRTest {
         @Expect(result.directTranslatedCount, 1)
         @Expect(result.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, result.arena, "range_sum"), 10)
-        @Expect(ArenaASTExecute(f, f.Legacy(), "range_sum"), 10)
+        @Expect(ArenaASTExecute(f, f.Fallback(), "range_sum"), 10)
     }
 
     @TestCase
@@ -599,7 +601,7 @@ class ArenaAST2CHIRTest {
         Shape(f, "raise_error")
         let (arena, _, _) = f.Arena()
         let body = ArenaASTBody(arena, "guarded_divide")
-        let legacy = ArenaASTBody(f.Legacy(), "guarded_divide")
+        let legacy = ArenaASTBody(f.Fallback(), "guarded_divide")
         @Expect(ArenaASTShape(body), ArenaASTShape(legacy))
         var found = false
         for (id in 0..body.ExprCount()) {
@@ -678,7 +680,7 @@ class ArenaAST2CHIRTest {
         Shape(f, "update_value")
         Shape(f, "read_box_value")
         let (direct, _, _) = f.Arena()
-        let legacy = f.Legacy()
+        let legacy = f.Fallback()
         @Expect(direct.definitions.size, legacy.definitions.size)
         @Expect(direct.definitions.size, 4)
     }
@@ -726,7 +728,7 @@ class ArenaAST2CHIRTest {
         @Expect(result.directTranslatedCount, 1)
         @Expect(result.fallbackTranslatedCount, 0)
         let body = ArenaASTBody(result.arena, "read_bound")
-        @Expect(ArenaASTShape(body), ArenaASTShape(ArenaASTBody(f.Legacy(), "read_bound")))
+        @Expect(ArenaASTShape(body), ArenaASTShape(ArenaASTBody(f.Fallback(), "read_bound")))
         let types = result.arena.typeArena
         var fields = 0
         for (i in 0..body.ExprCount()) {
@@ -749,7 +751,9 @@ class ArenaAST2CHIRTest {
         try {
             @Assert(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, builder), true)
         } finally { bytes.close() }
-        UpdateMemberVarPath(builder).RunOnPackage(context.GetCurPackage().getOrThrow())
+        let restored = ChirArenaPackage.BuildFromLegacyPackageParallel(context.GetCurPackage().getOrThrow(), 1)
+        ArenaUpdateMemberVarPath().RunOnPackage(restored)
+        ChirArenaVerifier.Verify(ArenaASTBody(restored, "read_bound"))
     }
 
     @TestCase
@@ -837,7 +841,7 @@ class ArenaAST2CHIRTest {
         let (result, _, _) = f.Build()
         @Expect(result.directTranslatedCount, 6)
         @Expect(result.fallbackTranslatedCount, 0)
-        for (arena in [result.arena, f.Legacy()]) {
+        for (arena in [result.arena, f.Fallback()]) {
             @Expect(match (ArenaASTRun(f, arena, "throwing_above_max")) { case IException(_) => true case _ => false }, true)
             @Expect(match (ArenaASTRun(f, arena, "throwing_below_min")) { case IException(_) => true case _ => false }, true)
             @Expect(ArenaASTExecute(f, arena, "wrapping_above_max"), Int64.Min)

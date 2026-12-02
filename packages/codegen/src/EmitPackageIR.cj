@@ -13,8 +13,6 @@ import cjcj::chir.EnumType
 import cjcj::chir.ExprKind
 import cjcj::chir.Function
 import cjcj::chir.LocalLoweringTargetChecker
-import cjcj::chir.NoHeapAllocChecker
-import cjcj::chir.NoWriteBarrierRecChecker
 import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, EnvironmentType, OSType}
@@ -106,10 +104,10 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     EmitTIOrTTForCustomDefs(cgMod)
     EmitGlobalVariableIR(cgMod, subCHIRPackage.chirGVs, subCHIRPackage.splitNum)
     for (chirFunc in subCHIRPackage.chirFuncs) {
-        EmitFunctionIR(cgMod, chirFunc, freeBody: !cgMod.GetCGContext().GetCGPkgContext().IsSharedForImport(chirFunc))
+        EmitFunctionIR(cgMod, chirFunc)
     }
     for (chirFunc in subCHIRPackage.chirImportedInlineFuncs) {
-        let raw = EmitFunctionIR(cgMod, chirFunc, freeBody: false, arenaOwner: false).getOrThrow().GetRawFunction()
+        let raw = EmitFunctionIR(cgMod, chirFunc, arenaOwner: false).getOrThrow().GetRawFunction()
         AddLinkageTypeMetadata(raw, LLVMLinkage.AvailableExternally, true)
         unsafe { LLVMSetLinkage(raw, LLVMLinkageValue(LLVMLinkage.AvailableExternally)) }
     }
@@ -200,6 +198,7 @@ public interface ModuleEmission {
 internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
         let cgModules = cgPkgContext.GetCGModules()
+        cgPkgContext.SetArenaOwners(cgModules.map({ mod => mod.GetCGContext().GetSubCHIRPackage() }))
         let options = cgPkgContext.GetGlobalOptions()
         if (options.NeedDumpIRToFile()) {
             ClearOldIRDumpFiles(options.output, cgPkgContext.GetCurrentPkgName())
@@ -209,27 +208,18 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let width = if (IsModuleGenerationSerial(options)) { 1 } else { threadNum }
             eprintln("CJCJ_BACKEND_CONCURRENCY threadNum=${width} cgModules.size=${cgModules.size}")
         }
-        try {
-            if (IsModuleGenerationSerial(options)) {
-                for (cgModule in cgModules) {
-                    GenSubCHIRPackage(cgModule)
-                }
-            } else {
-                let taskQueueDefinitions = TaskQueue(threadNum)
-                let results = ArrayList<TaskResult<Unit>>()
-                for (cgModule in cgModules) {
-                    results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) }))
-                }
-                taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
-                ConsumeModuleGenerationResults(results)
+        if (IsModuleGenerationSerial(options)) {
+            for (cgModule in cgModules) {
+                GenSubCHIRPackage(cgModule)
             }
-        } finally {
-            // Every owner and importer has stopped reading CHIR, including on worker failure.
-            if (cgPkgContext.arenaSymbols.isNone()) {
-                for (fn in cgPkgContext.GetSharedForImportFuncs()) {
-                    if (let Some(body) <- fn.GetBody()) { cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body) }
-                }
+        } else {
+            let taskQueueDefinitions = TaskQueue(threadNum)
+            let results = ArrayList<TaskResult<Unit>>()
+            for (cgModule in cgModules) {
+                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) }))
             }
+            taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
+            ConsumeModuleGenerationResults(results)
         }
         cgPkgContext.CheckArenaEmissions()
         // This is the sole cross-module IR-reading phase. Do not enqueue any
@@ -361,16 +351,13 @@ internal func WithDeferredConstraintReports(checkers: ArrayList<(() -> Unit, () 
 }
 
 public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enableIncrement: Bool,
-    noHeapAllocChecker: NoHeapAllocChecker, noWriteBarrierRecChecker: NoWriteBarrierRecChecker,
+    arenaPackage: ChirArenaPackage, arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker,
+    arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker,
     cachedMangleMap!: CachedMangleMap = CachedMangleMap(),
-    localLoweringChecker!: Option<LocalLoweringTargetChecker> = None,
-    arenaPackage!: Option<ChirArenaPackage> = None,
-    arenaNoHeapAllocChecker!: Option<ArenaNoHeapAllocChecker> = None,
-    arenaNoWriteBarrierRecChecker!: Option<ArenaNoWriteBarrierRecChecker> = None): ArrayList<LLVMModuleHandle> {
-    let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, noHeapAllocChecker,
-        noWriteBarrierRecChecker, cachedMangleMap, localLoweringChecker: localLoweringChecker,
-        arenaPackage: arenaPackage, arenaNoHeapAllocChecker: arenaNoHeapAllocChecker,
-        arenaNoWriteBarrierRecChecker: arenaNoWriteBarrierRecChecker)
+    localLoweringChecker!: Option<LocalLoweringTargetChecker> = None): ArrayList<LLVMModuleHandle> {
+    let cgPkgContext = CGPkgContext(chirData, options, enableIncrement, arenaPackage,
+        arenaNoHeapAllocChecker, arenaNoWriteBarrierRecChecker, cachedMangleMap,
+        localLoweringChecker: localLoweringChecker)
     var failed = false
     try {
     let splitter = CHIRSplitter(cgPkgContext)
@@ -381,27 +368,10 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     if (!InitIncrementalGen(cgPkgContext)) {
         return cgPkgContext.ReleaseLLVMModules()
     }
-    if (arenaPackage.isSome()) {
-        cgPkgContext.SetArenaOwners(subPackages)
-        // The package still owns declaration shells for linkage. Drop the
-        // legacy instructions and their external use edges before lowering.
-        for (fn in cgPkgContext.GetCHIRPackage().GetGlobalFunctionsRef()) {
-            if (let Some(body) <- fn.GetBody()) {
-                cgPkgContext.GetCHIRBuilder().context.FreeMemoryInFunc(body)
-                fn.DestroyFuncBody()
-            }
-        }
-    }
     let checkers = ArrayList<(() -> Unit, () -> Unit)>([
-        (noHeapAllocChecker.BeginDeferredReports, noHeapAllocChecker.FlushDeferredReports),
-        (noWriteBarrierRecChecker.BeginDeferredReports, noWriteBarrierRecChecker.FlushDeferredReports)
+        (arenaNoHeapAllocChecker.BeginDeferredReports, arenaNoHeapAllocChecker.FlushDeferredReports),
+        (arenaNoWriteBarrierRecChecker.BeginDeferredReports, arenaNoWriteBarrierRecChecker.FlushDeferredReports)
     ])
-    if (let Some(checker) <- arenaNoHeapAllocChecker) {
-        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
-    }
-    if (let Some(checker) <- arenaNoWriteBarrierRecChecker) {
-        checkers.add((checker.BeginDeferredReports, checker.FlushDeferredReports))
-    }
     // GenSubCHIRPackages drains each phase before returning or throwing.
     let localizedSymbols = HashSet<String>()
     WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) })

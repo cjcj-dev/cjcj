@@ -5,7 +5,7 @@ import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
 import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ArenaExprKind, ArenaValueTag, ArenaSpan, BlockId, ChirArenaPackage, ChirFuncArena}
-import cjcj::chir.{ApplyBase, Block, BlockGroup, DynamicDispatch, DynamicDispatchWithException, ExprKind, FuncKind, GetInstantiateValue}
+import cjcj::chir.{ExprKind, FuncKind}
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
@@ -253,13 +253,11 @@ private class SubCHIRPackagesCache {
     let importedCFuncsCache: HashMap<String, Int64> = HashMap<String, Int64>()
 }
 
-private func HasExecutableBody(fn: Function, arenaPackage: Option<ChirArenaPackage>): Bool {
-    if (let Some(pkg) <- arenaPackage) { return GetExecutableArenaBody(pkg, fn).isSome() }
-    return fn.IsFuncWithBody()
+private func HasExecutableBody(fn: Function, arenaPackage: ChirArenaPackage): Bool {
+    return GetExecutableArenaBody(arenaPackage, fn).isSome()
 }
 
-func CodeGenDefinedFunctions(pkg: Package, arenaPackage: Option<ChirArenaPackage>): ArrayList<Function> {
-    if (arenaPackage.isNone()) { return pkg.GetGlobalFuncsWithBody() }
+func CodeGenDefinedFunctions(pkg: Package, arenaPackage: ChirArenaPackage): ArrayList<Function> {
     let result = ArrayList<Function>()
     for (fn in pkg.GetGlobalFunctionsRef() where HasExecutableBody(fn, arenaPackage)) {
         result.add(fn)
@@ -318,7 +316,7 @@ public class CHIRSplitter {
     }
 
     public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package,
-        arenaPackage!: Option<ChirArenaPackage> = None): Int64 {
+        arenaPackage: ChirArenaPackage): Int64 {
         if (!options.adaptiveOptimizedAPC) {
             return 1
         }
@@ -383,13 +381,13 @@ public class CHIRSplitter {
         let options = cgPkgCtx.GetGlobalOptions()
         let chirPkg = cgPkgCtx.GetCHIRPackage()
         splitNum = if (options.adaptiveOptimizedAPC) {
-            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg, arenaPackage: cgPkgCtx.arenaSymbols?.pkg)
+            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg, cgPkgCtx.arenaSymbols.pkg)
         } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {
             1
         }
-        let bodyFuncCount = CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols?.pkg).size
+        let bodyFuncCount = CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols.pkg).size
         if (splitNum > bodyFuncCount) {
             splitNum = bodyFuncCount
         }
@@ -416,7 +414,7 @@ public class CHIRSplitter {
     }
 
     private func FunctionExprNum(fn: Function): Int64 {
-        return SplitFunctionExprNum(fn, cgPkgCtx.arenaSymbols?.pkg)
+        return SplitFunctionExprNum(fn, cgPkgCtx.arenaSymbols.pkg)
     }
 
     private func FindIdxInCache(key: String): Int64 {
@@ -445,7 +443,7 @@ public class CHIRSplitter {
         let normalFuncs = ArrayList<FunctionSplitItem>()
         var total: Int64 = 0
         var largest: Int64 = 0
-        for (fn in CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols?.pkg)) {
+        for (fn in CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols.pkg)) {
             let count = FunctionExprNum(fn)
             total += count
             largest = SplitMax(largest, count)
@@ -497,7 +495,7 @@ public class CHIRSplitter {
             if (!subCHIRPackagesCache.funcsCache.contains(initName)) {
                 subCHIRPackagesCache.funcsCache[initName] = targetIndex
             }
-            if (HasExecutableBody(initFn, cgPkgCtx.arenaSymbols?.pkg) && packages[targetIndex].AddFunction(initFn)) {
+            if (HasExecutableBody(initFn, cgPkgCtx.arenaSymbols.pkg) && packages[targetIndex].AddFunction(initFn)) {
                 packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(initFn)
             }
             if (let Some(literalFn) <- literalInitFunc) {
@@ -505,7 +503,7 @@ public class CHIRSplitter {
                 if (!subCHIRPackagesCache.funcsCache.contains(literalName)) {
                     subCHIRPackagesCache.funcsCache[literalName] = targetIndex
                 }
-                if (HasExecutableBody(literalFn, cgPkgCtx.arenaSymbols?.pkg) &&
+                if (HasExecutableBody(literalFn, cgPkgCtx.arenaSymbols.pkg) &&
                     packages[targetIndex].AddFunction(literalFn)) {
                     packages[targetIndex].exprNumInChirFuncs += FunctionExprNum(literalFn)
                 }
@@ -555,7 +553,7 @@ public class CHIRSplitter {
     private func SplitForeigns(packages: ArrayList<SubCHIRPackage>): Unit {
         let chirPkg = cgPkgCtx.GetCHIRPackage()
         for (fn in chirPkg.GetGlobalFunctionsRef() where !fn.IsPureAbstract() &&
-            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
+            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols.pkg)) {
             if (!fn.TestAttr(Attribute.FOREIGN) || fn.GetPackageName() != chirPkg.GetName()) {
                 continue
             }
@@ -685,7 +683,7 @@ public class CHIRSplitter {
             return
         }
         for (fn in cgPkgCtx.GetCHIRPackage().GetGlobalFunctionsRef() where !fn.IsPureAbstract() &&
-            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols?.pkg)) {
+            !HasExecutableBody(fn, cgPkgCtx.arenaSymbols.pkg)) {
             let isCFunc = if (let Some(funcTy) <- fn.GetFuncType()) {
                 funcTy.IsCFunc()
             } else {
@@ -995,11 +993,8 @@ private func InlineCandidate(fn: Function): Bool {
     return !fn.IsConstructor() && !fn.IsPrimalConstructor()
 }
 
-private func SplitFunctionExprNum(fn: Function, arenaPackage: Option<ChirArenaPackage>): Int64 {
-    if (let Some(pkg) <- arenaPackage) {
-        return Int64(GetExecutableArenaBody(pkg, fn)?.ExprCount() ?? 0)
-    }
-    return fn.GetBody()?.GetExpressionsNum() ?? 0
+private func SplitFunctionExprNum(fn: Function, arenaPackage: ChirArenaPackage): Int64 {
+    return Int64(GetExecutableArenaBody(arenaPackage, fn)?.ExprCount() ?? 0)
 }
 
 private class BlockVisit<T> {
@@ -1080,7 +1075,7 @@ private class SplitCallGraph {
     let sizes: Array<Int64>
     let rest: Int64
 
-    init(items: ArrayList<SplitGraphNode>, rest: Int64, arenaSymbols: Option<ArenaCodeGenSymbols>) {
+    init(items: ArrayList<SplitGraphNode>, rest: Int64, symbols: ArenaCodeGenSymbols) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
         sizes = Array<Int64>(items.size, { i => items[i].exprNum })
@@ -1089,49 +1084,11 @@ private class SplitCallGraph {
         // A locally emitted specialization can retain the source package
         // name of its generic declaration.
         for (i in 0..items.size) { ids[items[i].fn.nodeId] = i }
-        if (let Some(symbols) <- arenaSymbols) {
-            for (i in 0..items.size) {
-                ScanArena(i, GetExecutableArenaBody(symbols.pkg, items[i].fn).getOrThrow(), ids, symbols)
-            }
-        } else {
-            for (i in 0..items.size) { Scan(i, ids) }
+        for (i in 0..items.size) {
+            ScanArena(i, GetExecutableArenaBody(symbols.pkg, items[i].fn).getOrThrow(), ids, symbols)
         }
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
-        }
-    }
-
-    private func Scan(u: Int64, ids: HashMap<Int64, Int64>): Unit {
-        let item = items[u]
-        let body = item.fn.GetBody() ?? return
-        let loops = if (let Some(entry) <- body.GetEntryBlock()) {
-            ComputeLoopBlockIds<Block>(entry, { block => block.nodeId },
-                { block => block.GetSuccessors() }, { block => block.GetPredecessorsRef() })
-        } else { HashSet<Int64>() }
-        for (block in body.GetBlocksRef()) {
-            let weight = if (loops.contains(block.nodeId)) { LOOP_CALL_WEIGHT } else { BASE_CALL_WEIGHT }
-            for (expr in block.GetExpressionsRef()) {
-                let kind = expr.GetExprKind()
-                var direct = false
-                let callee: Option<Function> = match (kind) {
-                    case ExprKind.APPLY | ExprKind.TRY_APPLY =>
-                        direct = true
-                        ApplyBase(expr).GetCallee().AsFunction()
-                    case ExprKind.GET_INSTANTIATE_VALUE =>
-                        (expr as GetInstantiateValue).getOrThrow().GetGenericResult().AsFunction()
-                    case ExprKind.INVOKE | ExprKind.INVOKESTATIC =>
-                        (expr as DynamicDispatch).getOrThrow().GetCallee()
-                    case ExprKind.TRY_INVOKE | ExprKind.TRY_INVOKESTATIC =>
-                        (expr as DynamicDispatchWithException).getOrThrow().GetCallee()
-                    case ExprKind.LAMBDA | ExprKind.SPAWN | ExprKind.START_REGION | ExprKind.END_REGION =>
-                        item.eligible = false
-                        None
-                    case _ => None
-                }
-                if (let Some(fn) <- callee && let Some(v) <- ids.get(fn.nodeId)) {
-                    RecordEdge(u, v, kind, direct, weight)
-                }
-            }
         }
     }
 
@@ -1318,7 +1275,6 @@ private class SplitCallGraph {
             if (parts.size >= 16) { budget = SplitMin(budget, SplitMax(192, part.exprNumInChirFuncs / 12)) }
             for (v in candidates where items[v].exprNum <= budget) {
                 if (part.AddImportedInlineFunc(items[v].fn)) {
-                    ctx.RegisterSharedForImport(items[v].fn)
                     if (items[v].fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) { genericCopies++ } else { ordinaryCopies++ }
                     part.importedExprNum += items[v].exprNum
                     budget -= items[v].exprNum

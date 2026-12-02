@@ -5,7 +5,7 @@ import std.sort.sort
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::incremental_compilation.{CompilationCache, IncreKind, VirtualWrapperDepMap}
-import cjcj::utils.{CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex}
+import cjcj::utils.{CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex, ProfileRecorder, TaskQueue, TaskResult}
 
 private func ArenaFuncTypeMatch(parentFuncType: FuncType, curFuncType: FuncType): Bool {
     let parentFuncParamTypes = parentFuncType.GetParamTypes()
@@ -50,6 +50,54 @@ public class ArenaVTable {
     public init(pkg: ChirArenaPackage, builder: CHIRBuilder) {
         this.pkg = pkg
         this.builder = builder
+    }
+
+    public func CreateDeclarationTables(candidateDefs: ArrayList<CustomTypeDef>, jobs: UInt64): Unit {
+        try (recorder = ProfileRecorder("GenerateVTable", "CreateVTable")) {
+            if (jobs == 1u64) {
+                let vtableGenerator = VTableGenerator(builder)
+                for (customDef in candidateDefs) {
+                    vtableGenerator.GenerateVTable(customDef)
+                }
+            } else {
+                let taskQueue = TaskQueue(Int64(jobs))
+                let vtableGeneratorList = ArrayList<VTableGenerator>()
+                let results = ArrayList<TaskResult<Unit>>()
+                for (customDef in candidateDefs) {
+                    let vtableGenerator = VTableGenerator(builder)
+                    vtableGeneratorList.add(vtableGenerator)
+                    let generatorPtr = vtableGenerator
+                    let customDefPtr = customDef
+                    results.add(taskQueue.AddTask<Unit>({ =>
+                        generatorPtr.GenerateVTable(customDefPtr)
+                    }))
+                }
+                taskQueue.RunAndWaitForAllTasksCompleted()
+                var firstFailure: Option<Exception> = None
+                for (result in results) {
+                    try {
+                        result.get()
+                    } catch (e: Exception) {
+                        if (firstFailure.isNone()) { firstFailure = Some(e) }
+                    }
+                }
+                if (let Some(e) <- firstFailure) { throw e }
+            }
+            // Function instances are shared between definitions. Replay attribute snapshots
+            // in candidate order only after all workers have finished reading them.
+            for (customDef in candidateDefs) {
+                if (customDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+                    continue
+                }
+                let vtable = customDef.GetDefVTable()
+                for (typeVTable in vtable.GetModifiableTypeVTables()) {
+                    for (info in typeVTable.GetModifiableVirtualMethods()) {
+                        info.UpdateInstanceAttributeInfo()
+                    }
+                }
+                UpdateInstanceAttr(vtable)
+            }
+        }
     }
 
     public func UpdateOperatorVirFunc(declarations: Package): Unit {
@@ -884,4 +932,499 @@ private func ArenaOperatorKind(name: String): ExprKind {
     }
     CJC_ASSERT(name == "/")
     return ExprKind.DIV
+}
+
+private let OVERFLOW_OPERATOR_NAMES: Array<String> = ["+", "-", "*", "/"]
+
+public func IsVirtualFunction(funcDecl: Function): Bool {
+    let parent = funcDecl.GetParentCustomTypeDef() ?? return false
+    let parentClass = (parent as ClassDef) ?? return false
+    if (parentClass.IsInterface()) {
+        return true
+    }
+    if (!parentClass.CanBeInherited()) {
+        return false
+    }
+    if (funcDecl.TestAttr(Attribute.STATIC)) {
+        return true
+    }
+    if (funcDecl.GetFuncKind() == FuncKind.CLASS_CONSTRUCTOR || funcDecl.GetFuncKind() == FuncKind.FINALIZER) {
+        return false
+    }
+    if (funcDecl.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+        return false
+    }
+    if (!funcDecl.TestAttr(Attribute.PUBLIC) && !funcDecl.TestAttr(Attribute.PROTECTED)) {
+        return false
+    }
+    return funcDecl.TestAttr(Attribute.VIRTUAL) || funcDecl.TestAttr(Attribute.ABSTRACT) ||
+        funcDecl.TestAttr(Attribute.OVERRIDE)
+}
+
+private func CollectNonExtendParentDefs(cur: ClassDef, allParents: HashSet<Int64>): Unit {
+    if (allParents.contains(cur.nodeId)) {
+        return
+    }
+    allParents.add(cur.nodeId)
+    for (parent in cur.GetImplementedInterfaceDefs()) {
+        CollectNonExtendParentDefs(parent, allParents)
+    }
+    if (let Some(superDef) <- cur.GetSuperClassDef()) {
+        CollectNonExtendParentDefs(superDef, allParents)
+    }
+}
+
+public func ParentDefIsFromExtend(cur: CustomTypeDef, parent: ClassDef): Bool {
+    let allParents = HashSet<Int64>()
+    for (parentDef in cur.GetImplementedInterfaceDefs()) {
+        CollectNonExtendParentDefs(parentDef, allParents)
+    }
+    if (let Some(clsDef) <- (cur as ClassDef)) {
+        if (let Some(superDef) <- clsDef.GetSuperClassDef()) {
+            CollectNonExtendParentDefs(superDef, allParents)
+        }
+    }
+    return cur.nodeId != parent.nodeId && !allParents.contains(parent.nodeId)
+}
+
+public func GetInstSubType(genericSubType: Type, instParentType: ClassType, builder: CHIRBuilder): Type {
+    if (!genericSubType.IsGenericRelated()) {
+        return genericSubType
+    }
+    if (genericSubType == instParentType) {
+        return genericSubType
+    }
+    var pair = genericSubType.CalculateGenericTyMapping(instParentType)
+    var res = pair[0]
+    var replaceTable = pair[1]
+    if (!res) {
+        for (parent in genericSubType.GetSuperTypesRecusively(builder)) {
+            pair = parent.CalculateGenericTyMapping(instParentType)
+            res = pair[0]
+            replaceTable = pair[1]
+            if (res) {
+                break
+            }
+        }
+    }
+    CJC_ASSERT(res)
+    return ReplaceRawGenericArgType(genericSubType, replaceTable, builder)
+}
+
+public func RemoveBoxTypeShellIfNeed(ty: Type): Type {
+    if (!ty.IsRef()) {
+        return ty
+    }
+    let baseType = (ty as RefType).getOrThrow().GetBaseType()
+    if (!baseType.IsBox()) {
+        return ty
+    }
+    return (baseType as BoxType).getOrThrow().GetBaseType()
+}
+
+public func CreateBoxRefTypeIfNeed(baseType: Type, builder: CHIRBuilder): Type {
+    if (baseType.IsRef()) {
+        return baseType
+    }
+    return builder.context.GetRefTy(builder.context.GetBoxTy(baseType))
+}
+
+public func IsOverflowOperator(name: String): Bool {
+    for (operatorName in OVERFLOW_OPERATOR_NAMES) {
+        if (operatorName == name) {
+            return true
+        }
+    }
+    return false
+}
+
+public func CanBeIntegerType(ty: Type): Bool {
+    return ty.IsInteger() || ty.IsGeneric()
+}
+
+public func IsOverflowOperator(name: String, funcTy: FuncType): Bool {
+    let params = funcTy.GetParamTypes()
+    if (params.size == 1 && IsOverflowOperator(name)) {
+        return CanBeIntegerType(params[0]) && CanBeIntegerType(funcTy.GetReturnType())
+    }
+    if (params.size == 0 && name == "-") {
+        return CanBeIntegerType(funcTy.GetReturnType())
+    }
+    return false
+}
+
+public func OverflowStrategyPrefix(ovf: OverflowStrategy): String {
+    return match (ovf) {
+        case OverflowStrategy.WRAPPING => "&"
+        case OverflowStrategy.THROWING => "~"
+        case _ => "%"
+    }
+}
+
+private func GetInstMapFromDefAndExtends(customTy: CustomType): HashMap<GenericType, Type> {
+    let replaceTable = HashMap<GenericType, Type>()
+    let def = customTy.GetCustomTypeDef()
+    if (!def.TestAttr(Attribute.GENERIC)) {
+        return replaceTable
+    }
+    let genericParams = def.GetGenericTypeParams()
+    let instantiatedArgs = customTy.GetTypeArgs()
+    if (!genericParams.isEmpty()) {
+        CJC_ASSERT(genericParams.size == instantiatedArgs.size)
+    }
+    var idx: Int64 = 0
+    while (idx < genericParams.size) {
+        replaceTable[genericParams[idx]] = instantiatedArgs[idx]
+        idx++
+    }
+    for (exDef in def.GetExtends()) {
+        let genericParamsInExtendTy = exDef.GetExtendedType().getOrThrow().GetTypeArgs()
+        CJC_ASSERT(genericParamsInExtendTy.size == instantiatedArgs.size)
+        var extendIdx: Int64 = 0
+        while (extendIdx < genericParamsInExtendTy.size) {
+            if (let Some(genericTy) <- (genericParamsInExtendTy[extendIdx] as GenericType)) {
+                replaceTable[genericTy] = instantiatedArgs[extendIdx]
+            }
+            extendIdx++
+        }
+    }
+    return replaceTable
+}
+
+private func FuncMayBeInVtable(fn: Function): Bool {
+    if (fn.IsConstructor() || fn.IsFinalizer()) {
+        return false
+    }
+    if (fn.GetFuncKind() == FuncKind.ANNOFACTORY_FUNC) {
+        return false
+    }
+    if (fn.GetWrappedRawMethod().isSome()) {
+        return false
+    }
+    if (fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+        return false
+    }
+    return fn.TestAttr(Attribute.PUBLIC) || fn.TestAttr(Attribute.PROTECTED) ||
+        (fn.TestAttr(Attribute.STATIC) && !fn.TestAttr(Attribute.PRIVATE))
+}
+
+private func UpdateInstanceAttr(vtable: VTableInDef): Unit {
+    for (vtableIt in vtable.GetModifiableTypeVTables()) {
+        for (infoIt in vtableIt.GetModifiableVirtualMethods()) {
+            let method = infoIt.GetVirtualMethod().getOrThrow()
+            if (method.IsPureAbstract()) {
+                continue
+            }
+            if (!method.TestAttr(Attribute.VIRTUAL)) {
+                method.EnableAttr(Attribute.FINAL)
+            }
+        }
+    }
+}
+
+private func TypeIsMatchedForVTable(type1: Type, type2: Type): Bool {
+    if (type1 == type2) {
+        return true
+    }
+    if (type1.IsGeneric() || type2.IsGeneric()) {
+        return true
+    }
+    if (!type1.IsSameTypeKind(type2)) {
+        return false
+    }
+    if (let Some(customType1) <- (type1 as CustomType)) {
+        let customType2 = (type2 as CustomType).getOrThrow()
+        if (customType1.GetCustomTypeDef().nodeId != customType2.GetCustomTypeDef().nodeId) {
+            return false
+        }
+    }
+    let type1Args = type1.GetTypeArgs()
+    let type2Args = type2.GetTypeArgs()
+    if (type1Args.size != type2Args.size) {
+        return false
+    }
+    var idx: Int64 = 0
+    while (idx < type1Args.size) {
+        if (!TypeIsMatchedForVTable(type1Args[idx], type2Args[idx])) {
+            return false
+        }
+        idx++
+    }
+    return true
+}
+
+private func CollectBrotherDefs(curExtend: ExtendDef, builder: CHIRBuilder): ArrayList<CustomTypeDef> {
+    let extendDefs = curExtend.GetExtendedType().getOrThrow().GetExtends(builder)
+    CJC_ASSERT(!extendDefs.isEmpty())
+    let brotherDefs = ArrayList<CustomTypeDef>()
+    for (def in extendDefs) {
+        if (def.nodeId != curExtend.nodeId &&
+            TypeIsMatchedForVTable(def.GetExtendedType().getOrThrow(), curExtend.GetExtendedType().getOrThrow())) {
+            brotherDefs.add(def)
+        }
+    }
+    if (let Some(extendedTy) <- (curExtend.GetExtendedType().getOrThrow() as CustomType)) {
+        brotherDefs.add(extendedTy.GetCustomTypeDef())
+    }
+    return brotherDefs
+}
+
+public class VTableGenerator {
+    private let builder: CHIRBuilder
+
+    public init(builder: CHIRBuilder) {
+        this.builder = builder
+    }
+
+    private func GetAllMethods(ty: Type): ArrayList<Function> {
+        let methods = ArrayList<Function>()
+        if (let Some(customTy) <- (ty as CustomType)) {
+            for (method in customTy.GetCustomTypeDef().GetMethods()) {
+                methods.add(method)
+            }
+        }
+        for (extendDef in ty.GetExtends(builder)) {
+            for (method in extendDef.GetMethods()) {
+                methods.add(method)
+            }
+        }
+        return methods
+    }
+
+    private func GetAllMethods(def: CustomTypeDef): ArrayList<Function> {
+        if (let Some(extendDef) <- (def as ExtendDef)) {
+            if (let Some(ty) <- extendDef.GetExtendedType()) {
+                return GetAllMethods(ty)
+            }
+            return ArrayList<Function>()
+        }
+        return GetAllMethods(def.GetType().getOrThrow())
+    }
+
+    private func CollectCurDefMethodsMayBeInVtable(def: CustomTypeDef, publicFuncs: ArrayList<Function>): Unit {
+        for (fn in GetAllMethods(def)) {
+            if (FuncMayBeInVtable(fn)) {
+                publicFuncs.add(fn)
+            }
+        }
+    }
+
+    private func CreateVirtualFuncInfo(method: Function, originalParentType: Type,
+        replaceTable: HashMap<GenericType, Type>): VirtualMethodInfo {
+        let originalFuncType = method.GetFuncType().getOrThrow()
+        let originalParamTypes = originalFuncType.GetParamTypes()
+        let instParamTypes = ArrayList<Type>()
+        for (paramTy in originalParamTypes) {
+            instParamTypes.add(ReplaceRawGenericArgType(paramTy, replaceTable, builder))
+        }
+        let sigType = builder.context.GetFuncTy(instParamTypes, builder.context.GetUnitTy())
+        let instParentType = ReplaceRawGenericArgType(originalParentType, replaceTable, builder)
+        let instRetType = ReplaceRawGenericArgType(originalFuncType.GetReturnType(), replaceTable, builder)
+        let condition = FuncSigInfo(sigType, funcName: method.GetSrcCodeIdentifier(),
+            genericTypeParams: method.GetGenericTypeParams())
+        return VirtualMethodInfo(condition, method, method.GetAttributeInfo(), originalFuncType, instParentType,
+            instRetType)
+    }
+
+    private func IsSigTypeMatched(curFuncInfo: VirtualMethodInfo, funcInfoInVtable: VirtualMethodInfo): Bool {
+        if (curFuncInfo.GetAttributeInfo().Test(Attribute.STATIC) !=
+            funcInfoInVtable.GetAttributeInfo().Test(Attribute.STATIC)) {
+            return false
+        }
+        if (curFuncInfo.GetVirtualMethod().getOrThrow().IsPureAbstract() &&
+            !funcInfoInVtable.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
+            return false
+        }
+        return funcInfoInVtable.FuncSigIsMatched(curFuncInfo.GetCondition(), builder)
+    }
+
+    private func VirtualFuncShouldAddToVTableInItsOwnParent(ownParent: ClassType, alreadyIn: ClassType): Bool {
+        let inheritanceList = ArrayList<ClassType>()
+        let res = ownParent.GetCustomTypeDef().GetType().getOrThrow().CalculateGenericTyMapping(ownParent)
+        CJC_ASSERT(res[0])
+        for (ty in ownParent.GetCustomTypeDef().GetImplementedInterfaceTys()) {
+            let instTy = (ReplaceRawGenericArgType(ty, res[1], builder) as ClassType).getOrThrow()
+            GetAllInstantiatedParentType(instTy, builder, inheritanceList)
+        }
+        if (let Some(superClass) <- ownParent.GetSuperClassTy(builder: builder)) {
+            GetAllInstantiatedParentType(superClass, builder, inheritanceList)
+        }
+        for (parent in inheritanceList) {
+            if (parent == alreadyIn) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func UpdateVtable(curFuncInfo: VirtualMethodInfo, vtable: VTableInDef): Bool {
+        var maybeAddNewItemToVtable = true
+        for (vtableIt in vtable.GetModifiableTypeVTables()) {
+            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
+                if (IsSigTypeMatched(curFuncInfo, funcInfo)) {
+                    funcInfo.UpdateMethodInfo(curFuncInfo)
+                    let parentTy = curFuncInfo.GetInstParentType() as ClassType
+                    if (parentTy.isNone()) {
+                        maybeAddNewItemToVtable = false
+                    } else {
+                        maybeAddNewItemToVtable = maybeAddNewItemToVtable &&
+                            VirtualFuncShouldAddToVTableInItsOwnParent(parentTy.getOrThrow(),
+                                vtableIt.GetSrcParentType().getOrThrow())
+                    }
+                    break
+                }
+            }
+        }
+        return maybeAddNewItemToVtable
+    }
+
+    private func MergeVtable(instParentTy: ClassType, vtable: VTableInDef): Unit {
+        let replaceTable = GetInstMapFromDefAndExtends(instParentTy)
+        let parentDef = instParentTy.GetClassDef()
+        let funcsMayBeInVtable = ArrayList<Function>()
+        CollectCurDefMethodsMayBeInVtable(parentDef, funcsMayBeInVtable)
+        for (fn in funcsMayBeInVtable) {
+            let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
+            let funcInfo = CreateVirtualFuncInfo(fn, parentType, replaceTable)
+            let maybeAddNewItemToVtable = UpdateVtable(funcInfo, vtable)
+            if (maybeAddNewItemToVtable && IsVirtualFunction(funcInfo.GetVirtualMethod().getOrThrow())) {
+                vtable.AddNewItemToTypeVTable(instParentTy, funcInfo)
+            }
+        }
+    }
+
+    private func UpdateAbstractMethodWithImplementedMethod(vtable: VTableInDef, curParentTy: ClassType,
+        abstractFuncInfo: VirtualMethodInfo): Unit {
+        var done = false
+        for (vtableIt in vtable.GetModifiableTypeVTables()) {
+            let srcParent = vtableIt.GetSrcParentType().getOrThrow()
+            if (srcParent.GetClassDef().IsClass() || srcParent == curParentTy) {
+                continue
+            }
+            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
+                if (funcInfo.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
+                    continue
+                }
+                if (IsSigTypeMatched(funcInfo, abstractFuncInfo)) {
+                    abstractFuncInfo.UpdateMethodInfo(funcInfo)
+                    done = true
+                    break
+                }
+            }
+            if (done) {
+                break
+            }
+        }
+    }
+
+    private func UpdateAbstractMethodInVtable(vtable: VTableInDef): Unit {
+        for (vtableIt in vtable.GetModifiableTypeVTables()) {
+            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
+                if (!funcInfo.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
+                    continue
+                }
+                UpdateAbstractMethodWithImplementedMethod(vtable, vtableIt.GetSrcParentType().getOrThrow(), funcInfo)
+            }
+        }
+    }
+
+    private func GetInstMapFromDefIncludeParents(def: CustomTypeDef, curType: Type): HashMap<GenericType, Type> {
+        let inheritanceList = def.GetSuperTypesRecusively(builder)
+        let replaceTable = HashMap<GenericType, Type>()
+        for (parent in inheritanceList) {
+            let fromParent = GetInstMapFromDefAndExtends(parent)
+            for ((key, value) in fromParent) {
+                if (!replaceTable.contains(key)) {
+                    replaceTable[key] = value
+                }
+            }
+        }
+        let res = def.GetType().getOrThrow().CalculateGenericTyMapping(curType)
+        for ((key, value) in replaceTable) {
+            replaceTable[key] = ReplaceRawGenericArgType(value, res[1], builder)
+        }
+        for ((key, value) in res[1]) {
+            if (!replaceTable.contains(key)) {
+                replaceTable[key] = value
+            }
+        }
+        return replaceTable
+    }
+
+    private func CollectMethodsFromAncestorInterfaceMayBeInVTable(curDef: CustomTypeDef,
+        methods: ArrayList<Function>): Unit {
+        for (parent in curDef.GetImplementedInterfaceDefs()) {
+            CollectCurDefMethodsMayBeInVtable(parent, methods)
+            CollectMethodsFromAncestorInterfaceMayBeInVTable(parent, methods)
+        }
+    }
+
+    private func CollectMethodsIncludeParentsMayBeInVtable(curDef: CustomTypeDef): ArrayList<Function> {
+        let methods = ArrayList<Function>()
+        CollectMethodsFromAncestorInterfaceMayBeInVTable(curDef, methods)
+        if (let Some(clsDef) <- (curDef as ClassDef)) {
+            var superOpt = clsDef.GetSuperClassDef()
+            while (let Some(superDef) <- superOpt) {
+                CollectCurDefMethodsMayBeInVtable(superDef, methods)
+                CollectMethodsFromAncestorInterfaceMayBeInVTable(superDef, methods)
+                superOpt = superDef.GetSuperClassDef()
+            }
+        }
+        for (fn in curDef.GetMethods()) {
+            if (FuncMayBeInVtable(fn)) {
+                methods.add(fn)
+            }
+        }
+        return methods
+    }
+
+    private func CollectAllPublicAndProtectedMethods(curDef: CustomTypeDef): ArrayList<VirtualMethodInfo> {
+        let allMethods = ArrayList<VirtualMethodInfo>()
+        if (let Some(extendDef) <- (curDef as ExtendDef)) {
+            let brotherDefs = CollectBrotherDefs(extendDef, builder)
+            for (brotherDef in brotherDefs) {
+                let replaceTable = GetInstMapFromDefIncludeParents(brotherDef, extendDef.GetExtendedType().getOrThrow())
+                let publicFuncs = CollectMethodsIncludeParentsMayBeInVtable(brotherDef)
+                for (fn in publicFuncs) {
+                    let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
+                    let funcInfo = CreateVirtualFuncInfo(fn, parentType, replaceTable)
+                    allMethods.add(funcInfo)
+                }
+            }
+        }
+                let emptyTable = HashMap<GenericType, Type>()
+        for (fn in curDef.GetMethods()) {
+            if (FuncMayBeInVtable(fn)) {
+                let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
+                let funcInfo = CreateVirtualFuncInfo(fn, parentType, emptyTable)
+                allMethods.add(funcInfo)
+            }
+        }
+        return allMethods
+    }
+
+    public func GenerateVTable(customTypeDef: CustomTypeDef): Unit {
+        if (customTypeDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
+            return
+        }
+        let inheritanceList = customTypeDef.GetSuperTypesRecusively(builder)
+        let vtable = VTableInDef()
+        for (parent in inheritanceList) {
+            MergeVtable(parent, vtable)
+        }
+        UpdateAbstractMethodInVtable(vtable)
+        let publicAndProtectedMethods = CollectAllPublicAndProtectedMethods(customTypeDef)
+        for (funcInfo in publicAndProtectedMethods) {
+            let maybeAddNewItemToVtable = UpdateVtable(funcInfo, vtable)
+            if (!maybeAddNewItemToVtable) {
+                continue
+            }
+            if (customTypeDef.IsClassLike() && IsVirtualFunction(funcInfo.GetVirtualMethod().getOrThrow())) {
+                let srcParentType = (funcInfo.GetVirtualMethod().getOrThrow().GetParentCustomTypeOrExtendedType()
+                    .getOrThrow() as ClassType).getOrThrow()
+                vtable.AddNewItemToTypeVTable(srcParentType, funcInfo)
+            }
+        }
+        customTypeDef.SetVTable(vtable)
+    }
 }

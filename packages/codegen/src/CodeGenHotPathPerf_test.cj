@@ -6,7 +6,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
 
 @Test
@@ -17,8 +16,7 @@ public class CodeGenHotPathPerfTest {
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
         let data = CHIRData(chir.context, chir.CreatePackage("codegen_hot_path"))
-        return CGModule(SubCHIRPackage(1), CGPkgContext(data, options, false, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), CachedMangleMap()))
+        return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
     }
 
     private func EmitCensusStore(changeEnvAfterModuleInit!: Bool = false): CGValueRepresentationState {

@@ -333,11 +333,10 @@ public class CGModule {
         moduleHandle.SetTargetTriple(CGModule.GetTargetTripleString(cgCtx.GetCompileOptions().target))
         InitDebugInfo()
         cffi = CreateCGCFFI()
-        if (let Some(symbols) <- cgPkgCtx.arenaSymbols) {
-            for (fn in subCHIRPackage.chirImportedInlineFuncs) {
-                let owner = symbols.pkg.FindFunctionId(fn).getOrThrow()
-                importedArenaBodies[owner] = GetExecutableArenaBody(symbols.pkg, fn).getOrThrow()
-            }
+        let arena = cgPkgCtx.arenaSymbols.pkg
+        for (fn in subCHIRPackage.chirImportedInlineFuncs) {
+            let owner = arena.FindFunctionId(fn).getOrThrow()
+            importedArenaBodies[owner] = GetExecutableArenaBody(arena, fn).getOrThrow()
         }
         } catch (e: Exception) {
             try { Clear() } catch (_: Exception) { () }
@@ -966,12 +965,9 @@ public class CGModule {
 
     private func HasFunctionBody(fn: Function): Bool {
         let context = cgCtx.GetCGPkgContext()
-        if (let Some(symbols) <- context.arenaSymbols) {
-            // A split module can declare a definition after its owner releases the body.
-            let id = symbols.pkg.FindFunctionId(fn) ?? return false
-            return context.IsArenaDefinition(id) || GetFrozenBody(fn).isSome()
-        }
-        return fn.IsFuncWithBody()
+        // A split module can declare a definition after its owner releases the body.
+        let id = context.arenaSymbols.pkg.FindFunctionId(fn) ?? return false
+        return context.IsArenaDefinition(id) || GetFrozenBody(fn).isSome()
     }
 
     private func MaybeAttachExceptionPersonality(rawFunction: LLVMValueRef, fn: Function): Unit {
@@ -1075,7 +1071,7 @@ public class CGModule {
     }
 
     func GetFrozenBody(fn: Function): Option<ChirFuncArena> {
-        let symbols = cgCtx.GetCGPkgContext().arenaSymbols ?? return None
+        let symbols = cgCtx.GetCGPkgContext().arenaSymbols
         let id = symbols.pkg.FindFunctionId(fn) ?? return None
         if (let Some(body) <- importedArenaBodies.get(id)) { return body }
         return GetExecutableArenaBody(symbols.pkg, fn)
@@ -1086,7 +1082,7 @@ public class CGModule {
     func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaCodeGenBody) -> T): T {
         let previous = arenaBody
         if (let Some(active) <- previous && active.function.nodeId == fn.nodeId) { return emit(active) }
-        let body = ArenaCodeGenBody(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols.getOrThrow())
+        let body = ArenaCodeGenBody(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols)
         arenaBody = Some(body)
         try {
             return emit(body)
@@ -1102,8 +1098,7 @@ public class CGModule {
 
     func GetCodeGenBody(fn: Function): Option<BlockGroup> {
         if (let Some(body) <- ActiveArenaBody(fn)) { return body.GroupAt(body.reader.RootGroup()) }
-        if (cgCtx.GetCGPkgContext().arenaSymbols.isSome()) { return None }
-        return fn.GetBody()
+        return None
     }
 
     func GetCodeGenReturnValue(fn: Function): Option<LocalVar> {

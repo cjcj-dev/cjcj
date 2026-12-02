@@ -5,7 +5,7 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.{CompilerDiagnosticHandler, Position, SourceManager}
 import cjcj::basic.Range as BasicRange
-import cjcj::chir.LocalLoweringReport
+import cjcj::chir.{ChirArenaPackage, LocalLoweringReport}
 import cjcj::basic.DiagnosticEngine as R5BasicDiagnosticEngine
 import cjcj::chir.CHIRBuilder as R5CHIRBuilder
 import cjcj::chir.CHIRContext as R5CHIRContext
@@ -13,8 +13,8 @@ import cjcj::chir.CHIRMode as R5CHIRMode
 import cjcj::chir.LocalLoweringTargetChecker as R5LocalLoweringTargetChecker
 import cjcj::chir.LocalLoweringUnsupportedException as R5LocalLoweringUnsupportedException
 import cjcj::chir.ModalInfo as R5ModalInfo
-import cjcj::chir.NoHeapAllocChecker as R5NoHeapAllocChecker
-import cjcj::chir.NoWriteBarrierRecChecker as R5NoWriteBarrierRecChecker
+import cjcj::chir.ArenaNoHeapAllocChecker as R5NoHeapAllocChecker
+import cjcj::chir.ArenaNoWriteBarrierRecChecker as R5NoWriteBarrierRecChecker
 import cjcj::chir.Type as R5Type
 import cjcj::codegen.CGFunctionType as R5CGFunctionType
 import cjcj::codegen.CGModule as R5CGModule
@@ -110,6 +110,7 @@ public class LocalLoweringDiagnosticsTest {
         let pkg = builder.CreatePackage("local_lowering_diagnostics_test")
         let basicDiag = R5BasicDiagnosticEngine()
         let pkgContext = R5CGPkgContext(R5CHIRData(context, pkg), options, false,
+            ChirArenaPackage.BuildFromLegacyPackage(pkg),
             R5NoHeapAllocChecker(basicDiag), R5NoWriteBarrierRecChecker(basicDiag), R5CachedMangleMap(),
             localLoweringChecker: checker)
         let module = R5CGModule(R5SubCHIRPackage(1), pkgContext)

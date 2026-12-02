@@ -2767,3 +2767,272 @@ private func ValueIdsToString(values: ArrayList<Value>): String {
     }
     return JoinStrings(parts, ", ")
 }
+
+private func HasGenericInNonFuncScope(ty: Type): Bool {
+    let hasGenericInNonFuncScope = ArrayList<Bool>()
+    hasGenericInNonFuncScope.add(false)
+    ty.VisitTypeRecursively({ current: Type =>
+        if (current.IsFunc()) {
+            return false
+        }
+        if (current.IsGeneric()) {
+            hasGenericInNonFuncScope[0] = true
+        }
+        return true
+    })
+    return hasGenericInNonFuncScope[0]
+}
+
+private func TypeCastIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
+    loc: DebugLocation, needCheck!: Bool = true): (Value, ArrayList<Expression>) {
+    let valueTy = value.GetType() ?? return (value, ArrayList<Expression>())
+    if (valueTy.IsNothing()) {
+        return (value, ArrayList<Expression>())
+    }
+    if (valueTy != expectedTy) {
+        let newExprs = ArrayList<Expression>()
+        var tmpValue = value
+        if (valueTy.StripAllRefs().IsGeneric() && valueTy.IsRef()) {
+            let load = builder.CreateLoad(valueTy.StripAllRefs(), value, parentBlock)
+            newExprs.add(load)
+            tmpValue = load.GetResult().getOrThrow()
+        }
+        let ret: Expression = if (valueTy.IsNumeric() && expectedTy.IsNumeric()) {
+            builder.CreateNumericCast(expectedTy, tmpValue, parentBlock, overflowStrategy: OverflowStrategy.NA)
+        } else {
+            builder.CreateClassStaticCast(expectedTy, tmpValue, parentBlock)
+        }
+        ret.SetDebugLocation(loc)
+        newExprs.add(ret)
+        ret.Set<NeedCheckCast, Bool>(needCheck)
+        return (ret.GetResult().getOrThrow(), newExprs)
+    }
+    return (value, ArrayList<Expression>())
+}
+
+private func TransformGenericIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
+    loc: DebugLocation, needCheck!: Bool = true): (Option<Value>, ArrayList<Expression>) {
+    let valueTy = value.GetType() ?? return (None, ArrayList<Expression>())
+    if (valueTy.IsEnum() && (expectedTy.IsTuple() || expectedTy.IsUnsignedInteger())) {
+        return (None, ArrayList<Expression>())
+    }
+    if ((valueTy.IsTuple() || valueTy.IsUnsignedInteger()) && expectedTy.IsEnum()) {
+        return (None, ArrayList<Expression>())
+    }
+    if (valueTy.IsStructArray() && expectedTy.IsStructArray()) {
+        return (None, ArrayList<Expression>())
+    }
+    if (HasGenericInNonFuncScope(expectedTy) && !HasGenericInNonFuncScope(valueTy)) {
+        let ret = builder.CreateCastToGeneric(expectedTy, value, parentBlock)
+        ret.SetDebugLocation(loc)
+        let _ = needCheck
+        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+    } else if (HasGenericInNonFuncScope(valueTy) && !HasGenericInNonFuncScope(expectedTy)) {
+        let ret = builder.CreateCastToConcrete(expectedTy, value, parentBlock)
+        ret.SetDebugLocation(loc)
+        let _ = needCheck
+        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+    }
+    return (None, ArrayList<Expression>())
+}
+
+private func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
+    if (!left.IsRef()) {
+        return false
+    }
+    let refTy = (left as RefType).getOrThrow()
+    let boxType = (refTy.GetBaseType() as BoxType) ?? return false
+    return right == boxType.GetBaseType()
+}
+
+private func BoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
+    loc: DebugLocation, needCheck!: Bool = true): (Option<Value>, ArrayList<Expression>) {
+    let srcTy = value.GetType() ?? return (None, ArrayList<Expression>())
+    var srcIsValueTy = srcTy.IsValueType()
+    if (let Some(refTy) <- (srcTy as RefType)) {
+        CJC_ASSERT(!refTy.GetBaseType().IsRef())
+        srcIsValueTy = refTy.GetBaseType().IsValueType()
+    }
+    let srcIsReferenceTy = srcTy.IsRef() && (srcTy as RefType).getOrThrow().GetBaseType().IsReferenceType()
+
+    var dstIsValueTy = expectedTy.IsValueType()
+    if (let Some(refTy) <- (expectedTy as RefType)) {
+        CJC_ASSERT(!refTy.GetBaseType().IsRef())
+        dstIsValueTy = refTy.GetBaseType().IsValueType()
+    }
+    let dstIsReferenceTy = expectedTy.IsRef() && (expectedTy as RefType).getOrThrow().GetBaseType().IsReferenceType()
+    if (srcIsValueTy && dstIsReferenceTy) {
+        let newExprs = ArrayList<Expression>()
+        var boxSrcVal = value
+        if (srcTy.IsRef()) {
+            let loadSrc = builder.CreateLoad((srcTy as RefType).getOrThrow().GetBaseType(), boxSrcVal, parentBlock)
+            newExprs.add(loadSrc)
+            loadSrc.SetDebugLocation(loc)
+            boxSrcVal = loadSrc.GetResult().getOrThrow()
+        }
+        let ret = builder.CreateBox(expectedTy, boxSrcVal, parentBlock)
+        ret.SetDebugLocation(loc)
+        let _ = needCheck
+        newExprs.add(ret)
+        return (Some(ret.GetResult().getOrThrow()), newExprs)
+    } else if (srcIsReferenceTy && dstIsValueTy) {
+        if (expectedTy.IsRef()) {
+            let ret = builder.CreateUnBoxToRef(expectedTy, value, parentBlock)
+            ret.SetDebugLocation(loc)
+            let _ = needCheck
+            return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+        } else {
+            let ret = builder.CreateUnBoxToValue(expectedTy, value, parentBlock)
+            ret.SetDebugLocation(loc)
+            let _ = needCheck
+            return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+        }
+    } else if (LeftTypeIsBoxOfRightType(srcTy, expectedTy)) {
+        let ret = builder.CreateUnBoxToValue(expectedTy, value, parentBlock)
+        ret.SetDebugLocation(loc)
+        let _ = needCheck
+        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+    } else if (LeftTypeIsBoxOfRightType(expectedTy, srcTy)) {
+        let ret = builder.CreateBox(expectedTy, value, parentBlock)
+        ret.SetDebugLocation(loc)
+        let _ = needCheck
+        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+    }
+    return (None, ArrayList<Expression>())
+}
+
+public func TypeCastOrBoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
+    needCheck!: Bool = true): (Value, ArrayList<Expression>) {
+    return TypeCastOrBoxIfNeeded(value, expectedTy, builder, parentBlock, INVALID_LOCATION, needCheck: needCheck)
+}
+
+public func TypeCastOrBoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
+    loc: DebugLocation, needCheck!: Bool = true): (Value, ArrayList<Expression>) {
+    var ret = BoxIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
+    if (let Some(result) <- ret[0]) {
+        return (result, ret[1])
+    }
+    ret = TransformGenericIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
+    if (let Some(result) <- ret[0]) {
+        return (result, ret[1])
+    }
+    return TypeCastIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
+}
+
+public open class ExpressionBase {
+    private let expr: Expression
+
+    protected init(expr: Expression) {
+        this.expr = expr
+    }
+
+    public func GetRawExpr(): Expression {
+        return expr
+    }
+
+    public func GetResult(): Option<LocalVar> {
+        return expr.GetResult()
+    }
+
+    public func GetOperands(): ArrayList<Value> {
+        return expr.GetNonSuccessorOperands()
+    }
+}
+
+public open class FuncCallBase <: ExpressionBase {
+    private let expr: Option<FuncCall>
+    private let exprE: Option<FuncCallWithException>
+
+    public init(expression: Expression) {
+        super(expression)
+        if (let Some(funcCall) <- (expression as FuncCall)) {
+            expr = funcCall
+            exprE = None
+        } else {
+            expr = None
+            exprE = (expression as FuncCallWithException).getOrThrow()
+        }
+    }
+
+    public init(expression: FuncCall) {
+        super(expression)
+        expr = expression
+        exprE = None
+    }
+
+    public init(expression: FuncCallWithException) {
+        super(expression)
+        expr = None
+        exprE = expression
+    }
+
+    public func GetArgs(): ArrayList<Value> {
+        if (let Some(call) <- expr) {
+            return call.GetArgs()
+        }
+        return exprE.getOrThrow().GetArgs()
+    }
+
+    public func GetThisType(): Option<Type> {
+        if (let Some(call) <- expr) {
+            return call.GetThisType()
+        }
+        return exprE.getOrThrow().GetThisType()
+    }
+
+    public func GetInstantiatedTypeArgs(): ArrayList<Type> {
+        if (let Some(call) <- expr) {
+            return call.GetInstantiatedTypeArgs()
+        }
+        return exprE.getOrThrow().GetInstantiatedTypeArgs()
+    }
+
+    public func GetInstantiatedTypeArgsRef(): ArrayList<Type> {
+        if (let Some(call) <- expr) {
+            return call.GetInstantiatedTypeArgs()
+        }
+        return exprE.getOrThrow().GetInstantiatedTypeArgs()
+    }
+}
+
+public class ApplyBase <: FuncCallBase {
+    private let expr: Option<Apply>
+    private let exprE: Option<TryApply>
+
+    public init(expression: Expression) {
+        super(expression)
+        if (expression.GetExprKind() == ExprKind.APPLY) {
+            expr = (expression as Apply).getOrThrow()
+            exprE = None
+        } else {
+            expr = None
+            exprE = (expression as TryApply).getOrThrow()
+        }
+    }
+
+    public init(expression: Apply) {
+        super(expression)
+        expr = expression
+        exprE = None
+    }
+
+    public init(expression: TryApply) {
+        super(expression)
+        expr = None
+        exprE = expression
+    }
+
+    public func GetCallee(): Value {
+        if (let Some(apply) <- expr) {
+            return apply.GetCallee()
+        }
+        return exprE.getOrThrow().GetCallee()
+    }
+
+    public func GetInstParentCustomTyOfCallee(builder: CHIRBuilder): Option<Type> {
+        if (let Some(apply) <- expr) {
+            return apply.GetInstParentCustomTyOfCallee(builder)
+        }
+        return exprE.getOrThrow().GetInstParentCustomTyOfCallee(builder)
+    }
+}

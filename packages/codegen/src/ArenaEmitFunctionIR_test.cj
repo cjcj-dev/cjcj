@@ -2,7 +2,6 @@ package cjcj::codegen
 
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
 import cjcj::utils.FileUtil
 import std.collection.ArrayList
@@ -93,8 +92,7 @@ class ArenaEmitFunctionIRTest {
         options.target.arch = ArchType.X86_64
         options.optimizationLevel = OptimizationLevel.O0
         let diag = DiagnosticEngine()
-        let context = CGPkgContext(CHIRData(builder.context, pkg), options, false, NoHeapAllocChecker(diag),
-            NoWriteBarrierRecChecker(diag), CachedMangleMap(), arenaPackage: Some(arena))
+        let context = TestCodeGenContext(CHIRData(builder.context, pkg), options, false, diag, arenaPackage: Some(arena))
         let part = SubCHIRPackage(1)
         for (fn in functions) { part.AddFunction(fn) }
         let module = CGModule(part, context)

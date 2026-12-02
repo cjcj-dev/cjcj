@@ -2,9 +2,7 @@ package cjcj::compiler_unittest
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::chir.BlockGroup
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.ExprKind
+import cjcj::chir.{ArenaExprKind, BlockGroup, CHIRBuilder, ExprKind}
 import cjcj::chir.Package as ChirPackage
 import cjcj::frontend.CompileStage
 import cjcj::meta_transformation.CHIRPluginManager
@@ -79,9 +77,18 @@ public class CanonicalizationOrderTest {
         let chirOk = instance.PerformCHIRCompilation()
         @Assert(chirOk)
         @Assert(probe.ran)
-        let packages = instance.chirData.getOrThrow().GetAllRealCHIRPackages()
-        @Assert(!packages.isEmpty())
-        let finalCount = CountNameAccess(packages[0])
+        let arena = instance.chirData.getOrThrow().GetArenaPackage().getOrThrow()
+        var finalCount = 0i64
+        var bodies = 0i64
+        for (id in 0..arena.FunctionCount()) {
+            let body = arena.GetBody(id) ?? continue
+            bodies++
+            for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+                let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+                if (kind == ExprKind.GET_ELEMENT_BY_NAME || kind == ExprKind.FIELD_BY_NAME) { finalCount++ }
+            }
+        }
+        @Assert(bodies > 0)
         println("ORDER_ASSERT plugin_name_access=${probe.nameAccessAtPlugin} final_name_access=${finalCount}")
         @Assert(probe.nameAccessAtPlugin > 0)
         @Assert(finalCount == 0)

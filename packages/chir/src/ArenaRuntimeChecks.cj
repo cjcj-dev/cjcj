@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::basic.{Diagnostic, DiagKindRefactor, Range as BasicRange}
+
 import std.collection.*
 import std.sort.sort
 import std.sync.Mutex
@@ -257,4 +259,27 @@ public class ArenaNoWriteBarrierRecChecker {
     public func CheckFunction(id: FuncId, expr: Option<ExprId>, body!: Option<ChirFuncArena> = None): Unit {
         checks.CheckFunction(id, expr, "codegen-generated", body)
     }
+}
+
+func RuntimeConstraintRange(loc: DebugLocation): Option<BasicRange> {
+    let (valid, range) = ToRangeIfNotZero(loc)
+    if (valid && range.begin.line > 0 && range.end >= range.begin) { return Some(range) }
+    return None
+}
+
+func EmitRuntimeConstraintDiagnostic(diag: BasicDiagnosticEngine, annotation: String, message: String,
+    rootName: String, path: String, cycles: ArrayList<String>, exprPos: Option<BasicRange>,
+    fnPos: Option<BasicRange>, rootPos: Option<BasicRange>): Unit {
+    let kind = DiagKindRefactor.chir_annotation_not_applicable
+    let reportRange = if (exprPos.isSome()) { exprPos } else if (fnPos.isSome()) { fnPos } else { rootPos }
+    if (let Some(range) <- reportRange) {
+        let report = diag.DiagnoseRefactor(kind, range, arguments: [annotation, message])
+        report.AddNote(rootPos ?? range, "@" + annotation + " root is '" + rootName + "'")
+        report.AddNote(fnPos ?? range, "static call path: " + path)
+        for (cycle in cycles) { report.AddNote("recursive static-call cycle: " + cycle) }
+        report.Emit()
+        return
+    }
+    diag.Diagnose(Diagnostic(true, BasicRange(), kind,
+        arguments: [annotation, message + " (static call path: " + path + ")"])).Emit()
 }

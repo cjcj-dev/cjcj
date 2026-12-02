@@ -253,65 +253,12 @@ public class PerfWave1CHIRTest {
         @Expect(refEq(br.GetSuccessors()[0], altBlock), true)
     }
 
-    @TestCase
-    public func valueStateMapsAndRefRootsPromoteAboveInlineThreshold(): Unit {
-        let childrenMap = ChildrenMap()
-        let allocRefMap = AllocatedRefMap()
-        let allocObjMap = AllocatedObjMap()
-        let vals = ArrayList<Value>()
-        let exprs = ArrayList<Expression>()
-        let refs = ArrayList<Ref>()
-        let objs = ArrayList<AbstractObject>()
-        for (i in 0..32) {
-            let v = Value(None, "v${i}", ValueKind.KIND_LOCALVAR)
-            let e = Expression(ExprKind.TUPLE, ArrayList<Value>(), None)
-            let r = Ref("r${i}", false)
-            let o = AbstractObject("o${i}")
-            vals.add(v)
-            exprs.add(e)
-            refs.add(r)
-            objs.add(o)
-            let childList = ArrayList<AbstractObject>([o])
-            childrenMap.Set(v, childList)
-            allocRefMap.Set(e, r)
-            allocObjMap.Set(e, o)
-        }
-        @Expect(childrenMap.Size(), 32)
-        @Expect(allocObjMap.Size(), 32)
-        for (i in 0..32) {
-            @Expect(refEq(childrenMap.Get(vals[i]).getOrThrow()[0], objs[i]), true)
-            @Expect(refEq(allocRefMap.Find(exprs[i]).getOrThrow(), refs[i]), true)
-            @Expect(refEq(allocObjMap.Find(exprs[i]).getOrThrow(), objs[i]), true)
-        }
-        // Overwrite existing entry after HashMap promotion.
-        let replacementRef = Ref("replaced", false)
-        allocRefMap.Set(exprs[5], replacementRef)
-        @Expect(refEq(allocRefMap.Find(exprs[5]).getOrThrow(), replacementRef), true)
-
-        // Ref roots promote cleanly past inline threshold (8), and cache promotes cleanly past 8 queries.
-        let holder = Ref("holder", false)
-        let mirror = Ref("mirror", false)
-        for (i in 0..8) {
-            holder.AddRoots(refs[i * 2], refs[i * 2 + 1])
-            mirror.AddRoots(refs[i * 2 + 1], refs[i * 2])
-        }
-        // Duplicate insert must remain idempotent.
-        holder.AddRoots(refs[3], refs[4])
-        @Expect(holder.IsEquivalent(mirror), true)
-        for (i in 0..16) {
-            @Expect(holder.CanRepresent(refs[i]), true)
-        }
-        @Expect(holder.CanRepresent(refs[20]), false)
-        // Re-check cached entries after cacheMap promotion.
-        @Expect(holder.CanRepresent(refs[0]), true)
-        @Expect(holder.CanRepresent(refs[20]), false)
-    }
 
     @TestCase
     public func topologicalSortAndUnreachableBlockEliminationLinear(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let _ = builder.CreatePackage("perf_wave1_cfg")
-        let (_, body, entry) = MakePerfTestFunction(builder, "cfg_chain")
+        let (fn, body, entry) = MakePerfTestFunction(builder, "cfg_chain")
         let chainLen: Int64 = 128
         let reachable = ArrayList<Block>(chainLen)
         reachable.add(entry)
@@ -337,7 +284,9 @@ public class PerfWave1CHIRTest {
         }
 
         @Expect(body.GetBlocksRef().size, chainLen + deadCount)
-        DeadCodeElimination(builder).UnreachableBlockEliminationForFunc(body)
-        @Expect(body.GetBlocksRef().size, chainLen)
+        let arena = ChirArenaImporter.ImportFunction(fn, ChirTypeArena())
+        ArenaCFGSimplify.RunDCE(arena)
+        @Expect(Int64(arena.ReadGroup(arena.RootGroup()).blockLen), chainLen)
+        ChirArenaVerifier.Verify(arena)
     }
 }

@@ -5,7 +5,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
-import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.{ArchType, EnvironmentType, GlobalOptions, OSType, TripleInfo}
 
 // Drive the real IRBuilder2 emitters. The gate observes the symbol CodeGen itself selects from
@@ -30,8 +29,8 @@ public class LocalLoweringTargetTest {
         options.target = target
         let diag = DiagnosticEngine()
         let checker = LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
-        let pkgContext = CGPkgContext(CHIRData(context, pkg), options, false,
-            NoHeapAllocChecker(diag), NoWriteBarrierRecChecker(diag), CachedMangleMap(),
+        let pkgContext = TestCodeGenContext(CHIRData(context, pkg), options, false,
+            diag,
             localLoweringChecker: checker)
         let module = CGModule(SubCHIRPackage(1), pkgContext)
         var rejected = false

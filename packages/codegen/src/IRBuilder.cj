@@ -957,34 +957,16 @@ public class IRBuilder2 <: Resource {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
         let context = GetCGContext().GetCGPkgContext()
-        if (let Some(checker) <- context.arenaNoHeapAllocChecker &&
-            let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunction)) {
-            checker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
-            return
-        }
-        var currentExpression: Option<Expression> = None
-        if (let Some(exprWrapper) <- chirExpr) {
-            currentExpression = Some(exprWrapper.GetExpression())
-        }
-        context.GetNoHeapAllocChecker().CheckFunction(
-            chirFunction, currentExpression, operation, arenaExpr: arenaExprId)
+        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        context.arenaNoHeapAllocChecker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
         let context = GetCGContext().GetCGPkgContext()
-        if (let Some(checker) <- context.arenaNoWriteBarrierRecChecker &&
-            let Some(symbols) <- context.arenaSymbols && let Some(id) <- symbols.pkg.FindFunctionId(chirFunction)) {
-            checker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
-            return
-        }
-        var currentExpression: Option<Expression> = None
-        if (let Some(exprWrapper) <- chirExpr) {
-            currentExpression = Some(exprWrapper.GetExpression())
-        }
-        context.GetNoWriteBarrierRecChecker().CheckFunction(
-            chirFunction, currentExpression, arenaExpr: arenaExprId)
+        let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
+        context.arenaNoWriteBarrierRecChecker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func GetPtrSize(): UInt64 {

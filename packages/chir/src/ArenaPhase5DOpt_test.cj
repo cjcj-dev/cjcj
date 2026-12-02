@@ -2,7 +2,6 @@ package cjcj::chir
 
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.SourceManager as BasicSourceManager
-import cjcj::option.OptimizationLevel
 import cjcj::utils.OverflowStrategy
 import cjcj::utils.OverflowStrategyIndex
 import std.collection.*
@@ -293,16 +292,12 @@ class ArenaPhase5DOptTest {
         }
         builder.MergeAllocatedInstance()
         let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
-        FunctionInline(builder, OptimizationLevel.O2, false).Run(caller)
         @Assert(ArenaFunctionInline(arena).RunOnPackage(), 1)
         let callerId = arena.FindFunctionId(caller).getOrThrow()
         arena.GetBody(callerId).getOrThrow().Freeze(verify: true)
-        let legacy = BCHIR()
         let direct = BCHIR()
         let sources = BasicSourceManager()
-        CHIR2BCHIR.CompilePackage(pkg, legacy, sources)
         CHIR2BCHIR.CompilePackage(arena.ToWirePackage(), direct, sources)
-        @Expect(RunBchir(legacy).GetInt(), 23i64)
         @Expect(RunBchir(direct).GetInt(), 23i64)
     }
 

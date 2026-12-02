@@ -8,6 +8,53 @@ import std.unittest.testmacro.*
 @Test
 class ArenaDeclarationMetaTest {
     @TestCase
+    func pluginMetadataRebindsOverloadsAfterDeclarationReordering(): Unit {
+        let beforeBuilder = CHIRBuilder(CHIRContext())
+        let afterBuilder = CHIRBuilder(CHIRContext())
+        let before = beforeBuilder.CreatePackage("overloads")
+        let after = afterBuilder.CreatePackage("overloads")
+        let oldInt = MakeOverload(beforeBuilder, before, beforeBuilder.context.GetInt64Ty())
+        let oldBool = MakeOverload(beforeBuilder, before, beforeBuilder.context.GetBoolTy())
+        let newBool = MakeOverload(afterBuilder, after, afterBuilder.context.GetBoolTy())
+        let newInt = MakeOverload(afterBuilder, after, afterBuilder.context.GetInt64Ty())
+        let original = BuildArenaPhase5BPackage(before)
+        let restored = BuildArenaPhase5BPackage(after)
+        let oldIntId = original.FindFunctionId(oldInt).getOrThrow()
+        let oldBoolId = original.FindFunctionId(oldBool).getOrThrow()
+        let newIntId = restored.FindFunctionId(newInt).getOrThrow()
+        let newBoolId = restored.FindFunctionId(newBool).getOrThrow()
+        @Assert(oldIntId != newIntId && oldBoolId != newBoolId)
+        original.initFuncsForConstVar.add(all: [oldIntId, oldBoolId])
+        for (id in [oldIntId, oldBoolId]) {
+            let body = original.GetBody(id).getOrThrow()
+            original.maybeUnreachable[(UInt64(id) << 32) | 1u64] = body.ReadBlock(0).lastExpr
+        }
+
+        RebindArenaPipelineMetadata(original, restored, before)
+
+        @Expect(restored.initFuncsForConstVar.toArray(), [newIntId, newBoolId])
+        @Expect(restored.maybeUnreachable.size, 2)
+        for (id in [newIntId, newBoolId]) {
+            let body = restored.GetBody(id).getOrThrow()
+            @Expect(restored.maybeUnreachable.get((UInt64(id) << 32) | 1u64), Some(body.ReadBlock(0).lastExpr))
+        }
+    }
+
+    private func MakeOverload(builder: CHIRBuilder, pkg: Package, param: Type): Function {
+        let signature = builder.context.GetFuncTy(ArrayList<Type>([param]), builder.context.GetUnitTy())
+        let fn = builder.CreateFunction(signature, "overloaded", packageName: pkg.GetName())
+        let _ = builder.CreateParameter(param, DebugLocation(), fn)
+        let group = builder.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let entry = builder.CreateBlock(group)
+        let target = builder.CreateBlock(group)
+        group.SetEntryBlock(entry)
+        entry.AppendExpression(builder.CreateGoTo(target, entry))
+        target.AppendExpression(builder.CreateExit(None, target))
+        return fn
+    }
+
+    @TestCase
     func legacyArenaWireUsesPhysicalParamsForTypeOnlyMethods(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
