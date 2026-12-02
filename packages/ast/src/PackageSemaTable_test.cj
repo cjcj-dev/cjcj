@@ -156,12 +156,69 @@ class PackageSemaTableTest {
         @Expect(semaWriteRejected({ => let _ = f.table.BeginSlotWrite(2) }))
         @Expect(semaWriteRejected({ => f.table.ClearRange(1, Int64.Max, 1, [sibling]) }))
         value.Check(f.table, sibling)
-        // A post-barrier allocation outside the table invalidates its dense tail.
-        // The rejected allocation must leave its input node unassigned.
+    }
+
+    @TestCase
+    func misalignedSyntheticAllocationPreservesNextId(): Unit {
+        let f = SemaFixture(0, 1)
         f.ctx.AssignNodeId(Node())
+        let next = f.ctx.GetAssignedNodeCount()
         let fresh = Node()
         @Expect(semaWriteRejected({ => let _ = f.table.AllocSyntheticId(fresh) }))
         @Expect(fresh.astIdentity, 0u64)
+        @Expect(f.ctx.GetAssignedNodeCount(), next)
+        f.ctx.AssignNodeId(fresh)
+        @Expect(Int64(f.ctx.GetNodeId(fresh).raw), next)
+    }
+
+    @TestCase
+    func foreignSyntheticNodeRemainsAvailableToItsPackage(): Unit {
+        let a = SemaFixture(0, 1)
+        let pkg = Package("semaTable")
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let decl = VarDecl()
+        decl.curFile = file
+        file.decls.add(decl)
+        @Assert(semaWriteRejected({ => let _ = a.table.AllocSyntheticId(decl) }))
+        @Assert(decl.astIdentity, 0u64)
+        @Expect(Int64(a.table.AllocSyntheticId(Node()).raw), a.table.nodeCount)
+
+        let b = ASTContext(pkg)
+        b.AssignPackageNodeIds(pkg)
+        @Expect(b.GetNodeId(decl).raw, 2u32)
+        @Expect(a.ctx.GetNodeId(decl).raw, NodeId.INVALID.raw)
+    }
+
+    @TestCase
+    func bodyForkCannotConstructPackageTable(): Unit {
+        let f = SemaFixture(0, 1)
+        let slots = Array<Int32>(f.nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        for (fork in [f.ctx.ForkForBodyOverlay(), f.ctx.ForkForBody()]) {
+            @Expect(semaWriteRejected({ => let _ = PackageSemaTable(fork, f.nodes, slots, 0) }))
+        }
+    }
+
+    @TestCase
+    func nameRefTypeArgumentsSurviveInputAndSiblingMutations(): Unit {
+        let f = SemaFixture(2, 1)
+        let ty = Ty(TypeKind.TYPE_INT64)
+        let args = ArrayList<Ty>([ty])
+        let node = f.nodes[3]
+        try (guard = f.table.BeginSlotWrite(1)) {
+            f.table.SetNameRefInfo(node, NameRefResolution(instantiationTypes: args))
+        }
+        args.clear()
+        try (guard = f.table.BeginSlotWrite(0)) {
+            let copy = f.table.GetNameRefInfo(node).getOrThrow().instantiationTypes.getOrThrow()
+            @Assert(copy.size, 1)
+            @Expect(refEq(copy[0], ty))
+            copy.clear()
+        }
+        let stored = f.table.GetNameRefInfo(node).getOrThrow().instantiationTypes.getOrThrow()
+        @Assert(stored.size, 1)
+        @Expect(refEq(stored[0], ty))
     }
 
     @TestCase

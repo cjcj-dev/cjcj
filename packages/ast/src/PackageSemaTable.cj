@@ -33,14 +33,17 @@ public struct CallResolution {
 }
 
 public struct NameRefResolution {
-    public let instantiationTypes: Option<ArrayList<Ty>>
+    private let storedInstantiationTypes: Option<Array<Ty>>
+    public prop instantiationTypes: Option<ArrayList<Ty>> {
+        get() { storedInstantiationTypes.map { types => ArrayList<Ty>(types) } }
+    }
     public let callOrPattern: Option<Node>
     public let matchedParentTy: Option<Ty>
     public let aliasTarget: Option<TypeAliasDecl>
 
     public init(instantiationTypes!: Option<ArrayList<Ty>> = None, callOrPattern!: Option<Node> = None,
         matchedParentTy!: Option<Ty> = None, aliasTarget!: Option<TypeAliasDecl> = None) {
-        this.instantiationTypes = instantiationTypes
+        storedInstantiationTypes = instantiationTypes.map { types => types.toArray() }
         this.callOrPattern = callOrPattern
         this.matchedParentTy = matchedParentTy
         this.aliasTarget = aliasTarget
@@ -81,6 +84,7 @@ public class PackageSemaTable {
     public static let SERIAL_SLOT: Int32 = -1
     public let nodeCount: Int64
     private let ctx: ASTContext
+    private let pkg: Package
     private let ownerSlotByNodeId: Array<Int32>
     private let slotSizes: Array<Int64>
     private let tys: Array<Option<Ty>>
@@ -100,6 +104,7 @@ public class PackageSemaTable {
 
     // parsedNodes is the complete AssignPackageNodeIds layout in local ID order.
     public init(ctx: ASTContext, parsedNodes: Array<Node>, ownerSlotByNodeId: Array<Int32>, slotCount: Int32) {
+        pkg = ctx.nodeIdPackage ?? throw IllegalStateException("Package Sema table requires the root package context")
         this.ctx = ctx
         nodeCount = parsedNodes.size
         if (nodeCount != ownerSlotByNodeId.size || slotCount < 0) {
@@ -185,20 +190,17 @@ public class PackageSemaTable {
     public func AllocSyntheticId(node: Node): NodeId {
         RequireSlot(SERIAL_SLOT)
         if (node.astIdentity != 0) { throw IllegalStateException("Synthetic node already has an identity") }
-        let initialAttrs = node.GetAttrs().GetBits()
-        ctx.AssignNodeId(node)
-        let id = ctx.GetNodeId(node)
-        if (Int64(id.raw) != nodeCount + syntheticTys.size) {
-            // Another allocator has extended the package since the declaration
-            // barrier. Discard this reservation before exposing a partial row.
-            node.astIdentity = 0
+        if (ctx.IsForeignSyntax(pkg, node)) { throw IllegalStateException("Synthetic node belongs to another package") }
+        if (ctx.GetAssignedNodeCount() != nodeCount + syntheticTys.size) {
             throw IllegalStateException("Package NodeId layout changed after Sema table construction")
         }
+        let initialAttrs = node.GetAttrs().GetBits()
+        ctx.AssignNodeId(node)
         syntheticTys.add(None)
         syntheticAttrs.add(initialAttrs)
         syntheticModes.add(0)
         syntheticFlags.add(0)
-        return id
+        return ctx.GetNodeId(node)
     }
 
     public func GetTy(node: Node): Option<Ty> {
