@@ -155,7 +155,6 @@ private func DesugarPointerCall(typeManager: TypeManager, ctx: Option<ASTContext
             Diagnose(diagValue, ce, BasicDiagKind.sema_pointer_too_much_argument).Emit()
         }
     }
-    ce.args.clear()
     pointerExpr.scopeName = ce.scopeName
     pointerExpr.sourceExpr = ce
     pointerExpr.begin = ce.begin
@@ -214,7 +213,6 @@ private func DesugarArrayCall(typeManager: TypeManager, ctx: Option<ASTContext>,
     for (arg in ce.args) {
         arrayExpr.args.add(arg)
     }
-    ce.args.clear()
     arrayExpr.scopeName = ce.scopeName
     arrayExpr.sourceExpr = ce
     arrayExpr.begin = ce.begin
@@ -1034,12 +1032,9 @@ public func ChkPointerCall(typeManager: TypeManager, ctx: Option<ASTContext>, ta
         checked
     }
     if (!ret) {
-        if (let Some(arg) <- pointerExpr.arg) {
-            ce.args.add(arg)
-            pointerExpr.arg = None
-        }
         if (let Some(context) <- ctx) {
-            context.ClearTypeCheckCache(pointerExpr)
+            context.RemoveTypeCheckCache(pointerExpr)
+            context.RemoveTypeCheckCache(pointerExpr.typeNode.getOrThrow())
         }
         ce.desugarExpr = None
     }
@@ -1105,10 +1100,7 @@ private func ChkNumericTypeAliasCall(typeManager: TypeManager, ctx: Option<ASTCo
     }
     let ok = conversionChecker(target, conversion)
     ce.SetTy(conversion.GetTy() ?? TypeManager.GetInvalidTy())
-    if (ok) {
-        ce.args.clear()
-    } else {
-        arg.expr = conversion.expr
+    if (!ok) {
         ce.desugarExpr = None
     }
     return ok

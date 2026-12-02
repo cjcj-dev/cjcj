@@ -1988,7 +1988,6 @@ private func DesugarRef2MemberAccess(
             baseFunc.typeArguments.add(typeArgument)
         }
     }
-    field.ClearTypeArguments()
     baseFunc.rightAnglePos = field.rightAnglePos
     if (let Some(instantiationTypes) <- field.GetInstantiationTypesOrNone()) {
         for (instTy in instantiationTypes) {
