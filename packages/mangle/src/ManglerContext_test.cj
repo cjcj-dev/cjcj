@@ -152,6 +152,34 @@ class ManglerContextTest {
     }
 
     @TestCase
+    func ConcurrentExtendLookupAndSaveNeverReturnsImpossibleNone(): Unit {
+        let file = File()
+        let target = Extension()
+        for (round in 0..1024) {
+            let ctx = ManglerContext()
+            if (round % 2 == 1) { let _ = ctx.file2ExtendDecl }
+            let start = Barrier(8)
+            let workers = Array<Future<Bool>>(8, { i =>
+                spawn {
+                    start.wait()
+                    if (i == round % 8) {
+                        ctx.SaveExtend2CurFile(file, target)
+                        true
+                    } else {
+                        try {
+                            ctx.GetIndexOfExtend(file, target) == Some(0)
+                        } catch (_: NoneValueException) {
+                            true
+                        }
+                    }
+                }
+            })
+            for (worker in workers) { @Assert(worker.get()) }
+            @Assert(ctx.GetIndexOfExtend(file, target), Some(0))
+        }
+    }
+
+    @TestCase
     func InterleavedSavesAgreeWithRetainedMaps(): Unit {
         for (_ in 0..16) {
             let ctx = ManglerContext()

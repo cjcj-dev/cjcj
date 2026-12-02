@@ -266,7 +266,7 @@ private class MangleIndex<T> where T <: Node {
         }
     }
 
-    func Index(owner: Node, name: String, target: T): Option<Int64> {
+    func Index(owner: Node, name: String, target: T, requireGroup!: Bool = false): Option<Int64> {
         synchronized(mutex) {
             if (let Some(f) <- flat) {
                 let group = f.Find(owner, name)
@@ -275,7 +275,9 @@ private class MangleIndex<T> where T <: Node {
                 for (i in 0..values.size) {
                     if (values[i].objectId == target.objectId) { return i }
                 }
+                return None
             }
+            if (requireGroup) { throw NoneValueException("Value does not exist.") }
             return None
         }
     }
@@ -438,11 +440,9 @@ public class ManglerContext {
 
     public func GetIndexOfExtend(file: File, target: ExtendDecl): Option<Int64> {
         let extendedTy = target.extendedType.getOrThrow().GetTy().getOrThrow().String()
-        if (let Some(i) <- extensions.Index(file, extendedTy, target)) {
+        if (let Some(i) <- extensions.Index(file, extendedTy, target, requireGroup: true)) {
             return i + CountExtendsInLaterSameNamedFiles(file, extendedTy)
         }
-        // The original subscript throws for an unregistered file/type group.
-        if (extensions.Count(file, extendedTy).isNone()) { throw NoneValueException("Value does not exist.") }
         return None
     }
 
