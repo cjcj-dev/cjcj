@@ -196,15 +196,8 @@ public interface ModuleEmission {
     func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
 }
 
-// Callers that retain the context expect to find the resulting names in it.
-internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext): Unit {
-    let names = HashSet<String>()
-    GenSubCHIRPackages(cgPkgContext, names)
-    for (name in names) { cgPkgContext.AddLocalizedSymbol(name) }
-}
-
-// GenPackageModules owns the result directly and releases its context after emission.
-private func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols: HashSet<String>): Unit {
+// GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
+internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
         let cgModules = cgPkgContext.GetCGModules()
         let options = cgPkgContext.GetGlobalOptions()
@@ -268,10 +261,10 @@ private func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols: Ha
         } else {
             None
         }
-        localizedSymbols.add(all: cgPkgContext.GetLocalizedSymbols())
+        if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
         FinalizeSplitModules(cgPkgContext, localizedSymbols, writer)
         if (options.target.IsWasm()) {
-            EmitWasmRoots(cgModules, localizedSymbols)
+            EmitWasmRoots(cgModules, localizedSymbols ?? cgPkgContext.GetLocalizedSymbols())
         }
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
@@ -284,11 +277,15 @@ private func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols: Ha
 
 // CollectCrossModuleReferences has published the complete owner-reference set. Both
 // linkage and DCE now touch only the worker's module and read that immutable set.
-private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: HashSet<String>,
+private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
     writer: Option<FinalizedModuleWriter>): Unit {
     let modules = pkgCtx.GetCGModules()
     let finish = { index: Int64, names: ArrayList<String> =>
-        localizedSymbols.add(all: names)
+        if (let Some(output) <- localizedSymbols) {
+            output.add(all: names)
+        } else {
+            for (name in names) { pkgCtx.AddLocalizedSymbol(name) }
+        }
         if (let Some(write) <- writer) {
             let module = modules[index]
             module.FinalizeDebugInfo()
@@ -407,7 +404,7 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     }
     // GenSubCHIRPackages drains each phase before returning or throwing.
     let localizedSymbols = HashSet<String>()
-    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext, localizedSymbols) })
+    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) })
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {
         localizedSymbolsVec.add(symbol)

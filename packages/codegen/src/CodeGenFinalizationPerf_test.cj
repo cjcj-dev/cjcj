@@ -14,6 +14,8 @@ private class FinalizationWriterOptions <: GlobalOptions & ModuleEmission {
     public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> { return writer }
 }
 
+private class SplitWriterFailure <: Exception {}
+
 @Test
 public class CodeGenFinalizationPerfTest {
     private func PackageContext(options: GlobalOptions, increment!: Bool = false): CGPkgContext {
@@ -110,14 +112,13 @@ public class CodeGenFinalizationPerfTest {
         CheckDebugIR(incrementalOption: true)
     }
 
-    private func SplitIR(serial: Bool): ArrayList<String> {
+    private func WithSplitModules(serial: Bool, run: (CGPkgContext, FinalizationWriterOptions) -> Unit): Unit {
         let opts = FinalizationWriterOptions()
         opts.jobs = MaybeUInt64(2u64)
         opts.disableCodegenConcurrency = serial
         opts.displayLineInfo = false
         opts.optimizationLevel = OptimizationLevel.O2
         let pkg = PackageContext(opts)
-        let output = ArrayList<String>()
         try {
             let owner = AddModule(pkg, count: 2)
             let consumer = AddModule(pkg, count: 2, index: 1)
@@ -150,6 +151,13 @@ public class CodeGenFinalizationPerfTest {
                 }
                 AddLinkageTypeMetadata(f, LLVMLinkage.Internal, true)
             }
+            run(pkg, opts)
+        } finally { pkg.Clear() }
+    }
+
+    private func SplitIR(serial: Bool): ArrayList<String> {
+        let output = ArrayList<String>()
+        WithSplitModules(serial, { pkg, opts =>
             opts.writer = { handle: LLVMModuleHandle, index: Int64, total: Int64 =>
                 @Assert(index, output.size)
                 @Assert(total, 2)
@@ -169,8 +177,21 @@ public class CodeGenFinalizationPerfTest {
                 @Expect(output[i].contains("@local_fn_"), false)
                 @Expect(output[i].contains("!LinkageType"), false)
             }
-        } finally { pkg.Clear() }
+        })
         return output
+    }
+
+    @TestCase
+    public func splitWriterSeesLocalizedSymbolsBeforeThrow(): Unit {
+        WithSplitModules(false, { pkg, opts =>
+            opts.writer = { _: LLVMModuleHandle, index: Int64, _: Int64 =>
+                @Expect(index, 0)
+                @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
+                throw SplitWriterFailure()
+            }
+            @ExpectThrows[SplitWriterFailure](GenSubCHIRPackages(pkg))
+            @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
+        })
     }
 
     @TestCase
