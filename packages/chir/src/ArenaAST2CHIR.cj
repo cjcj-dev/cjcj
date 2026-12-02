@@ -2019,6 +2019,13 @@ public class ArenaAST2CHIR {
                     continue
                 }
                 if (decl.astKind == ASTKind.CLASS_DECL || decl.astKind == ASTKind.STRUCT_DECL) {
+                    if ((let Some(registry) <- mono) && !decl.TestAttr(AstAttribute.IMPORTED) &&
+                        decl.TestAnyAttr(AstAttribute.COMMON, AstAttribute.SPECIFIC)) {
+                        for (field in decl.GetMemberDeclPtrs() where field.astKind == ASTKind.VAR_DECL &&
+                            !field.TestAttr(AstAttribute.STATIC) && trans.ShouldTranslateMember(decl, field)) {
+                            registry.CheckFallbackBody(field)
+                        }
+                    }
                     trans.CreateClassStructDeclVarInit(decl)
                 }
             }

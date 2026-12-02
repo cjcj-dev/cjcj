@@ -1,11 +1,12 @@
 package cjcj::chir
 
 import std.collection.*
+import std.core.Box as CoreBox
 import std.sort.sort
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::ast.{
-    ASTKind, ASTMode, Attribute as AstAttr, ArrayLit, ArrayTy, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
+    ASTKind, ASTMode, Attribute as AstAttr, ArrayExpr, ArrayLit, ArrayTy, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
     CallKind, ClassThisTy, ClassTy, Decl, DoWhileExpr, EnumDecl, EnumTy, ExceptTypePattern, Expr, ForInExpr, ForInKind,
     FuncDecl, FuncTy, GenericsTy, IfExpr, InterfaceTy, IntersectionTy, IsInstanceConstructor, JumpExpr, LambdaExpr,
     LitConstExpr, LitConstKind, MatchCaseOther, MatchExpr, MemberAccess, MonoCatalog, MonoItem, MonoKey,
@@ -16,7 +17,7 @@ import cjcj::ast.{
     WildcardPattern
 }
 import cjcj::option.GlobalOptions
-import cjcj::sema.{GenerateTypeMapping, TypeManager}
+import cjcj::sema.{GenerateTypeMapping, GetRealTarget, TypeManager}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 private class ArenaUnsupportedBody <: Exception {
@@ -216,28 +217,53 @@ class ArenaMonoFunctions {
         return if (required) { Some(mapping) } else { None }
     }
 
+    private func CheckFallbackCallee(ref: Option<NameReferenceExpr>, target: Option<FuncDecl>, result: Option<Ty>): Unit {
+        if ((let Some(fn) <- target) && !fn.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
+            ConcreteBindings(ref, fn, result, None).isSome()) {
+            throw IllegalStateException("compatibility lowering cannot bind catalog specialization of " + fn.identifier.Val())
+        }
+    }
+
     func CheckFallbackBody(root: Node): Unit {
         let body: Node = if (let Some(fn) <- (root as FuncDecl)) {
+            if (IsInstanceConstructor(fn) && (let Some(owner) <- fn.outerDecl) &&
+                (owner.astKind == ASTKind.CLASS_DECL || owner.astKind == ASTKind.STRUCT_DECL)) {
+                for (member in owner.GetMemberDeclPtrs() where !member.TestAttr(AstAttr.STATIC)) {
+                    if ((let Some(field) <- (member as VarDecl)) && (let Some(expr) <- field.initializer)) {
+                        CheckFallbackBody(expr)
+                    }
+                }
+            }
             fn.funcBody.flatMap({ b => b.body }) ?? return
-        } else { root }
-        Walker(body, localVisits: true, visitPre: { node: Node =>
-            // Walker follows the replacement expression used by the legacy translator.
-            if ((let Some(e) <- (node as Expr)) && e.desugarExpr.isSome()) { return VisitAction.WALK_CHILDREN }
-            let ref: Option<NameReferenceExpr>
-            let target: Option<FuncDecl>
-            if (let Some(call) <- (node as CallExpr)) {
-                ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr })
-                target = call.resolvedFunction
-            } else if (let Some(reference) <- (node as NameReferenceExpr)) {
-                ref = reference
-                target = reference.GetTarget().flatMap({ d => d as FuncDecl })
-            } else { return VisitAction.WALK_CHILDREN }
-            if ((let Some(fn) <- target) && !fn.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
-                ConcreteBindings(ref, fn, node.GetTy(), None).isSome()) {
-                throw IllegalStateException("compatibility lowering cannot bind catalog specialization of " + fn.identifier.Val())
+        } else if (let Some(field) <- (root as VarDecl)) { field.initializer ?? return } else { root }
+        let walkerBox = CoreBox<Option<Walker>>(None)
+        let walker = Walker(body, localVisits: true, visitPre: { node: Node =>
+            if ((let Some(expr) <- (node as Expr)) && (let Some(lowered) <- expr.desugarExpr)) {
+                walkerBox.value.getOrThrow().WalkNode(lowered)
+                return VisitAction.SKIP_CHILDREN
+            }
+            match (node) {
+                case call: CallExpr =>
+                    let ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr })
+                    var callee = call.resolvedFunction
+                    if (callee.isNone()) { callee = ref.flatMap({ r => r.GetTarget() }).flatMap({ d => d as FuncDecl }) }
+                    if (let Some(fn) <- callee) {
+                        CheckFallbackCallee(ref, fn, call.GetTy())
+                        let args = Translator.ActiveCallArgs(call)
+                        for (i in 0..args.size where args[i].map({ a => a.TestAttr(AstAttr.HAS_INITIAL) }) ?? false) {
+                            CheckFallbackCallee(ref, Translator.DefaultValueFuncDecl(fn, i), call.GetTy())
+                        }
+                    }
+                case ref: NameReferenceExpr =>
+                    CheckFallbackCallee(ref, GetRealTarget(ref.GetTarget()).flatMap({ d => d as FuncDecl }), ref.GetTy())
+                case array: ArrayExpr => CheckFallbackCallee(None, array.initFunc, array.GetTy())
+                case lit: ArrayLit => CheckFallbackCallee(None, lit.initFunc, lit.GetTy())
+                case _ => ()
             }
             VisitAction.WALK_CHILDREN
-        }).Walk()
+        })
+        walkerBox.value = walker
+        walker.Walk()
     }
 
     func Find(decl: Decl, mapping: TypeSubst): Option<Function> {

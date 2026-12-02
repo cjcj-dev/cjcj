@@ -4,7 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, CreateIfExpr,
+    ArrayExpr, Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, CreateFuncArg, CreateIfExpr,
     CreateRefExpr, CreateTupleLit, Decl, Expr, FuncDecl, FuncTy, Generic, GenericParamDecl, GenericsTy,
     MemberAccess, MonoCatalog, MonoItem, Node, RefExpr, SrcIdentifier, StructBody, StructDecl,
     Ty, TypeSubst, VarDecl, VisitAction, Walker
@@ -251,6 +251,19 @@ class ArenaMonoLoweringTest {
         return false
     }
 
+    private func BuildOrReportApply(m: MonoFixture, caller: String): String {
+        return try {
+            let (stats, _, _) = m.f.Build()
+            let body = ArenaASTBody(stats.arena, caller)
+            var result = "accepted without an Apply"
+            for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.APPLY) {
+                let callee = body.ReadValue(body.Operand(i, 0))
+                result = "emitted Apply to " + body.Types().ReadString(body.Types().ReadFunction(callee.meta).name)
+            }
+            result
+        } catch (e: IllegalStateException) { e.message }
+    }
+
     @TestCase
     func missingConcreteCalleeRejectsGenericTemplate(): Unit {
         let m = MonoFixture()
@@ -259,16 +272,7 @@ class ArenaMonoLoweringTest {
         m.f.Add("caller", [m.Call(constant, [], [m.f.intTy], m.f.intTy)], m.f.intTy)
         m.Prepare()
         m.f.ast.monoCatalog = MonoCatalog()
-        let reason = try {
-            let (stats, _, _) = m.f.Build()
-            let body = ArenaASTBody(stats.arena, "caller")
-            var result = "accepted missing specialization"
-            for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.APPLY) {
-                let callee = body.ReadValue(body.Operand(i, 0))
-                result = "emitted Apply to " + body.Types().ReadString(body.Types().ReadFunction(callee.meta).name)
-            }
-            result
-        } catch (e: IllegalStateException) { e.message }
+        let reason = BuildOrReportApply(m, "caller")
         @Expect(reason, "missing catalog specialization of constant")
 
         // The constructor has no type parameters of its own. Its concrete receiver requires the shell.
@@ -293,6 +297,82 @@ class ArenaMonoLoweringTest {
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
         let reason = try { m.f.Build(); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(reason, "compatibility lowering cannot bind catalog specialization of constant")
+    }
+
+    @TestCase
+    func fallbackConstructorRejectsGenericFieldInitializer(): Unit {
+        let m = MonoFixture()
+        let f = m.f
+        let constant = f.Add("constant", [f.Integer(7)], f.intTy)
+        m.GenericDecl(constant, [m.Formal("T")])
+        let cls = ClassDecl()
+        cls.identifier = SrcIdentifier("Holder")
+        cls.SetTy(m.tm.GetClassTy(cls, []))
+        cls.body = ClassBody()
+        f.Publish(cls, "Holder")
+        let field = VarDecl()
+        field.identifier = SrcIdentifier("value")
+        field.SetTy(f.intTy)
+        field.outerDecl = cls
+        field.EnableAttr(AstAttr.IN_CLASSLIKE)
+        field.initializer = m.Call(constant, [], [f.intTy], f.intTy)
+        cls.body.getOrThrow().decls.add(field)
+        let ctor = f.Add("initHolder", [], f.unitTy)
+        f.file.decls.remove(at: f.file.decls.size - 1)
+        ctor.DisableAttr(AstAttr.GLOBAL)
+        ctor.EnableAttr(AstAttr.CONSTRUCTOR)
+        ctor.EnableAttr(AstAttr.IN_CLASSLIKE)
+        ctor.outerDecl = cls
+        ctor.funcBody.getOrThrow().parentClassLike = cls
+        cls.body.getOrThrow().decls.add(ctor)
+        m.Prepare()
+        @Assert(m.Collect().funcItems.size, 1)
+        @Expect(BuildOrReportApply(m, "initHolder"), "compatibility lowering cannot bind catalog specialization of constant")
+    }
+
+    @TestCase
+    func fallbackArrayRejectsGenericInitFunc(): Unit {
+        let m = MonoFixture()
+        let f = m.f
+        let t = m.Formal("T")
+        let buffer = f.Parameter("buffer", m.tm.GetArrayTy(t, 1))
+        let initFn = f.Parameter("initFn", m.tm.GetFunctionTy([f.intTy], t))
+        let helper = f.Add("initArray", [CreateRefExpr(buffer)], buffer.GetTy().getOrThrow(), params: [buffer, initFn])
+        m.GenericDecl(helper, [t])
+        let callback = f.Parameter("callback", m.tm.GetFunctionTy([f.intTy], f.intTy))
+        let array = ArrayExpr()
+        let arrayTy = m.tm.GetArrayTy(f.intTy, 1)
+        array.SetTy(arrayTy)
+        array.args.add(CreateFuncArg(f.Integer(2)))
+        array.args.add(CreateFuncArg(CreateRefExpr(callback)))
+        array.initFunc = helper
+        f.Add("makeArray", [array], arrayTy, params: [callback])
+        m.Prepare()
+        @Assert(m.Collect().funcItems.size, 1)
+        @Expect(BuildOrReportApply(m, "makeArray"), "compatibility lowering cannot bind catalog specialization of initArray")
+        m.f.ast.monoCatalog = None
+        @Expect(BuildOrReportApply(m, "makeArray"), "emitted Apply to @initArray")
+    }
+
+    @TestCase
+    func fallbackGlobalRejectsGenericInitializer(): Unit {
+        let m = MonoFixture()
+        let f = m.f
+        let constant = f.Add("constant", [f.Integer(7)], f.intTy)
+        m.GenericDecl(constant, [m.Formal("T")])
+        let call = m.Call(constant, [], [f.intTy], f.intTy)
+        call.EnableAttr(AstAttr.UNSAFE)
+        let global = VarDecl()
+        global.identifier = SrcIdentifier("answer")
+        global.SetTy(f.intTy)
+        global.isVar = true
+        global.toBeCompiled = true
+        global.initializer = call
+        f.Publish(global, "_CN13arena_payload6answerE")
+        m.Prepare()
+        @Assert(m.Collect().funcItems.size, 1)
+        let reason = try { f.Build(); "" } catch (e: IllegalStateException) { e.message }
         @Expect(reason, "compatibility lowering cannot bind catalog specialization of constant")
     }
 
