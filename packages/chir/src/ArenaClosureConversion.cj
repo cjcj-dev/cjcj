@@ -1221,53 +1221,71 @@ private class ArenaClosureConversionPass {
     }
 
     private func ReturnCopyPoints(body: ChirFuncArena, group: GroupId, alloc: ExprId): ArrayList<ExprId> {
-        let normalOnly = ReachableAfterAllocation(body, alloc, 0)
+        let normal = ReachableAfterAllocation(body, alloc, 0)
         let exceptional = ReachableAfterAllocation(body, alloc, 1)
-        for (block in exceptional) { normalOnly.remove(block) }
         let copies = ArrayList<ExprId>()
-        let pending = ArrayList<BlockId>()
-        let seen = HashSet<BlockId>()
+        var hasBox = ARENA_INVALID_ID
         for (block in Blocks(body, group)) {
             let term = body.ReadBlock(block).lastExpr
-            if (term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) { continue }
-            if (normalOnly.contains(block)) { copies.add(term) }
-            if (exceptional.contains(block) && seen.add(block)) { pending.add(block) }
-        }
-        var i = 0
-        while (i < pending.size) {
-            let block = pending[i]
-            i++
-            let row = body.ReadBlock(block)
-            let preds = Array<BlockId>(Int64(row.predLen), { j => body.Predecessor(block, UInt32(j)) })
-            for (pred in preds) {
-                if (body.ReadBlock(pred).lastExpr != alloc && exceptional.contains(pred) && seen.add(pred)) {
-                    pending.add(pred)
-                }
+            if (!normal.contains(block) || term == ARENA_INVALID_ID || ArenaKind(body, term) != ExprKind.EXIT) {
+                continue
             }
-            if (!preds.any({ pred => normalOnly.contains(pred) && body.ReadBlock(pred).lastExpr != alloc })) { continue }
-            // An unwind edge must still target a landing pad after inserting a jump.
-            let landingPad = (row.flags & ARENA_LANDING_PAD) != 0
-            let catches = Ids(body, body.CatchTypes(block))
-            if (landingPad) { body.SetCatchTypes(block, [], landingPad: false) }
-            for (pred in preds) {
-                let term = body.ReadBlock(pred).lastExpr
-                let copy = term != alloc && normalOnly.contains(pred)
-                if (!copy && !landingPad) { continue }
-                let first = body.FirstSuccessor(term)
-                if (!landingPad && body.OperandCount(term) == first + 1) {
-                    copies.add(term)
-                    continue
-                }
-                let edge = body.CreateBlock(group)
-                if (landingPad) { body.SetCatchTypes(edge, catches) }
-                for (j in first..body.OperandCount(term)) {
-                    if (body.Operand(term, j) == row.value) { body.ReplaceSuccessor(term, j - first, edge) }
-                }
-                let jump = body.AppendExpr(edge, ExprKind.GOTO, [row.value], loc: body.ReadExpr(term).packedLoc)
-                if (copy) { copies.add(jump) }
+            if (exceptional.contains(block)) {
+                if (hasBox == ARENA_INVALID_ID) { hasBox = TrackReturnBox(body, group, alloc) }
+                let loc = body.ReadExpr(term).packedLoc
+                let flag = Insert(body, block, term, ExprKind.LOAD, [hasBox],
+                    ty: types.TypeArgument(ValueType(body, hasBox), 0), loc: loc)
+                let copyExit = body.CreateBlock(group)
+                let rawExit = body.CreateBlock(group)
+                // Keep the copy after all effects in the original exit block.
+                body.MoveExpr(term, copyExit)
+                body.AppendExpr(rawExit, ExprKind.EXIT, [], loc: loc)
+                body.AppendExpr(block, ExprKind.BRANCH, [flag, body.ReadBlock(copyExit).value,
+                    body.ReadBlock(rawExit).value], payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))], loc: loc)
             }
+            copies.add(term)
         }
         return copies
+    }
+
+    private func TrackReturnBox(body: ChirFuncArena, group: GroupId, alloc: ExprId): ValId {
+        let allocBlock = body.ReadLink(alloc).parent
+        let loc = body.ReadExpr(alloc).packedLoc
+        let originalEntry = body.ReadGroup(group).entry
+        let entryRow = body.ReadBlock(originalEntry)
+        // Allocate the flag once even when a backedge targets the original entry.
+        let entry = if (entryRow.predLen == 0) { originalEntry } else {
+            let preheader = body.CreateBlock(group)
+            body.SetGroupEntry(group, preheader)
+            body.AppendExpr(preheader, ExprKind.GOTO, [entryRow.value], loc: loc)
+            preheader
+        }
+        let boolType = MakeType(UInt8(TypeKindIndex(TypeKind.TYPE_BOOLEAN)), [])
+        let hasBox = Insert(body, entry, body.ReadBlock(entry).firstExpr, ExprKind.ALLOCATE, [],
+            ty: Ref(boolType), payload: [UInt64(boolType)], loc: loc)
+        // Reset for each attempt, including a retry after a successful allocation.
+        Insert(body, allocBlock, alloc, ExprKind.STORE, [BoolConstant(body, boolType, false), hasBox], loc: loc)
+        let first = body.FirstSuccessor(alloc)
+        let normal = body.Operand(alloc, first)
+        let successor = body.ReadValue(normal).meta
+        let row = body.ReadBlock(successor)
+        let success = if (row.predLen > 1 || normal == body.Operand(alloc, first + 1)) {
+            let edge = body.CreateBlock(group)
+            body.ReplaceSuccessor(alloc, 0, edge)
+            body.AppendExpr(edge, ExprKind.GOTO, [normal], loc: loc)
+            edge
+        } else { successor }
+        Insert(body, success, body.ReadBlock(success).firstExpr, ExprKind.STORE,
+            [BoolConstant(body, boolType, true), hasBox], loc: loc)
+        return hasBox
+    }
+
+    private func BoolConstant(body: ChirFuncArena, ty: ChirTypeId, value: Bool): ValId {
+        var row = ConstSlot()
+        row.kind = UInt8(LiteralKindIndex(LiteralKind.BOOL))
+        row.typeId = ty
+        row.bits = if (value) { 1u64 } else { 0u64 }
+        return body.CreateValue(ARENA_LITERAL, ty, meta: types.InternConstant(row))
     }
 
     private func BoxMutableCapture(body: ChirFuncArena, capture: ValId): ValId {

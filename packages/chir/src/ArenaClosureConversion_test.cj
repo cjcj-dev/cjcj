@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
+import cjcj::basic.SourceManager as BasicSourceManager
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -640,52 +642,74 @@ class ArenaClosureConversionTest {
     }
 
     @TestCase
-    func tryAllocateReturnSlotCaptureWithSharedExitCopiesOnlyOnNormalPath(): Unit {
+    func tryAllocateReturnSlotCaptureWithSharedExitRunsCallbackAndSkipsBoxOnFailure(): Unit {
         let f = ArenaCCFixture()
-        let sig = f.Signature([], f.intType)
-        let boolType = f.Type(TypeKind.TYPE_BOOLEAN, [])
-        let (body, entry, params) = f.Function("_C4host", f.Signature([boolType], f.intType))
+        let callback = f.Signature([], f.unit)
+        let (body, entry, _) = f.Function("_C4host", f.Signature([], f.intType))
         let root = body.RootGroup()
         let normal = body.CreateBlock(root)
         let exceptional = body.CreateBlock(root)
-        let normalPred = body.CreateBlock(root)
         let shared = body.CreateBlock(root)
         let sharedValue = body.ReadBlock(shared).value
+        let callbackSlot = f.Allocate(body, entry, callback)
         let slot = f.Result(body, entry, ExprKind.TRY_ALLOCATE,
             [body.ReadBlock(normal).value, body.ReadBlock(exceptional).value],
             f.Ref(f.intType), payload: [UInt64(f.intType)])
-        body.SetGroupParameters(root, params, returnValue: slot)
+        body.SetGroupParameters(root, [], returnValue: slot)
+        var unitLiteral = ConstSlot()
+        unitLiteral.kind = UInt8(LiteralKindIndex(LiteralKind.UNIT))
+        unitLiteral.typeId = f.unit
+        let done = body.CreateValue(ARENA_LITERAL, f.unit, meta: f.types.InternConstant(unitLiteral))
+
         f.Result(body, normal, ExprKind.STORE, [f.Int(body, normal, 7), slot], f.unit)
-        let (lambda, group, child, _) = f.Lambda(body, normal, "_CLretCapture", sig)
-        f.Return(body, group, child, f.Result(body, child, ExprKind.LOAD, [slot], f.intType))
-        f.Result(body, normal, ExprKind.APPLY, [lambda], f.intType, payload: ccCall)
-        let branch = body.AppendExpr(normal, ExprKind.BRANCH, [params[0], sharedValue, body.ReadBlock(normalPred).value],
-            payload: [UInt64(SourceExprIndex(SourceExpr.OTHER))])
-        let normalJump = body.AppendExpr(normalPred, ExprKind.GOTO, [sharedValue])
-        let exceptionJump = body.AppendExpr(exceptional, ExprKind.GOTO, [sharedValue])
-        let returned = body.AppendExpr(shared, ExprKind.EXIT, [])
+        let (write, writeGroup, writeBody, _) = f.Lambda(body, normal, "_CLwriteReturnSlot", callback)
+        f.Result(body, writeBody, ExprKind.STORE, [f.Int(body, writeBody, 9), slot], f.unit)
+        f.Return(body, writeGroup, writeBody, done)
+        f.Result(body, normal, ExprKind.STORE, [write, callbackSlot], f.unit)
+        body.AppendExpr(normal, ExprKind.GOTO, [sharedValue])
+
+        let (noop, noopGroup, noopBody, _) = f.Lambda(body, exceptional, "_CLnoop", callback)
+        f.Return(body, noopGroup, noopBody, done)
+        f.Result(body, exceptional, ExprKind.STORE, [noop, callbackSlot], f.unit)
+        body.AppendExpr(exceptional, ExprKind.GOTO, [sharedValue])
+        let selected = f.Result(body, shared, ExprKind.LOAD, [callbackSlot], callback)
+        f.Result(body, shared, ExprKind.APPLY, [selected], f.unit, payload: ccCall)
+        body.AppendExpr(shared, ExprKind.EXIT, [])
         f.Run()
 
-        @Assert(body.ReadLink(returned).prev, ARENA_INVALID_ID)
-        @Assert(body.ReadLink(exceptionJump).prev, ARENA_INVALID_ID)
-        let edge = body.ReadValue(body.Operand(branch, 1)).meta
-        @Assert(edge != shared)
-        @Assert(body.Operand(branch, 2), body.ReadBlock(normalPred).value)
-        let edgeJump = body.ReadBlock(edge).lastExpr
-        @Assert(ArenaKind(body, edgeJump), ExprKind.GOTO)
-        @Assert(body.Operand(edgeJump, 0), sharedValue)
-        let ret = body.ReadGroup(root).returnValue
-        for (jump in [normalJump, edgeJump]) {
-            let store = body.ReadLink(jump).prev
-            @Assert(ArenaKind(body, store), ExprKind.STORE)
-            @Assert(body.Operand(store, 1), ret)
-            let load = body.ReadLink(store).prev
-            @Assert(ArenaKind(body, load), ExprKind.LOAD)
-            @Assert(body.Operand(store, 0), body.ReadExpr(load).result)
-            let field = body.ReadLink(load).prev
-            @Assert(ArenaKind(body, field), ExprKind.GET_ELEMENT_REF)
-            @Assert(body.Operand(load, 0), body.ReadExpr(field).result)
-            @Assert(body.Operand(field, 0), slot)
+        let code = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
+        let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
+        let cells = linked.GetLinkedByteCode()
+        var frame = 0
+        while (frame < cells.Size() &&
+            (cells.Get(frame) != OpCodeIndex(OpCode.FRAME) || cells.GetMangledNameAnnotation(frame) != "_C4host")) {
+            frame++
+        }
+        @Assert(frame < cells.Size())
+        match (BCHIRInterpreter(linked, BasicDiagnosticEngine()).Run(baseIndex: frame)) {
+            case ISuccess(value) => @Assert(value.GetInt(), 9)
+            case _ => throw IllegalStateException("successful allocation path did not return")
+        }
+
+        let branch = body.ReadBlock(shared).lastExpr
+        @Assert(ArenaKind(body, branch), ExprKind.BRANCH)
+        let rawExit = body.ReadBlock(body.ReadValue(body.Operand(branch, 2)).meta)
+        @Assert(rawExit.firstExpr, rawExit.lastExpr)
+        @Assert(ArenaKind(body, rawExit.lastExpr), ExprKind.EXIT)
+
+        // BCHIR allocation succeeds deterministically. Take its linked exception edge before creating the box.
+        var attempt = frame
+        while (attempt < cells.Size() && cells.Get(attempt) != OpCodeIndex(OpCode.ALLOCATE_CLASS_EXC)) {
+            attempt += 1 + GetOpCodeArgSize(OpCodeFromIndex(cells.Get(attempt)))
+        }
+        @Assert(attempt < cells.Size())
+        let failure = cells.Get(attempt + GetOpCodeArgSize(OpCode.ALLOCATE_CLASS_EXC))
+        cells.SetOp(attempt, OpCode.JUMP)
+        cells.Set(attempt + 1, failure)
+        match (BCHIRInterpreter(linked, BasicDiagnosticEngine()).Run(baseIndex: frame)) {
+            case ISuccess(value) => @Assert(value.kind, InterpreterValueKind.INULLPTR)
+            case _ => throw IllegalStateException("failed allocation path did not return")
         }
     }
 
