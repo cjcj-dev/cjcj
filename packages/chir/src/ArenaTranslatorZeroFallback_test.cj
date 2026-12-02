@@ -6,11 +6,12 @@ import std.unittest.testmacro.*
 import cjcj::ast.{
     Annotation as AstAnnotation, AnnotationKind as AstAnnotationKind, Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
     CreateArrayLit, CreateAssignExpr, CreateFuncArg, CreateRefExpr, CreateTupleLit, EnumDecl, EnumTy,
-    Expr, ForInExpr, FuncDecl, MemberAccess, Node, PrimitiveTy, PropDecl, RangeExpr, RefExpr, SrcIdentifier,
+    Expr, ForInExpr, FuncDecl, FuncTy, MemberAccess, Node, PrimitiveTy, PropDecl, RangeExpr, RefExpr, SrcIdentifier,
     StructBody, StructDecl, StructTy, SynchronizedExpr, TokenKind,
     TryExpr, TuplePattern, TupleTy, Ty, TypeConvExpr, TypeKind as AstTypeKind, VarDecl, VarPattern,
     VarWithPatternDecl, VArrayTy, WildcardPattern
 }
+import cjcj::option.GlobalOptions
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarForInRangeExpr
 import cjcj::utils.OverflowStrategy
 
@@ -124,14 +125,25 @@ class ArenaTranslatorZeroFallbackTest {
     }
 
     @TestCase
-    func tupleBindingWithMismatchedElementTypeFallsBack(): Unit {
+    func tupleBindingWithMismatchedElementTypeFailsPreflight(): Unit {
         let f = ArenaASTFixture()
         let (binding, decl) = TupleBinding(f, "item")
+        let ast = f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let shell = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetInt64Ty()), "destructure")
+        shell.InitBody(builder.CreateBlockGroup(shell))
+        let types = ChirTypeArena()
+        let chirType = CHIRType(builder, CHIRTypeCache())
+        let globals = FaithfulAST2CHIRNodeMap()
+        let options = GlobalOptions()
+        @Assert(ArenaTranslator.Prepare(ast, shell, types, chirType, context, globals, options).isSome(), true)
+
         let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
         let ignored = WildcardPattern()
         ignored.SetTy(f.boolTy)
         pattern.patterns[1] = ignored
-        CheckTupleBindingFallback(f, binding, decl)
+        @Expect(ArenaTranslator.Prepare(ast, shell, types, chirType, context, globals, options).isNone(), true)
     }
 
     private func CheckTupleBindingFallback(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
@@ -270,6 +282,29 @@ class ArenaTranslatorZeroFallbackTest {
             @Expect(fields[0].GetBool(), true)
             @Expect(fields[1].GetInt(), 42)
         }
+    }
+
+    @TestCase
+    func enumPayloadWithUnregisteredBaseReturnTypeFallsBack(): Unit {
+        let f = ArenaASTFixture()
+        let (ty, _, some) = PayloadEnum(f)
+        let call = (f.Call(some, ty, [f.Integer(42)]) as CallExpr).getOrThrow()
+        let stale = EnumTy("Stale", EnumDecl(), [])
+        call.baseFunc.getOrThrow().SetTy(FuncTy([f.intTy], stale))
+        f.Add("payload_case", [call], ty)
+
+        let (stats, _, _) = try {
+            f.Build()
+        } catch (e: IllegalStateException) {
+            @Expect(e.message, "")
+            return
+        }
+        @Expect(stats.directTranslatedCount, 0)
+        @Expect(stats.fallbackTranslatedCount, 1)
+        let fields = ArenaASTExecuteValue(f, stats.arena, "payload_case").GetElements()
+        @Assert(fields.size, 2)
+        @Expect(fields[0].GetBool(), true)
+        @Expect(fields[1].GetInt(), 42)
     }
 
     @TestCase

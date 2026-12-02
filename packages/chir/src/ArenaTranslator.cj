@@ -352,6 +352,9 @@ class ArenaTranslator {
                         (chirType.TranslateType(astSig) as FuncType) ?? throw ArenaUnsupportedBody()
                     } catch (_: IllegalArgumentException) {
                         throw ArenaUnsupportedBody()
+                    } catch (_: IllegalStateException) {
+                        // A stale callee signature can refer to an unregistered nominal type.
+                        throw ArenaUnsupportedBody()
                     }
                     if (!data.enumTuple || sig.GetNumOfParams() != call.args.size ||
                         types.ImportType(sig.GetReturnType()) != data.ty) { throw ArenaUnsupportedBody() }
