@@ -61,6 +61,36 @@ class CloneTest {
     }
 
     @TestCase
+    func bodyWorkerMemberAccessCloneKeepsUpperBoundsPrivateAfterDefer(): Unit {
+        let ctx = ASTContext(Package("clone"))
+        let source = CreateMemberAccess(CreateRefExpr("value"), "member")
+        let decl = VarDecl()
+        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
+        let saved = ArrayList<Ty>([ty])
+        source.foundUpperBoundMap.add((decl, saved))
+        ctx.AssignNodeId(source)
+        let results = BodyTypeckResults(source, 0, 1, 0, [0i32])
+
+        WithParallelBodySema({ =>
+            var deferred = false
+            try {
+                results.Run<Unit>({ =>
+                    let cloned = (ASTCloner.Clone(source) as MemberAccess).getOrThrow()
+                    let (clonedDecl, clonedBounds) = cloned.foundUpperBoundMap[0]
+                    @Expect(refEq(clonedDecl, decl))
+                    @Assert(clonedBounds.size, 1)
+                    @Expect(refEq(clonedBounds[0], ty))
+                    cloned.foundUpperBoundMap[0][1].clear()
+                    RequirePrivateBodySyntax(source)
+                })
+            } catch (_: ForeignBodyWriteException) { deferred = true }
+            @Expect(deferred)
+        })
+        @Assert(saved.size, 1)
+        @Expect(refEq(saved[0], ty))
+    }
+
+    @TestCase
     func bodyWorkerRejectsCloningTopLevelBodyRoots(): Unit {
         let ctx = ASTContext(Package("clone"))
         let body = FuncBody()
@@ -76,6 +106,38 @@ class CloneTest {
                     try { let _ = ASTCloner.Clone(root) } catch (_: BodySemaCloneException) { rejected = true }
                     @Expect(rejected)
                 }
+            })
+        })
+    }
+
+    @TestCase
+    func bodyWorkerGuardsScheduledRootsDuringRecursiveCloning(): Unit {
+        let ctx = ASTContext(Package("clone"))
+        let body = FuncBody()
+        let decl = CreateFuncDecl("scheduled", body, None)
+        let file = File()
+        file.decls.add(decl)
+        let scheduledLambda = LambdaExpr(body)
+        let nestedBody = FuncBody()
+        let captured = RefExpr()
+        nestedBody.AddCapturedVar(captured)
+        let nestedLambda = LambdaExpr(nestedBody)
+        ctx.AssignNodeId(decl)
+        ctx.AssignNodeId(body)
+        let results = BodyTypeckResults(decl, 0, 2, 0, [0i32, 0i32])
+
+        WithParallelBodySema({ =>
+            results.Run<Unit>({ =>
+                let containers: Array<Node> = [file, scheduledLambda]
+                for (container in containers) {
+                    var rejected = false
+                    try { let _ = ASTCloner.Clone(container) } catch (_: BodySemaCloneException) { rejected = true }
+                    @Expect(rejected)
+                }
+                let cloned = (ASTCloner.Clone(nestedLambda) as LambdaExpr).getOrThrow().funcBody.getOrThrow()
+                @Expect(results.IsFresh(cloned))
+                @Assert(cloned.capturedVars.size, 1)
+                @Expect(refEq(cloned.capturedVars[0], captured))
             })
         })
     }

@@ -865,9 +865,11 @@ public class FuncBody <: Node {
         { node, value => WriteBackBodyList(node.storedCapturedVars, value) }, index: 51)
     private let storedCapturedVars = ArrayList<NameReferenceExpr>(0)
     public prop capturedVars: ArrayList<NameReferenceExpr> {
-        get() {
-            return bodyCapturedVars.Read(this, storedCapturedVars)
-        }
+        get() { return MutableCapturedVars() }
+    }
+
+    func CopyCapturedVarsTo(target: FuncBody): Unit {
+        target.MutableCapturedVars().add(all: bodyCapturedVars.Read(this, storedCapturedVars))
     }
 
     public func AddCapturedVar(expr: NameReferenceExpr): Unit {

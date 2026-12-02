@@ -115,6 +115,29 @@ public class BodyTypeckResultsStorageTest {
     }
 
     @TestCase
+    public func workerRejectsMutableCapturesOfPreexistingUnassignedBody(): Unit {
+        let body = FuncBody()
+        let captured = RefExpr()
+        body.AddCapturedVar(captured)
+        let saved = body.capturedVars
+        let ctx = ASTContext(Package("captured"))
+        let root = RefExpr()
+        ctx.AssignNodeId(root)
+        let results = BodyTypeckResults(root, 0, 1, 0, [0i32])
+
+        WithParallelBodySema({ =>
+            var rejected = false
+            try {
+                results.Run<Unit>({ => body.capturedVars.clear() })
+            } catch (_: ForeignBodyWriteException) { rejected = true }
+            @Expect(rejected)
+        })
+        @Expect(refEq(saved, body.capturedVars))
+        @Assert(saved.size, 1)
+        @Expect(refEq(saved[0], captured))
+    }
+
+    @TestCase
     public func applyingBodyDeltaTwiceRejectsSecondPublication(): Unit {
         let ctx = ASTContext(Package("publication"))
         let expr = RefExpr()

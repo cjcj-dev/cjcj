@@ -132,18 +132,22 @@ public class ASTCloner {
 
     // A body worker reads source facts through its overlay. Its visitor may edit the clone.
     public static func Clone(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        RequireClonableBodyNode(node)
+        cloneCount.fetchAdd(1)
+        return ASTCloner().CloneWithRearrange(node, visitFunc)
+    }
+
+    private static func RequireClonableBodyNode(node: Node): Unit {
         if ((let Some(results) <- CurrentBodyResults()) && !results.IsFresh(node) && IsTopLevelBodyRoot(node)) {
             throw BodySemaCloneException()
         }
-        cloneCount.fetchAdd(1)
-        return ASTCloner().CloneWithRearrange(node, visitFunc)
     }
 
     private static func IsTopLevelBodyRoot(node: Node): Bool {
         return match (node) {
             case decl: FuncDecl => decl.ownerFunc.isNone() && decl.funcBody.isSome()
             case body: FuncBody => body.outerFunc.isNone() &&
-                (body.funcDecl.map({ decl => decl.ownerFunc.isNone() }) ?? true)
+                (body.funcDecl.map({ decl => decl.ownerFunc.isNone() }) ?? false)
             case _ => false
         }
     }
@@ -209,6 +213,7 @@ public class ASTCloner {
     }
 
     private func CloneNode(node: Node, visitFunc: (Node, Node) -> Unit): Node {
+        RequireClonableBodyNode(node)
         if (let Some(typeNode) <- (node as Type)) {
             let target = CloneType(typeNode, visitFunc)
             visitFunc(node, target)
@@ -1172,8 +1177,10 @@ public class ASTCloner {
         }
         target.matchedParentTy = source.matchedParentTy
         target.callOrPattern = source.callOrPattern
-        if (let Some(upperBounds) <- source.GetFoundUpperBoundMapOrNone()) {
-            for (entry in upperBounds) { target.foundUpperBoundMap.add(entry) }
+        if (let Some(entries) <- source.GetFoundUpperBoundMapOrNone()) {
+            for ((decl, upperBounds) in entries) {
+                target.foundUpperBoundMap.add((decl, ArrayList<Ty>(upperBounds)))
+            }
         }
         target.isExposedAccess = source.isExposedAccess
         if (let Some(typeArgs) <- source.GetTypeArgumentsOrNone()) {
@@ -1970,7 +1977,7 @@ public class ASTCloner {
                     None
                 }
                 dst.funcDecl = src.funcDecl
-                for (captured in src.capturedVars) { dst.capturedVars.add(captured) }
+                src.CopyCapturedVarsTo(dst)
                 dst.outerFunc = src.outerFunc
                 dst.parentClassLike = src.parentClassLike
                 dst.parentStruct = src.parentStruct
