@@ -20,7 +20,7 @@ import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
 import cjcj::utils.OverflowStrategy
 
-private class ArenaASTFixture {
+class ArenaASTFixture {
     let ast = AstPackage("arena_payload")
     let file = AstFile()
     let intTy = PrimitiveTy(AstTypeKind.TYPE_INT64)
@@ -113,7 +113,7 @@ private class ArenaASTFixture {
     }
 }
 
-private func ArenaASTBody(pkg: ChirArenaPackage, name: String): ChirFuncArena {
+func ArenaASTBody(pkg: ChirArenaPackage, name: String): ChirFuncArena {
     let types = pkg.typeArena
     for (i in 0..types.FunctionCount()) {
         if (types.ReadString(types.ReadFunction(i).name) == GLOBAL_VALUE_PREFIX + name) {
@@ -130,7 +130,7 @@ private func ArenaASTBytes(pkg: ChirArenaPackage): Array<UInt8> {
     } finally { data.close() }
 }
 
-private func ArenaASTShape(body: ChirFuncArena): ArrayList<ArrayList<Int64>> {
+func ArenaASTShape(body: ChirFuncArena): ArrayList<ArrayList<Int64>> {
     body.Freeze(verify: true)
     let fingerprint = ArrayList<ArrayList<Int64>>()
     for (i in 0..body.BlockCount()) {
@@ -168,9 +168,13 @@ private func ArenaASTRun(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String
     throw IllegalStateException("BCHIR function was not linked")
 }
 
-private func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
-    if (let ISuccess(value) <- ArenaASTRun(f, pkg, name)) { return value.GetInt() }
+func ArenaASTExecuteValue(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): InterpreterValue {
+    if (let ISuccess(value) <- ArenaASTRun(f, pkg, name)) { return value }
     throw IllegalStateException("BCHIR execution failed")
+}
+
+func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): Int64 {
+    return ArenaASTExecuteValue(f, pkg, name).GetInt()
 }
 
 @Test
@@ -765,8 +769,8 @@ class ArenaAST2CHIRTest {
         let (serialBuild, _, _) = f.Build()
         let (parallelBuild, _, _) = f.Build(workers: 8)
         for (result in [serialBuild, parallelBuild]) {
-            @Expect(result.directTranslatedCount, 78)
-            @Expect(result.fallbackTranslatedCount, 2)
+            @Expect(result.directTranslatedCount, 80)
+            @Expect(result.fallbackTranslatedCount, 0)
         }
         let serial = serialBuild.arena
         let parallel = parallelBuild.arena
@@ -897,6 +901,24 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
+    func standaloneInitialTypeAssignmentFallsBack(): Unit {
+        let f = ArenaASTFixture()
+        let local = VarDecl()
+        local.identifier = SrcIdentifier("value")
+        local.isVar = true
+        local.SetTy(f.intTy)
+        local.initializer = f.Integer(0)
+        let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(42))
+        @Assert(assign.GetTy().getOrThrow().kind == AstTypeKind.TYPE_INITIAL, true)
+        f.Add("assign", [local, assign, CreateRefExpr(local)], f.intTy)
+
+        let (stats, _, _) = f.Build()
+        @Expect(stats.directTranslatedCount, 0)
+        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(ArenaASTExecute(f, stats.arena, "assign"), 42)
+    }
+
+    @TestCase
     func coldPackageRetainsNoBodyGraphsAfterPublication(): Unit {
         let f = ArenaASTFixture()
         let local = VarDecl()
@@ -911,9 +933,12 @@ class ArenaAST2CHIRTest {
         let lambdaBody = CreateFuncBody(ArrayList<FuncParamList>([args]), None, f.Block([sum], f.intTy), signature)
         let capture = LambdaExpr(lambdaBody)
         capture.SetTy(signature)
+        capture.EnableAttr(AstAttr.MOCK_SUPPORTED)
         f.Add("compatibility", [local, assign, capture, CreateRefExpr(local)], f.intTy)
         f.Add("native", [f.Integer(8)], f.intTy)
-        let (_, cold, context) = f.Arena(workers: 8)
+        let (stats, cold, context) = f.Build(workers: 8)
+        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 1)
         for (fn in cold.GetGlobalFunctionsRef()) {
             @Expect(fn.GetBody().isNone(), true)
             @Expect(fn.GetReturnValue().isNone(), true)
