@@ -207,7 +207,7 @@ public class FlatBufferBuilder <: Resource {
     public func isClosed(): Bool { return closed }
     public func close(): Unit {
         buffer.reset()
-        finished = false
+        Clear()
         closed = true
     }
 
@@ -353,6 +353,7 @@ public class FlatBufferBuilder <: Resource {
         if (objectStart.isSome()) {
             throw IllegalArgumentException("flatbuffer table already started")
         }
+        closed = false
         if (fieldCount > fieldLocations.size) {
             fieldLocations = Array<Int64>(max(fieldCount, fieldLocations.size * 2), repeat: 0)
         } else {
@@ -620,7 +621,8 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:453-468 (vt size check and memcmp during vtable dedup).
     private func VTableEquals(candidate: Int64, previous: Int64, size: Int64): Bool {
-        if (Int64(BufferReadU16AtOffset(previous, 0)) != size) {
+        // The previous vtable must fit entirely in the live bytes behind the staged candidate.
+        if (previous < size || previous > candidate - size || Int64(BufferReadU16AtOffset(previous, 0)) != size) {
             return false
         }
         for (idx in 2..size) {

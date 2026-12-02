@@ -331,33 +331,38 @@ private func CheckStaticMembersInGenericDecl(decl: Decl, out: ArrayList<StaticMe
 
 // Results, including diagnostics, are private to each read-only checker until the ordered join.
 private func RunLegalityChecks<T, Root>(roots: ArrayList<Root>, threadNum: Int64,
-    check: (Root) -> ArrayList<T>): ArrayList<T> {
-    let out = ArrayList<T>()
+    check: (Root, ArrayList<T>) -> Unit, replay: (T) -> Unit): Unit {
+    let run = { root: Root =>
+        let emissions = ArrayList<T>()
+        var failure: Option<Exception> = None
+        try { check(root, emissions) } catch (e: Exception) { failure = Some(e) }
+        (emissions, failure)
+    }
+    let replayResult = { result: (ArrayList<T>, Option<Exception>) =>
+        let (emissions, failure) = result
+        for (emission in emissions) { replay(emission) }
+        if (let Some(e) <- failure) { throw e }
+    }
     if (threadNum <= 1 || roots.size <= 1) {
-        for (root in roots) { out.add(all: check(root)) }
-        return out
+        for (root in roots) { replayResult(run(root)) }
+        return
     }
     let queue = TaskQueue(threadNum)
-    let results = ArrayList<TaskResult<ArrayList<T>>>()
+    let results = ArrayList<TaskResult<(ArrayList<T>, Option<Exception>)>>()
     for (root in roots) {
-        results.add(queue.AddTask<ArrayList<T>>({ =>
+        results.add(queue.AddTask<(ArrayList<T>, Option<Exception>)>({ =>
             let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
             let worker = Thread.currentThread.id
             if (trace) { eprintln("sema-legality-worker begin thread=${worker}") }
-            try { return check(root) } finally {
+            try { return run(root) } finally {
                 if (trace) { eprintln("sema-legality-worker end thread=${worker}") }
             }
         }))
     }
     queue.RunAndWaitForAllTasksCompleted()
-    var failure: Option<Exception> = None
     for (result in results) {
-        try { out.add(all: result.get()) } catch (e: Exception) {
-            if (failure.isNone()) { failure = Some(e) }
-        }
+        replayResult(result.get())
     }
-    if (let Some(e) <- failure) { throw e }
-    return out
 }
 
 public func CheckStaticMembersWithGeneric(pkg: Package, threadNum!: Int64 = 1): ArrayList<StaticMemberGenericIssue> {
@@ -366,11 +371,11 @@ public func CheckStaticMembersWithGeneric(pkg: Package, threadNum!: Int64 = 1): 
         for (decl in file.decls) { roots.add(decl) }
         for (decl in file.exportedInternalDecls) { roots.add(decl) }
     }
-    return RunLegalityChecks<StaticMemberGenericIssue, Node>(roots, threadNum, { node =>
-        let issues = ArrayList<StaticMemberGenericIssue>()
+    let out = ArrayList<StaticMemberGenericIssue>()
+    RunLegalityChecks<StaticMemberGenericIssue, Node>(roots, threadNum, { node, issues =>
         CheckStaticMembersInGenericDecl((node as Decl).getOrThrow(), issues)
-        issues
-    })
+    }, { issue => out.add(issue) })
+    return out
 }
 
 private func CheckVArraySubscript(se: SubscriptExpr, out: ArrayList<SubscriptLegalityIssue>): Unit {
@@ -420,6 +425,11 @@ private func CheckVArraySubscript(se: SubscriptExpr, out: ArrayList<SubscriptLeg
 
 public func CheckSubscriptLegality(root: Node): ArrayList<SubscriptLegalityIssue> {
     let out = ArrayList<SubscriptLegalityIssue>()
+    CheckSubscriptLegality(root, out)
+    return out
+}
+
+private func CheckSubscriptLegality(root: Node, out: ArrayList<SubscriptLegalityIssue>): Unit {
     let walker = Walker(root, localVisits: true, visitPost: { node: Node =>
         if (let Some(subscript) <- (node as SubscriptExpr)) {
             CheckVArraySubscript(subscript, out)
@@ -427,7 +437,6 @@ public func CheckSubscriptLegality(root: Node): ArrayList<SubscriptLegalityIssue
         VisitAction.WALK_CHILDREN
     })
     walker.Walk()
-    return out
 }
 
 private func CheckPackageSubscripts(pkg: Package, threadNum: Int64): ArrayList<SubscriptLegalityIssue> {
@@ -443,15 +452,15 @@ private func CheckPackageSubscripts(pkg: Package, threadNum: Int64): ArrayList<S
         VisitAction.SKIP_CHILDREN
     })
     collector.Walk()
-    let issues = RunLegalityChecks<SubscriptLegalityIssue, Node>(roots, threadNum,
-        { node => CheckSubscriptLegality(node) })
     let seen = HashSet<Int64>()
     let ordered = ArrayList<SubscriptLegalityIssue>()
-    for (issue in issues) {
+    RunLegalityChecks<SubscriptLegalityIssue, Node>(roots, threadNum, { node, issues =>
+        CheckSubscriptLegality(node, issues)
+    }, { issue =>
         // A desugared node may be reachable from two declaration roots. The original package
         // walker visits it once; retain its first result in the same traversal order.
         if (seen.add(issue.node.objectId)) { ordered.add(issue) }
-    }
+    })
     return ordered
 }
 
@@ -628,14 +637,12 @@ private func CheckAllInvocationHasImpl(ctx: ASTContext, root: Node, diag: BasicD
 // Keep each pass at its original position relative to diagnostics and mutating passes.
 private func ReplayLegalityDiagnostics(diag: BasicDiagnosticEngine, roots: ArrayList<Node>, threadNum: Int64,
     check: (Node, BasicDiagnosticEngine) -> Unit): Unit {
-    let diagnostics = RunLegalityChecks<Array<BasicDiagnostic>, Node>(roots, threadNum, { root =>
+    RunLegalityChecks<Array<BasicDiagnostic>, Node>(roots, threadNum, { root, out =>
         let worker = diag.ForkForBody()
-        check(root, worker)
-        ArrayList<Array<BasicDiagnostic>>([worker.TakeBodyEmissions()])
-    })
-    for (batch in diagnostics) {
+        try { check(root, worker) } finally { out.add(worker.TakeBodyEmissions()) }
+    }, { batch =>
         for (diagnostic in batch) { diag.HandleDiagnostic(diagnostic) }
-    }
+    })
 }
 
 private func CheckLocalTypeReferencesByFile(diag: BasicDiagnosticEngine, impl: TypeCheckerImpl, pkg: Package,
@@ -704,9 +711,10 @@ private func CheckUnsafeAndInoutByRoot(pkg: Package, diag: BasicDiagnosticEngine
         start = end
     }
     let checkUnsafe = IsUnsafeBackend(backend)
-    let emissions = RunLegalityChecks<(Int64, BasicDiagnostic), ArrayList<Node>>(batches, threadNum, { batch =>
+    // The original walker visits a shared node once. Each checked node emits at most one diagnostic.
+    let seen = HashSet<Int64>()
+    RunLegalityChecks<(Int64, BasicDiagnostic), ArrayList<Node>>(batches, threadNum, { batch, out =>
         let worker = diag.ForkForBody()
-        let out = ArrayList<(Int64, BasicDiagnostic)>()
         let walker = Walker(batch[0], localVisits: true, visitPre: { node: Node =>
             if (checkUnsafe && (let Some(call) <- (node as CallExpr))) {
                 if (call.resolvedFunction.isSome() && !call.TestAttr(Attribute.UNSAFE)) {
@@ -725,13 +733,10 @@ private func CheckUnsafeAndInoutByRoot(pkg: Package, diag: BasicDiagnosticEngine
             return VisitAction.WALK_CHILDREN
         })
         for (root in batch) { walker.WalkNode(root) }
-        out
-    })
-    // The original walker visits a shared node once. Each checked node emits at most one diagnostic.
-    let seen = HashSet<Int64>()
-    for ((id, diagnostic) in emissions) {
+    }, { emission =>
+        let (id, diagnostic) = emission
         if (seen.add(id)) { diag.HandleDiagnostic(diagnostic) }
-    }
+    })
 }
 
 private func CheckAccessLevelByFile(pkg: Package, diag: BasicDiagnosticEngine, threadNum: Int64): Unit {
@@ -757,6 +762,11 @@ private func CheckAccessLevelByFile(pkg: Package, diag: BasicDiagnosticEngine, t
     })
 }
 
+// These modes keep diagnostic state on the original engine, including range errors.
+private func DiagnosticJobsForPass(diag: BasicDiagnosticEngine, jobs: Int64): Int64 {
+    return if (diag.GetEnableDiagnose() && !diag.IsCheckRangeErrorCodeRatherICE()) { jobs } else { 1 }
+}
+
 public func CheckLegalityOfUsage(
     ctx: ASTContext,
     pkg: Package,
@@ -769,9 +779,7 @@ public func CheckLegalityOfUsage(
 ): LegalityOfUsageResult {
     let result = LegalityOfUsageResult()
     let threadNum = if (opts.codegenDebugMode) { 1 } else { Int64(opts.GetJobs()) }
-    // These modes keep diagnostic state on the original engine, including range errors.
-    let diagnosticJobs = if (diag.GetEnableDiagnose() && !diag.IsCheckRangeErrorCodeRatherICE()) { threadNum } else { 1 }
-    CheckLocalTypeReferencesByFile(diag, impl, pkg, diagnosticJobs)
+    CheckLocalTypeReferencesByFile(diag, impl, pkg, DiagnosticJobsForPass(diag, threadNum))
     // Reference legality desugars C-function lambdas and updates the checking stack.
     TypeCheckReferenceCheckLegalityOfReference(diag, typeManager, impl, ctx, pkg)
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
@@ -784,11 +792,11 @@ public func CheckLegalityOfUsage(
     AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg))
     EmitLegalityOfUsage(diag, result)
     result.globalVarInitializationIssues.clear()
-    CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, diagnosticJobs)
+    CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, DiagnosticJobsForPass(diag, threadNum))
     // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:90-93.
     checkInheritance(pkg)
     checkClosures(ctx, pkg)
-    CheckAccessLevelByFile(pkg, diag, diagnosticJobs)
+    CheckAccessLevelByFile(pkg, diag, DiagnosticJobsForPass(diag, threadNum))
     // Invocation checks perform type instantiation and field lookup through the shared TypeManager.
     CheckAllInvocationHasImpl(ctx, pkg, diag, typeManager)
     AppendSubscriptIssues(result.subscriptLegalityIssues, CheckPackageSubscripts(pkg, threadNum))

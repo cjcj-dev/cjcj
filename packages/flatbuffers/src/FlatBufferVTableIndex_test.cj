@@ -11,6 +11,36 @@ private class IndexedTable <: Table {
 @Test
 class FlatBufferVTableIndexTest {
     @TestCase
+    func closeInvalidatesOffsetsBeforeTableReuse(): Unit {
+        let builder = FlatBufferBuilder()
+        builder.StartTable(1)
+        builder.AddI32(0, 11)
+        let _ = builder.EndTable()
+        let tableSize = builder.GetSize()
+        let value = "reused"
+        let _ = builder.CreateSharedString(value)
+        builder.close()
+        @Expect(builder.isClosed())
+
+        builder.StartTable(1)
+        builder.AddI32(0, 22)
+        let table = builder.EndTable()
+        @Assert(builder.GetSize(), tableSize)
+        let shared = builder.CreateSharedString(value)
+        @Assert(builder.GetSize() > tableSize)
+        builder.StartTable(2)
+        builder.AddOffset(0, table)
+        builder.AddOffset(1, shared)
+        builder.Finish(builder.EndTable())
+
+        let bytes = builder.GetBufferArray()
+        let root = IndexedTable(bytes, Int64(ReadScalar<UInt32>(bytes, 0)))
+        let child = IndexedTable(bytes, root.GetPointer(4u16).getOrThrow())
+        @Expect(child.GetField(4u16, 0i32), 22i32)
+        @Expect(FlatBufferString(bytes, root.GetPointer(6u16).getOrThrow()).str(), value)
+    }
+
+    @TestCase
     func collidingLayoutsRemainDistinctAndEachDeduplicates(): Unit {
         let builder = FlatBufferBuilder(0u64)
         let offsets = ArrayList<FlatBufferOffset>()
