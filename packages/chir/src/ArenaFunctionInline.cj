@@ -347,10 +347,10 @@ private class ArenaInlineExpansion {
         // every escaping throw in the callee must acquire the caller's handler.
         for (expr in 0..src.ExprCount()) {
             if (src.IsDeleted(expr)) { continue }
-            let block = src.ReadBlock(src.ReadLink(expr).parent)
-            if (block.group != src.RootGroup()) { continue }
             let kind = ArenaExprKind(src.ReadExpr(expr).kind)
             if (throwing && ThrowingForm(src, expr, kind, substitute: true) == ExprKind.INVALID) { return false }
+            let block = src.ReadBlock(src.ReadLink(expr).parent)
+            if (block.group != src.RootGroup()) { continue }
             if (kind == ExprKind.EXIT && used && !unitResult && source.returnValue == ARENA_INVALID_ID) {
                 if (src.FirstSuccessor(expr) != 1 ||
                     ArenaOptSubstitute(types, src.ReadValue(src.Operand(expr, 0)).typeId, bindings) != resultType) {
@@ -483,12 +483,6 @@ private class ArenaInlineExpansion {
     }
 
     private func RedirectThrow(expr: ExprId, kind: ExprKind, handler: ValId, group: GroupId): Unit {
-        if (kind == ExprKind.RAISE_EXCEPTION) {
-            if (dst.OperandCount(expr) == 1) {
-                ArenaOptRewrite(dst, expr, kind, [dst.Operand(expr, 0), handler], [])
-            }
-            return
-        }
         let replacement = ThrowingForm(dst, expr, kind)
         ArenaRequire(replacement != ExprKind.INVALID, "inline exception preflight disagrees with clone")
         if (replacement == kind) { return }
@@ -500,8 +494,8 @@ private class ArenaInlineExpansion {
         ArenaOptRewrite(dst, expr, replacement, operands, words)
     }
 
-    // INVALID rejects the call before changing its CFG. Returning the input
-    // kind leaves an existing exception edge or a non-throwing opcode intact.
+    // INVALID rejects the call before changing its CFG. Existing exception
+    // terminators need handler composition to preserve the caller's catches.
     private func ThrowingForm(body: ChirBodyReader, expr: ExprId, kind: ExprKind,
         substitute!: Bool = false): ExprKind {
         return match (kind) {
@@ -545,11 +539,11 @@ private class ArenaInlineExpansion {
                     case _ => ExprKind.TRY_EXP
                 }
             case ExprKind.NUMERIC_CAST =>
+                let raw = body.ReadValue(body.ReadExpr(expr).result).typeId
+                let target = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
+                if (ArenaOptKind(types, target, TypeKind.TYPE_RUNE)) { return ExprKind.INVALID }
                 if (body.WordAt(body.Payload(expr), 0) == 3u64) { ExprKind.INVALID } else { kind }
-            case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT | ExprKind.RAISE_EXCEPTION |
-                ExprKind.TRY_APPLY | ExprKind.TRY_INVOKE | ExprKind.TRY_ALLOCATE |
-                ExprKind.TRY_NEG | ExprKind.TRY_ADD | ExprKind.TRY_SUB | ExprKind.TRY_MUL | ExprKind.TRY_DIV |
-                ExprKind.TRY_MOD | ExprKind.TRY_EXP | ExprKind.TRY_LSHIFT | ExprKind.TRY_RSHIFT |
+            case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT |
                 ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
                 ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
                 ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF |
@@ -588,6 +582,7 @@ private class ArenaInlineExpansion {
             }
             dst.ReplaceUses(result, operand)
             ArenaOptRetargetReturnSlots(dst, result, operand)
+            if (clonedSlot == result) { clonedSlot = operand }
             dst.RemoveExpr(expr)
             return
         }

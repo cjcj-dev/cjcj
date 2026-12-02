@@ -127,6 +127,7 @@ private class OptPackageFixture {
         def.name = types.strings.Intern(name)
         def.sourceName = def.name
         def.packageName = types.strings.Intern(pkgName)
+        if (kind == TypeKind.TYPE_CLASS) { def.kind = 2 }
         def.isInterface = interfaceDef
         def.attrBits = attrs
         def.parents = types.StoreDeclarationIds(parents)
@@ -299,59 +300,117 @@ class ArenaPhase5DOptTest {
         let sources = BasicSourceManager()
         CHIR2BCHIR.CompilePackage(pkg, legacy, sources)
         CHIR2BCHIR.CompilePackage(arena.ToWirePackage(), direct, sources)
-        @Expect(RunBchir(legacy), 23i64)
-        @Expect(RunBchir(direct), 23i64)
+        @Expect(RunBchir(legacy).GetInt(), 23i64)
+        @Expect(RunBchir(direct).GetInt(), 23i64)
     }
 
-    private func RunBchir(code: BCHIR): Int64 {
+    private func RunBchir(code: BCHIR): InterpreterValue {
         let linked = BCHIRLinker().Run(ArrayList<BCHIR>([code]))
         let cells = linked.GetLinkedByteCode()
         for (i in 0..cells.Size()) {
             if (cells.GetMangledNameAnnotation(i) != "run" || cells.Get(i) != OpCodeIndex(OpCode.FRAME)) { continue }
             let execution = BCHIRInterpreter(linked, BasicDiagnosticEngine()).Run(baseIndex: i)
-            if (let ISuccess(value) <- execution) { return value.GetInt() }
+            if (let ISuccess(value) <- execution) { return value }
         }
-        throw IllegalStateException("inlining parity fixture did not return a value")
+        throw IllegalStateException("BCHIR fixture did not return a value")
     }
 
     @TestCase
     func inlinesTryApplyWithNestedCallAndPreservesLandingPad(): Unit {
         let f = OptPackageFixture()
         let external = f.Decl("mayThrow", [], f.unit)
-        let callee = f.Fn("small", params: [f.bool, f.int], ret: f.int)
-        let success = callee.Block()
-        let error = callee.Block()
-        callee.body.AppendExpr(callee.entry, ExprKind.BRANCH,
-            [callee.params[0], callee.Target(success), callee.Target(error)], payload: [0u64])
-        callee.Apply(success, external)
-        callee.Exit(success, args: [callee.params[1]])
-        callee.body.AppendExpr(error, ExprKind.RAISE_EXCEPTION, [callee.params[1]])
+        let callee = f.Fn("small", params: [f.int], ret: f.int)
+        callee.Apply(callee.entry, external)
+        callee.Exit(callee.entry, args: callee.params)
         callee.Verify()
-        let caller = f.Fn("caller", params: [f.bool, f.int], ret: f.int)
+        let caller = f.Fn("caller", params: [f.int], ret: f.int)
         let normal = caller.Block()
         let handler = caller.Block()
         caller.body.SetCatchTypes(handler, [f.int])
         let result = caller.Value(f.int)
         let call = caller.body.AppendExpr(caller.entry, ExprKind.TRY_APPLY,
-            [caller.Ref(callee.id), caller.params[0], caller.params[1], caller.Target(normal), caller.Target(handler)],
+            [caller.Ref(callee.id), caller.params[0], caller.Target(normal), caller.Target(handler)],
             result: result, payload: [0u64, optAbsent, 0u64])
         let exit = caller.Exit(normal, args: [result])
         caller.body.AppendExpr(handler, ExprKind.GET_EXCEPTION, [], result: caller.Value(f.int))
-        caller.Exit(handler, args: [caller.params[1]])
+        caller.Exit(handler, args: caller.params)
         caller.Verify()
         @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
         caller.Verify()
         @Expect(caller.body.IsDeleted(call))
         @Expect(caller.body.ReadBlock(handler).flags & ARENA_LANDING_PAD, ARENA_LANDING_PAD)
-        @Expect(caller.body.ReadBlock(handler).predLen, 2u32)
+        @Expect(caller.body.ReadBlock(handler).predLen, 1u32)
         @Expect(caller.body.IdAt(caller.body.CatchTypes(handler), 0), f.int)
         let nested = caller.First(ExprKind.TRY_APPLY)
         @Assert(nested != ARENA_INVALID_ID)
         @Expect(caller.body.Operand(nested, 2), caller.Target(handler))
-        let raise = caller.First(ExprKind.RAISE_EXCEPTION)
-        @Assert(raise != ARENA_INVALID_ID)
-        @Expect(caller.body.Operand(raise, 1), caller.Target(handler))
         @Expect(caller.body.Operand(exit, 0) != result)
+    }
+
+    @TestCase
+    func tryApplyInlineRefusesRuneNumericCastWithNaStrategy(): Unit {
+        let f = OptPackageFixture()
+        let int32 = f.Ty(TypeKind.TYPE_INT32)
+        let rune = f.Ty(TypeKind.TYPE_RUNE)
+        let overflow = f.Nominal("OverflowException")
+        let callee = f.Fn("toRune", params: [int32], ret: rune)
+        let converted = callee.Value(rune)
+        callee.body.AppendExpr(callee.entry, ExprKind.NUMERIC_CAST, callee.params, result: converted, payload: [0u64])
+        callee.Exit(callee.entry, args: [converted])
+        callee.Verify()
+
+        let caller = f.Fn("caller", params: [rune], ret: rune)
+        let normal = caller.Block()
+        let handler = caller.Block()
+        caller.body.SetCatchTypes(handler, [overflow])
+        let surrogate = ArenaOptLiteral(caller.body, int32, LiteralKind.INT, bits: 0xD800u64)
+        let result = caller.Value(rune)
+        let call = caller.body.AppendExpr(caller.entry, ExprKind.TRY_APPLY,
+            [caller.Ref(callee.id), surrogate, caller.Target(normal), caller.Target(handler)],
+            result: result, payload: [0u64, optAbsent, 0u64])
+        caller.Exit(normal, args: [result])
+        caller.Exit(handler, args: caller.params)
+        caller.Verify()
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 0)
+        @Expect(!caller.body.IsDeleted(call))
+        @Expect(caller.body.Operand(call, 3), caller.Target(handler))
+        caller.Verify()
+    }
+
+    @TestCase
+    func tryApplyInlineRefusesCalleeWithInnerTryApplyPreservingOuterCatch(): Unit {
+        let f = OptPackageFixture()
+        let parent = f.Nominal("Exception")
+        let innerType = f.Nominal("A", parents: [parent])
+        let outerType = f.Nominal("B", parents: [parent])
+        let external = f.Decl("mayThrowB", [], f.unit)
+        let callee = f.Fn("catchA")
+        let innerNormal = callee.Block()
+        let innerHandler = callee.Block()
+        callee.body.SetCatchTypes(innerHandler, [innerType])
+        callee.body.AppendExpr(callee.entry, ExprKind.TRY_APPLY,
+            [callee.Ref(external), callee.Target(innerNormal), callee.Target(innerHandler)],
+            payload: [0u64, optAbsent, 0u64])
+        callee.Exit(innerNormal)
+        callee.Exit(innerHandler)
+        callee.Verify()
+
+        let caller = f.Fn("catchB")
+        let outerNormal = caller.Block()
+        let outerHandler = caller.Block()
+        caller.body.SetCatchTypes(outerHandler, [outerType])
+        let call = caller.body.AppendExpr(caller.entry, ExprKind.TRY_APPLY,
+            [caller.Ref(callee.id), caller.Target(outerNormal), caller.Target(outerHandler)],
+            payload: [0u64, optAbsent, 0u64])
+        caller.Exit(outerNormal)
+        caller.Exit(outerHandler)
+        caller.Verify()
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 0)
+        @Expect(!caller.body.IsDeleted(call))
+        @Expect(caller.body.Operand(call, 2), caller.Target(outerHandler))
+        @Expect(caller.body.ReadBlock(outerHandler).predLen, 1u32)
+        @Expect(caller.body.IdAt(caller.body.CatchTypes(outerHandler), 0), outerType)
+        caller.Verify()
     }
 
     @TestCase
@@ -477,6 +536,32 @@ class ArenaPhase5DOptTest {
         let first = caller.First(ExprKind.NUMERIC_CAST)
         @Assert(first != ARENA_INVALID_ID)
         @Expect(caller.body.Operand(first, 0), caller.params[0])
+    }
+
+    @TestCase
+    func genericInlineUpdatesClonedReturnSlotWhenIdentityCastEliminated(): Unit {
+        let f = OptPackageFixture()
+        let t = f.Ty(TypeKind.TYPE_GENERIC)
+        let intRef = ArenaOptRef(f.types, f.int)
+        let callee = f.Fn("convert", params: [ArenaOptRef(f.types, t)], ret: f.int, generics: [t])
+        let slot = callee.Value(intRef)
+        callee.body.SetGroupParameters(callee.group, callee.params, returnValue: slot)
+        callee.body.AppendExpr(callee.entry, ExprKind.CAST_TO_CONCRETE, callee.params, result: slot)
+        callee.Exit(callee.entry)
+        callee.Verify()
+
+        let caller = f.Fn("caller", params: [intRef], ret: f.int)
+        let result = caller.Value(f.int)
+        caller.Apply(caller.entry, callee.id, args: caller.params, result: result, generics: [f.int])
+        let exit = caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
+        caller.Verify()
+        @Expect(caller.Count(ExprKind.CAST_TO_CONCRETE), 0)
+        let load = caller.First(ExprKind.LOAD)
+        @Assert(load != ARENA_INVALID_ID)
+        @Expect(caller.body.Operand(load, 0), caller.params[0])
+        @Expect(caller.body.Operand(exit, 0), caller.body.ReadExpr(load).result)
     }
 
     @TestCase
@@ -713,39 +798,90 @@ class ArenaPhase5DOptTest {
     @TestCase
     func arrayZeroInitializationRemovesUnusedZeroAndDebug(): Unit {
         let f = OptPackageFixture()
-        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
-        let fn = f.Fn("caller", params: [f.int])
+        let element = ArenaOptRef(f.types, f.Nominal("C"))
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+        let fn = f.Fn("run", ret: element)
+        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
         let fresh = fn.Value(raw)
-        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, fn.params, result: fresh, payload: [UInt64(f.int)])
-        let zero = fn.Value(f.int)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(element)])
+        let zero = fn.Value(element)
         let intrinsic = fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [], result: zero,
             payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
         let debug = fn.body.AppendExpr(fn.entry, ExprKind.DEBUGEXPR, [zero], payload: [optAbsent])
         let initialization = fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE,
-            [fresh, fn.params[0], zero], result: fn.Value(f.unit))
+            [fresh, length, zero], result: fn.Value(f.unit))
+        let index = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let read = fn.Value(element)
+        fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [fresh, index], result: read,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let slot = fn.Value(ArenaOptRef(f.types, element))
+        fn.body.SetGroupParameters(fn.group, [], returnValue: slot)
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(element)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [read, slot])
         fn.Exit(fn.entry)
         fn.Verify()
         @Expect(ArenaSmallOpts(f.pkg).RunArrayLambdaOpt(), 1)
         fn.Verify()
         @Expect(fn.body.IsDeleted(initialization) && fn.body.IsDeleted(debug) && fn.body.IsDeleted(intrinsic))
+        let code = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
+        @Expect(RunBchir(code).kind, InterpreterValueKind.INULLPTR)
+    }
+
+    @TestCase
+    func zeroInitEliminationPreservesPrimitiveRawArrayZeroSemantics(): Unit {
+        let f = OptPackageFixture()
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
+        let fn = f.Fn("run", ret: f.int)
+        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        let zeroLiteral = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
+        let fresh = fn.Value(raw)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(f.int)])
+        let zero = fn.Value(f.int)
+        let intrinsic = fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [], result: zero,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
+        let initialization = fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE,
+            [fresh, length, zero], result: fn.Value(f.unit))
+        let read = fn.Value(f.int)
+        fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [fresh, zeroLiteral], result: read,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
+        let slot = fn.Value(ArenaOptRef(f.types, f.int))
+        fn.body.SetGroupParameters(fn.group, [], returnValue: slot)
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
+        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [read, slot])
+        fn.Exit(fn.entry)
+        fn.Verify()
+        @Assert(ArenaSmallOpts(f.pkg).RunArrayLambdaOpt(), 0)
+        @Expect(!fn.body.IsDeleted(initialization) && !fn.body.IsDeleted(intrinsic))
+
+        // Supply the Int64 zero explicitly because BCHIR cannot execute OBJECT_ZERO_VALUE.
+        fn.body.Unfreeze()
+        ArenaOptRewrite(fn.body, intrinsic, ExprKind.CONSTANT, [zeroLiteral], [])
+        fn.Verify()
+        let code = BCHIR()
+        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
+        let value = RunBchir(code)
+        @Expect(value.kind, InterpreterValueKind.IINT64)
+        @Expect(value.GetInt(), 0i64)
     }
 
     @TestCase
     func zeroInitEliminationPreservesWriteToParameterAndAliasedArray(): Unit {
         let f = OptPackageFixture()
-        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
+        let cls = f.Nominal("C")
+        let element = ArenaOptRef(f.types, cls)
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
         let fn = f.Fn("caller", params: [raw])
         let length = fn.Value(f.int)
         fn.body.AppendExpr(fn.entry, ExprKind.CONSTANT, [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)],
             result: length)
         let fresh = fn.Value(raw)
-        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(f.int)])
-        let seven = fn.Value(f.int)
-        fn.body.AppendExpr(fn.entry, ExprKind.CONSTANT, [ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 7)],
-            result: seven)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(element)])
+        let item = fn.Value(element)
+        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: item, payload: [UInt64(cls)])
         let alias = fn.Value(raw)
-        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_LITERAL_INIT, [fresh, seven], result: alias)
-        let zero = fn.Value(f.int)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_LITERAL_INIT, [fresh, item], result: alias)
+        let zero = fn.Value(element)
         fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [], result: zero,
             payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
         for (array in [fn.params[0], alias, fresh]) {

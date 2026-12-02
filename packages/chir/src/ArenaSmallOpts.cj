@@ -220,8 +220,8 @@ public class ArenaSmallOpts {
         if (alloc == ARENA_INVALID_ID || body.ReadLink(alloc).parent != body.ReadLink(initialization).parent ||
             body.Operand(alloc, 0) != body.Operand(initialization, 1)) { return false }
         let element = UInt32(body.WordAt(body.Payload(alloc), 0))
-        if (ArenaOptKind(types, element, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, element, TypeKind.TYPE_THIS) ||
-            ArenaOptKind(types, element, TypeKind.TYPE_NOTHING)) { return false }
+        // BCHIR initializes raw-array elements to null.
+        if (!ArenaOptKind(types, element, TypeKind.TYPE_REFTYPE)) { return false }
         // The same-block interval runs after every allocation. Any use in it
         // could observe, write, or expose the array before initialization.
         var expr = body.ReadLink(alloc).next
