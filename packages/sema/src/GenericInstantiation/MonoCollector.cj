@@ -15,13 +15,26 @@ public func CollectPackageMonoItems(pkg: Package, typeManager: TypeManager, mang
     return catalog
 }
 
+// Steps run in source order. A step can push a child frame, which the driver
+// drains before it advances this frame again.
+private class MonoWalkFrame {
+    let steps = ArrayList<() -> Unit>()
+    var next = 0
+    let activeDecl: Option<Decl>
+
+    init(activeDecl: Option<Decl>) {
+        this.activeDecl = activeDecl
+    }
+}
+
 private class MonoCollector {
     private let policy: InstantiationPolicy
     private let pkg: Package
     private let tm: TypeManager
     private let mangler: BaseMangler
     private let catalog = MonoCatalog()
-    private let activeDecls = ArrayList<Decl>()
+    private let frames = ArrayList<MonoWalkFrame>()
+    private let activeDeclCount = HashMap<Int64, Int64>()
     private let importedRoots = HashSet<Int64>()
     private let layouts = HashSet<Int64>()
     private let extendContext: ManglerContext
@@ -57,7 +70,23 @@ private class MonoCollector {
         let empty = TypeSubst()
         for (file in pkg.files) {
             // Walker also visits exported internal declarations in source order.
-            Walk(file, empty, None)
+            PushWalk(file, empty, None)
+            while (!frames.isEmpty()) {
+                let frame = frames[frames.size - 1]
+                if (frame.next < frame.steps.size) {
+                    let step = frame.steps[frame.next]
+                    frame.next++
+                    step()
+                } else {
+                    frames.remove(at: frames.size - 1)
+                    if (let Some(decl) <- frame.activeDecl) {
+                        let id = decl.objectId
+                        let count = activeDeclCount[id] - 1
+                        if (count == 0) { activeDeclCount.remove(id) }
+                        else { activeDeclCount[id] = count }
+                    }
+                }
+            }
         }
         return catalog
     }
@@ -68,7 +97,10 @@ private class MonoCollector {
         let ty = GetDeclTy(decl) ?? return None
         let concrete = tm.GetInstantiatedTy(ty, subst)
         if (!Ty.IsTyCorrect(concrete) || concrete.HasGeneric()) { return None }
-        CheckRecursionLimit(decl)
+        let count = activeDeclCount.get(decl.objectId) ?? 0
+        if (count >= 128) {
+            throw IllegalStateException("monomorphization recursion limit at " + decl.identifier.Val())
+        }
         var index: Option<Int64> = None
         if (decl is ExtendDecl) {
             let group = concrete.String()
@@ -85,25 +117,9 @@ private class MonoCollector {
         catalog.Add(item)
         // Register before descending so recursive calls reuse this item and local
         // function ordinals follow the legacy manager's discovery order.
-        activeDecls.add(decl)
-        Walk(decl, subst, Some(item))
-        activeDecls.remove(at: activeDecls.size - 1)
+        activeDeclCount[decl.objectId] = count + 1
+        PushWalk(decl, subst, Some(item))
         return item
-    }
-
-    private func CheckRecursionLimit(decl: Decl): Unit {
-        // Dedup terminates ordinary recursion. Count repeats along this path so
-        // independent specializations and long acyclic call chains stay valid.
-        if (activeDecls.size < 128) { return }
-        var count = 0
-        for (ancestor in activeDecls) {
-            if (ancestor == decl) {
-                count++
-                if (count >= 128) {
-                    throw IllegalStateException("monomorphization recursion limit at " + decl.identifier.Val())
-                }
-            }
-        }
     }
 
     private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None,
@@ -169,7 +185,14 @@ private class MonoCollector {
         return ordinal
     }
 
-    private func Walk(root: Node, subst: TypeSubst, item: Option<MonoItem>): Unit {
+    private func PushFrame(activeDecl!: Option<Decl> = None): MonoWalkFrame {
+        let frame = MonoWalkFrame(activeDecl)
+        frames.add(frame)
+        return frame
+    }
+
+    private func PushWalk(root: Node, subst: TypeSubst, item: Option<MonoItem>): Unit {
+        let frame = PushFrame(activeDecl: item.map({ current => current.genericDecl }))
         let owner = if ((let Some(current) <- item) && current.genericDecl.IsNominalDecl()) {
             item
         } else { item.flatMap({ current => current.ownerMono }) }
@@ -198,30 +221,35 @@ private class MonoCollector {
                     return VisitAction.SKIP_CHILDREN
                 }
                 if (decl is FuncDecl) {
-                    Register(decl, parent.subst, owner)
+                    frame.steps.add({ => let _ = Register(decl, parent.subst, owner) })
                     return VisitAction.SKIP_CHILDREN
                 }
             }
             if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
                 (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
-                CollectDefaultHelper(fn, helper, subst, owner)
+                frame.steps.add({ => CollectDefaultHelper(fn, helper, subst, owner) })
             }
             if (let Some(ty) <- node.GetTy()) {
-                let concrete = tm.GetInstantiatedTy(ty, subst)
-                CollectType(concrete)
-                if ((let Some(ref) <- (node as NameReferenceExpr)) && Ty.IsTyCorrect(concrete)) {
-                    CollectReference(ref, subst, owner)
-                } else if ((let Some(array) <- (node as ArrayExpr)) && concrete.IsArray() &&
-                    (let Some(initFunc) <- array.initFunc)) {
-                    Instantiate(initFunc, concrete.typeArgs)
-                } else if ((let Some(lit) <- (node as ArrayLit)) && (let Some(initFunc) <- lit.initFunc)) {
-                    Instantiate(initFunc, concrete.typeArgs)
-                }
+                frame.steps.add({ => CollectTypedNode(node, ty, subst, owner) })
             }
             VisitAction.WALK_CHILDREN
         })
         walkerBox.value = walker
         let _ = walker.Walk()
+    }
+
+    private func CollectTypedNode(node: Node, ty: Ty, subst: TypeSubst, owner: Option<MonoItem>): Unit {
+        let concrete = tm.GetInstantiatedTy(ty, subst)
+        // Save the reference or initializer as the continuation of the type walk.
+        if ((let Some(ref) <- (node as NameReferenceExpr)) && Ty.IsTyCorrect(concrete)) {
+            PushFrame().steps.add({ => CollectReference(ref, subst, owner) })
+        } else if ((let Some(array) <- (node as ArrayExpr)) && concrete.IsArray() &&
+            (let Some(initFunc) <- array.initFunc)) {
+            PushFrame().steps.add({ => let _ = Instantiate(initFunc, concrete.typeArgs) })
+        } else if ((let Some(lit) <- (node as ArrayLit)) && (let Some(initFunc) <- lit.initFunc)) {
+            PushFrame().steps.add({ => let _ = Instantiate(initFunc, concrete.typeArgs) })
+        }
+        CollectType(concrete)
     }
 
     private func CollectDefaultHelper(fn: FuncDecl, helper: FuncDecl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
@@ -237,11 +265,14 @@ private class MonoCollector {
 
     private func CollectType(ty: Ty): Unit {
         if (!Ty.IsTyCorrect(ty) || ty.HasGeneric() || ty.HasIntersectionTy() || !layouts.add(ty.objectId)) { return }
-        for (arg in ty.typeArgs) { CollectType(arg) }
+        let frame = PushFrame()
+        for (arg in ty.typeArgs) { frame.steps.add({ => CollectType(arg) }) }
         if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.GetGeneric().isSome()) {
-            Instantiate(decl, ty.typeArgs)
+            frame.steps.add({ => let _ = Instantiate(decl, ty.typeArgs) })
         }
-        for (ext in tm.GetTyUsedExtends(ty)) { CollectOwner(ext, ty) }
+        for (ext in tm.GetTyUsedExtends(ty)) {
+            frame.steps.add({ => let _ = CollectOwner(ext, ty) })
+        }
     }
 
     private func CollectOwner(decl: Decl, base: Ty): Option<MonoItem> {
@@ -260,32 +291,41 @@ private class MonoCollector {
         let referenced = ref.GetTarget() ?? return
         let target = GetRealTarget(referenced)
         if (target.IsBuiltIn()) { return }
-        var receiver = context.map({ item => item.instTy })
-        if ((let Some(access) <- (ref as MemberAccess)) && (let Some(base) <- access.baseExpr)) {
-            receiver = base.GetTy().map({ ty => tm.GetInstantiatedTy(ty, subst) })
-        }
+        let receiver = if ((let Some(access) <- (ref as MemberAccess)) && (let Some(base) <- access.baseExpr)) {
+            base.GetTy().map({ ty => tm.GetInstantiatedTy(ty, subst) })
+        } else { context.map({ item => item.instTy }) }
         let matched = ref.matchedParentTy.map({ ty => tm.GetInstantiatedTy(ty, subst) })
-        var owner: Option<MonoItem> = None
         if (let Some(outer) <- GetOuterStructDecl(target)) {
+            let frame = PushFrame()
+            let owner = Box<Option<MonoItem>>(None)
             // The extend recorder resolves against the actual receiver. Its matched
             // parent may still mention a type parameter of an inherited method.
             if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
                 if (outer is ExtendDecl) {
-                    owner = CollectOwner(outer, base)
+                    frame.steps.add({ => owner.value = CollectOwner(outer, base) })
                 } else if (outer is InterfaceDecl && (let Some(fn) <- (target as FuncDecl)) &&
                     (let Some(ext) <- FindImplementationExtend(tm, base, fn, matched))) {
-                    CollectOwner(ext, base)
+                    frame.steps.add({ => let _ = CollectOwner(ext, base) })
                 }
             }
-            if (outer.GetGeneric().isSome() && owner.isNone()) {
-                if ((let Some(base) <- matched) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
-                    owner = CollectOwner(outer, base)
-                } else if (let Some(base) <- receiver) {
-                    owner = CollectOwner(outer, base)
+            frame.steps.add({ =>
+                if (outer.GetGeneric().isSome() && owner.value.isNone()) {
+                    if ((let Some(base) <- matched) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
+                        owner.value = CollectOwner(outer, base)
+                    } else if (let Some(base) <- receiver) {
+                        owner.value = CollectOwner(outer, base)
+                    }
                 }
-                if (owner.isNone()) { return }
-            }
+            })
+            frame.steps.add({ =>
+                if (outer.GetGeneric().isNone() || owner.value.isSome()) { CollectTarget(ref, target, subst, owner.value) }
+            })
+            return
         }
+        CollectTarget(ref, target, subst, None)
+    }
+
+    private func CollectTarget(ref: NameReferenceExpr, target: Decl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
         if (!policy.RequireInstantiation(target)) { return }
         if (IsClassOrEnumConstructor(target)) {
             let ty = tm.GetInstantiatedTy(ref.GetTy().getOrThrow(), subst)
@@ -295,7 +335,7 @@ private class MonoCollector {
         }
         if (target.GetGeneric().isNone() && owner.isNone()) {
             if (target.TestAttr(Attribute.SRC_IMPORTED) && importedRoots.add(target.objectId)) {
-                Walk(target, TypeSubst(), None)
+                PushWalk(target, TypeSubst(), None)
             }
             return
         }

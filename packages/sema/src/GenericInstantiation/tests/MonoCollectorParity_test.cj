@@ -84,6 +84,20 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
     return catalog
 }
 
+// Sample the call stack when the collector visits this type's layout.
+private class StackDepthTy <: Ty {
+    var depth = 0
+
+    init() { super(TypeKind.TYPE_UNIT) }
+
+    public override prop typeArgs: ArrayList<Ty> {
+        get() {
+            if (depth == 0) { depth = Exception().getStackTrace().size }
+            return super.typeArgs
+        }
+    }
+}
+
 @Test
 class MonoCollectorTest {
     @TestCase
@@ -97,6 +111,42 @@ class MonoCollectorTest {
             main(): Int64 { id<Int64>(again<Int64>(id<Int64>(3), true)) }
             """)
         @Expect(catalog.funcItems.size, 2)
+    }
+
+    @TestCase
+    func deepAcyclicGenericChain(): Unit {
+        let count = 400
+        let source = ArrayList<String>()
+        for (i in 0..count - 1) {
+            source.add("func f${i}<T>(x: T): T { f${i + 1}<T>(x) }")
+        }
+        source.add("func f${count - 1}<T>(x: T): T { x }")
+        source.add("main(): Int64 { f0<Int64>(1) }")
+        let code = String.join(source.toArray(), delimiter: "\n")
+        let result = CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let ci = result.instance.faithfulSemaInstance.getOrThrow()
+        ci.globalOptions.optimizationLevel = OptimizationLevel.O2
+        let mangler = CHIRMangler(false)
+        mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+        let first = StackDepthTy()
+        let last = StackDepthTy()
+        let decls = pkg.files[0].decls
+        (decls[0] as FuncDecl).getOrThrow().funcBody.getOrThrow().SetTy(first)
+        (decls[count - 1] as FuncDecl).getOrThrow().funcBody.getOrThrow().SetTy(last)
+        let before = Node().objectId
+        let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler,
+            policy: InstantiationPolicy(ci.globalOptions))
+        let after = Node().objectId
+        @Expect(after - before - 1, 0)
+        println("chain items=${catalog.items.size} stack depths=${first.depth},${last.depth} newASTNodes=${after - before - 1}")
+        @Assert(first.depth > 0)
+        @Expect(last.depth, first.depth)
+        @Assert(catalog.items.size, count)
+        for (i in 0..count) {
+            @Expect(catalog.items[i].genericDecl.identifier.Val(), "f${i}")
+        }
     }
 
     @TestCase
