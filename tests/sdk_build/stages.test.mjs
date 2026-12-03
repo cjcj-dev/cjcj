@@ -16,12 +16,12 @@ test('source pins use full commit SHAs and select the expected tools revision',(
   for(const [name,pin] of Object.entries(pins.repos)){
     assert.match(pin.sha,/^[0-9a-f]{40}$/,name+' source SHA');
   }
-  assert.equal(pins.repos.tools.sha,'644684cb1ce9cefac3286918c00db8e576bb28df');
+  assert.equal(pins.repos.tools.sha,'1d80b8ca56413f8c57540175abd9dc1f110e58ef');
 });
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'3dbef80cc434e3f75fa7120bab788a111a014d68');
+  assert.equal(pins.repos.runtime.sha,'225fb7ddc375f5a09be8e2a22e3223d1c89df3f7');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -30,7 +30,7 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'a2f82a3d69e5b5464d1d1306a4ae9833f2775fb7');
+  assert.equal(pins.repos.llvm.sha,'9e0ab397453d20c1bbad5f987714b1c81a7f0337');
 });
 
 test('Lombok pin identifies the annotation processor jar',()=>{

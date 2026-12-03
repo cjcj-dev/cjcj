@@ -3,11 +3,11 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "a2f82a3d69e5b5464d1d1306a4ae9833f2775fb7"
+      "sha": "9e0ab397453d20c1bbad5f987714b1c81a7f0337"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "3dbef80cc434e3f75fa7120bab788a111a014d68"
+      "sha": "225fb7ddc375f5a09be8e2a22e3223d1c89df3f7"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -19,7 +19,7 @@
     },
     "tools": {
       "url": "https://github.com/cjcj-dev/cjcj-tools.git",
-      "sha": "644684cb1ce9cefac3286918c00db8e576bb28df"
+      "sha": "1d80b8ca56413f8c57540175abd9dc1f110e58ef"
     },
     "javaInterop": {
       "url": "https://gitcode.com/Cangjie/cangjie_multiplatform_interop.git",
