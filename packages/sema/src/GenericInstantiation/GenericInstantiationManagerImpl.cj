@@ -5,46 +5,56 @@ import cjcj::ast.*
 import cjcj::sema.*
 import cjcj::sema.Desugar.AfterTypeCheck.IsNeedRuntimeCheck
 import cjcj::sema.Test.TestManager as RealTestManager
-import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, GetRootPackageName, InternalError, TaskQueue, TaskResult}
+import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, GetRootPackageName, InternalError, ProfileRecorder, TaskQueue, TaskResult}
 
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
 internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit): Unit {
     let count = pkg.genericInstantiatedDecls.size + pkg.files.size + pkg.srcImportedNonGenericDecls.size
     if (jobs <= 1 || pkg.files.size <= 1) {
-        validate()
-        let _ = Walker(pkg, visitPre: { node: Node =>
-            node.DisableAttr(Attribute.NEED_AUTO_BOX)
-            VisitAction.WALK_CHILDREN
-        }).Walk()
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodes")) {
+            validate()
+        }
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "UnsetBoxStatus")) {
+            let _ = Walker(pkg, visitPre: { node: Node =>
+                node.DisableAttr(Attribute.NEED_AUTO_BOX)
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
         return
     }
 
     // These are Walker's PACKAGE children. A file and an instantiation can reach
     // the same node. Only validation writes Walker IDs. Discovery uses its own
     // visit set, and neither pass writes attributes until validation completes.
-    let roots = ArrayList<Node>(count)
-    for (decl in pkg.genericInstantiatedDecls) { roots.add(decl) }
-    for (file in pkg.files) { roots.add(file) }
-    for (decl in pkg.srcImportedNonGenericDecls) { roots.add(decl) }
-    let width = if (jobs - 1 < pkg.files.size) { jobs - 1 } else { pkg.files.size }
-    let queue = TaskQueue(width)
-    let results = ArrayList<TaskResult<ArrayList<Node>>>(width)
-    for (worker in 0..width) {
-        results.add(queue.AddTask<ArrayList<Node>>({ =>
-            let marked = ArrayList<Node>()
-            let walker = Walker(pkg, localVisits: true, visitPre: { node: Node =>
-                if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
-                VisitAction.WALK_CHILDREN
-            })
-            for (i in worker..count : width) { let _ = walker.WalkNode(roots[i]) }
-            marked
-        }))
-    }
-    queue.RunInBackground()
-    try { validate() } finally { queue.WaitForAllTasksCompleted() }
-    pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
-    for (result in results) {
-        for (node in result.get()) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
+    try (recorder = ProfileRecorder("GenericInstantiatePackage", "UnsetBoxStatus")) {
+        let roots = ArrayList<Node>(count)
+        for (decl in pkg.genericInstantiatedDecls) { roots.add(decl) }
+        for (file in pkg.files) { roots.add(file) }
+        for (decl in pkg.srcImportedNonGenericDecls) { roots.add(decl) }
+        let width = if (jobs - 1 < pkg.files.size) { jobs - 1 } else { pkg.files.size }
+        let queue = TaskQueue(width)
+        let results = ArrayList<TaskResult<ArrayList<Node>>>(width)
+        for (worker in 0..width) {
+            results.add(queue.AddTask<ArrayList<Node>>({ =>
+                let marked = ArrayList<Node>()
+                let walker = Walker(pkg, localVisits: true, visitPre: { node: Node =>
+                    if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
+                    VisitAction.WALK_CHILDREN
+                })
+                for (i in worker..count : width) { let _ = walker.WalkNode(roots[i]) }
+                marked
+            }))
+        }
+        queue.RunInBackground()
+        try (validation = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodes")) {
+            validate()
+        } finally {
+            queue.WaitForAllTasksCompleted()
+        }
+        pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
+        for (result in results) {
+            for (node in result.get()) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
+        }
     }
 }
 
@@ -60,28 +70,20 @@ private class GenericInstantiationRecord {
     }
 }
 
-private func containsDecl(values: ArrayList<Decl>, decl: Decl): Bool {
-    for (value in values) {
-        if (SameDecl(value, decl)) {
-            return true
+private func compactDecls<T>(values: ArrayList<T>, keep: (T) -> Bool): Unit where T <: Decl {
+    var next = 0
+    for (i in 0..values.size) {
+        let decl = values[i]
+        if (keep(decl)) {
+            if (next != i) { values[next] = decl }
+            next++
         }
     }
-    return false
-}
-
-private func containsExtendDecl(values: ArrayList<ExtendDecl>, decl: ExtendDecl): Bool {
-    for (value in values) {
-        if (SameDecl(value, decl)) {
-            return true
-        }
-    }
-    return false
+    if (next < values.size) { values.remove(next..values.size) }
 }
 
 private func addDeclUnique(values: ArrayList<Decl>, seen: HashSet<Int64>, candidate: Decl): Unit {
-    let key = candidate.objectId
-    if (!seen.contains(key)) {
-        seen.add(key)
+    if (seen.add(candidate.objectId)) {
         values.add(candidate)
     }
 }
@@ -297,23 +299,39 @@ private func GetOriginalTy(ty: Ty, g2gTyMap: TypeSubst, typeManager: TypeManager
     return typeManager.GetFunctionTy(paramTys.toArray(), GetOriginalTy(funcTy.retTy, g2gTyMap, typeManager))
 }
 
-private func PerformTyInstantiationDuringClone(genericNode: Node, clonedNode: Node, typeManager: TypeManager,
-    info: GenericInfo, g2gTyMap: TypeSubst): Unit {
-    if (Ty.IsTyCorrect(genericNode.GetTy())) {
-        if (let Some(genericTy) <- genericNode.GetTy()) {
-            clonedNode.SetTy(typeManager.GetInstantiatedTy(GetOriginalTy(genericTy, g2gTyMap, typeManager),
-                info.gTyToTyMap))
-        }
+private class CloneTypeInstantiator {
+    private let typeManager: TypeManager
+    private let typeMapping: TypeSubst
+    private let g2gTyMap: TypeSubst
+    private let memo = HashMap<Int64, Ty>()
+
+    init(typeManager: TypeManager, typeMapping: TypeSubst, g2gTyMap: TypeSubst) {
+        this.typeManager = typeManager
+        this.typeMapping = typeMapping
+        this.g2gTyMap = g2gTyMap
     }
-    if (let Some(refExpr) <- (clonedNode as NameReferenceExpr)) {
-        if (let Some(parentTy) <- refExpr.matchedParentTy) {
-            refExpr.matchedParentTy = typeManager.GetInstantiatedTy(GetOriginalTy(parentTy, g2gTyMap, typeManager),
-                info.gTyToTyMap)
+
+    private func Instantiate(ty: Ty): Ty {
+        if (let Some(instantiated) <- memo.get(ty.objectId)) {
+            return instantiated
         }
-        if (let Some(types) <- refExpr.GetInstantiationTypesOrNone()) {
-            for (idx in 0..types.size) {
-                types[idx] = typeManager.GetInstantiatedTy(GetOriginalTy(types[idx], g2gTyMap,
-                    typeManager), info.gTyToTyMap)
+        let original = if (g2gTyMap.IsEmpty()) { ty } else { GetOriginalTy(ty, g2gTyMap, typeManager) }
+        let instantiated = typeManager.GetInstantiatedTy(original, typeMapping)
+        memo[ty.objectId] = instantiated
+        return instantiated
+    }
+
+    func UpdateNode(genericNode: Node, clonedNode: Node): Unit {
+        let genericTy = genericNode.GetTy()
+        if (Ty.IsTyCorrect(genericTy)) {
+            clonedNode.SetTy(Instantiate(genericTy.getOrThrow()))
+        }
+        if (let Some(refExpr) <- (clonedNode as NameReferenceExpr)) {
+            if (let Some(parentTy) <- refExpr.matchedParentTy) {
+                refExpr.matchedParentTy = Instantiate(parentTy)
+            }
+            if (let Some(types) <- refExpr.GetInstantiationTypesOrNone()) {
+                for (idx in 0..types.size) { types[idx] = Instantiate(types[idx]) }
             }
         }
     }
@@ -333,32 +351,6 @@ private func disableDefaultParamDesugarGenericAttr(decl: Decl): Unit {
     }
 }
 
-private func updateClonedNode(genericNode: Node, clonedNode: Node, typeManager: TypeManager, typeMapping: TypeSubst,
-    g2gTyMap: TypeSubst, pkg: Package): Unit {
-    PerformTyInstantiationDuringClone(genericNode, clonedNode, typeManager, GenericInfo(None, typeMapping), g2gTyMap)
-    PerformUpdateAttrDuringClone(genericNode, clonedNode, pkg)
-}
-
-private func appendGenericInstantiation(pkg: Package, decl: Decl): Unit {
-    if (!containsDecl(pkg.genericInstantiatedDecls, decl)) {
-        pkg.genericInstantiatedDecls.add(decl)
-    }
-}
-
-private func addDeclExtendUnique(typeManager: TypeManager, decl: InheritableDecl, extendDecl: ExtendDecl): Unit {
-    for (entry in typeManager.declToExtendMap) {
-        if (SameDecl(entry.decl, decl)) {
-            if (!containsExtendDecl(entry.extends, extendDecl)) {
-                entry.extends.add(extendDecl)
-            }
-            return
-        }
-    }
-    let entry = DeclExtendsEntry(decl)
-    entry.extends.add(extendDecl)
-    typeManager.AddDeclExtendsEntry(entry)
-}
-
 private func updateInstantiatedExtendMap(typeManager: TypeManager, pkg: Package): Unit {
     for (decl in pkg.genericInstantiatedDecls) {
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
@@ -366,7 +358,7 @@ private func updateInstantiatedExtendMap(typeManager: TypeManager, pkg: Package)
                 if (extendTy.IsBuiltin()) {
                     typeManager.UpdateBuiltInTyExtendDecl(extendTy, extendDecl)
                 } else if (let Some(extendedDecl) <- Ty.GetInheritableDeclPtrOfTy(extendTy)) {
-                    addDeclExtendUnique(typeManager, extendedDecl, extendDecl)
+                    typeManager.UpdateDeclExtend(extendedDecl, extendDecl)
                 }
             }
         }
@@ -392,18 +384,22 @@ private func ignoredInstantiationKind(decl: Decl): Bool {
 
 class GenericInstantiationManagerImpl {
     private var ci: CompilerInstance
-    private let instantiations: ArrayList<GenericInstantiationRecord> = ArrayList<GenericInstantiationRecord>()
     private let declInstantiationByTypeMap: HashMap<SubstitutionCacheKey, ArrayList<GenericInstantiationRecord>> =
         HashMap<SubstitutionCacheKey, ArrayList<GenericInstantiationRecord>>()
-    private let instantiatedDeclsMap: HashMap<Int64, ArrayList<Decl>> = HashMap<Int64, ArrayList<Decl>>()
+    private let instantiatedDeclsMap = HashMap<Int64, InstantiatedDecls>()
+    private let genericDeclOrder = ArrayList<Decl>()
+    private let packageInstantiationIds = HashSet<Int64>()
+    private let instantiatedTypeDependencies = HashMap<Int64, Int64>()
     private let membersIndexMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let structContext: ArrayList<Decl> = ArrayList<Decl>()
     private let deferredLocalMembers = ArrayList<(Decl, Decl)>()
+    private let deferredLocalMembersByParent = HashMap<Int64, HashMap<Int64, Decl>>()
     // C++: GenericInstantiationManagerImpl.h:162-163.
     private let usedSrcImportedDecls: HashSet<Int64> = HashSet<Int64>()
     private let instantiationWalkerID: UInt32 = GetNextWalkerID()
     private let rearrangeWalkerID: UInt32 = GetNextWalkerID()
     private let promotion: Promotion
+    private let extendRecorder: InstantiatedExtendRecorder
     private var curPkg: Option<Package> = None
     private var curTriggerNode: Option<Node> = None
     // Injected by the frontend so the two mock hooks (PrepareToMock/HandleCreateMock)
@@ -413,6 +409,7 @@ class GenericInstantiationManagerImpl {
     public init(ci: CompilerInstance) {
         this.ci = ci
         promotion = Promotion(ci.typeManager)
+        extendRecorder = InstantiatedExtendRecorder(ci.typeManager, promotion)
         SetOptLevel(ci.globalOptions)
     }
 
@@ -424,24 +421,38 @@ class GenericInstantiationManagerImpl {
         let _ = resetGlobalState
         SetOptLevel(ci.globalOptions)
         PartialInstantiation.ResetGlobalMap()
-        curPkg = pkg
-        InstantiatedExtendRecorder(this, ci.typeManager).Record(pkg)
-        for (decl in pkg.genericInstantiatedDecls) {
-            collectExistingInstantiation(decl)
+        BeginPackage(pkg)
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "RecordExtend")) {
+            extendRecorder.Record(this, pkg)
         }
-        InstantiateReferencedGenerics(pkg)
-        MaterializeDeferredLocalMembers(pkg)
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "instantiate")) {
+            for (decl in pkg.genericInstantiatedDecls) {
+                collectExistingInstantiation(decl)
+            }
+            InstantiateReferencedGenerics(pkg)
+            MaterializeDeferredLocalMembers(pkg)
+        }
         // C++: Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:296-298.
-        if (let Some(tm) <- testManager) {
-            tm.HandleCreateMock(pkg)
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "testManager::HandleCreateMock")) {
+            if (let Some(tm) <- testManager) {
+                tm.HandleCreateMock(pkg)
+            }
         }
         // C++: GenericInstantiationManagerImpl.cpp:304-310.
-        ClearUnusedSrcImportedDecls(pkg)
-        RearrangeReferences(pkg)
-        RecoverDesugarForBuiltIn()
-        updateInstantiatedExtendMap(ci.typeManager, pkg)
-        updateInstantiatedDeclsLinkage(pkg)
-        ClearImportedUnusedInstantiatedDecls()
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "rearrange")) {
+            ClearUnusedSrcImportedDecls(pkg)
+            RearrangeReferences(pkg)
+            RecoverDesugarForBuiltIn()
+        }
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "UpdateInstantiatedDeclsLinkage")) {
+            updateInstantiatedDeclsLinkage(pkg)
+        }
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "ClearImportedUnusedInstantiatedDecls")) {
+            ClearImportedUnusedInstantiatedDecls()
+        }
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "UpdateInstantiatedExtendMap")) {
+            updateInstantiatedExtendMap(ci.typeManager, pkg)
+        }
         if (ci.diag.getOrThrow().GetErrorCount() == 0u64) {
             ValidateAndUnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()),
                 { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) })
@@ -449,13 +460,20 @@ class GenericInstantiationManagerImpl {
     }
 
     public func GetInstantiatedDeclWithGenericInfo(genericInfo: GenericInfo, pkg: Package): Option<Decl> {
-        curPkg = Some(pkg)
+        if (curPkg.isNone() || !refEq(curPkg.getOrThrow(), pkg)) { BeginPackage(pkg) }
         let instantiatedDecl = GetInstantiatedDeclWithGenericInfo(genericInfo)
         MaterializeDeferredLocalMembers(pkg)
         if (let Some(decl) <- instantiatedDecl) {
             RearrangeReferencesInNode(decl, pkg)
         }
         return instantiatedDecl
+    }
+
+    private func BeginPackage(pkg: Package): Unit {
+        curPkg = Some(pkg)
+        instantiatedTypeDependencies.clear()
+        packageInstantiationIds.clear()
+        for (decl in pkg.genericInstantiatedDecls) { packageInstantiationIds.add(decl.objectId) }
     }
 
     private func GetInstantiatedDeclWithGenericInfo(genericInfo: GenericInfo): Option<Decl> {
@@ -470,8 +488,8 @@ class GenericInstantiationManagerImpl {
             let instantiatedDecl = InstantiateGenericDecl(genericDecl, genericInfo.gTyToTyMap, pkg)
             addInstantiationRecord(genericDecl, instantiatedDecl, genericInfo.gTyToTyMap)
             if (!SameDecl(genericDecl, instantiatedDecl)) {
-                appendGenericInstantiation(pkg, instantiatedDecl)
-                InstantiatedExtendRecorder(this, ci.typeManager).Record(instantiatedDecl)
+                addDeclUnique(pkg.genericInstantiatedDecls, packageInstantiationIds, instantiatedDecl)
+                extendRecorder.Record(this, instantiatedDecl)
                 InstantiateReferencedGenericsInNode(instantiatedDecl, pkg)
             }
             return instantiatedDecl
@@ -481,8 +499,8 @@ class GenericInstantiationManagerImpl {
 
     public func GetInstantiatedDecls(genericDecl: Decl): ArrayList<Decl> {
         let out = ArrayList<Decl>()
-        if (let Some(values) <- instantiatedDeclsMap.get(genericDecl.objectId)) {
-            for (value in values) {
+        if (let Some(group) <- instantiatedDeclsMap.get(genericDecl.objectId)) {
+            for (value in group.values) {
                 out.add(value)
             }
         }
@@ -490,11 +508,14 @@ class GenericInstantiationManagerImpl {
     }
 
     public func ResetGenericInstantiationStage(): Unit {
-        instantiations.clear()
         declInstantiationByTypeMap.clear()
         instantiatedDeclsMap.clear()
+        genericDeclOrder.clear()
+        packageInstantiationIds.clear()
+        instantiatedTypeDependencies.clear()
         structContext.clear()
         deferredLocalMembers.clear()
+        deferredLocalMembersByParent.clear()
         usedSrcImportedDecls.clear()
         curPkg = None
         PartialInstantiation.ResetGlobalMap()
@@ -592,8 +613,9 @@ class GenericInstantiationManagerImpl {
 
     private func ReinstantiatedPartialMemberDecl(genericInfo: GenericInfo, structDecl: Decl, genericMember: Decl,
         memberIndex: Int64): Decl {
+        let types = CloneTypeInstantiator(ci.typeManager, genericInfo.gTyToTyMap, TypeSubst())
         let cloned = PartialInstantiation.Instantiate(genericMember, { genericNode: Node, clonedNode: Node =>
-            PerformTyInstantiationDuringClone(genericNode, clonedNode, ci.typeManager, genericInfo, TypeSubst())
+            types.UpdateNode(genericNode, clonedNode)
             if (let Some(clonedDecl) <- (clonedNode as Decl)) {
                 if (let Some(genericDecl) <- genericInfo.decl) {
                     if (let Some(outerDecl) <- clonedDecl.outerDecl) {
@@ -616,15 +638,20 @@ class GenericInstantiationManagerImpl {
     }
 
     private func QueueDeferredLocalMember(info: GenericInfo, parent: Decl, member: Decl): Decl {
-        for ((pendingParent, pendingMember) in deferredLocalMembers) {
-            if (SameDecl(parent, pendingParent) && SameDecl(member, PartialInstantiation.GetGeneralDecl(pendingMember))) {
-                return pendingMember
-            }
+        let pending = if (let Some(group) <- deferredLocalMembersByParent.get(parent.objectId)) {
+            group
+        } else {
+            let group = HashMap<Int64, Decl>()
+            deferredLocalMembersByParent[parent.objectId] = group
+            group
         }
+        if (let Some(existing) <- pending.get(member.objectId)) { return existing }
         let pkg = curPkg.getOrThrow()
         let originalParent = info.decl.getOrThrow()
+        let types = CloneTypeInstantiator(ci.typeManager, info.gTyToTyMap, TypeSubst())
         let cloned = PartialInstantiation.Instantiate(member, { from: Node, to: Node =>
-            updateClonedNode(from, to, ci.typeManager, info.gTyToTyMap, TypeSubst(), pkg)
+            types.UpdateNode(from, to)
+            PerformUpdateAttrDuringClone(from, to, pkg)
             if (let Some(decl) <- (to as Decl)) {
                 if (SameDeclOptions(decl.outerDecl, Some(originalParent))) {
                     decl.outerDecl = parent
@@ -633,6 +660,7 @@ class GenericInstantiationManagerImpl {
         }) as Decl
         let result = cloned.getOrThrow()
         markNoReflectInfo(result)
+        pending[member.objectId] = result
         deferredLocalMembers.add((parent, result))
         return result
     }
@@ -650,6 +678,7 @@ class GenericInstantiationManagerImpl {
             i++
         }
         deferredLocalMembers.clear()
+        deferredLocalMembersByParent.clear()
     }
 
     private func GetInstantiatedMemberTarget(baseTy: Ty, target: Decl, inRearrange!: Bool = false): Decl {
@@ -686,14 +715,24 @@ class GenericInstantiationManagerImpl {
         } else {
             structDeclValue.GetMemberDecls()
         }
-        for (i in 0..members.size) {
-            var member = members[i]
-            if (!SameDecl(PartialInstantiation.GetGeneralDecl(member), targetToFind)) {
-                continue
+        var index = foundIndex.getOrThrow()
+        if (index < 0 || index >= members.size ||
+            !SameDecl(PartialInstantiation.GetGeneralDecl(members[index]), targetToFind)) {
+            // Local-mode members may be omitted or appended later, so an index
+            // from the generic owner does not describe every cloned member list.
+            index = -1
+            for (i in 0..members.size) {
+                if (SameDecl(PartialInstantiation.GetGeneralDecl(members[i]), targetToFind)) {
+                    index = i
+                    break
+                }
             }
+        }
+        if (index >= 0) {
+            var member = members[index]
             if (member.TestAttr(Attribute.GENERIC) && member.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
                 member.TestAttr(Attribute.UNREACHABLE)) {
-                member = ReinstantiatedPartialMemberDecl(genericInfo, structDeclValue, targetToFind, i)
+                member = ReinstantiatedPartialMemberDecl(genericInfo, structDeclValue, targetToFind, index)
             }
             return GetUsedMemberDecl(member, realMemberDecl.isGetter)
         }
@@ -914,7 +953,7 @@ class GenericInstantiationManagerImpl {
         let currentPkg = curPkg.getOrThrow()
         let instantiatedTys = HashSet<Int64>()
         let removedDeclIds = HashSet<Int64>()
-        let removedDecls = ArrayList<Decl>()
+        let removedExtendIds = HashSet<Int64>()
         for (decl in currentPkg.genericInstantiatedDecls) {
             if (decl.IsNominalDecl()) {
                 RestoreInstantiatedDeclTy(decl)
@@ -931,12 +970,13 @@ class GenericInstantiationManagerImpl {
             }
             for (decl in importPkg.genericInstantiatedDecls) {
                 if (let Some(declTy) <- decl.GetTy()) {
-                    if (instantiatedTys.contains(declTy.objectId) && !removedDeclIds.contains(decl.objectId)) {
+                    if (instantiatedTys.contains(declTy.objectId)) {
                         removedDeclIds.add(decl.objectId)
-                        removedDecls.add(decl)
+                        if (decl is ExtendDecl) { removedExtendIds.add(decl.objectId) }
                     }
                 }
             }
+            if (removedDeclIds.isEmpty()) { continue }
             let removedOtherDeclIds = HashSet<Int64>()
             for (decl in importPkg.genericInstantiatedDecls) {
                 var outermostDecl = decl.outerDecl
@@ -953,67 +993,25 @@ class GenericInstantiationManagerImpl {
                     }
                 }
             }
-            for (removedDecl in removedDecls) {
-                if (let Some(extendDecl) <- (removedDecl as ExtendDecl)) {
-                    ci.typeManager.RemoveExtendFromMap(extendDecl)
-                }
-            }
-            var srcImportedIdx: Int64 = 0
-            while (srcImportedIdx < importPkg.srcImportedNonGenericDecls.size) {
-                let srcImportedDecl = importPkg.srcImportedNonGenericDecls[srcImportedIdx]
+            compactDecls(importPkg.srcImportedNonGenericDecls, { srcImportedDecl =>
                 if (let Some(outerDecl) <- srcImportedDecl.outerDecl) {
-                    if (removedDeclIds.contains(outerDecl.objectId)) {
-                        importPkg.srcImportedNonGenericDecls.remove(at: srcImportedIdx)
-                        continue
-                    }
+                    !removedDeclIds.contains(outerDecl.objectId)
+                } else {
+                    true
                 }
-                srcImportedIdx++
-            }
-            var genericIdx: Int64 = 0
-            while (genericIdx < importPkg.genericInstantiatedDecls.size) {
-                let genericDecl = importPkg.genericInstantiatedDecls[genericIdx]
-                if (removedDeclIds.contains(genericDecl.objectId)) {
-                    importPkg.genericInstantiatedDecls.remove(at: genericIdx)
-                    continue
-                }
-                genericIdx++
-            }
-            var innerIdx: Int64 = 0
-            while (innerIdx < importPkg.genericInstantiatedDecls.size) {
-                let innerDecl = importPkg.genericInstantiatedDecls[innerIdx]
-                if (removedOtherDeclIds.contains(innerDecl.objectId)) {
-                    importPkg.genericInstantiatedDecls.remove(at: innerIdx)
-                    continue
-                }
-                innerIdx++
-            }
+            })
+            compactDecls(importPkg.genericInstantiatedDecls, { decl =>
+                !removedDeclIds.contains(decl.objectId) && !removedOtherDeclIds.contains(decl.objectId)
+            })
             removedDeclIds.clear()
-            removedDecls.clear()
         }
-        updateInstantiatedExtendMap(ci.typeManager, currentPkg)
+        ci.typeManager.RemoveExtendsFromMap(removedExtendIds)
     }
 
     public func GetAllGenericToInsDecls(): ArrayList<(Decl, ArrayList<Decl>)> {
-        let out = ArrayList<(Decl, ArrayList<Decl>)>()
-        for (entry in instantiations) {
-            var found = false
-            var idx: Int64 = 0
-            while (idx < out.size) {
-                let (decl, values) = out[idx]
-                if (SameDecl(decl, entry.genericDecl)) {
-                    if (!containsDecl(values, entry.instantiatedDecl)) {
-                        values.add(entry.instantiatedDecl)
-                    }
-                    found = true
-                    break
-                }
-                idx++
-            }
-            if (!found) {
-                let values = ArrayList<Decl>()
-                values.add(entry.instantiatedDecl)
-                out.add((entry.genericDecl, values))
-            }
+        let out = ArrayList<(Decl, ArrayList<Decl>)>(genericDeclOrder.size)
+        for (decl in genericDeclOrder) {
+            out.add((decl, GetInstantiatedDecls(decl)))
         }
         return out
     }
@@ -1061,9 +1059,10 @@ class GenericInstantiationManagerImpl {
         if (typeMapping.IsEmpty()) {
             return decl
         }
-        let g2gTyMap = buildCloneGenericToGenericMap(decl)
+        let types = CloneTypeInstantiator(ci.typeManager, typeMapping, buildCloneGenericToGenericMap(decl))
         let cloned = PartialInstantiation.Instantiate(decl, { source: Node, target: Node =>
-            updateClonedNode(source, target, ci.typeManager, typeMapping, g2gTyMap, pkg)
+            types.UpdateNode(source, target)
+            PerformUpdateAttrDuringClone(source, target, pkg)
         })
         if (let Some(clonedDecl) <- (cloned as Decl)) {
             clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
@@ -1088,7 +1087,6 @@ class GenericInstantiationManagerImpl {
             }
         }
         let record = GenericInstantiationRecord(genericDecl, instantiatedDecl, subst.Clone())
-        instantiations.add(record)
         if (let Some(entries) <- existing) {
             entries.add(record)
         } else {
@@ -1097,13 +1095,15 @@ class GenericInstantiationManagerImpl {
             declInstantiationByTypeMap[SubstitutionCacheKey(genericDecl.objectId, record.subst)] = entries
         }
         let declKey = genericDecl.objectId
-        if (!instantiatedDeclsMap.contains(declKey)) {
-            instantiatedDeclsMap[declKey] = ArrayList<Decl>()
+        let group = if (let Some(existingGroup) <- instantiatedDeclsMap.get(declKey)) {
+            existingGroup
+        } else {
+            let created = InstantiatedDecls()
+            instantiatedDeclsMap[declKey] = created
+            genericDeclOrder.add(genericDecl)
+            created
         }
-        let instantiatedDecls = instantiatedDeclsMap.get(declKey).getOrThrow()
-        if (!containsDecl(instantiatedDecls, instantiatedDecl)) {
-            instantiatedDecls.add(instantiatedDecl)
-        }
+        group.Add(instantiatedDecl)
     }
 
     private func collectExistingInstantiation(decl: Decl): Unit {
@@ -1158,7 +1158,8 @@ class GenericInstantiationManagerImpl {
         }
         curTriggerNode = node
         if (let Some(ty) <- node.GetTy()) {
-            if (Ty.IsTyCorrect(ty) && !ty.HasIntersectionTy()) {
+            if (Ty.IsTyCorrect(ty) && !ty.HasIntersectionTy() && !ty.HasGeneric() &&
+                RecordTypeDependencies(ty, ci.typeManager.FindTyUsedExtends(ty)?.size ?? 0)) {
                 InstantiateGenericTysForMemoryLayout(ty, pkg)
                 GenericTyExtendInstantiate(ty, pkg)
             }
@@ -1249,21 +1250,26 @@ class GenericInstantiationManagerImpl {
         }
     }
 
-    private func GenericTyExtendInstantiate(ty: Ty, pkg: Package): Unit {
-        if (ty.HasGeneric()) {
-            return
+    private func RecordTypeDependencies(ty: Ty, usedExtCount: Int64): Bool {
+        let key = ty.objectId
+        if ((instantiatedTypeDependencies.get(key) ?? -1) >= usedExtCount) {
+            return false
         }
+        instantiatedTypeDependencies[key] = usedExtCount
+        return true
+    }
+
+    private func GenericTyExtendInstantiate(ty: Ty, pkg: Package): Unit {
         if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) {
             InstantiateGenericDeclWithInstTys(decl, copyTypeArgs(Some(ty)), pkg)
         }
-        let extends = ArrayList<ExtendDecl>()
-        for (extendDecl in ci.typeManager.GetTyUsedExtends(ty)) {
-            extends.add(extendDecl)
-        }
-        if (extends.isEmpty()) {
-            return
-        }
-        for (extendDecl in extends) {
+        let extends = ci.typeManager.FindTyUsedExtends(ty) ?? return ()
+        // Recording a newly cloned body may append to this list during the
+        // walk. Visit the original prefix and let later nodes detect growth.
+        let count = extends.size
+        RecordTypeDependencies(ty, count)
+        for (i in 0..count) {
+            let extendDecl = extends[i]
             if (!RequireInstantiation(extendDecl, eager: true)) {
                 continue
             }
@@ -1465,25 +1471,12 @@ class GenericInstantiationManagerImpl {
 
     // C++: GenericInstantiationManagerImpl.cpp:99-111.
     private func ClearUnusedSrcImportedDecls(pkg: Package): Unit {
-        var srcImportedIdx: Int64 = 0
-        while (srcImportedIdx < pkg.srcImportedNonGenericDecls.size) {
-            let decl = pkg.srcImportedNonGenericDecls[srcImportedIdx]
-            if (!decl.IsConst() && !usedSrcImportedDecls.contains(decl.objectId)) {
-                decl.DisableAttr(Attribute.SRC_IMPORTED)
-                pkg.srcImportedNonGenericDecls.remove(at: srcImportedIdx)
-                continue
-            }
-            srcImportedIdx++
-        }
-        var inlineFuncIdx: Int64 = 0
-        while (inlineFuncIdx < pkg.inlineFuncDecls.size) {
-            let decl = pkg.inlineFuncDecls[inlineFuncIdx]
-            if (!decl.IsConst() && !usedSrcImportedDecls.contains(decl.objectId)) {
-                pkg.inlineFuncDecls.remove(at: inlineFuncIdx)
-                continue
-            }
-            inlineFuncIdx++
-        }
+        compactDecls(pkg.srcImportedNonGenericDecls, { decl =>
+            let keep = decl.IsConst() || usedSrcImportedDecls.contains(decl.objectId)
+            if (!keep) { decl.DisableAttr(Attribute.SRC_IMPORTED) }
+            keep
+        })
+        compactDecls(pkg.inlineFuncDecls, { decl => decl.IsConst() || usedSrcImportedDecls.contains(decl.objectId) })
     }
 
     private func InstantiateSrcImportedDefaultParamDecls(decl: Decl, pkg: Package): Unit {

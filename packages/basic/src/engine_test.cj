@@ -1,5 +1,6 @@
 package cjcj::basic
 
+import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -76,6 +77,48 @@ class EngineTest {
         let diag = DiagnosticEngine()
         let handler = LSPDiagnosticHandlerTest(diag)
         diag.RegisterHandler(handler)
+        @Expect(diag.GetErrorCount(), 0u64)
+    }
+
+    @TestCase
+    func errorCountFollowsFirstCategoryAcrossClearAndReset(): Unit {
+        let diag = DiagnosticEngine()
+        diag.IncreaseErrorCount()
+        @Expect(diag.GetErrorCount(), 0u64)
+        diag.IncreaseErrorCount(DiagCategory.SEMA)
+        diag.IncreaseErrorCount(DiagCategory.SEMA)
+        @Expect(diag.GetErrorCount(), 2u64)
+        diag.IncreaseErrorCount(DiagCategory.PARSE)
+        diag.IncreaseErrorCount(DiagCategory.SEMA)
+        @Expect(diag.GetErrorCount(), 1u64)
+        diag.ClearError()
+        @Expect(diag.GetErrorCount(), 1u64)
+        diag.Reset()
+        @Expect(diag.GetErrorCount(), 0u64)
+        @Expect(diag.FirstErrorCategory().isNone())
+        diag.IncreaseErrorCount(DiagCategory.SEMA)
+        @Expect(diag.GetErrorCount(), 1u64)
+    }
+
+    @TestCase
+    func concurrentErrorWritersPublishExactCounts(): Unit {
+        let diag = DiagnosticEngine()
+        let writers = ArrayList<Future<Bool>>()
+        for (_ in 0..4) {
+            writers.add(spawn { =>
+                var previous = 0u64
+                for (_ in 0..64) {
+                    diag.IncreaseErrorCount(DiagCategory.SEMA)
+                    let current = diag.GetErrorCount()
+                    if (current <= previous) { return false }
+                    previous = current
+                }
+                true
+            })
+        }
+        for (writer in writers) { @Expect(writer.get()) }
+        @Expect(diag.GetErrorCount(), 256u64)
+        diag.Reset()
         @Expect(diag.GetErrorCount(), 0u64)
     }
 

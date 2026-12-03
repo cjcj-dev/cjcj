@@ -6,7 +6,20 @@ import cjcj::sema.*
 import cjcj::utils.CJC_ASSERT
 
 private let ins2generic: HashMap<Int64, Decl> = HashMap<Int64, Decl>()
-private let generic2ins: HashMap<Int64, ArrayList<Decl>> = HashMap<Int64, ArrayList<Decl>>()
+private let generic2ins = HashMap<Int64, InstantiatedDecls>()
+
+class InstantiatedDecls {
+    let values = ArrayList<Decl>()
+    private let ids = HashSet<Int64>()
+
+    func Add(decl: Decl): Bool {
+        if (!ids.add(decl.objectId)) {
+            return false
+        }
+        values.add(decl)
+        return true
+    }
+}
 
 public type ReversedTypeSubst = TreeMap<Int64, GenericsTy>
 
@@ -26,29 +39,20 @@ private func CopyNodeField(source: Node, target: Node): Unit {
     target.CopyAttrs(source.GetAttrs())
 }
 
-private func hasInstantiation(genericDecl: Decl, instantiatedDecl: Decl): Bool {
-    if (let Some(values) <- generic2ins.get(genericDecl.objectId)) {
-        for (value in values) {
-            if (SameDecl(value, instantiatedDecl)) {
-                return true
-            }
-        }
-    }
-    return false
-}
-
 private func registerInstantiation(genericDecl: Decl, instantiatedDecl: Decl): Unit {
-    if (hasInstantiation(genericDecl, instantiatedDecl)) {
-        return
-    }
     let genericKey = genericDecl.objectId
-    if (!generic2ins.contains(genericKey)) {
-        generic2ins[genericKey] = ArrayList<Decl>()
+    let group = if (let Some(existing) <- generic2ins.get(genericKey)) {
+        existing
+    } else {
+        let created = InstantiatedDecls()
+        generic2ins[genericKey] = created
+        created
     }
-    if (let Some(values) <- generic2ins.get(genericKey)) {
-        values.add(instantiatedDecl)
+    // The same clone can be registered against more than one source. Preserve
+    // membership of each pair and keep the reverse mapping from the last new pair.
+    if (group.Add(instantiatedDecl)) {
+        ins2generic[instantiatedDecl.objectId] = genericDecl
     }
-    ins2generic[instantiatedDecl.objectId] = genericDecl
 }
 
 public func IsOpenDecl(decl: Decl): Bool {
@@ -2079,8 +2083,8 @@ public class PartialInstantiation {
 
     public static func GetInstantiatedDecl(genericDecl: Decl): ArrayList<Decl> {
         let out = ArrayList<Decl>()
-        if (let Some(values) <- generic2ins.get(genericDecl.objectId)) {
-            for (value in values) {
+        if (let Some(group) <- generic2ins.get(genericDecl.objectId)) {
+            for (value in group.values) {
                 out.add(value)
             }
         }

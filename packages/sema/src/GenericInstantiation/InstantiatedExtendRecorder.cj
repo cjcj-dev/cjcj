@@ -5,55 +5,56 @@ import cjcj::sema.*
 import cjcj::utils.{CJC_ASSERT, InternalError}
 
 class InstantiatedExtendRecorder {
-    private var gim: GenericInstantiationManagerImpl
-    private var typeManager: TypeManager
-    private var promotion: Promotion
-    private let recorderId: UInt32 = GetNextWalkerID()
+    private let typeManager: TypeManager
+    private let promotion: Promotion
 
-    init(gim: GenericInstantiationManagerImpl, typeManager: TypeManager) {
-        this.gim = gim
+    init(typeManager: TypeManager, promotion: Promotion) {
         this.typeManager = typeManager
-        promotion = Promotion(typeManager)
+        this.promotion = promotion
     }
 
-    public func Record(node: Node): Unit {
+    public func Record(gim: GenericInstantiationManagerImpl, node: Node): Unit {
+        Record(gim, node, GetNextWalkerID())
+    }
+
+    private func Record(gim: GenericInstantiationManagerImpl, node: Node, recorderId: UInt32): Unit {
         if (let Some(pkg) <- (node as Package)) {
             for (file in pkg.files) {
-                Record(file)
+                Record(gim, file, recorderId)
             }
             for (decl in pkg.srcImportedNonGenericDecls) {
-                Record(decl)
+                Record(gim, decl, recorderId)
             }
             return
         }
         let walker = Walker(node, recorderId, visitPre: { current: Node =>
-            RecordUsedExtendDecl(current)
+            RecordUsedExtendDecl(gim, current, recorderId)
         }, visitPost: { current: Node =>
             gim.PopStructContext(current)
         })
         let _ = walker.Walk()
     }
 
-    private func RecordUsedExtendDecl(node: Node): VisitAction {
+    private func RecordUsedExtendDecl(gim: GenericInstantiationManagerImpl, node: Node, recorderId: UInt32): VisitAction {
         let action = gim.CheckVisitedNode(node)
         if (!action.isWalkChildren()) {
             return action
         }
         if (let Some(expr) <- (node as Expr)) {
             if (let Some(desugarExpr) <- expr.desugarExpr) {
-                Record(desugarExpr)
+                Record(gim, desugarExpr, recorderId)
                 return VisitAction.SKIP_CHILDREN
             }
         }
         if (let Some(refExpr) <- (node as RefExpr)) {
-            RecordExtendForRefExpr(refExpr)
+            RecordExtendForRefExpr(gim, refExpr)
         } else if (let Some(memberAccess) <- (node as MemberAccess)) {
             RecordExtendForMemberAccess(memberAccess)
         }
         return VisitAction.WALK_CHILDREN
     }
 
-    private func RecordExtendForRefExpr(refExpr: RefExpr): Unit {
+    private func RecordExtendForRefExpr(gim: GenericInstantiationManagerImpl, refExpr: RefExpr): Unit {
         let target = if (let Some(value) <- refExpr.ref.target) {
             value
         } else {

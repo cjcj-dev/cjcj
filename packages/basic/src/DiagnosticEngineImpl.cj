@@ -1,7 +1,7 @@
 package cjcj::basic
 
 import std.collection.*
-import std.sync.Mutex
+import std.sync.{AtomicInt64, Mutex}
 
 // C++: src/Basic/DiagnosticEngine.cpp:551,561,574, CJC_ASSERT.
 // Selfhost source: packages/utils/src/CheckUtils.cj:7-17; abort: WarningOptionMgr.cj:4-7.
@@ -21,6 +21,9 @@ public class DiagnosticEngineImpl {
     private let mux: Mutex = Mutex()
     private let transactionMutex: Mutex = Mutex()
     private var errorCount: UInt64 = 0
+    // GetErrorCount reports only the earliest error category. The total above
+    // has its own API (including ClearError), so publish the category count separately.
+    private let firstCategoryErrorCount = AtomicInt64(0)
     private var warningCount: UInt64 = 0
     private var errorPrintCount: UInt64 = 0
     private var warningPrintCount: UInt64 = 0
@@ -59,7 +62,9 @@ public class DiagnosticEngineImpl {
         hardDisable = parent.hardDisable
         checkRangeErrorCodeRatherICE = parent.checkRangeErrorCodeRatherICE
         for (entry in parent.pos2MacroCallDiagInfoMap) { pos2MacroCallDiagInfoMap.add(entry) }
-        for (idx in 0..errorByCategory.size) { errorByCategory[idx] = parent.errorByCategory[idx] }
+        synchronized(parent.firstErrorCategoryMtx) {
+            for (idx in 0..errorByCategory.size) { errorByCategory[idx] = parent.errorByCategory[idx] }
+        }
     }
 
     func TakeBodyEmissions(): Array<Diagnostic> {
@@ -160,14 +165,15 @@ public class DiagnosticEngineImpl {
     public func IncreaseErrorCount(category: DiagCategory): Unit {
         let index = DiagCategoryIndex(category)
         synchronized(firstErrorCategoryMtx) {
+            errorCount++
+            errorByCategory[index] = errorByCategory[index] + 1
             if (firstErrorCategory == None || DiagCategoryIndex(firstErrorCategory ?? category) > index) {
                 firstErrorCategory = category
             }
+            if (DiagCategoryIndex(firstErrorCategory ?? category) == index) {
+                firstCategoryErrorCount.store(Int64(errorByCategory[index]))
+            }
         }
-        synchronized(mux) {
-            errorByCategory[index] = errorByCategory[index] + 1
-        }
-        IncreaseErrorCount()
     }
 
     public func IncreaseWarningCount(category: DiagCategory): Unit {
@@ -179,7 +185,7 @@ public class DiagnosticEngineImpl {
     }
 
     public func IncreaseErrorCount(): Unit {
-        synchronized(mux) {
+        synchronized(firstErrorCategoryMtx) {
             errorCount++
         }
     }
@@ -202,13 +208,7 @@ public class DiagnosticEngineImpl {
     }
 
     public func GetErrorCount(): UInt64 {
-        return synchronized(firstErrorCategoryMtx) {
-            if (let Some(first) <- firstErrorCategory) {
-                errorByCategory[DiagCategoryIndex(first)]
-            } else {
-                0
-            }
-        }
+        return UInt64(firstCategoryErrorCount.load())
     }
 
     public func IncreaseWarningPrintCount(): Unit { warningPrintCount++ }
@@ -418,18 +418,21 @@ public class DiagnosticEngineImpl {
     }
 
     public func ClearError(): Unit {
-        errorCount = 0
+        synchronized(firstErrorCategoryMtx) {
+            errorCount = 0
+        }
     }
 
     public func Reset(): Unit {
-        synchronized(mux) {
-            errorCount = 0
-            warningCount = 0
-            errorByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-            warningByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-        }
         synchronized(firstErrorCategoryMtx) {
+            synchronized(mux) {
+                warningCount = 0
+                warningByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+            }
+            errorCount = 0
+            errorByCategory = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
             firstErrorCategory = None
+            firstCategoryErrorCount.store(0)
         }
         if (let Some(activeHandler) <- handler) {
             activeHandler.Clear()

@@ -781,6 +781,10 @@ public class TypeManager {
     private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
     private var tyUsedExtends: ArrayList<TyUsedExtendsEntry> = ArrayList<TyUsedExtendsEntry>()
+    // objectId also identifies transient types, which may have no arena ID.
+    // Nonnegative values are list positions. A negative value remembers a
+    // canonical lookup miss at the corresponding list size.
+    private let tyUsedExtendsIndex = HashMap<Int64, Int64>()
     // Lookup index over tyUsedExtends (positions in insertion order). SameTy(a, b)
     // implies a.kind == b.kind, or both IsAny(); so an entry matching ty is either in
     // the bucket of ty.kind or, when ty.IsAny(), in tyUsedExtendsAnyLike (every entry
@@ -947,6 +951,7 @@ public class TypeManager {
         boxedTys = ArrayList<Ty>()
         tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
         checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
+        tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
         return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
@@ -2518,6 +2523,16 @@ public class TypeManager {
         return ArrayList<ExtendDecl>()
     }
 
+    public func UpdateDeclExtend(decl: InheritableDecl, ed: ExtendDecl): Unit {
+        if (let Some(entry) <- declToExtendIndex.get(decl.objectId)) {
+            if (!containsExtend(entry.extends, ed)) { entry.extends.add(ed) }
+            return
+        }
+        let entry = DeclExtendsEntry(decl)
+        entry.extends.add(ed)
+        AddDeclExtendsEntry(entry)
+    }
+
     public func GetAllExtendsByTy(ty: Ty): ArrayList<ExtendDecl> {
         if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(Some(ty))) {
             return GetDeclExtends(decl)
@@ -2544,7 +2559,7 @@ public class TypeManager {
     public func UpdateBuiltInTyExtendDecl(builtinTy: Ty, ed: ExtendDecl): Unit {
         for (entry in builtinTyToExtendMap) {
             if (SameTy(entry.ty, builtinTy)) {
-                entry.extends.add(ed)
+                if (!containsExtend(entry.extends, ed)) { entry.extends.add(ed) }
                 return
             }
         }
@@ -2588,11 +2603,20 @@ public class TypeManager {
     }
 
     public func RemoveExtendFromMap(ed: ExtendDecl): Unit {
+        let removed = HashSet<Int64>()
+        removed.add(ed.objectId)
+        RemoveExtendsFromMap(removed)
+    }
+
+    // Extensions can occur in more than one bucket (the maps include entries
+    // from imported packages). Compact each bucket once for the whole removal.
+    public func RemoveExtendsFromMap(removed: HashSet<Int64>): Unit {
+        if (removed.isEmpty()) { return }
         for (entry in builtinTyToExtendMap) {
-            removeExtend(entry.extends, ed)
+            removeExtends(entry.extends, removed)
         }
         for (entry in declToExtendMap) {
-            removeExtend(entry.extends, ed)
+            removeExtends(entry.extends, removed)
         }
     }
 
@@ -2631,16 +2655,21 @@ public class TypeManager {
     }
 
     public func GetTyUsedExtends(ty: Ty): ArrayList<ExtendDecl> {
+        return FindTyUsedExtends(ty) ?? ArrayList<ExtendDecl>()
+    }
+
+    public func FindTyUsedExtends(ty: Ty): Option<ArrayList<ExtendDecl>> {
         if (let Some(entry) <- findTyUsedExtendsEntry(ty)) {
             return entry.extends
         }
-        return ArrayList<ExtendDecl>()
+        return None
     }
 
     public func ClearRecordUsedExtends(): Unit {
         boxUsedExtends.clear()
         boxedTys.clear()
         tyUsedExtends.clear()
+        tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
         checkedTyExtendRelation.clear()
@@ -4290,6 +4319,14 @@ public class TypeManager {
     }
 
     private func findTyUsedExtendsEntry(ty: Ty): Option<TyUsedExtendsEntry> {
+        let key = ty.objectId
+        let currentMiss = -tyUsedExtends.size - 1
+        if (let Some(pos) <- tyUsedExtendsIndex.get(key)) {
+            if (pos >= 0) { return tyUsedExtends[pos] }
+            if (pos == currentMiss) { return None }
+        }
+        // A type can compare equal to a different object (including Any across
+        // kinds). Preserve the first SameTy match on an identity miss.
         var best: Int64 = -1
         if (let Some(bucket) <- tyUsedExtendsByKind.get(TypeKindIndex(ty.kind))) {
             for (pos in bucket) {
@@ -4311,8 +4348,12 @@ public class TypeManager {
             }
         }
         if (best >= 0) {
+            if (ty.tyId != TyId.INVALID && tyUsedExtends[best].ty.tyId != TyId.INVALID) {
+                tyUsedExtendsIndex[key] = best
+            }
             return tyUsedExtends[best]
         }
+        if (ty.tyId != TyId.INVALID) { tyUsedExtendsIndex[key] = currentMiss }
         return None
     }
 
@@ -4323,6 +4364,7 @@ public class TypeManager {
         let entry = TyUsedExtendsEntry(ty)
         let pos = tyUsedExtends.size
         tyUsedExtends.add(entry)
+        tyUsedExtendsIndex[ty.objectId] = pos
         let kindKey = TypeKindIndex(ty.kind)
         if (let Some(bucket) <- tyUsedExtendsByKind.get(kindKey)) {
             bucket.add(pos)
@@ -4404,15 +4446,16 @@ public class TypeManager {
         return false
     }
 
-    private func removeExtend(values: ArrayList<ExtendDecl>, ed: ExtendDecl): Unit {
-        var idx: Int64 = 0
-        while (idx < values.size) {
-            if (SameDecl(values[idx], ed)) {
-                values.remove(at: idx)
-            } else {
-                idx++
+    private func removeExtends(values: ArrayList<ExtendDecl>, removed: HashSet<Int64>): Unit {
+        var next = 0
+        for (i in 0..values.size) {
+            let extension = values[i]
+            if (!removed.contains(extension.objectId)) {
+                if (next != i) { values[next] = extension }
+                next++
             }
         }
+        if (next < values.size) { values.remove(next..values.size) }
     }
 
     private func CheckGenericConstraints(decl: Decl, instantiateMap: TypeSubst): Bool {
