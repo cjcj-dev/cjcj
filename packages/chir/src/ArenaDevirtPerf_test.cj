@@ -1,0 +1,373 @@
+package cjcj::chir
+
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private class ArenaIteratorDispatchFixture {
+    let f = OptPackageFixture()
+    let interfaceBinder: ChirTypeId
+    let iteratorBinder: ChirTypeId
+    let rawInterface: ChirTypeId
+    let rawIterator: ChirTypeId
+    let interfaceId: DefId
+    let iteratorId: DefId
+    let slot: FuncId
+
+    init() {
+        let types = f.types
+        var binder = TypeSlot()
+        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binder.binderId = 0
+        binder.nameId = types.strings.Intern("I")
+        interfaceBinder = types.InternType(binder, [])
+        binder.binderId = 1
+        binder.nameId = types.strings.Intern("T")
+        iteratorBinder = types.InternType(binder, [])
+        interfaceId = types.ReadType(f.Nominal("Iterator", interfaceDef: true)).defId
+        rawInterface = f.Ty(TypeKind.TYPE_CLASS, def: interfaceId, args: [interfaceBinder])
+        var iface = types.ReadDefinition(interfaceId)
+        iface.typeId = rawInterface
+        iface.genericParams = types.StoreDeclarationIds([interfaceBinder])
+        types.SetDefinition(interfaceId, iface)
+
+        iteratorId = types.ReadType(f.Nominal("ArrayIterator", attrs: ArenaAttr(Attribute.VIRTUAL))).defId
+        rawIterator = f.Ty(TypeKind.TYPE_CLASS, def: iteratorId, args: [iteratorBinder])
+        var iterator = types.ReadDefinition(iteratorId)
+        iterator.typeId = rawIterator
+        iterator.genericParams = types.StoreDeclarationIds([iteratorBinder])
+        iterator.parents = types.StoreDeclarationIds([f.Ty(TypeKind.TYPE_CLASS, def: interfaceId, args: [iteratorBinder])])
+        types.SetDefinition(iteratorId, iterator)
+        slot = f.Decl("next", [ArenaOptRef(types, rawInterface)], f.int, owner: interfaceId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+    }
+
+    func Interface(arg: ChirTypeId): ChirTypeId { f.Ty(TypeKind.TYPE_CLASS, def: interfaceId, args: [arg]) }
+    func Iterator(arg: ChirTypeId): ChirTypeId { f.Ty(TypeKind.TYPE_CLASS, def: iteratorId, args: [arg]) }
+    func Table(impl: FuncId): Unit { f.Table(rawIterator, Interface(iteratorBinder), slot, impl) }
+}
+
+private func ArenaDevirtTestAllocate(fn: OptBodyFixture, typeId: ChirTypeId): ValId {
+    let value = fn.Value(ArenaOptRef((fn.body.Types() as ChirTypeArena).getOrThrow(), typeId))
+    fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: value, payload: [UInt64(typeId)])
+    return value
+}
+
+private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeId): ValId {
+    let result = fn.Value(to)
+    fn.body.AppendExpr(fn.entry, ExprKind.CLASS_STATIC_CAST, [value], result: result)
+    return result
+}
+
+@Test
+class ArenaDevirtPerfTest {
+    @TestCase
+    func iteratorReferenceUpcastDispatchesDirectly(): Unit {
+        let fixture = ArenaIteratorDispatchFixture()
+        let f = fixture.f
+        let iterator = fixture.Iterator(f.int)
+        let iface = fixture.Interface(f.int)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let method = f.Decl("next", [ArenaOptRef(f.types, fixture.rawIterator)], f.int, owner: fixture.iteratorId)
+        fixture.Table(method)
+        let caller = f.Fn("iterate")
+        let allocated = ArenaDevirtTestAllocate(caller, iterator)
+        let receiver = ArenaDevirtTestCast(caller, allocated, ifaceRef)
+        let result = caller.Value(f.int)
+        let invoke = caller.Invoke(fixture.slot, receiver, iface, result)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(allocated), iterator)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 1)
+        @Assert(caller.body.IsDeleted(invoke))
+        let apply = caller.body.ReadValue(result).defExpr
+        @Assert(ArenaExprKind(caller.body.ReadExpr(apply).kind), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 1)).typeId, ArenaOptRef(f.types, iterator))
+        caller.Verify()
+    }
+
+    @TestCase
+    func exactTypeSurvivesLocalSlotAndFunctionReturn(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let iterator = d.Iterator(f.int)
+        let iface = d.Interface(f.int)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let method = f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], f.int, owner: d.iteratorId)
+        d.Table(method)
+        let factory = f.Fn("iterator", ret: ifaceRef)
+        let raw = ArenaDevirtTestAllocate(factory, iterator)
+        let cast = ArenaDevirtTestCast(factory, raw, ifaceRef)
+        let returnSlot = ArenaDevirtTestAllocate(factory, ifaceRef)
+        factory.body.SetGroupParameters(factory.group, [], returnValue: returnSlot)
+        factory.body.AppendExpr(factory.entry, ExprKind.STORE, [cast, returnSlot])
+        factory.Exit(factory.entry)
+        factory.Verify()
+
+        let caller = f.Fn("iterate")
+        let result = caller.Value(ifaceRef)
+        caller.Apply(caller.entry, factory.id, result: result)
+        let fromCall = caller.Value(f.int)
+        caller.Invoke(d.slot, result, iface, fromCall)
+        let local = ArenaDevirtTestAllocate(caller, ArenaOptRef(f.types, iterator))
+        let allocated = ArenaDevirtTestAllocate(caller, iterator)
+        caller.body.AppendExpr(caller.entry, ExprKind.STORE, [allocated, local])
+        let loaded = caller.Value(ArenaOptRef(f.types, iterator))
+        caller.body.AppendExpr(caller.entry, ExprKind.LOAD, [local], result: loaded)
+        let fromLocal = caller.Value(f.int)
+        // The receiver's vtable belongs to Iterator<Int64>.
+        caller.Invoke(d.slot, loaded, iface, fromLocal)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Expect(ArenaTypeAnalysis(caller.body).ConcreteType(loaded), iterator)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 2)
+        for (value in [fromCall, fromLocal]) {
+            let apply = caller.body.ReadValue(value).defExpr
+            @Assert(ArenaExprKind(caller.body.ReadExpr(apply).kind), ExprKind.APPLY)
+            @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        }
+        caller.Verify()
+    }
+
+    @TestCase
+    func closedWorldResolvesGenericInterfaceAndIgnoresDisjointInstantiation(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let iface = d.Interface(f.int)
+        let iterator = d.Iterator(f.int)
+        let method = f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], f.int, owner: d.iteratorId)
+        d.Table(method)
+        let other = f.Nominal("BoolIterator", parents: [d.Interface(f.bool)])
+        let otherMethod = f.Decl("next", [ArenaOptRef(f.types, other)], f.int, owner: f.types.ReadType(other).defId)
+        f.Table(other, d.Interface(f.bool), d.slot, otherMethod)
+        let caller = f.Fn("iterate", params: [ArenaOptRef(f.types, iface)])
+        let result = caller.Value(f.int)
+        let invoke = caller.Invoke(d.slot, caller.params[0], iface, result)
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: false, jobs: 2), 0)
+        @Expect(!caller.body.IsDeleted(invoke))
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: true, jobs: 2), 1)
+        let apply = caller.body.ReadValue(result).defExpr
+        @Assert(ArenaExprKind(caller.body.ReadExpr(apply).kind), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 1)).typeId, ArenaOptRef(f.types, iterator))
+        caller.Verify()
+    }
+
+    @TestCase
+    func heterogeneousStoresWrongGenericUpcastAndOpenInterfaceStayVirtual(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let iface = d.Interface(f.int)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let iterator = d.Iterator(f.int)
+        let other = f.Nominal("LiteralIterator", parents: [iface])
+        d.Table(f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], f.int, owner: d.iteratorId))
+        f.Table(other, iface, d.slot,
+            f.Decl("next", [ArenaOptRef(f.types, other)], f.int, owner: f.types.ReadType(other).defId))
+        let caller = f.Fn("iterate", params: [f.bool, ifaceRef])
+        let local = ArenaDevirtTestAllocate(caller, ifaceRef)
+        let left = ArenaDevirtTestCast(caller, ArenaDevirtTestAllocate(caller, iterator), ifaceRef)
+        let right = ArenaDevirtTestCast(caller, ArenaDevirtTestAllocate(caller, other), ifaceRef)
+        let wrong = ArenaDevirtTestCast(caller, ArenaDevirtTestAllocate(caller, d.Iterator(f.bool)), ifaceRef)
+        let mismatch = caller.Invoke(d.slot, wrong, iface, caller.Value(f.int))
+        let open = caller.Invoke(d.slot, caller.params[1], iface, caller.Value(f.int))
+        let yes = caller.Block()
+        let no = caller.Block()
+        let join = caller.Block()
+        caller.body.AppendExpr(caller.entry, ExprKind.BRANCH,
+            [caller.params[0], caller.Target(yes), caller.Target(no)], payload: [0u64])
+        for ((block, value) in [(yes, left), (no, right)]) {
+            caller.body.AppendExpr(block, ExprKind.STORE, [value, local])
+            caller.Jump(block, join)
+        }
+        let receiver = caller.Value(ifaceRef)
+        caller.body.AppendExpr(join, ExprKind.LOAD, [local], result: receiver)
+        let invoke = caller.body.AppendExpr(join, ExprKind.INVOKE, [caller.Ref(d.slot), receiver],
+            result: caller.Value(f.int), payload: [0u64, UInt64(iface), 0u64, 1u64, 0u64])
+        caller.Exit(join)
+        caller.Verify()
+
+        let analysis = ArenaTypeAnalysis(caller.body)
+        @Expect(analysis.ConcreteType(receiver), ARENA_INVALID_ID)
+        @Expect(analysis.ConcreteType(wrong), ARENA_INVALID_ID)
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, closedWorld: false, jobs: 1), 0)
+        for (call in [invoke, mismatch, open]) { @Expect(!caller.body.IsDeleted(call)) }
+        caller.Verify()
+    }
+
+    @TestCase
+    func immutableGlobalAndFieldKeepTheirExactClass(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let iface = d.Interface(f.int)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let iterator = d.Iterator(f.int)
+        let method = f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], f.int, owner: d.iteratorId)
+        d.Table(method)
+        let holder = f.Nominal("Holder")
+        let holderRef = ArenaOptRef(f.types, holder)
+        let owner = f.types.ReadType(holder).defId
+        f.Member(holder, "iterator", ifaceRef)
+        var member = f.types.ReadMember(f.types.DeclarationIdAt(f.types.ReadDefinition(owner).members, 0))
+        member.attrBits = ArenaAttr(Attribute.READONLY)
+        var holderDef = f.types.ReadDefinition(owner)
+        holderDef.members = f.types.StoreDeclarationIds([f.types.AddMember(member)])
+        f.types.SetDefinition(owner, holderDef)
+        let ctor = f.Fn("holderInit", params: [holderRef], owner: owner, kind: FuncKind.CLASS_CONSTRUCTOR)
+        let stored = ArenaDevirtTestCast(ctor, ArenaDevirtTestAllocate(ctor, iterator), ifaceRef)
+        ctor.body.AppendExpr(ctor.entry, ExprKind.STORE_ELEMENT_REF, [stored, ctor.params[0]], payload: [0u64])
+        ctor.Exit(ctor.entry)
+        ctor.Verify()
+
+        let initializer = f.Fn("globalInit", kind: FuncKind.GLOBALVAR_INIT)
+        var global = GlobalSlot()
+        global.name = f.types.strings.Intern("iteratorGlobal")
+        global.sourceName = global.name
+        global.typeId = ArenaOptRef(f.types, ifaceRef)
+        global.attrBits = ArenaAttr(Attribute.READONLY)
+        global.initializerKind = 2
+        global.initializer = initializer.id
+        let globalId = f.types.AddGlobal(global)
+        f.pkg.globals.add(globalId)
+        let globalValue = initializer.body.CreateValue(ARENA_GLOBAL, global.typeId, meta: globalId)
+        let initialized = ArenaDevirtTestCast(initializer, ArenaDevirtTestAllocate(initializer, iterator), ifaceRef)
+        initializer.body.AppendExpr(initializer.entry, ExprKind.STORE, [initialized, globalValue])
+        initializer.Exit(initializer.entry)
+        initializer.Verify()
+
+        let caller = f.Fn("iterate", params: [holderRef])
+        let field = caller.Value(global.typeId)
+        caller.body.AppendExpr(caller.entry, ExprKind.GET_ELEMENT_REF, [caller.params[0]], result: field, payload: [0u64])
+        let fromField = caller.Value(ifaceRef)
+        caller.body.AppendExpr(caller.entry, ExprKind.LOAD, [field], result: fromField)
+        let fromGlobal = caller.Value(ifaceRef)
+        let g = caller.body.CreateValue(ARENA_GLOBAL, global.typeId, meta: globalId)
+        caller.body.AppendExpr(caller.entry, ExprKind.LOAD, [g], result: fromGlobal)
+        for (receiver in [fromField, fromGlobal]) { caller.Invoke(d.slot, receiver, iface, caller.Value(f.int)) }
+        caller.Exit(caller.entry)
+        caller.Verify()
+
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 2), 2)
+        @Expect(caller.Count(ExprKind.APPLY), 2)
+        @Expect(caller.Count(ExprKind.INVOKE), 0)
+        caller.Verify()
+    }
+
+    @TestCase
+    func rawMethodUsesCompatibleArgumentsAndCastsTryReturnOnSuccessEdge(): Unit {
+        let f = OptPackageFixture()
+        let iface = f.Nominal("Factory", interfaceDef: true)
+        let impl = f.Nominal("FactoryImpl", parents: [iface])
+        let base = f.Nominal("Result", attrs: ArenaAttr(Attribute.VIRTUAL))
+        let child = f.Nominal("ConcreteResult", parents: [base])
+        let baseRef = ArenaOptRef(f.types, base)
+        let childRef = ArenaOptRef(f.types, child)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        let implRef = ArenaOptRef(f.types, impl)
+        let owner = f.types.ReadType(impl).defId
+        let slot = f.Decl("make", [ifaceRef, childRef], baseRef, owner: f.types.ReadType(iface).defId)
+        let method = f.Decl("make", [implRef, baseRef], childRef, owner: owner)
+        let wrapper = f.Decl("wrapper", [implRef, childRef], baseRef, owner: owner)
+        var extra = WireDeclExtra()
+        extra.annotations = f.pkg.wireMetadata.annotations.Append([
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(method))])
+        f.pkg.wireMetadata.funcs[wrapper] = extra
+        f.Table(impl, iface, slot, wrapper)
+        let caller = f.Fn("caller", params: [implRef, childRef])
+        let result = caller.Value(baseRef)
+        let normal = caller.Block()
+        let handler = caller.Block()
+        caller.body.SetCatchTypes(handler, [f.int])
+        caller.body.AppendExpr(caller.entry, ExprKind.TRY_INVOKE,
+            [caller.Ref(slot), caller.params[0], caller.params[1], caller.Target(normal), caller.Target(handler)],
+            result: result, payload: [0u64, UInt64(iface), 0u64, 1u64, 0u64])
+        caller.Exit(normal, args: [result])
+        caller.Exit(handler)
+        caller.Verify()
+
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 1), 1)
+        let call = caller.First(ExprKind.TRY_APPLY)
+        @Assert(call != ARENA_INVALID_ID)
+        let converted = caller.body.Operand(call, 2)
+        @Expect(caller.body.ReadValue(converted).typeId, baseRef)
+        @Expect(caller.body.ReadValue(caller.body.Operand(call, 0)).meta, method)
+        @Expect(caller.body.Operand(call, 4), caller.Target(handler))
+        let cast = caller.body.ReadValue(result).defExpr
+        @Expect(ArenaExprKind(caller.body.ReadExpr(cast).kind), ExprKind.CLASS_STATIC_CAST)
+        @Expect(caller.body.ReadBlock(caller.body.ReadLink(cast).parent).value, caller.body.Operand(call, 3))
+        caller.Verify()
+    }
+
+    @TestCase
+    func frozenMethodSpecializesAndRunsSecondDevirtualizationBeforeImportStripping(): Unit {
+        CheckFrozen(false)
+        CheckFrozen(true)
+    }
+
+    private func CheckFrozen(inlineInstance: Bool): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let readable = f.Nominal("Readable", interfaceDef: true)
+        let packet = f.Nominal("Packet", parents: [readable])
+        let read = f.Decl("read", [ArenaOptRef(f.types, readable)], f.int, owner: f.types.ReadType(readable).defId)
+        let packetRef = ArenaOptRef(f.types, packet)
+        let implementation = f.Decl("read", [packetRef], f.int, owner: f.types.ReadType(packet).defId)
+        f.Table(packet, readable, read, implementation)
+
+        let iface = d.Interface(packet)
+        let iterator = d.Iterator(packet)
+        let ifaceRef = ArenaOptRef(f.types, iface)
+        // The AST-to-arena producer puts imported @Frozen source bodies in this list.
+        let raw = f.Fn("frozenNext", params: [ArenaOptRef(f.types, d.rawIterator),
+            ArenaOptRef(f.types, d.iteratorBinder)], ret: f.int, owner: d.iteratorId, pkgName: "std.core",
+            attrs: ArenaAttr(Attribute.IMPORTED))
+        f.pkg.srcCodeImportedFuncs.add(raw.id)
+        let next = f.Decl("nextWithPacket", [ifaceRef, packetRef], f.int, owner: d.interfaceId)
+        f.Table(d.rawIterator, d.Interface(d.iteratorBinder), next, raw.id)
+        let readResult = raw.Value(f.int)
+        raw.Invoke(read, raw.params[1], readable, readResult)
+        raw.Exit(raw.entry, args: [readResult])
+        raw.Verify()
+
+        let caller = f.Fn("iterate", params: [packetRef], ret: f.int)
+        let receiver = ArenaDevirtTestAllocate(caller, iterator)
+        let result = caller.Value(f.int)
+        caller.body.AppendExpr(caller.entry, ExprKind.INVOKE, [caller.Ref(next), receiver, caller.params[0]],
+            result: result, payload: [0u64, UInt64(iface), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [result])
+        caller.Verify()
+
+        let (changed, candidates) = ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 2,
+            inlineFrozen: inlineInstance)
+        @Assert(candidates)
+        @Assert(changed, 2)
+        var clone = ARENA_INVALID_ID
+        for (id in 0..f.types.FunctionCount()) {
+            if (f.types.ReadFunction(id).genericDecl == raw.id) { clone = id }
+        }
+        @Assert(clone != ARENA_INVALID_ID)
+        let instance = f.pkg.GetBody(clone).getOrThrow()
+        let header = f.types.ReadFunction(clone)
+        @Expect(!ArenaOptAttr(header.attrBits, header.attrHigh, Attribute.IMPORTED))
+        @Expect(f.types.TypeArgument(header.signature, 1), packetRef)
+        let entry = instance.ReadGroup(instance.RootGroup()).entry
+        let call = instance.ReadBlock(entry).firstExpr
+        @Assert(ArenaExprKind(instance.ReadExpr(call).kind), ExprKind.APPLY)
+        @Expect(instance.ReadValue(instance.Operand(call, 0)).meta, implementation)
+        @Expect(caller.Count(ExprKind.INVOKE), 0)
+        let apply = caller.First(ExprKind.APPLY)
+        @Assert(apply != ARENA_INVALID_ID)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta,
+            if (inlineInstance) { implementation } else { clone })
+
+        ArenaReplaceSrcCodeImportedVal().Run(f.pkg)
+        @Expect(!f.pkg.HasBody(raw.id))
+        @Expect(f.pkg.HasBody(clone))
+        caller.Verify()
+    }
+}

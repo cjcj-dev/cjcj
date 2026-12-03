@@ -1,6 +1,16 @@
 package cjcj::chir
 
+import std.collection.*
+
 private let ARENA_TYPE_UNSEEN = ARENA_INVALID_ID - 1
+
+// A class value can have one reference layer. Further layers address storage.
+func ArenaOptValueType(types: ChirTypeReader, id: ChirTypeId): ChirTypeId {
+    if (!ArenaOptKind(types, id, TypeKind.TYPE_REFTYPE)) { return id }
+    let base = types.TypeArgument(id, 0)
+    if (ArenaOptKind(types, base, TypeKind.TYPE_REFTYPE)) { return ARENA_INVALID_ID }
+    return base
+}
 
 func ArenaOptFinal(types: ChirTypeReader, typeId: ChirTypeId): Bool {
     if (!ArenaOptKind(types, typeId, TypeKind.TYPE_CLASS)) { return false }
@@ -23,7 +33,8 @@ func ArenaOptConstructorReturnsReceiver(fn: FuncSlot): Bool {
 // overdefined state, and UNSEEN is the identity element for a CFG join.
 public class ArenaTypeAnalysis {
     private let body: ChirBodyReader
-    private let types: ChirTypeReader
+    private let types: ChirTypeArena
+    private let summaries: Option<ArenaTypeSummaries>
     private let concrete: Array<ChirTypeId>
     private let reachable: Array<Bool>
     private let slots: Array<UInt32>
@@ -31,9 +42,12 @@ public class ArenaTypeAnalysis {
     private let incoming: Array<Array<ChirTypeId>>
     private let scratch: Array<Array<ChirTypeId>>
 
-    public init(body: ChirBodyReader) {
+    public init(body: ChirBodyReader) { this(body, None) }
+
+    init(body: ChirBodyReader, summaries: Option<ArenaTypeSummaries>) {
         this.body = body
-        types = body.Types()
+        this.summaries = summaries
+        types = (body.Types() as ChirTypeArena).getOrThrow()
         concrete = Array<ChirTypeId>(Int64(body.ValueCount()), repeat: ARENA_TYPE_UNSEEN)
         slots = Array<UInt32>(concrete.size, repeat: ARENA_INVALID_ID)
         reachable = Array<Bool>(Int64(body.BlockCount()), repeat: false)
@@ -80,7 +94,8 @@ public class ArenaTypeAnalysis {
     }
 
     private func StaticType(id: ChirTypeId): ChirTypeId {
-        if (ArenaOptFinal(types, id)) { return id }
+        let base = ArenaOptValueType(types, id)
+        if (ArenaOptFinal(types, base)) { return base }
         if (id == ARENA_INVALID_ID) { return id }
         let kind = types.ReadType(id).kind
         if (kind > 0 && kind <= UInt8(TypeKindIndex(TypeKind.TYPE_UNIT)) ||
@@ -102,7 +117,7 @@ public class ArenaTypeAnalysis {
         if (ArenaValueTag(value) != ARENA_LOCAL) { return false }
         let row = body.ReadValue(value)
         if (!ArenaOptKind(types, row.typeId, TypeKind.TYPE_REFTYPE) || row.defExpr == ARENA_INVALID_ID) { return false }
-        let base = types.TypeArgument(row.typeId, 0)
+        let base = ArenaOptValueType(types, types.TypeArgument(row.typeId, 0))
         if (!ArenaOptKind(types, base, TypeKind.TYPE_CLASS) && !ArenaOptKind(types, base, TypeKind.TYPE_GENERIC)) {
             return false
         }
@@ -115,7 +130,9 @@ public class ArenaTypeAnalysis {
             let user = body.User(value, i)
             if (body.ReadBlock(body.ReadLink(user).parent).group != group) { return false }
             match (ArenaExprKind(body.ReadExpr(user).kind)) {
-                case ExprKind.LOAD => hasLoad = true
+                case ExprKind.LOAD =>
+                    if (body.Operand(user, 0) != value) { return false }
+                    hasLoad = true
                 case ExprKind.STORE =>
                     if (body.Operand(user, 1) != value || body.Operand(user, 0) == value) { return false }
                 case ExprKind.DEBUGEXPR => ()
@@ -144,7 +161,10 @@ public class ArenaTypeAnalysis {
                 let slot = slots[ArenaIndexOfValue(result)]
                 if (slot != ARENA_INVALID_ID) { state[Int64(slot)] = ARENA_INVALID_ID }
                 let source = if (kind == ExprKind.LOAD) { slots[ArenaIndexOfValue(instruction.op0)] } else { ARENA_INVALID_ID }
-                let fact = if (source == ARENA_INVALID_ID) { Transfer(expr, result) } else { state[Int64(source)] }
+                let fact = if (source == ARENA_INVALID_ID) { Transfer(expr, result) } else {
+                    let known = StaticType(body.ReadValue(result).typeId)
+                    if (known == ARENA_INVALID_ID) { state[Int64(source)] } else { known }
+                }
                 if (Update(result, fact)) {
                     for (j in 0..body.ReadValue(result).userLen) {
                         let user = body.ReadLink(body.User(result, j)).parent
@@ -185,11 +205,20 @@ public class ArenaTypeAnalysis {
         match (ArenaExprKind(body.ReadExpr(expr).kind)) {
             case ExprKind.CLASS_STATIC_CAST | ExprKind.BOX | ExprKind.CAST_TO_GENERIC | ExprKind.CAST_TO_CONCRETE =>
                 let operand = body.Operand(expr, 0)
-                // A reference cast aliases mutable contents. Only the local
-                // allocation transfer establishes facts for loads through refs.
-                if (ArenaOptKind(types, body.ReadValue(operand).typeId, TypeKind.TYPE_REFTYPE) ||
-                    ArenaOptKind(types, resultType, TypeKind.TYPE_REFTYPE)) { return ARENA_INVALID_ID }
-                return Fact(operand)
+                let source = ArenaOptValueType(types, body.ReadValue(operand).typeId)
+                let dest = ArenaOptValueType(types, resultType)
+                let fact = Fact(operand)
+                if (source == ARENA_INVALID_ID || dest == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+                if (fact == ARENA_TYPE_UNSEEN) { return fact }
+                if (ArenaOptSubtype(types, fact, dest) &&
+                    (ArenaOptSubtype(types, fact, source) || ArenaOptKind(types, source, TypeKind.TYPE_GENERIC))) {
+                    return fact
+                }
+                if (ArenaOptKind(types, dest, TypeKind.TYPE_GENERIC) && ArenaOptSubtype(types, fact, source)) {
+                    // Generic casts carry the object unchanged. Its next nominal use
+                    // still has to prove the instantiated subtype relationship.
+                    return fact
+                }
             case ExprKind.ALLOCATE | ExprKind.TRY_ALLOCATE =>
                 let allocated = UInt32(body.WordAt(body.Payload(expr), 0))
                 if (ArenaOptKind(types, resultType, TypeKind.TYPE_REFTYPE) &&
@@ -197,12 +226,293 @@ public class ArenaTypeAnalysis {
                     ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { return allocated }
             case ExprKind.APPLY | ExprKind.TRY_APPLY =>
                 let callee = body.Operand(expr, 0)
-                if (ArenaValueTag(callee) == ARENA_FUNCTION && body.FirstSuccessor(expr) >= 2 &&
-                    ArenaOptConstructorReturnsReceiver(types.ReadFunction(body.ReadValue(callee).meta))) {
+                if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ARENA_INVALID_ID }
+                let id = body.ReadValue(callee).meta
+                if (body.FirstSuccessor(expr) >= 2 && ArenaOptConstructorReturnsReceiver(types.ReadFunction(id))) {
                     return Fact(body.Operand(expr, 1))
                 }
+                if (let Some(info) <- summaries) { return info.CallResult(body, expr, id, resultType) }
+            case ExprKind.LOAD =>
+                if (let Some(info) <- summaries) { return info.Load(body, body.Operand(expr, 0), resultType) }
+            case ExprKind.FIELD =>
+                if (let Some(info) <- summaries) { return info.Field(body, expr, resultType) }
             case _ => ()
         }
         return ARENA_INVALID_ID
+    }
+}
+
+// Read-only package facts are built before the parallel rewrite. An unknown or
+// conflicting write poisons its storage summary for the whole package.
+class ArenaTypeSummaries {
+    private let types: ChirTypeArena
+    private let returns = HashMap<FuncId, ChirTypeId>()
+    private let members = HashMap<UInt32, ChirTypeId>()
+    private let globals = HashMap<GlobalId, ChirTypeId>()
+
+    init(pkg: ChirArenaPackage) {
+        types = pkg.typeArena
+        let packageName = types.strings.Intern(pkg.name)
+        for (id in pkg.globals) {
+            let row = types.ReadGlobal(id)
+            if (row.initializerKind == 2 && pkg.HasBody(row.initializer) &&
+                ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.READONLY) &&
+                !ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.IMPORTED) &&
+                ArenaOptKind(types, row.typeId, TypeKind.TYPE_REFTYPE) &&
+                ArenaOptKind(types, ArenaOptValueType(types, types.TypeArgument(row.typeId, 0)), TypeKind.TYPE_CLASS)) {
+                globals[id] = ARENA_TYPE_UNSEEN
+            }
+        }
+        for (id in pkg.definitions) {
+            let def = types.ReadDefinition(id)
+            if (def.packageName != packageName || def.extendedType != ARENA_INVALID_ID || def.kind != 2) { continue }
+            for (i in 0..def.members.len) {
+                let member = types.DeclarationIdAt(def.members, i)
+                let row = types.ReadMember(member)
+                let ty = ArenaOptValueType(types, row.typeId)
+                if ((ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.READONLY) ||
+                     ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.CONST)) &&
+                    ArenaOptKind(types, ty, TypeKind.TYPE_CLASS) && !ArenaOptFinal(types, ty)) {
+                    members[member] = ARENA_TYPE_UNSEEN
+                }
+            }
+        }
+        for (body in ArenaBodies(pkg)) {
+            if (body.RootGroup() == ARENA_INVALID_ID) { continue }
+            let fn = types.ReadFunction(body.FunctionId())
+            if (fn.signature == ARENA_INVALID_ID) { continue }
+            let sig = types.ReadType(fn.signature)
+            if (sig.argLen == 0) { continue }
+            let result = ArenaOptValueType(types, types.TypeArgument(fn.signature, sig.argLen - 1))
+            let collectReturn = ArenaOptKind(types, result, TypeKind.TYPE_CLASS) && !ArenaOptFinal(types, result)
+            var analysis: Option<ArenaTypeAnalysis> = None
+            if (collectReturn) {
+                let facts = ArenaTypeAnalysis(body)
+                analysis = Some(facts)
+                let found = ReturnFact(body, body.RootGroup(), facts)
+                if (found != ARENA_INVALID_ID && ArenaOptSubtype(types, found, result)) {
+                    returns[body.FunctionId()] = found
+                }
+            }
+            if (!globals.isEmpty() || !members.isEmpty()) { CollectWrites(body, analysis) }
+        }
+    }
+
+    private func ReturnFact(body: ChirBodyReader, group: GroupId, analysis: ArenaTypeAnalysis,
+        allowLambda!: Bool = true): ChirTypeId {
+        let row = body.ReadGroup(group)
+        if (row.returnValue != ARENA_INVALID_ID) {
+            var found = ARENA_INVALID_ID
+            var storedIn = ARENA_INVALID_ID
+            let slot = row.returnValue
+            for (i in 0..body.ReadValue(slot).userLen) {
+                let user = body.User(slot, i)
+                match (ArenaExprKind(body.ReadExpr(user).kind)) {
+                    case ExprKind.STORE =>
+                        if (found != ARENA_INVALID_ID || body.Operand(user, 1) != slot ||
+                            body.ReadBlock(body.ReadLink(user).parent).group != group) { return ARENA_INVALID_ID }
+                        found = body.Operand(user, 0)
+                        storedIn = body.ReadLink(user).parent
+                    case ExprKind.LOAD | ExprKind.DEBUGEXPR | ExprKind.EXIT => ()
+                    case _ => return ARENA_INVALID_ID
+                }
+            }
+            if (found == ARENA_INVALID_ID || CanExitBefore(body, row.entry, storedIn)) { return ARENA_INVALID_ID }
+            if (allowLambda) {
+                let def = body.ReadValue(found).defExpr
+                if (def != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(def).kind) == ExprKind.APPLY) {
+                    let lambda = body.ReadValue(body.Operand(def, 0)).defExpr
+                    if (lambda != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(lambda).kind) == ExprKind.LAMBDA) {
+                        let groups = body.OwnedGroups(lambda)
+                        if (groups.len == 1) {
+                            return ReturnFact(body, body.IdAt(groups, 0), analysis, allowLambda: false)
+                        }
+                    }
+                }
+            }
+            return analysis.ConcreteType(found)
+        }
+        var found = ARENA_TYPE_UNSEEN
+        let blocks = ArenaSpan(start: row.blockStart, len: row.blockLen)
+        for (i in 0..blocks.len) {
+            let block = body.IdAt(blocks, i)
+            let exit = body.ReadBlock(block).lastExpr
+            if (exit == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(exit).kind) != ExprKind.EXIT) { continue }
+            if (body.OperandCount(exit) != 1) { return ARENA_INVALID_ID }
+            let ty = analysis.ConcreteType(body.Operand(exit, 0))
+            if (found != ARENA_TYPE_UNSEEN && found != ty) { return ARENA_INVALID_ID }
+            found = ty
+        }
+        return if (found == ARENA_TYPE_UNSEEN) { ARENA_INVALID_ID } else { found }
+    }
+
+    private func CanExitBefore(body: ChirBodyReader, entry: BlockId, store: BlockId): Bool {
+        if (entry == ARENA_INVALID_ID) { return true }
+        let work = ArrayList<BlockId>([entry])
+        let seen = HashSet<BlockId>([entry])
+        while (!work.isEmpty()) {
+            let block = work.remove(at: work.size - 1)
+            if (block == store) { continue }
+            let term = body.ReadBlock(block).lastExpr
+            if (term == ARENA_INVALID_ID) { continue }
+            if (ArenaExprKind(body.ReadExpr(term).kind) == ExprKind.EXIT) { return true }
+            for (i in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                let next = ArenaTarget(body, term, i)
+                if (seen.add(next)) { work.add(next) }
+            }
+        }
+        return false
+    }
+
+    private func CollectWrites(body: ChirBodyReader, existing: Option<ArenaTypeAnalysis>): Unit {
+        var analysis = existing
+        for (expr in 0..body.ExprCount()) {
+            if (body.IsDeleted(expr)) { continue }
+            let row = body.ReadExpr(expr)
+            match (ArenaExprKind(row.kind)) {
+                case ExprKind.STORE =>
+                    if (ArenaValueTag(row.op1) != ARENA_GLOBAL) { continue }
+                    let id = body.ReadValue(row.op1).meta
+                    let previous = globals.get(id) ?? continue
+                    if (body.FunctionId() != types.ReadGlobal(id).initializer) {
+                        globals[id] = ARENA_INVALID_ID
+                        continue
+                    }
+                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
+                    globals[id] = MergeWrite(previous, analysis.getOrThrow().ConcreteType(row.op0))
+                case ExprKind.STORE_ELEMENT_REF =>
+                    let (id, owner) = Member(body, expr, row.op1)
+                    let previous = members.get(id) ?? continue
+                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
+                    members[id] = MergeWrite(previous, MemberWriteType(owner, analysis.getOrThrow().ConcreteType(row.op0)))
+                case ExprKind.GET_ELEMENT_REF =>
+                    let (id, owner) = Member(body, expr, row.op0)
+                    if (!members.contains(id)) { continue }
+                    for (i in 0..body.ReadValue(row.result).userLen) {
+                        let user = body.User(row.result, i)
+                        match (ArenaExprKind(body.ReadExpr(user).kind)) {
+                            case ExprKind.LOAD | ExprKind.DEBUGEXPR => ()
+                            case ExprKind.STORE =>
+                                if (body.Operand(user, 1) != row.result || body.Operand(user, 0) == row.result) {
+                                    members[id] = ARENA_INVALID_ID
+                                } else {
+                                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
+                                    let ty = analysis.getOrThrow().ConcreteType(body.Operand(user, 0))
+                                    members[id] = MergeWrite(members[id], MemberWriteType(owner, ty))
+                                }
+                            case _ => members[id] = ARENA_INVALID_ID
+                        }
+                    }
+                case _ => ()
+            }
+        }
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            if (ArenaValueTag(value) != ARENA_GLOBAL) { continue }
+            let row = body.ReadValue(value)
+            if (!globals.contains(row.meta)) { continue }
+            for (j in 0..row.userLen) {
+                let user = body.User(value, j)
+                let kind = ArenaExprKind(body.ReadExpr(user).kind)
+                if (kind != ExprKind.LOAD && kind != ExprKind.DEBUGEXPR &&
+                    (kind != ExprKind.STORE || body.Operand(user, 1) != value || body.Operand(user, 0) == value)) {
+                    globals[row.meta] = ARENA_INVALID_ID
+                }
+            }
+        }
+    }
+
+    private func MergeWrite(previous: ChirTypeId, next: ChirTypeId): ChirTypeId {
+        if (previous == ARENA_TYPE_UNSEEN || previous == next) { return next }
+        return ARENA_INVALID_ID
+    }
+
+    private func MemberWriteType(owner: ChirTypeId, exact: ChirTypeId): ChirTypeId {
+        // A write through a particular instantiation is not a universal fact
+        // for the raw field. Constructors write through their own binders.
+        let def = types.ReadDefinition(types.ReadType(owner).defId)
+        return if (def.typeId == owner) { exact } else { ARENA_INVALID_ID }
+    }
+
+    private func MemberCount(owner: ChirTypeId): UInt64 {
+        if (owner == ARENA_INVALID_ID) { return 0 }
+        let id = types.ReadType(owner).defId
+        if (id == ARENA_INVALID_ID) { return 0 }
+        let def = types.ReadDefinition(id)
+        return UInt64(def.members.len) + MemberCount(def.superClass)
+    }
+
+    private func Member(body: ChirBodyReader, expr: ExprId, receiver: ValId): (UInt32, ChirTypeId) {
+        let path = body.Payload(expr)
+        if (members.isEmpty() || path.len != 1) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
+        let index = body.WordAt(path, 0)
+        var owner = ArenaOptValueType(types, body.ReadValue(receiver).typeId)
+        while (ArenaOptKind(types, owner, TypeKind.TYPE_CLASS)) {
+            let id = types.ReadType(owner).defId
+            if (id == ARENA_INVALID_ID) { break }
+            let def = types.ReadDefinition(id)
+            let inherited = MemberCount(def.superClass)
+            if (index >= inherited) {
+                if (index - inherited >= UInt64(def.members.len)) { break }
+                return (types.DeclarationIdAt(def.members, UInt32(index - inherited)), owner)
+            }
+            let bindings = HashMap<ChirTypeId, ChirTypeId>()
+            if (!ArenaOptBind(types, def.typeId, owner, bindings)) { break }
+            owner = ArenaOptSubstitute(types, def.superClass, bindings)
+        }
+        return (ARENA_INVALID_ID, ARENA_INVALID_ID)
+    }
+
+    private func Result(exact: ChirTypeId, declared: ChirTypeId): ChirTypeId {
+        if (exact == ARENA_TYPE_UNSEEN || exact == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+        let target = ArenaOptValueType(types, declared)
+        return if (ArenaOptSubtype(types, exact, target)) { exact } else { ARENA_INVALID_ID }
+    }
+
+    func Field(body: ChirBodyReader, expr: ExprId, declared: ChirTypeId): ChirTypeId {
+        let (id, owner) = Member(body, expr, body.Operand(expr, 0))
+        let exact = members.get(id) ?? return ARENA_INVALID_ID
+        if (exact == ARENA_TYPE_UNSEEN || exact == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        let def = types.ReadDefinition(types.ReadType(owner).defId)
+        if (!ArenaOptBind(types, def.typeId, owner, bindings)) { return ARENA_INVALID_ID }
+        return Result(ArenaOptSubstitute(types, exact, bindings), declared)
+    }
+
+    func Load(body: ChirBodyReader, address: ValId, declared: ChirTypeId): ChirTypeId {
+        let row = body.ReadValue(address)
+        if (ArenaValueTag(address) == ARENA_GLOBAL) {
+            if (body.FunctionId() == types.ReadGlobal(row.meta).initializer) { return ARENA_INVALID_ID }
+            return Result(globals.get(row.meta) ?? ARENA_INVALID_ID, declared)
+        }
+        if (row.defExpr != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(row.defExpr).kind) == ExprKind.GET_ELEMENT_REF) {
+            return Field(body, row.defExpr, declared)
+        }
+        return ARENA_INVALID_ID
+    }
+
+    func CallResult(body: ChirBodyReader, expr: ExprId, id: FuncId, declared: ChirTypeId): ChirTypeId {
+        let exact = returns.get(id) ?? return ARENA_INVALID_ID
+        let fn = types.ReadFunction(id)
+        let payload = body.Payload(expr)
+        let args = ArenaSpan.Unpack(body.WordAt(payload, 0))
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        if (args.len != fn.genericParams.len) { return ARENA_INVALID_ID }
+        for (i in 0..args.len) {
+            bindings[types.DeclarationIdAt(fn.genericParams, i)] = body.IdAt(args, i)
+        }
+        if (fn.owner != ARENA_INVALID_ID) {
+            let owner = types.ReadDefinition(fn.owner)
+            let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
+            var receiver = ArenaOptValueType(types, UInt32(body.WordAt(payload, 1)))
+            if (receiver == ARENA_INVALID_ID && body.FirstSuccessor(expr) >= 2 &&
+                !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC)) {
+                receiver = ArenaOptValueType(types, body.ReadValue(body.Operand(expr, 1)).typeId)
+            }
+            if (owner.genericParams.len != 0 && !ArenaOptBind(types, pattern, receiver, bindings)) {
+                return ARENA_INVALID_ID
+            }
+        }
+        return Result(ArenaOptSubstitute(types, exact, bindings), declared)
     }
 }
