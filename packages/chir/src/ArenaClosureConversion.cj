@@ -2,7 +2,7 @@ package cjcj::chir
 
 import std.collection.*
 import cjcj::basic.{Linkage, LinkageToInt}
-import cjcj::option.GlobalOptions
+import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
 // All executable state stays in the arena. The package owns the generated
@@ -64,6 +64,7 @@ private class ArenaClosureConversionPass {
     private let converted = HashMap<ChirTypeId, ChirTypeId>()
     private let specialized = HashMap<ChirTypeId, ChirTypeId>()
     private var copyableStructExtensions: Option<HashSet<DefId>> = None
+    private var inlineCallGraph: Option<ArenaCallGraph> = None
 
     init(pkg: ChirArenaPackage, opts: GlobalOptions) {
         this.pkg = pkg
@@ -99,6 +100,9 @@ private class ArenaClosureConversionPass {
             if (let Some(body) <- pkg.GetBody(id)) { body.Unfreeze() }
         }
         ConvertGlobalUses(originalFunctions)
+        if (!opts.enableCompileDebug && opts.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
+            InlineLambdas(originalFunctions)
+        }
         for (id in 0..originalFunctions) {
             if (Skip(id)) { continue }
             if (let Some(body) <- pkg.GetBody(id) && body.RootGroup() != ARENA_INVALID_ID) {
@@ -686,6 +690,327 @@ private class ArenaClosureConversionPass {
         seen.add(expr)
         CollectLambdas(body, body.IdAt(body.OwnedGroups(expr), 0), out, seen)
         out.add(expr)
+    }
+
+    private func InlineLambdas(count: UInt32): Unit {
+        for (id in 0..count) {
+            if (Skip(id)) { continue }
+            let body = pkg.GetBody(id) ?? continue
+            let root = body.RootGroup()
+            if (root == ARENA_INVALID_ID) { continue }
+            let lambdas = ArrayList<ExprId>()
+            CollectLambdas(body, root, lambdas, HashSet<ExprId>())
+            if (lambdas.isEmpty()) { continue }
+            let defaults = ParameterDefaults(body)
+            var changed = false
+            for (lambda in lambdas) {
+                if (TryInlineLambda(body, lambda, defaults)) { changed = true }
+            }
+            if (changed) {
+                RecordChange(types.ReadFunction(id))
+                ArenaOptClearWirePredecessors(pkg, body)
+                pkg.MarkGlobalUsesDirty()
+            }
+        }
+    }
+
+    // Count operand occurrences, including repeated arguments of the same call.
+    // A use in a different group could run in a closure or on another thread.
+    private func SingleCall(body: ChirFuncArena, value: ValId, group: GroupId): ExprId {
+        if (IsReturnSlot(body, value)) { return ARENA_INVALID_ID }
+        var call = ARENA_INVALID_ID
+        for (i in 0..body.ReadValue(value).userLen) {
+            let user = body.User(value, i)
+            let kind = ArenaKind(body, user)
+            if (kind == ExprKind.DEBUGEXPR) { continue }
+            if (call != ARENA_INVALID_ID || !DirectCall(kind) ||
+                body.ReadBlock(body.ReadLink(user).parent).group != group || Word(body, user, 2) != 0) {
+                return ARENA_INVALID_ID
+            }
+            call = user
+        }
+        return call
+    }
+
+    private func IsReturnSlot(body: ChirFuncArena, value: ValId): Bool {
+        for (id in 0..body.GroupCount()) {
+            if (body.ReadGroup(id).returnValue == value) { return true }
+        }
+        return false
+    }
+
+    private func TryInlineLambda(body: ChirFuncArena, lambda: ExprId,
+        defaults: HashMap<ValId, ArrayList<ValId>>): Bool {
+        let value = body.ReadExpr(lambda).result
+        let sig = ValueType(body, value)
+        if (!InlineSignature(sig) || defaults.contains(value) || ArenaSpan.Unpack(Word(body, lambda, 4)).len != 0 ||
+            Word(body, lambda, 5) != UInt64(ARENA_INVALID_ID) || (Word(body, lambda, 3) & 1) != 0) {
+            return false
+        }
+        let lambdaGroup = body.IdAt(body.OwnedGroups(lambda), 0)
+        if (ArenaHasAttr(body.ValueAttributes(body.ReadGroup(lambdaGroup).value), Attribute.NO_INLINE)) { return false }
+        let lambdaBlock = body.ReadLink(lambda).parent
+        let outer = body.ReadBlock(lambdaBlock).group
+        let call = SingleCall(body, value, outer)
+        if (call == ARENA_INVALID_ID) { return false }
+
+        let callee = body.Operand(call, 0)
+        let captures = HashMap<ValId, ValId>()
+        for (capture in CollectCaptures(body, lambdaGroup, value, ArrayList<GroupId>())) {
+            captures[capture] = capture
+        }
+        let lambdaReturn = CallReturn(sig)
+        if (ArenaOptKind(types, StripRefs(lambdaReturn), TypeKind.TYPE_NOTHING)) { return false }
+        let outerHandler = ArenaKind(body, call) == ExprKind.TRY_APPLY
+        if (callee == value) {
+            if (!InlineCompatible(body, lambdaGroup, body, call, lambdaReturn, outerHandler)) {
+                return false
+            }
+            InlineGroup(body, lambdaGroup, body, call, lambdaReturn, captures)
+        } else {
+            let ret = types.ReadType(StripRefs(lambdaReturn))
+            if (ret.kind == ccClassKind) {
+                let def = types.ReadDefinition(ret.defId)
+                if (Name(def.packageName) == "std.core" && Name(def.sourceName) == "Future") { return false }
+            }
+            if (ArenaValueTag(callee) != ARENA_FUNCTION) { return false }
+            let id = body.ReadValue(callee).meta
+            if (id == body.FunctionId()) { return false }
+            let helper = pkg.GetBody(id) ?? return false
+            let helperGroup = helper.RootGroup()
+            let fn = types.ReadFunction(id)
+            let attrs = (fn.attrBits, fn.attrHigh)
+            // The array initializer arrives as a concrete free function.
+            // A method body can use the receiver's hidden This type info.
+            if (helperGroup == ARENA_INVALID_ID || fn.owner != ARENA_INVALID_ID || Skip(id) ||
+                !InlineSignature(fn.signature) ||
+                fn.genericParams.len != 0 || ArenaSpan.Unpack(Word(body, call, 0)).len != 0 ||
+                ArenaHasAttr(attrs, Attribute.NO_INLINE) || ArenaHasAttr(attrs, Attribute.EXCLAVE) ||
+                ArenaHasAttr(attrs, Attribute.SYSTEM_STACK) || ArenaHasAttr(attrs, Attribute.FOREIGN) ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.MACRO_FUNC)) ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+                fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return false }
+            let helperParams = ArenaOptParameters(helper, helper.ReadGroup(helperGroup))
+            if (UInt32(helperParams.size) + 1 != body.FirstSuccessor(call)) { return false }
+            var index = 1u32
+            while (index < body.FirstSuccessor(call) && body.Operand(call, index) != value) { index++ }
+            if (index == body.FirstSuccessor(call)) { return false }
+            let formal = helperParams[Int64(index - 1)]
+            let callback = SingleCall(helper, formal, helperGroup)
+            if (callback == ARENA_INVALID_ID || helper.Operand(callback, 0) != formal) { return false }
+            let callbackHandler = outerHandler || ArenaKind(helper, callback) == ExprKind.TRY_APPLY
+            if (!InlineCompatible(body, lambdaGroup, helper, callback, lambdaReturn, callbackHandler)) {
+                return false
+            }
+            let helperReturn = CallReturn(fn.signature)
+            let parameters = HashMap<ValId, ValId>()
+            if (!InlineCompatible(helper, helperGroup, body, call, helperReturn, outerHandler)) {
+                return false
+            }
+            let graph = inlineCallGraph ?? ArenaCallGraph(pkg)
+            inlineCallGraph = Some(graph)
+            if (graph.IsRecursive(id)) { return false }
+            InlineGroup(helper, helperGroup, body, call, helperReturn, parameters)
+            let expandedCall = SingleCall(body, value, outer)
+            ArenaRequire(expandedCall != ARENA_INVALID_ID && body.Operand(expandedCall, 0) == value,
+                "inlined helper must use its callback exactly once")
+            InlineGroup(body, lambdaGroup, body, expandedCall, lambdaReturn, captures)
+        }
+        for (user in Users(body, value)) {
+            ArenaRequire(ArenaKind(body, user) == ExprKind.DEBUGEXPR, "inlined lambda still has a runtime user")
+            body.RemoveExpr(user)
+        }
+        EraseLambdaBody(body, lambda, ArrayList<GroupId>([lambdaGroup]))
+        return true
+    }
+
+    private func CallReturn(signature: ChirTypeId): ChirTypeId {
+        types.TypeArgument(signature, types.ReadType(signature).argLen - 1)
+    }
+
+    private func InlineSignature(signature: ChirTypeId): Bool {
+        IsCJFunction(signature) && (types.ReadType(signature).flags & 1) == 0
+    }
+
+    private func InlineCompatible(src: ChirFuncArena, group: GroupId, dst: ChirFuncArena, call: ExprId,
+        returnType: ChirTypeId, withHandler: Bool): Bool {
+        let source = src.ReadGroup(group)
+        let result = dst.ReadExpr(call).result
+        if (source.entry == ARENA_INVALID_ID || source.paramLen + 1 != dst.FirstSuccessor(call) ||
+            ArenaOptKind(types, returnType, TypeKind.TYPE_NOTHING) ||
+            (result != ARENA_INVALID_ID && ValueType(dst, result) != returnType)) { return false }
+        let params = ArenaOptParameters(src, source)
+        for (i in 0..params.size) {
+            if (ValueType(src, params[i]) != ValueType(dst, dst.Operand(call, UInt32(i + 1)))) { return false }
+        }
+        let slot = source.returnValue
+        if (slot != ARENA_INVALID_ID) {
+            let ty = ValueType(src, slot)
+            let def = src.ReadValue(slot).defExpr
+            if (def == ARENA_INVALID_ID || src.ReadBlock(src.ReadLink(def).parent).group != group ||
+                (ty != returnType && ty != Ref(returnType))) { return false }
+        }
+        for (expr in Expressions(src, group)) {
+            let kind = ArenaKind(src, expr)
+            if (src.OwnedGroups(expr).len != 0 || kind == ExprKind.EXCLAVE ||
+                kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN ||
+                (withHandler && InlineThrowingForm(src, expr, kind) == ExprKind.INVALID)) { return false }
+            if (kind == ExprKind.EXIT && slot == ARENA_INVALID_ID && returnType != unit &&
+                (src.FirstSuccessor(expr) != 1 || ValueType(src, src.Operand(expr, 0)) != returnType)) { return false }
+        }
+        return true
+    }
+
+    private func InlineGroup(src: ChirFuncArena, group: GroupId, dst: ChirFuncArena, call: ExprId,
+        returnType: ChirTypeId, mapped: HashMap<ValId, ValId>): Unit {
+        let callRow = dst.ReadExpr(call)
+        let callBlock = dst.ReadLink(call).parent
+        let targetGroup = dst.ReadBlock(callBlock).group
+        let target = dst.ReadGroup(targetGroup)
+        let source = src.ReadGroup(group)
+        let loc = callRow.packedLoc
+        let entry = dst.CreateBlock(targetGroup)
+        let continuation = dst.CreateBlock(targetGroup)
+        let dataEnd = dst.FirstSuccessor(call)
+        let handler = if (dst.IsTerminator(call)) { dst.Operand(call, dataEnd + 1) } else { ARENA_INVALID_ID }
+        if (handler != ARENA_INVALID_ID) {
+            dst.AppendExpr(continuation, ExprKind.GOTO, [dst.Operand(call, dataEnd)], loc: loc)
+        } else {
+            MoveInlineSuffix(dst, call, continuation)
+        }
+        let params = ArenaOptParameters(src, source)
+        for (i in 0..params.size) { mapped[params[i]] = dst.Operand(call, UInt32(i + 1)) }
+        let targetParams = ArenaOptParameters(dst, target)
+        let used = callRow.result != ARENA_INVALID_ID &&
+            (dst.ReadValue(callRow.result).userLen != 0 || IsReturnSlot(dst, callRow.result))
+        // Let the graft allocate its return slot in the cloned entry. Restore
+        // the caller's ABI before consuming the callee slot in the continuation.
+        if (source.returnValue != ARENA_INVALID_ID) { dst.SetGroupParameters(targetGroup, targetParams) }
+        let first = dst.ExprCount()
+        ChirArenaClone.CloneGroupInto(src, group, dst, entry, mapped)
+        let end = dst.ExprCount()
+        var slot = dst.ReadGroup(targetGroup).returnValue
+        var load = false
+        if (source.returnValue != ARENA_INVALID_ID) {
+            dst.SetGroupParameters(targetGroup, targetParams, returnValue: target.returnValue)
+            load = ValueType(dst, slot) != returnType
+        } else if (used && returnType != unit) {
+            slot = Insert(dst, callBlock, call, ExprKind.ALLOCATE, [], ty: Ref(returnType),
+                payload: [UInt64(returnType)], loc: loc)
+            load = true
+        }
+        for (expr in first..end) {
+            let kind = ArenaKind(dst, expr)
+            let exprLoc = dst.ReadExpr(expr).packedLoc
+            let block = dst.ReadLink(expr).parent
+            if (kind == ExprKind.EXIT) {
+                if (source.returnValue == ARENA_INVALID_ID && used && returnType != unit) {
+                    dst.InsertBefore(expr, ExprKind.STORE, [dst.Operand(expr, 0), slot], loc: exprLoc)
+                }
+                ArenaOptRewrite(dst, expr, ExprKind.GOTO, [dst.ReadBlock(continuation).value], [])
+            } else if (handler != ARENA_INVALID_ID && kind == ExprKind.RAISE_EXCEPTION &&
+                dst.OperandCount(expr) == dst.FirstSuccessor(expr)) {
+                ArenaOptRewrite(dst, expr, kind, [dst.Operand(expr, 0), handler], [])
+            } else if (handler != ARENA_INVALID_ID) {
+                let replacement = InlineThrowingForm(dst, expr, kind)
+                ArenaRequire(replacement != ExprKind.INVALID, "inline exception preflight disagrees with clone")
+                if (replacement == kind) { continue }
+                let success = dst.CreateBlock(targetGroup)
+                MoveInlineSuffix(dst, expr, success)
+                let operands = ArenaOptOperands(dst, expr).concat([dst.ReadBlock(success).value, handler])
+                ArenaOptRewrite(dst, expr, replacement, operands, Words(dst, expr))
+            }
+        }
+        if (used) {
+            let before = dst.ReadBlock(continuation).firstExpr
+            let result = if (returnType == unit) {
+                Insert(dst, continuation, before, ExprKind.CONSTANT, [ArenaOptLiteral(dst, unit, LiteralKind.UNIT)],
+                    ty: unit, loc: loc)
+            } else if (load) {
+                Insert(dst, continuation, before, ExprKind.LOAD, [slot], ty: returnType, loc: loc)
+            } else { slot }
+            dst.ReplaceUses(callRow.result, result)
+            ArenaOptRetargetReturnSlots(dst, callRow.result, result)
+        }
+        dst.RemoveExpr(call)
+        dst.AppendExpr(callBlock, ExprKind.GOTO, [dst.ReadBlock(entry).value], loc: loc)
+    }
+
+    private func MoveInlineSuffix(body: ChirFuncArena, after: ExprId, to: BlockId): Unit {
+        var next = body.ReadLink(after).next
+        while (next != ARENA_INVALID_ID) {
+            let expr = next
+            next = body.ReadLink(expr).next
+            body.MoveExpr(expr, to)
+        }
+    }
+
+    // Existing exception edges are cloned with their handlers. An escaping
+    // operation needs a TRY equivalent when the call supplied a landing pad.
+    private func InlineThrowingForm(body: ChirFuncArena, expr: ExprId, kind: ExprKind): ExprKind {
+        if (body.IsTerminator(expr)) { return kind }
+        return match (kind) {
+            case ExprKind.APPLY =>
+                let callee = body.Operand(expr, 0)
+                if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                    let fn = types.ReadFunction(body.ReadValue(callee).meta)
+                    let attrs = (fn.attrBits, fn.attrHigh)
+                    if (ArenaHasAttr(attrs, Attribute.DOES_NOT_THROW)) { return kind }
+                    if (ArenaHasAttr(attrs, Attribute.FOREIGN)) { return ExprKind.INVALID }
+                }
+                if (InlineSignature(ValueType(body, callee)) && Word(body, expr, 2) == 0) { ExprKind.TRY_APPLY }
+                else { ExprKind.INVALID }
+            case ExprKind.INVOKE => ExprKind.TRY_INVOKE
+            case ExprKind.INVOKESTATIC => ExprKind.TRY_INVOKESTATIC
+            case ExprKind.RAW_ARRAY_ALLOCATE => ExprKind.TRY_RAW_ARRAY_ALLOCATE
+            case ExprKind.ALLOCATE =>
+                let ty = UInt32(Word(body, expr, 0))
+                if (ArenaOptKind(types, ty, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
+                else if (HasGenerics(ty)) { ExprKind.INVALID }
+                else { kind }
+            case ExprKind.INTRINSIC =>
+                match (ArenaIntrinsicKind(UInt16(Word(body, expr, 1)))) {
+                    case IntrinsicKind.ARRAY_GET | IntrinsicKind.ARRAY_SET | IntrinsicKind.VARRAY_GET |
+                        IntrinsicKind.VARRAY_SET => ExprKind.TRY_INTRINSIC
+                    case IntrinsicKind.ARRAY_SIZE | IntrinsicKind.ARRAY_GET_UNCHECKED |
+                        IntrinsicKind.ARRAY_SET_UNCHECKED | IntrinsicKind.ARRAY_GET_REF_UNCHECKED |
+                        IntrinsicKind.BEGIN_CATCH => kind
+                    case _ => ExprKind.INVALID
+                }
+            case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP =>
+                if (!InlineIntegerResult(body, expr) ||
+                    Word(body, expr, 0) != UInt64(OverflowStrategyIndex(OverflowStrategy.THROWING))) { kind }
+                else {
+                    match (kind) {
+                        case ExprKind.NEG => ExprKind.TRY_NEG
+                        case ExprKind.ADD => ExprKind.TRY_ADD
+                        case ExprKind.SUB => ExprKind.TRY_SUB
+                        case ExprKind.MUL => ExprKind.TRY_MUL
+                        case _ => ExprKind.TRY_EXP
+                    }
+                }
+            case ExprKind.LSHIFT => ExprKind.TRY_LSHIFT
+            case ExprKind.RSHIFT => ExprKind.TRY_RSHIFT
+            case ExprKind.DIV | ExprKind.MOD =>
+                if (!InlineIntegerResult(body, expr)) { kind }
+                else if (Word(body, expr, 0) != UInt64(OverflowStrategyIndex(OverflowStrategy.THROWING))) { ExprKind.INVALID }
+                else if (kind == ExprKind.DIV) { ExprKind.TRY_DIV } else { ExprKind.TRY_MOD }
+            case ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF | ExprKind.STORE_ELEMENT_REF |
+                ExprKind.GET_ELEMENT_BY_NAME | ExprKind.STORE_ELEMENT_BY_NAME | ExprKind.TUPLE | ExprKind.FIELD |
+                ExprKind.FIELD_BY_NAME | ExprKind.INSTANCEOF | ExprKind.CLASS_STATIC_CAST | ExprKind.GET_EXCEPTION |
+                ExprKind.CONSTANT | ExprKind.DEBUGEXPR | ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND |
+                ExprKind.BITOR | ExprKind.BITXOR | ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE |
+                ExprKind.EQUAL | ExprKind.NOTEQUAL | ExprKind.AND | ExprKind.OR |
+                ExprKind.START_REGION | ExprKind.END_REGION => kind
+            case _ => ExprKind.INVALID
+        }
+    }
+
+    private func InlineIntegerResult(body: ChirFuncArena, expr: ExprId): Bool {
+        let result = body.ReadExpr(expr).result
+        if (result == ARENA_INVALID_ID) { return false }
+        let kind = Int64(types.ReadType(ValueType(body, result)).kind)
+        return kind >= TypeKindIndex(TypeKind.TYPE_INT8) && kind <= TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)
     }
 
     private func CollectCaptures(body: ChirFuncArena, group: GroupId, self: ValId,

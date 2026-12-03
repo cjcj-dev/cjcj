@@ -1,0 +1,386 @@
+package cjcj::chir
+
+import cjcj::option.{GlobalOptions, OptimizationLevel}
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private let inlineAbsent = UInt64(ARENA_INVALID_ID)
+private let inlineApply = [0u64, inlineAbsent, 0u64]
+
+private func ClosureInlineType(types: ChirTypeArena, kind: TypeKind, args: Array<ChirTypeId>): ChirTypeId {
+    var row = TypeSlot()
+    row.kind = UInt8(TypeKindIndex(kind))
+    if (kind == TypeKind.TYPE_RAWARRAY) { row.auxBits = 1 }
+    return types.InternType(row, args)
+}
+
+private class ClosureInlineFixture {
+    let types = ChirTypeArena()
+    let pkg: ChirArenaPackage
+    let int: ChirTypeId
+    let bool: ChirTypeId
+    let callback: ChirTypeId
+    let raw: ChirTypeId
+
+    init() {
+        pkg = ChirArenaPackage(types, name: "closure.inline.test")
+        int = ClosureInlineType(types, TypeKind.TYPE_INT64, [])
+        bool = ClosureInlineType(types, TypeKind.TYPE_BOOLEAN, [])
+        callback = ClosureInlineType(types, TypeKind.TYPE_FUNC, [int, int])
+        raw = ArenaOptRef(types, ClosureInlineType(types, TypeKind.TYPE_RAWARRAY, [int]))
+    }
+
+    func Owner(name: String): DefId {
+        var def = DefSlot()
+        def.kind = 2
+        def.name = types.strings.Intern(name)
+        def.sourceName = def.name
+        def.packageName = types.strings.Intern(pkg.name)
+        let id = types.ReserveDefinition(def)
+        var ty = TypeSlot()
+        ty.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+        ty.defId = id
+        def.typeId = types.InternType(ty, [])
+        types.SetDefinition(id, def)
+        pkg.AddDefinition(id)
+        return id
+    }
+
+    func Function(name: String, params: Array<ChirTypeId>, ret: ChirTypeId,
+        pkgName!: String = "closure.inline.test",
+        owner!: DefId = ARENA_INVALID_ID): (ChirFuncArena, BlockId, Array<ValId>) {
+        var row = FuncSlot()
+        row.name = types.strings.Intern("@" + name)
+        row.sourceName = types.strings.Intern(name)
+        row.linkageName = row.sourceName
+        row.packageName = types.strings.Intern(pkgName)
+        row.signature = ClosureInlineType(types, TypeKind.TYPE_FUNC, params.concat([ret]))
+        row.defined = true
+        row.owner = owner
+        let id = types.AddFunction(row)
+        if (owner != ARENA_INVALID_ID) { types.AddDefMethod(owner, id) }
+        let body = ChirFuncArena(types, functionId: id)
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetRootGroup(group)
+        body.SetGroupEntry(group, entry)
+        let values = Array<ValId>(params.size, { i => body.CreateValue(ARENA_PARAMETER, params[i], meta: UInt32(i)) })
+        body.SetGroupParameters(group, values)
+        pkg.AddFunctionBody(id, body)
+        return (body, entry, values)
+    }
+
+    func Lambda(body: ChirFuncArena, block: BlockId): (ValId, BlockId, ValId) {
+        let group = body.CreateGroup()
+        let entry = body.CreateBlock(group)
+        body.SetGroupEntry(group, entry)
+        let name = UInt64(types.strings.Intern("_CLinitElement"))
+        let value = Value(body, block, ExprKind.LAMBDA, [], callback,
+            payload: [UInt64(callback), name, name, 0u64, 0u64, inlineAbsent, inlineAbsent])
+        body.SetOwnedGroups(body.ReadValue(value).defExpr, [group])
+        let param = body.CreateValue(ARENA_PARAMETER, int, meta: 0)
+        body.SetGroupParameters(group, [param])
+        return (value, entry, param)
+    }
+
+    func Value(body: ChirFuncArena, block: BlockId, kind: ExprKind, operands: Array<ValId>, ty: ChirTypeId,
+        payload!: Array<UInt64> = [], loc!: UInt64 = 0): ValId {
+        let value = body.CreateValue(ARENA_LOCAL, ty)
+        body.AppendExpr(block, kind, operands, result: value, payload: payload, loc: loc)
+        return value
+    }
+
+    func Ref(body: ChirFuncArena, fn: ChirFuncArena): ValId {
+        let id = fn.FunctionId()
+        return body.CreateValue(ARENA_FUNCTION, types.ReadFunction(id).signature, meta: id)
+    }
+
+    func Int(body: ChirFuncArena, block: BlockId, number: UInt64): ValId {
+        Value(body, block, ExprKind.CONSTANT, [ArenaOptLiteral(body, int, LiteralKind.INT, bits: number)], int)
+    }
+
+    func Allocate(body: ChirFuncArena, block: BlockId, ty: ChirTypeId): ValId {
+        Value(body, block, ExprKind.ALLOCATE, [], ArenaOptRef(types, ty), payload: [UInt64(ty)])
+    }
+
+    func Exit(body: ChirFuncArena, block: BlockId, value: ValId): Unit {
+        body.AppendExpr(block, ExprKind.EXIT, [value])
+    }
+
+    func Instructions(body: ChirFuncArena, kind: ExprKind): Array<ExprId> {
+        let found = ArrayList<ExprId>()
+        for (id in 0..body.ExprCount()) {
+            if (!body.IsDeleted(id) && ArenaExprKind(body.ReadExpr(id).kind) == kind) { found.add(id) }
+        }
+        return found.toArray()
+    }
+
+    func LambdaEnvironments(): Array<DefId> {
+        pkg.definitions.toArray().filter({ id => types.ReadString(types.ReadDefinition(id).name).startsWith("$Cl") })
+    }
+
+    func CheckNoLiftedCallback(): Unit {
+        // The retained helper declaration can still need abstract function bases.
+        @Expect(LambdaEnvironments().size, 0)
+        for (id in 0..types.FunctionCount()) {
+            let name = types.ReadString(types.ReadFunction(id).name)
+            @Expect(!name.startsWith("@_CLinitElement"))
+            @Expect(!name.endsWith("$i"))
+        }
+    }
+
+    func ArrayHelper(): ChirFuncArena {
+        let (helper, entry, params) = Function("arrayInitByFunction", [raw, callback], raw, pkgName: "std.core")
+        let root = helper.RootGroup()
+        let head = helper.CreateBlock(root)
+        let initialize = helper.CreateBlock(root)
+        let done = helper.CreateBlock(root)
+        let returned = Allocate(helper, entry, raw)
+        helper.SetGroupParameters(root, params, returnValue: returned)
+        let counter = Allocate(helper, entry, int)
+        helper.AppendExpr(entry, ExprKind.STORE, [Int(helper, entry, 0), counter])
+        helper.AppendExpr(entry, ExprKind.GOTO, [helper.ReadBlock(head).value])
+        let current = Value(helper, head, ExprKind.LOAD, [counter], int)
+        let length = Value(helper, head, ExprKind.INTRINSIC, [params[0]], int,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SIZE))])
+        let inRange = Value(helper, head, ExprKind.LT, [current, length], bool, payload: [0u64])
+        helper.AppendExpr(head, ExprKind.BRANCH,
+            [inRange, helper.ReadBlock(initialize).value, helper.ReadBlock(done).value],
+            payload: [UInt64(SourceExprIndex(SourceExpr.WHILE_EXPR))])
+        let element = Value(helper, initialize, ExprKind.APPLY, [params[1], current], int, payload: inlineApply)
+        helper.AppendExpr(initialize, ExprKind.INTRINSIC, [params[0], current, element],
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET))])
+        let next = Value(helper, initialize, ExprKind.ADD, [current, Int(helper, initialize, 1)], int, payload: [2u64])
+        helper.AppendExpr(initialize, ExprKind.STORE, [next, counter])
+        helper.AppendExpr(initialize, ExprKind.GOTO, [helper.ReadBlock(head).value])
+        helper.AppendExpr(done, ExprKind.STORE, [params[0], returned])
+        helper.AppendExpr(done, ExprKind.EXIT, [])
+        return helper
+    }
+
+    func Run(): Unit {
+        let opts = GlobalOptions()
+        opts.SetOptimizationLevel(OptimizationLevel.O2)
+        for (id in 0..types.FunctionCount()) { pkg.GetBody(id).getOrThrow().Freeze(verify: true) }
+        ArenaClosureConversion.RunOnPackage(pkg, opts: opts)
+        for (id in 0..types.FunctionCount()) {
+            if (let Some(body) <- pkg.GetBody(id)) { ChirArenaVerifier.Verify(body) }
+        }
+    }
+}
+
+@Test
+class ArenaClosureInlinePerfTest {
+    @TestCase
+    func arrayInitializerAndCapturedCallbackShareCaller(): Unit {
+        let f = ClosureInlineFixture()
+        let helper = f.ArrayHelper()
+        let (caller, entry, _) = f.Function("makeArray", [f.int], f.raw)
+        let root = caller.RootGroup()
+        let returned = f.Allocate(caller, entry, f.raw)
+        caller.SetGroupParameters(root, ArenaOptParameters(caller, caller.ReadGroup(root)), returnValue: returned)
+        let size = f.Int(caller, entry, 256)
+        let captured = f.Int(caller, entry, 13)
+        let array = f.Value(caller, entry, ExprKind.RAW_ARRAY_ALLOCATE, [size], f.raw, payload: [UInt64(f.int)])
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        let lambdaSlot = f.Allocate(caller, child, f.int)
+        caller.SetGroupParameters(caller.ReadBlock(child).group, [index], returnValue: lambdaSlot)
+        let loc = DebugLocation("/makeArray.cj", 1u32, Position(12u32, 18u32), Position(12u32, 36u32))
+        let sum = f.Value(caller, child, ExprKind.ADD, [captured, index], f.int, payload: [2u64],
+            loc: caller.EncodeLocation(loc))
+        caller.AppendExpr(child, ExprKind.STORE, [sum, lambdaSlot])
+        caller.AppendExpr(child, ExprKind.EXIT, [])
+        caller.AppendExpr(entry, ExprKind.DEBUGEXPR, [lambda], payload: [UInt64(f.types.strings.Intern("callback"))])
+        let result = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, helper), array, lambda], f.raw,
+            payload: inlineApply)
+        caller.AppendExpr(entry, ExprKind.STORE, [result, returned])
+        caller.AppendExpr(entry, ExprKind.EXIT, [])
+
+        f.Run()
+
+        let remainingHelperCalls = f.Instructions(caller, ExprKind.APPLY).size
+        @Assert(remainingHelperCalls, 0)
+        @Assert(f.Instructions(caller, ExprKind.INVOKE).size, 0)
+        f.CheckNoLiftedCallback()
+        @Expect(caller.ReadGroup(root).returnValue, returned)
+        let adds = f.Instructions(caller, ExprKind.ADD)
+        @Assert(adds.size, 2)
+        let calculation = adds.filter({ expr => caller.Operand(expr, 0) == captured })
+        @Assert(calculation.size, 1)
+        let writes = f.Instructions(caller, ExprKind.INTRINSIC).filter({ expr =>
+            caller.WordAt(caller.Payload(expr), 1) == UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_SET))
+        })
+        @Assert(writes.size, 1)
+        @Expect(caller.Operand(writes[0], 0), array)
+        @Expect(caller.Operand(writes[0], 1), caller.Operand(calculation[0], 1))
+        let loadedElement = caller.ReadValue(caller.Operand(writes[0], 2)).defExpr
+        @Assert(ArenaExprKind(caller.ReadExpr(loadedElement).kind) == ExprKind.LOAD)
+        let elementSlot = caller.Operand(loadedElement, 0)
+        @Expect(f.Instructions(caller, ExprKind.STORE).filter({ expr =>
+            caller.Operand(expr, 0) == caller.ReadExpr(calculation[0]).result &&
+            caller.Operand(expr, 1) == elementSlot
+        }).size, 1)
+        @Expect(caller.DecodeLocation(caller.ReadExpr(calculation[0]).packedLoc) == loc)
+        @Expect(caller.ReadBlock(caller.ReadLink(writes[0]).parent).group, caller.RootGroup())
+        @Expect(caller.ReadBlock(caller.ReadLink(calculation[0]).parent).group, caller.RootGroup())
+    }
+
+    @TestCase
+    func escapingAndMultiplyUsedCallbacksAreLifted(): Unit {
+        let f = ClosureInlineFixture()
+        let (escaping, escapeEntry, escapeParams) = f.Function("escape", [f.int], f.callback)
+        let (escaped, escapeChild, _) = f.Lambda(escaping, escapeEntry)
+        f.Exit(escaping, escapeChild, escapeParams[0])
+        f.Exit(escaping, escapeEntry, escaped)
+        let helper = f.ArrayHelper()
+        let (multiple, multiEntry, multiParams) = f.Function("twice", [f.raw, f.int], f.raw)
+        let (shared, multiChild, _) = f.Lambda(multiple, multiEntry)
+        f.Exit(multiple, multiChild, multiParams[1])
+        let callee = f.Ref(multiple, helper)
+        f.Value(multiple, multiEntry, ExprKind.APPLY, [callee, multiParams[0], shared], f.raw, payload: inlineApply)
+        let second = f.Value(multiple, multiEntry, ExprKind.APPLY, [callee, multiParams[0], shared], f.raw,
+            payload: inlineApply)
+        f.Exit(multiple, multiEntry, second)
+
+        f.Run()
+
+        for ((body, count) in [(escaping, 1), (multiple, 2)]) {
+            @Expect(f.Instructions(body, ExprKind.LAMBDA).size, 0)
+            let allocations = f.Instructions(body, ExprKind.ALLOCATE)
+            @Assert(allocations.size, count)
+            for (allocation in allocations) {
+                let ty = UInt32(body.WordAt(body.Payload(allocation), 0))
+                let def = f.types.ReadDefinition(f.types.ReadType(ty).defId)
+                @Expect(f.types.ReadString(def.name).startsWith("$Cl"))
+                @Expect(def.members.len, 1u32)
+            }
+        }
+        @Expect(f.Instructions(multiple, ExprKind.APPLY).size, 2)
+    }
+
+    @TestCase
+    func mutableCaptureSharesOriginalStorage(): Unit {
+        let f = ClosureInlineFixture()
+        let (helper, helperEntry, params) = f.Function("applyAt", [f.callback, f.int], f.int)
+        let applied = f.Value(helper, helperEntry, ExprKind.APPLY, params, f.int, payload: inlineApply)
+        f.Exit(helper, helperEntry, applied)
+        let (caller, entry, args) = f.Function("modify", [f.int], f.int)
+        let slot = f.Allocate(caller, entry, f.int)
+        caller.AppendExpr(entry, ExprKind.STORE, [args[0], slot])
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        let old = f.Value(caller, child, ExprKind.LOAD, [slot], f.int)
+        let newValue = f.Value(caller, child, ExprKind.ADD, [old, index], f.int, payload: [2u64])
+        caller.AppendExpr(child, ExprKind.STORE, [newValue, slot])
+        f.Exit(caller, child, newValue)
+        f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, helper), lambda, args[0]], f.int, payload: inlineApply)
+        f.Exit(caller, entry, f.Value(caller, entry, ExprKind.LOAD, [slot], f.int))
+
+        f.Run()
+
+        @Assert(f.Instructions(caller, ExprKind.APPLY).size, 0)
+        f.CheckNoLiftedCallback()
+        let loads = f.Instructions(caller, ExprKind.LOAD)
+        @Expect(loads.size, 2)
+        for (load in loads) { @Expect(caller.Operand(load, 0), slot) }
+        let stores = f.Instructions(caller, ExprKind.STORE).filter({ expr => caller.Operand(expr, 1) == slot })
+        @Expect(stores.size, 2)
+    }
+
+    @TestCase
+    func repeatedHelperParameterStaysLifted(): Unit {
+        let f = ClosureInlineFixture()
+        let (helper, helperEntry, params) = f.Function("applyTwice", [f.callback, f.int], f.int)
+        let first = f.Value(helper, helperEntry, ExprKind.APPLY, params, f.int, payload: inlineApply)
+        let second = f.Value(helper, helperEntry, ExprKind.APPLY, [params[0], first], f.int, payload: inlineApply)
+        f.Exit(helper, helperEntry, second)
+        let (caller, entry, args) = f.Function("runApplyTwice", [f.int], f.int)
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        f.Exit(caller, child, f.Value(caller, child, ExprKind.ADD, [args[0], index], f.int, payload: [2u64]))
+        let result = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, helper), lambda, args[0]], f.int,
+            payload: inlineApply)
+        f.Exit(caller, entry, result)
+
+        f.Run()
+
+        @Assert(f.Instructions(caller, ExprKind.LAMBDA).size, 0)
+        @Expect(f.Instructions(caller, ExprKind.APPLY).size, 1)
+        @Expect(f.Instructions(helper, ExprKind.INVOKE).size, 2)
+        @Expect(f.LambdaEnvironments().size, 1)
+    }
+
+    @TestCase
+    func methodHelperKeepsItsReceiverContext(): Unit {
+        let f = ClosureInlineFixture()
+        let owner = f.Owner("CallbackRunner")
+        let receiver = ArenaOptRef(f.types, f.types.ReadDefinition(owner).typeId)
+        let (helper, helperEntry, params) = f.Function("applyMethod", [receiver, f.callback, f.int], f.int,
+            owner: owner)
+        let applied = f.Value(helper, helperEntry, ExprKind.APPLY, [params[1], params[2]], f.int,
+            payload: inlineApply)
+        f.Exit(helper, helperEntry, applied)
+        let (caller, entry, args) = f.Function("runMethod", [receiver, f.int], f.int)
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        f.Exit(caller, child, f.Value(caller, child, ExprKind.ADD, [args[1], index], f.int, payload: [2u64]))
+        let result = f.Value(caller, entry, ExprKind.APPLY, [f.Ref(caller, helper), args[0], lambda, args[1]], f.int,
+            payload: [0u64, UInt64(receiver), 0u64])
+        f.Exit(caller, entry, result)
+
+        f.Run()
+
+        @Expect(f.Instructions(caller, ExprKind.LAMBDA).size, 0)
+        let calls = f.Instructions(caller, ExprKind.APPLY)
+        @Assert(calls.size, 1)
+        @Expect(caller.ReadValue(caller.Operand(calls[0], 0)).meta, helper.FunctionId())
+        @Expect(caller.Operand(calls[0], 1), args[0])
+        @Expect(f.LambdaEnvironments().size, 1)
+    }
+
+    @TestCase
+    func throwingCallbackTargetsOriginalHandler(): Unit {
+        let f = ClosureInlineFixture()
+        let (helper, helperEntry, params) = f.Function("applyAt", [f.callback, f.int], f.int)
+        let applied = f.Value(helper, helperEntry, ExprKind.APPLY, params, f.int, payload: inlineApply)
+        f.Exit(helper, helperEntry, applied)
+        let (caller, entry, args) = f.Function("tryApplyAt", [f.int], f.int)
+        let root = caller.RootGroup()
+        let success = caller.CreateBlock(root)
+        let handler = caller.CreateBlock(root)
+        caller.SetCatchTypes(handler, [f.int])
+        let (lambda, child, index) = f.Lambda(caller, entry)
+        let childGroup = caller.ReadBlock(child).group
+        let innerSuccess = caller.CreateBlock(childGroup)
+        let innerHandler = caller.CreateBlock(childGroup)
+        caller.SetCatchTypes(innerHandler, [f.int])
+        let sum = f.Value(caller, child, ExprKind.ADD, [args[0], index], f.int, payload: [3u64])
+        let inner = f.Value(caller, child, ExprKind.TRY_ADD, [sum, index, caller.ReadBlock(innerSuccess).value,
+            caller.ReadBlock(innerHandler).value], f.int, payload: [3u64])
+        f.Exit(caller, innerSuccess, inner)
+        let exception = f.Value(caller, innerHandler, ExprKind.GET_EXCEPTION, [], f.int)
+        let caught = f.Value(caller, innerHandler, ExprKind.INTRINSIC, [exception], f.int,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.BEGIN_CATCH))])
+        caller.AppendExpr(innerHandler, ExprKind.RAISE_EXCEPTION, [caught])
+        let returned = f.Value(caller, entry, ExprKind.TRY_APPLY, [f.Ref(caller, helper), lambda, args[0],
+            caller.ReadBlock(success).value, caller.ReadBlock(handler).value], f.int, payload: inlineApply)
+        f.Exit(caller, success, returned)
+        f.Exit(caller, handler, args[0])
+
+        f.Run()
+
+        @Assert(f.Instructions(caller, ExprKind.TRY_APPLY).size, 0)
+        f.CheckNoLiftedCallback()
+        let throwing = f.Instructions(caller, ExprKind.TRY_ADD)
+        @Assert(throwing.size, 2)
+        let outer = throwing.filter({ expr => caller.Operand(expr, 3) == caller.ReadBlock(handler).value })
+        @Assert(outer.size, 1)
+        let rethrows = f.Instructions(caller, ExprKind.RAISE_EXCEPTION)
+        @Assert(rethrows.size, 1)
+        @Expect(caller.Operand(rethrows[0], 1), caller.ReadBlock(handler).value)
+        let clonedHandler = caller.ReadLink(rethrows[0]).parent
+        @Expect(throwing.filter({ expr => caller.Operand(expr, 3) == caller.ReadBlock(clonedHandler).value }).size, 1)
+        @Expect(caller.ReadBlock(handler).predLen, 2u32)
+        @Expect(caller.ReadBlock(success).predLen, 1u32)
+        @Expect(caller.IdAt(caller.CatchTypes(handler), 0), f.int)
+        @Expect(caller.IdAt(caller.CatchTypes(clonedHandler), 0), f.int)
+    }
+}
