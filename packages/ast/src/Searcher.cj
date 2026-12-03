@@ -462,7 +462,7 @@ private class SearchSymbols {
 }
 
 public class Searcher {
-    private let cache = HashMap<String, Array<UInt32>>()
+    private var cache = HashMap<String, Array<UInt32>>()
     private var cacheIndex: Option<InvertedIndex> = None
     private var cacheGeneration: UInt64 = 0
     private var hasDetachedCache = false
@@ -538,8 +538,18 @@ public class Searcher {
         return ids
     }
 
+    public func CacheSize(): Int64 {
+        return cache.size
+    }
+
+    public func TrimCacheIfLarge(limit!: Int64 = 1024): Unit {
+        if (cache.size > limit) {
+            InvalidateCache()
+        }
+    }
+
     public func InvalidateCache(): Unit {
-        cache.clear()
+        cache = HashMap<String, Array<UInt32>>()
         if (hasDetachedCache) {
             cacheIndex = None
             hasDetachedCache = false

@@ -658,6 +658,9 @@ public class CompilerInstance {
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "sema")
         }
+        if (realSemaOk) {
+            FreeIdleMemoryToOS(phase: "sema")
+        }
         return ret && realSemaOk
     }
 
@@ -785,6 +788,12 @@ public class CompilerInstance {
         SeedFaithfulSemaResolvedImports(semaInstance)
         let checker = FaithfulSemaTypeChecker(Some(semaInstance))
         checker.TypeCheckForPackages(pkgs)
+        semaInstance.typeManager.ReleaseSemaQueryCaches()
+        for (pkg in pkgs) {
+            if (let Some(ctx) <- semaInstance.GetASTContextByPackage(Some(pkg))) {
+                ctx.ReleaseTypeCheckCache()
+            }
+        }
         faithfulTypeChecker = Some(checker)
         faithfulSemaInstance = Some(semaInstance)
         return diag.GetErrorCount() == 0

@@ -880,6 +880,9 @@ private func findRealResult(ctx: ASTContext, node: Node, isSetter: Bool, results
     if (!results.isEmpty() && !wasAllFunction) {
         return true
     }
+    if (resultDecls.isEmpty()) {
+        return false
+    }
     let resultKeys: Option<HashSet<Decl>> = if (results.size + resultDecls.size > 1) {
         let keys = HashSet<Decl>()
         for (result in results) {
@@ -979,17 +982,20 @@ private func lookupImpl(typeManager: TypeManager, ctx: ASTContext, name: String,
     node: Node, onlyLookUpTopLevel: Bool, isSetter: Bool, results: ArrayList<Decl>,
     importManager!: Option<SemaImportManager> = None): Bool {
     var scopeName = startScopeName
+    let targetDecls = ArrayList<Decl>(0)
     while (!scopeName.isEmpty()) {
-        let targetDecls = ArrayList<Decl>()
+        targetDecls.clear()
         let declsByName = ctx.GetDeclsByName(Names(name, scopeName))
-        let targetDeclKeys: Option<HashSet<Decl>> =
-            if (declsByName.size > 1) { Some(HashSet<Decl>()) } else { None }
-        for (decl in declsByName) {
-            if (isTargetVisibleToNode(decl, node)) {
-                if (let Some(keys) <- targetDeclKeys) {
-                    addDeclUnique(targetDecls, keys, decl)
-                } else {
-                    targetDecls.add(decl)
+        if (!declsByName.isEmpty()) {
+            let targetDeclKeys: Option<HashSet<Decl>> =
+                if (declsByName.size > 1) { Some(HashSet<Decl>()) } else { None }
+            for (decl in declsByName) {
+                if (isTargetVisibleToNode(decl, node)) {
+                    if (let Some(keys) <- targetDeclKeys) {
+                        addDeclUnique(targetDecls, keys, decl)
+                    } else {
+                        targetDecls.add(decl)
+                    }
                 }
             }
         }

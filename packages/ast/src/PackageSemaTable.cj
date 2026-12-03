@@ -60,6 +60,14 @@ class SemaLazyValue<T> {
     func WithValue(value: Option<T>): SemaLazyValue<T> { SemaLazyValue(value, lock) }
 }
 
+private let nameRefLazyLocks = Array<Mutex>(64, { _ => Mutex() })
+private let nextNameRefLockStripe = AtomicUInt64(0)
+
+private func NextNameRefLazyLock(): Mutex {
+    let stripe = nextNameRefLockStripe.fetchAdd(1)
+    return nameRefLazyLocks[Int64(stripe & 63)]
+}
+
 public struct NameRefResolution {
     private let types: SemaLazyValue<ArrayList<Ty>>
     func GetStoredInstantiationTypes(table: PackageSemaTable): Option<ArrayList<Ty>> {
@@ -76,7 +84,7 @@ public struct NameRefResolution {
 
     public init(instantiationTypes!: Option<ArrayList<Ty>> = None, callOrPattern!: Option<Node> = None,
         matchedParentTy!: Option<Ty> = None, aliasTarget!: Option<TypeAliasDecl> = None) {
-        this(SemaLazyValue(instantiationTypes.map { types => ArrayList<Ty>(types.toArray()) }, Mutex()),
+        this(SemaLazyValue(instantiationTypes.map { types => ArrayList<Ty>(types.toArray()) }, NextNameRefLazyLock()),
             (callOrPattern, matchedParentTy, aliasTarget))
     }
 
@@ -118,18 +126,102 @@ private let initializerBit: UInt16 = 512
 private let symbolBindingBit: UInt16 = 1024
 
 private class SemaBucket {
-    let desugarExpr = HashMap<UInt32, Option<Expr>>(0)
-    let targets = HashMap<UInt32, Option<Decl>>(0)
-    let callInfo = HashMap<UInt32, CallResolution>(0)
-    let nameRefInfo = HashMap<UInt32, NameRefResolution>(0)
-    let retainedTypeLists = HashMap<UInt32, ArrayList<Ty>>(0)
-    let constNumValues = HashMap<UInt32, SemaLazyValue<ConstNumValue>>(0)
-    let mapExprs = HashMap<UInt32, Option<Expr>>(0)
-    let symbols = HashMap<UInt32, Option<Symbol>>(0)
-    let bindings = HashMap<UInt64, Option<Decl>>(0)
-    let aliasTys = HashMap<UInt32, Option<Ty>>(0)
-    let initializers = HashMap<UInt32, Option<Expr>>(0)
-    let symbolTargets = HashMap<UInt32, Option<Decl>>(0)
+    var desugarExpr: Option<HashMap<UInt32, Option<Expr>>> = None
+    var targets: Option<HashMap<UInt32, Option<Decl>>> = None
+    var callInfo: Option<HashMap<UInt32, CallResolution>> = None
+    var nameRefInfo: Option<HashMap<UInt32, NameRefResolution>> = None
+    var retainedTypeLists: Option<HashMap<UInt32, ArrayList<Ty>>> = None
+    var constNumValues: Option<HashMap<UInt32, SemaLazyValue<ConstNumValue>>> = None
+    var mapExprs: Option<HashMap<UInt32, Option<Expr>>> = None
+    var symbols: Option<HashMap<UInt32, Option<Symbol>>> = None
+    var bindings: Option<HashMap<UInt64, Option<Decl>>> = None
+    var aliasTys: Option<HashMap<UInt32, Option<Ty>>> = None
+    var initializers: Option<HashMap<UInt32, Option<Expr>>> = None
+    var symbolTargets: Option<HashMap<UInt32, Option<Decl>>> = None
+
+    func EnsureDesugarExpr(): HashMap<UInt32, Option<Expr>> {
+        if (let Some(map) <- desugarExpr) { return map }
+        let map = HashMap<UInt32, Option<Expr>>(2)
+        desugarExpr = Some(map)
+        return map
+    }
+
+    func EnsureTargets(): HashMap<UInt32, Option<Decl>> {
+        if (let Some(map) <- targets) { return map }
+        let map = HashMap<UInt32, Option<Decl>>(4)
+        targets = Some(map)
+        return map
+    }
+
+    func EnsureCallInfo(): HashMap<UInt32, CallResolution> {
+        if (let Some(map) <- callInfo) { return map }
+        let map = HashMap<UInt32, CallResolution>(4)
+        callInfo = Some(map)
+        return map
+    }
+
+    func EnsureNameRefInfo(): HashMap<UInt32, NameRefResolution> {
+        if (let Some(map) <- nameRefInfo) { return map }
+        let map = HashMap<UInt32, NameRefResolution>(4)
+        nameRefInfo = Some(map)
+        return map
+    }
+
+    func EnsureRetainedTypeLists(): HashMap<UInt32, ArrayList<Ty>> {
+        if (let Some(map) <- retainedTypeLists) { return map }
+        let map = HashMap<UInt32, ArrayList<Ty>>(2)
+        retainedTypeLists = Some(map)
+        return map
+    }
+
+    func EnsureConstNumValues(): HashMap<UInt32, SemaLazyValue<ConstNumValue>> {
+        if (let Some(map) <- constNumValues) { return map }
+        let map = HashMap<UInt32, SemaLazyValue<ConstNumValue>>(2)
+        constNumValues = Some(map)
+        return map
+    }
+
+    func EnsureMapExprs(): HashMap<UInt32, Option<Expr>> {
+        if (let Some(map) <- mapExprs) { return map }
+        let map = HashMap<UInt32, Option<Expr>>(2)
+        mapExprs = Some(map)
+        return map
+    }
+
+    func EnsureSymbols(): HashMap<UInt32, Option<Symbol>> {
+        if (let Some(map) <- symbols) { return map }
+        let map = HashMap<UInt32, Option<Symbol>>(2)
+        symbols = Some(map)
+        return map
+    }
+
+    func EnsureBindings(): HashMap<UInt64, Option<Decl>> {
+        if (let Some(map) <- bindings) { return map }
+        let map = HashMap<UInt64, Option<Decl>>(2)
+        bindings = Some(map)
+        return map
+    }
+
+    func EnsureAliasTys(): HashMap<UInt32, Option<Ty>> {
+        if (let Some(map) <- aliasTys) { return map }
+        let map = HashMap<UInt32, Option<Ty>>(2)
+        aliasTys = Some(map)
+        return map
+    }
+
+    func EnsureInitializers(): HashMap<UInt32, Option<Expr>> {
+        if (let Some(map) <- initializers) { return map }
+        let map = HashMap<UInt32, Option<Expr>>(2)
+        initializers = Some(map)
+        return map
+    }
+
+    func EnsureSymbolTargets(): HashMap<UInt32, Option<Decl>> {
+        if (let Some(map) <- symbolTargets) { return map }
+        let map = HashMap<UInt32, Option<Decl>>(2)
+        symbolTargets = Some(map)
+        return map
+    }
 }
 
 public class WriteGuard <: Resource {
@@ -230,19 +322,22 @@ public class PackageSemaTable {
     // the rest of the name-reference facts in their original worker bucket.
     private func PublishRetainedTypeLists(): Unit {
         for (bucket in buckets) {
-            for ((id, original) in bucket.retainedTypeLists) {
-                let info = bucket.nameRefInfo[id]
-                let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(this), info.typesCleared)
-                bucket.nameRefInfo[id] = info.WithTypes(types)
+            if (let Some(retained) <- bucket.retainedTypeLists) {
+                let nameRefs = bucket.EnsureNameRefInfo()
+                for ((id, original) in retained) {
+                    let info = nameRefs[id]
+                    let types = ApplyBodyList(Some(original), info.GetStoredInstantiationTypes(this), info.typesCleared)
+                    nameRefs[id] = info.WithTypes(types)
+                }
+                bucket.retainedTypeLists = None
             }
-            bucket.retainedTypeLists.clear()
         }
     }
 
     func RememberTypeList(node: Node, original: ArrayList<Ty>): Unit {
         if (workersActive) {
             let i = WriteIndex(node)
-            Bucket(i).retainedTypeLists[UInt32(i)] = original
+            Bucket(i).EnsureRetainedTypeLists()[UInt32(i)] = original
         }
     }
 
@@ -462,12 +557,13 @@ public class PackageSemaTable {
     func FindDesugarExpr(node: Node): Option<Option<Expr>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & desugarExprBit) == 0) { return None }
-        return Bucket(i).desugarExpr.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).desugarExpr) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetDesugarExpr(node: Node, value: Option<Expr>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).desugarExpr[UInt32(i)] = value
+        Bucket(i).EnsureDesugarExpr()[UInt32(i)] = value
         MarkSparse(i, desugarExprBit)
     }
 
@@ -476,12 +572,13 @@ public class PackageSemaTable {
     func FindTarget(node: Node): Option<Option<Decl>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & targetBit) == 0) { return None }
-        return Bucket(i).targets.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).targets) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetTarget(node: Node, value: Option<Decl>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).targets[UInt32(i)] = value
+        Bucket(i).EnsureTargets()[UInt32(i)] = value
         MarkSparse(i, targetBit)
     }
 
@@ -494,12 +591,13 @@ public class PackageSemaTable {
     func FindConstNumStorage(node: Node): Option<SemaLazyValue<ConstNumValue>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & constNumBit) == 0) { return None }
-        return Bucket(i).constNumValues.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).constNumValues) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetConstNumValue(node: Node, value: Option<ConstNumValue>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).constNumValues[UInt32(i)] = SemaLazyValue(value, node.LazyFieldLock())
+        Bucket(i).EnsureConstNumValues()[UInt32(i)] = SemaLazyValue(value, node.LazyFieldLock())
         MarkSparse(i, constNumBit)
     }
 
@@ -508,12 +606,13 @@ public class PackageSemaTable {
     func FindMapExpr(node: Node): Option<Option<Expr>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & mapExprBit) == 0) { return None }
-        return Bucket(i).mapExprs.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).mapExprs) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetMapExpr(node: Node, value: Option<Expr>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).mapExprs[UInt32(i)] = value
+        Bucket(i).EnsureMapExprs()[UInt32(i)] = value
         MarkSparse(i, mapExprBit)
     }
 
@@ -522,12 +621,13 @@ public class PackageSemaTable {
     func FindSymbol(node: Node): Option<Option<Symbol>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & symbolBit) == 0) { return None }
-        return Bucket(i).symbols.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).symbols) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetSymbol(node: Node, value: Option<Symbol>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).symbols[UInt32(i)] = value
+        Bucket(i).EnsureSymbols()[UInt32(i)] = value
         MarkSparse(i, symbolBit)
     }
 
@@ -543,7 +643,8 @@ public class PackageSemaTable {
     func FindSymbolTarget(node: Node): Option<Option<Decl>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & symbolTargetBit) == 0) { return None }
-        return Bucket(i).symbolTargets.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).symbolTargets) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetSymbolTarget(node: Node, value: Option<Decl>): Unit {
@@ -552,23 +653,23 @@ public class PackageSemaTable {
             return
         }
         let i = WriteIndex(node)
-        Bucket(i).symbolTargets[UInt32(i)] = value
+        Bucket(i).EnsureSymbolTargets()[UInt32(i)] = value
         MarkSparse(i, symbolTargetBit)
     }
 
     public func GetCallInfo(node: Node): Option<CallResolution> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & callInfoBit) == 0) { return None }
-        return Bucket(i).callInfo.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).callInfo) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetCallInfo(node: Node, value: Option<CallResolution>): Unit {
         let i = WriteIndex(node)
-        let map = Bucket(i).callInfo
         if (let Some(entry) <- value) {
-            map[UInt32(i)] = entry
+            Bucket(i).EnsureCallInfo()[UInt32(i)] = entry
             MarkSparse(i, callInfoBit)
-        } else {
+        } else if (let Some(map) <- Bucket(i).callInfo) {
             map.remove(UInt32(i))
         }
     }
@@ -576,16 +677,16 @@ public class PackageSemaTable {
     public func GetNameRefInfo(node: Node): Option<NameRefResolution> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & nameRefInfoBit) == 0) { return None }
-        return Bucket(i).nameRefInfo.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).nameRefInfo) { return map.get(UInt32(i)) }
+        return None
     }
 
     public func SetNameRefInfo(node: Node, value: Option<NameRefResolution>): Unit {
         let i = WriteIndex(node)
-        let map = Bucket(i).nameRefInfo
         if (let Some(entry) <- value) {
-            map[UInt32(i)] = entry
+            Bucket(i).EnsureNameRefInfo()[UInt32(i)] = entry
             MarkSparse(i, nameRefInfoBit)
-        } else {
+        } else if (let Some(map) <- Bucket(i).nameRefInfo) {
             map.remove(UInt32(i))
         }
     }
@@ -593,36 +694,39 @@ public class PackageSemaTable {
     func FindSymbolBinding(node: Node, symbol: Symbol): Option<Option<Decl>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & symbolBindingBit) == 0) { return None }
-        return Bucket(i).bindings.get((UInt64(i) << 32) | UInt64(symbol.symbolId.raw))
+        if (let Some(map) <- Bucket(i).bindings) { return map.get((UInt64(i) << 32) | UInt64(symbol.symbolId.raw)) }
+        return None
     }
 
     func SetSymbolBinding(node: Node, symbol: Symbol, value: Option<Decl>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).bindings[(UInt64(i) << 32) | UInt64(symbol.symbolId.raw)] = value
+        Bucket(i).EnsureBindings()[(UInt64(i) << 32) | UInt64(symbol.symbolId.raw)] = value
         MarkSparse(i, symbolBindingBit)
     }
 
     func FindAliasTy(node: Node): Option<Option<Ty>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & aliasTyBit) == 0) { return None }
-        return Bucket(i).aliasTys.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).aliasTys) { return map.get(UInt32(i)) }
+        return None
     }
 
     func SetAliasTy(node: Node, value: Option<Ty>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).aliasTys[UInt32(i)] = value
+        Bucket(i).EnsureAliasTys()[UInt32(i)] = value
         MarkSparse(i, aliasTyBit)
     }
 
     func FindInitializer(node: Node): Option<Option<Expr>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & initializerBit) == 0) { return None }
-        return Bucket(i).initializers.get(UInt32(i))
+        if (let Some(map) <- Bucket(i).initializers) { return map.get(UInt32(i)) }
+        return None
     }
 
     func SetInitializer(node: Node, value: Option<Expr>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).initializers[UInt32(i)] = value
+        Bucket(i).EnsureInitializers()[UInt32(i)] = value
         MarkSparse(i, initializerBit)
     }
 

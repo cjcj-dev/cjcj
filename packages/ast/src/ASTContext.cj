@@ -441,8 +441,15 @@ public class NodeFactMap<T> {
     }
 
     // A worker can reuse its temporary target table for the next body.
+    // Drop oversized maps so one large body does not pin capacity across the worker lifetime.
     func ClearBodyTargets(): Unit {
-        if (let Some(values) <- sparse) { values.clear() }
+        if (let Some(values) <- sparse) {
+            if (values.size > 256) {
+                sparse = None
+            } else {
+                values.clear()
+            }
+        }
     }
 
     func TakeSparse(): Option<HashMap<Node, T>> {
@@ -814,15 +821,25 @@ public class ASTContext {
         }
     }
 
-    public func TakeBodyEdits(): (ASTContext) -> Unit {
+    public func TakeBodyEdits(replayTypeCheckCache!: Bool = true): (ASTContext) -> Unit {
         if (bodyParent.isNone()) {
             throw IllegalStateException("Body edits require a body overlay")
         }
         let deleted = bodyDeletedIds
         let declEdits = localDeclEdits
-        let caches = nodeTypeCheckCache.TakeSparse()
+        let caches: Option<HashMap<Node, TypeCheckCache>> = if (replayTypeCheckCache) {
+            nodeTypeCheckCache.TakeSparse()
+        } else {
+            let _ = nodeTypeCheckCache.TakeSparse()
+            None
+        }
         let reachable = bodyFuncArgReachable.TakeSparse()
-        let lastTargets = bodyLastTargetTypes.TakeSparse()
+        let lastTargets: Option<HashMap<Node, Ty>> = if (replayTypeCheckCache) {
+            bodyLastTargetTypes.TakeSparse()
+        } else {
+            let _ = bodyLastTargetTypes.TakeSparse()
+            None
+        }
         bodyDeletedIds = ArrayList<UInt32>(0)
         localDeclEdits = ArrayList<(Bool, Names, Decl)>(0)
         targetTypeMap.ClearBodyTargets()
@@ -1092,9 +1109,11 @@ public class ASTContext {
         }
     }
 
+    private static let emptyDecls = ArrayList<Decl>(0)
+
     public func GetDeclsByName(names: Names): ArrayList<Decl> {
         if (let Some(values) <- localDeclMap.get(names)) { return values }
-        return declMap.get(names) ?? ArrayList<Decl>()
+        return declMap.get(names) ?? emptyDecls
     }
 
     public func StoreOuterVarWithPatternDecl(vd: VarDecl, vpd: VarWithPatternDecl): Unit {

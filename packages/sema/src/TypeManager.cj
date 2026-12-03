@@ -436,7 +436,7 @@ private struct LocalTypeKey {
 
     func Index(kind: UInt8): Int64 {
         let hash = MixDescriptorHash(MixDescriptorHash(arguments, resultAndFlags), payload ^ UInt64(kind))
-        return Int64((hash ^ (hash >> 32) ^ (hash >> 16)) & 511)
+        return Int64((hash ^ (hash >> 32) ^ (hash >> 16)) & 2047)
     }
 }
 
@@ -776,7 +776,7 @@ public class TypeManager {
 
     private var anyTy: Ty = theAnyTy
     private var ctypeTy: Option<Ty> = None
-    private let overrideCache: TreeMap<OverrideOrShadowKey, Bool> = TreeMap<OverrideOrShadowKey, Bool>()
+    private var overrideCache: TreeMap<OverrideOrShadowKey, Bool> = TreeMap<OverrideOrShadowKey, Bool>()
     private var boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
     private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
@@ -793,15 +793,15 @@ public class TypeManager {
     private let tyUsedExtendsByKind: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
     private let tyUsedExtendsAnyLike: ArrayList<Int64> = ArrayList<Int64>()
     private var checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
-    private let tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
-    private let tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+    private var tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
+    private var tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
     private let allowLocalCache: Bool
     internal prop AllowsLocalCache: Bool { get() { allowLocalCache } }
     private var localTypes: Array<Option<(LocalTypeKey, Ty)>> = []
-    private let subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
+    private var subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
     private var subtypeGeneration: Int64 = -1
-    private let subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
-    private let declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
+    private var subtypeCache: HashMap<SubtypeCacheKey, Bool> = HashMap<SubtypeCacheKey, Bool>()
+    private var declInstantiationStatus: HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>> =
         HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
     private let canonicalTypes: CanonicalTypeStore
     private let ephemeralTypes = CanonicalTypeStore(false, publishIds: false)
@@ -900,6 +900,7 @@ public class TypeManager {
     public func BeginBodySlot(slot: Int64): Unit {
         bodyNamespace = "body${slot}:"
         nextUniqId = 0u64
+        TrimWorkerCachesIfLarge()
     }
 
     public func CanForkForBody(): Bool {
@@ -1073,7 +1074,7 @@ public class TypeManager {
         if (desc.HasPlaceholder()) { return ephemeralTypes.Intern(desc) }
         if (!allowLocalCache) { return canonicalTypes.Intern(desc) }
         let key = canonicalTypes.LocalKey(desc) ?? return canonicalTypes.Intern(desc)
-        if (localTypes.isEmpty()) { localTypes = Array<Option<(LocalTypeKey, Ty)>>(512, repeat: None) }
+        if (localTypes.isEmpty()) { localTypes = Array<Option<(LocalTypeKey, Ty)>>(2048, repeat: None) }
         let index = key.Index(desc.kindIndex)
         if ((let Some(entry) <- localTypes[index]) && entry[0].Matches(key) && canonicalTypes.MatchesLocal(entry[1], desc)) {
             return entry[1]
@@ -2675,12 +2676,44 @@ public class TypeManager {
         checkedTyExtendRelation.clear()
     }
 
+    public func SemaQueryCacheSize(): Int64 {
+        return overrideCache.size + tyExtendInterfaceTyMap.size + tyToSuperTysMap.size +
+            subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size
+    }
+
+    public func TrimWorkerCachesIfLarge(limit!: Int64 = 4096): Unit {
+        if (SemaQueryCacheSize() > limit) {
+            ReleaseSemaQueryCaches()
+        }
+        if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
+            ephemeralTypes.Clear()
+            if (tyVarPool.size > 64) {
+                tyVarPool.clear()
+            }
+        }
+    }
+
+    public func ReleaseWorkerCaches(): Unit {
+        ReleaseSemaQueryCaches()
+        if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
+            ephemeralTypes.Clear()
+            tyVarPool.clear()
+        }
+        if (allowLocalCache) {
+            localTypes = []
+        }
+    }
+
     public func ReleaseSemaQueryCaches(): Unit {
-        overrideCache.clear()
-        tyExtendInterfaceTyMap.clear()
-        tyToSuperTysMap.clear()
-        ClearSubtypeCache()
-        declInstantiationStatus.clear()
+        overrideCache = TreeMap<OverrideOrShadowKey, Bool>()
+        tyExtendInterfaceTyMap = HashMap<Int64, TySet>()
+        tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+        subtypeCache = HashMap<SubtypeCacheKey, Bool>()
+        subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
+        declInstantiationStatus = HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
+        if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
+            ephemeralTypes.Clear()
+        }
     }
 
     public func ReleasePostSemaCaches(): Unit {

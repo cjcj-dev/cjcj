@@ -80,10 +80,61 @@ public struct CacheKey <: Hashable & Equatable<CacheKey> {
 }
 
 public class TypeCheckCache {
-    public let synCache: HashMap<CacheKey, CacheEntry> = HashMap<CacheKey, CacheEntry>(0)
-    public let chkCache: HashMap<CacheKey, CacheEntry> = HashMap<CacheKey, CacheEntry>(0)
+    private var storedSynCache: Option<HashMap<CacheKey, CacheEntry>> = None
+    private var storedChkCache: Option<HashMap<CacheKey, CacheEntry>> = None
     public var lastKey: Option<CacheKey> = None
     public init() {}
+
+    public func HasSynCache(): Bool { storedSynCache.isSome() }
+    public func HasChkCache(): Bool { storedChkCache.isSome() }
+
+    public func GetSynCache(key: CacheKey): Option<CacheEntry> {
+        if (let Some(cache) <- storedSynCache) { return cache.get(key) }
+        return None
+    }
+
+    public func PutSynCache(key: CacheKey, entry: CacheEntry): Unit {
+        if (let Some(cache) <- storedSynCache) {
+            cache[key] = entry
+        } else {
+            let cache = HashMap<CacheKey, CacheEntry>(2)
+            cache[key] = entry
+            storedSynCache = Some(cache)
+        }
+    }
+
+    public func GetChkCache(key: CacheKey): Option<CacheEntry> {
+        if (let Some(cache) <- storedChkCache) { return cache.get(key) }
+        return None
+    }
+
+    public func PutChkCache(key: CacheKey, entry: CacheEntry): Unit {
+        if (let Some(cache) <- storedChkCache) {
+            cache[key] = entry
+        } else {
+            let cache = HashMap<CacheKey, CacheEntry>(2)
+            cache[key] = entry
+            storedChkCache = Some(cache)
+        }
+    }
+
+    public prop synCache: HashMap<CacheKey, CacheEntry> {
+        get() {
+            if (let Some(cache) <- storedSynCache) { return cache }
+            let cache = HashMap<CacheKey, CacheEntry>(2)
+            storedSynCache = Some(cache)
+            return cache
+        }
+    }
+
+    public prop chkCache: HashMap<CacheKey, CacheEntry> {
+        get() {
+            if (let Some(cache) <- storedChkCache) { return cache }
+            let cache = HashMap<CacheKey, CacheEntry>(2)
+            storedChkCache = Some(cache)
+            return cache
+        }
+    }
 }
 
 public class MemSig <: Hashable & Equatable<MemSig> {

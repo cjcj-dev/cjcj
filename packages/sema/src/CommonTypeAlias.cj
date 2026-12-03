@@ -75,51 +75,76 @@ public func BlameStyleToString(style: BlameStyle): String {
 public type TyVars = ArrayList<GenericsTy>
 
 public class TySet {
-    public let values: ArrayList<Ty> = ArrayList<Ty>()
-    private let data: HashSet<Ptr<Ty>> = HashSet<Ptr<Ty>>()
-    private let log: ArrayList<ArrayList<(Bool, Ty)>> = ArrayList<ArrayList<(Bool, Ty)>>()
-    private let stashes: ArrayList<ArrayList<ArrayList<(Bool, Ty)>>> =
-        ArrayList<ArrayList<ArrayList<(Bool, Ty)>>>()
+    private static let HASH_SET_THRESHOLD: Int64 = 8
+    public let values: ArrayList<Ty> = ArrayList<Ty>(0)
+    private var data: Option<HashSet<Ptr<Ty>>> = None
+    private var log: Option<ArrayList<ArrayList<(Bool, Ty)>>> = None
+    private var stashes: Option<ArrayList<ArrayList<ArrayList<(Bool, Ty)>>>> = None
+    private var unloggedBaseCount: Int64 = 0
 
-    public init() {
-        commit()
-    }
+    public init() {}
 
     public init(values: Array<Ty>) {
         for (ty in values) {
             let _ = insert(ty)
         }
-        commit()
+        unloggedBaseCount = this.values.size
     }
 
     public init(other: TySet) {
-        for (ty in other.values) {
-            values.add(ty)
-            data.add(Ptr<Ty>(ty))
-        }
-        for (entries in other.log) {
-            let cloned = ArrayList<(Bool, Ty)>()
-            for (entry in entries) {
-                cloned.add(entry)
+        if (!other.values.isEmpty()) {
+            values.reserve(other.values.size)
+            for (ty in other.values) {
+                values.add(ty)
             }
-            log.add(cloned)
+            if (values.size > HASH_SET_THRESHOLD) {
+                let set = HashSet<Ptr<Ty>>(values.size * 2)
+                for (ty in values) {
+                    let _ = set.add(Ptr<Ty>(ty))
+                }
+                data = Some(set)
+            }
         }
-        for (stashGroup in other.stashes) {
-            let clonedGroup = ArrayList<ArrayList<(Bool, Ty)>>()
-            for (stash in stashGroup) {
-                let cloned = ArrayList<(Bool, Ty)>()
-                for (entry in stash) {
+        unloggedBaseCount = other.unloggedBaseCount
+        if (let Some(otherLog) <- other.log) {
+            let copiedLog = ArrayList<ArrayList<(Bool, Ty)>>(otherLog.size)
+            for (entries in otherLog) {
+                let cloned = ArrayList<(Bool, Ty)>(entries.size)
+                for (entry in entries) {
                     cloned.add(entry)
                 }
-                clonedGroup.add(cloned)
+                copiedLog.add(cloned)
             }
-            stashes.add(clonedGroup)
+            log = Some(copiedLog)
+        }
+        if (let Some(otherStashes) <- other.stashes) {
+            let copiedStashes = ArrayList<ArrayList<ArrayList<(Bool, Ty)>>>(otherStashes.size)
+            for (stashGroup in otherStashes) {
+                let clonedGroup = ArrayList<ArrayList<(Bool, Ty)>>(stashGroup.size)
+                for (stash in stashGroup) {
+                    let cloned = ArrayList<(Bool, Ty)>(stash.size)
+                    for (entry in stash) {
+                        cloned.add(entry)
+                    }
+                    clonedGroup.add(cloned)
+                }
+                copiedStashes.add(clonedGroup)
+            }
+            stashes = Some(copiedStashes)
         }
     }
 
+    public func HasHashSet(): Bool { data.isSome() }
+    public func HasTransactionLog(): Bool { log.isSome() }
+
     public func Add(ty: Ty): Bool {
-        checkIn(ty)
-        return insert(ty)
+        if (!insert(ty)) {
+            return false
+        }
+        if (let Some(logList) <- log) {
+            logList[logList.size - 1].add((true, ty))
+        }
+        return true
     }
 
     public func AddAll(other: TySet): Unit {
@@ -129,11 +154,24 @@ public class TySet {
     }
 
     public func Contains(ty: Ty): Bool {
-        return data.contains(Ptr<Ty>(ty))
+        if (let Some(set) <- data) {
+            return set.contains(Ptr<Ty>(ty))
+        }
+        let needle = Ptr<Ty>(ty)
+        for (existing in values) {
+            if (Ptr<Ty>(existing) == needle) {
+                return true
+            }
+        }
+        return false
     }
 
     public func Remove(ty: Ty): Bool {
-        checkOut(ty)
+        if (!Contains(ty)) {
+            return false
+        }
+        let (logList, _) = ensureTransactional()
+        logList[logList.size - 1].add((false, ty))
         return erase(ty)
     }
 
@@ -147,10 +185,10 @@ public class TySet {
 
     public func Clear(): Unit {
         values.clear()
-        data.clear()
-        log.clear()
-        stashes.clear()
-        commit()
+        data = None
+        log = None
+        stashes = None
+        unloggedBaseCount = 0
     }
 
     public func Clone(): TySet {
@@ -166,7 +204,10 @@ public class TySet {
     }
 
     public func softClear(): Unit {
-        let oldValues = ArrayList<Ty>()
+        if (values.isEmpty()) {
+            return
+        }
+        let oldValues = ArrayList<Ty>(values.size)
         for (value in values) {
             oldValues.add(value)
         }
@@ -176,26 +217,42 @@ public class TySet {
     }
 
     public func commit(): Unit {
-        log.add(ArrayList<(Bool, Ty)>())
-        stashes.add(ArrayList<ArrayList<(Bool, Ty)>>())
+        let (logList, stashList) = ensureTransactional()
+        logList.add(ArrayList<(Bool, Ty)>(0))
+        stashList.add(ArrayList<ArrayList<(Bool, Ty)>>(0))
     }
 
     public func reset(): Unit {
-        CJC_ASSERT(!log.isEmpty())
-        let last = log[log.size - 1]
-        var idx = last.size - 1
-        while (idx >= 0) {
-            resetOne(last[idx])
-            idx--
+        if (let Some(logList) <- log) {
+            CJC_ASSERT(!logList.isEmpty())
+            let last = logList[logList.size - 1]
+            var idx = last.size - 1
+            while (idx >= 0) {
+                resetOne(last[idx])
+                idx--
+            }
+            last.clear()
+            return
         }
-        last.clear()
+        if (unloggedBaseCount == 0) {
+            values.clear()
+            data = None
+        } else {
+            while (values.size > unloggedBaseCount) {
+                let removed = values.remove(at: values.size - 1)
+                if (let Some(set) <- data) {
+                    let _ = set.remove(Ptr<Ty>(removed))
+                }
+            }
+        }
     }
 
     public func stash(): VersionID {
-        CJC_ASSERT(!stashes.isEmpty())
-        let lastLog = log[log.size - 1]
-        let currentStashes = stashes[stashes.size - 1]
-        let cloned = ArrayList<(Bool, Ty)>()
+        let (logList, stashList) = ensureTransactional()
+        CJC_ASSERT(!stashList.isEmpty())
+        let lastLog = logList[logList.size - 1]
+        let currentStashes = stashList[stashList.size - 1]
+        let cloned = ArrayList<(Bool, Ty)>(lastLog.size)
         for (entry in lastLog) {
             cloned.add(entry)
         }
@@ -208,8 +265,9 @@ public class TySet {
         if (version == 0) {
             return
         }
+        let (_, stashList) = ensureTransactional()
         let versionRaw = version - 1
-        let currentStashes = stashes[stashes.size - 1]
+        let currentStashes = stashList[stashList.size - 1]
         CJC_ASSERT(currentStashes.size > versionRaw)
         for (entry in currentStashes[versionRaw]) {
             applyOne(entry)
@@ -217,35 +275,81 @@ public class TySet {
     }
 
     public func resetSoft(): Unit {
-        if (log.size > 1) {
-            stashes.remove(at: stashes.size - 1)
-            let newLast = log[log.size - 2]
-            for (entry in log[log.size - 1]) {
-                newLast.add(entry)
+        if (let Some(logList) <- log) {
+            let stashList = stashes.getOrThrow()
+            if (logList.size > 1) {
+                stashList.remove(at: stashList.size - 1)
+                let newLast = logList[logList.size - 2]
+                for (entry in logList[logList.size - 1]) {
+                    newLast.add(entry)
+                }
+                logList.remove(at: logList.size - 1)
+            } else {
+                stashList[stashList.size - 1].clear()
             }
-            log.remove(at: log.size - 1)
-        } else {
-            stashes[stashes.size - 1].clear()
         }
     }
 
     public func diff(): Bool {
-        return log[log.size - 1].isEmpty()
+        if (let Some(logList) <- log) {
+            return logList[logList.size - 1].isEmpty()
+        }
+        return values.size == unloggedBaseCount
+    }
+
+    private func ensureTransactional(): (ArrayList<ArrayList<(Bool, Ty)>>, ArrayList<ArrayList<ArrayList<(Bool, Ty)>>>) {
+        if ((let Some(existingLog) <- log) && (let Some(existingStashes) <- stashes)) {
+            return (existingLog, existingStashes)
+        }
+        let newLog = ArrayList<ArrayList<(Bool, Ty)>>(1)
+        let initialCount = values.size - unloggedBaseCount
+        let initialEntries = ArrayList<(Bool, Ty)>(if (initialCount > 0) { initialCount } else { 0 })
+        var idx = unloggedBaseCount
+        while (idx < values.size) {
+            initialEntries.add((true, values[idx]))
+            idx++
+        }
+        newLog.add(initialEntries)
+        let newStashes = ArrayList<ArrayList<ArrayList<(Bool, Ty)>>>(1)
+        newStashes.add(ArrayList<ArrayList<(Bool, Ty)>>(0))
+        log = Some(newLog)
+        stashes = Some(newStashes)
+        return (newLog, newStashes)
     }
 
     private func insert(value: Ty): Bool {
-        if (!data.add(Ptr<Ty>(value))) {
-            return false
+        if (let Some(set) <- data) {
+            if (!set.add(Ptr<Ty>(value))) {
+                return false
+            }
+            values.add(value)
+            return true
+        }
+        let needle = Ptr<Ty>(value)
+        for (existing in values) {
+            if (Ptr<Ty>(existing) == needle) {
+                return false
+            }
         }
         values.add(value)
+        if (values.size > HASH_SET_THRESHOLD) {
+            let set = HashSet<Ptr<Ty>>(16)
+            for (existing in values) {
+                let _ = set.add(Ptr<Ty>(existing))
+            }
+            data = Some(set)
+        }
         return true
     }
 
     private func erase(value: Ty): Bool {
+        let needle = Ptr<Ty>(value)
         var idx: Int64 = 0
         while (idx < values.size) {
-            if (Ptr<Ty>(values[idx]) == Ptr<Ty>(value)) {
-                let _ = data.remove(Ptr<Ty>(value))
+            if (Ptr<Ty>(values[idx]) == needle) {
+                if (let Some(set) <- data) {
+                    let _ = set.remove(needle)
+                }
                 values.remove(at: idx)
                 return true
             }
@@ -267,18 +371,6 @@ public class TySet {
             insert(entry[1])
         } else {
             erase(entry[1])
-        }
-    }
-
-    private func checkIn(value: Ty): Unit {
-        if (!Contains(value)) {
-            log[log.size - 1].add((true, value))
-        }
-    }
-
-    private func checkOut(value: Ty): Unit {
-        if (Contains(value)) {
-            log[log.size - 1].add((false, value))
         }
     }
 }

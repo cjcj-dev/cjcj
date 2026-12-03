@@ -2648,6 +2648,7 @@ extend TypeChecker {
         if (pkg.TestAttr(Attribute.IMPORTED)) {
             TypeCheckImportedGenericMember(ctx)
         }
+        ctx.ReleaseTypeCheckCache()
     }
 
     private func PostTypeCheck(activeContexts: ArrayList<ASTContext>): Unit {
@@ -2940,7 +2941,8 @@ extend TypeChecker {
                 declValue.TestAttr(Attribute.IMPORTED)
         }
         let visitedExpr = decl.isNone() && typeNode.isNone() &&
-            GetTypeCheckCache(ctx, node).lastKey.isSome() && impl.typeManager.GetUnsolvedTyVars().isEmpty()
+            ctx.typeCheckCache.get(node).flatMap({ cache => cache.lastKey }).isSome() &&
+            impl.typeManager.GetUnsolvedTyVars().isEmpty()
         var visitedType = false
         if (let Some(typeValue) <- typeNode) {
             visitedType = typeValue.TestAttr(Attribute.IS_CHECK_VISITED)
@@ -7703,7 +7705,9 @@ extend TypeChecker {
     private func RestoreCached(ctx: ASTContext, node: Node, cache: CacheEntry,
         recoverDiag!: Bool = true): Unit {
         if (Ty.IsInitialTy(node.GetTy())) {
-            GetTypeCheckCache(ctx, node).lastKey = None
+            if (let Some(existing) <- ctx.typeCheckCache.get(node)) {
+                existing.lastKey = None
+            }
         }
         if (let Some(resultTy) <- cache.result) {
             node.SetTy(resultTy)
@@ -7731,7 +7735,7 @@ extend TypeChecker {
         }
         var entry = CacheEntry(Ty.IsTyCorrect(ret) && dc.NoError(), Some(ret), dc, CollectTargets(expr))
         entry.resultMode = CacheResultMode(ctx, expr)
-        GetTypeCheckCache(ctx, expr).synCache[key] = entry
+        GetTypeCheckCache(ctx, expr).PutSynCache(key, entry)
         return ret
     }
 
@@ -7748,7 +7752,7 @@ extend TypeChecker {
         var entry = CacheEntry(Ty.IsTyCorrect(ret) && dc.NoError(), Some(ret), dc, CollectTargets(arg))
         entry.resultMode = CacheResultMode(ctx, arg)
         arg.checkedMode = entry.resultMode
-        GetTypeCheckCache(ctx, arg).synCache[key] = entry
+        GetTypeCheckCache(ctx, arg).PutSynCache(key, entry)
         return ret
     }
 
@@ -7763,7 +7767,7 @@ extend TypeChecker {
         }
         var entry = CacheEntry(ret, expr.GetTy(), dc, CollectTargets(expr))
         entry.resultMode = CacheResultMode(ctx, expr)
-        GetTypeCheckCache(ctx, expr).chkCache[key] = entry
+        GetTypeCheckCache(ctx, expr).PutChkCache(key, entry)
         return ret
     }
 
@@ -7772,7 +7776,8 @@ extend TypeChecker {
         if (let Some(diagValue) <- impl.diag) {
             dc.ToExclude(diagValue)
         }
-        GetTypeCheckCache(ctx, arg).lastKey = key
+        let argCache = GetTypeCheckCache(ctx, arg)
+        argCache.lastKey = key
         let ret = ChkFuncArg(ctx, target, arg)
         if (let Some(diagValue2) <- impl.diag) {
             dc.BackUp(diagValue2)
@@ -7780,7 +7785,7 @@ extend TypeChecker {
         var entry = CacheEntry(ret, arg.GetTy(), dc, CollectTargets(arg))
         entry.resultMode = CacheResultMode(ctx, arg)
         arg.checkedMode = entry.resultMode
-        GetTypeCheckCache(ctx, arg).chkCache[key] = entry
+        GetTypeCheckCache(ctx, arg).PutChkCache(key, entry)
         return ret
     }
 
@@ -7789,10 +7794,11 @@ extend TypeChecker {
             return Synthesize(ctx, pos, expr)
         }
         let key = GetCacheKeyForSyn(ctx, expr)
-        let nodeCache = GetTypeCheckCache(ctx, expr)
-        if (let Some(cache) <- nodeCache.synCache.get(key)) {
-            RestoreCached(ctx, expr, cache)
-            return cache.result ?? TypeManager.GetInvalidTy()
+        if (let Some(nodeCache) <- ctx.typeCheckCache.get(expr)) {
+            if (let Some(cache) <- nodeCache.GetSynCache(key)) {
+                RestoreCached(ctx, expr, cache)
+                return cache.result ?? TypeManager.GetInvalidTy()
+            }
         }
         return SynthesizeAndCache(ctx, pos, expr, key)
     }
@@ -7803,10 +7809,11 @@ extend TypeChecker {
             return SynthesizeFuncArg(ctx, arg)
         }
         let key = GetCacheKeyForSyn(ctx, arg)
-        let nodeCache = GetTypeCheckCache(ctx, arg)
-        if (let Some(cache) <- nodeCache.synCache.get(key)) {
-            RestoreCached(ctx, arg, cache)
-            return cache.result ?? TypeManager.GetInvalidTy()
+        if (let Some(nodeCache) <- ctx.typeCheckCache.get(arg)) {
+            if (let Some(cache) <- nodeCache.GetSynCache(key)) {
+                RestoreCached(ctx, arg, cache)
+                return cache.result ?? TypeManager.GetInvalidTy()
+            }
         }
         return SynthesizeAndCache(ctx, pos, arg, key)
     }
@@ -7817,10 +7824,11 @@ extend TypeChecker {
             return ChkFuncArg(ctx, target, arg)
         }
         let key = GetCacheKeyForChk(ctx, arg, target)
-        let nodeCache = GetTypeCheckCache(ctx, arg)
-        if (let Some(cache) <- nodeCache.chkCache.get(key)) {
-            RestoreCached(ctx, arg, cache)
-            return cache.successful
+        if (let Some(nodeCache) <- ctx.typeCheckCache.get(arg)) {
+            if (let Some(cache) <- nodeCache.GetChkCache(key)) {
+                RestoreCached(ctx, arg, cache)
+                return cache.successful
+            }
         }
         return CheckAndCache(ctx, target, arg, key)
     }
@@ -7830,11 +7838,12 @@ extend TypeChecker {
             return Synthesize(ctx, pos, expr)
         }
         let key = GetCacheKeyForSyn(ctx, expr)
-        let nodeCache = GetTypeCheckCache(ctx, expr)
-        if (let Some(cache) <- nodeCache.synCache.get(key)) {
-            if (!cache.successful) {
-                RestoreCached(ctx, expr, cache)
-                return cache.result ?? TypeManager.GetInvalidTy()
+        if (let Some(nodeCache) <- ctx.typeCheckCache.get(expr)) {
+            if (let Some(cache) <- nodeCache.GetSynCache(key)) {
+                if (!cache.successful) {
+                    RestoreCached(ctx, expr, cache)
+                    return cache.result ?? TypeManager.GetInvalidTy()
+                }
             }
         }
         return SynthesizeAndCache(ctx, pos, expr, key)
@@ -7845,11 +7854,12 @@ extend TypeChecker {
             return Check(ctx, target, expr)
         }
         let key = GetCacheKeyForChk(ctx, expr, target)
-        let nodeCache = GetTypeCheckCache(ctx, expr)
-        if (let Some(cache) <- nodeCache.chkCache.get(key)) {
-            if (!cache.successful) {
-                RestoreCached(ctx, expr, cache)
-                return false
+        if (let Some(nodeCache) <- ctx.typeCheckCache.get(expr)) {
+            if (let Some(cache) <- nodeCache.GetChkCache(key)) {
+                if (!cache.successful) {
+                    RestoreCached(ctx, expr, cache)
+                    return false
+                }
             }
         }
         return CheckAndCache(ctx, target, expr, key)
@@ -7863,14 +7873,15 @@ extend TypeChecker {
         }
         let key = GetCacheKeyForChk(ctx, arg, target)
         if (!Ty.IsInitialTy(arg.GetTy())) {
-            let nodeCache = GetTypeCheckCache(ctx, arg)
-            if (let Some(lastKey) <- nodeCache.lastKey) {
-                if (lastKey == key) {
-                    if (let Some(cache) <- nodeCache.chkCache.get(key)) {
-                        RestoreCached(ctx, arg, cache, recoverDiag: recoverDiag)
-                        return cache.successful
+            if (let Some(nodeCache) <- ctx.typeCheckCache.get(arg)) {
+                if (let Some(lastKey) <- nodeCache.lastKey) {
+                    if (lastKey == key) {
+                        if (let Some(cache) <- nodeCache.GetChkCache(key)) {
+                            RestoreCached(ctx, arg, cache, recoverDiag: recoverDiag)
+                            return cache.successful
+                        }
+                        return CheckAndCache(ctx, target, arg, key)
                     }
-                    return CheckAndCache(ctx, target, arg, key)
                 }
             }
         }

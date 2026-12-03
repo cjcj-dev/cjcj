@@ -1,5 +1,6 @@
 package cjcj::ast
 
+import cjcj::basic.DiagnosticCache
 import std.collection.ArrayList
 import std.sync.Barrier
 import std.unittest.*
@@ -46,6 +47,68 @@ public class TypeCheckCacheRetirementTest {
         @Expect(context.typeCheckCache.contains(other), false)
         context.typeCheckCache[other] = TypeCheckCache()
         @Expect(context.typeCheckCache.contains(other), true)
+    }
+
+    @TestCase
+    public func lazyTypeCheckCacheDefersHashMapsUntilCached(): Unit {
+        let context = ASTContext(Package())
+        let expr = RefExpr()
+        expr.SetTy(Ty.GetInitialTy())
+        let key = CacheKey(None, false, 7)
+
+        context.SkipSynForCorrectTy(expr)
+        let cache = context.typeCheckCache.get(expr).getOrThrow()
+        @Expect(cache.lastKey.isSome(), true)
+        @Expect(cache.HasSynCache(), false)
+        @Expect(cache.HasChkCache(), false)
+        @Expect(cache.GetSynCache(key).isNone(), true)
+        @Expect(cache.GetChkCache(key).isNone(), true)
+        @Expect(cache.HasSynCache(), false)
+        @Expect(cache.HasChkCache(), false)
+
+        let synEntry = CacheEntry(true, Some(Ty.GetInitialTy()), DiagnosticCache(), TargetCache())
+        cache.PutSynCache(key, synEntry)
+        @Expect(cache.HasSynCache(), true)
+        @Expect(cache.HasChkCache(), false)
+        @Expect(cache.GetSynCache(key).getOrThrow().successful, true)
+
+        let chkEntry = CacheEntry(false, None, DiagnosticCache(), TargetCache())
+        cache.PutChkCache(key, chkEntry)
+        @Expect(cache.HasChkCache(), true)
+        @Expect(cache.GetChkCache(key).getOrThrow().successful, false)
+    }
+
+    @TestCase
+    public func takeBodyEditsDropsPerBodyTypeCheckCacheWhenDisabled(): Unit {
+        let parent = ASTContext(Package())
+        let node = Node()
+        parent.AssignNodeId(node)
+        let body = parent.ForkForBodyOverlay()
+        let ty = Ty.GetInitialTy()
+
+        body.typeCheckCache[node] = TypeCheckCache()
+        body.lastTargetTypeMap[node] = ty
+        body.funcArgReachable[node] = true
+
+        let replay = body.TakeBodyEdits(replayTypeCheckCache: false)
+        @Expect(body.typeCheckCache.contains(node), false)
+        @Expect(body.lastTargetTypeMap.contains(node), false)
+        @Expect(body.funcArgReachable.contains(node), false)
+
+        replay(parent)
+        @Expect(parent.typeCheckCache.contains(node), false)
+        @Expect(parent.lastTargetTypeMap.contains(node), false)
+        @Expect(parent.funcArgReachable[node], true)
+    }
+
+    @TestCase
+    public func getDeclsByNameMissReturnsEmptyWithoutAllocatingPerMiss(): Unit {
+        let context = ASTContext(Package())
+        let first = context.GetDeclsByName(Names("missing", TOPLEVEL_SCOPE_NAME))
+        let second = context.GetDeclsByName(Names("alsoMissing", TOPLEVEL_SCOPE_NAME))
+        @Expect(first.isEmpty(), true)
+        @Expect(second.isEmpty(), true)
+        @Expect(refEq(first, second), true)
     }
 }
 

@@ -453,11 +453,19 @@ extend TypeChecker {
                     }
                     if (!checked) {
                         // A defer may unwind an incomplete overload or inference session.
+                        worker.impl.typeManager.ReleaseWorkerCaches()
+                        workerCtx.ReleaseTypeCheckCache()
+                        workerCtx.searcher.InvalidateCache()
                         workerCtx = ctx.ForkForBodyOverlay()
                         buffer = plan.diagnostics.ForkForBody()
                         worker = NewBodyWorker(UInt64(ordinal), buffer)
+                    } else {
+                        workerCtx.searcher.TrimCacheIfLarge(limit: 1024)
                     }
                 }
+                worker.impl.typeManager.ReleaseWorkerCaches()
+                workerCtx.ReleaseTypeCheckCache()
+                workerCtx.searcher.InvalidateCache()
             }))
         }
         table.RunBodyWorkers({ =>
@@ -516,7 +524,7 @@ extend TypeChecker {
             if (deferBody(item.decl)) { return false }
         }
         item.delta = ast.SealColdEdits()
-        item.checked = Some(BodyReplay(diags, trash, ctx.TakeBodyEdits(), impl.typeManager.TakeBodyUsage()))
+        item.checked = Some(BodyReplay(diags, trash, ctx.TakeBodyEdits(replayTypeCheckCache: false), impl.typeManager.TakeBodyUsage()))
         return true
     }
 }
