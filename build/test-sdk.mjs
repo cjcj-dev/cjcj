@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawn,spawnSync,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {pathToFileURL} from 'node:url';
-import {parseCliArgs,repo,sdkPlatform,pathEnvironment,compilerHeap,cleanSdkEnvironment,run,runCapture,resolveHostPython,ensureDir,rmrf,jobs,sha256File as fileDigest} from './common.mjs';
+import {main,parseCliArgs,repo,sdkPlatform,pathEnvironment,compilerHeap,cleanSdkEnvironment,run,runCapture,resolveHostPython,ensureDir,rmrf,jobs,sha256File as fileDigest} from './common.mjs';
 
 const execute=promisify(execFile),privateRoot=path.resolve.bind(path);
 const atomicJson=(file,value)=>fs.writeFile(file,JSON.stringify(value,null,2)+'\n');
@@ -617,7 +617,7 @@ const smokeSources={
   'macro_demo/app/main.cj': "import mymacros.*\n\nmain(): Int64 {\n    @Twice(println(\"tick\"))\n    return 0\n}",
   'macro_demo/mymacros/def.cj': "macro package mymacros\n\nimport std.ast.*\n\npublic macro Twice(input: Tokens): Tokens {\n    return quote($input; $input)\n}",
 };
-async function installedLanguage(inputs,sdk,p,work,env){
+export async function installedLanguage(inputs,sdk,p,work,env){
   const root=path.resolve(inputs),runtime=root+'/runtime',unit=runtime+'/tests/gc_unit',bin=sdk+'/bin/cjc';
   const dir=work+'/gc-unit',library=sdk+'/runtime/lib/'+p.tuple,hostRuntime=sdk+'/.compiler-exec/runtime/lib/'+p.tuple;
   ensureDir(dir);
@@ -633,7 +633,10 @@ async function installedLanguage(inputs,sdk,p,work,env){
   const scripts=dir+'/payloads';
   await fs.cp(unit,scripts,{recursive:true,filter:f=>path.basename(f)!=='language_toolchain.sh'});
   await fs.writeFile(scripts+'/language_toolchain.sh',[
-    'gc_unit_language_admit() { test -x "$CJC" && test -f "$GCV2_RUNTIME_LIB_DIR/libcangjie-runtime.so"; }',
+    'gc_unit_language_admit() {',
+    '  test -x "$CJC" && test -f "$GCV2_RUNTIME_LIB_DIR/libcangjie-runtime.so" || return',
+    `  export GC_UNIT_LANGUAGE_IDENTITY='{"mode":"installed-sdk"}'`,
+    '}',
     'gc_unit_language_environment() { export CJC_BIN="$CJC"; }',
     'gc_unit_language_compile() { local rc=0; "$CJC" "$@" || rc=$?; echo "$rc" >> "$GC_UNIT_OUT/compile.rc"; return "$rc"; }',
   ].join('\n')+'\n');
@@ -714,5 +717,7 @@ async function test(a,work) {
     run(cjpm,['test','-j',jobs,'--no-color','--report-format=xml','--report-path='+work+'/reports','--target-dir',work+'/target'],{cwd:tree,env});
   }else throw Error('unknown test mode '+a.mode);
 }
-const args=parseCliArgs(),work=await fs.mkdtemp(path.join(os.tmpdir(),'cjcj-tests-'));
-try{await test(args,work);rmrf(work);}catch(error){console.error('Test files: '+work);throw error;}
+if(main(import.meta.url)){
+  const args=parseCliArgs(),work=await fs.mkdtemp(path.join(os.tmpdir(),'cjcj-tests-'));
+  try{await test(args,work);rmrf(work);}catch(error){console.error('Test files: '+work);throw error;}
+}

@@ -1408,6 +1408,41 @@ test('Intel packaging builds two thin launchers and verifies the requested platf
   assert.equal(verify.args[verify.args.indexOf('--platform')+1],'darwin-x64');
 });
 
+for(const platform of ['linux-x64','linux-aarch64']){
+  test('installed GC unit records the language toolchain identity on '+platform,linux,t=>{
+    const dir=fixture(t),sdk=dir+'/sdk',inputs=dir+'/language',work=dir+'/work';
+    const runtime=inputs+'/runtime',unit=runtime+'/tests/gc_unit',out=work+'/gc-unit';
+    const {tuple}=sdkPlatform(platform);
+    put(runtime+'/CMakebuild/gc-unit.status','GATE=PASS\nCPP_SUITE=PASS\nLANGUAGE_TESTS=LANGUAGE_DEFERRED\n');
+    put(sdk+'/bin/cjc','#!/bin/sh\ntest "$1" = --version\n',0o755);
+    for(const rel of [`.compiler-exec/runtime/lib/${tuple}/libcangjie-runtime.so`,
+      `runtime/lib/${tuple}/libcangjie-runtime.so`,`runtime/lib/${tuple}/libboundscheck.so`,
+      'runtime/include/schedule.h',`lib/${tuple}/libcangjie-std-core.a`,'third_party/llvm/bin/llc','third_party/llvm/bin/opt'])put(sdk+'/'+rel);
+    put(unit+'/language_toolchain.sh','return 99\n');
+    const admission=`set -euo pipefail
+source "$(dirname "$0")/language_toolchain.sh"
+gc_unit_language_admit
+`;
+    put(unit+'/run_finalizer_trigger.sh',admission+`gc_unit_language_environment
+test "$CJC_BIN" = "$CJC"
+gc_unit_language_compile --version
+`);
+    put(unit+'/run_phase_entry_trigger.sh',admission+String.raw`printf '%s\n' "$GC_UNIT_LANGUAGE_IDENTITY" >"$GC_UNIT_OUT/toolchain.identity.json"
+bash -u -c 'test "$GC_UNIT_LANGUAGE_IDENTITY" = "$(cat "$GC_UNIT_OUT/toolchain.identity.json")"'
+`);
+    const harness=`import {installedLanguage} from './build/test-sdk.mjs';
+import {cleanSdkEnvironment,sdkPlatform} from './build/common.mjs';
+const [inputs,sdk,platform,work]=process.argv.slice(1);
+await installedLanguage(inputs,sdk,sdkPlatform(platform),work,cleanSdkEnvironment(sdk,platform));`;
+    const child=spawnSync(process.execPath,['--input-type=module','-e',harness,inputs,sdk,platform,work],
+      {cwd:repo,env:{PATH:process.env.PATH},encoding:'utf8'});
+    assert.ifError(child.error);
+    assert.equal(fs.readFileSync(out+'/compile.rc','utf8'),'0\n');
+    assert.equal(child.status,0,child.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out+'/toolchain.identity.json','utf8')),{mode:'installed-sdk'});
+  });
+}
+
 test('Release builds the Intel host next to cross-std and switches Node only for tools and packaging',linux,()=>{
   const jobs=releaseJobs(),host=jobs['host-sdk'],intel=jobs['host-sdk-darwin-x64'],pkg=jobs.package;
   assert.ok(!host.strategy.matrix.include.some(row=>row.platform==='darwin-x64'));
