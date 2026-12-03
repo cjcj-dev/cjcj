@@ -998,7 +998,12 @@ private func InlineCandidate(fn: Function): Bool {
 }
 
 private func SplitFunctionExprNum(fn: Function, arenaPackage: ChirArenaPackage): Int64 {
-    return Int64(GetExecutableArenaBody(arenaPackage, fn)?.ExprCount() ?? 0)
+    let body = GetExecutableArenaBody(arenaPackage, fn) ?? return 0
+    var count: Int64 = 0
+    for (block in 0..body.BlockCount()) {
+        count += Int64(body.ReadBlock(block).exprCount)
+    }
+    return count
 }
 
 private class BlockVisit<T> {

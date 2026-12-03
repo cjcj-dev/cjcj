@@ -34,7 +34,8 @@ private class SplitterPerfFixture {
 
     func Exit(block: Block): Unit { block.AppendTerminator(b.CreateExit(None, block)) }
 
-    func Split(jobs: UInt64, adaptive!: Bool = true): ArrayList<SubCHIRPackage> {
+    func Split(jobs: UInt64, adaptive!: Bool = true,
+        arenaPackage!: Option<ChirArenaPackage> = None): ArrayList<SubCHIRPackage> {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -43,7 +44,7 @@ private class SplitterPerfFixture {
         options.jobs = MaybeUInt64(jobs)
         options.adaptiveOptimizedAPC = adaptive
         if (!adaptive) { options.aggressiveParallelCompile = MaybeUInt64(jobs) }
-        let ctx = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine())
+        let ctx = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arenaPackage)
         try {
             return CHIRSplitter(ctx).SplitCHIRPackage()
         } finally { ctx.Clear() }
@@ -95,6 +96,26 @@ class CHIRSplitterPerfTest {
 
     @TestCase func explicitSplitCountStillAppliesToSmallPackages(): Unit {
         @Expect(Fixture(4, 8).Split(2, adaptive: false).size, 2)
+    }
+
+    @TestCase func deletedExpressionsDoNotInflateModuleLoad(): Unit {
+        let f = SplitterPerfFixture()
+        let (fn, block) = f.FunctionBody("with_tombstone", 2)
+        f.Exit(block)
+        @Expect(f.Split(1)[0].exprNumInChirFuncs, 3)
+
+        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(f.pkg, 1)
+        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        let entry = body.ReadGroup(body.RootGroup()).entry
+        let deleted = body.ReadBlock(entry).firstExpr
+        body.RemoveExpr(deleted)
+        body.Freeze(verify: true)
+        @Assert(body.ExprCount(), 3u32)
+        @Assert(body.IsDeleted(deleted), true)
+
+        let parts = f.Split(1, arenaPackage: Some(arena))
+        @Assert(parts.size, 1)
+        @Expect(parts[0].exprNumInChirFuncs, 2)
     }
 
     private func CheckGenericParentImport(closed: Bool): Unit {
