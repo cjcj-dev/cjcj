@@ -572,8 +572,9 @@ private class ArenaInlineExpansion {
         if (fn.owner != ARENA_INVALID_ID) {
             let owner = types.ReadDefinition(fn.owner)
             let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
-            if (owner.genericParams.len != 0 && strippedThis != ARENA_INVALID_ID &&
-                !BindOwnerType(pattern, strippedThis)) { return false }
+            if (owner.genericParams.len != 0 &&
+                (strippedThis == ARENA_INVALID_ID ||
+                    !BindOwnerType(pattern, ArenaOptWithModal(types, strippedThis, 0)))) { return false }
         }
         if (!bindings.isEmpty() || strippedThis != ARENA_INVALID_ID) {
             PrepareCloneTypes(strippedThis)
@@ -582,7 +583,7 @@ private class ArenaInlineExpansion {
             let formal = src.ReadValue(src.IdAt(ArenaSpan(start: source.paramStart, len: source.paramLen), i)).typeId
             let actual = dst.ReadValue(dst.Operand(call, i + 1)).typeId
             let expected = ArenaOptSubstitute(types, formal, bindings)
-            if (expected == actual) { continue }
+            if (expected == actual || ArenaOptSameTypeIgnoringModal(types, actual, expected)) { continue }
             let cast = CastKind(actual, expected)
             if (throwing || cast == ExprKind.INVALID) { return false }
             argCasts[Int64(i)] = cast
@@ -627,7 +628,7 @@ private class ArenaInlineExpansion {
         if (id == ARENA_INVALID_ID || bindings.contains(id)) { return }
         let row = types.ReadType(id)
         if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS)) && thisType != ARENA_INVALID_ID) {
-            bindings[id] = thisType
+            bindings[id] = if (row.modal != 0) { ArenaOptWithModal(types, thisType, row.modal) } else { thisType }
             return
         }
         for (i in 0..row.argLen) { RegisterType(types.TypeArgument(id, i), thisType) }
@@ -694,15 +695,20 @@ private class ArenaInlineExpansion {
     private func CastKind(from: ChirTypeId, to: ChirTypeId): ExprKind {
         let fromBase = ArenaOptStripRefs(types, from)
         let toBase = ArenaOptStripRefs(types, to)
-        if (RefDepth(from) == RefDepth(to) &&
+        let fromDepth = RefDepth(from)
+        let toDepth = RefDepth(to)
+        if (fromDepth == toDepth &&
             ArenaOptKind(types, fromBase, TypeKind.TYPE_CLASS) &&
             ArenaOptKind(types, toBase, TypeKind.TYPE_CLASS)) {
             return ExprKind.CLASS_STATIC_CAST
         }
-        if (ArenaOptKind(types, fromBase, TypeKind.TYPE_GENERIC) && fromBase != toBase) {
+        let fromGeneric = ArenaOptKind(types, fromBase, TypeKind.TYPE_GENERIC)
+        let toGeneric = ArenaOptKind(types, toBase, TypeKind.TYPE_GENERIC)
+        if (fromGeneric && toGeneric) { return ExprKind.INVALID }
+        if (fromGeneric && (fromDepth == 0 || fromDepth == toDepth)) {
             return ExprKind.CAST_TO_CONCRETE
         }
-        if (ArenaOptKind(types, toBase, TypeKind.TYPE_GENERIC) && fromBase != toBase) {
+        if (toGeneric && (toDepth == 0 || fromDepth == toDepth)) {
             return ExprKind.CAST_TO_GENERIC
         }
         return ExprKind.INVALID
@@ -718,7 +724,8 @@ private class ArenaInlineExpansion {
             let ty = ArenaOptSubstitute(types, src.ReadValue(source.returnValue).typeId, bindings)
             loadResult = ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE)
             let valueType = if (loadResult) { types.TypeArgument(ty, 0) } else { ty }
-            if (valueType != resultType && (throwing || CastKind(valueType, resultType) == ExprKind.INVALID)) {
+            if (valueType != resultType && !ArenaOptSameTypeIgnoringModal(types, valueType, resultType) &&
+                (throwing || CastKind(valueType, resultType) == ExprKind.INVALID)) {
                 return false
             }
         }
@@ -735,8 +742,9 @@ private class ArenaInlineExpansion {
             let block = src.ReadBlock(src.ReadLink(expr).parent)
             if (block.group != src.RootGroup()) { continue }
             if (kind == ExprKind.EXIT && used && !unitResult && source.returnValue == ARENA_INVALID_ID) {
+                let exitTy = ArenaOptSubstitute(types, src.ReadValue(src.Operand(expr, 0)).typeId, bindings)
                 if (src.FirstSuccessor(expr) != 1 ||
-                    ArenaOptSubstitute(types, src.ReadValue(src.Operand(expr, 0)).typeId, bindings) != resultType) {
+                    (exitTy != resultType && !ArenaOptSameTypeIgnoringModal(types, exitTy, resultType))) {
                     return false
                 }
             }
@@ -862,7 +870,7 @@ private class ArenaInlineExpansion {
             value = dst.CreateValue(ARENA_LOCAL, currentType)
             Place(block, ExprKind.LOAD, [slot], value, loc)
         }
-        if (currentType == resultType) { return value }
+        if (currentType == resultType || ArenaOptSameTypeIgnoringModal(types, currentType, resultType)) { return value }
         let adapted = dst.CreateValue(ARENA_LOCAL, resultType)
         // Put the conversion after the load, before the continuation body.
         if (loadResult) {

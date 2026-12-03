@@ -467,4 +467,184 @@ class ArenaInlineOutlinePerfTest {
         @Expect(fn.Count(ExprKind.BRANCH), 0)
         fn.Verify()
     }
+
+    @TestCase
+    func modalQualifiedGenericParamSubstitutesCalleeGenericWithoutLeakingBinder(): Unit {
+        let f = OptPackageFixture()
+        let calleeName = f.types.strings.Intern("T")
+        let callerName = f.types.strings.Intern("CallerT")
+
+        var calleeBinder = TypeSlot()
+        calleeBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        calleeBinder.nameId = calleeName
+        calleeBinder.binderId = f.types.ReserveBinder()
+        let calleeT = f.types.InternType(calleeBinder, [])
+
+        var calleeModalBinder = TypeSlot()
+        calleeModalBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        calleeModalBinder.nameId = calleeName
+        calleeModalBinder.binderId = f.types.ReserveBinder()
+        calleeModalBinder.modal = 2u8
+        let calleeTModal = f.types.InternType(calleeModalBinder, [])
+        @Assert(calleeT != calleeTModal)
+
+        var callerBinder = TypeSlot()
+        callerBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        callerBinder.nameId = callerName
+        callerBinder.binderId = f.types.ReserveBinder()
+        let callerT = f.types.InternType(callerBinder, [])
+
+        let callee = f.Fn("appendValue", params: [calleeTModal], ret: f.int, generics: [calleeT])
+        let casted = callee.Value(f.int)
+        callee.body.AppendExpr(callee.entry, ExprKind.CAST_TO_CONCRETE, [callee.params[0]], result: casted)
+        callee.Exit(callee.entry, args: [casted])
+        callee.Verify()
+
+        let caller = f.Fn("toString", params: [callerT], ret: f.int, generics: [callerT])
+        let res = caller.Value(f.int)
+        let _ = caller.Apply(caller.entry, callee.id, args: [caller.params[0]], result: res, generics: [callerT])
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 1)
+        @Expect(caller.Count(ExprKind.APPLY), 0)
+        @Expect(caller.Count(ExprKind.CAST_TO_CONCRETE), 1)
+        let castExpr = caller.First(ExprKind.CAST_TO_CONCRETE)
+        @Expect(caller.body.Operand(castExpr, 0), caller.params[0])
+        for (i in 0u32..caller.body.ValueCount()) {
+            let valTy = caller.body.ReadValue(caller.body.ValueIdAt(i)).typeId
+            @Expect(valTy != calleeT)
+            @Expect(valTy != calleeTModal)
+            if (valTy != ARENA_INVALID_ID) {
+                let row = f.types.ReadType(valTy)
+                if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
+                    @Expect(row.binderId != calleeBinder.binderId)
+                    @Expect(row.binderId != calleeModalBinder.binderId)
+                }
+            }
+        }
+        caller.Verify()
+    }
+
+    @TestCase
+    func castKindRejectsDistinctGenericToGenericInline(): Unit {
+        let f = OptPackageFixture()
+        var binderA = TypeSlot()
+        binderA.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binderA.nameId = f.types.strings.Intern("A")
+        binderA.binderId = f.types.ReserveBinder()
+        let genA = f.types.InternType(binderA, [])
+
+        var binderB = TypeSlot()
+        binderB.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binderB.nameId = f.types.strings.Intern("B")
+        binderB.binderId = f.types.ReserveBinder()
+        let genB = f.types.InternType(binderB, [])
+
+        // Callee has an unbound distinct generic parameter B; inliner must NOT cast A -> B.
+        let callee = f.Fn("unboundTarget", params: [genB], ret: f.int)
+        let casted = callee.Value(f.int)
+        callee.body.AppendExpr(callee.entry, ExprKind.CAST_TO_CONCRETE, [callee.params[0]], result: casted)
+        callee.Exit(callee.entry, args: [casted])
+        callee.Verify()
+
+        let caller = f.Fn("callerA", params: [genA], ret: f.int, generics: [genA])
+        let res = caller.Value(f.int)
+        let _ = caller.Apply(caller.entry, callee.id, args: [caller.params[0]], result: res)
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        @Expect(ArenaFunctionInline(f.pkg).RunOnPackage(), 0)
+        @Expect(caller.Count(ExprKind.APPLY), 1)
+        @Expect(caller.Count(ExprKind.CAST_TO_CONCRETE), 0)
+        caller.Verify()
+    }
+
+    @TestCase
+    func genericOwnerStaticCalleeWithoutThisTypeDoesNotInline(): Unit {
+        let f = OptPackageFixture()
+        var ownerBinder = TypeSlot()
+        ownerBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        ownerBinder.nameId = f.types.strings.Intern("OwnerT")
+        ownerBinder.binderId = f.types.ReserveBinder()
+        let ownerT = f.types.InternType(ownerBinder, [])
+
+        var ownerDef = DefSlot()
+        ownerDef.name = f.types.strings.Intern("GenericBox")
+        ownerDef.sourceName = ownerDef.name
+        ownerDef.packageName = f.types.strings.Intern("phase5d")
+        ownerDef.kind = 2
+        ownerDef.genericParams = f.types.StoreDeclarationIds([ownerT])
+        let ownerDefId = f.types.ReserveDefinition(ownerDef)
+        ownerDef.typeId = f.Ty(TypeKind.TYPE_CLASS, args: [ownerT], def: ownerDefId)
+        f.types.SetDefinition(ownerDefId, ownerDef)
+        f.pkg.definitions.add(ownerDefId)
+
+        let staticAttr = 1u64 << AttributeIndex(Attribute.STATIC)
+        let callee = f.Fn("staticHelper", params: [f.int], ret: f.int, owner: ownerDefId, attrs: staticAttr)
+        callee.Exit(callee.entry, args: [callee.params[0]])
+        callee.Verify()
+
+        let caller = f.Fn("caller", params: [f.int], ret: f.int)
+        let res = caller.Value(f.int)
+        let _ = caller.Apply(caller.entry, callee.id, args: [caller.params[0]], result: res)
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        @Expect(ArenaFunctionInline(f.pkg).RunOnPackage(), 0)
+        @Expect(caller.Count(ExprKind.APPLY), 1)
+        caller.Verify()
+    }
+
+    @TestCase
+    func castKindRejectsMismatchedNonZeroRefDepthForGenericAndAllowsZeroToRefClass(): Unit {
+        // Positive arm: Generic (depth 0) -> Ref<Class> (depth 1) is allowed via CAST_TO_CONCRETE.
+        let fPos = OptPackageFixture()
+        var posBinder = TypeSlot()
+        posBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        posBinder.nameId = fPos.types.strings.Intern("T")
+        posBinder.binderId = fPos.types.ReserveBinder()
+        let posGen = fPos.types.InternType(posBinder, [])
+        let cls = fPos.Nominal("Obj")
+        let clsRef = ArenaOptRef(fPos.types, cls)
+
+        let posCallee = fPos.Fn("acceptObj", params: [clsRef], ret: clsRef)
+        posCallee.Exit(posCallee.entry, args: [posCallee.params[0]])
+        posCallee.Verify()
+
+        let posCaller = fPos.Fn("passGen", params: [posGen], ret: clsRef, generics: [posGen])
+        let posRes = posCaller.Value(clsRef)
+        let _ = posCaller.Apply(posCaller.entry, posCallee.id, args: [posCaller.params[0]], result: posRes)
+        posCaller.Exit(posCaller.entry, args: [posRes])
+        posCaller.Verify()
+
+        @Assert(ArenaFunctionInline(fPos.pkg).RunOnPackage(), 1)
+        @Expect(posCaller.Count(ExprKind.APPLY), 0)
+        @Expect(posCaller.Count(ExprKind.CAST_TO_CONCRETE), 1)
+        posCaller.Verify()
+
+        // Negative arm: Ref<Generic> (depth 1) -> Concrete (depth 0) must be rejected.
+        let fNeg = OptPackageFixture()
+        var negBinder = TypeSlot()
+        negBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        negBinder.nameId = fNeg.types.strings.Intern("T")
+        negBinder.binderId = fNeg.types.ReserveBinder()
+        let negGen = fNeg.types.InternType(negBinder, [])
+        let negGenRef = ArenaOptRef(fNeg.types, negGen)
+
+        let negCallee = fNeg.Fn("acceptInt", params: [fNeg.int], ret: fNeg.int)
+        negCallee.Exit(negCallee.entry, args: [negCallee.params[0]])
+        negCallee.Verify()
+
+        let negCaller = fNeg.Fn("passGenRef", params: [negGenRef], ret: fNeg.int, generics: [negGen])
+        let negRes = negCaller.Value(fNeg.int)
+        let _ = negCaller.Apply(negCaller.entry, negCallee.id, args: [negCaller.params[0]], result: negRes)
+        negCaller.Exit(negCaller.entry, args: [negRes])
+        negCaller.Verify()
+
+        @Expect(ArenaFunctionInline(fNeg.pkg).RunOnPackage(), 0)
+        @Expect(negCaller.Count(ExprKind.APPLY), 1)
+        @Expect(negCaller.Count(ExprKind.CAST_TO_CONCRETE), 0)
+        negCaller.Verify()
+    }
 }
