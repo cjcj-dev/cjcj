@@ -126,11 +126,12 @@ run(launcher||cxx,[...(launcher?[cxx]:[]),...(intelMac?['-arch','x86_64']:[]),'-
   ...[llvm+'/llvm/include',llvmBuild+'/include',sources+'/flatbuffers/include',headers].map(dir=>'-I'+dir),'-c',repo+'/runtime_shim/cjselfhost_llvmshim.cpp','-o',object],{env:clean});
 const tool=name=>llvmBuild+'/bin/'+name+p.exe,library=native+'/'+p.llvmDirectory+'/'+p.llvmLibrary;
 if(intelMac)for(const file of [out+'/third_party/flatbuffers/bin/flatc',library,native+'/lib/liblldb.dylib',native+'/bin/llc',native+'/lib/libxml2.dylib',object])checkDarwinX64(file);
-// Mach-O nlist prints N_EXT|N_PEXT private externals with an uppercase type as well, so read the dyld export
-// trie instead: --defined-only drops bound imports (U) and --format=just-symbols prints one bare name per line,
-// public re-exports included, without the "(indirect for ...)" tail. Mach-O names are matched as whole lines.
-const symbols=runCapture(tool(win?'llvm-readobj':'llvm-nm'),win?['--coff-exports',library]:mac?['--dyldinfo-only','--defined-only','--format=just-symbols',library]:['--dynamic','--defined-only','--extern-only',library]);
-const dyldExports=mac?new Set(symbols.split(/\r?\n/).map(line=>line.trim()).filter(Boolean)):null;
+// Xcode's dyld_info reads both Mach-O export trie load commands and excludes private externals.
+// Its export rows start with an offset or [re-export], followed by the exported name.
+const dynamicSymbolArgs=['--dynamic','--defined-only','--extern-only'];
+const symbols=mac?runCapture('dyld_info',['-exports',library]):
+  runCapture(tool(win?'llvm-readobj':'llvm-nm'),win?['--coff-exports',library]:[...dynamicSymbolArgs,library]);
+const dyldExports=mac?new Set(Array.from(symbols.matchAll(/^[ \t]*(?:0x[\da-fA-F]+|\[re-export\])[ \t]+(\S+)/gm),m=>m[1])):null;
 if(mac?!dyldExports.has('_LLVMInitializeX86TargetInfo'):!symbols.includes('LLVMInitializeX86TargetInfo'))throw Error('missing libLLVM X86 target export');
 // llvm-nm lines end in "<type> <name>". ELF names may carry a @VER/@@VER suffix; Mach-O prefixes
 // C names with '_'. Any defined (non-U) entry with exactly that name matches.
@@ -142,11 +143,10 @@ const hasMimalloc=text=>text.split(/\r?\n/).some(line=>{
 if(mac?dyldExports.has('_mi_malloc'):!win&&hasMimalloc(symbols))throw Error('libLLVM must not export mimalloc symbol mi_malloc: '+library);
 if(useMimalloc){
   const tools=['opt','llc','lld'].map(name=>native+'/bin/'+name+p.exe);for(const file of tools)fs.accessSync(file);
-  // Only an LLVM checkout with CJMimalloc.cmake consumes CJ_MIMALLOC_SOURCE_DIR. mimalloc is linked
-  // privately into the executables, so read the static symbol table, not .dynsym or the export trie.
-  // Mach-O linkers keep it as a private external or localize it (type t), so skip --extern-only there.
+  // CJMimalloc.cmake exports the Linux tool symbols in .dynsym, which survives release stripping.
+  // Mach-O tools can keep mimalloc as a private external or local symbol, so scan all defined symbols.
   if(fs.existsSync(llvm+'/llvm/cmake/modules/CJMimalloc.cmake'))for(const file of tools)
-    if(!hasMimalloc(runCapture(tool('llvm-nm'),mac?['--defined-only',file]:['--defined-only','--extern-only',file])))throw Error('mimalloc is not linked into '+file);
+    if(!hasMimalloc(runCapture(tool('llvm-nm'),mac?['--defined-only',file]:[...dynamicSymbolArgs,file])))throw Error('mimalloc is not linked into '+file);
 }
 const exports=runCapture(tool('llvm-nm'),['--defined-only','--extern-only',object]);
 const defined=new Set(exports.trim().split(/\r?\n/).map(line=>line.trim().split(/\s+/).at(-1).replace(/^_/,'')));
