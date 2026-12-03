@@ -15,6 +15,7 @@ import std.collection.*
 import std.convert.*
 import std.core.Box as CoreBox
 import std.sort.*
+import std.sync.AtomicInt64
 
 import cjcj::ast.ASTKind
 import cjcj::ast.ASTKindName
@@ -70,6 +71,21 @@ import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASS
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_FUNC, STATIC_INIT_VAR}
 
 private let ARENA_USER_MAIN_MANGLED_NAME: String = "user.main"
+
+internal func ArenaCompactLambdaParams(values: ArrayList<Value>, start: Int64): Unit {
+    let total = values.size
+    if (total <= start) { return }
+    var write = start
+    for (read in start..total) {
+        let value = values[read]
+        if ((let Some(param) <- (value as Parameter)) && param.GetOwnerLambda().isSome()) {
+            continue
+        }
+        if (write != read) { values[write] = value }
+        write++
+    }
+    if (write < total) { values.remove(write..total) }
+}
 
 private class ArenaInitFileVars {
     public let file: AstFile
@@ -1126,6 +1142,10 @@ public class ArenaAST2CHIR {
         CaptureArenaDeclarationMetadata(arena, cold)
         maybeUnreachable.clear()
         arena.RebuildGlobalUses()
+        if (opts.enableTimer) {
+            ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
+            ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
+        }
         let result = ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
         outputPackage = Some(cold)
         return result
@@ -1137,13 +1157,7 @@ public class ArenaAST2CHIR {
         builder.MergeAllocatedInstance()
         // CHIRBuilder puts lambda parameters in the global allocation list.
         // Their owner edge keeps the lambda and its result reachable after detachment.
-        var i = values.size
-        while (i > start) {
-            i--
-            if ((let Some(param) <- (values[i] as Parameter)) && param.GetOwnerLambda().isSome()) {
-                values.remove(at: i)
-            }
-        }
+        ArenaCompactLambdaParams(values, start)
     }
 
     private func ChIRFunction(decl: AstDecl): Option<Function> {
@@ -1224,12 +1238,13 @@ public class ArenaAST2CHIR {
 
     public func GetSrcCodeImportedFuncs(): ArrayList<Function> {
         let funcs = ArrayList<Function>()
+        let seen = HashSet<Int64>()
         for (decl in globalAndMemberFuncs) {
             if (!IsSrcCodeImportedGlobalDecl(decl)) {
                 continue
             }
             if (let Some(fn) <- (globalCache.Get(decl) as Function)) {
-                if (!ContainsFunction(funcs, fn)) {
+                if (seen.add(fn.nodeId)) {
                     funcs.add(fn)
                 }
             }
@@ -2259,10 +2274,9 @@ public class ArenaAST2CHIR {
     private func TranslateFunctionBodies(arena: ChirArenaPackage,
         bodies: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, workers: Int64): Unit {
         let workerCount = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        let pending = ArrayList<ArenaTranslator>()
+        let directPending = ArrayList<ArenaTranslator>()
+        let fallbackPending = ArrayList<(AstDecl, Function)>()
         let scheduled = HashSet<FuncId>()
-        // The batch boundaries also order shared interning and must be independent of worker count.
-        let batchSize: Int64 = 64
         for ((decl, fn, activeSubst) in bodies) {
             let id = arena.typeArena.ImportFunctionDecl(fn)
             if (arena.HasBody(id) || !scheduled.add(id)) { continue }
@@ -2270,17 +2284,21 @@ public class ArenaAST2CHIR {
             if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
                 (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
                     builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst))) {
-                pending.add(native)
-                if (pending.size == batchSize) { PublishDirect(arena, pending, workerCount) }
+                directPending.add(native)
                 continue
             }
             if (activeSubst.isSome()) {
                 throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
             }
-            PublishDirect(arena, pending, workerCount)
+            if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
+            fallbackPending.add((decl, fn))
+        }
+        PublishDirect(arena, directPending, workerCount, fallbackPending)
+        for ((decl, fn) in fallbackPending) {
+            let id = arena.typeArena.ImportFunctionDecl(fn)
+            if (arena.HasBody(id)) { continue }
             TranslateFallbackDecl(arena, decl, fn)
         }
-        PublishDirect(arena, pending, workerCount)
     }
 
     private func TranslateFallbackDecl(arena: ChirArenaPackage, decl: AstDecl, fn: Function): Unit {
@@ -2313,19 +2331,22 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>, workerCount: Int64): Unit {
+    private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>,
+        workerCount: Int64, fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
         if (pending.isEmpty()) { return }
-        let count = min(workerCount, pending.size)
-        let output = Array<Option<ChirFuncArena>>(pending.size, repeat: None)
+        let total = pending.size
+        let count = min(workerCount, total)
+        let output = Array<Option<ChirFuncArena>>(total, repeat: None)
         if (count == 1) {
-            for (i in 0..pending.size) { output[i] = pending[i].Run() }
+            for (i in 0..total) { output[i] = pending[i].Run() }
         } else {
-            let workers = Array<Future<Unit>>(count, { index =>
+            let nextIdx = AtomicInt64(0)
+            let workers = Array<Future<Unit>>(count, { _ =>
                 spawn {
-                    var i = index
-                    while (i < pending.size) {
+                    while (true) {
+                        let i = nextIdx.fetchAdd(1)
+                        if (i >= total) { break }
                         output[i] = pending[i].Run()
-                        i += count
                     }
                 }
             })
@@ -2337,7 +2358,7 @@ public class ArenaAST2CHIR {
             }
             if (let Some(e) <- error) { throw e }
         }
-        for (i in 0..pending.size) {
+        for (i in 0..total) {
             let work = pending[i]
             if (arena.HasBody(arena.typeArena.PreparedFunction(work.shell))) { continue }
             if (let Some(body) <- output[i]) {
@@ -2346,7 +2367,7 @@ public class ArenaAST2CHIR {
                 if (work.activeSubst.isSome()) {
                     throw IllegalStateException("cannot lower arena specialization " + work.shell.GetIdentifier())
                 }
-                TranslateFallbackDecl(arena, work.decl, work.shell)
+                fallbackPending.add((work.decl, work.shell))
             }
         }
         pending.clear()
@@ -3519,15 +3540,6 @@ public class ArenaAST2CHIR {
     private func IsLocalVarDecl(decl: AstDecl): Bool {
         return decl.astKind == ASTKind.VAR_DECL && !decl.TestAttr(AstAttribute.STATIC) &&
             !decl.TestAttr(AstAttribute.GLOBAL)
-    }
-
-    private func ContainsFunction(functions: ArrayList<Function>, target: Function): Bool {
-        for (fn in functions) {
-            if (fn.nodeId == target.nodeId) {
-                return true
-            }
-        }
-        return false
     }
 
     private func CreatePackageInit(nodeInitOrder!: ArrayList<ArenaInitFileVars>, suffix!: String): Unit {

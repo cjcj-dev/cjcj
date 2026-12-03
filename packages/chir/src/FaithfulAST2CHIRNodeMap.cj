@@ -80,6 +80,7 @@ public class FaithfulAST2CHIRNodeMapEntry {
 
 public class FaithfulAST2CHIRNodeMap {
     private let cache: HashMap<AstDecl, Value> = HashMap<AstDecl, Value>()
+    private let funcByMangledName: HashMap<String, Value> = HashMap<String, Value>()
 
     private let parent: Option<FaithfulAST2CHIRNodeMap>
 
@@ -90,6 +91,10 @@ public class FaithfulAST2CHIRNodeMap {
             throw IllegalStateException("AST2CHIRNodeMap duplicate node: ${ASTKindName(decl.astKind)}")
         }
         cache[decl] = value
+        if ((decl as AstFuncDecl).isSome() && !decl.mangledName.isEmpty() &&
+            !funcByMangledName.contains(decl.mangledName)) {
+            funcByMangledName[decl.mangledName] = value
+        }
     }
 
     public func TryGet(decl: AstDecl): Option<Value> {
@@ -109,11 +114,7 @@ public class FaithfulAST2CHIRNodeMap {
     // one instantiated decl per generic overload, while CHIR collects one per mangled name.
     private func TryGetSameSymbolFunc(decl: AstDecl): Option<Value> {
         if ((decl as AstFuncDecl).isNone() || decl.mangledName.isEmpty()) { return None }
-        for ((candidate, value) in cache) {
-            if ((candidate as AstFuncDecl).isSome() && candidate.mangledName == decl.mangledName) {
-                return value
-            }
-        }
+        if (let Some(value) <- funcByMangledName.get(decl.mangledName)) { return Some(value) }
         if (let Some(base) <- parent) { return base.TryGetSameSymbolFunc(decl) }
         return None
     }

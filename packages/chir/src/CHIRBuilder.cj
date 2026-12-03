@@ -350,7 +350,7 @@ public class CHIRBuilder {
                 }
             }
             context.GetAllocatedValues().add(all: values)
-            context.MergeAllocatedPtrInFuncOrLambda(bodies)
+            context.MergeAllocatedPtrInFuncOrLambdaOwned(bodies)
         })
     }
 
@@ -388,18 +388,35 @@ public class CHIRBuilder {
 
     public func MergeAllocatedInstance(): Unit {
         RequirePackageOwner()
-        context.GetAllocatedValues().add(all: allocatedValues)
-        context.GetAllocatedStructs().add(all: allocatedStructs)
-        context.GetAllocatedClasses().add(all: allocatedClasses)
-        context.GetAllocatedEnums().add(all: allocatedEnums)
-        context.GetAllocatedExtends().add(all: allocatedExtends)
-        context.MergeAllocatedPtrInFuncOrLambda(allocatedPtrInFuncOrLambda)
-        allocatedValues.clear()
-        allocatedStructs.clear()
-        allocatedClasses.clear()
-        allocatedEnums.clear()
-        allocatedExtends.clear()
-        allocatedPtrInFuncOrLambda.clear()
+        if (!allocatedValues.isEmpty()) {
+            context.GetAllocatedValues().add(all: allocatedValues)
+            allocatedValues.clear()
+        }
+        if (!allocatedStructs.isEmpty()) {
+            context.GetAllocatedStructs().add(all: allocatedStructs)
+            allocatedStructs.clear()
+        }
+        if (!allocatedClasses.isEmpty()) {
+            context.GetAllocatedClasses().add(all: allocatedClasses)
+            allocatedClasses.clear()
+        }
+        if (!allocatedEnums.isEmpty()) {
+            context.GetAllocatedEnums().add(all: allocatedEnums)
+            allocatedEnums.clear()
+        }
+        if (!allocatedExtends.isEmpty()) {
+            context.GetAllocatedExtends().add(all: allocatedExtends)
+            allocatedExtends.clear()
+        }
+        if (!allocatedPtrInFuncOrLambda.isEmpty()) {
+            let bodies = allocatedPtrInFuncOrLambda
+            allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
+            context.MergeAllocatedPtrInFuncOrLambdaOwned(bodies)
+        }
+    }
+
+    internal func AllocatedPtrMapRefForTest(): HashMap<Int64, ArrayList<Base>> {
+        return allocatedPtrInFuncOrLambda
     }
 
     private func StoreAllocatedPtrInFuncOrLambda(bg: BlockGroup, ptr!: Option<Base> = None): Unit {

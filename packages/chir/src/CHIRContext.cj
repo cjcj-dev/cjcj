@@ -734,11 +734,23 @@ public class CHIRContext {
     }
 
     public func MergeAllocatedPtrInFuncOrLambda(input: HashMap<Int64, ArrayList<Base>>): Unit {
+        if (input.isEmpty()) { return }
         for ((blockGroupId, ptrs) in input) {
             if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
                 allocatedPtrs.add(all: ptrs)
             } else {
                 allocatedPtrInFuncOrLambda[blockGroupId] = ptrs.clone()
+            }
+        }
+    }
+
+    internal func MergeAllocatedPtrInFuncOrLambdaOwned(input: HashMap<Int64, ArrayList<Base>>): Unit {
+        if (input.isEmpty()) { return }
+        for ((blockGroupId, ptrs) in input) {
+            if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
+                allocatedPtrs.add(all: ptrs)
+            } else {
+                allocatedPtrInFuncOrLambda[blockGroupId] = ptrs
             }
         }
     }
@@ -762,7 +774,7 @@ public class CHIRContext {
 
     public func FreeMemoryInFunc(funcBody: BlockGroup): Unit {
         ClearBlocksInFuncFast(funcBody)
-        if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.get(funcBody.nodeId)) {
+        if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.remove(funcBody.nodeId)) {
             for (ptr in ptrs) {
                 if (let Some(localVal) <- (ptr as Value)) {
                     if (localVal.IsLocalVar() || localVal.IsBlock() || localVal.IsBlockGroup()) {
@@ -770,10 +782,9 @@ public class CHIRContext {
                     }
                 }
             }
-            let useBatchExternalCleanup = ptrs.size >= 64
-            let deadExprIds = if (useBatchExternalCleanup) { HashSet<Int64>() } else { HashSet<Int64>(0) }
-            let externalOperands = ArrayList<Value>()
-            let externalOperandIds = if (useBatchExternalCleanup) { HashSet<Int64>() } else { HashSet<Int64>(0) }
+            var deadExprIds: Option<HashSet<Int64>> = None
+            var externalOperands: Option<ArrayList<Value>> = None
+            var externalOperandIds: Option<HashSet<Int64>> = None
             for (ptr in ptrs) {
                 if (let Some(expr) <- (ptr as Expression)) {
                     if (let Some(lambdaExpr) <- (expr as Lambda)) {
@@ -790,38 +801,47 @@ public class CHIRContext {
                         expr.ClearParent()
                     }
                     let exprOperands = expr.GetOperandsRef()
-                    if (useBatchExternalCleanup) {
-                        var addedExpr = false
-                        for (operand in exprOperands) {
-                            if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
-                                operand.GetUsersRef().isEmpty()) {
-                                continue
-                            }
-                            if (!addedExpr) {
-                                deadExprIds.add(expr.nodeId)
-                                addedExpr = true
-                            }
-                            if (!externalOperandIds.contains(operand.nodeId)) {
-                                externalOperandIds.add(operand.nodeId)
-                                externalOperands.add(operand)
-                            }
+                    var addedExpr = false
+                    for (operand in exprOperands) {
+                        if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
+                            operand.GetUsersRef().isEmpty()) {
+                            continue
                         }
-                        expr.ClearOperandsOnly()
-                    } else {
-                        for (operand in exprOperands) {
-                            if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
-                                operand.GetUsersRef().isEmpty()) {
-                                continue
+                        if (!addedExpr) {
+                            let ids = if (let Some(existing) <- deadExprIds) {
+                                existing
+                            } else {
+                                let fresh = HashSet<Int64>()
+                                deadExprIds = Some(fresh)
+                                fresh
                             }
-                            operand.RemoveUserOccurrenceOnly(expr)
+                            ids.add(expr.nodeId)
+                            addedExpr = true
                         }
-                        expr.ClearOperandsOnly()
+                        let opIds = if (let Some(existing) <- externalOperandIds) {
+                            existing
+                        } else {
+                            let fresh = HashSet<Int64>()
+                            externalOperandIds = Some(fresh)
+                            fresh
+                        }
+                        if (opIds.add(operand.nodeId)) {
+                            let ops = if (let Some(existing) <- externalOperands) {
+                                existing
+                            } else {
+                                let fresh = ArrayList<Value>()
+                                externalOperands = Some(fresh)
+                                fresh
+                            }
+                            ops.add(operand)
+                        }
                     }
+                    expr.ClearOperandsOnly()
                 }
             }
-            if (useBatchExternalCleanup && !deadExprIds.isEmpty()) {
-                for (operand in externalOperands) {
-                    operand.RemoveUsersByIds(deadExprIds)
+            if ((let Some(ids) <- deadExprIds) && (let Some(ops) <- externalOperands)) {
+                for (operand in ops) {
+                    operand.RemoveUsersByIds(ids)
                 }
             }
             ptrs.clear()
