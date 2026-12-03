@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.{AtomicBool, AtomicUInt64, Mutex}
+import std.sync.{AtomicBool, AtomicOptionReference, AtomicUInt64, Mutex}
 
 // Keep invalid and combined masks out of the single-flag API.
 public struct SemaFlag {
@@ -34,25 +34,28 @@ public struct CallResolution {
 
 // The bucket remains stable after Sema. Downstream readers may still call a
 // lazy AST property, which can initialize this value without editing the map.
-class SemaLazyValue<T> {
-    private var value: Option<T>
+// Atomic publication keeps reads completely lock-free in all phases while
+// still guaranteeing single-instance lazy creation under concurrent readers.
+class SemaLazyValue<T> where T <: Object {
+    private let value: AtomicOptionReference<T>
     private let lock: Mutex
 
     init(value: Option<T>, lock: Mutex) {
-        this.value = value
+        this.value = AtomicOptionReference<T>(value)
         this.lock = lock
     }
 
     func Get(table!: Option<PackageSemaTable> = None): Option<T> {
-        if ((let Some(owner) <- table) && owner.IsBodyPhaseActive()) { return value }
-        return synchronized(lock) { value }
+        let _ = table
+        return value.load()
     }
 
     func GetOrCreate(create: () -> T): T {
+        if (let Some(existing) <- value.load()) { return existing }
         synchronized(lock) {
-            if (let Some(existing) <- value) { return existing }
+            if (let Some(existing) <- value.load()) { return existing }
             let created = create()
-            value = Some(created)
+            value.store(Some(created))
             return created
         }
     }
@@ -134,7 +137,7 @@ private class SemaBucket {
     var constNumValues: Option<HashMap<UInt32, SemaLazyValue<ConstNumValue>>> = None
     var mapExprs: Option<HashMap<UInt32, Option<Expr>>> = None
     var symbols: Option<HashMap<UInt32, Option<Symbol>>> = None
-    var bindings: Option<HashMap<UInt64, Option<Decl>>> = None
+    var bindings: Option<HashMap<UInt64, (Symbol, Option<Decl>)>> = None
     var aliasTys: Option<HashMap<UInt32, Option<Ty>>> = None
     var initializers: Option<HashMap<UInt32, Option<Expr>>> = None
     var symbolTargets: Option<HashMap<UInt32, Option<Decl>>> = None
@@ -195,9 +198,9 @@ private class SemaBucket {
         return map
     }
 
-    func EnsureBindings(): HashMap<UInt64, Option<Decl>> {
+    func EnsureBindings(): HashMap<UInt64, (Symbol, Option<Decl>)> {
         if (let Some(map) <- bindings) { return map }
-        let map = HashMap<UInt64, Option<Decl>>(2)
+        let map = HashMap<UInt64, (Symbol, Option<Decl>)>(2)
         bindings = Some(map)
         return map
     }
@@ -221,6 +224,21 @@ private class SemaBucket {
         let map = HashMap<UInt32, Option<Decl>>(2)
         symbolTargets = Some(map)
         return map
+    }
+
+    func Clear(): Unit {
+        desugarExpr = None
+        targets = None
+        callInfo = None
+        nameRefInfo = None
+        retainedTypeLists = None
+        constNumValues = None
+        mapExprs = None
+        symbols = None
+        bindings = None
+        aliasTys = None
+        initializers = None
+        symbolTargets = None
     }
 }
 
@@ -262,6 +280,7 @@ public class PackageSemaTable {
     private let buckets: Array<SemaBucket>
     private let serialBucket = SemaBucket()
     private let syntheticBucket = SemaBucket()
+    private let syntheticNodes = ArrayList<Node>(0)
     private let syntheticTys = ArrayList<Option<Ty>>(0)
     private let syntheticAttrs = ArrayList<ASTAttributeBits>(0)
     private let syntheticModes = ArrayList<UInt8>(0)
@@ -468,6 +487,7 @@ public class PackageSemaTable {
         let initialTy: Option<Ty> = if (attached) { node.GetTy() } else { None }
         let initialMode = if (attached) { node.resolvedMode.WireValue() } else { UInt8.Max }
         node.astIdentity = nodeIds.Allocate()
+        syntheticNodes.add(node)
         syntheticTys.add(initialTy)
         syntheticAttrs.add(initialAttrs)
         syntheticModes.add(initialMode)
@@ -694,13 +714,17 @@ public class PackageSemaTable {
     func FindSymbolBinding(node: Node, symbol: Symbol): Option<Option<Decl>> {
         let i = Index(node)
         if ((SparseFieldsAt(i) & symbolBindingBit) == 0) { return None }
-        if (let Some(map) <- Bucket(i).bindings) { return map.get((UInt64(i) << 32) | UInt64(symbol.symbolId.raw)) }
+        if (let Some(map) <- Bucket(i).bindings) {
+            if (let Some(entry) <- map.get((UInt64(i) << 32) | UInt64(symbol.symbolId.raw))) {
+                return Some(entry[1])
+            }
+        }
         return None
     }
 
     func SetSymbolBinding(node: Node, symbol: Symbol, value: Option<Decl>): Unit {
         let i = WriteIndex(node)
-        Bucket(i).EnsureBindings()[(UInt64(i) << 32) | UInt64(symbol.symbolId.raw)] = value
+        Bucket(i).EnsureBindings()[(UInt64(i) << 32) | UInt64(symbol.symbolId.raw)] = (symbol, value)
         MarkSparse(i, symbolBindingBit)
     }
 
@@ -764,5 +788,192 @@ public class PackageSemaTable {
             sparseFields[i] = 0
         }
         buckets[Int64(slot)] = SemaBucket()
+    }
+
+    private static func FlushFlags(node: Node, flagBits: UInt32): Unit {
+        let written = flagBits >> 16
+        if ((written & 0x7u32) != 0u32) {
+            if (let Some(expr) <- (node as Expr)) {
+                if ((written & (1u32 << 0)) != 0u32) { expr.SetStoredIsConst((flagBits & (1u32 << 0)) != 0u32) }
+                if ((written & (1u32 << 1)) != 0u32) { expr.SetStoredIsBaseFunc((flagBits & (1u32 << 1)) != 0u32) }
+                if ((written & (1u32 << 2)) != 0u32) { expr.SetStoredIsInFlowExpr((flagBits & (1u32 << 2)) != 0u32) }
+            }
+        }
+        if ((written & (1u32 << 3)) != 0u32) {
+            if (let Some(sub) <- (node as SubscriptExpr)) {
+                sub.SetStoredIsTupleAccess((flagBits & (1u32 << 3)) != 0u32)
+            }
+        }
+        if ((written & ((1u32 << 4) | (1u32 << 5))) != 0u32) {
+            if (let Some(nre) <- (node as NameReferenceExpr)) {
+                if ((written & (1u32 << 4)) != 0u32) { nre.SetStoredIsAlone((flagBits & (1u32 << 4)) != 0u32) }
+                if ((written & (1u32 << 5)) != 0u32) {
+                    nre.SetStoredCompilerAddedTyArgs((flagBits & (1u32 << 5)) != 0u32)
+                }
+            }
+        }
+        if ((written & ((1u32 << 6) | (1u32 << 7))) != 0u32) {
+            if (let Some(ma) <- (node as MemberAccess)) {
+                if ((written & (1u32 << 6)) != 0u32) { ma.SetStoredIsExposedAccess((flagBits & (1u32 << 6)) != 0u32) }
+                if ((written & (1u32 << 7)) != 0u32) { ma.SetStoredIsPattern((flagBits & (1u32 << 7)) != 0u32) }
+            }
+        }
+        if ((written & ((1u32 << 8) | (1u32 << 9))) != 0u32) {
+            if (let Some(re) <- (node as RefExpr)) {
+                if ((written & (1u32 << 8)) != 0u32) { re.SetStoredIsThis((flagBits & (1u32 << 8)) != 0u32) }
+                if ((written & (1u32 << 9)) != 0u32) { re.SetStoredIsSuper((flagBits & (1u32 << 9)) != 0u32) }
+            }
+        }
+        if ((written & ((1u32 << 10) | (1u32 << 11))) != 0u32) {
+            if (let Some(tp) <- (node as TypePattern)) {
+                if ((written & (1u32 << 10)) != 0u32) {
+                    tp.SetStoredNeedRuntimeTypeCheck((flagBits & (1u32 << 10)) != 0u32)
+                }
+                if ((written & (1u32 << 11)) != 0u32) {
+                    tp.SetStoredMatchBeforeRuntime((flagBits & (1u32 << 11)) != 0u32)
+                }
+            }
+        }
+    }
+
+    private func FlushNode(node: Node, i: Int64): Unit {
+        let ty = if (i < nodeCount) { tys[i] } else { syntheticTys[i - nodeCount] }
+        node.SetStoredTy(ty)
+        node.SetStoredAttributeBits(AttrsAt(i))
+        let modeTag = if (i < nodeCount) { resolvedModes[i] } else { syntheticModes[i - nodeCount] }
+        if (modeTag != UInt8.Max) {
+            node.SetStoredResolvedMode(ASTMode.FromWire(modeTag))
+        }
+        let flagBits = FlagsAt(i)
+        if (flagBits != 0u32) {
+            FlushFlags(node, flagBits)
+        }
+        let sparse = SparseFieldsAt(i)
+        if (sparse != 0u16) {
+            let bucket = Bucket(i)
+            let key = UInt32(i)
+            if ((sparse & desugarExprBit) != 0u16) {
+                if ((let Some(map) <- bucket.desugarExpr) && (let Some(val) <- map.get(key))) {
+                    if (let Some(expr) <- (node as Expr)) {
+                        expr.SetStoredDesugarExpr(val)
+                    } else if (let Some(vp) <- (node as VarPattern)) {
+                        vp.SetStoredDesugarExpr(val)
+                    } else if (let Some(tp) <- (node as TypePattern)) {
+                        tp.SetStoredDesugarExpr(val)
+                    }
+                }
+            }
+            if ((sparse & targetBit) != 0u16) {
+                if ((let Some(map) <- bucket.targets) && (let Some(val) <- map.get(key))) {
+                    match (node) {
+                        case r: RefExpr => r.ref.SetStoredTarget(val)
+                        case r: RefType => r.ref.SetStoredTarget(val)
+                        case m: MemberAccess => m.SetStoredTarget(val)
+                        case q: QualifiedType => q.SetStoredTarget(val)
+                        case _ => ()
+                    }
+                }
+            }
+            if ((sparse & constNumBit) != 0u16) {
+                if ((let Some(map) <- bucket.constNumValues) && (let Some(lazyVal) <- map.get(key))) {
+                    if (let Some(expr) <- (node as Expr)) {
+                        expr.SetStoredConstNumValue(lazyVal.Get())
+                    }
+                }
+            }
+            if ((sparse & mapExprBit) != 0u16) {
+                if ((let Some(map) <- bucket.mapExprs) && (let Some(val) <- map.get(key))) {
+                    if (let Some(expr) <- (node as Expr)) {
+                        expr.SetStoredMapExpr(val)
+                    }
+                }
+            }
+            if ((sparse & symbolBit) != 0u16) {
+                if ((let Some(map) <- bucket.symbols) && (let Some(val) <- map.get(key))) {
+                    node.SetStoredSymbol(val)
+                }
+            }
+            if ((sparse & callInfoBit) != 0u16) {
+                if ((let Some(map) <- bucket.callInfo) && (let Some(info) <- map.get(key))) {
+                    if (let Some(call) <- (node as CallExpr)) {
+                        call.SetStoredCallInfo(info)
+                    }
+                }
+            }
+            if ((sparse & nameRefInfoBit) != 0u16) {
+                if ((let Some(map) <- bucket.nameRefInfo) && (let Some(info) <- map.get(key))) {
+                    if (let Some(nre) <- (node as NameReferenceExpr)) {
+                        nre.SetStoredNameRefInfo(info.GetStoredInstantiationTypes(this),
+                            info.callOrPattern, info.matchedParentTy, info.aliasTarget)
+                    }
+                }
+            }
+            if ((sparse & aliasTyBit) != 0u16) {
+                if ((let Some(map) <- bucket.aliasTys) && (let Some(val) <- map.get(key))) {
+                    if (let Some(tyNode) <- (node as Type)) {
+                        tyNode.SetStoredAliasTy(val)
+                    }
+                }
+            }
+            if ((sparse & initializerBit) != 0u16) {
+                if ((let Some(map) <- bucket.initializers) && (let Some(val) <- map.get(key))) {
+                    if (let Some(vd) <- (node as VarDeclAbstract)) {
+                        vd.SetStoredInitializer(val)
+                    }
+                }
+            }
+            node.semaStorage = None
+            if ((sparse & symbolTargetBit) != 0u16) {
+                if ((let Some(map) <- bucket.symbolTargets) && (let Some(val) <- map.get(key))) {
+                    if (let Some(sym) <- node.symbol) {
+                        sym.SetStoredTarget(val)
+                    }
+                }
+            }
+            return
+        }
+        node.semaStorage = None
+    }
+
+    private static func FlushBucketBindings(bucket: SemaBucket): Unit {
+        if (let Some(map) <- bucket.bindings) {
+            for ((_, entry) in map) {
+                let (sym, target) = entry
+                sym.SetStoredTarget(target)
+            }
+        }
+    }
+
+    // Materialize all table-backed Sema facts back into direct AST fields and
+    // detach every node so downstream passes read direct fields and GC can
+    // reclaim the side tables immediately after body checking.
+    public func Detach(nodes: Array<Node>): Unit {
+        RequireCoordinator()
+        if (workersActive) {
+            throw IllegalStateException("Cannot detach PackageSemaTable while body workers are active")
+        }
+        if (nodes.size != nodeCount) {
+            throw IllegalArgumentException("Invalid node array for PackageSemaTable detach")
+        }
+        for (i in 0..nodeCount) {
+            FlushNode(nodes[i], i)
+        }
+        for (offset in 0..syntheticNodes.size) {
+            FlushNode(syntheticNodes[offset], nodeCount + offset)
+        }
+        FlushBucketBindings(serialBucket)
+        FlushBucketBindings(syntheticBucket)
+        for (bucket in buckets) {
+            FlushBucketBindings(bucket)
+            bucket.Clear()
+        }
+        serialBucket.Clear()
+        syntheticBucket.Clear()
+        syntheticNodes.clear()
+        syntheticTys.clear()
+        syntheticAttrs.clear()
+        syntheticModes.clear()
+        syntheticFlags.clear()
+        syntheticSparseFields.clear()
     }
 }

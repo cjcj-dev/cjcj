@@ -17,6 +17,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     private var storedModifiers: Option<ArrayList<Modifier>> = None
     public prop modifiers: ArrayList<Modifier> {
         get() {
+            if (let Some(value) <- storedModifiers) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedModifiers) {
                     value
@@ -40,11 +43,18 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetModifiersOrNone(): Option<ArrayList<Modifier>> {
-        return synchronized(LazyFieldLock()) { storedModifiers }
+        return storedModifiers
     }
 
     public func ClearModifiers(): Unit {
         RequirePrivateBodySyntax(this)
+        if (!IsParallelBodySemaActive()) {
+            if (let Some(value) <- storedModifiers) {
+                value.clear()
+                storedModifiers = None
+            }
+            return
+        }
         synchronized(LazyFieldLock()) {
             if (let Some(value) <- storedModifiers) {
                 value.clear()
@@ -56,6 +66,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     private var storedAnnotations: Option<ArrayList<Annotation>> = None
     public prop annotations: ArrayList<Annotation> {
         get() {
+            if (let Some(value) <- storedAnnotations) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedAnnotations) {
                     value
@@ -79,11 +92,18 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetAnnotationsOrNone(): Option<ArrayList<Annotation>> {
-        return synchronized(LazyFieldLock()) { storedAnnotations }
+        return storedAnnotations
     }
 
     public func ClearAnnotations(): Unit {
         RequirePrivateBodySyntax(this)
+        if (!IsParallelBodySemaActive()) {
+            if (let Some(value) <- storedAnnotations) {
+                value.clear()
+                storedAnnotations = None
+            }
+            return
+        }
         synchronized(LazyFieldLock()) {
             if (let Some(value) <- storedAnnotations) {
                 value.clear()
@@ -107,25 +127,32 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     private var hashOpt: Option<DeclHash> = None
 
     public func GetHashOrNone(): Option<DeclHash> {
-        return synchronized(LazyFieldLock()) { hashOpt }
+        return hashOpt
     }
 
     public func CopyHashFrom(source: DeclHash): Unit {
         RequirePrivateBodySyntax(this)
+        let value = DeclHash()
+        value.instVar = source.instVar
+        value.virt = source.virt
+        value.sig = source.sig
+        value.srcUse = source.srcUse
+        value.bodyHash = source.bodyHash
+        value.gvid = source.gvid
+        if (!IsParallelBodySemaActive()) {
+            hashOpt = Some(value)
+            return
+        }
         synchronized(LazyFieldLock()) {
-            let value = DeclHash()
-            value.instVar = source.instVar
-            value.virt = source.virt
-            value.sig = source.sig
-            value.srcUse = source.srcUse
-            value.bodyHash = source.bodyHash
-            value.gvid = source.gvid
             hashOpt = Some(value)
         }
     }
 
     public mut prop hash: DeclHash {
         get() {
+            if (let Some(value) <- hashOpt) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- hashOpt) {
                     value
@@ -139,6 +166,10 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
         }
         set(value) {
             RequirePrivateBodySyntax(this)
+            if (!IsParallelBodySemaActive()) {
+                hashOpt = Some(value)
+                return
+            }
             synchronized(LazyFieldLock()) { hashOpt = Some(value) }
         }
     }
@@ -156,6 +187,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     private var storedDependencies: Option<ArrayList<Option<Decl>>> = None
     public prop dependencies: ArrayList<Option<Decl>> {
         get() {
+            if (let Some(value) <- storedDependencies) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedDependencies) {
                     value
@@ -179,11 +213,18 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetDependenciesOrNone(): Option<ArrayList<Option<Decl>>> {
-        return synchronized(LazyFieldLock()) { storedDependencies }
+        return storedDependencies
     }
 
     public func ClearDependencies(): Unit {
         RequirePrivateBodySyntax(this)
+        if (!IsParallelBodySemaActive()) {
+            if (let Some(value) <- storedDependencies) {
+                value.clear()
+                storedDependencies = None
+            }
+            return
+        }
         synchronized(LazyFieldLock()) {
             if (let Some(value) <- storedDependencies) {
                 value.clear()
@@ -675,6 +716,7 @@ public open class VarDeclAbstract <: Decl {
         { node, value => node.storedInitializer = value }, index: 48,
         sema: ({ table, node => table.FindInitializer(node) }, { table, node, value => table.SetInitializer(node, value) }))
     private var storedInitializer: Option<Expr> = None
+    func SetStoredInitializer(value: Option<Expr>): Unit { storedInitializer = value }
     public mut prop initializer: Option<Expr> {
         get() { return bodyInitializer.Read(this, storedInitializer) }
         set(value) { if (!bodyInitializer.Write(this, this, value)) { storedInitializer = value } }

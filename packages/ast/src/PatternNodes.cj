@@ -93,6 +93,7 @@ public class VarPattern <: Pattern {
         { node, value => node.storedDesugarExpr = value }, index: 57,
         sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
+    func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
         set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
@@ -169,6 +170,7 @@ public class TypePattern <: Pattern {
         { node, value => node.storedDesugarExpr = value }, index: 58,
         sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
+    func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     public mut prop desugarExpr: Option<Expr> {
         get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
         set(value) { if (!bodyDesugarExpr.Write(this, this, value)) { storedDesugarExpr = value } }
@@ -177,6 +179,7 @@ public class TypePattern <: Pattern {
     private static let bodyNeedRuntimeTypeCheck = BodyField<TypePattern, Bool>(
         { node, value => node.storedNeedRuntimeTypeCheck = value }, index: 59, sema: SemaFlagAccess(SemaFlag.needRuntimeTypeCheck))
     private var storedNeedRuntimeTypeCheck: Bool = true
+    func SetStoredNeedRuntimeTypeCheck(value: Bool): Unit { storedNeedRuntimeTypeCheck = value }
     public mut prop needRuntimeTypeCheck: Bool {
         get() { return bodyNeedRuntimeTypeCheck.Read(this, storedNeedRuntimeTypeCheck) }
         set(value) { if (!bodyNeedRuntimeTypeCheck.Write(this, this, value)) { storedNeedRuntimeTypeCheck = value } }
@@ -184,6 +187,7 @@ public class TypePattern <: Pattern {
     private static let bodyMatchBeforeRuntime = BodyField<TypePattern, Bool>(
         { node, value => node.storedMatchBeforeRuntime = value }, sema: SemaFlagAccess(SemaFlag.matchBeforeRuntime))
     private var storedMatchBeforeRuntime: Bool = true
+    func SetStoredMatchBeforeRuntime(value: Bool): Unit { storedMatchBeforeRuntime = value }
     public mut prop matchBeforeRuntime: Bool {
         get() { return bodyMatchBeforeRuntime.Read(this, storedMatchBeforeRuntime) }
         set(value) { if (!bodyMatchBeforeRuntime.Write(this, this, value)) { storedMatchBeforeRuntime = value } }

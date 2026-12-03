@@ -147,6 +147,10 @@ public open class Node <: Hashable & Equatable<Node> {
         sema: ({ table, node => table.FindResolvedMode(node) }, { table, node, value => table.SetResolvedMode(node, value) }))
     private var storedResolvedMode: ASTMode = ASTMode.NOT
     func StoredResolvedMode(): ASTMode { storedResolvedMode }
+    func SetStoredResolvedMode(mode: ASTMode): Unit { storedResolvedMode = mode }
+    func SetStoredSymbol(value: Option<Symbol>): Unit { storedSymbol = value }
+    func SetStoredTy(newTy: Option<Ty>): Unit { ty = newTy }
+    func SetStoredAttributeBits(bits: ASTAttributeBits): Unit { attributes = bits }
     public mut prop resolvedMode: ASTMode {
         get() { return bodyResolvedMode.Read(this, storedResolvedMode) }
         set(value) { if (!bodyResolvedMode.Write(this, storedResolvedMode, value)) { storedResolvedMode = value } }
@@ -933,6 +937,7 @@ public class Reference {
     }
 
     private var storedTarget: Option<Decl> = None
+    func SetStoredTarget(value: Option<Decl>): Unit { storedTarget = value }
     public mut prop target: Option<Decl> {
         get() {
             if ((let Some(node) <- owner) && node.semaStorage.isSome() && IsAttachedTo(node)) {
@@ -969,6 +974,9 @@ public class Reference {
                 (let Some(value) <- bodyTargets.Edit(results, this, node,
                     { => synchronized(targetsLocks[Int64(targetsStripe)]) { CopyBodyList(storedTargets) } },
                     EnsureBodyList<Option<Decl>>))) { return value.getOrThrow() }
+            if (let Some(value) <- storedTargets) {
+                return value
+            }
             return synchronized(targetsLocks[Int64(targetsStripe)]) {
                 if (let Some(value) <- storedTargets) {
                     value
@@ -993,12 +1001,17 @@ public class Reference {
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
             (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
-        return synchronized(targetsLocks[Int64(targetsStripe)]) { storedTargets }
+        return storedTargets
     }
 
     public func ClearTargets(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
             bodyTargets.Clear(results, this, node, None, ClearBodyList<Option<Decl>>)) { return }
+        if (!IsParallelBodySemaActive()) {
+            ClearBodyList(storedTargets)
+            storedTargets = None
+            return
+        }
         synchronized(targetsLocks[Int64(targetsStripe)]) {
             ClearBodyList(storedTargets)
             storedTargets = None

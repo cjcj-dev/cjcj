@@ -2310,6 +2310,7 @@ public class TypeManager {
         let nonInterned = ty.tyId == TyId.INVALID && !ty.isEphemeralInterned
         if (!functional && nonInterned) {
             for (i in 0..ty.typeArgs.size) { ty.typeArgs[i] = ReplaceIdealTy(ty.typeArgs[i], false, None) }
+            ty.RefreshAggregateFlags()
             return ty
         }
         if (!functional) { return ReplaceIdealComposite(ty, false, None, nonInterned) }
@@ -2681,7 +2682,7 @@ public class TypeManager {
             subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size
     }
 
-    public func TrimWorkerCachesIfLarge(limit!: Int64 = 4096): Unit {
+    public func TrimWorkerCachesIfLarge(limit!: Int64 = 1024): Unit {
         if (SemaQueryCacheSize() > limit) {
             ReleaseSemaQueryCaches()
         }
@@ -2691,6 +2692,19 @@ public class TypeManager {
                 tyVarPool.clear()
             }
         }
+    }
+
+    public func ResetAfterDeferredBody(): Unit {
+        constraints.Clear()
+        unsolvedTyVars.clear()
+        tyVarScopes.clear()
+        tyVarScopes.add(TyVarScope())
+        tyVarScopeDepth.clear()
+        instCtxScopes.clear()
+        dummyGenDecls.clear()
+        nextUniqId = 0u64
+        ClearRecordUsedExtends()
+        ReleaseWorkerCaches()
     }
 
     public func ReleaseWorkerCaches(): Unit {

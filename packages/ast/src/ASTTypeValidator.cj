@@ -4,30 +4,12 @@ import cjcj::basic.{DiagnosticEngine, DiagKindRefactor}
 import cjcj::basic.Range as BasicRange
 import std.collection.*
 
-private class ValidRangeFrame {
-    public let kind: ASTKind
-    public let begin: Position
-    public let end: Position
-    public let range: BasicRange
-
-    public init(node: Node) {
-        kind = node.astKind
-        begin = node.begin
-        end = node.end
-        range = MakeRange(node.begin, node.end)
-    }
-
-    public func IsForNode(node: Node): Bool {
-        return kind == node.astKind && begin == node.begin && end == node.end
-    }
-}
-
 public class ASTTypeValidator {
     public var failed: Bool = false
     public var firstInvalid: Option<Node> = None
     public let messages: ArrayList<String> = ArrayList<String>()
     private var walkerID: UInt32 = 0u32
-    private let validRanges: ArrayList<ValidRangeFrame> = ArrayList<ValidRangeFrame>()
+    private let validRangeNodes: ArrayList<Node> = ArrayList<Node>()
     private let checkStatus: ArrayList<Bool> = ArrayList<Bool>()
     private var diagEngine: Option<DiagnosticEngine> = None
 
@@ -47,9 +29,8 @@ public class ASTTypeValidator {
         failed = false
         firstInvalid = None
         messages.clear()
-        validRanges.clear()
+        validRangeNodes.clear()
         checkStatus.clear()
-        validRanges.add(ValidRangeFrameForDefault())
         walkerID = GetNextWalkerID()
         let walker = Walker(pkg, walkerID, visitPre: { node: Node => PreVisitor(node) },
             visitPost: { node: Node => PostVisitor(node) })
@@ -57,10 +38,13 @@ public class ASTTypeValidator {
         return !failed
     }
 
+    private static func hasNonZeroRange(node: Node): Bool {
+        return !node.begin.IsZero() && (node.begin.fileID != node.end.fileID || !node.end.IsZero())
+    }
+
     public func PreVisitor(node: Node): VisitAction {
-        let range = MakeRange(node.begin, node.end)
-        if (!range.HasZero()) {
-            validRanges.add(ValidRangeFrame(node))
+        if (hasNonZeroRange(node)) {
+            validRangeNodes.add(node)
         }
         var strategy = getNodeValidatingStrategy(node)
         var action = strategy[0]
@@ -174,19 +158,20 @@ public class ASTTypeValidator {
     }
 
     private func currentValidRange(): BasicRange {
-        if (!validRanges.isEmpty()) {
-            return validRanges[validRanges.size - 1].range
+        if (!validRangeNodes.isEmpty()) {
+            let last = validRangeNodes[validRangeNodes.size - 1]
+            return MakeRange(last.begin, last.end)
         }
         return MakeRange(DEFAULT_POSITION, DEFAULT_POSITION)
     }
 
     private func popValidRangeIfCurrent(node: Node): Unit {
-        if (validRanges.isEmpty()) {
+        if (validRangeNodes.isEmpty()) {
             return
         }
-        let last = validRanges[validRanges.size - 1]
-        if (last.IsForNode(node)) {
-            validRanges.remove(at: validRanges.size - 1)
+        let last = validRangeNodes[validRangeNodes.size - 1]
+        if (last.astKind == node.astKind && last.begin == node.begin && last.end == node.end) {
+            validRangeNodes.remove(at: validRangeNodes.size - 1)
         }
     }
 
@@ -211,30 +196,39 @@ public class ASTTypeValidator {
     }
 
     private func isIgnoredTargetNode(node: Node): Bool {
-        return IsTypeNode(node) || node.astKind == ASTKind.MACRO_EXPAND_DECL ||
-            node.astKind == ASTKind.MACRO_EXPAND_EXPR || node.astKind == ASTKind.MACRO_EXPAND_PARAM
+        if (IsTypeNode(node)) { return true }
+        return match (node.astKind) {
+            case ASTKind.MACRO_EXPAND_DECL | ASTKind.MACRO_EXPAND_EXPR | ASTKind.MACRO_EXPAND_PARAM => true
+            case _ => false
+        }
     }
 
     private func isIgnoreKind(kind: ASTKind): Bool {
         // Features are package metadata, not typed expressions/declarations.
         // The reference semantic walker omits File.feature altogether; our
         // general walker retains it for structural/serialization consumers.
-        return kind == ASTKind.GENERIC_PARAM_DECL || kind == ASTKind.GENERIC_CONSTRAINT ||
-            kind == ASTKind.PRIMARY_CTOR_DECL || kind == ASTKind.TYPE_ALIAS_DECL ||
-            kind == ASTKind.BUILTIN_DECL || kind == ASTKind.MODIFIER || kind == ASTKind.ANNOTATION ||
-            kind == ASTKind.PACKAGE_SPEC || kind == ASTKind.IMPORT_SPEC || kind == ASTKind.FEATURES_DIRECTIVE ||
-            kind == ASTKind.WILDCARD_PATTERN || kind == ASTKind.GENERIC ||
-            kind == ASTKind.MACRO_EXPAND_DECL || kind == ASTKind.MACRO_EXPAND_EXPR ||
-            kind == ASTKind.MACRO_EXPAND_PARAM
+        return match (kind) {
+            case ASTKind.GENERIC_PARAM_DECL | ASTKind.GENERIC_CONSTRAINT |
+                ASTKind.PRIMARY_CTOR_DECL | ASTKind.TYPE_ALIAS_DECL |
+                ASTKind.BUILTIN_DECL | ASTKind.MODIFIER | ASTKind.ANNOTATION |
+                ASTKind.PACKAGE_SPEC | ASTKind.IMPORT_SPEC | ASTKind.FEATURES_DIRECTIVE |
+                ASTKind.WILDCARD_PATTERN | ASTKind.GENERIC |
+                ASTKind.MACRO_EXPAND_DECL | ASTKind.MACRO_EXPAND_EXPR |
+                ASTKind.MACRO_EXPAND_PARAM => true
+            case _ => false
+        }
     }
 
     private func isNoneTyKind(kind: ASTKind): Bool {
-        return kind == ASTKind.PACKAGE || kind == ASTKind.FILE || kind == ASTKind.PRIMARY_CTOR_DECL ||
-            kind == ASTKind.MACRO_DECL || kind == ASTKind.MAIN_DECL ||
-            kind == ASTKind.CLASS_BODY || kind == ASTKind.INTERFACE_BODY ||
-            kind == ASTKind.STRUCT_BODY || kind == ASTKind.DUMMY_BODY ||
-            kind == ASTKind.RETURN_EXPR || kind == ASTKind.LET_PATTERN_DESTRUCTOR ||
-            kind == ASTKind.FUNC_PARAM_LIST
+        return match (kind) {
+            case ASTKind.PACKAGE | ASTKind.FILE | ASTKind.PRIMARY_CTOR_DECL |
+                ASTKind.MACRO_DECL | ASTKind.MAIN_DECL |
+                ASTKind.CLASS_BODY | ASTKind.INTERFACE_BODY |
+                ASTKind.STRUCT_BODY | ASTKind.DUMMY_BODY |
+                ASTKind.RETURN_EXPR | ASTKind.LET_PATTERN_DESTRUCTOR |
+                ASTKind.FUNC_PARAM_LIST => true
+            case _ => false
+        }
     }
 }
 
@@ -244,11 +238,4 @@ public func ValidateUsedNodes(pkg: Package): Bool {
 
 public func ValidateUsedNodes(diagEngine: DiagnosticEngine, pkg: Package): Unit {
     ASTTypeValidator().Validate(diagEngine, pkg)
-}
-
-private func ValidRangeFrameForDefault(): ValidRangeFrame {
-    let node = Node()
-    node.begin = DEFAULT_POSITION
-    node.end = DEFAULT_POSITION
-    return ValidRangeFrame(node)
 }

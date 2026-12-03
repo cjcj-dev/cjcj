@@ -2,6 +2,7 @@ package cjcj::sema.TypeCheckExpr
 
 import std.collection.*
 import std.sort.*
+import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
@@ -33,6 +34,8 @@ import cjcj::utils.CPOINTER_NAME
 import cjcj::utils.CSTRING_NAME
 import cjcj::utils.CTYPE_NAME as UtilsCTypeName
 import cjcj::utils.CJC_ASSERT
+import cjcj::utils.FreeIdleMemoryToOS
+import cjcj::utils.{TaskQueue, TaskResult}
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.MACRO_OBJECT_NAME
 import cjcj::utils.MAIN_INVOKE
@@ -598,8 +601,21 @@ extend TypeChecker {
         return false
     }
 
-    // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:202-259.
-    public func CheckClosures(ctx: ASTContext, node: Node): Unit {
+    internal func PostTypeCheckDiagJobs(): Int64 {
+        let jobs = impl.ci.map({ ci =>
+            if (ci.globalOptions.codegenDebugMode) { 1 } else { Int64(ci.globalOptions.GetJobs()) }
+        }) ?? 1
+        if (jobs <= 1) { return 1 }
+        if (let Some(diag) <- impl.diag) {
+            if (!diag.GetEnableDiagnose() || diag.IsCheckRangeErrorCodeRatherICE()) { return 1 }
+            return jobs
+        }
+        return 1
+    }
+
+    private func CheckClosuresSingleRoot(ctx: ASTContext, node: Node): Unit {
+        let postFuncBodies = ArrayList<FuncBody>()
+        let hasAnyCapturedFunc = [false]
         let markCaptureWalker = Walker(node, visitPre: { current: Node =>
             if (let Some(memberAccess) <- (current as MemberAccess)) {
                 if ((let Some(baseExpr) <- memberAccess.baseExpr) && IsThisOrSuper(baseExpr)) {
@@ -609,16 +625,23 @@ extend TypeChecker {
                 MarkAndCheckRefExprVarCaptureStatus(ctx, refExpr)
             }
             VisitAction.WALK_CHILDREN
-        })
-        markCaptureWalker.Walk()
-
-        let setCaptureKindWalker = Walker(node, visitPost: { current: Node =>
+        }, visitPost: { current: Node =>
             if (let Some(funcBody) <- (current as FuncBody)) {
-                SetFuncBodyCaptureKind(funcBody)
+                postFuncBodies.add(funcBody)
+                match (funcBody.captureKind) {
+                    case CaptureKind.NO_CAPTURE => ()
+                    case _ => hasAnyCapturedFunc[0] = true
+                }
             }
             VisitAction.WALK_CHILDREN
         })
-        setCaptureKindWalker.Walk()
+        markCaptureWalker.Walk()
+
+        if (hasAnyCapturedFunc[0]) {
+            for (funcBody in postFuncBodies) {
+                SetFuncBodyCaptureKind(funcBody)
+            }
+        }
 
         let asLambdaSource = { current: Node =>
             if (current.astKind == ASTKind.SPAWN_EXPR) {
@@ -640,6 +663,52 @@ extend TypeChecker {
             VisitAction.WALK_CHILDREN
         })
         diagnoseWalker.Walk()
+    }
+
+    // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:202-259.
+    public func CheckClosures(ctx: ASTContext, node: Node): Unit {
+        let jobs = PostTypeCheckDiagJobs()
+        if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 && (let Some(diag) <- impl.diag)) {
+            let capped = if (jobs > 16) { 16 } else { jobs }
+            let width = if (pkg.files.size < capped) { pkg.files.size } else { capped }
+            let nextFile = AtomicInt64(0)
+            let outputs = Array<Option<(Array<Diagnostic>, Option<Exception>)>>(pkg.files.size, repeat: None)
+            let queue = TaskQueue(width)
+            let results = ArrayList<TaskResult<Unit>>(width)
+            for (_ in 0..width) {
+                results.add(queue.AddTask<Unit>({ =>
+                    let workerCtx = ctx.ForkForBodyOverlay()
+                    try {
+                        while (true) {
+                            let idx = nextFile.fetchAdd(1)
+                            if (idx >= pkg.files.size) { break }
+                            let workerDiag = diag.ForkForBody()
+                            let worker = TypeChecker(this, impl.typeManager, workerDiag)
+                            var failure: Option<Exception> = None
+                            try {
+                                worker.CheckClosuresSingleRoot(workerCtx, pkg.files[idx])
+                            } catch (e: Exception) {
+                                failure = Some(e)
+                            }
+                            outputs[idx] = Some((workerDiag.TakeBodyEmissions(), failure))
+                            workerCtx.searcher.TrimCacheIfLarge(limit: 256)
+                        }
+                    } finally {
+                        workerCtx.searcher.InvalidateCache()
+                    }
+                }))
+            }
+            queue.RunAndWaitForAllTasksCompleted()
+            for (result in results) { result.get() }
+            for (entry in outputs) {
+                if (let Some((batch, failure)) <- entry) {
+                    for (d in batch) { diag.HandleDiagnostic(d) }
+                    if (let Some(e) <- failure) { throw e }
+                }
+            }
+            return
+        }
+        CheckClosuresSingleRoot(ctx, node)
     }
 }
 
@@ -1110,6 +1179,8 @@ extend TypeChecker {
                 DoTypeCheck(ctx, pkg)
             }
         }
+        impl.typeManager.ReleaseSemaQueryCaches()
+        FreeIdleMemoryToOS(phase: "post-body-sema")
         PostTypeCheck(activeContexts)
         if ((let Some(instance) <- impl.ci) && instance.globalOptions.IsLocalModeAnalysis() &&
             (let Some(diag) <- impl.diag) && diag.GetErrorCount() == 0u64) {
@@ -1728,11 +1799,35 @@ extend TypeChecker {
     }
 
     private func SetConstructorCalls(pkg: Package): Unit {
-        for (file in pkg.files) {
-            for (decl in file.decls) {
-                SetConstructorCallsForDecl(decl)
+        let jobs = impl.ci.map({ ci =>
+            if (ci.globalOptions.codegenDebugMode) { 1 } else { Int64(ci.globalOptions.GetJobs()) }
+        }) ?? 1
+        if (jobs <= 1 || pkg.files.size <= 4) {
+            for (file in pkg.files) {
+                for (decl in file.decls) {
+                    SetConstructorCallsForDecl(decl)
+                }
             }
+            return
         }
+        let capped = if (jobs > 16) { 16 } else { jobs }
+        let width = if (pkg.files.size < capped) { pkg.files.size } else { capped }
+        let nextFile = AtomicInt64(0)
+        let queue = TaskQueue(width)
+        let results = ArrayList<TaskResult<Unit>>(width)
+        for (_ in 0..width) {
+            results.add(queue.AddTask<Unit>({ =>
+                while (true) {
+                    let idx = nextFile.fetchAdd(1)
+                    if (idx >= pkg.files.size) { break }
+                    for (decl in pkg.files[idx].decls) {
+                        SetConstructorCallsForDecl(decl)
+                    }
+                }
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) { result.get() }
     }
 
     private func SetConstructorCallsForDecl(decl: Decl): Unit {
@@ -2688,17 +2783,55 @@ extend TypeChecker {
         CheckWhetherHasProgramEntry()
     }
 
-    // C++ src/Sema/TypeChecker.cpp:2725-2743 TypeCheckerImpl::CheckOverflow.
-    private func CheckOverflow(node: Node): Unit {
+    private func CheckOverflowSingleRoot(node: Node, diag: Option<BodyDiagnosticEngine>): Unit {
         let walker = Walker(node, visitPost: { current: Node =>
             if (let Some(lce) <- (current as LitConstExpr)) {
                 if (lce.desugarExpr.isNone() && Ty.IsTyCorrect(lce.GetTy())) {
-                    let _ = ChkLitConstExprRange(lce, diag: impl.diag)
+                    let _ = ChkLitConstExprRange(lce, diag: diag)
                 }
             }
             VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
+    }
+
+    // C++ src/Sema/TypeChecker.cpp:2725-2743 TypeCheckerImpl::CheckOverflow.
+    private func CheckOverflow(node: Node): Unit {
+        let jobs = PostTypeCheckDiagJobs()
+        if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 && (let Some(diag) <- impl.diag)) {
+            let capped = if (jobs > 16) { 16 } else { jobs }
+            let width = if (pkg.files.size < capped) { pkg.files.size } else { capped }
+            let nextFile = AtomicInt64(0)
+            let outputs = Array<Option<(Array<Diagnostic>, Option<Exception>)>>(pkg.files.size, repeat: None)
+            let queue = TaskQueue(width)
+            let results = ArrayList<TaskResult<Unit>>(width)
+            for (_ in 0..width) {
+                results.add(queue.AddTask<Unit>({ =>
+                    while (true) {
+                        let idx = nextFile.fetchAdd(1)
+                        if (idx >= pkg.files.size) { break }
+                        let workerDiag = diag.ForkForBody()
+                        var failure: Option<Exception> = None
+                        try {
+                            CheckOverflowSingleRoot(pkg.files[idx], Some(workerDiag))
+                        } catch (e: Exception) {
+                            failure = Some(e)
+                        }
+                        outputs[idx] = Some((workerDiag.TakeBodyEmissions(), failure))
+                    }
+                }))
+            }
+            queue.RunAndWaitForAllTasksCompleted()
+            for (result in results) { result.get() }
+            for (entry in outputs) {
+                if (let Some((batch, failure)) <- entry) {
+                    for (d in batch) { diag.HandleDiagnostic(d) }
+                    if (let Some(e) <- failure) { throw e }
+                }
+            }
+            return
+        }
+        CheckOverflowSingleRoot(node, impl.diag)
     }
 
     private func CollectMainFunctionsFromMainDecls(pkg: Package): Unit {

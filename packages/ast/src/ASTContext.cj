@@ -864,6 +864,24 @@ public class ASTContext {
         }
     }
 
+    public func DiscardBodyEdits(): Unit {
+        if (bodyParent.isNone()) {
+            throw IllegalStateException("Body edits require a body overlay")
+        }
+        let _ = nodeTypeCheckCache.TakeSparse()
+        let _ = bodyFuncArgReachable.TakeSparse()
+        let _ = bodyLastTargetTypes.TakeSparse()
+        bodyDeletedIds.clear()
+        localDeclEdits.clear()
+        targetTypeMap.ClearBodyTargets()
+        localDeletedIds.clear()
+        localDeclMap.clear()
+        currentCheckingNodes.clear()
+        currentScopeLevel = 0u32
+        currentScopeName = TOPLEVEL_SCOPE_NAME
+        searcher.InvalidateCache()
+    }
+
     private func EditDecls(names: Names): ArrayList<Decl> {
         if (let Some(parent) <- bodyParent) {
             if (let Some(values) <- localDeclMap.get(names)) { return values }
@@ -1007,6 +1025,13 @@ public class ASTContext {
         table.Attach(nodes)
         semaTable = Some(table)
         return table
+    }
+
+    public func DetachPackageSemaTable(nodes: Array<Node>): Unit {
+        if (let Some(table) <- semaTable) {
+            table.Detach(nodes)
+            semaTable = None
+        }
     }
 
     func AssignNodeId(node: Node): Unit {

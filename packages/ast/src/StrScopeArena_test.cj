@@ -212,4 +212,41 @@ class StrScopeArenaTest {
         }
         @Expect(interned.PrefixMatch("a0b").toArray(), legacy.PrefixMatch("a0b").toArray())
     }
+
+    @TestCase
+    func ConcurrentLockFreeScopeReadsAcrossBlockGrowth(): Unit {
+        let arena = ScopeArena()
+        // Pre-populate across multiple 128-entry blocks (avoid '0' inside segment names, as '0' is SCOPE_NAME_SPLIT).
+        let tags = Array<String>(300, { i => "s${i}".replace("0", "z") })
+        let seeded = Array<ScopeId>(tags.size, { i =>
+            arena.LookupOrIntern("a0${tags[i]}_t${tags[i]}")
+        })
+        let workers = Array<Future<Bool>>(8, { worker =>
+            spawn {
+                for (round in 0..4) {
+                    if (worker == 0) {
+                        let extraName = "a0grow${round + 1}0leaf_w${worker + 1}"
+                        let extra = arena.LookupOrIntern(extraName)
+                        if (arena.ScopeName(extra) != extraName) { return false }
+                    }
+                    for (i in 0..seeded.size) {
+                        let id = seeded[i]
+                        let tag = tags[i]
+                        let expected = "a0${tag}_t${tag}"
+                        if (arena.ScopeName(id) != expected) { return false }
+                        if (arena.Depth(id) != 2u32) { return false }
+                        if (arena.Parent(id).raw != ScopeId.TOPLEVEL.raw) { return false }
+                        if (!arena.IsAncestor(ScopeId.TOPLEVEL, id)) { return false }
+                        if (arena.WithoutTail(id) != "a0${tag}") { return false }
+                        if (arena.GateName(id) != "a_${tag}") { return false }
+                        if (arena.ChildScopeName(id) != "a0${tag}0t${tag}") { return false }
+                    }
+                }
+                true
+            }
+        })
+        for (w in workers) {
+            @Expect(w.get())
+        }
+    }
 }

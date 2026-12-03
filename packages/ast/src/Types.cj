@@ -9,15 +9,6 @@ private let CORE_PACKAGE_NAME: String = "std.core"
 private let STD_LIB_OPTION: String = "Option"
 private let CTYPE_NAME: String = "CType"
 
-private func anyInvalid(values: ArrayList<Ty>): Bool {
-    for (value in values) {
-        if (value.HasInvalidTy()) {
-            return true
-        }
-    }
-    return false
-}
-
 private func anyGeneric(values: ArrayList<Ty>): Bool {
     for (value in values) {
         if (value.HasGeneric()) {
@@ -294,6 +285,10 @@ private let tyKindIndexUNION: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UNION))
 private let tyKindIndexUNIT: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_UNIT))
 private let tyKindIndexVARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
 
+private let tyFlagIdeal: UInt8 = 1u8
+private let tyFlagQuest: UInt8 = 2u8
+private let tyFlagIntersection: UInt8 = 4u8
+
 public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     private static let noArgs: Array<Ty> = []
     private static let nextObjectId = AtomicInt64(1)
@@ -335,22 +330,63 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     public var mangleAdapterId: Int64 = -1
     protected var invalid: Bool = false
     protected var generic: Bool = false
+    protected var tyAggregateFlags: UInt8 = 0u8
 
     public init(kind: TypeKind, argCapacity!: Int64 = 0, args!: Array<Ty> = noArgs) {
+        var aggregateFlags: UInt8 = match (kind) {
+            case TypeKind.TYPE_IDEAL_INT | TypeKind.TYPE_IDEAL_FLOAT => tyFlagIdeal
+            case TypeKind.TYPE_QUEST => tyFlagQuest
+            case TypeKind.TYPE_INTERSECTION => tyFlagIntersection
+            case _ => 0u8
+        }
         if (kind == TypeKind.TYPE_FUNC) {
             storedTypeArgs = None
         } else {
             let values = ArrayList<Ty>(max(argCapacity, args.size))
-            for (arg in args) { values.add(arg) }
-            storedTypeArgs = Some(values)
-            if (!args.isEmpty()) {
-                invalid = anyInvalid(values)
-                generic = anyGeneric(values)
+            for (arg in args) {
+                values.add(arg)
+                if (arg.HasInvalidTy()) { invalid = true }
+                if (arg.HasGeneric()) { generic = true }
+                aggregateFlags |= arg.tyAggregateFlags
             }
+            storedTypeArgs = Some(values)
         }
+        tyAggregateFlags = aggregateFlags
         objectIdValue = nextObjectId.fetchAdd(1)
         this.kind = kind
         this.kindIndex = UInt8(TypeKindIndex(kind))
+    }
+
+    public func RefreshAggregateFlags(): Unit {
+        var flags: UInt8 = if (kindIndex == tyKindIndexIDEAL_INT || kindIndex == tyKindIndexIDEAL_FLOAT) {
+            tyFlagIdeal
+        } else if (kindIndex == tyKindIndexQUEST) {
+            tyFlagQuest
+        } else if (kindIndex == tyKindIndexINTERSECTION) {
+            tyFlagIntersection
+        } else {
+            0u8
+        }
+        if (let Some(funcTy) <- (this as FuncTy)) {
+            flags |= funcTy.retTy.tyAggregateFlags
+            for (paramTy in funcTy.paramTys) {
+                flags |= paramTy.tyAggregateFlags
+            }
+        } else if (let Some(unionTy) <- (this as UnionTy)) {
+            for (memberTy in unionTy.tys) {
+                if (!refEq(memberTy, this)) { flags |= memberTy.tyAggregateFlags }
+            }
+        } else if (let Some(interTy) <- (this as IntersectionTy)) {
+            for (memberTy in interTy.tys) {
+                if (!refEq(memberTy, this)) { flags |= memberTy.tyAggregateFlags }
+            }
+        }
+        if (let Some(args) <- storedTypeArgs) {
+            for (arg in args) {
+                if (!refEq(arg, this)) { flags |= arg.tyAggregateFlags }
+            }
+        }
+        tyAggregateFlags = flags
     }
 
     public open func IsCFunc(): Bool {
@@ -623,15 +659,11 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIdealTy(): Bool {
-        if (IsIdeal()) { return true }
-        if (!HasTypeChildren()) { return false }
-        return containsMatch(this, { child: Ty => child.IsIdeal() })
+        return (tyAggregateFlags & tyFlagIdeal) != 0u8
     }
 
     public func HasQuestTy(): Bool {
-        if (IsQuest()) { return true }
-        if (!HasTypeChildren()) { return false }
-        return containsMatch(this, { child: Ty => child.IsQuest() })
+        return (tyAggregateFlags & tyFlagQuest) != 0u8
     }
 
     public func HasGeneric(): Bool {
@@ -639,9 +671,7 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIntersectionTy(): Bool {
-        if (IsIntersection()) { return true }
-        if (!HasTypeChildren()) { return false }
-        return containsMatch(this, { child: Ty => child.IsIntersection() })
+        return (tyAggregateFlags & tyFlagIntersection) != 0u8
     }
 
     public func HasTypeChildren(): Bool {
@@ -1014,6 +1044,7 @@ public class ArrayTy <: Ty {
         typeArgs.add(elemTy)
         invalid = elemTy.HasInvalidTy()
         generic = elemTy.HasGeneric()
+        tyAggregateFlags |= elemTy.tyAggregateFlags
     }
 
     public override func String(): String {
@@ -1061,6 +1092,7 @@ public class VArrayTy <: Ty {
         typeArgs.add(elemTy)
         invalid = elemTy.HasInvalidTy()
         generic = elemTy.HasGeneric()
+        tyAggregateFlags |= elemTy.tyAggregateFlags
     }
 
     public override func String(): String {
@@ -1101,6 +1133,7 @@ public class PointerTy <: Ty {
         typeArgs.add(elemTy)
         invalid = elemTy.HasInvalidTy()
         generic = elemTy.HasGeneric()
+        tyAggregateFlags |= elemTy.tyAggregateFlags
     }
 
     public override func String(): String {
@@ -1258,7 +1291,14 @@ public class FuncTy <: Ty {
     }
 
     public let paramTys: ArrayList<Ty>
-    public var retTy: Ty
+    private var storedRetTy: Ty
+    public mut prop retTy: Ty {
+        get() { storedRetTy }
+        set(value) {
+            storedRetTy = value
+            RefreshAggregateFlags()
+        }
+    }
     // Worker placeholder provenance survives signature edits without retaining old children.
     public let constructedWithPlaceholder: Bool
 
@@ -1266,14 +1306,14 @@ public class FuncTy <: Ty {
         get() {
             let args = ArrayList<Ty>(TypeArgCount())
             args.add(all: paramTys)
-            args.add(retTy)
+            args.add(storedRetTy)
             return args
         }
     }
 
     public override func TypeArgCount(): Int64 { return paramTys.size + 1 }
     public override func TypeArgAt(i: Int64): Ty {
-        return if (i == paramTys.size) { retTy } else { paramTys[i] }
+        return if (i == paramTys.size) { storedRetTy } else { paramTys[i] }
     }
     public var isC: Bool = false
     public var isClosureTy: Bool = false
@@ -1288,20 +1328,27 @@ public class FuncTy <: Ty {
         }
         paramModes = if (cfg.paramModes.isEmpty()) { cfg.paramModes } else { cfg.paramModes.clone() }
         retMode = cfg.retMode
-        retTy = retType
+        storedRetTy = retType
         name = "Function"
         isC = cfg.isC
         isClosureTy = cfg.isClosureTy
         hasVariableLenArg = cfg.hasVariableLenArg
         noCast = cfg.noCast
         var placeholder = retType.HasPlaceholder()
+        var hasInv = retType.HasInvalidTy() || (!isC && hasVariableLenArg)
+        var hasGen = retType.HasGeneric()
+        var flags = retType.tyAggregateFlags
         for (param in paramVector) {
             placeholder = placeholder || param.HasPlaceholder()
+            if (param.HasInvalidTy()) { hasInv = true }
+            if (param.HasGeneric()) { hasGen = true }
+            flags |= param.tyAggregateFlags
             paramTys.add(param)
         }
         constructedWithPlaceholder = placeholder
-        invalid = anyInvalid(paramTys) || retType.HasInvalidTy() || (!isC && hasVariableLenArg)
-        generic = anyGeneric(paramTys) || retType.HasGeneric()
+        invalid = hasInv
+        generic = hasGen
+        tyAggregateFlags = flags
     }
 
     public override func IsCFunc(): Bool {
@@ -1358,9 +1405,12 @@ public class UnionTy <: Ty {
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_UNION)
         tys = ArrayList<Ty>(values.size)
+        var flags: UInt8 = 0u8
         for (value in values) {
             tys.add(value)
+            flags |= value.tyAggregateFlags
         }
+        tyAggregateFlags = flags
     }
 
     public override func String(): String {
@@ -1409,9 +1459,12 @@ public class IntersectionTy <: Ty {
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_INTERSECTION)
         tys = ArrayList<Ty>(values.size)
+        var flags: UInt8 = tyFlagIntersection
         for (value in values) {
             tys.add(value)
+            flags |= value.tyAggregateFlags
         }
+        tyAggregateFlags = flags
     }
 
     public override func String(): String {

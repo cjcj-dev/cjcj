@@ -13,6 +13,7 @@ import cjcj::sema.*
 import cjcj::sema.FFI.*
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.env.getVariable
+import std.sync.AtomicInt64
 
 private class BoolBox {
     public var value: Bool
@@ -208,33 +209,33 @@ private func GetCapturedTargetFuncBody(callExpr: CallExpr): Option<FuncBody> {
     return None
 }
 
-private func SetTransitiveCaptureKind(fb: FuncBody, mutableVars: ArrayList<Decl>, node: Node): VisitAction {
-    if (let Some(callExpr) <- (node as CallExpr)) {
-        if (let Some(targetBody) <- GetCapturedTargetFuncBody(callExpr)) {
-            for (captured in targetBody.capturedVars) {
-                if (let Some(target) <- captured.GetTarget()) {
-                    if (!ContainsDecl(mutableVars, target) && !ContainsCapturedRef(fb.capturedVars, captured)) {
-                        fb.capturedVars.add(captured)
+public func SetFuncBodyCaptureKind(fb: FuncBody): Unit {
+    if (let Some(body) <- fb.body) {
+        let mutableVars: Array<Option<ArrayList<Decl>>> = [None]
+        let walker = Walker(body, visitPre: { node: Node =>
+            if (let Some(callExpr) <- (node as CallExpr)) {
+                if (let Some(targetBody) <- GetCapturedTargetFuncBody(callExpr)) {
+                    let vars = if (let Some(existing) <- mutableVars[0]) {
+                        existing
+                    } else {
+                        let collected = CollectMutableVars(body)
+                        mutableVars[0] = Some(collected)
+                        collected
+                    }
+                    for (captured in targetBody.capturedVars) {
+                        if (let Some(target) <- captured.GetTarget()) {
+                            if (!ContainsDecl(vars, target) && !ContainsCapturedRef(fb.capturedVars, captured)) {
+                                fb.capturedVars.add(captured)
+                            }
+                        }
+                    }
+                    if (!fb.capturedVars.isEmpty()) {
+                        fb.captureKind = CaptureKind.TRANSITIVE_CAPTURE
+                        return VisitAction.STOP_NOW
                     }
                 }
             }
-            if (!fb.capturedVars.isEmpty()) {
-                fb.captureKind = CaptureKind.TRANSITIVE_CAPTURE
-                return VisitAction.STOP_NOW
-            }
-        }
-    }
-    return VisitAction.WALK_CHILDREN
-}
-
-public func SetFuncBodyCaptureKind(fb: FuncBody): Unit {
-    if (let Some(body) <- fb.body) {
-        if (!HasCallExpr(body)) {
-            return
-        }
-        let mutableVars = CollectMutableVars(body)
-        let walker = Walker(body, visitPre: { node: Node =>
-            SetTransitiveCaptureKind(fb, mutableVars, node)
+            VisitAction.WALK_CHILDREN
         })
         walker.Walk()
     }
@@ -533,7 +534,7 @@ private func CheckInvokeTargetHasImpl(ctx: ASTContext, typeManager: TypeManager,
     decl: Decl, typeMapping: MultiTypeSubst, traversedDecls: ArrayList<Decl>): (Bool, Option<RefExpr>) {
     let ret = ArrayList<(Bool, Option<RefExpr>)>()
     ret.add((false, None))
-    let walker = Walker(decl, visitPre: { node: Node =>
+    let walker = Walker(decl, localVisits: true, visitPre: { node: Node =>
         if (node.astKind != ASTKind.REF_EXPR) {
             return VisitAction.WALK_CHILDREN
         }
@@ -767,6 +768,55 @@ private func DiagnosticJobsForPass(diag: BasicDiagnosticEngine, jobs: Int64): In
     return if (diag.GetEnableDiagnose() && !diag.IsCheckRangeErrorCodeRatherICE()) { jobs } else { 1 }
 }
 
+private func RunByFileWithTypeManager(
+    files: ArrayList<File>,
+    diag: BasicDiagnosticEngine,
+    typeManager: TypeManager,
+    threadNum: Int64,
+    check: (File, BasicDiagnosticEngine, TypeManager) -> Unit
+): Unit {
+    if (threadNum <= 1 || files.size <= 1 || !typeManager.CanForkForBody()) {
+        for (file in files) { check(file, diag, typeManager) }
+        return
+    }
+    let capped = if (threadNum > 16) { 16 } else { threadNum }
+    let width = if (files.size < capped) { files.size } else { capped }
+    let nextFile = AtomicInt64(0)
+    let outputs = Array<Option<(Array<BasicDiagnostic>, Option<Exception>)>>(files.size, repeat: None)
+    let queue = TaskQueue(width)
+    let results = ArrayList<TaskResult<Unit>>(width)
+    for (ordinal in 0..width) {
+        results.add(queue.AddTask<Unit>({ =>
+            let workerTm = typeManager.ForkForBodyLight(UInt64(ordinal))
+            try {
+                while (true) {
+                    let index = nextFile.fetchAdd(1)
+                    if (index >= files.size) { break }
+                    let workerDiag = diag.ForkForBody()
+                    var failure: Option<Exception> = None
+                    try {
+                        check(files[index], workerDiag, workerTm)
+                    } catch (e: Exception) {
+                        failure = Some(e)
+                    }
+                    outputs[index] = Some((workerDiag.TakeBodyEmissions(), failure))
+                    workerTm.TrimWorkerCachesIfLarge(limit: 1024)
+                }
+            } finally {
+                workerTm.ReleaseWorkerCaches()
+            }
+        }))
+    }
+    queue.RunAndWaitForAllTasksCompleted()
+    for (result in results) { result.get() }
+    for (entry in outputs) {
+        if (let Some((batch, failure)) <- entry) {
+            for (diagnostic in batch) { diag.HandleDiagnostic(diagnostic) }
+            if (let Some(e) <- failure) { throw e }
+        }
+    }
+}
+
 public func CheckLegalityOfUsage(
     ctx: ASTContext,
     pkg: Package,
@@ -785,8 +835,10 @@ public func CheckLegalityOfUsage(
     AppendStaticMemberGenericIssues(result.staticMemberGenericIssues, CheckStaticMembersWithGeneric(pkg, threadNum: threadNum))
     EmitLegalityOfUsage(diag, result)
     result.staticMemberGenericIssues.clear()
-    // Deprecation override checks can populate the TypeManager subtype caches.
-    TypeCheckReferenceCheckUsageOfDeprecated(diag, typeManager, pkg)
+    // Deprecation override checks populate isolated worker subtype caches when run in parallel.
+    RunByFileWithTypeManager(pkg.files, diag, typeManager, DiagnosticJobsForPass(diag, threadNum), { file, workerDiag, workerTm =>
+        TypeCheckReferenceCheckUsageOfDeprecated(workerDiag, workerTm, file)
+    })
     // Initialization publishes AST attributes used by subsequent checks.
     CheckInitialization(ctx, diag, pkg, opts: opts)
     AppendGlobalIssues(result.globalVarInitializationIssues, CheckGlobalVarInitialization(pkg))
@@ -797,8 +849,10 @@ public func CheckLegalityOfUsage(
     checkInheritance(pkg)
     checkClosures(ctx, pkg)
     CheckAccessLevelByFile(pkg, diag, DiagnosticJobsForPass(diag, threadNum))
-    // Invocation checks perform type instantiation and field lookup through the shared TypeManager.
-    CheckAllInvocationHasImpl(ctx, pkg, diag, typeManager)
+    // Invocation checks perform type instantiation and field lookup through isolated worker TypeManagers.
+    RunByFileWithTypeManager(pkg.files, diag, typeManager, DiagnosticJobsForPass(diag, threadNum), { file, workerDiag, workerTm =>
+        CheckAllInvocationHasImpl(ctx, file, workerDiag, workerTm)
+    })
     AppendSubscriptIssues(result.subscriptLegalityIssues, CheckPackageSubscripts(pkg, threadNum))
     return result
 }

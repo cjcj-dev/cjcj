@@ -2,11 +2,15 @@ package cjcj::sema.resolver_tests
 
 import cjcj::ast.*
 import cjcj::basic.Position
-import cjcj::compiler_unittest.TestCompileResult
-import cjcj::frontend.CompileStage
+import cjcj::compiler_unittest.{RequireFirstPackage, TestCompileResult}
+import cjcj::driver.HostTripleInfo
+import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine}
+import cjcj::option.{OptimizationLevel, OutputMode}
 import cjcj::sema.TypeManager
 import cjcj::sema.TypeCheckExpr.{BodySemaObserver, WithBodySemaObserver}
+import cjcj::utils.{FileUtil, GenerateRandomHexString}
 import std.collection.ArrayList
+import std.env.getVariable
 import std.sync.Barrier
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -307,5 +311,129 @@ public class BodyTypeckResultsTest {
             @Expect(element.typeArgs[0].kind, TypeKind.TYPE_INT64)
             @Expect(tuple.typeArgs[1].kind, TypeKind.TYPE_INT64)
         }
+    }
+
+    @TestCase
+    public func checkInstDupSuperInterfacesMemoParityAcrossRepeatedInstantiations(): Unit {
+        let code = """
+            package dupmemo
+
+            public interface I<T> {}
+            public class Good<T> <: I<T> {
+                public init() {}
+            }
+            public class Bad<A, B> <: I<A> & I<B> {
+                public init() {}
+            }
+            public func probe(): Unit {
+                let g1: Good<Int64> = Good<Int64>()
+                let g2: Good<Int64> = Good<Int64>()
+                let g3: Good<Int64> = Good<Int64>()
+                let b1: Bad<Int64, Int64> = Bad<Int64, Int64>()
+                let b2: Bad<Int64, Int64> = Bad<Int64, Int64>()
+                let b3: Bad<Int64, Int64> = Bad<Int64, Int64>()
+                let _ = (g1, g2, g3, b1, b2, b3)
+            }
+            """
+        let serial = CompileResolverSource(code, jobs: 1u64, stage: CompileStage.SEMA)
+        let parallel = CompileResolverSource(code, jobs: 8u64, stage: CompileStage.SEMA)
+        @Assert(!serial.ok && !parallel.ok)
+        let serialCount = serial.diag.GetErrorCount()
+        let parallelCount = parallel.diag.GetErrorCount()
+        // Every repeated Bad<Int64, Int64> type & expr site must still be diagnosed despite memoization.
+        @Expect(serialCount >= 6u64)
+        @Expect(parallelCount, serialCount)
+        // PackageSemaTable must be detached after CheckPackageBodies completes.
+        @Expect(RequireFirstPackage(parallel).semaTable.isNone())
+    }
+
+    @TestCase
+    public func parallelPostTypeCheckAndDetachDeterministicAcrossFiles(): Unit {
+        let dir = getVariable("TMPDIR").getOrThrow() + "/posttc-" + GenerateRandomHexString()
+        let _ = FileUtil.CreateDirs(dir + "/")
+        let sources: Array<(String, String)> = [
+            ("f0.cj", """
+                package posttc
+                @Deprecated["use newApi"]
+                public func oldApi(): Int64 { 1 }
+                public func f0(): Int64 {
+                    var x = 1
+                    func cap(): Int64 { x }
+                    func trans(): Int64 { cap() }
+                    let _ = trans
+                    oldApi()
+                }
+                """),
+            ("f1.cj", """
+                package posttc
+                public func f1(): Int64 {
+                    let a: Int8 = 200
+                    a
+                }
+                """),
+            ("f2.cj", """
+                package posttc
+                public class C2 {
+                    public let v: Int64
+                    public init() { this(1) }
+                    public init(x: Int64) { v = x }
+                }
+                public func f2(): Int64 { C2().v + oldApi() }
+                """),
+            ("f3.cj", """
+                package posttc
+                public func f3(): Int64 {
+                    var y = 2
+                    let lam = { => y }
+                    let _ = lam
+                    let b: UInt8 = 300
+                    Int64(b)
+                }
+                """),
+            ("f4.cj", """
+                package posttc
+                public func f4(): Int64 { 42 }
+                """),
+            ("f5.cj", """
+                package posttc
+                public func f5(): Int64 { f4() + oldApi() }
+                """)
+        ]
+        let paths = ArrayList<String>()
+        for ((name, src) in sources) {
+            let p = dir + "/" + name
+            let _ = FileUtil.WriteToFile(p, src)
+            paths.add(p)
+        }
+        let runWithJobs = { jobs: UInt64 =>
+            let invocation = CompilerInvocation()
+            let opts = invocation.globalOptions
+            let home = getVariable("CANGJIE_HOME").getOrThrow()
+            opts.cangjieHome = home
+            opts.executablePath = home + "/bin/cjc"
+            opts.host = HostTripleInfo()
+            opts.target = HostTripleInfo()
+            opts.jobs.hasValue = true
+            opts.jobs.value = jobs
+            for (p in paths) { opts.srcFiles.add(p) }
+            opts.outputMode = OutputMode.STATIC_LIB
+            opts.output = dir + "/out_${jobs}.a"
+            opts.disableCodeGen = true
+            opts.optimizationLevel = OptimizationLevel.O2
+            opts.SetCompilationCachedPath()
+            opts.UpdateCachedDirName("posttc_${jobs}")
+            let diag = DiagnosticEngine()
+            let instance = CompilerInstance(invocation, diag)
+            instance.buildTrie = false
+            let ok = instance.Compile(stage: CompileStage.SEMA)
+            (ok, diag, instance)
+        }
+        let (_, serialDiag, serialInst) = runWithJobs(1u64)
+        let (_, parallelDiag, parallelInst) = runWithJobs(8u64)
+        @Expect(parallelDiag.GetErrorCount(), serialDiag.GetErrorCount())
+        @Expect(parallelDiag.GetWarningCount(), serialDiag.GetWarningCount())
+        @Expect(serialDiag.GetErrorCount() > 0u64)
+        @Expect(parallelInst.GetSourcePackages()[0].semaTable.isNone())
+        @Expect(serialInst.GetSourcePackages()[0].semaTable.isNone())
     }
 }

@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.ArrayList
-import std.sync.Barrier
+import std.sync.{Barrier, Mutex}
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -637,5 +637,186 @@ class PackageSemaTableTest {
             for (j in 0..semaFlags.size) { @Expect(f.table.GetFlag(node, semaFlags[j]), i != j) }
             f.table.SetFlag(node, semaFlags[i], true)
         }
+    }
+
+    @TestCase
+    func detachMaterializesAllBucketsFlagsAndSyntheticNodes(): Unit {
+        let pkg = Package("detachAll")
+        let file = File()
+        let varDecl = VarDecl()
+        let refExpr = RefExpr()
+        let memberAccess = MemberAccess()
+        let callExpr = CallExpr()
+        let subscriptExpr = SubscriptExpr()
+        let refType = RefType()
+        let qualType = QualifiedType()
+        let varPattern = VarPattern()
+        let typePattern = TypePattern()
+        let matchExpr = MatchExpr()
+        let matchCase = MatchCase()
+        matchCase.patterns.add(varPattern)
+        matchCase.patterns.add(typePattern)
+        matchExpr.matchCases.add(matchCase)
+        let block = Block()
+        block.body.add(refExpr)
+        block.body.add(memberAccess)
+        block.body.add(callExpr)
+        block.body.add(subscriptExpr)
+        block.body.add(matchExpr)
+        varDecl.initializer = Some(block)
+        varDecl.typeNode = Some(refType)
+        let decl2 = VarDecl()
+        decl2.typeNode = Some(qualType)
+        file.decls.add(varDecl)
+        file.decls.add(decl2)
+        pkg.files.add(file)
+
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let start = Int64(varDecl.nodeId.raw)
+        let slots = Array<Int32>(nodes.size, { i => if (i < start) { -1i32 } else { 0i32 } })
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 1)
+
+        let intTy = PrimitiveTy(TypeKind.TYPE_INT64)
+        let boolTy = PrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let aliasTyVal = PrimitiveTy(TypeKind.TYPE_UINT32)
+        let callee = FuncDecl()
+        let targetDecl = VarDecl()
+        let aliasTargetDecl = TypeAliasDecl()
+        let desugar1 = RefExpr()
+        let desugar2 = RefExpr()
+        let desugar3 = RefExpr()
+        let mappedExpr = RefExpr()
+        let initReplacement = RefExpr()
+        let symRef = Symbol("symRef", node: refExpr)
+        let symBoundTarget = VarDecl()
+
+        table.RunBodyWorkers({ =>
+            let worker = spawn {
+                try (guard = table.BeginSlotWrite(0)) {
+                    refExpr.SetTy(intTy)
+                    refExpr.EnableAttr(Attribute.DOES_NOT_THROW)
+                    refExpr.resolvedMode = ASTMode.FULL
+                    refExpr.isConst = true
+                    refExpr.isBaseFunc = true
+                    refExpr.isInFlowExpr = true
+                    refExpr.isAlone = false
+                    refExpr.compilerAddedTyArgs = true
+                    refExpr.isThis = true
+                    refExpr.isSuper = true
+                    refExpr.desugarExpr = Some(desugar1)
+                    refExpr.mapExpr = Some(mappedExpr)
+                    refExpr.ref.target = Some(targetDecl)
+                    refExpr.symbol = Some(symRef)
+                    symRef.target = Some(symBoundTarget)
+                    refExpr.callOrPattern = Some(callExpr)
+                    refExpr.matchedParentTy = Some(boolTy)
+                    refExpr.aliasTarget = Some(aliasTargetDecl)
+                    refExpr.instantiationTypes.add(intTy)
+                    refExpr.constNumValue.asInt = IntLiteral(123i64, TypeKind.TYPE_INT64, false)
+
+                    memberAccess.target = Some(callee)
+                    memberAccess.isExposedAccess = true
+                    memberAccess.isPattern = true
+
+                    callExpr.resolvedFunction = Some(callee)
+                    callExpr.callKind = CallKind.CALL_DECLARED_FUNCTION
+
+                    subscriptExpr.isTupleAccess = true
+
+                    refType.ref.target = Some(targetDecl)
+                    refType.aliasTy = Some(aliasTyVal)
+                    qualType.target = Some(callee)
+
+                    varPattern.desugarExpr = Some(desugar2)
+                    typePattern.desugarExpr = Some(desugar3)
+                    typePattern.needRuntimeTypeCheck = false
+                    typePattern.matchBeforeRuntime = false
+
+                    varDecl.initializer = Some(initReplacement)
+                }
+            }
+            worker.get()
+        })
+
+        // Also allocate a synthetic node while attached and populate it.
+        let synthetic = RefExpr()
+        ctx.AssignNodeId(synthetic)
+        synthetic.SetTy(boolTy)
+        synthetic.EnableAttr(Attribute.PUBLIC)
+        synthetic.ref.target = Some(callee)
+        synthetic.isThis = true
+        @Assert(synthetic.semaStorage.isSome())
+
+        ctx.DetachPackageSemaTable(nodes)
+
+        @Expect(ctx.GetSemaTable().isNone())
+        @Expect(pkg.semaTable.isNone())
+        for (node in nodes) { @Expect(node.semaStorage.isNone()) }
+        @Expect(synthetic.semaStorage.isNone())
+
+        // Verify ALL dense, flag, sparse, symbol-binding, and synthetic fields survived detach.
+        @Expect(refEq(refExpr.GetTy().getOrThrow(), intTy))
+        @Expect(refExpr.TestAttr(Attribute.DOES_NOT_THROW))
+        @Expect(refExpr.resolvedMode == ASTMode.FULL)
+        @Expect(refExpr.isConst && refExpr.isBaseFunc && refExpr.isInFlowExpr)
+        @Expect(!refExpr.isAlone && refExpr.compilerAddedTyArgs && refExpr.isThis && refExpr.isSuper)
+        @Expect(refEq(refExpr.desugarExpr.getOrThrow(), desugar1))
+        @Expect(refEq(refExpr.mapExpr.getOrThrow(), mappedExpr))
+        @Expect(refEq(refExpr.ref.target.getOrThrow(), targetDecl))
+        @Expect(refEq(refExpr.symbol.getOrThrow(), symRef))
+        @Expect(refEq(symRef.target.getOrThrow(), symBoundTarget))
+        @Expect(refEq(refExpr.callOrPattern.getOrThrow(), callExpr))
+        @Expect(refEq(refExpr.matchedParentTy.getOrThrow(), boolTy))
+        @Expect(refEq(refExpr.aliasTarget.getOrThrow(), aliasTargetDecl))
+        @Expect(refEq(refExpr.GetInstantiationTypesOrNone().getOrThrow()[0], intTy))
+        @Expect(refExpr.GetConstNumValue().getOrThrow().asInt.`Int64`(), 123)
+
+        @Expect(refEq(memberAccess.target.getOrThrow(), callee))
+        @Expect(memberAccess.isExposedAccess && memberAccess.isPattern)
+        @Expect(refEq(callExpr.resolvedFunction.getOrThrow(), callee))
+        @Expect(callExpr.callKind == CallKind.CALL_DECLARED_FUNCTION)
+        @Expect(subscriptExpr.isTupleAccess)
+        @Expect(refEq(refType.ref.target.getOrThrow(), targetDecl))
+        @Expect(refEq(refType.aliasTy.getOrThrow(), aliasTyVal))
+        @Expect(refEq(qualType.target.getOrThrow(), callee))
+        @Expect(refEq(varPattern.desugarExpr.getOrThrow(), desugar2))
+        @Expect(refEq(typePattern.desugarExpr.getOrThrow(), desugar3))
+        @Expect(!typePattern.needRuntimeTypeCheck && !typePattern.matchBeforeRuntime)
+        @Expect(refEq(varDecl.initializer.getOrThrow(), initReplacement))
+
+        @Expect(refEq(synthetic.GetTy().getOrThrow(), boolTy))
+        @Expect(synthetic.TestAttr(Attribute.PUBLIC))
+        @Expect(refEq(synthetic.ref.target.getOrThrow(), callee))
+        @Expect(synthetic.isThis)
+
+        // Post-detach reads and mutations work directly on AST fields across threads.
+        let r1 = spawn { (callExpr.constNumValue, memberAccess.instantiationTypes) }
+        let r2 = spawn { (callExpr.constNumValue, memberAccess.instantiationTypes) }
+        let (c1, i1) = r1.get()
+        let (c2, i2) = r2.get()
+        @Expect(refEq(c1, c2) && refEq(i1, i2))
+        refExpr.SetTy(boolTy)
+        @Expect(refEq(refExpr.GetTy().getOrThrow(), boolTy))
+    }
+
+    @TestCase
+    func semaLazyValueLockFreeReadsAndConcurrentSingleCreate(): Unit {
+        let lock = Mutex()
+        let lazy = SemaLazyValue<ConstNumValue>(None, lock)
+        @Expect(lazy.Get().isNone())
+        let start = Barrier(8)
+        let tasks = Array<Future<ConstNumValue>>(8, { _ =>
+            spawn {
+                start.wait()
+                lazy.GetOrCreate({ => ConstNumValue() })
+            }
+        })
+        let first = tasks[0].get()
+        for (i in 1..tasks.size) {
+            @Expect(refEq(first, tasks[i].get()))
+        }
+        @Expect(refEq(lazy.Get().getOrThrow(), first))
     }
 }

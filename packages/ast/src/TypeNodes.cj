@@ -32,6 +32,7 @@ public open class Type <: Node {
         { node, value => node.storedAliasTy = value }, index: 44,
         sema: ({ table, node => table.FindAliasTy(node) }, { table, node, value => table.SetAliasTy(node, value) }))
     private var storedAliasTy: Option<Ty> = Ty.GetInitialTy()
+    func SetStoredAliasTy(value: Option<Ty>): Unit { storedAliasTy = value }
     public mut prop aliasTy: Option<Ty> {
         get() { return bodyAliasTy.Read(this, storedAliasTy) }
         set(value) { if (!bodyAliasTy.Write(this, this, value)) { storedAliasTy = value } }
@@ -95,6 +96,9 @@ public class RefType <: Type {
                 (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
                     { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
                     EnsureBodyList<Type>))) { return value.getOrThrow() }
+            if (let Some(value) <- storedTypeArguments) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTypeArguments) {
                     value
@@ -119,12 +123,17 @@ public class RefType <: Type {
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return synchronized(LazyFieldLock()) { storedTypeArguments }
+        return storedTypeArguments
     }
 
     public func ClearTypeArguments(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
+        if (!IsParallelBodySemaActive()) {
+            ClearBodyList(storedTypeArguments)
+            storedTypeArguments = None
+            return
+        }
         synchronized(LazyFieldLock()) {
             ClearBodyList(storedTypeArguments)
             storedTypeArguments = None
@@ -285,6 +294,9 @@ public class QualifiedType <: Type {
                 (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
                     { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
                     EnsureBodyList<Type>))) { return value.getOrThrow() }
+            if (let Some(value) <- storedTypeArguments) {
+                return value
+            }
             return synchronized(LazyFieldLock()) {
                 if (let Some(value) <- storedTypeArguments) {
                     value
@@ -309,12 +321,17 @@ public class QualifiedType <: Type {
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return synchronized(LazyFieldLock()) { storedTypeArguments }
+        return storedTypeArguments
     }
 
     public func ClearTypeArguments(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
+        if (!IsParallelBodySemaActive()) {
+            ClearBodyList(storedTypeArguments)
+            storedTypeArguments = None
+            return
+        }
         synchronized(LazyFieldLock()) {
             ClearBodyList(storedTypeArguments)
             storedTypeArguments = None
@@ -323,6 +340,7 @@ public class QualifiedType <: Type {
 
     public var rightAnglePos: Position = INVALID_POSITION
     private var storedTarget: Option<Decl> = None
+    func SetStoredTarget(value: Option<Decl>): Unit { storedTarget = value }
     public mut prop target: Option<Decl> {
         get() { return bodyTargetField.Read(this, storedTarget) }
         set(value) { if (!bodyTargetField.Write(this, storedTarget, value)) { storedTarget = value } }

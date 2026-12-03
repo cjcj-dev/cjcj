@@ -380,4 +380,67 @@ class ASTCompactionTest {
         @Expect(qualified.HasTypeArguments(), false)
         for (list in lists) { @Expect(list.isEmpty(), true) }
     }
+
+    @TestCase
+    func tyAggregateFlagsMatchDeepAndMutableTypes(): Unit {
+        let intTy = PrimitiveTy(TypeKind.TYPE_INT64)
+        let idealInt = PrimitiveTy(TypeKind.TYPE_IDEAL_INT)
+        let idealFloat = PrimitiveTy(TypeKind.TYPE_IDEAL_FLOAT)
+        let quest = QuestTy()
+        let inter = IntersectionTy([intTy, PrimitiveTy(TypeKind.TYPE_BOOLEAN)])
+
+        @Expect(!intTy.HasIdealTy() && !intTy.HasQuestTy() && !intTy.HasIntersectionTy())
+        @Expect(idealInt.HasIdealTy() && !idealInt.HasQuestTy() && !idealInt.HasIntersectionTy())
+        @Expect(idealFloat.HasIdealTy() && !idealFloat.HasQuestTy() && !idealFloat.HasIntersectionTy())
+        @Expect(!quest.HasIdealTy() && quest.HasQuestTy() && !quest.HasIntersectionTy())
+        @Expect(!inter.HasIdealTy() && !inter.HasQuestTy() && inter.HasIntersectionTy())
+
+        let arrIdeal = ArrayTy(idealInt, 1)
+        let varrQuest = VArrayTy(quest, 4)
+        let ptrInter = PointerTy(inter)
+        let tup = TupleTy([arrIdeal, varrQuest, ptrInter])
+        @Expect(tup.HasIdealTy() && tup.HasQuestTy() && tup.HasIntersectionTy())
+
+        let unionIdeal = UnionTy([intTy, idealFloat])
+        @Expect(unionIdeal.HasIdealTy() && !unionIdeal.HasQuestTy() && !unionIdeal.HasIntersectionTy())
+
+        let cls = ClassTy("Box", ClassDecl(), [quest])
+        @Expect(!cls.HasIdealTy() && cls.HasQuestTy() && !cls.HasIntersectionTy())
+
+        // FuncTy.retTy mutation refreshes O(1) aggregate flags immediately.
+        let fn = FuncTy([intTy], idealInt)
+        @Expect(fn.HasIdealTy() && !fn.HasQuestTy() && !fn.HasIntersectionTy())
+        fn.retTy = quest
+        @Expect(!fn.HasIdealTy() && fn.HasQuestTy() && !fn.HasIntersectionTy())
+        fn.retTy = intTy
+        @Expect(!fn.HasIdealTy() && !fn.HasQuestTy() && !fn.HasIntersectionTy())
+
+        // In-place typeArgs mutation + RefreshAggregateFlags updates flags cleanly.
+        let mutableTup = TupleTy([idealInt, intTy])
+        @Expect(mutableTup.HasIdealTy())
+        mutableTup.typeArgs[0] = intTy
+        mutableTup.RefreshAggregateFlags()
+        @Expect(!mutableTup.HasIdealTy())
+    }
+
+    @TestCase
+    func astTypeValidatorFastPathReportsExactRangeAndUnresolvedTypes(): Unit {
+        let pkg = Package("validatorFastPath")
+        let file = File()
+        let validDecl = VarDecl()
+        validDecl.SetTy(PrimitiveTy(TypeKind.TYPE_INT64))
+        validDecl.begin = Position(1, 1, 1)
+        validDecl.end = Position(1, 1, 10)
+        file.decls.add(validDecl)
+        pkg.files.add(file)
+        @Expect(ValidateUsedNodes(pkg))
+
+        // Add a desugared zero-pos child with unresolved ideal type; validator must catch it.
+        let badExpr = RefExpr()
+        badExpr.SetTy(TupleTy([PrimitiveTy(TypeKind.TYPE_IDEAL_INT)]))
+        validDecl.initializer = Some(badExpr)
+        let validator = ASTTypeValidator()
+        @Expect(!validator.Validate(pkg))
+        @Expect(refEq(validator.firstInvalid.getOrThrow(), badExpr))
+    }
 }

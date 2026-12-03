@@ -11,6 +11,54 @@ import cjcj::utils.{CJC_ASSERT, ProfileRecorder, TaskQueue, TaskResult}
 
 private let CORES_REQUIRED_WARMUP: UInt64 = 8u64
 
+private let emptyInstDupExtraArgs: Array<Int64> = []
+
+private struct InstDupMemoKey <: Hashable & Equatable<InstDupMemoKey> {
+    let declId: Int64
+    let checkExtend: Bool
+    let argCount: Int64
+    let arg0: Int64
+    let arg1: Int64
+    let extraArgs: Array<Int64>
+    let cachedHash: Int64
+
+    @OverflowWrapping
+    init(declId: Int64, checkExtend: Bool, typeArgs: ArrayList<Ty>) {
+        this.declId = declId
+        this.checkExtend = checkExtend
+        let n = typeArgs.size
+        this.argCount = n
+        let a0 = if (n > 0) { typeArgs[0].objectId } else { 0 }
+        let a1 = if (n > 1) { typeArgs[1].objectId } else { 0 }
+        this.arg0 = a0
+        this.arg1 = a1
+        let extras = if (n > 2) { Array<Int64>(n - 2, { i => typeArgs[i + 2].objectId }) } else { emptyInstDupExtraArgs }
+        this.extraArgs = extras
+        var h = declId * 1315423911 + (if (checkExtend) { 17 } else { 31 }) + n * 1000003
+        h = (h * 1315423911) ^ a0
+        h = (h * 1315423911) ^ a1
+        for (id in extras) {
+            h = (h * 1315423911) ^ id
+        }
+        this.cachedHash = h
+    }
+
+    public func hashCode(): Int64 { cachedHash }
+
+    public operator func ==(right: InstDupMemoKey): Bool {
+        if (cachedHash != right.cachedHash || declId != right.declId || checkExtend != right.checkExtend ||
+            argCount != right.argCount || arg0 != right.arg0 || arg1 != right.arg1) {
+            return false
+        }
+        for (i in 0..extraArgs.size) {
+            if (extraArgs[i] != right.extraArgs[i]) { return false }
+        }
+        return true
+    }
+
+    public operator func !=(right: InstDupMemoKey): Bool { !(this == right) }
+}
+
 // C++ src/Sema/PreCheck.cpp:60-69 MarkInvalidInheritanceForNonClassLike.
 public func MarkInvalidInheritanceForNonClassLike(decl: InheritableDecl): Unit {
     CJC_ASSERT(!decl.IsClassLikeDecl())
@@ -486,19 +534,45 @@ public class TypeCheckerImpl {
         return None
     }
 
+    private func EmitDupSuperInterfaceDiag(triggerNode: Node, decl: InheritableDecl,
+        interfaceDecl: Option<Decl>): Unit {
+        if (let Some(value) <- interfaceDecl) {
+            let baseDecl = Ty.GetDeclPtrOfTy(decl.GetTy())
+            let name = if (let Some(base) <- baseDecl) { base.identifier.Val() } else { Ty.ToString(decl.GetTy()) }
+            Diagnose(diag.getOrThrow(), triggerNode, BasicDiagKind.sema_inherit_duplicate_interface,
+                args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument(name),
+                    BasicDiagArgument(value.identifier.Val())]).Emit()
+        }
+    }
+
     // C++ src/Sema/TypeChecker.cpp:2639-2651 TypeCheckerImpl::CheckInstDupSuperInterfaces.
     public func CheckInstDupSuperInterfaces(triggerNode: Node, decl: InheritableDecl, instantiateMap: TypeSubst,
         checkExtend!: Bool = true): Unit {
         let passedClassLikeDecls = ArrayList<ClassLikeDecl>()
         let interfaceDecl = GetDupSuperInterface(triggerNode, decl, instantiateMap, passedClassLikeDecls,
             checkExtend: checkExtend)
-        let baseDecl = Ty.GetDeclPtrOfTy(decl.GetTy())
-        let name = if (let Some(value) <- baseDecl) { value.identifier.Val() } else { Ty.ToString(decl.GetTy()) }
-        if (let Some(value) <- interfaceDecl) {
-            Diagnose(diag.getOrThrow(), triggerNode, BasicDiagKind.sema_inherit_duplicate_interface,
-                args: [BasicDiagArgument(DeclKindToString(decl)), BasicDiagArgument(name),
-                    BasicDiagArgument(value.identifier.Val())]).Emit()
+        EmitDupSuperInterfaceDiag(triggerNode, decl, interfaceDecl)
+    }
+
+    private func CheckInstDupSuperInterfacesMemoized(triggerNode: Node, target: Decl, typeArgs: ArrayList<Ty>,
+        checkExtend: Bool, memo: HashMap<InstDupMemoKey, (Bool, Option<Decl>)>): VisitAction {
+        let key = InstDupMemoKey(target.objectId, checkExtend, typeArgs)
+        let inheritable = (target as InheritableDecl).getOrThrow()
+        if (let Some((mappingEmpty, dupDecl)) <- memo.get(key)) {
+            if (mappingEmpty) { return VisitAction.SKIP_CHILDREN }
+            EmitDupSuperInterfaceDiag(triggerNode, inheritable, dupDecl)
+            return VisitAction.WALK_CHILDREN
         }
+        let typeMapping = GenerateTypeMapping(target, typeArgs)
+        if (typeMapping.IsEmpty()) {
+            memo[key] = (true, None)
+            return VisitAction.SKIP_CHILDREN
+        }
+        let dupDecl = GetDupSuperInterface(triggerNode, inheritable, typeMapping, ArrayList<ClassLikeDecl>(),
+            checkExtend: checkExtend)
+        memo[key] = (false, dupDecl)
+        EmitDupSuperInterfaceDiag(triggerNode, inheritable, dupDecl)
+        return VisitAction.WALK_CHILDREN
     }
 
     // C++ src/Sema/TypeChecker.cpp:2653-2670 TypeCheckerImpl::CheckInstDupSuperInterfaces(Type).
@@ -548,21 +622,49 @@ public class TypeCheckerImpl {
     // C++ src/Sema/TypeChecker.cpp:2694-2722 TypeCheckerImpl::CheckInstDupSuperInterfacesEntry.
     public func CheckInstDupSuperInterfacesEntry(node: Node): Unit {
         try (recorder = ProfileRecorder("Post TypeCheck", "CheckInstDupSuperInterfacesEntry")) {
+            let memo = HashMap<InstDupMemoKey, (Bool, Option<Decl>)>()
             let visitor = Box<(Node) -> VisitAction>({ _: Node => VisitAction.WALK_CHILDREN })
             visitor.value = { current: Node =>
-                if (let Some(pkg) <- (current as Package)) {
-                    for (file in pkg.files) {
-                        let _ = Walker(file, visitPre: visitor.value).Walk()
-                    }
-                    return VisitAction.STOP_NOW
+                match (current.astKind) {
+                    case ASTKind.PACKAGE =>
+                        if (let Some(pkg) <- (current as Package)) {
+                            for (file in pkg.files) {
+                                let _ = Walker(file, visitPre: visitor.value).Walk()
+                            }
+                            return VisitAction.STOP_NOW
+                        }
+                        return VisitAction.WALK_CHILDREN
+                    case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
+                        let typeNode = (current as Type).getOrThrow()
+                        if (!Ty.IsTyCorrect(typeNode.GetTy())) {
+                            return VisitAction.SKIP_CHILDREN
+                        }
+                        let typeTarget = GetRealTarget(typeNode.GetTarget())
+                        if ((let None <- typeTarget) || !typeTarget.getOrThrow().IsNominalDecl()) {
+                            return VisitAction.WALK_CHILDREN
+                        }
+                        return CheckInstDupSuperInterfacesMemoized(
+                            typeNode, typeTarget.getOrThrow(), typeNode.GetTy().getOrThrow().typeArgs, false, memo)
+                    case ASTKind.REF_EXPR | ASTKind.MEMBER_ACCESS =>
+                        let expr = (current as Expr).getOrThrow()
+                        if (!Ty.IsTyCorrect(expr.GetTy())) {
+                            return VisitAction.WALK_CHILDREN
+                        }
+                        var target = GetRealTarget(expr.GetTarget())
+                        let instTys = GetInstantiationTypesOrNone(expr) ?? return VisitAction.WALK_CHILDREN
+                        if ((let None <- target) || instTys.isEmpty()) {
+                            return VisitAction.WALK_CHILDREN
+                        }
+                        if (IsClassOrEnumConstructor(target.getOrThrow())) {
+                            target = target.getOrThrow().outerDecl
+                        }
+                        if ((let None <- target) || !target.getOrThrow().IsNominalDecl()) {
+                            return VisitAction.WALK_CHILDREN
+                        }
+                        return CheckInstDupSuperInterfacesMemoized(
+                            expr, target.getOrThrow(), instTys, true, memo)
+                    case _ => return VisitAction.WALK_CHILDREN
                 }
-                if (current.astKind == ASTKind.REF_TYPE || current.astKind == ASTKind.QUALIFIED_TYPE) {
-                    return CheckInstDupSuperInterfaces((current as Type).getOrThrow())
-                }
-                if (current.astKind == ASTKind.REF_EXPR || current.astKind == ASTKind.MEMBER_ACCESS) {
-                    return CheckInstDupSuperInterfaces((current as Expr).getOrThrow())
-                }
-                return VisitAction.WALK_CHILDREN
             }
             let _ = Walker(node, visitPre: visitor.value).Walk()
         }

@@ -52,6 +52,7 @@ public class Symbol <: Identifiable {
     public var astKind: ASTKind = ASTKind.NODE
     private let bodyAllocation = if (IsParallelBodySemaActive()) { CurrentBodyAllocation() } else { 0 }
     private var storedTarget: Option<Decl> = None
+    func SetStoredTarget(value: Option<Decl>): Unit { storedTarget = value }
     public mut prop target: Option<Decl> {
         get() {
             if ((let Some(owner) <- node) && owner.semaStorage.isSome()) {
@@ -85,6 +86,7 @@ public class Symbol <: Identifiable {
     private var storedChildren: Option<ArrayList<Symbol>> = None
     public prop children: ArrayList<Symbol> {
         get() {
+            if (let Some(list) <- storedChildren) { return list }
             synchronized(childrenMutex) {
                 if (let Some(list) <- storedChildren) { return list }
                 let list = ArrayList<Symbol>(0)

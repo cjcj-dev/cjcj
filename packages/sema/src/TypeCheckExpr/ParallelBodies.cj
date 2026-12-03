@@ -309,6 +309,9 @@ extend TypeChecker {
             eprintln("parallel_sema package=${pkg.fullPackageName} cold_delta_bodies=${coldBodies} cold_apply_ns=${nanos}")
         }
         for (action in plan.replay) { action() }
+        if (!nodes.isEmpty()) {
+            ctx.DetachPackageSemaTable(nodes)
+        }
         if (trace) {
             TracePackageBodies(pkg, checked, deferred, threadCount)
             TraceBodyDefers(pkg, plan.work)
@@ -417,7 +420,8 @@ extend TypeChecker {
                 Ordering.GT
             }
         })
-        let width = if (order.size < jobs) { order.size } else { jobs }
+        let cappedJobs = if (jobs > 24) { 24 } else { jobs }
+        let width = if (order.size < cappedJobs) { order.size } else { cappedJobs }
         let sizes = Array<Int64>(order.size, { index => order[index].count })
         let median = sizes[sizes.size / 2]
         let budget = GetBodyNodeBudget(sizes[0], median, width)
@@ -429,9 +433,9 @@ extend TypeChecker {
         let results = ArrayList<TaskResult<Unit>>()
         for (ordinal in 0..width) {
             results.add(queue.AddTask<Unit>({ =>
-                var workerCtx = ctx.ForkForBodyOverlay()
-                var buffer = plan.diagnostics.ForkForBody()
-                var worker = NewBodyWorker(UInt64(ordinal), buffer)
+                let workerCtx = ctx.ForkForBodyOverlay()
+                let buffer = plan.diagnostics.ForkForBody()
+                let worker = NewBodyWorker(UInt64(ordinal), buffer)
                 let walkerScratch = BodyWalkerScratch()
                 while (let Some(index) <- scheduler.Claim()) {
                     var checked = false
@@ -453,14 +457,13 @@ extend TypeChecker {
                     }
                     if (!checked) {
                         // A defer may unwind an incomplete overload or inference session.
-                        worker.impl.typeManager.ReleaseWorkerCaches()
-                        workerCtx.ReleaseTypeCheckCache()
-                        workerCtx.searcher.InvalidateCache()
-                        workerCtx = ctx.ForkForBodyOverlay()
-                        buffer = plan.diagnostics.ForkForBody()
-                        worker = NewBodyWorker(UInt64(ordinal), buffer)
+                        worker.activeEnumConstructorRegistrations.clear()
+                        worker.impl.typeManager.ResetAfterDeferredBody()
+                        workerCtx.DiscardBodyEdits()
+                        let _ = buffer.TakeBodyEmissions()
                     } else {
-                        workerCtx.searcher.TrimCacheIfLarge(limit: 1024)
+                        workerCtx.searcher.TrimCacheIfLarge(limit: 256)
+                        worker.impl.typeManager.TrimWorkerCachesIfLarge(limit: 1024)
                     }
                 }
                 worker.impl.typeManager.ReleaseWorkerCaches()
