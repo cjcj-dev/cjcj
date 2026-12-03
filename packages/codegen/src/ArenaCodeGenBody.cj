@@ -16,10 +16,11 @@ func GetExecutableArenaBody(pkg: ChirArenaPackage, fn: Function): Option<ChirFun
 class ArenaCodeGenBody {
     let reader: ChirBodyReader
     let function: Function
-    let hasLandingPad: Bool
+    private var foundLandingPad = false
+    prop hasLandingPad: Bool { get() { foundLandingPad } }
     let symbols: ArenaCodeGenSymbols
-    private let groups: Array<BlockGroup>
-    private let blocks: Array<Block>
+    private let groups: Array<Option<BlockGroup>>
+    private let blocks: Array<Option<Block>>
     private let values: Array<Option<Value>>
     private let expressions: Array<Option<Expression>>
     private let valueIds = HashMap<Int64, Int64>()
@@ -33,14 +34,8 @@ class ArenaCodeGenBody {
         this.reader = reader
         this.function = function
         this.symbols = symbols
-        groups = Array<BlockGroup>(Int64(reader.GroupCount()), { i =>
-            let (name, _) = reader.ValueNames(reader.ReadGroup(UInt32(i)).value)
-            BlockGroup(ArenaCodeGenString(reader, name))
-        })
-        blocks = Array<Block>(Int64(reader.BlockCount()), { i =>
-            let (name, _) = reader.ValueNames(reader.ReadBlock(UInt32(i)).value)
-            Block(ArenaCodeGenString(reader, name), None)
-        })
+        groups = Array<Option<BlockGroup>>(Int64(reader.GroupCount()), repeat: None)
+        blocks = Array<Option<Block>>(Int64(reader.BlockCount()), repeat: None)
         values = Array<Option<Value>>(Int64(reader.ValueCount()), { _ => None })
         expressions = Array<Option<Expression>>(Int64(reader.ExprCount()), { _ => None })
         mappedValues = Array<Option<CGValue>>(values.size, { _ => None })
@@ -48,52 +43,53 @@ class ArenaCodeGenBody {
         valuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
         boxedValuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
 
-        var foundLandingPad = false
+        for (i in 0..groups.size) {
+            let row = reader.ReadGroup(UInt32(i))
+            if ((row.flags & ARENA_GROUP_FLAG_DELETED) != 0) { continue }
+            let (name, _) = reader.ValueNames(row.value)
+            let group = BlockGroup(ArenaCodeGenString(reader, name))
+            groups[i] = Some(group)
+            BindValue(row.value, group)
+        }
         for (i in 0..blocks.size) {
-            blockIds[blocks[i].nodeId] = i
             let id = UInt32(i)
-            if ((reader.ReadBlock(id).flags & ARENA_LANDING_PAD) != 0) {
+            let row = reader.ReadBlock(id)
+            if (row.group == ARENA_INVALID_ID) { continue }
+            let (name, _) = reader.ValueNames(row.value)
+            let block = Block(ArenaCodeGenString(reader, name), None)
+            blocks[i] = Some(block)
+            blockIds[block.nodeId] = i
+            BindValue(row.value, block)
+            if ((row.flags & ARENA_LANDING_PAD) != 0) {
                 foundLandingPad = true
                 let catches = reader.CatchTypes(id)
                 let types = ArrayList<ClassType>(Int64(catches.len))
                 for (j in 0..Int64(catches.len)) {
                     types.add((symbols.TypeAt(reader.IdAt(catches, UInt32(j))) as ClassType).getOrThrow())
                 }
-                blocks[i].SetExceptions(types)
+                block.SetExceptions(types)
             }
         }
-        hasLandingPad = foundLandingPad
-
-        groups[Int64(reader.RootGroup())].SetOwnerFunc(function)
+        GroupAt(reader.RootGroup()).SetOwnerFunc(function)
         for (i in 0..groups.size) {
+            let group = groups[i] ?? continue
             let row = reader.ReadGroup(UInt32(i))
-            let group = groups[i]
             for (j in 0..Int64(row.blockLen)) {
                 group.AddBlock(BlockAt(reader.IdAt(ArenaSpan(start: row.blockStart, len: row.blockLen), UInt32(j))))
             }
             group.SetEntryBlock(if (row.entry == ARENA_INVALID_ID) { None } else { Some(BlockAt(row.entry)) })
         }
-        for (i in 0..values.size) {
-            let id = reader.ValueIdAt(UInt32(i))
-            let value = MakeValue(id)
-            values[i] = Some(value)
-            if (!value.IsGlobal()) {
-                value.AppendAttributeInfo(DecodeArenaCodeGenAttributes(reader.ValueAttributes(id)))
-                value.SetDebugLocation(reader.DecodeLocation(reader.ValueLocation(id)))
-                ApplyArenaCodeGenAnnotations(value, reader, reader.ValueAnnotations(id))
-                valueIds[value.nodeId] = i
-            }
-        }
         let root = reader.ReadGroup(reader.RootGroup())
         for (i in 0..Int64(root.paramLen)) { ParameterAt(i).SetOwnerFunc(function) }
 
         for (i in 0..blocks.size) {
+            let block = blocks[i] ?? continue
             let blockId = UInt32(i)
             var exprId = reader.ReadBlock(blockId).firstExpr
             while (exprId != ARENA_INVALID_ID) {
-                let expr = DecodeArenaCodeGenExpression(this, exprId, blocks[i])
+                let expr = DecodeArenaCodeGenExpression(this, exprId, block)
                 expressions[Int64(exprId)] = Some(expr)
-                blocks[i].AppendExprOnly(expr)
+                block.AppendExprOnly(expr)
                 let result = reader.ReadExpr(exprId).result
                 if (result != ARENA_INVALID_ID) { ValueAt(result).AsLocalVar().getOrThrow().SetExpr(expr) }
                 exprId = reader.ReadLink(exprId).next
@@ -101,9 +97,27 @@ class ArenaCodeGenBody {
         }
     }
 
-    func BlockAt(id: BlockId): Block { blocks[Int64(id)] }
-    func GroupAt(id: GroupId): BlockGroup { groups[Int64(id)] }
-    func ValueAt(id: ValId): Value { values[Int64(ArenaValueIndex(id))].getOrThrow() }
+    func BlockAt(id: BlockId): Block { blocks[Int64(id)].getOrThrow() }
+    func GroupAt(id: GroupId): BlockGroup { groups[Int64(id)].getOrThrow() }
+    func ValueAt(id: ValId): Value {
+        if (let Some(value) <- values[Int64(ArenaValueIndex(id))]) { return value }
+        let value = MakeValue(id)
+        BindValue(id, value)
+        return value
+    }
+
+    func IsValueDecoded(id: ValId): Bool { values[Int64(ArenaValueIndex(id))].isSome() }
+
+    private func BindValue(id: ValId, value: Value): Unit {
+        let index = Int64(ArenaValueIndex(id))
+        if (!value.IsGlobal()) {
+            value.AppendAttributeInfo(DecodeArenaCodeGenAttributes(reader.ValueAttributes(id)))
+            value.SetDebugLocation(reader.DecodeLocation(reader.ValueLocation(id)))
+            ApplyArenaCodeGenAnnotations(value, reader, reader.ValueAnnotations(id))
+            valueIds[value.nodeId] = index
+        }
+        values[index] = Some(value)
+    }
     func ExpressionAt(id: ExprId): Expression { expressions[Int64(id)].getOrThrow() }
     func ValueIndex(value: Value): Option<Int64> { valueIds.get(value.nodeId) }
     func BlockIndex(block: Block): Option<Int64> { blockIds.get(block.nodeId) }

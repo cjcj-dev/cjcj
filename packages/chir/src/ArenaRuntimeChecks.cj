@@ -73,6 +73,8 @@ private class ArenaStaticCallConstraints {
         }
     }
 
+    func HasConstraints(): Bool { !roots.isEmpty() }
+
     private func DirectCallees(pkg: ChirArenaPackage, id: FuncId): ArrayList<FuncId> {
         if (let Some(cached) <- edges.get(id)) { return cached }
         let result = ArrayList<FuncId>()
@@ -233,6 +235,8 @@ public class ArenaNoHeapAllocChecker {
 
     public func RunOnPackage(pkg: ChirArenaPackage): Unit { checks.RunOnPackage(pkg) }
 
+    public func HasConstraints(): Bool { checks.HasConstraints() }
+
     public func BeginDeferredReports(): Unit { checks.BeginDeferredReports() }
 
     public func FlushDeferredReports(): Unit { checks.FlushDeferredReports() }
@@ -251,6 +255,8 @@ public class ArenaNoWriteBarrierRecChecker {
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage): Unit { checks.RunOnPackage(pkg) }
+
+    public func HasConstraints(): Bool { checks.HasConstraints() }
 
     public func BeginDeferredReports(): Unit { checks.BeginDeferredReports() }
 

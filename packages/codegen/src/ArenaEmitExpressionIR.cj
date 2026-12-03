@@ -99,12 +99,13 @@ func DecodeArenaCodeGenExpression(body: ArenaCodeGenBody, id: ExprId, block: Blo
     expr.AppendAttributeInfo(DecodeArenaCodeGenAttributes(body.reader.ExprAttributes(id)))
     expr.SetDebugLocation(body.reader.DecodeLocation(body.reader.ReadExpr(id).packedLoc))
     ApplyArenaCodeGenAnnotations(expr, body.reader, body.reader.ExprAnnotations(id))
-    // These typed CHIR constructors register their operands during construction.
-    // Drop those registrations before publishing the projected expression.
+    // These constructors register their operands. Reuse the stored operands
+    // when dropping the registrations instead of decoding the arena IDs again.
     if (input.kind == ExprKind.APPLY || input.kind == ExprKind.INVOKE || input.kind == ExprKind.INVOKESTATIC ||
-        input.kind == ExprKind.RAW_ARRAY_LITERAL_INIT || input.kind == ExprKind.LAMBDA) {
-        for (i in 0..Int64(input.firstSuccessor)) {
-            input.Operand(UInt32(i)).RemoveUserOccurrenceOnly(expr)
+        input.kind == ExprKind.RAW_ARRAY_LITERAL_INIT ||
+        (input.kind == ExprKind.LAMBDA && UInt32(input.Word(0)) != ARENA_INVALID_ID)) {
+        for (i in 0..expr.GetNumOfOperands()) {
+            expr.GetOperand(i).RemoveUserOccurrenceOnly(expr)
         }
     }
     return expr
@@ -250,7 +251,7 @@ private func DecodeArenaLambda(input: ArenaExpressionInput): Lambda {
         let lambda = Lambda((body.symbols.TypeAt(signature) as FuncType).getOrThrow(), input.parent,
             isLocalFunc: (flags & 1) != 0, identifier: ArenaCodeGenString(reader, UInt32(input.Word(1))),
             srcCodeIdentifier: ArenaCodeGenString(reader, UInt32(input.Word(2))), genericTypeParams: types)
-        for (arg in input.Args(0)) { lambda.AppendOperand(arg) }
+        for (i in 0..input.firstSuccessor) { lambda.AppendOperand(input.Operand(i)) }
         if (groups.len != 0) { lambda.InitBody(body.GroupAt(reader.IdAt(groups, 0))) }
         lambda
     } else {

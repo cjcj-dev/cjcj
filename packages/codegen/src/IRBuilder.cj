@@ -957,19 +957,23 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CheckNoHeapAlloc(operation: String): Unit {
+        let context = GetCGContext().GetCGPkgContext()
+        let checker = context.arenaNoHeapAllocChecker
+        if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let context = GetCGContext().GetCGPkgContext()
         let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
-        context.arenaNoHeapAllocChecker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
+        checker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
+        let context = GetCGContext().GetCGPkgContext()
+        let checker = context.arenaNoWriteBarrierRecChecker
+        if (!checker.HasConstraints()) { return }
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
-        let context = GetCGContext().GetCGPkgContext()
         let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
-        context.arenaNoWriteBarrierRecChecker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
+        checker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func GetPtrSize(): UInt64 {

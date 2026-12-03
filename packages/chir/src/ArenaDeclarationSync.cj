@@ -8,6 +8,43 @@ public func SyncArenaDeclarationsToColdPackage(arena: ChirArenaPackage, cold: Pa
     ColdDeclarationProjection(arena, cold, builder).Run()
 }
 
+// Projection and CodeGen resolve the same slot shapes through their respective
+// declaration and binder tables.
+public func DecodeArenaColdType(context: CHIRContext, types: ChirTypeReader, id: ChirTypeId, row: TypeSlot,
+    typeAt: (ChirTypeId) -> Type, definitionAt: (DefId) -> CustomTypeDef,
+    genericAt: (ChirTypeId, TypeSlot, ModalInfo) -> GenericType): Type {
+    let modal = match (row.modal) {
+        case 0 => ModalInfo()
+        case 1 => ModalInfo(CHIRMode.MAYBE)
+        case 2 => ModalInfo(CHIRMode.MUST)
+        case _ => throw IllegalArgumentException("invalid type modal")
+    }
+    let kind = ArenaWireTypeKind(row.kind)
+    match (kind) {
+        case TypeKind.TYPE_GENERIC => return genericAt(id, row, modal)
+        case TypeKind.TYPE_THIS => return context.GetThisTy(modal: modal)
+        case TypeKind.TYPE_INVALID => return context.GetInvalidTy()
+        case _ => ()
+    }
+    let args = ArrayList<Type>(Int64(row.argLen), { i => typeAt(types.TypeArgument(id, UInt32(i))) })
+    return match (kind) {
+        case TypeKind.TYPE_FUNC =>
+            let ret = args.remove(at: args.size - 1)
+            context.GetFuncTy(args, ret, hasVarLenParam: (row.flags & 1) != 0, isCFunc: (row.flags & 2) != 0,
+                modal: modal)
+        case TypeKind.TYPE_TUPLE => context.GetTupleTy(args, modal: modal)
+        case TypeKind.TYPE_RAWARRAY => context.GetRawArrayTy(args[0], dims: row.auxBits, modal: modal)
+        case TypeKind.TYPE_VARRAY => context.GetVArrayTy(args[0], row.auxBits, modal: modal)
+        case TypeKind.TYPE_REFTYPE => context.GetRefTy(args[0])
+        case TypeKind.TYPE_BOXTYPE => context.GetBoxTy(args[0])
+        case TypeKind.TYPE_CPOINTER => context.GetCPointerTy(args[0], modal: modal)
+        case TypeKind.TYPE_STRUCT => context.GetStructTy((definitionAt(row.defId) as StructDef).getOrThrow(), args, modal: modal)
+        case TypeKind.TYPE_ENUM => context.GetEnumTy((definitionAt(row.defId) as EnumDef).getOrThrow(), args, modal: modal)
+        case TypeKind.TYPE_CLASS => context.GetClassTy((definitionAt(row.defId) as ClassDef).getOrThrow(), args, modal: modal)
+        case _ => context.GetBuiltinTy(kind, modal)
+    }
+}
+
 private let coldLinkages = [Linkage.WEAK_ODR, Linkage.EXTERNAL, Linkage.INTERNAL, Linkage.LINKONCE_ODR,
     Linkage.EXTERNAL_WEAK]
 private let coldBasicLinkages = [BasicLinkage.WEAK_ODR, BasicLinkage.EXTERNAL, BasicLinkage.INTERNAL,
@@ -45,11 +82,15 @@ private class ColdDeclarationProjection {
     }
 
     func Run(): Unit {
+        let existingNominals = ArrayList<CustomType>()
         for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
             for ((_, bucket) in bucketMap) {
                 for (ty in bucket) {
                     if (let Some(generic) <- (ty as GenericType)) { BindGeneric(generic) }
-                    if (let Some(custom) <- (ty as CustomType)) { RememberDefinition(custom.GetCustomTypeDef()) }
+                    if (let Some(custom) <- (ty as CustomType)) {
+                        existingNominals.add(custom)
+                        RememberDefinition(custom.GetCustomTypeDef())
+                    }
                 }
             }
         }
@@ -64,20 +105,21 @@ private class ColdDeclarationProjection {
             if (types.ReadDefinition(id).name != ARENA_INVALID_ID) { FillDefinition(id, defs[id]) }
         }
         for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
-        for ((id, fn) in funcs) { FillFunction(id, fn) }
+        var hasImportedFunctions = false
+        for ((id, fn) in funcs) {
+            FillFunction(id, fn)
+            hasImportedFunctions = hasImportedFunctions || fn.TestAttr(Attribute.IMPORTED)
+        }
         for ((id, global) in globals) { FillGlobal(id, global) }
         for (fn in retainedFunctions) { CopyAliasMetadata(fn, funcs[types.BoundFunction(fn).getOrThrow()]) }
         for (global in retainedGlobals) { CopyAliasMetadata(global, globals[types.BoundGlobal(global).getOrThrow()]) }
-        RestoreOperandAliases()
+        RestoreOperandAliases(hasImportedFunctions)
         FillGenericBounds()
         // Interned nominal types can outlive the declarations they were calculated
         // from, including layouts cached before the arena added finalizer fields.
-        for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
-            for ((_, bucket) in bucketMap) {
-                for (ty in bucket) {
-                    if (let Some(custom) <- (ty as CustomType)) { custom.ResetAllInstantiatedType() }
-                }
-            }
+        for (custom in existingNominals) { custom.ResetAllInstantiatedType() }
+        for ((_, ty) in decoded) {
+            if (let Some(custom) <- (ty as CustomType)) { custom.ResetAllInstantiatedType() }
         }
         for ((id, fn) in funcs) {
             if (let Some(extra) <- arena.wireMetadata.funcs.get(id)) {
@@ -322,7 +364,8 @@ private class ColdDeclarationProjection {
 
     // Coalesced imports have one directory row, but each operand retains its
     // own symbol name, type and ABI annotations, including after a wire import.
-    func RestoreOperandAliases(): Unit {
+    func RestoreOperandAliases(hasImportedFunctions: Bool): Unit {
+        if (funcs.isEmpty() && globals.isEmpty()) { return }
         let bodies = ArenaBodies(arena)
         for (body in bodies) {
             for (i in 0..body.ValueCount()) {
@@ -333,16 +376,21 @@ private class ColdDeclarationProjection {
                 if (name == ARENA_INVALID_ID) { continue }
                 let row = body.ReadValue(value)
                 let id = row.meta
-                let key = AliasKey(id, name)
                 let canonical: GlobalValue = if (tag == ARENA_FUNCTION) { funcs.get(id) ?? continue }
                     else { globals.get(id) ?? continue }
+                if (!canonical.TestAttr(Attribute.IMPORTED) && !ArenaHasAttr((row.attrBits, 0u64), Attribute.IMPORTED)) {
+                    continue
+                }
+                let canonicalName = if (tag == ARENA_FUNCTION) { types.ReadFunction(id).name }
+                    else { types.ReadGlobal(id).name }
+                if (name == canonicalName) { continue }
                 let attrs = body.ValueAttributes(value)
-                if (!canonical.TestAttr(Attribute.IMPORTED) && !ArenaHasAttr(attrs, Attribute.IMPORTED)) { continue }
+                let key = AliasKey(id, name)
                 let alias: GlobalValue = if (tag == ARENA_FUNCTION) {
-                    if (types.ReadFunction(id).name == name || !functionAliases.add(key)) { continue }
+                    if (!functionAliases.add(key)) { continue }
                     NewFunctionAlias(id, name, source, row.typeId)
                 } else {
-                    if (types.ReadGlobal(id).name == name || !globalAliases.add(key)) { continue }
+                    if (!globalAliases.add(key)) { continue }
                     let global = GlobalVar(Ty(row.typeId), Name(name), Name(source), canonical.GetRawMangledName(),
                         canonical.GetPackageName())
                     types.BindGlobalShell(global, id)
@@ -361,6 +409,7 @@ private class ColdDeclarationProjection {
         }
         // A value operand may carry a specialized signature and ABI annotations.
         // Only synthesize from the directory when no value supplied this name.
+        if (!hasImportedFunctions) { return }
         for (body in bodies) {
             for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
                 let kind = ArenaExprKind(body.ReadExpr(expr).kind)
@@ -408,28 +457,8 @@ private class ColdDeclarationProjection {
     func Ty(id: ChirTypeId): Type {
         if (let Some(ty) <- decoded.get(id)) { return ty }
         let row = types.ReadType(id)
-        let args = ArrayList<Type>(Int64(row.argLen), { i => Ty(types.TypeArgument(id, UInt32(i))) })
-        let modal = [ModalInfo(), ModalInfo(CHIRMode.MAYBE), ModalInfo(CHIRMode.MUST)][Int64(row.modal)]
-        let kind = ArenaWireTypeKind(row.kind)
-        let ty: Type = match (kind) {
-            case TypeKind.TYPE_FUNC =>
-                let ret = args.remove(at: args.size - 1)
-                context.GetFuncTy(args, ret, hasVarLenParam: (row.flags & 1) != 0, isCFunc: (row.flags & 2) != 0,
-                    modal: modal)
-            case TypeKind.TYPE_TUPLE => context.GetTupleTy(args, modal: modal)
-            case TypeKind.TYPE_RAWARRAY => context.GetRawArrayTy(args[0], dims: row.auxBits, modal: modal)
-            case TypeKind.TYPE_VARRAY => context.GetVArrayTy(args[0], row.auxBits, modal: modal)
-            case TypeKind.TYPE_REFTYPE => context.GetRefTy(args[0])
-            case TypeKind.TYPE_BOXTYPE => context.GetBoxTy(args[0])
-            case TypeKind.TYPE_CPOINTER => context.GetCPointerTy(args[0], modal: modal)
-            case TypeKind.TYPE_STRUCT => context.GetStructTy((defs[row.defId] as StructDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_ENUM => context.GetEnumTy((defs[row.defId] as EnumDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_CLASS => context.GetClassTy((defs[row.defId] as ClassDef).getOrThrow(), args, modal: modal)
-            case TypeKind.TYPE_GENERIC => existingGenerics.get(id) ?? DecodeGeneric(id, row, modal)
-            case TypeKind.TYPE_THIS => context.GetThisTy(modal: modal)
-            case TypeKind.TYPE_INVALID => context.GetInvalidTy()
-            case _ => context.GetBuiltinTy(kind, modal)
-        }
+        let ty = DecodeArenaColdType(context, types, id, row, { arg => Ty(arg) }, { def => defs[def] },
+            { binder, row, modal => existingGenerics.get(binder) ?? DecodeGeneric(binder, row, modal) })
         decoded[id] = ty
         if (let Some(generic) <- (ty as GenericType)) {
             types.BindGenericType(generic, id)
