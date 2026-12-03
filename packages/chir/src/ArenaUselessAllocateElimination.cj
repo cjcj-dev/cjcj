@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import std.collection.HashSet
+
 public class ArenaUselessAllocateElimination {
     public static func Run(arena: ChirFuncArena): Int64 { Run(ArenaLocalEdits(arena)) }
 
@@ -7,27 +9,31 @@ public class ArenaUselessAllocateElimination {
         let arena = editor.arena
         let root = arena.RootGroup()
         if (root == ARENA_INVALID_ID) { return 0 }
-        let group = arena.ReadGroup(root)
+        let returns = HashSet<ValId>()
+        for (id in 0..arena.GroupCount()) { returns.add(arena.ReadGroup(id).returnValue) }
         var changed = 0
-        for (i in 0..Int64(group.blockLen)) {
-            var expr = arena.ReadBlock(ArenaBlockAt(arena, group, UInt32(i))).firstExpr
-            while (expr != ARENA_INVALID_ID) {
-                let kind = ArenaKind(arena, expr)
-                var next = arena.ReadLink(expr).next
-                if (kind == ExprKind.ALLOCATE || kind == ExprKind.TRY_ALLOCATE) {
-                    let result = arena.ReadExpr(expr).result
-                    if (result != group.returnValue && !HasFinalizer(arena, expr) && OnlyWritten(arena, result)) {
-                        while (arena.ReadValue(result).userLen != 0) {
-                            let user = arena.User(result, 0)
-                            if (next == user) { next = arena.ReadLink(user).next }
-                            editor.Remove(user)
+        for (id in 0..arena.GroupCount()) {
+            let group = arena.ReadGroup(id)
+            for (i in 0..Int64(group.blockLen)) {
+                var expr = arena.ReadBlock(ArenaBlockAt(arena, group, UInt32(i))).firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    let kind = ArenaKind(arena, expr)
+                    var next = arena.ReadLink(expr).next
+                    if (kind == ExprKind.ALLOCATE || kind == ExprKind.TRY_ALLOCATE) {
+                        let result = arena.ReadExpr(expr).result
+                        if (!returns.contains(result) && !HasFinalizer(arena, expr) && OnlyWritten(arena, result)) {
+                            while (arena.ReadValue(result).userLen != 0) {
+                                let user = arena.User(result, 0)
+                                if (next == user) { next = arena.ReadLink(user).next }
+                                editor.Remove(user)
+                            }
+                            if (kind == ExprKind.TRY_ALLOCATE) { editor.RemoveTry(expr, true) }
+                            else { editor.Remove(expr) }
+                            changed++
                         }
-                        if (kind == ExprKind.TRY_ALLOCATE) { editor.RemoveTry(expr, true) }
-                        else { editor.Remove(expr) }
-                        changed++
                     }
+                    expr = next
                 }
-                expr = next
             }
         }
         return changed

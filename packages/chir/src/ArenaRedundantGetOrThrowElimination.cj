@@ -24,18 +24,20 @@ public class ArenaRedundantGetOrThrowElimination {
         }
         let slots = Array<Int64>(count, repeat: -1)
         var width = 0
-        let group = arena.ReadGroup(root)
-        for (i in 0..Int64(group.blockLen)) {
-            var expr = arena.ReadBlock(ArenaBlockAt(arena, group, UInt32(i))).firstExpr
-            while (expr != ARENA_INVALID_ID) {
-                if (IsArenaGetOrThrow(arena, expr, callee)) {
-                    let index = ArenaIndexOfValue(arena.Operand(expr, 1))
-                    if (slots[index] < 0) {
-                        slots[index] = width
-                        width++
+        for (id in 0..arena.GroupCount()) {
+            let group = arena.ReadGroup(id)
+            for (i in 0..Int64(group.blockLen)) {
+                var expr = arena.ReadBlock(ArenaBlockAt(arena, group, UInt32(i))).firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    if (IsArenaGetOrThrow(arena, expr, callee)) {
+                        let index = ArenaIndexOfValue(arena.Operand(expr, 1))
+                        if (slots[index] < 0) {
+                            slots[index] = width
+                            width++
+                        }
                     }
+                    expr = arena.ReadLink(expr).next
                 }
-                expr = arena.ReadLink(expr).next
             }
         }
         if (width == 0) { return 0 }

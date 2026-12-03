@@ -331,7 +331,7 @@ public class CHIRSplitter {
         let funcs = CodeGenDefinedFunctions(chirPkg, arenaPackage)
         let bodyFuncCount = funcs.size
         if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
-        if (bodyFuncCount < 32) {
+        if (bodyFuncCount < 64) {
             if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split modules", 1) }
             return 1
         }
@@ -346,7 +346,7 @@ public class CHIRSplitter {
         }
         // Discount the largest body: its work cannot be split across modules.
         let rest = totalExprs - maxFuncExprs
-        let target = if (rest < 1500 || (rest < 2500 && rest * 100 < totalExprs * 15)) {
+        let target = if (rest < 6000 || rest * 100 < totalExprs * 15) {
             1
         } else if (bodyFuncCount >= 1024 && rest >= 50000) {
             24
@@ -354,17 +354,14 @@ public class CHIRSplitter {
             12
         } else if (bodyFuncCount >= 256 && rest >= 16000) {
             8
-        } else if (bodyFuncCount >= 128 && rest >= 4500) {
+        } else if (bodyFuncCount >= 128) {
             4
-        } else if (bodyFuncCount >= 96 && rest >= 2500) {
+        } else if (bodyFuncCount >= 96) {
             3
         } else {
             2
         }
-        // When one indivisible function holds over 85% of the work, additional
-        // modules mostly separate the much smaller callers from their callees.
-        let width = if (rest * 100 < totalExprs * 15) { SplitMin(target, 2) } else { target }
-        let count = SplitMin(width, availJobs)
+        let count = SplitMin(target, availJobs)
         if (options.enableTimer) {
             ProfileRecorder.RecordCodeInfo("CHIR split total expressions", totalExprs)
             ProfileRecorder.RecordCodeInfo("CHIR split remaining expressions", rest)
@@ -989,7 +986,14 @@ private func InlineCandidate(fn: Function): Bool {
         return false
     }
     if (let Some(outer) <- fn.GetParentCustomTypeOrExtendedType() && IsDynamicStruct(outer)) { return false }
-    if (let Some(def) <- fn.GetParentCustomTypeDef()) { return def.GetGenericTypeParamsOrStored().isEmpty() }
+    if (let Some(def) <- fn.GetParentCustomTypeDef()) {
+        if (def.GetGenericTypeParamsOrStored().isEmpty()) { return true }
+        // Only a closed specialization can be emitted in another module.
+        let outer = def.GetType() ?? return false
+        let signature = fn.GetFuncType() ?? return false
+        return fn.TestAttr(Attribute.GENERIC_INSTANTIATED) && !fn.IsConstructor() && !fn.IsPrimalConstructor() &&
+            !outer.IsGenericRelated() && !signature.IsGenericRelated()
+    }
     return !fn.IsConstructor() && !fn.IsPrimalConstructor()
 }
 
