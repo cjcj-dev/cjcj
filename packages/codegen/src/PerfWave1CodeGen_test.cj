@@ -130,7 +130,7 @@ public class PerfWave1CodeGenTest {
         @Expect(TestAdaptiveSplitNum(opts, smallPkg), 1)
 
         // Amdahl-dominated package: 1 giant function (20000 exprs) + 70 tiny functions (10 exprs each).
-        // The remaining work is below the 1500-expression floor.
+        // The remaining work is below the 6000-expression floor.
         let amdahlPkg = MakeSyntheticPackage(70, 10)
         let amdahlBuilder = CHIRBuilder(CHIRContext())
         let giantFn = amdahlBuilder.CreateFunction(
@@ -149,7 +149,7 @@ public class PerfWave1CodeGenTest {
         @Expect(TestAdaptiveSplitNum(opts, amdahlPkg), 1)
 
         // Monolithic giant-function relative-share guard: 1 giant function (50000 exprs) + 70 helpers (100 exprs each).
-        // Its remaining work exceeds 2500, so the 15% share no longer vetoes a split.
+        // Even with remaining work above 6000, a <15% remaining share keeps the package in one module.
         let monoPkg = MakeSyntheticPackage(70, 100)
         let monoBuilder = CHIRBuilder(CHIRContext())
         let monoFn = monoBuilder.CreateFunction(
@@ -165,16 +165,18 @@ public class PerfWave1CodeGenTest {
         }
         monoEntry.AppendTerminator(monoBuilder.CreateExit(None, monoEntry))
         monoPkg.AddGlobalFunc(monoFn)
-        @Expect(TestAdaptiveSplitNum(opts, monoPkg), 2)
+        @Expect(TestAdaptiveSplitNum(opts, monoPkg), 1)
         let manyHelpers = MakeSyntheticPackage(130, 50)
         manyHelpers.AddGlobalFunc(monoFn)
-        @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 2)
+        @Expect(TestAdaptiveSplitNum(opts, manyHelpers), 1)
 
         // Each synthetic body also has one exit expression.
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 47)), 1)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(32, 48)), 2)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 26)), 3)
-        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 35)), 4)
+        // Floor: >=64 body funcs, >=6000 remaining exprs, and >=15% remaining share.
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(63, 100)), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 94)), 1)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(64, 95)), 2)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(96, 63)), 3)
+        @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(128, 47)), 4)
         @Expect(TestAdaptiveSplitNum(opts, MakeSyntheticPackage(256, 47)), 4)
 
         // Large multi-function package splits to 4 modules (160 funcs, 16000 exprs).

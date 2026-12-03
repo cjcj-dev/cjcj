@@ -390,10 +390,22 @@ class ArenaDataflowTest {
             @Expect(analysis.Reached(f.BlockID(normal)), divisor != 0)
             @Expect(analysis.Reached(f.BlockID(error)), divisor == 0)
             let id = f.ID(arena, term)
-            if (divisor != 0) { @Expect(analysis.Value(arena.ReadExpr(id).result).value, 4u64) }
+            let result = arena.ReadExpr(id).result
+            if (divisor != 0) { @Expect(analysis.Value(result).value, 4u64) }
             analysis.Rewrite()
-            @Expect(arena.ReadBlock(0).lastExpr, id)
-            @Expect(arena.OperandCount(id) - arena.FirstSuccessor(id), 2u32)
+            if (divisor == 0) {
+                @Expect(arena.ReadBlock(0).lastExpr, id)
+                @Expect(arena.OperandCount(id) - arena.FirstSuccessor(id), 2u32)
+            } else {
+                let folded = arena.ReadValue(result).defExpr
+                @Assert(ArenaExprKind(arena.ReadExpr(folded).kind) == ExprKind.CONSTANT)
+                let literal = arena.Operand(folded, 0)
+                @Expect(arena.Types().ReadConstant(arena.ReadValue(literal).meta).bits, 4u64)
+                let last = arena.ReadBlock(0).lastExpr
+                @Assert(ArenaExprKind(arena.ReadExpr(last).kind) == ExprKind.GOTO)
+                @Expect(arena.OperandCount(last) - arena.FirstSuccessor(last), 1u32)
+                @Expect(ArenaTarget(arena, last, 0), f.BlockID(normal))
+            }
         }
     }
 

@@ -396,7 +396,7 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
             if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
             body.Unfreeze()
             if (!propagate && !HasForInCandidate(body)) { return 0i64 }
-            let facts = ArenaConstAnalysis(body)
+            let facts = ArenaConstAnalysis(body, foldGlobals: !opts.enIncrementalCompilation)
             let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
             if (!propagate && changes != 0) { SweepForInUnreachable(body) }
             changedBodies[Int64(body.FunctionId())] = changes != 0

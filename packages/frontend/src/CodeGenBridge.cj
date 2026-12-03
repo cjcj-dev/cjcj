@@ -315,7 +315,7 @@ class ToCHIR {
             let pointerBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
             small.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
             if (mergeBlocks) { small.RunMergeBlocks() }
-            if (eliminateFunctions) { small.RunUselessFuncElimination() }
+            if (eliminateFunctions) { small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable()) }
             if (optimize) { small.RunDeadCodeElimination() }
             ArenaRunConstantPropagation(arena, jobs, opts: options)
         }
@@ -538,7 +538,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         if (mergeBlocks) { small.RunMergeBlocks() }
         dump("MergingBlockAfterInline")
         if (eliminateFunctions) {
-            small.RunUselessFuncElimination()
+            small.RunUselessFuncElimination(compileExecutable: options.CompileExecutable())
             dump("UselessFuncElimination")
         }
     }
@@ -565,7 +565,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     }
     if (devirtualize) {
         let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena,
-            closedWorld: closedWorld, jobs: jobs)
+            closedWorld: closedWorld, jobs: jobs, inlineFrozen: true)
         if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {
