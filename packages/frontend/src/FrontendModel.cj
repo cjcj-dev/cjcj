@@ -1259,6 +1259,13 @@ public class CjoSignatureMaterializer {
     private var isLoadCache: Bool
     private var isChirNow: Bool = false
     private let recordDecodeJobs: Int64
+    // Local composite types load their components through this loader. Resolved external
+    // annotation constructors are tracked when their types are attached to the local AST.
+    private var mayContainAliases: Bool = false
+
+    func CanSkipAliasSubstitution(packageToNormalize: Package): Bool {
+        return refEq(pkg, packageToNormalize) && !mayContainAliases
+    }
 
     public init(packageName: String, pkg: Package, filesByIndex: HashMap<UInt32, File>,
         idToFileMap: HashMap<UInt64, File>, importedPackages: ArrayList<Package>,
@@ -1285,6 +1292,10 @@ public class CjoSignatureMaterializer {
             this.exportIdDeclMaps[packageName] = HashMap<String, Decl>()
         }
         InitializeTypeLoader()
+    }
+
+    func SetOwnedData(bytes: Array<UInt8>): Unit {
+        data = Some(bytes)
     }
 
     public func Materialize(data: Array<UInt8>): Unit {
@@ -1969,7 +1980,9 @@ public class CjoSignatureMaterializer {
         let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
         if (GetPrimitiveTy(index, typeObj)) { return allTypes[Int64(index)].getOrThrow() }
-        if (let Some(handler) <- tyLoaderMap.get(typeObj.GetKind())) {
+        let kind = typeObj.GetKind()
+        if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
+        if (let Some(handler) <- tyLoaderMap.get(kind)) {
             handler(index, typeObj)
         } else {
             CacheType(index, FaithfulSemaTypeManager.GetInvalidTy())
@@ -3113,7 +3126,11 @@ public class CjoSignatureMaterializer {
     }
 
     private func RefreshAnnotationBases(): Unit {
-        for (base in pendingAnnotationBases) { base.SetTy(base.ref.target.getOrThrow().GetTy().getOrThrow()) }
+        for (base in pendingAnnotationBases) {
+            let ty = base.ref.target.getOrThrow().GetTy().getOrThrow()
+            if (ty.HasAliasTy()) { mayContainAliases = true }
+            base.SetTy(ty)
+        }
     }
 
     private func AttachPendingDecls(): Unit {
@@ -3283,6 +3300,7 @@ public class CjoSignatureMaterializer {
             return extendDecl
         }
         if (record.kind == 11u16) {
+            mayContainAliases = true
             return TypeAliasDecl()
         }
         if (record.kind == 12u16) {
@@ -5430,7 +5448,9 @@ public class CjoSignatureMaterializer {
         if (typeTable < 0) {
             return None
         }
-        if (reader.U16Field(typeTable, 4, 1u16) == 29u16) {
+        let kind = reader.U16Field(typeTable, 4, 1u16)
+        if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
+        if (kind == 29u16) {
             if (let Some(genericTy) <- LoadFlatGenericTy(reader, typeTable)) {
                 flatTypeCache[index] = genericTy
                 if (let Some(value) <- (genericTy as GenericsTy)) {
@@ -6930,6 +6950,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
 
     // ImportManager.cpp:289-320 ImportManager::ExportAST.
     public func ExportAST(saveFileWithAbsPath: Bool, pkg: Package): Array<UInt8> {
+        let preparedHere = !astWriters.contains(pkg)
         let writer = if (let Some(savedWriter) <- astWriters.get(pkg)) {
             savedWriter
         } else {
@@ -6949,7 +6970,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             newWriter
         }
         try {
-            writer.ExportAST(pkg)
+            writer.ExportAST(pkg, reusePreparedExportIds: preparedHere)
             return writer.AST2FB(pkg)
         } finally {
             writer.close()
@@ -7806,7 +7827,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         }
     }
 
-    private func SubstituteImportedTypeAliasTyInPackage(
+    func SubstituteImportedTypeAliasTyInPackage(
         pkg: Package,
         srcPackages: ArrayList<Package>,
         opts: GlobalOptions
@@ -7820,6 +7841,14 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         }
         if (isSrcPackage && opts.commonPartCjos.isEmpty()) {
             return
+        }
+        if (!isSrcPackage && pkg.TestAttr(Attribute.IMPORTED)) {
+            if (let Some(loader) <- indexedLoaders.get(pkg.fullPackageName)) {
+                if (loader.CanSkipAliasSubstitution(pkg)) {
+                    pkg.importedAliasesNormalized = true
+                    return
+                }
+            }
         }
         var complete = !isSrcPackage
         for (file in pkg.files) {
@@ -8378,8 +8407,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         }
         let materializer = CjoSignatureMaterializer(fullPackageName, pkg, filesByIndex, idToFileMap, importedPackages,
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
-            deserializingCommon: sourcePackage.isNone(), canInline: canInlineImportedSource, data: Some(data),
+            deserializingCommon: sourcePackage.isNone(), canInline: canInlineImportedSource,
             recordDecodeJobs: Int64(globalOptions.GetJobs()))
+        materializer.SetOwnedData(data)
         materializer.SetCjoPath(cjoPath)
         return Some(materializer)
     }

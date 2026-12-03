@@ -165,20 +165,6 @@ private func CheckForConflictExportId(decls: ArrayList<Decl>): Unit {
     }
 }
 
-// ASTSerializeUtils.h:69-81 GetFileIndexInPkg.
-private func GetFileIndexInPkg(decl: Decl): UInt32 {
-    if ((let None <- decl.curFile) || (let None <- decl.curFile.getOrThrow().curPackage)) {
-        return 0u32
-    }
-    let pkg = decl.curFile.getOrThrow().curPackage.getOrThrow()
-    for (i in 0..pkg.files.size) {
-        if (pkg.files[i] == decl.curFile.getOrThrow()) {
-            return UInt32(i)
-        }
-    }
-    return 0u32
-}
-
 // ASTWriterImpl.h:44-50 NodeInfo.
 private class NodeInfo {
     let begin: ArrayList<UInt8>
@@ -218,7 +204,7 @@ public func SerializePackageToCjoFlatBuffer(
         compileCjd: compileCjd, mangleJobs: mangleJobs)
     try {
         writer.PreSaveFullExportDecls(pkg)
-        writer.ExportAST(pkg)
+        writer.ExportAST(pkg, reusePreparedExportIds: true)
         return writer.AST2FB(pkg)
     } finally {
         writer.close()
@@ -246,6 +232,8 @@ public class ASTWriter <: Resource {
     private let typeManager: FaithfulSemaTypeManager = FaithfulSemaTypeManager()
 
     private var currentPackageName: String = ""
+    private var exportIdsPreparedFor: Option<Package> = None
+    private let packageFileIndexes = HashMap<Node, HashMap<Node, UInt32>>()
     private let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     private let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let fileIdToIndex: HashMap<UInt64, (UInt32, UInt32)> = HashMap<UInt64, (UInt32, UInt32)>()
@@ -296,6 +284,7 @@ public class ASTWriter <: Resource {
 
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
     public func PreSaveFullExportDecls(pkg: Package): Unit {
+        exportIdsPreparedFor = None
         currentPackageName = pkg.fullPackageName
         for (file in pkg.files) {
             if (let Some(packageSpec) <- file.packageSpec) {
@@ -358,6 +347,7 @@ public class ASTWriter <: Resource {
             return
         }
         MangleExportId(pkg)
+        exportIdsPreparedFor = Some(pkg)
         for (decl in fullExportDecls) {
             let _ = GetDeclIndex(decl)
         }
@@ -436,9 +426,15 @@ public class ASTWriter <: Resource {
     }
 
     // ASTWriter.cpp:719-752 ASTWriterImpl::ExportAST.
-    public func ExportAST(pkg: Package): Unit {
+    public func ExportAST(pkg: Package, reusePreparedExportIds!: Bool = false): Unit {
         exportFuncBody = false
-        MangleExportId(pkg)
+        // Only callers that pre-save and export without intervening compiler stages may reuse IDs.
+        let idsAreCurrent = exportIdsPreparedFor.map({ prepared => refEq(pkg, prepared) }).getOrDefault({ => false })
+        if (!reusePreparedExportIds) { packageFileIndexes.clear() }
+        if (!reusePreparedExportIds || !idsAreCurrent) {
+            MangleExportId(pkg)
+        }
+        exportIdsPreparedFor = None
         let topLevelDeclsOrdered = ArrayList<Decl>()
         let alreadyVisitedFiles = HashSet<Node>()
         let usedTys = HashSet<Ptr<Ty>>()
@@ -744,6 +740,7 @@ public class ASTWriter <: Resource {
     private func GetDeclIndex(decl: Decl): UInt32 {
         if (decl.fullPackageName.isEmpty()) {
             decl.fullPackageName = currentPackageName
+            exportIdsPreparedFor = None
         }
         let isGlobal = decl.TestAttr(Attribute.GLOBAL) && !decl.TestAttr(Attribute.HAS_INITIAL)
         let isTopLevel = isGlobal || topLevelDecls.contains(decl)
@@ -803,14 +800,27 @@ public class ASTWriter <: Resource {
         return dependencies
     }
 
+    private func GetFileIndexInPkg(file: File, pkg: Package): UInt32 {
+        if (let Some(indexes) <- packageFileIndexes.get(pkg)) {
+            return indexes.get(file) ?? 0u32
+        }
+        let indexes = HashMap<Node, UInt32>()
+        for (index in 0..pkg.files.size) {
+            let member = pkg.files[index]
+            if (!indexes.contains(member)) { indexes[member] = UInt32(index) }
+        }
+        packageFileIndexes[pkg] = indexes
+        return indexes.get(file) ?? 0u32
+    }
+
     private func SaveDecl(decl: Decl, key: Node, index: UInt32, isTopLevel: Bool): Unit {
         preSavedDecls.remove(key)
         let fullPkgName = builder.CreateSharedString(if (decl.fullPackageName.isEmpty()) { currentPackageName } else {
             decl.fullPackageName
         })
-        let identifier = builder.CreateString(decl.identifier.Val())
-        let mangledName = builder.CreateString(SerializedMangledName(decl))
-        let exportId = builder.CreateString(decl.exportId)
+        let identifier = builder.CreateSharedString(decl.identifier.Val())
+        let mangledName = builder.CreateSharedString(SerializedMangledName(decl))
+        let exportId = builder.CreateSharedString(decl.exportId)
         let rawMangleName = if (!exportForIncr && decl.TestAttr(Attribute.DEFAULT) && decl.rawMangleName.isEmpty()) {
             ASTMangler(decl.fullPackageName).Mangle(decl)
         } else {
@@ -855,7 +865,7 @@ public class ASTWriter <: Resource {
         if (!fileIdToIndex.contains(decl.begin.fileID)) {
             let declFile = decl.curFile.getOrThrow()
             let declPackage = declFile.curPackage.getOrThrow()
-            let fileIndex = GetFileIndexInPkg(decl)
+            let fileIndex = GetFileIndexInPkg(declFile, declPackage)
             let packageIndex = SavePackageName(declPackage.fullPackageName) + 1u32
             fileIdToIndex[decl.begin.fileID] = (packageIndex, fileIndex)
         }
@@ -1150,6 +1160,7 @@ public class ASTWriter <: Resource {
         for (param in paramList.params) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
+                exportIdsPreparedFor = None
             }
             if (let Some(fd) <- funcDecl) {
                 paramOwnerMangles[DeclKey(param)] = ExistingMangledName(fd)
@@ -2504,6 +2515,7 @@ public class ASTWriter <: Resource {
         for (param in generic.typeParameters) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
+                exportIdsPreparedFor = None
             }
             var declToSave: Decl = param
             if (let Some(paramTy) <- param.GetTy()) {

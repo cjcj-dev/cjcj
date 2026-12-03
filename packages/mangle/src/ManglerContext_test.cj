@@ -246,6 +246,71 @@ class ManglerContextTest {
         }
     }
 
+    private func LocalFunction(name: String, pkg: Package, outer: Option<Decl>): FuncDecl {
+        let decl = FuncDecl()
+        decl.identifier = SrcIdentifier(name)
+        decl.fullPackageName = pkg.fullPackageName
+        decl.outerDecl = outer
+        decl.curFile = pkg.files[0]
+        let functionType = FuncTy([], Ty(TypeKind.TYPE_INT64))
+        decl.SetTy(functionType)
+        let body = FuncBody()
+        body.body = Block()
+        body.paramLists.add(FuncParamList())
+        body.SetTy(functionType)
+        decl.funcBody = body
+        return decl
+    }
+
+    @TestCase
+    func NestedBodiesKeepLegacyMangledOrdinals(): Unit {
+        let pkg = Package("nested")
+        let file = File()
+        pkg.files.add(file)
+        file.curPackage = pkg
+        let root = LocalFunction("root", pkg, None)
+        root.EnableAttr(Attribute.GLOBAL)
+        file.decls.add(root)
+        let first = LocalFunction("same", pkg, root)
+        let inner = LocalFunction("same", pkg, first)
+        let lambda = LambdaExpr()
+        let lambdaBody = FuncBody()
+        lambdaBody.body = Block()
+        lambdaBody.paramLists.add(FuncParamList())
+        lambda.funcBody = lambdaBody
+        let inLambda = LocalFunction("same", pkg, root)
+        let last = LocalFunction("same", pkg, root)
+        first.funcBody.getOrThrow().body.getOrThrow().body.add(inner)
+        lambdaBody.body.getOrThrow().body.add(inLambda)
+        let block = root.funcBody.getOrThrow().body.getOrThrow()
+        let nodes: Array<Node> = [first, lambda, last, lambda]
+        for (node in nodes) { block.body.add(node) }
+
+        let mangler = BaseMangler()
+        let ctx = mangler.PrepareContextForPackage(pkg)
+        mangler.CollectLocalDecls(ctx, pkg)
+        let indexed = ctx.node2LocalFunc[root.funcBody.getOrThrow()]["same"]
+        let reference = ArrayList<FuncDecl>()
+        Walker(root.funcBody.getOrThrow(), localVisits: true, visitPre: { node: Node =>
+            if (let Some(fn) <- (node as FuncDecl)) { reference.add(fn) }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Assert(indexed.size, 4)
+        @Assert(reference.size, indexed.size)
+        for (i in 0..reference.size) { @Expect(refEq(indexed[i], reference[i])) }
+        @Expect(ctx.GetIndexOfFunc(first, inner).getOrThrow(), 0)
+        @Expect(ctx.GetIndexOfFunc(lambda, inLambda).getOrThrow(), 0)
+
+        let names = ArrayList<String>()
+        for (decl in reference) { names.add(mangler.Mangle(decl)) }
+        ctx.node2LocalFunc[root.funcBody.getOrThrow()]["same"] = reference
+        for (i in 0..reference.size) { @Expect(mangler.Mangle(reference[i]), names[i]) }
+        @Expect(names[0] != names[3])
+        let lambdaPrefix = ArrayList<Node>([root])
+        let lambdaName = CJMangledCompression("_CN6nested4rootHvEL" + DecimalToManglingNumber("0") + "E")
+        @Expect(mangler.MangleLambda(lambda, lambdaPrefix), lambdaName)
+    }
+
     @TestCase
     func LocalOrderNamesScopesAndAnnotationOffset(): Unit {
         let ctx = ManglerContext()

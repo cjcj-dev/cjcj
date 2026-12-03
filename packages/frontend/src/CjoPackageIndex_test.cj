@@ -3,7 +3,11 @@ package cjcj::frontend
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
-import cjcj::option.OutputMode
+import cjcj::mangle.BaseMangler
+import cjcj::option.{MaybeString, OutputMode}
+import cjcj::sema.NativeFFI.IsJArray
+import cjcj::sema.NativeFFI.Java.JavaInteropManager
+import cjcj::utils.FileUtil
 import std.collection.*
 import std.env.getVariable
 import std.fs.Directory
@@ -105,6 +109,202 @@ private class IndexFixture {
 
 @Test
 class CjoPackageIndexTest {
+    @TestCase
+    func PreparedExportIdsAndSharedStringsRoundTrip(): Unit {
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let overloads = ArrayList<Decl>()
+            for (decl in pkg.files[0].decls) {
+                if (decl.identifier.Val() == "Az") { overloads.add(decl) }
+            }
+            @Assert(overloads.size, 2)
+            let ids = overloads.toArray().map({ decl => decl.exportId })
+            let writer = ASTWriter("", f.producer.importManager.getOrThrow(), false,
+                f.producer.invocation.globalOptions.optimizationLevel, diag: f.producer.diag,
+                saveFileWithAbsPath: false, serializingCommon: false, exportContent: true,
+                exportForIncr: false, exportFuncBody: true)
+            let data = try {
+                writer.PreSaveFullExportDecls(pkg)
+                @Assert(!overloads[0].exportId.isEmpty())
+                // A distinct value detects a second mangler invocation on this declaration.
+                overloads[0].exportId = ids[0] + "$prepared"
+                writer.ExportAST(pkg, reusePreparedExportIds: true)
+                writer.AST2FB(pkg)
+            } finally { writer.close() }
+            let reader = CjoFlatBuffer(data)
+            let tables = reader.VectorField(reader.RootTable(), 20)
+            let identifiers = ArrayList<Int64>()
+            for (i in 0..reader.VectorLength(tables)) {
+                let table = reader.VectorOffsetElement(tables, i)
+                if (reader.StringField(table, 18) == "Az") { identifiers.add(reader.OffsetField(table, 18)) }
+            }
+            @Assert(identifiers.size, 2)
+            @Expect(identifiers[0], identifiers[1])
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(data))
+            let loaded = loader.MaterializeByName("Az")
+            @Assert(loaded.size, 2)
+            @Expect(loaded[0].exportId, ids[0] + "$prepared")
+            @Expect(loaded[1].exportId, ids[1])
+            @Expect(loaded[0].mangledName, overloads[0].mangledName)
+            @Expect(loaded[1].mangledName, overloads[1].mangledName)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func ImportsNormalizeAliasedTypesAndSkipAliasFreeFiles(): Unit {
+        let f = IndexFixture(extraSource: """
+            public type Numeric = Int64
+            public func number(): Int64 { 42 }
+            """)
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let decls = pkg.files[0].decls.toArray()
+            let alias = decls.filter({ decl => decl.identifier.Val() == "Numeric" })[0] as TypeAliasDecl
+            let number = decls.filter({ decl => decl.identifier.Val() == "number" })[0]
+            let result = (number as FuncDecl).getOrThrow().funcBody.getOrThrow().retType.getOrThrow()
+            result.aliasTy = Some(TypeAliasTy("Numeric", alias.getOrThrow(), []))
+            let bytes = SerializePackageToCjoFlatBuffer(pkg, "", f.producer.importManager.getOrThrow(), false,
+                f.producer.invocation.globalOptions.optimizationLevel, diag: f.producer.diag)
+            let raw = f.Loader()
+            @Assert(raw.LoadPackageDependencies(bytes))
+            @Expect(raw.MaterializeByName("number")[0].GetTy().getOrThrow().HasAliasTy())
+            SourceFile.writeTo(f.root + "/indexed.cjo", bytes)
+
+            let plain = IndexCompiler(f.root, "plain.cj", """
+                package plain
+                public func value(): Int64 { 17 }
+                """)
+            @Assert(plain.Compile(stage: CompileStage.MANGLING))
+            SourceFile.writeTo(f.root + "/plain.cjo", plain.ExportAST(false, plain.GetSourcePackages()[0]))
+
+            let client = IndexCompiler(f.root, "aliasclient.cj", """
+                package aliasclient
+                import indexed.*
+                import plain.*
+                """)
+            @Assert(client.Compile(stage: CompileStage.IMPORT_PACKAGE))
+            let imports = client.importManager.getOrThrow()
+            let aliased = imports.GetPackage("indexed").getOrThrow()
+            let aliasFree = imports.GetPackage("plain").getOrThrow()
+            @Expect(aliased.importedAliasesNormalized)
+            @Expect(aliasFree.importedAliasesNormalized)
+            let normalized = imports.GetImportedDecl<FuncDecl>("indexed", "number").getOrThrow()
+            let ret = (normalized.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy
+            @Expect(ret.kind == TypeKind.TYPE_INT64)
+            // Import materialization already walks files to attach curFile. Isolate the
+            // alias pass on the same published package to detect a second walk.
+            let mark = aliasFree.files[0].visitedByWalkerID
+            imports.SubstituteImportedTypeAliasTyInPackage(aliasFree, client.GetSourcePackages(),
+                client.invocation.globalOptions)
+            @Expect(aliasFree.files[0].visitedByWalkerID, mark)
+        } finally { f.Close() }
+    }
+
+    private func WriteJavaInteropFixture(root: String): Unit {
+        let library = IndexCompiler(root, "bridge.cj", """
+            package java.internal
+            public func marker(): Int64 { 1 }
+            """)
+        if (!library.Compile(stage: CompileStage.MANGLING)) { throw IllegalStateException("bridge fixture") }
+        let pkg = library.GetSourcePackages()[0]
+        SourceFile.writeTo(root + "/" + FileUtil.ToCjoFileName(pkg.fullPackageName) + ".cjo", library.ExportAST(false, pkg))
+    }
+
+    @TestCase
+    func JavaCallSiteSkipsFilesWithoutMirrorTypes(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            WriteJavaInteropFixture(root)
+            let client = IndexCompiler(root, "plain.cj", """
+                package plain
+                import java.internal.*
+                public func value(): Int64 { 17 }
+                """)
+            @Assert(client.Compile(stage: CompileStage.IMPORT_PACKAGE))
+            let imports = client.importManager.getOrThrow()
+            @Assert(imports.GetPackageDecl("java.internal").isSome())
+            let pkg = client.GetSourcePackages()[0]
+            let file = pkg.files[0]
+            let mark = file.visitedByWalkerID
+            JavaInteropManager(imports, client.typeManager.getOrThrow().AsFaithfulSemaTypeManager(),
+                client.diag.AsBasicDiagnosticEngine(), BaseMangler(), MaybeString(), "", "").DesugarPackage(pkg, { _ => })
+            @Expect(file.visitedByWalkerID, mark)
+        } finally { let _ = removeIfExists(root, recursive: true) }
+    }
+
+    @TestCase
+    func ImportedJArrayKeepsCallSiteDesugaring(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            WriteJavaInteropFixture(root)
+            let library = IndexCompiler(root, "array.cj", """
+                package java.lang
+                public class Item {}
+                public class JArray<T> {
+                    public func ordinary(i: Int64, v: T): Unit {}
+                    public func bridge(i: Int64, v: T): Unit {}
+                }
+                """)
+            @Assert(library.Compile(stage: CompileStage.MANGLING))
+            let lib = library.GetSourcePackages()[0]
+            for (decl in lib.files[0].decls) {
+                if (decl.identifier.Val() == "JArray") { decl.EnableAttr(Attribute.JAVA_FOREIGN) }
+            }
+            SourceFile.writeTo(root + "/" + FileUtil.ToCjoFileName(lib.fullPackageName) + ".cjo", library.ExportAST(false, lib))
+            let client = IndexCompiler(root, "client.cj", """
+                package client
+                import java.internal.*
+                import java.lang.*
+                public func useArray(): Unit {}
+                """)
+            @Assert(client.Compile(stage: CompileStage.IMPORT_PACKAGE))
+            let imports = client.importManager.getOrThrow()
+            let jarray = imports.GetImportedDecl<ClassDecl>("java.lang", "JArray").getOrThrow()
+            @Assert(jarray.TestAttr(Attribute.IMPORTED))
+            let item = imports.GetImportedDecl<ClassDecl>("java.lang", "Item").getOrThrow()
+            let annotation = Annotation()
+            annotation.kind = AstAnnotationKind.JAVA_MIRROR
+            let name = LitConstExpr()
+            name.stringValue = "[]"
+            annotation.args.add(CreateFuncArg(name))
+            jarray.annotations.add(annotation)
+            @Assert(IsJArray(jarray))
+            let members = jarray.GetMemberDeclPtrs()
+            let original = (members.toArray().filter({ decl => decl.identifier.Val() == "ordinary" })[0] as FuncDecl)
+                .getOrThrow()
+            let bridge = (members.toArray().filter({ decl => decl.identifier.Val() == "bridge" })[0] as FuncDecl)
+                .getOrThrow()
+            original.identifier = SrcIdentifier("[]")
+            bridge.identifier = SrcIdentifier("$javaarrayset")
+
+            let pkg = client.GetSourcePackages()[0]
+            let file = pkg.files[0]
+            let body = (file.decls[0] as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
+            let receiver = RefExpr()
+            receiver.SetTy(ClassTy("JArray", jarray, [item.GetTy().getOrThrow()]))
+            let base = MemberAccess()
+            base.baseExpr = receiver
+            base.target = original
+            let value = RefExpr()
+            value.curFile = file
+            value.SetTy(item.GetTy().getOrThrow())
+            let call = CallExpr()
+            call.baseFunc = base
+            call.resolvedFunction = original
+            call.curFile = file
+            call.args.add(CreateFuncArg(LitConstExpr()))
+            call.args.add(CreateFuncArg(value))
+            body.body.add(call)
+            JavaInteropManager(imports, client.typeManager.getOrThrow().AsFaithfulSemaTypeManager(),
+                client.diag.AsBasicDiagnosticEngine(), BaseMangler(), MaybeString(), "", "").DesugarPackage(pkg, { _ => })
+            @Expect(call.resolvedFunction.map({ decl => refEq(decl, bridge) }).getOrDefault({ => false }))
+            @Expect(call.desugarExpr.isSome())
+        } finally { let _ = removeIfExists(root, recursive: true) }
+    }
+
     @TestCase
     func SlotHasOnlyPrimitiveFields(): Unit {
         let (hasRef, fields) = SlotLayout("cjcj/frontend:CjoDeclIndexSlot")

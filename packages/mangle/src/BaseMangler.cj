@@ -292,40 +292,40 @@ public open class BaseMangler {
 
     public func ManglePrefix(node: Node, prefix: ArrayList<Node>, genericsTypeStack: ArrayList<String>,
         declare: Bool): String {
-        var mangled = ""
+        let mangled = StringBuilder()
         var outerMostNode: Option<Node> = None
         var prefixIndex: Int64 = 0
         for (curPrefix in prefix) {
             if (curPrefix.astKind == ASTKind.CLASS_DECL || curPrefix.astKind == ASTKind.INTERFACE_DECL ||
                 curPrefix.astKind == ASTKind.ENUM_DECL || curPrefix.astKind == ASTKind.STRUCT_DECL ||
                 curPrefix.astKind == ASTKind.BUILTIN_DECL) {
-                mangled += MangleName((curPrefix as Decl).getOrThrow().identifier.Val())
+                mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
                 let genericArgs = MangleGenericArgumentsHelper((curPrefix as Decl).getOrThrow(), genericsTypeStack, true)
                 if (!genericArgs.isEmpty()) {
-                    mangled += genericArgs + MANGLE_SUFFIX
+                    mangled.append(genericArgs + MANGLE_SUFFIX)
                 }
             } else if (curPrefix.astKind == ASTKind.VAR_DECL) {
                 if (curPrefix.TestAttr(Attribute.GLOBAL)) {
-                    mangled += MangleName((curPrefix as Decl).getOrThrow().identifier.Val())
+                    mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
                 }
             } else if (curPrefix.astKind == ASTKind.FUNC_DECL) {
-                mangled += MangleName((curPrefix as Decl).getOrThrow().identifier.Val())
+                mangled.append(MangleName((curPrefix as Decl).getOrThrow().identifier.Val()))
                 if (IsLocalFunc((curPrefix as FuncDecl).getOrThrow())) {
-                    mangled += GetMangledLocalFuncIndex((curPrefix as FuncDecl).getOrThrow())
+                    mangled.append(GetMangledLocalFuncIndex((curPrefix as FuncDecl).getOrThrow()))
                 }
-                mangled += MangleGenericArgumentsHelper((curPrefix as Decl).getOrThrow(), genericsTypeStack, true) +
+                mangled.append(MangleGenericArgumentsHelper((curPrefix as Decl).getOrThrow(), genericsTypeStack, true) +
                     MANGLE_FUNC_PARAM_TYPE_PREFIX + MangleFuncParams((curPrefix as FuncDecl).getOrThrow(), genericsTypeStack, false) +
-                    MANGLE_SUFFIX
+                    MANGLE_SUFFIX)
             } else if (curPrefix.astKind == ASTKind.EXTEND_DECL) {
                 let isInitFunc = node.astKind == ASTKind.FUNC_DECL && node.TestAttr(Attribute.HAS_INITIAL)
                 let useExtendEntity = node.astKind == ASTKind.GENERIC_PARAM_DECL ||
                     (node.TestAttr(Attribute.PRIVATE) && !isInitFunc) ||
                     (isInitFunc && (node as FuncDecl).getOrThrow().ownerFunc.getOrThrow().TestAttr(Attribute.PRIVATE))
                 if (useExtendEntity) {
-                    mangled += MangleExtendEntity((curPrefix as ExtendDecl).getOrThrow(), genericsTypeStack, declare)
+                    mangled.append(MangleExtendEntity((curPrefix as ExtendDecl).getOrThrow(), genericsTypeStack, declare))
                 } else if (let Some(extendedType) <- (curPrefix as ExtendDecl).getOrThrow().extendedType) {
                     if (let Some(ty) <- extendedType.GetTy()) {
-                        mangled += MANGLE_EXTEND_PREFIX + MangleSemaType(ty, genericsTypeStack, declare: true)
+                        mangled.append(MANGLE_EXTEND_PREFIX + MangleSemaType(ty, genericsTypeStack, declare: true))
                     }
                 }
             } else if (curPrefix.astKind == ASTKind.LAMBDA_EXPR) {
@@ -361,7 +361,7 @@ public open class BaseMangler {
                 } else {
                     throw IllegalArgumentException("Index of lambda is not found.")
                 }
-                mangled += MANGLE_LAMBDA_PREFIX + DecimalToManglingNumber("${lambdaIndex}")
+                mangled.append(MANGLE_LAMBDA_PREFIX + DecimalToManglingNumber("${lambdaIndex}"))
             } else if (curPrefix.astKind == ASTKind.VAR_WITH_PATTERN_DECL) {
                 if (curPrefix.TestAttr(Attribute.GLOBAL)) {
                     var mangleStr = ""
@@ -439,12 +439,12 @@ public open class BaseMangler {
 
                     if (patternContainsVar) {
                     } else if (!mangleStr.isEmpty()) {
-                        mangled += mangleStr
+                        mangled.append(mangleStr)
                     } else {
                         let index = GetIndexOfWildcard(vwpDecl, prefix)
                         mangleStr += MANGLE_ANONYMOUS_VARIABLE_PREFIX
                         mangleStr += DecimalToManglingNumber("${index}")
-                        mangled += mangleStr
+                        mangled.append(mangleStr)
                     }
                 }
             }
@@ -453,6 +453,7 @@ public open class BaseMangler {
             }
             prefixIndex++
         }
+        var result = mangled.toString()
         let outer = outerMostNode ?? node
         if (outer.TestAttr(Attribute.PRIVATE)) {
             let file = if (let Some(file) <- instanceFile) { file } else if (let Some(value) <- outer.curFile) {
@@ -461,11 +462,11 @@ public open class BaseMangler {
                 throw IllegalArgumentException("Private prefix node has no current file.")
             }
             let fileName = file.fileName
-            mangled = MANGLE_FILE_ID_PREFIX + if (BaseMangler.IsHashable(fileName)) {
+            result = MANGLE_FILE_ID_PREFIX + if (BaseMangler.IsHashable(fileName)) {
                 BaseMangler.HashToBase62(fileName)
             } else {
                 BaseMangler.FileNameWithoutExtension(fileName) + MANGLE_DOLLAR_PREFIX
-            } + mangled
+            } + result
         }
         if (node.astKind == ASTKind.LAMBDA_EXPR) {
             var reverseIndex = prefix.size - 1
@@ -473,15 +474,15 @@ public open class BaseMangler {
                 let packagePrefixDecl = prefix[reverseIndex]
                 if (ASTKindIndex(packagePrefixDecl.astKind) >= ASTKindIndex(ASTKind.DECL) &&
                     ASTKindIndex(packagePrefixDecl.astKind) <= ASTKindIndex(ASTKind.INVALID_DECL)) {
-                    mangled = ManglePackage((packagePrefixDecl as Decl).getOrThrow()) + mangled
+                    result = ManglePackage((packagePrefixDecl as Decl).getOrThrow()) + result
                     break
                 }
                 reverseIndex--
             }
         } else {
-            mangled = ManglePackage((node as Decl).getOrThrow()) + mangled
+            result = ManglePackage((node as Decl).getOrThrow()) + result
         }
-        return mangled
+        return result
     }
 
     public func ManglePackage(decl: Decl): String {
@@ -582,29 +583,31 @@ public open class BaseMangler {
         if (IsAutoBoxedBaseDecl(decl)) {
             return decl.mangledName
         }
-        var mangledName = GetPrefixOfType(ty) + MANGLE_NESTED_PREFIX
+        let mangledName = StringBuilder()
+        mangledName.append(GetPrefixOfType(ty))
+        mangledName.append(MANGLE_NESTED_PREFIX)
         let genericPkgName = ManglePackageNameForGeneric(decl)
         if (!genericPkgName.isEmpty()) {
-            mangledName += genericPkgName
+            mangledName.append(genericPkgName)
         } else {
-            mangledName += MangleFullPackageName(decl)
+            mangledName.append(MangleFullPackageName(decl))
         }
         if (decl.TestAttr(Attribute.PRIVATE) && decl.linkage == Linkage.INTERNAL) {
             if (let Some(file) <- decl.curFile) {
-                mangledName += MANGLE_FILE_ID_PREFIX + fileIdFor(file)
+                mangledName.append(MANGLE_FILE_ID_PREFIX + fileIdFor(file))
             } else {
                 throw IllegalArgumentException("Private internal type declaration has no current file.")
             }
         }
-        mangledName += MangleName(decl.identifier.Val())
+        mangledName.append(MangleName(decl.identifier.Val()))
         if (let Some(_) <- decl.GetGeneric()) {
-            mangledName += MANGLE_GENERIC_PREFIX
+            mangledName.append(MANGLE_GENERIC_PREFIX)
         }
         for (arg in ty.typeArgs) {
-            mangledName += MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+            mangledName.append(MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy))
         }
-        mangledName += MANGLE_SUFFIX
-        return mangledName
+        mangledName.append(MANGLE_SUFFIX)
+        return mangledName.toString()
     }
 
     public func MangleGenericArguments(decl: Decl, genericsTypeStack: ArrayList<String>, declare: Bool): String {
@@ -625,11 +628,12 @@ public open class BaseMangler {
         if (args.isEmpty()) {
             return ""
         }
-        var mangled = MANGLE_GENERIC_PREFIX
+        let mangled = StringBuilder()
+        mangled.append(MANGLE_GENERIC_PREFIX)
         for (arg in args) {
-            mangled += MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+            mangled.append(MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy))
         }
-        return mangled
+        return mangled.toString()
     }
 
     public open func MangleEntryFunction(funcDecl: FuncDecl): Option<String> {
@@ -676,36 +680,41 @@ public open class BaseMangler {
 
     public func MangleVArrayType(ty: Ty, genericsTypeStack: ArrayList<String>, declare: Bool,
         isCollectGTy!: Bool = true): String {
-        var mangled = MANGLE_VARRAY_PREFIX + DecimalToManglingNumber("${(ty as VArrayTy).getOrThrow().size}")
+        let mangled = StringBuilder()
+        mangled.append(MANGLE_VARRAY_PREFIX + DecimalToManglingNumber("${(ty as VArrayTy).getOrThrow().size}"))
         for (arg in ty.typeArgs) {
-            mangled += MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+            mangled.append(MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy))
         }
-        return mangled
+        return mangled.toString()
     }
 
     public func MangleTupleType(ty: Ty, genericsTypeStack: ArrayList<String>, declare: Bool,
         isCollectGTy!: Bool = true): String {
-        var mangled = MANGLE_TUPLE_PREFIX + DecimalToManglingNumber("${ty.typeArgs.size}")
+        let mangled = StringBuilder()
+        mangled.append(MANGLE_TUPLE_PREFIX + DecimalToManglingNumber("${ty.typeArgs.size}"))
         for (arg in ty.typeArgs) {
-            mangled += MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
+            mangled.append(MangleSemaType(arg, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy))
         }
-        mangled += MANGLE_SUFFIX
-        return mangled
+        mangled.append(MANGLE_SUFFIX)
+        return mangled.toString()
     }
 
     public func MangleFuncType(ty: Ty, genericsTypeStack: ArrayList<String>, declare: Bool,
         isCollectGTy!: Bool = true): String {
         let funcTy = (ty as FuncTy).getOrThrow()
-        var mangled = if (funcTy.IsCFunc()) { MANGLE_CFUNC_PREFIX } else { MANGLE_GENERAL_FUNC_PREFIX }
+        let mangled = StringBuilder()
+        mangled.append(if (funcTy.IsCFunc()) { MANGLE_CFUNC_PREFIX } else { MANGLE_GENERAL_FUNC_PREFIX })
         var retTy = MangleSemaType(funcTy.retTy, genericsTypeStack, declare: declare, isCollectGTy: isCollectGTy)
         if (retTy.isEmpty()) { retTy = MANGLE_VOID_TY_SUFFIX }
-        var params = ""
+        mangled.append(retTy)
+        mangled.append(MangleTypeMode(funcTy.retMode))
         for (i in 0..funcTy.paramTys.size) {
-            params += MangleSemaType(funcTy.paramTys[i], genericsTypeStack, declare: declare,
-                isCollectGTy: isCollectGTy) + MangleTypeMode(funcTy.ParamMode(i))
+            mangled.append(MangleSemaType(funcTy.paramTys[i], genericsTypeStack, declare: declare,
+                isCollectGTy: isCollectGTy))
+            mangled.append(MangleTypeMode(funcTy.ParamMode(i)))
         }
-        mangled += retTy + MangleTypeMode(funcTy.retMode) + params + MANGLE_SUFFIX
-        return mangled
+        mangled.append(MANGLE_SUFFIX)
+        return mangled.toString()
     }
 
     private func MangleReceiverMode(fd: FuncDecl): String {
@@ -994,6 +1003,7 @@ public open class BaseMangler {
     }
 
     public func CollectLocalDecls(ctx: ManglerContext, pkg: Package): Unit {
+        let functionScopes = HashMap<Node, ArrayList<Node>>()
         Walker(pkg, visitPre: { node: Node =>
             if (let Some(ed) <- (node as ExtendDecl)) { ctx.SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
             if (let Some(vpd) <- (node as VarWithPatternDecl)) {
@@ -1011,7 +1021,7 @@ public open class BaseMangler {
                 ctx.SaveVar2CurDecl(node)
                 ctx.SaveLambda2CurDecl(node)
                 ctx.SaveLocalWildcardVar2Decl(node)
-                ctx.SaveFunc2CurDecl(node)
+                ctx.SaveFunc2CurDecl(node, functionScopes)
             }
             VisitAction.WALK_CHILDREN
         }).Walk()

@@ -359,6 +359,20 @@ public class JavaInteropManager {
         }).Walk()
     }
 
+    private func HasImportedJavaType(): Bool {
+        for (packageDecl in importManager.GetAllImportedPackages(true)) {
+            for (file in packageDecl.srcPackage.files) {
+                for (decl in file.decls) {
+                    if (decl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) { return true }
+                }
+                for (decl in file.exportedInternalDecls) {
+                    if (decl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) { return true }
+                }
+            }
+        }
+        return false
+    }
+
     // C++ DesugarPackage.cpp:56-77.
     public func DesugarPackage(pkg: Package,
         desugarPropRef: (Node) -> Unit): Unit {
@@ -369,6 +383,7 @@ public class JavaInteropManager {
             }
             return
         }
+        if (!hasMirrorOrImpl && !HasImportedJavaType()) { return }
         let desugarer = JavaDesugarManager(importManager, typeManager, diag, mangler, javagenOutputPath, outputPath)
         let ctx = AfterTypeCheckContext(importManager, typeManager, pkg, hasMirrorOrImpl, targetTriple)
         if (hasMirrorOrImpl) {

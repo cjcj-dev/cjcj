@@ -336,6 +336,10 @@ public class ManglerContext {
     }
 
     public func SaveFunc2CurDecl(node: Node): Unit {
+        SaveFunc2CurDecl(node, HashMap<Node, ArrayList<Node>>())
+    }
+
+    internal func SaveFunc2CurDecl(node: Node, scopes: HashMap<Node, ArrayList<Node>>): Unit {
         if (let Some(fd) <- (node as FuncDecl)) {
             if (fd.TestAttr(Attribute.GENERIC_INSTANTIATED) && !fd.TestAttr(Attribute.GLOBAL)) {
                 if (let Some(outer) <- fd.outerDecl) {
@@ -348,14 +352,40 @@ public class ManglerContext {
             }
         }
         if (let Some(key) <- GetDeclKey(node)) {
-            Walker(key, visitPre: { child: Node =>
-                if (let Some(fd) <- (child as FuncDecl)) {
-                    if (child != key) {
-                        functions.Add(key, fd.identifier.Val(), fd)
-                    }
-                }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
+            let entries = FunctionScopeEntries(key, scopes, cache: false)
+            if (entries.isEmpty()) { return }
+            let seen = HashSet<Node>()
+            seen.add(key)
+            ReplayFunctions(key, entries, scopes, seen)
+        }
+    }
+
+    // Nested bodies still contribute to the legacy ordinal of a later same-named function.
+    // Cache their ordered function/body entries and replay those in place of walking their AST.
+    private func FunctionScopeEntries(scope: Node, scopes: HashMap<Node, ArrayList<Node>>,
+        cache!: Bool): ArrayList<Node> {
+        if (let Some(cached) <- scopes.get(scope)) { return cached }
+        let collected = ArrayList<Node>(0)
+        Walker(scope, visitPre: { child: Node =>
+            if (child != scope && (child is FuncBody || child is FuncDecl)) {
+                collected.add(child)
+                if (child is FuncBody) { return VisitAction.SKIP_CHILDREN }
+            }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        if (cache) { scopes[scope] = collected }
+        return collected
+    }
+
+    private func ReplayFunctions(root: Node, entries: ArrayList<Node>,
+        scopes: HashMap<Node, ArrayList<Node>>, seen: HashSet<Node>): Unit {
+        for (entry in entries) {
+            if (!seen.add(entry)) { continue }
+            if (let Some(fd) <- (entry as FuncDecl)) {
+                functions.Add(root, fd.identifier.Val(), fd)
+            } else {
+                ReplayFunctions(root, FunctionScopeEntries(entry, scopes, cache: true), scopes, seen)
+            }
         }
     }
 
