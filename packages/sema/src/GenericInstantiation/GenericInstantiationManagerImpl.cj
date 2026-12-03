@@ -315,7 +315,8 @@ private class CloneTypeInstantiator {
         if (let Some(instantiated) <- memo.get(ty.objectId)) {
             return instantiated
         }
-        let original = if (g2gTyMap.IsEmpty()) { ty } else { GetOriginalTy(ty, g2gTyMap, typeManager) }
+        // Generic function and tuple types are normalized even with no parameter remapping.
+        let original = GetOriginalTy(ty, g2gTyMap, typeManager)
         let instantiated = typeManager.GetInstantiatedTy(original, typeMapping)
         memo[ty.objectId] = instantiated
         return instantiated
@@ -743,15 +744,11 @@ class GenericInstantiationManagerImpl {
         return target
     }
 
-    private func MembersIndexFind(member: Decl): Option<Int64> {
-        return membersIndexMap.get(member.objectId)
-    }
-
     private func MembersIndexAdd(member: Decl, idx: Int64): Unit {
-        if (let Some(_) <- MembersIndexFind(member)) {
-            return
+        let key = member.objectId
+        if (!membersIndexMap.contains(key)) {
+            membersIndexMap[key] = idx
         }
-        membersIndexMap[member.objectId] = idx
     }
 
     private func BuildAbstractFuncMap(): Unit {

@@ -112,6 +112,56 @@ class InstantiationMemoTest {
     }
 
     @TestCase
+    func cloneNormalizesGenericFunctionTypesWithOrWithoutDefaultParamRemapping(): Unit {
+        let ci = CompilerInstance()
+        let tm = ci.typeManager
+        let manager = GenericInstantiationManagerImpl(ci)
+        let pkg = packageWithTypes([])
+        let ownerParam = GenericParamDecl()
+        ownerParam.identifier = SrcIdentifier("T")
+        let ownerTy = tm.GetGenericsTy(ownerParam)
+        ownerParam.SetTy(ownerTy)
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let mapping = TypeSubst([(ownerTy, integer)])
+        let cfg = FuncTyConfig()
+        cfg.isClosureTy = true
+        cfg.noCast = true
+
+        let param = FuncParam()
+        let params = FuncParamList()
+        params.params.add(param)
+        let body = FuncBody()
+        let ownerGeneric = Generic()
+        ownerGeneric.typeParameters.add(ownerParam)
+        body.generic = ownerGeneric
+        body.paramLists.add(params)
+        let source = FuncDecl()
+        source.funcBody = body
+        source.SetTy(tm.GetFunctionTy([tm.GetTupleTy([ownerTy, integer], isClosureTy: true)], ownerTy, cfg: cfg))
+        // GetOriginalTy rebuilds the generic function and tuple with their default configuration.
+        let normalized = tm.GetFunctionTy([tm.GetTupleTy([ownerTy, integer])], ownerTy)
+        let expected = tm.GetInstantiatedTy(normalized, mapping)
+        let withoutRemapping = manager.InstantiateGenericDecl(source, mapping, pkg).GetTy().getOrThrow()
+
+        let desugarParam = GenericParamDecl()
+        desugarParam.identifier = SrcIdentifier("DefaultT")
+        let desugarTy = tm.GetGenericsTy(desugarParam)
+        desugarParam.SetTy(desugarTy)
+        let desugarGeneric = Generic()
+        desugarGeneric.typeParameters.add(desugarParam)
+        let desugarBody = FuncBody()
+        desugarBody.generic = desugarGeneric
+        let desugarDecl = FuncDecl()
+        desugarDecl.funcBody = desugarBody
+        param.desugarDecl = desugarDecl
+        source.SetTy(tm.GetFunctionTy([tm.GetTupleTy([desugarTy, integer], isClosureTy: true)], desugarTy, cfg: cfg))
+        let withRemapping = manager.InstantiateGenericDecl(source, mapping, pkg).GetTy().getOrThrow()
+
+        @Assert(refEq(withRemapping, expected))
+        @Expect(refEq(withoutRemapping, expected))
+    }
+
+    @TestCase
     func registrationsKeepPairMembershipAndFirstInsertionOrder(): Unit {
         let original = VarDecl()
         let alternate = VarDecl()
