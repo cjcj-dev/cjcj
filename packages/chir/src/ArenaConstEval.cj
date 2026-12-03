@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sort.sort
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::option.GlobalOptions
 import cjcj::utils.{CORE_PACKAGE_NAME, ProfileRecorder}
@@ -29,7 +30,7 @@ public class ArenaConstEval {
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,
-        initFuncs!: Option<Array<FuncId>> = None, skipWhenEmpty!: Bool = false): Unit {
+        initFuncs!: Option<Array<FuncId>> = None, skipWhenEmpty!: Bool = false, jobs!: Int64 = 1): Unit {
         // An explicit schedule is authoritative, even when the catalog contains const globals.
         if (skipWhenEmpty &&
             (initFuncs?.isEmpty() ?? (pkg.initFuncsForConstVar.isEmpty() && !HasConstInitializers(pkg.typeArena)))) {
@@ -89,13 +90,13 @@ public class ArenaConstEval {
         }
         ProfileRecorder.RecordCodeInfo("ConstEval scheduled initializer count", { => scheduled.size })
         try (recorder = ProfileRecorder("ConstEval", "Evaluate and Rewrite")) {
-            EvaluateInitializers(pkg, wire, dependencies, bchir, scheduled)
+            EvaluateInitializers(pkg, wire, dependencies, bchir, scheduled, jobs)
         }
         dependencies.add(bchir)
     }
 
     private func EvaluateInitializers(pkg: ChirArenaPackage, wire: ChirArenaWirePackage,
-        dependencies: ArrayList<BCHIR>, bchir: BCHIR, scheduled: HashSet<FuncId>): Unit {
+        dependencies: ArrayList<BCHIR>, bchir: BCHIR, scheduled: HashSet<FuncId>, jobs: Int64): Unit {
         let linker = BCHIRLinker(is32BitPointer: is32BitPointer)
         let inputs = ArrayList<BCHIR>(dependencies)
         inputs.add(bchir)
@@ -114,7 +115,7 @@ public class ArenaConstEval {
         let errors = diag.GetErrorCount()
         if ((let ISuccess(value) <- interpreter.Run(baseIndex: 0)) && value.kind == InterpreterValueKind.IBOOL &&
             value.GetBool() && diag.GetErrorCount() == errors && !interpreter.RequiresRuntimeFinalizerRegistration()) {
-            let rewritten = RewriteInitializers(pkg, interpreter, linker, scheduled)
+            let rewritten = RewriteInitializers(pkg, interpreter, linker, scheduled, jobs)
             if (!rewritten.isEmpty()) {
                 let scalars = BCHIR()
                 let literals = ChirArenaWirePackage(wire.name, wire.types, [], globals: rewritten.toArray())
@@ -494,15 +495,19 @@ public class ArenaConstEval {
     }
 
     private func RewriteInitializers(pkg: ChirArenaPackage, interpreter: BCHIRInterpreter, linker: BCHIRLinker,
-        scheduled: HashSet<FuncId>): HashSet<GlobalId> {
+        scheduled: HashSet<FuncId>, jobs: Int64): HashSet<GlobalId> {
         let types = pkg.typeArena
         let scalar = ArrayList<FuncId>()
         let rewritten = HashSet<GlobalId>()
-        let candidates = ArenaBodies(pkg)
-        for (old in candidates) {
-            let id = old.FunctionId()
+        let candidates = ArrayList<FuncId>()
+        for (id in scheduled) { candidates.add(id) }
+        sort(candidates, by: { a: FuncId, b: FuncId =>
+            if (a < b) { Ordering.LT } else if (a > b) { Ordering.GT } else { Ordering.EQ }
+        })
+        for (id in candidates) {
+            let old = pkg.GetBody(id) ?? continue
             let row = types.ReadFunction(id)
-            if (!scheduled.contains(id) || row.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+            if (row.kind != UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
                 (row.attrBits & ArenaAttr(Attribute.CONST)) == 0) { continue }
             let (body, entry, _) = ArenaCreateFunctionBody(pkg, id)
             let converter = ArenaInitializerValue(pkg, interpreter, body, entry)
@@ -553,19 +558,21 @@ public class ArenaConstEval {
             body.AppendExpr(entry, ExprKind.EXIT, [])
             pkg.SetBody(id, body)
         }
-        pkg.RebuildGlobalUses()
+        if (scalar.isEmpty()) { return rewritten }
+        let usesByInitializer = CollectInitializerUses(pkg, HashSet<FuncId>(scalar), jobs)
         let removed = HashSet<FuncId>()
         for (id in scalar) {
-            if (CanRemoveInitializer(pkg, id)) {
-                removed.add(id)
-                ArenaDropFunctionBody(pkg, id)
-            }
+            let uses = usesByInitializer.get(id) ?? ArrayList<(FuncId, ExprId, Bool)>()
+            if (uses.any({ use => !use[2] })) { continue }
+            removed.add(id)
+            ArenaDropFunctionBody(pkg, id)
         }
         if (removed.isEmpty()) { return rewritten }
-        for (id in removed) {
-            if (let Some(uses) <- pkg.funcUses.get(id)) {
-                for ((fn, expr) in uses) {
-                    let body = pkg.GetBody(fn).getOrThrow()
+        for (id in scalar) {
+            if (!removed.contains(id)) { continue }
+            if (let Some(uses) <- usesByInitializer.get(id)) {
+                for ((fn, expr, _) in uses) {
+                    let body = pkg.GetBody(fn) ?? continue
                     if (!body.IsDeleted(expr)) {
                         body.Unfreeze()
                         let row = body.ReadExpr(expr)
@@ -586,24 +593,55 @@ public class ArenaConstEval {
             index--
             if (removed.contains(pkg.initFuncsForConstVar[index])) { pkg.initFuncsForConstVar.remove(at: index) }
         }
-        pkg.RebuildGlobalUses()
+        pkg.MarkGlobalUsesDirty()
         return rewritten
     }
 
-    private func CanRemoveInitializer(pkg: ChirArenaPackage, id: FuncId): Bool {
-        let uses = pkg.funcUses.get(id) ?? return true
-        for ((fn, expr) in uses) {
-            let body = pkg.GetBody(fn).getOrThrow()
-            let row = body.ReadExpr(expr)
-            let kind = ArenaExprKind(row.kind)
-            if ((kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) || DirectCallee(body, expr) != id ||
-                (row.result != ARENA_INVALID_ID && body.ReadValue(row.result).userLen != 0)) { return false }
-            for (index in 1u32..body.FirstSuccessor(expr)) {
-                let operand = body.Operand(expr, index)
-                if (ArenaValueTag(operand) == ARENA_FUNCTION && body.ReadValue(operand).meta == id) { return false }
+    private func CollectInitializerUses(pkg: ChirArenaPackage, scalar: HashSet<FuncId>, jobs: Int64):
+        HashMap<FuncId, ArrayList<(FuncId, ExprId, Bool)>> {
+        let rows = Array<Option<ArrayList<(FuncId, ExprId, Bool)>>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
+        ArenaForEachFunction(pkg, jobs, { id, body =>
+            let uses = ArrayList<(FuncId, ExprId, Bool)>()
+            let record = { target: UInt64, expr: ExprId, removable: Bool =>
+                if (target < UInt64(rows.size) && scalar.contains(UInt32(target))) {
+                    uses.add((UInt32(target), expr, removable))
+                }
+            }
+            for (expr in 0..body.ExprCount()) {
+                let row = body.ReadExpr(expr)
+                if ((row.flags & ARENA_DELETED) != 0) { continue }
+                let kind = ArenaExprKind(row.kind)
+                let call = (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) &&
+                    (row.result == ARENA_INVALID_ID || body.ReadValue(row.result).userLen == 0)
+                for (i in 0..body.FirstSuccessor(expr)) {
+                    let operand = body.Operand(expr, i)
+                    if (ArenaValueTag(operand) == ARENA_FUNCTION) {
+                        record(UInt64(body.ReadValue(operand).meta), expr, call && i == 0)
+                    }
+                }
+                if (kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN) {
+                    record(body.WordAt(body.Payload(expr), 0), expr, false)
+                }
+                let annotations = body.ExprAnnotations(expr)
+                for (i in 0..annotations.len) {
+                    let annotation = body.ReadAnnotation(annotations, i)
+                    if (annotation.present && annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) {
+                        record(annotation.bits, expr, false)
+                    }
+                }
+            }
+            if (!uses.isEmpty()) { rows[Int64(id)] = Some(uses) }
+        })
+        let result = HashMap<FuncId, ArrayList<(FuncId, ExprId, Bool)>>()
+        for (i in 0..rows.size) {
+            let uses = rows[i] ?? continue
+            for ((target, expr, removable) in uses) {
+                let matches = result.get(target) ?? ArrayList<(FuncId, ExprId, Bool)>()
+                if (matches.isEmpty()) { result[target] = matches }
+                matches.add((UInt32(i), expr, removable))
             }
         }
-        return true
+        return result
     }
 }
 

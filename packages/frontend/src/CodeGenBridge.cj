@@ -279,7 +279,7 @@ class ToCHIR {
             vtables.UpdateOperatorVirFunc(cold)
             vtables.CreateWrapperBodies(definitions, targetIsWin: options.target.os == OSType.WINDOWS,
                 incrementalKind: instance.kind, cache: instance.cachedInfo, currentWrappers: curVirtFuncWrapDep,
-                deletedWrappers: delVirtFuncWrapForIncr)
+                deletedWrappers: delVirtFuncWrapForIncr, jobs: jobs)
             vtables.UpdateFuncCall(jobs: jobs)
             DumpCHIRToFile(arena, "CreateVTable")
 
@@ -340,7 +340,7 @@ class ToCHIR {
                 // Lowering records the first-run order independently of the runtime init guard.
                 ArenaConstEval(diag, opts: options, is32BitPointer: options.target.Is32BitPointer())
                     .RunOnPackage(arena, ArrayList<BCHIR>(), initFuncs: Some(arena.initFuncsForConstVar.toArray()),
-                        skipWhenEmpty: true)
+                        skipWhenEmpty: true, jobs: jobs)
             }
         }
         ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),

@@ -764,6 +764,83 @@ class ChirArenaWireBchirTest {
 
 
     @TestCase
+    func wave5dConstBchirRetainsClassLayoutAndFinalizersWithoutDispatch(): Unit {
+        let f = WireFixture()
+        let ctx = f.b.context
+        let parent = f.b.CreateClass(INVALID_LOCATION, "Parent", "Parent", "wire", true, false)
+        let base = ctx.GetClassTy(parent, ArrayList<Type>())
+        parent.SetType(base)
+        parent.AddInstanceVar(MemberVarInfo("inherited", f.intTy))
+        let child = f.b.CreateClass(INVALID_LOCATION, "Child", "Child", "wire", true, false)
+        let derived = ctx.GetClassTy(child, ArrayList<Type>())
+        let receiver = ctx.GetRefTy(derived)
+        child.SetType(derived)
+        child.SetSuperClassTy(base)
+        let signature = ctx.GetFuncTy(ArrayList<Type>([receiver]), ctx.GetUnitTy())
+        let finalizer = f.b.CreateFunction(signature, "cleanup", srcCodeIdentifier: "cleanup", packageName: "wire")
+        finalizer.EnableAttr(Attribute.CONST)
+        finalizer.SetFuncKind(FuncKind.FINALIZER)
+        f.b.CreateParameter(receiver, INVALID_LOCATION, finalizer)
+        let group = f.b.CreateBlockGroup(finalizer)
+        finalizer.InitBody(group)
+        let entry = f.b.CreateBlock(group)
+        group.SetEntryBlock(entry)
+        entry.AppendExpression(f.b.CreateExit(None, entry))
+        child.AddMethod(finalizer)
+        let table = VTableInDef()
+        table.AddNewItemToTypeVTable(derived, VirtualMethodInfo(FuncSigInfo(signature, funcName: "cleanup"), finalizer,
+            finalizer.GetAttributeInfo(), signature, derived, ctx.GetUnitTy()))
+        child.SetVTable(table)
+
+        f.fn.EnableAttr(Attribute.CONST)
+        f.fn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        let alloc = f.b.CreateAllocate(receiver, derived, f.entry)
+        f.entry.AppendExpression(alloc)
+        let object = alloc.GetResult().getOrThrow()
+        f.entry.AppendExpression(f.b.CreateIntrinsic(receiver,
+            IntrisicCallContext(kind: IntrinsicKind.REGISTER_FINALIZER, args: ArrayList<Value>([object])), f.entry))
+        let box = f.b.CreateBox(ctx.GetRefTy(ctx.GetBoxTy(f.intTy)), f.Number(f.entry, 11), f.entry)
+        f.entry.AppendExpression(box)
+        let bool = ctx.GetBoolTy()
+        let checks: Array<(String, Value, Type)> = [("isBase", object, base),
+            ("isBoxedInt", box.GetResult().getOrThrow(), f.intTy)]
+        for ((name, value, ty) in checks) {
+            let global = f.b.CreateGlobalVar(ctx.GetRefTy(bool), name, packageName: "wire")
+            global.EnableAttr(Attribute.CONST)
+            global.SetInitFunc(f.fn)
+            let check = f.b.CreateInstanceOf(bool, value, ty, f.entry)
+            f.entry.AppendExpression(check)
+            f.entry.AppendExpression(f.b.CreateStore(check.GetResult().getOrThrow(), global, f.entry))
+        }
+        f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
+
+        let wire = f.Native()
+        let sm = BasicSourceManager()
+        let normal = BCHIR()
+        let constant = BCHIR()
+        CHIR2BCHIR.CompilePackage(wire, normal, sm)
+        CHIR2BCHIR.CompilePackage(wire, constant, sm, initFuncsForConstVar: [wire.initFunc], forConstEval: true)
+        let normalClass = normal.GetSClass("Child").getOrThrow()
+        let constClass = constant.GetSClass("Child").getOrThrow()
+        @Assert(normalClass.vtable.size, 1)
+        @Expect(constClass.vtable.isEmpty())
+        @Expect(constClass.finalizerKnown)
+        @Expect(constClass.finalizer, "cleanup")
+        @Expect(constClass.superClasses.toArray(), ["Parent"])
+        @Expect(WireAllocateCount(constant, "Child"), 1)
+        let linker = BCHIRLinker()
+        let variables = linker.RunForConstEval(ArrayList<BCHIR>([constant]))
+        let interpreter = BCHIRInterpreter(linker.GetLinkedBCHIR(), BasicDiagnosticEngine())
+        interpreter.SetGlobalVars(variables)
+        let result = interpreter.Run(expectsReturn: false)
+        @Expect(match (result) { case INotRun => true; case _ => false })
+        @Expect(interpreter.RequiresRuntimeFinalizerRegistration())
+        for (name in ["isBase", "isBoxedInt"]) {
+            @Expect(interpreter.PeekValueOfGlobal(linker.GetGVARId(name)).GetBool())
+        }
+    }
+
+    @TestCase
     func ConstEvalInitializerExecutionParity(): Unit {
         let f = WireFixture()
         let global = f.b.CreateGlobalVar(f.b.context.GetRefTy(f.intTy), "answer", packageName: "wire")

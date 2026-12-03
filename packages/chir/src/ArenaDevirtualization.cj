@@ -42,6 +42,7 @@ func ArenaOptWithModal(types: ChirTypeArena, id: ChirTypeId, modal: UInt8): Chir
     let interned = types.ResolveOptType(row, args)
     if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.auxLen != 0 &&
         types.ReadType(interned).auxLen == 0) {
+        if (types.IsReadOnly()) { throw ArenaOptTypeNotPrepared() }
         types.SetTypeAuxiliary(interned, Array<ChirTypeId>(Int64(row.auxLen), { i =>
             types.TypeAuxiliary(id, UInt32(i))
         }))
@@ -341,13 +342,22 @@ private struct ArenaDispatchSlot {
     let owner: DefId
     let offset: UInt64
     let name: StrId
+    let overflowName: Option<String>
     let staticCall: Bool
 
-    init(owner: DefId, offset: UInt64, name: StrId, staticCall: Bool) {
+    init(owner: DefId, offset: UInt64, name: StrId, overflowName: Option<String>, staticCall: Bool) {
         this.owner = owner
         this.offset = offset
         this.name = name
+        this.overflowName = overflowName
         this.staticCall = staticCall
+    }
+
+    func MatchesName(types: ChirTypeReader, candidate: StrId): Bool {
+        if (let Some(expected) <- overflowName) {
+            return candidate != ARENA_INVALID_ID && types.ReadString(candidate) == expected
+        }
+        return name == ARENA_INVALID_ID || candidate == name
     }
 }
 
@@ -432,20 +442,27 @@ class ArenaDispatchTables {
         let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
         let payload = body.Payload(expr)
         let overflow = body.WordAt(payload, 2)
-        let name = if (overflow == 0 || fn.sourceName == ARENA_INVALID_ID) { fn.sourceName } else {
-            types.strings.Intern(OverflowStrategyPrefix(FromOverflowIndex(overflow)) + types.ReadString(fn.sourceName))
+        var name = fn.sourceName
+        var overflowName: Option<String> = None
+        if (overflow != 0 && name != ARENA_INVALID_ID) {
+            let spelling = OverflowStrategyPrefix(FromOverflowIndex(overflow)) + types.ReadString(name)
+            // Read-only devirtualization can match the spelling directly. The
+            // writable call-graph path retains its interned dispatch names.
+            if (types.IsReadOnly()) { overflowName = Some(spelling) }
+            else { name = types.strings.Intern(spelling) }
         }
         if (body.WordAt(payload, 3) != 0) {
-            return Some(ArenaDispatchSlot(fn.owner, body.WordAt(payload, 4), name, staticCall))
+            return Some(ArenaDispatchSlot(fn.owner, body.WordAt(payload, 4), name, overflowName, staticCall))
         }
         for ((def, table) in tables[Int64(fn.owner)]) {
             if (def != fn.owner) { continue }
             let methods = types.ReadVTable(table).methods
             for (i in 0..methods.len) {
                 let row = types.ReadVirtualMethod(types.DeclarationIdAt(methods, i))
-                if (row.implementation == callee && (name == ARENA_INVALID_ID || name == row.name) &&
+                let slot = ArenaDispatchSlot(fn.owner, UInt64(i), name, overflowName, staticCall)
+                if (row.implementation == callee && slot.MatchesName(types, row.name) &&
                     ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.STATIC) == staticCall) {
-                    return Some(ArenaDispatchSlot(fn.owner, UInt64(i), name, staticCall))
+                    return Some(slot)
                 }
             }
         }
@@ -455,7 +472,7 @@ class ArenaDispatchTables {
     private func Method(table: ArenaVTableSlot, slot: ArenaDispatchSlot): FuncId {
         if (slot.offset >= UInt64(table.methods.len)) { return ARENA_INVALID_ID }
         let row = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, UInt32(slot.offset)))
-        if ((slot.name != ARENA_INVALID_ID && row.name != slot.name) ||
+        if (!slot.MatchesName(types, row.name) ||
             ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.STATIC) != slot.staticCall) { return ARENA_INVALID_ID }
         let target = row.implementation
         if (target == ARENA_INVALID_ID) { return target }
@@ -624,6 +641,11 @@ class ArenaDispatchTables {
     }
 }
 
+private class ArenaDevirtProgress {
+    var analysis: Option<ArenaTypeAnalysis> = None
+    var next = 0i64
+}
+
 public class ArenaDevirtualization {
     public static func RunOnPackage(pkg: ChirArenaPackage, closedWorld!: Bool = false,
         jobs!: Int64 = Int64(GetHardwareConcurrency())): Int64 {
@@ -638,24 +660,32 @@ public class ArenaDevirtualization {
         let name = pkg.typeArena.strings.Intern(pkg.name)
         let summaries = ArenaTypeSummaries(pkg, jobs: jobs)
         let calls = Array<Option<ArrayList<ExprId>>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
-        ArenaForEachFunctionWorker(pkg, jobs, { _ =>
-            let subtypes = HashMap<UInt64, Bool>()
-            { id: FuncId, body: ChirFuncArena =>
-                if (instantiatedOnly) {
-                    let fn = pkg.typeArena.ReadFunction(id)
-                    if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
-                        if (fn.owner == ARENA_INVALID_ID) { return }
-                        let owner = pkg.typeArena.ReadDefinition(fn.owner)
-                        if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+        let deferred = Array<Option<() -> ArrayList<ExprId>>>(calls.size, repeat: None)
+        pkg.typeArena.WithReadOnlyTypes({ =>
+            ArenaForEachFunctionWorker(pkg, jobs, { _ =>
+                let subtypes = HashMap<UInt64, Bool>()
+                { id: FuncId, body: ChirFuncArena =>
+                    if (instantiatedOnly) {
+                        let fn = pkg.typeArena.ReadFunction(id)
+                        if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
+                            if (fn.owner == ARENA_INVALID_ID) { return }
+                            let owner = pkg.typeArena.ReadDefinition(fn.owner)
+                            if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+                        }
                     }
+                    calls[Int64(id)] = Run(body, tables, summaries, closedWorld, name, subtypes, onDeferred: Some({ retry =>
+                        deferred[Int64(id)] = Some(retry)
+                    }))
                 }
-                calls[Int64(id)] = Run(body, tables, summaries, closedWorld, name, subtypes)
-            }
+            })
         })
+        for (i in 0..deferred.size) {
+            if (let Some(retry) <- deferred[i]) { calls[i] = Some(retry()) }
+        }
         var changed = 0i64
         var hadCandidates = false
         let frozen = ArenaFrozenInstances(pkg)
-        let callers = ArrayList<(ChirFuncArena, ExprId)>()
+        let callers = ArrayList<(ChirFuncArena, ArrayList<ExprId>)>()
         for (i in 0..calls.size) {
             let edits = calls[i] ?? continue
             hadCandidates = true
@@ -663,9 +693,11 @@ public class ArenaDevirtualization {
             if (edits.isEmpty()) { continue }
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
             ArenaOptClearWirePredecessors(pkg, body)
+            let specialized = ArrayList<ExprId>()
             for (expr in edits) {
-                if (let Some(apply) <- frozen.Specialize(body, expr)) { callers.add((body, apply)) }
+                if (let Some(apply) <- frozen.Specialize(body, expr)) { specialized.add(apply) }
             }
+            if (!specialized.isEmpty()) { callers.add((body, specialized)) }
         }
         let frozenSubtypes = HashMap<UInt64, Bool>()
         for (id in frozen.functions) {
@@ -680,16 +712,21 @@ public class ArenaDevirtualization {
                 body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                 body.Unfreeze()
             }
-            let edited = ArrayList<ChirFuncArena>()
-            for ((body, expr) in callers) {
-                if (inliner.TryInline(body, expr) &&
-                    (edited.isEmpty() || edited[edited.size - 1].FunctionId() != body.FunctionId())) {
-                    edited.add(body)
+            let edited = MapPassInputs<(ChirFuncArena, ArrayList<ExprId>), Bool>(callers, jobs, { caller =>
+                let (body, expressions) = caller
+                let effects = ArenaOptEffectMap()
+                var changed = false
+                for (expr in expressions) {
+                    if (inliner.TryInline(body, expr, localEffects: Some(effects))) { changed = true }
                 }
-            }
-            for (body in edited) {
-                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
-                body.Unfreeze()
+                if (changed) {
+                    body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                    body.Unfreeze()
+                }
+                changed
+            })
+            for (i in 0..edited.size) {
+                if (edited[i]) { ArenaOptClearWirePredecessors(pkg, callers[i][0]) }
             }
         }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }
@@ -697,36 +734,58 @@ public class ArenaDevirtualization {
     }
 
     private static func Run(body: ChirFuncArena, tables: ArenaDispatchTables, summaries: ArenaTypeSummaries,
-        closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>): Option<ArrayList<ExprId>> {
+        closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>,
+        onDeferred!: Option<(() -> ArrayList<ExprId>) -> Unit> = None): Option<ArrayList<ExprId>> {
         let calls = ArrayList<ExprId>()
         for (expr in 0..body.ExprCount()) {
             if (!body.IsDeleted(expr) && ArenaOptDispatch(ArenaExprKind(body.ReadExpr(expr).kind))) { calls.add(expr) }
         }
         if (calls.isEmpty()) { return None }
-        let analysis = ArenaTypeAnalysis(body, Some(summaries), subtypes: subtypes)
         let edits = ArrayList<ExprId>()
-        for (expr in calls) {
-            let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-            let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
-            let value = body.Operand(expr, 1)
-            let base = ArenaOptValueType(body.Types(), body.ReadValue(value).typeId)
-            if (!staticCall && base == ARENA_INVALID_ID) { continue }
-            let concrete = if (!staticCall) { analysis.ConcreteType(value) } else {
-                let def = body.ReadValue(value).defExpr
-                if (def == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(def).kind) != ExprKind.GET_RTTI_STATIC) {
-                    continue
+        let progress = ArenaDevirtProgress()
+        let resume = { =>
+            let facts = progress.analysis ?? ArenaTypeAnalysis(body, Some(summaries), subtypes: subtypes)
+            progress.analysis = Some(facts)
+            while (progress.next < calls.size) {
+                let expr = calls[progress.next]
+                if (let Some(edit) <- ResolveCall(body, expr, facts, tables, closedWorld, packageName, subtypes)) {
+                    edits.add(edit)
                 }
-                ArenaOptStripRefs(body.Types(), UInt32(body.WordAt(body.Payload(def), 0)))
+                progress.next++
             }
-            let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
-            if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { continue }
-            if (let Some(edit) <- Rewrite(body, expr, callee, receiver, staticCall, subtypes)) { edits.add(edit) }
+            if (!edits.isEmpty()) {
+                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                body.Unfreeze()
+            }
+            edits
         }
-        if (!edits.isEmpty()) {
-            body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
-            body.Unfreeze()
+        try {
+            return Some(resume())
+        } catch (e: ArenaOptTypeNotPrepared) {
+            let schedule = onDeferred ?? throw e
+            schedule(resume)
+            return None
         }
-        return Some(edits)
+    }
+
+    private static func ResolveCall(body: ChirFuncArena, expr: ExprId, analysis: ArenaTypeAnalysis,
+        tables: ArenaDispatchTables, closedWorld: Bool, packageName: StrId,
+        subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+        let staticCall = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
+        let value = body.Operand(expr, 1)
+        let base = ArenaOptValueType(body.Types(), body.ReadValue(value).typeId)
+        if (!staticCall && base == ARENA_INVALID_ID) { return None }
+        let concrete = if (!staticCall) { analysis.ConcreteType(value) } else {
+            let def = body.ReadValue(value).defExpr
+            if (def == ARENA_INVALID_ID || ArenaExprKind(body.ReadExpr(def).kind) != ExprKind.GET_RTTI_STATIC) {
+                return None
+            }
+            ArenaOptStripRefs(body.Types(), UInt32(body.WordAt(body.Payload(def), 0)))
+        }
+        let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
+        if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { return None }
+        return Rewrite(body, expr, callee, receiver, staticCall, subtypes)
     }
 
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,

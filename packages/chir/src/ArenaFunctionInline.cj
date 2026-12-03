@@ -1,12 +1,13 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sort.sort
 import cjcj::option.{OptimizationLevel, enumIndex}
 
 func ArenaOptRef(types: ChirTypeArena, base: ChirTypeId): ChirTypeId {
     var row = TypeSlot()
     row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))
-    return types.InternType(row, [base])
+    return types.ResolveOptType(row, [base])
 }
 
 func ArenaOptLiteral(body: ChirFuncArena, typeId: ChirTypeId, kind: LiteralKind, bits!: UInt64 = 0): ValId {
@@ -86,10 +87,12 @@ public class ArenaFunctionInline {
     private let forced: HashSet<FuncId>
     private let effects = ArenaOptEffectMap()
     private let graph: ArenaCallGraph
+    private let jobs: Int64
 
     public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy(), jobs!: Int64 = 1) {
         this.pkg = pkg
         this.policy = policy
+        this.jobs = jobs
         forced = HashSet<FuncId>(policy.alwaysInline)
         graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
     }
@@ -97,34 +100,102 @@ public class ArenaFunctionInline {
     public func GetEffectMap(): ArenaOptEffectMap { effects }
 
     public func RunOnPackage(): Int64 {
+        let types = pkg.typeArena
+        let bodies = pkg.SnapshotBodies()
+        let preserve = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body => preserve[Int64(id)] = HasThrowBoundary(id, body) })
+        })
+        for (i in 0..preserve.size) {
+            if (preserve[i]) { ArenaSetFuncAttr(types, UInt32(i), Attribute.NO_INLINE) }
+        }
+
         var changed = 0i64
-        for (component in graph.DirectBottomUpSCCs()) {
-            for (id in component) {
-                let body = pkg.GetBody(id) ?? continue
-                let _ = PreserveThrowBoundary(id, body)
-                let caller = pkg.typeArena.ReadFunction(id)
-                if (caller.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
-                    (caller.sourceName != ARENA_INVALID_ID && pkg.typeArena.ReadString(caller.sourceName) == "$toAny")) {
-                    continue
+        for (wave in InlineWaves(preserve.size)) {
+            let ids = ArrayList<FuncId>()
+            for (component in wave) {
+                for (id in component) {
+                    if (Int64(id) < bodies.size && bodies[Int64(id)].isSome()) { ids.add(id) }
                 }
-                var inlined = 0i64
+            }
+            sort(ids)
+            let results = Array<Int64>(ids.size, repeat: 0)
+            let outlines = Array<Option<ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>>>(ids.size, repeat: None)
+            let width = min(jobs, ids.size)
+            let localEffects = Array<ArenaOptEffectMap>(width, { _ => ArenaOptEffectMap() })
+            let visit = { index: Int64, local: ArenaOptEffectMap =>
+                let id = ids[index]
+                let body = bodies[Int64(id)].getOrThrow()
+                let caller = types.ReadFunction(id)
+                if (caller.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
+                    (caller.sourceName != ARENA_INVALID_ID && types.ReadString(caller.sourceName) == "$toAny")) {
+                    return
+                }
                 var budgetCount = 0i64
                 for (expr in 0..body.ExprCount()) {
-                    let (didInline, counted) = TryInlineInternal(body, expr, budgetCount, false)
+                    let (didInline, counted) = TryInlineInternal(body, expr, budgetCount, false,
+                        localEffects: Some(local), waveBodies: Some(bodies))
                     if (didInline) {
-                        inlined++
+                        results[index]++
                         if (counted) { budgetCount++ }
                     }
                 }
-                let outlined = OutlineThrowConstructions(id, body)
-                if (inlined != 0 || outlined != 0) {
+                outlines[index] = FindThrowConstructions(id, body)
+                if (results[index] != 0 && outlines[index].isNone()) {
                     body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                     body.Unfreeze()
                 }
-                changed += inlined
+            }
+            if (width == 0) { continue }
+            if (width == 1) {
+                for (i in 0..ids.size) { visit(i, localEffects[0]) }
+            } else {
+                RunPassWorkers(ids.size, jobs, { w =>
+                    { i: Int64 =>
+                        if (!graph.IsDirectRecursive(ids[i])) { visit(i, localEffects[w]) }
+                    }
+                })
+                for (i in 0..ids.size) {
+                    if (graph.IsDirectRecursive(ids[i])) { visit(i, localEffects[0]) }
+                }
+            }
+            for (local in localEffects) { effects.Merge(local) }
+            for (i in 0..ids.size) {
+                let id = ids[i]
+                let body = bodies[Int64(id)].getOrThrow()
+                if (let Some(plans) <- outlines[i]) {
+                    for ((block, suffix, captures) in plans) {
+                        OutlineThrowConstruction(id, body, block, suffix, captures)
+                    }
+                    body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                    body.Unfreeze()
+                }
+                if (results[i] != 0 || outlines[i].isSome()) {
+                    if (!preserve[Int64(id)] && HasThrowBoundary(id, body)) {
+                        ArenaSetFuncAttr(types, id, Attribute.NO_INLINE)
+                    }
+                    ArenaOptClearWirePredecessors(pkg, body)
+                }
+                changed += results[i]
             }
         }
         return changed
+    }
+
+    private func InlineWaves(count: Int64): ArrayList<ArrayList<Array<FuncId>>> {
+        let levels = Array<Int64>(count, repeat: -1)
+        let waves = ArrayList<ArrayList<Array<FuncId>>>()
+        for (component in graph.DirectBottomUpSCCs()) {
+            var level = 0i64
+            for (id in component) {
+                for (callee in graph.Callees(id)) { level = max(level, levels[Int64(callee)] + 1) }
+            }
+            // All external callees already have a level. Edges within this SCC still have -1.
+            for (id in component) { levels[Int64(id)] = level }
+            if (level == waves.size) { waves.add(ArrayList<Array<FuncId>>()) }
+            waves[level].add(component)
+        }
+        return waves
     }
 
     // This entry point also serves the ArrayList-specific inliner. Forced
@@ -135,7 +206,8 @@ public class ArenaFunctionInline {
     }
 
     private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
-        localEffects!: Option<ArenaOptEffectMap> = None): (Bool, Bool) {
+        localEffects!: Option<ArenaOptEffectMap> = None,
+        waveBodies!: Option<Array<Option<ChirFuncArena>>> = None): (Bool, Bool) {
         if (body.IsDeleted(expr)) { return (false, false) }
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return (false, false) }
@@ -143,8 +215,14 @@ public class ArenaFunctionInline {
         if (ArenaValueTag(value) != ARENA_FUNCTION) { return (false, false) }
         let target = body.ReadValue(value).meta
         if (target == body.FunctionId() || graph.IsDirectRecursive(target)) { return (false, false) }
-        let callee = pkg.GetBody(target) ?? return (false, false)
-        if (PreserveThrowBoundary(target, callee)) { return (false, false) }
+        let callee: Option<ChirFuncArena> = if (let Some(bodies) <- waveBodies) {
+            if (Int64(target) < bodies.size) { bodies[Int64(target)] } else { None }
+        } else { pkg.GetBody(target) }
+        let source = callee ?? return (false, false)
+        if (waveBodies.isNone() && HasThrowBoundary(target, source)) {
+            ArenaSetFuncAttr(pkg.typeArena, target, Attribute.NO_INLINE)
+            return (false, false)
+        }
         let types = pkg.typeArena
         let row = types.ReadFunction(target)
         if (row.signature == ARENA_INVALID_ID || Blacklisted(types, row)) { return (false, false) }
@@ -153,14 +231,14 @@ public class ArenaFunctionInline {
             ArenaExprKind(body.ReadExpr(parent.lastExpr).kind) == ExprKind.RAISE_EXCEPTION)) { return (false, false) }
         let unlimited = force || forced.contains(target) || Whitelisted(types, row)
         if (!unlimited) {
-            if (count >= 20 || !WithinCost(callee, row)) { return (false, false) }
+            if (count >= 20 || !WithinCost(source, row)) { return (false, false) }
         }
-        let root = callee.RootGroup()
+        let root = source.RootGroup()
         if (root == ARENA_INVALID_ID) { return (false, false) }
-        let group = callee.ReadGroup(root)
+        let group = source.ReadGroup(root)
         if (group.entry == ARENA_INVALID_ID) { return (false, false) }
         if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return (false, false) }
-        let expansion = ArenaInlineExpansion(types, body, expr, callee)
+        let expansion = ArenaInlineExpansion(types, body, expr, source)
         if (!expansion.Prepare()) { return (false, false) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run()
@@ -175,7 +253,7 @@ public class ArenaFunctionInline {
 
     // Mark acyclic Nothing-returning exception-raising helpers NO_INLINE so
     // neither CHIR nor LLVM inlines cold throw frames into hot callers.
-    private func PreserveThrowBoundary(id: FuncId, body: ChirFuncArena): Bool {
+    private func HasThrowBoundary(id: FuncId, body: ChirFuncArena): Bool {
         let types = pkg.typeArena
         let row = types.ReadFunction(id)
         if (row.signature == ARENA_INVALID_ID) { return false }
@@ -195,7 +273,6 @@ public class ArenaFunctionInline {
             let kind = ArenaExprKind(body.ReadExpr(term).kind)
             if (kind == ExprKind.RAISE_EXCEPTION) {
                 if (body.OperandCount(term) != body.FirstSuccessor(term)) { return false }
-                ArenaSetFuncAttr(types, id, Attribute.NO_INLINE)
                 return true
             }
             if (kind != ExprKind.GOTO) { return false }
@@ -210,31 +287,31 @@ public class ArenaFunctionInline {
 
     // Outline cold exception-construction suffixes before LLVM creates
     // aggregate entry slots in the hot caller frame.
-    private func OutlineThrowConstructions(callerId: FuncId, body: ChirFuncArena): Int64 {
+    private func FindThrowConstructions(callerId: FuncId, body: ChirFuncArena):
+        Option<ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>> {
         let types = pkg.typeArena
         let row = types.ReadFunction(callerId)
-        if (row.signature == ARENA_INVALID_ID) { return 0 }
+        if (row.signature == ARENA_INVALID_ID) { return None }
         let sig = types.ReadType(row.signature)
-        if (sig.argLen == 0) { return 0 }
+        if (sig.argLen == 0) { return None }
         let retType = types.TypeArgument(row.signature, sig.argLen - 1)
         if (ArenaOptAttr(row.attrBits, row.attrHigh, Attribute.IMPORTED) ||
             row.genericDecl != ARENA_INVALID_ID || row.genericParams.len != 0 ||
             ArenaIsGenericOrThisType(types, row.signature) ||
             ArenaOptKind(types, retType, TypeKind.TYPE_NOTHING) || (sig.flags & 2) != 0) {
-            return 0
+            return None
         }
         for (attr in [Attribute.NO_HEAP_ALLOC, Attribute.NO_WRITE_BARRIER, Attribute.NO_WRITE_BARRIER_REC,
             Attribute.NO_STACK_GROW, Attribute.SYSTEM_STACK, Attribute.FOREIGN]) {
-            if (ArenaOptAttr(row.attrBits, row.attrHigh, attr)) { return 0 }
+            if (ArenaOptAttr(row.attrBits, row.attrHigh, attr)) { return None }
         }
         let root = body.RootGroup()
-        if (root == ARENA_INVALID_ID) { return 0 }
+        if (root == ARENA_INVALID_ID) { return None }
         let rootSlot = body.ReadGroup(root)
-        let blocks = Array<BlockId>(Int64(rootSlot.blockLen), { i =>
-            body.IdAt(ArenaSpan(start: rootSlot.blockStart, len: rootSlot.blockLen), UInt32(i))
-        })
-        var outlined = 0i64
-        for (block in blocks) {
+        let blocks = ArenaSpan(start: rootSlot.blockStart, len: rootSlot.blockLen)
+        let plans = ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>()
+        for (i in 0..blocks.len) {
+            let block = body.IdAt(blocks, i)
             let bslot = body.ReadBlock(block)
             if ((bslot.flags & ARENA_LANDING_PAD) != 0 || bslot.exprCount < 4) { continue }
             let e3 = bslot.lastExpr
@@ -249,10 +326,9 @@ public class ArenaFunctionInline {
             if (!IsCompleteThrowConstruction(body, suffix)) { continue }
             let captures = ArrayList<ValId>()
             if (!CollectThrowCaptures(body, suffix, captures)) { continue }
-            OutlineThrowConstruction(callerId, body, block, suffix, captures)
-            outlined++
+            plans.add((block, suffix, captures))
         }
-        return outlined
+        return if (plans.isEmpty()) { None } else { Some(plans) }
     }
 
     private func IsCompleteThrowConstruction(body: ChirFuncArena, exprs: Array<ExprId>): Bool {

@@ -112,6 +112,33 @@ private func MakeArenaThrowFixture(pkgName: String,
 @Test
 class ArenaInlineOutlinePerfTest {
     @TestCase
+    func wave5dInlinesBottomUpAndOutlinesDeterministically(): Unit {
+        let compile = { jobs: Int64 =>
+            let (f, guarded, cold, _, _, _) = MakeArenaThrowFixture("wave5d_outline", false)
+            let leaf = f.Fn("leaf", ret: f.int)
+            leaf.Exit(leaf.entry, args: [ArenaOptLiteral(leaf.body, f.int, LiteralKind.INT, bits: 17)])
+            let middle = f.Fn("middle", ret: f.int)
+            let value = middle.Value(f.int)
+            middle.Apply(middle.entry, leaf.id, result: value)
+            middle.Exit(middle.entry, args: [value])
+            for (i in 0..8) {
+                let top = f.Fn("top" + i.toString(), ret: f.int)
+                let out = top.Value(f.int)
+                top.Apply(top.entry, middle.id, result: out)
+                top.Exit(top.entry, args: [out])
+            }
+            let before = f.types.FunctionCount()
+            let pass = ArenaFunctionInline(f.pkg, jobs: jobs)
+            @Expect(pass.RunOnPackage(), 9)
+            @Expect(f.types.FunctionCount(), before + 1)
+            @Expect(guarded.body.ReadBlock(cold).exprCount, 2u32)
+            @Expect(pass.GetEffectMap().AffectedBy(leaf.id).size, 9)
+            OptWireBytes(f.pkg)
+        }
+        @Expect(compile(1) == compile(8))
+    }
+
+    @TestCase
     func outlineThrowConstructionsMovesColdSuffixToNoInlineHelper(): Unit {
         let (f, caller, cold, _, captured, callLoc) = MakeArenaThrowFixture("outline_a", false)
         let beforeFuncs = f.types.FunctionCount()

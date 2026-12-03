@@ -88,6 +88,34 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
+    func wave5dDispatchRetriesMissingSpecializedResultType(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let iface = d.Interface(f.int)
+        let iterator = d.Iterator(f.int)
+        let boxed = f.Ty(TypeKind.TYPE_BOXTYPE, args: [d.iteratorBinder])
+        let method = f.Decl("next", [ArenaOptRef(f.types, d.rawIterator)], ArenaOptRef(f.types, boxed),
+            owner: d.iteratorId)
+        d.Table(method)
+        let caller = f.Fn("iterate")
+        let allocated = ArenaDevirtTestAllocate(caller, iterator)
+        let receiver = ArenaDevirtTestCast(caller, allocated, ArenaOptRef(f.types, iface))
+        let result = caller.Value(f.int)
+        let invoke = caller.Invoke(d.slot, receiver, iface, result)
+        caller.Exit(caller.entry)
+        caller.Verify()
+        let desc = f.types.ReadType(boxed)
+        f.types.WithReadOnlyTypes({ =>
+            @ExpectThrows[ArenaOptTypeNotPrepared](f.types.ResolveOptType(desc, [f.int]))
+        })
+        @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 8), 1)
+        @Expect(caller.body.IsDeleted(invoke))
+        @Expect(caller.Count(ExprKind.APPLY), 1)
+        @Expect(ArenaExprKind(caller.body.ReadExpr(caller.body.ReadValue(result).defExpr).kind), ExprKind.UNBOX_TO_VALUE)
+        caller.Verify()
+    }
+
+    @TestCase
     func exactTypeSurvivesLocalSlotAndFunctionReturn(): Unit {
         let d = ArenaIteratorDispatchFixture()
         let f = d.f

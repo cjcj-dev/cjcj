@@ -300,9 +300,12 @@ public class ArenaPhase5BTest {
     @TestCase
     public func ordinaryBodyStaysFrozenThroughBoxingAndRegionPasses(): Unit {
         let f = Phase5BFixture()
-        let (fn, entry) = f.Define("ordinary")
+        let box = f.c.GetRefTy(f.c.GetBoxTy(f.c.GetInt64Ty()))
+        let (fn, entry) = f.Define("ordinary", parameters: [box])
         f.Exit(entry)
         let arena = f.Import()
+        @Assert(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena,
+            arena.typeArena.PreparedType(box)), TypeKind.TYPE_BOXTYPE))
         let body = Phase5BBody(arena, fn)
         body.Freeze(verify: true)
         let types = arena.typeArena.TypeCount()
@@ -359,6 +362,29 @@ public class ArenaPhase5BTest {
         let defInfo = arena.typeArena.ReadDefinition(arena.typeArena.ImportDefinition(def))
         let member = arena.typeArena.ReadMember(arena.typeArena.DeclarationIdAt(defInfo.members, 0))
         @Expect(ArenaTypeIs(arena.typeArena, ArenaStripRefs(arena.typeArena, member.typeId), TypeKind.TYPE_BOXTYPE), true)
+    }
+
+    @TestCase
+    public func wave5dRecursiveEnumTupleBoxesPayload(): Unit {
+        let f = Phase5BFixture()
+        let def = f.b.CreateEnumDef(f.pkg.GetName(), "RecursiveTuple")
+        f.pkg.AddEnum(def)
+        let ty = f.c.GetEnumTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let payload = ArrayList<Type>([ty])
+        def.AddCtor(EnumCtorInfo("Next", payload, funcType: Some(f.c.GetFuncTy(payload, ty))))
+        let (fn, block) = f.Define("constructRecursiveTuple", parameters: [ty])
+        let tag = f.b.CreateConstant(f.c.GetUInt32Ty(), IntLiteral(0), block)
+        block.AppendExpression(tag)
+        block.AppendExpression(f.b.CreateTuple(ty, ArrayList<Value>([tag.GetResult().getOrThrow(), fn.GetParam(0)]), block))
+        f.Exit(block)
+        let arena = f.Import()
+        ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 8)
+        let body = Phase5BBody(arena, fn).Freeze(verify: true)
+        @Expect(Phase5BKinds(body, Phase5BEntry(body)), [
+            ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.BOX),
+            ExprKindIndex(ExprKind.TUPLE), ExprKindIndex(ExprKind.EXIT)
+        ])
     }
 
     @TestCase
@@ -447,7 +473,7 @@ public class ArenaPhase5BTest {
         @Expect(payload[4], 0u64)
     }
 
-    private func VirtualWrapperFixture(): (Phase5BFixture, StructDef, ClassDef) {
+    private func VirtualWrapperFixture(extraImplementations!: Int64 = 0): (Phase5BFixture, StructDef, ClassDef) {
         let f = Phase5BFixture()
         let any = f.b.CreateClassDef("std.core", "Any", "Any", isClass: false)
         let anyType = f.c.GetClassTy(any, ArrayList<Type>())
@@ -483,7 +509,49 @@ public class ArenaPhase5BTest {
         let shapeTable = VTableInDef()
         shapeTable.AddNewItemToTypeVTable(baseTy, shapeInfo)
         shape.SetVTable(shapeTable)
+        for (i in 0..extraImplementations) {
+            let suffix = i.toString()
+            let another = f.b.CreateStructDef(f.pkg.GetName(), "_CN7Reader" + suffix + "E")
+            f.pkg.AddStruct(another)
+            let ty = f.c.GetStructTy(another, ArrayList<Type>())
+            another.SetType(ty)
+            another.AddImplementedInterfaceTy(baseTy)
+            let (implementation, entry) = f.Define("_CN4readH" + suffix, parameters: [ty])
+            another.AddMethod(implementation)
+            implementation.SetSrcCodeIdentifier("read")
+            implementation.EnableAttr(Attribute.PUBLIC)
+            f.Exit(entry)
+            let sig = implementation.GetFuncType().getOrThrow()
+            let table = VTableInDef()
+            table.AddNewItemToTypeVTable(baseTy, VirtualMethodInfo(FuncSigInfo(sig, funcName: "read"), implementation,
+                implementation.GetAttributeInfo(), sig, ty, f.c.GetUnitTy()))
+            another.SetVTable(table)
+        }
         return (f, shape, base)
+    }
+
+    @TestCase
+    public func wave5dWrapperBodiesAndMetadataMatchAcrossJobs(): Unit {
+        let compile = { jobs: Int64 =>
+            let (f, _, _) = VirtualWrapperFixture(extraImplementations: 7)
+            let pkg = BuildArenaPhase5BPackage(f.pkg)
+            let first = pkg.typeArena.FunctionCount()
+            ArenaVTable(pkg, f.b).CreateWrapperBodies(f.pkg.GetAllCustomTypeDef(), jobs: jobs)
+            @Assert(pkg.typeArena.FunctionCount(), first + 8)
+            for (id in first..pkg.typeArena.FunctionCount()) {
+                let wrapper = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
+                @Expect(Phase5BKinds(wrapper, Phase5BEntry(wrapper)).contains(ExprKindIndex(ExprKind.APPLY)))
+                let extra = pkg.wireMetadata.funcs[id]
+                @Expect(extra.factory != ARENA_INVALID_ID)
+                let annotations = Array<UInt8>(Int64(extra.annotations.len), { i =>
+                    pkg.wireMetadata.annotations[extra.annotations.start + UInt32(i)].kind
+                })
+                @Expect(annotations.contains(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD))
+                @Expect(annotations.contains(CHIRFB_ANNOTATION_SKIP_CHECK))
+            }
+            OptWireBytes(pkg)
+        }
+        @Expect(compile(1) == compile(8))
     }
 
     @TestCase
@@ -615,7 +683,7 @@ public class ArenaPhase5BTest {
         f.Exit(runBlock)
         let pkg = f.Import()
         let pass = ArenaVTable(pkg, f.b)
-        pass.CreateWrapperBodies(ArrayList<CustomTypeDef>([iface, shape]))
+        pass.CreateWrapperBodies(ArrayList<CustomTypeDef>([iface, shape]), jobs: 8)
         pass.UpdateFuncCall(jobs: 8)
         let body = Phase5BBody(pkg, host).Freeze(verify: true)
         let first = body.ReadBlock(Phase5BEntry(body)).firstExpr
@@ -753,6 +821,76 @@ public class ArenaPhase5BTest {
         @Expect(body.ReadBlock(normalId).predLen, 1u32)
         @Expect(body.Predecessor(normalId, 0), entryId)
         @Expect(body.ReadBlock(exceptionId).predLen, 0u32)
+    }
+
+    @TestCase
+    public func wave5dScalarRewritePreservesSpawnPayload(): Unit {
+        CheckScalarRewrite(ExprKind.SPAWN)
+    }
+
+    @TestCase
+    public func wave5dScalarRewritePreservesTrySpawnPayload(): Unit {
+        CheckScalarRewrite(ExprKind.TRY_SPAWN)
+    }
+
+    @TestCase
+    public func wave5dScalarRewritePreservesWrappedRawMethod(): Unit {
+        CheckScalarRewrite(ExprKind.APPLY)
+    }
+
+    private func CheckScalarRewrite(kind: ExprKind): Unit {
+        let f = Phase5BFixture()
+        let (referenced, entry, global) = ScalarConstInitializer(f, "referenced")
+        entry.AppendExpression(f.b.CreateStore(f.Number(entry, 41), global, entry))
+        f.Exit(entry)
+        let (dead, deadEntry, deadGlobal) = ScalarConstInitializer(f, "unreferenced")
+        deadEntry.AppendExpression(f.b.CreateStore(f.Number(deadEntry, 42), deadGlobal, deadEntry))
+        f.Exit(deadEntry)
+        let (host, block) = f.Define("loadScalars")
+        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), dead, FuncCallContext(), block))
+        block.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), referenced, FuncCallContext(), block))
+        if (kind == ExprKind.APPLY) {
+            // A direct callee occurrence alone is removable. A second reference in
+            // its annotation requires the declaration to remain addressable.
+            let call = f.b.CreateApply(f.c.GetUnitTy(), referenced, FuncCallContext(), block)
+            call.Set<WrappedRawMethod, Option<Function>>(Some(referenced))
+            block.AppendExpression(call)
+            f.Exit(block)
+        } else {
+            let value = f.Number(block, 0)
+            if (kind == ExprKind.SPAWN) {
+                let spawnExpr = f.b.CreateSpawn(f.c.GetUnitTy(), value, block)
+                spawnExpr.SetExecuteClosure(referenced)
+                block.AppendExpression(spawnExpr)
+                f.Exit(block)
+            } else {
+                let group = host.GetBody().getOrThrow()
+                let normal = f.b.CreateBlock(group)
+                let failure = f.b.CreateBlock(group)
+                let spawnExpr = f.b.CreateTrySpawn(f.c.GetUnitTy(), value, normal, failure, block)
+                spawnExpr.SetExecuteClosure(referenced)
+                block.AppendExpression(spawnExpr)
+                f.Exit(normal)
+                f.Exit(failure)
+            }
+        }
+        let pkg = BuildArenaPhase5BPackage(f.pkg)
+        let types = pkg.typeArena
+        let target = types.PreparedFunction(referenced)
+        let unreferenced = types.PreparedFunction(dead)
+        let initialRebuilds = pkg.globalUsesRebuildCount
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        ArenaConstEval(diag).RunOnPackage(pkg, ArrayList<BCHIR>(), initFuncs: Some([target, unreferenced]), jobs: 8)
+        @Assert(types.ReadGlobal(types.PreparedGlobal(global)).initializerKind, 1u8)
+        @Expect(types.ReadGlobal(types.PreparedGlobal(deadGlobal)).initializerKind, 1u8)
+        @Expect(pkg.globalUsesRebuildCount, initialRebuilds)
+        @Expect(!pkg.HasBody(unreferenced))
+        @Assert(pkg.HasBody(target))
+        let body = Phase5BBody(pkg, host).Freeze(verify: true)
+        @Expect(Phase5BKinds(body, Phase5BEntry(body))[0], ExprKindIndex(ExprKind.APPLY))
+        @Expect(!pkg.funcUses.contains(unreferenced))
+        @Expect(pkg.funcUses[target].size, if (kind == ExprKind.APPLY) { 3 } else { 2 })
     }
 
     private func ScalarConstInitializer(f: Phase5BFixture, name: String): (Function, Block, GlobalVar) {
@@ -1970,6 +2108,9 @@ public class ArenaPhase5BTest {
         @Assert(pkg.wireMetadata.ctors[before].instances.len, 1u32)
         ArenaBoxRecursionValueType().RunOnPackage(pkg)
         @Assert(before != constructor(pkg))
+        let signature = pkg.typeArena.ReadEnumConstructor(constructor(pkg)).signature
+        let payloadType = pkg.typeArena.TypeArgument(signature, 0)
+        @Expect(ArenaTypeIs(pkg.typeArena, ArenaStripRefs(pkg.typeArena, payloadType), TypeKind.TYPE_BOXTYPE))
         for (current in [pkg, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))]) {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(sources)

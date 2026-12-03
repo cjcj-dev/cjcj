@@ -347,6 +347,17 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         }
         metadata.globals[id] = extra
     }
+    ArenaCaptureFunctionAnnotations(pkg, functions)
+}
+
+func ArenaCaptureNewFunctionMetadata(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Unit {
+    ArenaCaptureFunctionAnnotations(pkg, functions)
+    ArenaCaptureFunctionMetadata(pkg, functions, functions)
+}
+
+private func ArenaCaptureFunctionAnnotations(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Unit {
+    let types = pkg.typeArena
+    let metadata = pkg.wireMetadata
     for ((fn, id) in functions) {
         metadata.funcs[id] = ArenaCaptureAnno(pkg, metadata.funcs.get(id) ?? WireDeclExtra(), fn.GetAnnoInfo())
         let params = fn.GetParams()
@@ -697,7 +708,7 @@ public class ArenaCFFIFuncWrapper {
             let functions = ArenaDeclarationFunctions(pkg, shells)
             ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(pkg, functions))
         }
-        pkg.RebuildGlobalUses()
+        pkg.MarkGlobalUsesDirty()
         let bodies = HashMap<FuncId, ChirFuncArena>()
         let linkage = HashMap<FuncId, UInt8>()
         for (body in ArenaBodies(pkg)) {
@@ -741,7 +752,7 @@ public class ArenaCFFIFuncWrapper {
                 RewriteUses(types, bodies, id, wrapper, uses, replaceDirect: !local)
             }
         }
-        pkg.RebuildGlobalUses()
+        pkg.MarkGlobalUsesDirty()
     }
 
     private func IsDirectCall(body: ChirBodyReader, expr: ExprId, id: FuncId): Bool {
@@ -843,7 +854,7 @@ public class ArenaAnnotationChecker {
     }
 
     public func Run(declarations!: Option<Package> = None): Bool {
-        pkg.RebuildGlobalUses()
+        pkg.MarkGlobalUsesDirty()
         targets.clear()
         if (let Some(shells) <- declarations) {
             ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells)))

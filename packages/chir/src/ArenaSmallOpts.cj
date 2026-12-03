@@ -937,11 +937,10 @@ public class ArenaSmallOpts {
                 }
             }
             for (i in 0..row.defaultHelpers.len) { roots.add(types.DeclarationIdAt(row.defaultHelpers, i)) }
-            if (let Some(body) <- pkg.GetBody(id)) {
-                for (i in 0..body.ValueCount()) {
-                    let value = body.ValueIdAt(i)
-                    if (ArenaValueTag(value) == ARENA_PARAMETER) { roots.add(body.ParameterDefault(value)) }
-                }
+            if ((let Some(body) <- pkg.GetBody(id)) && body.RootGroup() != ARENA_INVALID_ID) {
+                let root = body.ReadGroup(body.RootGroup())
+                let parameters = ArenaSpan(start: root.paramStart, len: root.paramLen)
+                for (i in 0..parameters.len) { roots.add(body.ParameterDefault(body.IdAt(parameters, i))) }
             }
         }
         for (id in 0..types.DefinitionCount()) {

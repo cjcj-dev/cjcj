@@ -259,12 +259,14 @@ public class ArenaMarkClassHasInited {
                 }
             }
         }
-        let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body =>
-            if (constructors.contains(body.FunctionId())) {
-                MarkConstructor(body, name, falseConst, trueConst, unit)
-            } else if (finalizers.contains(body.FunctionId())) {
-                GuardFinalizer(body, name, refType, boolType)
-            }
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                if (constructors.contains(id)) {
+                    MarkConstructor(body, name, falseConst, trueConst, unit)
+                } else if (finalizers.contains(id)) {
+                    GuardFinalizer(body, name, refType, boolType)
+                }
+            })
         })
     }
 
@@ -387,7 +389,7 @@ private func ArenaInstantiate(types: ChirTypeArena, ty: ArenaMemberType): ChirTy
     let row = types.ReadType(resolved.id)
     if (resolved.bindings.isNone() || row.argLen == 0) { return resolved.id }
     let args = Array<ChirTypeId>(Int64(row.argLen), { i => ArenaInstantiate(types, resolved.Arg(types, UInt32(i))) })
-    return types.InternType(row, args)
+    return types.ResolveOptType(row, args)
 }
 
 private func AppendArenaLayoutTypes(types: ChirTypeArena, ty: ArenaMemberType, result: ArrayList<ChirTypeId>): Unit {
@@ -443,7 +445,7 @@ func ArenaOptionLike(types: ChirTypeReader, def: DefSlot): Bool {
 private func ArenaBoxReference(types: ChirTypeArena, ty: ChirTypeId): ChirTypeId {
     var row = TypeSlot()
     row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))
-    return ArenaRefType(types, types.InternType(row, [ty]))
+    return ArenaOptRef(types, types.ResolveOptType(row, [ty]))
 }
 
 private func ArenaRecursiveValueType(types: ChirTypeArena, expected: ChirTypeId, current: ChirTypeId,
@@ -495,10 +497,9 @@ public class ArenaBoxRecursionValueType {
 
     public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Unit {
         let types = pkg.typeArena
-        var changed = false
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
-            if (def.kind == 1 && BoxEnum(pkg, id, def)) { changed = true }
+            if (def.kind == 1) { BoxEnum(pkg, id, def) }
         }
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
@@ -508,21 +509,72 @@ public class ArenaBoxRecursionValueType {
                 let ty = types.ReadMember(member).typeId
                 if (ArenaRecursiveValueType(types, ty, ty, HashSet<ChirTypeId>(), false)) {
                     types.UpdateMemberType(member, ArenaBoxReference(types, ty))
-                    changed = true
                 }
             }
         }
-        // Imported or previously rewritten layouts may already contain boxes.
-        if (!changed && !types.WithReadOnlyTypes({ =>
-            for (id in 0..types.TypeCount()) {
-                if (ArenaTypeIs(types, id, TypeKind.TYPE_BOXTYPE)) { return true }
-            }
-            false
-        })) { return }
-        let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body => RunOnFunc(body, types) })
+        let boxedDefs = types.WithReadOnlyTypes({ => BoxedDefinitions(types) })
+        if (boxedDefs.isEmpty()) { return }
+        let deferred = Array<Option<(ChirFuncArena, ExprId, ExprId)>>(Int64(types.FunctionCount()), repeat: None)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                let end = body.ExprCount()
+                body.Unfreeze()
+                for (expr in 0..end) {
+                    try { RunOnExpr(body, types, boxedDefs, expr) }
+                    catch (_: ArenaOptTypeNotPrepared) {
+                        deferred[Int64(id)] = Some((body, expr, end))
+                        break
+                    }
+                }
+            })
+        })
+        for (entry in deferred) {
+            let (body, start, end) = entry ?? continue
+            for (expr in start..end) { RunOnExpr(body, types, boxedDefs, expr) }
+        }
     }
 
-    private func BoxEnum(pkg: ChirArenaPackage, id: DefId, def: DefSlot): Bool {
+    private func BoxedDefinitions(types: ChirTypeArena): HashSet<DefId> {
+        let boxed = HashSet<DefId>()
+        for (id in 0..types.DefinitionCount()) {
+            let def = types.ReadDefinition(id)
+            if (def.kind == 0) {
+                for (i in 0..def.members.len) {
+                    let ty = types.ReadMember(types.DeclarationIdAt(def.members, i)).typeId
+                    if (HasBox(types, ty)) { boxed.add(id); break }
+                }
+            } else if (def.kind == 1) {
+                for (i in 0..def.constructors.len) {
+                    let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(def.constructors, i))
+                    if (ctor.signature == ARENA_INVALID_ID) {
+                        for (j in 0..ctor.payloadTypes.len) {
+                            if (HasBox(types, types.DeclarationIdAt(ctor.payloadTypes, j))) { boxed.add(id); break }
+                        }
+                    } else {
+                        let arity = types.ReadType(ctor.signature).argLen
+                        if (arity == 0) { continue }
+                        for (j in 0..(arity - 1)) {
+                            if (HasBox(types, types.TypeArgument(ctor.signature, j))) { boxed.add(id); break }
+                        }
+                    }
+                    if (boxed.contains(id)) { break }
+                }
+            }
+        }
+        return boxed
+    }
+
+    private func HasBox(types: ChirTypeReader, id: ChirTypeId): Bool {
+        if (id == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(id)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))) { return true }
+        for (i in 0..row.argLen) {
+            if (HasBox(types, types.TypeArgument(id, i))) { return true }
+        }
+        return false
+    }
+
+    private func BoxEnum(pkg: ChirArenaPackage, id: DefId, def: DefSlot): Unit {
         let types = pkg.typeArena
         var changed = false
         let ids = ArrayList<UInt32>(Int64(def.constructors.len))
@@ -558,49 +610,57 @@ public class ArenaBoxRecursionValueType {
             row.constructors = types.StoreDeclarationIds(ids.toArray())
             types.SetDefinition(id, row)
         }
-        return changed
     }
 
-    private func RunOnFunc(body: ChirFuncArena, types: ChirTypeArena): Unit {
-        body.Unfreeze()
-        for (expr in 0..body.ExprCount()) {
-            if (body.IsDeleted(expr)) { continue }
-            let row = body.ReadExpr(expr)
-            match (ArenaExprKind(row.kind)) {
-                case ExprKind.STORE_ELEMENT_REF =>
-                    let target = TargetType(body, types, expr, 1)
-                    BoxOperand(body, types, expr, 0, target)
-                case ExprKind.GET_ELEMENT_REF =>
-                    let base = ArenaStripRefs(types, body.ReadValue(body.Operand(expr, 0)).typeId)
-                    if (ArenaTypeIs(types, base, TypeKind.TYPE_ENUM)) { continue }
-                    let field = TargetType(body, types, expr, 0)
-                    let target = ArenaStripRefs(types, body.ReadValue(row.result).typeId)
-                    if (!ArenaIsBoxOf(types, field, target)) { continue }
-                    ArenaRequire(body.ReadValue(row.result).userLen == 1, "recursive arena field must have one load")
-                    let load = body.User(row.result, 0)
-                    ArenaRequire(ArenaExprKind(body.ReadExpr(load).kind) == ExprKind.LOAD, "recursive arena field load expected")
-                    let ref = ArenaBoxReference(types, target)
-                    body.UpdateValueType(row.result, ArenaRefType(types, ref))
-                    UnboxResult(body, load, target, ref)
-                case ExprKind.TUPLE =>
-                    let ty = body.ReadValue(row.result).typeId
-                    if (!ArenaTypeIs(types, ty, TypeKind.TYPE_ENUM) || body.OperandCount(expr) == 0) { continue }
-                    let tag = ArenaConstOf(body, body.Operand(expr, 0)) ?? continue
-                    let args = ArenaEnumPayloadTypes(types, ty, UInt32(tag.bits))
-                    for (i in 0..args.size) { BoxOperand(body, types, expr, UInt32(i + 1), args[i]) }
-                case ExprKind.CLASS_STATIC_CAST => RewriteEnumCast(body, types, expr)
-                case ExprKind.FIELD =>
-                    let base = body.ReadValue(body.Operand(expr, 0)).typeId
-                    if (ArenaTypeIs(types, base, TypeKind.TYPE_ENUM)) { continue }
-                    let field = TargetType(body, types, expr, 0)
-                    let target = body.ReadValue(row.result).typeId
-                    if (ArenaIsBoxOf(types, field, target)) { UnboxResult(body, expr, target, ArenaBoxReference(types, target)) }
-                case _ => ()
-            }
+    private func RunOnExpr(body: ChirFuncArena, types: ChirTypeArena, boxedDefs: HashSet<DefId>, expr: ExprId): Unit {
+        if (body.IsDeleted(expr)) { return }
+        let row = body.ReadExpr(expr)
+        match (ArenaExprKind(row.kind)) {
+            case ExprKind.STORE_ELEMENT_REF =>
+                let target = TargetType(body, types, boxedDefs, expr, 1)
+                BoxOperand(body, types, expr, 0, target)
+            case ExprKind.GET_ELEMENT_REF =>
+                let base = ArenaStripRefs(types, body.ReadValue(body.Operand(expr, 0)).typeId)
+                if (ArenaTypeIs(types, base, TypeKind.TYPE_ENUM)) { return }
+                let field = TargetType(body, types, boxedDefs, expr, 0)
+                let target = ArenaStripRefs(types, body.ReadValue(row.result).typeId)
+                if (!ArenaIsBoxOf(types, field, target)) { return }
+                ArenaRequire(body.ReadValue(row.result).userLen == 1, "recursive arena field must have one load")
+                let load = body.User(row.result, 0)
+                ArenaRequire(ArenaExprKind(body.ReadExpr(load).kind) == ExprKind.LOAD, "recursive arena field load expected")
+                let ref = ArenaBoxReference(types, target)
+                body.UpdateValueType(row.result, ArenaOptRef(types, ref))
+                UnboxResult(body, load, target, ref)
+            case ExprKind.TUPLE =>
+                let ty = body.ReadValue(row.result).typeId
+                if (!ArenaTypeIs(types, ty, TypeKind.TYPE_ENUM) || body.OperandCount(expr) == 0 ||
+                    !MayHaveBox(types, boxedDefs, ty)) { return }
+                let tag = ArenaConstOf(body, body.Operand(expr, 0)) ?? return
+                let args = ArenaEnumPayloadTypes(types, ty, UInt32(tag.bits))
+                let boxes = Array<ChirTypeId>(args.size, { i =>
+                    let ty = body.ReadValue(body.Operand(expr, UInt32(i + 1))).typeId
+                    if (ArenaIsBoxOf(types, args[i], ty)) { ArenaBoxReference(types, ty) } else { ARENA_INVALID_ID }
+                })
+                for (i in 0..boxes.size) {
+                    if (boxes[i] != ARENA_INVALID_ID) { InsertBox(body, expr, UInt32(i + 1), boxes[i]) }
+                }
+            case ExprKind.CLASS_STATIC_CAST => RewriteEnumCast(body, types, boxedDefs, expr)
+            case ExprKind.FIELD =>
+                let base = body.ReadValue(body.Operand(expr, 0)).typeId
+                if (ArenaTypeIs(types, base, TypeKind.TYPE_ENUM)) { return }
+                let field = TargetType(body, types, boxedDefs, expr, 0)
+                let target = body.ReadValue(row.result).typeId
+                if (ArenaIsBoxOf(types, field, target)) { UnboxResult(body, expr, target, ArenaBoxReference(types, target)) }
+            case _ => ()
         }
     }
 
-    private func TargetType(body: ChirBodyReader, types: ChirTypeArena, expr: ExprId, operand: UInt32): ChirTypeId {
+    private func MayHaveBox(types: ChirTypeReader, boxedDefs: HashSet<DefId>, ty: ChirTypeId): Bool {
+        return boxedDefs.contains(types.ReadType(ty).defId) || HasBox(types, ty)
+    }
+
+    private func TargetType(body: ChirBodyReader, types: ChirTypeArena, boxedDefs: HashSet<DefId>,
+        expr: ExprId, operand: UInt32): ChirTypeId {
         var ty = body.ReadValue(body.Operand(expr, operand)).typeId
         let path = body.Payload(expr)
         for (i in 0..path.len) {
@@ -615,13 +675,12 @@ public class ArenaBoxRecursionValueType {
                     if (index >= row.argLen) { return ARENA_INVALID_ID }
                     ty = types.TypeArgument(ty, index)
                 case TypeKind.TYPE_ENUM =>
-                    // Only the selector can be accessed directly on an enum.
-                    if (index != 0 || row.defId == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
-                    let def = types.ReadDefinition(row.defId)
-                    ty = ArenaPrimitive(types, if (ArenaOptionLike(types, def)) { TypeKind.TYPE_BOOLEAN }
-                        else { TypeKind.TYPE_UINT32 })
+                    // The only direct member is the unboxed selector.
+                    return ARENA_INVALID_ID
                 case TypeKind.TYPE_STRUCT | TypeKind.TYPE_CLASS =>
-                    if (row.defId == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
+                    if (row.defId == ARENA_INVALID_ID ||
+                        (i + 1 == path.len && row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT)) &&
+                            !MayHaveBox(types, boxedDefs, ty))) { return ARENA_INVALID_ID }
                     let members = ArenaLayoutTypes(types, ty)
                     if (Int64(index) >= members.size) { return ARENA_INVALID_ID }
                     ty = members[Int64(index)]
@@ -635,11 +694,14 @@ public class ArenaBoxRecursionValueType {
         operand: UInt32, target: ChirTypeId): Unit {
         let value = body.Operand(expr, operand)
         let ty = body.ReadValue(value).typeId
-        if (ArenaIsBoxOf(types, target, ty)) {
-            let box = body.CreateValue(ARENA_LOCAL, ArenaBoxReference(types, ty))
-            body.InsertBefore(expr, ExprKind.BOX, [value], result: box)
-            body.ReplaceOperand(expr, operand, box)
-        }
+        if (ArenaIsBoxOf(types, target, ty)) { InsertBox(body, expr, operand, ArenaBoxReference(types, ty)) }
+    }
+
+    private func InsertBox(body: ChirFuncArena, expr: ExprId, operand: UInt32, ty: ChirTypeId): Unit {
+        let value = body.Operand(expr, operand)
+        let box = body.CreateValue(ARENA_LOCAL, ty)
+        body.InsertBefore(expr, ExprKind.BOX, [value], result: box)
+        body.ReplaceOperand(expr, operand, box)
     }
 
     private func UnboxResult(body: ChirFuncArena, expr: ExprId, target: ChirTypeId, box: ChirTypeId): Unit {
@@ -655,11 +717,13 @@ public class ArenaBoxRecursionValueType {
         }
     }
 
-    private func RewriteEnumCast(body: ChirFuncArena, types: ChirTypeArena, expr: ExprId): Unit {
+    private func RewriteEnumCast(body: ChirFuncArena, types: ChirTypeArena, boxedDefs: HashSet<DefId>,
+        expr: ExprId): Unit {
         let source = body.ReadValue(body.Operand(expr, 0)).typeId
         let result = body.ReadExpr(expr).result
         let tuple = body.ReadValue(result).typeId
-        if (!ArenaTypeIs(types, source, TypeKind.TYPE_ENUM) || !ArenaTypeIs(types, tuple, TypeKind.TYPE_TUPLE)) { return }
+        if (!ArenaTypeIs(types, source, TypeKind.TYPE_ENUM) || !ArenaTypeIs(types, tuple, TypeKind.TYPE_TUPLE) ||
+            !MayHaveBox(types, boxedDefs, source)) { return }
         let def = types.ReadDefinition(types.ReadType(source).defId)
         let desc = types.ReadType(tuple)
         for (i in 0..def.constructors.len) {
@@ -678,7 +742,7 @@ public class ArenaBoxRecursionValueType {
                 }
             }
             if (changed && compatible) {
-                body.UpdateValueType(result, types.InternType(desc, items))
+                body.UpdateValueType(result, types.ResolveOptType(desc, items))
                 return
             }
         }
