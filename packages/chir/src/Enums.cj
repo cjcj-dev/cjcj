@@ -809,6 +809,7 @@ public func PlainExprKind(kind: ExprKind): ExprKind {
         case ExprKind.TRY_EXP => ExprKind.EXP
         case ExprKind.TRY_LSHIFT => ExprKind.LSHIFT
         case ExprKind.TRY_RSHIFT => ExprKind.RSHIFT
+        case ExprKind.TRY_NUMERIC_CAST => ExprKind.NUMERIC_CAST
         case _ => kind
     }
 }

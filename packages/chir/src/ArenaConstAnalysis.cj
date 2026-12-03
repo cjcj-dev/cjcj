@@ -2,6 +2,7 @@ package cjcj::chir
 
 import cjcj::utils.OverflowStrategy
 import std.collection.HashMap
+import std.collection.HashSet
 
 public struct ArenaConstCell {
     public static let Bottom: UInt8 = 0
@@ -11,13 +12,16 @@ public struct ArenaConstCell {
     public static let Float: UInt8 = 4
     public static let BoolValue: UInt8 = 5
     public static let RuneValue: UInt8 = 6
+    static let Aggregate: UInt8 = 7
+    static let ArrayLength: UInt8 = 8
+    static let EnumTag: UInt8 = 9
     public let tag: UInt8
     public let value: UInt64
     public init(tag: UInt8, value!: UInt64 = 0) {
         this.tag = tag
         this.value = value
     }
-    public func IsConstant(): Bool { tag > Top }
+    public func IsConstant(): Bool { tag > Top && tag <= RuneValue }
     func Same(other: ArenaConstCell): Bool { tag == other.tag && value == other.value }
 }
 
@@ -28,8 +32,65 @@ private let escapedSlot = ARENA_INVALID_ID - 1
 private func ArenaConstJoin(lhs: ArenaConstCell, rhs: ArenaConstCell): ArenaConstCell {
     if (lhs.tag == ArenaConstCell.Bottom) { return rhs }
     if (rhs.tag == ArenaConstCell.Bottom || lhs.Same(rhs)) { return lhs }
-    if (!lhs.IsConstant() || !rhs.IsConstant()) { return unknown }
-    return unknown // Distinct incoming constants join to Top.
+    return unknown
+}
+
+private enum ConstCoreMethod {
+    | Other | ArrayInit | ArraySlice | ArraySize | RangeInit
+}
+
+private func ConstCoreType(types: ChirTypeReader, ty: ChirTypeId): String {
+    if (!ArenaOptKind(types, ty, TypeKind.TYPE_STRUCT)) { return "" }
+    let id = types.ReadType(ty).defId
+    if (id == ARENA_INVALID_ID) { return "" }
+    let def = types.ReadDefinition(id)
+    if (def.packageName == ARENA_INVALID_ID || def.sourceName == ARENA_INVALID_ID ||
+        types.ReadString(def.packageName) != "std.core") { return "" }
+    return types.ReadString(def.sourceName)
+}
+
+private func ConstCoreCall(body: ChirFuncArena, expr: ExprId): ConstCoreMethod {
+    let kind = ArenaKind(body, expr)
+    if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return ConstCoreMethod.Other }
+    let callee = body.Operand(expr, 0)
+    if (ArenaValueTag(callee) != ARENA_FUNCTION) { return ConstCoreMethod.Other }
+    let types = body.Types()
+    let fn = types.ReadFunction(body.ReadValue(callee).meta)
+    if (fn.owner == ARENA_INVALID_ID || fn.sourceName == ARENA_INVALID_ID || fn.packageName == ARENA_INVALID_ID ||
+        types.ReadString(fn.packageName) != "std.core" || ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.STATIC)) {
+        return ConstCoreMethod.Other
+    }
+    let name = types.ReadString(fn.sourceName)
+    let owner = ConstCoreType(types, types.ReadDefinition(fn.owner).typeId)
+    let count = body.FirstSuccessor(expr)
+    if (owner == "Array") {
+        if (name == "init" && count >= 2 && count <= 5) { return ConstCoreMethod.ArrayInit }
+        if (name == "slice" && count == 4 &&
+            ArenaOptKind(types, body.ReadValue(body.Operand(expr, 2)).typeId, TypeKind.TYPE_INT64) &&
+            ArenaOptKind(types, body.ReadValue(body.Operand(expr, 3)).typeId, TypeKind.TYPE_INT64)) {
+            return ConstCoreMethod.ArraySlice
+        }
+        if (name == "$sizeget" && count == 2) { return ConstCoreMethod.ArraySize }
+    }
+    if (owner == "Range" && name == "init" && count == 8) { return ConstCoreMethod.RangeInit }
+    return ConstCoreMethod.Other
+}
+
+private func ConstReceiverOnly(body: ChirFuncArena, expr: ExprId, value: ValId): Bool {
+    if (body.FirstSuccessor(expr) < 2 || body.Operand(expr, 1) != value || body.Operand(expr, 0) == value) {
+        return false
+    }
+    for (i in 2u32..body.FirstSuccessor(expr)) {
+        if (body.Operand(expr, i) == value) { return false }
+    }
+    return true
+}
+
+private func ArrayLength(fact: ArenaConstCell): ArenaConstCell {
+    if (fact.tag == ArenaConstCell.Int && SignExtend64(fact.value) >= 0) {
+        return ArenaConstCell(ArenaConstCell.ArrayLength, value: fact.value)
+    }
+    return if (fact.tag == ArenaConstCell.Bottom) { bottom } else { unknown }
 }
 
 func ArenaStrategy(body: ChirBodyReader, expr: ExprId): OverflowStrategy {
@@ -156,6 +217,7 @@ private func FoldInteger(kind: ExprKind, ty: TypeKind, lhs: ArenaConstCell, rhs:
 // need a different cell per CFG block. Address values themselves remain Top.
 public class ArenaConstAnalysis {
     private let body: ChirFuncArena
+    private let foldGlobals: Bool
     private let flow: ArenaDataflowFramework
     private let cells: Array<ArenaConstCell>
     private let constants: Array<UInt64>
@@ -166,11 +228,15 @@ public class ArenaConstAnalysis {
     // indirect write. Keep only these exceptional facts outside the dense row.
     private let escapedMemory = HashMap<ValId, ArenaConstCell>()
     private let escapedIncoming = HashMap<BlockId, Array<(ValId, ArenaConstCell)>>()
+    // Projections read the selected SSA component, which is not a direct operand.
+    private let projectedUsers = HashMap<ValId, HashSet<BlockId>>()
+    private let coreCalls = HashMap<ExprId, ConstCoreMethod>()
     private let reached: Array<UInt64>
     private let targets: Array<BlockId>
 
-    public init(body: ChirFuncArena) {
+    public init(body: ChirFuncArena, foldGlobals!: Bool = true) {
         this.body = body
+        this.foldGlobals = foldGlobals
         flow = ArenaDataflowFramework(body)
         cells = Array<ArenaConstCell>(Int64(body.ValueCount()), repeat: bottom)
         constants = Array<UInt64>(ArenaWords(body.ValueCount()), repeat: 0)
@@ -183,13 +249,19 @@ public class ArenaConstAnalysis {
             let def = body.ReadValue(id).defExpr
             if (def == ARENA_INVALID_ID) { cells[Int64(i)] = unknown }
             if (ArenaValueTag(id) == ARENA_LITERAL) {
-                cells[Int64(i)] = Literal(body, id)
+                cells[Int64(i)] = Literal(body.Types(), body.Types().ReadConstant(body.ReadValue(id).meta))
                 ArenaSetBit(constants, i, cells[Int64(i)].IsConstant())
             }
-            if (def == ARENA_INVALID_ID || ArenaKind(body, def) != ExprKind.ALLOCATE) { continue }
+            if (def == ARENA_INVALID_ID) { continue }
+            let kind = ArenaKind(body, def)
+            if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { continue }
             let ty = UInt32(body.WordAt(body.Payload(def), 0))
-            if (ty == ARENA_INVALID_ID || ScalarTag(ArenaWireTypeKind(body.Types().ReadType(ty).kind)) ==
-                ArenaConstCell.Top) { continue }
+            if (ty == ARENA_INVALID_ID) { continue }
+            let typeKind = ArenaWireTypeKind(body.Types().ReadType(ty).kind)
+            let core = ConstCoreType(body.Types(), ty)
+            let aggregate = typeKind == TypeKind.TYPE_TUPLE || typeKind == TypeKind.TYPE_VARRAY ||
+                core == "Array" || core == "Range"
+            if (!aggregate && ScalarTag(typeKind) == ArenaConstCell.Top) { continue }
             let group = body.ReadBlock(body.ReadLink(def).parent).group
             var loaded = false
             var escapes = false
@@ -197,12 +269,21 @@ public class ArenaConstAnalysis {
                 let use = body.User(id, j)
                 let kind = ArenaKind(body, use)
                 if (kind == ExprKind.LOAD) { loaded = true }
-                if (body.ReadBlock(body.ReadLink(use).parent).group != group || (kind != ExprKind.LOAD &&
-                    kind != ExprKind.DEBUGEXPR && !(kind == ExprKind.STORE && body.Operand(use, 0) != id))) {
-                    escapes = true
+                if (body.ReadBlock(body.ReadLink(use).parent).group != group) { escapes = true; continue }
+                if (kind == ExprKind.LOAD || kind == ExprKind.DEBUGEXPR ||
+                    (kind == ExprKind.STORE && body.Operand(use, 1) == id && body.Operand(use, 0) != id)) { continue }
+                if ((core == "Array" || core == "Range") && ConstReceiverOnly(body, use, id)) {
+                    match (ConstCoreCall(body, use)) {
+                        case ConstCoreMethod.ArraySize =>
+                            loaded = true
+                            continue
+                        case ConstCoreMethod.ArrayInit | ConstCoreMethod.RangeInit | ConstCoreMethod.ArraySlice => continue
+                        case _ => ()
+                    }
                 }
+                escapes = true
             }
-            if (!loaded) { continue }
+            if (!loaded || (aggregate && escapes)) { continue }
             if (escapes) { slots[Int64(i)] = escapedSlot } else { slots[Int64(i)] = count; count++ }
         }
         memory = Array<ArenaConstCell>(Int64(count), repeat: unknown)
@@ -220,10 +301,9 @@ public class ArenaConstAnalysis {
         return if (ty == ARENA_INVALID_ID) { TypeKind.TYPE_INVALID } else { ArenaWireTypeKind(body.Types().ReadType(ty).kind) }
     }
 
-    private static func Literal(body: ChirBodyReader, value: ValId): ArenaConstCell {
-        let literal = body.Types().ReadConstant(body.ReadValue(value).meta)
+    private static func Literal(types: ChirTypeReader, literal: ConstSlot): ArenaConstCell {
         if (literal.kind < 1 || literal.kind > 4 || literal.typeId == ARENA_INVALID_ID) { return unknown }
-        let ty = ArenaWireTypeKind(body.Types().ReadType(literal.typeId).kind)
+        let ty = ArenaWireTypeKind(types.ReadType(literal.typeId).kind)
         let tag = ScalarTag(ty)
         if (tag == ArenaConstCell.Top || ty == TypeKind.TYPE_FLOAT16) { return unknown }
         let bits = if (tag == ArenaConstCell.Int) { IntegerBits(SignExtend64(literal.bits, IntegerWidth(ty))) }
@@ -269,14 +349,133 @@ public class ArenaConstAnalysis {
         cells[i] = joined
         ArenaSetBit(constants, UInt32(i), joined.IsConstant())
         for (j in 0u32..body.ReadValue(value).userLen) { flow.Schedule(body.ReadLink(body.User(value, j)).parent) }
+        if (let Some(blocks) <- projectedUsers.get(value)) {
+            for (block in blocks) { flow.Schedule(block) }
+        }
+    }
+
+    private func CoreCall(expr: ExprId): ConstCoreMethod {
+        if (let Some(method) <- coreCalls.get(expr)) { return method }
+        let method = ConstCoreCall(body, expr)
+        coreCalls[expr] = method
+        return method
+    }
+
+    private func ReadStorage(value: ValId): ArenaConstCell {
+        if (ArenaValueTag(value) == ARENA_GLOBAL) {
+            if (!foldGlobals) { return unknown }
+            let types = body.Types()
+            let global = types.ReadGlobal(body.ReadValue(value).meta)
+            if (global.initializerKind == 1 && ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.READONLY) &&
+                (!ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.IMPORTED) ||
+                    ArenaOptAttr(global.attrBits, global.attrHigh, Attribute.CONST))) {
+                return Literal(types, types.ReadConstant(global.initializer))
+            }
+            return unknown
+        }
+        let slot = slots[ArenaIndexOfValue(value)]
+        if (slot == escapedSlot) { return escapedMemory.get(value) ?? unknown }
+        return if (slot == ARENA_INVALID_ID) { unknown } else { memory[Int64(slot)] }
+    }
+
+    private func Observe(expr: ExprId, component: ValId): ArenaConstCell {
+        let block = body.ReadLink(expr).parent
+        let users = projectedUsers.get(component) ?? HashSet<BlockId>()
+        if (users.isEmpty()) { projectedUsers[component] = users }
+        users.add(block)
+        return Value(component)
+    }
+
+    private func Project(expr: ExprId, base: ArenaConstCell, index: UInt64): ArenaConstCell {
+        if (base.tag == ArenaConstCell.Bottom) { return bottom }
+        if (base.tag == ArenaConstCell.ArrayLength && index == 2) {
+            return ArenaConstCell(ArenaConstCell.Int, value: base.value)
+        }
+        if (base.tag != ArenaConstCell.Aggregate) { return unknown }
+        let producer = UInt32(base.value)
+        let kind = ArenaKind(body, producer)
+        if ((kind == ExprKind.TUPLE || kind == ExprKind.VARRAY) && index < UInt64(body.FirstSuccessor(producer))) {
+            return Observe(expr, body.Operand(producer, UInt32(index)))
+        }
+        if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) && index < 6) {
+            // std.core.Range fields are initialized in constructor argument order.
+            return Observe(expr, body.Operand(producer, UInt32(index) + 2))
+        }
+        return unknown
+    }
+
+    private func Field(expr: ExprId, operand: ValId): ArenaConstCell {
+        let path = body.Payload(expr)
+        var fact = Value(operand)
+        for (i in 0u32..path.len) { fact = Project(expr, fact, body.WordAt(path, i)) }
+        return fact
+    }
+
+    private func ClassCast(row: ExprSlot): ArenaConstCell {
+        let source = Value(row.op0)
+        let src = KindOf(row.op0)
+        let dst = KindOf(row.result)
+        if (source.tag == ArenaConstCell.Bottom || body.ReadValue(row.op0).typeId == body.ReadValue(row.result).typeId) {
+            return source
+        }
+        // Only enum tags whose scalar representation is explicit are tracked.
+        if (src == TypeKind.TYPE_UINT32 && dst == TypeKind.TYPE_ENUM && source.tag == ArenaConstCell.UInt) {
+            return ArenaConstCell(ArenaConstCell.EnumTag, value: source.value)
+        }
+        if (src == TypeKind.TYPE_ENUM && dst == TypeKind.TYPE_UINT32 && source.tag == ArenaConstCell.EnumTag) {
+            return ArenaConstCell(ArenaConstCell.UInt, value: source.value)
+        }
+        return unknown
+    }
+
+    private func VArrayElement(expr: ExprId, operand: ValId): ArenaConstCell {
+        if (ArenaIntrinsicKind(UInt16(body.WordAt(body.Payload(expr), 1))) != IntrinsicKind.VARRAY_GET) {
+            return unknown
+        }
+        var fact = Value(operand)
+        for (i in 1u32..body.FirstSuccessor(expr)) {
+            let index = Value(body.Operand(expr, i))
+            if (index.tag == ArenaConstCell.Bottom) { return bottom }
+            if (index.tag != ArenaConstCell.Int && index.tag != ArenaConstCell.UInt) { return unknown }
+            fact = Project(expr, fact, index.value)
+        }
+        return fact
+    }
+
+    private func ConstructedValue(expr: ExprId, method: ConstCoreMethod): ArenaConstCell {
+        if (let ConstCoreMethod.RangeInit <- method) {
+            return ArenaConstCell(ArenaConstCell.Aggregate, value: UInt64(expr))
+        }
+        let count = body.FirstSuccessor(expr)
+        return match (count) {
+            case 2 => ArenaConstCell(ArenaConstCell.ArrayLength)
+            case 4 => ArrayLength(Value(body.Operand(expr, 2)))
+            case 5 => ArrayLength(Value(body.Operand(expr, 4)))
+            case _ => unknown
+        }
     }
 
     private func Evaluate(expr: ExprId, kind: ExprKind, row: ExprSlot): ArenaConstCell {
         if (kind == ExprKind.CONSTANT) { return Value(row.op0) }
-        if (kind == ExprKind.LOAD) {
-            let slot = slots[Int64(ArenaValueIndex(row.op0))]
-            if (slot == escapedSlot) { return escapedMemory.get(row.op0) ?? unknown }
-            return if (slot == ARENA_INVALID_ID) { unknown } else { memory[Int64(slot)] }
+        match (kind) {
+            case ExprKind.LOAD => return ReadStorage(row.op0)
+            case ExprKind.TUPLE | ExprKind.VARRAY => return ArenaConstCell(ArenaConstCell.Aggregate, value: UInt64(expr))
+            case ExprKind.FIELD => return Field(expr, row.op0)
+            case ExprKind.CLASS_STATIC_CAST => return ClassCast(row)
+            case ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC => return VArrayElement(expr, row.op0)
+            case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                match (CoreCall(expr)) {
+                    case ConstCoreMethod.ArraySlice => return ArrayLength(Value(body.Operand(expr, 3)))
+                    case ConstCoreMethod.ArraySize =>
+                        let receiver = row.op1
+                        let value = if (KindOf(receiver) == TypeKind.TYPE_REFTYPE) { ReadStorage(receiver) } else { Value(receiver) }
+                        if (value.tag == ArenaConstCell.ArrayLength) {
+                            return ArenaConstCell(ArenaConstCell.Int, value: value.value)
+                        }
+                        return if (value.tag == ArenaConstCell.Bottom) { bottom } else { unknown }
+                    case _ => return unknown
+                }
+            case _ => ()
         }
         let major = ExprKindMajor(kind)
         if (major != ExprMajorKind.UNARY_EXPR && major != ExprMajorKind.BINARY_EXPR && kind != ExprKind.NUMERIC_CAST) {
@@ -290,7 +489,9 @@ public class ArenaConstAnalysis {
             if ((lhs.tag == ArenaConstCell.BoolValue && lhs.value == decisive) ||
                 (rhs.tag == ArenaConstCell.BoolValue && rhs.value == decisive)) { return MakeBool(decisive == 1) }
         }
-        if (row.op0 == row.op1 && major == ExprMajorKind.BINARY_EXPR && ScalarTag(KindOf(row.op0)) != ArenaConstCell.Float) {
+        let operandTag = ScalarTag(KindOf(row.op0))
+        if (row.op0 == row.op1 && major == ExprMajorKind.BINARY_EXPR &&
+            operandTag != ArenaConstCell.Top && operandTag != ArenaConstCell.Float) {
             if (kind == ExprKind.SUB && (ScalarTag(dest) == ArenaConstCell.Int || ScalarTag(dest) == ArenaConstCell.UInt)) {
                 return ArenaConstCell(ScalarTag(dest))
             }
@@ -383,10 +584,12 @@ public class ArenaConstAnalysis {
         while (expr != ARENA_INVALID_ID) {
             let row = body.ReadExpr(expr)
             let kind = ArenaExprKind(row.kind)
-            let scalarOp = if (kind == ExprKind.TRY_NUMERIC_CAST) { ExprKind.NUMERIC_CAST } else { PlainExprKind(kind) }
+            let scalarOp = PlainExprKind(kind)
             let evaluated = if (row.result == ARENA_INVALID_ID) { unknown } else { Evaluate(expr, scalarOp, row) }
             if (row.result != ARENA_INVALID_ID) { Define(row.result, evaluated) }
-            if (kind == ExprKind.ALLOCATE && row.result != ARENA_INVALID_ID) {
+            var initializedSlot = ARENA_INVALID_ID
+            var initializedValue = unknown
+            if ((kind == ExprKind.ALLOCATE || kind == ExprKind.TRY_ALLOCATE) && row.result != ARENA_INVALID_ID) {
                 let slot = slots[ArenaIndexOfValue(row.result)]
                 if (slot == escapedSlot) { escapedMemory.remove(row.result) }
                 else if (slot != ARENA_INVALID_ID) { memory[Int64(slot)] = unknown }
@@ -403,7 +606,24 @@ public class ArenaConstAnalysis {
                 }
             } else {
                 match (kind) {
-                    case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.INVOKE | ExprKind.TRY_INVOKE |
+                    case ExprKind.APPLY | ExprKind.TRY_APPLY =>
+                        escapedMemory.clear()
+                        let method = CoreCall(expr)
+                        match (method) {
+                            case ConstCoreMethod.ArrayInit | ConstCoreMethod.RangeInit =>
+                                let slot = slots[ArenaIndexOfValue(row.op1)]
+                                if (slot != ARENA_INVALID_ID && slot != escapedSlot) {
+                                    initializedValue = ConstructedValue(expr, method)
+                                    if (kind == ExprKind.APPLY) {
+                                        memory[Int64(slot)] = initializedValue
+                                    } else {
+                                        memory[Int64(slot)] = unknown
+                                        initializedSlot = slot
+                                    }
+                                }
+                            case _ => ()
+                        }
+                    case ExprKind.INVOKE | ExprKind.TRY_INVOKE |
                         ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC | ExprKind.INTRINSIC | ExprKind.TRY_INTRINSIC |
                         ExprKind.SPAWN | ExprKind.TRY_SPAWN | ExprKind.STORE_ELEMENT_REF | ExprKind.STORE_ELEMENT_BY_NAME =>
                         escapedMemory.clear()
@@ -420,15 +640,22 @@ public class ArenaConstAnalysis {
                 if (kind == ExprKind.BRANCH || kind == ExprKind.MULTIBRANCH) {
                     if (Value(row.op0).tag == ArenaConstCell.Bottom) { return }
                     selected = BranchOperand(expr, kind)
-                } else if (scalarOp != kind && row.result != ARENA_INVALID_ID) {
+                } else if ((scalarOp != kind || kind == ExprKind.TRY_INTRINSIC) && row.result != ARENA_INVALID_ID) {
                     let fact = evaluated
                     if (fact.tag == ArenaConstCell.Bottom) { return }
                     if (fact.IsConstant()) { selected = body.FirstSuccessor(expr) }
-                    else if (KnownIntegerTrap(expr, scalarOp, row)) { selected = body.FirstSuccessor(expr) + 1 }
+                    else if (scalarOp != kind && KnownIntegerTrap(expr, scalarOp, row)) {
+                        selected = body.FirstSuccessor(expr) + 1
+                    }
                 }
                 targets[Int64(block)] = if (selected == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { ArenaTarget(body, expr, selected) }
                 for (i in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
-                    if (selected == ARENA_INVALID_ID || selected == i) { Join(ArenaTarget(body, expr, i)) }
+                    if (selected == ARENA_INVALID_ID || selected == i) {
+                        if (initializedSlot != ARENA_INVALID_ID) {
+                            memory[Int64(initializedSlot)] = if (i == body.FirstSuccessor(expr)) { initializedValue } else { unknown }
+                        }
+                        Join(ArenaTarget(body, expr, i))
+                    }
                 }
             }
             expr = body.ReadLink(expr).next
@@ -446,20 +673,31 @@ public class ArenaConstAnalysis {
             if (!Reached(link.parent)) { continue }
             let target = ResolvedTarget(link.parent)
             if ((kind == ExprKind.BRANCH || kind == ExprKind.MULTIBRANCH) && target != ARENA_INVALID_ID) {
-                Replace(id, ExprKind.GOTO, body.ReadBlock(target).value)
+                ArenaOptRewrite(body, id, ExprKind.GOTO, [body.ReadBlock(target).value], [])
                 changed++
-            } else if (row.result != ARENA_INVALID_ID && kind != ExprKind.CONSTANT && !body.IsTerminator(id) &&
-                ArenaBit(constants, ArenaValueIndex(row.result))) {
-                var literal = ConstSlot()
+                continue
+            }
+            if (row.result == ARENA_INVALID_ID || kind == ExprKind.CONSTANT) { continue }
+            let terminal = body.IsTerminator(id)
+            if (terminal && ((PlainExprKind(kind) == kind && kind != ExprKind.TRY_INTRINSIC) ||
+                target == ARENA_INVALID_ID || target != ArenaTarget(body, id, body.FirstSuccessor(id)))) { continue }
+            if (ArenaBit(constants, ArenaValueIndex(row.result))) {
                 let cell = Value(row.result)
-                literal.typeId = body.ReadValue(row.result).typeId
-                literal.bits = cell.value
-                literal.kind = if (cell.tag == ArenaConstCell.BoolValue) { 1u8 }
-                    else if (cell.tag == ArenaConstCell.Float) { 3u8 }
-                    else if (cell.tag == ArenaConstCell.RuneValue) { 4u8 } else { 2u8 }
-                let types = (body.Types() as ChirTypeArena).getOrThrow()
-                let operand = body.CreateValue(ARENA_LITERAL, literal.typeId, meta: types.InternConstant(literal))
-                Replace(id, ExprKind.CONSTANT, operand)
+                let ty = body.ReadValue(row.result).typeId
+                if (ScalarTag(KindOf(row.result)) != cell.tag) { continue }
+                let literalKind = if (cell.tag == ArenaConstCell.BoolValue) { LiteralKind.BOOL }
+                    else if (cell.tag == ArenaConstCell.Float) { LiteralKind.FLOAT }
+                    else if (cell.tag == ArenaConstCell.RuneValue) { LiteralKind.RUNE } else { LiteralKind.INT }
+                let operand = ArenaOptLiteral(body, ty, literalKind, bits: cell.value)
+                ArenaOptRewrite(body, id, ExprKind.CONSTANT, [operand], [])
+                if (terminal) {
+                    body.AppendExpr(link.parent, ExprKind.GOTO, [body.ReadBlock(target).value], loc: row.packedLoc)
+                }
+                changed++
+            } else if (!terminal && body.ReadValue(row.result).userLen != 0) {
+                let identity = Identity(kind, row)
+                if (identity == ARENA_INVALID_ID || body.ReadValue(identity).typeId != body.ReadValue(row.result).typeId) { continue }
+                body.ReplaceUses(row.result, identity)
                 changed++
             }
         }
@@ -467,23 +705,30 @@ public class ArenaConstAnalysis {
         return changed
     }
 
-    private func Replace(id: ExprId, kind: ExprKind, operand: ValId): Unit {
-        let row = body.ReadExpr(id)
-        let link = body.ReadLink(id)
-        let (low, high) = body.ExprAttributes(id)
-        let span = body.ExprAnnotations(id)
-        let annotations = Array<ArenaAnnotationSlot>(Int64(span.len), { i => body.ReadAnnotation(span, UInt32(i)) })
-        // Keep the original result ID (including non-operand references and debug metadata).
-        // The fresh operand is unique to this replacement, so its transient users are exactly the old users.
-        let hasUsers = row.result != ARENA_INVALID_ID && body.ReadValue(row.result).userLen != 0
-        let temporary = if (hasUsers && kind == ExprKind.GOTO) { body.CreateValue(ARENA_LOCAL, body.ReadValue(row.result).typeId) } else { operand }
-        if (hasUsers) { body.ReplaceUses(row.result, temporary) }
-        body.RemoveExpr(id)
-        if (hasUsers) { body.ReplaceUses(temporary, row.result) }
-        let replacement = if (link.next == ARENA_INVALID_ID) {
-            body.AppendExpr(link.parent, kind, [operand], result: row.result, loc: row.packedLoc)
-        } else { body.InsertBefore(link.next, kind, [operand], result: row.result, loc: row.packedLoc) }
-        if (low != 0 || high != 0) { body.SetExprAttributes(replacement, low, high) }
-        if (!annotations.isEmpty()) { body.SetExprAnnotations(replacement, annotations) }
+    private func Identity(kind: ExprKind, row: ExprSlot): ValId {
+        if (kind == ExprKind.NOT || kind == ExprKind.BITNOT) {
+            let inner = body.ReadValue(row.op0).defExpr
+            if (inner != ARENA_INVALID_ID && ArenaKind(body, inner) == kind) { return body.Operand(inner, 0) }
+            return ARENA_INVALID_ID
+        }
+        if (ExprKindMajor(kind) != ExprMajorKind.BINARY_EXPR) { return ARENA_INVALID_ID }
+        let tag = ScalarTag(KindOf(row.result))
+        if (tag != ArenaConstCell.Int && tag != ArenaConstCell.UInt) { return ARENA_INVALID_ID }
+        let lhs = Value(row.op0)
+        let rhs = Value(row.op1)
+        return match (kind) {
+            case ExprKind.ADD =>
+                if (lhs.IsConstant() && lhs.value == 0) { row.op1 }
+                else if (rhs.IsConstant() && rhs.value == 0) { row.op0 } else { ARENA_INVALID_ID }
+            case ExprKind.SUB | ExprKind.LSHIFT | ExprKind.RSHIFT =>
+                if (rhs.IsConstant() && rhs.value == 0) { row.op0 } else { ARENA_INVALID_ID }
+            case ExprKind.MUL =>
+                if (lhs.IsConstant() && lhs.value == 1) { row.op1 }
+                else if (rhs.IsConstant() && rhs.value == 1) { row.op0 } else { ARENA_INVALID_ID }
+            case ExprKind.DIV | ExprKind.EXP =>
+                if (rhs.IsConstant() && rhs.value == 1) { row.op0 } else { ARENA_INVALID_ID }
+            case ExprKind.BITAND | ExprKind.BITOR => if (row.op0 == row.op1) { row.op0 } else { ARENA_INVALID_ID }
+            case _ => ARENA_INVALID_ID
+        }
     }
 }

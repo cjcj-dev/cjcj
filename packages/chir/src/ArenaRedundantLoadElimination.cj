@@ -1,6 +1,8 @@
 package cjcj::chir
 
 import std.collection.ArrayList
+import std.collection.HashMap
+import std.collection.HashSet
 
 // A reachable row contains either a unique reaching expression or TOP.
 // Unreachable rows are the lattice bottom and take their first input verbatim.
@@ -223,6 +225,7 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
     private let slots: Array<Int64>
     private let aliased: ArrayList<Int64> = ArrayList<Int64>()
     private let removed = ArrayList<ExprId>()
+    private let captures = HashMap<ExprId, HashSet<Int64>>()
     private let captureSeen: Array<UInt32>
     private let isDebug: Bool
     private var captureEpoch: UInt32 = 0
@@ -440,40 +443,50 @@ private class ArenaReachingLoads <: ArenaLocalFlow {
     }
 
     protected override func PrepareLambda(owner: ExprId): Unit {
-        captureEpoch++
-        InvalidateCaptures(owner)
+        if (let Some(cached) <- captures.get(owner)) {
+            for (slot in cached) { Invalidate(slot) }
+        } else {
+            captureEpoch++
+            let captured = HashSet<Int64>()
+            CollectCaptures(owner, captured)
+            captures[owner] = captured
+            for (slot in captured) { Invalidate(slot) }
+        }
     }
 
-    private func InvalidateCaptures(lambda: ExprId): Unit {
+    private func CollectCaptures(lambda: ExprId, captured: HashSet<Int64>): Unit {
+        // Each cache entry is a complete walk from its own root. A recursive
+        // callee encountered partway through a walk has no independent entry yet.
         if (captureSeen[Int64(lambda)] == captureEpoch) { return }
         captureSeen[Int64(lambda)] = captureEpoch
         let children = arena.OwnedGroups(lambda)
         if (children.len == 0) { return }
         let body = arena.IdAt(children, 0)
-        ScanCaptures(body, body, arena.ReadExpr(lambda).result)
+        ScanCaptures(body, body, arena.ReadExpr(lambda).result, captured)
     }
 
-    private func ScanCaptures(group: GroupId, captureBody: GroupId, lambdaResult: ValId): Unit {
+    private func ScanCaptures(group: GroupId, captureBody: GroupId, lambdaResult: ValId,
+        captured: HashSet<Int64>): Unit {
         let row = arena.ReadGroup(group)
         for (i in 0..Int64(row.blockLen)) {
             var expr = arena.ReadBlock(ArenaBlockAt(arena, row, UInt32(i))).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let applied = AppliedLambda(expr)
-                if (applied != ARENA_INVALID_ID) { InvalidateCaptures(applied) }
+                if (applied != ARENA_INVALID_ID) { CollectCaptures(applied, captured) }
                 if (captureBody != ARENA_INVALID_ID) {
                     for (j in 0..Int64(arena.FirstSuccessor(expr))) {
                         let operand = arena.Operand(expr, UInt32(j))
                         let slot = Track(operand)
                         if (slot >= 0 && operand != lambdaResult) {
                             let def = arena.ReadValue(operand).defExpr
-                            if (ExpressionGroup(def) != captureBody) { Invalidate(slot) }
+                            if (ExpressionGroup(def) != captureBody) { captured.add(slot) }
                         }
                     }
                 }
                 let children = arena.OwnedGroups(expr)
                 let nestedBody = if (ArenaKind(arena, expr) == ExprKind.LAMBDA) { ARENA_INVALID_ID } else { captureBody }
                 for (j in 0..Int64(children.len)) {
-                    ScanCaptures(arena.IdAt(children, UInt32(j)), nestedBody, lambdaResult)
+                    ScanCaptures(arena.IdAt(children, UInt32(j)), nestedBody, lambdaResult, captured)
                 }
                 expr = arena.ReadLink(expr).next
             }

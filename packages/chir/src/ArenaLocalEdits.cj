@@ -12,17 +12,16 @@ class ArenaLocalEdits {
     }
 
     func UpdateStaticReceiver(from: ValId, callee: ValId): Unit {
-        if (ArenaValueTag(callee) != ARENA_FUNCTION ||
-            !ArenaHasAttr(arena.ValueAttributes(callee), Attribute.STATIC)) { return }
+        if (ArenaValueTag(callee) != ARENA_FUNCTION) { return }
         let types = arena.Types()
-        let owner = types.ReadFunction(arena.ReadValue(callee).meta).owner
-        if (owner == ARENA_INVALID_ID) { return }
-        let ty = types.ReadDefinition(owner).typeId
+        let method = types.ReadFunction(arena.ReadValue(callee).meta)
+        if (method.owner == ARENA_INVALID_ID || !ArenaOptAttr(method.attrBits, method.attrHigh, Attribute.STATIC)) { return }
+        let ty = types.ReadDefinition(method.owner).typeId
         ArenaRequire(ty != ARENA_INVALID_ID, "static member function is missing its receiver type")
         for (i in 0..Int64(arena.ReadValue(from).userLen)) {
             let user = arena.User(from, UInt32(i))
             let kind = ArenaKind(arena, user)
-            if (kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) {
+            if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) && arena.Operand(user, 0) == from) {
                 arena.SetApplyThisType(user, ty)
             }
         }
