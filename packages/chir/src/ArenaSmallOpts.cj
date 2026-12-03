@@ -1,5 +1,6 @@
 package cjcj::chir
 
+import cjcj::utils.{ANNOTATION_VAR_POSTFIX, REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC}
 import std.collection.*
 
 private func OptDefinition(body: ChirBodyReader, value: ValId, kind: ExprKind): ExprId {
@@ -222,15 +223,25 @@ public class ArenaSmallOpts {
 
     private func IsFreshArrayInit(body: ChirBodyReader, initialization: ExprId): Bool {
         let array = body.Operand(initialization, 0)
-        let alloc = OptDefinition(body, array, ExprKind.RAW_ARRAY_ALLOCATE)
-        if (alloc == ARENA_INVALID_ID || body.ReadLink(alloc).parent != body.ReadLink(initialization).parent ||
-            body.Operand(alloc, 0) != body.Operand(initialization, 1)) { return false }
-        let element = UInt32(body.WordAt(body.Payload(alloc), 0))
-        // BCHIR initializes raw-array elements to null.
-        if (!ArenaOptKind(types, element, TypeKind.TYPE_REFTYPE)) { return false }
-        // The same-block interval runs after every allocation. Any use in it
-        // could observe, write, or expose the array before initialization.
-        var expr = body.ReadLink(alloc).next
+        if (ArenaValueTag(array) != ARENA_LOCAL) { return false }
+        let alloc = body.ReadValue(array).defExpr
+        if (alloc == ARENA_INVALID_ID) { return false }
+        let source = body.ReadLink(alloc).parent
+        let target = body.ReadLink(initialization).parent
+        var expr = match (ArenaExprKind(body.ReadExpr(alloc).kind)) {
+            case ExprKind.RAW_ARRAY_ALLOCATE =>
+                if (source != target) { return false }
+                body.ReadLink(alloc).next
+            case ExprKind.TRY_RAW_ARRAY_ALLOCATE =>
+                let normal = body.Operand(alloc, body.FirstSuccessor(alloc))
+                let block = body.ReadBlock(target)
+                if (source == target || normal != block.value || block.predLen != 1) { return false }
+                block.firstExpr
+            case _ => return false
+        }
+        if (body.Operand(alloc, 0) != body.Operand(initialization, 1)) { return false }
+        // Both allocation forms return zeroed native storage. Any intervening
+        // use can observe, write, or expose the array.
         while (expr != ARENA_INVALID_ID && expr != initialization) {
             if (body.OwnedGroups(expr).len != 0) { return false }
             for (i in 0..body.OperandCount(expr)) {
@@ -763,6 +774,10 @@ public class ArenaSmallOpts {
             case ExprKind.DIV | ExprKind.MOD | ExprKind.LSHIFT | ExprKind.RSHIFT => false
             case ExprKind.NEG | ExprKind.ADD | ExprKind.SUB | ExprKind.MUL | ExprKind.EXP =>
                 body.WordAt(body.Payload(expr), 0) != 3u64
+            case ExprKind.NUMERIC_CAST =>
+                // A Rune conversion can check the Unicode range independently of the overflow strategy.
+                row.result != ARENA_INVALID_ID && body.WordAt(body.Payload(expr), 0) != 3u64 &&
+                    !ArenaOptKind(types, body.ReadValue(row.result).typeId, TypeKind.TYPE_RUNE)
             case ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
                 ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
                 ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.GET_ELEMENT_REF | ExprKind.LAMBDA |
@@ -772,10 +787,11 @@ public class ArenaSmallOpts {
         }
     }
 
-    // Package-owned private functions can be peeled using the arena's use
-    // index. Declaration-only rows stay addressable by the wire catalog.
-    public func RunUselessFuncElimination(): Int64 {
+    // Peel zero-user bodies, keeping declaration IDs addressable by the wire catalog.
+    public func RunUselessFuncElimination(compileExecutable!: Bool = false): Int64 {
         let roots = FunctionRoots()
+        let usesReflection = UsesReflection()
+        let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
         let count = Int64(types.FunctionCount())
         let incoming = Array<Int64>(count, repeat: 0)
         let outgoing = Array<ArrayList<FuncId>>(count, { _ => ArrayList<FuncId>() })
@@ -792,38 +808,88 @@ public class ArenaSmallOpts {
         }
         var changed = 0i64
         var next = 0i64
+        let removed = HashSet<FuncId>()
+        let owners = HashSet<DefId>()
         while (next < pending.size) {
             let id = pending[next]
             next++
             let body = pkg.GetBody(id) ?? continue
             if (roots.contains(id)) { continue }
             var fn = types.ReadFunction(id)
-            if (fn.linkage != UInt8(CHIRFB_LINKAGE_INTERNAL) ||
-                !ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.PRIVATE) ||
-                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.IMPORTED) ||
-                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.VIRTUAL) ||
-                ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.FINAL) ||
-                fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
-                fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
-                fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { continue }
+            if (KeepFunction(fn, compileExecutable, usesReflection, sourceImports.contains(id))) { continue }
             ArenaOptClearWirePredecessors(pkg, body)
             pkg.DetachBody(id)
             fn.defined = false
             types.SetFunction(id, fn)
             changed++
+            if (fn.owner != ARENA_INVALID_ID) {
+                removed.add(id)
+                owners.add(fn.owner)
+            }
             for (callee in outgoing[Int64(id)]) {
                 let i = Int64(callee)
                 incoming[i]--
                 if (incoming[i] == 0) { pending.add(callee) }
             }
         }
+        for (id in owners) {
+            var def = types.ReadDefinition(id)
+            let methods = ArrayList<FuncId>()
+            for (i in 0..def.methods.len) {
+                let method = types.DeclarationIdAt(def.methods, i)
+                if (!removed.contains(method)) { methods.add(method) }
+            }
+            def.methods = types.StoreDeclarationIds(methods.toArray())
+            types.SetDefinition(id, def)
+        }
         return changed
+    }
+
+    private func KeepFunction(fn: FuncSlot, compileExecutable: Bool, usesReflection: Bool, sourceImport: Bool): Bool {
+        let attrs = AttributeInfoBits(fn.attrBits, hi: fn.attrHigh)
+        if ((attrs.Test(Attribute.IMPORTED) && !sourceImport) || attrs.Test(Attribute.NON_RECOMPILE) ||
+            attrs.Test(Attribute.VIRTUAL) || attrs.Test(Attribute.FINAL) || attrs.Test(Attribute.FOREIGN) ||
+            attrs.Test(Attribute.OBJ_C_EXPORT) || fn.isCFFIWrapper ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.GLOBALVAR_INIT)) ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) ||
+            fn.kind == UInt8(FuncKindIndex(FuncKind.MAIN_ENTRY))) { return true }
+        let publicFn = attrs.Test(Attribute.PUBLIC)
+        if (fn.signature != ARENA_INVALID_ID && (types.ReadType(fn.signature).flags & 2) != 0) { return true }
+        if (publicFn && usesReflection && !attrs.Test(Attribute.NO_REFLECT_INFO)) { return true }
+        let name = if (fn.name == ARENA_INVALID_ID) { "" } else { types.ReadString(fn.name) }
+        if (name == GLOBAL_VALUE_PREFIX + "user.main" || name.contains("_CNat6Future") ||
+            name.contains(ANNOTATION_VAR_POSTFIX) ||
+            (fn.sourceName != ARENA_INVALID_ID && types.ReadString(fn.sourceName) == STATIC_INIT_FUNC)) { return true }
+        if (compileExecutable || sourceImport) { return false }
+        let internalLinkage = fn.linkage == UInt8(CHIRFB_LINKAGE_INTERNAL)
+        // A monomorphized instance has internal linkage even if its source method is public.
+        return fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL) ||
+            fn.linkage == UInt8(CHIRFB_LINKAGE_EXTERNAL_WEAK) ||
+            (publicFn && !(internalLinkage && attrs.Test(Attribute.GENERIC_INSTANTIATED))) ||
+            (attrs.Test(Attribute.CONST) && !attrs.Test(Attribute.PRIVATE))
+    }
+
+    private func UsesReflection(): Bool {
+        for (id in pkg.definitions) {
+            let name = types.ReadDefinition(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        for (id in pkg.srcCodeImportedFuncs) {
+            let name = types.ReadFunction(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        for (id in pkg.srcCodeImportedVars) {
+            let name = types.ReadGlobal(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        return false
     }
 
     private func FunctionRoots(): HashSet<FuncId> {
         let roots = HashSet<FuncId>([pkg.initFunc, pkg.literalInit])
         for (id in pkg.initFuncsForConstVar) { roots.add(id) }
-        for (id in pkg.srcCodeImportedFuncs) { roots.add(id) }
         for (id in 0..types.GlobalCount()) {
             let row = types.ReadGlobal(id)
             if (row.initializerKind == 2) { roots.add(row.initializer) }
@@ -851,7 +917,6 @@ public class ArenaSmallOpts {
         for (id in 0..types.DefinitionCount()) {
             let def = types.ReadDefinition(id)
             roots.add(def.initializer)
-            for (i in 0..def.methods.len) { roots.add(types.DeclarationIdAt(def.methods, i)) }
             for (i in 0..def.members.len) {
                 roots.add(types.ReadMember(types.DeclarationIdAt(def.members, i)).initializer)
             }

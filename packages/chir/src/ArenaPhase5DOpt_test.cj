@@ -898,40 +898,27 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
-    func zeroInitEliminationPreservesPrimitiveRawArrayZeroSemantics(): Unit {
+    func zeroInitEliminationDropsFreshValueAndGenericArrayFills(): Unit {
         let f = OptPackageFixture()
-        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
-        let fn = f.Fn("run", ret: f.int)
-        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
-        let zeroLiteral = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT)
-        let fresh = fn.Value(raw)
-        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(f.int)])
-        let zero = fn.Value(f.int)
-        let intrinsic = fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [], result: zero,
-            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
-        let initialization = fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE,
-            [fresh, length, zero], result: fn.Value(f.unit))
-        let read = fn.Value(f.int)
-        fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [fresh, zeroLiteral], result: read,
-            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.ARRAY_GET_UNCHECKED))])
-        let slot = fn.Value(ArenaOptRef(f.types, f.int))
-        fn.body.SetGroupParameters(fn.group, [], returnValue: slot)
-        fn.body.AppendExpr(fn.entry, ExprKind.ALLOCATE, [], result: slot, payload: [UInt64(f.int)])
-        fn.body.AppendExpr(fn.entry, ExprKind.STORE, [read, slot])
-        fn.Exit(fn.entry)
-        fn.Verify()
-        @Assert(ArenaSmallOpts(f.pkg).RunArrayLambdaOpt(), 0)
-        @Expect(!fn.body.IsDeleted(initialization) && !fn.body.IsDeleted(intrinsic))
-
-        // Supply the Int64 zero explicitly because BCHIR cannot execute OBJECT_ZERO_VALUE.
-        fn.body.Unfreeze()
-        ArenaOptRewrite(fn.body, intrinsic, ExprKind.CONSTANT, [zeroLiteral], [])
-        fn.Verify()
-        let code = BCHIR()
-        CHIR2BCHIR.CompilePackage(f.pkg.ToWirePackage(), code, BasicSourceManager())
-        let value = RunBchir(code)
-        @Expect(value.kind, InterpreterValueKind.IINT64)
-        @Expect(value.GetInt(), 0i64)
+        let record = f.Nominal("Record", kind: TypeKind.TYPE_STRUCT)
+        for (element in [f.int, record, f.Ty(TypeKind.TYPE_GENERIC)]) {
+            let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+            let fn = f.Fn("run" + element.toString())
+            let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+            let fresh = fn.Value(raw)
+            fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: fresh, payload: [UInt64(element)])
+            let zero = fn.Value(element)
+            let intrinsic = fn.body.AppendExpr(fn.entry, ExprKind.INTRINSIC, [], result: zero,
+                payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
+            let initialization = fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_INIT_BY_VALUE,
+                [fresh, length, zero], result: fn.Value(f.unit))
+            fn.Exit(fn.entry)
+            fn.Verify()
+            @Expect(ArenaSmallOpts(f.pkg).RunArrayLambdaOpt(), 1)
+            @Expect(fn.body.IsDeleted(initialization) && fn.body.IsDeleted(intrinsic))
+            @Expect(fn.Count(ExprKind.RAW_ARRAY_ALLOCATE), 1)
+            fn.Verify()
+        }
     }
 
     @TestCase

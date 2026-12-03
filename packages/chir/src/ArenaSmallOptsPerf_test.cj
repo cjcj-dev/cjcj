@@ -1,0 +1,185 @@
+package cjcj::chir
+
+import cjcj::utils.{REFLECT_PACKAGE_NAME, STATIC_INIT_FUNC, OverflowStrategy, OverflowStrategyIndex}
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class ArenaSmallOptsPerfTest {
+    private func ZeroFill(f: OptPackageFixture, fn: OptBodyFixture, block: BlockId, array: ValId,
+        length: ValId, element: ChirTypeId): ExprId {
+        let zero = fn.Value(element)
+        fn.body.AppendExpr(block, ExprKind.INTRINSIC, [], result: zero,
+            payload: [0u64, UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.OBJECT_ZERO_VALUE))])
+        fn.body.AppendExpr(block, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [array, length, zero], result: fn.Value(f.unit))
+    }
+
+    @TestCase
+    func dropsFreshPrimitiveStructAndGenericArrayFills(): Unit {
+        let f = OptPackageFixture()
+        let record = f.Nominal("Record", kind: TypeKind.TYPE_STRUCT)
+        f.Member(record, "field", f.int)
+        for ((name, element) in [("primitive", f.int), ("struct", record), ("generic", f.Ty(TypeKind.TYPE_GENERIC))]) {
+            let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+            let fn = f.Fn(name)
+            let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+            let array = fn.Value(raw)
+            let allocate = fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length],
+                result: array, payload: [UInt64(element)])
+            let initialization = ZeroFill(f, fn, fn.entry, array, length, element)
+            fn.Exit(fn.entry)
+            fn.Verify()
+            ArenaSmallOpts(f.pkg).RunArrayLambdaOpt()
+            @Expect(fn.body.IsDeleted(initialization), true)
+            @Expect(fn.Count(ExprKind.INTRINSIC), 0)
+            @Expect(fn.body.IsDeleted(allocate), false)
+            fn.Verify()
+        }
+    }
+
+    @TestCase
+    func dropsTryAllocateFillOnNormalEdge(): Unit {
+        let f = OptPackageFixture()
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [f.int]))
+        let fn = f.Fn("tryAllocate")
+        let normal = fn.Block()
+        let error = fn.Block()
+        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        let array = fn.Value(raw)
+        let allocate = fn.body.AppendExpr(fn.entry, ExprKind.TRY_RAW_ARRAY_ALLOCATE,
+            [length, fn.Target(normal), fn.Target(error)], result: array, payload: [UInt64(f.int)])
+        let initialization = ZeroFill(f, fn, normal, array, length, f.int)
+        fn.Exit(normal)
+        fn.Exit(error)
+        fn.Verify()
+        ArenaSmallOpts(f.pkg).RunArrayLambdaOpt()
+        @Expect(fn.body.IsDeleted(initialization), true)
+        @Expect(fn.Count(ExprKind.INTRINSIC), 0)
+        @Expect(fn.body.IsDeleted(allocate), false)
+        @Expect(fn.body.Operand(allocate, 2), fn.Target(error))
+        fn.Verify()
+    }
+
+    @TestCase
+    func keepsFillsOnParametersAliasesAndPreviouslyWrittenArrays(): Unit {
+        let f = OptPackageFixture()
+        let element = ArenaOptRef(f.types, f.Nominal("Object"))
+        let raw = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_RAWARRAY, args: [element]))
+        let fn = f.Fn("writes", params: [raw, element])
+        let array = fn.Value(raw)
+        let length = ArenaOptLiteral(fn.body, f.int, LiteralKind.INT, bits: 1)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_ALLOCATE, [length], result: array, payload: [UInt64(element)])
+        let alias = fn.Value(raw)
+        fn.body.AppendExpr(fn.entry, ExprKind.RAW_ARRAY_LITERAL_INIT, [array, fn.params[1]], result: alias)
+        let parameterFill = ZeroFill(f, fn, fn.entry, fn.params[0], length, element)
+        let aliasFill = ZeroFill(f, fn, fn.entry, alias, length, element)
+        let afterWrite = ZeroFill(f, fn, fn.entry, array, length, element)
+        fn.Exit(fn.entry)
+        fn.Verify()
+        @Expect(ArenaSmallOpts(f.pkg).RunArrayLambdaOpt(), 0)
+        for (fill in [parameterFill, aliasFill, afterWrite]) { @Expect(fn.body.IsDeleted(fill), false) }
+        fn.Verify()
+    }
+
+    @TestCase
+    func removesUnusedMonomorphizedMethodAndKeepsImplicitRoots(): Unit {
+        let f = OptPackageFixture()
+        let cls = f.Nominal("Container")
+        let owner = f.types.ReadType(cls).defId
+        let privateAttr = 1u64 << AttributeIndex(Attribute.PRIVATE)
+        let publicAttr = 1u64 << AttributeIndex(Attribute.PUBLIC)
+        let monoAttrs = publicAttr | (1u64 << AttributeIndex(Attribute.GENERIC_INSTANTIATED)) |
+            (1u64 << AttributeIndex(Attribute.NO_REFLECT_INFO))
+        let dead = f.Fn("specialized", owner: owner, attrs: monoAttrs)
+        let virtualMethod = f.Fn("dispatch", owner: owner, attrs: privateAttr)
+        let finalizer = f.Fn("finalize", owner: owner, attrs: privateAttr, kind: FuncKind.FINALIZER)
+        let staticInit = f.Fn(STATIC_INIT_FUNC, owner: owner, attrs: privateAttr)
+        let entry = f.Fn("entry", attrs: privateAttr, kind: FuncKind.MAIN_ENTRY)
+        let publicMethod = f.Fn("publicMethod", owner: owner, attrs: publicAttr)
+        let methods = [virtualMethod.id, finalizer.id, staticInit.id, publicMethod.id]
+        var def = f.types.ReadDefinition(owner)
+        def.methods = f.types.StoreDeclarationIds([dead.id].concat(methods))
+        f.types.SetDefinition(owner, def)
+        f.Table(cls, cls, virtualMethod.id, virtualMethod.id)
+        for (fn in [dead, virtualMethod, finalizer, staticInit, entry, publicMethod]) {
+            fn.Exit(fn.entry)
+            fn.Verify()
+        }
+        @Expect(f.pkg.funcUses.contains(dead.id), false)
+        ArenaSmallOpts(f.pkg).RunUselessFuncElimination()
+        @Expect(f.pkg.HasBody(dead.id), false)
+        @Expect(f.types.ReadFunction(dead.id).defined, false)
+        let remaining = f.types.ReadDefinition(owner).methods
+        @Expect(remaining.len, UInt32(methods.size))
+        for (fn in methods.concat([entry.id])) { @Expect(f.pkg.HasBody(fn), true) }
+    }
+
+    @TestCase
+    func removesUnusedSourceImportAndKeepsReferencedSourceImport(): Unit {
+        let f = OptPackageFixture()
+        let imported = 1u64 << AttributeIndex(Attribute.IMPORTED)
+        let dead = f.Fn("unusedImported", pkgName: "dependency", attrs: imported)
+        let live = f.Fn("usedImported", pkgName: "dependency", attrs: imported)
+        let caller = f.Fn("entry", kind: FuncKind.MAIN_ENTRY)
+        for (fn in [dead, live]) { f.pkg.srcCodeImportedFuncs.add(fn.id) }
+        caller.Apply(caller.entry, live.id)
+        for (fn in [dead, live, caller]) { fn.Exit(fn.entry); fn.Verify() }
+        ArenaSmallOpts(f.pkg).RunUselessFuncElimination()
+        @Expect(f.pkg.HasBody(dead.id), false)
+        @Expect(f.pkg.HasBody(live.id), true)
+        @Expect(f.pkg.HasBody(caller.id), true)
+    }
+
+    @TestCase
+    func executableVisibilityKeepsReflectionAndForeignRoots(): Unit {
+        let f = OptPackageFixture()
+        f.Nominal("TypeInfo", pkgName: REFLECT_PACKAGE_NAME)
+        let publicAttr = 1u64 << AttributeIndex(Attribute.PUBLIC)
+        let hidden = publicAttr | (1u64 << AttributeIndex(Attribute.NO_REFLECT_INFO))
+        let reflected = f.Fn("reflected", attrs: publicAttr)
+        let foreignFn = f.Fn("foreignFn", attrs: hidden | (1u64 << AttributeIndex(Attribute.FOREIGN)))
+        let cFunc = f.Fn("cFunc", attrs: hidden)
+        var cSignature = f.types.ReadType(f.types.ReadFunction(cFunc.id).signature)
+        cSignature.flags = cSignature.flags | 2u16
+        var cRow = f.types.ReadFunction(cFunc.id)
+        cRow.signature = f.types.InternType(cSignature, [f.unit])
+        f.types.SetFunction(cFunc.id, cRow)
+
+        let linkages = [CHIRFB_LINKAGE_INTERNAL, CHIRFB_LINKAGE_EXTERNAL, CHIRFB_LINKAGE_LINKONCE_ODR,
+            CHIRFB_LINKAGE_WEAK_ODR]
+        let unused = Array<OptBodyFixture>(linkages.size, { i =>
+            let fn = f.Fn("unused" + i.toString(), attrs: hidden)
+            var row = f.types.ReadFunction(fn.id)
+            row.linkage = UInt8(linkages[i])
+            f.types.SetFunction(fn.id, row)
+            fn
+        })
+        for (fn in unused.concat([reflected, cFunc, foreignFn])) { fn.Exit(fn.entry); fn.Verify() }
+        let opt = ArenaSmallOpts(f.pkg)
+        @Expect(opt.RunUselessFuncElimination(compileExecutable: false), 0)
+        for (fn in unused) { @Expect(f.pkg.HasBody(fn.id), true) }
+        opt.RunUselessFuncElimination(compileExecutable: true)
+        for (fn in unused) { @Expect(f.pkg.HasBody(fn.id), false) }
+        for (fn in [reflected, cFunc, foreignFn]) { @Expect(f.pkg.HasBody(fn.id), true) }
+    }
+
+    @TestCase
+    func deadNumericCastKeepsOverflowAndRuneChecks(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("casts", params: [f.int])
+        let target = f.Ty(TypeKind.TYPE_INT8)
+        let safe = fn.body.AppendExpr(fn.entry, ExprKind.NUMERIC_CAST, fn.params, result: fn.Value(target),
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.WRAPPING))])
+        let throwing = fn.body.AppendExpr(fn.entry, ExprKind.NUMERIC_CAST, fn.params, result: fn.Value(target),
+            payload: [UInt64(OverflowStrategyIndex(OverflowStrategy.THROWING))])
+        let rune = fn.body.AppendExpr(fn.entry, ExprKind.NUMERIC_CAST, fn.params, result: fn.Value(f.Ty(TypeKind.TYPE_RUNE)),
+            payload: [0u64])
+        fn.Exit(fn.entry)
+        fn.Verify()
+        ArenaSmallOpts(f.pkg).RunDeadCodeElimination()
+        @Expect(fn.body.IsDeleted(safe), true)
+        @Expect(fn.body.IsDeleted(throwing), false)
+        @Expect(fn.body.IsDeleted(rune), false)
+        fn.Verify()
+    }
+}
