@@ -3,7 +3,7 @@ package cjcj::chir
 import std.collection.*
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::option.GlobalOptions
-import cjcj::utils.CORE_PACKAGE_NAME
+import cjcj::utils.{CORE_PACKAGE_NAME, ProfileRecorder}
 
 // Keep these private CHIR2BCHIR.CONST_FUNCTIONS names in sync with const lowering.
 private let arenaConstBchirFunctions = [
@@ -30,10 +30,34 @@ public class ArenaConstEval {
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,
         initFuncs!: Option<Array<FuncId>> = None, skipWhenEmpty!: Bool = false): Unit {
-        if (skipWhenEmpty && (initFuncs?.isEmpty() ?? pkg.initFuncsForConstVar.isEmpty()) &&
-            pkg.initFuncsForConstVar.isEmpty() && !HasConstInitializers(pkg.typeArena)) { return }
-        let wire = ArenaPhase5BWirePackage(pkg)
-        let (initializers, excluded) = CollectSafeConstBodiesAndFilter(pkg, wire, dependencies, initFuncs)
+        // An explicit schedule is authoritative, even when the catalog contains const globals.
+        if (skipWhenEmpty &&
+            (initFuncs?.isEmpty() ?? (pkg.initFuncsForConstVar.isEmpty() && !HasConstInitializers(pkg.typeArena)))) {
+            ProfileRecorder.RecordCodeInfo("ConstEval skipped before wire", { => 1 })
+            return
+        }
+        let types = pkg.typeArena
+        let (wire, initializers, excluded) = types.WithReadOnlyTypes({ =>
+            let wireRecorder = ProfileRecorder("ConstEval", "Wire Package")
+            let wire = try {
+                // Neither safety analysis nor BCHIR translates declaration-only bodies.
+                ArenaProjectLiveWirePackage(pkg, None, includeFunctionDeclarations: false)
+            } finally {
+                wireRecorder.close()
+            }
+            let analysisRecorder = ProfileRecorder("ConstEval", "Initializer Analysis")
+            let (initializers, excluded) = try {
+                CollectSafeConstBodiesAndFilter(pkg, wire, dependencies, initFuncs)
+            } finally {
+                analysisRecorder.close()
+            }
+            (wire, initializers, excluded)
+        })
+        ProfileRecorder.RecordCodeInfo("ConstEval safe initializer count", { => initializers.size })
+        if (skipWhenEmpty && initializers.isEmpty()) {
+            ProfileRecorder.RecordCodeInfo("ConstEval skipped before BCHIR", { => 1 })
+            return
+        }
         // BCHIR lowers const bodies even when their initializers are unscheduled.
         let input = if (excluded.isEmpty()) { wire } else {
             let functions = ArrayList<ChirFuncArena>()
@@ -45,9 +69,13 @@ public class ArenaConstEval {
                 access: wire.access, phase: wire.phase, path: wire.path)
         }
         let bchir = BCHIR()
-        CHIR2BCHIR.CompilePackage(input, bchir, diag.GetSourceManager(),
-            initFuncsForConstVar: initializers, forConstEval: true,
-            incremental: opts.enIncrementalCompilation, is32BitPointer: is32BitPointer)
+        try (recorder = ProfileRecorder("ConstEval", "BCHIR Lowering")) {
+            types.WithReadOnlyTypes({ =>
+                CHIR2BCHIR.CompilePackage(input, bchir, diag.GetSourceManager(),
+                    initFuncsForConstVar: initializers, forConstEval: true,
+                    incremental: opts.enIncrementalCompilation, is32BitPointer: is32BitPointer)
+            })
+        }
         // The linker silently skips initializer names with no compiled body.
         let compiled = HashSet<String>()
         for (entry in bchir.GetFunctions()) { compiled.add(entry.name) }
@@ -59,6 +87,15 @@ public class ArenaConstEval {
             dependencies.add(bchir)
             return
         }
+        ProfileRecorder.RecordCodeInfo("ConstEval scheduled initializer count", { => scheduled.size })
+        try (recorder = ProfileRecorder("ConstEval", "Evaluate and Rewrite")) {
+            EvaluateInitializers(pkg, wire, dependencies, bchir, scheduled)
+        }
+        dependencies.add(bchir)
+    }
+
+    private func EvaluateInitializers(pkg: ChirArenaPackage, wire: ChirArenaWirePackage,
+        dependencies: ArrayList<BCHIR>, bchir: BCHIR, scheduled: HashSet<FuncId>): Unit {
         let linker = BCHIRLinker(is32BitPointer: is32BitPointer)
         let inputs = ArrayList<BCHIR>(dependencies)
         inputs.add(bchir)
@@ -86,7 +123,6 @@ public class ArenaConstEval {
                 for (entry in scalars.GetGlobalVars()) { bchir.AddGlobalVar(entry.name, entry.definition) }
             }
         }
-        dependencies.add(bchir)
     }
 
     private func HasConstInitializers(types: ChirTypeArena): Bool {

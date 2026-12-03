@@ -122,7 +122,7 @@ public func ParallelForPropagation<T>(funcs: ArrayList<Function>, builder: CHIRB
     return runs
 }
 
-private func RunPassWorkers(count: Int64, jobs: Int64, worker: (Int64) -> ((Int64) -> Unit)): Unit {
+func RunPassWorkers(count: Int64, jobs: Int64, worker: (Int64) -> ((Int64) -> Unit)): Unit {
     let width = if (jobs < count) { jobs } else { count }
     let perWorker = count / width / 4
     let chunk = if (perWorker < 1) { 1 } else if (perWorker > 8) { 8 } else { perWorker }

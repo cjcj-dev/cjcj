@@ -1183,6 +1183,31 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func constEvalEmptyExplicitScheduleWithConstGlobalPreservesDependencyMode(): Unit {
+        let f = OptPackageFixture()
+        let initializer = f.Fn("initValue", attrs: OptTestAttr(Attribute.CONST), kind: FuncKind.GLOBALVAR_INIT)
+        let value = ArenaOptLiteral(initializer.body, f.int, LiteralKind.INT, bits: 17)
+        let global = StoreConstEvalGlobal(f, initializer, "value", value)
+        f.pkg.initFuncsForConstVar.add(initializer.id)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        let discarded = ArrayList<BCHIR>()
+        pass.RunOnPackage(f.pkg, discarded, initFuncs: Some([]), skipWhenEmpty: true)
+        @Assert(discarded.isEmpty())
+        @Expect(f.types.ReadGlobal(global).initializerKind, 2u8)
+        let dependencies = ArrayList<BCHIR>()
+        pass.RunOnPackage(f.pkg, dependencies, initFuncs: Some([]))
+        @Assert(dependencies.size, 1)
+        @Expect(!dependencies[0].GetGlobalVars().isEmpty())
+        @Expect(f.types.ReadGlobal(global).initializerKind, 2u8)
+        pass.RunOnPackage(f.pkg, discarded, initFuncs: Some([initializer.id]), skipWhenEmpty: true)
+        let row = f.types.ReadGlobal(global)
+        @Assert(row.initializerKind, 1u8)
+        @Expect(f.types.ReadConstant(row.initializer).bits, 17u64)
+    }
+
+    @TestCase
     func constEvalNativeMultiBranchMatchesAt32Bits(): Unit {
         CheckConstEvalNativeSwitch(true, 11)
     }

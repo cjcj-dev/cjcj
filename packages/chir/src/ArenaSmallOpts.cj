@@ -512,6 +512,7 @@ public class ArenaSmallOpts {
     }
 
     public func RunUnit2Void(): Int64 {
+        pkg.EnsureGlobalUses(jobs: jobs)
         let usesByFunction = pkg.funcUses
         let plans = Array<ArrayList<(ExprId, ChirTypeId, ConstId)>>(Int64(types.FunctionCount()),
             { _ => ArrayList<(ExprId, ChirTypeId, ConstId)>() })
@@ -825,6 +826,7 @@ public class ArenaSmallOpts {
         let outgoing = Array<ArrayList<FuncId>>(count, { _ => ArrayList<FuncId>() })
         // Preserve every occurrence, including address-taken operands, SPAWN
         // payloads and annotation references, just as the use index does.
+        pkg.EnsureGlobalUses(jobs: jobs)
         for ((callee, uses) in pkg.funcUses) {
             if (Int64(callee) >= count) { continue }
             incoming[Int64(callee)] = uses.size

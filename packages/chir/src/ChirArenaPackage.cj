@@ -65,11 +65,28 @@ public class ChirArenaPackage {
     }
 
     public func ToWirePackage(): ChirArenaWirePackage {
+        return ProjectWirePackage(includeFunctionDeclarations: true)
+    }
+
+    func ProjectWirePackage(includeFunctionDeclarations!: Bool): ChirArenaWirePackage {
         let ids = synchronized(bodyMutex) { wireFuncIds } ?? Array<FuncId>(Int64(typeArena.FunctionCount()), { i => UInt32(i) })
-        let functions = Array<ChirFuncArena>(ids.size, { i =>
-            let id = ids[i]
-            GetBody(id) ?? WireDeclaration(id)
-        })
+        let bodySlots = SnapshotBodies()
+        let getBody = { id: FuncId =>
+            if (Int64(id) < bodySlots.size) { bodySlots[Int64(id)] } else { None<ChirFuncArena> }
+        }
+        let functions = if (includeFunctionDeclarations) {
+            Array<ChirFuncArena>(ids.size, { i => getBody(ids[i]) ?? WireDeclaration(ids[i]) })
+        } else {
+            let defined = ArrayList<ChirFuncArena>()
+            for (id in ids) {
+                if (let Some(body) <- getBody(id)) {
+                    if (typeArena.ReadFunction(id).defined) { defined.add(body) }
+                } else {
+                    ArenaRequire(!typeArena.ReadFunction(id).defined, "cannot serialize a detached function body")
+                }
+            }
+            defined.toArray()
+        }
         let globalIds = if (let Some(catalog) <- wireGlobalIds) { catalog.clone() }
             else { Array<GlobalId>(Int64(typeArena.GlobalCount()), { i => UInt32(i) }) }
         let declIds = synchronized(bodyMutex) { wireDeclIds?.clone() } ??
@@ -315,10 +332,10 @@ public class ChirArenaPackage {
     // Passes can request a rebuild directly after a batch of edits.
     public func MarkGlobalUsesDirty(): Unit { globalUsesDirtyFlag.store(true) }
 
-    public func EnsureGlobalUses(): Unit {
+    public func EnsureGlobalUses(jobs!: Int64 = 1): Unit {
         if (!UsesNeedRebuild()) { return }
         synchronized(bodyMutex) {
-            if (UsesNeedRebuild()) { RebuildGlobalUsesLocked() }
+            if (UsesNeedRebuild()) { RebuildGlobalUsesLocked(jobs) }
         }
     }
 
@@ -329,46 +346,39 @@ public class ChirArenaPackage {
     }
 
     // Run after body editors have joined. Each reference occurrence gets an entry.
-    public func RebuildGlobalUses(): Unit {
-        synchronized(bodyMutex) { RebuildGlobalUsesLocked() }
+    public func RebuildGlobalUses(jobs!: Int64 = 1): Unit {
+        synchronized(bodyMutex) { RebuildGlobalUsesLocked(jobs) }
     }
 
-    private func RebuildGlobalUsesLocked(): Unit {
+    private func RebuildGlobalUsesLocked(jobs: Int64): Unit {
         globalUsesDirtyFlag.store(true)
         functionUseIndex.clear()
         globalUseIndex.clear()
         let functionCount = UInt64(typeArena.FunctionCount())
-        for (i in 0..bodies.size) {
-            if (let Some(body) <- bodies[i]) {
-                let owner = UInt32(i)
-                for (expr in 0..body.ExprCount()) {
-                    if (body.IsDeleted(expr)) { continue }
-                    for (operand in 0..body.FirstSuccessor(expr)) {
-                        let value = body.Operand(expr, operand)
-                        match (ArenaValueTag(value)) {
-                            case 4 => RecordUse(functionUseIndex, body.ReadValue(value).meta, owner, expr)
-                            case 3 => RecordUse(globalUseIndex, body.ReadValue(value).meta, owner, expr)
-                            case _ => ()
-                        }
+        if (jobs <= 1 || bodies.size <= 1) {
+            for (entry in bodies) {
+                let body = entry ?? continue
+                WalkGlobalUses(body, functionCount, { isFunction, symbol, expr =>
+                    RecordUse(isFunction, symbol, body.FunctionId(), expr)
+                })
+            }
+        } else {
+            let rows = Array<Option<ArrayList<(Bool, UInt32, ExprId)>>>(bodies.size, repeat: None)
+            RunPassWorkers(rows.size, jobs, { _ =>
+                { i: Int64 =>
+                    if (let Some(body) <- bodies[i]) {
+                        let uses = ArrayList<(Bool, UInt32, ExprId)>()
+                        WalkGlobalUses(body, functionCount, { isFunction, symbol, expr =>
+                            uses.add((isFunction, symbol, expr))
+                        })
+                        if (!uses.isEmpty()) { rows[i] = Some(uses) }
                     }
-                    let kind = ArenaExprKind(body.ReadExpr(expr).kind)
-                    if (kind == ExprKind.SPAWN || kind == ExprKind.TRY_SPAWN) {
-                        let execute = body.WordAt(body.Payload(expr), 0)
-                        if (execute < functionCount) {
-                            RecordUse(functionUseIndex, UInt32(execute), owner, expr)
-                        }
-                    }
-                    let annotations = body.ExprAnnotations(expr)
-                    for (j in 0..annotations.len) {
-                        let row = body.ReadAnnotation(annotations, j)
-                        if (!row.present) { continue }
-                        if (row.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && row.bits < functionCount) {
-                            RecordUse(functionUseIndex, UInt32(row.bits), owner, expr)
-                        } else if (row.kind == ARENA_ANNOTATION_FACTORY_INFO) {
-                            let ids = ArenaSpan.Unpack(row.bits)
-                            for (k in 0..ids.len) { RecordUse(globalUseIndex, body.IdAt(ids, k), owner, expr) }
-                        }
-                    }
+                }
+            })
+            // Publish occurrences in the same function, expression and operand order as the serial walk.
+            for (i in 0..rows.size) {
+                if (let Some(uses) <- rows[i]) {
+                    for ((isFunction, symbol, expr) in uses) { RecordUse(isFunction, symbol, UInt32(i), expr) }
                 }
             }
         }
@@ -377,8 +387,40 @@ public class ChirArenaPackage {
         globalUsesDirtyFlag.store(false)
     }
 
-    private func RecordUse(index: HashMap<UInt32, ArrayList<(FuncId, ExprId)>>, symbol: UInt32,
-        owner: FuncId, expr: ExprId): Unit {
+    private func WalkGlobalUses(body: ChirFuncArena, functionCount: UInt64,
+        visit: (Bool, UInt32, ExprId) -> Unit): Unit {
+        let spawnKind = UInt8(ExprKindIndex(ExprKind.SPAWN))
+        let trySpawnKind = UInt8(ExprKindIndex(ExprKind.TRY_SPAWN))
+        for (expr in 0..body.ExprCount()) {
+            let row = body.ReadExpr(expr)
+            if ((row.flags & ARENA_DELETED) != 0) { continue }
+            for (operand in 0..body.FirstSuccessor(expr)) {
+                let value = body.Operand(expr, operand)
+                let tag = ArenaValueTag(value)
+                if (tag == ARENA_FUNCTION || tag == ARENA_GLOBAL) {
+                    visit(tag == ARENA_FUNCTION, body.ReadValue(value).meta, expr)
+                }
+            }
+            if (row.kind == spawnKind || row.kind == trySpawnKind) {
+                let execute = body.WordAt(body.Payload(expr), 0)
+                if (execute < functionCount) { visit(true, UInt32(execute), expr) }
+            }
+            let annotations = body.ExprAnnotations(expr)
+            for (j in 0..annotations.len) {
+                let entry = body.ReadAnnotation(annotations, j)
+                if (!entry.present) { continue }
+                if (entry.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && entry.bits < functionCount) {
+                    visit(true, UInt32(entry.bits), expr)
+                } else if (entry.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                    let ids = ArenaSpan.Unpack(entry.bits)
+                    for (k in 0..ids.len) { visit(false, body.IdAt(ids, k), expr) }
+                }
+            }
+        }
+    }
+
+    private func RecordUse(isFunction: Bool, symbol: UInt32, owner: FuncId, expr: ExprId): Unit {
+        let index = if (isFunction) { functionUseIndex } else { globalUseIndex }
         let uses = index.get(symbol) ?? ArrayList<(FuncId, ExprId)>()
         if (uses.isEmpty()) { index[symbol] = uses }
         uses.add((owner, expr))

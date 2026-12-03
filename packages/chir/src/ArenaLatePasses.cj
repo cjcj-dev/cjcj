@@ -368,7 +368,12 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
 // Keep stable arena IDs while projecting the live declarations, including
 // additions made after opening a CR01 directory.
 public func ArenaPhase5BWirePackage(pkg: ChirArenaPackage, phase!: Option<UInt8> = None): ChirArenaWirePackage {
-    let wire = pkg.ToWirePackage()
+    return ArenaProjectLiveWirePackage(pkg, phase, includeFunctionDeclarations: true)
+}
+
+func ArenaProjectLiveWirePackage(pkg: ChirArenaPackage, phase: Option<UInt8>,
+    includeFunctionDeclarations!: Bool): ChirArenaWirePackage {
+    let wire = pkg.ProjectWirePackage(includeFunctionDeclarations: includeFunctionDeclarations)
     let types = pkg.typeArena
     let functions = ArrayList<ChirFuncArena>(wire.functions.size)
     for (body in wire.functions) {

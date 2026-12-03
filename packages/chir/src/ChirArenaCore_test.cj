@@ -169,7 +169,7 @@ class ChirArenaCoreTest {
         let before = fixture.ctx.GetAllNodesNum()
         let parallel = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 8, detachLegacy: true,
             context: Some(fixture.ctx))
-        parallel.RebuildGlobalUses()
+        parallel.RebuildGlobalUses(jobs: 8)
         @Expect(fixture.ctx.GetAllNodesNum() * 100 <= before * 40)
         @Expect(parallel.typeArena.TypeCount(), serial.typeArena.TypeCount())
         @Expect(parallel.typeArena.FunctionCount(), serial.typeArena.FunctionCount())
@@ -178,6 +178,14 @@ class ChirArenaCoreTest {
         @Expect(parallel.globals.toArray() == serial.globals.toArray())
         @Expect(parallel.funcUses.get(modal).getOrThrow().size, 32)
         @Expect(parallel.funcUses.get(heap).getOrThrow().size, 16)
+        for ((actual, expected) in [(parallel.funcUses[modal], serial.funcUses[modal]),
+            (parallel.funcUses[heap], serial.funcUses[heap]), (parallel.globalUses[global], serial.globalUses[global])]) {
+            @Assert(actual.size, expected.size)
+            for (i in 0..actual.size) {
+                @Expect(actual[i][0], expected[i][0])
+                @Expect(actual[i][1], expected[i][1])
+            }
+        }
         @Expect(parallel.globalUses.get(global).getOrThrow().size, 16)
         for (fn in legacy) {
             let id = serial.FindFunctionId(fn).getOrThrow()

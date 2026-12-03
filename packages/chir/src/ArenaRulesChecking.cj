@@ -164,6 +164,7 @@ public class ArenaRulesChecking {
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
         let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
+        if (unused) { pkg.EnsureGlobalUses(jobs: jobs) }
         let funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = if (unused) { Some(pkg.funcUses) } else { None }
         let arrayNames = ArenaArrayNames(pkg.typeArena.strings)
         pkg.typeArena.WithReadOnlyTypes({ =>
