@@ -4,7 +4,7 @@ import std.collection.*
 import std.core.Box as CoreBox
 import std.unittest.*
 import std.unittest.testmacro.*
-import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor, DiagSeverityIndex, SourceManager}
+import cjcj::basic.{DiagCategory, Diagnostic, DiagnosticEngine, DiagKindRefactor, DiagSeverityIndex, Linkage as BasicLinkage, SourceManager}
 import cjcj::utils.OverflowStrategy
 import cjcj::flatbuffers.DetachedBuffer
 
@@ -820,5 +820,33 @@ class ArenaPhase5CTest {
             @Expect(ArenaKind(body, verified.ReadLink(e).next), ExprKind.APPLY)
             @Expect(ArenaKind(body, verified.ReadBlock(0).lastExpr), ExprKind.EXIT)
         }
+    }
+
+    @TestCase func replaySkipsZeroRangeLocationWithNonZeroFileIdAndEmitsValidRange(): Unit {
+        let fZero = Phase5Fixture()
+        @Assert(fZero.file != 0u32)
+        let (fnZero, _, entryZero) = fZero.Func("unusedZeroRange")
+        fnZero.EnableAttr(Attribute.PRIVATE)
+        fnZero.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        fnZero.SetDebugLocation(DebugLocation("phase5.cj", fZero.file, Position(0, 0), Position(0, 0)))
+        fZero.Exit(entryZero)
+        let zeroArena = fZero.Import()
+        let zeroId = zeroArena.FindFunctionId(fnZero).getOrThrow()
+        let zeroHeaders = ArenaRuleHeaders.FromDeclarations(zeroArena, fZero.pkg)
+        @Assert(zeroHeaders.functionLocations[Int64(zeroId)] != 0u64)
+        let zeroDiag = fZero.Diag()
+        @Assert(ArenaRulesChecking(zeroDiag).RunOnPackage(zeroArena, 1, headers: Some(zeroHeaders), reportUnused: true))
+        @Expect(zeroDiag.GetCategoryDiagnostic(DiagCategory.CHIR).size, 0)
+
+        let fValid = Phase5Fixture()
+        let (fnValid, _, entryValid) = fValid.Func("unusedValidRange")
+        fnValid.EnableAttr(Attribute.PRIVATE)
+        fnValid.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+        fnValid.SetDebugLocation(fValid.Location(5))
+        fValid.Exit(entryValid)
+        let validReports = fValid.Arena(1, unused: true)
+        @Assert(validReports.size, 1)
+        @Expect(validReports[0].rKind == DiagKindRefactor.chir_dce_unused_function)
+        @Expect(validReports[0].mainHint.range.begin.line, 5)
     }
 }

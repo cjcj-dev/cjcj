@@ -832,7 +832,12 @@ public class ArenaRulesChecking {
             case ArenaRule.Branch => if (f.b != 0) { loc.SetEndPos(body.DecodeLocation(f.b).GetEndPos()) }
             case _ => ()
         }
-        let range = ToRange(loc)
+        let (validRange, range) = ToRangeIfNotZero(loc)
+        let isAssign = match (f.rule) {
+            case ArenaRule.Assign => true
+            case _ => false
+        }
+        if (!isAssign && !validRange) { return }
         let kind = if (f.expr == ARENA_INVALID_ID) { ExprKind.EXIT } else { PlainExprKind(ArenaKind(body, f.expr)) }
         match (f.rule) {
             case ArenaRule.Divisor =>
