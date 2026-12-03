@@ -60,28 +60,10 @@ public class ArenaVTable {
                     vtableGenerator.GenerateVTable(customDef)
                 }
             } else {
-                let taskQueue = TaskQueue(Int64(jobs))
-                let vtableGeneratorList = ArrayList<VTableGenerator>()
-                let results = ArrayList<TaskResult<Unit>>()
-                for (customDef in candidateDefs) {
-                    let vtableGenerator = VTableGenerator(builder)
-                    vtableGeneratorList.add(vtableGenerator)
-                    let generatorPtr = vtableGenerator
-                    let customDefPtr = customDef
-                    results.add(taskQueue.AddTask<Unit>({ =>
-                        generatorPtr.GenerateVTable(customDefPtr)
-                    }))
+                let chunks = min(Int64(min(jobs, 16u64)), candidateDefs.size)
+                if (chunks > 0) {
+                    GenerateDeclarationChunks(candidateDefs, chunks)
                 }
-                taskQueue.RunAndWaitForAllTasksCompleted()
-                var firstFailure: Option<Exception> = None
-                for (result in results) {
-                    try {
-                        result.get()
-                    } catch (e: Exception) {
-                        if (firstFailure.isNone()) { firstFailure = Some(e) }
-                    }
-                }
-                if (let Some(e) <- firstFailure) { throw e }
             }
             // Function instances are shared between definitions. Replay attribute snapshots
             // in candidate order only after all workers have finished reading them.
@@ -98,6 +80,21 @@ public class ArenaVTable {
                 UpdateInstanceAttr(vtable)
             }
         }
+    }
+
+    private func GenerateDeclarationChunks(defs: ArrayList<CustomTypeDef>, chunks: Int64): Unit {
+        let queue = TaskQueue(chunks)
+        let results = ArrayList<TaskResult<Unit>>(chunks)
+        for (chunk in 0..chunks) {
+            let start = defs.size * chunk / chunks
+            let end = defs.size * (chunk + 1) / chunks
+            results.add(queue.AddTask<Unit>({ =>
+                let generator = VTableGenerator(builder)
+                for (i in start..end) { generator.GenerateVTable(defs[i]) }
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) { result.get() }
     }
 
     public func UpdateOperatorVirFunc(declarations: Package): Unit {
@@ -616,7 +613,9 @@ public class ArenaVTable {
     }
 
     public func UpdateFuncCall(jobs!: Int64 = 1): Unit {
-        let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body => UpdateCalls(body) })
+        pkg.typeArena.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { _, body => UpdateCalls(body) })
+        })
     }
 
     private func UpdateCalls(body: ChirFuncArena): Unit {

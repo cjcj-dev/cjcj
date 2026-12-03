@@ -87,11 +87,11 @@ public class ArenaFunctionInline {
     private let effects = ArenaOptEffectMap()
     private let graph: ArenaCallGraph
 
-    public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy()) {
+    public init(pkg: ChirArenaPackage, policy!: ArenaInlinePolicy = ArenaInlinePolicy(), jobs!: Int64 = 1) {
         this.pkg = pkg
         this.policy = policy
         forced = HashSet<FuncId>(policy.alwaysInline)
-        graph = ArenaCallGraph(pkg)
+        graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
     }
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
@@ -129,11 +129,13 @@ public class ArenaFunctionInline {
 
     // This entry point also serves the ArrayList-specific inliner. Forced
     // requests still obey legality, NO_INLINE and the recursive-cycle guard.
-    func TryInline(body: ChirFuncArena, expr: ExprId, count!: Int64 = 0, force!: Bool = false): Bool {
-        TryInlineInternal(body, expr, count, force)[0]
+    func TryInline(body: ChirFuncArena, expr: ExprId, count!: Int64 = 0, force!: Bool = false,
+        localEffects!: Option<ArenaOptEffectMap> = None): Bool {
+        TryInlineInternal(body, expr, count, force, localEffects: localEffects)[0]
     }
 
-    private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool): (Bool, Bool) {
+    private func TryInlineInternal(body: ChirFuncArena, expr: ExprId, count: Int64, force: Bool,
+        localEffects!: Option<ArenaOptEffectMap> = None): (Bool, Bool) {
         if (body.IsDeleted(expr)) { return (false, false) }
         let kind = ArenaExprKind(body.ReadExpr(expr).kind)
         if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return (false, false) }
@@ -160,10 +162,14 @@ public class ArenaFunctionInline {
         if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return (false, false) }
         let expansion = ArenaInlineExpansion(types, body, expr, callee)
         if (!expansion.Prepare()) { return (false, false) }
-        pkg.MarkGlobalUsesDirty()
+        if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run()
-        ArenaOptClearWirePredecessors(pkg, body)
-        effects.Record(target, body.FunctionId())
+        if (let Some(local) <- localEffects) {
+            local.Record(target, body.FunctionId())
+        } else {
+            ArenaOptClearWirePredecessors(pkg, body)
+            effects.Record(target, body.FunctionId())
+        }
         return (true, !unlimited)
     }
 

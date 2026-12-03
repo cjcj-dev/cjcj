@@ -130,9 +130,11 @@ public class ArenaUpdateMemberVarPath {
     public init() {}
 
     public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Unit {
-        let layouts = HashMap<DefId, ArenaMemberLayout>()
-        for (id in 0..pkg.typeArena.DefinitionCount()) { BuildLayout(pkg.typeArena, layouts, id) }
-        let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body => Rewrite(body, layouts) })
+        pkg.typeArena.WithReadOnlyTypes({ =>
+            let layouts = HashMap<DefId, ArenaMemberLayout>()
+            for (id in 0..pkg.typeArena.DefinitionCount()) { BuildLayout(pkg.typeArena, layouts, id) }
+            ArenaForEachFunction(pkg, jobs, { _, body => Rewrite(body, layouts) })
+        })
     }
 
     private func BuildLayout(types: ChirTypeReader, layouts: HashMap<DefId, ArenaMemberLayout>, id: DefId): UInt32 {
@@ -322,16 +324,21 @@ public class ArenaNoSideEffectMarker {
         let types = pkg.typeArena
         let ids = ArrayList<FuncId>()
         for (id in 0..types.FunctionCount()) { ids.add(id) }
-        let marked = MapPassInputs<FuncId, Bool>(ids, jobs, { id =>
-            var row = types.ReadFunction(id)
-            let marker = ArenaAttr(Attribute.NO_SIDE_EFFECT)
-            if ((row.attrBits & marker) != 0 || !Matches(types, row)) { return false }
-            row.attrBits |= marker
-            types.SetFunction(id, row)
-            return true
+        let marker = ArenaAttr(Attribute.NO_SIDE_EFFECT)
+        let marked = types.WithReadOnlyTypes({ =>
+            MapPassInputs<FuncId, Bool>(ids, jobs, { id =>
+                let row = types.ReadFunction(id)
+                (row.attrBits & marker) == 0 && Matches(types, row)
+            })
         })
         var count = 0i64
-        for (mark in marked) { if (mark) { count++ } }
+        for (i in 0..marked.size) {
+            if (!marked[i]) { continue }
+            var row = types.ReadFunction(ids[i])
+            row.attrBits |= marker
+            types.SetFunction(ids[i], row)
+            count++
+        }
         return count
     }
 
@@ -340,9 +347,11 @@ public class ArenaNoSideEffectMarker {
             row.packageName == ARENA_INVALID_ID || (!row.defined && (row.attrBits & ArenaAttr(Attribute.ABSTRACT)) != 0)) {
             return false
         }
-        let name = types.ReadString(row.sourceName)
         let pkg = types.ReadString(row.packageName)
         if (pkg != "std.core" && pkg != "std.math") { return false }
+        let name = types.ReadString(row.sourceName)
+        if (pkg == "std.core" && name != "hashCode" && name != "compare" && name != "==") { return false }
+        if (pkg == "std.math" && name != "round") { return false }
         let owner = if (row.owner == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { types.ReadDefinition(row.owner).typeId }
         let signature = types.ReadType(row.signature)
         let skipReceiver = owner != ARENA_INVALID_ID && (row.attrBits & ArenaAttr(Attribute.STATIC)) == 0 && signature.argLen > 1
@@ -350,7 +359,7 @@ public class ArenaNoSideEffectMarker {
         let count = signature.argLen - first - 1
         let result = ArenaFuncResult(types, row.signature)
         if (pkg == "std.math") {
-            if (name != "round" || owner != ARENA_INVALID_ID || count != 1) { return false }
+            if (owner != ARENA_INVALID_ID || count != 1) { return false }
             let arg = types.TypeArgument(row.signature, first)
             return ArenaTypeName(types, arg) == ArenaTypeName(types, result) &&
                 ["Float16", "Float32", "Float64"].contains(ArenaTypeName(types, arg))
@@ -486,9 +495,10 @@ public class ArenaBoxRecursionValueType {
 
     public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Unit {
         let types = pkg.typeArena
+        var changed = false
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
-            if (def.kind == 1) { BoxEnum(pkg, id, def) }
+            if (def.kind == 1 && BoxEnum(pkg, id, def)) { changed = true }
         }
         for (id in pkg.definitions) {
             let def = types.ReadDefinition(id)
@@ -498,13 +508,21 @@ public class ArenaBoxRecursionValueType {
                 let ty = types.ReadMember(member).typeId
                 if (ArenaRecursiveValueType(types, ty, ty, HashSet<ChirTypeId>(), false)) {
                     types.UpdateMemberType(member, ArenaBoxReference(types, ty))
+                    changed = true
                 }
             }
         }
+        // Imported or previously rewritten layouts may already contain boxes.
+        if (!changed && !types.WithReadOnlyTypes({ =>
+            for (id in 0..types.TypeCount()) {
+                if (ArenaTypeIs(types, id, TypeKind.TYPE_BOXTYPE)) { return true }
+            }
+            false
+        })) { return }
         let _ = MapPassInputs<ChirFuncArena, Unit>(ArenaBodies(pkg), jobs, { body => RunOnFunc(body, types) })
     }
 
-    private func BoxEnum(pkg: ChirArenaPackage, id: DefId, def: DefSlot): Unit {
+    private func BoxEnum(pkg: ChirArenaPackage, id: DefId, def: DefSlot): Bool {
         let types = pkg.typeArena
         var changed = false
         let ids = ArrayList<UInt32>(Int64(def.constructors.len))
@@ -540,6 +558,7 @@ public class ArenaBoxRecursionValueType {
             row.constructors = types.StoreDeclarationIds(ids.toArray())
             types.SetDefinition(id, row)
         }
+        return changed
     }
 
     private func RunOnFunc(body: ChirFuncArena, types: ChirTypeArena): Unit {
@@ -713,27 +732,46 @@ public class ArenaSetMemRegion {
     public init() {}
 
     public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1, declarations!: Option<Package> = None): Unit {
-        let wrappers = HashSet<FuncId>()
-        if (let Some(shells) <- declarations) {
-            for ((fn, id) in ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells))) {
-                if (fn.GetWrappedRawMethod().isSome()) { wrappers.add(id) }
+        let types = pkg.typeArena
+        let hasModalTypes = types.WithReadOnlyTypes({ =>
+            for (id in 0..types.TypeCount()) {
+                if (types.ReadType(id).modal != 0) { return true }
             }
-        }
-        for ((id, extra) in pkg.wireMetadata.funcs) {
-            for (i in 0..extra.annotations.len) {
-                let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]
-                if (annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && annotation.present) { wrappers.add(id) }
-            }
-        }
-        let bodies = ArenaBodies(pkg)
-        let _ = MapPassInputs<ChirFuncArena, Unit>(bodies, jobs, { body =>
-            ArenaRegionMarker(body).Run(wrappers.contains(body.FunctionId()))
+            false
         })
-        for (body in bodies) {
-            let id = body.FunctionId()
-            var fn = pkg.typeArena.ReadFunction(id)
-            fn.attrBits &= (UInt64.Max ^ ArenaAttr(Attribute.EXCLAVE))
-            pkg.typeArena.SetFunction(id, fn)
+        let wrappers = HashSet<FuncId>()
+        if (hasModalTypes) {
+            if (let Some(shells) <- declarations) {
+                for ((fn, id) in ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells))) {
+                    if (fn.GetWrappedRawMethod().isSome()) { wrappers.add(id) }
+                }
+            }
+            for ((id, extra) in pkg.wireMetadata.funcs) {
+                for (i in 0..extra.annotations.len) {
+                    let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]
+                    if (annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && annotation.present) { wrappers.add(id) }
+                }
+            }
+        }
+        let exclave = ArenaAttr(Attribute.EXCLAVE)
+        let flagged = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                if (body.RootGroup() == ARENA_INVALID_ID) { return }
+                let isExclave = (types.ReadFunction(id).attrBits & exclave) != 0
+                flagged[Int64(id)] = isExclave
+                // Exclave blocks and lambdas can also occur in ordinary functions.
+                if (hasModalTypes || isExclave || body.MayHaveNestedExclave()) {
+                    ArenaRegionMarker(body).Run(wrappers.contains(id), analyze: hasModalTypes)
+                }
+            })
+        })
+        for (i in 0..flagged.size) {
+            if (!flagged[i]) { continue }
+            let id = UInt32(i)
+            var fn = types.ReadFunction(id)
+            fn.attrBits &= (UInt64.Max ^ exclave)
+            types.SetFunction(id, fn)
         }
     }
 }
@@ -749,9 +787,9 @@ private class ArenaRegionMarker {
         types = body.Types()
     }
 
-    func Run(wrapped: Bool): Unit {
+    func Run(wrapped: Bool, analyze!: Bool): Unit {
         body.Unfreeze()
-        if (!wrapped) {
+        if (analyze && !wrapped) {
             for (id in 0..body.GroupCount()) {
                 let group = body.ReadGroup(id)
                 let params = ArenaSpan(start: group.paramStart, len: group.paramLen)

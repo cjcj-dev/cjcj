@@ -464,8 +464,12 @@ public class ArenaLocalOptTest {
                 b.CreateApply(unit, consume, args, block), b.CreateExit(None, block)]))
         }
         let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2)
+        arena.EnsureGlobalUses()
+        let initialBuilds = arena.globalUsesRebuildCount
         @Expect(ArenaLocalOptRunner.RunOnPackage(arena, 2, loads: true, getOrThrow: false, allocates: false), 2)
+        @Expect(arena.globalUsesRebuildCount, initialBuilds)
         let users = arena.globalUses[arena.typeArena.PreparedGlobal(shared)]
+        @Expect(arena.globalUsesRebuildCount, initialBuilds + 1)
         @Assert(users.size, 6)
         for (i in [0, 3]) {
             @Expect(users[i][0], users[i + 1][0])

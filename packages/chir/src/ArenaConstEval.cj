@@ -29,7 +29,9 @@ public class ArenaConstEval {
     }
 
     public func RunOnPackage(pkg: ChirArenaPackage, dependencies: ArrayList<BCHIR>,
-        initFuncs!: Option<Array<FuncId>> = None): Unit {
+        initFuncs!: Option<Array<FuncId>> = None, skipWhenEmpty!: Bool = false): Unit {
+        if (skipWhenEmpty && (initFuncs?.isEmpty() ?? pkg.initFuncsForConstVar.isEmpty()) &&
+            pkg.initFuncsForConstVar.isEmpty() && !HasConstInitializers(pkg.typeArena)) { return }
         let wire = ArenaPhase5BWirePackage(pkg)
         let (initializers, excluded) = CollectSafeConstBodiesAndFilter(pkg, wire, dependencies, initFuncs)
         // BCHIR lowers const bodies even when their initializers are unscheduled.
@@ -85,6 +87,17 @@ public class ArenaConstEval {
             }
         }
         dependencies.add(bchir)
+    }
+
+    private func HasConstInitializers(types: ChirTypeArena): Bool {
+        // A package wire catalog can include globals beyond pkg.globals.
+        return types.WithReadOnlyTypes({ =>
+            for (id in 0..types.GlobalCount()) {
+                let row = types.ReadGlobal(id)
+                if (row.initializerKind == 2 && (row.attrBits & ArenaAttr(Attribute.CONST)) != 0) { return true }
+            }
+            false
+        })
     }
 
     private func Initializers(pkg: ChirArenaPackage, owners: HashMap<GlobalId, FuncId>,

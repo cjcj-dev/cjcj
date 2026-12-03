@@ -10,9 +10,11 @@ private func ClearBlockAttr(body: ChirFuncArena, block: BlockId, attr: Attribute
 }
 
 public func ArenaClearUnreachableMarkBlock(arena: ChirArenaPackage, jobs: Int64): Unit {
-    ArenaForEachFunction(arena, jobs, { _, body =>
-        body.Unfreeze()
-        for (block in 0..body.BlockCount()) { ClearBlockAttr(body, block, Attribute.UNREACHABLE) }
+    arena.typeArena.WithReadOnlyTypes({ =>
+        ArenaForEachFunction(arena, jobs, { _, body =>
+            body.Unfreeze()
+            for (block in 0..body.BlockCount()) { ClearBlockAttr(body, block, Attribute.UNREACHABLE) }
+        })
     })
 }
 
@@ -31,25 +33,27 @@ private func WithoutMatchCase(body: ChirFuncArena, span: ArenaSpan): Option<Arra
 
 public func ArenaClearMatchMetadata(arena: ChirArenaPackage, jobs: Int64): Unit {
     let mask = 1u64 << UInt64(AttributeIndex(Attribute.MATCH_PATTERN))
-    ArenaForEachFunction(arena, jobs, { _, body =>
-        body.Unfreeze()
-        for (i in 0..body.ValueCount()) {
-            let value = body.ValueIdAt(i)
-            if (ArenaValueTag(value) == ARENA_BLOCK) {
-                ClearBlockAttr(body, body.ReadValue(value).meta, Attribute.MATCH_PATTERN)
+    arena.typeArena.WithReadOnlyTypes({ =>
+        ArenaForEachFunction(arena, jobs, { _, body =>
+            body.Unfreeze()
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                if (ArenaValueTag(value) == ARENA_BLOCK) {
+                    ClearBlockAttr(body, body.ReadValue(value).meta, Attribute.MATCH_PATTERN)
+                }
+                if (let Some(keep) <- WithoutMatchCase(body, body.ValueAnnotations(value))) {
+                    body.SetValueAnnotations(value, keep)
+                }
             }
-            if (let Some(keep) <- WithoutMatchCase(body, body.ValueAnnotations(value))) {
-                body.SetValueAnnotations(value, keep)
+            for (expr in 0..body.ExprCount()) {
+                if (body.IsDeleted(expr)) { continue }
+                let (low, high) = body.ExprAttributes(expr)
+                if ((low & mask) != 0) { body.SetExprAttributes(expr, low & (UInt64.Max ^ mask), high) }
+                if (let Some(keep) <- WithoutMatchCase(body, body.ExprAnnotations(expr))) {
+                    body.SetExprAnnotations(expr, keep)
+                }
             }
-        }
-        for (expr in 0..body.ExprCount()) {
-            if (body.IsDeleted(expr)) { continue }
-            let (low, high) = body.ExprAttributes(expr)
-            if ((low & mask) != 0) { body.SetExprAttributes(expr, low & (UInt64.Max ^ mask), high) }
-            if (let Some(keep) <- WithoutMatchCase(body, body.ExprAnnotations(expr))) {
-                body.SetExprAnnotations(expr, keep)
-            }
-        }
+        })
     })
 }
 
@@ -277,7 +281,7 @@ private func HasForInCandidate(body: ChirFuncArena): Bool {
     return false
 }
 
-private func RewriteForInConstants(body: ChirFuncArena, facts: ArenaConstAnalysis): Int64 {
+private func RewriteForInConstants(body: ChirFuncArena, facts: ArenaConstFacts): Int64 {
     var changes = 0i64
     for (expr in 0..body.ExprCount()) {
         if (body.IsDeleted(expr)) { continue }
@@ -388,18 +392,26 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
     let native64 = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
     let changedBodies = Array<Bool>(Int64(arena.typeArena.FunctionCount()), repeat: false)
     let workers = if (opts.chirDebugOptimizer) { 1i64 } else { max(1i64, jobs) }
+    let analyses = Array<Option<ArenaConstFacts>>(changedBodies.size, repeat: None)
+    arena.typeArena.WithReadOnlyTypes({ =>
+        ArenaForEachFunction(arena, workers, { id, body =>
+            if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return }
+            // Native integer value and successor facts assume 64-bit pointers.
+            if (!native64 && HasNativeIntegerValue(body)) { return }
+            if (!propagate && !HasForInCandidate(body)) { return }
+            analyses[Int64(id)] = Some(ArenaConstAnalysis(body, foldGlobals: !opts.enIncrementalCompilation).Facts())
+        })
+    })
     var count = -1i64
     try {
         count = RunArenaLocalPass(arena, workers, { body =>
-            if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
-            // The analysis uses 64-bit native integers for both value and successor facts.
-            if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
+            let id = Int64(body.FunctionId())
+            let facts = analyses[id] ?? return 0i64
+            analyses[id] = None
             body.Unfreeze()
-            if (!propagate && !HasForInCandidate(body)) { return 0i64 }
-            let facts = ArenaConstAnalysis(body, foldGlobals: !opts.enIncrementalCompilation)
             let changes = if (propagate) { facts.Rewrite() } else { RewriteForInConstants(body, facts) }
             if (!propagate && changes != 0) { SweepForInUnreachable(body) }
-            changedBodies[Int64(body.FunctionId())] = changes != 0
+            changedBodies[id] = changes != 0
             return changes
         })
         if (count == 0) { return }
@@ -426,5 +438,4 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
             }
         }
     }
-    arena.RebuildGlobalUses()
 }

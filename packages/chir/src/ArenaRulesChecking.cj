@@ -165,22 +165,26 @@ public class ArenaRulesChecking {
         let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
         let funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = if (unused) { Some(pkg.funcUses) } else { None }
-        ArenaForEachFunction(pkg, jobs, { id, body =>
-            let skip = table.skips[Int64(id)]
-            if (body.RootGroup() == ARENA_INVALID_ID) { return }
-            let fn = pkg.typeArena.ReadFunction(id)
-            let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
-                None<ArenaRangeAnalysis>
-            } else { Some(ArenaRangeAnalysis(body, refine: false, targetPtrBits: targetPtrBits)) }
-            if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
-            if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
-                skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
-                !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
-                constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
-            }
-            if (let Some(uses) <- funcUses) {
-                CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), findings[Int64(id)])
-            }
+        let arrayNames = ArenaArrayNames(pkg.typeArena.strings)
+        pkg.typeArena.WithReadOnlyTypes({ =>
+            let usesReflection = unused && !options.disableReflection && UsesReflection(pkg)
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                let skip = table.skips[Int64(id)]
+                if (body.RootGroup() == ARENA_INVALID_ID) { return }
+                let fn = pkg.typeArena.ReadFunction(id)
+                let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
+                    None<ArenaRangeAnalysis>
+                } else { Some(ArenaRangeAnalysis(body, arrayNames, false, targetPtrBits)) }
+                if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
+                if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
+                    skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
+                    !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
+                    constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
+                }
+                if (let Some(uses) <- funcUses) {
+                    CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), usesReflection, findings[Int64(id)])
+                }
+            })
         })
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
@@ -368,7 +372,7 @@ public class ArenaRulesChecking {
     }
 
     private func CollectUnused(pkg: ChirArenaPackage, body: ChirFuncArena, analysis: Option<ArenaRangeAnalysis>, skip: UInt8, options: GlobalOptions,
-        table: ArenaRuleHeaders, hasUses: Bool, out: ArrayList<ArenaFinding>): Unit {
+        table: ArenaRuleHeaders, hasUses: Bool, usesReflection: Bool, out: ArrayList<ArenaFinding>): Unit {
         if (body.RootGroup() == ARENA_INVALID_ID) { return }
         let fn = pkg.typeArena.ReadFunction(body.FunctionId())
         let attrs = (fn.attrBits, fn.attrHigh)
@@ -382,7 +386,7 @@ public class ArenaRulesChecking {
             if (!genericOwner) {
                 let id = body.FunctionId()
                 let loc = table.functionLocations[Int64(id)]
-                if (loc != 0 && !hasUses && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)])) {
+                if (loc != 0 && !hasUses && UnusedFunction(pkg, id, options, table.externalFunctions[Int64(id)], usesReflection)) {
                     out.add(ArenaFinding(ArenaRule.UnusedFunction, ARENA_INVALID_ID, loc))
                 }
                 let root = body.ReadGroup(body.RootGroup())
@@ -424,7 +428,7 @@ public class ArenaRulesChecking {
         })
     }
 
-    private func UnusedFunction(pkg: ChirArenaPackage, id: FuncId, opts: GlobalOptions, external: Bool): Bool {
+    private func UnusedFunction(pkg: ChirArenaPackage, id: FuncId, opts: GlobalOptions, external: Bool, usesReflection: Bool): Bool {
         let fn = pkg.typeArena.ReadFunction(id)
         let attrs = (fn.attrBits, fn.attrHigh)
         if (id == pkg.initFunc || id == pkg.literalInit ||
@@ -442,19 +446,26 @@ public class ArenaRulesChecking {
         }
         if (ArenaHasAttr(attrs, Attribute.PUBLIC) && fn.signature != ARENA_INVALID_ID &&
             (pkg.typeArena.ReadType(fn.signature).flags & 2) != 0) { return false }
-        if (!opts.disableReflection && ArenaHasAttr(attrs, Attribute.PUBLIC) && !ArenaHasAttr(attrs, Attribute.NO_REFLECT_INFO)) {
-            for (def in pkg.definitions) {
-                let row = pkg.typeArena.ReadDefinition(def)
-                if (row.packageName != ARENA_INVALID_ID && pkg.typeArena.ReadString(row.packageName) == REFLECT_PACKAGE_NAME) { return false }
-            }
-            for (f in pkg.srcCodeImportedFuncs) {
-                if (pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(f).packageName) == REFLECT_PACKAGE_NAME) { return false }
-            }
-            for (g in pkg.srcCodeImportedVars) {
-                if (pkg.typeArena.ReadString(pkg.typeArena.ReadGlobal(g).packageName) == REFLECT_PACKAGE_NAME) { return false }
-            }
-        }
+        if (usesReflection && ArenaHasAttr(attrs, Attribute.PUBLIC) &&
+            !ArenaHasAttr(attrs, Attribute.NO_REFLECT_INFO)) { return false }
         return opts.CompileExecutable() || !(external || (!ArenaHasAttr(attrs, Attribute.PRIVATE) && ArenaHasAttr(attrs, Attribute.CONST)))
+    }
+
+    private func UsesReflection(pkg: ChirArenaPackage): Bool {
+        let types = pkg.typeArena
+        for (id in pkg.definitions) {
+            let name = types.ReadDefinition(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        for (id in pkg.srcCodeImportedFuncs) {
+            let name = types.ReadFunction(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        for (id in pkg.srcCodeImportedVars) {
+            let name = types.ReadGlobal(id).packageName
+            if (name != ARENA_INVALID_ID && types.ReadString(name) == REFLECT_PACKAGE_NAME) { return true }
+        }
+        return false
     }
 
     private func UnusedDebug(body: ChirFuncArena, e: ExprId, debug: Bool): Bool {

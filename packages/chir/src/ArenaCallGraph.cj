@@ -23,7 +23,7 @@ func ArenaOptDispatch(kind: ExprKind): Bool {
 
 public class ArenaCallGraph {
     private let edges = ArrayList<ArrayList<FuncId>>()
-    private let directEdges = ArrayList<ArrayList<FuncId>>()
+    private let directEdges: Array<ArrayList<FuncId>>
     private let order = ArrayList<Array<FuncId>>()
     private let directOrder = ArrayList<Array<FuncId>>()
     private let components: Array<UInt32>
@@ -31,21 +31,58 @@ public class ArenaCallGraph {
     private let directRecursive: Array<Bool>
     private let directCalls: Array<UInt32>
 
-    public init(pkg: ChirArenaPackage) {
+    public init(pkg: ChirArenaPackage, directOnly!: Bool = false, jobs!: Int64 = 1) {
         let count = Int64(pkg.typeArena.FunctionCount())
         components = Array<UInt32>(count, repeat: ARENA_INVALID_ID)
         recursive = Array<Bool>(count, repeat: false)
         directRecursive = Array<Bool>(count, repeat: false)
         directCalls = Array<UInt32>(count, repeat: 0)
+        directEdges = Array<ArrayList<FuncId>>(count, { _ => ArrayList<FuncId>() })
+        if (directOnly) {
+            BuildDirectEdges(pkg, jobs)
+        } else {
+            BuildFullEdges(pkg)
+            BuildComponents(edges.toArray(), components, order, recursive)
+        }
+        BuildComponents(directEdges, Array<UInt32>(count, repeat: ARENA_INVALID_ID), directOrder, directRecursive)
+    }
+
+    private func BuildDirectEdges(pkg: ChirArenaPackage, jobs: Int64): Unit {
+        let counts = Array<HashMap<FuncId, UInt32>>(min(jobs, directEdges.size), { _ => HashMap<FuncId, UInt32>() })
+        pkg.typeArena.WithReadOnlyTypes({ =>
+            ArenaForEachFunctionWorker(pkg, jobs, { worker =>
+                let calls = counts[worker]
+                { id: FuncId, body: ChirFuncArena =>
+                    let seen = HashSet<FuncId>()
+                    let outgoing = directEdges[Int64(id)]
+                    for (expr in 0..body.ExprCount()) {
+                        if (body.IsDeleted(expr)) { continue }
+                        let kind = ArenaKind(body, expr)
+                        if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { continue }
+                        let value = body.Operand(expr, 0)
+                        if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
+                        let target = body.ReadValue(value).meta
+                        calls[target] = (calls.get(target) ?? 0u32) + 1
+                        if (seen.add(target)) { outgoing.add(target) }
+                    }
+                }
+            })
+        })
+        for (worker in counts) {
+            for ((id, n) in worker) { directCalls[Int64(id)] += n }
+        }
+    }
+
+    private func BuildFullEdges(pkg: ChirArenaPackage): Unit {
+        let count = directEdges.size
         let vtables = ArenaDispatchTables(pkg.typeArena)
         let seen = Array<FuncId>(count, repeat: ARENA_INVALID_ID)
         let directSeen = Array<FuncId>(count, repeat: ARENA_INVALID_ID)
         for (i in 0..count) {
             let caller = UInt32(i)
             let outgoing = ArrayList<FuncId>()
-            let directOutgoing = ArrayList<FuncId>()
+            let directOutgoing = directEdges[i]
             edges.add(outgoing)
-            directEdges.add(directOutgoing)
             let body = pkg.GetBody(caller) ?? continue
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr)) { continue }
@@ -71,11 +108,11 @@ public class ArenaCallGraph {
                 }
             }
         }
-        BuildComponents(edges, components, order, recursive)
-        BuildComponents(directEdges, Array<UInt32>(count, repeat: ARENA_INVALID_ID), directOrder, directRecursive)
     }
 
-    public func Callees(id: FuncId): Array<FuncId> { edges[Int64(id)].toArray() }
+    public func Callees(id: FuncId): Array<FuncId> {
+        (if (edges.isEmpty()) { directEdges[Int64(id)] } else { edges[Int64(id)] }).toArray()
+    }
     public func BottomUpSCCs(): Array<Array<FuncId>> {
         Array<Array<FuncId>>(order.size, { i => order[i].clone() })
     }
@@ -99,7 +136,7 @@ public class ArenaCallGraph {
 
     // The DFS stack stores the next outgoing edge, so deep call chains do not
     // consume the native stack. Emitted components are already in callee order.
-    private func BuildComponents(graphEdges: ArrayList<ArrayList<FuncId>>, compOut: Array<UInt32>,
+    private func BuildComponents(graphEdges: Array<ArrayList<FuncId>>, compOut: Array<UInt32>,
         orderOut: ArrayList<Array<FuncId>>, recOut: Array<Bool>): Unit {
         let count = graphEdges.size
         let index = Array<Int64>(count, repeat: -1)

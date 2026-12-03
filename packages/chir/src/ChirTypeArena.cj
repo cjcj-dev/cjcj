@@ -3,6 +3,10 @@ package cjcj::chir
 import std.collection.*
 import std.sync.{AtomicInt64, Mutex}
 
+class ArenaOptTypeNotPrepared <: Exception {
+    init() { super("type required by optimization was not prepared") }
+}
+
 public struct TypeSlot {
     public var auxBits: UInt64 = 0
     public var argStart: UInt32 = 0
@@ -269,6 +273,8 @@ public class ChirTypeArena <: ChirTypeReader {
         }
     }
 
+    func IsReadOnly(): Bool { readOnly }
+
     private func RequireWritable(): Unit {
         ArenaRequire(!readOnly, "cannot mutate types during read-only traversal")
     }
@@ -412,7 +418,17 @@ public class ChirTypeArena <: ChirTypeReader {
         }
     }
 
-    private func InternTypeLocked(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+    // A speculative analysis may reuse a prepared type and defer new shapes
+    // until the writable phase.
+    func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        if (!readOnly) { return InternType(descriptor, args) }
+        let head = typeHeads.get(TypeHash(descriptor, args)) ?? ARENA_INVALID_ID
+        let id = FindType(head, descriptor, args)
+        if (id == ARENA_INVALID_ID) { throw ArenaOptTypeNotPrepared() }
+        return id
+    }
+
+    private func TypeHash(descriptor: TypeSlot, args: Array<ChirTypeId>): Int64 {
         var hash = HashCombine(Int64(descriptor.kind), Int64(descriptor.modal))
         hash = HashCombine(hash, Int64(descriptor.flags))
         hash = HashCombine(hash, descriptor.auxBits.hashCode())
@@ -423,19 +439,30 @@ public class ChirTypeArena <: ChirTypeReader {
             ArenaIndex(arg, types.size)
             hash = HashCombine(hash, Int64(arg))
         }
-        let head = typeHeads.get(hash) ?? ARENA_INVALID_ID
+        return hash
+    }
+
+    private func FindType(head: ChirTypeId, descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         var id = head
         while (id != ARENA_INVALID_ID) {
             if (SameTypeKey(types[id], descriptor, args)) { return id }
             id = typeNext[id]
         }
+        return ARENA_INVALID_ID
+    }
+
+    private func InternTypeLocked(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        let hash = TypeHash(descriptor, args)
+        let head = typeHeads.get(hash) ?? ARENA_INVALID_ID
+        let existing = FindType(head, descriptor, args)
+        if (existing != ARENA_INVALID_ID) { return existing }
         var row = descriptor
         let span = arguments.Append(args)
         row.argStart = span.start
         row.argLen = span.len
         row.auxStart = 0
         row.auxLen = 0
-        id = types.Add(row)
+        let id = types.Add(row)
         typeNext.Add(head)
         typeHeads[hash] = id
         return id

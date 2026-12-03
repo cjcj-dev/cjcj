@@ -225,6 +225,8 @@ public class ChirFuncArena <: ChirArenaEditor {
     private let annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
     private var annotationSpans: Option<HashMap<UInt32, UInt64>> = None
     private var exprAnnotationSpans: Option<HashMap<UInt32, UInt64>> = None
+    // Conservative through deletion. Import and cloning use Insert and SetExprAttributes.
+    private var mayHaveNestedExclave = false
     private let locations: ArenaLocationTable
 
     public init(types: ChirTypeArena, functionId!: FuncId = ARENA_INVALID_ID) {
@@ -238,6 +240,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func FunctionId(): FuncId { functionId }
     public func MutationEpoch(): UInt64 { mutationEpoch }
     public func RootGroup(): GroupId { root }
+    func MayHaveNestedExclave(): Bool { mayHaveNestedExclave }
     public func ExprCount(): UInt32 { exprs.size }
     public func ValueCount(): UInt32 { vals.size }
     public func BlockCount(): UInt32 { blocks.size }
@@ -724,6 +727,9 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func SetExprAttributes(id: ExprId, low: UInt64, high: UInt64): Unit {
         Mutable()
         var row = Active(id)
+        if ((low & ArenaAttr(Attribute.EXCLAVE)) != 0 && row.kind == UInt8(ExprKindIndex(ExprKind.LAMBDA))) {
+            mayHaveNestedExclave = true
+        }
         if (low != 0 || high != 0) {
             let table = exprAttrs ?? HashMap<ExprId, (UInt64, UInt64)>()
             table[id] = (low, high)
@@ -997,6 +1003,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         if (wide) { row.flags |= ARENA_WIDE }
         row.payloadIdx = StorePayload(payload, wide, count, first)
         let id = exprs.Add(row)
+        if (kind == ExprKind.EXCLAVE) { mayHaveNestedExclave = true }
         links.Add(ExprLink())
         Attach(id, block, before)
         if (result != ARENA_INVALID_ID) {

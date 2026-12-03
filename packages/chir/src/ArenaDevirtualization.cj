@@ -1,7 +1,6 @@
 package cjcj::chir
 
 import std.collection.*
-import std.sync.Mutex
 import cjcj::utils.OverflowStrategy
 import cjcj::option.GetHardwareConcurrency
 
@@ -35,12 +34,12 @@ func ArenaOptWithModal(types: ChirTypeArena, id: ChirTypeId, modal: UInt8): Chir
         row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))) {
         let inner = types.TypeArgument(id, 0)
         let updated = ArenaOptWithModal(types, inner, modal)
-        return if (updated == inner) { id } else { types.InternType(row, [updated]) }
+        return if (updated == inner) { id } else { types.ResolveOptType(row, [updated]) }
     }
     if (row.modal == modal) { return id }
     let args = Array<ChirTypeId>(Int64(row.argLen), { i => types.TypeArgument(id, UInt32(i)) })
     row.modal = modal
-    let interned = types.InternType(row, args)
+    let interned = types.ResolveOptType(row, args)
     if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC)) && row.auxLen != 0 &&
         types.ReadType(interned).auxLen == 0) {
         types.SetTypeAuxiliary(interned, Array<ChirTypeId>(Int64(row.auxLen), { i =>
@@ -97,7 +96,7 @@ func ArenaOptSubstitute(types: ChirTypeArena, id: ChirTypeId, bindings: HashMap<
         ArenaOptSubstitute(types, types.TypeArgument(id, UInt32(i)), bindings)
     })
     for (i in 0..row.argLen) {
-        if (args[Int64(i)] != types.TypeArgument(id, i)) { return types.InternType(row, args) }
+        if (args[Int64(i)] != types.TypeArgument(id, i)) { return types.ResolveOptType(row, args) }
     }
     return id
 }
@@ -285,6 +284,16 @@ func ArenaOptSubtype(types: ChirTypeArena, child: ChirTypeId, parent: ChirTypeId
     return false
 }
 
+func ArenaCachedSubtype(types: ChirTypeArena, child: ChirTypeId, parent: ChirTypeId,
+    subtypes: HashMap<UInt64, Bool>): Bool {
+    if (child == parent) { return child != ARENA_INVALID_ID }
+    let key = (UInt64(child) << 32) | UInt64(parent)
+    if (let Some(cached) <- subtypes.get(key)) { return cached }
+    let found = ArenaOptSubtype(types, child, parent)
+    subtypes[key] = found
+    return found
+}
+
 func ArenaOptWords(body: ChirBodyReader, expr: ExprId): Array<UInt64> {
     let payload = body.Payload(expr)
     Array<UInt64>(Int64(payload.len), { i => body.WordAt(payload, UInt32(i)) })
@@ -350,9 +359,6 @@ class ArenaDispatchTables {
 
     private let subtypesByOwner: Array<ArrayList<DefId>>
     private let exactTables = HashMap<UInt64, ArrayList<(DefId, UInt32)>>()
-
-    private let receiverSubtypes = HashMap<UInt64, Bool>()
-    private let receiverMutex = Mutex()
 
     init(types: ChirTypeArena, forResolution!: Bool = false, metadata!: Option<WireMetadata> = None) {
         this.types = types
@@ -483,7 +489,7 @@ class ArenaDispatchTables {
     }
 
     func Resolve(body: ChirBodyReader, expr: ExprId, concrete: ChirTypeId, declared: ChirTypeId,
-        closedWorld: Bool, packageName: StrId): (FuncId, ChirTypeId) {
+        closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>): (FuncId, ChirTypeId) {
         let slot = Slot(body, expr) ?? return (ARENA_INVALID_ID, ARENA_INVALID_ID)
         let receiver = if (concrete == ARENA_INVALID_ID) { declared } else { concrete }
         let owner = Definition(receiver)
@@ -491,11 +497,11 @@ class ArenaDispatchTables {
         let parentHint = ArenaOptValueType(types, UInt32(body.WordAt(body.Payload(expr), 1)))
         let expectedParent = if (Definition(parentHint) == slot.owner) { parentHint } else if (
             Definition(declared) == slot.owner) { declared } else { ARENA_INVALID_ID }
-        if (!slot.staticCall && !ReceiverSubtype(receiver, declared)) {
+        if (!slot.staticCall && !ArenaCachedSubtype(types, receiver, declared, subtypes)) {
             return (ARENA_INVALID_ID, ARENA_INVALID_ID)
         }
         if (!slot.staticCall && expectedParent != ARENA_INVALID_ID &&
-            !ReceiverSubtype(declared, expectedParent)) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
+            !ArenaCachedSubtype(types, declared, expectedParent, subtypes)) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
         if (concrete != ARENA_INVALID_ID || ArenaOptFinal(types, receiver)) {
             let method = ExactTarget(slot, receiver, expectedParent)
             return (method, TargetReceiver(method, receiver))
@@ -513,7 +519,7 @@ class ArenaDispatchTables {
             // A conditional extension interface does not encode its bounds
             // in the nominal parent relation used below.
             if (def.extendedType != ARENA_INVALID_ID) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
-            let instances = SubtypeInstances(def, receiver, owner) ?? return (ARENA_INVALID_ID, ARENA_INVALID_ID)
+            let instances = SubtypeInstances(def, receiver, owner, subtypes) ?? return (ARENA_INVALID_ID, ARENA_INVALID_ID)
             if (instances.isEmpty()) { continue }
             if (!ArenaOptFinal(types, def.typeId) && !IsClosed(def, closedWorld, packageName)) {
                 return (ARENA_INVALID_ID, ARENA_INVALID_ID)
@@ -531,19 +537,6 @@ class ArenaDispatchTables {
         return (target, thisType)
     }
 
-    // Compare instantiated parent types. A matching definition alone does
-    // not prove that e.g. Base<Int64>& can pass as Base<Bool>&.
-    func ReceiverSubtype(child: ChirTypeId, parent: ChirTypeId): Bool {
-        if (child == parent) { return true }
-        let key = (UInt64(child) << 32) | UInt64(parent)
-        synchronized(receiverMutex) {
-            if (let Some(cached) <- receiverSubtypes.get(key)) { return cached }
-            let found = ArenaOptSubtype(types, child, parent)
-            receiverSubtypes[key] = found
-            return found
-        }
-    }
-
     private func Ancestors(child: ChirTypeId, owner: DefId): ArrayList<ChirTypeId> {
         let result = ArrayList<ChirTypeId>()
         let seen = HashSet<ChirTypeId>([child])
@@ -558,7 +551,8 @@ class ArenaDispatchTables {
         return result
     }
 
-    private func SubtypeInstances(def: DefSlot, receiver: ChirTypeId, owner: DefId): Option<ArrayList<ChirTypeId>> {
+    private func SubtypeInstances(def: DefSlot, receiver: ChirTypeId, owner: DefId,
+        subtypes: HashMap<UInt64, Bool>): Option<ArrayList<ChirTypeId>> {
         if (def.typeId == ARENA_INVALID_ID) { return None }
         let result = ArrayList<ChirTypeId>()
         if (Definition(def.typeId) == owner) { result.add(receiver); return Some(result) }
@@ -574,7 +568,7 @@ class ArenaDispatchTables {
                 if (!bindings.contains(binder)) { return None }
             }
             let instance = ArenaOptSubstitute(types, def.typeId, bindings)
-            if (!ReceiverSubtype(instance, receiver)) { return None }
+            if (!ArenaCachedSubtype(types, instance, receiver, subtypes)) { return None }
             if (!result.contains(instance)) { result.add(instance) }
         }
         // A nominal descendant missing a parent relation cannot prove a closed set.
@@ -642,18 +636,21 @@ public class ArenaDevirtualization {
         inlineFrozen!: Bool = false): (Int64, Bool) {
         let tables = ArenaDispatchTables(pkg.typeArena, forResolution: true, metadata: Some(pkg.wireMetadata))
         let name = pkg.typeArena.strings.Intern(pkg.name)
-        let summaries = ArenaTypeSummaries(pkg)
+        let summaries = ArenaTypeSummaries(pkg, jobs: jobs)
         let calls = Array<Option<ArrayList<ExprId>>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
-        ArenaForEachFunction(pkg, jobs, { id, body =>
-            if (instantiatedOnly) {
-                let fn = pkg.typeArena.ReadFunction(id)
-                if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
-                    if (fn.owner == ARENA_INVALID_ID) { return }
-                    let owner = pkg.typeArena.ReadDefinition(fn.owner)
-                    if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+        ArenaForEachFunctionWorker(pkg, jobs, { _ =>
+            let subtypes = HashMap<UInt64, Bool>()
+            { id: FuncId, body: ChirFuncArena =>
+                if (instantiatedOnly) {
+                    let fn = pkg.typeArena.ReadFunction(id)
+                    if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
+                        if (fn.owner == ARENA_INVALID_ID) { return }
+                        let owner = pkg.typeArena.ReadDefinition(fn.owner)
+                        if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+                    }
                 }
+                calls[Int64(id)] = Run(body, tables, summaries, closedWorld, name, subtypes)
             }
-            calls[Int64(id)] = Run(body, tables, summaries, closedWorld, name)
         })
         var changed = 0i64
         var hadCandidates = false
@@ -670,37 +667,43 @@ public class ArenaDevirtualization {
                 if (let Some(apply) <- frozen.Specialize(body, expr)) { callers.add((body, apply)) }
             }
         }
+        let frozenSubtypes = HashMap<UInt64, Bool>()
         for (id in frozen.functions) {
             let body = pkg.GetBody(id).getOrThrow()
-            if (let Some(edits) <- Run(body, tables, summaries, closedWorld, name)) { changed += edits.size }
+            if (let Some(edits) <- Run(body, tables, summaries, closedWorld, name, frozenSubtypes)) { changed += edits.size }
         }
         if (inlineFrozen && !callers.isEmpty()) {
-            let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()))
+            let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
             for (id in frozen.functions) {
                 let body = pkg.GetBody(id).getOrThrow()
                 for (expr in 0..body.ExprCount()) { inliner.TryInline(body, expr) }
                 body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                 body.Unfreeze()
             }
+            let edited = ArrayList<ChirFuncArena>()
             for ((body, expr) in callers) {
-                if (inliner.TryInline(body, expr)) {
-                    body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
-                    body.Unfreeze()
+                if (inliner.TryInline(body, expr) &&
+                    (edited.isEmpty() || edited[edited.size - 1].FunctionId() != body.FunctionId())) {
+                    edited.add(body)
                 }
             }
+            for (body in edited) {
+                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                body.Unfreeze()
+            }
         }
-        if (changed != 0) { pkg.RebuildGlobalUses() }
+        if (changed != 0) { pkg.MarkGlobalUsesDirty() }
         return (changed, hadCandidates)
     }
 
     private static func Run(body: ChirFuncArena, tables: ArenaDispatchTables, summaries: ArenaTypeSummaries,
-        closedWorld: Bool, packageName: StrId): Option<ArrayList<ExprId>> {
+        closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>): Option<ArrayList<ExprId>> {
         let calls = ArrayList<ExprId>()
         for (expr in 0..body.ExprCount()) {
             if (!body.IsDeleted(expr) && ArenaOptDispatch(ArenaExprKind(body.ReadExpr(expr).kind))) { calls.add(expr) }
         }
         if (calls.isEmpty()) { return None }
-        let analysis = ArenaTypeAnalysis(body, Some(summaries))
+        let analysis = ArenaTypeAnalysis(body, Some(summaries), subtypes: subtypes)
         let edits = ArrayList<ExprId>()
         for (expr in calls) {
             let kind = ArenaExprKind(body.ReadExpr(expr).kind)
@@ -715,9 +718,9 @@ public class ArenaDevirtualization {
                 }
                 ArenaOptStripRefs(body.Types(), UInt32(body.WordAt(body.Payload(def), 0)))
             }
-            let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName)
+            let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
             if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { continue }
-            if (let Some(edit) <- Rewrite(body, expr, callee, receiver, staticCall, tables)) { edits.add(edit) }
+            if (let Some(edit) <- Rewrite(body, expr, callee, receiver, staticCall, subtypes)) { edits.add(edit) }
         }
         if (!edits.isEmpty()) {
             body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
@@ -727,7 +730,7 @@ public class ArenaDevirtualization {
     }
 
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,
-        staticCall: Bool, tables: ArenaDispatchTables): Option<ExprId> {
+        staticCall: Bool, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
         let types = (body.Types() as ChirTypeArena).getOrThrow()
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
@@ -760,7 +763,7 @@ public class ArenaDevirtualization {
             let to = ArenaOptValueType(types, expected)
             let cast = if (self && from != ARENA_INVALID_ID && to != ARENA_INVALID_ID &&
                 ArenaOptKind(types, from, TypeKind.TYPE_CLASS) && ArenaOptKind(types, to, TypeKind.TYPE_CLASS) &&
-                (actual == from) == (expected == to) && tables.ReceiverSubtype(receiver, to)) {
+                (actual == from) == (expected == to) && ArenaCachedSubtype(types, receiver, to, subtypes)) {
                 ExprKind.CLASS_STATIC_CAST
             } else { ArenaDevirtConversion(types, actual, expected) }
             if (cast == ExprKind.INVALID) { return None }

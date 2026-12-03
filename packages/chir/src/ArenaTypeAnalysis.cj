@@ -35,6 +35,7 @@ public class ArenaTypeAnalysis {
     private let body: ChirBodyReader
     private let types: ChirTypeArena
     private let summaries: Option<ArenaTypeSummaries>
+    private let subtypes: HashMap<UInt64, Bool>
     private let concrete: Array<ChirTypeId>
     private let reachable: Array<Bool>
     private let slots: Array<UInt32>
@@ -44,9 +45,11 @@ public class ArenaTypeAnalysis {
 
     public init(body: ChirBodyReader) { this(body, None) }
 
-    init(body: ChirBodyReader, summaries: Option<ArenaTypeSummaries>) {
+    init(body: ChirBodyReader, summaries: Option<ArenaTypeSummaries>,
+        subtypes!: HashMap<UInt64, Bool> = HashMap<UInt64, Bool>()) {
         this.body = body
         this.summaries = summaries
+        this.subtypes = subtypes
         types = (body.Types() as ChirTypeArena).getOrThrow()
         concrete = Array<ChirTypeId>(Int64(body.ValueCount()), repeat: ARENA_TYPE_UNSEEN)
         slots = Array<UInt32>(concrete.size, repeat: ARENA_INVALID_ID)
@@ -210,11 +213,11 @@ public class ArenaTypeAnalysis {
                 let fact = Fact(operand)
                 if (source == ARENA_INVALID_ID || dest == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
                 if (fact == ARENA_TYPE_UNSEEN) { return fact }
-                if (ArenaOptSubtype(types, fact, dest) &&
-                    (ArenaOptSubtype(types, fact, source) || ArenaOptKind(types, source, TypeKind.TYPE_GENERIC))) {
+                if (ArenaCachedSubtype(types, fact, dest, subtypes) &&
+                    (ArenaCachedSubtype(types, fact, source, subtypes) || ArenaOptKind(types, source, TypeKind.TYPE_GENERIC))) {
                     return fact
                 }
-                if (ArenaOptKind(types, dest, TypeKind.TYPE_GENERIC) && ArenaOptSubtype(types, fact, source)) {
+                if (ArenaOptKind(types, dest, TypeKind.TYPE_GENERIC) && ArenaCachedSubtype(types, fact, source, subtypes)) {
                     // Generic casts carry the object unchanged. Its next nominal use
                     // still has to prove the instantiated subtype relationship.
                     return fact
@@ -242,6 +245,12 @@ public class ArenaTypeAnalysis {
     }
 }
 
+private class ArenaLocalTypeSummary {
+    var returned = ARENA_INVALID_ID
+    let members = HashMap<UInt32, ChirTypeId>()
+    let globals = HashMap<GlobalId, ChirTypeId>()
+}
+
 // Read-only package facts are built before the parallel rewrite. An unknown or
 // conflicting write poisons its storage summary for the whole package.
 class ArenaTypeSummaries {
@@ -250,7 +259,7 @@ class ArenaTypeSummaries {
     private let members = HashMap<UInt32, ChirTypeId>()
     private let globals = HashMap<GlobalId, ChirTypeId>()
 
-    init(pkg: ChirArenaPackage) {
+    init(pkg: ChirArenaPackage, jobs!: Int64 = 1) {
         types = pkg.typeArena
         let packageName = types.strings.Intern(pkg.name)
         for (id in pkg.globals) {
@@ -277,25 +286,54 @@ class ArenaTypeSummaries {
                 }
             }
         }
-        for (body in ArenaBodies(pkg)) {
-            if (body.RootGroup() == ARENA_INVALID_ID) { continue }
-            let fn = types.ReadFunction(body.FunctionId())
-            if (fn.signature == ARENA_INVALID_ID) { continue }
-            let sig = types.ReadType(fn.signature)
-            if (sig.argLen == 0) { continue }
-            let result = ArenaOptValueType(types, types.TypeArgument(fn.signature, sig.argLen - 1))
-            let collectReturn = ArenaOptKind(types, result, TypeKind.TYPE_CLASS) && !ArenaOptFinal(types, result)
-            var analysis: Option<ArenaTypeAnalysis> = None
-            if (collectReturn) {
-                let facts = ArenaTypeAnalysis(body)
-                analysis = Some(facts)
-                let found = ReturnFact(body, body.RootGroup(), facts)
-                if (found != ARENA_INVALID_ID && ArenaOptSubtype(types, found, result)) {
-                    returns[body.FunctionId()] = found
+        let locals = Array<Option<ArenaLocalTypeSummary>>(Int64(types.FunctionCount()), repeat: None)
+        let deferred = Array<Bool>(locals.size, repeat: false)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunctionWorker(pkg, jobs, { _ =>
+                let subtypes = HashMap<UInt64, Bool>()
+                { id: FuncId, body: ChirFuncArena =>
+                    try {
+                        locals[Int64(id)] = Collect(body, subtypes)
+                    } catch (_: ArenaOptTypeNotPrepared) {
+                        deferred[Int64(id)] = true
+                    }
                 }
+            })
+        })
+        let subtypes = HashMap<UInt64, Bool>()
+        for (i in 0..locals.size) {
+            let id = UInt32(i)
+            let local = if (deferred[i]) { Collect(pkg.GetBody(id).getOrThrow(), subtypes) } else { locals[i] }
+            if (let Some(summary) <- local) {
+                if (summary.returned != ARENA_INVALID_ID) { returns[id] = summary.returned }
+                for ((member, ty) in summary.members) { members[member] = MergeWrite(members[member], ty) }
+                for ((global, ty) in summary.globals) { globals[global] = MergeWrite(globals[global], ty) }
             }
-            if (!globals.isEmpty() || !members.isEmpty()) { CollectWrites(body, analysis) }
         }
+    }
+
+    private func Collect(body: ChirFuncArena, subtypes: HashMap<UInt64, Bool>): Option<ArenaLocalTypeSummary> {
+        if (body.RootGroup() == ARENA_INVALID_ID) { return None }
+        let fn = types.ReadFunction(body.FunctionId())
+        if (fn.signature == ARENA_INVALID_ID) { return None }
+        let sig = types.ReadType(fn.signature)
+        if (sig.argLen == 0) { return None }
+        let result = ArenaOptValueType(types, types.TypeArgument(fn.signature, sig.argLen - 1))
+        let collectReturn = ArenaOptKind(types, result, TypeKind.TYPE_CLASS) && !ArenaOptFinal(types, result)
+        let collectWrites = !globals.isEmpty() || !members.isEmpty()
+        if (!collectReturn && !collectWrites) { return None }
+        let summary = ArenaLocalTypeSummary()
+        var analysis: Option<ArenaTypeAnalysis> = None
+        if (collectReturn) {
+            let facts = ArenaTypeAnalysis(body, None, subtypes: subtypes)
+            analysis = Some(facts)
+            let found = ReturnFact(body, body.RootGroup(), facts)
+            if (found != ARENA_INVALID_ID && ArenaCachedSubtype(types, found, result, subtypes)) {
+                summary.returned = found
+            }
+        }
+        if (collectWrites) { CollectWrites(body, analysis, summary, subtypes) }
+        return Some(summary)
     }
 
     private func ReturnFact(body: ChirBodyReader, group: GroupId, analysis: ArenaTypeAnalysis,
@@ -364,7 +402,8 @@ class ArenaTypeSummaries {
         return false
     }
 
-    private func CollectWrites(body: ChirBodyReader, existing: Option<ArenaTypeAnalysis>): Unit {
+    private func CollectWrites(body: ChirBodyReader, existing: Option<ArenaTypeAnalysis>,
+        summary: ArenaLocalTypeSummary, subtypes: HashMap<UInt64, Bool>): Unit {
         var analysis = existing
         for (expr in 0..body.ExprCount()) {
             if (body.IsDeleted(expr)) { continue }
@@ -373,18 +412,20 @@ class ArenaTypeSummaries {
                 case ExprKind.STORE =>
                     if (ArenaValueTag(row.op1) != ARENA_GLOBAL) { continue }
                     let id = body.ReadValue(row.op1).meta
-                    let previous = globals.get(id) ?? continue
+                    if (!globals.contains(id)) { continue }
+                    let previous = summary.globals.get(id) ?? ARENA_TYPE_UNSEEN
                     if (body.FunctionId() != types.ReadGlobal(id).initializer) {
-                        globals[id] = ARENA_INVALID_ID
+                        summary.globals[id] = ARENA_INVALID_ID
                         continue
                     }
-                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
-                    globals[id] = MergeWrite(previous, analysis.getOrThrow().ConcreteType(row.op0))
+                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body, None, subtypes: subtypes)) }
+                    summary.globals[id] = MergeWrite(previous, analysis.getOrThrow().ConcreteType(row.op0))
                 case ExprKind.STORE_ELEMENT_REF =>
                     let (id, owner) = Member(body, expr, row.op1)
-                    let previous = members.get(id) ?? continue
-                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
-                    members[id] = MergeWrite(previous, MemberWriteType(owner, analysis.getOrThrow().ConcreteType(row.op0)))
+                    if (!members.contains(id)) { continue }
+                    let previous = summary.members.get(id) ?? ARENA_TYPE_UNSEEN
+                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body, None, subtypes: subtypes)) }
+                    summary.members[id] = MergeWrite(previous, MemberWriteType(owner, analysis.getOrThrow().ConcreteType(row.op0)))
                 case ExprKind.GET_ELEMENT_REF =>
                     let (id, owner) = Member(body, expr, row.op0)
                     if (!members.contains(id)) { continue }
@@ -394,13 +435,13 @@ class ArenaTypeSummaries {
                             case ExprKind.LOAD | ExprKind.DEBUGEXPR => ()
                             case ExprKind.STORE =>
                                 if (body.Operand(user, 1) != row.result || body.Operand(user, 0) == row.result) {
-                                    members[id] = ARENA_INVALID_ID
+                                    summary.members[id] = ARENA_INVALID_ID
                                 } else {
-                                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body)) }
+                                    if (analysis.isNone()) { analysis = Some(ArenaTypeAnalysis(body, None, subtypes: subtypes)) }
                                     let ty = analysis.getOrThrow().ConcreteType(body.Operand(user, 0))
-                                    members[id] = MergeWrite(members[id], MemberWriteType(owner, ty))
+                                    summary.members[id] = MergeWrite(summary.members.get(id) ?? ARENA_TYPE_UNSEEN, MemberWriteType(owner, ty))
                                 }
-                            case _ => members[id] = ARENA_INVALID_ID
+                            case _ => summary.members[id] = ARENA_INVALID_ID
                         }
                     }
                 case _ => ()
@@ -416,7 +457,7 @@ class ArenaTypeSummaries {
                 let kind = ArenaExprKind(body.ReadExpr(user).kind)
                 if (kind != ExprKind.LOAD && kind != ExprKind.DEBUGEXPR &&
                     (kind != ExprKind.STORE || body.Operand(user, 1) != value || body.Operand(user, 0) == value)) {
-                    globals[row.meta] = ARENA_INVALID_ID
+                    summary.globals[row.meta] = ARENA_INVALID_ID
                 }
             }
         }

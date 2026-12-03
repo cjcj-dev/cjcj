@@ -198,6 +198,12 @@ class ArenaPhase5DOptTest {
             fn.Verify()
         }
         let graph = ArenaCallGraph(f.pkg)
+        let direct = ArenaCallGraph(f.pkg, directOnly: true, jobs: 4)
+        @Expect(direct.DirectBottomUpSCCs(), graph.DirectBottomUpSCCs())
+        @Expect(direct.IsDirectRecursive(self.id))
+        @Expect(direct.IsDirectRecursive(right.id))
+        @Expect(!direct.IsDirectRecursive(leaf.id))
+        @Expect(direct.DirectCallCount(left.id), 3u32)
         @Expect(graph.Callees(top.id), [left.id])
         @Expect(graph.DirectCallCount(left.id), 3u32)
         @Expect(graph.Component(left.id), graph.Component(right.id))
@@ -222,7 +228,15 @@ class ArenaPhase5DOptTest {
         caller.Invoke(slot, caller.params[0], iface, caller.Value(f.unit))
         caller.body.AppendExpr(caller.entry, ExprKind.SPAWN, [caller.Ref(worker.id)], payload: [UInt64(worker.id), optAbsent])
         for (fn in [method, worker, caller]) { fn.Exit(fn.entry); fn.Verify() }
+        let direct = ArenaCallGraph(f.pkg, directOnly: true, jobs: 4)
+        @Expect(direct.Callees(caller.id).isEmpty())
+        @Expect(direct.BottomUpSCCs().isEmpty())
         let graph = ArenaCallGraph(f.pkg)
+        @Expect(direct.DirectBottomUpSCCs(), graph.DirectBottomUpSCCs())
+        for (id in [method.id, worker.id, caller.id]) {
+            @Expect(direct.IsDirectRecursive(id), graph.IsDirectRecursive(id))
+            @Expect(direct.DirectCallCount(id), graph.DirectCallCount(id))
+        }
         @Expect(graph.Callees(caller.id).contains(method.id))
         @Expect(graph.Callees(caller.id).contains(worker.id))
         @Expect(graph.Component(method.id) < graph.Component(caller.id))
@@ -1153,6 +1167,22 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func constEvalSkipsEmptyPackageOnlyWhenDependencyOutputIsDiscarded(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("empty")
+        fn.Exit(fn.entry)
+        let diag = BasicDiagnosticEngine()
+        diag.SetSourceManager(BasicSourceManager())
+        let pass = ArenaConstEval(diag)
+        let discarded = ArrayList<BCHIR>()
+        pass.RunOnPackage(f.pkg, discarded, initFuncs: Some([]), skipWhenEmpty: true)
+        @Expect(discarded.isEmpty())
+        let dependencies = ArrayList<BCHIR>()
+        pass.RunOnPackage(f.pkg, dependencies, initFuncs: Some([]))
+        @Expect(dependencies.size, 1)
+    }
+
+    @TestCase
     func constEvalNativeMultiBranchMatchesAt32Bits(): Unit {
         CheckConstEvalNativeSwitch(true, 11)
     }
@@ -1191,7 +1221,7 @@ class ArenaPhase5DOptTest {
                 initializer.Apply(initializer.entry, select.id, args: [input], result: result)
                 let global = StoreConstEvalGlobal(f, initializer, "result", result)
                 ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>(),
-                    initFuncs: Some([initializer.id]))
+                    initFuncs: Some([initializer.id]), skipWhenEmpty: true)
                 let row = f.types.ReadGlobal(global)
                 @Assert(row.initializerKind, 1u8)
                 @Expect(f.types.ReadConstant(row.initializer).bits, expected)
@@ -1222,7 +1252,8 @@ class ArenaPhase5DOptTest {
                 root.Exit(block)
             }
             root.Verify()
-            ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>())
+            ArenaConstEval(diag, is32BitPointer: is32BitPointer).RunOnPackage(f.pkg, ArrayList<BCHIR>(),
+                skipWhenEmpty: true)
             @Expect(f.types.ReadGlobal(f.pkg.globals[0]).initializerKind, if (is32BitPointer) { 1u8 } else { 2u8 })
             @Expect(f.types.ReadGlobal(f.pkg.globals[1]).initializerKind, if (is32BitPointer) { 2u8 } else { 1u8 })
         }

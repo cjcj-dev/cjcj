@@ -177,6 +177,11 @@ class ArenaRangeSymbolicPerfTest {
         f.Exit(done)
         let (arena, body, expressions) = f.Import()
         let id = SymbolicPerfExprId(expressions, branch)
+        let expected = ArenaRangeAnalysis(body).Selected(id)
+        let names = ArenaArrayNames(arena.typeArena.strings)
+        arena.typeArena.WithReadOnlyTypes({ =>
+            @Expect(ArenaRangeAnalysis(body, names, true, 64).Selected(id), expected)
+        })
         ArenaRangePropagation.RunOnPackage(arena, 2)
         @Expect(body.IsDeleted(id), sameArray)
         ChirArenaVerifier.Verify(body)

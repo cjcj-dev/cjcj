@@ -41,40 +41,39 @@ public class ArenaSmallOpts {
 
     public func GetEffectMap(): ArenaOptEffectMap { effects }
 
-    private func OptFinish(body: ChirFuncArena): Unit {
-        pkg.MarkGlobalUsesDirty()
-        ArenaOptClearWirePredecessors(pkg, body)
-        body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
-        body.Unfreeze()
-    }
-
     public func RunArrayListOpt(): Int64 {
-        var inliner: Option<ArenaFunctionInline> = None
-        var changed = 0i64
-        for (id in 0..types.FunctionCount()) {
-            let body = pkg.GetBody(id) ?? continue
-            let fn = types.ReadFunction(id)
-            if (body.RootGroup() == ARENA_INVALID_ID) { continue }
-            if (!ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayList", "[]") &&
-                !ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayList", "==") &&
-                !ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayListIterator", "next")) { continue }
-            let active = inliner ?? ArenaFunctionInline(pkg)
-            inliner = Some(active)
-            let before = changed
-            body.Unfreeze()
+        let candidates = Array<Bool>(Int64(types.FunctionCount()), repeat: false)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                if (body.RootGroup() == ARENA_INVALID_ID) { return }
+                let fn = types.ReadFunction(id)
+                candidates[Int64(id)] = ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayList", "[]") ||
+                    ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayList", "==") ||
+                    ArenaOptFunctionNamed(types, fn, "std.collection", "ArrayListIterator", "next")
+            })
+        })
+        if (!candidates.any({ selected => selected })) { return 0 }
+        let inliner = ArenaFunctionInline(pkg, jobs: jobs)
+        let localEffects = Array<Option<ArenaOptEffectMap>>(candidates.size, repeat: None)
+        let changed = RunLocal({ body =>
+            let id = Int64(body.FunctionId())
+            let local = ArenaOptEffectMap()
+            localEffects[id] = Some(local)
+            var changes = 0i64
             for (expr in 0..body.ExprCount()) {
-                if (body.IsDeleted(expr) || ArenaExprKind(body.ReadExpr(expr).kind) != ExprKind.APPLY) { continue }
+                if (body.IsDeleted(expr) || ArenaKind(body, expr) != ExprKind.APPLY) { continue }
                 let callee = body.Operand(expr, 0)
                 if (ArenaValueTag(callee) != ARENA_FUNCTION) { continue }
                 let row = types.ReadFunction(body.ReadValue(callee).meta)
                 if ((ArenaOptFunctionNamed(types, row, "std.core", "Array", "getUnchecked") ||
                     ArenaOptFunctionNamed(types, row, "std.core", "Array", "setUnchecked")) &&
-                    active.TryInline(body, expr, force: true)) { changed++ }
+                    inliner.TryInline(body, expr, force: true, localEffects: Some(local))) { changes++ }
             }
-            changed += RewriteArrayListStart(body)
-            if (changed != before) { OptFinish(body) }
+            changes + RewriteArrayListStart(body)
+        }, readOnlyTypes: false, selected: { id => candidates[Int64(id)] })
+        for (effect in localEffects) {
+            if (let Some(local) <- effect) { effects.Merge(local) }
         }
-        if (let Some(active) <- inliner) { effects.Merge(active.GetEffectMap()) }
         return changed
     }
 
@@ -131,20 +130,20 @@ public class ArenaSmallOpts {
     }
 
     public func RunArrayLambdaOpt(): Int64 {
-        // All matching rewrites intern the same canonical unit type.
-        RunLocal({ body => ArrayLambdaOpt(body) }, readOnlyTypes: false)
+        let unit = OptType(types, TypeKind.TYPE_UNIT)
+        RunLocal({ body => ArrayLambdaOpt(body, unit) })
     }
 
-    private func ArrayLambdaOpt(body: ChirFuncArena): Int64 {
+    private func ArrayLambdaOpt(body: ChirFuncArena, unit: ChirTypeId): Int64 {
         var changed = 0i64
         for (expr in 0..body.ExprCount()) {
             if (body.IsDeleted(expr)) { continue }
-            if (RewriteArrayLambda(body, expr) || DropZeroArrayInit(body, expr)) { changed++ }
+            if (RewriteArrayLambda(body, expr, unit) || DropZeroArrayInit(body, expr)) { changed++ }
         }
         return changed
     }
 
-    private func RewriteArrayLambda(body: ChirFuncArena, expr: ExprId): Bool {
+    private func RewriteArrayLambda(body: ChirFuncArena, expr: ExprId, unit: ChirTypeId): Bool {
         let row = body.ReadExpr(expr)
         if (ArenaExprKind(row.kind) != ExprKind.APPLY || body.FirstSuccessor(expr) != 3) { return false }
         let callee = body.Operand(expr, 0)
@@ -166,7 +165,7 @@ public class ArenaSmallOpts {
         body.InsertBefore(expr, ExprKind.CONSTANT, [body.Operand(constant, 0)], result: value,
             loc: body.ReadExpr(constant).packedLoc)
         let initialization = body.InsertBefore(expr, ExprKind.RAW_ARRAY_INIT_BY_VALUE, [raw, body.Operand(def, 0), value],
-            result: body.CreateValue(ARENA_LOCAL, OptType(types, TypeKind.TYPE_UNIT)), loc: row.packedLoc)
+            result: body.CreateValue(ARENA_LOCAL, unit), loc: row.packedLoc)
         CopyExprInfo(body, expr, initialization)
         if (row.result != ARENA_INVALID_ID) {
             body.ReplaceUses(row.result, raw)
@@ -426,10 +425,13 @@ public class ArenaSmallOpts {
         return RunLocal({ body => edit(body, plans[Int64(body.FunctionId())]) })
     }
 
-    private func RunLocal(pass: (ChirFuncArena) -> Int64, readOnlyTypes!: Bool = true): Int64 {
+    private func RunLocal(pass: (ChirFuncArena) -> Int64, readOnlyTypes!: Bool = true,
+        selected!: (FuncId) -> Bool = { _ => true }, completeBatch!: Bool = false): Int64 {
         let changes = Array<Int64>(Int64(types.FunctionCount()), repeat: 0)
+        let failures = Array<Option<Exception>>(if (completeBatch) { changes.size } else { 0 }, repeat: None)
         let visit = { id: FuncId, body: ChirFuncArena =>
-            if (body.RootGroup() != ARENA_INVALID_ID) {
+            if (!selected(id) || body.RootGroup() == ARENA_INVALID_ID) { return }
+            try {
                 body.Unfreeze()
                 // A failed edit may already have invalidated saved predecessor order.
                 changes[Int64(id)] = -1
@@ -438,6 +440,9 @@ public class ArenaSmallOpts {
                     body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
                     body.Unfreeze()
                 }
+            } catch (e: Exception) {
+                if (!completeBatch) { throw e }
+                failures[Int64(id)] = Some(e)
             }
         }
         try {
@@ -456,6 +461,12 @@ public class ArenaSmallOpts {
         var changed = 0i64
         for (count in changes) { changed += count }
         if (changed != 0) { pkg.MarkGlobalUsesDirty() }
+        for (failure in failures) {
+            if (let Some(e) <- failure) {
+                pkg.MarkGlobalUsesDirty()
+                throw e
+            }
+        }
         return changed
     }
 
@@ -502,7 +513,10 @@ public class ArenaSmallOpts {
 
     public func RunUnit2Void(): Int64 {
         let usesByFunction = pkg.funcUses
-        let modified = HashSet<FuncId>()
+        let plans = Array<ArrayList<(ExprId, ChirTypeId, ConstId)>>(Int64(types.FunctionCount()),
+            { _ => ArrayList<(ExprId, ChirTypeId, ConstId)>() })
+        var voidTy = ARENA_INVALID_ID
+        let unitConstants = HashMap<ChirTypeId, ConstId>()
         var changed = 0i64
         for (id in 0..types.FunctionCount()) {
             var fn = types.ReadFunction(id)
@@ -516,44 +530,58 @@ public class ArenaSmallOpts {
                 !ArenaOptKind(types, types.TypeArgument(fn.signature, sig.argLen - 1), TypeKind.TYPE_UNIT)) { continue }
             let uses = usesByFunction.get(id) ?? ArrayList<(FuncId, ExprId)>()
             if (!OnlyDirectCalls(id, uses)) { continue }
-            if (changed == 0) { pkg.MarkGlobalUsesDirty() }
-            let voidTy = OptType(types, TypeKind.TYPE_VOID)
+            if (voidTy == ARENA_INVALID_ID) { voidTy = OptType(types, TypeKind.TYPE_VOID) }
+            let signatureVoid = voidTy
             let oldSignature = fn.signature
             let args = Array<ChirTypeId>(Int64(sig.argLen), { i =>
-                if (UInt32(i) + 1 == sig.argLen) { voidTy } else { types.TypeArgument(oldSignature, UInt32(i)) }
+                if (UInt32(i) + 1 == sig.argLen) { signatureVoid } else { types.TypeArgument(oldSignature, UInt32(i)) }
             })
             fn.signature = types.InternType(sig, args)
             types.SetFunction(id, fn)
-            if (let Some(body) <- pkg.GetBody(id)) {
-                body.Unfreeze()
-                RemoveUnitReturn(body)
-                modified.add(id)
-            }
+            plans[Int64(id)].add((ARENA_INVALID_ID, ARENA_INVALID_ID, ARENA_INVALID_ID))
             for ((owner, expr) in uses) {
                 let body = pkg.GetBody(owner).getOrThrow()
-                body.Unfreeze()
-                let value = body.Operand(expr, 0)
-                body.UpdateValueType(value, fn.signature)
                 let result = body.ReadExpr(expr).result
-                if (result != ARENA_INVALID_ID) {
+                var literal = ARENA_INVALID_ID
+                if (result != ARENA_INVALID_ID && body.ReadValue(result).userLen != 0) {
                     let old = body.ReadValue(result).typeId
-                    if (body.ReadValue(result).userLen != 0) {
-                        let unit = body.InsertBefore(expr, ExprKind.CONSTANT,
-                            [ArenaOptLiteral(body, old, LiteralKind.UNIT)], result: body.CreateValue(ARENA_LOCAL, old))
-                        body.ReplaceUses(result, body.ReadExpr(unit).result)
+                    if (let Some(existing) <- unitConstants.get(old)) {
+                        literal = existing
+                    } else {
+                        var row = ConstSlot()
+                        row.typeId = old
+                        row.kind = UInt8(LiteralKindIndex(LiteralKind.UNIT))
+                        literal = types.InternConstant(row)
+                        unitConstants[old] = literal
                     }
-                    body.UpdateValueType(result, voidTy)
                 }
-                modified.add(owner)
+                plans[Int64(owner)].add((expr, fn.signature, literal))
             }
             changed++
         }
-        var failure: Option<Exception> = None
-        for (id in modified) {
-            try { OptFinish(pkg.GetBody(id).getOrThrow()) }
-            catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
-        }
-        if (let Some(e) <- failure) { throw e }
+        if (changed == 0) { return 0 }
+        let resultVoid = voidTy
+        // Finalize all selected bodies even if one fails verification.
+        RunLocal({ body =>
+            let edits = plans[Int64(body.FunctionId())]
+            for ((expr, signature, literal) in edits) {
+                if (expr == ARENA_INVALID_ID) {
+                    RemoveUnitReturn(body)
+                    continue
+                }
+                body.UpdateValueType(body.Operand(expr, 0), signature)
+                let result = body.ReadExpr(expr).result
+                if (result == ARENA_INVALID_ID) { continue }
+                let old = body.ReadValue(result).typeId
+                if (body.ReadValue(result).userLen != 0) {
+                    let unit = body.InsertBefore(expr, ExprKind.CONSTANT,
+                        [body.CreateValue(ARENA_LITERAL, old, meta: literal)], result: body.CreateValue(ARENA_LOCAL, old))
+                    body.ReplaceUses(result, body.ReadExpr(unit).result)
+                }
+                body.UpdateValueType(result, resultVoid)
+            }
+            edits.size
+        }, selected: { id => !plans[Int64(id)].isEmpty() }, completeBatch: true)
         return changed
     }
 

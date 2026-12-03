@@ -262,6 +262,11 @@ public class ChirArenaPackage {
         }
     }
 
+    // Parallel pass workers own body contents and never edit the directory.
+    func SnapshotBodies(): Array<Option<ChirFuncArena>> {
+        synchronized(bodyMutex) { bodies.toArray() }
+    }
+
     public func HasBody(id: FuncId): Bool { GetBody(id).isSome() }
 
     func AddDefinition(id: DefId): Unit {

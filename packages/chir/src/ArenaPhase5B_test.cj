@@ -298,6 +298,44 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func ordinaryBodyStaysFrozenThroughBoxingAndRegionPasses(): Unit {
+        let f = Phase5BFixture()
+        let (fn, entry) = f.Define("ordinary")
+        f.Exit(entry)
+        let arena = f.Import()
+        let body = Phase5BBody(arena, fn)
+        body.Freeze(verify: true)
+        let types = arena.typeArena.TypeCount()
+        let exit = body.ReadBlock(Phase5BEntry(body)).lastExpr
+        ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
+        @ExpectThrows[IllegalStateException](body.SetExprLocation(exit, 0))
+        ArenaSetMemRegion().RunOnPackage(arena, jobs: 2)
+        @ExpectThrows[IllegalStateException](body.SetExprLocation(exit, 0))
+        @Expect(arena.typeArena.TypeCount(), types)
+        @Expect(ArenaKind(body, exit), ExprKind.EXIT)
+    }
+
+    @TestCase
+    public func regionPassFlattensAnExclaveWithoutModalTypes(): Unit {
+        let f = Phase5BFixture()
+        let (fn, entry) = f.Define("ordinaryExclave")
+        let exclave = f.b.CreateExclave(entry)
+        entry.AppendExpression(exclave)
+        let group = f.b.CreateBlockGroup(fn)
+        exclave.AppendBlockGroup(group)
+        let nested = f.b.CreateBlock(group)
+        group.SetEntryBlock(nested)
+        f.Exit(nested)
+        let arena = f.Import()
+        let body = Phase5BBody(arena, fn)
+        let first = Phase5BEntry(body)
+        @Assert(ArenaKind(body, body.ReadBlock(first).lastExpr), ExprKind.EXCLAVE)
+        ArenaSetMemRegion().RunOnPackage(arena, jobs: 2)
+        @Expect(ArenaKind(body, body.ReadBlock(first).lastExpr), ExprKind.GOTO)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase
     public func recursiveStructFieldBoxesAndUnboxes(): Unit {
         let f = Phase5BFixture()
         let def = f.b.CreateStructDef(f.pkg.GetName(), "Recursive")

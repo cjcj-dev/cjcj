@@ -54,15 +54,38 @@ func ArenaBoundsHint(num: ArenaNumber, range: ArenaInterval, length: UInt64, dim
     return "array index ${num.Text(range.lo)} is past the end of array (which contains ${length} elements)"
 }
 
+private class ArenaRangeEdits {
+    let constants = ArrayList<(ExprId, ConstSlot)>()
+    let prepared = ArrayList<(ExprId, ConstId)>()
+    let branches = ArrayList<(ExprId, ValId)>()
+    let bounds = ArrayList<ExprId>()
+    let overflow = ArrayList<ExprId>()
+}
+
 public class ArenaRangePropagation {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64,
         targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8), diag!: Option<DiagnosticEngine> = None): Int64 {
         let count = if (diag.isSome()) { Int64(pkg.typeArena.FunctionCount()) } else { 0 }
         let reports = Array<ArrayList<(BasicRange, String)>>(count, { _ => ArrayList<(BasicRange, String)>() })
-        let changes = RunArenaLocalPass(pkg, jobs, { body =>
-            let report: Option<ArrayList<(BasicRange, String)>> =
-                if (diag.isSome()) { Some(reports[Int64(body.FunctionId())]) } else { None }
-            Run(body, targetPtrBits, report)
+        let types = pkg.typeArena
+        let names = ArenaArrayNames(types.strings)
+        let edits = Array<Option<ArenaRangeEdits>>(Int64(types.FunctionCount()), repeat: None)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                let report: Option<ArrayList<(BasicRange, String)>> =
+                    if (diag.isSome()) { Some(reports[Int64(id)]) } else { None }
+                edits[Int64(id)] = Some(CollectEdits(body, names, targetPtrBits, report))
+            })
+        })
+        for (entry in edits) {
+            if (let Some(plan) <- entry) {
+                for ((expr, literal) in plan.constants) {
+                    plan.prepared.add((expr, types.InternConstant(literal)))
+                }
+            }
+        }
+        let changes = types.WithReadOnlyTypes({ =>
+            RunArenaLocalPass(pkg, jobs, { body => ApplyEdits(body, edits[Int64(body.FunctionId())].getOrThrow()) })
         })
         if (let Some(engine) <- diag) {
             for (functionReports in reports) {
@@ -76,19 +99,16 @@ public class ArenaRangePropagation {
         return changes
     }
 
-    private static func Run(body: ChirFuncArena, targetPtrBits: UInt64,
-        reports: Option<ArrayList<(BasicRange, String)>>): Int64 {
-        let analysis = ArenaRangeAnalysis(body, targetPtrBits: targetPtrBits)
-        let constants = ArrayList<(ExprId, UInt64)>()
-        let branches = ArrayList<(ExprId, ValId)>()
-        let bounds = ArrayList<ExprId>()
-        let overflow = ArrayList<ExprId>()
+    private static func CollectEdits(body: ChirFuncArena, names: ArenaArrayNames, targetPtrBits: UInt64,
+        reports: Option<ArrayList<(BasicRange, String)>>): ArenaRangeEdits {
+        let analysis = ArenaRangeAnalysis(body, names, true, targetPtrBits)
+        let edits = ArenaRangeEdits()
         analysis.Visit({ e =>
             let kind = ArenaKind(body, e)
             let result = body.ReadExpr(e).result
             let selected = analysis.Selected(e)
             if (selected != ARENA_INVALID_ID) {
-                branches.add((e, body.Operand(e, body.FirstSuccessor(e) + selected)))
+                edits.branches.add((e, body.Operand(e, body.FirstSuccessor(e) + selected)))
             } else if (result != ARENA_INVALID_ID && !body.IsTerminator(e) &&
                 (ArenaCompare(kind) || ArenaArith(kind) || kind == ExprKind.NOT || kind == ExprKind.AND ||
                     kind == ExprKind.OR || kind == ExprKind.BITNOT || kind == ExprKind.BITAND || kind == ExprKind.BITOR ||
@@ -96,7 +116,13 @@ public class ArenaRangePropagation {
                     kind == ExprKind.NUMERIC_CAST || kind == ExprKind.LOAD || kind == ExprKind.FIELD)) {
                 let num = analysis.Number(result)
                 let range = analysis.Range(result)
-                if (num.width != 0 && range.Single()) { constants.add((e, num.Bits(range.lo))) }
+                if (num.width != 0 && range.Single()) {
+                    var literal = ConstSlot()
+                    literal.kind = if (num.kind == 15) { 1u8 } else { 2u8 }
+                    literal.typeId = body.ReadValue(result).typeId
+                    literal.bits = num.Bits(range.lo)
+                    edits.constants.add((e, literal))
+                }
             }
             if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
                 let annotations = body.ExprAnnotations(e)
@@ -109,24 +135,28 @@ public class ArenaRangePropagation {
                     }
                 })
                 if (target == 0 && ArenaAnnotationBits(body, annotations, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1) != 0) {
-                    bounds.add(e)
+                    edits.bounds.add(e)
                 }
             }
             if (ArenaArith(PlainExprKind(kind)) && result != ARENA_INVALID_ID &&
                 ArenaOverflow(body, e) == OverflowStrategy.THROWING &&
                 ArenaAnnotationBits(body, body.ExprAnnotations(e), CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 0) == 0 &&
-                ProvesNoOverflow(body, analysis, e)) { overflow.add(e) }
+                ProvesNoOverflow(body, analysis, e)) { edits.overflow.add(e) }
         })
-        for (e in bounds) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0) }
-        for (e in overflow) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1) }
-        for ((e, bits) in constants) { FoldConstant(body, e, bits) }
-        for ((e, target) in branches) {
+        return edits
+    }
+
+    private static func ApplyEdits(body: ChirFuncArena, edits: ArenaRangeEdits): Int64 {
+        for (e in edits.bounds) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0) }
+        for (e in edits.overflow) { ArenaSetExprAnnotation(body, e, CHIRFB_ANNOTATION_NEVER_OVERFLOW_INFO, 1) }
+        for ((e, literal) in edits.prepared) { FoldConstant(body, e, literal) }
+        for ((e, target) in edits.branches) {
             let parent = body.ReadLink(e).parent
             let loc = body.ReadExpr(e).packedLoc
             body.RemoveExpr(e)
             body.AppendExpr(parent, ExprKind.GOTO, [target], loc: loc)
         }
-        return constants.size + branches.size + bounds.size + overflow.size
+        return edits.prepared.size + edits.branches.size + edits.bounds.size + edits.overflow.size
     }
 
     private static func ProvesNoOverflow(body: ChirFuncArena, analysis: ArenaRangeAnalysis, e: ExprId): Bool {
@@ -144,17 +174,12 @@ public class ArenaRangePropagation {
         return true
     }
 
-    private static func FoldConstant(body: ChirFuncArena, e: ExprId, bits: UInt64): Unit {
+    private static func FoldConstant(body: ChirFuncArena, e: ExprId, literal: ConstId): Unit {
         let expr = body.ReadExpr(e)
         let link = body.ReadLink(e)
         let result = expr.result
         let ty = body.ReadValue(result).typeId
-        var literal = ConstSlot()
-        literal.kind = if (ArenaNumberFor(body, result).kind == 15) { 1u8 } else { 2u8 }
-        literal.bits = bits
-        literal.typeId = ty
-        let id = (body.Types() as ChirTypeArena).getOrThrow().InternConstant(literal)
-        let operand = body.CreateValue(ARENA_LITERAL, ty, meta: id)
+        let operand = body.CreateValue(ARENA_LITERAL, ty, meta: literal)
         // Keep the result ValId, including references outside the operand use list.
         let scratch = body.CreateValue(ARENA_LOCAL, ty)
         let annotations = body.ExprAnnotations(e)

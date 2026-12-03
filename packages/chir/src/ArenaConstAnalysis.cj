@@ -296,10 +296,7 @@ public class ArenaConstAnalysis {
     public func ResolvedTarget(block: BlockId): BlockId { targets[Int64(block)] }
     public func Reached(block: BlockId): Bool { ArenaBit(reached, block) }
 
-    private func KindOf(value: ValId): TypeKind {
-        let ty = body.ReadValue(value).typeId
-        return if (ty == ARENA_INVALID_ID) { TypeKind.TYPE_INVALID } else { ArenaWireTypeKind(body.Types().ReadType(ty).kind) }
-    }
+    private func KindOf(value: ValId): TypeKind { ArenaConstValueKind(body, value) }
 
     private static func Literal(types: ChirTypeReader, literal: ConstSlot): ArenaConstCell {
         if (literal.kind < 1 || literal.kind > 4 || literal.typeId == ARENA_INVALID_ID) { return unknown }
@@ -662,7 +659,41 @@ public class ArenaConstAnalysis {
         }
     }
 
-    public func Rewrite(): Int64 {
+    public func Rewrite(): Int64 { Facts().Rewrite() }
+
+    func Facts(): ArenaConstFacts { ArenaConstFacts(body, cells, constants, reached, targets) }
+}
+
+private func ArenaConstValueKind(body: ChirFuncArena, value: ValId): TypeKind {
+    let ty = body.ReadValue(value).typeId
+    return if (ty == ARENA_INVALID_ID) { TypeKind.TYPE_INVALID } else {
+        ArenaWireTypeKind(body.Types().ReadType(ty).kind)
+    }
+}
+
+// Retain the solved values and edges across the type-arena phase boundary.
+// The worker's dense block-by-slot matrix is only needed while solving.
+class ArenaConstFacts {
+    private let body: ChirFuncArena
+    private let cells: Array<ArenaConstCell>
+    private let constants: Array<UInt64>
+    private let reached: Array<UInt64>
+    private let targets: Array<BlockId>
+
+    init(body: ChirFuncArena, cells: Array<ArenaConstCell>, constants: Array<UInt64>,
+        reached: Array<UInt64>, targets: Array<BlockId>) {
+        this.body = body
+        this.cells = cells
+        this.constants = constants
+        this.reached = reached
+        this.targets = targets
+    }
+
+    func Value(id: ValId): ArenaConstCell { cells[Int64(ArenaValueIndex(id))] }
+    func ResolvedTarget(block: BlockId): BlockId { targets[Int64(block)] }
+    func Reached(block: BlockId): Bool { ArenaBit(reached, block) }
+
+    func Rewrite(): Int64 {
         var changed: Int64 = 0
         let count = body.ExprCount()
         for (id in 0u32..count) {
@@ -684,7 +715,7 @@ public class ArenaConstAnalysis {
             if (ArenaBit(constants, ArenaValueIndex(row.result))) {
                 let cell = Value(row.result)
                 let ty = body.ReadValue(row.result).typeId
-                if (ScalarTag(KindOf(row.result)) != cell.tag) { continue }
+                if (ScalarTag(ArenaConstValueKind(body, row.result)) != cell.tag) { continue }
                 let literalKind = if (cell.tag == ArenaConstCell.BoolValue) { LiteralKind.BOOL }
                     else if (cell.tag == ArenaConstCell.Float) { LiteralKind.FLOAT }
                     else if (cell.tag == ArenaConstCell.RuneValue) { LiteralKind.RUNE } else { LiteralKind.INT }
@@ -712,7 +743,7 @@ public class ArenaConstAnalysis {
             return ARENA_INVALID_ID
         }
         if (ExprKindMajor(kind) != ExprMajorKind.BINARY_EXPR) { return ARENA_INVALID_ID }
-        let tag = ScalarTag(KindOf(row.result))
+        let tag = ScalarTag(ArenaConstValueKind(body, row.result))
         if (tag != ArenaConstCell.Int && tag != ArenaConstCell.UInt) { return ARENA_INVALID_ID }
         let lhs = Value(row.op0)
         let rhs = Value(row.op1)

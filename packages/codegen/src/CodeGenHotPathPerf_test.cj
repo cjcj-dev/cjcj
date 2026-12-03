@@ -7,6 +7,7 @@ import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
+import cjcj::utils.IsDebugAssertEnabled
 
 @Test
 public class CodeGenHotPathPerfTest {
@@ -17,6 +18,58 @@ public class CodeGenHotPathPerfTest {
         let diag = DiagnosticEngine()
         let data = CHIRData(chir.context, chir.CreatePackage("codegen_hot_path"))
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
+    }
+
+    @TestCase
+    public func staticGenericTopologicalSortPreservesContentOrderForTies(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try {
+            let ty = CGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
+            let a = GetOrInsertCodeGenGlobal(module, "topo_a", ty)
+            let b = GetOrInsertCodeGenGlobal(module, "topo_b", ty)
+            let c = GetOrInsertCodeGenGlobal(module, "topo_c", ty)
+            let d = GetOrInsertCodeGenGlobal(module, "topo_d", ty)
+            let e = GetOrInsertCodeGenGlobal(module, "topo_e", ty)
+            let ctx = module.GetCGContext()
+            ctx.AddDependentPartialOrderOfTypes(a, c)
+            ctx.AddDependentPartialOrderOfTypes(a, d)
+            ctx.AddDependentPartialOrderOfTypes(b, e)
+            for ((name, value) in [("topo_d", d), ("topo_b", b), ("topo_c", c), ("topo_a", a), ("topo_e", e)]) {
+                unsafe { LLVMSetInitializer(value, LLVMConstNull(ty)) }
+                ctx.RegisterReflectGeneratedStaticGIName(name)
+            }
+            let table = EmitStaticGenericTITable(module)
+            @Assert(!table.isNull())
+            let initializer = unsafe { LLVMGetInitializer(table) }
+            let expected = [b, a, e, d, c]
+            for (i in 0..expected.size) {
+                @Expect(unsafe { LLVMGetOperand(initializer, UInt32(i)).toUIntNative() }, expected[i].toUIntNative())
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func staticGenericTopologicalSortLeavesCycleOutOfReleasePrefix(): Unit {
+        if (IsDebugAssertEnabled()) { return }
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try {
+            let ty = CGType.GetOrCreateTypeInfoType(module.GetLLVMContext())
+            let a = GetOrInsertCodeGenGlobal(module, "cycle_a", ty)
+            let b = GetOrInsertCodeGenGlobal(module, "cycle_b", ty)
+            let c = GetOrInsertCodeGenGlobal(module, "cycle_control", ty)
+            let ctx = module.GetCGContext()
+            ctx.AddDependentPartialOrderOfTypes(a, b)
+            ctx.AddDependentPartialOrderOfTypes(b, a)
+            let sorted = TopologicalSortStaticGIs(module, ArrayList<LLVMValueRef>([a, c, b]))
+            @Assert(sorted.size, 1)
+            @Expect(sorted[0].toUIntNative(), c.toUIntNative())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
     }
 
     private func EmitCensusStore(changeEnvAfterModuleInit!: Bool = false): CGValueRepresentationState {

@@ -118,9 +118,9 @@ func ArenaArithmeticPoint(num: ArenaNumber, kind: ExprKind, x: UInt64, y: UInt64
     return UIntOverflowResult(r.isOverflow, BCHIRUInt64FromCell(r.value))
 }
 
-private enum ArenaArrayMethod { | Other | Init | Slice | Size | SizeField | Access }
+enum ArenaArrayMethod { | Other | Init | Slice | Size | SizeField | Access }
 
-private class ArenaArrayNames {
+class ArenaArrayNames {
     let core: StrId
     let array: StrId
     let ctor: StrId
@@ -321,6 +321,10 @@ public class ArenaRangeAnalysis {
     private var narrowing = false
 
     public init(body: ChirFuncArena, refine!: Bool = true, targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8)) {
+        this(body, ArenaArrayNames((body.Types() as ChirTypeArena).getOrThrow().strings), refine, targetPtrBits)
+    }
+
+    init(body: ChirFuncArena, names: ArenaArrayNames, refine: Bool, targetPtrBits: UInt64) {
         this.body = body
         this.refine = refine
         this.targetPtrBits = targetPtrBits
@@ -328,7 +332,6 @@ public class ArenaRangeAnalysis {
         let formats = Array<ArenaNumber>(values, { i => ArenaNumberFor(body, body.ValueIdAt(UInt32(i)), targetPtrBits: targetPtrBits) })
         numbers = formats
         arrayLengths = Array<Bool>(values, repeat: false)
-        let names = ArenaArrayNames((body.Types() as ChirTypeArena).getOrThrow().strings)
         methods = Array<ArenaArrayMethod>(Int64(body.ExprCount()), { i =>
             if (body.IsDeleted(UInt32(i))) { ArenaArrayMethod.Other } else { names.ArrayMethod(body, UInt32(i)) }
         })

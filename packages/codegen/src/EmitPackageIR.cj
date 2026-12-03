@@ -1765,7 +1765,7 @@ private func EmitStaticGenericTIsAndLLVMUsed(cgMod: CGModule): Unit {
     }
 }
 
-private func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
+internal func EmitStaticGenericTITable(cgMod: CGModule): LLVMValueRef {
     let staticGINames = cgMod.GetCGContext().GetStaticGINames()
     let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
     let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext())
@@ -1918,73 +1918,42 @@ private func IsLocalLinkageValue(linkage: Int32): Bool {
     return linkage == LLVMLinkageValue(LLVMLinkage.Internal) || linkage == LLVMLinkageValue(LLVMLinkage.Private)
 }
 
-private func TopologicalSortStaticGIs(cgMod: CGModule, content: ArrayList<LLVMValueRef>): ArrayList<LLVMValueRef> {
-    let partialOrder = cgMod.GetCGContext().GetDependentPartialOrderOfTypes()
-    let partialOrderSet = HashMap<UIntNative, HashSet<UIntNative>>()
-    for (pair in partialOrder) {
-        let smaller = pair.smaller.toUIntNative()
-        if (!partialOrderSet.contains(smaller)) {
-            partialOrderSet[smaller] = HashSet<UIntNative>()
-        }
-        partialOrderSet[smaller].add(pair.bigger.toUIntNative())
+internal func TopologicalSortStaticGIs(cgMod: CGModule, content: ArrayList<LLVMValueRef>): ArrayList<LLVMValueRef> {
+    let indices = HashMap<UIntNative, Int64>()
+    for (i in 0..content.size) { indices[content[i].toUIntNative()] = i }
+    let incoming = Array<ArrayList<Int64>>(content.size, { _ => ArrayList<Int64>() })
+    let outgoing = Array<ArrayList<Int64>>(content.size, { _ => ArrayList<Int64>() })
+    let indegrees = Array<Int64>(content.size, repeat: 0)
+    for (pair in cgMod.GetCGContext().GetDependentPartialOrderOfTypes()) {
+        let target = indices.get(pair.bigger.toUIntNative()) ?? continue
+        indegrees[target]++
+        if (let Some(source) <- indices.get(pair.smaller.toUIntNative())) { incoming[target].add(source) }
     }
-    let indegrees = ArrayList<Int64>()
-    for (_ in content) {
-        indegrees.add(0)
-    }
-    for (pair in partialOrder) {
-        let biggerIdx = IndexOfStaticGI(content, pair.bigger)
-        if (biggerIdx >= 0) {
-            indegrees[biggerIdx] = indegrees[biggerIdx] + 1
-        }
-    }
-    let queue = ArrayList<LLVMValueRef>()
-    var contentIdx: Int64 = 0
-    while (contentIdx < content.size) {
-        if (indegrees[contentIdx] == 0) {
-            queue.add(content[contentIdx])
-        }
-        contentIdx++
-    }
-    let result = ArrayList<LLVMValueRef>()
-    var queueIdx: Int64 = 0
-    while (queueIdx < queue.size) {
-        let current = queue[queueIdx]
-        queueIdx++
-        result.add(current)
-        var targetIdx: Int64 = 0
-        while (targetIdx < content.size) {
-            if (HasStaticGIPartialOrder(partialOrderSet, current, content[targetIdx])) {
-                indegrees[targetIdx] = indegrees[targetIdx] - 1
-                if (indegrees[targetIdx] == 0) {
-                    queue.add(content[targetIdx])
-                }
+    let queue = ArrayList<Int64>(content.size)
+    let lastTarget = Array<Int64>(content.size, repeat: -1)
+    for (target in 0..content.size) {
+        // Visit successors in content order, the same order as initial roots.
+        for (source in incoming[target]) {
+            if (lastTarget[source] != target) {
+                outgoing[source].add(target)
+                lastTarget[source] = target
             }
-            targetIdx++
+        }
+        if (indegrees[target] == 0) { queue.add(target) }
+    }
+    let result = ArrayList<LLVMValueRef>(content.size)
+    var next = 0i64
+    while (next < queue.size) {
+        let current = queue[next]
+        next++
+        result.add(content[current])
+        for (target in outgoing[current]) {
+            indegrees[target]--
+            if (indegrees[target] == 0) { queue.add(target) }
         }
     }
     CJC_ASSERT(result.size == content.size)
     return result
-}
-
-private func IndexOfStaticGI(content: ArrayList<LLVMValueRef>, value: LLVMValueRef): Int64 {
-    var idx: Int64 = 0
-    while (idx < content.size) {
-        if (content[idx].toUIntNative() == value.toUIntNative()) {
-            return idx
-        }
-        idx++
-    }
-    return -1
-}
-
-private func HasStaticGIPartialOrder(partialOrder: HashMap<UIntNative, HashSet<UIntNative>>, smaller: LLVMValueRef,
-    bigger: LLVMValueRef): Bool {
-    let smallerKey = smaller.toUIntNative()
-    if (!partialOrder.contains(smallerKey)) {
-        return false
-    }
-    return partialOrder[smallerKey].contains(bigger.toUIntNative())
 }
 
 internal func ConstLLVMArray(elementType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
