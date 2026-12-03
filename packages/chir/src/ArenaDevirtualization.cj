@@ -102,6 +102,151 @@ func ArenaOptSubstitute(types: ChirTypeArena, id: ChirTypeId, bindings: HashMap<
     return id
 }
 
+func ArenaOptRefDepth(types: ChirTypeReader, id: ChirTypeId): Int64 {
+    var depth = 0i64
+    var current = id
+    while (ArenaOptKind(types, current, TypeKind.TYPE_REFTYPE)) {
+        depth++
+        current = types.TypeArgument(current, 0)
+    }
+    return depth
+}
+
+func ArenaOptIsGenericRelated(types: ChirTypeReader, id: ChirTypeId): Bool {
+    if (id == ARENA_INVALID_ID) { return false }
+    let row = types.ReadType(id)
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
+    for (i in 0..row.argLen) {
+        if (ArenaOptIsGenericRelated(types, types.TypeArgument(id, i))) { return true }
+    }
+    return false
+}
+
+func ArenaOptHasGenericInNonFuncScope(types: ChirTypeReader, id: ChirTypeId): Bool {
+    if (id == ARENA_INVALID_ID) { return false }
+    let row = types.ReadType(id)
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))) { return false }
+    if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
+    for (i in 0..row.argLen) {
+        if (ArenaOptHasGenericInNonFuncScope(types, types.TypeArgument(id, i))) { return true }
+    }
+    return false
+}
+
+func ArenaOptIsNumericKind(kind: TypeKind): Bool {
+    let index = TypeKindIndex(kind)
+    index >= TypeKindIndex(TypeKind.TYPE_INT8) && index <= TypeKindIndex(TypeKind.TYPE_FLOAT64)
+}
+
+private func ArenaOptIsUnsignedIntegerKind(kind: TypeKind): Bool {
+    match (kind) {
+        case TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
+            TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE => true
+        case _ => false
+    }
+}
+
+func ArenaOptIsValueKind(kind: TypeKind): Bool {
+    if (ArenaOptIsNumericKind(kind)) { return true }
+    return match (kind) {
+        case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE | TypeKind.TYPE_UNIT | TypeKind.TYPE_ENUM |
+            TypeKind.TYPE_TUPLE | TypeKind.TYPE_STRUCT | TypeKind.TYPE_VARRAY | TypeKind.TYPE_CPOINTER |
+            TypeKind.TYPE_CSTRING | TypeKind.TYPE_FUNC => true
+        case _ => false
+    }
+}
+
+func ArenaOptIsReferenceKind(kind: TypeKind): Bool {
+    kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_RAWARRAY || kind == TypeKind.TYPE_BOXTYPE ||
+        kind == TypeKind.TYPE_THIS
+}
+
+private func ArenaOptIsStructArray(types: ChirTypeReader, id: ChirTypeId): Bool {
+    if (!ArenaOptKind(types, id, TypeKind.TYPE_STRUCT)) { return false }
+    let defId = types.ReadType(id).defId
+    if (defId == ARENA_INVALID_ID) { return false }
+    let def = types.ReadDefinition(defId)
+    return def.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID &&
+        types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Array"
+}
+
+func ArenaOptFixInstantiatedCast(types: ChirTypeArena, body: ChirFuncArena, expr: ExprId, kind: ExprKind,
+    clonedSlot!: ValId = ARENA_INVALID_ID): ValId {
+    if (body.IsDeleted(expr)) { return clonedSlot }
+    var operand = body.Operand(expr, 0)
+    let result = body.ReadExpr(expr).result
+    let from = body.ReadValue(operand).typeId
+    let to = body.ReadValue(result).typeId
+    if (ArenaOptIsGenericRelated(types, if (kind == ExprKind.CAST_TO_GENERIC) { to } else { from })) {
+        return clonedSlot
+    }
+    if (from == to) {
+        if (kind == ExprKind.CLASS_STATIC_CAST) { return clonedSlot }
+        if (ArenaValueTag(operand) != ARENA_LOCAL) {
+            for (group in 0..body.GroupCount()) {
+                if (body.ReadGroup(group).returnValue == result) {
+                    // Return slots must remain local values.
+                    ArenaOptRewrite(body, expr, ExprKind.CLASS_STATIC_CAST, [operand], [])
+                    return clonedSlot
+                }
+            }
+        }
+        body.ReplaceUses(result, operand)
+        ArenaOptRetargetReturnSlots(body, result, operand)
+        let nextSlot = if (clonedSlot == result) { operand } else { clonedSlot }
+        body.RemoveExpr(expr)
+        return nextSlot
+    }
+    let srcBase = ArenaOptStripRefs(types, from)
+    let dstBase = ArenaOptStripRefs(types, to)
+    let srcDepth = ArenaOptRefDepth(types, from)
+    let dstDepth = ArenaOptRefDepth(types, to)
+    let srcKind = ArenaWireTypeKind(types.ReadType(srcBase).kind)
+    let dstKind = ArenaWireTypeKind(types.ReadType(dstBase).kind)
+    let srcValue = srcDepth <= 1 && ArenaOptIsValueKind(srcKind)
+    let dstValue = dstDepth <= 1 && ArenaOptIsValueKind(dstKind)
+    let srcRef = srcDepth == 1 && ArenaOptIsReferenceKind(srcKind)
+    let dstRef = dstDepth == 1 && ArenaOptIsReferenceKind(dstKind)
+    let srcBox = srcDepth == 1 && srcKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(srcBase, 0) == to
+    let dstBox = dstDepth == 1 && dstKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(dstBase, 0) == from
+
+    var replacement = ExprKind.CLASS_STATIC_CAST
+    if (srcValue && dstRef) {
+        if (srcDepth == 1) {
+            let loaded = body.CreateValue(ARENA_LOCAL, srcBase)
+            body.InsertBefore(expr, ExprKind.LOAD, [operand], result: loaded, loc: body.ReadExpr(expr).packedLoc)
+            operand = loaded
+        }
+        replacement = ExprKind.BOX
+    } else if (srcRef && dstValue) {
+        replacement = if (dstDepth == 0) { ExprKind.UNBOX_TO_VALUE } else { ExprKind.UNBOX_TO_REF }
+    } else if (srcBox) {
+        replacement = ExprKind.UNBOX_TO_VALUE
+    } else if (dstBox) {
+        replacement = ExprKind.BOX
+    } else {
+        let enumTupleOrUInt = srcDepth == 0 && dstDepth == 0 && (
+            (srcKind == TypeKind.TYPE_ENUM &&
+                (dstKind == TypeKind.TYPE_TUPLE || ArenaOptIsUnsignedIntegerKind(dstKind))) ||
+            (dstKind == TypeKind.TYPE_ENUM &&
+                (srcKind == TypeKind.TYPE_TUPLE || ArenaOptIsUnsignedIntegerKind(srcKind))))
+        let skipGeneric = enumTupleOrUInt || (ArenaOptIsStructArray(types, from) && ArenaOptIsStructArray(types, to))
+        if (!skipGeneric && ArenaOptHasGenericInNonFuncScope(types, to) &&
+            !ArenaOptHasGenericInNonFuncScope(types, from)) {
+            replacement = ExprKind.CAST_TO_GENERIC
+        } else if (!skipGeneric && ArenaOptHasGenericInNonFuncScope(types, from) &&
+            !ArenaOptHasGenericInNonFuncScope(types, to)) {
+            replacement = ExprKind.CAST_TO_CONCRETE
+        } else if (srcDepth == 0 && dstDepth == 0 && ArenaOptIsNumericKind(srcKind) && ArenaOptIsNumericKind(dstKind)) {
+            replacement = ExprKind.NUMERIC_CAST
+        }
+    }
+    if (kind == ExprKind.CLASS_STATIC_CAST && replacement == ExprKind.CLASS_STATIC_CAST) { return clonedSlot }
+    let payload: Array<UInt64> = if (replacement == ExprKind.NUMERIC_CAST) { [0u64] } else { [] }
+    ArenaOptRewrite(body, expr, replacement, [operand], payload)
+    return clonedSlot
+}
+
 func ArenaOptParents(types: ChirTypeArena, id: ChirTypeId): ArrayList<ChirTypeId> {
     let parents = ArrayList<ChirTypeId>()
     let owner = types.ReadType(id).defId
@@ -810,14 +955,23 @@ private class ArenaFrozenInstances {
         if (id == ARENA_INVALID_ID) { return id }
         if (let Some(ty) <- map.get(id)) { return ty }
         let row = types.ReadType(id)
-        let next = if (let Some(ty) <- bindings.get(id)) { ty }
-            else if (ArenaOptKind(types, id, TypeKind.TYPE_THIS)) { receiver }
-            else if (row.argLen == 0) { id }
-            else {
+        let next = if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
+                ArenaOptSubstitute(types, id, bindings)
+            } else if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS))) {
+                if (row.modal != 0) { ArenaOptWithModal(types, receiver, row.modal) } else { receiver }
+            } else if (let Some(ty) <- bindings.get(id)) {
+                ty
+            } else if (row.argLen == 0) {
+                id
+            } else {
                 let args = Array<ChirTypeId>(Int64(row.argLen), { i =>
                     RegisterType(types.TypeArgument(id, UInt32(i)), receiver, bindings, map)
                 })
-                types.InternType(row, args)
+                var changed = false
+                for (i in 0..args.size) {
+                    if (args[i] != types.TypeArgument(id, UInt32(i))) { changed = true; break }
+                }
+                if (changed) { types.InternType(row, args) } else { id }
             }
         map[id] = next
         return next
@@ -839,20 +993,13 @@ private class ArenaFrozenInstances {
     }
 
     private func FixCasts(body: ChirFuncArena): Unit {
-        for (expr in 0..body.ExprCount()) {
-            let row = body.ReadExpr(expr)
-            let kind = ArenaExprKind(row.kind)
-            if (kind != ExprKind.CAST_TO_GENERIC && kind != ExprKind.CAST_TO_CONCRETE) { continue }
-            let from = body.ReadValue(row.op0).typeId
-            let to = body.ReadValue(row.result).typeId
-            if (from == to) {
-                body.ReplaceUses(row.result, row.op0)
-                ArenaOptRetargetReturnSlots(body, row.result, row.op0)
-                body.RemoveExpr(expr)
-            } else {
-                let cast = ArenaDevirtConversion(types, from, to)
-                if (cast != ExprKind.INVALID) { ArenaOptRewrite(body, expr, cast, [row.op0], []) }
-            }
+        let count = body.ExprCount()
+        for (expr in 0u32..count) {
+            if (body.IsDeleted(expr)) { continue }
+            let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+            if (kind != ExprKind.CAST_TO_GENERIC && kind != ExprKind.CAST_TO_CONCRETE &&
+                kind != ExprKind.CLASS_STATIC_CAST) { continue }
+            let _ = ArenaOptFixInstantiatedCast(types, body, expr, kind)
         }
     }
 }

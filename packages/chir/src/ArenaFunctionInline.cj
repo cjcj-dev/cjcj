@@ -682,21 +682,11 @@ private class ArenaInlineExpansion {
         return false
     }
 
-    private func RefDepth(id: ChirTypeId): Int64 {
-        var depth = 0i64
-        var current = id
-        while (ArenaOptKind(types, current, TypeKind.TYPE_REFTYPE)) {
-            depth++
-            current = types.TypeArgument(current, 0)
-        }
-        return depth
-    }
-
     private func CastKind(from: ChirTypeId, to: ChirTypeId): ExprKind {
         let fromBase = ArenaOptStripRefs(types, from)
         let toBase = ArenaOptStripRefs(types, to)
-        let fromDepth = RefDepth(from)
-        let toDepth = RefDepth(to)
+        let fromDepth = ArenaOptRefDepth(types, from)
+        let toDepth = ArenaOptRefDepth(types, to)
         if (fromDepth == toDepth &&
             ArenaOptKind(types, fromBase, TypeKind.TYPE_CLASS) &&
             ArenaOptKind(types, toBase, TypeKind.TYPE_CLASS)) {
@@ -811,8 +801,9 @@ private class ArenaInlineExpansion {
                 PreserveBoundsLocation(expr)
             }
             dst.SetExprLocation(expr, callRow.packedLoc)
-            if (!bindings.isEmpty() && (kind == ExprKind.CAST_TO_CONCRETE || kind == ExprKind.CAST_TO_GENERIC)) {
-                FixInstantiatedCast(expr, kind)
+            if (!bindings.isEmpty() && (kind == ExprKind.CAST_TO_CONCRETE || kind == ExprKind.CAST_TO_GENERIC ||
+                kind == ExprKind.CLASS_STATIC_CAST)) {
+                clonedSlot = ArenaOptFixInstantiatedCast(types, dst, expr, kind, clonedSlot: clonedSlot)
                 continue
             }
             let block = dst.ReadLink(expr).parent
@@ -927,7 +918,7 @@ private class ArenaInlineExpansion {
                 let raw = UInt32(body.WordAt(body.Payload(expr), 0))
                 let allocated = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
                 if (ArenaOptKind(types, allocated, TypeKind.TYPE_CLASS)) { ExprKind.TRY_ALLOCATE }
-                else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || IsGenericRelated(allocated)) {
+                else if (ArenaOptKind(types, allocated, TypeKind.TYPE_THIS) || ArenaOptIsGenericRelated(types, allocated)) {
                     ExprKind.INVALID
                 }
                 else { kind }
@@ -952,92 +943,18 @@ private class ArenaInlineExpansion {
                 let target = if (substitute) { ArenaOptSubstitute(types, raw, bindings) } else { raw }
                 if (ArenaOptKind(types, target, TypeKind.TYPE_RUNE)) { return ExprKind.INVALID }
                 if (body.WordAt(body.Payload(expr), 0) == 3u64) { ExprKind.INVALID } else { kind }
+            case ExprKind.CLASS_STATIC_CAST =>
+                if (substitute && ArenaOptIsGenericRelated(types, body.ReadValue(body.Operand(expr, 0)).typeId)) {
+                    ExprKind.INVALID
+                } else { kind }
             case ExprKind.GOTO | ExprKind.BRANCH | ExprKind.MULTIBRANCH | ExprKind.EXIT |
                 ExprKind.NOT | ExprKind.BITNOT | ExprKind.BITAND | ExprKind.BITOR | ExprKind.BITXOR |
                 ExprKind.LT | ExprKind.GT | ExprKind.LE | ExprKind.GE | ExprKind.EQUAL | ExprKind.NOTEQUAL |
                 ExprKind.AND | ExprKind.OR | ExprKind.LOAD | ExprKind.STORE | ExprKind.GET_ELEMENT_REF |
                 ExprKind.STORE_ELEMENT_REF | ExprKind.CONSTANT | ExprKind.DEBUGEXPR |
-                ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF | ExprKind.CLASS_STATIC_CAST |
+                ExprKind.TUPLE | ExprKind.FIELD | ExprKind.INSTANCEOF |
                 ExprKind.GET_EXCEPTION | ExprKind.START_REGION | ExprKind.END_REGION => kind
             case _ => ExprKind.INVALID
         }
-    }
-
-    private func IsGenericRelated(id: ChirTypeId): Bool {
-        if (id == ARENA_INVALID_ID) { return false }
-        let row = types.ReadType(id)
-        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { return true }
-        for (i in 0..row.argLen) {
-            if (IsGenericRelated(types.TypeArgument(id, i))) { return true }
-        }
-        return false
-    }
-
-    private func FixInstantiatedCast(expr: ExprId, kind: ExprKind): Unit {
-        var operand = dst.Operand(expr, 0)
-        let result = dst.ReadExpr(expr).result
-        let from = dst.ReadValue(operand).typeId
-        let to = dst.ReadValue(result).typeId
-        if (IsGenericRelated(if (kind == ExprKind.CAST_TO_CONCRETE) { from } else { to })) { return }
-        if (from == to) {
-            if (ArenaValueTag(operand) != ARENA_LOCAL) {
-                for (group in 0..dst.GroupCount()) {
-                    if (dst.ReadGroup(group).returnValue == result) {
-                        // Return slots must remain local values.
-                        ArenaOptRewrite(dst, expr, ExprKind.CLASS_STATIC_CAST, [operand], [])
-                        return
-                    }
-                }
-            }
-            dst.ReplaceUses(result, operand)
-            ArenaOptRetargetReturnSlots(dst, result, operand)
-            if (clonedSlot == result) { clonedSlot = operand }
-            dst.RemoveExpr(expr)
-            return
-        }
-        let srcBase = ArenaOptStripRefs(types, from)
-        let dstBase = ArenaOptStripRefs(types, to)
-        let srcKind = ArenaWireTypeKind(types.ReadType(srcBase).kind)
-        let dstKind = ArenaWireTypeKind(types.ReadType(dstBase).kind)
-        let srcValue = IsValueKind(srcKind)
-        let dstValue = IsValueKind(dstKind)
-        let srcBox = from != srcBase && srcKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(srcBase, 0) == to
-        let dstBox = to != dstBase && dstKind == TypeKind.TYPE_BOXTYPE && types.TypeArgument(dstBase, 0) == from
-        let replacement = if (IsGenericRelated(to)) { ExprKind.CAST_TO_GENERIC }
-            else if (IsGenericRelated(from)) { ExprKind.CAST_TO_CONCRETE }
-            else if (dstBox || (srcValue && to != dstBase && IsReferenceKind(dstKind))) {
-                if (from != srcBase) {
-                    let loaded = dst.CreateValue(ARENA_LOCAL, srcBase)
-                    dst.InsertBefore(expr, ExprKind.LOAD, [operand], result: loaded, loc: dst.ReadExpr(expr).packedLoc)
-                    operand = loaded
-                }
-                ExprKind.BOX
-            } else if (srcBox || (dstValue && from != srcBase && IsReferenceKind(srcKind))) {
-                if (to == dstBase) { ExprKind.UNBOX_TO_VALUE } else { ExprKind.UNBOX_TO_REF }
-            } else if (from == srcBase && to == dstBase && IsNumericKind(srcKind) && IsNumericKind(dstKind)) {
-                ExprKind.NUMERIC_CAST
-            } else { ExprKind.CLASS_STATIC_CAST }
-        let payload: Array<UInt64> = if (replacement == ExprKind.NUMERIC_CAST) { [0u64] } else { [] }
-        ArenaOptRewrite(dst, expr, replacement, [operand], payload)
-    }
-
-    private func IsNumericKind(kind: TypeKind): Bool {
-        let index = TypeKindIndex(kind)
-        index >= TypeKindIndex(TypeKind.TYPE_INT8) && index <= TypeKindIndex(TypeKind.TYPE_FLOAT64)
-    }
-
-    private func IsValueKind(kind: TypeKind): Bool {
-        if (IsNumericKind(kind)) { return true }
-        return match (kind) {
-            case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_RUNE | TypeKind.TYPE_UNIT | TypeKind.TYPE_ENUM |
-                TypeKind.TYPE_TUPLE | TypeKind.TYPE_STRUCT | TypeKind.TYPE_VARRAY | TypeKind.TYPE_CPOINTER |
-                TypeKind.TYPE_CSTRING | TypeKind.TYPE_FUNC => true
-            case _ => false
-        }
-    }
-
-    private func IsReferenceKind(kind: TypeKind): Bool {
-        kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_RAWARRAY || kind == TypeKind.TYPE_BOXTYPE ||
-            kind == TypeKind.TYPE_THIS
     }
 }

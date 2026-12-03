@@ -647,4 +647,216 @@ class ArenaInlineOutlinePerfTest {
         @Expect(negCaller.Count(ExprKind.CAST_TO_CONCRETE), 0)
         negCaller.Verify()
     }
+
+    @TestCase
+    func inliningGenericClassStaticCastToInterfaceRefBoxesValueAndKeepsConcreteUpcast(): Unit {
+        let f = OptPackageFixture()
+        var tBinder = TypeSlot()
+        tBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        tBinder.nameId = f.types.strings.Intern("T")
+        tBinder.binderId = f.types.ReserveBinder()
+        let genT = f.types.InternType(tBinder, [])
+
+        let eqId = f.types.ReadType(f.Nominal("Equatable", interfaceDef: true)).defId
+        var eqDef = f.types.ReadDefinition(eqId)
+        eqDef.genericParams = f.types.StoreDeclarationIds([genT])
+        let eqGen = f.Ty(TypeKind.TYPE_CLASS, args: [genT], def: eqId)
+        eqDef.typeId = eqGen
+        f.types.SetDefinition(eqId, eqDef)
+        let eqGenRef = ArenaOptRef(f.types, eqGen)
+        let eqIntRef = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_CLASS, args: [f.int], def: eqId))
+
+        // Exact RangeIterator<T>.next() pattern: ClassStaticCast(T -> Ref<Equatable<T>>).
+        let callee = f.Fn("boxViaCast", params: [genT], ret: eqGenRef, generics: [genT])
+        let castVal = callee.Value(eqGenRef)
+        callee.body.AppendExpr(callee.entry, ExprKind.CLASS_STATIC_CAST, [callee.params[0]], result: castVal)
+        callee.Exit(callee.entry, args: [castVal])
+        callee.Verify()
+
+        let caller = f.Fn("callerInt", params: [f.int], ret: eqIntRef)
+        let res = caller.Value(eqIntRef)
+        let _ = caller.Apply(caller.entry, callee.id, args: [caller.params[0]], result: res, generics: [f.int])
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        // Concrete control: Ref<Sub> -> Ref<Super> ClassStaticCast must remain CLASS_STATIC_CAST.
+        let superCls = f.Nominal("SuperCast")
+        let subCls = f.Nominal("SubCast", parents: [superCls])
+        let superRef = ArenaOptRef(f.types, superCls)
+        let subRef = ArenaOptRef(f.types, subCls)
+        let upcastCallee = f.Fn("upcast", params: [subRef], ret: superRef)
+        let upVal = upcastCallee.Value(superRef)
+        upcastCallee.body.AppendExpr(upcastCallee.entry, ExprKind.CLASS_STATIC_CAST, [upcastCallee.params[0]], result: upVal)
+        upcastCallee.Exit(upcastCallee.entry, args: [upVal])
+        upcastCallee.Verify()
+
+        let upcastCaller = f.Fn("callerUpcast", params: [subRef], ret: superRef)
+        let upRes = upcastCaller.Value(superRef)
+        let _ = upcastCaller.Apply(upcastCaller.entry, upcastCallee.id, args: [upcastCaller.params[0]], result: upRes)
+        upcastCaller.Exit(upcastCaller.entry, args: [upRes])
+        upcastCaller.Verify()
+
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 2)
+        @Expect(caller.Count(ExprKind.APPLY), 0)
+        @Expect(caller.Count(ExprKind.BOX), 1)
+        @Expect(caller.Count(ExprKind.CLASS_STATIC_CAST), 0)
+        caller.Verify()
+
+        @Expect(upcastCaller.Count(ExprKind.APPLY), 0)
+        @Expect(upcastCaller.Count(ExprKind.BOX), 0)
+        @Expect(upcastCaller.Count(ExprKind.CLASS_STATIC_CAST), 1)
+        upcastCaller.Verify()
+    }
+
+    @TestCase
+    func inliningGenericClassStaticCastHandlesRefValueLoadBoxAndInterfaceUnbox(): Unit {
+        let f = OptPackageFixture()
+        var tBinder = TypeSlot()
+        tBinder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        tBinder.nameId = f.types.strings.Intern("T")
+        tBinder.binderId = f.types.ReserveBinder()
+        let genT = f.types.InternType(tBinder, [])
+        let genRef = ArenaOptRef(f.types, genT)
+        let intRef = ArenaOptRef(f.types, f.int)
+
+        let eqId = f.types.ReadType(f.Nominal("Equatable2", interfaceDef: true)).defId
+        var eqDef = f.types.ReadDefinition(eqId)
+        eqDef.genericParams = f.types.StoreDeclarationIds([genT])
+        let eqGen = f.Ty(TypeKind.TYPE_CLASS, args: [genT], def: eqId)
+        eqDef.typeId = eqGen
+        f.types.SetDefinition(eqId, eqDef)
+        let eqGenRef = ArenaOptRef(f.types, eqGen)
+        let eqIntRef = ArenaOptRef(f.types, f.Ty(TypeKind.TYPE_CLASS, args: [f.int], def: eqId))
+
+        // Arm 1: Ref<T> -> Ref<Equatable<T>> instantiated with Int64 inserts LOAD + BOX.
+        let loadBoxCallee = f.Fn("loadAndBox", params: [genRef], ret: eqGenRef, generics: [genT])
+        let boxedVal = loadBoxCallee.Value(eqGenRef)
+        loadBoxCallee.body.AppendExpr(loadBoxCallee.entry, ExprKind.CLASS_STATIC_CAST, [loadBoxCallee.params[0]],
+            result: boxedVal)
+        loadBoxCallee.Exit(loadBoxCallee.entry, args: [boxedVal])
+        loadBoxCallee.Verify()
+
+        let loadBoxCaller = f.Fn("callerLoadBox", params: [intRef], ret: eqIntRef)
+        let lbRes = loadBoxCaller.Value(eqIntRef)
+        let _ = loadBoxCaller.Apply(loadBoxCaller.entry, loadBoxCallee.id, args: [loadBoxCaller.params[0]],
+            result: lbRes, generics: [f.int])
+        loadBoxCaller.Exit(loadBoxCaller.entry, args: [lbRes])
+        loadBoxCaller.Verify()
+
+        // Arm 2: Ref<Equatable<T>> -> T instantiated with Int64 rewrites to UNBOX_TO_VALUE.
+        let unboxCallee = f.Fn("unboxVal", params: [eqGenRef], ret: genT, generics: [genT])
+        let unboxedVal = unboxCallee.Value(genT)
+        unboxCallee.body.AppendExpr(unboxCallee.entry, ExprKind.CLASS_STATIC_CAST, [unboxCallee.params[0]],
+            result: unboxedVal)
+        unboxCallee.Exit(unboxCallee.entry, args: [unboxedVal])
+        unboxCallee.Verify()
+
+        let unboxCaller = f.Fn("callerUnbox", params: [eqIntRef], ret: f.int)
+        let ubRes = unboxCaller.Value(f.int)
+        let _ = unboxCaller.Apply(unboxCaller.entry, unboxCallee.id, args: [unboxCaller.params[0]],
+            result: ubRes, generics: [f.int])
+        unboxCaller.Exit(unboxCaller.entry, args: [ubRes])
+        unboxCaller.Verify()
+
+        @Assert(ArenaFunctionInline(f.pkg).RunOnPackage(), 2)
+        @Expect(loadBoxCaller.Count(ExprKind.APPLY), 0)
+        @Assert(loadBoxCaller.Count(ExprKind.BOX), 1)
+        @Expect(loadBoxCaller.Count(ExprKind.CLASS_STATIC_CAST), 0)
+        let boxExpr = loadBoxCaller.First(ExprKind.BOX)
+        let boxInput = loadBoxCaller.body.Operand(boxExpr, 0)
+        let loadExpr = loadBoxCaller.body.ReadValue(boxInput).defExpr
+        @Assert(loadExpr != ARENA_INVALID_ID)
+        @Expect(ArenaExprKind(loadBoxCaller.body.ReadExpr(loadExpr).kind), ExprKind.LOAD)
+        @Expect(loadBoxCaller.body.Operand(loadExpr, 0), loadBoxCaller.params[0])
+        @Expect(loadBoxCaller.body.ReadValue(boxInput).typeId, f.int)
+        loadBoxCaller.Verify()
+
+        @Expect(unboxCaller.Count(ExprKind.APPLY), 0)
+        @Expect(unboxCaller.Count(ExprKind.UNBOX_TO_VALUE), 1)
+        @Expect(unboxCaller.Count(ExprKind.CLASS_STATIC_CAST), 0)
+        unboxCaller.Verify()
+    }
+
+    @TestCase
+    func devirtualizationCloneRewritesGenericClassStaticCastToBox(): Unit {
+        let f = OptPackageFixture()
+        let types = f.types
+        var binder = TypeSlot()
+        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binder.binderId = types.ReserveBinder()
+        binder.nameId = types.strings.Intern("I")
+        let ifaceBinder = types.InternType(binder, [])
+        binder.binderId = types.ReserveBinder()
+        binder.nameId = types.strings.Intern("T")
+        let iterBinder = types.InternType(binder, [])
+
+        let eqId = types.ReadType(f.Nominal("EquatableDevirt", interfaceDef: true)).defId
+        var eqDef = types.ReadDefinition(eqId)
+        eqDef.genericParams = types.StoreDeclarationIds([iterBinder])
+        let eqGen = f.Ty(TypeKind.TYPE_CLASS, args: [iterBinder], def: eqId)
+        eqDef.typeId = eqGen
+        types.SetDefinition(eqId, eqDef)
+        let eqGenRef = ArenaOptRef(types, eqGen)
+        let eqIntRef = ArenaOptRef(types, f.Ty(TypeKind.TYPE_CLASS, args: [f.int], def: eqId))
+
+        let ifaceId = types.ReadType(f.Nominal("IteratorDevirt", interfaceDef: true)).defId
+        let rawIface = f.Ty(TypeKind.TYPE_CLASS, def: ifaceId, args: [ifaceBinder])
+        var ifaceDef = types.ReadDefinition(ifaceId)
+        ifaceDef.typeId = rawIface
+        ifaceDef.genericParams = types.StoreDeclarationIds([ifaceBinder])
+        types.SetDefinition(ifaceId, ifaceDef)
+
+        let iterId = types.ReadType(f.Nominal("RangeIteratorDevirt", attrs: ArenaAttr(Attribute.VIRTUAL))).defId
+        let rawIter = f.Ty(TypeKind.TYPE_CLASS, def: iterId, args: [iterBinder])
+        var iterDef = types.ReadDefinition(iterId)
+        iterDef.typeId = rawIter
+        iterDef.genericParams = types.StoreDeclarationIds([iterBinder])
+        iterDef.parents = types.StoreDeclarationIds([f.Ty(TypeKind.TYPE_CLASS, def: ifaceId, args: [iterBinder])])
+        types.SetDefinition(iterId, iterDef)
+
+        let intIface = f.Ty(TypeKind.TYPE_CLASS, def: ifaceId, args: [f.int])
+        let intIter = f.Ty(TypeKind.TYPE_CLASS, def: iterId, args: [f.int])
+        let raw = f.Fn("frozenNext", params: [ArenaOptRef(types, rawIter), iterBinder], ret: eqGenRef,
+            owner: iterId, pkgName: "std.core", attrs: ArenaAttr(Attribute.IMPORTED))
+        f.pkg.srcCodeImportedFuncs.add(raw.id)
+        let boxed = raw.Value(eqGenRef)
+        raw.body.AppendExpr(raw.entry, ExprKind.CLASS_STATIC_CAST, [raw.params[1]], result: boxed)
+        raw.Exit(raw.entry, args: [boxed])
+        raw.Verify()
+
+        let slot = f.Decl("next", [ArenaOptRef(types, intIface), f.int], eqIntRef, owner: ifaceId)
+        f.Table(rawIter, f.Ty(TypeKind.TYPE_CLASS, def: ifaceId, args: [iterBinder]), slot, raw.id)
+
+        let caller = f.Fn("iterate", params: [f.int], ret: eqIntRef)
+        let receiver = caller.Value(ArenaOptRef(types, intIter))
+        caller.body.AppendExpr(caller.entry, ExprKind.ALLOCATE, [], result: receiver, payload: [UInt64(intIter)])
+        let res = caller.Value(eqIntRef)
+        caller.body.AppendExpr(caller.entry, ExprKind.INVOKE, [caller.Ref(slot), receiver, caller.params[0]],
+            result: res, payload: [0u64, UInt64(intIface), 0u64, 1u64, 0u64])
+        caller.Exit(caller.entry, args: [res])
+        caller.Verify()
+
+        let (changed, candidates) = ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 1,
+            inlineFrozen: false)
+        @Assert(candidates)
+        @Assert(changed, 1)
+        var cloneId = ARENA_INVALID_ID
+        for (id in 0u32..types.FunctionCount()) {
+            if (types.ReadFunction(id).genericDecl == raw.id) { cloneId = id }
+        }
+        @Assert(cloneId != ARENA_INVALID_ID)
+        let clone = f.pkg.GetBody(cloneId).getOrThrow()
+        var boxCount = 0i64
+        var castCount = 0i64
+        for (e in 0u32..clone.ExprCount()) {
+            if (clone.IsDeleted(e)) { continue }
+            let k = ArenaExprKind(clone.ReadExpr(e).kind)
+            if (k == ExprKind.BOX) { boxCount++ }
+            if (k == ExprKind.CLASS_STATIC_CAST) { castCount++ }
+        }
+        @Expect(boxCount, 1)
+        @Expect(castCount, 0)
+        clone.Freeze(verify: true)
+        caller.Verify()
+    }
 }
