@@ -730,6 +730,7 @@ public class CompilerInstance {
     public func PerformMangling(): Bool {
         mangler = RealCHIRMangler(invocation.globalOptions.enableCompileTest)
         PrepareManglerContexts(mangler)
+        for ((_, ctx) in mangler.manglerCtxTable) { ctx.Freeze() }
         mangler.lambdaCounter = Int64(cachedInfo.lambdaCounter)
         ManglingHelpFunction(mangler)
         cachedInfo.lambdaCounter = UInt64(mangler.lambdaCounter)
@@ -1422,15 +1423,37 @@ public class CompilerInstance {
     }
 
     private func PrepareManglerContexts(baseMangler: RealBaseMangler): Unit {
+        let jobs = Int64(invocation.globalOptions.GetJobs())
+        let parallel = jobs > 1 && !invocation.globalOptions.disableManglingConcurrency
+        let groups = HashMap<String, ArrayList<Package>>()
         for (pkg in importManager.getOrThrow().GetAllImportedPackages()) {
-            let pkgName = RealManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
-            let ctx = if (let Some(value) <- baseMangler.manglerCtxTable.get(pkgName)) {
-                value
+            let name = RealManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
+            if (let Some(group) <- groups.get(name)) {
+                group.add(pkg)
             } else {
-                baseMangler.PrepareContextForPackage(pkg)
+                baseMangler.PrepareContextForPackage(pkg, localVisits: parallel)
+                groups[name] = ArrayList<Package>([pkg])
             }
-            baseMangler.CollectLocalDecls(ctx, pkg)
         }
+        if (!parallel || groups.size <= 1) {
+            for ((name, group) in groups) {
+                let ctx = baseMangler.manglerCtxTable[name]
+                for (pkg in group) { baseMangler.CollectLocalDecls(ctx, pkg) }
+            }
+            return
+        }
+        let tasks = TaskQueue(jobs)
+        let results = ArrayList<TaskResult<Unit>>(groups.size)
+        for ((name, group) in groups) {
+            let ctx = baseMangler.manglerCtxTable[name]
+            results.add(tasks.AddTask<Unit>({ =>
+                // A package and its $test counterpart share context ordinals.
+                for (pkg in group) { baseMangler.CollectLocalDecls(ctx, pkg) }
+            }))
+        }
+        tasks.RunInBackground()
+        tasks.WaitForAllTasksCompleted()
+        for (result in results) { result.get() }
     }
 
     internal func CollectManglingDecls(): ArrayList<(String, Decl)> {
@@ -1490,9 +1513,10 @@ public class CompilerInstance {
         decls: ArrayList<(String, Decl)>,
         start: Int64,
         end: Int64
-    ): ArrayList<PendingMangledDecl> {
+    ): (ArrayList<PendingMangledDecl>, Int64) {
         let mangledDecls = ArrayList<PendingMangledDecl>()
         let prefix = ArrayList<Node>()
+        let prefixCalls = [0i64]
         var idx = start
         while (idx < end) {
             let pkgName = decls[idx][0]
@@ -1502,6 +1526,7 @@ public class CompilerInstance {
                 // prefix, so skip the O(depth) filter + ArrayList allocation for every other visited node.
                 // `prefix` is a placeholder in that case and is never read.
                 let filteredPrefix = if (MangleNeedsFilteredPrefix(node)) {
+                    prefixCalls[0]++
                     getMangleFilteredPrefix(prefix)
                 } else {
                     prefix
@@ -1547,7 +1572,7 @@ public class CompilerInstance {
             Walker(decl, visitPre: pre, visitPost: post).Walk()
             idx++
         }
-        return mangledDecls
+        return (mangledDecls, prefixCalls[0])
     }
 
     private func DoMangling(
@@ -1561,7 +1586,9 @@ public class CompilerInstance {
             }
         }
         if (parallelNum == 1) {
-            mergeMangledDecls(DoNewMangling(baseMangler, topDecls, 0, topDecls.size))
+            let (pending, prefixCalls) = DoNewMangling(baseMangler, topDecls, 0, topDecls.size)
+            mergeMangledDecls(pending)
+            mangleFilteredPrefixCalls.fetchAdd(prefixCalls)
             return
         }
 
@@ -1569,12 +1596,12 @@ public class CompilerInstance {
         let tasksNum = (topDecls.size + batchSize - 1) / batchSize
         var start: Int64 = 0
         let taskQueue = TaskQueue(parallelNum)
-        let taskResults = ArrayList<TaskResult<ArrayList<PendingMangledDecl>>>()
+        let taskResults = ArrayList<TaskResult<(ArrayList<PendingMangledDecl>, Int64)>>()
         for (_ in 0..tasksNum) {
             let taskStart = start
             let batchEnd = start + batchSize
             let taskEnd = if (batchEnd < topDecls.size) { batchEnd } else { topDecls.size }
-            taskResults.add(taskQueue.AddTask<ArrayList<PendingMangledDecl>>({ =>
+            taskResults.add(taskQueue.AddTask<(ArrayList<PendingMangledDecl>, Int64)>({ =>
                 DoNewMangling(baseMangler, topDecls, taskStart, taskEnd)
             }))
             start += batchSize
@@ -1583,19 +1610,22 @@ public class CompilerInstance {
         taskQueue.WaitForAllTasksCompleted()
         let completed = ArrayList<ArrayList<PendingMangledDecl>>()
         var firstFailure: Option<Exception> = None
+        var prefixCalls: Int64 = 0
         for (result in taskResults) {
             try {
-                completed.add(result.get())
+                let (pending, calls) = result.get()
+                completed.add(pending)
+                prefixCalls += calls
             } catch (e: Exception) {
                 if (firstFailure.isNone()) { firstFailure = Some(e) }
             }
         }
         if (let Some(e) <- firstFailure) { throw e }
         for (pending in completed) { mergeMangledDecls(pending) }
+        mangleFilteredPrefixCalls.fetchAdd(prefixCalls)
     }
 
     private func getMangleFilteredPrefix(prefix: ArrayList<Node>): ArrayList<Node> {
-        mangleFilteredPrefixCalls.fetchAdd(1)
         let filteredPrefix = ArrayList<Node>()
         for (node in prefix) {
             if (filteredPrefix.size != 0) {

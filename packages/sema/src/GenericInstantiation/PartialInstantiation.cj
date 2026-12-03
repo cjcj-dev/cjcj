@@ -263,10 +263,50 @@ public func InstantiateGeneric(generic: Generic, visitor: (Node, Node) -> Unit):
     return target
 }
 
+private struct PointerFixup {
+    static let DeclOuterDecl: UInt8 = 0
+    static let DeclGenericDecl: UInt8 = 1
+    static let ExprSourceExpr: UInt8 = 2
+    static let ExprMapExpr: UInt8 = 3
+    static let FuncBodyFuncDecl: UInt8 = 4
+    static let FuncBodyOuterFunc: UInt8 = 5
+    static let FuncBodyParentClassLike: UInt8 = 6
+    static let FuncBodyParentStruct: UInt8 = 7
+    static let FuncBodyParentEnum: UInt8 = 8
+    static let PatternCtxExpr: UInt8 = 9
+    static let RefExprRefTarget: UInt8 = 10
+    static let RefExprCallOrPattern: UInt8 = 11
+    static let ArrayExprInitFunc: UInt8 = 12
+    static let ArrayLitInitFunc: UInt8 = 13
+    static let MemberAccessTarget: UInt8 = 14
+    static let MemberAccessCallOrPattern: UInt8 = 15
+    static let MemberAccessTargets: UInt8 = 16
+    static let ForInExprPatternInDesugarExpr: UInt8 = 17
+    static let CallExprResolvedFunction: UInt8 = 18
+    static let ReturnExprRefFuncBody: UInt8 = 19
+    static let JumpExprRefLoop: UInt8 = 20
+    static let RefTypeRefTarget: UInt8 = 21
+    static let QualifiedTypeTarget: UInt8 = 22
+    static let FuncDeclOwnerFunc: UInt8 = 23
+    static let FuncDeclPropDecl: UInt8 = 24
+    static let VarDeclParentPattern: UInt8 = 25
+
+    let sourceId: Int64
+    let target: Node
+    let fieldTag: UInt8
+    let extraIndex: Int32
+
+    init(sourceId: Int64, target: Node, fieldTag: UInt8, extraIndex: Int32) {
+        this.sourceId = sourceId
+        this.target = target
+        this.fieldTag = fieldTag
+        this.extraIndex = extraIndex
+    }
+}
+
 public class PartialInstantiation {
-    private let targetAddr2targetAddr: ArrayList<(Node, (Node) -> Unit)> =
-        ArrayList<(Node, (Node) -> Unit)>()
-    private let source2cloned: HashMap<Node, Node> = HashMap<Node, Node>()
+    private let pointerFixups = ArrayList<PointerFixup>()
+    private let source2cloned = HashMap<Int64, Node>()
 
     private func InstantiateNested(node: Node, visitor: (Node, Node) -> Unit): Node {
         return PartialInstantiation().InstantiateWithRearrange(node, visitor)
@@ -286,63 +326,10 @@ public class PartialInstantiation {
     }
 
 
-    private func TargetAddrMapInsert(from: Option<Node>, target: (Node) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, target))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<Decl>, target: (Decl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as Decl).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<FuncDecl>, target: (FuncDecl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as FuncDecl).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<PropDecl>, target: (PropDecl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as PropDecl).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<Expr>, target: (Expr) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as Expr).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<Pattern>, target: (Pattern) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as Pattern).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<FuncBody>, target: (FuncBody) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as FuncBody).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<ClassLikeDecl>, target: (ClassLikeDecl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as ClassLikeDecl).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<StructDecl>, target: (StructDecl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as StructDecl).getOrThrow()) }))
-        }
-    }
-
-    private func TargetAddrMapInsert(from: Option<EnumDecl>, target: (EnumDecl) -> Unit): Unit {
-        if (let Some(value) <- from) {
-            targetAddr2targetAddr.add((value, { cloned: Node => target((cloned as EnumDecl).getOrThrow()) }))
+    private func AddPointerFixup<T>(source: Option<T>, target: Node, fieldTag: UInt8,
+        extraIndex!: Int32 = 0): Unit where T <: Node {
+        if (let Some(node) <- source) {
+            pointerFixups.add(PointerFixup(node.objectId, target, fieldTag, extraIndex))
         }
     }
 
@@ -982,24 +969,25 @@ public class PartialInstantiation {
         target.baseFunc = InstantiateExpr(source.baseFunc, visitor)
         target.leftParenPos = source.leftParenPos
         target.needCheckToTokens = source.needCheckToTokens
-        let cloneTable = HashMap<Node, FuncArg>()
         for (arg in source.args) {
-            let cloned = (InstantiateNode(arg, visitor) as FuncArg).getOrThrow()
-            target.args.add(cloned)
-            cloneTable[arg] = cloned
+            target.args.add((InstantiateNode(arg, visitor) as FuncArg).getOrThrow())
         }
         if (let Some(sourceDesugarArgs) <- source.desugarArgs) {
+            let cloneTable = HashMap<Int64, FuncArg>()
+            for (i in 0..source.args.size) {
+                cloneTable[source.args[i].objectId] = target.args[i]
+            }
             if (let Some(defaultArgs) <- source.GetDefaultArgsOrNone()) {
                 for (arg in defaultArgs) {
                     let cloned = (InstantiateNode(arg, visitor) as FuncArg).getOrThrow()
                     target.defaultArgs.add(cloned)
-                    cloneTable[arg] = cloned
+                    cloneTable[arg.objectId] = cloned
                 }
             }
             let clonedDesugarArgs = ArrayList<Option<FuncArg>>()
             for (sourceArg in sourceDesugarArgs) {
                 if (let Some(arg) <- sourceArg) {
-                    clonedDesugarArgs.add(cloneTable.get(arg))
+                    clonedDesugarArgs.add(cloneTable.get(arg.objectId))
                 } else {
                     clonedDesugarArgs.add(None)
                 }
@@ -1317,7 +1305,7 @@ public class PartialInstantiation {
 
     private func InstantiateExpr(source: Expr, visitor: (Node, Node) -> Unit): Expr {
         // Parsed slots and their desugaring can point to the same child.
-        if (let Some(cloned) <- source2cloned.get(source)) {
+        if (let Some(cloned) <- source2cloned.get(source.objectId)) {
             return (cloned as Expr).getOrThrow()
         }
         let clonedExpr: Expr = match (source.astKind) {
@@ -1851,11 +1839,11 @@ public class PartialInstantiation {
             return cloned
         }
         if (let Some(funcArg) <- (node as FuncArg)) {
-            if (let Some(cloned) <- source2cloned.get(funcArg)) {
+            if (let Some(cloned) <- source2cloned.get(funcArg.objectId)) {
                 return cloned
             }
             let cloned = InstantiateFuncArg(funcArg, visitor)
-            source2cloned[funcArg] = cloned
+            source2cloned[funcArg.objectId] = cloned
             visitor(node, cloned)
             cloned.EnableAttr(Attribute.COMPILER_ADD)
             return cloned
@@ -1902,43 +1890,35 @@ public class PartialInstantiation {
         let collectMap = { from: Node, target: Node =>
             if (let Some(sourceDecl) <- (from as Decl)) {
                 if (let Some(targetDecl) <- (target as Decl)) {
-                    source2cloned[sourceDecl] = targetDecl
+                    source2cloned[sourceDecl.objectId] = targetDecl
                     registerInstantiation(sourceDecl, targetDecl)
-                    TargetAddrMapInsert(sourceDecl.outerDecl,
-                        { value: Decl => targetDecl.outerDecl = value })
-                    TargetAddrMapInsert(sourceDecl.genericDecl,
-                        { value: Decl => targetDecl.genericDecl = value })
+                    AddPointerFixup(sourceDecl.outerDecl, targetDecl, PointerFixup.DeclOuterDecl)
+                    AddPointerFixup(sourceDecl.genericDecl, targetDecl, PointerFixup.DeclGenericDecl)
                 }
             }
             if (let Some(sourceExpr) <- (from as Expr)) {
                 if (let Some(targetExpr) <- (target as Expr)) {
-                    source2cloned[sourceExpr] = targetExpr
-                    TargetAddrMapInsert(sourceExpr.sourceExpr,
-                        { value: Expr => targetExpr.sourceExpr = value })
-                    TargetAddrMapInsert(sourceExpr.mapExpr,
-                        { value: Expr => targetExpr.mapExpr = value })
+                    source2cloned[sourceExpr.objectId] = targetExpr
+                    AddPointerFixup(sourceExpr.sourceExpr, targetExpr, PointerFixup.ExprSourceExpr)
+                    AddPointerFixup(sourceExpr.mapExpr, targetExpr, PointerFixup.ExprMapExpr)
                 }
             }
             if (let Some(sourceFuncBody) <- (from as FuncBody)) {
                 if (let Some(targetFuncBody) <- (target as FuncBody)) {
-                    source2cloned[sourceFuncBody] = targetFuncBody
-                    TargetAddrMapInsert(sourceFuncBody.funcDecl,
-                        { value: FuncDecl => targetFuncBody.funcDecl = value })
-                    TargetAddrMapInsert(sourceFuncBody.outerFunc,
-                        { value: FuncBody => targetFuncBody.outerFunc = value })
-                    TargetAddrMapInsert(sourceFuncBody.parentClassLike,
-                        { value: ClassLikeDecl => targetFuncBody.parentClassLike = value })
-                    TargetAddrMapInsert(sourceFuncBody.parentStruct,
-                        { value: StructDecl => targetFuncBody.parentStruct = value })
-                    TargetAddrMapInsert(sourceFuncBody.parentEnum,
-                        { value: EnumDecl => targetFuncBody.parentEnum = value })
+                    source2cloned[sourceFuncBody.objectId] = targetFuncBody
+                    AddPointerFixup(sourceFuncBody.funcDecl, targetFuncBody, PointerFixup.FuncBodyFuncDecl)
+                    AddPointerFixup(sourceFuncBody.outerFunc, targetFuncBody, PointerFixup.FuncBodyOuterFunc)
+                    AddPointerFixup(sourceFuncBody.parentClassLike, targetFuncBody,
+                        PointerFixup.FuncBodyParentClassLike)
+                    AddPointerFixup(sourceFuncBody.parentStruct, targetFuncBody,
+                        PointerFixup.FuncBodyParentStruct)
+                    AddPointerFixup(sourceFuncBody.parentEnum, targetFuncBody, PointerFixup.FuncBodyParentEnum)
                 }
             }
             if (let Some(sourcePattern) <- (from as Pattern)) {
                 if (let Some(targetPattern) <- (target as Pattern)) {
-                    source2cloned[sourcePattern] = targetPattern
-                    TargetAddrMapInsert(sourcePattern.ctxExpr,
-                        { value: Expr => targetPattern.ctxExpr = value })
+                    source2cloned[sourcePattern.objectId] = targetPattern
+                    AddPointerFixup(sourcePattern.ctxExpr, targetPattern, PointerFixup.PatternCtxExpr)
                 }
             }
 
@@ -1955,21 +1935,18 @@ public class PartialInstantiation {
                         }
                     }
                     if (!isCallStaticMemberByVirtual) {
-                        TargetAddrMapInsert(sourceRefExpr.ref.target,
-                            { value: Decl => targetRefExpr.ref.target = value })
+                        AddPointerFixup(sourceRefExpr.ref.target, targetRefExpr, PointerFixup.RefExprRefTarget)
                     }
-                    TargetAddrMapInsert(sourceRefExpr.callOrPattern,
-                        { value: Node => targetRefExpr.callOrPattern = value })
+                    AddPointerFixup(sourceRefExpr.callOrPattern, targetRefExpr,
+                        PointerFixup.RefExprCallOrPattern)
                 case ASTKind.ARRAY_EXPR =>
                     let sourceArrayExpr = (from as ArrayExpr).getOrThrow()
                     let targetArrayExpr = (target as ArrayExpr).getOrThrow()
-                    TargetAddrMapInsert(sourceArrayExpr.initFunc,
-                        { value: FuncDecl => targetArrayExpr.initFunc = value })
+                    AddPointerFixup(sourceArrayExpr.initFunc, targetArrayExpr, PointerFixup.ArrayExprInitFunc)
                 case ASTKind.ARRAY_LIT =>
                     let sourceArrayLit = (from as ArrayLit).getOrThrow()
                     let targetArrayLit = (target as ArrayLit).getOrThrow()
-                    TargetAddrMapInsert(sourceArrayLit.initFunc,
-                        { value: FuncDecl => targetArrayLit.initFunc = value })
+                    AddPointerFixup(sourceArrayLit.initFunc, targetArrayLit, PointerFixup.ArrayLitInitFunc)
                 case ASTKind.MEMBER_ACCESS =>
                     let sourceMemberAccess = (from as MemberAccess).getOrThrow()
                     var rearrangeMemberAccess = false
@@ -1980,10 +1957,10 @@ public class PartialInstantiation {
                     }
                     if (rearrangeMemberAccess) {
                         let targetMemberAccess = (target as MemberAccess).getOrThrow()
-                        TargetAddrMapInsert(sourceMemberAccess.target,
-                            { value: Decl => targetMemberAccess.target = value })
-                        TargetAddrMapInsert(sourceMemberAccess.callOrPattern,
-                            { value: Node => targetMemberAccess.callOrPattern = value })
+                        AddPointerFixup(sourceMemberAccess.target, targetMemberAccess,
+                            PointerFixup.MemberAccessTarget)
+                        AddPointerFixup(sourceMemberAccess.callOrPattern, targetMemberAccess,
+                            PointerFixup.MemberAccessCallOrPattern)
                         let sourceTargets = sourceMemberAccess.GetTargetsOrNone()
                         let targetTargets = targetMemberAccess.GetTargetsOrNone()
                         CJC_ASSERT((sourceTargets.map({ items => items.size }) ?? 0) ==
@@ -1991,9 +1968,8 @@ public class PartialInstantiation {
                         if ((let Some(sourceItems) <- sourceTargets) && targetTargets.isSome()) {
                             var targetIndex: Int64 = 0
                             while (targetIndex < sourceItems.size) {
-                                let capturedIndex = targetIndex
-                                TargetAddrMapInsert(sourceItems[capturedIndex],
-                                    { value: FuncDecl => targetMemberAccess.targets[capturedIndex] = Some(value) })
+                                AddPointerFixup(sourceItems[targetIndex], targetMemberAccess,
+                                    PointerFixup.MemberAccessTargets, extraIndex: Int32(targetIndex))
                                 targetIndex++
                             }
                         }
@@ -2001,8 +1977,8 @@ public class PartialInstantiation {
                 case ASTKind.FOR_IN_EXPR =>
                     let sourceForInExpr = (from as ForInExpr).getOrThrow()
                     let targetForInExpr = (target as ForInExpr).getOrThrow()
-                    TargetAddrMapInsert(sourceForInExpr.patternInDesugarExpr,
-                        { value: Pattern => targetForInExpr.patternInDesugarExpr = value })
+                    AddPointerFixup(sourceForInExpr.patternInDesugarExpr, targetForInExpr,
+                        PointerFixup.ForInExprPatternInDesugarExpr)
                 case ASTKind.CALL_EXPR =>
                     let sourceCallExpr = (from as CallExpr).getOrThrow()
                     var rearrangeResolvedFunction = true
@@ -2018,50 +1994,126 @@ public class PartialInstantiation {
                     }
                     if (rearrangeResolvedFunction) {
                         let targetCallExpr = (target as CallExpr).getOrThrow()
-                        TargetAddrMapInsert(sourceCallExpr.resolvedFunction,
-                            { value: FuncDecl => targetCallExpr.resolvedFunction = value })
+                        AddPointerFixup(sourceCallExpr.resolvedFunction, targetCallExpr,
+                            PointerFixup.CallExprResolvedFunction)
                     }
                 case ASTKind.RETURN_EXPR =>
                     let sourceReturnExpr = (from as ReturnExpr).getOrThrow()
                     let targetReturnExpr = (target as ReturnExpr).getOrThrow()
-                    TargetAddrMapInsert(sourceReturnExpr.refFuncBody,
-                        { value: FuncBody => targetReturnExpr.refFuncBody = value })
+                    AddPointerFixup(sourceReturnExpr.refFuncBody, targetReturnExpr,
+                        PointerFixup.ReturnExprRefFuncBody)
                 case ASTKind.JUMP_EXPR =>
                     let sourceJumpExpr = (from as JumpExpr).getOrThrow()
                     let targetJumpExpr = (target as JumpExpr).getOrThrow()
-                    TargetAddrMapInsert(sourceJumpExpr.refLoop,
-                        { value: Expr => targetJumpExpr.refLoop = value })
+                    AddPointerFixup(sourceJumpExpr.refLoop, targetJumpExpr, PointerFixup.JumpExprRefLoop)
                 case ASTKind.REF_TYPE =>
                     let sourceRefType = (from as RefType).getOrThrow()
                     let targetRefType = (target as RefType).getOrThrow()
-                    TargetAddrMapInsert(sourceRefType.ref.target,
-                        { value: Decl => targetRefType.ref.target = value })
+                    AddPointerFixup(sourceRefType.ref.target, targetRefType, PointerFixup.RefTypeRefTarget)
                 case ASTKind.QUALIFIED_TYPE =>
                     let sourceQualifiedType = (from as QualifiedType).getOrThrow()
                     let targetQualifiedType = (target as QualifiedType).getOrThrow()
-                    TargetAddrMapInsert(sourceQualifiedType.target,
-                        { value: Decl => targetQualifiedType.target = value })
+                    AddPointerFixup(sourceQualifiedType.target, targetQualifiedType,
+                        PointerFixup.QualifiedTypeTarget)
                 case ASTKind.FUNC_DECL =>
                     let sourceFuncDecl = (from as FuncDecl).getOrThrow()
                     let targetFuncDecl = (target as FuncDecl).getOrThrow()
-                    TargetAddrMapInsert(sourceFuncDecl.ownerFunc,
-                        { value: FuncDecl => targetFuncDecl.ownerFunc = value })
-                    TargetAddrMapInsert(sourceFuncDecl.propDecl,
-                        { value: PropDecl => targetFuncDecl.propDecl = value })
+                    AddPointerFixup(sourceFuncDecl.ownerFunc, targetFuncDecl, PointerFixup.FuncDeclOwnerFunc)
+                    AddPointerFixup(sourceFuncDecl.propDecl, targetFuncDecl, PointerFixup.FuncDeclPropDecl)
                 case ASTKind.VAR_DECL =>
                     let sourceVarDecl = (from as VarDecl).getOrThrow()
                     let targetVarDecl = (target as VarDecl).getOrThrow()
-                    TargetAddrMapInsert(sourceVarDecl.parentPattern,
-                        { value: Pattern => targetVarDecl.parentPattern = value })
+                    AddPointerFixup(sourceVarDecl.parentPattern, targetVarDecl,
+                        PointerFixup.VarDeclParentPattern)
                 case _ => ()
             }
             visitor(from, target)
         }
 
         let targetNode = InstantiateNode(node, collectMap)
-        for ((source, setter) in targetAddr2targetAddr) {
-            if (let Some(cloned) <- source2cloned.get(source)) {
-                setter(cloned)
+        for (fixup in pointerFixups) {
+            if (let Some(cloned) <- source2cloned.get(fixup.sourceId)) {
+                match (fixup.fieldTag) {
+                    case 0u8 => // DeclOuterDecl
+                        let target = (fixup.target as Decl).getOrThrow()
+                        target.outerDecl = (cloned as Decl).getOrThrow()
+                    case 1u8 => // DeclGenericDecl
+                        let target = (fixup.target as Decl).getOrThrow()
+                        target.genericDecl = (cloned as Decl).getOrThrow()
+                    case 2u8 => // ExprSourceExpr
+                        let target = (fixup.target as Expr).getOrThrow()
+                        target.sourceExpr = (cloned as Expr).getOrThrow()
+                    case 3u8 => // ExprMapExpr
+                        let target = (fixup.target as Expr).getOrThrow()
+                        target.mapExpr = (cloned as Expr).getOrThrow()
+                    case 4u8 => // FuncBodyFuncDecl
+                        let target = (fixup.target as FuncBody).getOrThrow()
+                        target.funcDecl = (cloned as FuncDecl).getOrThrow()
+                    case 5u8 => // FuncBodyOuterFunc
+                        let target = (fixup.target as FuncBody).getOrThrow()
+                        target.outerFunc = (cloned as FuncBody).getOrThrow()
+                    case 6u8 => // FuncBodyParentClassLike
+                        let target = (fixup.target as FuncBody).getOrThrow()
+                        target.parentClassLike = (cloned as ClassLikeDecl).getOrThrow()
+                    case 7u8 => // FuncBodyParentStruct
+                        let target = (fixup.target as FuncBody).getOrThrow()
+                        target.parentStruct = (cloned as StructDecl).getOrThrow()
+                    case 8u8 => // FuncBodyParentEnum
+                        let target = (fixup.target as FuncBody).getOrThrow()
+                        target.parentEnum = (cloned as EnumDecl).getOrThrow()
+                    case 9u8 => // PatternCtxExpr
+                        let target = (fixup.target as Pattern).getOrThrow()
+                        target.ctxExpr = (cloned as Expr).getOrThrow()
+                    case 10u8 => // RefExprRefTarget
+                        let target = (fixup.target as RefExpr).getOrThrow()
+                        target.ref.target = (cloned as Decl).getOrThrow()
+                    case 11u8 => // RefExprCallOrPattern
+                        let target = (fixup.target as RefExpr).getOrThrow()
+                        target.callOrPattern = cloned
+                    case 12u8 => // ArrayExprInitFunc
+                        let target = (fixup.target as ArrayExpr).getOrThrow()
+                        target.initFunc = (cloned as FuncDecl).getOrThrow()
+                    case 13u8 => // ArrayLitInitFunc
+                        let target = (fixup.target as ArrayLit).getOrThrow()
+                        target.initFunc = (cloned as FuncDecl).getOrThrow()
+                    case 14u8 => // MemberAccessTarget
+                        let target = (fixup.target as MemberAccess).getOrThrow()
+                        target.target = (cloned as Decl).getOrThrow()
+                    case 15u8 => // MemberAccessCallOrPattern
+                        let target = (fixup.target as MemberAccess).getOrThrow()
+                        target.callOrPattern = cloned
+                    case 16u8 => // MemberAccessTargets
+                        let target = (fixup.target as MemberAccess).getOrThrow()
+                        target.targets[Int64(fixup.extraIndex)] = Some((cloned as FuncDecl).getOrThrow())
+                    case 17u8 => // ForInExprPatternInDesugarExpr
+                        let target = (fixup.target as ForInExpr).getOrThrow()
+                        target.patternInDesugarExpr = (cloned as Pattern).getOrThrow()
+                    case 18u8 => // CallExprResolvedFunction
+                        let target = (fixup.target as CallExpr).getOrThrow()
+                        target.resolvedFunction = (cloned as FuncDecl).getOrThrow()
+                    case 19u8 => // ReturnExprRefFuncBody
+                        let target = (fixup.target as ReturnExpr).getOrThrow()
+                        target.refFuncBody = (cloned as FuncBody).getOrThrow()
+                    case 20u8 => // JumpExprRefLoop
+                        let target = (fixup.target as JumpExpr).getOrThrow()
+                        target.refLoop = (cloned as Expr).getOrThrow()
+                    case 21u8 => // RefTypeRefTarget
+                        let target = (fixup.target as RefType).getOrThrow()
+                        target.ref.target = (cloned as Decl).getOrThrow()
+                    case 22u8 => // QualifiedTypeTarget
+                        let target = (fixup.target as QualifiedType).getOrThrow()
+                        target.target = (cloned as Decl).getOrThrow()
+                    case 23u8 => // FuncDeclOwnerFunc
+                        let target = (fixup.target as FuncDecl).getOrThrow()
+                        target.ownerFunc = (cloned as FuncDecl).getOrThrow()
+                    case 24u8 => // FuncDeclPropDecl
+                        let target = (fixup.target as FuncDecl).getOrThrow()
+                        target.propDecl = (cloned as PropDecl).getOrThrow()
+                    case 25u8 => // VarDeclParentPattern
+                        let target = (fixup.target as VarDecl).getOrThrow()
+                        target.parentPattern = (cloned as Pattern).getOrThrow()
+                    case _ => CJC_ASSERT(false)
+                }
             }
         }
         return targetNode

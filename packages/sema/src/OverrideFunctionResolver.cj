@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sync.Mutex
 import cjcj::ast.*
 import cjcj::utils.CJC_ASSERT
 
@@ -43,14 +44,27 @@ struct TopOverriddenFuncsKey <: Hashable & Equatable<TopOverriddenFuncsKey> {
 
 public class OverrideFunctionResolver {
     private let typeManager: TypeManager
-    static let instTy2MembersCache = HashMap<ResolverCacheKey, MemberFuncsWithInstTys>()
+    private static let memberCacheMutex = Mutex()
+    private static let memberCache = HashMap<ResolverCacheKey, MemberFuncsWithInstTys>()
+
+    static prop instTy2MembersCache: HashMap<ResolverCacheKey, MemberFuncsWithInstTys> {
+        get() {
+            synchronized(memberCacheMutex) {
+                let snapshot = HashMap<ResolverCacheKey, MemberFuncsWithInstTys>(memberCache.size)
+                for ((key, funcs) in memberCache) {
+                    snapshot[key] = CopyFuncs(funcs)
+                }
+                return snapshot
+            }
+        }
+    }
 
     public init(typeManager: TypeManager) {
         this.typeManager = typeManager
     }
 
     // C++ containers have value semantics; detach both map and sets at the cache boundary.
-    private func CopyFuncs(funcs: MemberFuncsWithInstTys): MemberFuncsWithInstTys {
+    private static func CopyFuncs(funcs: MemberFuncsWithInstTys): MemberFuncsWithInstTys {
         let copied = MemberFuncsWithInstTys()
         for ((fd, tys) in funcs) {
             copied[fd] = HashSet<Ptr<FuncTy>>(tys)
@@ -59,9 +73,16 @@ public class OverrideFunctionResolver {
     }
 
     public func GetInstMemberFuncWithInstTy(instBaseTy: Ty, identifier: String): MemberFuncsWithInstTys {
+        return CopyFuncs(GetInstMemberFuncWithInstTyReadOnly(instBaseTy, identifier))
+    }
+
+    // The published map and its sets are immutable. Consumers may only iterate or look up entries.
+    public func GetInstMemberFuncWithInstTyReadOnly(instBaseTy: Ty, identifier: String): MemberFuncsWithInstTys {
         let key = ResolverCacheKey(instBaseTy.objectId, identifier)
-        if (let Some(found) <- instTy2MembersCache.get(key)) {
-            return CopyFuncs(found)
+        synchronized(memberCacheMutex) {
+            if (let Some(found) <- memberCache.get(key)) {
+                return found
+            }
         }
         let funcs = MemberFuncsWithInstTys()
         let baseDecl = Ty.GetInheritableDeclPtrOfTy(Some(instBaseTy))
@@ -92,8 +113,13 @@ public class OverrideFunctionResolver {
             CollectDeclMemberFunc(ed, instBaseTy, allExtendFuncs, identifier)
         }
         MergeIntoFuncs(funcs, allExtendFuncs)
-        instTy2MembersCache[key] = CopyFuncs(funcs)
-        return funcs
+        synchronized(memberCacheMutex) {
+            if (let Some(found) <- memberCache.get(key)) {
+                return found
+            }
+            memberCache[key] = funcs
+            return funcs
+        }
     }
 
     private func CollectDeclMemberFunc(decl: Decl, instBaseTy: Ty, funcs: MemberFuncsWithInstTys,
@@ -123,7 +149,7 @@ public class OverrideFunctionResolver {
             if (!notSkipSuper) {
                 continue
             }
-            let superFuncs = GetInstMemberFuncWithInstTy(ty, identifier)
+            let superFuncs = GetInstMemberFuncWithInstTyReadOnly(ty, identifier)
             MergeIntoFuncs(funcs, superFuncs)
         }
         let mapping = GenerateTypeMappingByTy(baseDecl.GetTy(), Some(instBaseTy))
@@ -248,7 +274,7 @@ public class OverrideFunctionResolver {
     }
 
     public static func ClearCache(): Unit {
-        instTy2MembersCache.clear()
+        synchronized(memberCacheMutex) { memberCache.clear() }
     }
 
     public func GetMatchedFuncInstTyByGivenTarget(candidates: MemberFuncWithInstTys,

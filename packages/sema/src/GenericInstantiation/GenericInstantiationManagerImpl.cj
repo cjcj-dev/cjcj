@@ -8,54 +8,81 @@ import cjcj::sema.Test.TestManager as RealTestManager
 import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, GetRootPackageName, InternalError, ProfileRecorder, TaskQueue, TaskResult}
 
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
-internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit): Unit {
-    let count = pkg.genericInstantiatedDecls.size + pkg.files.size + pkg.srcImportedNonGenericDecls.size
-    if (jobs <= 1 || pkg.files.size <= 1) {
-        try (recorder = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodes")) {
-            validate()
+internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit,
+    validatePartition!: Option<(Package) -> Bool> = None): Unit {
+    try (recorder = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodesAndUnsetBoxStatus")) {
+        if ((let Some(check) <- validatePartition) && jobs > 1 && ValidateBoxPartitions(pkg, jobs, check, validate)) {
+            return
         }
-        try (recorder = ProfileRecorder("GenericInstantiatePackage", "UnsetBoxStatus")) {
-            let _ = Walker(pkg, visitPre: { node: Node =>
-                node.DisableAttr(Attribute.NEED_AUTO_BOX)
+        validate()
+        Walker(pkg, visitPre: { node: Node =>
+            if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+}
+
+private func ValidateBoxPartitions(pkg: Package, jobs: Int64, check: (Package) -> Bool,
+    replayDiagnostics: () -> Unit): Bool {
+    // Validation writes traversal IDs. Route all entries for a given file to
+    // the same worker even if a declaration also appears as a package root.
+    let byFile = HashMap<Int64, Int64>()
+    let partitions = ArrayList<Package>()
+    let partitionFor = { file: File =>
+        if (let Some(idx) <- byFile.get(file.objectId)) { return partitions[idx] }
+        let idx = byFile.size % jobs
+        if (idx == partitions.size) {
+            let part = Package()
+            part.begin = pkg.begin
+            part.end = pkg.end
+            part.CloneAttrs(pkg)
+            partitions.add(part)
+        }
+        byFile[file.objectId] = idx
+        partitions[idx]
+    }
+    for (decl in pkg.genericInstantiatedDecls) {
+        let file = decl.curFile ?? return false
+        partitionFor(file).genericInstantiatedDecls.add(decl)
+    }
+    for (file in pkg.files) { partitionFor(file).files.add(file) }
+    for (decl in pkg.srcImportedNonGenericDecls) {
+        let file = decl.curFile ?? return false
+        partitionFor(file).srcImportedNonGenericDecls.add(decl)
+    }
+    if (partitions.size <= 1) { return false }
+
+    let queue = TaskQueue(partitions.size)
+    let results = ArrayList<TaskResult<(Bool, ArrayList<Node>)>>(partitions.size)
+    for (part in partitions) {
+        results.add(queue.AddTask<(Bool, ArrayList<Node>)>({ =>
+            let valid = check(part)
+            // The validator prunes generics and stops on an invalid node. Box
+            // cleanup still covers the whole syntax, even in those subtrees.
+            let marked = ArrayList<Node>()
+            Walker(part, visitPre: { node: Node =>
+                if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
                 VisitAction.WALK_CHILDREN
             }).Walk()
-        }
-        return
+            (valid, marked)
+        }))
     }
-
-    // These are Walker's PACKAGE children. A file and an instantiation can reach
-    // the same node. Only validation writes Walker IDs. Discovery uses its own
-    // visit set, and neither pass writes attributes until validation completes.
-    try (recorder = ProfileRecorder("GenericInstantiatePackage", "UnsetBoxStatus")) {
-        let roots = ArrayList<Node>(count)
-        for (decl in pkg.genericInstantiatedDecls) { roots.add(decl) }
-        for (file in pkg.files) { roots.add(file) }
-        for (decl in pkg.srcImportedNonGenericDecls) { roots.add(decl) }
-        let width = if (jobs - 1 < pkg.files.size) { jobs - 1 } else { pkg.files.size }
-        let queue = TaskQueue(width)
-        let results = ArrayList<TaskResult<ArrayList<Node>>>(width)
-        for (worker in 0..width) {
-            results.add(queue.AddTask<ArrayList<Node>>({ =>
-                let marked = ArrayList<Node>()
-                let walker = Walker(pkg, localVisits: true, visitPre: { node: Node =>
-                    if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
-                    VisitAction.WALK_CHILDREN
-                })
-                for (i in worker..count : width) { let _ = walker.WalkNode(roots[i]) }
-                marked
-            }))
-        }
-        queue.RunInBackground()
-        try (validation = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodes")) {
-            validate()
-        } finally {
-            queue.WaitForAllTasksCompleted()
-        }
-        pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
-        for (result in results) {
-            for (node in result.get()) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
-        }
+    queue.RunAndWaitForAllTasksCompleted()
+    var valid = true
+    let markedByPartition = ArrayList<ArrayList<Node>>()
+    for (result in results) {
+        let (ok, marked) = result.get()
+        valid = valid && ok
+        markedByPartition.add(marked)
     }
+    // Replay with the original package root, visit order, and diagnostic
+    // ranges. Successful partitions never publish speculative diagnostics.
+    if (!valid) { replayDiagnostics() }
+    pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
+    for (marked in markedByPartition) {
+        for (node in marked) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
+    }
+    return true
 }
 
 private class GenericInstantiationRecord {
@@ -299,6 +326,32 @@ private func GetOriginalTy(ty: Ty, g2gTyMap: TypeSubst, typeManager: TypeManager
     return typeManager.GetFunctionTy(paramTys.toArray(), GetOriginalTy(funcTy.retTy, g2gTyMap, typeManager))
 }
 
+// GetOriginalTy only recurses through generic types that it can rebuild.
+private func NeedsOriginalTy(ty: Ty): Bool {
+    if (!ty.HasGeneric() && !ty.IsGeneric()) { return false }
+    match (ty.kind) {
+        case TypeKind.TYPE_FUNC =>
+            let fn = (ty as FuncTy).getOrThrow()
+            if (fn.isC || fn.isClosureTy || fn.hasVariableLenArg || fn.noCast || fn.retMode != ASTMode.NOT) {
+                return true
+            }
+            for (i in 0..fn.paramTys.size) {
+                if (fn.ParamMode(i) != ASTMode.NOT || NeedsOriginalTy(fn.paramTys[i])) { return true }
+            }
+            return NeedsOriginalTy(fn.retTy)
+        case TypeKind.TYPE_TUPLE =>
+            if ((ty as TupleTy).getOrThrow().isClosureTy) { return true }
+        case TypeKind.TYPE_ENUM =>
+            if (ty is RefEnumTy) { return true }
+        case TypeKind.TYPE_CLASS | TypeKind.TYPE_STRUCT | TypeKind.TYPE_INTERFACE => ()
+        case _ => return false
+    }
+    for (i in 0..ty.TypeArgCount()) {
+        if (NeedsOriginalTy(ty.TypeArgAt(i))) { return true }
+    }
+    return false
+}
+
 private class CloneTypeInstantiator {
     private let typeManager: TypeManager
     private let typeMapping: TypeSubst
@@ -316,7 +369,11 @@ private class CloneTypeInstantiator {
             return instantiated
         }
         // Generic function and tuple types are normalized even with no parameter remapping.
-        let original = GetOriginalTy(ty, g2gTyMap, typeManager)
+        let original = if (g2gTyMap.IsEmpty() && !NeedsOriginalTy(ty)) {
+            ty
+        } else {
+            GetOriginalTy(ty, g2gTyMap, typeManager)
+        }
         let instantiated = typeManager.GetInstantiatedTy(original, typeMapping)
         memo[ty.objectId] = instantiated
         return instantiated
@@ -378,9 +435,26 @@ private func updateInstantiatedDeclsLinkage(pkg: Package): Unit {
     }
 }
 
+private func needsPartialMemberReplacement(member: Decl): Bool {
+    return member.TestAttr(Attribute.GENERIC) && member.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
+        member.TestAttr(Attribute.UNREACHABLE)
+}
+
 private func ignoredInstantiationKind(decl: Decl): Bool {
     return decl.astKind == ASTKind.TYPE_ALIAS_DECL || decl.astKind == ASTKind.BUILTIN_DECL ||
         decl.astKind == ASTKind.GENERIC_PARAM_DECL || decl.astKind == ASTKind.PACKAGE_DECL
+}
+
+private class InstantiationWalkState {
+    let typeManager: TypeManager
+    let promotion: Promotion
+    let structContext = ArrayList<Decl>()
+    var curTriggerNode: Option<Node> = None
+
+    init(typeManager: TypeManager) {
+        this.typeManager = typeManager
+        promotion = Promotion(typeManager)
+    }
 }
 
 class GenericInstantiationManagerImpl {
@@ -392,7 +466,6 @@ class GenericInstantiationManagerImpl {
     private let packageInstantiationIds = HashSet<Int64>()
     private let instantiatedTypeDependencies = HashMap<Int64, Int64>()
     private let membersIndexMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
-    private let structContext: ArrayList<Decl> = ArrayList<Decl>()
     private let deferredLocalMembers = ArrayList<(Decl, Decl)>()
     private let deferredLocalMembersByParent = HashMap<Int64, HashMap<Int64, Decl>>()
     // C++: GenericInstantiationManagerImpl.h:162-163.
@@ -402,14 +475,15 @@ class GenericInstantiationManagerImpl {
     private let promotion: Promotion
     private let extendRecorder: InstantiatedExtendRecorder
     private var curPkg: Option<Package> = None
-    private var curTriggerNode: Option<Node> = None
+    private let instantiationState: InstantiationWalkState
     // Injected by the frontend so the two mock hooks (PrepareToMock/HandleCreateMock)
     // can run at the same points as C++ GenericInstantiatePackage; None when unset.
     private var testManager: Option<RealTestManager> = None
 
     public init(ci: CompilerInstance) {
         this.ci = ci
-        promotion = Promotion(ci.typeManager)
+        instantiationState = InstantiationWalkState(ci.typeManager)
+        promotion = instantiationState.promotion
         extendRecorder = InstantiatedExtendRecorder(ci.typeManager, promotion)
         SetOptLevel(ci.globalOptions)
     }
@@ -456,7 +530,8 @@ class GenericInstantiationManagerImpl {
         }
         if (ci.diag.getOrThrow().GetErrorCount() == 0u64) {
             ValidateAndUnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()),
-                { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) })
+                { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) },
+                validatePartition: { part => ValidateUsedNodes(part) })
         }
     }
 
@@ -464,8 +539,8 @@ class GenericInstantiationManagerImpl {
         if (curPkg.isNone() || !refEq(curPkg.getOrThrow(), pkg)) { BeginPackage(pkg) }
         let instantiatedDecl = GetInstantiatedDeclWithGenericInfo(genericInfo)
         MaterializeDeferredLocalMembers(pkg)
-        if (let Some(decl) <- instantiatedDecl) {
-            RearrangeReferencesInNode(decl, pkg)
+        if ((let Some(decl) <- instantiatedDecl) && ci.diag.getOrThrow().GetErrorCount() == 0u64) {
+            RearrangeReferencesInNode(decl, InstantiationWalkState(ci.typeManager))
         }
         return instantiatedDecl
     }
@@ -514,7 +589,7 @@ class GenericInstantiationManagerImpl {
         genericDeclOrder.clear()
         packageInstantiationIds.clear()
         instantiatedTypeDependencies.clear()
-        structContext.clear()
+        instantiationState.structContext.clear()
         deferredLocalMembers.clear()
         deferredLocalMembersByParent.clear()
         usedSrcImportedDecls.clear()
@@ -562,10 +637,10 @@ class GenericInstantiationManagerImpl {
     }
 
     private func FindFuncInGenericInstantiatedDecl(ty: Ty, fd: FuncDecl, implFunc: FuncDecl,
-        matchedInstTy: Ty): FuncDecl {
+        matchedInstTy: Ty, tm: TypeManager): FuncDecl {
         let matchedFunc = [implFunc]
         for (instOuter in GetInstantiatedDecls(implFunc.outerDecl.getOrThrow())) {
-            if (!ci.typeManager.IsSubtype(ty, instOuter.GetTy().getOrThrow())) {
+            if (!tm.IsSubtype(ty, instOuter.GetTy().getOrThrow())) {
                 continue
             }
             WorkForMembersOfDecl(instOuter, { d: Decl =>
@@ -577,12 +652,12 @@ class GenericInstantiationManagerImpl {
         return matchedFunc[0]
     }
 
-    private func FindImplFuncForAbstractFunc(ty: Ty, fd: FuncDecl, targetBaseTy: Ty): FuncDecl {
+    private func FindImplFuncForAbstractFunc(ty: Ty, fd: FuncDecl, targetBaseTy: Ty, tm: TypeManager): FuncDecl {
         if (ShouldSkipAbstractFuncResolution(ty, fd)) {
             return fd
         }
-        let resolver = OverrideFunctionResolver(ci.typeManager)
-        let funcs = resolver.GetInstMemberFuncWithInstTy(ty, fd.identifier.Val())
+        let resolver = OverrideFunctionResolver(tm)
+        let funcs = resolver.GetInstMemberFuncWithInstTyReadOnly(ty, fd.identifier.Val())
         for (candidate in funcs) {
             let implFunc = candidate[0]
             let isInDiffDecl = !SameDeclOptions(implFunc.outerDecl,
@@ -591,7 +666,7 @@ class GenericInstantiationManagerImpl {
             if (!isInDiffDecl || !Ty.IsTyCorrect(matchedInstTy) || IsOverriddenByTarget(implFunc, fd)) {
                 continue
             }
-            return FindFuncInGenericInstantiatedDecl(ty, fd, implFunc, matchedInstTy)
+            return FindFuncInGenericInstantiatedDecl(ty, fd, implFunc, matchedInstTy, tm)
         }
         return fd
     }
@@ -673,16 +748,19 @@ class GenericInstantiationManagerImpl {
         while (i < deferredLocalMembers.size) {
             let (parent, member) = deferredLocalMembers[i]
             parent.GetMemberDecls().add(member)
-            structContext.add(parent)
+            instantiationState.structContext.add(parent)
             InstantiateReferencedGenericsInNode(member, pkg)
-            structContext.remove(at: structContext.size - 1)
+            instantiationState.structContext.remove(at: instantiationState.structContext.size - 1)
             i++
         }
         deferredLocalMembers.clear()
         deferredLocalMembersByParent.clear()
     }
 
-    private func GetInstantiatedMemberTarget(baseTy: Ty, target: Decl, inRearrange!: Bool = false): Decl {
+    private func GetInstantiatedMemberTarget(baseTy: Ty, target: Decl,
+        rearrangeState!: Option<InstantiationWalkState> = None): Decl {
+        let state = rearrangeState ?? instantiationState
+        let inRearrange = rearrangeState.isSome()
         let targetOuterDecl = target.outerDecl.getOrThrow()
         let declTy = GetDeclTy(targetOuterDecl)
         let noGeneric = if (let None <- targetOuterDecl.generic) { true } else { false }
@@ -690,14 +768,14 @@ class GenericInstantiationManagerImpl {
         if (ignore) {
             return target
         }
-        let promotedTys = promotion.Promote(baseTy, declTy.getOrThrow())
+        let promotedTys = state.promotion.Promote(baseTy, declTy.getOrThrow())
         let realStructTy = if (promotedTys.IsEmpty()) { TypeManager.GetInvalidTy() } else { promotedTys.values[0] }
         if (realStructTy.HasInvalidTy() || realStructTy.HasGeneric()) {
             return target
         }
-        let genericInfo = ConstructGenericInfo(targetOuterDecl, ci.typeManager.GetTypeArgs(realStructTy))
+        let genericInfo = ConstructGenericInfo(targetOuterDecl, state.typeManager.GetTypeArgs(realStructTy))
         var structDecl = FindInCache(genericInfo)
-        if ((let None <- structDecl) && (let Some(triggerNode) <- curTriggerNode) &&
+        if (!inRearrange && (let None <- structDecl) && (let Some(triggerNode) <- state.curTriggerNode) &&
             triggerNode.visitedByWalkerID == instantiationWalkerID) {
             structDecl = GetInstantiatedDeclWithGenericInfo(genericInfo)
         }
@@ -731,8 +809,7 @@ class GenericInstantiationManagerImpl {
         }
         if (index >= 0) {
             var member = members[index]
-            if (member.TestAttr(Attribute.GENERIC) && member.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
-                member.TestAttr(Attribute.UNREACHABLE)) {
+            if (needsPartialMemberReplacement(member)) {
                 member = ReinstantiatedPartialMemberDecl(genericInfo, structDeclValue, targetToFind, index)
             }
             return GetUsedMemberDecl(member, realMemberDecl.isGetter)
@@ -1130,18 +1207,13 @@ class GenericInstantiationManagerImpl {
 
     private func CheckNodeInstantiation(node: Node, pkg: Package): VisitAction {
         // C++: GenericInstantiationManagerImpl.cpp:1131-1137.
-        // Package, RefExpr, MemberAccess, ArrayExpr, ArrayLit, CallExpr and FuncBody are
-        // final classes whose constructors all pass one fixed ASTKind, so a node of any
-        // other kind cannot match those casts; testing the kind first skips a runtime
-        // subtype query per visited node without changing which branch is taken.
-        let kind = node.astKind
-        if (kind == ASTKind.PACKAGE) {
-            if (let Some(packageNode) <- (node as Package)) {
-                for (file in packageNode.files) {
-                    InstantiateReferencedGenericsInNode(file, pkg)
+        match (node.astKind) {
+            case ASTKind.PACKAGE =>
+                if (let Some(packageNode) <- (node as Package)) {
+                    for (file in packageNode.files) { InstantiateReferencedGenericsInNode(file, pkg) }
+                    return VisitAction.SKIP_CHILDREN
                 }
-                return VisitAction.SKIP_CHILDREN
-            }
+            case _ => ()
         }
         let action = CheckVisitedNode(node)
         if (!action.isWalkChildren()) {
@@ -1153,7 +1225,7 @@ class GenericInstantiationManagerImpl {
                 return VisitAction.SKIP_CHILDREN
             }
         }
-        curTriggerNode = node
+        instantiationState.curTriggerNode = node
         if (let Some(ty) <- node.GetTy()) {
             if (Ty.IsTyCorrect(ty) && !ty.HasIntersectionTy() && !ty.HasGeneric() &&
                 RecordTypeDependencies(ty, ci.typeManager.FindTyUsedExtends(ty)?.size ?? 0)) {
@@ -1161,61 +1233,70 @@ class GenericInstantiationManagerImpl {
                 GenericTyExtendInstantiate(ty, pkg)
             }
         }
-        if (kind == ASTKind.REF_EXPR) {
-            if (let Some(refExpr) <- (node as RefExpr)) {
-                GenericRefExprInstantiate(refExpr, pkg)
-                return VisitAction.SKIP_CHILDREN
-            }
-        } else if (kind == ASTKind.MEMBER_ACCESS) {
-            if (let Some(memberAccess) <- (node as MemberAccess)) {
-                GenericMemberAccessInstantiate(memberAccess, pkg)
-                return VisitAction.SKIP_CHILDREN
-            }
-        }
-        if (let Some(typeNode) <- (node as Type)) {
-            GenericTypeInstantiate(typeNode, pkg)
-            if (typeNode.astKind == ASTKind.REF_TYPE || typeNode.astKind == ASTKind.QUALIFIED_TYPE) {
-                return VisitAction.SKIP_CHILDREN
-            }
-        } else if (kind == ASTKind.ARRAY_EXPR) {
-            if (let Some(arrayExpr) <- (node as ArrayExpr)) {
-                GenericArrayExprInstantiate(arrayExpr, pkg)
-            }
-        } else if (kind == ASTKind.ARRAY_LIT) {
-            if (let Some(arrayLit) <- (node as ArrayLit)) {
-                GenericArrayLitInstantiate(arrayLit, pkg)
-                return VisitAction.SKIP_CHILDREN
-            }
+        match (node.astKind) {
+            case ASTKind.REF_EXPR =>
+                if (let Some(refExpr) <- (node as RefExpr)) {
+                    GenericRefExprInstantiate(refExpr, pkg)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            case ASTKind.MEMBER_ACCESS =>
+                if (let Some(memberAccess) <- (node as MemberAccess)) {
+                    GenericMemberAccessInstantiate(memberAccess, pkg)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            case ASTKind.ARRAY_EXPR =>
+                if (let Some(arrayExpr) <- (node as ArrayExpr)) { GenericArrayExprInstantiate(arrayExpr, pkg) }
+            case ASTKind.ARRAY_LIT =>
+                if (let Some(arrayLit) <- (node as ArrayLit)) {
+                    GenericArrayLitInstantiate(arrayLit, pkg)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
+                if (let Some(typeNode) <- (node as Type)) {
+                    GenericTypeInstantiate(typeNode, pkg)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            case _ =>
+                if (let Some(typeNode) <- (node as Type)) { GenericTypeInstantiate(typeNode, pkg) }
         }
         return VisitAction.WALK_CHILDREN
     }
 
-    func CheckVisitedNode(node: Node, checkGeneric!: Bool = false): VisitAction {
-        if (ci.diag.getOrThrow().GetErrorCount() != 0u64) {
+    func CheckVisitedNode(node: Node): VisitAction {
+        return CheckVisitedNode(node, instantiationState, false)
+    }
+
+    private func CheckVisitedNode(node: Node, state: InstantiationWalkState, checkGeneric: Bool): VisitAction {
+        if (!checkGeneric && ci.diag.getOrThrow().GetErrorCount() != 0u64) {
             return VisitAction.STOP_NOW
         }
         if (!checkGeneric && node.TestAttr(Attribute.GENERIC)) {
             return VisitAction.SKIP_CHILDREN
         }
-        if (node.astKind == ASTKind.GENERIC_PARAM_DECL || node.astKind == ASTKind.GENERIC_CONSTRAINT ||
-            node.astKind == ASTKind.PRIMARY_CTOR_DECL || node.astKind == ASTKind.MODIFIER) {
-            return VisitAction.SKIP_CHILDREN
-        }
-        if (node.astKind == ASTKind.FUNC_ARG && node.TestAttr(Attribute.HAS_INITIAL)) {
-            return VisitAction.SKIP_CHILDREN
+        match (node.astKind) {
+            case ASTKind.GENERIC_PARAM_DECL | ASTKind.GENERIC_CONSTRAINT |
+                ASTKind.PRIMARY_CTOR_DECL | ASTKind.MODIFIER => return VisitAction.SKIP_CHILDREN
+            case ASTKind.FUNC_ARG =>
+                if (node.TestAttr(Attribute.HAS_INITIAL)) { return VisitAction.SKIP_CHILDREN }
+            case _ => ()
         }
         if (let Some(decl) <- (node as Decl)) {
             if (decl.astKind == ASTKind.CLASS_DECL && decl.identifier.Val().startsWith(BOX_DECL_PREFIX)) {
                 return VisitAction.SKIP_CHILDREN
             }
             if (NeedSwitchContext(decl)) {
-                structContext.add(decl)
+                state.structContext.add(decl)
             }
         }
         return VisitAction.WALK_CHILDREN
     }
 
     func PopStructContext(node: Node): VisitAction {
+        return PopStructContext(node, instantiationState)
+    }
+
+    private func PopStructContext(node: Node, state: InstantiationWalkState): VisitAction {
+        let structContext = state.structContext
         if (let Some(decl) <- (node as Decl)) {
             if (!structContext.isEmpty() && NeedSwitchContext(decl) &&
                 SameDecl(structContext[structContext.size - 1], decl)) {
@@ -1226,6 +1307,11 @@ class GenericInstantiationManagerImpl {
     }
 
     func GetStructDeclByContext(): Option<Decl> {
+        return GetStructDeclByContext(instantiationState)
+    }
+
+    private func GetStructDeclByContext(state: InstantiationWalkState): Option<Decl> {
+        let structContext = state.structContext
         if (structContext.isEmpty()) {
             return None
         }
@@ -1329,7 +1415,7 @@ class GenericInstantiationManagerImpl {
             } else {
                 false
             }
-            let structDecl = if (structContext.isEmpty()) { targetDecl.outerDecl } else { GetStructDeclByContext() }
+            let structDecl = if (instantiationState.structContext.isEmpty()) { targetDecl.outerDecl } else { GetStructDeclByContext() }
             var baseTy: Option<Ty> = None
             if (!SameDeclOptions(structDecl, targetDecl.outerDecl)) {
                 baseTy = GetDeclTy(structDecl.getOrThrow())
@@ -1343,7 +1429,7 @@ class GenericInstantiationManagerImpl {
             if (let Some(baseTyValue) <- baseTy) {
                 if (let Some(funcDecl) <- (targetDecl as FuncDecl)) {
                     if (targetDecl.TestAttr(Attribute.GENERIC)) {
-                        targetDecl = FindImplFuncForAbstractFunc(baseTyValue, funcDecl, baseTyValue)
+                        targetDecl = FindImplFuncForAbstractFunc(baseTyValue, funcDecl, baseTyValue, ci.typeManager)
                         InstantiateGenericDeclWithInstTys(targetDecl, instTys, pkg)
                     }
                 }
@@ -1407,11 +1493,11 @@ class GenericInstantiationManagerImpl {
             if (let Some(funcDecl) <- (targetDecl as FuncDecl)) {
                 if (targetDecl.TestAttr(Attribute.GENERIC)) {
                     targetDecl = FindImplFuncForAbstractFunc(baseExprTy.getOrThrow(), funcDecl,
-                        baseExprTy.getOrThrow())
+                        baseExprTy.getOrThrow(), ci.typeManager)
                     InstantiateGenericDeclWithInstTys(targetDecl, instTys, pkg)
                 } else if (!IsInDeclWithAttribute(targetDecl, Attribute.GENERIC) && memberAccess.isExposedAccess) {
                     targetDecl = FindImplFuncForAbstractFunc(baseExprTy.getOrThrow(), funcDecl,
-                        baseExprTy.getOrThrow())
+                        baseExprTy.getOrThrow(), ci.typeManager)
                     InstantiateGenericDeclWithInstTys(targetDecl, instTys, pkg)
                 }
             }
@@ -1517,71 +1603,135 @@ class GenericInstantiationManagerImpl {
     }
 
     private func RearrangeReferences(pkg: Package): Unit {
-        for (decl in pkg.genericInstantiatedDecls) {
-            RearrangeReferencesInNode(decl, pkg)
+        if (ci.diag.getOrThrow().GetErrorCount() != 0u64) { return }
+        let tm = ci.typeManager
+        let jobs = Int64(ci.globalOptions.GetJobs())
+        let parallel = jobs > 1 && tm.CanForkForBody() && !HasPartialMemberReplacements()
+        let serial = InstantiationWalkState(tm)
+        if (!parallel) {
+            for (decl in pkg.genericInstantiatedDecls) { RearrangeReferencesInNode(decl, serial) }
+            for (file in pkg.files) { RearrangeReferencesInNode(file, serial) }
+            for (decl in pkg.srcImportedNonGenericDecls) { RearrangeReferencesInNode(decl, serial) }
+            return
         }
-        for (file in pkg.files) {
-            RearrangeReferencesInNode(file, pkg)
+
+        // Clones own their syntax. Walk the source files afterward, and keep
+        // imported roots from the same file together (inline members may nest).
+        RearrangeGroups(IndependentRoots(pkg.genericInstantiatedDecls), jobs)
+        if (pkg.semaTable.isSome()) {
+            for (file in pkg.files) { RearrangeReferencesInNode(file, serial) }
+        } else {
+            RearrangeGroups(IndependentRoots(pkg.files), jobs)
         }
+        let imported = ArrayList<ArrayList<Node>>()
+        let byFile = HashMap<Int64, ArrayList<Node>>()
         for (decl in pkg.srcImportedNonGenericDecls) {
-            RearrangeReferencesInNode(decl, pkg)
+            let fileId = decl.curFile?.objectId ?? -1
+            if (let Some(group) <- byFile.get(fileId)) {
+                group.add(decl)
+            } else {
+                let group = ArrayList<Node>([decl])
+                byFile[fileId] = group
+                imported.add(group)
+            }
         }
+        RearrangeGroups(imported, jobs)
     }
 
-    private func RearrangeReferencesInNode(root: Node, pkg: Package): Unit {
+    private func HasPartialMemberReplacements(): Bool {
+        // This exceptional path updates a nominal declaration's member list
+        // and the global clone registry, both shared by reference resolution.
+        for ((_, group) in instantiatedDeclsMap) {
+            for (decl in group.values) {
+                if (!decl.IsNominalDecl()) { continue }
+                for (member in decl.GetMemberDecls()) {
+                    if (needsPartialMemberReplacement(member)) { return true }
+                }
+                if (let Some(enumDecl) <- (decl as EnumDecl)) {
+                    for (ctor in enumDecl.constructors) {
+                        if (needsPartialMemberReplacement(ctor)) { return true }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func IndependentRoots<T>(roots: ArrayList<T>): ArrayList<ArrayList<Node>> where T <: Node {
+        let groups = ArrayList<ArrayList<Node>>(roots.size)
+        let seen = HashSet<Int64>()
+        for (root in roots) {
+            if (seen.add(root.objectId)) { groups.add(ArrayList<Node>([root])) }
+        }
+        return groups
+    }
+
+    private func RearrangeGroups(groups: ArrayList<ArrayList<Node>>, jobs: Int64): Unit {
+        let width = if (groups.size < jobs) { groups.size } else { jobs }
+        let tm = ci.typeManager
+        if (width <= 1) {
+            let state = InstantiationWalkState(tm)
+            for (group in groups) {
+                for (root in group) { RearrangeReferencesInNode(root, state) }
+            }
+            return
+        }
+        let queue = TaskQueue(width)
+        let workers = ArrayList<TaskResult<TypeManager>>(width)
+        for (ordinal in 0..width) {
+            let state = InstantiationWalkState(tm.ForkForBodyLight(UInt64(ordinal)))
+            workers.add(queue.AddTask<TypeManager>({ =>
+                for (i in ordinal..groups.size : width) {
+                    for (root in groups[i]) { RearrangeReferencesInNode(root, state) }
+                }
+                state.typeManager
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (worker in workers) { tm.MergeBodyUsage(worker.get()) }
+    }
+
+    private func RearrangeReferencesInNode(root: Node, state: InstantiationWalkState): Unit {
         let walker = Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
-            CheckNodeRearrangement(node, pkg)
+            CheckNodeRearrangement(node, state)
         }, visitPost: { node: Node =>
-            PopStructContext(node)
+            PopStructContext(node, state)
         })
         let _ = walker.Walk()
     }
 
-    private func CheckNodeRearrangement(node: Node, pkg: Package): VisitAction {
-        let action = CheckVisitedNode(node, checkGeneric: true)
-        if (!action.isWalkChildren()) {
-            return action
+    private func CheckNodeRearrangement(node: Node, state: InstantiationWalkState): VisitAction {
+        let action = CheckVisitedNode(node, state, true)
+        if (!action.isWalkChildren()) { return action }
+        if ((let Some(expr) <- (node as Expr)) && (let Some(desugar) <- expr.desugarExpr)) {
+            RearrangeReferencesInNode(desugar, state)
+            ClearInstTysIsNeeded(node)
+            return VisitAction.SKIP_CHILDREN
         }
-        if (let Some(expr) <- (node as Expr)) {
-            if (let Some(desugar) <- expr.desugarExpr) {
-                RearrangeReferencesInNode(desugar, pkg)
-                ClearInstTysIsNeeded(node)
-                return VisitAction.SKIP_CHILDREN
-            }
-        }
-        curTriggerNode = node
-        // See CheckNodeInstantiation: the final-class casts are gated by their fixed
-        // ASTKind; the abstract Type and Pattern checks keep their original order.
-        let kind = node.astKind
-        if (kind == ASTKind.CALL_EXPR) {
-            if (let Some(callExpr) <- (node as CallExpr)) {
-                RearrangeCallExprReference(callExpr, pkg)
-                return VisitAction.WALK_CHILDREN
-            }
-        } else if (kind == ASTKind.REF_EXPR) {
-            if (let Some(refExpr) <- (node as RefExpr)) {
-                RearrangeRefExprReference(refExpr)
-                return VisitAction.WALK_CHILDREN
-            }
-        } else if (kind == ASTKind.MEMBER_ACCESS) {
-            if (let Some(memberAccess) <- (node as MemberAccess)) {
-                RearrangeMemberAccessReference(memberAccess, pkg)
-                return VisitAction.WALK_CHILDREN
-            }
-        }
-        if (let Some(typeNode) <- (node as Type)) {
-            RearrangeTypeReference(typeNode)
-            if (typeNode.astKind == ASTKind.REF_TYPE || typeNode.astKind == ASTKind.QUALIFIED_TYPE) {
-                return VisitAction.SKIP_CHILDREN
-            }
-        } else if (kind == ASTKind.ARRAY_EXPR && (node as ArrayExpr).isSome()) {
-            RearrangeArrayExprReference((node as ArrayExpr).getOrThrow())
-        } else if (kind == ASTKind.ARRAY_LIT && (node as ArrayLit).isSome()) {
-            RearrangeArrayLitReference((node as ArrayLit).getOrThrow())
-        } else if (kind == ASTKind.FUNC_BODY && (node as FuncBody).isSome()) {
-            RearrangeFuncBodyReference((node as FuncBody).getOrThrow())
-        } else if (let Some(pattern) <- (node as Pattern)) {
-            UpdateTypePatternMatchResult(pattern)
+        match (node.astKind) {
+            case ASTKind.CALL_EXPR =>
+                if (let Some(value) <- (node as CallExpr)) { RearrangeCallExprReference(value, state) }
+            case ASTKind.REF_EXPR =>
+                if (let Some(value) <- (node as RefExpr)) { RearrangeRefExprReference(value, state) }
+            case ASTKind.MEMBER_ACCESS =>
+                if (let Some(value) <- (node as MemberAccess)) { RearrangeMemberAccessReference(value, state) }
+            case ASTKind.ARRAY_EXPR =>
+                if (let Some(value) <- (node as ArrayExpr)) { RearrangeArrayExprReference(value, state) }
+            case ASTKind.ARRAY_LIT =>
+                if (let Some(value) <- (node as ArrayLit)) { RearrangeArrayLitReference(value, state) }
+            case ASTKind.FUNC_BODY =>
+                if (let Some(value) <- (node as FuncBody)) { RearrangeFuncBodyReference(value, state) }
+            case ASTKind.REF_TYPE | ASTKind.QUALIFIED_TYPE =>
+                if (let Some(typeNode) <- (node as Type)) {
+                    RearrangeTypeReference(typeNode, state)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            case _ =>
+                if (let Some(typeNode) <- (node as Type)) {
+                    RearrangeTypeReference(typeNode, state)
+                } else if (let Some(pattern) <- (node as Pattern)) {
+                    UpdateTypePatternMatchResult(pattern, state.typeManager)
+                }
         }
         return VisitAction.WALK_CHILDREN
     }
@@ -1638,10 +1788,10 @@ class GenericInstantiationManagerImpl {
         return false
     }
 
-    private func RearrangeCallExprReference(callExpr: CallExpr, pkg: Package): Unit {
+    private func RearrangeCallExprReference(callExpr: CallExpr, state: InstantiationWalkState): Unit {
         if (let Some(baseFunc) <- callExpr.baseFunc) {
             if (baseFunc.IsReferenceExpr()) {
-                RearrangeReferencesInNode(baseFunc, pkg)
+                RearrangeReferencesInNode(baseFunc, state)
                 if (let Some(target) <- baseFunc.GetTarget()) {
                     if (let Some(funcDecl) <- (target as FuncDecl)) {
                         callExpr.resolvedFunction = funcDecl
@@ -1675,7 +1825,7 @@ class GenericInstantiationManagerImpl {
     }
 
     private func GetInstantiatedTarget(baseTy: Ty, target: Decl, instTys: ArrayList<Ty>,
-        upperTy: Option<Ty>): Decl {
+        upperTy: Option<Ty>, state: InstantiationWalkState): Decl {
         let genericDecl = GetGeneralDecl(target)
         if (genericDecl.IsBuiltIn()) {
             return target
@@ -1695,7 +1845,7 @@ class GenericInstantiationManagerImpl {
         } else {
             baseTy
         }
-        let instantiatedMember = GetInstantiatedMemberTarget(targetBase, genericDecl, inRearrange: true)
+        let instantiatedMember = GetInstantiatedMemberTarget(targetBase, genericDecl, rearrangeState: state)
         var decl: Option<Decl> = if (instantiatedMember.TestAttr(Attribute.GENERIC)) {
             FindInCache(ConstructGenericInfo(instantiatedMember, instTys))
         } else {
@@ -1703,7 +1853,7 @@ class GenericInstantiationManagerImpl {
         }
         if (let Some(declValue) <- decl) {
             if (let Some(funcDecl) <- (declValue as FuncDecl)) {
-                let implDecl = FindImplFuncForAbstractFunc(baseTy, funcDecl, targetBase)
+                let implDecl = FindImplFuncForAbstractFunc(baseTy, funcDecl, targetBase, state.typeManager)
                 if (implDecl.TestAttr(Attribute.GENERIC)) {
                     decl = FindInCache(ConstructGenericInfo(implDecl, instTys))
                 } else {
@@ -1717,7 +1867,7 @@ class GenericInstantiationManagerImpl {
         return target
     }
 
-    private func RearrangeRefExprReference(refExpr: RefExpr): Unit {
+    private func RearrangeRefExprReference(refExpr: RefExpr, state: InstantiationWalkState): Unit {
         if (!Ty.IsTyCorrect(refExpr.GetTy())) {
             return
         }
@@ -1746,20 +1896,20 @@ class GenericInstantiationManagerImpl {
                         instTys.add(arg)
                     }
                 }
-            } else if (!structContext.isEmpty()) {
-                if (let Some(structDecl) <- GetStructDeclByContext()) {
+            } else if (!state.structContext.isEmpty()) {
+                if (let Some(structDecl) <- GetStructDeclByContext(state)) {
                     baseTy = GetDeclTy(structDecl)
                 }
             }
             refExpr.ref.target = GetInstantiatedTarget(baseTy.getOrThrow(), target, instTys,
-                refExpr.matchedParentTy)
+                refExpr.matchedParentTy, state)
             ClearInstTysIsNeeded(refExpr)
         }
     }
 
-    private func RearrangeMemberAccessReference(memberAccess: MemberAccess, pkg: Package): Unit {
+    private func RearrangeMemberAccessReference(memberAccess: MemberAccess, state: InstantiationWalkState): Unit {
         if (let Some(baseExpr) <- memberAccess.baseExpr) {
-            RearrangeReferencesInNode(baseExpr, pkg)
+            RearrangeReferencesInNode(baseExpr, state)
         }
         if (!Ty.IsTyCorrect(memberAccess.GetTy())) {
             return
@@ -1785,12 +1935,12 @@ class GenericInstantiationManagerImpl {
                 }
             }
             memberAccess.target = GetInstantiatedTarget(baseTy.getOrThrow(), target, instTys,
-                memberAccess.matchedParentTy)
+                memberAccess.matchedParentTy, state)
             ClearInstTysIsNeeded(memberAccess)
         }
     }
 
-    private func RearrangeTypeReference(typeNode: Type): Unit {
+    private func RearrangeTypeReference(typeNode: Type, state: InstantiationWalkState): Unit {
         if (!Ty.IsTyCorrect(typeNode.GetTy())) {
             return
         }
@@ -1799,7 +1949,7 @@ class GenericInstantiationManagerImpl {
                 return
             }
             if (let Some(target) <- Ty.GetDeclPtrOfTy(typeTy)) {
-                let instantiatedDecl = GetInstantiatedTarget(typeTy, target, copyTypeArgs(Some(typeTy)), None)
+                let instantiatedDecl = GetInstantiatedTarget(typeTy, target, copyTypeArgs(Some(typeTy)), None, state)
                 if (let Some(refType) <- (typeNode as RefType)) {
                     refType.ref.target = instantiatedDecl
                 } else if (let Some(qualifiedType) <- (typeNode as QualifiedType)) {
@@ -1809,12 +1959,12 @@ class GenericInstantiationManagerImpl {
         }
     }
 
-    private func RearrangeArrayExprReference(arrayExpr: ArrayExpr): Unit {
+    private func RearrangeArrayExprReference(arrayExpr: ArrayExpr, state: InstantiationWalkState): Unit {
         if (let Some(initFunc) <- arrayExpr.initFunc) {
             if (let Some(arrayTy) <- arrayExpr.GetTy()) {
                 if (Ty.IsTyCorrect(arrayTy)) {
                     if (let Some(target) <- FindInCache(ConstructGenericInfo(initFunc,
-                        ci.typeManager.GetTypeArgs(arrayTy)))) {
+                        state.typeManager.GetTypeArgs(arrayTy)))) {
                         arrayExpr.initFunc = (target as FuncDecl).getOrThrow()
                     }
                 }
@@ -1822,67 +1972,67 @@ class GenericInstantiationManagerImpl {
         }
     }
 
-    private func RearrangeArrayLitReference(arrayLit: ArrayLit): Unit {
+    private func RearrangeArrayLitReference(arrayLit: ArrayLit, state: InstantiationWalkState): Unit {
         if (let Some(initFunc) <- arrayLit.initFunc) {
             if (let Some(arrayTy) <- arrayLit.GetTy()) {
-                if (let Some(target) <- (GetInstantiatedTarget(arrayTy, initFunc, arrayTy.typeArgs, None) as FuncDecl)) {
+                if (let Some(target) <- (GetInstantiatedTarget(arrayTy, initFunc, arrayTy.typeArgs, None, state) as FuncDecl)) {
                     arrayLit.initFunc = target
                 }
             }
         }
     }
 
-    private func RearrangeFuncBodyReference(funcBody: FuncBody): Unit {
-        if (structContext.isEmpty()) {
+    private func RearrangeFuncBodyReference(funcBody: FuncBody, state: InstantiationWalkState): Unit {
+        if (state.structContext.isEmpty()) {
             return
         }
-        let contextDecl = GetStructDeclByContext().getOrThrow()
+        let contextDecl = GetStructDeclByContext(state).getOrThrow()
         let baseTy = GetDeclTy(contextDecl).getOrThrow()
         if (let Some(parentClassLike) <- funcBody.parentClassLike) {
             funcBody.parentClassLike =
-                (GetInstantiatedTarget(baseTy, parentClassLike, baseTy.typeArgs, None) as ClassLikeDecl).getOrThrow()
+                (GetInstantiatedTarget(baseTy, parentClassLike, baseTy.typeArgs, None, state) as ClassLikeDecl).getOrThrow()
         } else if (let Some(parentStruct) <- funcBody.parentStruct) {
             funcBody.parentStruct =
-                (GetInstantiatedTarget(baseTy, parentStruct, baseTy.typeArgs, None) as StructDecl).getOrThrow()
+                (GetInstantiatedTarget(baseTy, parentStruct, baseTy.typeArgs, None, state) as StructDecl).getOrThrow()
         } else if (let Some(parentEnum) <- funcBody.parentEnum) {
             funcBody.parentEnum =
-                (GetInstantiatedTarget(baseTy, parentEnum, baseTy.typeArgs, None) as EnumDecl).getOrThrow()
+                (GetInstantiatedTarget(baseTy, parentEnum, baseTy.typeArgs, None, state) as EnumDecl).getOrThrow()
         }
     }
 
-    private func UpdateTypePatternMatchResult(pattern: Pattern): Unit {
+    private func UpdateTypePatternMatchResult(pattern: Pattern, tm: TypeManager): Unit {
         if (!Ty.IsTyCorrect(pattern.GetTy())) {
             return
         }
         if (let Some(tuplePattern) <- (pattern as TuplePattern)) {
             if (let Some(patternTy) <- tuplePattern.GetTy()) {
                 if (let Some(tupleTy) <- (patternTy as TupleTy)) {
-                    UpdateChildTypePatterns(tupleTy.typeArgs, tuplePattern.patterns)
+                    UpdateChildTypePatterns(tupleTy.typeArgs, tuplePattern.patterns, tm)
                 }
             }
         } else if (let Some(enumPattern) <- (pattern as EnumPattern)) {
             if (let Some(constructor) <- enumPattern.constructor) {
                 if (let Some(constructorTy) <- constructor.GetTy()) {
                     if (let Some(funcTy) <- (constructorTy as FuncTy)) {
-                        UpdateChildTypePatterns(funcTy.paramTys, enumPattern.patterns)
+                        UpdateChildTypePatterns(funcTy.paramTys, enumPattern.patterns, tm)
                     }
                 }
             }
         } else if (let Some(ctxExpr) <- pattern.ctxExpr) {
             if (let Some(ctxTy) <- ctxExpr.GetTy()) {
-                UpdateTypePattern(ctxTy, pattern)
+                UpdateTypePattern(ctxTy, pattern, tm)
             }
         }
     }
 
-    private func UpdateChildTypePatterns(targetTys: ArrayList<Ty>, patterns: ArrayList<Pattern>): Unit {
+    private func UpdateChildTypePatterns(targetTys: ArrayList<Ty>, patterns: ArrayList<Pattern>, tm: TypeManager): Unit {
         let limit = if (targetTys.size < patterns.size) { targetTys.size } else { patterns.size }
         for (idx in 0..limit) {
-            UpdateTypePattern(targetTys[idx], patterns[idx])
+            UpdateTypePattern(targetTys[idx], patterns[idx], tm)
         }
     }
 
-    private func UpdateTypePattern(targetTy: Ty, pattern: Pattern): Unit {
+    private func UpdateTypePattern(targetTy: Ty, pattern: Pattern, tm: TypeManager): Unit {
         if (let Some(typePattern) <- (pattern as TypePattern)) {
             if (typePattern.matchBeforeRuntime) {
                 return
@@ -1890,9 +2040,9 @@ class GenericInstantiationManagerImpl {
             if (let Some(typeNode) <- typePattern.typeNode) {
                 if (let Some(patternTy) <- typeNode.GetTy()) {
                     typePattern.matchBeforeRuntime =
-                        ci.typeManager.IsSubtype(targetTy, patternTy, implicitBoxed: true, allowOptionBox: false)
+                        tm.IsSubtype(targetTy, patternTy, implicitBoxed: true, allowOptionBox: false)
                     typePattern.needRuntimeTypeCheck =
-                        !typePattern.matchBeforeRuntime && IsNeedRuntimeCheck(ci.typeManager, targetTy, patternTy)
+                        !typePattern.matchBeforeRuntime && IsNeedRuntimeCheck(tm, targetTy, patternTy)
                 }
             }
         }

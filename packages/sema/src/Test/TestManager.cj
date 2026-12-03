@@ -12,6 +12,7 @@ import cjcj::basic.DEFAULT_POSITION as BasicDefaultPosition
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::option.MockMode
 import cjcj::utils.CJC_ASSERT
+import cjcj::utils.UNITTEST_MOCK_INTERNAL_PACKAGE_NAME
 
 private let MOCK_ON_COMPILATION_OPTION: String = "--mock=on"
 private let TEST_COMPILATION_OPTION: String = "--test"
@@ -143,7 +144,17 @@ private func IsGenericFuncDecl(funcDecl: FuncDecl): Bool {
     return false
 }
 
-public func MarkMockCreationContainingGenericFuncsInPackage(pkg: Package): Unit {
+private func NeedsMockWalk(pkg: Package, imports: SemaImportManager, mockEnabled: Bool): Bool {
+    return mockEnabled || pkg.TestAttr(Attribute.MOCK_SUPPORTED) ||
+        pkg.fullPackageName == UNITTEST_MOCK_INTERNAL_PACKAGE_NAME ||
+        imports.GetPackageDecl(UNITTEST_MOCK_INTERNAL_PACKAGE_NAME).isSome()
+}
+
+public func MarkMockCreationContainingGenericFuncsInPackage(pkg: Package,
+    imports!: Option<SemaImportManager> = None, mockEnabled!: Bool = false): Unit {
+    if ((let Some(manager) <- imports) && !NeedsMockWalk(pkg, manager, mockEnabled)) {
+        return
+    }
     var hasDeclsToCheckUsages = true
     while (hasDeclsToCheckUsages) {
         let state = GenericMockMarkState()
@@ -178,7 +189,11 @@ public func MarkMockCreationContainingGenericFuncsInPackage(pkg: Package): Unit 
     }
 }
 
-public func IsThereMockUsageInPackage(pkg: Package): Bool {
+public func IsThereMockUsageInPackage(pkg: Package,
+    imports!: Option<SemaImportManager> = None, mockEnabled!: Bool = false): Bool {
+    if ((let Some(manager) <- imports) && !NeedsMockWalk(pkg, manager, mockEnabled)) {
+        return false
+    }
     let mockUsageFound = MockUsageFoundBox()
     let walker = Walker(pkg, visitPre: { node: Node =>
         if (let Some(callExpr) <- (node as CallExpr)) {
@@ -246,7 +261,7 @@ public class TestManager {
     // side also has no live caller in the compile pipeline (only an LSP/public entry), so this
     // is intentionally left unwired.
     public func PreparePackageForTestIfNeeded(pkg: Package): Unit {
-        MarkMockCreationContainingGenericFuncsInPackage(pkg)
+        MarkMockCreationContainingGenericFuncsInPackage(pkg, imports: importManager, mockEnabled: mockMode == MockMode.ON)
         if (ShouldMarkMockSupported(pkg)) {
             MarkNodesMockSupported(pkg)
         }
@@ -256,7 +271,7 @@ public class TestManager {
     public func MarkDeclsForTestIfNeeded(pkgs: ArrayList<Package>): Unit {
         HandleDeclsToExportForTest(pkgs)
         for (pkg in pkgs) {
-            MarkMockCreationContainingGenericFuncsInPackage(pkg)
+            MarkMockCreationContainingGenericFuncsInPackage(pkg, imports: importManager, mockEnabled: mockMode == MockMode.ON)
             if (ShouldMarkMockSupported(pkg)) {
                 MarkNodesMockSupported(pkg)
             }
@@ -746,6 +761,9 @@ public class TestManager {
     }
 
     public func HandleCreateMock(pkg: Package): Unit {
+        if (!NeedsMockWalk(pkg, importManager, mockMode == MockMode.ON)) {
+            return
+        }
         let callExprs = ArrayList<CallExpr>()
         let walker = Walker(pkg, visitPre: { node: Node =>
             if (!node.IsSamePackage(pkg)) {
@@ -771,7 +789,7 @@ public class TestManager {
     }
 
     private func IsThereMockUsage(pkg: Package): Bool {
-        if (IsThereMockUsageInPackage(pkg)) {
+        if (IsThereMockUsageInPackage(pkg, imports: importManager, mockEnabled: mockMode == MockMode.ON)) {
             return true
         }
         for (importedPkg in importManager.GetAllImportedPackages(true)) {

@@ -7,6 +7,7 @@ import cjcj::sema.{AddArrayLitConstructor, CreateInitCall, CreateThrowException,
     GetUsableGetterForProperty, GetUsableSetterForProperty}
 import cjcj::sema.Desugar.AfterTypeCheck.LookupEnumMember
 import cjcj::sema.{GenerateTypeMapping, TypeManager, TypeSubst}
+import cjcj::utils.UNITTEST_MOCK_INTERNAL_PACKAGE_NAME
 import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, DynamicCast, GetRootPackageName, OBJECT_NAME, V_COMPILER}
 
 private let CREATE_MOCK_FUNC_NAME: String = "createMock"
@@ -41,7 +42,6 @@ private let DEFAULT_VALUE_FOR_STUB_METHOD_NAME: String = "defaultValueForStub"
 private let ON_CALL_METHOD_NAME: String = "onCall"
 private let OPTION_VALUE_CTOR: String = "Some"
 private let OPTION_NONE_CTOR: String = "None"
-private let UNITTEST_MOCK_INTERNAL_PACKAGE_NAME: String = "std.unittest.mock.internal"
 
 private func GetDeclFromMockPackage<T>(importManager: SemaImportManager, identifier: String): Option<T> where T <: Decl {
     if (let Some(decl) <- importManager.GetImportedDecl(UNITTEST_MOCK_INTERNAL_PACKAGE_NAME, identifier)) {

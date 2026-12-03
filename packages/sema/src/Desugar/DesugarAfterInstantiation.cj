@@ -81,21 +81,10 @@ private func ClearLineInfoAfterSema(pkg: Package): Unit {
     }
 }
 
-private func IterateTyWithArgs(ty: Option<Ty>, fn: (Ty) -> Unit): Unit {
-    if (let Some(value) <- ty) {
-        if (!Ty.IsTyCorrect(value)) {
-            return
-        }
-        fn(value)
-        for (typeArg in value.typeArgs) {
-            IterateTyWithArgs(Some(typeArg), fn)
-        }
-    }
-}
-
 private class UsedImportMarker {
     private let typeManager: TypeManager
     private let walkerId: UInt32
+    private let visitedTys = HashSet<Int64>()
 
     public init(typeManager: TypeManager) {
         this.typeManager = typeManager
@@ -103,11 +92,16 @@ private class UsedImportMarker {
     }
 
     private func MarkTy(ty: Option<Ty>): Unit {
-        IterateTyWithArgs(ty, { value: Ty =>
-            if (let Some(decl) <- Ty.GetDeclOfTy(Some(value))) {
-                MarkUsedNode(decl)
-            }
-        })
+        let value = ty ?? return ()
+        if (!Ty.IsTyCorrect(value) || !visitedTys.add(value.objectId)) {
+            return
+        }
+        if (let Some(decl) <- Ty.GetDeclOfTy(Some(value))) {
+            MarkUsedNode(decl)
+        }
+        for (i in 0..value.TypeArgCount()) {
+            MarkTy(Some(value.TypeArgAt(i)))
+        }
     }
 
     private func MarkUsedDecl(decl: Decl): VisitAction {
@@ -173,6 +167,9 @@ private class UsedImportMarker {
     }
 
     public func MarkUsedNode(node: Node): Unit {
+        if (node.visitedByWalkerID == walkerId) {
+            return
+        }
         let walker = Walker(node, walkerId, visitPre: { current: Node =>
             CollectUsed(current)
         })

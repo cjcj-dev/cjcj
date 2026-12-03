@@ -1,5 +1,6 @@
 package cjcj::frontend
 
+import std.env.getVariable
 import std.collection.*
 import std.sort.*
 import cjcj::ast.DiagnoseRefactor
@@ -428,10 +429,10 @@ public class ASTWriter <: Resource {
     // ASTWriter.cpp:719-752 ASTWriterImpl::ExportAST.
     public func ExportAST(pkg: Package, reusePreparedExportIds!: Bool = false): Unit {
         exportFuncBody = false
-        // Only callers that pre-save and export without intervening compiler stages may reuse IDs.
-        let idsAreCurrent = exportIdsPreparedFor.map({ prepared => refEq(pkg, prepared) }).getOrDefault({ => false })
-        if (!reusePreparedExportIds) { packageFileIndexes.clear() }
-        if (!reusePreparedExportIds || !idsAreCurrent) {
+        let idsAreCurrent = reusePreparedExportIds &&
+            exportIdsPreparedFor.map({ prepared => refEq(pkg, prepared) }).getOrDefault({ => false })
+        if (!idsAreCurrent) {
+            packageFileIndexes.clear()
             MangleExportId(pkg)
         }
         exportIdsPreparedFor = None
@@ -510,7 +511,7 @@ public class ASTWriter <: Resource {
         let root = builder.EndTable()
         builder.Finish(root, CJO_FILE_IDENTIFIER)
         let data = builder.GetBufferArray()
-        if (!VerifySemaTyContracts(data)) {
+        if ((debugOption || getVariable("CJCJ_VERIFY_CJO") == Some("1")) && !VerifySemaTyContracts(data)) {
             throw IllegalStateException("serialized CJO violates the SemaTy kind/info union contract")
         }
         return data
@@ -1169,6 +1170,7 @@ public class ASTWriter <: Resource {
             if (let Some(desugar) <- param.desugarDecl) {
                 if (desugar.fullPackageName.isEmpty()) {
                     desugar.fullPackageName = currentPackageName
+                    exportIdsPreparedFor = None
                 }
                 desugars.add(GetDeclIndex(desugar))
             } else {

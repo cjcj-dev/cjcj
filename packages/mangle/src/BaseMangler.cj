@@ -995,16 +995,16 @@ public open class BaseMangler {
         return "CNat3AnyE"
     }
 
-    public func PrepareContextForPackage(pkg: Package): ManglerContext {
+    public func PrepareContextForPackage(pkg: Package, localVisits!: Bool = false): ManglerContext {
         let pkgName = ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
-        let ctx = ManglerContext()
+        let ctx = ManglerContext(localVisits: localVisits)
         manglerCtxTable[pkgName] = ctx
         return ctx
     }
 
     public func CollectLocalDecls(ctx: ManglerContext, pkg: Package): Unit {
         let functionScopes = HashMap<Node, ArrayList<Node>>()
-        Walker(pkg, visitPre: { node: Node =>
+        Walker(pkg, localVisits: ctx.localVisits, visitPre: { node: Node =>
             if (let Some(ed) <- (node as ExtendDecl)) { ctx.SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
             if (let Some(vpd) <- (node as VarWithPatternDecl)) {
                 if (vpd.TestAttr(Attribute.GLOBAL)) { ctx.SaveGlobalWildcardVar(vpd.curFile.getOrThrow(), vpd) }

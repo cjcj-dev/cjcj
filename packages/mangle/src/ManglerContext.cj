@@ -177,10 +177,20 @@ private class MangleIndex<T> where T <: Node {
     private var flat: Option<FlatGroups<T>> = None
     private var plain: Option<PlainGroups<T>> = None
     private var named: Option<NamedGroups<T>> = None
+    private var frozen = false
+
+    func Freeze(): Unit {
+        synchronized(mutex) { frozen = true }
+    }
+
+    private func RequireMutable(): Unit {
+        if (frozen) { throw IllegalStateException("Mangler index is frozen") }
+    }
 
     func PlainMap(): PlainGroups<T> {
         synchronized(mutex) {
             if (let Some(map) <- plain) { return map }
+            RequireMutable()
             let map = PlainGroups<T>()
             if (let Some(f) <- flat) {
                 for (i in 0..f.size) { Append(map, f.rows[i].owner, f.rows[i].value) }
@@ -193,6 +203,7 @@ private class MangleIndex<T> where T <: Node {
 
     private func MaterializeNamed(): NamedGroups<T> {
         if (let Some(map) <- named) { return map }
+        RequireMutable()
         let map = NamedGroups<T>()
         if (let Some(f) <- flat) {
             for (i in 0..f.size) {
@@ -214,7 +225,10 @@ private class MangleIndex<T> where T <: Node {
     }
 
     func EnsureNamedOwner(owner: Node): Unit {
-        synchronized(mutex) { let _ = Names(MaterializeNamed(), owner) }
+        synchronized(mutex) {
+            RequireMutable()
+            let _ = Names(MaterializeNamed(), owner)
+        }
     }
 
     private func Names(map: NamedGroups<T>, owner: Node): HashMap<String, ArrayList<T>> {
@@ -236,6 +250,7 @@ private class MangleIndex<T> where T <: Node {
 
     func Add(owner: Node, name: String, value: T): Unit {
         synchronized(mutex) {
+            RequireMutable()
             if (let Some(map) <- plain) {
                 Append(map, owner, value)
             } else if (let Some(map) <- named) {
@@ -257,33 +272,56 @@ private class MangleIndex<T> where T <: Node {
     }
 
     func Count(owner: Node, name: String): Option<Int64> {
-        synchronized(mutex) {
-            if (let Some(f) <- flat) {
-                let group = f.Find(owner, name)
-                if (group >= 0) { return Int64(f.rows[Int64(group)].slot.count) }
-            } else if (let Some(values) <- ExposedGroup(owner, name)) { return values.size }
-            return None
-        }
+        if (frozen) { return CountGroup(owner, name) }
+        synchronized(mutex) { return CountGroup(owner, name) }
+    }
+
+    private func CountGroup(owner: Node, name: String): Option<Int64> {
+        if (let Some(f) <- flat) {
+            let group = f.Find(owner, name)
+            if (group >= 0) { return Int64(f.rows[Int64(group)].slot.count) }
+        } else if (let Some(values) <- ExposedGroup(owner, name)) { return values.size }
+        return None
     }
 
     func Index(owner: Node, name: String, target: T, requireGroup!: Bool = false): Option<Int64> {
-        synchronized(mutex) {
-            if (let Some(f) <- flat) {
-                let group = f.Find(owner, name)
-                if (group >= 0) { return f.Index(group, target) }
-            } else if (let Some(values) <- ExposedGroup(owner, name)) {
-                for (i in 0..values.size) {
-                    if (values[i].objectId == target.objectId) { return i }
-                }
-                return None
+        if (frozen) { return FindIndex(owner, name, target, requireGroup) }
+        synchronized(mutex) { return FindIndex(owner, name, target, requireGroup) }
+    }
+
+    private func FindIndex(owner: Node, name: String, target: T, requireGroup: Bool): Option<Int64> {
+        if (let Some(f) <- flat) {
+            let group = f.Find(owner, name)
+            if (group >= 0) { return f.Index(group, target) }
+        } else if (let Some(values) <- ExposedGroup(owner, name)) {
+            for (i in 0..values.size) {
+                if (values[i].objectId == target.objectId) { return i }
             }
-            if (requireGroup) { throw NoneValueException("Value does not exist.") }
             return None
         }
+        if (requireGroup) { throw NoneValueException("Value does not exist.") }
+        return None
     }
 }
 
 public class ManglerContext {
+    internal let localVisits: Bool
+
+    public init(localVisits!: Bool = false) {
+        this.localVisits = localVisits
+    }
+
+    // Call after collection, before publishing the context to lookup workers.
+    // Any tables exposed during collection must also be treated as read-only.
+    public func Freeze(): Unit {
+        globalWildcards.Freeze()
+        localWildcards.Freeze()
+        lambdas.Freeze()
+        variables.Freeze()
+        functions.Freeze()
+        extensions.Freeze()
+    }
+
     private let globalWildcards = MangleIndex<VarWithPatternDecl>()
     public prop file2GlobalWildcardVar: HashMap<Node, ArrayList<VarWithPatternDecl>> {
         get() { globalWildcards.PlainMap() }
@@ -366,7 +404,7 @@ public class ManglerContext {
         cache!: Bool): ArrayList<Node> {
         if (let Some(cached) <- scopes.get(scope)) { return cached }
         let collected = ArrayList<Node>(0)
-        Walker(scope, visitPre: { child: Node =>
+        Walker(scope, localVisits: localVisits, visitPre: { child: Node =>
             if (child != scope && (child is FuncBody || child is FuncDecl)) {
                 collected.add(child)
                 if (child is FuncBody) { return VisitAction.SKIP_CHILDREN }
@@ -391,7 +429,7 @@ public class ManglerContext {
 
     public func SaveLocalWildcardVar2Decl(node: Node): Unit {
         if (let Some(root) <- GetVariableKey(node)) {
-            Walker(root, visitPre: { child: Node =>
+            Walker(root, localVisits: localVisits, visitPre: { child: Node =>
                 if (let Some(vda) <- (child as VarWithPatternDecl)) {
                     if (child != root) {
                         localWildcards.Add(root, "", vda)
@@ -404,7 +442,7 @@ public class ManglerContext {
 
     public func SaveVar2CurDecl(node: Node): Unit {
         if (let Some(root) <- GetVariableKey(node)) {
-            Walker(root, visitPre: { child: Node =>
+            Walker(root, localVisits: localVisits, visitPre: { child: Node =>
                 if (let Some(vda) <- (child as VarDeclAbstract)) {
                     if (child != root) {
                         variables.Add(root, vda.identifier.Val(), vda)
@@ -443,7 +481,7 @@ public class ManglerContext {
     }
 
     private func CollectLambdas(key: Node): Unit {
-        Walker(key, visitPre: { child: Node =>
+        Walker(key, localVisits: localVisits, visitPre: { child: Node =>
             if (let Some(lambda) <- (child as LambdaExpr)) {
                 if (child != key) {
                     lambdas.Add(key, "", lambda)

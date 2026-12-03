@@ -105,6 +105,24 @@ class ManglerContextTest {
         @Expect(ctx.GetIndexOfExtend(files[0], b).getOrThrow(), 1)
     }
 
+    @TestCase
+    func frozenIndexPreservesOrdinalsAndRejectsFurtherSaves(): Unit {
+        let ctx = ManglerContext()
+        let (first, last) = SameNamedFiles()
+        first.fileHash = 1
+        let wildcard = Wildcard()
+        let a = Extension()
+        let b = Extension()
+        ctx.SaveGlobalWildcardVar(first, wildcard)
+        ctx.SaveExtend2CurFile(first, a)
+        ctx.SaveExtend2CurFile(last, b)
+        ctx.Freeze()
+        @Expect(ctx.GetIndexOfGlobalWildcardVar(first, wildcard), Some(0))
+        @Expect(ctx.GetIndexOfExtend(first, a), Some(1))
+        @Expect(ctx.GetIndexOfExtend(last, b), Some(0))
+        @ExpectThrows[IllegalStateException](ctx.SaveGlobalWildcardVar(first, Wildcard()))
+    }
+
     private func SameNamedFiles(): (File, File) {
         let pkg = Package("shared")
         let first = File()

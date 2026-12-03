@@ -145,7 +145,7 @@ class InstantiatedExtendRecorder {
 
 func FindImplementationExtend(typeManager: TypeManager, ty: Ty, fd: FuncDecl, upperTy: Option<Ty>): Option<ExtendDecl> {
     let resolver = OverrideFunctionResolver(typeManager)
-    let funcs = resolver.GetInstMemberFuncWithInstTy(ty, fd.identifier.Val())
+    let funcs = resolver.GetInstMemberFuncWithInstTyReadOnly(ty, fd.identifier.Val())
     var selectedExtend: Option<Decl> = None
     let baseTy = if (Ty.IsTyCorrect(upperTy)) { upperTy.getOrThrow() } else { ty }
     for (candidate in funcs) {
