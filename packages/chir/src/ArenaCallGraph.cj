@@ -23,22 +23,29 @@ func ArenaOptDispatch(kind: ExprKind): Bool {
 
 public class ArenaCallGraph {
     private let edges = ArrayList<ArrayList<FuncId>>()
+    private let directEdges = ArrayList<ArrayList<FuncId>>()
     private let order = ArrayList<Array<FuncId>>()
+    private let directOrder = ArrayList<Array<FuncId>>()
     private let components: Array<UInt32>
     private let recursive: Array<Bool>
+    private let directRecursive: Array<Bool>
     private let directCalls: Array<UInt32>
 
     public init(pkg: ChirArenaPackage) {
         let count = Int64(pkg.typeArena.FunctionCount())
         components = Array<UInt32>(count, repeat: ARENA_INVALID_ID)
         recursive = Array<Bool>(count, repeat: false)
+        directRecursive = Array<Bool>(count, repeat: false)
         directCalls = Array<UInt32>(count, repeat: 0)
         let vtables = ArenaDispatchTables(pkg.typeArena)
         let seen = Array<FuncId>(count, repeat: ARENA_INVALID_ID)
+        let directSeen = Array<FuncId>(count, repeat: ARENA_INVALID_ID)
         for (i in 0..count) {
             let caller = UInt32(i)
             let outgoing = ArrayList<FuncId>()
+            let directOutgoing = ArrayList<FuncId>()
             edges.add(outgoing)
+            directEdges.add(directOutgoing)
             let body = pkg.GetBody(caller) ?? continue
             for (expr in 0..body.ExprCount()) {
                 if (body.IsDeleted(expr)) { continue }
@@ -49,6 +56,7 @@ public class ArenaCallGraph {
                     let target = body.ReadValue(value).meta
                     directCalls[Int64(target)]++
                     AddEdge(outgoing, seen, caller, target)
+                    AddEdge(directOutgoing, directSeen, caller, target)
                 } else if (ArenaOptDispatch(kind)) {
                     for (target in vtables.PossibleTargets(body, expr)) {
                         AddEdge(outgoing, seen, caller, target)
@@ -63,15 +71,23 @@ public class ArenaCallGraph {
                 }
             }
         }
-        BuildComponents()
+        BuildComponents(edges, components, order, recursive)
+        BuildComponents(directEdges, Array<UInt32>(count, repeat: ARENA_INVALID_ID), directOrder, directRecursive)
     }
 
     public func Callees(id: FuncId): Array<FuncId> { edges[Int64(id)].toArray() }
     public func BottomUpSCCs(): Array<Array<FuncId>> {
         Array<Array<FuncId>>(order.size, { i => order[i].clone() })
     }
+    public func DirectBottomUpSCCs(): Array<Array<FuncId>> {
+        Array<Array<FuncId>>(directOrder.size, { i => directOrder[i].clone() })
+    }
     public func Component(id: FuncId): UInt32 { components[Int64(id)] }
     public func IsRecursive(id: FuncId): Bool { recursive[Int64(id)] }
+    public func IsDirectRecursive(id: FuncId): Bool {
+        let i = Int64(id)
+        i < directRecursive.size && directRecursive[i]
+    }
     public func DirectCallCount(id: FuncId): UInt32 { directCalls[Int64(id)] }
 
     private func AddEdge(outgoing: ArrayList<FuncId>, seen: Array<FuncId>, caller: FuncId, target: FuncId): Unit {
@@ -83,8 +99,9 @@ public class ArenaCallGraph {
 
     // The DFS stack stores the next outgoing edge, so deep call chains do not
     // consume the native stack. Emitted components are already in callee order.
-    private func BuildComponents(): Unit {
-        let count = edges.size
+    private func BuildComponents(graphEdges: ArrayList<ArrayList<FuncId>>, compOut: Array<UInt32>,
+        orderOut: ArrayList<Array<FuncId>>, recOut: Array<Bool>): Unit {
+        let count = graphEdges.size
         let index = Array<Int64>(count, repeat: -1)
         let low = Array<Int64>(count, repeat: -1)
         let nextEdge = Array<Int64>(count, repeat: 0)
@@ -103,12 +120,12 @@ public class ArenaCallGraph {
                     serial++
                     active.add(node)
                 }
-                if (nextEdge[i] < edges[i].size) {
-                    let child = edges[i][nextEdge[i]]
+                if (nextEdge[i] < graphEdges[i].size) {
+                    let child = graphEdges[i][nextEdge[i]]
                     nextEdge[i]++
                     let j = Int64(child)
                     if (index[j] == -1) { dfs.add(child) }
-                    else if (components[j] == ARENA_INVALID_ID) { low[i] = min(low[i], index[j]) }
+                    else if (compOut[j] == ARENA_INVALID_ID) { low[i] = min(low[i], index[j]) }
                     continue
                 }
                 dfs.remove(at: dfs.size - 1)
@@ -121,12 +138,12 @@ public class ArenaCallGraph {
                 var member = ARENA_INVALID_ID
                 while (member != node) {
                     member = active.remove(at: active.size - 1)
-                    components[Int64(member)] = UInt32(order.size)
+                    compOut[Int64(member)] = UInt32(orderOut.size)
                     members.add(member)
                 }
-                let cycle = members.size > 1 || edges[i].contains(node)
-                for (id in members) { recursive[Int64(id)] = cycle }
-                order.add(members.toArray())
+                let cycle = members.size > 1 || graphEdges[i].contains(node)
+                for (id in members) { recOut[Int64(id)] = cycle }
+                orderOut.add(members.toArray())
             }
         }
     }

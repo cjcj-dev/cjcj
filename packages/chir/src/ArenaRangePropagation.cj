@@ -93,7 +93,7 @@ public class ArenaRangePropagation {
                 (ArenaCompare(kind) || ArenaArith(kind) || kind == ExprKind.NOT || kind == ExprKind.AND ||
                     kind == ExprKind.OR || kind == ExprKind.BITNOT || kind == ExprKind.BITAND || kind == ExprKind.BITOR ||
                     kind == ExprKind.BITXOR || kind == ExprKind.LSHIFT || kind == ExprKind.RSHIFT || kind == ExprKind.EXP ||
-                    kind == ExprKind.NUMERIC_CAST || kind == ExprKind.LOAD)) {
+                    kind == ExprKind.NUMERIC_CAST || kind == ExprKind.LOAD || kind == ExprKind.FIELD)) {
                 let num = analysis.Number(result)
                 let range = analysis.Range(result)
                 if (num.width != 0 && range.Single()) { constants.add((e, num.Bits(range.lo))) }

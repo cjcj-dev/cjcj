@@ -301,7 +301,7 @@ class ToCHIR {
         let optimize = options.IsCHIROptimizationLevelOverO2()
         let eliminateFunctions = optimize && !options.enableCoverage && !options.enIncrementalCompilation &&
             cold.GetName() != REFLECT_PACKAGE_NAME
-        let small = ArenaSmallOpts(arena)
+        let small = ArenaSmallOpts(arena, jobs: jobs)
         try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
             // Keep unreachable and match metadata live until diagnostics consume it.
             if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs,
@@ -518,6 +518,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     // Incremental effect maps do not track dependencies on subtype hierarchies.
     let devirtualize = !options.enIncrementalCompilation &&
         options.IsOptimizationExisted(OptimizationFlag.DEVIRTUALIZATION)
+    let closedWorld = options.outputMode == OutputMode.EXECUTABLE
     small.RunUnit2Void()
     if (optimize) {
         small.RunArrayListOpt()
@@ -525,7 +526,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         small.RunUnitUnify()
     }
     if (devirtualize && options.cjcjOptimization) {
-        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: true, jobs: jobs)
+        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, instantiatedOnly: true,
+            closedWorld: closedWorld, jobs: jobs)
         if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
@@ -554,6 +556,7 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
     if (optimize) {
         let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         ArenaRangePropagation.RunOnPackage(arena, jobs, targetPtrBits: targetPtrBits, diag: Some(diag))
+        small.RunRemoveUnreachableBlocks(pointerBits: targetPtrBits)
         dump("RangePropagation")
         if (diag.GetErrorCount() != 0) { return false }
         if (mergeBlocks) { small.RunMergeBlocks() }
@@ -561,7 +564,8 @@ private func RunArenaOptimization(arena: ChirArenaPackage, small: ArenaSmallOpts
         ArenaLocalOptRunner.RunOnPackage(arena, jobs, loads: false, getOrThrow: false, allocates: true)
     }
     if (devirtualize) {
-        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena, jobs: jobs)
+        let (_, hadCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(arena,
+            closedWorld: closedWorld, jobs: jobs)
         if (hadCandidates) { dump("Devirtualization") }
     }
     if (options.IsOptimizationExisted(OptimizationFlag.ARRAY_LAMBDA_OPT)) {

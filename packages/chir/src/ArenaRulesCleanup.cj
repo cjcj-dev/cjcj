@@ -387,9 +387,10 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
     let arch = opts.target.GetArchType()
     let native64 = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64
     let changedBodies = Array<Bool>(Int64(arena.typeArena.FunctionCount()), repeat: false)
+    let workers = if (opts.chirDebugOptimizer) { 1i64 } else { max(1i64, jobs) }
     var count = -1i64
     try {
-        count = RunArenaLocalPass(arena, if (opts.chirDebugOptimizer) { 1 } else { jobs }, { body =>
+        count = RunArenaLocalPass(arena, workers, { body =>
             if (ArenaAnalysisEntry(body) == ARENA_INVALID_ID) { return 0i64 }
             // The analysis uses 64-bit native integers for both value and successor facts.
             if (!native64 && HasNativeIntegerValue(body)) { return 0i64 }
@@ -408,7 +409,7 @@ public func ArenaRunConstantPropagation(arena: ChirArenaPackage, jobs: Int64, op
                 for (i in 0..changedBodies.size) {
                     if (changedBodies[i]) { modified.AddFunctionBody(UInt32(i), arena.GetBody(UInt32(i)).getOrThrow()) }
                 }
-                let cleanup = ArenaSmallOpts(modified)
+                let cleanup = ArenaSmallOpts(modified, jobs: workers)
                 let pointerBits = if (opts.target.Is32BitPointer()) { 32u64 } else { 64u64 }
                 cleanup.RunRemoveUnreachableBlocks(pointerBits: pointerBits)
                 if (!opts.enableCompileDebug && !opts.enableCoverage) { cleanup.RunMergeBlocks() }
