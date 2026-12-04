@@ -296,12 +296,6 @@ static int CompilerHeapKilobytes(const char* hard, size_t* result)
     return 1;
 }
 
-__attribute__((visibility("hidden"))) int CJCJ_CompilerHeapAboveSoftDefault(const char* hard)
-{
-    size_t size;
-    return CompilerHeapKilobytes(hard, &size) && size > 8 * MB;
-}
-
 __attribute__((visibility("hidden"))) int CJCJ_CompilerHeapBelowMinimum(const char* hard)
 {
     size_t size;

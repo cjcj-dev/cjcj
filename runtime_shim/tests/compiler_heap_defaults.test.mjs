@@ -87,10 +87,12 @@ int main(int argc,char** argv) {
         CJ_MRT_CjRuntimeInitWithConfigV1(entries,1); hardExpected="010000MB";
     } else if (!strcmp(argv[1],"linked-hard")) {
         const Entry entries[]={{"cjHeapSize","16GB"}};
-        CJ_MRT_CjRuntimeInitWithConfigV1(entries,1); expected="8GB"; hardExpected="16GB";
+        CJ_MRT_CjRuntimeInitWithConfigV1(entries,1); hardExpected="16GB";
+    } else if (!strcmp(argv[1],"linked-hard-explicit-soft")) {
+        const Entry entries[]={{"cjHeapSize","16GB"},{"cjSoftMaxHeapSize","12GB"}};
+        CJ_MRT_CjRuntimeInitWithConfigV1(entries,2); expected="12GB"; hardExpected="16GB";
     } else {
         CJ_MRT_CjRuntimeInit();
-        if (!strcmp(argv[1],"default") || !strcmp(argv[1],"parent")) expected="8GB";
         if (!strcmp(argv[1],"explicit")) expected="12GB";
     }
     assert(seenHard && !strcmp(hardExpected,seenHard));
@@ -119,11 +121,19 @@ int main(int argc,char** argv) {
   run('link',[cc,dir+'/main.o',dir+'/runtime.o',dir+'/config.o',dir+'/defaults.o','-pthread',
     '-Wl,--wrap=CJ_MRT_CjRuntimeInit','-Wl,--wrap=CJ_MRT_CjRuntimeInitWithConfigV1','-o',exe]);
   const env={...process.env,cjHeapSize:'16GB'}; delete env.cjSoftMaxHeapSize;
-  for (const mode of ['default','linked-soft','parent']) run(mode,[exe,mode],env);
-  run('explicit',[exe,'explicit'],{...env,cjSoftMaxHeapSize:'12GB'});
+  // Unset cjSoftMaxHeapSize must remain unset even when cjHeapSize > 8 GiB,
+  // so ZGC Automatic Heap Sizing stays enabled (zArguments.cpp:22-41).
+  assert.match(run('default',[exe,'default'],env), /CONFIG default hard=16GB soft=unset/);
+  assert.match(run('linked-soft',[exe,'linked-soft'],env), /CONFIG linked-soft hard=16GB soft=12GB/);
+  assert.match(run('parent',[exe,'parent'],env), /CONFIG parent hard=16GB soft=unset/);
+  assert.match(run('explicit',[exe,'explicit'],{...env,cjSoftMaxHeapSize:'12GB'}),
+    /CONFIG explicit hard=16GB soft=12GB/);
   run('low',[exe,'low'],{...env,cjHeapSize:'2GB'});
   const linked={...env}; delete linked.cjHeapSize;
-  run('linked-hard',[exe,'linked-hard'],linked);
+  assert.match(run('linked-hard',[exe,'linked-hard'],linked),
+    /CONFIG linked-hard hard=16GB soft=unset/);
+  assert.match(run('linked-hard-explicit-soft',[exe,'linked-hard-explicit-soft'],linked),
+    /CONFIG linked-hard-explicit-soft hard=16GB soft=12GB/);
   for (const mode of ['unset','linked-soft','linked-low-hard','linked-invalid-hard']) {
     const stdout=run(mode,[exe,mode],linked);
     assert.match(stdout,/CHILD_ENV_UNSET_OK/, 'child must execute environment assertions');

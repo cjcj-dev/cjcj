@@ -18,7 +18,6 @@ typedef struct {
 #define CJC_DEFAULT_HARD "4GB"
 
 extern int CJCJ_CompilerHeapBelowMinimum(const char* hard);
-extern int CJCJ_CompilerHeapAboveSoftDefault(const char* hard);
 /* Runtime heap arguments are consumed synchronously during init. Restore the
  * environment before any compiler work/child process starts; applications do
  * not inherit a compiler-injected minimum. Invalid requests retain runtime
@@ -59,10 +58,8 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
     }
 
     const char* envHard = getenv("cjHeapSize");
-    int envSoft = getenv("cjSoftMaxHeapSize") != NULL;
 
     const char* tableHard = NULL;
-    int tableSoft = 0;
     int tableMalformed = 0;
 
     for (size_t i = 0; i < count; ++i) {
@@ -72,8 +69,6 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
         }
         if (strcmp(entries[i].name, "cjHeapSize") == 0)
             tableHard = entries[i].value;
-        if (strcmp(entries[i].name, "cjSoftMaxHeapSize") == 0)
-            tableSoft = 1;
     }
 
     /* Leave malformed tables to the runtime validator. */
@@ -82,25 +77,21 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
         return;
     }
 
-    /* env hard > explicit table hard > compiler default */
+    /* env hard > explicit table hard > compiler default.
+     * Never fabricate cjSoftMaxHeapSize: explicit user/table soft limits pass
+     * through untouched, while an unset soft limit keeps ZGC Automatic Heap
+     * Sizing enabled (zArguments.cpp:22-41, zHeuristics.cpp:68-72,113-117). */
     const char* hard = envHard ? envHard : tableHard;
     int minimum = CJCJ_CompilerHeapBelowMinimum(hard);
-    int needHard = tableHard == NULL && minimum;
-    int raiseEnv = envHard != NULL && minimum;
-
-    /* Soft pacing only when no explicit soft and effective hard > 8GiB. */
-    int needSoft = 0;
-    if (!envSoft && !tableSoft) {
-        const char* effectiveHard = minimum ? CJC_DEFAULT_HARD : hard;
-        needSoft = CJCJ_CompilerHeapAboveSoftDefault(effectiveHard);
-    }
-
-    if (!minimum && !needSoft) {
+    if (!minimum) {
         __real_CJ_MRT_CjRuntimeInitWithConfigV1(entries, count);
         return;
     }
 
-    size_t extra = (needHard ? 1 : 0) + (needSoft ? 1 : 0);
+    int needHard = tableHard == NULL;
+    int raiseEnv = envHard != NULL;
+
+    size_t extra = needHard ? 1 : 0;
     if (count > SIZE_MAX / sizeof(RuntimeConfigEntryV1) - extra) {
         abort();
     }
@@ -109,14 +100,12 @@ void __wrap_CJ_MRT_CjRuntimeInitWithConfigV1(const RuntimeConfigEntryV1* entries
     if (defaults == NULL) abort();
     for (size_t i = 0; i < count; ++i) {
         defaults[i] = entries[i];
-        if (minimum && strcmp(defaults[i].name, "cjHeapSize") == 0)
+        if (strcmp(defaults[i].name, "cjHeapSize") == 0)
             defaults[i].value = CJC_DEFAULT_HARD;
     }
     size_t n = count;
     if (needHard)
         defaults[n++] = (RuntimeConfigEntryV1){"cjHeapSize", CJC_DEFAULT_HARD};
-    if (needSoft)
-        defaults[n++] = (RuntimeConfigEntryV1){"cjSoftMaxHeapSize", "8GB"};
 
     /* The runtime retains this table until process exit. */
     char* saved = raiseEnv ? RaiseEnvironment() : NULL;
