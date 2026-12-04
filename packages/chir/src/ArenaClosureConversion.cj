@@ -3098,7 +3098,8 @@ private class ArenaClosureConversionPass {
                 var hasClosureVal = false
                 for (i in 0..body.ValueCount()) {
                     let ty = body.ReadValue(body.ValueIdAt(i)).typeId
-                    if (ty != ARENA_INVALID_ID && (typeFlags[Int64(ty)] & ccReconcileClosure) != 0) {
+                    if (ty != ARENA_INVALID_ID &&
+                        (typeFlags[Int64(ty)] & (ccReconcileClosure | ccReconcileSpecialized)) != 0) {
                         hasClosureVal = true
                         break
                     }

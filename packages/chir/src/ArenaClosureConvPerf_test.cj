@@ -408,4 +408,96 @@ class ArenaClosureConvPerfTest {
         }
         f.VerifyAll()
     }
+
+    @TestCase
+    func demotedSpecializedBaseStillTriggersReconcileABI(): Unit {
+        let f = CCPerfFixture()
+        // Pre-existing generic base & specialized base with the exact name "$CiF0llE"
+        // that Base((Int64) -> Int64) will re-synthesize via AddClass, demoting preCi's
+        // ccDefFlagClosure bit while keeping ccDefFlagSpecialized set.
+        var preCgDef = DefSlot()
+        preCgDef.kind = 2
+        preCgDef.name = f.types.strings.Intern("$PreCgParent")
+        preCgDef.sourceName = preCgDef.name
+        preCgDef.packageName = f.types.strings.Intern("imported.pkg")
+        let preCgId = f.types.ReserveDefinition(preCgDef)
+        var preCgTyRow = TypeSlot()
+        preCgTyRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+        preCgTyRow.defId = preCgId
+        preCgDef.typeId = f.types.InternType(preCgTyRow, [])
+        f.types.SetDefinition(preCgId, preCgDef)
+        f.pkg.AddDefinition(preCgId)
+
+        var preCiDef = DefSlot()
+        preCiDef.kind = 2
+        preCiDef.name = f.types.strings.Intern("$CiF0llE")
+        preCiDef.sourceName = preCiDef.name
+        preCiDef.packageName = f.types.strings.Intern("imported.pkg")
+        preCiDef.superClass = preCgDef.typeId
+        preCiDef.parents = f.types.StoreDeclarationIds([preCgDef.typeId])
+        let preCiId = f.types.ReserveDefinition(preCiDef)
+        var preCiTyRow = TypeSlot()
+        preCiTyRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+        preCiTyRow.defId = preCiId
+        preCiDef.typeId = f.types.InternType(preCiTyRow, [])
+        f.types.SetDefinition(preCiId, preCiDef)
+        f.pkg.AddDefinition(preCiId)
+
+        let preCgRef = ArenaOptRef(f.types, preCgDef.typeId)
+        let preCiRef = ArenaOptRef(f.types, preCiDef.typeId)
+
+        // Plain non-closure holder class with member 0 typed as Ref($PreCgParent) (non-specialized).
+        var holderDef = DefSlot()
+        holderDef.kind = 2
+        holderDef.name = f.types.strings.Intern("PlainHolder")
+        holderDef.sourceName = holderDef.name
+        holderDef.packageName = f.types.strings.Intern(f.pkg.name)
+        let holderId = f.types.ReserveDefinition(holderDef)
+        var holderTyRow = TypeSlot()
+        holderTyRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_CLASS))
+        holderTyRow.defId = holderId
+        holderDef.typeId = f.types.InternType(holderTyRow, [])
+        var fieldMember = ArenaMemberSlot()
+        fieldMember.typeId = preCgRef
+        fieldMember.name = f.types.strings.Intern("cb")
+        fieldMember.linkageName = fieldMember.name
+        fieldMember.owner = holderId
+        holderDef.members = f.types.StoreDeclarationIds([f.types.AddMember(fieldMember)])
+        f.types.SetDefinition(holderId, holderDef)
+        f.pkg.AddDefinition(holderId)
+        let holderRef = ArenaOptRef(f.types, holderDef.typeId)
+
+        // Function 1: triggers Base((Int64) -> Int64) -> AddClass("$CiF0llE"), demoting preCiId.
+        let (triggerFn, triggerEntry, triggerParams) = f.Function("triggerDemotion", [f.fnIntToInt], f.intTy)
+        let triggerRet = f.Allocate(triggerFn, triggerEntry, f.intTy)
+        triggerFn.SetGroupParameters(triggerFn.RootGroup(), triggerParams, returnValue: triggerRet)
+        let called = f.Value(triggerFn, triggerEntry, ExprKind.APPLY,
+            [triggerParams[0], f.IntConst(triggerFn, triggerEntry, 1)], f.intTy, payload: ccPerfApplyPayload)
+        triggerFn.AppendExpr(triggerEntry, ExprKind.STORE, [called, triggerRet])
+        triggerFn.AppendExpr(triggerEntry, ExprKind.EXIT, [])
+
+        // Function 2: ONLY closure-like value in this body has the demoted preCiRef type
+        // (ccReconcileClosure cleared, ccReconcileSpecialized still set).
+        // ReconcileField must rewrite the FIELD result from preCiRef to preCgRef.
+        let (readerFn, readerEntry, readerParams) = f.Function("readDemotedField", [holderRef], f.intTy)
+        let readerRet = f.Allocate(readerFn, readerEntry, f.intTy)
+        readerFn.SetGroupParameters(readerFn.RootGroup(), readerParams, returnValue: readerRet)
+        let fieldVal = f.Value(readerFn, readerEntry, ExprKind.FIELD, [readerParams[0]], preCiRef, payload: [0u64])
+        readerFn.AppendExpr(readerEntry, ExprKind.STORE, [f.IntConst(readerFn, readerEntry, 0), readerRet])
+        readerFn.AppendExpr(readerEntry, ExprKind.EXIT, [])
+
+        f.FreezeAll()
+        let _ = ArenaClosureConversion.RunOnPackage(f.pkg, jobs: 4)
+
+        // Verify a new "$CiF0llE" was synthesized (demoting preCiId).
+        var ciCount = 0
+        for (defId in 0..f.types.DefinitionCount()) {
+            if (f.types.ReadString(f.types.ReadDefinition(defId).name) == "$CiF0llE") { ciCount++ }
+        }
+        @Assert(ciCount, 2)
+
+        // ReconcileField must have run on readDemotedField and rewritten fieldVal to preCgRef.
+        @Expect(readerFn.ReadValue(fieldVal).typeId, preCgRef)
+        f.VerifyAll()
+    }
 }
