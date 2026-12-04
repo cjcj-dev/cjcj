@@ -91,3 +91,21 @@ public func IsStdPackageMangleCode(code: String): Bool {
         code == "cg" || code == "ch" || code == "ci" || code == "cj" || code == "ck" || code == "cl" ||
         code == "cm" || code == "cn" || code == "co" || code == "cp" || code == "cq" || code == "cr"
 }
+
+// IsStdPackageMangleCode for a code given as its two bytes: "aa".."ay", "ba".."by" without
+// "bp"/"br", and "ca".."cr". Lets the compressor test a position without slicing a String.
+public func IsStdPackageMangleCodeBytes(first: Byte, second: Byte): Bool {
+    if (second < b'a' || second > b'y') {
+        return false
+    }
+    if (first == b'a') {
+        return true
+    }
+    if (first == b'b') {
+        return second != b'p' && second != b'r'
+    }
+    if (first == b'c') {
+        return second <= b'r'
+    }
+    return false
+}

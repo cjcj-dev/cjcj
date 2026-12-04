@@ -391,4 +391,20 @@ class MangleBaselineParityTest {
         @Expect(CJMangledCompression("_CNac10defaultBoxE"), "_CNac10defaultBoxE")
         @Expect(CJMangledCompression("_CN13demo:app.core5Point6<init>Hll"), "_CN13demo:app.core5Point6<init>Hll")
     }
+
+    @TestCase
+    func ByteCodeTablesMatchStringTables(): Unit {
+        // Every two-byte ASCII code: the byte-level predicates used by the compressor must agree
+        // with the string tables they replace.
+        var checked = 0
+        for (first in 1..128) {
+            for (second in 1..128) {
+                let code = String.fromUtf8([UInt8(first), UInt8(second)])
+                @Assert(IsStdPackageMangleCodeBytes(UInt8(first), UInt8(second)), IsStdPackageMangleCode(code))
+                @Assert(IsOperatorMangleCodeBytes(UInt8(first), UInt8(second)), IsOperatorMangleCode(code))
+                checked++
+            }
+        }
+        @Expect(checked, 127 * 127)
+    }
 }

@@ -284,15 +284,17 @@ private func isSpecialName(mangled: String, idx: Int64, stdPkg!: Bool = false): 
     if (idx + MANGLE_CHAR_LEN >= mangled.size) {
         return false
     }
-    if (mangled[idx] < b'a' || mangled[idx] > b'y' || mangled[idx + MANGLE_CHAR_LEN] < b'a' ||
-        mangled[idx + MANGLE_CHAR_LEN] > b'y') {
+    // The code is exactly the two bytes at idx (MANGLE_SPECIAL_NAME_LEN == 2): test them in place
+    // instead of slicing a String and comparing it against up to 66 literals per call.
+    let first = mangled[idx]
+    let second = mangled[idx + MANGLE_CHAR_LEN]
+    if (first < b'a' || first > b'y' || second < b'a' || second > b'y') {
         return false
     }
-    let code = mangled[idx..idx + MANGLE_SPECIAL_NAME_LEN]
     if (stdPkg) {
-        return IsStdPackageMangleCode(code)
+        return IsStdPackageMangleCodeBytes(first, second)
     }
-    return IsOperatorMangleCode(code)
+    return IsOperatorMangleCodeBytes(first, second)
 }
 
 private func needCompressed(identifier: String): Bool {
