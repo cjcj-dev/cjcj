@@ -407,8 +407,12 @@ public class CGModule {
     // Mirrors CGModule.cpp:154-190.
     public func GenIncremental(): Unit {
         let option = cgCtx.GetCompileOptions()
+        let incrementEnabled = cgCtx.GetCGPkgContext().IsIncrementEnabled()
+        if (!incrementEnabled && !option.enIncrementalCompilation) {
+            return
+        }
         GenCodeGenAddedMetadata()
-        if (cgCtx.GetCGPkgContext().IsIncrementEnabled()) {
+        if (incrementEnabled) {
             let generator = incrementalGen.getOrThrow()
             if (!Verify()) {
                 InternalError("Incremental part failed to be compiled")

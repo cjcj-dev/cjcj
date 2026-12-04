@@ -16,6 +16,7 @@ import cjcj::chir.Package
 import cjcj::chir.Type
 import cjcj::incremental_compilation.CachedMangleMap
 import cjcj::option.GlobalOptions
+import cjcj::utils.{TaskQueue, TaskResult}
 
 // Mirrors CodeGen/CGPkgContext.h:19-31 ObjectLocker.
 public class ObjectLocker<T> {
@@ -242,30 +243,62 @@ public class CGPkgContext {
             LLVMGetLinkage(value) == LLVMLinkageValue(LLVMLinkage.AvailableExternally) }
     }
 
-    public func CollectCrossModuleReferences(): Unit {
-        let refs = HashSet<String>()
-        for (cgMod in cgMods) {
-            if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
-                var fn = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
-                while (!fn.isNull()) {
-                    if (NeedsOwnerDefinition(fn)) {
-                        if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(fn) })) {
-                            refs.add(n)
-                        }
+    private func CollectModuleCrossReferences(cgMod: CGModule): ArrayList<String> {
+        let names = ArrayList<String>()
+        if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
+            var fn = unsafe { LLVMGetFirstFunction(moduleHandle.raw) }
+            while (!fn.isNull()) {
+                if (NeedsOwnerDefinition(fn)) {
+                    if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(fn) })) {
+                        names.add(n)
                     }
-                    fn = unsafe { LLVMGetNextFunction(fn) }
                 }
-                var gv = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
-                while (!gv.isNull()) {
-                    if (NeedsOwnerDefinition(gv)) {
-                        if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(gv) })) {
-                            refs.add(n)
-                        }
+                fn = unsafe { LLVMGetNextFunction(fn) }
+            }
+            var gv = unsafe { LLVMGetFirstGlobal(moduleHandle.raw) }
+            while (!gv.isNull()) {
+                if (NeedsOwnerDefinition(gv)) {
+                    if (let Some(n) <- LLVMCStringToString(unsafe { LLVMGetValueName(gv) })) {
+                        names.add(n)
                     }
-                    gv = unsafe { LLVMGetNextGlobal(gv) }
                 }
+                gv = unsafe { LLVMGetNextGlobal(gv) }
             }
         }
+        return names
+    }
+
+    public func CollectCrossModuleReferences(): Unit {
+        let refs = HashSet<String>()
+        let jobs = Int64(options.GetJobs())
+        let width = if (cgMods.size < jobs) { cgMods.size } else { jobs }
+        if (cgMods.size <= 1 || width <= 1 || options.disableCodegenConcurrency || options.codegenDebugMode) {
+            for (cgMod in cgMods) {
+                for (name in CollectModuleCrossReferences(cgMod)) {
+                    refs.add(name)
+                }
+            }
+            crossModuleRefs = refs
+            return
+        }
+        let queue = TaskQueue(width)
+        let results = ArrayList<TaskResult<ArrayList<String>>>(cgMods.size)
+        for (cgMod in cgMods) {
+            let mod = cgMod
+            results.add(queue.AddTask<ArrayList<String>>({ => CollectModuleCrossReferences(mod) }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        var firstFailure: Option<Exception> = None
+        for (result in results) {
+            try {
+                for (name in result.get()) {
+                    refs.add(name)
+                }
+            } catch (e: Exception) {
+                if (firstFailure.isNone()) { firstFailure = Some(e) }
+            }
+        }
+        if (let Some(e) <- firstFailure) { throw e }
         crossModuleRefs = refs
     }
 

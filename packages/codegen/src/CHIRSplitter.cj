@@ -15,7 +15,7 @@ import cjcj::chir.Package
 import cjcj::option.GlobalOptions
 @When[os == "Windows"]
 import cjcj::basic.StringConvertor
-import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME}
+import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
 
 public func DumpIR(llvmModule: LLVMModuleHandle, filePath: String): Unit {
     if (filePath.isEmpty()) {
@@ -253,6 +253,36 @@ private class SubCHIRPackagesCache {
     let importedCFuncsCache: HashMap<String, Int64> = HashMap<String, Int64>()
 }
 
+private struct DefinedFuncInfo {
+    let fn: Function
+    let body: ChirFuncArena
+    let exprNum: Int64
+
+    init(fn: Function, body: ChirFuncArena, exprNum: Int64) {
+        this.fn = fn
+        this.body = body
+        this.exprNum = exprNum
+    }
+}
+
+private func BodyExprNum(body: ChirFuncArena): Int64 {
+    var count: Int64 = 0
+    for (block in 0..body.BlockCount()) {
+        count += Int64(body.ReadBlock(block).exprCount)
+    }
+    return count
+}
+
+private func CollectDefinedFuncInfos(pkg: Package, arenaPackage: ChirArenaPackage): ArrayList<DefinedFuncInfo> {
+    let result = ArrayList<DefinedFuncInfo>()
+    for (fn in pkg.GetGlobalFunctionsRef()) {
+        if (let Some(body) <- GetExecutableArenaBody(arenaPackage, fn)) {
+            result.add(DefinedFuncInfo(fn, body, BodyExprNum(body)))
+        }
+    }
+    return result
+}
+
 private func HasExecutableBody(fn: Function, arenaPackage: ChirArenaPackage): Bool {
     return GetExecutableArenaBody(arenaPackage, fn).isSome()
 }
@@ -277,7 +307,8 @@ public class CHIRSplitter {
 
     public func SplitCHIRPackage(): ArrayList<SubCHIRPackage> {
         LoadSubCHIRPackagesInfo()
-        CalcSplitsNum()
+        let definedFuncs = CollectDefinedFuncInfos(cgPkgCtx.GetCHIRPackage(), cgPkgCtx.arenaSymbols.pkg)
+        CalcSplitsNum(definedFuncs)
         index = 0
         let packages = ArrayList<SubCHIRPackage>()
         var idx: Int64 = 0
@@ -286,7 +317,7 @@ public class CHIRSplitter {
             packages.add(subPackage)
             idx++
         }
-        SplitCHIRFuncs(packages)
+        SplitCHIRFuncs(packages, definedFuncs)
         SplitCHIRClasses(packages)
         SplitCHIREnums(packages)
         SplitCHIRStructs(packages)
@@ -315,8 +346,8 @@ public class CHIRSplitter {
         return packages
     }
 
-    public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package,
-        arenaPackage: ChirArenaPackage): Int64 {
+    private static func ComputeAdaptiveSplitNumFromStats(options: GlobalOptions, bodyFuncCount: Int64,
+        totalExprs: Int64, maxFuncExprs: Int64): Int64 {
         if (!options.adaptiveOptimizedAPC) {
             return 1
         }
@@ -328,21 +359,10 @@ public class CHIRSplitter {
         if (availJobs <= 1) {
             return 1
         }
-        let funcs = CodeGenDefinedFunctions(chirPkg, arenaPackage)
-        let bodyFuncCount = funcs.size
         if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split bodies", bodyFuncCount) }
         if (bodyFuncCount < 64) {
             if (options.enableTimer) { ProfileRecorder.RecordCodeInfo("CHIR split modules", 1) }
             return 1
-        }
-        var totalExprs: Int64 = 0
-        var maxFuncExprs: Int64 = 0
-        for (fn in funcs) {
-            let exprCount = SplitFunctionExprNum(fn, arenaPackage)
-            totalExprs += exprCount
-            if (exprCount > maxFuncExprs) {
-                maxFuncExprs = exprCount
-            }
         }
         // Discount the largest body: its work cannot be split across modules.
         let rest = totalExprs - maxFuncExprs
@@ -370,21 +390,53 @@ public class CHIRSplitter {
         return count
     }
 
-    private func CalcSplitsNum(): Unit {
+    public static func ComputeAdaptiveSplitNum(options: GlobalOptions, chirPkg: Package,
+        arenaPackage: ChirArenaPackage): Int64 {
+        if (!options.adaptiveOptimizedAPC) {
+            return 1
+        }
+        let availJobs = if (options.jobs.hasValue && options.jobs.value > 0u64) {
+            Int64(options.jobs.value)
+        } else {
+            1
+        }
+        if (availJobs <= 1) {
+            return 1
+        }
+        let definedFuncs = CollectDefinedFuncInfos(chirPkg, arenaPackage)
+        var totalExprs: Int64 = 0
+        var maxFuncExprs: Int64 = 0
+        for (info in definedFuncs) {
+            totalExprs += info.exprNum
+            if (info.exprNum > maxFuncExprs) {
+                maxFuncExprs = info.exprNum
+            }
+        }
+        return ComputeAdaptiveSplitNumFromStats(options, definedFuncs.size, totalExprs, maxFuncExprs)
+    }
+
+    private func CalcSplitsNum(definedFuncs: ArrayList<DefinedFuncInfo>): Unit {
         if (let Some(cachedSplitNum) <- subCHIRPackagesCache.splitNum) {
             splitNum = cachedSplitNum
             return
         }
         let options = cgPkgCtx.GetGlobalOptions()
-        let chirPkg = cgPkgCtx.GetCHIRPackage()
         splitNum = if (options.adaptiveOptimizedAPC) {
-            CHIRSplitter.ComputeAdaptiveSplitNum(options, chirPkg, cgPkgCtx.arenaSymbols.pkg)
+            var totalExprs: Int64 = 0
+            var maxFuncExprs: Int64 = 0
+            for (info in definedFuncs) {
+                totalExprs += info.exprNum
+                if (info.exprNum > maxFuncExprs) {
+                    maxFuncExprs = info.exprNum
+                }
+            }
+            CHIRSplitter.ComputeAdaptiveSplitNumFromStats(options, definedFuncs.size, totalExprs, maxFuncExprs)
         } else if (options.aggressiveParallelCompile.hasValue) {
             Int64(options.aggressiveParallelCompile.value)
         } else {
             1
         }
-        let bodyFuncCount = CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols.pkg).size
+        let bodyFuncCount = definedFuncs.size
         if (splitNum > bodyFuncCount) {
             splitNum = bodyFuncCount
         }
@@ -429,7 +481,7 @@ public class CHIRSplitter {
         return idx
     }
 
-    private func SplitCHIRFuncs(packages: ArrayList<SubCHIRPackage>): Unit {
+    private func SplitCHIRFuncs(packages: ArrayList<SubCHIRPackage>, definedFuncs: ArrayList<DefinedFuncInfo>): Unit {
         if (packages.isEmpty()) {
             return
         }
@@ -438,24 +490,30 @@ public class CHIRSplitter {
         let literalInitFunc = chirPkg.GetPackageLiteralInitFunc()
         let toAnyFuncs = ArrayList<Function>()
         let normalFuncs = ArrayList<FunctionSplitItem>()
+        let normalBodies = ArrayList<ChirFuncArena>()
         var total: Int64 = 0
         var largest: Int64 = 0
-        for (fn in CodeGenDefinedFunctions(chirPkg, cgPkgCtx.arenaSymbols.pkg)) {
-            let count = FunctionExprNum(fn)
+        for (info in definedFuncs) {
+            let fn = info.fn
+            let count = info.exprNum
             total += count
             largest = SplitMax(largest, count)
             if (chirPkg.GetName() == REFLECT_PACKAGE_NAME && fn.GetSrcCodeIdentifier() == "toAny") {
                 toAnyFuncs.add(fn)
             } else if (!SameFunction(fn, packageInitFunc) && !SameFunction(fn, literalInitFunc)) {
                 normalFuncs.add(FunctionSplitItem(count, fn))
+                normalBodies.add(info.body)
             }
         }
         SplitSpecialFuncs(packages, packageInitFunc, literalInitFunc, toAnyFuncs)
         if (packages.size > 1 && !cgPkgCtx.IsIncrementEnabled()) {
             let nodes = ArrayList<SplitGraphNode>(normalFuncs.size)
-            for (item in normalFuncs) { nodes.add(SplitGraphNode(item.exprNum, item.fn)) }
+            for (i in 0..normalFuncs.size) {
+                let item = normalFuncs[i]
+                nodes.add(SplitGraphNode(item.exprNum, item.fn, normalBodies[i]))
+            }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
-            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaSymbols)
+            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaSymbols, cgPkgCtx.GetGlobalOptions())
             let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
             let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
             if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
@@ -951,6 +1009,7 @@ public class CHIRSplitter {
 }
 
 private class SplitGraphNode <: FunctionSplitItem {
+    let body: ChirFuncArena
     let name: String
     let parentDef: Option<Int64>
     let calls = HashMap<Int64, Int64>()
@@ -959,8 +1018,9 @@ private class SplitGraphNode <: FunctionSplitItem {
     var loopCalled: Bool = false
     var owner: Int64 = -1
 
-    init(exprNum: Int64, fn: Function) {
+    init(exprNum: Int64, fn: Function, body: ChirFuncArena) {
         super(exprNum, fn)
+        this.body = body
         name = fn.GetIdentifierWithoutPrefix()
         parentDef = fn.GetParentCustomTypeDef()?.nodeId
         eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(fn)
@@ -1084,21 +1144,131 @@ private class SplitCallGraph {
     let sizes: Array<Int64>
     let rest: Int64
 
-    init(items: ArrayList<SplitGraphNode>, rest: Int64, symbols: ArenaCodeGenSymbols) {
+    init(items: ArrayList<SplitGraphNode>, rest: Int64, symbols: ArenaCodeGenSymbols, options: GlobalOptions) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
         sizes = Array<Int64>(items.size, { i => items[i].exprNum })
         this.rest = rest
-        let ids = HashMap<Int64, Int64>()
+        let ids = HashMap<Int64, Int64>(items.size)
         // A locally emitted specialization can retain the source package
         // name of its generic declaration.
         for (i in 0..items.size) { ids[items[i].fn.nodeId] = i }
-        for (i in 0..items.size) {
-            ScanArena(i, GetExecutableArenaBody(symbols.pkg, items[i].fn).getOrThrow(), ids, symbols)
+        let jobs = Int64(options.GetJobs())
+        if (items.size < 64 || jobs <= 1 || options.disableCodegenConcurrency || options.codegenDebugMode) {
+            for (i in 0..items.size) {
+                ScanArena(i, items[i].body, ids, symbols)
+            }
+        } else {
+            ScanArenasParallel(ids, symbols, jobs)
         }
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
         }
+    }
+
+    private func ScanArenasParallel(ids: HashMap<Int64, Int64>, symbols: ArenaCodeGenSymbols, jobs: Int64): Unit {
+        let count = items.size
+        let maxWorkers = SplitMin(jobs, (count + 15) / 16)
+        let width = if (maxWorkers > 0) { maxWorkers } else { 1 }
+        let outAffinity = Array<Option<HashMap<Int64, Int64>>>(count, repeat: None)
+        let outLoopCalled = Array<Option<ArrayList<Int64>>>(count, repeat: None)
+        let targetChunks = SplitMin(count, width * 4)
+        let chunkSize = (count + targetChunks - 1) / targetChunks
+        let queue = TaskQueue(width)
+        let results = ArrayList<TaskResult<Unit>>()
+        var start: Int64 = 0
+        while (start < count) {
+            let chunkStart = start
+            let chunkEnd = SplitMin(start + chunkSize, count)
+            var chunkExprs: Int64 = 0
+            for (u in chunkStart..chunkEnd) { chunkExprs += items[u].exprNum }
+            results.add(queue.AddTask<Unit>({ =>
+                for (u in chunkStart..chunkEnd) {
+                    let (aff, loopTargets) = ScanArenaDetached(u, items[u].body, ids, symbols)
+                    if (!aff.isEmpty()) { outAffinity[u] = Some(aff) }
+                    if (!loopTargets.isEmpty()) { outLoopCalled[u] = Some(loopTargets) }
+                }
+            }, priority: UInt64(chunkExprs)))
+            start = chunkEnd
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        var firstFailure: Option<Exception> = None
+        for (result in results) {
+            try {
+                result.get()
+            } catch (e: Exception) {
+                if (firstFailure.isNone()) { firstFailure = Some(e) }
+            }
+        }
+        if (let Some(e) <- firstFailure) { throw e }
+        // Deterministic merge in node-index order so symmetric affinity and loopCalled
+        // match the serial scan identically.
+        for (u in 0..count) {
+            if (let Some(aff) <- outAffinity[u]) {
+                let item = items[u]
+                for ((v, w) in aff) {
+                    item.affinity[v] = (item.affinity.get(v) ?? 0) + w
+                    items[v].affinity[u] = (items[v].affinity.get(u) ?? 0) + w
+                }
+            }
+            if (let Some(targets) <- outLoopCalled[u]) {
+                for (v in targets) {
+                    items[v].loopCalled = true
+                }
+            }
+        }
+    }
+
+    private func ScanArenaDetached(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
+        symbols: ArenaCodeGenSymbols): (HashMap<Int64, Int64>, ArrayList<Int64>) {
+        let localAffinity = HashMap<Int64, Int64>()
+        let loopTargets = ArrayList<Int64>()
+        let item = items[u]
+        let root = reader.ReadGroup(reader.RootGroup())
+        let blocks = ArenaSpan(start: root.blockStart, len: root.blockLen)
+        let loops = if (root.entry != ARENA_INVALID_ID) {
+            ComputeLoopBlockIds<BlockId>(root.entry, { block => Int64(block) },
+                { block => ArenaBlockSuccessors(reader, block) }, { block =>
+                    let count = Int64(reader.ReadBlock(block).predLen)
+                    let predecessors = ArrayList<BlockId>(count)
+                    for (i in 0..count) { predecessors.add(reader.Predecessor(block, UInt32(i))) }
+                    predecessors
+                })
+        } else { HashSet<Int64>() }
+        for (i in 0..Int64(blocks.len)) {
+            let block = reader.IdAt(blocks, UInt32(i))
+            let weight = if (loops.contains(Int64(block))) { LOOP_CALL_WEIGHT } else { BASE_CALL_WEIGHT }
+            var expr = reader.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                let kind = ArenaExprKind(reader.ReadExpr(expr).kind)
+                let direct = kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY
+                if (direct || kind == ExprKind.GET_INSTANTIATE_VALUE || kind == ExprKind.INVOKE ||
+                    kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKE || kind == ExprKind.TRY_INVOKESTATIC) {
+                    let callee = reader.Operand(expr, 0)
+                    if (ArenaValueTag(callee) == ARENA_FUNCTION) {
+                        let (name, _) = reader.ValueNames(callee)
+                        let fn = symbols.FunctionReference(reader.ReadValue(callee).meta, name)
+                        if (let Some(v) <- ids.get(fn.nodeId)) {
+                            if (u == v) {
+                                if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
+                            } else {
+                                let w = if (direct) { weight } else { BASE_CALL_WEIGHT }
+                                if (direct) {
+                                    item.calls[v] = (item.calls.get(v) ?? 0) + w
+                                    if (weight == LOOP_CALL_WEIGHT) { loopTargets.add(v) }
+                                }
+                                localAffinity[v] = (localAffinity.get(v) ?? 0) + w
+                            }
+                        }
+                    }
+                } else if (kind == ExprKind.LAMBDA || kind == ExprKind.SPAWN ||
+                    kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) {
+                    item.eligible = false
+                }
+                expr = reader.ReadLink(expr).next
+            }
+        }
+        return (localAffinity, loopTargets)
     }
 
     private func ScanArena(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,

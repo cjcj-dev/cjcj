@@ -199,4 +199,116 @@ public class CodeGenFinalizationPerfTest {
         @Expect(parallel[0], serial[0])
         @Expect(parallel[1], serial[1])
     }
+
+    @TestCase
+    public func nonIncrementalGenIncrementalSkipsMetadataAndPreservesIR(): Unit {
+        let opts = GlobalOptions()
+        opts.enIncrementalCompilation = false
+        let pkg = PackageContext(opts, increment: false)
+        let controlPkg = PackageContext(opts, increment: false)
+        try {
+            let mod = AddModule(pkg)
+            let controlMod = AddModule(controlPkg)
+            let b = pkg.GetCHIRBuilder()
+            let intTy = b.context.GetInt64Ty()
+            mod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
+            mod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
+            controlMod.GetCGContext().AddCodeGenAddedFuncsOrVars(intTy, "added_ti_symbol")
+            controlMod.GetCGContext().RegisterStaticGIName("static_gi_symbol")
+
+            // Non-incremental GenIncremental skips building and erasing incremental metadata.
+            mod.GenIncremental()
+            let skippedHandle = mod.GetLLVMModule().getOrThrow()
+            @Expect(LLVMGetNamedMetadata(skippedHandle, "CodeGenAddedForIncr").isNull(), true)
+            @Expect(LLVMGetNamedMetadata(skippedHandle, "StaticGenericTIsForIncr").isNull(), true)
+
+            // Positive control: direct GenCodeGenAddedMetadata actually populates both metadata nodes.
+            controlMod.GenCodeGenAddedMetadata()
+            let controlHandle = controlMod.GetLLVMModule().getOrThrow()
+            @Expect(LLVMGetNamedMetadata(controlHandle, "CodeGenAddedForIncr").isNull(), false)
+            @Expect(LLVMGetNamedMetadata(controlHandle, "StaticGenericTIsForIncr").isNull(), false)
+            // After clearing on the control module, the resulting IR is identical.
+            try (c1 = unsafe { LibC.mallocCString("CodeGenAddedForIncr") }.asResource(),
+                c2 = unsafe { LibC.mallocCString("StaticGenericTIsForIncr") }.asResource()) {
+                unsafe {
+                    LLVMSelfhostNamedMetadataEraseFromParent(controlHandle.raw, c1.value, 19u32)
+                    LLVMSelfhostNamedMetadataEraseFromParent(controlHandle.raw, c2.value, 23u32)
+                }
+            }
+            @Expect(skippedHandle.PrintToString(), controlHandle.PrintToString())
+        } finally {
+            pkg.Clear()
+            controlPkg.Clear()
+        }
+    }
+
+    private func BuildParallelSplitFixture(serial: Bool): (ArrayList<ArrayList<String>>, ArrayList<ArrayList<String>>) {
+        let context = CHIRContext()
+        let b = CHIRBuilder(context)
+        let pkg = b.CreatePackage("parallel_split_fixture")
+        let intTy = b.context.GetInt64Ty()
+        let fnTy = b.context.GetFuncTy(ArrayList<Type>(), intTy)
+        let funcs = ArrayList<Function>(80)
+        for (i in 0..80) {
+            let fn = b.CreateFunction(fnTy, "fn_${i}", packageName: "parallel_split_fixture")
+            fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+            let bg = b.CreateBlockGroup(fn)
+            fn.InitBody(bg)
+            let entry = b.CreateBlock(bg)
+            bg.SetEntryBlock(entry)
+            pkg.AddGlobalFunc(fn)
+            funcs.add(fn)
+        }
+        // Build a deterministic call graph with direct calls and a loop call.
+        for (i in 0..80) {
+            let fn = funcs[i]
+            let entry = fn.GetEntryBlock().getOrThrow()
+            let retSlot = b.CreateAllocate(b.context.GetRefTy(intTy), intTy, entry)
+            entry.AppendNonTerminatorExpression(retSlot)
+            let retVal = retSlot.GetResult().getOrThrow()
+            fn.SetReturnValue(retVal)
+            let next = funcs[(i + 1) % 80]
+            let call = b.CreateApply(intTy, next, FuncCallContext(), entry)
+            entry.AppendNonTerminatorExpression(call)
+            let store = b.CreateStore(call.GetResult().getOrThrow(), retVal, entry)
+            entry.AppendNonTerminatorExpression(store)
+            entry.AppendTerminator(b.CreateExit(None, entry))
+        }
+        let opts = GlobalOptions()
+        opts.jobs = MaybeUInt64(4u64)
+        opts.aggressiveParallelCompile = MaybeUInt64(4u64)
+        opts.disableCodegenConcurrency = serial
+        opts.optimizationLevel = OptimizationLevel.O2
+        let diag = DiagnosticEngine()
+        let cgPkgCtx = TestCodeGenContext(CHIRData(context, pkg), opts, false, diag)
+        try {
+            let splitter = CHIRSplitter(cgPkgCtx)
+            let parts = splitter.SplitCHIRPackage()
+            let owned = ArrayList<ArrayList<String>>(parts.size)
+            let imported = ArrayList<ArrayList<String>>(parts.size)
+            for (part in parts) {
+                let ownedNames = ArrayList<String>(part.chirFuncs.size)
+                for (fn in part.chirFuncs) { ownedNames.add(fn.GetIdentifierWithoutPrefix()) }
+                let importedNames = ArrayList<String>(part.chirImportedInlineFuncs.size)
+                for (fn in part.chirImportedInlineFuncs) { importedNames.add(fn.GetIdentifierWithoutPrefix()) }
+                owned.add(ownedNames)
+                imported.add(importedNames)
+            }
+            return (owned, imported)
+        } finally {
+            cgPkgCtx.Clear()
+        }
+    }
+
+    @TestCase
+    public func parallelSplitCallGraphMatchesSerialDeterministically(): Unit {
+        let (serialOwned, serialImported) = BuildParallelSplitFixture(true)
+        let (parallelOwned, parallelImported) = BuildParallelSplitFixture(false)
+        @Assert(parallelOwned.size, serialOwned.size)
+        @Assert(parallelOwned.size, 4)
+        for (i in 0..serialOwned.size) {
+            @Expect(parallelOwned[i].toArray(), serialOwned[i].toArray())
+            @Expect(parallelImported[i].toArray(), serialImported[i].toArray())
+        }
+    }
 }

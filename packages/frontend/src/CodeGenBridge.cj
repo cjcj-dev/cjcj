@@ -1,6 +1,7 @@
 package cjcj::frontend
 
 import std.collection.*
+import std.sync.{Condition, Mutex}
 import cjcj::chir.{
     ArenaAST2CHIR, ArenaAnnotationChecker, ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, ArenaCFFIFuncWrapper, ArenaClearMatchMetadata,
     ArenaClearUnreachableMarkBlock, ArenaClosureConversion, ArenaConstEval, ArenaDevirtualization,
@@ -695,19 +696,19 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
         let recorder = ProfileRecorder("CodeGen", "Save bc file")
         try {
             if (!compilingMultiplePackages && llvmModules.size > 1 && let Some(ready) <- options.bitcodeReady) {
-                // Start each backend job as soon as its bitcode is written.
-                // Generation has already returned and released its CHIR roots.
+                // Pre-allocate bitcode paths in deterministic split order on the frontend thread
+                // so frontendOutputFiles and linker input order never depend on worker completion order.
+                let paths = ArrayList<String>(llvmModules.size)
+                let fileInfos = ArrayList<TempFileInfo>(llvmModules.size)
                 for (index in 0..llvmModules.size) {
                     let path = GenerateBCFilePathAndUpdateToInvocation(
                         options, TempFileKind.T_BC, fullPackageName, index.toString())
                     if (path.isEmpty()) { return false }
-                    if (!SavePackageModule(llvmModules[index], path)) {
-                        eprintln("error: failed to write LLVM bitcode file: " + path)
-                        return false
-                    }
-                    if (!ready(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])) { return false }
+                    paths.add(path)
+                    fileInfos.add(options.frontendOutputFiles[options.frontendOutputFiles.size - 1])
                 }
-                return true
+                return StreamGeneratedBitcode(llvmModules, paths, fileInfos, ready,
+                    maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
             }
             instance.invocation.globalOptions.UpdateCachedDirName(fullPackageName)
             let allBCFilePath = ArrayList<String>()
@@ -720,7 +721,8 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
                 }
                 allBCFilePath.add(filePath)
             }
-            let saved = SaveGeneratedBitcode(llvmModules, allBCFilePath)
+            let saved = SaveGeneratedBitcode(llvmModules, allBCFilePath,
+                maxWorkers: Int64(options.GetJobs()), disposeAfterWrite: true)
             if (!saved) {
                 return false
             }
@@ -751,26 +753,156 @@ public func EmitLLVMSimilarBytecode(instance: CompilerInstance, enableIncrement:
     }
 }
 
+// Write and optionally dispose each module in parallel, notifying `ready` on the
+// calling thread as soon as each bitcode file is flushed and its native module/context
+// memory has been released.
+func StreamGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>,
+    fileInfos: ArrayList<TempFileInfo>, ready: (TempFileInfo) -> Bool,
+    maxWorkers!: Int64 = 0, disposeAfterWrite!: Bool = false): Bool {
+    CJC_ASSERT(modules.size == paths.size)
+    CJC_ASSERT(modules.size == fileInfos.size)
+    if (modules.isEmpty()) {
+        return true
+    }
+    if (modules.size == 1) {
+        var writeFailed = false
+        let saved = try {
+            let ok = SavePackageModule(modules[0], paths[0])
+            if (!ok) {
+                eprintln("error: failed to write LLVM bitcode file: " + paths[0])
+            }
+            ok
+        } catch (e: Exception) {
+            writeFailed = true
+            throw e
+        } finally {
+            if (disposeAfterWrite) {
+                try { modules[0].close() } catch (e: Exception) {
+                    if (!writeFailed) { throw e }
+                }
+            }
+        }
+        if (!saved) { return false }
+        return ready(fileInfos[0])
+    }
+    let width = if (maxWorkers > 0 && maxWorkers < modules.size) { maxWorkers } else { modules.size }
+    let lock = Mutex()
+    let readyCond = synchronized(lock) { lock.condition() }
+    let completed = ArrayList<(Int64, Bool, Option<Exception>)>()
+    let queue = TaskQueue(width)
+    for (index in 0..modules.size) {
+        let module = modules[index]
+        let path = paths[index]
+        let idx = index
+        let _ = queue.AddTask<Unit>({ =>
+            var saved = false
+            var workerErr: Option<Exception> = None
+            try {
+                saved = SavePackageModule(module, path)
+                if (!saved) {
+                    eprintln("error: failed to write LLVM bitcode file: " + path)
+                }
+            } catch (e: Exception) {
+                workerErr = Some(e)
+            } finally {
+                if (disposeAfterWrite) {
+                    try {
+                        module.close()
+                    } catch (closeErr: Exception) {
+                        if (workerErr.isNone()) { workerErr = Some(closeErr) }
+                    }
+                }
+                synchronized(lock) {
+                    completed.add((idx, saved, workerErr))
+                    readyCond.notifyAll()
+                }
+            }
+        }, priority: UInt64(modules.size - index))
+    }
+    queue.RunInBackground()
+    var allSaved = true
+    var firstFailure: Option<Exception> = None
+    var readyFailure: Option<Exception> = None
+    try {
+        var received: Int64 = 0
+        let batch = ArrayList<(Int64, Bool, Option<Exception>)>()
+        while (received < modules.size) {
+            batch.clear()
+            synchronized(lock) {
+                while (completed.isEmpty()) {
+                    readyCond.wait()
+                }
+                for (item in completed) { batch.add(item) }
+                completed.clear()
+            }
+            for ((idx, saved, err) in batch) {
+                received++
+                if (let Some(e) <- err) {
+                    if (firstFailure.isNone()) { firstFailure = Some(e) }
+                    allSaved = false
+                } else if (!saved) {
+                    allSaved = false
+                } else if (allSaved && firstFailure.isNone() && readyFailure.isNone()) {
+                    try {
+                        if (!ready(fileInfos[idx])) {
+                            allSaved = false
+                        }
+                    } catch (e: Exception) {
+                        readyFailure = Some(e)
+                        allSaved = false
+                    }
+                }
+            }
+        }
+    } finally {
+        queue.WaitForAllTasksCompleted()
+    }
+    if (let Some(failure) <- firstFailure) {
+        throw failure
+    }
+    if (let Some(failure) <- readyFailure) {
+        throw failure
+    }
+    return allSaved
+}
+
 // Consume every native writer result before publishing successful codegen/cache state.
 // The worker queue joins execution; its join alone does not consume TaskResult failures.
-func SaveGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>): Bool {
+func SaveGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayList<String>,
+    maxWorkers!: Int64 = 0, disposeAfterWrite!: Bool = false): Bool {
     CJC_ASSERT(modules.size == paths.size)
+    if (modules.isEmpty()) {
+        return true
+    }
     let writeModule = { module: LLVMModuleHandle, path: String =>
-        let saved = SavePackageModule(module, path)
-        if (!saved) {
-            eprintln("error: failed to write LLVM bitcode file: " + path)
+        var writeFailed = false
+        try {
+            let saved = SavePackageModule(module, path)
+            if (!saved) {
+                eprintln("error: failed to write LLVM bitcode file: " + path)
+            }
+            saved
+        } catch (e: Exception) {
+            writeFailed = true
+            throw e
+        } finally {
+            if (disposeAfterWrite) {
+                try { module.close() } catch (e: Exception) {
+                    if (!writeFailed) { throw e }
+                }
+            }
         }
-        saved
     }
     if (modules.size == 1) {
         return writeModule(modules[0], paths[0])
     }
-    let queue = TaskQueue(modules.size)
+    let width = if (maxWorkers > 0 && maxWorkers < modules.size) { maxWorkers } else { modules.size }
+    let queue = TaskQueue(width)
     let results = ArrayList<TaskResult<Bool>>()
     for (index in 0..modules.size) {
         let module = modules[index]
         let path = paths[index]
-        results.add(queue.AddTask<Bool>({ => writeModule(module, path) }))
+        results.add(queue.AddTask<Bool>({ => writeModule(module, path) }, priority: UInt64(modules.size - index)))
     }
     queue.RunAndWaitForAllTasksCompleted()
     return CollectBitcodeWriteResults(results)

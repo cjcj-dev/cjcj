@@ -311,6 +311,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
 private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     let names = SetSymbolLinkageType(module)
     module.EraseUselessGVAndFunctions()
+    module.FinalizeDebugInfo()
     return names
 }
 
@@ -362,8 +363,28 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     try {
     let splitter = CHIRSplitter(cgPkgContext)
     let subPackages = splitter.SplitCHIRPackage()
-    for (subPackage in subPackages) {
-        cgPkgContext.AddCGModule(CGModule(subPackage, cgPkgContext))
+    let initWidth = if (subPackages.size < Int64(options.GetJobs())) { subPackages.size } else { Int64(options.GetJobs()) }
+    if (subPackages.size <= 1 || initWidth <= 1 || IsModuleGenerationSerial(options)) {
+        for (subPackage in subPackages) {
+            cgPkgContext.AddCGModule(CGModule(subPackage, cgPkgContext))
+        }
+    } else {
+        let queue = TaskQueue(initWidth)
+        let results = ArrayList<TaskResult<CGModule>>()
+        for (subPackage in subPackages) {
+            let sub = subPackage
+            results.add(queue.AddTask<CGModule>({ => CGModule(sub, cgPkgContext) }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        var firstFailure: Option<Exception> = None
+        for (result in results) {
+            try {
+                cgPkgContext.AddCGModule(result.get())
+            } catch (e: Exception) {
+                if (firstFailure.isNone()) { firstFailure = Some(e) }
+            }
+        }
+        if (let Some(e) <- firstFailure) { throw e }
     }
     if (!InitIncrementalGen(cgPkgContext)) {
         return cgPkgContext.ReleaseLLVMModules()
@@ -1990,17 +2011,54 @@ public func SavePackageModule(module: LLVMModuleHandle, bcFilePath: String): Boo
     return result == 0
 }
 
+private func HaveDistinctLLVMContexts(modules: ArrayList<LLVMModuleHandle>): Bool {
+    let seen = HashSet<UIntNative>(modules.size)
+    for (moduleHandle in modules) {
+        let ctx = moduleHandle.context ?? return false
+        if (ctx.raw.isNull() || !seen.add(ctx.raw.toUIntNative())) {
+            return false
+        }
+    }
+    return true
+}
+
 public func ClearPackageModules(packageModules: ArrayList<LLVMModuleHandle>): Unit {
-    var failure: Option<Exception> = None
+    let pending = ArrayList<LLVMModuleHandle>()
     for (moduleHandle in packageModules) {
-        try {
-            // ReleaseLLVMModule transfers its context with the module. Calling
-            // the owning handle closes both and records disposal exactly once.
-            moduleHandle.close()
-        } catch (e: Exception) {
-            if (failure.isNone()) { failure = Some(e) }
+        if (!moduleHandle.isClosed()) {
+            pending.add(moduleHandle)
         }
     }
     packageModules.clear()
+    if (pending.isEmpty()) {
+        return
+    }
+    var failure: Option<Exception> = None
+    if (pending.size == 1 || !HaveDistinctLLVMContexts(pending)) {
+        for (moduleHandle in pending) {
+            try {
+                // ReleaseLLVMModule transfers its context with the module. Calling
+                // the owning handle closes both and records disposal exactly once.
+                moduleHandle.close()
+            } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        }
+    } else {
+        let queue = TaskQueue(pending.size)
+        let results = ArrayList<TaskResult<Unit>>()
+        for (moduleHandle in pending) {
+            let handle = moduleHandle
+            results.add(queue.AddTask<Unit>({ => handle.close() }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (result in results) {
+            try {
+                result.get()
+            } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        }
+    }
     if (let Some(e) <- failure) { throw e }
 }

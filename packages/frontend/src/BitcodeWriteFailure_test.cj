@@ -3,7 +3,8 @@ package cjcj::frontend
 import std.collection.*
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
-import cjcj::utils.{TaskQueue, TaskResult}
+import cjcj::utils.{FileUtil, TaskQueue, TaskResult}
+import cjcj::option.TempFileInfo
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::codegen.{ClearPackageModules, LLVMContextHandle, LLVMModuleHandle, LLVMParseBitcodeFile, SavePackageModule}
@@ -149,6 +150,101 @@ public class BitcodeWriteFailureTest {
             @Expect(caught, true)
             @Expect(rejected.isCompleted(), true)
             @Expect(failed.isCompleted(), true)
+        }
+    }
+
+    @TestCase
+    public func StreamGeneratedBitcodeWritesDisposesBeforeCallbackOnCallerThread(): Unit {
+        try (directory = BitcodeWriteTestDirectory(), verifyCtx = LLVMContextHandle.Create()) {
+            let count = 4
+            let contexts = ArrayList<LLVMContextHandle>(count)
+            let modules = ArrayList<LLVMModuleHandle>(count)
+            let paths = ArrayList<String>(count)
+            let fileInfos = ArrayList<TempFileInfo>(count)
+            let pathToIndex = HashMap<String, Int64>(count)
+            for (i in 0..count) {
+                let ctx = LLVMContextHandle.Create()
+                let mod = LLVMModuleHandle.Create("stream-${i}", ctx)
+                mod.EnableContextDisposalOnClose()
+                let path = directory.root + "/stream-${i}.bc"
+                contexts.add(ctx)
+                modules.add(mod)
+                paths.add(path)
+                fileInfos.add(TempFileInfo(fileName: "stream-${i}", filePath: path, isFrontendOutput: true))
+                pathToIndex[path] = i
+            }
+            let callerThreadId = Thread.currentThread.id
+            let notified = HashSet<String>()
+            // [0]=allOnCallerThread, [1]=allFilesExist, [2]=allClosedBeforeReady
+            let checks = [true, true, true]
+            try {
+                let ok = StreamGeneratedBitcode(modules, paths, fileInfos, { info =>
+                    if (Thread.currentThread.id != callerThreadId) { checks[0] = false }
+                    if (!FileUtil.FileExist(info.filePath)) { checks[1] = false }
+                    let idx = pathToIndex[info.filePath]
+                    if (!modules[idx].isClosed() || !contexts[idx].isClosed()) {
+                        checks[2] = false
+                    }
+                    notified.add(info.filePath)
+                    true
+                }, maxWorkers: 4, disposeAfterWrite: true)
+                @Expect(ok, true)
+                @Expect(notified.size, count)
+                @Expect(checks[0], true)
+                @Expect(checks[1], true)
+                @Expect(checks[2], true)
+                for (i in 0..count) {
+                    @Expect(notified.contains(paths[i]), true)
+                    @Expect(modules[i].isClosed(), true)
+                    @Expect(contexts[i].isClosed(), true)
+                    let parsed = LLVMParseBitcodeFile(verifyCtx, paths[i])
+                    @Assert(parsed.ok)
+                    parsed.module.close()
+                }
+            } finally {
+                // Idempotent on already-closed modules; closes any stragglers on failure.
+                ClearPackageModules(modules)
+            }
+            @Expect(modules.isEmpty(), true)
+        }
+    }
+
+    @TestCase
+    public func StreamGeneratedBitcodeFailureStillDisposesAllModules(): Unit {
+        try (directory = BitcodeWriteTestDirectory()) {
+            let contexts = ArrayList<LLVMContextHandle>(3)
+            let modules = ArrayList<LLVMModuleHandle>(3)
+            let paths = ArrayList<String>([
+                directory.root + "/ok-0.bc",
+                directory.root + "/blocked",
+                directory.root + "/ok-2.bc"
+            ])
+            let fileInfos = ArrayList<TempFileInfo>(3)
+            for (i in 0..3) {
+                let ctx = LLVMContextHandle.Create()
+                let mod = LLVMModuleHandle.Create("stream-fail-${i}", ctx)
+                mod.EnableContextDisposalOnClose()
+                contexts.add(ctx)
+                modules.add(mod)
+                fileInfos.add(TempFileInfo(fileName: "stream-fail-${i}", filePath: paths[i], isFrontendOutput: true))
+            }
+            let notified = ArrayList<String>()
+            try {
+                let ok = StreamGeneratedBitcode(modules, paths, fileInfos, { info =>
+                    notified.add(info.filePath)
+                    true
+                }, maxWorkers: 3, disposeAfterWrite: true)
+                @Expect(ok, false)
+                for (p in notified) {
+                    @Expect(p != directory.root + "/blocked", true)
+                }
+                for (i in 0..3) {
+                    @Expect(modules[i].isClosed(), true)
+                    @Expect(contexts[i].isClosed(), true)
+                }
+            } finally {
+                ClearPackageModules(modules)
+            }
         }
     }
 
