@@ -39,6 +39,18 @@ private func CopyNodeField(source: Node, target: Node): Unit {
     target.CopyAttrs(source.GetAttrs())
 }
 
+private func shouldRegisterInstantiation(sourceDecl: Decl): Bool {
+    match (sourceDecl.astKind) {
+        case ASTKind.FUNC_PARAM | ASTKind.GENERIC_PARAM_DECL | ASTKind.VAR_WITH_PATTERN_DECL =>
+            return false
+        case ASTKind.VAR_DECL =>
+            return sourceDecl.IsMemberDecl() ||
+                sourceDecl.TestAnyAttr(Attribute.GLOBAL, Attribute.ENUM_CONSTRUCTOR, Attribute.IN_CLASSLIKE) ||
+                sourceDecl.TestAnyAttr(Attribute.IN_STRUCT, Attribute.IN_ENUM, Attribute.IN_EXTEND)
+        case _ => return true
+    }
+}
+
 private func registerInstantiation(genericDecl: Decl, instantiatedDecl: Decl): Unit {
     let genericKey = genericDecl.objectId
     let group = if (let Some(existing) <- generic2ins.get(genericKey)) {
@@ -307,18 +319,40 @@ private struct PointerFixup {
 public class PartialInstantiation {
     private let pointerFixups = ArrayList<PointerFixup>()
     private let source2cloned = HashMap<Int64, Node>()
+    private let policy: InstantiationPolicy
+    private let registrationBuffer: Option<ArrayList<(Decl, Decl)>>
 
-    private func InstantiateNested(node: Node, visitor: (Node, Node) -> Unit): Node {
-        return PartialInstantiation().InstantiateWithRearrange(node, visitor)
+    public init() {
+        policy = CurrentInstantiationPolicy()
+        registrationBuffer = None
+    }
+
+    internal init(policy: InstantiationPolicy, registrationBuffer: Option<ArrayList<(Decl, Decl)>>) {
+        this.policy = policy
+        this.registrationBuffer = registrationBuffer
+    }
+
+    private func recordDeclRegistration(sourceDecl: Decl, targetDecl: Decl): Unit {
+        if (!shouldRegisterInstantiation(sourceDecl)) { return }
+        if (let Some(buffer) <- registrationBuffer) {
+            buffer.add((sourceDecl, targetDecl))
+        } else {
+            registerInstantiation(sourceDecl, targetDecl)
+        }
     }
 
     private func CloneGeneric(generic: Generic, visitor: (Node, Node) -> Unit): Generic {
         let target = Generic()
         for (param in generic.typeParameters) {
-            target.typeParameters.add((InstantiateNested(param, visitor) as GenericParamDecl).getOrThrow())
+            let clonedParam = (InstantiateDecl(param, visitor) as GenericParamDecl).getOrThrow()
+            clonedParam.EnableAttr(Attribute.COMPILER_ADD)
+            target.typeParameters.add(clonedParam)
         }
         for (constraint in generic.genericConstraints) {
-            target.genericConstraints.add((InstantiateNested(constraint, visitor) as GenericConstraint).getOrThrow())
+            let clonedConstraint = InstantiateGenericConstraint(constraint, visitor)
+            visitor(constraint, clonedConstraint)
+            clonedConstraint.EnableAttr(Attribute.COMPILER_ADD)
+            target.genericConstraints.add(clonedConstraint)
         }
         target.leftAnglePos = generic.leftAnglePos
         target.rightAnglePos = generic.rightAnglePos
@@ -339,6 +373,17 @@ public class PartialInstantiation {
 
     public static func Instantiate(node: Node, visitFunc: (Node, Node) -> Unit): Node {
         return PartialInstantiation().InstantiateWithRearrange(node, visitFunc)
+    }
+
+    internal static func InstantiateParallel(node: Node, visitFunc: (Node, Node) -> Unit,
+        policy: InstantiationPolicy, registrations: ArrayList<(Decl, Decl)>): Node {
+        return PartialInstantiation(policy, Some(registrations)).InstantiateWithRearrange(node, visitFunc)
+    }
+
+    internal static func RegisterInstantiations(pairs: ArrayList<(Decl, Decl)>): Unit {
+        for ((sourceDecl, targetDecl) in pairs) {
+            registerInstantiation(sourceDecl, targetDecl)
+        }
     }
 
     private func InstantiateGenericParamDecl(source: GenericParamDecl): Decl {
@@ -490,7 +535,7 @@ public class PartialInstantiation {
             target.inheritedTypes.add(InstantiateType(inheritedType, visitor))
         }
         for (member in source.members) {
-            if (RequireInstantiation(member, eager: true)) {
+            if (policy.RequireInstantiation(member, eager: true)) {
                 target.members.add(InstantiateDecl(member, visitor))
             }
         }
@@ -564,7 +609,7 @@ public class PartialInstantiation {
             target.constructors.add(InstantiateDecl(constructor, visitor))
         }
         for (member in source.members) {
-            if (!RequireInstantiation(member, eager: true)) {
+            if (!policy.RequireInstantiation(member, eager: true)) {
                 continue
             }
             target.members.add(InstantiateDecl(member, visitor))
@@ -631,7 +676,7 @@ public class PartialInstantiation {
             target.questVector.add(position)
         }
         if (let Some(desugarType) <- source.desugarType) {
-            target.desugarType = InstantiateNested(desugarType, visitor) as RefType
+            target.desugarType = InstantiateType(desugarType, visitor) as RefType
         }
         return target
     }
@@ -1500,7 +1545,7 @@ public class PartialInstantiation {
             target.desugarExpr = InstantiateExpr(desugarExpr, visitor)
         }
         if (let Some(desugarVarPattern) <- source.desugarVarPattern) {
-            target.desugarVarPattern = InstantiateNested(desugarVarPattern, visitor) as VarPattern
+            target.desugarVarPattern = InstantiatePattern(desugarVarPattern, visitor) as VarPattern
         }
         target.needRuntimeTypeCheck = source.needRuntimeTypeCheck
         target.matchBeforeRuntime = source.matchBeforeRuntime
@@ -1599,7 +1644,7 @@ public class PartialInstantiation {
         target.leftCurlPos = source.leftCurlPos
         for (decl in source.decls) {
             if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL ||
-                (decl.astKind != ASTKind.VAR_DECL && !RequireInstantiation(decl, eager: true)) || IsStaticVar(decl) ||
+                (decl.astKind != ASTKind.VAR_DECL && !policy.RequireInstantiation(decl, eager: true)) || IsStaticVar(decl) ||
                 IsStaticInitializer(decl)) {
                 continue
             }
@@ -1617,7 +1662,7 @@ public class PartialInstantiation {
         target.leftCurlPos = source.leftCurlPos
         for (decl in source.decls) {
             if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL ||
-                (decl.astKind != ASTKind.VAR_DECL && !RequireInstantiation(decl, eager: true)) || IsStaticVar(decl) ||
+                (decl.astKind != ASTKind.VAR_DECL && !policy.RequireInstantiation(decl, eager: true)) || IsStaticVar(decl) ||
                 IsStaticInitializer(decl)) {
                 continue
             }
@@ -1635,7 +1680,7 @@ public class PartialInstantiation {
         target.leftCurlPos = source.leftCurlPos
         for (decl in source.decls) {
             if (decl.astKind == ASTKind.PROP_DECL ||
-                (decl.astKind == ASTKind.FUNC_DECL && !RequireInstantiation(decl, eager: true))) {
+                (decl.astKind == ASTKind.FUNC_DECL && !policy.RequireInstantiation(decl, eager: true))) {
                 continue
             }
             target.decls.add(InstantiateDecl(decl, visitor))
@@ -1848,13 +1893,18 @@ public class PartialInstantiation {
             cloned.EnableAttr(Attribute.COMPILER_ADD)
             return cloned
         }
-        let target: Option<Node> = if (let Some(typeNode) <- (node as Type)) {
-            InstantiateType(typeNode, visitor)
-        } else if (let Some(decl) <- (node as Decl)) {
-            InstantiateDecl(decl, visitor)
-        } else if (let Some(pattern) <- (node as Pattern)) {
-            InstantiatePattern(pattern, visitor)
-        } else if (let Some(classBody) <- (node as ClassBody)) {
+        if (let Some(typeNode) <- (node as Type)) {
+            return InstantiateType(typeNode, visitor)
+        }
+        if (let Some(decl) <- (node as Decl)) {
+            let cloned = InstantiateDecl(decl, visitor)
+            cloned.EnableAttr(Attribute.COMPILER_ADD)
+            return cloned
+        }
+        if (let Some(pattern) <- (node as Pattern)) {
+            return InstantiatePattern(pattern, visitor)
+        }
+        let target: Option<Node> = if (let Some(classBody) <- (node as ClassBody)) {
             InstantiateClassBody(classBody, visitor)
         } else if (let Some(structBody) <- (node as StructBody)) {
             InstantiateStructBody(structBody, visitor)
@@ -1891,7 +1941,7 @@ public class PartialInstantiation {
             if (let Some(sourceDecl) <- (from as Decl)) {
                 if (let Some(targetDecl) <- (target as Decl)) {
                     source2cloned[sourceDecl.objectId] = targetDecl
-                    registerInstantiation(sourceDecl, targetDecl)
+                    recordDeclRegistration(sourceDecl, targetDecl)
                     AddPointerFixup(sourceDecl.outerDecl, targetDecl, PointerFixup.DeclOuterDecl)
                     AddPointerFixup(sourceDecl.genericDecl, targetDecl, PointerFixup.DeclGenericDecl)
                 }

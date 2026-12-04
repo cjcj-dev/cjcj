@@ -1,5 +1,6 @@
 package cjcj::sema.GenericInstantiation
 
+import std.collection.HashMap
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::option.{GlobalOptions, OptimizationLevel, OutputMode, enumIndex}
@@ -9,6 +10,10 @@ private var currentPolicy = InstantiationPolicy()
 
 public func SetOptLevel(opts: GlobalOptions): Unit {
     currentPolicy = InstantiationPolicy(opts)
+}
+
+internal func ResetInstantiationPolicyCache(): Unit {
+    currentPolicy.ClearCache()
 }
 
 public func GetOptLevel(): OptimizationLevel { return currentPolicy.optimizationLevel }
@@ -45,17 +50,38 @@ public struct InstantiationPolicy {
     let optimizationLevel: OptimizationLevel
     private let outputMode: OutputMode
     private let enableLocalMode: Bool
+    // Per-policy memoization keyed by Decl.objectId:
+    // bit 0/1 = cached/value for eager=false, bit 2/3 = cached/value for eager=true.
+    private let cache: HashMap<Int64, UInt8>
 
     public init() {
         optimizationLevel = OptimizationLevel.O0
         outputMode = OutputMode.EXECUTABLE
         enableLocalMode = false
+        cache = HashMap<Int64, UInt8>()
     }
 
     public init(opts: GlobalOptions) {
         optimizationLevel = opts.optimizationLevel
         outputMode = opts.outputMode
         enableLocalMode = opts.enableLocalMode
+        cache = HashMap<Int64, UInt8>()
+    }
+
+    private init(optimizationLevel: OptimizationLevel, outputMode: OutputMode, enableLocalMode: Bool) {
+        this.optimizationLevel = optimizationLevel
+        this.outputMode = outputMode
+        this.enableLocalMode = enableLocalMode
+        this.cache = HashMap<Int64, UInt8>()
+    }
+
+    // Create a thread-local copy with an independent cache for parallel workers.
+    internal func Fork(): InstantiationPolicy {
+        return InstantiationPolicy(optimizationLevel, outputMode, enableLocalMode)
+    }
+
+    internal func ClearCache(): Unit {
+        cache.clear()
     }
 
     // A non-local compilation does not need unreferenced local-mode overloads.
@@ -74,7 +100,26 @@ public struct InstantiationPolicy {
     }
 
     public func RequireInstantiation(decl: Decl, eager!: Bool = false): Bool {
-        if (outputMode == OutputMode.CHIR || decl.IsCommonMatchedWithSpecific()) {
+        if (outputMode == OutputMode.CHIR) {
+            return false
+        }
+        let key = decl.objectId
+        let computedBit: UInt8 = if (eager) { 4u8 } else { 1u8 }
+        let valueBit: UInt8 = if (eager) { 8u8 } else { 2u8 }
+        if (let Some(bits) <- cache.get(key)) {
+            if ((bits & computedBit) != 0u8) {
+                return (bits & valueBit) != 0u8
+            }
+        }
+        let result = computeRequireInstantiation(decl, eager)
+        let prev = cache.get(key) ?? 0u8
+        let next = if (result) { prev | computedBit | valueBit } else { (prev | computedBit) & (!valueBit) }
+        cache[key] = next
+        return result
+    }
+
+    private func computeRequireInstantiation(decl: Decl, eager: Bool): Bool {
+        if (decl.IsCommonMatchedWithSpecific()) {
             return false
         }
         if (eager && IsDeferredLocalFrozenMember(decl)) {

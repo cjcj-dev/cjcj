@@ -1,8 +1,9 @@
 package cjcj::sema.GenericInstantiation
 
+import std.collection.ArrayList
 import cjcj::ast.*
 import cjcj::sema.*
-import cjcj::utils.{CJC_ASSERT, InternalError}
+import cjcj::utils.{CJC_ASSERT, InternalError, TaskQueue, TaskResult}
 
 class InstantiatedExtendRecorder {
     private let typeManager: TypeManager
@@ -17,6 +18,80 @@ class InstantiatedExtendRecorder {
         Record(gim, node, GetNextWalkerID())
     }
 
+    public func RecordParallel(gim: GenericInstantiationManagerImpl, roots: ArrayList<Node>,
+        jobs: Int64): ArrayList<Ty> {
+        let recordedTys = ArrayList<Ty>()
+        if (roots.isEmpty()) { return recordedTys }
+        let width = if (jobs > 1 && roots.size > 1 && typeManager.CanForkForBody()) {
+            if (roots.size < jobs) { roots.size } else { jobs }
+        } else {
+            1
+        }
+        if (width <= 1) {
+            let state = InstantiationWalkState(typeManager, localVisits: true)
+            let beforeCount = typeManager.GetAllBoxedTys().size
+            for (root in roots) {
+                RecordInState(gim, root, state)
+            }
+            let allBoxed = typeManager.GetAllBoxedTys()
+            for (i in beforeCount..allBoxed.size) {
+                recordedTys.add(allBoxed[i])
+            }
+            return recordedTys
+        }
+        // Contiguous chunks preserve exact serial merge order into typeManager.
+        let queue = TaskQueue(width)
+        let workers = ArrayList<TaskResult<TypeManager>>(width)
+        let total = roots.size
+        for (ordinal in 0..width) {
+            let start = (ordinal * total) / width
+            let end = ((ordinal + 1) * total) / width
+            let state = InstantiationWalkState(typeManager.ForkForBodyLight(UInt64(ordinal)), localVisits: true)
+            workers.add(queue.AddTask<TypeManager>({ =>
+                for (i in start..end) {
+                    RecordInState(gim, roots[i], state)
+                }
+                state.typeManager
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        for (worker in workers) {
+            let workerTm = worker.get()
+            for (ty in workerTm.GetAllBoxedTys()) {
+                recordedTys.add(ty)
+            }
+            typeManager.MergeBodyUsage(workerTm)
+        }
+        return recordedTys
+    }
+
+    private func RecordInState(gim: GenericInstantiationManagerImpl, node: Node,
+        state: InstantiationWalkState): Unit {
+        let walkerBox = Box<Option<Walker>>(None)
+        let walker = Walker(node, localVisits: true, visitPre: { current: Node =>
+            let action = gim.CheckVisitedNodeInState(current, state)
+            if (!action.isWalkChildren()) {
+                return action
+            }
+            if (let Some(expr) <- (current as Expr)) {
+                if (let Some(desugarExpr) <- expr.desugarExpr) {
+                    let _ = walkerBox.value.getOrThrow().WalkNode(desugarExpr)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            }
+            if (let Some(refExpr) <- (current as RefExpr)) {
+                RecordExtendForRefExpr(gim, refExpr, state)
+            } else if (let Some(memberAccess) <- (current as MemberAccess)) {
+                RecordExtendForMemberAccess(memberAccess, state)
+            }
+            VisitAction.WALK_CHILDREN
+        }, visitPost: { current: Node =>
+            gim.PopStructContextInState(current, state)
+        })
+        walkerBox.value = walker
+        let _ = walker.Walk()
+    }
+
     private func Record(gim: GenericInstantiationManagerImpl, node: Node, recorderId: UInt32): Unit {
         if (let Some(pkg) <- (node as Package)) {
             for (file in pkg.files) {
@@ -27,34 +102,33 @@ class InstantiatedExtendRecorder {
             }
             return
         }
+        let walkerBox = Box<Option<Walker>>(None)
         let walker = Walker(node, recorderId, visitPre: { current: Node =>
-            RecordUsedExtendDecl(gim, current, recorderId)
+            let action = gim.CheckVisitedNode(current)
+            if (!action.isWalkChildren()) {
+                return action
+            }
+            if (let Some(expr) <- (current as Expr)) {
+                if (let Some(desugarExpr) <- expr.desugarExpr) {
+                    let _ = walkerBox.value.getOrThrow().WalkNode(desugarExpr)
+                    return VisitAction.SKIP_CHILDREN
+                }
+            }
+            if (let Some(refExpr) <- (current as RefExpr)) {
+                RecordExtendForRefExpr(gim, refExpr, None)
+            } else if (let Some(memberAccess) <- (current as MemberAccess)) {
+                RecordExtendForMemberAccess(memberAccess, None)
+            }
+            VisitAction.WALK_CHILDREN
         }, visitPost: { current: Node =>
             gim.PopStructContext(current)
         })
+        walkerBox.value = walker
         let _ = walker.Walk()
     }
 
-    private func RecordUsedExtendDecl(gim: GenericInstantiationManagerImpl, node: Node, recorderId: UInt32): VisitAction {
-        let action = gim.CheckVisitedNode(node)
-        if (!action.isWalkChildren()) {
-            return action
-        }
-        if (let Some(expr) <- (node as Expr)) {
-            if (let Some(desugarExpr) <- expr.desugarExpr) {
-                Record(gim, desugarExpr, recorderId)
-                return VisitAction.SKIP_CHILDREN
-            }
-        }
-        if (let Some(refExpr) <- (node as RefExpr)) {
-            RecordExtendForRefExpr(gim, refExpr)
-        } else if (let Some(memberAccess) <- (node as MemberAccess)) {
-            RecordExtendForMemberAccess(memberAccess)
-        }
-        return VisitAction.WALK_CHILDREN
-    }
-
-    private func RecordExtendForRefExpr(gim: GenericInstantiationManagerImpl, refExpr: RefExpr): Unit {
+    private func RecordExtendForRefExpr(gim: GenericInstantiationManagerImpl, refExpr: RefExpr,
+        stateOpt: Option<InstantiationWalkState>): Unit {
         let target = if (let Some(value) <- refExpr.ref.target) {
             value
         } else {
@@ -71,10 +145,10 @@ class InstantiatedExtendRecorder {
             return
         }
         CJC_ASSERT(extendDecl.astKind == ASTKind.EXTEND_DECL)
-        let structDecl = if (let Some(value) <- gim.GetStructDeclByContext()) {
-            value
+        let structDecl = if (let Some(state) <- stateOpt) {
+            gim.GetStructDeclByContextInState(state) ?? return ()
         } else {
-            return
+            gim.GetStructDeclByContext() ?? return ()
         }
         let baseTy = if (let Some(value) <- GetDeclTy(structDecl)) {
             value
@@ -89,17 +163,20 @@ class InstantiatedExtendRecorder {
         if (!Ty.IsTyCorrect(baseTy) || !Ty.IsTyCorrect(extendTy) || baseTy.HasGeneric()) {
             return
         }
-        let promoteRes = promotion.Promote(baseTy, extendTy)
+        let activePromotion = if (let Some(state) <- stateOpt) { state.promotion } else { promotion }
+        let activeTm = if (let Some(state) <- stateOpt) { state.typeManager } else { typeManager }
+        let promoteRes = activePromotion.Promote(baseTy, extendTy)
         if (promoteRes.IsEmpty()) {
             InternalError("generic instantiation failed")
             return
         }
         if (let Some(ed) <- (extendDecl as ExtendDecl)) {
-            typeManager.RecordUsedGenericExtend(promoteRes.values[0], extendDecl: ed)
+            activeTm.RecordUsedGenericExtend(promoteRes.values[0], extendDecl: ed)
         }
     }
 
-    private func RecordExtendForMemberAccess(memberAccess: MemberAccess): Unit {
+    private func RecordExtendForMemberAccess(memberAccess: MemberAccess,
+        stateOpt: Option<InstantiationWalkState>): Unit {
         let target = if (let Some(value) <- memberAccess.GetTarget()) {
             value
         } else {
@@ -123,21 +200,23 @@ class InstantiatedExtendRecorder {
         } else {
             return
         }
+        let activeTm = if (let Some(state) <- stateOpt) { state.typeManager } else { typeManager }
         if (let Some(funcDecl) <- (target as FuncDecl)) {
             if (outerDecl.astKind == ASTKind.INTERFACE_DECL) {
-                if (let Some(ed) <- FindImplementationExtend(typeManager, baseTy, funcDecl, memberAccess.matchedParentTy)) {
-                    typeManager.RecordUsedGenericExtend(baseTy, extendDecl: ed)
+                if (let Some(ed) <- FindImplementationExtend(activeTm, baseTy, funcDecl, memberAccess.matchedParentTy)) {
+                    activeTm.RecordUsedGenericExtend(baseTy, extendDecl: ed)
                 }
                 return
             }
         }
         if (outerDecl.astKind == ASTKind.EXTEND_DECL) {
-            let promoteRes = promotion.Promote(baseTy, outerDecl.GetTy().getOrThrow())
+            let activePromotion = if (let Some(state) <- stateOpt) { state.promotion } else { promotion }
+            let promoteRes = activePromotion.Promote(baseTy, outerDecl.GetTy().getOrThrow())
             if (promoteRes.IsEmpty()) {
                 InternalError("generic instantiation failed")
                 return
             }
-            typeManager.RecordUsedGenericExtend(promoteRes.values[0], extendDecl: (outerDecl as ExtendDecl))
+            activeTm.RecordUsedGenericExtend(promoteRes.values[0], extendDecl: (outerDecl as ExtendDecl))
         }
     }
 

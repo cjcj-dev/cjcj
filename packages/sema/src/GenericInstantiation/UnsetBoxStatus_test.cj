@@ -2,6 +2,7 @@ package cjcj::sema.GenericInstantiation
 
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine
+import cjcj::sema.TypeManager
 import std.collection.ArrayList
 import std.sync.AtomicInt64
 import std.unittest.*
@@ -71,6 +72,123 @@ class UnsetBoxStatusTest {
                 @Expect(!node.TestAttr(Attribute.NEED_AUTO_BOX))
                 @Expect(node.TestAttr(Attribute.UNSAFE))
             }
+        }
+    }
+
+    @TestCase
+    func instantiatedDeclsWithSameCurFileDistributeEvenlyAcrossPartitions(): Unit {
+        let pkg = Package("skew_check")
+        let file = File()
+        file.fileName = "only.cj"
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let decls = ArrayList<VarDecl>()
+        for (_ in 0..24) {
+            let decl = VarDecl()
+            decl.curFile = file
+            decl.SetTy(intTy)
+            decl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
+            decl.EnableAttr(Attribute.NEED_AUTO_BOX)
+            pkg.genericInstantiatedDecls.add(decl)
+            decls.add(decl)
+        }
+        let partitions = BuildValidateBoxPartitions(pkg, 8).getOrThrow()
+        @Assert(partitions.size, 8)
+        var total = 0
+        for (part in partitions) {
+            @Expect(part.genericInstantiatedDecls.size, 3)
+            total += part.genericInstantiatedDecls.size
+        }
+        @Expect(total, 24)
+        let diag = DiagnosticEngine()
+        ValidateAndUnsetBoxStatus(pkg, 8, { => ValidateUsedNodes(diag, pkg) },
+            validatePartitionFused: ValidateAndCollectBoxNodes)
+        @Expect(diag.GetErrorCount(), 0u64)
+        for (decl in decls) { @Expect(!decl.TestAttr(Attribute.NEED_AUTO_BOX)) }
+    }
+
+    @TestCase
+    func fusedValidatorMatchesASTTypeValidatorAndUnboxesPrunedSubtrees(): Unit {
+        let pkg = Package("fused_validate")
+        let file = File()
+        file.fileName = "fused.cj"
+        file.curPackage = pkg
+        pkg.files.add(file)
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+
+        // Valid AssignExpr with a Block desugarExpr: Walker still walks leftValue
+        // (untouched by ASTTypeValidator because desugarExpr skips original children),
+        // so fused validation must pass while still collecting NEED_AUTO_BOX on leftValue.
+        let origChild = LitConstExpr()
+        origChild.EnableAttr(Attribute.NEED_AUTO_BOX)
+        let desugar = Block()
+        desugar.SetTy(intTy)
+        desugar.EnableAttr(Attribute.NEED_AUTO_BOX)
+        let assign = AssignExpr()
+        assign.SetTy(intTy)
+        assign.leftValue = origChild
+        assign.desugarExpr = desugar
+        let validDecl = VarDecl()
+        validDecl.SetTy(intTy)
+        validDecl.curFile = file
+        validDecl.initializer = assign
+        file.decls.add(validDecl)
+
+        // GENERIC subtree is skipped by validation but must still be unboxed.
+        let genericChild = LitConstExpr()
+        genericChild.EnableAttr(Attribute.NEED_AUTO_BOX)
+        let genericDecl = VarDecl()
+        genericDecl.curFile = file
+        genericDecl.EnableAttr(Attribute.GENERIC)
+        genericDecl.EnableAttr(Attribute.NEED_AUTO_BOX)
+        genericDecl.initializer = genericChild
+        file.decls.add(genericDecl)
+
+        // Type node is validated itself while its children are pruned, yet unboxed.
+        let innerArg = RefType()
+        innerArg.EnableAttr(Attribute.NEED_AUTO_BOX)
+        let outerType = RefType()
+        outerType.SetTy(intTy)
+        outerType.typeArguments.add(innerArg)
+        let typedDecl = VarDecl()
+        typedDecl.SetTy(intTy)
+        typedDecl.curFile = file
+        typedDecl.typeNode = outerType
+        file.decls.add(typedDecl)
+
+        let (okBefore, markedBefore) = ValidateAndCollectBoxNodes(pkg)
+        @Expect(okBefore)
+        @Expect(ValidateUsedNodes(pkg))
+        @Expect(markedBefore.size, 5)
+
+        // Add an invalid node followed by another boxed node: fused walk must fail
+        // validation AND still collect the trailing NEED_AUTO_BOX node without mutating
+        // attributes before replay.
+        let invalidDecl = VarDecl()
+        invalidDecl.curFile = file
+        file.decls.add(invalidDecl)
+        let trailingBoxed = VarDecl()
+        trailingBoxed.SetTy(intTy)
+        trailingBoxed.curFile = file
+        trailingBoxed.EnableAttr(Attribute.NEED_AUTO_BOX)
+        file.decls.add(trailingBoxed)
+
+        let diag = DiagnosticEngine()
+        let replaySawAllBoxed = [false]
+        ValidateAndUnsetBoxStatus(pkg, 4, { =>
+            replaySawAllBoxed[0] = origChild.TestAttr(Attribute.NEED_AUTO_BOX) &&
+                desugar.TestAttr(Attribute.NEED_AUTO_BOX) &&
+                genericChild.TestAttr(Attribute.NEED_AUTO_BOX) &&
+                innerArg.TestAttr(Attribute.NEED_AUTO_BOX) &&
+                trailingBoxed.TestAttr(Attribute.NEED_AUTO_BOX)
+            ValidateUsedNodes(diag, pkg)
+        }, validatePartitionFused: ValidateAndCollectBoxNodes)
+        @Expect(diag.GetErrorCount(), 1u64)
+        @Expect(replaySawAllBoxed[0])
+        let boxedNodes: Array<Node> = [origChild, desugar, genericDecl, genericChild, innerArg, trailingBoxed]
+        for (node in boxedNodes) {
+            @Expect(!node.TestAttr(Attribute.NEED_AUTO_BOX))
         }
     }
 }

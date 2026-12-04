@@ -234,4 +234,37 @@ class InstantiationMemoTest {
         tm.ClearRecordUsedExtends()
         @Expect(tm.GetTyUsedExtends(canonical).isEmpty())
     }
+
+    @TestCase
+    func partialInstantiationSkipsLocalVarAndFuncParamGlobalRegistrations(): Unit {
+        PartialInstantiation.ResetGlobalMap()
+        let owner = ClassDecl()
+        let field = VarDecl()
+        field.outerDecl = owner
+        field.EnableAttr(Attribute.IN_CLASSLIKE)
+        let param = FuncParam()
+        let localVar = VarDecl()
+        let bodyBlock = Block()
+        bodyBlock.body.add(localVar)
+        let params = FuncParamList()
+        params.params.add(param)
+        let funcBody = FuncBody()
+        funcBody.paramLists.add(params)
+        funcBody.body = bodyBlock
+        let method = FuncDecl()
+        method.outerDecl = owner
+        method.isConst = true
+        method.funcBody = funcBody
+        let classBody = ClassBody()
+        classBody.decls.add(field)
+        classBody.decls.add(method)
+        owner.body = classBody
+
+        let _ = PartialInstantiation.Instantiate(owner)
+        @Expect(PartialInstantiation.GetInstantiatedDecl(owner).size, 1)
+        @Expect(PartialInstantiation.GetInstantiatedDecl(field).size, 1)
+        @Expect(PartialInstantiation.GetInstantiatedDecl(method).size, 1)
+        @Expect(PartialInstantiation.GetInstantiatedDecl(param).isEmpty())
+        @Expect(PartialInstantiation.GetInstantiatedDecl(localVar).isEmpty())
+    }
 }
