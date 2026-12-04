@@ -1015,7 +1015,9 @@ class GenericInstantiationManagerImpl {
         PartialInstantiation.ResetGlobalMap()
         ResetInstantiationPolicyCache()
         OverrideFunctionResolver.ClearCache()
-        BuildAbstractFuncMap()
+        try (recorder = ProfileRecorder("GenericInstantiatePackage", "BuildAbstractFuncMap")) {
+            BuildAbstractFuncMap()
+        }
     }
 
     private func SameDeclOptions(left: Option<Decl>, right: Option<Decl>): Bool {

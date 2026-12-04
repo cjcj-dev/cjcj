@@ -3,6 +3,7 @@ package cjcj::sema.Desugar
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
+import cjcj::utils.ProfileRecorder
 
 private func IsExtendMember(funcDecl: FuncDecl): Bool {
     if (let Some(outer) <- funcDecl.outerDecl) {
@@ -177,26 +178,19 @@ private class UsedImportMarker {
     }
 }
 
-private func EraseUnusedImportedDecls(values: ArrayList<Decl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (!values[idx].isUsedImports) {
-            values.remove(at: idx)
-            continue
+// Order-preserving single-pass compaction: kept elements slide down once and the
+// tail is truncated in one call, instead of one O(n) `remove(at:)` shift per
+// dropped element (quadratic when most source-imported decls are unused).
+internal func CompactInPlace<T>(values: ArrayList<T>, keep: (T) -> Bool): Unit {
+    var next = 0
+    for (i in 0..values.size) {
+        let value = values[i]
+        if (keep(value)) {
+            if (next != i) { values[next] = value }
+            next++
         }
-        idx++
     }
-}
-
-private func EraseUnusedImportedFuncDecls(values: ArrayList<FuncDecl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (!values[idx].isUsedImports) {
-            values.remove(at: idx)
-            continue
-        }
-        idx++
-    }
+    if (next < values.size) { values.remove(next..values.size) }
 }
 
 private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, implicitUsedDecls: ArrayList<Decl>): Unit {
@@ -215,8 +209,10 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
     for (decl in pkg.genericInstantiatedDecls) {
         marker.MarkUsedNode(decl)
     }
-    EraseUnusedImportedDecls(pkg.srcImportedNonGenericDecls)
-    EraseUnusedImportedFuncDecls(pkg.inlineFuncDecls)
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "EraseUnusedImports")) {
+        CompactInPlace<Decl>(pkg.srcImportedNonGenericDecls, { decl: Decl => decl.isUsedImports })
+        CompactInPlace<FuncDecl>(pkg.inlineFuncDecls, { funcDecl: FuncDecl => funcDecl.isUsedImports })
+    }
 }
 
 private func DesugarAfterInstantiationCore(pkg: Package, exportForTest: Bool, enableCoverage: Bool): Unit {
@@ -232,9 +228,17 @@ public func DesugarAfterInstantiation(typeManager: TypeManager, importedPkgs: Ar
     if (pkg.files.isEmpty()) {
         return
     }
-    PerformRecursiveTypesElimination(importedPkgs, typeManager)
-    DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage)
+    // These three passes run inside the "Generic Instantiation" stage timer but
+    // outside GenericInstantiatePackage, so they need their own sub-timers.
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "PerformRecursiveTypesElimination")) {
+        PerformRecursiveTypesElimination(importedPkgs, typeManager)
+    }
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "UpdateDeclAttributes")) {
+        DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage)
+    }
     if (let Some(decls) <- implicitUsedDecls) {
-        MarkUsedPackageInFile(typeManager, pkg, decls)
+        try (recorder = ProfileRecorder("DesugarAfterInstantiation", "MarkUsedPackageInFile")) {
+            MarkUsedPackageInFile(typeManager, pkg, decls)
+        }
     }
 }
