@@ -764,7 +764,7 @@ class ChirArenaWireBchirTest {
 
 
     @TestCase
-    func wave5dConstBchirRetainsClassLayoutAndFinalizersWithoutDispatch(): Unit {
+    func wave5dConstBchirRetainsClassLayoutFinalizersAndVTable(): Unit {
         let f = WireFixture()
         let ctx = f.b.context
         let parent = f.b.CreateClass(INVALID_LOCATION, "Parent", "Parent", "wire", true, false)
@@ -823,7 +823,10 @@ class ChirArenaWireBchirTest {
         let normalClass = normal.GetSClass("Child").getOrThrow()
         let constClass = constant.GetSClass("Child").getOrThrow()
         @Assert(normalClass.vtable.size, 1)
-        @Expect(constClass.vtable.isEmpty())
+        @Expect(constClass.vtable.size, normalClass.vtable.size)
+        for ((sig, target) in normalClass.vtable) {
+            @Expect(constClass.vtable.get(sig), Some(target))
+        }
         @Expect(constClass.finalizerKnown)
         @Expect(constClass.finalizer, "cleanup")
         @Expect(constClass.superClasses.toArray(), ["Parent"])

@@ -261,6 +261,7 @@ public class ArenaMarkClassHasInited {
         }
         types.WithReadOnlyTypes({ =>
             ArenaForEachFunction(pkg, jobs, { id, body =>
+                if (body.RootGroup() == ARENA_INVALID_ID) { return }
                 if (constructors.contains(id)) {
                     MarkConstructor(body, name, falseConst, trueConst, unit)
                 } else if (finalizers.contains(id)) {

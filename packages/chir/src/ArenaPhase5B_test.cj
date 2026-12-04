@@ -282,6 +282,33 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func hasInitedSkipsBodylessConstructorsAndFinalizers(): Unit {
+        let f = Phase5BFixture()
+        let def = f.b.CreateClassDef(f.pkg.GetName(), "BodylessResource")
+        f.pkg.AddClass(def)
+        let ty = f.c.GetClassTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        let receiver = f.c.GetRefTy(ty)
+        let ctorSig = f.c.GetFuncTy(ArrayList<Type>([receiver]), receiver)
+        let emptyCtor = f.b.CreateFunction(ctorSig, "emptyConstruct", srcCodeIdentifier: "emptyConstruct",
+            packageName: f.pkg.GetName())
+        emptyCtor.SetFuncKind(FuncKind.CLASS_CONSTRUCTOR)
+        def.AddMethod(emptyCtor)
+        let (finalizer, cleanup) = f.Define("bodylessFinalize", parameters: [receiver])
+        finalizer.SetFuncKind(FuncKind.FINALIZER)
+        def.AddMethod(finalizer)
+        f.Exit(cleanup)
+        let arena = f.Import()
+        let emptyId = arena.typeArena.PreparedFunction(emptyCtor)
+        arena.SetBody(emptyId, ChirFuncArena(arena.typeArena, functionId: emptyId))
+        @Assert(arena.GetBody(emptyId).getOrThrow().RootGroup(), ARENA_INVALID_ID)
+        ArenaMarkClassHasInited().RunOnPackage(arena, jobs: 2)
+        @Expect(arena.GetBody(emptyId).getOrThrow().RootGroup(), ARENA_INVALID_ID)
+        let finalized = Phase5BBody(arena, finalizer).Freeze(verify: true)
+        @Expect(Phase5BKinds(finalized, Phase5BEntry(finalized)).contains(ExprKindIndex(ExprKind.GET_ELEMENT_BY_NAME)))
+    }
+
+    @TestCase
     public func noSideEffectWhitelistUsesImportedDeclarations(): Unit {
         let f = Phase5BFixture()
         let float = f.c.GetFloat64Ty()

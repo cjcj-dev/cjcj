@@ -86,7 +86,7 @@ public class ChirArena2BCHIR {
                     if (fn.kind == UInt8(FuncKindIndex(FuncKind.FINALIZER))) { info.finalizer = ArenaBchirName(types, fn.name) }
                 }
             }
-            if (!forConstEval) { CollectMethods(types, table, row, info) }
+            CollectMethods(types, table, row, info)
             let name = ArenaBchirNominalName(types, row.name)
             if (incremental) { dest.RemoveClass(name) }
             dest.AddSClass(name, info)
@@ -99,12 +99,10 @@ public class ChirArena2BCHIR {
             let nominal = types.ReadType(target).defId
             let name = if (nominal == ARENA_INVALID_ID) { table.Get(target).ToString() }
                 else { ArenaBchirNominalName(types, types.ReadDefinition(nominal).name) }
-            if (let Some(info) <- dest.GetSClass(name)) {
-                if (!forConstEval) { CollectMethods(types, table, row, info) }
-            }
+            if (let Some(info) <- dest.GetSClass(name)) { CollectMethods(types, table, row, info) }
             else if (nominal == ARENA_INVALID_ID) {
                 let info = BCHIRSClassInfo()
-                if (!forConstEval) { CollectMethods(types, table, row, info) }
+                CollectMethods(types, table, row, info)
                 dest.AddSClass(name, info)
             } else { ArenaRequire(forConstEval, "missing extended BCHIR class") }
         }
