@@ -1927,7 +1927,12 @@ private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: Str
     }
 }
 
-private func ShouldEmitStaticGI(staticGI: LLVMValueRef): Bool {
+internal func ShouldEmitStaticGI(staticGI: LLVMValueRef): Bool {
+    if (!CGFunction.HasNoUse(staticGI)) {
+        // EraseUselessInstsAndDeclarations skips defined non-declaration globals, so
+        // strip any dead constant-expression users before checking whether staticGI is live.
+        unsafe { LLVMSelfhostGlobalValueRemoveDeadConstantUsers(staticGI) }
+    }
     if (!CGFunction.HasNoUse(staticGI)) {
         return true
     }
@@ -2022,7 +2027,7 @@ private func HaveDistinctLLVMContexts(modules: ArrayList<LLVMModuleHandle>): Boo
     return true
 }
 
-public func ClearPackageModules(packageModules: ArrayList<LLVMModuleHandle>): Unit {
+public func ClearPackageModules(packageModules: ArrayList<LLVMModuleHandle>, maxWorkers!: Int64 = 16): Unit {
     let pending = ArrayList<LLVMModuleHandle>()
     for (moduleHandle in packageModules) {
         if (!moduleHandle.isClosed()) {
@@ -2045,7 +2050,8 @@ public func ClearPackageModules(packageModules: ArrayList<LLVMModuleHandle>): Un
             }
         }
     } else {
-        let queue = TaskQueue(pending.size)
+        let width = if (maxWorkers > 0 && maxWorkers < pending.size) { maxWorkers } else { pending.size }
+        let queue = TaskQueue(width)
         let results = ArrayList<TaskResult<Unit>>()
         for (moduleHandle in pending) {
             let handle = moduleHandle

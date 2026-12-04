@@ -805,16 +805,21 @@ func StreamGeneratedBitcode(modules: ArrayList<LLVMModuleHandle>, paths: ArrayLi
             } catch (e: Exception) {
                 workerErr = Some(e)
             } finally {
-                if (disposeAfterWrite) {
-                    try {
-                        module.close()
-                    } catch (closeErr: Exception) {
-                        if (workerErr.isNone()) { workerErr = Some(closeErr) }
+                try {
+                    if (disposeAfterWrite) {
+                        try {
+                            module.close()
+                        } catch (closeErr: Exception) {
+                            if (workerErr.isNone()) { workerErr = Some(closeErr) }
+                        }
                     }
-                }
-                synchronized(lock) {
-                    completed.add((idx, saved, workerErr))
-                    readyCond.notifyAll()
+                } finally {
+                    // Always publish completion (even if an Error unwinds) so the
+                    // calling thread never waits forever on readyCond.
+                    synchronized(lock) {
+                        completed.add((idx, saved, workerErr))
+                        readyCond.notifyAll()
+                    }
                 }
             }
         }, priority: UInt64(modules.size - index))

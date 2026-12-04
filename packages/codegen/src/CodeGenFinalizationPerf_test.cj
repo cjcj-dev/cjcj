@@ -311,4 +311,55 @@ public class CodeGenFinalizationPerfTest {
             @Expect(parallelImported[i].toArray(), serialImported[i].toArray())
         }
     }
+
+    @TestCase
+    public func deadConstExprUserDoesNotKeepUnusedStaticGenericTI(): Unit {
+        let pkg = PackageContext(GlobalOptions())
+        try {
+            let mod = AddModule(pkg)
+            let rawCtx = mod.GetLLVMContext().raw
+            let i8Ty = unsafe { LLVMInt8TypeInContext(rawCtx) }
+            let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
+            let i32PtrTy = unsafe { LLVMPointerType(LLVMInt32TypeInContext(rawCtx), 0u32) }
+
+            let deadInternal = GetOrInsertCodeGenGlobal(mod, "dead_internal_ti", i8Ty)
+            unsafe {
+                LLVMSetInitializer(deadInternal, LLVMConstNull(i8Ty))
+                LLVMSetLinkage(deadInternal, LLVMLinkageValue(LLVMLinkage.Internal))
+            }
+            // Attach a dead constexpr user (bitcast with zero users of its own).
+            let _ = unsafe { LLVMConstBitCast(deadInternal, i32PtrTy) }
+
+            let deadLinkOnce = GetOrInsertCodeGenGlobal(mod, "dead_linkonce_ti", i8Ty)
+            unsafe {
+                LLVMSetInitializer(deadLinkOnce, LLVMConstNull(i8Ty))
+                LLVMSetLinkage(deadLinkOnce, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+            }
+            let _ = unsafe { LLVMConstBitCast(deadLinkOnce, i32PtrTy) }
+
+            // Positive control: a live static generic TI referenced by an exported global must still be emitted.
+            let liveInternal = GetOrInsertCodeGenGlobal(mod, "live_internal_ti", i8Ty)
+            unsafe {
+                LLVMSetInitializer(liveInternal, LLVMConstNull(i8Ty))
+                LLVMSetLinkage(liveInternal, LLVMLinkageValue(LLVMLinkage.Internal))
+            }
+            let liveUser = GetOrInsertCodeGenGlobal(mod, "live_user_global", i8PtrTy)
+            unsafe {
+                LLVMSetInitializer(liveUser, LLVMConstBitCast(liveInternal, i8PtrTy))
+                LLVMSetLinkage(liveUser, LLVMLinkageValue(LLVMLinkage.External))
+            }
+
+            // Confirm dead constexprs are genuinely attached before EraseUselessInstsAndDeclarations.
+            @Expect(CGFunction.HasNoUse(deadInternal), false)
+            @Expect(CGFunction.HasNoUse(deadLinkOnce), false)
+
+            mod.EraseUselessInstsAndDeclarations()
+
+            @Expect(ShouldEmitStaticGI(deadInternal), false)
+            @Expect(ShouldEmitStaticGI(deadLinkOnce), false)
+            @Expect(ShouldEmitStaticGI(liveInternal), true)
+        } finally {
+            pkg.Clear()
+        }
+    }
 }
