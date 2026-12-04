@@ -8,7 +8,7 @@ public import cjcj::basic.{
 public import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.StringConvertor
-import cjcj::flatbuffers.{FlatBufferString, Vector, VerifierTemplate}
+import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, VerifierTemplate}
 import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -655,6 +655,19 @@ func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): U
     }
 }
 
+// One immutable (package table, vector view) pair; published as a single reference.
+class CjoTableVectorCache {
+    let owner: PackageFormat_Package
+    let vector: Vector<Offset<Any>>
+
+    init(owner: PackageFormat_Package, vector: Vector<Offset<Any>>) {
+        this.owner = owner
+        this.vector = vector
+    }
+
+    func IsFor(table: PackageFormat_Package): Bool { return refEq(owner, table) }
+}
+
 class CjoFlatBuffer {
     public let data: Array<UInt8>
 
@@ -1245,6 +1258,9 @@ public class CjoSignatureMaterializer {
     private var flatImports: Int64 = -1
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
+    // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
+    private var typeTablesCache: Option<CjoTableVectorCache> = None
+    private var exprTablesCache: Option<CjoTableVectorCache> = None
     private var allTypes: Array<Option<Ty>> = Array<Option<Ty>>()
     private let typeManager: FaithfulSemaTypeManager
     private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
@@ -1900,11 +1916,32 @@ public class CjoSignatureMaterializer {
         return PackageFormat_Decl(data.getOrThrow(), row.table)
     }
 
+    // LoadType/GetFormatExprByIndex run once per referenced type/expr; reuse the
+    // root-table vtable walk instead of re-resolving allTypes/allExprs each call.
+    private func AllTypeTables(): Vector<Offset<Any>> {
+        let table = packageTable.getOrThrow()
+        if (let Some(cache) <- typeTablesCache) {
+            if (cache.IsFor(table)) { return cache.vector }
+        }
+        let vector = table.GetAllTypes().getOrThrow()
+        typeTablesCache = Some(CjoTableVectorCache(table, vector))
+        return vector
+    }
+
+    private func AllExprTables(): Vector<Offset<Any>> {
+        let table = packageTable.getOrThrow()
+        if (let Some(cache) <- exprTablesCache) {
+            if (cache.IsFor(table)) { return cache.vector }
+        }
+        let vector = table.GetAllExprs().getOrThrow()
+        exprTablesCache = Some(CjoTableVectorCache(table, vector))
+        return vector
+    }
+
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
     private func GetFormatExprByIndex(exprIndex: UInt32): PackageFormat_Expr {
         CJC_ASSERT(exprIndex != 0u32)
-        let tables = packageTable.getOrThrow().GetAllExprs().getOrThrow()
-        return PackageFormat_Expr(data.getOrThrow(), tables.GetOffset(exprIndex - 1u32))
+        return PackageFormat_Expr(data.getOrThrow(), AllExprTables().GetOffset(exprIndex - 1u32))
     }
 
     // ASTLoaderImpl.h:347-351 GetExprByIndex.
@@ -1989,8 +2026,7 @@ public class CjoSignatureMaterializer {
         CheckCjoTypeIndex(tyIndex, allTypes.size)
         let index = tyIndex - 1u32
         if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
-        let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
-        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
+        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), AllTypeTables().GetOffset(index))
         if (GetPrimitiveTy(index, typeObj)) { return allTypes[Int64(index)].getOrThrow() }
         let kind = typeObj.GetKind()
         if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
