@@ -188,15 +188,23 @@ private func CopyNecessaryAnnoForPropDecl(propDecl: PropDecl): Unit {
 }
 
 public func DesugarDeclsForPackage(pkg: Package, enableCoverage: Bool): Unit {
+    // Dispatch on the stored astKind first so the common node kinds skip all three dynamic casts.
+    // FuncBody and PropDecl are final classes whose only constructors set FUNC_BODY / PROP_DECL.
     let walker = Walker(pkg, visitPre: { node: Node =>
-        if (let Some(decl) <- (node as InheritableDecl)) {
-            if (node.astKind == ASTKind.CLASS_DECL || node.astKind == ASTKind.STRUCT_DECL) {
-                AddStaticInitForTypeDecl(decl)
-            }
-        } else if (let Some(funcBody) <- (node as FuncBody)) {
-            AddReturnExprForFuncBody(funcBody, enableCoverage)
-        } else if (let Some(propDecl) <- (node as PropDecl)) {
-            CopyNecessaryAnnoForPropDecl(propDecl)
+        match (node.astKind) {
+            case ASTKind.CLASS_DECL | ASTKind.STRUCT_DECL =>
+                if (let Some(decl) <- (node as InheritableDecl)) {
+                    AddStaticInitForTypeDecl(decl)
+                }
+            case ASTKind.FUNC_BODY =>
+                if (let Some(funcBody) <- (node as FuncBody)) {
+                    AddReturnExprForFuncBody(funcBody, enableCoverage)
+                }
+            case ASTKind.PROP_DECL =>
+                if (let Some(propDecl) <- (node as PropDecl)) {
+                    CopyNecessaryAnnoForPropDecl(propDecl)
+                }
+            case _ => ()
         }
         VisitAction.WALK_CHILDREN
     })
