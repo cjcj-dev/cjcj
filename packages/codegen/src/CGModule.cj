@@ -1138,7 +1138,7 @@ public class CGModule {
     // Mirrors CodeGen/CGModule.h:185-188 CGModule::SetValuesToLoad.
     public func SetValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
         if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            body.valuesToLoad[index] = Some((ty, value))
+            body.SetValueToLoad(index, (ty, value))
             return
         }
         valuesToLoad[chirValue] = (ty, value)
@@ -1146,8 +1146,10 @@ public class CGModule {
 
     // Mirrors CodeGen/CGModule.h:190-194 CGModule::GetValuesToLoad.
     public func GetValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            return body.valuesToLoad[index]
+        if (let Some(body) <- arenaBody) {
+            // Nothing is recorded for this body or the module: skip the id lookup too.
+            if (!body.hasValuesToLoad && valuesToLoad.isEmpty()) { return None }
+            if (let Some(index) <- body.ValueIndex(chirValue)) { return body.ValueToLoad(index) }
         }
         return valuesToLoad.get(chirValue)
     }
@@ -1155,7 +1157,7 @@ public class CGModule {
     // Mirrors CodeGen/CGModule.h:196-199 CGModule::SetBoxedValuesToLoad.
     public func SetBoxedValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
         if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            body.boxedValuesToLoad[index] = Some((ty, value))
+            body.SetBoxedValueToLoad(index, (ty, value))
             return
         }
         boxedValuesToLoad[chirValue] = (ty, value)
@@ -1163,8 +1165,9 @@ public class CGModule {
 
     // Mirrors CodeGen/CGModule.h:201-205 CGModule::GetBoxedValuesToLoad.
     public func GetBoxedValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            return body.boxedValuesToLoad[index]
+        if (let Some(body) <- arenaBody) {
+            if (!body.hasBoxedValuesToLoad && boxedValuesToLoad.isEmpty()) { return None }
+            if (let Some(index) <- body.ValueIndex(chirValue)) { return body.BoxedValueToLoad(index) }
         }
         return boxedValuesToLoad.get(chirValue)
     }
