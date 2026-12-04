@@ -96,12 +96,53 @@ internal func ArenaCompactLambdaParams(values: ArrayList<Value>, start: Int64): 
     if (write < total) { values.remove(write..total) }
 }
 
-private class ArenaInitFileVars {
+class ArenaInitFileVars {
     public let file: AstFile
     public let vars: ArrayList<AstDecl> = ArrayList<AstDecl>()
 
     public init(file: AstFile) {
         this.file = file
+    }
+}
+
+func ArenaInitSameFile(left: AstFile, right: AstFile): Bool {
+    return left.fileName == right.fileName && left.begin.hashCode() == right.begin.hashCode() &&
+        left.end.hashCode() == right.end.hashCode()
+}
+
+/// Lookup index over per-file init entries, bucketed by file name. Bucket order is insertion order and
+/// `ArenaInitSameFile` implies equal file names, so `Find` returns exactly the first entry a linear scan over
+/// the source list would return, in O(bucket) instead of O(files) per lookup.
+class ArenaInitFileVarsIndex {
+    private let byName = HashMap<String, ArrayList<ArenaInitFileVars>>()
+
+    public init() {}
+
+    public init(values: ArrayList<ArenaInitFileVars>) {
+        for (value in values) {
+            Add(value)
+        }
+    }
+
+    public func Add(value: ArenaInitFileVars): Unit {
+        if (let Some(bucket) <- byName.get(value.file.fileName)) {
+            bucket.add(value)
+            return
+        }
+        let created = ArrayList<ArenaInitFileVars>()
+        created.add(value)
+        byName[value.file.fileName] = created
+    }
+
+    public func Find(file: AstFile): Option<ArenaInitFileVars> {
+        if (let Some(bucket) <- byName.get(file.fileName)) {
+            for (value in bucket) {
+                if (ArenaInitSameFile(value.file, file)) {
+                    return value
+                }
+            }
+        }
+        return None
     }
 }
 
@@ -3090,6 +3131,7 @@ public class ArenaAST2CHIR {
 
     private func CollectFuncsAndVars(funcsAndVars: ElementList,
         fileAndVarMap: ArrayList<ArenaInitFileVars>): Unit {
+        let fileIndex = ArenaInitFileVarsIndex(fileAndVarMap)
         for (varDecl in globalAndStaticVars) {
             if (varDecl.TestAttr(AstAttribute.STATIC) && varDecl.identifier.Val() != STATIC_INIT_VAR) {
                 let fromCommon = varDecl.TestAttr(AstAttribute.FROM_COMMON_PART)
@@ -3100,11 +3142,12 @@ public class ArenaAST2CHIR {
             }
             funcsAndVars.AddElement(varDecl)
             let file = varDecl.curFile.getOrThrow()
-            let entry = if (let Some(existing) <- FindInitEntryForFile(fileAndVarMap, file)) {
+            let entry = if (let Some(existing) <- fileIndex.Find(file)) {
                 existing
             } else {
                 let createdEntry = ArenaInitFileVars(file)
                 fileAndVarMap.add(createdEntry)
+                fileIndex.Add(createdEntry)
                 createdEntry
             }
             entry.vars.add(varDecl)
@@ -3423,9 +3466,10 @@ public class ArenaAST2CHIR {
             return ArrayList<ArenaInitFileVars>()
         }
         let initOrder = ArrayList<ArenaInitFileVars>()
+        let fileIndex = ArenaInitFileVarsIndex(fileAndVarMap)
         for (file in orderedFiles) {
             let entry = ArenaInitFileVars(file)
-            if (let Some(varsInFile) <- FindInitEntryForFile(fileAndVarMap, file)) {
+            if (let Some(varsInFile) <- fileIndex.Find(file)) {
                 for (varDecl in varsInFile.vars) {
                     entry.vars.add(varDecl)
                 }
@@ -5960,21 +6004,6 @@ public class ArenaAST2CHIR {
     private func RequireExtendDecl(decl: AstDecl): AstExtendDecl {
         return (decl as AstExtendDecl) ??
             throw IllegalArgumentException("faithful AST2CHIR expected extend_decl, got ${ASTKindName(decl.astKind)}")
-    }
-
-    private static func FindInitEntryForFile(values: ArrayList<ArenaInitFileVars>,
-        file: AstFile): Option<ArenaInitFileVars> {
-        for (value in values) {
-            if (SameAstFile(value.file, file)) {
-                return value
-            }
-        }
-        return None
-    }
-
-    private static func SameAstFile(left: AstFile, right: AstFile): Bool {
-        return left.fileName == right.fileName && left.begin.hashCode() == right.begin.hashCode() &&
-            left.end.hashCode() == right.end.hashCode()
     }
 
 }
