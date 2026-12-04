@@ -11,15 +11,15 @@ class DeclsForPackageDispatchTest {
         let pkg = Package("declsDispatch")
         let file = File()
         pkg.files.add(file)
-        let prop = PropDecl()
+        let propDecl = PropDecl()
         let getter = FuncDecl()
         getter.isFrozen = true
-        prop.getters.add(getter)
+        propDecl.getters.add(getter)
         let setter = FuncDecl()
         setter.isFrozen = true
-        prop.setters.add(setter)
+        propDecl.setters.add(setter)
         file.decls.add(VarDecl())
-        file.decls.add(prop)
+        file.decls.add(propDecl)
 
         DesugarDeclsForPackage(pkg, false)
 
