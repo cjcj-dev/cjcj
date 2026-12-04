@@ -1662,6 +1662,41 @@ public class PerfWave1CodeGenTest {
         }
     }
 
+    @TestCase
+    public func arrayFillUsesAnSSAIndexAndPreservesReferenceBarrier(): Unit {
+        let c = CHIRContext()
+        let module = NewModule(CHIRBuilder(c))
+        try (ir = IRBuilder2(module)) {
+            let def = module.GetCGContext().GetCHIRBuilder().CreateClassDef("perf_wave1_cg", "FillNode")
+            let ty = c.GetClassTy(def, ArrayList<Type>())
+            def.SetType(ty)
+            let obj = c.GetRefTy(ty)
+            let i64 = unsafe { LLVMInt64TypeInContext(ir.GetLLVMContext().raw) }
+            let ref = CGType.GetRefType(ir.GetLLVMContext())
+            let voidTy = unsafe { LLVMVoidTypeInContext(ir.GetLLVMContext().raw) }
+            for ((name, elemTy, raw) in [("fill_int", c.GetInt64Ty(), i64), ("fill_ref", obj, ref)]) {
+                let fn = module.GetOrInsertFunction(name, ThreeParamFunction(voidTy, ref, i64, raw))
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                ir.CallArrayInit(unsafe { LLVMGetParam(fn, 0u32) }, unsafe { LLVMGetParam(fn, 1u32) },
+                    unsafe { LLVMGetParam(fn, 2u32) }, c.GetRawArrayTy(elemTy))
+                ir.CreateRetVoid()
+            }
+            @Assert(module.Verify())
+            let text = module.GetLLVMModule().getOrThrow().PrintToString()
+            for (name in ["fill_int", "fill_ref"]) {
+                let body = ExtractFunctionIR(text, name)
+                @Expect(CountOccurrences(body, "phi i64"), 1)
+                @Expect(CountOccurrences(body, "alloca i64"), 0)
+                @Expect(CountOccurrences(body, "!cj.heap.slot"), 0)
+            }
+            @Expect(ExtractFunctionIR(text, "fill_ref").contains("@llvm.cj.gcwrite.ref"))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
     private func CountOccurrences(haystack: String, needle: String): Int64 {
         var count: Int64 = 0
         var pos: Int64 = 0

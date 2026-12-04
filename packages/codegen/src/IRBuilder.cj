@@ -494,33 +494,20 @@ private func InitArrayDataUG(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayL
 
 private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen: LLVMValueRef,
     value: LLVMValueRef, arrayType: LLVMTypeRef, arrTy: RawArrayType, writeKind: ModalWriteKind): Unit {
-    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.start"),
-        GenNameForBB("arr.init.body"), GenNameForBB("arr.init.end")]))
-    CJC_ASSERT(blocks.size >= 3)
-    let startBB = blocks[0]
-    let bodyBB = blocks[1]
-    let endBB = blocks[2]
-    irBuilder.CreateBr(startBB)
-    irBuilder.SetInsertPoint(startBB)
-    let i64Ty = unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }
-    let iterator = irBuilder.CreateEntryAlloca(i64Ty, name: "iterator")
-    irBuilder.CreateStore(irBuilder.GetInt64(0), iterator)
+    let preheader = irBuilder.GetInsertBlock()
+    let blocks = irBuilder.CreateAndInsertBasicBlocks(ArrayList<String>([GenNameForBB("arr.init.body"),
+        GenNameForBB("arr.init.end")]))
+    let bodyBB = blocks[0]
+    let endBB = blocks[1]
     irBuilder.CreateBr(bodyBB)
-
     irBuilder.SetInsertPoint(bodyBB)
-    let index = irBuilder.CreateLoad(i64Ty, iterator)
+    let i64Ty = unsafe { LLVMInt64TypeInContext(irBuilder.GetLLVMContext().raw) }
+    let index = irBuilder.CreatePHI(i64Ty, name: "iterator")
     let arrHead = irBuilder.CreateBitCast(irBuilder.GetPayloadFromObject(arrPtr),
         unsafe { LLVMPointerType(arrayType, 1u32) })
-    let dataPtr = irBuilder.CreateGEP(arrayType, arrHead, ArrayList<LLVMValueRef>([
-        irBuilder.GetInt32(0), irBuilder.GetInt32(1), irBuilder.GetInt32(0)]))
-    var elemType = LLVMNullType()
-    let structElementCount = unsafe { LLVMCountStructElementTypes(arrayType) }
-    CJC_ASSERT(structElementCount > 1u32)
-    try (elementTypes = LibC.malloc<LLVMTypeRef>(count: Int64(structElementCount)).asResource()) {
-        unsafe { LLVMGetStructElementTypes(arrayType, elementTypes.value) }
-        elemType = unsafe { LLVMGetElementType((elementTypes.value + 1).read()) }
-    }
-    let elemPtr = irBuilder.CreateGEP(elemType, dataPtr, ArrayList<LLVMValueRef>([index]))
+    let elemPtr = irBuilder.CreateGEP(arrayType, arrHead, ArrayList<LLVMValueRef>([
+        irBuilder.GetInt32(0), irBuilder.GetInt32(1), index]))
+    let elemType = unsafe { LLVMGetElementType(LLVMStructGetTypeAtIndex(arrayType, 1u32)) }
     let isOrdinaryWrite = match (writeKind) {
         case ModalWriteKind.ORDINARY => true
         case _ => false
@@ -547,7 +534,9 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
         irBuilder.CreateStore(value, elemPtr)
     }
     let incremented = irBuilder.CreateBinary(ExprKind.ADD, index, irBuilder.GetInt64(1))
-    irBuilder.CreateStore(incremented, iterator)
+    let latch = irBuilder.GetInsertBlock()
+    irBuilder.AddIncoming(index, ArrayList<LLVMValueRef>([irBuilder.GetInt64(0), incremented]),
+        ArrayList<LLVMBasicBlockRef>([preheader, latch]))
     let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, incremented, arrayLen, name: "iterator.size.cmp")
     irBuilder.CreateCondBr(cmpResult, bodyBB, endBB)
     irBuilder.SetInsertPoint(endBB)
