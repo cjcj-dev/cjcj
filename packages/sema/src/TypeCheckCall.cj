@@ -53,18 +53,19 @@ private class FunctionMatchingUnit {
 private class FunctionCandidate {
     public var fd: FuncDecl
     public var ce: CallExpr
-    public let argCombinations: ArrayList<ArrayList<Ty>> = ArrayList<ArrayList<Ty>>()
+    public let argCombinations: ArrayList<ArrayList<Ty>>
     public var stat: MatchingStat = MatchingStat()
 
+    // A combination is read-only once MatchFunctionForCall has built it: PrepareTyArgsSynthesis
+    // copies slot 0 into its own state and GenerateTypeMappingByInference only scans the lists,
+    // already aliasing one of them into a clone's slot 0. Every candidate of a call therefore
+    // shares the combination lists; only the outer list, whose slot 0 a clone retargets, is copied.
     public init(fd: FuncDecl, ce: CallExpr, argCombinations: ArrayList<ArrayList<Ty>>) {
         this.fd = fd
         this.ce = ce
+        this.argCombinations = ArrayList<ArrayList<Ty>>(argCombinations.size)
         for (combination in argCombinations) {
-            let cloned = ArrayList<Ty>()
-            for (argTy in combination) {
-                cloned.add(argTy)
-            }
-            this.argCombinations.add(cloned)
+            this.argCombinations.add(combination)
         }
     }
 
