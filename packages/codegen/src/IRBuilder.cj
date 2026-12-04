@@ -689,6 +689,12 @@ public class IRBuilder2 <: Resource {
         }
     }
 
+    // The arena body already selected the CGFunction, including its with-TI wrapper.
+    func SetArenaExpression(expr: CHIRExprWrapper, id: ExprId): Unit {
+        chirExpr = Some(expr)
+        arenaExprId = Some(id)
+    }
+
     public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper, arenaExpr!: Option<ExprId> = None): Unit {
         // Call and invoke lowering can replace the wrapper for the same expression.
         if (arenaExpr.isSome()) {

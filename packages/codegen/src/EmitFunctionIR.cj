@@ -32,7 +32,7 @@ private class FunctionGeneratorImpl {
                 SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
             }
             if (body.Root().entry != ARENA_INVALID_ID) {
-                EmitArenaBasicBlocks(cgMod, body, rawFunction)
+                EmitArenaBasicBlocks(cgMod, body, cgFunc)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
                 // O2: move throw-only raise blocks into cold helpers so small
                 // checked accessors stay under the inline threshold.

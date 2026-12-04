@@ -24,7 +24,7 @@ private func CreateFunctionWrapperForWithTIBody(chirFunc: Function, cgMod: CGMod
     cgMod.WithArenaBody(chirFunc, reader, { body =>
         try (unwindBlockScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
             cgMod.MapFunctionParameters(chirFunc, cgFunc)
-            EmitArenaBasicBlocks(cgMod, body, cgFunc.GetRawFunction())
+            EmitArenaBasicBlocks(cgMod, body, cgFunc)
         }
         for (i in 0..body.mappedBlocks.size) { body.mappedBlocks[i] = None }
     })
