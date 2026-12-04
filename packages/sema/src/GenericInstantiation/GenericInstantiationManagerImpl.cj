@@ -449,11 +449,14 @@ private class InstantiationWalkState {
     let typeManager: TypeManager
     let promotion: Promotion
     let structContext = ArrayList<Decl>()
+    let rearrangeVisited: Option<HashSet<Int64>>
+    var skippedRearrangeVisit: Bool = false
     var curTriggerNode: Option<Node> = None
 
-    init(typeManager: TypeManager) {
+    init(typeManager: TypeManager, localVisits!: Bool = false) {
         this.typeManager = typeManager
         promotion = Promotion(typeManager)
+        rearrangeVisited = if (localVisits) { Some(HashSet<Int64>()) } else { None }
     }
 }
 
@@ -1679,7 +1682,7 @@ class GenericInstantiationManagerImpl {
         let queue = TaskQueue(width)
         let workers = ArrayList<TaskResult<TypeManager>>(width)
         for (ordinal in 0..width) {
-            let state = InstantiationWalkState(tm.ForkForBodyLight(UInt64(ordinal)))
+            let state = InstantiationWalkState(tm.ForkForBodyLight(UInt64(ordinal)), localVisits: true)
             workers.add(queue.AddTask<TypeManager>({ =>
                 for (i in ordinal..groups.size : width) {
                     for (root in groups[i]) { RearrangeReferencesInNode(root, state) }
@@ -1692,11 +1695,28 @@ class GenericInstantiationManagerImpl {
     }
 
     private func RearrangeReferencesInNode(root: Node, state: InstantiationWalkState): Unit {
-        let walker = Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
-            CheckNodeRearrangement(node, state)
-        }, visitPost: { node: Node =>
-            PopStructContext(node, state)
-        })
+        let walker = if (let Some(visited) <- state.rearrangeVisited) {
+            if (root.astKind != ASTKind.MODIFIER && visited.contains(root.objectId)) { return }
+            Walker(root, localVisits: true, visitPre: { node: Node =>
+                if (node.astKind != ASTKind.MODIFIER && !visited.add(node.objectId)) {
+                    state.skippedRearrangeVisit = true
+                    return VisitAction.SKIP_CHILDREN
+                }
+                CheckNodeRearrangement(node, state)
+            }, visitPost: { node: Node =>
+                if (state.skippedRearrangeVisit) {
+                    state.skippedRearrangeVisit = false
+                    return VisitAction.KEEP_DECISION
+                }
+                PopStructContext(node, state)
+            })
+        } else {
+            Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
+                CheckNodeRearrangement(node, state)
+            }, visitPost: { node: Node =>
+                PopStructContext(node, state)
+            })
+        }
         let _ = walker.Walk()
     }
 

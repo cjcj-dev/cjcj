@@ -154,6 +154,48 @@ class CjoPackageIndexTest {
     }
 
     @TestCase
+    func SavedWriterExportASTReManglesDeclsAddedAfterPreSave(): Unit {
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            im.DeleteASTWriters()
+            im.ExportDeclsWithContent(false, pkg)
+
+            let template = pkg.files[0].decls.toArray().filter({ decl => decl.identifier.Val() == "unused" })[0]
+            let added = (ASTCloner.Clone(template) as FuncDecl).getOrThrow()
+            added.identifier = SrcIdentifier("AddedAfterPreSave")
+            added.curFile = template.curFile
+            added.fullPackageName = template.fullPackageName
+            added.mangledName = ""
+            added.exportId = ""
+            @Assert(added.exportId.isEmpty())
+            pkg.files[0].decls.add(added)
+
+            // Reusing a saved writer (preparedHere == false) must re-mangle exportIds
+            // so declarations added after PreSaveFullExportDecls receive non-empty IDs.
+            let savedData = im.ExportAST(false, pkg)
+            @Expect(!added.exportId.isEmpty())
+            let savedLoader = f.Loader()
+            @Assert(savedLoader.LoadPackageDependencies(savedData))
+            let savedLoaded = savedLoader.MaterializeByName("AddedAfterPreSave")
+            @Assert(savedLoaded.size, 1)
+            @Expect(savedLoaded[0].exportId, added.exportId)
+
+            // When no writer was saved (preparedHere == true), ExportAST prepares and
+            // reuses fresh exportIds cleanly without error.
+            im.DeleteASTWriters()
+            let freshData = im.ExportAST(false, pkg)
+            let freshLoader = f.Loader()
+            @Assert(freshLoader.LoadPackageDependencies(freshData))
+            let freshLoaded = freshLoader.MaterializeByName("AddedAfterPreSave")
+            @Assert(freshLoaded.size, 1)
+            @Expect(freshLoaded[0].exportId, added.exportId)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
     func ImportsNormalizeAliasedTypesAndSkipAliasFreeFiles(): Unit {
         let f = IndexFixture(extraSource: """
             public type Numeric = Int64

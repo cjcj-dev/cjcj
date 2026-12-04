@@ -6950,6 +6950,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
 
     // ImportManager.cpp:289-320 ImportManager::ExportAST.
     public func ExportAST(saveFileWithAbsPath: Bool, pkg: Package): Array<UInt8> {
+        let preparedHere = !astWriters.contains(pkg)
         let writer = if (let Some(savedWriter) <- astWriters.get(pkg)) {
             savedWriter
         } else {
@@ -6969,7 +6970,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             newWriter
         }
         try {
-            writer.ExportAST(pkg, reusePreparedExportIds: true)
+            writer.ExportAST(pkg, reusePreparedExportIds: preparedHere)
             return writer.AST2FB(pkg)
         } finally {
             writer.close()
