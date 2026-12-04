@@ -1247,6 +1247,7 @@ public class CjoSignatureMaterializer {
     private var idToFileMap: HashMap<UInt64, File>
     private let importedPackages: ArrayList<Package>
     private let importedFullPackageNames: ArrayList<String> = ArrayList<String>()
+    private var importedExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
     private let packageDecls: HashMap<String, PackageDecl>
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
     var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
@@ -1394,6 +1395,7 @@ public class CjoSignatureMaterializer {
         let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
         importedFullPackageNames.clear()
+        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
         let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
@@ -2012,6 +2014,22 @@ public class CjoSignatureMaterializer {
         return Position(fileId, Int64(line), Int64(column))
     }
 
+    // Same per-slot reuse as FlatImportExportMap, for FullIds read through the generated bindings.
+    // Sized from `importedFullPackageNames`, so appended slots start empty; reset wherever that
+    // list is cleared.
+    private func ImportedExportMap(slot: Int64, fullPackageName: String): Option<HashMap<String, Decl>> {
+        if (importedExportMaps.size != importedFullPackageNames.size) {
+            importedExportMaps = Array<Option<HashMap<String, Decl>>>(importedFullPackageNames.size, repeat: None)
+        }
+        let cached = importedExportMaps[slot]
+        if (cached.isSome()) {
+            return cached
+        }
+        let found = exportIdDeclMaps.get(fullPackageName)
+        importedExportMaps[slot] = found
+        return found
+    }
+
     // ASTLoader.cpp:543-578 GetDeclFromIndex.
     private func GetDeclFromIndex(fullId: Option<PackageFormat_FullId>): Option<Decl> {
         let id = fullId ?? return None
@@ -2027,7 +2045,7 @@ public class CjoSignatureMaterializer {
         }
         let fullPackageName = importedFullPackageNames[Int64(pkgIndex)]
         let exportId = id.GetDecl().getOrThrow().str()
-        if (let Some(exportIdDeclMap) <- exportIdDeclMaps.get(fullPackageName)) {
+        if (let Some(exportIdDeclMap) <- ImportedExportMap(Int64(pkgIndex), fullPackageName)) {
             if (let Some(decl) <- exportIdDeclMap.get(exportId)) { return Some(decl) }
         }
         if (let Some(found) <- ReservePeerExport(fullPackageName, exportId)) { return Some(found) }
@@ -2585,6 +2603,7 @@ public class CjoSignatureMaterializer {
         let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
         importedFullPackageNames.clear()
+        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
         let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
