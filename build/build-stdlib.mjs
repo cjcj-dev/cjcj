@@ -529,6 +529,13 @@ const MINGW_WARNINGS_PATCHED='set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-con
 const STDFFI_MINGW_BLOCK=/^([ \t]*if\s*\(\s*MINGW\s*\)[ \t]*\r?\n)((?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?)([ \t]*(?:else|elseif|endif)\s*\()/gm;
 const STDFFI_WS2_LINE=/^([ \t]*)target_link_libraries\(\$\{libname\} ws2_32\)(?=\r?$)/m;
 const STDFFI_PTHREAD_LINE=/^[ \t]*target_link_libraries\(\$\{libname\} pthread\)(?=\r?$)/m;
+const SHARED_LIB_BUILTINS_LINE=/^([ \t]*)list\(APPEND flags_to_compile "-lclang_rt-builtins"\)(?=\r?$)/m;
+const SHARED_LIB_PTHREAD_LINE=/^[ \t]*list\(\s*APPEND\s+flags_to_compile\b[^#\r\n]*[\s"]-lpthread(?=["\s)])/m;
+const STDCPP_DARWIN_BLOCK=/^(([ \t]*)if\s*\(\s*DARWIN\s*\)[ \t]*\r?\n)((?:(?![ \t]*(?:if|endif)\s*\().*\r?\n)*?)([ \t]*endif\s*\(\s*\)(?=[ \t]*\r?$))/gm;
+const STDCPP_SET_LINE=/^([ \t]*)set\(\s*STDCPP_FLAG\b/m;
+const STDCPP_ELSE_LINE=/^[ \t]*else\s*\(/m;
+const STDCPP_MINGW_GUARD=/^[ \t]*(?:else)?if\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b[^#\r\n]*\)[ \t]*\r?\n(?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?[ \t]*set\(\s*STDCPP_FLAG\b/m;
+const STDCPP_MINGW_ELSEIF=/^[ \t]*elseif\s*\([^#\r\n]*(?<!\bNOT[ \t]+)\bMINGW\b/m;
 export function patchWindowsStdlibCmake(stdlib,os){
   if(os!=='win32')return false;
   let changed=false;
@@ -591,6 +598,44 @@ export function patchWindowsStdlibCmake(stdlib,os){
     if(next!==before){
       fs.writeFileSync(libsCmakeFile,next);
       changed=true;
+    }
+  }
+  // cangjie-runtime@de3d249886 stdlib/libs/cmake/MakeCJNATIVEStdSharedLib.cmake:200-202 links
+  // Windows stdlib DLLs with -lclang_rt-builtins and -Wl,--no-undefined without -lpthread,
+  // leaving clock_gettime64 (from random.c/time.c via pthread_time.h:102) and pthread_* unresolved
+  // under llvm-mingw's winpthreads.
+  const sharedLibCmakeFile=path.join(stdlib,'libs/cmake/MakeCJNATIVEStdSharedLib.cmake');
+  if(fs.existsSync(sharedLibCmakeFile)){
+    const before=fs.readFileSync(sharedLibCmakeFile,'utf8');
+    const eol=before.includes('\r\n')?'\r\n':'\n';
+    const next=before.replace(STDFFI_MINGW_BLOCK,(block,open,body,close)=>{
+      if(SHARED_LIB_PTHREAD_LINE.test(body)||!SHARED_LIB_BUILTINS_LINE.test(body))return block;
+      const patchedBody=body.replace(SHARED_LIB_BUILTINS_LINE,(line,indent)=>`${line}${eol}${indent}list(APPEND flags_to_compile "-lpthread")`);
+      return `${open}${patchedBody}${close}`;
+    });
+    if(next!==before){
+      fs.writeFileSync(sharedLibCmakeFile,next);
+      changed=true;
+    }
+  }
+  // cangjie-runtime@de3d249886 stdlib/libs/cmake/AddCJNATIVELibrary.cmake:568-573 defaults
+  // STDCPP_FLAG to -lstdc++ on MINGW, but llvm-mingw Clang compiles std-ast against libc++ and
+  // libunwind and does not ship libstdc++.
+  const addLibCmakeFile=path.join(stdlib,'libs/cmake/AddCJNATIVELibrary.cmake');
+  if(fs.existsSync(addLibCmakeFile)){
+    const before=fs.readFileSync(addLibCmakeFile,'utf8');
+    if(!STDCPP_MINGW_GUARD.test(before)){
+      const eol=before.includes('\r\n')?'\r\n':'\n';
+      const next=before.replace(STDCPP_DARWIN_BLOCK,(block,open,ifIndent,body,close)=>{
+        const setMatch=STDCPP_SET_LINE.exec(body);
+        if(!setMatch||STDCPP_ELSE_LINE.test(body)||STDCPP_MINGW_ELSEIF.test(body))return block;
+        const bodyIndent=setMatch[1];
+        return `${open}${body}${ifIndent}elseif(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")${eol}${bodyIndent}set(STDCPP_FLAG -lc++ -lunwind)${eol}${close}`;
+      });
+      if(next!==before){
+        fs.writeFileSync(addLibCmakeFile,next);
+        changed=true;
+      }
     }
   }
   return changed;
