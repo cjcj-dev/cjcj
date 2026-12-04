@@ -4,6 +4,9 @@ import std.collection.*
 import cjcj::option.{OptimizationLevel, enumIndex}
 
 foreign func LLVMBasicBlockAsValue(block: LLVMBasicBlockRef): LLVMValueRef
+foreign func LLVMInstructionGetDebugLoc(inst: LLVMValueRef): LLVMMetadataRef
+foreign func LLVMDILocationGetLine(location: LLVMMetadataRef): UInt32
+foreign func LLVMDILocationGetColumn(location: LLVMMetadataRef): UInt32
 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
 private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
@@ -40,12 +43,28 @@ private const COLD_RAISE_MIN_CALLS: Int64 = 3
  * the helper. Anything else (derived references, parent stack addresses,
  * aggregates, shared allocas) keeps the block in place.
  *
- * Debug info: the helper has no DISubprogram, so moved instructions drop their
- * parent-scoped locations and dbg intrinsics; the replacing call keeps the
- * original throw location inside the parent.
+ * Debug info and stack traces. displayLineInfo defaults to true, so default O2
+ * builds run with a line-info DIBuilder and the parent owns a DISubprogram; the
+ * pass deliberately still runs there (only full -g and coverage opt out). The
+ * moved instructions cannot keep parent-scoped locations (the verifier rejects a
+ * !dbg whose subprogram is not the enclosing function's), and dbg intrinsics are
+ * dropped. Instead:
+ *  - parent has a DISubprogram and the throw has a location: the helper gets an
+ *    artificial, line-only DISubprogram (DIBuilder.CreateColdHelperSubprogram,
+ *    same file as the parent, empty name like every line-info-only subprogram)
+ *    and every moved instruction is re-scoped to the throw's line:column in it.
+ *    The replacing call in the parent carries the original throw location. A
+ *    stack trace therefore shows the helper frame (<parent>.cold.raise.N) at the
+ *    throw line, then the parent frame at the same line, the same shape as the
+ *    `.cold.` runtime exception helpers at IRBuilder.cj:6063-6095 plus a
+ *    correct line for the helper frame itself.
+ *  - otherwise (no line info): the helper has no DISubprogram and no !dbg, exactly
+ *    like the IRBuilder `.cold.` helpers; the parent frame keeps the throw line.
  */
 public func OutlineColdRaiseBlocks(cgMod: CGModule, rawFunction: LLVMValueRef): Int64 {
     let options = cgMod.GetCGContext().GetCompileOptions()
+    // displayLineInfo is intentionally not a gate: line info is handled by
+    // ColdRaiseHelperSubprogram, so default O2 builds keep the outlining.
     if (enumIndex(options.optimizationLevel) < enumIndex(OptimizationLevel.O2) || options.enableCompileDebug ||
         options.enableCoverage) {
         return 0
@@ -160,11 +179,14 @@ private func IsEntryInitCall(user: LLVMValueRef): Bool {
         return false
     }
     let name = ColdRaiseCalleeName(user)
-    return name.contains("memset") || name.startsWith("llvm.lifetime.")
+    // Exact names: llvm.cj.memset (IRBuilder.cj CJ_MEMSET_INTRINSIC_NAME, possibly
+    // with an overload suffix) and the generic llvm.memset.* intrinsics.
+    return name == "llvm.cj.memset" || name.startsWith("llvm.cj.memset.") || name.startsWith("llvm.memset.") ||
+        name.startsWith("llvm.lifetime.")
 }
 
 // The alloca must not carry any value into the raise block: outside the block it
-// may only be initialized (constant store, memset, lifetime markers), and only
+// may only be initialized (null/zero constant store, memset, lifetime markers), and only
 // in its own (entry allocas) block. A constant store on the normal path is a
 // real assignment (`var x = 1; ...; x = 2; throw E("${x}")`) and blocks outlining.
 private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
@@ -182,8 +204,10 @@ private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef
         let opcode = unsafe { LLVMGetInstructionOpcode(user) }
         if (opcode == COLD_RAISE_OPCODE_STORE) {
             let stored = unsafe { LLVMGetOperand(user, 0u32) }
-            if (stored.toUIntNative() == alloca.toUIntNative() || !unsafe { LLVMIsAInstruction(stored) }.isNull() ||
-                !unsafe { LLVMIsAArgument(stored) }.isNull()) {
+            // The helper's fresh alloca is only null/zero initialized, so only a
+            // null/zero constant store may be left behind; anything else
+            // (instructions, arguments, non-null constants) would be dropped.
+            if (stored.toUIntNative() == alloca.toUIntNative() || unsafe { LLVMIsNull(stored) } != 1) {
                 return false
             }
             continue
@@ -221,6 +245,21 @@ private func IndexOfValue(values: ArrayList<LLVMValueRef>, value: LLVMValueRef):
         }
     }
     return -1
+}
+
+// Returns the helper's artificial DISubprogram, or null when the parent carries no
+// line info (no DIBuilder, no parent DISubprogram, or an unlocated throw).
+private func ColdRaiseHelperSubprogram(cgMod: CGModule, parent: LLVMValueRef, helper: LLVMValueRef,
+    throwLoc: LLVMMetadataRef): LLVMMetadataRef {
+    let parentSubprogram = unsafe { LLVMGetSubprogram(parent) }
+    if (throwLoc.isNull() || parentSubprogram.isNull()) {
+        return LLVMNullMetadata()
+    }
+    if (let Some(diBuilder) <- cgMod.GetDIBuilder()) {
+        return diBuilder.CreateColdHelperSubprogram(helper, parentSubprogram,
+            unsafe { LLVMDILocationGetLine(throwLoc) })
+    }
+    return LLVMNullMetadata()
 }
 
 private func ColdRaiseFunctionType(context: LLVMContextRef, params: ArrayList<LLVMValueRef>): LLVMTypeRef {
@@ -295,6 +334,16 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     AddFnAttr(helper, "noinline")
     AddFnAttr(helper, "noreturn")
     AddFnAttr(helper, "cold")
+    let throwLoc = unsafe { LLVMInstructionGetDebugLoc(throwCall) }
+    let helperScope = ColdRaiseHelperSubprogram(cgMod, rawFunction, helper, throwLoc)
+    let helperLoc = if (helperScope.isNull()) {
+        LLVMNullMetadata()
+    } else {
+        unsafe {
+            LLVMDIBuilderCreateDebugLocation(context, LLVMDILocationGetLine(throwLoc),
+                LLVMDILocationGetColumn(throwLoc), helperScope, LLVMNullMetadata())
+        }
+    }
 
     try (parentBuilder = IRBuilder2(cgMod), helperBuilder = IRBuilder2(cgMod),
         unwindScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
@@ -323,7 +372,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
             replacements.add(fresh)
         }
 
-        // 4. Remap operands, drop dbg intrinsics and parent-scoped locations.
+        // 4. Remap operands, drop dbg intrinsics, re-scope parent locations.
         let dead = ArrayList<LLVMValueRef>()
         var moved = unsafe { LLVMGetFirstInstruction(block) }
         while (!moved.isNull()) {
@@ -346,7 +395,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                         unsafe { LLVMSetOperand(moved, UInt32(i), replacements[allocaIndex]) }
                     }
                 }
-                unsafe { LLVMInstructionSetDebugLoc(moved, LLVMNullMetadata()) }
+                unsafe { LLVMInstructionSetDebugLoc(moved, helperLoc) }
             }
             moved = unsafe { LLVMGetNextInstruction(moved) }
         }
@@ -357,7 +406,11 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
         // 5. The parent keeps only the call. It is a plain call: the block had no
         // landing pad, and the helper unwinds straight to the parent's caller.
         parentBuilder.SetInsertPoint(stub)
-        let _ = parentBuilder.CreateCallOrInvoke(helper, liveIns)
+        let call = parentBuilder.CreateCallOrInvoke(helper, liveIns)
+        // Required by the verifier once the helper owns a DISubprogram.
+        if (!throwLoc.isNull()) {
+            unsafe { LLVMInstructionSetDebugLoc(call, throwLoc) }
+        }
         let _ = parentBuilder.CreateUnreachable()
     }
     // Same as the generated runtime exception helpers: they bypass CGFunction.Opt.

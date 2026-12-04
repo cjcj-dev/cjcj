@@ -142,6 +142,10 @@ public class ColdRaiseOutlinerTest {
             // The index is the only live-in; the helper owns ctor + ctor + throw.
             @Expect(unsafe { LLVMCountParams(helper) }, 1u32)
             @Expect(Callees(helper).size, 3)
+            // No line info in this module: like the IRBuilder `.cold.` helpers the
+            // helper has no DISubprogram and its instructions carry no !dbg.
+            @Expect(unsafe { LLVMGetSubprogram(helper) }.isNull(), true)
+            @Expect(unsafe { LLVMGetSubprogram(function) }.isNull(), true)
             @Expect(unsafe { LLVMCountBasicBlocks(function) }, 3u32)
             @Expect(module.Verify(), true)
         } finally {

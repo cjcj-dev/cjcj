@@ -321,6 +321,33 @@ public class DIBuilder {
         unsafe { LLVMSelfhostGlobalVariableAddDebugInfo(typeTemplate, globalVar) }
     }
 
+    // Artificial, line-only subprogram for a compiler-outlined cold helper
+    // (ColdRaiseOutliner.cj). It lives in the parent's file and, like every
+    // line-info-only subprogram, carries no name and the default function type.
+    public func CreateColdHelperSubprogram(helper: LLVMValueRef, parentSubprogram: LLVMMetadataRef,
+        line: UInt32): LLVMMetadataRef {
+        if (raw.isNull() || parentSubprogram.isNull()) {
+            return LLVMNullMetadata()
+        }
+        let file = unsafe { LLVMDIScopeGetFile(parentSubprogram) }
+        if (file.isNull()) {
+            return LLVMNullMetadata()
+        }
+        var subprogram = LLVMNullMetadata()
+        try (empty = unsafe { LibC.mallocCString("") }.asResource()) {
+            subprogram = unsafe {
+                LLVMDIBuilderCreateFunction(raw, file, empty.value, 0, empty.value, 0, file, line,
+                    CreateDefaultFunctionType(), 1, 1, line, FlagPrototyped | FlagArtificial, 1)
+            }
+        }
+        if (subprogram.isNull()) {
+            return subprogram
+        }
+        unsafe { LLVMSetSubprogram(helper, subprogram) }
+        unsafe { LLVMDIBuilderFinalizeSubprogram(raw, subprogram) }
+        return subprogram
+    }
+
     public func FinalizeSubProgram(function: LLVMValueRef): Unit {
         if (raw.isNull()) { return }
         let subprogram = unsafe { LLVMGetSubprogram(function) }
