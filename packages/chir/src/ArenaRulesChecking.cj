@@ -160,7 +160,9 @@ public class ArenaRulesChecking {
         options!: GlobalOptions = GlobalOptions(), reportUnused!: Bool = true): Bool {
         let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         let count = Int64(pkg.typeArena.FunctionCount())
-        let findings = Array<ArrayList<ArenaFinding>>(count, { _ => ArrayList<ArenaFinding>() })
+        // Most function ids are bodiless declarations or report nothing, so a slot only
+        // receives a list once its worker has a finding to keep.
+        let findings = Array<Option<ArrayList<ArenaFinding>>>(count, repeat: None)
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
         let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
@@ -173,28 +175,32 @@ public class ArenaRulesChecking {
                 let skip = table.skips[Int64(id)]
                 if (body.RootGroup() == ARENA_INVALID_ID) { return }
                 let fn = pkg.typeArena.ReadFunction(id)
+                let out = ArrayList<ArenaFinding>(0)
                 let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                     None<ArenaRangeAnalysis>
                 } else { Some(ArenaRangeAnalysis(body, arrayNames, false, targetPtrBits)) }
-                if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
+                if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, out) }
                 if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
                     skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
                     !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                     constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
                 }
                 if (let Some(uses) <- funcUses) {
-                    CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), usesReflection, findings[Int64(id)])
+                    CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), usesReflection, out)
                 }
+                if (!out.isEmpty()) { findings[Int64(id)] = Some(out) }
             })
         })
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
         for (i in 0..count) {
             if (let Some(body) <- pkg.GetBody(UInt32(i))) {
-                for (f in findings[i]) {
-                    match (f.rule) {
-                        case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f, targetPtrBits)
-                        case _ => ()
+                if (let Some(list) <- findings[i]) {
+                    for (f in list) {
+                        match (f.rule) {
+                            case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f, targetPtrBits)
+                            case _ => ()
+                        }
                     }
                 }
                 if (let Some(ctor) <- constructors[i]) { ctor.Replay(diag, table) }
@@ -203,9 +209,9 @@ public class ArenaRulesChecking {
         if (diag.GetErrorCount() != 0) { return false }
         if (unused) { ReportUnusedGlobals(pkg, table) }
         for (i in 0..count) {
-            if (findings[i].isEmpty()) { continue }
+            let list = findings[i] ?? continue
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
-            for (f in findings[i]) {
+            for (f in list) {
                 match (f.rule) {
                     case ArenaRule.Dead | ArenaRule.Assign => ()
                     case _ => Replay(pkg.name, body, f, targetPtrBits)

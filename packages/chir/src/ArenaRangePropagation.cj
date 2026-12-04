@@ -77,15 +77,19 @@ public class ArenaRangePropagation {
     public static func RunOnPackage(pkg: ChirArenaPackage, jobs: Int64,
         targetPtrBits!: UInt64 = UInt64(sizeOf<IntNative>() * 8), diag!: Option<DiagnosticEngine> = None): Int64 {
         let count = if (diag.isSome()) { Int64(pkg.typeArena.FunctionCount()) } else { 0 }
-        let reports = Array<ArrayList<(BasicRange, String)>>(count, { _ => ArrayList<(BasicRange, String)>() })
+        // Out-of-bounds reports are rare; keep a slot empty until its function produces one.
+        let reports = Array<Option<ArrayList<(BasicRange, String)>>>(count, repeat: None)
         let types = pkg.typeArena
         let names = ArenaArrayNames(types.strings)
         let edits = Array<Option<ArenaRangeEdits>>(Int64(types.FunctionCount()), repeat: None)
         types.WithReadOnlyTypes({ =>
             ArenaForEachFunction(pkg, jobs, { id, body =>
                 let report: Option<ArrayList<(BasicRange, String)>> =
-                    if (diag.isSome()) { Some(reports[Int64(id)]) } else { None }
+                    if (diag.isSome()) { Some(ArrayList<(BasicRange, String)>(0)) } else { None }
                 edits[Int64(id)] = Some(CollectEdits(body, names, targetPtrBits, report))
+                if (let Some(list) <- report) {
+                    if (!list.isEmpty()) { reports[Int64(id)] = report }
+                }
             })
         })
         for (entry in edits) {
@@ -99,7 +103,8 @@ public class ArenaRangePropagation {
             RunArenaLocalPass(pkg, jobs, { body => ApplyEdits(body, edits[Int64(body.FunctionId())].getOrThrow()) })
         })
         if (let Some(engine) <- diag) {
-            for (functionReports in reports) {
+            for (slot in reports) {
+                let functionReports = slot ?? continue
                 for ((range, hint) in functionReports) {
                     let report = engine.DiagnoseRefactor(DiagKindRefactor.chir_idx_out_of_bounds, range)
                     report.AddMainHintArguments(hint)
