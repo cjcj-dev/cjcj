@@ -1912,10 +1912,13 @@ public class TypeManager {
     }
 
     public func IsSubtype(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true): Bool {
+        if (refEq(leaf, root)) {
+            return Ty.IsTyCorrect(leaf)
+        }
         if (!Ty.IsTyCorrect(leaf) || !Ty.IsTyCorrect(root)) {
             return false
         }
-        if (refEq(leaf, root) || leaf.IsQuest() || root.IsQuest()) {
+        if (leaf.IsQuest() || root.IsQuest()) {
             return true
         }
         let ffiFastCheck = root.IsCType() && Ty.IsMetCType(leaf)

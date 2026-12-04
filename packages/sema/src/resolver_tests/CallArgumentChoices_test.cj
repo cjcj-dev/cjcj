@@ -44,7 +44,7 @@ class CallArgumentChoicesTest {
     // combination at a time.
     @TestCase
     func sharedCombinationsKeepPerCallChoicesApart(): Unit {
-        let result = CompileResolverSource("""
+        let source = """
             func pick(x: Bool): Bool { x }
             func pick(x: Int64): Int64 { x }
             func flip(x: Bool): Bool { !x }
@@ -55,11 +55,19 @@ class CallArgumentChoicesTest {
             public func probe(x: Int64): Int64 {
                 both(pick, flip) + both(pick, flip, x) + chain(pick, flip, x)
             }
-            """, stage: CompileStage.SEMA)
-        @Assert(result.ok)
+            public func probeBool(x: Bool): Bool { chain(pick, flip, x) }
+            """
+        for (jobs in [1u64, 48u64]) {
+            let result = CompileResolverSource(source, jobs: jobs, stage: CompileStage.SEMA)
+            @Assert(result.ok)
+            expectCombinationTargets(RequireFirstPackage(result))
+        }
+    }
+
+    private func expectCombinationTargets(pkg: Package): Unit {
         // pick on Int64, pick on Bool, flip on Int64, flip on Bool.
         let seen = [0, 0, 0, 0]
-        Walker(RequireFirstPackage(result), visitPre: { node: Node =>
+        Walker(pkg, visitPre: { node: Node =>
             if ((let Some(refExpr) <- (node as RefExpr)) && (let Some(target) <- refExpr.GetTarget()) &&
                 (target.identifier.Val() == "pick" || target.identifier.Val() == "flip")) {
                 let signature = (target.GetTy().getOrThrow() as FuncTy).getOrThrow()
@@ -70,9 +78,9 @@ class CallArgumentChoicesTest {
             VisitAction.WALK_CHILDREN
         }).Walk()
         @Expect(seen[0], 3)
-        @Expect(seen[1], 0)
+        @Expect(seen[1], 1)
         @Expect(seen[2], 2)
-        @Expect(seen[3], 1)
+        @Expect(seen[3], 2)
     }
 
     // A non-generic candidate is matched against the parameter types laid out in argument order.
