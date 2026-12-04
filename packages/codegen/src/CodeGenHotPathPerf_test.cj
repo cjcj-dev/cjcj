@@ -21,6 +21,28 @@ public class CodeGenHotPathPerfTest {
     }
 
     @TestCase
+    public func testModeEmitsVerifiableDebugInfoForDeclarations(): Unit {
+        let chir = CHIRBuilder(CHIRContext())
+        let pkg = chir.CreatePackage("declaration_debug_info")
+        let fn = chir.CreateFunction(chir.context.GetFuncTy(ArrayList<Type>(), chir.context.GetUnitTy()), "external")
+        let options = GlobalOptions()
+        options.enableCompileTest = true
+        options.displayLineInfo = true
+        let ctx = TestCodeGenContext(CHIRData(chir.context, pkg), options, false, DiagnosticEngine())
+        let module = CGModule(SubCHIRPackage(1), ctx)
+        try {
+            let raw = EmitFunctionIR(module, fn).getOrThrow().GetRawFunction()
+            module.FinalizeDebugInfo()
+            @Assert(unsafe { LLVMIsDeclaration(raw) } != 0)
+            @Assert(!unsafe { LLVMGetSubprogram(raw) }.isNull())
+            @Expect(module.Verify())
+        } finally {
+            module.Clear()
+            ctx.Clear()
+        }
+    }
+
+    @TestCase
     public func nestedDebugScopesShareTheirLexicalParent(): Unit {
         let chir = CHIRBuilder(CHIRContext())
         let module = NewModule(chir)

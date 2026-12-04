@@ -93,6 +93,7 @@ public class DIBuilder {
     private var defaultFile: LLVMMetadataRef = LLVMNullMetadata()
     private var compileUnit: LLVMMetadataRef = LLVMNullMetadata()
     private var namespaceScope: LLVMMetadataRef = LLVMNullMetadata()
+    private var defaultFunctionType = LLVMNullMetadata()
     private var refDIType: LLVMMetadataRef = LLVMNullMetadata()
     private var objDIType: LLVMMetadataRef = LLVMNullMetadata()
     private var curScope: LLVMMetadataRef = LLVMNullMetadata()
@@ -161,7 +162,7 @@ public class DIBuilder {
         }
     }
 
-    public func SetSubprogram(chirFunc: Function, function: LLVMValueRef): Unit {
+    public func SetSubprogram(chirFunc: Function, function: LLVMValueRef, isDefinition!: Bool = true): Unit {
         if (raw.isNull() || (!enabled && !enableLineInfo)) {
             return
         }
@@ -201,9 +202,15 @@ public class DIBuilder {
             scopeLine = 1u32
         }
         let subprogram = CreateFunction(scope, funcIdentifier, funcName, diFile, scopeLine, funcType, scopeLine,
-            flags, SPFlagDefinition, LLVMNullMetadata(), declaration)
+            flags, if (isDefinition) { SPFlagDefinition } else { 0u32 }, LLVMNullMetadata(), declaration)
         unsafe { LLVMSetSubprogram(function, subprogram) }
-        curScope = subprogram
+        if (isDefinition) {
+            curScope = subprogram
+        } else {
+            // DIBuilder tracks definition nodes for finalization. Resolve the
+            // declaration's temporary retained-nodes tuple while it is attached.
+            unsafe { LLVMDIBuilderFinalizeSubprogram(raw, subprogram) }
+        }
     }
 
     @When[os == "macOS" || os == "iOS"]
@@ -682,7 +689,12 @@ public class DIBuilder {
     }
 
     private func CreateDefaultFunctionType(): LLVMMetadataRef {
-        return CreateSubroutineType(ArrayList<LLVMMetadataRef>())
+        if (defaultFunctionType.isNull()) {
+            defaultFunctionType = unsafe {
+                LLVMSelfhostDIBuilderCreateSubroutineType(raw, CPointer<LLVMMetadataRef>(), 0, FlagZero)
+            }
+        }
+        return defaultFunctionType
     }
 
     private func CreateFuncType(funcType: FuncType, isImported!: Bool = false, hasThis!: Bool = false): LLVMMetadataRef {

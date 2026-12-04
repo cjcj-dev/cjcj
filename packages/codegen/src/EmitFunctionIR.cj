@@ -23,7 +23,8 @@ private class FunctionGeneratorImpl {
         let shouldGenDebugInfo = isMockMode || arena.isSome()
         if (shouldGenDebugInfo) {
             if (let Some(diBuilder) <- cgMod.GetDIBuilder()) {
-                diBuilder.SetSubprogram(chirFunc, rawFunction)
+                diBuilder.SetSubprogram(chirFunc, rawFunction, isDefinition: arena.isSome() ||
+                    unsafe { LLVMIsDeclaration(rawFunction) } == 0)
             }
         }
         if (let Some(body) <- arena) {
