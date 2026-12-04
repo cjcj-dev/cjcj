@@ -2960,7 +2960,11 @@ private func CheckCallArgCompatible(typeManager: TypeManager, diag: Option<Basic
 
 private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
     fd: FuncDecl, unit: FunctionMatchingUnit, argChecker!: Option<CallArgChecker> = None): Bool {
-    let paramTys = GetParamTysInArgsOrder(typeManager, ce, fd)
+    // CheckCandidate, the only caller, has just built the unit around
+    // GetParamTysInArgsOrder(typeManager, ce, fd); only the read-only IsGenericCall runs in
+    // between, so that list is what a second walk over the arguments and parameters would
+    // produce. The unit keeps it as tysInArgOrder on success, as before.
+    let paramTys = unit.tysInArgOrder
     if (paramTys.size != ce.args.size) {
         return false
     }
@@ -2999,7 +3003,6 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
         unit.matchedArgs++
         idx++
     }
-    unit.tysInArgOrder = paramTys
     return true
 }
 
