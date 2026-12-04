@@ -278,14 +278,37 @@ export function copyHost(host,out,p) {
   copyTree(host,out,{filter:file=>!skip.has(path.relative(host,file).split(path.sep).join('/'))});
 }
 
+// packages/driver/src/MinGW_CJNATIVE.cj:11,136,147 and Gnu.cj:26 link every
+// Windows executable/DLL against ${CANGJIE_HOME}/third_party/mingw/lib/{crt2,dllcrt2,crtbegin,CRT_glob,crtend}.o.
+export const WINDOWS_MINGW_CRT=Object.freeze(['crt2.o','dllcrt2.o','crtbegin.o','CRT_glob.o','crtend.o']);
+function isDirectory(dir) {
+  try { return sync.statSync(dir).isDirectory(); } catch { return false; }
+}
+
 function installNative(native,out,p) {
   for(const rel of ['third_party/llvm','third_party/python','third_party/flatbuffers','tools','include','lib','schema'])if(sync.existsSync(native+'/'+rel))copyTree(native+'/'+rel,out+'/'+rel);
   if(sync.existsSync(native+'/libcangjie-ast-support.a'))copyTree(native+'/libcangjie-ast-support.a',out+'/lib/'+p.tuple+'/libcangjie-ast-support.a');
-  if(p.os==='win32')for(const dll of ['libc++.dll','libunwind.dll'])copyTree(native+'/bin/'+dll,out+'/bin/'+dll);
+  if(p.os==='win32'){
+    for(const dll of ['libc++.dll','libunwind.dll'])copyTree(native+'/bin/'+dll,out+'/bin/'+dll);
+    if(isDirectory(path.join(native,'third_party/mingw')))copyTree(path.join(native,'third_party/mingw'),path.join(out,'third_party/mingw'));
+  }
 }
 
-function startStage(parent,host,native,std,out,p) {
+export function startStage(parent,host,native,std,out,p) {
   installNative(native,out,p);
+  if(p.os==='win32'){
+    const target=path.join(out,'third_party/mingw');
+    if(!isDirectory(target)){
+      const mingw=[host,parent].map(root=>path.join(root,'third_party/mingw')).find(isDirectory);
+      if(!mingw)throw Error('missing Windows MinGW sysroot (third_party/mingw) in native, host, or parent SDK');
+      copyTree(mingw,target);
+    }
+    for(const crt of WINDOWS_MINGW_CRT){
+      const file=path.join(target,'lib',crt);
+      if(!sync.existsSync(file)||!sync.statSync(file).isFile())
+        throw Error('missing Windows MinGW CRT object: third_party/mingw/lib/'+crt);
+    }
+  }
   copyTree(std,out); // fresh install of the selected std and R
   for(const legal of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(path.join(host,legal),path.join(out,legal));
   // Run the preceding compiler against these public modules. Its private runtime

@@ -7,7 +7,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
-import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,startStage,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
 import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
@@ -1740,5 +1740,102 @@ PY
       assert.equal(row.exists,true);
     }
     assert.equal(fs.existsSync(rows[0].work),false,'work dir should be cleaned up on exit');
+  }
+});
+
+const WINDOWS_CRT_OBJECTS=['crt2.o','dllcrt2.o','crtbegin.o','CRT_glob.o','crtend.o'];
+function startStageFixture(t,platformKey){
+  const dir=fixture(t),p=sdkPlatform(platformKey);
+  const parent=path.join(dir,'parent'),host=path.join(dir,'host'),native=path.join(dir,'native');
+  const std=path.join(dir,'std'),out=path.join(dir,'out');
+  put(path.join(host,'LICENSE'),'host license');
+  put(path.join(host,'Open_Source_Software_Notice.docx'),'notice');
+  put(path.join(host,'tools/bin/LSPServer'+p.exe),'official only');
+  put(path.join(native,'third_party/llvm',p.llvmDirectory,p.llvmLibrary),'native llvm');
+  if(p.os==='win32'){
+    put(path.join(native,'bin/libc++.dll'),'native libc++');
+    put(path.join(native,'bin/libunwind.dll'),'native libunwind');
+  }
+  put(path.join(std,'modules',p.tuple,'std/std.core.cjo'),'std core');
+  put(path.join(std,'runtime/lib',p.tuple,'libcangjie-runtime'+p.shared),'std runtime');
+  put(path.join(parent,'.compiler-exec/runtime/lib',p.tuple,'previous'),'prev runtime');
+  put(path.join(parent,'libexec/compiler/cjcj-stage1'+p.exe),'prev compiler');
+  for(const entry of ['bin/cjc','bin/cjc-frontend','bin/cjcj-stage1','tools/bin/chir-dis']){
+    put(path.join(parent,entry+p.exe),'launcher');
+    put(path.join(parent,entry+p.exe+'.entry'),'entry');
+  }
+  return {parent,host,native,std,out,p};
+}
+function seedMingw(root,tag,objects=WINDOWS_CRT_OBJECTS){
+  for(const crt of objects)put(path.join(root,'third_party/mingw/lib',crt),tag+':'+crt);
+  put(path.join(root,'third_party/mingw/bin/mingw-tool.exe'),tag+':tool');
+}
+
+test('startStage stages third_party/mingw on Windows from host, native (preferred), or parent',t=>{
+  // Real CI stage2/stage3 path: official host SDK supplies third_party/mingw.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    seedMingw(host,'host');
+    startStage(parent,host,native,std,out,p);
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'host:'+crt);
+    }
+    assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/bin/mingw-tool.exe'),'utf8'),'host:tool');
+    assert.equal(fs.existsSync(path.join(out,'tools/bin/LSPServer.exe')),false,'bootstrap tools stay excluded');
+    assert.equal(fs.readFileSync(path.join(out,'bin/libc++.dll'),'utf8'),'native libc++');
+    assert.equal(fs.readFileSync(path.join(out,'bin/libunwind.dll'),'utf8'),'native libunwind');
+  }
+  // Native third_party/mingw takes precedence over host and parent when present.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    seedMingw(native,'native');
+    seedMingw(host,'host');
+    seedMingw(parent,'parent');
+    startStage(parent,host,native,std,out,p);
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'native:'+crt);
+    }
+  }
+  // Parent fallback supports stage3 when host omits third_party/mingw.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    seedMingw(parent,'parent');
+    startStage(parent,host,native,std,out,p);
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'parent:'+crt);
+    }
+  }
+});
+
+test('startStage fails closed on Windows when third_party/mingw or required CRT objects are missing',t=>{
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    assert.throws(()=>startStage(parent,host,native,std,out,p),/missing Windows MinGW sysroot/);
+  }
+  for(const omitted of ['crt2.o','CRT_glob.o']){
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    seedMingw(host,'host',WINDOWS_CRT_OBJECTS.filter(crt=>crt!==omitted));
+    assert.throws(()=>startStage(parent,host,native,std,out,p),
+      new RegExp('missing Windows MinGW CRT object: third_party/mingw/lib/'+omitted.replace('.','\\.')));
+  }
+});
+
+test('startStage neither copies nor requires third_party/mingw on non-Windows platforms',t=>{
+  for(const platformKey of ['linux-x64','darwin-arm64']){
+    // Missing everywhere: succeeds without creating third_party/mingw.
+    {
+      const {parent,host,native,std,out,p}=startStageFixture(t,platformKey);
+      startStage(parent,host,native,std,out,p);
+      assert.equal(fs.existsSync(path.join(out,'third_party/mingw')),false,platformKey+' absent');
+    }
+    // Present in native, host, and parent: still never copied on non-Windows.
+    {
+      const {parent,host,native,std,out,p}=startStageFixture(t,platformKey);
+      seedMingw(native,'native');
+      seedMingw(host,'host');
+      seedMingw(parent,'parent');
+      startStage(parent,host,native,std,out,p);
+      assert.equal(fs.existsSync(path.join(out,'third_party/mingw')),false,platformKey+' present');
+    }
   }
 });
