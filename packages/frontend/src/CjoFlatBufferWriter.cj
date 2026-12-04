@@ -34,6 +34,7 @@ private let CJO_FILE_IDENTIFIER: String = "CJOF"
 private let INVALID_PACKAGE_INDEX: Int64 = -1
 private let LOCAL_PACKAGE_INDEX: Int64 = -2
 private let POSITION_STRUCT_BYTES: Int64 = 20
+private let POSITION_MEMO_SLOTS: Int64 = 4
 private let DECL_HASH_STRUCT_BYTES: Int64 = 40
 
 // ASTWriter.cpp:372-380 CanSkip4CJMP.
@@ -174,6 +175,16 @@ public class ASTWriter <: Resource {
     private var hasLastFileIdHit: Bool = false
     private var lastFileId: UInt64 = 0u64
     private var lastFileIndex: (UInt32, UInt32) = (0u32, 0u32)
+    // The most recently encoded Position structs, keyed by the five values that are written. A node
+    // very often begins or ends where its parent or a neighbour does, so the read-only bytes are
+    // handed out again instead of being rebuilt; equal keys always encode to equal bytes.
+    private let positionMemoBytes = Array<Option<ArrayList<UInt8>>>(POSITION_MEMO_SLOTS, repeat: None)
+    private let positionMemoFile = Array<UInt32>(POSITION_MEMO_SLOTS, repeat: 0u32)
+    private let positionMemoPackage = Array<UInt32>(POSITION_MEMO_SLOTS, repeat: 0u32)
+    private let positionMemoLine = Array<Int64>(POSITION_MEMO_SLOTS, repeat: 0)
+    private let positionMemoColumn = Array<Int64>(POSITION_MEMO_SLOTS, repeat: 0)
+    private let positionMemoIgnored = Array<Bool>(POSITION_MEMO_SLOTS, repeat: false)
+    private var positionMemoNext: Int64 = 0
     private let allFiles: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileImports: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileInfo: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
@@ -240,6 +251,9 @@ public class ASTWriter <: Resource {
         topLevelDecls.clear()
         importedDeclPkgNames.clear()
         savedExprMap.clear()
+        for (slot in 0..POSITION_MEMO_SLOTS) {
+            positionMemoBytes[slot] = None
+        }
     }
 
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
@@ -2942,17 +2956,39 @@ public class ASTWriter <: Resource {
     }
 
     private func PositionBytes(pos: Position): ArrayList<UInt8> {
+        let (packageIndex, fileIndex) = GetFileIndex(pos.fileID)
+        let line = pos.line
+        let column = pos.column
+        let ignored = IsIgnoredPosition(pos)
+        var slot: Int64 = 0
+        while (slot < POSITION_MEMO_SLOTS) {
+            if (positionMemoColumn[slot] == column && positionMemoLine[slot] == line &&
+                positionMemoFile[slot] == fileIndex && positionMemoPackage[slot] == packageIndex &&
+                positionMemoIgnored[slot] == ignored) {
+                if (let Some(cached) <- positionMemoBytes[slot]) {
+                    return cached
+                }
+            }
+            slot++
+        }
         // Position struct is exactly 20 bytes (4 x u32 + 4 x u8); presize to avoid growth copies.
         let out = ArrayList<UInt8>(POSITION_STRUCT_BYTES)
-        let (packageIndex, fileIndex) = GetFileIndex(pos.fileID)
         AppendU32(out, fileIndex)
         AppendU32(out, packageIndex)
-        AppendI32(out, pos.line)
-        AppendI32(out, pos.column)
-        AppendU8(out, if (IsIgnoredPosition(pos)) { 1u8 } else { 0u8 })
+        AppendI32(out, line)
+        AppendI32(out, column)
+        AppendU8(out, if (ignored) { 1u8 } else { 0u8 })
         AppendU8(out, 0u8)
         AppendU8(out, 0u8)
         AppendU8(out, 0u8)
+        let target = positionMemoNext
+        positionMemoNext = (target + 1) % POSITION_MEMO_SLOTS
+        positionMemoBytes[target] = Some(out)
+        positionMemoFile[target] = fileIndex
+        positionMemoPackage[target] = packageIndex
+        positionMemoLine[target] = line
+        positionMemoColumn[target] = column
+        positionMemoIgnored[target] = ignored
         return out
     }
 
