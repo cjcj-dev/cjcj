@@ -695,7 +695,8 @@ extend TypeChecker {
             let capped = if (jobs > 16) { 16 } else { jobs }
             let width = if (pkg.files.size < capped) { pkg.files.size } else { capped }
             let nextFile = AtomicInt64(0)
-            let outputs = Array<Option<(Array<Diagnostic>, ArrayList<Decl>, Option<Exception>)>>(pkg.files.size, repeat: None)
+            let outputs = Array<Option<(Array<Diagnostic>, ArrayList<Decl>, (TypeManager) -> Unit, Option<Exception>)>>(
+                pkg.files.size, repeat: None)
             let queue = TaskQueue(width)
             let results = ArrayList<TaskResult<Unit>>(width)
             for (ordinal in 0..width) {
@@ -717,7 +718,8 @@ extend TypeChecker {
                             } catch (e: Exception) {
                                 failure = Some(e)
                             }
-                            outputs[idx] = Some((workerDiag.TakeBodyEmissions(), deferredMarks, failure))
+                            outputs[idx] = Some((workerDiag.TakeBodyEmissions(), deferredMarks,
+                                workerTm.TakeBodyUsage(), failure))
                             workerCtx.searcher.TrimCacheIfLarge(limit: 256)
                             workerTm.TrimWorkerCachesIfLarge(limit: 1024)
                         }
@@ -730,7 +732,8 @@ extend TypeChecker {
             queue.RunAndWaitForAllTasksCompleted()
             for (result in results) { result.get() }
             for (entry in outputs) {
-                if (let Some((batch, deferredMarks, failure)) <- entry) {
+                if (let Some((batch, deferredMarks, typeUsage, failure)) <- entry) {
+                    typeUsage(impl.typeManager)
                     for (decl in deferredMarks) { decl.EnableAttr(Attribute.IS_CAPTURE) }
                     for (d in batch) { diag.HandleDiagnostic(d) }
                     if (let Some(e) <- failure) { throw e }

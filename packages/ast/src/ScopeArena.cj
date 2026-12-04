@@ -11,6 +11,7 @@ public struct ScopeId {
     public static let TOPLEVEL = ScopeId(2u32)
 }
 
+// Retained as a public layout type verified by StrScopeArenaTest.RuntimeLayout.
 public struct ScopeSlot {
     public let parentRaw: UInt32
     public let depth: UInt32

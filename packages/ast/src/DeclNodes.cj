@@ -50,10 +50,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public func ClearModifiers(): Unit {
         RequirePrivateBodySyntax(this)
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedModifiers.load()) {
-                value.clear()
-                storedModifiers.store(None)
-            }
+            let old = storedModifiers.load()
+            storedModifiers.store(None)
+            if (let Some(value) <- old) { value.clear() }
         }
     }
 
@@ -92,10 +91,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public func ClearAnnotations(): Unit {
         RequirePrivateBodySyntax(this)
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedAnnotations.load()) {
-                value.clear()
-                storedAnnotations.store(None)
-            }
+            let old = storedAnnotations.load()
+            storedAnnotations.store(None)
+            if (let Some(value) <- old) { value.clear() }
         }
     }
 
@@ -198,10 +196,9 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public func ClearDependencies(): Unit {
         RequirePrivateBodySyntax(this)
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedDependencies.load()) {
-                value.clear()
-                storedDependencies.store(None)
-            }
+            let old = storedDependencies.load()
+            storedDependencies.store(None)
+            if (let Some(value) <- old) { value.clear() }
         }
     }
 

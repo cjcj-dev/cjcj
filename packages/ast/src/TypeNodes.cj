@@ -131,8 +131,9 @@ public class RefType <: Type {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments.load())
+            let old = storedTypeArguments.load()
             storedTypeArguments.store(None)
+            ClearBodyList(old)
         }
     }
 
@@ -324,8 +325,9 @@ public class QualifiedType <: Type {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments.load())
+            let old = storedTypeArguments.load()
             storedTypeArguments.store(None)
+            ClearBodyList(old)
         }
     }
 

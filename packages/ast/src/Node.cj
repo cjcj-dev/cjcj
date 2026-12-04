@@ -1008,8 +1008,9 @@ public class Reference {
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
             bodyTargets.Clear(results, this, node, None, ClearBodyList<Option<Decl>>)) { return }
         synchronized(targetsLocks[Int64(targetsStripe)]) {
-            ClearBodyList(storedTargets.load())
+            let old = storedTargets.load()
             storedTargets.store(None)
+            ClearBodyList(old)
         }
     }
 

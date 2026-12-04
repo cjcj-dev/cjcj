@@ -75,7 +75,9 @@ public open class Expr <: Node {
     }
     func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     func SetStoredMapExpr(value: Option<Expr>): Unit { storedMapExpr = value }
-    func SetStoredConstNumValue(value: Option<ConstNumValue>): Unit { constNumValueOpt.store(value) }
+    func SetStoredConstNumValue(value: Option<ConstNumValue>): Unit {
+        synchronized(LazyFieldLock()) { constNumValueOpt.store(value) }
+    }
     func SetStoredIsConst(value: Bool): Unit { storedIsConst = value }
     func SetStoredIsBaseFunc(value: Bool): Unit { storedIsBaseFunc = value }
     func SetStoredIsInFlowExpr(value: Bool): Unit { storedIsInFlowExpr = value }
@@ -1469,8 +1471,9 @@ public class CallExpr <: Expr {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyDefaultArgs.Clear(results, this, this, None, ClearBodyList<FuncArg>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedDefaultArgs.load())
+            let old = storedDefaultArgs.load()
             storedDefaultArgs.store(None)
+            ClearBodyList(old)
         }
     }
 
@@ -1569,8 +1572,9 @@ public open class NameReferenceExpr <: Expr {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments.load())
+            let old = storedTypeArguments.load()
             storedTypeArguments.store(None)
+            ClearBodyList(old)
         }
     }
 
@@ -1674,8 +1678,9 @@ public open class NameReferenceExpr <: Expr {
             }
         }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedInstantiationTypes.load())
+            let old = storedInstantiationTypes.load()
             storedInstantiationTypes.store(None)
+            ClearBodyList(old)
         }
     }
 
@@ -1688,7 +1693,7 @@ public open class NameReferenceExpr <: Expr {
 
     func SetStoredNameRefInfo(types: Option<ArrayList<Ty>>, callOrPattern: Option<Node>,
         matchedParentTy: Option<Ty>, aliasTarget: Option<TypeAliasDecl>): Unit {
-        storedInstantiationTypes.store(types)
+        synchronized(LazyFieldLock()) { storedInstantiationTypes.store(types) }
         storedCallOrPattern = callOrPattern
         storedMatchedParentTy = matchedParentTy
         storedAliasTarget = aliasTarget
@@ -1861,8 +1866,9 @@ public class MemberAccess <: NameReferenceExpr {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTargets.Clear(results, this, this, None, ClearBodyList<Option<FuncDecl>>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTargets.load())
+            let old = storedTargets.load()
             storedTargets.store(None)
+            ClearBodyList(old)
         }
     }
 
@@ -1919,8 +1925,9 @@ public class MemberAccess <: NameReferenceExpr {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyFoundUpperBoundMap.Clear(results, this, this, None, ClearBodyList<(Decl, ArrayList<Ty>)>)) { return }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedFoundUpperBoundMap.load())
+            let old = storedFoundUpperBoundMap.load()
             storedFoundUpperBoundMap.store(None)
+            ClearBodyList(old)
         }
     }
 

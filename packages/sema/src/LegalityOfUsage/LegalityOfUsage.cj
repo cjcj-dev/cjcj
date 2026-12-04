@@ -782,7 +782,8 @@ private func RunByFileWithTypeManager(
     let capped = if (threadNum > 16) { 16 } else { threadNum }
     let width = if (files.size < capped) { files.size } else { capped }
     let nextFile = AtomicInt64(0)
-    let outputs = Array<Option<(Array<BasicDiagnostic>, Option<Exception>)>>(files.size, repeat: None)
+    let outputs = Array<Option<(Array<BasicDiagnostic>, (TypeManager) -> Unit, Option<Exception>)>>(
+        files.size, repeat: None)
     let queue = TaskQueue(width)
     let results = ArrayList<TaskResult<Unit>>(width)
     for (ordinal in 0..width) {
@@ -799,7 +800,7 @@ private func RunByFileWithTypeManager(
                     } catch (e: Exception) {
                         failure = Some(e)
                     }
-                    outputs[index] = Some((workerDiag.TakeBodyEmissions(), failure))
+                    outputs[index] = Some((workerDiag.TakeBodyEmissions(), workerTm.TakeBodyUsage(), failure))
                     workerTm.TrimWorkerCachesIfLarge(limit: 1024)
                 }
             } finally {
@@ -810,7 +811,8 @@ private func RunByFileWithTypeManager(
     queue.RunAndWaitForAllTasksCompleted()
     for (result in results) { result.get() }
     for (entry in outputs) {
-        if (let Some((batch, failure)) <- entry) {
+        if (let Some((batch, typeUsage, failure)) <- entry) {
+            typeUsage(typeManager)
             for (diagnostic in batch) { diag.HandleDiagnostic(diagnostic) }
             if (let Some(e) <- failure) { throw e }
         }
