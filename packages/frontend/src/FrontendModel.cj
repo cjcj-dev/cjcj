@@ -1257,6 +1257,7 @@ public class CjoSignatureMaterializer {
     private var flatAllExprs: Int64 = -1
     private var flatImports: Int64 = -1
     private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
+    private var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
     // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
@@ -1837,6 +1838,7 @@ public class CjoSignatureMaterializer {
             flatAllExprs = reader.VectorField(root, 22)
             flatImports = reader.VectorField(root, 12)
             flatImportNames = Array<Option<String>>()
+            flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
             if (!BuildDeclIndex()) { return HashSet<String>() }
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
@@ -2596,6 +2598,7 @@ public class CjoSignatureMaterializer {
         flatAllExprs = -1
         flatImports = -1
         flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2626,6 +2629,7 @@ public class CjoSignatureMaterializer {
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
         flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
         let specificFeatures = CollectFeaturesFromPackage(targetPkg)
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
@@ -2849,6 +2853,7 @@ public class CjoSignatureMaterializer {
         flatAllExprs = -1
         flatImports = -1
         flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2882,6 +2887,7 @@ public class CjoSignatureMaterializer {
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
         flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
         allFileIds = Array<UInt64>(fileSize, repeat: 0u64)
@@ -5782,6 +5788,24 @@ public class CjoSignatureMaterializer {
         return name
     }
 
+    // A package's export map is created once and afterwards only gains or loses entries, so an
+    // imported reference reuses the map found for its import slot instead of hashing the package
+    // name again. A missing map is not remembered; reset together with `flatImportNames`.
+    private func FlatImportExportMap(reader: CjoFlatBuffer, importIdx: Int64,
+        packageName: String): Option<HashMap<String, Decl>> {
+        let count = reader.VectorLength(flatImports)
+        if (flatImportExportMaps.size != count) {
+            flatImportExportMaps = Array<Option<HashMap<String, Decl>>>(count, repeat: None)
+        }
+        let cached = flatImportExportMaps[importIdx]
+        if (cached.isSome()) {
+            return cached
+        }
+        let found = exportIdDeclMaps.get(packageName)
+        flatImportExportMaps[importIdx] = found
+        return found
+    }
+
     private func ResolveImportedFullId(id: CjoFullId): Option<Decl> {
         let importIdx = id.pkgId
         if (flatImports < 0 || importIdx < 0 || (let None <- flat)) {
@@ -5796,7 +5820,7 @@ public class CjoSignatureMaterializer {
             return None
         }
         if (!id.decl.isEmpty()) {
-            if (let Some(exportIdDeclMap) <- exportIdDeclMaps.get(packageName)) {
+            if (let Some(exportIdDeclMap) <- FlatImportExportMap(reader, importIdx, packageName)) {
                 if (let Some(found) <- exportIdDeclMap.get(id.decl)) {
                     return Some(found)
                 }
