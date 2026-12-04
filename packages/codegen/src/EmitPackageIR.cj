@@ -1929,11 +1929,6 @@ private func EmitPrespecializedTypeInfoRecord(cgMod: CGModule, typeInfoName: Str
 
 internal func ShouldEmitStaticGI(staticGI: LLVMValueRef): Bool {
     if (!CGFunction.HasNoUse(staticGI)) {
-        // EraseUselessInstsAndDeclarations skips defined non-declaration globals, so
-        // strip any dead constant-expression users before checking whether staticGI is live.
-        unsafe { LLVMSelfhostGlobalValueRemoveDeadConstantUsers(staticGI) }
-    }
-    if (!CGFunction.HasNoUse(staticGI)) {
         return true
     }
     let linkage = unsafe { LLVMGetLinkage(staticGI) }

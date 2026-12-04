@@ -49,6 +49,11 @@ private func CollectEligibleGlobals(moduleRef: LLVMModuleRef, declarationsOnly: 
     let globals = ArrayList<LLVMValueRef>()
     var globalValue = unsafe { LLVMGetFirstGlobal(moduleRef) }
     while (!globalValue.isNull()) {
+        if (declarationsOnly && !CGFunction.HasNoUse(globalValue)) {
+            // Preserve dead constant-user cleanup on defined globals (e.g. static generic TIs
+            // queried later by ShouldEmitStaticGI) without altering the incremental link path.
+            unsafe { LLVMSelfhostGlobalValueRemoveDeadConstantUsers(globalValue) }
+        }
         if (IsEligibleGlobal(globalValue, declarationsOnly)) {
             globals.add(globalValue)
         }
@@ -61,6 +66,9 @@ private func CollectEligibleFunctions(moduleRef: LLVMModuleRef, declarationsOnly
     let functionValues = ArrayList<LLVMValueRef>()
     var functionValue = unsafe { LLVMGetFirstFunction(moduleRef) }
     while (!functionValue.isNull()) {
+        if (declarationsOnly && !CGFunction.HasNoUse(functionValue)) {
+            unsafe { LLVMSelfhostGlobalValueRemoveDeadConstantUsers(functionValue) }
+        }
         if (IsEligibleFunction(functionValue, declarationsOnly)) {
             functionValues.add(functionValue)
         }
