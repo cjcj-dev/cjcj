@@ -100,7 +100,7 @@ public class DIBuilder {
     private var needSubprogram: Bool = false
     private var paramNo: UIntNative = 0
     private var genericID: UInt64 = 0
-    private let lexicalBlocks: HashMap<String, LLVMMetadataRef> = HashMap<String, LLVMMetadataRef>()
+    private let lexicalBlocks = HashMap<LexicalBlockKey, LLVMMetadataRef>()
     private let typeCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
     private let enumCtorCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
 
@@ -635,28 +635,20 @@ public class DIBuilder {
 
     private func GetOrCreateLexicalScope(position: DebugLocation, subprogram: LLVMMetadataRef,
         scopeInfo: ArrayList<Int64>): LLVMMetadataRef {
-        let key = ScopeInfoKey(scopeInfo)
-        if (let Some(scope) <- lexicalBlocks.get(key)) {
-            return scope
-        }
-        let parentInfo = ArrayList<Int64>()
-        var idx: Int64 = 0
-        while (idx < scopeInfo.size - 1) {
-            parentInfo.add(scopeInfo[idx])
-            idx++
-        }
-        let parentScope = if (parentInfo.size == 1) {
-            subprogram
-        } else {
-            GetOrCreateLexicalScope(position, subprogram, parentInfo)
-        }
-        let file = unsafe { LLVMDIScopeGetFile(subprogram) }
+        var parent = subprogram
         let begin = position.GetBeginPos()
-        let lexicalBlock = unsafe {
-            LLVMDIBuilderCreateLexicalBlock(raw, parentScope, file, begin.line, begin.column)
+        for (i in 1..scopeInfo.size) {
+            let key = LexicalBlockKey(scopeInfo[0], parent.toUIntNative(), scopeInfo[i])
+            if (let Some(existing) <- lexicalBlocks.get(key)) {
+                parent = existing
+            } else {
+                parent = unsafe {
+                    LLVMDIBuilderCreateLexicalBlock(raw, parent, LLVMDIScopeGetFile(subprogram), begin.line, begin.column)
+                }
+                lexicalBlocks[key] = parent
+            }
         }
-        lexicalBlocks[ScopeInfoKey(position.GetScopeInfo())] = lexicalBlock
-        return lexicalBlock
+        return parent
     }
 
     public func Finalize(): Unit {
@@ -2222,13 +2214,20 @@ private func GenerateGenericFuncName(funcName: String, genericTypeParams: ArrayL
     return typeName
 }
 
-private func ScopeInfoKey(scopeInfo: ArrayList<Int64>): String {
-    var key = ""
-    for (value in scopeInfo) {
-        key += value.toString()
-        key += ":"
+// The first path component names the root, whose LLVM scope is the subprogram.
+private struct LexicalBlockKey <: Hashable & Equatable<LexicalBlockKey> {
+    LexicalBlockKey(let root: Int64, let parent: UIntNative, let child: Int64) {}
+
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return (root * 31 + parent.hashCode()) * 31 + child
     }
-    return key
+
+    public operator func ==(other: LexicalBlockKey): Bool {
+        return root == other.root && parent == other.parent && child == other.child
+    }
+
+    public operator func !=(other: LexicalBlockKey): Bool { return !(this == other) }
 }
 
 @When[os == "Windows"]
