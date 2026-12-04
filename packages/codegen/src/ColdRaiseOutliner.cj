@@ -258,10 +258,51 @@ private func IsInBlock(value: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
         unsafe { LLVMGetInstructionParent(value) }.toUIntNative() == block.toUIntNative()
 }
 
+private func IsManagedBasePointerType(ty: LLVMTypeRef): Bool {
+    if (unsafe { LLVMGetTypeKind(ty) } != COLD_RAISE_TYPE_POINTER ||
+        unsafe { LLVMGetPointerAddressSpace(ty) } != 1u32) {
+        return false
+    }
+    let elemTy = unsafe { LLVMGetElementType(ty) }
+    return !elemTy.isNull() && unsafe { LLVMGetTypeKind(elemTy) } == COLD_RAISE_TYPE_INTEGER &&
+        unsafe { LLVMGetIntTypeWidth(elemTy) } == 8u32
+}
+
+private func FindParamIndex(rawFunction: LLVMValueRef, value: LLVMValueRef): Int64 {
+    let count = unsafe { LLVMCountParams(rawFunction) }
+    var idx: UInt32 = 0u32
+    while (idx < count) {
+        if (unsafe { LLVMGetParam(rawFunction, idx) }.toUIntNative() == value.toUIntNative()) {
+            return Int64(idx)
+        }
+        idx++
+    }
+    return -1
+}
+
+private func IsRecordMutThisParam(rawFunction: LLVMValueRef, paramIdx: Int64): Bool {
+    if (!HasAttributeAtIndex(rawFunction, UInt32.Max, STRUCT_MUT_FUNC_ATTR)) {
+        return false
+    }
+    let thisIdx: Int64 = if (HasAttributeAtIndex(rawFunction, 1u32, "sret")) { 1 } else { 0 }
+    return paramIdx == thisIdx
+}
+
+private func ParentAllowsABIForwardedNoAlias(rawFunction: LLVMValueRef): Bool {
+    return !HasAttributeAtIndex(rawFunction, UInt32.Max, CFUNC_ATTR) &&
+        !HasAttributeAtIndex(rawFunction, UInt32.Max, C2CJ_ATTR) &&
+        !HasAttributeAtIndex(rawFunction, UInt32.Max, CJ2C_ATTR) &&
+        !HasAttributeAtIndex(rawFunction, UInt32.Max, "pkg_c_wrapper") &&
+        !HasAttributeAtIndex(rawFunction, UInt32.Max, CJSTUB_ATTR)
+}
+
 // A live-in may cross the call boundary only when the helper sees the same
-// value with the same GC meaning: scalars, managed base references and
-// non-instruction (argument) raw pointers.
-private func IsTransferableLiveIn(value: LLVMValueRef): Bool {
+// value with the same GC meaning: scalars, canonical `i8 addrspace(1)*` base
+// references (never a `record_mut` derived `this`), and non-sret/non-byval
+// `addrspace(0)` pointer arguments.
+// CJIRVerifier::visitFunction requires every `addrspace(1)*` parameter of a
+// non-`record_mut` `gc "cangjie"` function to be strictly `i8 addrspace(1)*`.
+private func IsTransferableLiveIn(rawFunction: LLVMValueRef, value: LLVMValueRef): Bool {
     let ty = unsafe { LLVMTypeOf(value) }
     let kind = unsafe { LLVMGetTypeKind(ty) }
     if (kind == COLD_RAISE_TYPE_INTEGER || kind == COLD_RAISE_TYPE_HALF || kind == COLD_RAISE_TYPE_FLOAT ||
@@ -271,11 +312,26 @@ private func IsTransferableLiveIn(value: LLVMValueRef): Bool {
     if (kind != COLD_RAISE_TYPE_POINTER) {
         return false
     }
-    if (!unsafe { LLVMIsAArgument(value) }.isNull()) {
-        return true
+    let addrSpace = unsafe { LLVMGetPointerAddressSpace(ty) }
+    let isArgument = !unsafe { LLVMIsAArgument(value) }.isNull()
+    if (addrSpace == 0u32) {
+        if (!isArgument) {
+            return false
+        }
+        let paramIdx = FindParamIndex(rawFunction, value)
+        if (paramIdx < 0) {
+            return false
+        }
+        let attrIdx = UInt32(paramIdx) + 1u32
+        return !HasAttributeAtIndex(rawFunction, attrIdx, "sret") &&
+            !HasAttributeAtIndex(rawFunction, attrIdx, "byval")
     }
-    if (unsafe { LLVMGetPointerAddressSpace(ty) } != 1u32) {
+    if (!IsManagedBasePointerType(ty)) {
         return false
+    }
+    if (isArgument) {
+        let paramIdx = FindParamIndex(rawFunction, value)
+        return paramIdx >= 0 && !IsRecordMutThisParam(rawFunction, paramIdx)
     }
     // Loads and calls produce base references; GEP/cast results may be derived.
     let opcode = unsafe { LLVMGetInstructionOpcode(value) }
@@ -417,7 +473,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                     }
                     continue
                 }
-                if (!IsTransferableLiveIn(operand)) {
+                if (!IsTransferableLiveIn(rawFunction, operand)) {
                     return false
                 }
                 if (IndexOfValue(liveIns, operand) < 0) {
@@ -442,6 +498,18 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     AddFnAttr(helper, "noinline")
     AddFnAttr(helper, "noreturn")
     AddFnAttr(helper, "cold")
+    if (ParentAllowsABIForwardedNoAlias(rawFunction)) {
+        for (i in 0..liveIns.size) {
+            let liveIn = liveIns[i]
+            if (!unsafe { LLVMIsAArgument(liveIn) }.isNull() &&
+                unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(liveIn)) } == 0u32) {
+                let parentIdx = FindParamIndex(rawFunction, liveIn)
+                if (parentIdx >= 0 && HasAttributeAtIndex(rawFunction, UInt32(parentIdx) + 1u32, "noalias")) {
+                    AddParamAttr(helper, UInt32(i), "noalias")
+                }
+            }
+        }
+    }
     let throwLoc = unsafe { LLVMInstructionGetDebugLoc(throwCall) }
     let helperScope = ColdRaiseHelperSubprogram(cgMod, rawFunction, helper, throwLoc)
     let helperLoc = if (helperScope.isNull()) {
