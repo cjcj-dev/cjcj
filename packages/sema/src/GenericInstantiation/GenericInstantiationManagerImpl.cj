@@ -772,6 +772,27 @@ private enum DiscoveryRef {
     | Pending(Int64)
 }
 
+// Flat (parent, target) dedup key for wave discovery edges. One process-wide set of
+// value keys replaces a HashSet<Int64> allocated per discovering parent.
+internal struct DiscoveryEdgeKey <: Hashable & Equatable<DiscoveryEdgeKey> {
+    let parentId: Int64
+    let targetId: Int64
+    let hash: Int64
+
+    @OverflowWrapping
+    init(parentId: Int64, targetId: Int64) {
+        this.parentId = parentId
+        this.targetId = targetId
+        this.hash = parentId * 1315423911 + targetId
+    }
+
+    public func hashCode(): Int64 { return hash }
+
+    public operator func ==(right: DiscoveryEdgeKey): Bool {
+        return hash == right.hash && parentId == right.parentId && targetId == right.targetId
+    }
+}
+
 private class WaveCloneTask {
     let genericDecl: Decl
     let subst: TypeSubst
@@ -1598,7 +1619,10 @@ class GenericInstantiationManagerImpl {
 
     private func FindInCacheByArgs(genericDecl: Decl, instTys: ArrayList<Ty>, pkg: Option<Package>): Option<Decl> {
         if (instTys.isEmpty()) { return None }
-        let key = ArgsCacheKey(genericDecl.objectId, instTys)
+        return FindInCacheByArgsKey(ArgsCacheKey(genericDecl.objectId, instTys), pkg)
+    }
+
+    private func FindInCacheByArgsKey(key: ArgsCacheKey, pkg: Option<Package>): Option<Decl> {
         if (let Some(cached) <- declInstantiationByArgsMap.get(key)) {
             if (let Some(currentPkg) <- pkg) {
                 if (cached.fullPackageName == currentPkg.fullPackageName) {
@@ -2054,17 +2078,10 @@ class GenericInstantiationManagerImpl {
         let tm = ci.typeManager
         let initialInstCount = pkg.genericInstantiatedDecls.size
         let discoveryEdges = HashMap<Int64, ArrayList<Node>>()
-        let discoverySeen = HashMap<Int64, HashSet<Int64>>()
+        let discoverySeen = HashSet<DiscoveryEdgeKey>()
         let cloneRecordsByInstId = HashMap<Int64, (Decl, ArrayList<(Decl, Decl)>)>()
         let addDiscoveryEdge = { parentId: Int64, target: Node =>
-            let seen = if (let Some(existing) <- discoverySeen.get(parentId)) {
-                existing
-            } else {
-                let created = HashSet<Int64>()
-                discoverySeen[parentId] = created
-                created
-            }
-            if (seen.add(target.objectId)) {
+            if (discoverySeen.add(DiscoveryEdgeKey(parentId, target.objectId))) {
                 let edges = if (let Some(existing) <- discoveryEdges.get(parentId)) {
                     existing
                 } else {
@@ -2115,13 +2132,13 @@ class GenericInstantiationManagerImpl {
                 return
             }
             if (instTys.isEmpty() || Ty.ExistGeneric(instTys)) { return }
-            if (let Some(cached) <- FindInCacheByArgs(generalDecl, instTys, Some(pkg))) {
+            let argsKey = ArgsCacheKey(generalDecl.objectId, instTys)
+            if (let Some(cached) <- FindInCacheByArgsKey(argsKey, Some(pkg))) {
                 wavePendingEdges.add((parentId, DiscoveryRef.Ready(cached)))
                 return
             }
             let genericInfo = ConstructGenericInfo(generalDecl, instTys)
             if (genericInfo.gTyToTyMap.IsEmpty()) { return }
-            let argsKey = ArgsCacheKey(generalDecl.objectId, instTys)
             if (let Some(cached) <- FindInCache(genericInfo, pkg)) {
                 if (!declInstantiationByArgsMap.contains(argsKey)) {
                     declInstantiationByArgsMap[argsKey] = cached
