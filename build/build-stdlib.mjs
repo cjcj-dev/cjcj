@@ -486,6 +486,28 @@ export function requiredStdOutputs({stage,cross,tuple,shared,os,include}){
     ...(!cross&&os==='linux'&&stage==='stage3-std'?[modules+'libstd.core.bc']:[]),
     ...(include?[modules+'std.ast.cjo']:[])];
 }
+export function stdlibCmakePath(value,os){
+  return os==='win32'?value.replaceAll('\\','/'):value;
+}
+export function stdlibBuildEnvironment(sdk,platform,{cjHeapSize,jobs:buildJobs,base}={}){
+  const p=sdkPlatform(platform);
+  const env=cleanSdkEnvironment(sdk,p.key,base);
+  // stdlib/libs/std/core/native/CMakeLists.txt:61 expands $ENV{CANGJIE_HOME} unquoted in CMake.
+  if(p.os==='win32'&&env.CANGJIE_HOME)env.CANGJIE_HOME=stdlibCmakePath(env.CANGJIE_HOME,p.os);
+  if(cjHeapSize!==undefined)env.cjHeapSize=cjHeapSize;
+  if(buildJobs!==undefined)env.CANGJIE_BUILD_JOBS=buildJobs;
+  return env;
+}
+export function stdlibNativeTargetArgs({os,stdlib,snap}){
+  const norm=value=>stdlibCmakePath(value,os);
+  return [
+    // stdlib/build.py:598-607 searches PATH for clang/clang++ unless --target-toolchain is set;
+    // select Apple /usr/bin rather than the SDK's LLVM 15 clang++ on native Darwin.
+    ...(os==='darwin'?['--target-toolchain','/usr/bin']:[]),
+    '--target-lib='+norm(stdlib+'/build/build/lib'),
+    '--target-lib='+norm(snap),
+  ];
+}
 async function buildStdPass(a,darwinSdk){
   const src=path.resolve(a.sources),stdlib=src+'/runtime/stdlib',out=path.resolve(a.out),parent=path.resolve(a.sdk);
   const cross=a.cross,p=sdkPlatform(a.platform),tuple=cross?crossTuples[cross]:p.tuple;
@@ -497,8 +519,8 @@ async function buildStdPass(a,darwinSdk){
   const py=await resolveHostPython(parent);
   ensureDir(work);
   for(const [from,to] of [['bounds','boundscheck-v1.1.16'],['pcre2','pcre2']])copySource(src+'/'+from,stdlib+'/third_party/'+to);
-  const roots=['lib/'+tuple,'runtime/lib/'+tuple],env=cleanSdkEnvironment(sdk,darwinSdk?'darwin-arm64':p.key);
-  Object.assign(env,{cjHeapSize,CANGJIE_BUILD_JOBS:j});
+  const roots=['lib/'+tuple,'runtime/lib/'+tuple];
+  const env=stdlibBuildEnvironment(sdk,darwinSdk?'darwin-arm64':p.key,{cjHeapSize,jobs:j});
   if(darwinSdk){
     const native=path.resolve(a.native||runtime);
     copyTree(native+'/'+roots[0],sdk+'/'+roots[0]);
@@ -547,7 +569,7 @@ async function buildStdPass(a,darwinSdk){
     }else{
       const snap=work+'/runtime-input',arch=p.arch==='arm64'?'aarch64':'x86_64';
       for(const rel of roots)copyTree(runtime+'/'+rel,snap+'/common/'+(p.os==='win32'?'windows':p.os)+'_'+buildType+'_'+arch+'/'+rel);
-      buildArgs.push('--target-lib='+stdlib+'/build/build/lib','--target-lib='+snap);
+      buildArgs.push(...stdlibNativeTargetArgs({os:p.os,stdlib,snap}));
     }
     if(a['local-mode-api'])buildArgs.push('--local_mode_api');
   }else{
@@ -560,10 +582,11 @@ async function buildStdPass(a,darwinSdk){
     ensureDir(modules);ensureDir(sdk+'/modules');
     const link=sdk+'/modules/'+tuple;
     rmrf(link);fs.symlinkSync(modules,link,'dir');
-    buildArgs.push('--target',cross,'--target-toolchain',target.tool,'--target-sysroot',target.sysroot,
-      ...[src+'/runtime/runtime/output',...roots.map(dir=>runtime+'/'+dir),...target.libs].map(lib=>'--target-lib='+lib));
+    const norm=value=>stdlibCmakePath(value,p.os);
+    buildArgs.push('--target',cross,'--target-toolchain',norm(target.tool),'--target-sysroot',norm(target.sysroot),
+      ...[src+'/runtime/runtime/output',...roots.map(dir=>runtime+'/'+dir),...target.libs].map(lib=>'--target-lib='+norm(lib)));
   }
-  if(include)buildArgs.push('--include='+include);
+  if(include)buildArgs.push('--include='+stdlibCmakePath(include,p.os));
   buildArgs.push(...stdlibBuildFlags(a.stage,cross));
   buildPy(...buildArgs);buildPy('install','--prefix',install);
   const required=requiredStdOutputs({stage:a.stage,cross,tuple,shared:p.shared,os:p.os,include});

@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
 import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
+import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
@@ -1471,4 +1472,101 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   const x64=pkg.steps.findIndex(s=>s.uses?.includes('setup-node')&&s.with.architecture==='x64');
   assert.ok(rosetta>=0 && x64>rosetta && x64<pkg.steps.findIndex(s=>s.run?.includes('--verify-relocated')));
   for(const i of [rosetta,x64])assert.equal(pkg.steps[i].if,"matrix.host == 'darwin-x64'");
+});
+
+test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{
+  const dir=fixture(t);
+  const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage0'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
+  const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
+  put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
+  put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
+  for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
+    'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
+  const files=['modules/'+winTuple+'/std/std.core.cjo','modules/'+winTuple+'/std/std.ast.cjo',lib+'/libcangjie-std-core.a',
+    run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
+    'third_party/flatbuffers/modules/current'];
+  put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
+with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
+if sys.argv[1]=='install':
+ for rel in ${JSON.stringify(files)}:
+  f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
+`);
+  cli('build-stdlib',['--stage','stage3-std','--platform','windows-x64','--sources',src,'--runtime',rt,'--sdk',sdk,'--include',inc,'--out',out],
+    noHeap,hardware(dir,16,4));
+  const calls=fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
+  const buildCall=calls.find(c=>c.argv[0]==='build');
+  assert.ok(buildCall,'expected build invocation');
+  assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
+  assert.ok(buildCall.home.endsWith('/a/cjcj/stage0'),buildCall.home);
+  const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
+  assert.equal(targetLibs.length,2,JSON.stringify(targetLibs));
+  for(const arg of targetLibs)assert.equal(arg.includes('\\'),false,'--target-lib must not contain backslashes: '+arg);
+  const includeArg=buildCall.argv.find(a=>a.startsWith('--include='));
+  assert.ok(includeArg,'expected --include arg');
+  assert.equal(includeArg.includes('\\'),false,'--include must not contain backslashes: '+includeArg);
+  assert.ok(includeArg.endsWith('/a/cjcj/inc'),includeArg);
+  assert.equal(buildCall.argv.includes('--target-toolchain'),false,'Windows native stdlib must not pass --target-toolchain');
+});
+
+test('native Darwin stdlib passes --target-toolchain /usr/bin while Linux does not',linux,t=>{
+  for(const [platform,winTuple,suffix,expectAppleToolchain] of [
+    ['darwin-arm64','darwin_aarch64_cjnative','.dylib',true],
+    ['linux-x64','linux_x86_64_cjnative','.so',false],
+  ]){
+    const {src,sdk,rt,out}=stdlibFixture(t,winTuple,suffix);
+    cli('build-stdlib',['--stage','stage1-std','--platform',platform,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+      noHeap,hardware(path.dirname(src),16,4));
+    const build=JSON.parse(fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').split('\n')[1]);
+    const idx=build.indexOf('--target-toolchain');
+    if(expectAppleToolchain){
+      assert.ok(idx>=0,'expected --target-toolchain for '+platform+': '+JSON.stringify(build));
+      assert.equal(build[idx+1],'/usr/bin');
+    }else{
+      assert.equal(idx,-1,'unexpected --target-toolchain for '+platform+': '+JSON.stringify(build));
+    }
+  }
+});
+
+test('stdlib helpers normalize Windows drive paths for CMake and select Apple /usr/bin on native Darwin',()=>{
+  const winEnv=stdlibBuildEnvironment('D:\\a\\cjcj\\stage0','windows-x64',{cjHeapSize:'4096MB',jobs:'4',base:{PATH:'C:\\Windows'}});
+  assert.equal(winEnv.CANGJIE_HOME,'D:/a/cjcj/stage0');
+  assert.equal(winEnv.CANGJIE_HOME.includes('\\'),false);
+  assert.equal(winEnv.cjHeapSize,'4096MB');
+  assert.equal(winEnv.CANGJIE_BUILD_JOBS,'4');
+  // common.mjs cleanSdkEnvironment stays untouched for non-stdlib callers.
+  assert.equal(cleanSdkEnvironment('D:\\a\\cjcj\\stage0','windows-x64',{PATH:'C:\\Windows'}).CANGJIE_HOME,'D:\\a\\cjcj\\stage0');
+
+  const winArgs=stdlibNativeTargetArgs({os:'win32',stdlib:'D:\\a\\cjcj\\src\\runtime\\stdlib',snap:'D:\\a\\cjcj\\out.work\\runtime-input'});
+  assert.deepEqual(winArgs,[
+    '--target-lib=D:/a/cjcj/src/runtime/stdlib/build/build/lib',
+    '--target-lib=D:/a/cjcj/out.work/runtime-input',
+  ]);
+  assert.equal(stdlibCmakePath('D:\\a\\cjcj\\include','win32'),'D:/a/cjcj/include');
+  assert.equal(stdlibCmakePath('/opt/a\\b','linux'),'/opt/a\\b');
+
+  assert.deepEqual(stdlibNativeTargetArgs({os:'darwin',stdlib:'/tmp/stdlib',snap:'/tmp/snap'}),[
+    '--target-toolchain','/usr/bin',
+    '--target-lib=/tmp/stdlib/build/build/lib',
+    '--target-lib=/tmp/snap',
+  ]);
+  assert.deepEqual(stdlibNativeTargetArgs({os:'linux',stdlib:'/tmp/stdlib',snap:'/tmp/snap'}),[
+    '--target-lib=/tmp/stdlib/build/build/lib',
+    '--target-lib=/tmp/snap',
+  ]);
+});
+
+test('frontend_tool cjpm.toml carries the LLVM shim link-option and rewrites cleanly on Windows',async t=>{
+  const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw';
+  put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
+  put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
+  put(mingw+'/x86_64-w64-mingw32/lib/libc++.a','cxx');
+  for(const rel of ['packages/cjc/cjpm.toml','packages/frontend_tool/cjpm.toml']){
+    put(source+'/'+rel,fs.readFileSync(path.join(repo,rel),'utf8'));
+  }
+  const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{});
+  const ft=changes['packages/frontend_tool/cjpm.toml'];
+  assert.ok(ft,'expected frontend_tool/cjpm.toml to be rewritten for Windows');
+  assert.ok(ft.args.some(a=>a.endsWith('cjselfhost_llvmshim.o')));
+  assert.ok(ft.args.some(a=>a.endsWith('libLLVM-15.dll')));
+  assert.ok(ft.args.includes('-lc++'));
 });
