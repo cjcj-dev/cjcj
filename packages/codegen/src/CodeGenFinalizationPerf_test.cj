@@ -194,6 +194,13 @@ public class CodeGenFinalizationPerfTest {
         return output
     }
 
+    private func ExpectSplitWriterFailure(pkg: CGPkgContext): Unit {
+        try {
+            GenSubCHIRPackages(pkg)
+            @Fail("expected split writer failure")
+        } catch (_: SplitWriterFailure) {}
+    }
+
     @TestCase
     public func splitWriterSeesLocalizedSymbolsBeforeThrow(): Unit {
         WithSplitModules(false, { pkg, opts =>
@@ -202,7 +209,7 @@ public class CodeGenFinalizationPerfTest {
                 @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
                 throw SplitWriterFailure()
             }
-            @ExpectThrows[SplitWriterFailure](GenSubCHIRPackages(pkg))
+            ExpectSplitWriterFailure(pkg)
             @Expect(pkg.GetLocalizedSymbols().contains("dead_0"), true)
         })
     }
@@ -303,7 +310,7 @@ public class CodeGenFinalizationPerfTest {
                     @Expect(index, 0)
                     throw SplitWriterFailure()
                 }
-                @ExpectThrows[SplitWriterFailure](GenSubCHIRPackages(pkg))
+                ExpectSplitWriterFailure(pkg)
                 for (module in pkg.GetCGModules()) {
                     @Expect(module.GetLLVMModule().isNone(), true)
                     @Expect(module.GetLLVMContext().isClosed(), true)
