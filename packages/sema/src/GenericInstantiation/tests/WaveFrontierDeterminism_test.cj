@@ -150,4 +150,100 @@ class WaveFrontierDeterminismTest {
             @Expect(serialSet.contains(name))
         }
     }
+
+    @TestCase
+    func dfsOrderParityAcrossAllInstantiationTables(): Unit {
+        let code = """
+            struct Wrap<T> {
+                Wrap(let item: T) {}
+                func read(): T { item }
+            }
+            func G<T>(x: T): T { x }
+            func A<T>(x: T): T {
+                let w = Wrap<T>(x)
+                G<T>(w.read())
+            }
+            main(): Int64 {
+                let a = A<Int64>(1)
+                let b = G<Bool>(true)
+                let w = Wrap<Bool>(b)
+                if (w.read()) { a } else { 0 }
+            }
+            """
+        let runAndSnapshot = { jobs: UInt64 =>
+            let result = CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA)
+            @Assert(result.ok)
+            let pkg = RequireFirstPackage(result)
+            for (file in pkg.files) {
+                file.fileName = "wave_dfs_order.cj"
+                file.fileHash = 0x57415646u64
+            }
+            let ci = result.instance.faithfulSemaInstance.getOrThrow()
+            ci.globalOptions.optimizationLevel = OptimizationLevel.O2
+            ci.globalOptions.jobs = MaybeUInt64(jobs)
+            let manager = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
+            manager.ResetGenericInstantiationStage()
+            manager.GenericInstantiatePackage(pkg)
+
+            let mangler = CHIRMangler(false)
+            mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+
+            let pkgOrder = ArrayList<String>()
+            for (decl in pkg.genericInstantiatedDecls) {
+                if (decl.IsNominalDecl() || decl is FuncDecl) {
+                    pkgOrder.add(mangler.Mangle(decl))
+                }
+            }
+
+            var gDecl: Option<Decl> = None
+            var wrapDecl: Option<Decl> = None
+            for (decl in pkg.files[0].decls) {
+                if (decl.identifier.Val() == "G") { gDecl = Some(decl) }
+                if (decl.identifier.Val() == "Wrap") { wrapDecl = Some(decl) }
+            }
+            let g = gDecl.getOrThrow()
+            let wrap = wrapDecl.getOrThrow()
+
+            let gInstOrder = ArrayList<String>()
+            for (d in manager.GetInstantiatedDecls(g)) {
+                gInstOrder.add(mangler.Mangle(d))
+            }
+            let gPartialOrder = ArrayList<String>()
+            for (d in PartialInstantiation.GetInstantiatedDecl(g)) {
+                gPartialOrder.add(mangler.Mangle(d))
+            }
+            let wrapReadMemberOrder = ArrayList<String>()
+            for (member in wrap.GetMemberDecls()) {
+                if (member.identifier.Val() == "read") {
+                    for (d in PartialInstantiation.GetInstantiatedDecl(member)) {
+                        wrapReadMemberOrder.add(mangler.Mangle(d))
+                    }
+                }
+            }
+            let allGroupsOrder = ArrayList<String>()
+            for ((genDecl, instList) in manager.GetAllGenericToInsDecls()) {
+                let entry = ArrayList<String>()
+                for (inst in instList) { entry.add(mangler.Mangle(inst)) }
+                allGroupsOrder.add("${genDecl.identifier.Val()}:[${String.join(entry.toArray(), delimiter: ",")}]")
+            }
+            (pkgOrder, gInstOrder, gPartialOrder, wrapReadMemberOrder, allGroupsOrder)
+        }
+
+        let (sPkg, sG, sGPartial, sWrapRead, sAll) = runAndSnapshot(1u64)
+        let (pPkg, pG, pGPartial, pWrapRead, pAll) = runAndSnapshot(8u64)
+
+        @Assert(sG.size, 2)
+        @Assert(pG.size, 2)
+        @Assert(sGPartial.size, 2)
+        @Assert(pGPartial.size, 2)
+        @Assert(sWrapRead.size, 2)
+        @Assert(pWrapRead.size, 2)
+        @Assert(pPkg.size, sPkg.size)
+        for (i in 0..sPkg.size) { @Expect(pPkg[i], sPkg[i]) }
+        for (i in 0..sG.size) { @Expect(pG[i], sG[i]) }
+        for (i in 0..sGPartial.size) { @Expect(pGPartial[i], sGPartial[i]) }
+        for (i in 0..sWrapRead.size) { @Expect(pWrapRead[i], sWrapRead[i]) }
+        @Assert(pAll.size, sAll.size)
+        for (i in 0..sAll.size) { @Expect(pAll[i], sAll[i]) }
+    }
 }

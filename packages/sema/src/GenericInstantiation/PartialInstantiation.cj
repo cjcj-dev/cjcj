@@ -41,8 +41,15 @@ private func CopyNodeField(source: Node, target: Node): Unit {
 
 private func shouldRegisterInstantiation(sourceDecl: Decl): Bool {
     match (sourceDecl.astKind) {
-        case ASTKind.FUNC_PARAM | ASTKind.GENERIC_PARAM_DECL | ASTKind.VAR_WITH_PATTERN_DECL =>
+        case ASTKind.GENERIC_PARAM_DECL | ASTKind.VAR_WITH_PATTERN_DECL =>
             return false
+        case ASTKind.FUNC_PARAM =>
+            if ((let Some(param) <- (sourceDecl as FuncParam)) && param.isMemberParam) {
+                return true
+            }
+            return sourceDecl.IsMemberDecl() ||
+                sourceDecl.TestAnyAttr(Attribute.IN_CLASSLIKE, Attribute.IN_STRUCT, Attribute.IN_ENUM) ||
+                sourceDecl.TestAttr(Attribute.IN_EXTEND)
         case ASTKind.VAR_DECL =>
             return sourceDecl.IsMemberDecl() ||
                 sourceDecl.TestAnyAttr(Attribute.GLOBAL, Attribute.ENUM_CONSTRUCTOR, Attribute.IN_CLASSLIKE) ||
@@ -383,6 +390,42 @@ public class PartialInstantiation {
     internal static func RegisterInstantiations(pairs: ArrayList<(Decl, Decl)>): Unit {
         for ((sourceDecl, targetDecl) in pairs) {
             registerInstantiation(sourceDecl, targetDecl)
+        }
+    }
+
+    internal static func ReorderInstantiations(dfsPairs: ArrayList<(Decl, Decl)>): Unit {
+        if (dfsPairs.isEmpty()) { return }
+        let grouped = HashMap<Int64, ArrayList<Decl>>()
+        let reorderedTargetIds = HashSet<Int64>()
+        for ((sourceDecl, targetDecl) in dfsPairs) {
+            reorderedTargetIds.add(targetDecl.objectId)
+            let key = sourceDecl.objectId
+            if (let Some(list) <- grouped.get(key)) {
+                list.add(targetDecl)
+            } else {
+                let list = ArrayList<Decl>()
+                list.add(targetDecl)
+                grouped[key] = list
+            }
+        }
+        for ((genericKey, orderedTargets) in grouped) {
+            let rebuilt = InstantiatedDecls()
+            if (let Some(existing) <- generic2ins.get(genericKey)) {
+                for (decl in existing.values) {
+                    if (!reorderedTargetIds.contains(decl.objectId)) {
+                        let _ = rebuilt.Add(decl)
+                    }
+                }
+            }
+            for (decl in orderedTargets) {
+                let _ = rebuilt.Add(decl)
+            }
+            if (let Some(existing) <- generic2ins.get(genericKey)) {
+                for (decl in existing.values) {
+                    let _ = rebuilt.Add(decl)
+                }
+            }
+            generic2ins[genericKey] = rebuilt
         }
     }
 

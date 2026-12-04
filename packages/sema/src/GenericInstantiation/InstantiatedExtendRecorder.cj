@@ -43,10 +43,12 @@ class InstantiatedExtendRecorder {
         let queue = TaskQueue(width)
         let workers = ArrayList<TaskResult<TypeManager>>(width)
         let total = roots.size
+        let basePolicy = CurrentInstantiationPolicy()
         for (ordinal in 0..width) {
             let start = (ordinal * total) / width
             let end = ((ordinal + 1) * total) / width
-            let state = InstantiationWalkState(typeManager.ForkForBodyLight(UInt64(ordinal)), localVisits: true)
+            let state = InstantiationWalkState(typeManager.ForkForBodyLight(UInt64(ordinal)),
+                localVisits: true, policy: basePolicy.Fork())
             workers.add(queue.AddTask<TypeManager>({ =>
                 for (i in start..end) {
                     RecordInState(gim, roots[i], state)

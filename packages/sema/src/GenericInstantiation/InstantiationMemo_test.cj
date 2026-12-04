@@ -242,11 +242,15 @@ class InstantiationMemoTest {
         let field = VarDecl()
         field.outerDecl = owner
         field.EnableAttr(Attribute.IN_CLASSLIKE)
+        let memberParam = FuncParam()
+        memberParam.isMemberParam = true
+        memberParam.outerDecl = owner
         let param = FuncParam()
         let localVar = VarDecl()
         let bodyBlock = Block()
         bodyBlock.body.add(localVar)
         let params = FuncParamList()
+        params.params.add(memberParam)
         params.params.add(param)
         let funcBody = FuncBody()
         funcBody.paramLists.add(params)
@@ -264,6 +268,7 @@ class InstantiationMemoTest {
         @Expect(PartialInstantiation.GetInstantiatedDecl(owner).size, 1)
         @Expect(PartialInstantiation.GetInstantiatedDecl(field).size, 1)
         @Expect(PartialInstantiation.GetInstantiatedDecl(method).size, 1)
+        @Expect(PartialInstantiation.GetInstantiatedDecl(memberParam).size, 1)
         @Expect(PartialInstantiation.GetInstantiatedDecl(param).isEmpty())
         @Expect(PartialInstantiation.GetInstantiatedDecl(localVar).isEmpty())
     }

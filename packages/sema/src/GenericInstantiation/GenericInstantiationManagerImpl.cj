@@ -1944,7 +1944,8 @@ class GenericInstantiationManagerImpl {
     }
 
     private func reorderInstantiatedDeclsDFS(pkg: Package, initialCount: Int64,
-        discoveryEdges: HashMap<Int64, ArrayList<Node>>): Unit {
+        discoveryEdges: HashMap<Int64, ArrayList<Node>>,
+        cloneRecordsByInstId: HashMap<Int64, (Decl, ArrayList<(Decl, Decl)>)>): Unit {
         if (pkg.genericInstantiatedDecls.size <= initialCount + 1) { return }
         let newSet = HashSet<Int64>()
         for (i in initialCount..pkg.genericInstantiatedDecls.size) {
@@ -1993,6 +1994,59 @@ class GenericInstantiationManagerImpl {
         }
         pkg.genericInstantiatedDecls.clear()
         for (decl in ordered) { pkg.genericInstantiatedDecls.add(decl) }
+
+        // Rebuild instantiatedDeclsMap, genericDeclOrder, and PartialInstantiation's
+        // generic2ins groups (including cloned nominal member decls) in exact DFS order
+        // so GetInstantiatedDecls / GetAllGenericToInsDecls / CHIR emission match serial DFS.
+        let oldGenericOrder = genericDeclOrder.clone()
+        let oldGroups = HashMap<Int64, ArrayList<Decl>>()
+        for (genDecl in oldGenericOrder) {
+            if (let Some(group) <- instantiatedDeclsMap.get(genDecl.objectId)) {
+                oldGroups[genDecl.objectId] = group.values.clone()
+            }
+        }
+        instantiatedDeclsMap.clear()
+        genericDeclOrder.clear()
+        let addOrderedRecord = { genDecl: Decl, instDecl: Decl =>
+            let key = genDecl.objectId
+            let group = if (let Some(existing) <- instantiatedDeclsMap.get(key)) {
+                existing
+            } else {
+                let created = InstantiatedDecls()
+                instantiatedDeclsMap[key] = created
+                genericDeclOrder.add(genDecl)
+                created
+            }
+            let _ = group.Add(instDecl)
+        }
+        for (genDecl in oldGenericOrder) {
+            if (let Some(values) <- oldGroups.get(genDecl.objectId)) {
+                for (instDecl in values) {
+                    if (!newSet.contains(instDecl.objectId)) {
+                        addOrderedRecord(genDecl, instDecl)
+                    }
+                }
+            }
+        }
+        let dfsRegPairs = ArrayList<(Decl, Decl)>()
+        for (i in initialCount..ordered.size) {
+            let instDecl = ordered[i]
+            if (let Some((genDecl, regs)) <- cloneRecordsByInstId.get(instDecl.objectId)) {
+                addOrderedRecord(genDecl, instDecl)
+                for (pair in regs) { dfsRegPairs.add(pair) }
+            } else if (let Some(genDecl) <- instDecl.genericDecl) {
+                addOrderedRecord(genDecl, instDecl)
+                dfsRegPairs.add((genDecl, instDecl))
+            }
+        }
+        for (genDecl in oldGenericOrder) {
+            if (let Some(values) <- oldGroups.get(genDecl.objectId)) {
+                for (instDecl in values) {
+                    addOrderedRecord(genDecl, instDecl)
+                }
+            }
+        }
+        PartialInstantiation.ReorderInstantiations(dfsRegPairs)
     }
 
     private func InstantiateReferencedGenericsParallel(pkg: Package, jobs: Int64): Unit {
@@ -2001,6 +2055,7 @@ class GenericInstantiationManagerImpl {
         let initialInstCount = pkg.genericInstantiatedDecls.size
         let discoveryEdges = HashMap<Int64, ArrayList<Node>>()
         let discoverySeen = HashMap<Int64, HashSet<Int64>>()
+        let cloneRecordsByInstId = HashMap<Int64, (Decl, ArrayList<(Decl, Decl)>)>()
         let addDiscoveryEdge = { parentId: Int64, target: Node =>
             let seen = if (let Some(existing) <- discoverySeen.get(parentId)) {
                 existing
@@ -2273,6 +2328,7 @@ class GenericInstantiationManagerImpl {
                     let task = waveCloneBatch[k]
                     let instantiatedDecl = clonedDecls[k].getOrThrow()
                     PartialInstantiation.RegisterInstantiations(clonedRegs[k])
+                    cloneRecordsByInstId[instantiatedDecl.objectId] = (task.genericDecl, clonedRegs[k])
                     addInstantiationRecord(task.genericDecl, instantiatedDecl, task.subst, argsKey: task.argsKey)
                     if (!SameDecl(task.genericDecl, instantiatedDecl)) {
                         addDeclUnique(pkg.genericInstantiatedDecls, packageInstantiationIds, instantiatedDecl)
@@ -2374,7 +2430,7 @@ class GenericInstantiationManagerImpl {
 
         deferredLocalMembers.clear()
         deferredLocalMembersByParent.clear()
-        reorderInstantiatedDeclsDFS(pkg, initialInstCount, discoveryEdges)
+        reorderInstantiatedDeclsDFS(pkg, initialInstCount, discoveryEdges, cloneRecordsByInstId)
     }
 
     private func InstantiateReferencedGenericsInNode(root: Node, pkg: Package): Unit {
