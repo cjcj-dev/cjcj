@@ -1902,9 +1902,13 @@ public class TypeManager {
                 result = true
             }
         }
-        setSubtypeCache(leaf, root, implicitBoxed, allowOptionBox, result)
+        // Placeholder-dependent answers must not outlive this query. Storing the result
+        // and then removing the same key left the cache exactly as a bare remove does,
+        // so skip the redundant key rebuild and hash insert on the inference hot path.
         if (leaf.HasPlaceholder() || root.HasPlaceholder()) {
             removeSubtypeCache(leaf, root, implicitBoxed, allowOptionBox)
+        } else {
+            setSubtypeCache(leaf, root, implicitBoxed, allowOptionBox, result)
         }
         return result
     }
@@ -4211,6 +4215,11 @@ public class TypeManager {
     private func getInstantiatedGenericTy(ty: GenericsTy, typeMapping: TypeSubst): Ty {
         let first = typeMapping.Get(ty) ?? return ty
         if (!first.IsGeneric() && !first.HasGeneric()) { return first }
+        // Single-hop rename (T -> U with U unmapped): the chain walk below would stop at U
+        // and return it unchanged, so answer without allocating the visited list.
+        if (let Some(firstGen) <- (first as GenericsTy)) {
+            if (typeMapping.Get(firstGen).isNone()) { return first }
+        }
         var current = first
         let visited = ArrayList<GenericsTy>([ty])
         var searching = true
