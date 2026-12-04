@@ -8,13 +8,37 @@ import cjcj::utils.CJC_ASSERT
 private let ins2generic: HashMap<Int64, Decl> = HashMap<Int64, Decl>()
 private let generic2ins = HashMap<Int64, InstantiatedDecls>()
 
+// Groups up to this size dedup by scanning `values`; larger groups switch to a HashSet.
+let INSTANTIATED_DECLS_SCAN_LIMIT: Int64 = 8
+
+// generic2ins and instantiatedDeclsMap keep one group per generic decl alive until the
+// next GI reset, and reorderInstantiatedDeclsDFS rebuilds every group. A group per cloned
+// member typically holds only a few clones, so an eager default-capacity HashSet per group
+// is avoided. Dedup is still by objectId and `values` keeps first-insertion order.
 class InstantiatedDecls {
-    let values = ArrayList<Decl>()
-    private let ids = HashSet<Int64>()
+    let values = ArrayList<Decl>(2)
+    private var ids: Option<HashSet<Int64>> = None
 
     func Add(decl: Decl): Bool {
-        if (!ids.add(decl.objectId)) {
-            return false
+        let id = decl.objectId
+        if (let Some(seen) <- ids) {
+            if (!seen.add(id)) {
+                return false
+            }
+        } else {
+            for (existing in values) {
+                if (existing.objectId == id) {
+                    return false
+                }
+            }
+            if (values.size >= INSTANTIATED_DECLS_SCAN_LIMIT) {
+                let seen = HashSet<Int64>(values.size * 2)
+                for (existing in values) {
+                    seen.add(existing.objectId)
+                }
+                seen.add(id)
+                ids = Some(seen)
+            }
         }
         values.add(decl)
         return true

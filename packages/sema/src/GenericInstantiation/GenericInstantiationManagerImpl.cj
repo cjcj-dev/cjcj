@@ -398,13 +398,17 @@ private func markNoReflectInfo(decl: Decl): Unit {
 }
 
 // C++: Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:496-535.
-private func PerformUpdateAttrDuringClone(genericNode: Node, clonedNode: Node, pkg: Package): Unit {
+// `moduleName` is GetRootPackageName(pkg.fullPackageName), computed once per clone root by
+// the caller: this visitor runs for every cloned node, and GetRootPackageName copies the
+// whole package name (toArray) on each call.
+private func PerformUpdateAttrDuringClone(genericNode: Node, clonedNode: Node, pkg: Package,
+    moduleName: String): Unit {
     if (let None <- (clonedNode as Decl)) {
         return
     }
     let clonedDecl = (clonedNode as Decl).getOrThrow()
     let genericDecl = (genericNode as Decl).getOrThrow()
-    clonedDecl.moduleName = GetRootPackageName(pkg.fullPackageName)
+    clonedDecl.moduleName = moduleName
     clonedDecl.fullPackageName = pkg.fullPackageName
     clonedDecl.curFile = pkg.files[0]
     // The selfhost manager has no incremental-package walk, so C++ needCompile remains its default true.
@@ -1140,9 +1144,10 @@ class GenericInstantiationManagerImpl {
         let pkg = curPkg.getOrThrow()
         let originalParent = info.decl.getOrThrow()
         let types = CloneTypeInstantiator(ci.typeManager, info.gTyToTyMap, TypeSubst())
+        let moduleName = GetRootPackageName(pkg.fullPackageName)
         let cloned = PartialInstantiation.Instantiate(member, { from: Node, to: Node =>
             types.UpdateNode(from, to)
-            PerformUpdateAttrDuringClone(from, to, pkg)
+            PerformUpdateAttrDuringClone(from, to, pkg, moduleName)
             if (let Some(decl) <- (to as Decl)) {
                 if (SameDeclOptions(decl.outerDecl, Some(originalParent))) {
                     decl.outerDecl = parent
@@ -1649,9 +1654,10 @@ class GenericInstantiationManagerImpl {
             return decl
         }
         let types = CloneTypeInstantiator(workerTm, typeMapping, buildCloneGenericToGenericMap(decl))
+        let moduleName = GetRootPackageName(pkg.fullPackageName)
         let cloned = PartialInstantiation.InstantiateParallel(decl, { source: Node, target: Node =>
             types.UpdateNode(source, target)
-            PerformUpdateAttrDuringClone(source, target, pkg)
+            PerformUpdateAttrDuringClone(source, target, pkg, moduleName)
         }, workerPolicy, localRegs)
         if (let Some(clonedDecl) <- (cloned as Decl)) {
             clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
@@ -1672,9 +1678,10 @@ class GenericInstantiationManagerImpl {
             return decl
         }
         let types = CloneTypeInstantiator(ci.typeManager, typeMapping, buildCloneGenericToGenericMap(decl))
+        let moduleName = GetRootPackageName(pkg.fullPackageName)
         let cloned = PartialInstantiation.Instantiate(decl, { source: Node, target: Node =>
             types.UpdateNode(source, target)
-            PerformUpdateAttrDuringClone(source, target, pkg)
+            PerformUpdateAttrDuringClone(source, target, pkg, moduleName)
         })
         if (let Some(clonedDecl) <- (cloned as Decl)) {
             clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
