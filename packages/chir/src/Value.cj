@@ -4,11 +4,31 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::utils.{CJC_ASSERT, IsDebugAssertEnabled}
 import std.collection.*
 import std.sort.*
-import std.sync.Mutex
+import std.sync.{AtomicInt64, Mutex}
 
 // Most literals have a single Constant user. Stripe their locks by immutable ID
 // instead of allocating a Mutex object for every constant in the package.
 private let literalUserLocks = Array<Mutex>(256, { _ => Mutex() })
+
+// Scoped opt-out for fallback body translation where arena.RebuildGlobalUses rebuilds
+// all global/function uses directly from arena bodies.
+private let skipSharedUserTrackingActive = AtomicInt64(0)
+private let skipSharedUserTracking = ThreadLocal<Bool>()
+
+internal func IsSkippingSharedUserTracking(): Bool {
+    if (skipSharedUserTrackingActive.load() == 0) { return false }
+    return skipSharedUserTracking.get() ?? false
+}
+
+internal func WithSkipSharedUserTracking<T>(body: () -> T): T {
+    let prev = skipSharedUserTracking.get()
+    skipSharedUserTrackingActive.fetchAdd(1)
+    skipSharedUserTracking.set(Some(true))
+    try { return body() } finally {
+        skipSharedUserTracking.set(prev)
+        skipSharedUserTrackingActive.fetchAdd(-1)
+    }
+}
 
 public open class Value <: Base & Hashable & Equatable<Value> {
     private var ty: Option<Type>
@@ -16,12 +36,15 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     private let kind: ValueKind
     private let users: ArrayList<Expression> = ArrayList<Expression>(0)
     private let userMutex: Option<Mutex>
+    private let isSharedUserList: Bool
     var passUserPrefix: Int64 = -1
     private var userRewrite: Option<UserRewrite> = None
 
     public init(ty: Option<Type>, identifier: String, kind: ValueKind) {
         super(sharedAttributes: kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC)
-        userMutex = if (kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC) { Some(Mutex()) } else { None }
+        let sharedGlobal = kind == ValueKind.KIND_GLOBALVAR || kind == ValueKind.KIND_FUNC
+        userMutex = if (sharedGlobal) { Some(Mutex()) } else { None }
+        isSharedUserList = sharedGlobal || kind == ValueKind.KIND_LITERAL
         this.ty = ty
         this.identifier = identifier
         this.kind = kind
@@ -110,9 +133,14 @@ public open class Value <: Base & Hashable & Equatable<Value> {
         return userMutex
     }
 
+    internal func IsSharedUserList(): Bool {
+        return isSharedUserList
+    }
+
     private func UserListLock(): Option<Mutex> {
-        if (IsLiteral()) { return Some(literalUserLocks[nodeId % literalUserLocks.size]) }
-        return userMutex
+        if (!isSharedUserList) { return None }
+        if (let Some(mutex) <- userMutex) { return Some(mutex) }
+        return Some(literalUserLocks[nodeId % literalUserLocks.size])
     }
 
     public func GetUsers(): ArrayList<Expression> {
@@ -135,7 +163,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     public func AddUserOnly(expr: Expression): Unit {
-        if (let Some(mutex) <- UserListLock()) {
+        if (isSharedUserList) {
+            if (IsSkippingSharedUserTracking()) { return }
+            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
             synchronized(mutex) {
                 TrackFirstAppend()
                 users.add(expr)
@@ -156,7 +186,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     private func RemoveMatchingUsers(expr: Expression, removeAll: Bool): Unit {
-        if (let Some(mutex) <- UserListLock()) {
+        if (isSharedUserList) {
+            if (IsSkippingSharedUserTracking()) { return }
+            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
             synchronized(mutex) { RemoveMatchingUsersUnderOwner(expr, removeAll) }
         } else { RemoveMatchingUsersUnderOwner(expr, removeAll) }
     }
@@ -239,7 +271,9 @@ public open class Value <: Base & Hashable & Equatable<Value> {
 
     // Moves every occurrence of expr to the end of the list, keeping the occurrence count.
     public func MoveUserToTail(expr: Expression): Unit {
-        if (let Some(mutex) <- UserListLock()) {
+        if (isSharedUserList) {
+            if (IsSkippingSharedUserTracking()) { return }
+            let mutex = if (let Some(m) <- userMutex) { m } else { literalUserLocks[nodeId % literalUserLocks.size] }
             synchronized(mutex) {
                 TrackFirstAppend()
                 MoveUserToTailUnderOwner(expr)

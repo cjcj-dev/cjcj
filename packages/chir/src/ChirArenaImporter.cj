@@ -73,8 +73,10 @@ public class ChirArenaImporter {
         }
     }
 
-    static func ImportPreparedFunction(fn: Function, pkg: ChirArenaPackage): ChirFuncArena {
-        ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true).Run(fn)
+    static func ImportPreparedFunction(fn: Function, pkg: ChirArenaPackage,
+        skipSharedUserOrder!: Bool = false): ChirFuncArena {
+        ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true,
+            skipSharedUserOrder: skipSharedUserOrder).Run(fn)
     }
 
     static func ReleaseLegacyBody(fn: Function, context: Option<CHIRContext>): Unit {
@@ -105,9 +107,10 @@ public class ChirArenaImporter {
         return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
     }
 
-    static func ImportPreparedForMaterialization(fn: Function, pkg: ChirArenaPackage):
-        (ChirFuncArena, Array<Value>, Array<Expression>) {
-        let importBody = ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true)
+    static func ImportPreparedForMaterialization(fn: Function, pkg: ChirArenaPackage,
+        skipSharedUserOrder!: Bool = false): (ChirFuncArena, Array<Value>, Array<Expression>) {
+        let importBody = ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true,
+            skipSharedUserOrder: skipSharedUserOrder)
         let arena = importBody.Run(fn)
         return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
     }
@@ -134,6 +137,7 @@ private class ChirLegacyBodyImport {
 
     private let preparing: Bool
     private let prepared: Bool
+    private let skipSharedUserOrder: Bool
     private let preparedValues = HashSet<Int64>()
     private let delta: Option<PreparedDelta>
     private let knownStrings: Option<HashSet<String>>
@@ -144,12 +148,13 @@ private class ChirLegacyBodyImport {
     private let scannedStrings = HashSet<String>()
 
     init(types: ChirTypeArena, fn: Function, pkg!: Option<ChirArenaPackage> = None,
-        preparing!: Bool = false, prepared!: Bool = false,
+        preparing!: Bool = false, prepared!: Bool = false, skipSharedUserOrder!: Bool = false,
         delta!: Option<PreparedDelta> = None, knownStrings!: Option<HashSet<String>> = None) {
         this.types = types
         this.pkg = pkg
         this.preparing = preparing
         this.prepared = prepared
+        this.skipSharedUserOrder = skipSharedUserOrder
         this.delta = delta
         this.knownStrings = knownStrings
         let id = if (delta.isSome()) { ARENA_INVALID_ID } else { ImportArenaFunctionDecl(types, pkg, fn, prepared) }
@@ -381,10 +386,12 @@ private class ChirLegacyBodyImport {
     }
 
     private func ImportUserOrder(value: Value, id: ValId): Unit {
+        if (skipSharedUserOrder && value.IsSharedUserList()) { return }
         let count = arena.ReadValue(id).userLen
         if (count < 2) { return }
         let ordered = ArrayList<ExprId>(Int64(count))
-        for (user in value.GetUsers()) {
+        let users = if (value.IsSharedUserList()) { value.GetUsers() } else { value.GetUsersRef() }
+        for (user in users) {
             if (let Some(expr) <- expressions.get(user.nodeId)) { ordered.add(expr) }
         }
         if (ArenaValueTag(id) == ARENA_BLOCK) {

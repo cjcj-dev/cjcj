@@ -789,7 +789,8 @@ public class CHIRContext {
         bg.ClearOwnedGroupFast()
     }
 
-    internal static func FreeDetachedPtrLists(ptrLists: ArrayList<ArrayList<Base>>): Unit {
+    internal static func FreeDetachedPtrLists(ptrLists: ArrayList<ArrayList<Base>>,
+        skipSharedUsers!: Bool = false): Unit {
         for (ptrs in ptrLists) {
             for (ptr in ptrs) {
                 if (let Some(localVal) <- (ptr as Value)) {
@@ -818,6 +819,9 @@ public class CHIRContext {
                     let exprOperands = expr.GetOperandsRef()
                     var addedExpr = false
                     for (operand in exprOperands) {
+                        if (skipSharedUsers && operand.IsSharedUserList()) {
+                            continue
+                        }
                         if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
                             operand.GetUsersRef().isEmpty()) {
                             continue
@@ -882,6 +886,7 @@ public class CHIRContext {
 
     public func FreeMemoryInFunc(funcBody: BlockGroup): Unit {
         ClearBlocksInFuncFast(funcBody)
+        let skipShared = IsSkippingSharedUserTracking()
         if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.remove(funcBody.nodeId)) {
             for (ptr in ptrs) {
                 if (let Some(localVal) <- (ptr as Value)) {
@@ -911,6 +916,9 @@ public class CHIRContext {
                     let exprOperands = expr.GetOperandsRef()
                     var addedExpr = false
                     for (operand in exprOperands) {
+                        if (skipShared && operand.IsSharedUserList()) {
+                            continue
+                        }
                         if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
                             operand.GetUsersRef().isEmpty()) {
                             continue
