@@ -226,6 +226,28 @@ private class CheckedTyExtendRelation {
     }
 }
 
+// Exact-identity key of one checked (child, interface) relation: the objectIds of the
+// two Ty objects. Ty.objectId comes from a process-wide counter, so equal keys mean the
+// very same pair of objects.
+private struct TyIdentityPairKey <: Hashable & Equatable<TyIdentityPairKey> {
+    let childId: Int64
+    let interfaceId: Int64
+    let hash: Int64
+
+    @OverflowWrapping
+    init(childId: Int64, interfaceId: Int64) {
+        this.childId = childId
+        this.interfaceId = interfaceId
+        this.hash = childId * 1315423911 + interfaceId
+    }
+
+    public func hashCode(): Int64 { return hash }
+
+    public operator func ==(right: TyIdentityPairKey): Bool {
+        return childId == right.childId && interfaceId == right.interfaceId
+    }
+}
+
 private class DeclInstantiationStatusEntry {
     public let typeArgs: ArrayList<Ty> = ArrayList<Ty>()
     public var value: Bool
@@ -793,6 +815,11 @@ public class TypeManager {
     private let tyUsedExtendsByKind: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
     private let tyUsedExtendsAnyLike: ArrayList<Int64> = ArrayList<Int64>()
     private var checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
+    // Identity index over checkedTyExtendRelation: exactly one key per list entry. A hit
+    // means the list holds an entry made of the same two Ty objects, which SameTy accepts
+    // by refEq, so the linear scan would match as well. A miss proves nothing (SameTy is
+    // structural) and still falls back to the scan.
+    private let checkedTyExtendRelationIds = HashSet<TyIdentityPairKey>()
     private var tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
     private var tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
     private let allowLocalCache: Bool
@@ -936,7 +963,7 @@ public class TypeManager {
         for (ty in tys) { addBoxedTy(ty) }
         for (entry in extends) { addTyUsedExtends(entry.ty, entry.extends) }
         for (entry in relations) {
-            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { checkedTyExtendRelation.add(entry) }
+            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { addCheckedTyExtendRelation(entry) }
         }
     }
 
@@ -952,6 +979,7 @@ public class TypeManager {
         boxedTys = ArrayList<Ty>()
         tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
         checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
+        checkedTyExtendRelationIds.clear()
         tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
@@ -2578,7 +2606,7 @@ public class TypeManager {
         if (hasCheckedTyExtendRelation(child, interfaceTy)) {
             return
         }
-        checkedTyExtendRelation.add(CheckedTyExtendRelation(child, interfaceTy))
+        addCheckedTyExtendRelation(CheckedTyExtendRelation(child, interfaceTy))
         let extendedTy = GetRealExtendedTy(child, interfaceTy)
         addBoxedTy(extendedTy)
         RecordUsedGenericExtend(extendedTy)
@@ -2679,6 +2707,7 @@ public class TypeManager {
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
         checkedTyExtendRelation.clear()
+        checkedTyExtendRelationIds.clear()
     }
 
     public func SemaQueryCacheSize(): Int64 {
@@ -4348,7 +4377,17 @@ public class TypeManager {
         }
     }
 
+    private func addCheckedTyExtendRelation(entry: CheckedTyExtendRelation): Unit {
+        checkedTyExtendRelation.add(entry)
+        checkedTyExtendRelationIds.add(TyIdentityPairKey(entry.child.objectId, entry.interfaceTy.objectId))
+    }
+
     private func hasCheckedTyExtendRelation(child: Ty, interfaceTy: Ty): Bool {
+        // Repeated records of one relation (the common case, and every duplicate a body
+        // worker publishes) are answered without scanning the whole list.
+        if (checkedTyExtendRelationIds.contains(TyIdentityPairKey(child.objectId, interfaceTy.objectId))) {
+            return true
+        }
         for (entry in checkedTyExtendRelation) {
             if (SameTy(entry.child, child) && SameTy(entry.interfaceTy, interfaceTy)) {
                 return true
