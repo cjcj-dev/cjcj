@@ -1481,6 +1481,8 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
   put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
   put(src+'/runtime/stdlib/libs/std/ast/native/CMakeLists.txt',
     'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\nif(NOT EXISTS ${FLATC_EXECUTABLE})\n  message(FATAL_ERROR "missing")\nendif()\n');
+  put(src+'/runtime/stdlib/cmake/modules/BoundsCheck.cmake',
+    'if (MINGW)\n    set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)\n    set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)\n    set(WARNING_FLAGS "-w")\nendif()\n');
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
@@ -1489,7 +1491,8 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
     'third_party/flatbuffers/modules/current'];
   put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
 ast_cmake = pathlib.Path('libs/std/ast/native/CMakeLists.txt').read_text()
-with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME',''),'ast_cmake':ast_cmake}),file=f)
+bounds_cmake = pathlib.Path('cmake/modules/BoundsCheck.cmake').read_text()
+with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME',''),'ast_cmake':ast_cmake,'bounds_cmake':bounds_cmake}),file=f)
 if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
@@ -1501,6 +1504,10 @@ if sys.argv[1]=='install':
   assert.ok(buildCall,'expected build invocation');
   assert.ok(buildCall.ast_cmake.includes('set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})'),
     'expected Windows ast CMakeLists.txt to append ${CMAKE_EXECUTABLE_SUFFIX}: '+buildCall.ast_cmake);
+  assert.ok(buildCall.bounds_cmake.includes('if(NOT CMAKE_C_COMPILER)\n        set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)\n    endif()'),
+    'expected Windows BoundsCheck.cmake to guard CMAKE_C_COMPILER: '+buildCall.bounds_cmake);
+  assert.ok(buildCall.bounds_cmake.includes('if(NOT CMAKE_CXX_COMPILER)\n        set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)\n    endif()'),
+    'expected Windows BoundsCheck.cmake to guard CMAKE_CXX_COMPILER: '+buildCall.bounds_cmake);
   assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
   assert.ok(buildCall.home.endsWith('/a/cjcj/stage0'),buildCall.home);
   const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
@@ -1593,4 +1600,58 @@ test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flat
   assert.equal(fs.readFileSync(cmake,'utf8'),patched);
   // Missing file is a safe no-op.
   assert.equal(patchWindowsStdlibCmake(path.join(dir,'nonexistent'),'win32'),false);
+});
+
+test('patchWindowsStdlibCmake idempotently guards BoundsCheck.cmake compiler overrides on Windows only',t=>{
+  const dir=fixture(t),bounds=path.join(dir,'cmake/modules/BoundsCheck.cmake');
+  const orig=[
+    'if (MINGW)',
+    '    set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
+    '    set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
+    '    set(WARNING_FLAGS "-w")',
+    'endif()',
+    '',
+  ].join('\n');
+  put(bounds,orig);
+  // Negative control: Linux and Darwin must leave BoundsCheck.cmake untouched.
+  assert.equal(patchWindowsStdlibCmake(dir,'linux'),false);
+  assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
+  assert.equal(fs.readFileSync(bounds,'utf8'),orig);
+  // First Windows call guards both C and CXX compiler assignments.
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
+  const patched=fs.readFileSync(bounds,'utf8');
+  const expected=[
+    'if (MINGW)',
+    '    if(NOT CMAKE_C_COMPILER)',
+    '        set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
+    '    endif()',
+    '    if(NOT CMAKE_CXX_COMPILER)',
+    '        set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
+    '    endif()',
+    '    set(WARNING_FLAGS "-w")',
+    'endif()',
+    '',
+  ].join('\n');
+  assert.equal(patched,expected);
+  // Second Windows call is idempotent (no-op, returns false).
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
+  assert.equal(fs.readFileSync(bounds,'utf8'),expected);
+
+  // CRLF line endings (common on Windows git checkouts) are also patched and preserved.
+  const crlfDir=fixture(t),crlfBounds=path.join(crlfDir,'cmake/modules/BoundsCheck.cmake');
+  put(crlfBounds,orig.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),true);
+  assert.equal(fs.readFileSync(crlfBounds,'utf8'),expected.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),false);
+
+  // When both files are present, a single call patches both without short-circuiting.
+  const bothDir=fixture(t);
+  const bothAst=path.join(bothDir,'libs/std/ast/native/CMakeLists.txt');
+  const bothBounds=path.join(bothDir,'cmake/modules/BoundsCheck.cmake');
+  put(bothAst,'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\n');
+  put(bothBounds,orig);
+  assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),true);
+  assert.ok(fs.readFileSync(bothAst,'utf8').includes('flatc${CMAKE_EXECUTABLE_SUFFIX})'));
+  assert.equal(fs.readFileSync(bothBounds,'utf8'),expected);
+  assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),false);
 });

@@ -510,16 +510,51 @@ export function stdlibNativeTargetArgs({os,stdlib,snap}){
 }
 const FLATC_CMAKE_LINE='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)';
 const FLATC_CMAKE_PATCHED='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})';
+const BOUNDSCHECK_COMPILER_PATCHES=[
+  {
+    variable:'CMAKE_C_COMPILER',
+    guard:/^[ \t]*if\s*\(\s*NOT\s+CMAKE_C_COMPILER\s*\)/m,
+    line:/^([ \t]*)set\(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc\)(?=\r?$)/m,
+    statement:'set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)',
+  },
+  {
+    variable:'CMAKE_CXX_COMPILER',
+    guard:/^[ \t]*if\s*\(\s*NOT\s+CMAKE_CXX_COMPILER\s*\)/m,
+    line:/^([ \t]*)set\(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g\+\+\)(?=\r?$)/m,
+    statement:'set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)',
+  },
+];
 export function patchWindowsStdlibCmake(stdlib,os){
   if(os!=='win32')return false;
+  let changed=false;
   // cangjie-runtime@de3d249886 stdlib/libs/std/ast/native/CMakeLists.txt:12-16 checks
   // NOT EXISTS ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc without ${CMAKE_EXECUTABLE_SUFFIX}.
-  const file=path.join(stdlib,'libs/std/ast/native/CMakeLists.txt');
-  if(!fs.existsSync(file))return false;
-  const before=fs.readFileSync(file,'utf8');
-  if(before.includes(FLATC_CMAKE_PATCHED)||!before.includes(FLATC_CMAKE_LINE))return false;
-  fs.writeFileSync(file,before.replace(FLATC_CMAKE_LINE,FLATC_CMAKE_PATCHED));
-  return true;
+  const astFile=path.join(stdlib,'libs/std/ast/native/CMakeLists.txt');
+  if(fs.existsSync(astFile)){
+    const before=fs.readFileSync(astFile,'utf8');
+    if(!before.includes(FLATC_CMAKE_PATCHED)&&before.includes(FLATC_CMAKE_LINE)){
+      fs.writeFileSync(astFile,before.replace(FLATC_CMAKE_LINE,FLATC_CMAKE_PATCHED));
+      changed=true;
+    }
+  }
+  // cangjie-runtime@de3d249886 stdlib/cmake/modules/BoundsCheck.cmake:22-24 unconditionally
+  // overwrites CMAKE_C_COMPILER / CMAKE_CXX_COMPILER with bare x86_64-w64-mingw32-gcc/g++,
+  // causing Ninja on Windows to resolve gcc from ninja.exe's directory instead of the resolved toolchain.
+  const boundsFile=path.join(stdlib,'cmake/modules/BoundsCheck.cmake');
+  if(fs.existsSync(boundsFile)){
+    const before=fs.readFileSync(boundsFile,'utf8');
+    const eol=before.includes('\r\n')?'\r\n':'\n';
+    let next=before;
+    for(const {variable,guard,line,statement} of BOUNDSCHECK_COMPILER_PATCHES){
+      if(guard.test(next)||!line.test(next))continue;
+      next=next.replace(line,(_,indent)=>`${indent}if(NOT ${variable})${eol}${indent}    ${statement}${eol}${indent}endif()`);
+    }
+    if(next!==before){
+      fs.writeFileSync(boundsFile,next);
+      changed=true;
+    }
+  }
+  return changed;
 }
 async function buildStdPass(a,darwinSdk){
   const src=path.resolve(a.sources),stdlib=src+'/runtime/stdlib',out=path.resolve(a.out),parent=path.resolve(a.sdk);
