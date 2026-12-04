@@ -823,14 +823,25 @@ public class ArenaSmallOpts {
         let sourceImports = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
         let count = Int64(types.FunctionCount())
         let incoming = Array<Int64>(count, repeat: 0)
-        let outgoing = Array<ArrayList<FuncId>>(count, { _ => ArrayList<FuncId>() })
+        // Only functions that reference another function get a list; most ids are
+        // bodiless declarations.
+        let outgoing = Array<Option<ArrayList<FuncId>>>(count, repeat: None)
         // Preserve every occurrence, including address-taken operands, SPAWN
         // payloads and annotation references, just as the use index does.
         pkg.EnsureGlobalUses(jobs: jobs)
         for ((callee, uses) in pkg.funcUses) {
             if (Int64(callee) >= count) { continue }
             incoming[Int64(callee)] = uses.size
-            for ((caller, _) in uses) { outgoing[Int64(caller)].add(callee) }
+            for ((caller, _) in uses) {
+                let slot = Int64(caller)
+                if (let Some(existing) <- outgoing[slot]) {
+                    existing.add(callee)
+                } else {
+                    let created = ArrayList<FuncId>()
+                    created.add(callee)
+                    outgoing[slot] = Some(created)
+                }
+            }
         }
         let pending = ArrayList<FuncId>()
         for (i in 0..count) {
@@ -856,10 +867,12 @@ public class ArenaSmallOpts {
                 removed.add(id)
                 owners.add(fn.owner)
             }
-            for (callee in outgoing[Int64(id)]) {
-                let i = Int64(callee)
-                incoming[i]--
-                if (incoming[i] == 0) { pending.add(callee) }
+            if (let Some(callees) <- outgoing[Int64(id)]) {
+                for (callee in callees) {
+                    let i = Int64(callee)
+                    incoming[i]--
+                    if (incoming[i] == 0) { pending.add(callee) }
+                }
             }
         }
         for (id in owners) {
