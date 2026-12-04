@@ -847,8 +847,11 @@ internal class InstantiationWalkState {
     let promotion: Promotion
     let policy: InstantiationPolicy
     let structContext = ArrayList<Decl>()
-    let rearrangeVisited: Option<HashSet<Int64>>
-    var skippedRearrangeVisit: Bool = false
+    // Worker states must not publish visit marks into the shared AST. Such a state keeps one
+    // walker for all of its rearrange roots and nested desugar walks, so that walker's local
+    // visited set is the only per-worker record of the nodes already rearranged.
+    let localVisits: Bool
+    var rearrangeWalker: Option<Walker> = None
     var curTriggerNode: Option<Node> = None
 
     init(typeManager: TypeManager, localVisits!: Bool = false,
@@ -856,7 +859,7 @@ internal class InstantiationWalkState {
         this.typeManager = typeManager
         this.policy = policy
         promotion = Promotion(typeManager)
-        rearrangeVisited = if (localVisits) { Some(HashSet<Int64>()) } else { None }
+        this.localVisits = localVisits
     }
 }
 
@@ -2975,29 +2978,30 @@ class GenericInstantiationManagerImpl {
     }
 
     private func RearrangeReferencesInNode(root: Node, state: InstantiationWalkState): Unit {
-        let walker = if (let Some(visited) <- state.rearrangeVisited) {
-            if (root.astKind != ASTKind.MODIFIER && visited.contains(root.objectId)) { return }
-            Walker(root, localVisits: true, visitPre: { node: Node =>
-                if (node.astKind != ASTKind.MODIFIER && !visited.add(node.objectId)) {
-                    state.skippedRearrangeVisit = true
-                    return VisitAction.SKIP_CHILDREN
-                }
-                CheckNodeRearrangement(node, state)
-            }, visitPost: { node: Node =>
-                if (state.skippedRearrangeVisit) {
-                    state.skippedRearrangeVisit = false
-                    return VisitAction.KEEP_DECISION
-                }
-                PopStructContext(node, state)
-            })
-        } else {
-            Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
+        if (!state.localVisits) {
+            let walker = Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
                 CheckNodeRearrangement(node, state)
             }, visitPost: { node: Node =>
                 PopStructContext(node, state)
             })
+            let _ = walker.Walk()
+            return
         }
-        let _ = walker.Walk()
+        // A fresh local-visits walker per root needed a second, state-wide set to skip nodes an
+        // earlier root had reached, so every node was hashed and stored twice. Reusing the state's
+        // walker makes its own set that state-wide record: a node reached again is dropped by
+        // WalkNode before either callback runs, which is what the second set arranged.
+        if (let Some(shared) <- state.rearrangeWalker) {
+            let _ = shared.WalkNode(root)
+            return
+        }
+        let created = Walker(root, localVisits: true, visitPre: { node: Node =>
+            CheckNodeRearrangement(node, state)
+        }, visitPost: { node: Node =>
+            PopStructContext(node, state)
+        })
+        state.rearrangeWalker = Some(created)
+        let _ = created.WalkNode(root)
     }
 
     private func CheckNodeRearrangement(node: Node, state: InstantiationWalkState): VisitAction {
