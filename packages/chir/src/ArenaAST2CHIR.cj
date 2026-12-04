@@ -969,6 +969,24 @@ public struct ArenaAST2CHIRBuildResult {
     }
 }
 
+// Runs `run` over every Some slot of `inputs` on up to `jobs` workers (ArenaRunSlotWorkers). Each slot writes
+// only its own output/error index, so the arrays are identical for every job count and the caller can
+// commit results and rethrow failures in input order.
+func ArenaRunPreparedSlots<T, R>(inputs: Array<Option<T>>, outputs: Array<Option<R>>,
+    errors: Array<Option<Exception>>, jobs: Int64, run: (T) -> Option<R>): Unit {
+    ArenaRunSlotWorkers(inputs.size, jobs, { _ =>
+        { i: Int64 =>
+            if (let Some(input) <- inputs[i]) {
+                try {
+                    outputs[i] = run(input)
+                } catch (e: Exception) {
+                    errors[i] = Some(e)
+                }
+            }
+        }
+    })
+}
+
 func VerifyArenaASTTerminators(body: ChirFuncArena): Unit {
     for (i in 0..body.BlockCount()) {
         let block = body.ReadBlock(i)
@@ -1146,12 +1164,31 @@ public class ArenaAST2CHIR {
             if (fn.TestAttr(Attribute.INITIALIZER) && !annoFactoryFuncs.isEmpty()) { continue }
             if (!scheduled.contains(fn.nodeId) && !deferred.contains(fn.nodeId)) { PublishFallback(arena, fn) }
         }
-        for ((decl, fn) in initializerBodies) {
+        // Initializer bodies: serial in-order Prepare (shared type/string interning keeps one order for every
+        // job count), parallel Run into per-slot arrays, then serial in-order publish/fallback commit.
+        let initCount = initializerBodies.size
+        let initWorks = Array<Option<ArenaTranslator>>(initCount, repeat: None)
+        let initBodies = Array<Option<ChirFuncArena>>(initCount, repeat: None)
+        let initErrors = Array<Option<Exception>>(initCount, repeat: None)
+        for (i in 0..initCount) {
+            let (decl, fn) = initializerBodies[i]
+            try {
+                initWorks[i] = ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
+                    chirType, builder.context, globalCache, opts, mono: mono)
+            } catch (e: Exception) {
+                initErrors[i] = Some(e)
+                break
+            }
+        }
+        ArenaRunPreparedSlots<ArenaTranslator, ChirFuncArena>(initWorks, initBodies, initErrors, lowerWorkers,
+            { work: ArenaTranslator => work.Run() })
+        for (i in 0..initCount) {
+            let (decl, fn) = initializerBodies[i]
             let oldCount = cold.GetGlobalFunctionsRef().size
             var published = false
             try {
-                if ((let Some(work) <- ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
-                    chirType, builder.context, globalCache, opts, mono: mono)) && (let Some(body) <- work.Run())) {
+                if (let Some(e) <- initErrors[i]) { throw e }
+                if ((let Some(work) <- initWorks[i]) && (let Some(body) <- initBodies[i])) {
                     PublishDirectBody(arena, work, body)
                     published = true
                     continue
