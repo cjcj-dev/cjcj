@@ -11,7 +11,13 @@ let ARENA_NO_FACT: ExprId = ARENA_INVALID_ID
 abstract class ArenaLocalFlow {
     protected let arena: ChirFuncArena
     protected let state: Array<ExprId>
-    private let incoming: Array<ExprId>
+    // Fact rows are dense in first-touch order. Removed blocks keep their arena
+    // ordinal until late compaction, so a block-id keyed matrix paid a full row
+    // for every tombstone on every run.
+    private var incoming: Array<ExprId>
+    private let rows: Array<UInt32>
+    private var rowCount: Int64 = 0
+    private var rowCapacity: Int64
     private let reachable: Array<Bool>
     private let queued: Array<Bool>
     private let queue: Array<BlockId>
@@ -24,7 +30,11 @@ abstract class ArenaLocalFlow {
         this.arena = arena
         let blocks = Int64(arena.BlockCount())
         state = Array<ExprId>(width, repeat: ARENA_NO_FACT)
-        incoming = Array<ExprId>(blocks * width, repeat: ARENA_NO_FACT)
+        var live: Int64 = 0
+        for (g in 0u32..arena.GroupCount()) { live += Int64(arena.ReadGroup(g).blockLen) }
+        rowCapacity = min(live, blocks)
+        incoming = Array<ExprId>(rowCapacity * width, repeat: ARENA_NO_FACT)
+        rows = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
         reachable = Array<Bool>(blocks, repeat: false)
         queued = Array<Bool>(blocks, repeat: false)
         queue = Array<BlockId>(blocks, repeat: ARENA_INVALID_ID)
@@ -43,6 +53,29 @@ abstract class ArenaLocalFlow {
         return (-1, ARENA_NO_FACT)
     }
 
+    // Every row starts as ARENA_NO_FACT, exactly like a block-id keyed matrix.
+    // Resolve the base before touching `incoming`: growing replaces the array.
+    private func RowBase(block: BlockId): Int64 {
+        let index = Int64(block)
+        var row = rows[index]
+        if (row == ARENA_INVALID_ID) {
+            if (rowCount == rowCapacity) { GrowRows() }
+            row = UInt32(rowCount)
+            rows[index] = row
+            rowCount++
+        }
+        return Int64(row) * state.size
+    }
+
+    // Group block lists cover every block a live edge can reach, so this is a
+    // safety net rather than a hot path.
+    private func GrowRows(): Unit {
+        rowCapacity = rowCapacity * 2 + 1
+        let grown = Array<ExprId>(rowCapacity * state.size, repeat: ARENA_NO_FACT)
+        incoming.copyTo(grown, 0, 0, rowCount * state.size)
+        incoming = grown
+    }
+
     protected func RunFlow(): Unit {
         let root = arena.RootGroup()
         if (root == ARENA_INVALID_ID) { return }
@@ -55,9 +88,10 @@ abstract class ArenaLocalFlow {
         while (i < groupCount) {
             let group = arena.ReadGroup(groups[i])
             if (group.ownerExpr != ARENA_INVALID_ID) {
-                incoming.copyTo(state, Int64(group.entry) * state.size, 0, state.size)
+                let base = RowBase(group.entry)
+                incoming.copyTo(state, base, 0, state.size)
                 PrepareLambda(group.ownerExpr)
-                state.copyTo(incoming, 0, Int64(group.entry) * state.size, state.size)
+                state.copyTo(incoming, 0, base, state.size)
             }
             Solve(group.entry)
             i++
@@ -76,7 +110,8 @@ abstract class ArenaLocalFlow {
     }
 
     private func Visit(block: BlockId, replay: Bool): Unit {
-        incoming.copyTo(state, Int64(block) * state.size, 0, state.size)
+        let base = RowBase(block)
+        incoming.copyTo(state, base, 0, state.size)
         var expr = arena.ReadBlock(block).firstExpr
         while (expr != ARENA_INVALID_ID) {
             if (ArenaKind(arena, expr) == ExprKind.LAMBDA) {
@@ -99,7 +134,8 @@ abstract class ArenaLocalFlow {
             groupCount++
             reachable[Int64(entry)] = true
         }
-        state.copyTo(incoming, 0, Int64(entry) * state.size, state.size)
+        let base = RowBase(entry)
+        state.copyTo(incoming, 0, base, state.size)
     }
 
     private func Solve(entry: BlockId): Unit {
@@ -130,7 +166,7 @@ abstract class ArenaLocalFlow {
 
     private func Join(target: BlockId, edge: (Int64, ExprId)): Bool {
         let index = Int64(target)
-        let offset = index * state.size
+        let offset = RowBase(target)
         let first = !reachable[index]
         reachable[index] = true
         var changed = first

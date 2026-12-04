@@ -486,4 +486,51 @@ class ArenaConstRlePerfTest {
             @Expect(four.Count(ExprKind.LOAD), one.Count(ExprKind.LOAD))
         }
     }
+
+    @TestCase
+    func loadFactRowsAreDenseAcrossRemovedBlockOrdinals(): Unit {
+        let f = OptPackageFixture()
+        let (fn, values, exprs) = Tombstoned(f, "tombstoneLoads", 9)
+        let body = fn.body
+        ChirArenaVerifier.Verify(body)
+
+        @Expect(Loads(f), 2)
+        @Expect(body.IsDeleted(exprs[0]))
+        @Expect(body.IsDeleted(exprs[2]))
+        @Expect(body.Operand(exprs[1], 0), values[0])
+        @Expect(body.Operand(exprs[3], 0), values[0])
+        @Expect(fn.Count(ExprKind.LOAD), 0)
+        fn.Verify()
+    }
+
+    @TestCase
+    func loadFactRowsMatchAcrossWorkerCounts(): Unit {
+        let serial = OptPackageFixture()
+        let parallel = OptPackageFixture()
+        let serialFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(serial, "tombstoneLoads${i}", UInt64(i) + 3)
+        })
+        let parallelFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(parallel, "tombstoneLoads${i}", UInt64(i) + 3)
+        })
+
+        let serialCount = ArenaLocalOptRunner.RunOnPackage(serial.pkg, 1, loads: true, getOrThrow: false, allocates: false)
+        let parallelCount = ArenaLocalOptRunner.RunOnPackage(parallel.pkg, 4, loads: true, getOrThrow: false, allocates: false)
+
+        @Expect(serialCount, 12)
+        @Expect(parallelCount, serialCount)
+        for (i in 0..serialFns.size) {
+            let (one, oneValues, oneExprs) = serialFns[i]
+            let (four, fourValues, fourExprs) = parallelFns[i]
+            for (at in [1, 3]) {
+                @Expect(one.body.Operand(oneExprs[at], 0), oneValues[0])
+                @Expect(four.body.Operand(fourExprs[at], 0), fourValues[0])
+            }
+            @Expect(four.Count(ExprKind.LOAD), one.Count(ExprKind.LOAD))
+            @Expect(four.body.ExprCount(), one.body.ExprCount())
+            @Expect(four.body.ValueCount(), one.body.ValueCount())
+            one.Verify()
+            four.Verify()
+        }
+    }
 }
