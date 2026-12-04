@@ -12,6 +12,7 @@ public class ArenaRedundantGetOrThrowElimination {
         let count = Int64(arena.ValueCount())
         let callee = Array<Bool>(count, repeat: false)
         let types = arena.Types()
+        var anyCallee = false
         for (i in 0..count) {
             let value = arena.ValueIdAt(UInt32(i))
             if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
@@ -21,7 +22,12 @@ public class ArenaRedundantGetOrThrowElimination {
             callee[i] = row.signature != ARENA_INVALID_ID && row.sourceName != ARENA_INVALID_ID &&
                 row.packageName != ARENA_INVALID_ID && types.ReadString(row.sourceName) == "getOrThrow" &&
                 types.ReadString(row.packageName) == "std.core"
+            if (callee[i]) { anyCallee = true }
         }
+        // Every slot below is keyed by an IsArenaGetOrThrow match, which needs a
+        // flagged callee; the walk is read-only, so with no callee it would end
+        // with width == 0. Skip the slot array and the full expression walk.
+        if (!anyCallee) { return 0 }
         let slots = Array<Int64>(count, repeat: -1)
         var width = 0
         for (id in 0..arena.GroupCount()) {
