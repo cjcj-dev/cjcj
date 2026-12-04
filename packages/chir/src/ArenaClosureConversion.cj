@@ -1,7 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
-import cjcj::basic.{Linkage, LinkageToInt}
+import cjcj::basic.LinkageToInt
 import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 
@@ -1094,7 +1094,6 @@ private class ArenaClosureConversionPass {
         for (expr in first..end) {
             let kind = ArenaKind(dst, expr)
             let exprLoc = dst.ReadExpr(expr).packedLoc
-            let block = dst.ReadLink(expr).parent
             if (kind == ExprKind.EXIT) {
                 if (source.returnValue == ARENA_INVALID_ID && used && returnType != unit) {
                     dst.InsertBefore(expr, ExprKind.STORE, [dst.Operand(expr, 0), slot], loc: exprLoc)
@@ -1655,7 +1654,7 @@ private class ArenaClosureConversionPass {
                     (if (args.size == 0) { "" } else { "<" + String.join(args.map(TypeName), delimiter: ", ") + ">" })
             case TypeKind.TYPE_RAWARRAY =>
                 var name = TypeName(args[0])
-                for (i in 0..row.auxBits) { name = "RawArray<" + name + ">" }
+                for (_ in 0..row.auxBits) { name = "RawArray<" + name + ">" }
                 name
             case TypeKind.TYPE_VARRAY => "VArray<" + TypeName(args[0]) + ", $" + row.auxBits.toString() + ">"
             case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_BOXTYPE => TypeKindName(kind) + "<" + TypeName(args[0]) + ">"
