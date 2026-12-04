@@ -802,6 +802,13 @@ public class TypeManager {
     private var boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
     private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
+    // Identity indexes over the three publication lists above: the objectId of every
+    // element, kept in step with the list. Decl equality is objectId equality (Decl.==),
+    // so the two decl indexes answer membership exactly. For boxedTys a hit means the very
+    // same Ty object is listed (SameTy by refEq); a miss still needs the structural scan.
+    private let boxUsedExtendIds = HashSet<Int64>()
+    private let boxedNonGenericDeclIds = HashSet<Int64>()
+    private let boxedTyIds = HashSet<Int64>()
     private var tyUsedExtends: ArrayList<TyUsedExtendsEntry> = ArrayList<TyUsedExtendsEntry>()
     // objectId also identifies transient types, which may have no arena ID.
     // Nonnegative values are list positions. A negative value remembers a
@@ -977,6 +984,9 @@ public class TypeManager {
         boxUsedExtends = ArrayList<ExtendDecl>()
         boxedNonGenericDecls = ArrayList<InheritableDecl>()
         boxedTys = ArrayList<Ty>()
+        boxUsedExtendIds.clear()
+        boxedNonGenericDeclIds.clear()
+        boxedTyIds.clear()
         tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
         checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
         checkedTyExtendRelationIds.clear()
@@ -2701,7 +2711,9 @@ public class TypeManager {
 
     public func ClearRecordUsedExtends(): Unit {
         boxUsedExtends.clear()
+        boxUsedExtendIds.clear()
         boxedTys.clear()
+        boxedTyIds.clear()
         tyUsedExtends.clear()
         tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
@@ -2760,6 +2772,7 @@ public class TypeManager {
         ReleaseSemaQueryCaches()
         ClearRecordUsedExtends()
         boxedNonGenericDecls.clear()
+        boxedNonGenericDeclIds.clear()
     }
 
     public func GetOverrideDeclInClassLike(baseDecl: Decl, funcDecl: FuncDecl,
@@ -4351,22 +4364,23 @@ public class TypeManager {
     }
 
     private func addBoxedTy(ty: Ty): Unit {
+        if (boxedTyIds.contains(ty.objectId)) {
+            return
+        }
         if (!containsTy(boxedTys, ty)) {
             boxedTys.add(ty)
+            boxedTyIds.add(ty.objectId)
         }
     }
 
     private func addBoxedNonGenericDecl(decl: InheritableDecl): Unit {
-        for (value in boxedNonGenericDecls) {
-            if (SameDecl(value, decl)) {
-                return
-            }
+        if (boxedNonGenericDeclIds.add(decl.objectId)) {
+            boxedNonGenericDecls.add(decl)
         }
-        boxedNonGenericDecls.add(decl)
     }
 
     private func addBoxUsedExtend(extendDecl: ExtendDecl): Unit {
-        if (!containsExtend(boxUsedExtends, extendDecl)) {
+        if (boxUsedExtendIds.add(extendDecl.objectId)) {
             boxUsedExtends.add(extendDecl)
         }
     }
