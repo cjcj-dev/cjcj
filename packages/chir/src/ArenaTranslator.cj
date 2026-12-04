@@ -466,247 +466,325 @@ class ArenaTranslator {
                 return PreFilterNode(replacement, hasSubst)
             }
         }
-        match (node) {
-            case expr: LitConstExpr =>
-                match (expr.kind) {
-                    case LitConstKind.INTEGER | LitConstKind.RUNE_BYTE | LitConstKind.FLOAT |
-                        LitConstKind.STRING | LitConstKind.JSTRING | LitConstKind.BOOL |
-                        LitConstKind.UNIT | LitConstKind.RUNE => ()
-                    case _ => return false
-                }
-                if (expr.siExpr.isSome()) { return false }
-                return true
-            case expr: BinaryExpr =>
-                if (expr.TestAttr(AstAttr.SIDE_EFFECT) || BinaryKind(expr.op) == ExprKind.INVALID) {
-                    return false
-                }
-                if (let Some(l) <- expr.leftExpr) { if (!PreFilterNode(l, hasSubst)) { return false } }
-                if (let Some(r) <- expr.rightExpr) { if (!PreFilterNode(r, hasSubst)) { return false } }
-                return true
-            case expr: UnaryExpr =>
-                if (expr.op != TokenKind.NOT && expr.op != TokenKind.SUB) { return false }
-                if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
-                return true
-            case expr: TypeConvExpr =>
-                let operand = expr.expr ?? return false
-                if (Ty.IsInitialTy(operand.GetTy()) || Ty.IsInitialTy(expr.GetTy())) { return false }
-                return PreFilterNode(operand, hasSubst)
-            case reference: RefExpr =>
-                if (reference.isSuper) { return false }
-                if (!reference.isThis) {
-                    let target = reference.GetTarget() ?? return false
-                    if (target.TestAttr(AstAttr.ENUM_CONSTRUCTOR) && target.astKind == ASTKind.VAR_DECL) {
+        match (ArenaPreFilterArm(node)) {
+            case 0 => match (node) {
+                case expr: LitConstExpr =>
+                    match (expr.kind) {
+                        case LitConstKind.INTEGER | LitConstKind.RUNE_BYTE | LitConstKind.FLOAT |
+                            LitConstKind.STRING | LitConstKind.JSTRING | LitConstKind.BOOL |
+                            LitConstKind.UNIT | LitConstKind.RUNE => ()
+                        case _ => return false
+                    }
+                    if (expr.siExpr.isSome()) { return false }
+                    return true
+                case _ => return false
+            }
+            case 1 => match (node) {
+                case expr: BinaryExpr =>
+                    if (expr.TestAttr(AstAttr.SIDE_EFFECT) || BinaryKind(expr.op) == ExprKind.INVALID) {
+                        return false
+                    }
+                    if (let Some(l) <- expr.leftExpr) { if (!PreFilterNode(l, hasSubst)) { return false } }
+                    if (let Some(r) <- expr.rightExpr) { if (!PreFilterNode(r, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 2 => match (node) {
+                case expr: UnaryExpr =>
+                    if (expr.op != TokenKind.NOT && expr.op != TokenKind.SUB) { return false }
+                    if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
+                    return true
+                case _ => return false
+            }
+            case 3 => match (node) {
+                case expr: TypeConvExpr =>
+                    let operand = expr.expr ?? return false
+                    if (Ty.IsInitialTy(operand.GetTy()) || Ty.IsInitialTy(expr.GetTy())) { return false }
+                    return PreFilterNode(operand, hasSubst)
+                case _ => return false
+            }
+            case 4 => match (node) {
+                case reference: RefExpr =>
+                    if (reference.isSuper) { return false }
+                    if (!reference.isThis) {
+                        let target = reference.GetTarget() ?? return false
+                        if (target.TestAttr(AstAttr.ENUM_CONSTRUCTOR) && target.astKind == ASTKind.VAR_DECL) {
+                            return true
+                        }
+                        if (reference.HasNonEmptyInstantiationTypes()) { return false }
+                        if ((let Some(fn) <- (target as FuncDecl)) && (fn.outerDecl.isSome() ||
+                            fn.TestAnyAttr(AstAttr.IN_CLASSLIKE, AstAttr.IN_STRUCT, AstAttr.IN_ENUM) ||
+                            fn.TestAttr(AstAttr.IN_EXTEND) ||
+                            (fn.GetGeneric().map({ g => !g.typeParameters.isEmpty() }) ?? false))) {
+                            return false
+                        }
+                    }
+                    if (reference.HasNonEmptyTypeArguments()) { return false }
+                    return true
+                case _ => return false
+            }
+            case 5 => match (node) {
+                case varDecl: VarDecl =>
+                    if (varDecl.astKind != ASTKind.VAR_DECL || varDecl.isConst || Ty.IsInitialTy(varDecl.GetTy())) {
+                        return false
+                    }
+                    if (let Some(initExpr) <- varDecl.initializer) { return PreFilterNode(initExpr, hasSubst) }
+                    return true
+                case _ => return false
+            }
+            case 6 => match (node) {
+                case decl: VarWithPatternDecl =>
+                    if (decl.isConst) { return false }
+                    if (let Some(initializer) <- decl.initializer) {
+                        if (!PreFilterNode(initializer, hasSubst)) { return false }
+                    }
+                    let pat = decl.irrefutablePattern ?? return false
+                    return PreFilterBindingPattern(pat)
+                case _ => return false
+            }
+            case 7 => match (node) {
+                case assign: AssignExpr =>
+                    let left = assign.leftValue ?? return false
+                    if ((!rangeLatch && Ty.IsInitialTy(assign.GetTy())) || left.desugarExpr.isSome() ||
+                        ((left as RefExpr).isNone() && (left as MemberAccess).isNone())) {
+                        return false
+                    }
+                    if (assign.isCompound && ((left as RefExpr).isNone() ||
+                        CompoundKind(assign.op) == ExprKind.INVALID || assign.TestAttr(AstAttr.SIDE_EFFECT))) {
+                        return false
+                    }
+                    if (!PreFilterNode(left, hasSubst)) { return false }
+                    if (let Some(r) <- assign.rightExpr) { if (!PreFilterNode(r, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 8 => match (node) {
+                case call: CallExpr =>
+                    match (call.callKind) {
+                        case CallKind.CALL_INVALID | CallKind.CALL_DECLARED_FUNCTION |
+                            CallKind.CALL_OBJECT_CREATION | CallKind.CALL_STRUCT_CREATION => ()
+                        case _ => return false
+                    }
+                    if (call.TestAttr(AstAttr.SIDE_EFFECT) || call.HasNonEmptyDefaultArgs()) { return false }
+                    let target = call.resolvedFunction ?? return false
+                    let base = call.baseFunc ?? return false
+                    if (Ty.IsInitialTy(call.GetTy()) || base.mapExpr.isSome() || base.desugarExpr.isSome()) {
+                        return false
+                    }
+                    if (!target.TestAttr(AstAttr.ENUM_CONSTRUCTOR)) {
+                        if (target.TestAnyAttr(AstAttr.INTRINSIC, AstAttr.FOREIGN)) { return false }
+                        if (IsInstanceConstructor(target)) {
+                            if ((let Some(ref) <- (base as RefExpr)) && (ref.isThis || ref.isSuper)) { return false }
+                            if ((call.callKind != CallKind.CALL_OBJECT_CREATION &&
+                                call.callKind != CallKind.CALL_STRUCT_CREATION) || target.outerDecl.isNone()) {
+                                return false
+                            }
+                        } else if (let Some(member) <- (base as MemberAccess)) {
+                            let receiverExpr = member.baseExpr ?? return false
+                            let owner = target.outerDecl ?? return false
+                            if ((call.callKind != CallKind.CALL_INVALID && call.callKind != CallKind.CALL_DECLARED_FUNCTION) ||
+                                target.TestAnyAttr(AstAttr.STATIC, AstAttr.MUT, AstAttr.OPEN) ||
+                                target.TestAttr(AstAttr.ABSTRACT) ||
+                                (owner.astKind != ASTKind.STRUCT_DECL && owner.astKind != ASTKind.CLASS_DECL) ||
+                                member.target != Some(target) || member.HasNonEmptyInstantiationTypes()) {
+                                return false
+                            }
+                            if (!PreFilterNode(receiverExpr, hasSubst)) { return false }
+                        } else if (let Some(reference) <- (base as RefExpr)) {
+                            if (reference.GetTarget() != Some(target) ||
+                                (call.callKind != CallKind.CALL_INVALID && call.callKind != CallKind.CALL_DECLARED_FUNCTION)) {
+                                return false
+                            }
+                        } else {
+                            return false
+                        }
+                    }
+                    let ordered = call.desugarArgs
+                    if ((let Some(args) <- ordered) && args.size != call.args.size) { return false }
+                    for (i in 0..call.args.size) {
+                        let arg = if (let Some(args) <- ordered) { args[i] ?? return false } else { call.args[i] }
+                        if (arg.withInout || arg.TestAttr(AstAttr.HAS_INITIAL)) { return false }
+                        let argument = arg.expr ?? return false
+                        if (!PreFilterNode(argument, hasSubst)) { return false }
+                    }
+                    return true
+                case _ => return false
+            }
+            case 9 => match (node) {
+                case lambda: LambdaExpr =>
+                    if (lambda.TestAttr(AstAttr.MOCK_SUPPORTED)) { return false }
+                    let fnBody = lambda.funcBody ?? return false
+                    if (fnBody.paramLists.size != 1) { return false }
+                    let b = fnBody.body ?? return false
+                    return PreFilterNode(b, hasSubst)
+                case _ => return false
+            }
+            case 10 => match (node) {
+                case expr: ArrayLit =>
+                    if (!hasSubst) {
+                        let ty = expr.GetTy() ?? return false
+                        if (ty.kind != AstTypeKind.TYPE_VARRAY) { return false }
+                    }
+                    for (child in expr.children) { if (!PreFilterNode(child, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 11 => match (node) {
+                case expr: SubscriptExpr =>
+                    if (!hasSubst) {
+                        let varray = expr.baseExpr.flatMap({ e => e.GetTy() }).map({ t => t.kind == AstTypeKind.TYPE_VARRAY }) ?? false
+                        if (!varray && (!expr.isTupleAccess || expr.indexExprs.size != 1 ||
+                            (expr.indexExprs[0] as LitConstExpr).isNone())) { return false }
+                    }
+                    if (let Some(base) <- expr.baseExpr) { if (!PreFilterNode(base, hasSubst)) { return false } }
+                    for (idx in expr.indexExprs) { if (!PreFilterNode(idx, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 12 => match (node) {
+                case expr: MemberAccess =>
+                    if ((let Some(target) <- expr.target) && target.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
+                        target.astKind == ASTKind.VAR_DECL) {
                         return true
                     }
-                    if (reference.HasNonEmptyInstantiationTypes()) { return false }
-                    if ((let Some(fn) <- (target as FuncDecl)) && (fn.outerDecl.isSome() ||
-                        fn.TestAnyAttr(AstAttr.IN_CLASSLIKE, AstAttr.IN_STRUCT, AstAttr.IN_ENUM) ||
-                        fn.TestAttr(AstAttr.IN_EXTEND) ||
-                        (fn.GetGeneric().map({ g => !g.typeParameters.isEmpty() }) ?? false))) {
+                    let target = ((expr.target ?? return false) as VarDecl) ?? return false
+                    let base = expr.baseExpr ?? return false
+                    if (target.outerDecl.isNone() || target.astKind != ASTKind.VAR_DECL || target.TestAttr(AstAttr.STATIC) ||
+                        (base as MemberAccess).isSome()) {
                         return false
                     }
-                }
-                if (reference.HasNonEmptyTypeArguments()) { return false }
-                return true
-            case varDecl: VarDecl =>
-                if (varDecl.astKind != ASTKind.VAR_DECL || varDecl.isConst || Ty.IsInitialTy(varDecl.GetTy())) {
-                    return false
-                }
-                if (let Some(initExpr) <- varDecl.initializer) { return PreFilterNode(initExpr, hasSubst) }
-                return true
-            case decl: VarWithPatternDecl =>
-                if (decl.isConst) { return false }
-                if (let Some(initializer) <- decl.initializer) {
-                    if (!PreFilterNode(initializer, hasSubst)) { return false }
-                }
-                let pat = decl.irrefutablePattern ?? return false
-                return PreFilterBindingPattern(pat)
-            case assign: AssignExpr =>
-                let left = assign.leftValue ?? return false
-                if ((!rangeLatch && Ty.IsInitialTy(assign.GetTy())) || left.desugarExpr.isSome() ||
-                    ((left as RefExpr).isNone() && (left as MemberAccess).isNone())) {
-                    return false
-                }
-                if (assign.isCompound && ((left as RefExpr).isNone() ||
-                    CompoundKind(assign.op) == ExprKind.INVALID || assign.TestAttr(AstAttr.SIDE_EFFECT))) {
-                    return false
-                }
-                if (!PreFilterNode(left, hasSubst)) { return false }
-                if (let Some(r) <- assign.rightExpr) { if (!PreFilterNode(r, hasSubst)) { return false } }
-                return true
-            case call: CallExpr =>
-                match (call.callKind) {
-                    case CallKind.CALL_INVALID | CallKind.CALL_DECLARED_FUNCTION |
-                        CallKind.CALL_OBJECT_CREATION | CallKind.CALL_STRUCT_CREATION => ()
-                    case _ => return false
-                }
-                if (call.TestAttr(AstAttr.SIDE_EFFECT) || call.HasNonEmptyDefaultArgs()) { return false }
-                let target = call.resolvedFunction ?? return false
-                let base = call.baseFunc ?? return false
-                if (Ty.IsInitialTy(call.GetTy()) || base.mapExpr.isSome() || base.desugarExpr.isSome()) {
-                    return false
-                }
-                if (!target.TestAttr(AstAttr.ENUM_CONSTRUCTOR)) {
-                    if (target.TestAnyAttr(AstAttr.INTRINSIC, AstAttr.FOREIGN)) { return false }
-                    if (IsInstanceConstructor(target)) {
-                        if ((let Some(ref) <- (base as RefExpr)) && (ref.isThis || ref.isSuper)) { return false }
-                        if ((call.callKind != CallKind.CALL_OBJECT_CREATION &&
-                            call.callKind != CallKind.CALL_STRUCT_CREATION) || target.outerDecl.isNone()) {
-                            return false
-                        }
-                    } else if (let Some(member) <- (base as MemberAccess)) {
-                        let receiverExpr = member.baseExpr ?? return false
-                        let owner = target.outerDecl ?? return false
-                        if ((call.callKind != CallKind.CALL_INVALID && call.callKind != CallKind.CALL_DECLARED_FUNCTION) ||
-                            target.TestAnyAttr(AstAttr.STATIC, AstAttr.MUT, AstAttr.OPEN) ||
-                            target.TestAttr(AstAttr.ABSTRACT) ||
-                            (owner.astKind != ASTKind.STRUCT_DECL && owner.astKind != ASTKind.CLASS_DECL) ||
-                            member.target != Some(target) || member.HasNonEmptyInstantiationTypes()) {
-                            return false
-                        }
-                        if (!PreFilterNode(receiverExpr, hasSubst)) { return false }
-                    } else if (let Some(reference) <- (base as RefExpr)) {
-                        if (reference.GetTarget() != Some(target) ||
-                            (call.callKind != CallKind.CALL_INVALID && call.callKind != CallKind.CALL_DECLARED_FUNCTION)) {
-                            return false
-                        }
-                    } else {
-                        return false
+                    if (expr.HasNonEmptyTypeArguments()) { return false }
+                    return PreFilterNode(base, hasSubst)
+                case _ => return false
+            }
+            case 13 => match (node) {
+                case expr: SpawnExpr =>
+                    let future = (expr.futureObj ?? return false).initializer ?? return false
+                    if (!PreFilterNode(future, hasSubst)) { return false }
+                    if ((let Some(arg) <- expr.arg) && (let Some(desugared) <- arg.desugarExpr)) {
+                        if (!PreFilterNode(desugared, hasSubst)) { return false }
                     }
-                }
-                let ordered = call.desugarArgs
-                if ((let Some(args) <- ordered) && args.size != call.args.size) { return false }
-                for (i in 0..call.args.size) {
-                    let arg = if (let Some(args) <- ordered) { args[i] ?? return false } else { call.args[i] }
-                    if (arg.withInout || arg.TestAttr(AstAttr.HAS_INITIAL)) { return false }
-                    let argument = arg.expr ?? return false
-                    if (!PreFilterNode(argument, hasSubst)) { return false }
-                }
-                return true
-            case lambda: LambdaExpr =>
-                if (lambda.TestAttr(AstAttr.MOCK_SUPPORTED)) { return false }
-                let fnBody = lambda.funcBody ?? return false
-                if (fnBody.paramLists.size != 1) { return false }
-                let b = fnBody.body ?? return false
-                return PreFilterNode(b, hasSubst)
-            case expr: ArrayLit =>
-                if (!hasSubst) {
-                    let ty = expr.GetTy() ?? return false
-                    if (ty.kind != AstTypeKind.TYPE_VARRAY) { return false }
-                }
-                for (child in expr.children) { if (!PreFilterNode(child, hasSubst)) { return false } }
-                return true
-            case expr: SubscriptExpr =>
-                if (!hasSubst) {
-                    let varray = expr.baseExpr.flatMap({ e => e.GetTy() }).map({ t => t.kind == AstTypeKind.TYPE_VARRAY }) ?? false
-                    if (!varray && (!expr.isTupleAccess || expr.indexExprs.size != 1 ||
-                        (expr.indexExprs[0] as LitConstExpr).isNone())) { return false }
-                }
-                if (let Some(base) <- expr.baseExpr) { if (!PreFilterNode(base, hasSubst)) { return false } }
-                for (idx in expr.indexExprs) { if (!PreFilterNode(idx, hasSubst)) { return false } }
-                return true
-            case expr: MemberAccess =>
-                if ((let Some(target) <- expr.target) && target.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
-                    target.astKind == ASTKind.VAR_DECL) {
                     return true
-                }
-                let target = ((expr.target ?? return false) as VarDecl) ?? return false
-                let base = expr.baseExpr ?? return false
-                if (target.outerDecl.isNone() || target.astKind != ASTKind.VAR_DECL || target.TestAttr(AstAttr.STATIC) ||
-                    (base as MemberAccess).isSome()) {
-                    return false
-                }
-                if (expr.HasNonEmptyTypeArguments()) { return false }
-                return PreFilterNode(base, hasSubst)
-            case expr: SpawnExpr =>
-                let future = (expr.futureObj ?? return false).initializer ?? return false
-                if (!PreFilterNode(future, hasSubst)) { return false }
-                if ((let Some(arg) <- expr.arg) && (let Some(desugared) <- arg.desugarExpr)) {
-                    if (!PreFilterNode(desugared, hasSubst)) { return false }
-                }
-                return true
-            case expr: ForInExpr =>
-                if (let ForInKind.FORIN_RANGE <- expr.forInKind) {
-                    let range = ((expr.inExpression ?? return false) as AstBlock) ?? return false
-                    if (range.body.size != 4 || (range.body[0] as VarDecl).isNone() ||
-                        (range.body[1] as VarDecl).isNone() || (range.body[2] as AssignExpr).isNone() ||
-                        (range.body[3] as BinaryExpr).isNone()) {
-                        return false
-                    }
-                    for (i in 0..range.body.size) {
-                        if (!PreFilterNode(range.body[i], hasSubst, rangeLatch: i == 2)) { return false }
-                    }
-                    if (let Some(pattern) <- expr.pattern) {
-                        let bindingOpt = PreFilterRangeBinding(pattern) ?? return false
-                        if (let Some(binding) <- bindingOpt) {
-                            if (binding.initializer.isNone()) { return false }
-                            if (!PreFilterNode(binding, hasSubst)) { return false }
+                case _ => return false
+            }
+            case 14 => match (node) {
+                case expr: ForInExpr =>
+                    if (let ForInKind.FORIN_RANGE <- expr.forInKind) {
+                        let range = ((expr.inExpression ?? return false) as AstBlock) ?? return false
+                        if (range.body.size != 4 || (range.body[0] as VarDecl).isNone() ||
+                            (range.body[1] as VarDecl).isNone() || (range.body[2] as AssignExpr).isNone() ||
+                            (range.body[3] as BinaryExpr).isNone()) {
+                            return false
                         }
+                        for (i in 0..range.body.size) {
+                            if (!PreFilterNode(range.body[i], hasSubst, rangeLatch: i == 2)) { return false }
+                        }
+                        if (let Some(pattern) <- expr.pattern) {
+                            let bindingOpt = PreFilterRangeBinding(pattern) ?? return false
+                            if (let Some(binding) <- bindingOpt) {
+                                if (binding.initializer.isNone()) { return false }
+                                if (!PreFilterNode(binding, hasSubst)) { return false }
+                            }
+                        }
+                        if (let Some(guard) <- expr.patternGuard) {
+                            if (!PreFilterNode(guard, hasSubst)) { return false }
+                        }
+                        let b = expr.body ?? return false
+                        return PreFilterNode(b, hasSubst)
                     }
-                    if (let Some(guard) <- expr.patternGuard) {
-                        if (!PreFilterNode(guard, hasSubst)) { return false }
+                    return PreFilterClosedRange(expr, hasSubst)
+                case _ => return false
+            }
+            case 15 => match (node) {
+                case expr: TryExpr =>
+                    if (!expr.resourceSpec.isEmpty() || !expr.handlers.isEmpty() ||
+                        expr.TestAttr(AstAttr.MACRO_INVOKE_BODY) || expr.catchBlocks.size != expr.catchPatterns.size ||
+                        (expr.catchBlocks.isEmpty() && expr.finallyBlock.isNone())) { return false }
+                    let tb = expr.tryBlock ?? return false
+                    if (!PreFilterNode(tb, hasSubst)) { return false }
+                    for (i in 0..expr.catchPatterns.size) {
+                        let pattern = expr.catchPatterns[i]
+                        if (let Some(except) <- (pattern as ExceptTypePattern)) {
+                            if (except.types.isEmpty()) { return false }
+                            let inner = except.pattern ?? return false
+                            if (PreFilterRangeBinding(inner).isNone()) { return false }
+                        } else if ((pattern as WildcardPattern).isNone()) {
+                            return false
+                        }
+                        if (!PreFilterNode(expr.catchBlocks[i], hasSubst)) { return false }
                     }
-                    let b = expr.body ?? return false
-                    return PreFilterNode(b, hasSubst)
-                }
-                return PreFilterClosedRange(expr, hasSubst)
-            case expr: TryExpr =>
-                if (!expr.resourceSpec.isEmpty() || !expr.handlers.isEmpty() ||
-                    expr.TestAttr(AstAttr.MACRO_INVOKE_BODY) || expr.catchBlocks.size != expr.catchPatterns.size ||
-                    (expr.catchBlocks.isEmpty() && expr.finallyBlock.isNone())) { return false }
-                let tb = expr.tryBlock ?? return false
-                if (!PreFilterNode(tb, hasSubst)) { return false }
-                for (i in 0..expr.catchPatterns.size) {
-                    let pattern = expr.catchPatterns[i]
-                    if (let Some(except) <- (pattern as ExceptTypePattern)) {
-                        if (except.types.isEmpty()) { return false }
-                        let inner = except.pattern ?? return false
-                        if (PreFilterRangeBinding(inner).isNone()) { return false }
-                    } else if ((pattern as WildcardPattern).isNone()) {
-                        return false
+                    if (let Some(fb) <- expr.finallyBlock) {
+                        if (!PreFilterNode(fb, hasSubst)) { return false }
                     }
-                    if (!PreFilterNode(expr.catchBlocks[i], hasSubst)) { return false }
-                }
-                if (let Some(fb) <- expr.finallyBlock) {
-                    if (!PreFilterNode(fb, hasSubst)) { return false }
-                }
-                return true
-            case expr: MatchExpr =>
-                if (expr.matchMode || expr.selector.isSome() || !expr.matchCases.isEmpty() ||
-                    expr.matchCaseOthers.isEmpty()) { return false }
-                let lastMatch = expr.matchCaseOthers[expr.matchCaseOthers.size - 1].matchExpr ?? return false
-                if (lastMatch.astKind != ASTKind.WILDCARD_EXPR) { return false }
-                for (arm in expr.matchCaseOthers) { if (!PreFilterNode(arm, hasSubst)) { return false } }
-                return true
-            case block: AstBlock =>
-                for (stmt in block.body) { if (!PreFilterNode(stmt, hasSubst)) { return false } }
-                return true
-            case expr: IfExpr =>
-                if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
-                if (let Some(t) <- expr.thenBody) { if (!PreFilterNode(t, hasSubst)) { return false } }
-                if (let Some(e) <- expr.elseBody) { if (!PreFilterNode(e, hasSubst)) { return false } }
-                return true
-            case expr: WhileExpr =>
-                if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
-                if (let Some(b) <- expr.body) { if (!PreFilterNode(b, hasSubst)) { return false } }
-                return true
-            case expr: DoWhileExpr =>
-                if (let Some(b) <- expr.body) { if (!PreFilterNode(b, hasSubst)) { return false } }
-                if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
-                return true
-            case _: JumpExpr => return true
-            case expr: ThrowExpr =>
-                if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
-                return true
-            case expr: ParenExpr =>
-                if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
-                return true
-            case expr: ReturnExpr =>
-                if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
-                return true
-            case expr: TupleLit =>
-                for (c in expr.children) { if (!PreFilterNode(c, hasSubst)) { return false } }
-                return true
+                    return true
+                case _ => return false
+            }
+            case 16 => match (node) {
+                case expr: MatchExpr =>
+                    if (expr.matchMode || expr.selector.isSome() || !expr.matchCases.isEmpty() ||
+                        expr.matchCaseOthers.isEmpty()) { return false }
+                    let lastMatch = expr.matchCaseOthers[expr.matchCaseOthers.size - 1].matchExpr ?? return false
+                    if (lastMatch.astKind != ASTKind.WILDCARD_EXPR) { return false }
+                    for (arm in expr.matchCaseOthers) { if (!PreFilterNode(arm, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 17 => match (node) {
+                case block: AstBlock =>
+                    for (stmt in block.body) { if (!PreFilterNode(stmt, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 18 => match (node) {
+                case expr: IfExpr =>
+                    if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
+                    if (let Some(t) <- expr.thenBody) { if (!PreFilterNode(t, hasSubst)) { return false } }
+                    if (let Some(e) <- expr.elseBody) { if (!PreFilterNode(e, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 19 => match (node) {
+                case expr: WhileExpr =>
+                    if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
+                    if (let Some(b) <- expr.body) { if (!PreFilterNode(b, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 20 => match (node) {
+                case expr: DoWhileExpr =>
+                    if (let Some(b) <- expr.body) { if (!PreFilterNode(b, hasSubst)) { return false } }
+                    if (let Some(c) <- expr.condExpr) { if (!PreFilterNode(c, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
+            case 21 => match (node) {
+                case _: JumpExpr => return true
+                case _ => return false
+            }
+            case 22 => match (node) {
+                case expr: ThrowExpr =>
+                    if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
+                    return true
+                case _ => return false
+            }
+            case 23 => match (node) {
+                case expr: ParenExpr =>
+                    if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
+                    return true
+                case _ => return false
+            }
+            case 24 => match (node) {
+                case expr: ReturnExpr =>
+                    if (let Some(c) <- expr.expr) { return PreFilterNode(c, hasSubst) }
+                    return true
+                case _ => return false
+            }
+            case 25 => match (node) {
+                case expr: TupleLit =>
+                    for (c in expr.children) { if (!PreFilterNode(c, hasSubst)) { return false } }
+                    return true
+                case _ => return false
+            }
             case _ => return false
         }
     }
@@ -2767,5 +2845,78 @@ func ArenaPrepareArmWalksChildren(arm: Int64): Bool {
     match (arm) {
         case 3 | 5 | 6 | 8 | 9 | 13 | 14 | 15 => false
         case _ => true
+    }
+}
+
+// PreFilterNode arm for a node, numbered in the order of its class cascade. As in
+// ArenaPrepareArm, a kind owned by one arm is answered from the kind alone and
+// every other node takes the cascade itself.
+//  0 LitConstExpr  1 BinaryExpr  2 UnaryExpr  3 TypeConvExpr  4 RefExpr  5 VarDecl
+//  6 VarWithPatternDecl  7 AssignExpr  8 CallExpr  9 LambdaExpr  10 ArrayLit
+//  11 SubscriptExpr  12 MemberAccess  13 SpawnExpr  14 ForInExpr  15 TryExpr
+//  16 MatchExpr  17 AstBlock  18 IfExpr  19 WhileExpr  20 DoWhileExpr  21 JumpExpr
+//  22 ThrowExpr  23 ParenExpr  24 ReturnExpr  25 TupleLit
+func ArenaPreFilterArm(node: Node): Int64 {
+    match (node.astKind) {
+        case ASTKind.LIT_CONST_EXPR => 0
+        case ASTKind.BINARY_EXPR => 1
+        case ASTKind.UNARY_EXPR => 2
+        case ASTKind.TYPE_CONV_EXPR => 3
+        case ASTKind.REF_EXPR => 4
+        case ASTKind.FUNC_PARAM | ASTKind.FUNC_PARAM_LIST | ASTKind.MACRO_EXPAND_PARAM | ASTKind.PROP_DECL |
+            ASTKind.VAR_DECL => 5
+        case ASTKind.VAR_WITH_PATTERN_DECL => 6
+        case ASTKind.ASSIGN_EXPR => 7
+        case ASTKind.CALL_EXPR => 8
+        case ASTKind.LAMBDA_EXPR => 9
+        case ASTKind.ARRAY_LIT => 10
+        case ASTKind.SUBSCRIPT_EXPR => 11
+        case ASTKind.MEMBER_ACCESS => 12
+        case ASTKind.SPAWN_EXPR => 13
+        case ASTKind.FOR_IN_EXPR => 14
+        case ASTKind.TRY_EXPR => 15
+        case ASTKind.MATCH_EXPR => 16
+        case ASTKind.BLOCK => 17
+        case ASTKind.IF_EXPR => 18
+        case ASTKind.WHILE_EXPR => 19
+        case ASTKind.DO_WHILE_EXPR => 20
+        case ASTKind.JUMP_EXPR => 21
+        case ASTKind.THROW_EXPR => 22
+        case ASTKind.PAREN_EXPR => 23
+        case ASTKind.RETURN_EXPR => 24
+        case ASTKind.TUPLE_LIT => 25
+        case _ => ArenaPreFilterArmByType(node)
+    }
+}
+
+func ArenaPreFilterArmByType(node: Node): Int64 {
+    match (node) {
+        case _: LitConstExpr => 0
+        case _: BinaryExpr => 1
+        case _: UnaryExpr => 2
+        case _: TypeConvExpr => 3
+        case _: RefExpr => 4
+        case _: VarDecl => 5
+        case _: VarWithPatternDecl => 6
+        case _: AssignExpr => 7
+        case _: CallExpr => 8
+        case _: LambdaExpr => 9
+        case _: ArrayLit => 10
+        case _: SubscriptExpr => 11
+        case _: MemberAccess => 12
+        case _: SpawnExpr => 13
+        case _: ForInExpr => 14
+        case _: TryExpr => 15
+        case _: MatchExpr => 16
+        case _: AstBlock => 17
+        case _: IfExpr => 18
+        case _: WhileExpr => 19
+        case _: DoWhileExpr => 20
+        case _: JumpExpr => 21
+        case _: ThrowExpr => 22
+        case _: ParenExpr => 23
+        case _: ReturnExpr => 24
+        case _: TupleLit => 25
+        case _ => 26
     }
 }
