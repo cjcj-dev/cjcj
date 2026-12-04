@@ -8,6 +8,11 @@ import cjcj::utils.ProfileRecorder
 // Kind ordinals resolved once. `Node.astKindIndex` is a stored UInt8, so comparing it against
 // these replaces the per-node `as` cast chains of the two whole-package walks below: every
 // failed class cast walks the super-class chain, and most visited nodes fail all of them.
+private let KIND_VAR_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.VAR_DECL))
+private let KIND_PROP_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.PROP_DECL))
+private let KIND_FUNC_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_PARAM))
+private let KIND_MACRO_EXPAND_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_PARAM))
+private let KIND_FUNC_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_DECL))
 private let KIND_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE))
 private let KIND_INVALID_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
 private let KIND_REF_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.REF_TYPE))
@@ -17,6 +22,13 @@ private let KIND_MEMBER_ACCESS: UInt8 = UInt8(ASTKindIndex(ASTKind.MEMBER_ACCESS
 private let KIND_CALL_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.CALL_EXPR))
 private let KIND_ARRAY_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.ARRAY_EXPR))
 private let KIND_MACRO_EXPAND_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_EXPR))
+
+// True exactly for the kinds whose node is a `VarDecl`: VarDecl itself, PropDecl, FuncParam
+// (ThisParam shares FUNC_PARAM) and MacroExpandParam. VarWithPatternDecl is a VarDeclAbstract only.
+internal func IsVarDeclKindIndex(kind: UInt8): Bool {
+    return kind == KIND_VAR_DECL || kind == KIND_FUNC_PARAM || kind == KIND_PROP_DECL ||
+        kind == KIND_MACRO_EXPAND_PARAM
+}
 
 // True exactly for the kinds whose node is a `Type` (same TYPE..INVALID_TYPE range as IsTypeNode).
 internal func IsTypeKindIndex(kind: UInt8): Bool {
@@ -58,33 +70,53 @@ private func MarkForTest(funcDecl: FuncDecl): Unit {
     funcDecl.EnableAttr(Attribute.FOR_TEST)
 }
 
+private func MarkDefaultInitialized(node: Node): Unit {
+    if (!IsVarDeclKindIndex(node.astKindIndex)) {
+        return
+    }
+    if (let Some(varDecl) <- (node as VarDecl)) {
+        if (let Some(_) <- varDecl.initializer) {
+            varDecl.EnableAttr(Attribute.DEFAULT)
+        }
+    }
+}
+
+private func ExportFuncDeclForTest(funcDecl: FuncDecl): Unit {
+    if (funcDecl.TestAttr(Attribute.PRIVATE)) {
+        return
+    }
+    let isExtend = IsExtendMember(funcDecl)
+    let isForeignFunc = funcDecl.TestAttr(Attribute.FOREIGN)
+    if (!isExtend && !isForeignFunc) {
+        return
+    }
+    if (isExtend && IsCompilerAddedExtendMember(funcDecl)) {
+        return
+    }
+    funcDecl.linkage = Linkage.EXTERNAL
+    if (let Some(propDecl) <- funcDecl.propDecl) {
+        propDecl.linkage = Linkage.EXTERNAL
+    }
+    MarkForTest(funcDecl)
+}
+
+// The visitor runs once per node of the package, so it gates on the stored kind ordinal instead
+// of casting every node, and the export-for-test branch is hoisted out of the per-node path.
 private func UpdateDeclAttributes(pkg: Package, exportForTest: Bool): Unit {
+    if (!exportForTest) {
+        let plainWalker = Walker(pkg, visitPre: { node: Node =>
+            MarkDefaultInitialized(node)
+            VisitAction.WALK_CHILDREN
+        })
+        let _ = plainWalker.Walk()
+        return
+    }
     let walker = Walker(pkg, visitPre: { node: Node =>
-        if (let Some(varDecl) <- (node as VarDecl)) {
-            if (let Some(_) <- varDecl.initializer) {
-                varDecl.EnableAttr(Attribute.DEFAULT)
+        MarkDefaultInitialized(node)
+        if (node.astKindIndex == KIND_FUNC_DECL) {
+            if (let Some(funcDecl) <- (node as FuncDecl)) {
+                ExportFuncDeclForTest(funcDecl)
             }
-        }
-        if (!exportForTest) {
-            return VisitAction.WALK_CHILDREN
-        }
-        if (let Some(funcDecl) <- (node as FuncDecl)) {
-            if (funcDecl.TestAttr(Attribute.PRIVATE)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            let isExtend = IsExtendMember(funcDecl)
-            let isForeignFunc = funcDecl.TestAttr(Attribute.FOREIGN)
-            if (!isExtend && !isForeignFunc) {
-                return VisitAction.WALK_CHILDREN
-            }
-            if (isExtend && IsCompilerAddedExtendMember(funcDecl)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            funcDecl.linkage = Linkage.EXTERNAL
-            if (let Some(propDecl) <- funcDecl.propDecl) {
-                propDecl.linkage = Linkage.EXTERNAL
-            }
-            MarkForTest(funcDecl)
         }
         VisitAction.WALK_CHILDREN
     })
