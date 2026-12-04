@@ -29,9 +29,18 @@ private func PreambleImports(): String {
     return root
 }
 
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 private func CompilePreambleFixture(code: String): String {
     let imports = PreambleImports()
-    let dir = getVariable("TMPDIR").getOrThrow() + "/objc-preamble-" + GenerateRandomHexString()
+    let dir = TestTempDir() + "/objc-preamble-" + GenerateRandomHexString()
     let _ = FileUtil.CreateDirs(dir + "/generated/")
     let path = dir + "/input.cj"
     let _ = FileUtil.WriteToFile(path, code)

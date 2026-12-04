@@ -349,7 +349,7 @@ public class BodyTypeckResultsTest {
 
     @TestCase
     public func parallelPostTypeCheckAndDetachDeterministicAcrossFiles(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/posttc-" + GenerateRandomHexString()
+        let dir = ResolverTestTempDir() + "/posttc-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let sources: Array<(String, String)> = [
             ("f0.cj", """

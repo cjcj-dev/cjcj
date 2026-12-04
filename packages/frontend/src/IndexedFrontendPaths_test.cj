@@ -10,6 +10,15 @@ import std.fs.File as SourceFile
 import std.unittest.*
 import std.unittest.testmacro.*
 
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 @Test
 class IndexedFrontendPathsTest {
     private func Compiler(root: String, files: Array<String>, jobs: UInt64): CompilerInstance {
@@ -68,7 +77,7 @@ class IndexedFrontendPathsTest {
 
     @TestCase
     func cjoDeclarationPackageNamesShareOneWireString(): Unit {
-        let root = Directory.createTemp(getVariable("TMPDIR").getOrThrow()).toString()
+        let root = Directory.createTemp(TestTempDir()).toString()
         try {
             SourceFile.writeTo(root + "/lib.cj", """
                 package wirepool
@@ -123,7 +132,7 @@ class IndexedFrontendPathsTest {
 
     @TestCase
     func postTypeCheckDiagnosticsMatchByteForByteAcrossJobs(): Unit {
-        let root = Directory.createTemp(getVariable("TMPDIR").getOrThrow()).toString()
+        let root = Directory.createTemp(TestTempDir()).toString()
         try {
             SourceFile.writeTo(root + "/a.cj", """
                 package legalityorder

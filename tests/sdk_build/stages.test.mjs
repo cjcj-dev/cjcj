@@ -1655,3 +1655,54 @@ test('patchWindowsStdlibCmake idempotently guards BoundsCheck.cmake compiler ove
   assert.equal(fs.readFileSync(bothBounds,'utf8'),expected);
   assert.equal(patchWindowsStdlibCmake(bothDir,'win32'),false);
 });
+
+test('test-sdk mode=packages provisions an isolated work/tmp directory for TMPDIR, TEMP and TMP',linux,t=>{
+  const dir=fixture(t),sdk=path.join(dir,'sdk'),fakeRepo=path.join(dir,'repo'),records=path.join(dir,'records.jsonl');
+  put(fakeRepo+'/scripts/objc_preamble_unit.py',`import json, os, sys
+out = sys.argv[sys.argv.index('--out') + 1]
+tmp = os.environ.get('TMPDIR')
+with open(${JSON.stringify(records)}, 'a') as f:
+    print(json.dumps({
+        'step': 'objc',
+        'work': os.path.dirname(out),
+        'TMPDIR': tmp, 'TEMP': os.environ.get('TEMP'), 'TMP': os.environ.get('TMP'),
+        'exists': bool(tmp) and os.path.isdir(tmp),
+    }), file=f)
+`);
+  put(sdk+'/tools/bin/cjpm',`#!/bin/sh
+set -eu
+target=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--target-dir" ]; then target="$arg"; fi
+  prev="$arg"
+done
+python3 - "$target" <<'PY'
+import json, os, sys
+tmp = os.environ.get('TMPDIR')
+with open(${JSON.stringify(records)}, 'a') as f:
+    print(json.dumps({
+        'step': 'cjpm',
+        'work': os.path.dirname(sys.argv[1]),
+        'TMPDIR': tmp, 'TEMP': os.environ.get('TEMP'), 'TMP': os.environ.get('TMP'),
+        'exists': bool(tmp) and os.path.isdir(tmp),
+    }), file=f)
+PY
+`,0o755);
+  for(const extra of [{},{TMPDIR:'',TEMP:'',TMP:''}]){
+    fs.rmSync(records,{force:true});
+    const child=spawnSync(process.execPath,[path.join(repo,'build/test-sdk.mjs'),'--mode','packages','--platform','linux-x64','--sdk',sdk,'--repo',fakeRepo],
+      {cwd:repo,env:{PATH:process.env.PATH,HOME:dir,...extra},encoding:'utf8'});
+    assert.equal(child.status,0,child.stderr);
+    const rows=fs.readFileSync(records,'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(rows.map(r=>r.step),['objc','cjpm']);
+    for(const row of rows){
+      const expected=path.join(row.work,'tmp');
+      assert.equal(row.TMPDIR,expected);
+      assert.equal(row.TEMP,expected);
+      assert.equal(row.TMP,expected);
+      assert.equal(row.exists,true);
+    }
+    assert.equal(fs.existsSync(rows[0].work),false,'work dir should be cleaned up on exit');
+  }
+});

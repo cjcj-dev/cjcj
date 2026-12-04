@@ -11,6 +11,15 @@ import cjcj::driver.HostTripleInfo
 import cjcj::option.{OutputMode, OptimizationLevel}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 private func NewOverrideInstance(code: String, dir: String, source: String): CompilerInstance {
     let path = FileUtil.JoinPath(dir, source + ".cj")
     let _ = FileUtil.WriteToFile(path, code)
@@ -63,7 +72,7 @@ public class GetTopOverriddenFuncDeclTest {
             """
         ]
         for (i in 0..bodies.size) {
-            let dir = getVariable("TMPDIR").getOrThrow() + "/override-" + GenerateRandomHexString()
+            let dir = TestTempDir() + "/override-" + GenerateRandomHexString()
             let _ = FileUtil.CreateDirs(dir + "/")
             let dep = NewOverrideInstance("package dep\npublic interface I<T> { func f(a: T): Int64 }\n" +
                 bodies[i], dir, "dep")
@@ -105,7 +114,7 @@ public class GetTopOverriddenFuncDeclTest {
 
     @TestCase
     public func alreadyTopReturnsItself(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/override-control-" + GenerateRandomHexString()
+        let dir = TestTempDir() + "/override-control-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let instance = NewOverrideInstance("package control\npublic interface I { func f(): Int64 }", dir, "control")
         let ok = instance.Compile(stage: CompileStage.SEMA)
@@ -119,7 +128,7 @@ public class GetTopOverriddenFuncDeclTest {
 
     @TestCase
     public func unrelatedConstraintStaysOnItsInterface(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/override-norelation-" + GenerateRandomHexString()
+        let dir = TestTempDir() + "/override-norelation-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let instance = NewOverrideInstance("""
 package norelation
@@ -150,7 +159,7 @@ main() {}
 
     @TestCase
     public func multiSuperPicksEarliestPosition(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/override-multisuper-" + GenerateRandomHexString()
+        let dir = TestTempDir() + "/override-multisuper-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let instance = NewOverrideInstance("""
 package multisuper
@@ -206,7 +215,7 @@ main() {
 
     @TestCase
     public func extendChainSourceDeclReachesInterfaceRoot(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/override-chain-" + GenerateRandomHexString()
+        let dir = TestTempDir() + "/override-chain-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let instance = NewOverrideInstance("""
 package chain
@@ -265,7 +274,7 @@ main() {
             for (i in 1..=depth) {
                 code = code + "public interface I_${i} <: I_${i - 1} { ${modifier}func sf(): Unit {} }\n"
             }
-            let dir = getVariable("TMPDIR").getOrThrow() + "/override-deep-" + GenerateRandomHexString()
+            let dir = TestTempDir() + "/override-deep-" + GenerateRandomHexString()
             let _ = FileUtil.CreateDirs(dir + "/")
             let instance = NewOverrideInstance(code, dir, "deep")
             let ok = instance.Compile(stage: CompileStage.SEMA)
@@ -338,7 +347,7 @@ extend A <: Left<Int64> & Right<Int64> {}
     // make GetTopOverriddenFuncDecl return the function itself.
     @TestCase
     public func unrelatedMethodsHaveNoOverriddenRoot(): Unit {
-        let dir = getVariable("TMPDIR").getOrThrow() + "/override-unrelated-" + GenerateRandomHexString()
+        let dir = TestTempDir() + "/override-unrelated-" + GenerateRandomHexString()
         let _ = FileUtil.CreateDirs(dir + "/")
         let instance = NewOverrideInstance("""
 package unrelated
@@ -364,7 +373,7 @@ public interface Leaf <: Root { static func g(): Unit {} }
 }
 
 private func TopsOfNamedFunc(code: String, pkgName: String, qualName: String): String {
-    let dir = getVariable("TMPDIR").getOrThrow() + "/override-" + pkgName + "-" + GenerateRandomHexString()
+    let dir = TestTempDir() + "/override-" + pkgName + "-" + GenerateRandomHexString()
     let _ = FileUtil.CreateDirs(dir + "/")
     let instance = NewOverrideInstance(code, dir, pkgName)
     let ok = instance.Compile(stage: CompileStage.SEMA)

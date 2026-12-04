@@ -8,10 +8,19 @@ import cjcj::option.{OutputMode, OptimizationLevel}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 import std.env.getVariable
 
+func ResolverTestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: String = "",
     stage!: CompileStage = CompileStage.GENERIC_INSTANTIATION,
     outputMode!: OutputMode = OutputMode.STATIC_LIB, jobs!: UInt64 = 0u64): TestCompileResult {
-    let directory = getVariable("TMPDIR").getOrThrow() + "/resolver-" + GenerateRandomHexString()
+    let directory = ResolverTestTempDir() + "/resolver-" + GenerateRandomHexString()
     let _ = FileUtil.CreateDirs(directory + "/")
     let path = directory + "/input.cj"
     let _ = FileUtil.WriteToFile(path, code)

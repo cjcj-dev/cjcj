@@ -10,11 +10,20 @@ import std.unittest.testmacro.*
 import cjcj::macro_pkg.{MacroCall, MacroCollector, MacroEvaluation, MacroEvalStatus}
 import cjcj::option.{MaybeUInt64, OptimizationLevel, OutputMode}
 
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 @Test
 class ParallelTraceConsumersTest {
     @TestCase
     func ImportedGenericProgramReachesMangling(): Unit {
-        let root = FSDirectory.createTemp(getVariable("TMPDIR").getOrThrow()).toString()
+        let root = FSDirectory.createTemp(TestTempDir()).toString()
         var passed = false
         try {
             let path = root + "/input.cj"

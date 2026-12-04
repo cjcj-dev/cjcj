@@ -127,11 +127,20 @@ private func FirstLambda(root: Node): Option<LambdaExpr> {
 // Reverting only the call-site branch to the unconditional getMangleFilteredPrefix(prefix) (predicate kept) makes
 // the call count equal the visited-node count and turns filterCallsMatchConsumingNodes red; the mangled-name
 // control assertions stay green.
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 @Test
 class MangleFilteredPrefixEntryTest {
     @TestCase
     func filterCallsMatchConsumingNodes(): Unit {
-        let root = FSDirectory.createTemp(getVariable("TMPDIR").getOrThrow()).toString()
+        let root = FSDirectory.createTemp(TestTempDir()).toString()
         var passed = false
         try {
             let path = root + "/input.cj"

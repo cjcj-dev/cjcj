@@ -10,6 +10,15 @@ import std.unittest.testmacro.*
 import cjcj::chir.ARENA_INVALID_ID
 import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationLevel, OutputMode}
 
+private func TestTempDir(): String {
+    for (key in ["TMPDIR", "TEMP", "TMP"]) {
+        if (let Some(value) <- getVariable(key)) {
+            if (!value.isEmpty()) { return value }
+        }
+    }
+    return "/tmp"
+}
+
 @Test
 class ParallelCHIRParityTest {
     private func Lower(root: String, jobs: UInt64): (Array<UInt8>, Array<String>) {
@@ -59,7 +68,7 @@ class ParallelCHIRParityTest {
 
     @TestCase
     func matchesSerialBodiesSymbolsAndUsers(): Unit {
-        let root = FSDirectory.createTemp(getVariable("TMPDIR").getOrThrow()).toString()
+        let root = FSDirectory.createTemp(TestTempDir()).toString()
         try {
             var source = "package parallelchir\npublic func leaf(x: Int64): Int64 { x + 1 }\n"
             for (i in 0..16) {

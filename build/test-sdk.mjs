@@ -712,6 +712,8 @@ async function test(a,work) {
     }
   }else if(a.mode==='packages'){
     const tree=path.resolve(a.repo||repo),fixture=work+'/objc',producer=sdk+'/libexec/compiler/cjcj-stage1'+p.exe;
+    const tmp=path.join(work,'tmp');ensureDir(tmp);
+    env.TMPDIR=tmp;env.TEMP=tmp;env.TMP=tmp;
     env.OBJC_PREAMBLE_PRODUCER=producer;env.OBJC_PREAMBLE_IMPORTS=fixture+'/imports';
     run(python,[tree+'/scripts/objc_preamble_unit.py','--prepare-only','--build-tree',tree,'--sdk',sdk,'--producer',producer,'--out',fixture],{cwd:tree,env});
     run(cjpm,['test','-j',jobs,'--no-color','--report-format=xml','--report-path='+work+'/reports','--target-dir',work+'/target'],{cwd:tree,env});
