@@ -700,6 +700,48 @@ class CjoPackageIndexJobsParityTest {
     }
 
     @TestCase
+    func UpperBoundOrderAndImportedRefsKeepWireBytesAcrossJobs(): Unit {
+        // Four upper bounds drive the writer's sorted upper-bound insertion, and the std.core
+        // references are resolved on load through the per-import-slot export map.
+        let f = IndexFixture(extraSource: """
+            public interface Pc {}
+            public interface Pa {}
+            public interface Pb {}
+            public func pick<T>(x: T): T where T <: Pc & Pa & Pb & ToString { x }
+            public func show(x: String, y: String): String { x + y }
+            """)
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            let level = f.producer.invocation.globalOptions.optimizationLevel
+            let _ = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let first = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let second = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            @Assert(first.size, second.size)
+            var firstMismatch: Int64 = -1
+            for (i in 0..first.size) {
+                if (first[i] != second[i]) {
+                    firstMismatch = i
+                    break
+                }
+            }
+            @Expect(firstMismatch, -1)
+            let serial = Build(second, 1)
+            let parallel = Build(second, 4)
+            @Expect(Seq(parallel.EnumerateTopLevel()), Seq(serial.EnumerateTopLevel()))
+            @Expect(Seq(parallel.LookupByName("show")), Seq(serial.LookupByName("show")))
+            @Expect(Seq(parallel.LookupByName("pick")), Seq(serial.LookupByName("pick")))
+            @Expect(serial.LookupByName("show").size, 1)
+            @Expect(serial.LookupByName("pick").size, 1)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(second))
+            @Expect(loader.MaterializeByName("show").size, 1)
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
     func SerialAndParallelIndexBuildsAreIdentical(): Unit {
         let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
         try {
