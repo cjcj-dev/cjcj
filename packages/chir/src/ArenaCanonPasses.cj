@@ -547,20 +547,20 @@ public class ArenaBoxRecursionValueType {
             if (def.kind == 0) {
                 for (i in 0..def.members.len) {
                     let ty = types.ReadMember(types.DeclarationIdAt(def.members, i)).typeId
-                    if (HasBox(types, ty, memo)) { boxed.add(id); break }
+                    if (HasBoxMemo(types, ty, memo)) { boxed.add(id); break }
                 }
             } else if (def.kind == 1) {
                 for (i in 0..def.constructors.len) {
                     let ctor = types.ReadEnumConstructor(types.DeclarationIdAt(def.constructors, i))
                     if (ctor.signature == ARENA_INVALID_ID) {
                         for (j in 0..ctor.payloadTypes.len) {
-                            if (HasBox(types, types.DeclarationIdAt(ctor.payloadTypes, j), memo)) { boxed.add(id); break }
+                            if (HasBoxMemo(types, types.DeclarationIdAt(ctor.payloadTypes, j), memo)) { boxed.add(id); break }
                         }
                     } else {
                         let arity = types.ReadType(ctor.signature).argLen
                         if (arity == 0) { continue }
                         for (j in 0..(arity - 1)) {
-                            if (HasBox(types, types.TypeArgument(ctor.signature, j), memo)) { boxed.add(id); break }
+                            if (HasBoxMemo(types, types.TypeArgument(ctor.signature, j), memo)) { boxed.add(id); break }
                         }
                     }
                     if (boxed.contains(id)) { break }
@@ -570,19 +570,30 @@ public class ArenaBoxRecursionValueType {
         return boxed
     }
 
-    private func HasBox(types: ChirTypeReader, id: ChirTypeId, memo: Array<UInt8>): Bool {
+    private func HasBoxMemo(types: ChirTypeReader, id: ChirTypeId, memo: Array<UInt8>): Bool {
         if (id == ARENA_INVALID_ID) { return false }
         let index = Int64(id)
+        if (index < 0 || index >= memo.size) { return HasBox(types, id) }
         if (memo[index] != 0) { return memo[index] == 2 }
         let row = types.ReadType(id)
         var hasBox = row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))
         if (!hasBox) {
             for (i in 0..row.argLen) {
-                if (HasBox(types, types.TypeArgument(id, i), memo)) { hasBox = true; break }
+                if (HasBoxMemo(types, types.TypeArgument(id, i), memo)) { hasBox = true; break }
             }
         }
         memo[index] = if (hasBox) { 2u8 } else { 1u8 }
         return hasBox
+    }
+
+    private func HasBox(types: ChirTypeReader, id: ChirTypeId): Bool {
+        if (id == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(id)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))) { return true }
+        for (i in 0..row.argLen) {
+            if (HasBox(types, types.TypeArgument(id, i))) { return true }
+        }
+        return false
     }
 
     private func IsRecursive(types: ChirTypeArena, ty: ChirTypeId, visited: HashSet<ChirTypeId>): Bool {

@@ -447,6 +447,72 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
+    public func boxRecursionValueTypeMayHaveBoxHandlesNonBoxedAndGenericBoxedStructs(): Unit {
+        let f = Phase5BFixture()
+        let int = f.c.GetInt64Ty()
+
+        // Recursive enum populates boxedDefs so RunOnPackage visits function bodies.
+        let tree = f.b.CreateEnumDef(f.pkg.GetName(), "Tree")
+        f.pkg.AddEnum(tree)
+        let treeTy = f.c.GetEnumTy(tree, ArrayList<Type>())
+        tree.SetType(treeTy)
+        let leafArgs = ArrayList<Type>()
+        tree.AddCtor(EnumCtorInfo("Leaf", leafArgs, funcType: Some(f.c.GetFuncTy(leafArgs, treeTy))))
+        let nodeArgs = ArrayList<Type>([int, treeTy, treeTy])
+        tree.AddCtor(EnumCtorInfo("Node", nodeArgs, funcType: Some(f.c.GetFuncTy(nodeArgs, treeTy))))
+
+        // Plain non-recursive struct: not in boxedDefs, HasBox must return false without OOB.
+        let plain = f.b.CreateStructDef(f.pkg.GetName(), "Plain")
+        f.pkg.AddStruct(plain)
+        let plainTy = f.c.GetStructTy(plain, ArrayList<Type>())
+        plain.SetType(plainTy)
+        plain.AddInstanceVar(MemberVarInfo("value", int))
+
+        // Generic struct instantiated with Ref<Box<Int64>>: defId not in boxedDefs,
+        // so MayHaveBox relies on HasBox(types, ty) returning true to unbox FIELD.
+        let t = f.c.GetGenericTy("T")
+        let holder = f.b.CreateStructDef(f.pkg.GetName(), "BoxHolder")
+        f.pkg.AddStruct(holder)
+        holder.EnableAttr(Attribute.GENERIC)
+        holder.AddGenericTypeParam(t)
+        holder.SetType(f.c.GetStructTy(holder, ArrayList<Type>([t])))
+        holder.AddInstanceVar(MemberVarInfo("item", t))
+        let boxedHolderTy = f.c.GetStructTy(holder, ArrayList<Type>([f.c.GetRefTy(f.c.GetBoxTy(int))]))
+
+        let funcs = ArrayList<Function>()
+        for (i in 0..8) {
+            let (fn, entry) = f.Define("readFields_${i}", parameters: [plainTy, boxedHolderTy])
+            let plainField = f.b.CreateField(int, fn.GetParam(0), ArrayList<UInt64>([0]), entry)
+            entry.AppendExpression(plainField)
+            let boxedField = f.b.CreateField(int, fn.GetParam(1), ArrayList<UInt64>([0]), entry)
+            entry.AppendExpression(boxedField)
+            entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), plainField.GetResult().getOrThrow(), "plain", entry))
+            entry.AppendExpression(f.b.CreateDebug(f.c.GetUnitTy(), boxedField.GetResult().getOrThrow(), "boxed", entry))
+            f.Exit(entry)
+            funcs.add(fn)
+        }
+
+        let one = f.Import()
+        let eight = f.Import()
+        ArenaBoxRecursionValueType().RunOnPackage(one, jobs: 1)
+        ArenaBoxRecursionValueType().RunOnPackage(eight, jobs: 8)
+        let expected = [
+            ExprKindIndex(ExprKind.FIELD),
+            ExprKindIndex(ExprKind.FIELD),
+            ExprKindIndex(ExprKind.UNBOX_TO_VALUE),
+            ExprKindIndex(ExprKind.DEBUGEXPR),
+            ExprKindIndex(ExprKind.DEBUGEXPR),
+            ExprKindIndex(ExprKind.EXIT)
+        ]
+        for (fn in funcs) {
+            let a = Phase5BBody(one, fn).Freeze(verify: true)
+            let b = Phase5BBody(eight, fn).Freeze(verify: true)
+            @Expect(Phase5BKinds(a, Phase5BEntry(a)), expected)
+            @Expect(Phase5BKinds(b, Phase5BEntry(b)), expected)
+        }
+    }
+
+    @TestCase
     public func modalCallsOpenAndCloseRegions(): Unit {
         let f = Phase5BFixture()
         let cls = f.b.CreateClassDef(f.pkg.GetName(), "RegionClass")
