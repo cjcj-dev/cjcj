@@ -177,10 +177,24 @@ public class CJNATIVEBackend <: Backend {
         if (driver.streamObjects.isEmpty()) {
             objFiles.add(all: PlanObjects(bitCodeFiles))
         } else {
-            // The stream is installed only for a single package with no foreign
-            // bitcode. Use frontend order even when children finish out of order.
+            // The stream is installed only with no foreign bitcode. Use frontend order
+            // even when children finish out of order. A multi-package build can mix streamed
+            // packages with single-module ones that CodeGen did not stream; plan those here.
+            let unstreamed = ArrayList<TempFileInfo>()
             for (file in bitCodeFiles) {
-                objFiles.add(driver.streamObjects[file.filePath])
+                if (!driver.streamObjects.contains(file.filePath)) {
+                    unstreamed.add(file)
+                }
+            }
+            let planned = if (unstreamed.isEmpty()) { unstreamed } else { PlanObjects(unstreamed) }
+            var next = 0
+            for (file in bitCodeFiles) {
+                if (let Some(streamedObject) <- driver.streamObjects.get(file.filePath)) {
+                    objFiles.add(streamedObject)
+                } else {
+                    objFiles.add(planned[next])
+                    next++
+                }
             }
         }
         var nonForeignObjCount: Int64 = 0

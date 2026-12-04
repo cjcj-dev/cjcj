@@ -219,6 +219,18 @@ public interface ModuleEmission {
     func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
 }
 
+// Streaming hand-off for finalized split modules. Unlike FinalizedModuleWriter the module is
+// not lent out: its own finalizer writes the bitcode and releases the LLVM module, the LLVM
+// context and the CodeGen tables as soon as linkage is final, without waiting for the others.
+public interface FinalizedModuleStream {
+    // Calling thread, before any finalizer is queued. Returns one bitcode path per split
+    // module in split order, or None to keep every module for the caller.
+    func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>>
+    // Calling thread, in split order, once module `index` is written and released.
+    // `saved` is false when its bitcode write failed.
+    func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit
+}
+
 // GenPackageModules collects names directly. Other callers retain them in cgPkgContext.
 internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: Option<HashSet<String>> = None): Unit {
     try (recorder = ProfileRecorder("EmitIR", "GenSubCHIRPackages")) {
@@ -286,7 +298,9 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             None
         }
         if (let Some(names) <- localizedSymbols) { names.add(all: cgPkgContext.GetLocalizedSymbols()) }
-        FinalizeSplitModules(cgPkgContext, localizedSymbols, writer)
+        let streamPaths = ArrayList<String>()
+        let stream = PlanFinalizedModuleStream(cgPkgContext, writer.isSome(), streamPaths)
+        FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
         if (options.target.IsWasm()) {
             EmitWasmRoots(cgModules, localizedSymbols ?? cgPkgContext.GetLocalizedSymbols())
         }
@@ -299,12 +313,37 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
     }
 }
 
+// Streaming is declined whenever something still reads the modules after finalization:
+// a borrowed-module writer, the wasm root pass, the screen dump and the incremental cache.
+// CJCJ_FINALIZED_STREAM=0 keeps every module for the caller.
+private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bool,
+    paths: ArrayList<String>): Option<FinalizedModuleStream> {
+    let options = cgPkgContext.GetGlobalOptions()
+    let total = cgPkgContext.GetCGModules().size
+    if (hasWriter || total <= 1 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
+        options.target.IsWasm() || options.NeedDumpIRToScreen()) {
+        return None
+    }
+    if ((getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0") {
+        return None
+    }
+    let stream = (options as FinalizedModuleStream) ?? return None
+    let planned = stream.PlanFinalizedBitcode(cgPkgContext.GetCurrentPkgName(), total) ?? return None
+    if (planned.size != total) {
+        throw IllegalStateException("finalized module stream planned ${planned.size} paths for ${total} modules")
+    }
+    paths.add(all: planned)
+    return Some(stream)
+}
+
 // CollectCrossModuleReferences has published the complete owner-reference set. Both
 // linkage and DCE now touch only the worker's module and read that immutable set.
 private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option<HashSet<String>>,
-    writer: Option<FinalizedModuleWriter>): Unit {
+    writer: Option<FinalizedModuleWriter>, stream: Option<FinalizedModuleStream>,
+    streamPaths: ArrayList<String>): Unit {
     let modules = pkgCtx.GetCGModules()
-    let finish = { index: Int64, names: ArrayList<String> =>
+    let streamed = stream.isSome()
+    let finish = { index: Int64, names: ArrayList<String>, saved: Bool =>
         if (let Some(output) <- localizedSymbols) {
             output.add(all: names)
         } else {
@@ -315,26 +354,33 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
             module.FinalizeDebugInfo()
             write(module.GetLLVMModule().getOrThrow(), index, modules.size)
         }
+        if (let Some(sink) <- stream) {
+            sink.PublishFinalizedBitcode(index, saved)
+        }
     }
     let width = GetModuleGenerationWidth(pkgCtx)
     if (width <= 1 || IsModuleGenerationSerial(pkgCtx.GetGlobalOptions())) {
         for (i in 0..modules.size) {
-            finish(i, FinalizeModuleLinkage(modules[i]))
+            let path = if (streamed) { streamPaths[i] } else { "" }
+            let (names, saved) = FinalizeSplitModule(modules[i], streamed, path)
+            finish(i, names, saved)
         }
         return
     }
     let queue = TaskQueue(width)
-    let results = ArrayList<TaskResult<ArrayList<String>>>()
+    let results = ArrayList<TaskResult<(ArrayList<String>, Bool)>>()
     for (i in 0..modules.size) {
         let module = modules[i]
-        results.add(queue.AddTask<ArrayList<String>>({ => FinalizeModuleLinkage(module) },
+        let path = if (streamed) { streamPaths[i] } else { "" }
+        results.add(queue.AddTask<(ArrayList<String>, Bool)>({ => FinalizeSplitModule(module, streamed, path) },
             priority: UInt64(modules.size - i)))
     }
     queue.RunInBackground()
     try {
         // Consume in split order as soon as each module is ready.
         for (i in 0..modules.size) {
-            finish(i, results[i].get())
+            let (names, saved) = results[i].get()
+            finish(i, names, saved)
         }
     } finally {
         // Also join on a writer or worker failure before the caller frees modules.
@@ -347,6 +393,36 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     module.EraseUselessGVAndFunctions()
     module.FinalizeDebugInfo()
     return names
+}
+
+// The second element reports the streamed bitcode write; it is true when nothing is streamed.
+private func FinalizeSplitModule(module: CGModule, streamed: Bool, bitcodePath: String): (ArrayList<String>, Bool) {
+    let names = FinalizeModuleLinkage(module)
+    let saved = if (streamed) { StreamFinalizedModule(module, bitcodePath) } else { true }
+    return (names, saved)
+}
+
+// Runs on the module's own finalizer. No other worker reads this module once its linkage is
+// final, so the bitcode write and the release do not wait for the remaining modules. The
+// release order matches CGPkgContext.ReleaseLLVMModules: CodeGen tables, then module and
+// context. ReleaseLLVMModules later skips the module because it no longer owns a handle.
+internal func StreamFinalizedModule(module: CGModule, bitcodePath: String): Bool {
+    let handle = module.ReleaseLLVMModule() ?? return false
+    var saved = false
+    try {
+        saved = SavePackageModule(handle, bitcodePath)
+    } finally {
+        try {
+            module.GetCGContext().Clear()
+        } finally {
+            try {
+                handle.close()
+            } finally {
+                module.Clear()
+            }
+        }
+    }
+    return saved
 }
 
 // Definitions must finish successfully before finalization; both phases must

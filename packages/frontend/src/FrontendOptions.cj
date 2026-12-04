@@ -9,15 +9,92 @@ public import cjcj::utils.{
     OverflowStrategy, OverflowStrategyName
 }
 
-import cjcj::codegen.{FinalizedModuleWriter, ModuleEmission}
-import cjcj::option.TempFileInfo
+import std.collection.ArrayList
+import cjcj::codegen.{FinalizedModuleStream, FinalizedModuleWriter, ModuleEmission}
+import cjcj::option.{TempFileInfo, TempFileKind, TempFileManager}
+import cjcj::utils.FileUtil
 
-public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission {
+public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & FinalizedModuleStream {
     public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
     var finalizedModuleWriter: Option<FinalizedModuleWriter> = None
+    // Opt-in set by the driver together with bitcodeReady. CodeGen then writes and releases
+    // each split module as soon as its linkage is final, and bitcodeReady is notified in split
+    // order while later modules are still finalizing. Without it the emitter keeps the modules
+    // and streams them after CodeGen returns.
+    public var streamFinalizedModules: Bool = false
+    private let finalizedStreamFiles = ArrayList<TempFileInfo>()
+    private var finalizedStreamFailed: Bool = false
 
     public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> {
         return finalizedModuleWriter
+    }
+
+    // True once a streamed bitcode write or a bitcodeReady notification failed. The modules
+    // are already released by then, so the caller must fail the compilation.
+    public func FinalizedStreamFailed(): Bool {
+        return finalizedStreamFailed
+    }
+
+    public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
+        if (!streamFinalizedModules || finalizedStreamFailed || bitcodeReady.isNone() || enIncrementalCompilation) {
+            return None
+        }
+        let paths = ArrayList<String>(total)
+        finalizedStreamFiles.clear()
+        for (index in 0..total) {
+            let path = NewFinalizedBitcodeFile(packageName, index)
+            if (path.isEmpty()) {
+                finalizedStreamFailed = true
+                return None
+            }
+            paths.add(path)
+            finalizedStreamFiles.add(frontendOutputFiles[frontendOutputFiles.size - 1])
+        }
+        return Some(paths)
+    }
+
+    public func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit {
+        let file = finalizedStreamFiles[index]
+        if (!saved) {
+            eprintln("error: failed to write LLVM bitcode file: " + file.filePath)
+            finalizedStreamFailed = true
+        }
+        if (finalizedStreamFailed) {
+            return
+        }
+        if (let Some(ready) <- bitcodeReady) {
+            if (!ready(file)) {
+                finalizedStreamFailed = true
+            }
+        }
+    }
+
+    // Mirrors GenerateFileName and GenerateBCFilePathAndUpdateToInvocation in CodeGenBridge.cj,
+    // so a streamed package registers the same frontend outputs in the same split order.
+    private func NewFinalizedBitcodeFile(packageName: String, index: Int64): String {
+        let stem = if (compilePackage || packageName != DEFAULT_PACKAGE_NAME) {
+            FileUtil.ToCjoFileName(packageName)
+        } else {
+            FileUtil.GetFileNameWithoutExtension(srcFiles[0])
+        }
+        let info = TempFileManager.Instance().CreateNewFileInfo(
+            TempFileInfo(fileName: "${index}-${stem}", isFrontendOutput: true), TempFileKind.T_BC)
+        frontendOutputFiles.add(info)
+        let path = info.filePath
+        if (FileUtil.FileExist(path) && !FileUtil.Remove(path)) {
+            eprintln("error: The file " + path +
+                " already exists, but it fails to be removed before being updated.")
+            return ""
+        }
+        let dir = FileUtil.GetDirPath(path)
+        if (!FileUtil.FileExist(dir) && FileUtil.CreateDirs(dir + "/") != 0) {
+            eprintln("error: The directory " + dir + " fails to be created before creating " + path)
+            return ""
+        }
+        if (TempFileManager.Instance().IsDeleted()) {
+            return ""
+        }
+        return path
     }
 
     public init() {
