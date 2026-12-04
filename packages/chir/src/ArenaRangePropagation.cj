@@ -13,14 +13,25 @@ func ArenaAnnotationBits(body: ChirFuncArena, span: ArenaSpan, kind: UInt8, fall
     return fallback
 }
 
+// Rewrites the expression's annotation rows as "every row of another kind, in order, then (kind, bits)".
+// The span is read once (each ExprAnnotations call is a sparse-table lookup) and the result is sized
+// exactly, so no intermediate ArrayList is grown and copied.
 func ArenaSetExprAnnotation(body: ChirFuncArena, e: ExprId, kind: UInt8, bits: UInt64): Unit {
-    let rows = ArrayList<ArenaAnnotationSlot>()
-    for (i in 0..body.ExprAnnotations(e).len) {
-        let row = body.ReadAnnotation(body.ExprAnnotations(e), i)
-        if (row.kind != kind) { rows.add(row) }
+    let span = body.ExprAnnotations(e)
+    var kept = 0
+    for (i in 0..span.len) {
+        if (body.ReadAnnotation(span, i).kind != kind) { kept++ }
     }
-    rows.add(ArenaAnnotationSlot(kind, bits))
-    body.SetExprAnnotations(e, rows.toArray())
+    let rows = Array<ArenaAnnotationSlot>(kept + 1, repeat: ArenaAnnotationSlot(kind, bits))
+    var slot = 0
+    for (i in 0..span.len) {
+        let row = body.ReadAnnotation(span, i)
+        if (row.kind != kind) {
+            rows[slot] = row
+            slot++
+        }
+    }
+    body.SetExprAnnotations(e, rows)
 }
 
 // Get uses [array, indices...], set uses [array reference, value, indices...].

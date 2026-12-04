@@ -789,7 +789,15 @@ private class ArenaInlineExpansion {
     private func CheckExits(): Bool {
         if (result != ARENA_INVALID_ID) {
             used = dst.ReadValue(result).userLen != 0
-            for (group in 0..dst.GroupCount()) { used = used || dst.ReadGroup(group).returnValue == result }
+            // Stop at the first group returning the result instead of scanning every remaining group.
+            if (!used) {
+                for (group in 0..dst.GroupCount()) {
+                    if (dst.ReadGroup(group).returnValue == result) {
+                        used = true
+                        break
+                    }
+                }
+            }
         }
         unitResult = used && ArenaOptKind(types, resultType, TypeKind.TYPE_UNIT)
         if (used && !unitResult && source.returnValue != ARENA_INVALID_ID) {

@@ -384,6 +384,39 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
+    @TestCase func setExprAnnotationReplacesKindAndKeepsOtherRowsInOrder(): Unit {
+        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let body = pkg.GetBody(0).getOrThrow()
+        body.SetExprAnnotations(1, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1),
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, 1)])
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0)
+        let rows = body.ExprAnnotations(1)
+        @Expect(Int64(rows.len), 2)
+        @Expect(body.ReadAnnotation(rows, 0).kind, CHIRFB_ANNOTATION_SKIP_CHECK)
+        @Expect(body.ReadAnnotation(rows, 0).bits, 1u64)
+        @Expect(body.ReadAnnotation(rows, 1).kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
+        @Expect(body.ReadAnnotation(rows, 1).bits, 0u64)
+        @Expect(body.ReadAnnotation(rows, 1).present, true)
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_SKIP_CHECK, 0)
+        let again = body.ExprAnnotations(1)
+        @Expect(Int64(again.len), 2)
+        @Expect(body.ReadAnnotation(again, 0).kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
+        @Expect(body.ReadAnnotation(again, 1).kind, CHIRFB_ANNOTATION_SKIP_CHECK)
+        @Expect(body.ReadAnnotation(again, 1).bits, 0u64)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase func setExprAnnotationOnBareExprAddsSingleRow(): Unit {
+        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let body = pkg.GetBody(0).getOrThrow()
+        body.SetExprAnnotations(1, [])
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_SKIP_CHECK, 1)
+        let rows = body.ExprAnnotations(1)
+        @Expect(Int64(rows.len), 1)
+        @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_SKIP_CHECK, 0), 1u64)
+        body.Freeze(verify: true)
+    }
+
     @TestCase func outOfBoundsKeepsCheckAndMatchesDiagnostic(): Unit {
         for (index in [-1, 4]) {
             let f = Phase5Fixture()
