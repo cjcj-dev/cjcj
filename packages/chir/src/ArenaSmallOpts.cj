@@ -512,10 +512,15 @@ public class ArenaSmallOpts {
     }
 
     public func RunUnit2Void(): Int64 {
-        pkg.EnsureGlobalUses(jobs: jobs)
-        let usesByFunction = pkg.funcUses
-        let plans = Array<ArrayList<(ExprId, ChirTypeId, ConstId)>>(Int64(types.FunctionCount()),
-            { _ => ArrayList<(ExprId, ChirTypeId, ConstId)>() })
+        var usesByFunction: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = None
+        let plans = Array<Option<ArrayList<(ExprId, ChirTypeId, ConstId)>>>(Int64(types.FunctionCount()), repeat: None)
+        let append = { owner: FuncId, edit: (ExprId, ChirTypeId, ConstId) =>
+            let index = Int64(owner)
+            let plan = plans[index] ?? ArrayList<(ExprId, ChirTypeId, ConstId)>()
+            plan.add(edit)
+            plans[index] = Some(plan)
+        }
+        let noUses = ArrayList<(FuncId, ExprId)>(0)
         var voidTy = ARENA_INVALID_ID
         let unitConstants = HashMap<ChirTypeId, ConstId>()
         var changed = 0i64
@@ -529,7 +534,11 @@ public class ArenaSmallOpts {
             let sig = types.ReadType(fn.signature)
             if (sig.argLen == 0 ||
                 !ArenaOptKind(types, types.TypeArgument(fn.signature, sig.argLen - 1), TypeKind.TYPE_UNIT)) { continue }
-            let uses = usesByFunction.get(id) ?? ArrayList<(FuncId, ExprId)>()
+            if (usesByFunction.isNone()) {
+                pkg.EnsureGlobalUses(jobs: jobs)
+                usesByFunction = Some(pkg.funcUses)
+            }
+            let uses = usesByFunction.getOrThrow().get(id) ?? noUses
             if (!OnlyDirectCalls(id, uses)) { continue }
             if (voidTy == ARENA_INVALID_ID) { voidTy = OptType(types, TypeKind.TYPE_VOID) }
             let signatureVoid = voidTy
@@ -539,7 +548,7 @@ public class ArenaSmallOpts {
             })
             fn.signature = types.InternType(sig, args)
             types.SetFunction(id, fn)
-            plans[Int64(id)].add((ARENA_INVALID_ID, ARENA_INVALID_ID, ARENA_INVALID_ID))
+            append(id, (ARENA_INVALID_ID, ARENA_INVALID_ID, ARENA_INVALID_ID))
             for ((owner, expr) in uses) {
                 let body = pkg.GetBody(owner).getOrThrow()
                 let result = body.ReadExpr(expr).result
@@ -556,7 +565,7 @@ public class ArenaSmallOpts {
                         unitConstants[old] = literal
                     }
                 }
-                plans[Int64(owner)].add((expr, fn.signature, literal))
+                append(owner, (expr, fn.signature, literal))
             }
             changed++
         }
@@ -564,7 +573,7 @@ public class ArenaSmallOpts {
         let resultVoid = voidTy
         // Finalize all selected bodies even if one fails verification.
         RunLocal({ body =>
-            let edits = plans[Int64(body.FunctionId())]
+            let edits = plans[Int64(body.FunctionId())].getOrThrow()
             for ((expr, signature, literal) in edits) {
                 if (expr == ARENA_INVALID_ID) {
                     RemoveUnitReturn(body)
@@ -582,19 +591,23 @@ public class ArenaSmallOpts {
                 body.UpdateValueType(result, resultVoid)
             }
             edits.size
-        }, selected: { id => !plans[Int64(id)].isEmpty() }, completeBatch: true)
+        }, selected: { id => plans[Int64(id)].isSome() }, completeBatch: true)
         return changed
     }
 
     private func OnlyDirectCalls(id: FuncId, uses: ArrayList<(FuncId, ExprId)>): Bool {
-        let seen = HashSet<UInt64>()
+        // The global-use index publishes each instruction's occurrences consecutively.
+        var previousOwner = ARENA_INVALID_ID
+        var previousExpr = ARENA_INVALID_ID
         for ((owner, expr) in uses) {
             let body = pkg.GetBody(owner).getOrThrow()
             let kind = ArenaExprKind(body.ReadExpr(expr).kind)
             if (kind != ExprKind.APPLY && kind != ExprKind.TRY_APPLY) { return false }
             let target = body.Operand(expr, 0)
             if (ArenaValueTag(target) != ARENA_FUNCTION || body.ReadValue(target).meta != id ||
-                !seen.add((UInt64(owner) << 32) | UInt64(expr))) { return false }
+                (previousOwner == owner && previousExpr == expr)) { return false }
+            previousOwner = owner
+            previousExpr = expr
         }
         return true
     }
@@ -993,14 +1006,12 @@ private class ArenaDeadRegion {
     private let body: ChirFuncArena
     private let groups: Array<Bool>
     private let blocks: Array<Bool>
-    private let exprs: Array<Bool>
     private let work = ArrayList<BlockId>()
 
     init(body: ChirFuncArena) {
         this.body = body
         groups = Array<Bool>(Int64(body.GroupCount()), repeat: false)
         blocks = Array<Bool>(Int64(body.BlockCount()), repeat: false)
-        exprs = Array<Bool>(Int64(body.ExprCount()), repeat: false)
     }
 
     func Sweep(excluded!: ExprId = ARENA_INVALID_ID, preserveUnreachable!: Bool = false): Int64 {
@@ -1009,23 +1020,37 @@ private class ArenaDeadRegion {
         while (next < work.size) {
             let block = work[next]
             next++
+            let row = body.ReadBlock(block)
+            if (groups.size > 1) {
+                var expr = row.firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    if (expr != excluded) {
+                        let children = body.OwnedGroups(expr)
+                        for (i in 0..children.len) { MarkGroup(body.IdAt(children, i), preserveUnreachable) }
+                    }
+                    expr = body.ReadLink(expr).next
+                }
+            }
+            let term = row.lastExpr
+            if (term != ARENA_INVALID_ID && term != excluded) {
+                for (i in body.FirstSuccessor(term)..body.OperandCount(term)) {
+                    MarkBlock(ArenaTarget(body, term, i))
+                }
+            }
+        }
+        if (excluded == ARENA_INVALID_ID && !HasDeadRegion()) { return 0 }
+        let exprs = Array<Bool>(Int64(body.ExprCount()), repeat: false)
+        for (block in work) {
             var expr = body.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
-                if (expr != excluded) {
-                    exprs[Int64(expr)] = true
-                    let children = body.OwnedGroups(expr)
-                    for (i in 0..children.len) { MarkGroup(body.IdAt(children, i), preserveUnreachable) }
-                    for (i in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
-                        MarkBlock(body.ReadValue(body.Operand(expr, i)).meta)
-                    }
-                }
+                if (expr != excluded) { exprs[Int64(expr)] = true }
                 expr = body.ReadLink(expr).next
             }
         }
-        if (!CanErase()) { return 0 }
+        if (!CanErase(exprs)) { return 0 }
         for (i in 0..body.ValueCount()) {
             let value = body.ValueIdAt(i)
-            if (ArenaValueTag(value) == ARENA_PARAMETER && !LiveDefinition(body.ParameterDefaultValue(value))) {
+            if (ArenaValueTag(value) == ARENA_PARAMETER && !LiveDefinition(body.ParameterDefaultValue(value), exprs)) {
                 body.SetParameterDefaultValue(value, ARENA_INVALID_ID)
             }
         }
@@ -1059,6 +1084,17 @@ private class ArenaDeadRegion {
         return removed
     }
 
+    private func HasDeadRegion(): Bool {
+        var liveBlocks: Int64 = 0
+        for (id in 0..groups.size) {
+            let group = body.ReadGroup(UInt32(id))
+            if ((group.flags & ARENA_GROUP_FLAG_DELETED) != 0) { continue }
+            if (!groups[id]) { return true }
+            liveBlocks += Int64(group.blockLen)
+        }
+        return liveBlocks != work.size
+    }
+
     private func MarkGroup(id: GroupId, all: Bool): Unit {
         groups[Int64(id)] = true
         let group = body.ReadGroup(id)
@@ -1075,19 +1111,20 @@ private class ArenaDeadRegion {
         }
     }
 
-    private func LiveDefinition(value: ValId): Bool {
+    private func LiveDefinition(value: ValId, exprs: Array<Bool>): Bool {
         if (value == ARENA_INVALID_ID) { return true }
         let def = body.ReadValue(value).defExpr
         return def == ARENA_INVALID_ID || exprs[Int64(def)]
     }
 
-    private func CanErase(): Bool {
+    private func CanErase(exprs: Array<Bool>): Bool {
         for (id in 0..body.GroupCount()) {
             if (!groups[Int64(id)]) { continue }
             let row = body.ReadGroup(id)
-            if (!LiveDefinition(row.returnValue)) { return false }
-            for (param in ArenaOptParameters(body, row)) {
-                if (!LiveDefinition(body.ParameterDefaultValue(param))) { return false }
+            if (!LiveDefinition(row.returnValue, exprs)) { return false }
+            let params = ArenaSpan(start: row.paramStart, len: row.paramLen)
+            for (i in 0..params.len) {
+                if (!LiveDefinition(body.ParameterDefaultValue(body.IdAt(params, i)), exprs)) { return false }
             }
         }
         for (id in 0..body.ExprCount()) {
@@ -1098,7 +1135,7 @@ private class ArenaDeadRegion {
             }
             for (i in 0..body.FirstSuccessor(id)) {
                 let value = body.Operand(id, i)
-                if (!LiveDefinition(value)) { return false }
+                if (!LiveDefinition(value, exprs)) { return false }
                 if (ArenaValueTag(value) == ARENA_GROUP && !groups[Int64(body.ReadValue(value).meta)]) { return false }
             }
         }

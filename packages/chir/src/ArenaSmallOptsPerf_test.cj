@@ -6,6 +6,48 @@ import std.unittest.testmacro.*
 
 @Test
 class ArenaSmallOptsPerfTest {
+    @TestCase
+    func unitToVoidSkipsUseIndexWithoutEligibleSignature(): Unit {
+        let f = OptPackageFixture()
+        let leaf = f.Fn("leaf")
+        leaf.Exit(leaf.entry)
+        let caller = f.Fn("caller")
+        caller.Apply(caller.entry, leaf.id)
+        caller.Exit(caller.entry)
+        leaf.Verify()
+        caller.Verify()
+        let rebuilds = f.pkg.globalUsesRebuildCount
+        @Expect(ArenaSmallOpts(f.pkg, jobs: 2).RunUnit2Void(), 0)
+        @Expect(f.pkg.globalUsesRebuildCount, rebuilds)
+        @Expect(f.pkg.funcUses[leaf.id].size, 1)
+        @Expect(f.pkg.globalUsesRebuildCount, rebuilds + 1)
+    }
+
+    @TestCase
+    func unreachableSweepHandlesLiveBodiesAndRemovedBlockSlots(): Unit {
+        let f = OptPackageFixture()
+        let fn = f.Fn("prune", params: [f.bool])
+        let left = fn.Block()
+        let right = fn.Block()
+        let join = fn.Block()
+        fn.body.AppendExpr(fn.entry, ExprKind.BRANCH, [fn.params[0], fn.Target(left), fn.Target(right)], payload: [0u64])
+        fn.Jump(left, join)
+        fn.Jump(right, join)
+        fn.Exit(join)
+        fn.Verify()
+        let pass = ArenaSmallOpts(f.pkg, jobs: 2)
+        @Expect(pass.RunRemoveUnreachableBlocks(), 0)
+        fn.body.Unfreeze()
+        let dead = fn.Block()
+        let deadExit = fn.Exit(dead)
+        fn.Verify()
+        @Expect(pass.RunRemoveUnreachableBlocks(), 2)
+        @Expect(fn.body.IsDeleted(deadExit))
+        @Expect(pass.RunRemoveUnreachableBlocks(), 0)
+        @Expect(fn.body.ReadBlock(join).predLen, 2u32)
+        fn.Verify()
+    }
+
     private func ZeroFill(f: OptPackageFixture, fn: OptBodyFixture, block: BlockId, array: ValId,
         length: ValId, element: ChirTypeId): ExprId {
         let zero = fn.Value(element)
