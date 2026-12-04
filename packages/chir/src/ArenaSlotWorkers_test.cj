@@ -43,7 +43,7 @@ public class ArenaSlotWorkersTest {
         let created = Array<Int64>(1, repeat: 0)
         ArenaRunSlotWorkers(0, 4, { _ =>
             created[0] += 1
-            { i: Int64 => let _ = i }
+            { i: Int64 => created[0] += i + 1 }
         })
         @Expect(created[0], 0)
     }
@@ -52,11 +52,13 @@ public class ArenaSlotWorkersTest {
     public func eachWorkerIsCreatedOncePerRun(): Unit {
         let jobs = 6
         let created = Array<Int64>(jobs, repeat: 0)
+        let touched = Array<Int64>(300, repeat: 0)
         ArenaRunSlotWorkers(300, jobs, { w =>
             created[w] += 1
-            { i: Int64 => let _ = i }
+            { i: Int64 => touched[i] = 1 }
         })
         for (w in 0..jobs) { @Expect(created[w], 1) }
+        for (i in 0..300) { @Expect(touched[i], 1) }
     }
 
     @TestCase
@@ -77,5 +79,34 @@ public class ArenaSlotWorkersTest {
         @Expect(thrown)
         @Expect(seen[17], 1)
         for (i in 0..count) { @Expect(seen[i] <= 1) }
+    }
+
+    // Per-slot outputs and commutative per-worker reductions must not depend
+    // on the worker count or on which worker claimed a slot.
+    private func Outputs(count: Int64, jobs: Int64): (Array<Int64>, Int64) {
+        let out = Array<Int64>(count, repeat: 0)
+        let width = min(jobs, count)
+        let totals = Array<Int64>(if (width > 0) { width } else { 1 }, repeat: 0)
+        ArenaRunSlotWorkers(count, jobs, { w =>
+            { i: Int64 =>
+                let value = (i * 2654435761) % 1009
+                out[i] = value
+                totals[w] += value
+            }
+        })
+        var sum = 0i64
+        for (t in totals) { sum += t }
+        return (out, sum)
+    }
+
+    @TestCase
+    public func outputsMatchAcrossWorkerCounts(): Unit {
+        let count = 2311
+        let (serial, serialSum) = Outputs(count, 1)
+        for (jobs in [2, 3, 8, 48]) {
+            let (parallel, parallelSum) = Outputs(count, jobs)
+            @Expect(parallelSum, serialSum)
+            for (i in 0..count) { @Expect(parallel[i], serial[i]) }
+        }
     }
 }

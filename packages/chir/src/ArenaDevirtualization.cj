@@ -662,7 +662,7 @@ public class ArenaDevirtualization {
         let calls = Array<Option<ArrayList<ExprId>>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
         let deferred = Array<Option<() -> ArrayList<ExprId>>>(calls.size, repeat: None)
         pkg.typeArena.WithReadOnlyTypes({ =>
-            ArenaForEachFunctionWorker(pkg, jobs, { _ =>
+            ArenaForEachFunctionWorkerStriped(pkg, jobs, { _ =>
                 let subtypes = HashMap<UInt64, Bool>()
                 { id: FuncId, body: ChirFuncArena =>
                     if (instantiatedOnly) {

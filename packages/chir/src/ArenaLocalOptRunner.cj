@@ -19,13 +19,42 @@ func ArenaForEachFunctionWorker(pkg: ChirArenaPackage, jobs: Int64,
     })
 }
 
+// Static `i += workers` striping, kept for callers whose deferred work reuses
+// per-worker state after the parallel phase. ArenaDevirtualization's deferred
+// `resume` closures run serially once the type arena is writable again and keep
+// using the subtype memo of the worker that deferred them, so which functions
+// share a memo must stay a fixed function of (jobs, function count).
+func ArenaForEachFunctionWorkerStriped(pkg: ChirArenaPackage, jobs: Int64,
+    worker: (Int64) -> ((FuncId, ChirFuncArena) -> Unit)): Unit {
+    ArenaRequire(jobs > 0, "expected positive arena worker count")
+    let bodies = pkg.SnapshotBodies()
+    let count = bodies.size
+    let workers = min(jobs, count)
+    let run = { start: Int64 =>
+        let visit = worker(start)
+        var i = start
+        while (i < count) {
+            if (let Some(body) <- bodies[i]) { visit(UInt32(i), body) }
+            i += workers
+        }
+    }
+    if (workers == 0) { return }
+    if (workers == 1) { run(0); return }
+    let tasks = Array<Future<Unit>>(workers, { i => spawn { run(i) } })
+    var failure: Option<Exception> = None
+    for (task in tasks) {
+        try { task.get() } catch (e: Exception) { if (failure.isNone()) { failure = Some(e) } }
+    }
+    if (let Some(e) <- failure) { throw e }
+}
+
 // Dynamic slot claiming. Function sizes in one package differ by orders of
 // magnitude, so a static `i += workers` stride left whole workers idle behind
 // one heavy stripe. Each slot is still visited exactly once, by exactly one
 // worker, and worker ids stay in 0..min(jobs, count): callers that index
 // per-worker scratch by worker id (ArenaCallGraph direct-call counts) or keep
-// per-worker memo caches (devirtualization/type-summary subtype caches) see the
-// same contract as before. Results are written to per-slot storage by callers,
+// per-worker memo caches consulted only inside the parallel phase
+// (ArenaTypeSummaries) see the same contract as before. Results are written to per-slot storage by callers,
 // so output is independent of which worker claims a slot.
 func ArenaRunSlotWorkers(count: Int64, jobs: Int64, worker: (Int64) -> ((Int64) -> Unit)): Unit {
     let workers = min(jobs, count)
