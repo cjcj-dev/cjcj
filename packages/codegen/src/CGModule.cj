@@ -720,6 +720,14 @@ public class CGModule {
         if (chirValue.TestAttr(Attribute.NO_INLINE)) {
             AddFnAttr(rawFunction, "noinline")
         }
+        // Declarations too: a split module may only call another module's copy.
+        if (let Some(throwBoundary) <- (chirValue as Function)) {
+            if (IsColdNoReturnSignature(throwBoundary.TestAttr(Attribute.NO_INLINE),
+                throwBoundary.TestAttr(Attribute.FOREIGN), throwBoundary.GetReturnType())) {
+                AddFnAttr(rawFunction, "noreturn")
+                AddFnAttr(rawFunction, "cold")
+            }
+        }
         if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
             if (functionCGType.ReceiverHasBasePtr()) {
                 AddFnStringAttr(rawFunction, STRUCT_MUT_FUNC_ATTR)

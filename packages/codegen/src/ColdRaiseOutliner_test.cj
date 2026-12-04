@@ -173,4 +173,56 @@ public class ColdRaiseOutlinerTest {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    @TestCase
+    public func onlyNothingReturningNoInlineFunctionsAreColdNoReturn(): Unit {
+        let context = CHIRContext()
+        let nothing: Type = context.GetNothingType()
+        let unit: Type = context.GetUnitTy()
+        @Expect(IsColdNoReturnSignature(true, false, Some(nothing)), true)
+        @Expect(IsColdNoReturnSignature(false, false, Some(nothing)), false)
+        @Expect(IsColdNoReturnSignature(true, true, Some(nothing)), false)
+        @Expect(IsColdNoReturnSignature(true, false, Some(unit)), false)
+        @Expect(IsColdNoReturnSignature(true, false, None), false)
+    }
+
+    @TestCase
+    public func hintsAccessorWhoseOnlyCallsAreColdExits(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let function = EmitCheckedAccessor(ir, module, "cold.raise.test.hinted", landingPad: false)
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, function), 1)
+            @Expect(HasEnumFnAttr(function, "inlinehint"), false)
+            @Expect(MarkColdExitAccessorInlineHint(function), true)
+            @Expect(HasEnumFnAttr(function, "inlinehint"), true)
+            // Idempotent, and the IR itself is unchanged.
+            @Expect(MarkColdExitAccessorInlineHint(function), false)
+            @Expect(unsafe { LLVMCountBasicBlocks(function) }, 3u32)
+            @Expect(module.Verify(), true)
+
+            let pinned = EmitCheckedAccessor(ir, module, "cold.raise.test.pinned", landingPad: false)
+            AddFnAttr(pinned, "noinline")
+            @Expect(MarkColdExitAccessorInlineHint(pinned), false)
+            @Expect(HasEnumFnAttr(pinned, "inlinehint"), false)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func doesNotHintFunctionsWithInvokesOnTheHotPath(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let function = EmitCheckedAccessor(ir, module, "cold.raise.test.unhinted", landingPad: true)
+            @Expect(MarkColdExitAccessorInlineHint(function), false)
+            @Expect(HasEnumFnAttr(function, "inlinehint"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }

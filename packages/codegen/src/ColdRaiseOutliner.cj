@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import std.collection.*
+import cjcj::chir.Type
 import cjcj::option.{OptimizationLevel, enumIndex}
 
 foreign func LLVMBasicBlockAsValue(block: LLVMBasicBlockRef): LLVMValueRef
@@ -26,6 +27,10 @@ private const COLD_RAISE_TYPE_METADATA: Int32 = 14
 private const COLD_RAISE_TYPE_BFLOAT: Int32 = 18
 // Malloc + constructor + throw: anything smaller is not worth a call frame.
 private const COLD_RAISE_MIN_CALLS: Int64 = 3
+// Backstop only (untuned), counted on unoptimized codegen IR: inlinehint just
+// lifts the threshold to 325 and LLVM still costs the simplified body, so this
+// cap guards pathological leaves rather than sizing the inline decision.
+private const COLD_EXIT_HINT_MAX_HOT_INSTS: Int64 = 512
 
 /**
  * Moves user raise paths out of hot functions. A candidate is a single block,
@@ -69,7 +74,100 @@ public func OutlineColdRaiseBlocks(cgMod: CGModule, rawFunction: LLVMValueRef): 
         options.enableCoverage) {
         return 0
     }
-    return OutlineColdRaiseBlocksUnchecked(cgMod, rawFunction)
+    let outlined = OutlineColdRaiseBlocksUnchecked(cgMod, rawFunction)
+    let _ = MarkColdExitAccessorInlineHint(rawFunction)
+    return outlined
+}
+
+/**
+ * A CHIR function that returns Nothing cannot return normally. When it is also
+ * NO_INLINE it is a throw boundary: either a raise-only helper body-checked by
+ * ArenaFunctionInline.HasThrowBoundary or a `.throw.` helper built by
+ * ArenaFunctionInline.OutlineThrowConstruction. Such helpers get the same
+ * noreturn + cold recipe as the IRBuilder `.cold.` runtime exception helpers,
+ * so callers see their call blocks as cold exits (CJ InlineCost skips
+ * unreachable-terminated successors once SimplifyCFG cuts the dead `ret`
+ * path after a noreturn call) and BranchProbabilityInfo weights the branch
+ * into them as unlikely without explicit !prof metadata. Foreign functions
+ * keep their declared C contract.
+ */
+public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType: Option<Type>): Bool {
+    if (!noInline || isForeign) {
+        return false
+    }
+    if (let Some(ty) <- returnType) {
+        return ty.IsNothing()
+    }
+    return false
+}
+
+// A call on the hot path that keeps a function an accessor leaf: an LLVM
+// intrinsic other than allocation. Calls to noreturn functions are cold exits.
+private func IsHotPathIntrinsicCall(callee: LLVMValueRef): Bool {
+    let name = ColdRaiseValueName(callee)
+    return name.startsWith("llvm.") && !name.startsWith("llvm.cj.malloc")
+}
+
+/**
+ * Tags small checked accessors with inlinehint (inline threshold 225 -> 325 at
+ * O2). A function qualifies when it is not noinline, has at least one cold exit
+ * (an unreachable-terminated block or a call to a noreturn function), every
+ * other call is a non-allocating intrinsic, it contains no invoke, and its
+ * remaining hot-path instructions fit COLD_EXIT_HINT_MAX_HOT_INSTS. Cold
+ * blocks are not counted: the cangjie-pipeline InlineCost skips them too.
+ * Only the inline threshold changes; the IR is untouched.
+ */
+func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
+    if (rawFunction.isNull() || unsafe { LLVMIsDeclaration(rawFunction) } != 0 ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "noinline") ||
+        HasAttributeAtIndex(rawFunction, UInt32.Max, "inlinehint")) {
+        return false
+    }
+    var hotInsts: Int64 = 0
+    var coldExits: Int64 = 0
+    var block = unsafe { LLVMGetFirstBasicBlock(rawFunction) }
+    while (!block.isNull()) {
+        let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
+        if (!terminator.isNull() && unsafe { LLVMGetInstructionOpcode(terminator) } == COLD_RAISE_OPCODE_UNREACHABLE) {
+            coldExits++
+            block = unsafe { LLVMGetNextBasicBlock(block) }
+            continue
+        }
+        var inst = unsafe { LLVMGetFirstInstruction(block) }
+        while (!inst.isNull()) {
+            if (!unsafe { LLVMIsAInvokeInst(inst) }.isNull()) {
+                return false
+            }
+            if (!IsColdRaiseDebugIntrinsic(inst)) {
+                var hot = true
+                if (!unsafe { LLVMIsACallInst(inst) }.isNull()) {
+                    let callee = unsafe { LLVMGetCalledValue(inst) }
+                    if (callee.isNull() || unsafe { LLVMIsAFunction(callee) }.isNull()) {
+                        return false
+                    }
+                    if (HasAttributeAtIndex(callee, UInt32.Max, "noreturn")) {
+                        coldExits++
+                        hot = false
+                    } else if (!IsHotPathIntrinsicCall(callee)) {
+                        return false
+                    }
+                }
+                if (hot) {
+                    hotInsts++
+                    if (hotInsts > COLD_EXIT_HINT_MAX_HOT_INSTS) {
+                        return false
+                    }
+                }
+            }
+            inst = unsafe { LLVMGetNextInstruction(inst) }
+        }
+        block = unsafe { LLVMGetNextBasicBlock(block) }
+    }
+    if (coldExits == 0) {
+        return false
+    }
+    AddFnAttr(rawFunction, "inlinehint")
+    return true
 }
 
 func OutlineColdRaiseBlocksUnchecked(cgMod: CGModule, rawFunction: LLVMValueRef): Int64 {
