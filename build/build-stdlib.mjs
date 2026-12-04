@@ -525,7 +525,7 @@ const BOUNDSCHECK_COMPILER_PATCHES=[
   },
 ];
 const MINGW_WARNINGS_LINE=/^([ \t]*)set\(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion"\)(?=\r?$)/m;
-const MINGW_WARNINGS_PATCHED='set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion -Wno-incompatible-pointer-types")';
+const MINGW_WARNINGS_PATCHED='set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-incompatible-function-pointer-types -Wno-return-type")';
 export function patchWindowsStdlibCmake(stdlib,os){
   if(os!=='win32')return false;
   let changed=false;
@@ -556,9 +556,11 @@ export function patchWindowsStdlibCmake(stdlib,os){
       changed=true;
     }
   }
-  // cangjie-runtime@de3d249886 stdlib/cmake/mingw_x86_64_toolchain.cmake:32 suppresses
-  // -Wint-conversion but not -Wincompatible-pointer-types (promoted to error by Clang 16+,
-  // overriding -w, which breaks stdlib/libs/std/core/native/console_read.c:145,179).
+  // cangjie-runtime@de3d249886 stdlib/cmake/mingw_x86_64_toolchain.cmake:32 only suppresses
+  // -Wint-conversion, missing Clang 16-23 C99/C11 default-error checks (overriding -w) that break
+  // stdlib/libs/std/core/native/console_read.c:145,179 (-Wincompatible-pointer-types),
+  // stdlib/libs/std/process/native/process_ffi_win.c:61,278 (-Wimplicit-function-declaration,
+  // -Wimplicit-int), and stdlib/libs/std/fs/native/file_system_win.c:102.
   const mingwToolchainFile=path.join(stdlib,'cmake/mingw_x86_64_toolchain.cmake');
   if(fs.existsSync(mingwToolchainFile)){
     const before=fs.readFileSync(mingwToolchainFile,'utf8');

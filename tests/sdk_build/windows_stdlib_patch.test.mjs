@@ -65,16 +65,25 @@ const MINGW_TOOLCHAIN_ORIG=[
   '',
 ].join('\n');
 
+const CLANG_C99_COMPAT_FLAGS=[
+  '-Wno-int-conversion',
+  '-Wno-incompatible-pointer-types',
+  '-Wno-implicit-function-declaration',
+  '-Wno-implicit-int',
+  '-Wno-incompatible-function-pointer-types',
+  '-Wno-return-type',
+];
+
 const MINGW_TOOLCHAIN_EXPECTED=[
   'set(OTHER_FLAGS',
   '    "-fno-omit-frame-pointer -pipe"',
   ')',
-  'set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion -Wno-incompatible-pointer-types")',
+  `set(WARNINGS_SETTINGS "-w -Wdate-time ${CLANG_C99_COMPAT_FLAGS.join(' ')}")`,
   'set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${EXTRA_C_FLAGS}")',
   '',
 ].join('\n');
 
-test('patchWindowsStdlibCmake idempotently appends -Wno-incompatible-pointer-types to mingw_x86_64_toolchain.cmake on Windows only',t=>{
+test('patchWindowsStdlibCmake idempotently appends Clang 16-23 C99/C11 compat flags to mingw_x86_64_toolchain.cmake on Windows only',t=>{
   const dir=fixture(t),toolchain=path.join(dir,'cmake/mingw_x86_64_toolchain.cmake');
   put(toolchain,MINGW_TOOLCHAIN_ORIG);
 
@@ -83,11 +92,13 @@ test('patchWindowsStdlibCmake idempotently appends -Wno-incompatible-pointer-typ
   assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
   assert.equal(fs.readFileSync(toolchain,'utf8'),MINGW_TOOLCHAIN_ORIG);
 
-  // First Windows call appends -Wno-incompatible-pointer-types.
+  // First Windows call appends all Clang 16-23 C99/C11 default-error compat flags.
   assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
-  assert.equal(fs.readFileSync(toolchain,'utf8'),MINGW_TOOLCHAIN_EXPECTED);
+  const patched=fs.readFileSync(toolchain,'utf8');
+  assert.equal(patched,MINGW_TOOLCHAIN_EXPECTED);
+  for(const flag of CLANG_C99_COMPAT_FLAGS)assert.ok(patched.includes(flag),`missing ${flag}`);
 
-  // Second Windows call is idempotent (no-op, returns false, no duplicate flag).
+  // Second Windows call is idempotent (no-op, returns false, no duplicate flags).
   assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
   assert.equal(fs.readFileSync(toolchain,'utf8'),MINGW_TOOLCHAIN_EXPECTED);
 
