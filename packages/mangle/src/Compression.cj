@@ -1,7 +1,7 @@
 package cjcj::mangle
 
 import std.collection.*
-import cjcj::utils.{CJC_ASSERT, Stoi}
+import cjcj::utils.Stoi
 
 public enum EntityType {
     | NAME
@@ -201,28 +201,29 @@ public class IntRef {
     }
 }
 
-private func CompressionDecimalToManglingNumber(decimal: String): String {
-    CJC_ASSERT(!decimal.isEmpty())
-    let base62Chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    for (ch in decimal.toArray()) {
-        if (!IsDigit(ch)) {
-            return ""
-        }
+// Base62 tree id used by back-references. Formats the id directly instead of
+// round-tripping it through a decimal String, which allocated three temporaries
+// per back-reference: id 0 -> wildcard, id n -> base62(n - 1) + wildcard.
+// Ids outside [0, Int32.Max] yield "" because the old path's Stoi rejected them.
+let COMPRESSION_BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+func CompressedTreeIdSuffix(id: Int64): String {
+    if (id < 0 || id > Int64(Int32.Max)) {
+        return ""
     }
-    if (let Some(parsed) <- Stoi(decimal)) {
-        var num = parsed - 1
-        if (num < 0) {
-            return MANGLE_WILDCARD_PREFIX
-        }
-        var base62 = if (num > 0) { "" } else { "0" }
-        while (num > 0) {
-            let idx = num % base62Chars.size
-            base62 = base62Chars[idx..idx + 1] + base62
-            num /= base62Chars.size
-        }
-        return base62 + MANGLE_WILDCARD_PREFIX
+    if (id == 0) {
+        return MANGLE_WILDCARD_PREFIX
     }
-    return ""
+    var num = id - 1
+    let digits = Array<Byte>(6, repeat: b'0')
+    var pos = digits.size - 1
+    while (num >= 62) {
+        digits[pos] = COMPRESSION_BASE62_CHARS[num % 62]
+        num /= 62
+        pos--
+    }
+    digits[pos] = COMPRESSION_BASE62_CHARS[num]
+    return String.fromUtf8(digits[pos..]) + MANGLE_WILDCARD_PREFIX
 }
 
 private func forwardCompressed(mangled: String, idx: Int64, state: ParseState): Int64 {
@@ -1038,25 +1039,26 @@ public func SpanningDefaultParamFuncDeclTree(entities: ArrayList<Entity>, mangle
 
 public func RecursionHelper(nameRef: String, treeIdMap: HashMap<String, Int64>, midRef!: IntRef,
     compressedRef!: StringRef, isReplaced!: Bool, isLeaf!: Bool = true): Bool {
-    var name = nameRef
+    let name = nameRef
     if (name.isEmpty()) {
         return false
     }
-    if (!treeIdMap.contains(name)) {
-        treeIdMap[name] = midRef.value
-        midRef.value++
-        if (!isReplaced && isLeaf) {
-            compressedRef.value += name
-        }
-    } else {
+    // One probe instead of contains() + operator[] (two more string hashes/compares).
+    if (let Some(id) <- treeIdMap.get(name)) {
         if (!isReplaced) {
-            let cid = MANGLE_COMPRESSED_PREFIX + CompressionDecimalToManglingNumber("${treeIdMap[name]}")
+            let cid = MANGLE_COMPRESSED_PREFIX + CompressedTreeIdSuffix(id)
             if (name.size > cid.size) {
                 compressedRef.value += cid
             } else {
                 compressedRef.value += name
             }
             return true
+        }
+    } else {
+        treeIdMap[name] = midRef.value
+        midRef.value++
+        if (!isReplaced && isLeaf) {
+            compressedRef.value += name
         }
     }
     return false
