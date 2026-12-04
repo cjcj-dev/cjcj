@@ -97,3 +97,23 @@ func TranslateLocationWithoutScope(context: CHIRContext, beginPos: AstPosition,
 foreign {
     func CJSelfhostStrtoldToFloat32(value: CString): Float64
 }
+
+// Single-entry memo for ChirStringTable.PreparedId keyed by the exact path string.
+// Debug locations of consecutive AST nodes nearly always come from the same file, so a
+// String equality check replaces the hash + table probe. Misses (and failures) defer to
+// PreparedId unchanged, so returned ids and thrown errors are identical to the uncached call.
+// Not thread-safe by design: each ArenaTranslator owns one instance and runs on one thread.
+internal class ArenaLastPathId {
+    private var hasLast: Bool = false
+    private var lastPath: String = ""
+    private var lastId: StrId = 0
+
+    func Resolve(path: String, table: ChirStringTable): StrId {
+        if (hasLast && lastPath == path) { return lastId }
+        let id = table.PreparedId(path)
+        lastPath = path
+        lastId = id
+        hasLast = true
+        return id
+    }
+}

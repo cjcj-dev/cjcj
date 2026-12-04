@@ -317,6 +317,8 @@ class ArenaTranslator {
     private let closedRanges = HashMap<Int64, (Expr, Expr, Int64)>()
     private let loops = HashMap<Int64, (BlockId, BlockId)>()
     private let scope = ArrayList<Int64>([0])
+    // Consecutive nodes almost always share one source file; skip the per-node path hash probe.
+    private let pathIds = ArenaLastPathId()
     private let body: ChirFuncArena
     private var group: GroupId = ARENA_INVALID_ID
     private var current: BlockId = ARENA_INVALID_ID
@@ -1554,7 +1556,7 @@ class ArenaTranslator {
 
     private func Encode(loc: DebugLocation): UInt64 {
         if (loc == INVALID_LOCATION) { return 0 }
-        return body.EncodeLocationWithPath(loc, types.strings.PreparedId(loc.GetAbsPath()))
+        return body.EncodeLocationWithPath(loc, pathIds.Resolve(loc.GetAbsPath(), types.strings))
     }
 
     private func Location(node: Node): UInt64 { return Encode(Location(node.begin, node.end)) }
