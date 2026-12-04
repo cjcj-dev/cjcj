@@ -8,8 +8,17 @@ import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 // All executable state stays in the arena. The package owns the generated
 // declaration rows and the original lambda signatures used by debug emission.
 public class ArenaClosureConversion {
-    public static func RunOnPackage(pkg: ChirArenaPackage, opts!: GlobalOptions = GlobalOptions()): ArenaClosureConversionResult {
-        return ArenaClosureConversionPass(pkg, opts).Run()
+    public static func RunOnPackage(pkg: ChirArenaPackage, opts!: GlobalOptions = GlobalOptions(),
+        jobs!: Int64 = 0): ArenaClosureConversionResult {
+        let workers = if (jobs > 0) {
+            jobs
+        } else if (opts.chirDebugOptimizer) {
+            1i64
+        } else {
+            let configured = Int64(opts.GetJobs())
+            if (configured > 0) { configured } else { 1i64 }
+        }
+        return ArenaClosureConversionPass(pkg, opts, workers).Run()
     }
 }
 
@@ -17,6 +26,8 @@ public class ArenaClosureConversionResult {
     public let uselessClasses = ArrayList<DefId>()
     public let uselessLambdas = ArrayList<FuncId>()
     public let changedRawMangles = HashSet<String>()
+    var unfrozenBodies: Int64 = 0
+    var refrozenBodies: Int64 = 0
 }
 
 private let ccFuncKind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
@@ -27,6 +38,69 @@ private let ccBoxKind = UInt8(TypeKindIndex(TypeKind.TYPE_BOXTYPE))
 private let ccThisKind = UInt8(TypeKindIndex(TypeKind.TYPE_THIS))
 private let ccGenericMethod = "$GenericVirtualFunc"
 private let ccInstMethod = "$InstVirtualFunc"
+
+private let ccApplyKind = UInt8(ExprKindIndex(ExprKind.APPLY))
+private let ccTryApplyKind = UInt8(ExprKindIndex(ExprKind.TRY_APPLY))
+private let ccInvokeKind = UInt8(ExprKindIndex(ExprKind.INVOKE))
+private let ccTryInvokeKind = UInt8(ExprKindIndex(ExprKind.TRY_INVOKE))
+private let ccInvokeStaticKind = UInt8(ExprKindIndex(ExprKind.INVOKESTATIC))
+private let ccTryInvokeStaticKind = UInt8(ExprKindIndex(ExprKind.TRY_INVOKESTATIC))
+private let ccLambdaKind = UInt8(ExprKindIndex(ExprKind.LAMBDA))
+private let ccCastKind = UInt8(ExprKindIndex(ExprKind.CLASS_STATIC_CAST))
+private let ccBoxExprKind = UInt8(ExprKindIndex(ExprKind.BOX))
+private let ccUnboxExprKind = UInt8(ExprKindIndex(ExprKind.UNBOX_TO_VALUE))
+private let ccFieldKind = UInt8(ExprKindIndex(ExprKind.FIELD))
+private let ccGetElemRefKind = UInt8(ExprKindIndex(ExprKind.GET_ELEMENT_REF))
+private let ccStoreKind = UInt8(ExprKindIndex(ExprKind.STORE))
+private let ccStoreElemRefKind = UInt8(ExprKindIndex(ExprKind.STORE_ELEMENT_REF))
+private let ccTupleKind = UInt8(ExprKindIndex(ExprKind.TUPLE))
+private let ccRawArrayInitKind = UInt8(ExprKindIndex(ExprKind.RAW_ARRAY_INIT_BY_VALUE))
+private let ccSpawnKind = UInt8(ExprKindIndex(ExprKind.SPAWN))
+private let ccTrySpawnKind = UInt8(ExprKindIndex(ExprKind.TRY_SPAWN))
+
+private let ccDefFlagClosure: UInt8 = 1u8
+private let ccDefFlagSpecialized: UInt8 = 2u8
+private let ccDefFlagGeneric: UInt8 = 4u8
+
+private let ccTypeHasCJFunc: UInt8 = 1u8
+private let ccTypeArgsHaveCJFunc: UInt8 = 2u8
+
+private let ccReconcileClosure: UInt8 = 1u8
+private let ccReconcileSpecialized: UInt8 = 2u8
+private let ccReconcileGeneric: UInt8 = 4u8
+
+private func IsDirectCallCode(kind: UInt8): Bool {
+    kind == ccApplyKind || kind == ccTryApplyKind
+}
+
+private func IsDispatchCode(kind: UInt8): Bool {
+    kind == ccInvokeKind || kind == ccTryInvokeKind ||
+        kind == ccInvokeStaticKind || kind == ccTryInvokeStaticKind
+}
+
+private struct PreparedIndirectCall {
+    let expr: ExprId
+    let invokeKind: ExprKind
+    let method: FuncId
+    let parent: ChirTypeId
+
+    init(expr: ExprId, invokeKind: ExprKind, method: FuncId, parent: ChirTypeId) {
+        this.expr = expr
+        this.invokeKind = invokeKind
+        this.method = method
+        this.parent = parent
+    }
+}
+
+private struct PreparedCastRewrite {
+    let expr: ExprId
+    let replacement: ExprKind
+
+    init(expr: ExprId, replacement: ExprKind) {
+        this.expr = expr
+        this.replacement = replacement
+    }
+}
 
 private let arenaClosureTypeKinds = [
     TypeKind.TYPE_INVALID, TypeKind.TYPE_INT8, TypeKind.TYPE_INT16, TypeKind.TYPE_INT32, TypeKind.TYPE_INT64,
@@ -48,47 +122,94 @@ private class ArenaClosureConversionPass {
     private let pkg: ChirArenaPackage
     private let types: ChirTypeArena
     private let opts: GlobalOptions
+    private let jobs: Int64
     private let result = ArenaClosureConversionResult()
     private var normalizedFunctions = 0u32
     private var normalizedDefinitions = 0u32
     private var normalizedGenerics = 0u32
     private let packageName: StrId
+    private let genericMethodName: StrId
     private let unit: ChirTypeId
     private let object: ChirTypeId
     private let classes = HashMap<String, DefId>()
+    private let preExistingClosureDefs = HashMap<String, ArrayList<DefId>>()
+    private let defFlags = ArrayList<UInt8>()
     private let globalEnvs = HashMap<FuncId, DefId>()
     private let lambdaNames = HashMap<String, Int64>()
     private let liftedDefaultHelpers = HashSet<FuncId>()
     private let existingDefaultHosts = HashMap<UInt64, ArrayList<FuncId>>()
-    private let genericRelated = HashMap<ChirTypeId, Bool>()
-    private let converted = HashMap<ChirTypeId, ChirTypeId>()
-    private let specialized = HashMap<ChirTypeId, ChirTypeId>()
+    private let genericRelatedCache = ArrayList<UInt8>()
+    private let convertedCache = ArrayList<ChirTypeId>()
+    private let specializedCache = ArrayList<ChirTypeId>()
+    private let sigNormalCache = ArrayList<ChirTypeId>()
+    private let sigGenericCache = ArrayList<ChirTypeId>()
+    private var mutated = Array<Bool>()
     private var copyableStructExtensions: Option<HashSet<DefId>> = None
     private var inlineCallGraph: Option<ArenaCallGraph> = None
 
-    init(pkg: ChirArenaPackage, opts: GlobalOptions) {
+    init(pkg: ChirArenaPackage, opts: GlobalOptions, jobs: Int64) {
         this.pkg = pkg
         this.opts = opts
+        this.jobs = if (jobs > 0) { jobs } else { 1i64 }
         types = pkg.typeArena
         packageName = types.strings.Intern(pkg.name)
+        genericMethodName = types.strings.Intern(ccGenericMethod)
         var unitRow = TypeSlot()
         unitRow.kind = UInt8(TypeKindIndex(TypeKind.TYPE_UNIT))
         unit = types.InternType(unitRow, [])
         var objectType = ARENA_INVALID_ID
-        for (i in 0..types.DefinitionCount()) {
+        let defCount = types.DefinitionCount()
+        for (i in 0..defCount) {
             let def = types.ReadDefinition(i)
-            if (def.kind == 2 && def.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID &&
-                types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Object") {
-                objectType = def.typeId
-                break
+            var flags = 0u8
+            if (def.kind == 2) {
+                if (objectType == ARENA_INVALID_ID && def.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID &&
+                    types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Object") {
+                    objectType = def.typeId
+                }
+                if (def.name != ARENA_INVALID_ID) {
+                    let name = types.ReadString(def.name)
+                    if (name.startsWith("$C")) {
+                        let isCg = name.startsWith("$Cg")
+                        let isCi = name.startsWith("$Ci")
+                        let isClosure = isCg || isCi || name.startsWith("$Cl") || name.startsWith("$Cf") || name.startsWith("$Cw")
+                        if (isClosure) {
+                            flags |= ccDefFlagClosure
+                            let existing = preExistingClosureDefs.get(name) ?? ArrayList<DefId>()
+                            existing.add(i)
+                            preExistingClosureDefs[name] = existing
+                        }
+                        if (isCi) { flags |= ccDefFlagSpecialized }
+                        if (isCg) { flags |= ccDefFlagGeneric }
+                    }
+                }
             }
+            defFlags.add(flags)
         }
         object = objectType
+    }
+
+    private func EnsureUnfrozen(body: ChirFuncArena): Unit {
+        let id = Int64(body.FunctionId())
+        if (id < mutated.size && !mutated[id]) {
+            body.Unfreeze()
+            mutated[id] = true
+        }
+    }
+
+    private func RunParallel(count: Int64, body: (Int64) -> Unit): Unit {
+        if (count <= 0) { return }
+        if (jobs <= 1 || count <= 1) {
+            for (i in 0..count) { body(i) }
+        } else {
+            RunPassWorkers(count, jobs, { _ => body })
+        }
     }
 
     func Run(): ArenaClosureConversionResult {
         let originalFunctions = types.FunctionCount()
         let originalDefinitions = types.DefinitionCount()
+        mutated = Array<Bool>(Int64(originalFunctions), repeat: false)
         for ((helper, metadata) in pkg.wireMetadata.funcs) {
             if (metadata.hostFunc == ARENA_INVALID_ID || metadata.hostParam == ARENA_INVALID_ID) { continue }
             let key = (UInt64(metadata.hostFunc) << 32) | UInt64(metadata.hostParam)
@@ -96,19 +217,25 @@ private class ArenaClosureConversionPass {
             helpers.add(helper)
             existingDefaultHosts[key] = helpers
         }
-        for (id in 0..originalFunctions) {
-            if (let Some(body) <- pkg.GetBody(id)) { body.Unfreeze() }
-        }
-        ConvertGlobalUses(originalFunctions)
+        var bodies = pkg.SnapshotBodies()
+        let skipOriginal = Array<Bool>(Int64(originalFunctions), { i => Skip(UInt32(i)) })
+        let hasLambda = Array<Bool>(Int64(originalFunctions), repeat: false)
+        ConvertGlobalUsesAndScanLambdas(originalFunctions, bodies, skipOriginal, hasLambda)
+        let cachedLambdas = Array<Option<ArrayList<ExprId>>>(Int64(originalFunctions), repeat: None)
         if (!opts.enableCompileDebug && opts.IsOptimizationExisted(OptimizationFlag.FUNC_INLINING)) {
-            InlineLambdas(originalFunctions)
+            InlineLambdas(originalFunctions, bodies, hasLambda, cachedLambdas)
         }
         for (id in 0..originalFunctions) {
-            if (Skip(id)) { continue }
-            if (let Some(body) <- pkg.GetBody(id) && body.RootGroup() != ARENA_INVALID_ID) {
-                let lambdas = ArrayList<ExprId>()
-                CollectLambdas(body, body.RootGroup(), lambdas, HashSet<ExprId>())
+            let idx = Int64(id)
+            if (!hasLambda[idx]) { continue }
+            if (idx < bodies.size && (let Some(body) <- bodies[idx]) && body.RootGroup() != ARENA_INVALID_ID) {
+                let lambdas = if (let Some(saved) <- cachedLambdas[idx]) { saved } else {
+                    let collected = ArrayList<ExprId>()
+                    CollectLambdas(body, body.RootGroup(), collected, HashSet<ExprId>())
+                    collected
+                }
                 if (!lambdas.isEmpty()) {
+                    EnsureUnfrozen(body)
                     RecordChange(types.ReadFunction(id))
                     let defaults = ParameterDefaults(body)
                     for (lambda in lambdas) { LiftLambda(body, lambda, defaults) }
@@ -117,25 +244,27 @@ private class ArenaClosureConversionPass {
             }
         }
         let beforeAdapters = types.FunctionCount()
-        for (id in 0..beforeAdapters) {
-            if (let Some(body) <- pkg.GetBody(id) && !Skip(id)) { ConvertInstructions(body) }
-        }
+        bodies = pkg.SnapshotBodies()
+        let skipBeforeAdapters = Array<Bool>(Int64(beforeAdapters), { i => Skip(UInt32(i)) })
+        ConvertInstructionsParallel(beforeAdapters, bodies, skipBeforeAdapters)
         ConvertGlobals()
         ConvertDeclarations()
-        var id = 0u32
-        while (id < types.FunctionCount()) {
-            if (let Some(body) <- pkg.GetBody(id)) { ConvertBodyTypes(body) }
-            id++
-        }
+        ConvertBodyTypesParallel()
         ConvertDeclarations()
         let beforeAdapterDefs = types.DefinitionCount()
         RegisterVTables(originalDefinitions, beforeAdapterDefs)
-        for (id in 0..beforeAdapters) {
-            if (let Some(body) <- pkg.GetBody(id) && !Skip(id)) { ReconcileABI(body) }
-        }
+        bodies = pkg.SnapshotBodies()
+        ReconcileABIAll(beforeAdapters, bodies, skipBeforeAdapters)
         RegisterVTables(beforeAdapterDefs, types.DefinitionCount())
-        for (id in 0..types.FunctionCount()) {
-            if (let Some(body) <- pkg.GetBody(id)) {
+        let finalBodies = pkg.SnapshotBodies()
+        let finalCount = types.FunctionCount()
+        let toFreeze = ArrayList<ChirFuncArena>()
+        var unfrozenCount = 0i64
+        for (id in 0..finalCount) {
+            let idx = Int64(id)
+            let isMutated = id < originalFunctions && mutated[idx]
+            if (isMutated) { unfrozenCount++ }
+            if (idx < finalBodies.size && (let Some(body) <- finalBodies[idx])) {
                 if (id >= originalFunctions && (let Some(metadata) <- pkg.wireMetadata.funcs.get(id))) {
                     var extra = metadata
                     extra.localCounter = UInt64(body.ValueCount())
@@ -143,8 +272,17 @@ private class ArenaClosureConversionPass {
                     extra.groupCounter = UInt64(body.GroupCount())
                     pkg.wireMetadata.funcs[id] = extra
                 }
-                body.Freeze(verify: ChirArenaVerifier.ShouldVerifyByDefault())
+                if (id >= originalFunctions || isMutated) { toFreeze.add(body) }
             }
+        }
+        result.unfrozenBodies = unfrozenCount
+        result.refrozenBodies = toFreeze.size
+        if (!toFreeze.isEmpty()) {
+            let freezeArr = toFreeze.toArray()
+            let shouldVerify = ChirArenaVerifier.ShouldVerifyByDefault()
+            types.WithReadOnlyTypes({ =>
+                RunParallel(freezeArr.size, { i => freezeArr[i].Freeze(verify: shouldVerify) })
+            })
         }
         return result
     }
@@ -239,13 +377,21 @@ private class ArenaClosureConversionPass {
     }
 
     private func HasGenerics(ty: ChirTypeId): Bool {
-        if (let Some(result) <- genericRelated.get(ty)) { return result }
+        if (ty == ARENA_INVALID_ID) { return false }
+        let idx = Int64(ty)
+        if (idx < genericRelatedCache.size) {
+            let cached = genericRelatedCache[idx]
+            if (cached != 0u8) { return cached == 2u8 }
+        }
         let row = types.ReadType(ty)
         var result = row.kind == ccGenericKind || row.kind == ccThisKind
-        for (arg in Args(ty)) {
-            if (HasGenerics(arg)) { result = true; break }
+        if (!result) {
+            for (i in 0..row.argLen) {
+                if (HasGenerics(types.TypeArgument(ty, i))) { result = true; break }
+            }
         }
-        genericRelated[ty] = result
+        while (genericRelatedCache.size <= idx) { genericRelatedCache.add(0u8) }
+        genericRelatedCache[idx] = if (result) { 2u8 } else { 1u8 }
         return result
     }
 
@@ -326,6 +472,15 @@ private class ArenaClosureConversionPass {
         types.SetDefinition(id, row)
         pkg.AddDefinition(id)
         classes[name] = id
+        if (let Some(prev) <- preExistingClosureDefs.get(name)) {
+            for (oldId in prev) { defFlags[Int64(oldId)] &= !ccDefFlagClosure }
+        }
+        var flags = 0u8
+        if (!captured && !name.startsWith("$Captured_")) { flags |= ccDefFlagClosure }
+        if (name.startsWith("$Ci")) { flags |= ccDefFlagSpecialized }
+        if (name.startsWith("$Cg")) { flags |= ccDefFlagGeneric }
+        while (defFlags.size <= Int64(id)) { defFlags.add(0u8) }
+        defFlags[Int64(id)] = flags
         let kind = if (captured) { CHIRFB_ANNOTATION_IS_CAPTURED_CLASS_IN_CC } else { CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS }
         var extra = WireDeclExtra()
         let annotations = ArrayList<ArenaAnnotationSlot>([ArenaAnnotationSlot(kind, 1)])
@@ -532,26 +687,43 @@ private class ArenaClosureConversionPass {
         types.UpdateDefVTable(def, ancestorOrder)
     }
 
+    private func IsClosureClassDef(defId: DefId): Bool {
+        Int64(defId) < defFlags.size && (defFlags[Int64(defId)] & ccDefFlagClosure) != 0
+    }
+
+    private func IsSpecializedBaseDef(defId: DefId): Bool {
+        Int64(defId) < defFlags.size && (defFlags[Int64(defId)] & ccDefFlagSpecialized) != 0
+    }
+
+    private func IsGenericBaseDef(defId: DefId): Bool {
+        let mask = ccDefFlagClosure | ccDefFlagGeneric
+        return Int64(defId) < defFlags.size && (defFlags[Int64(defId)] & mask) == mask
+    }
+
     private func IsClosureClass(ty: ChirTypeId): Bool {
         if (ty == ARENA_INVALID_ID) { return false }
         let row = types.ReadType(StripRefs(ty))
-        if (row.kind != ccClassKind) { return false }
-        let def = types.ReadDefinition(row.defId)
-        let name = Name(def.name)
-        return if (let Some(id) <- classes.get(name)) { id == row.defId && !name.startsWith("$Captured_") }
-            else { name.startsWith("$Cg") || name.startsWith("$Ci") || name.startsWith("$Cl") ||
-                name.startsWith("$Cf") || name.startsWith("$Cw") }
+        return row.kind == ccClassKind && IsClosureClassDef(row.defId)
     }
 
     private func IsClosureValue(ty: ChirTypeId): Bool {
-        return ty != ARENA_INVALID_ID && types.ReadType(ty).kind == ccRefKind &&
-            types.ReadType(types.TypeArgument(ty, 0)).kind == ccClassKind && IsClosureClass(ty)
+        if (ty == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(ty)
+        if (row.kind != ccRefKind) { return false }
+        let inner = types.ReadType(types.TypeArgument(ty, 0))
+        return inner.kind == ccClassKind && IsClosureClassDef(inner.defId)
     }
 
     private func IsSpecializedBase(ty: ChirTypeId): Bool {
         if (ty == ARENA_INVALID_ID) { return false }
         let row = types.ReadType(StripRefs(ty))
-        return row.kind == ccClassKind && Name(types.ReadDefinition(row.defId).name).startsWith("$Ci")
+        return row.kind == ccClassKind && IsSpecializedBaseDef(row.defId)
+    }
+
+    private func IsGenericBase(ty: ChirTypeId): Bool {
+        if (ty == ARENA_INVALID_ID) { return false }
+        let row = types.ReadType(StripRefs(ty))
+        return row.kind == ccClassKind && IsGenericBaseDef(row.defId)
     }
 
     private func Users(body: ChirBodyReader, value: ValId): Array<ExprId> {
@@ -594,6 +766,7 @@ private class ArenaClosureConversionPass {
     private func Insert(body: ChirFuncArena, block: BlockId, before: ExprId, kind: ExprKind, operands: Array<ValId>,
         ty!: ChirTypeId = ARENA_INVALID_ID, payload!: Array<UInt64> = [], loc!: UInt64 = 0,
         valueMeta!: UInt32 = ARENA_INVALID_ID): ValId {
+        EnsureUnfrozen(body)
         let resultType = if (ty == ARENA_INVALID_ID &&
             (kind == ExprKind.STORE || kind == ExprKind.STORE_ELEMENT_REF)) { unit } else { ty }
         let result = if (resultType == ARENA_INVALID_ID) { ARENA_INVALID_ID }
@@ -608,6 +781,7 @@ private class ArenaClosureConversionPass {
 
     private func Rewrite(body: ChirFuncArena, expr: ExprId, kind: ExprKind, operands: Array<ValId>,
         payload: Array<UInt64>): ExprId {
+        EnsureUnfrozen(body)
         let row = body.ReadExpr(expr)
         let link = body.ReadLink(expr)
         let (low, high) = body.ExprAttributes(expr)
@@ -670,16 +844,26 @@ private class ArenaClosureConversionPass {
     private func CollectLambdas(body: ChirFuncArena, group: GroupId, out: ArrayList<ExprId>,
         seen: HashSet<ExprId>): Unit {
         let row = body.ReadGroup(group)
-        for (param in Ids(body, ArenaSpan(start: row.paramStart, len: row.paramLen))) {
+        let paramSpan = ArenaSpan(start: row.paramStart, len: row.paramLen)
+        for (i in 0..paramSpan.len) {
+            let param = body.IdAt(paramSpan, i)
             let helper = body.ParameterDefaultValue(param)
             if (ArenaValueTag(helper) == ARENA_LOCAL) {
                 CollectLambda(body, body.ReadValue(helper).defExpr, out, seen)
             }
         }
-        for (expr in Expressions(body, group)) {
-            if (ArenaKind(body, expr) == ExprKind.LAMBDA) { CollectLambda(body, expr, out, seen) }
-            else {
-                for (child in Ids(body, body.OwnedGroups(expr))) { CollectLambdas(body, child, out, seen) }
+        let blockSpan = ArenaSpan(start: row.blockStart, len: row.blockLen)
+        for (i in 0..blockSpan.len) {
+            let block = body.IdAt(blockSpan, i)
+            var expr = body.ReadBlock(block).firstExpr
+            while (expr != ARENA_INVALID_ID) {
+                if (body.ReadExpr(expr).kind == ccLambdaKind) {
+                    CollectLambda(body, expr, out, seen)
+                } else {
+                    let owned = body.OwnedGroups(expr)
+                    for (j in 0..owned.len) { CollectLambdas(body, body.IdAt(owned, j), out, seen) }
+                }
+                expr = body.ReadLink(expr).next
             }
         }
     }
@@ -692,21 +876,27 @@ private class ArenaClosureConversionPass {
         out.add(expr)
     }
 
-    private func InlineLambdas(count: UInt32): Unit {
+    private func InlineLambdas(count: UInt32, bodies: Array<Option<ChirFuncArena>>,
+        hasLambda: Array<Bool>, cachedLambdas: Array<Option<ArrayList<ExprId>>>): Unit {
         for (id in 0..count) {
-            if (Skip(id)) { continue }
-            let body = pkg.GetBody(id) ?? continue
+            let idx = Int64(id)
+            if (!hasLambda[idx]) { continue }
+            if (idx >= bodies.size) { continue }
+            let body = bodies[idx] ?? continue
             let root = body.RootGroup()
-            if (root == ARENA_INVALID_ID) { continue }
+            if (root == ARENA_INVALID_ID) { hasLambda[idx] = false; continue }
             let lambdas = ArrayList<ExprId>()
             CollectLambdas(body, root, lambdas, HashSet<ExprId>())
-            if (lambdas.isEmpty()) { continue }
+            if (lambdas.isEmpty()) { hasLambda[idx] = false; continue }
             let defaults = ParameterDefaults(body)
-            var changed = false
+            var inlinedCount = 0
             for (lambda in lambdas) {
-                if (TryInlineLambda(body, lambda, defaults)) { changed = true }
+                if (TryInlineLambda(body, lambda, defaults)) { inlinedCount++ }
             }
-            if (changed) {
+            if (inlinedCount == 0) {
+                cachedLambdas[idx] = Some(lambdas)
+            } else {
+                if (inlinedCount == lambdas.size) { hasLambda[idx] = false }
                 RecordChange(types.ReadFunction(id))
                 ArenaOptClearWirePredecessors(pkg, body)
                 pkg.MarkGlobalUsesDirty()
@@ -766,6 +956,7 @@ private class ArenaClosureConversionPass {
             if (!InlineCompatible(body, lambdaGroup, body, call, lambdaReturn, outerHandler)) {
                 return false
             }
+            EnsureUnfrozen(body)
             InlineGroup(body, lambdaGroup, body, call, lambdaReturn, captures)
         } else {
             let ret = types.ReadType(StripRefs(lambdaReturn))
@@ -810,6 +1001,7 @@ private class ArenaClosureConversionPass {
             let graph = inlineCallGraph ?? ArenaCallGraph(pkg)
             inlineCallGraph = Some(graph)
             if (graph.IsRecursive(id)) { return false }
+            EnsureUnfrozen(body)
             InlineGroup(helper, helperGroup, body, call, helperReturn, parameters)
             let expandedCall = SingleCall(body, value, outer)
             ArenaRequire(expandedCall != ARENA_INVALID_ID && body.Operand(expandedCall, 0) == value,
@@ -1695,20 +1887,81 @@ private class ArenaClosureConversionPass {
         return box
     }
 
-    private func ConvertGlobalUses(count: UInt32): Unit {
-        let usesByFunction = pkg.funcUses
-        pkg.MarkGlobalUsesDirty()
+    private func ConvertGlobalUsesAndScanLambdas(count: UInt32, bodies: Array<Option<ChirFuncArena>>,
+        skipOriginal: Array<Bool>, hasLambda: Array<Bool>): Unit {
+        let countInt = Int64(count)
+        let eligibleGlobal = Array<Bool>(countInt, repeat: false)
         for (fn in 0..count) {
             let row = types.ReadFunction(fn)
-            if (row.isCFFIWrapper || !IsCJFunction(row.signature) || StripGlobal(Name(row.name)).startsWith("_CC")) { continue }
-            if (let Some(uses) <- usesByFunction.get(fn)) {
+            if (!row.isCFFIWrapper && IsCJFunction(row.signature)) {
+                let name = Name(row.name)
+                if (!(name.startsWith("_CC") || name.startsWith("@_CC"))) {
+                    eligibleGlobal[Int64(fn)] = true
+                }
+            }
+        }
+        let scanCount = min(countInt, bodies.size)
+        let perBodyUses = Array<Option<ArrayList<(FuncId, ExprId)>>>(scanCount, repeat: None)
+        types.WithReadOnlyTypes({ =>
+            RunParallel(scanCount, { ownerIdx =>
+                let body = bodies[ownerIdx] ?? return
+                let skip = skipOriginal[ownerIdx]
+                var foundLambda = false
+                var uses: Option<ArrayList<(FuncId, ExprId)>> = None
+                let exprCount = body.ExprCount()
+                for (expr in 0..exprCount) {
+                    let row = body.ReadExpr(expr)
+                    if ((row.flags & ARENA_DELETED) != 0) { continue }
+                    let kind = row.kind
+                    if (!skip && kind == ccLambdaKind) { foundLambda = true }
+                    let firstSucc = body.FirstSuccessor(expr)
+                    let start = if (IsDirectCallCode(kind) || IsDispatchCode(kind)) { 1u32 } else { 0u32 }
+                    if (start >= firstSucc) { continue }
+                    for (i in start..firstSucc) {
+                        let value = body.Operand(expr, i)
+                        if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
+                        let fn = body.ReadValue(value).meta
+                        if (fn < count && eligibleGlobal[Int64(fn)]) {
+                            let list = if (let Some(existing) <- uses) { existing } else {
+                                let created = ArrayList<(FuncId, ExprId)>()
+                                uses = Some(created)
+                                created
+                            }
+                            list.add((fn, expr))
+                        }
+                    }
+                }
+                if (foundLambda) { hasLambda[ownerIdx] = true }
+                if (uses.isSome()) { perBodyUses[ownerIdx] = uses }
+            })
+        })
+        let usesByFunction = Array<Option<ArrayList<(FuncId, ExprId)>>>(countInt, repeat: None)
+        for (ownerIdx in 0..scanCount) {
+            if (let Some(list) <- perBodyUses[ownerIdx]) {
+                let owner = UInt32(ownerIdx)
+                for ((fn, expr) in list) {
+                    let fnIdx = Int64(fn)
+                    let bucket = if (let Some(existing) <- usesByFunction[fnIdx]) { existing } else {
+                        let created = ArrayList<(FuncId, ExprId)>()
+                        usesByFunction[fnIdx] = Some(created)
+                        created
+                    }
+                    bucket.add((owner, expr))
+                }
+            }
+        }
+        var anyConverted = false
+        for (fn in 0..count) {
+            if (let Some(uses) <- usesByFunction[Int64(fn)]) {
+                let row = types.ReadFunction(fn)
                 var converted = false
-                let seen = HashSet<UInt64>()
+                var prevOwner = ARENA_INVALID_ID
+                var prevExpr = ARENA_INVALID_ID
                 for ((owner, expr) in uses) {
-                    let key = (UInt64(owner) << 32) | UInt64(expr)
-                    if (seen.contains(key)) { continue }
-                    seen.add(key)
-                    let body = pkg.GetBody(owner).getOrThrow()
+                    if (owner == prevOwner && expr == prevExpr) { continue }
+                    prevOwner = owner
+                    prevExpr = expr
+                    let body = bodies[Int64(owner)].getOrThrow()
                     if (body.IsDeleted(expr)) { continue }
                     let kind = ArenaKind(body, expr)
                     var closure = ARENA_INVALID_ID
@@ -1716,8 +1969,10 @@ private class ArenaClosureConversionPass {
                         let value = body.Operand(expr, i)
                         if (IsDirectOperand(body, expr, i) || ArenaValueTag(value) != ARENA_FUNCTION ||
                             body.ReadValue(value).meta != fn) { continue }
+                        EnsureUnfrozen(body)
                         if (closure == ARENA_INVALID_ID) { closure = WrapGlobalFunction(body, expr, fn, value) }
                         converted = true
+                        anyConverted = true
                         if (kind == ExprKind.GET_INSTANTIATE_VALUE) {
                             body.ReplaceUses(body.ReadExpr(expr).result, closure)
                             body.RemoveExpr(expr)
@@ -1729,6 +1984,7 @@ private class ArenaClosureConversionPass {
                 if (converted) { RecordChange(row) }
             }
         }
+        if (anyConverted) { pkg.MarkGlobalUsesDirty() }
     }
 
     private func WrapGlobalFunction(body: ChirFuncArena, user: ExprId, fn: FuncId, value: ValId): ValId {
@@ -1860,8 +2116,12 @@ private class ArenaClosureConversionPass {
 
     private func ConvertType(ty: ChirTypeId, concrete!: Bool = true): ChirTypeId {
         if (ty == ARENA_INVALID_ID) { return ty }
-        let cache = if (concrete) { specialized } else { converted }
-        if (let Some(id) <- cache.get(ty)) { return id }
+        let idx = Int64(ty)
+        let cache = if (concrete) { specializedCache } else { convertedCache }
+        if (idx < cache.size) {
+            let cached = cache[idx]
+            if (cached != ARENA_INVALID_ID) { return cached }
+        }
         let row = types.ReadType(ty)
         var result = ty
         if (IsCJFunction(ty)) {
@@ -1870,72 +2130,179 @@ private class ArenaClosureConversionPass {
                 else { Args(ty).map({ arg => WithMode(ConvertType(arg, concrete: false), 0) }) }
             result = Ref(ClassType(def, args, mode: row.modal))
         } else if (row.argLen != 0) {
-            let args = Args(ty)
-            let updated = args.map({ arg => ConvertType(arg, concrete: concrete && row.kind == ccRefKind) })
-            if (args != updated) { result = types.InternType(row, updated) }
+            let childConcrete = concrete && row.kind == ccRefKind
+            var changed = false
+            for (i in 0..row.argLen) {
+                let arg = types.TypeArgument(ty, i)
+                if (ConvertType(arg, concrete: childConcrete) != arg) { changed = true; break }
+            }
+            if (changed) {
+                let updated = Array<ChirTypeId>(Int64(row.argLen), { i =>
+                    ConvertType(types.TypeArgument(ty, UInt32(i)), concrete: childConcrete)
+                })
+                result = types.InternType(row, updated)
+            }
         }
-        cache[ty] = result
+        while (cache.size <= idx) { cache.add(ARENA_INVALID_ID) }
+        cache[idx] = result
         return result
     }
 
     private func ConvertSignature(ty: ChirTypeId, genericMethod!: Bool = false): ChirTypeId {
         if (ty == ARENA_INVALID_ID) { return ty }
+        let idx = Int64(ty)
+        let cache = if (genericMethod) { sigGenericCache } else { sigNormalCache }
+        if (idx < cache.size) {
+            let cached = cache[idx]
+            if (cached != ARENA_INVALID_ID) { return cached }
+        }
         let row = types.ReadType(ty)
-        let args = Args(ty)
-        let updated = Array<ChirTypeId>(args.size, { i =>
-            ConvertType(args[i], concrete: !(genericMethod && i + 1 < args.size && IsCJFunction(args[i])))
-        })
-        return if (args == updated) { ty } else { types.InternType(row, updated) }
+        var result = ty
+        if (row.argLen != 0) {
+            var changed = false
+            for (i in 0..row.argLen) {
+                let arg = types.TypeArgument(ty, i)
+                let c = !(genericMethod && i + 1 < row.argLen && IsCJFunction(arg))
+                if (ConvertType(arg, concrete: c) != arg) { changed = true; break }
+            }
+            if (changed) {
+                let updated = Array<ChirTypeId>(Int64(row.argLen), { i =>
+                    let arg = types.TypeArgument(ty, UInt32(i))
+                    ConvertType(arg, concrete: !(genericMethod && UInt32(i) + 1 < row.argLen && IsCJFunction(arg)))
+                })
+                result = types.InternType(row, updated)
+            }
+        }
+        while (cache.size <= idx) { cache.add(ARENA_INVALID_ID) }
+        cache[idx] = result
+        return result
     }
 
-    private func ConvertInstructions(body: ChirFuncArena): Unit {
-        let count = body.ExprCount()
-        for (expr in 0..count) {
-            if (body.IsDeleted(expr)) { continue }
-            let kind = ArenaKind(body, expr)
-            let result = body.ReadExpr(expr).result
-            if (DirectCall(kind)) {
-                let callee = body.Operand(expr, 0)
-                if (ArenaValueTag(callee) == ARENA_FUNCTION) { continue }
-                let original = ValueType(body, callee)
-                let closure = ConvertType(original)
-                if (!IsClosureClass(closure)) { continue }
-                var parent = StripRefs(closure)
-                var def = types.ReadDefinition(types.ReadType(parent).defId)
-                while (!ArenaHasAttr((def.attrBits, def.attrHigh), Attribute.ABSTRACT)) {
-                    parent = Parent(parent)
-                    def = types.ReadDefinition(types.ReadType(parent).defId)
+    private func ConvertInstructionsParallel(count: UInt32, bodies: Array<Option<ChirFuncArena>>,
+        skip: Array<Bool>): Unit {
+        let countInt = min(Int64(count), bodies.size)
+        let indirectCalls = Array<Option<ArrayList<ExprId>>>(countInt, repeat: None)
+        let castRewrites = Array<Option<ArrayList<PreparedCastRewrite>>>(countInt, repeat: None)
+        types.WithReadOnlyTypes({ =>
+            RunParallel(countInt, { id =>
+                if (skip[id]) { return }
+                let body = bodies[id] ?? return
+                var calls: Option<ArrayList<ExprId>> = None
+                var casts: Option<ArrayList<PreparedCastRewrite>> = None
+                let exprCount = body.ExprCount()
+                for (expr in 0..exprCount) {
+                    let row = body.ReadExpr(expr)
+                    if ((row.flags & ARENA_DELETED) != 0) { continue }
+                    let kind = row.kind
+                    if (kind == ccApplyKind || kind == ccTryApplyKind) {
+                        let callee = body.Operand(expr, 0)
+                        if (ArenaValueTag(callee) == ARENA_FUNCTION) { continue }
+                        let original = ValueType(body, callee)
+                        if (!IsCJFunction(StripRefs(original)) && !IsClosureClass(original)) { continue }
+                        let list = if (let Some(existing) <- calls) { existing } else {
+                            let created = ArrayList<ExprId>()
+                            calls = Some(created)
+                            created
+                        }
+                        list.add(expr)
+                        continue
+                    }
+                    if (kind != ccCastKind && kind != ccBoxExprKind && kind != ccUnboxExprKind) { continue }
+                    let sourceType = ValueType(body, body.Operand(expr, 0))
+                    let targetType = ValueType(body, row.result)
+                    let source = IsCJFunction(sourceType) || IsClosureValue(sourceType)
+                    let target = IsCJFunction(targetType) || IsClosureValue(targetType)
+                    let replacement = if (kind == ccCastKind) {
+                        if (target && !source) { Some(ExprKind.BOX) }
+                        else if (source && !target) { Some(ExprKind.UNBOX_TO_VALUE) }
+                        else { None<ExprKind> }
+                    } else if (kind == ccBoxExprKind) {
+                        if (source) { Some(ExprKind.CLASS_STATIC_CAST) } else { None<ExprKind> }
+                    } else {
+                        if (target) { Some(ExprKind.CLASS_STATIC_CAST) } else { None<ExprKind> }
+                    }
+                    if (let Some(rep) <- replacement) {
+                        let list = if (let Some(existing) <- casts) { existing } else {
+                            let created = ArrayList<PreparedCastRewrite>()
+                            casts = Some(created)
+                            created
+                        }
+                        list.add(PreparedCastRewrite(expr, rep))
+                    }
                 }
-                if (IsCJFunction(original) && HasGenerics(original) && types.ReadType(parent).argLen != 0) {
-                    let args = Array<ChirTypeId>(Int64(body.FirstSuccessor(expr)), { i =>
-                        if (i + 1 == Int64(body.FirstSuccessor(expr))) { ValueType(body, result) }
-                        else { ValueType(body, body.Operand(expr, UInt32(i + 1))) }
-                    })
-                    let old = Args(parent)
-                    parent = ClassType(types.ReadType(parent).defId,
-                        Array<ChirTypeId>(old.size, { i => if (HasGenerics(old[i])) { ConvertType(args[i], concrete: false) } else { old[i] } }),
-                        mode: types.ReadType(parent).modal)
+                if (calls.isSome()) { indirectCalls[id] = calls }
+                if (casts.isSome()) { castRewrites[id] = casts }
+            })
+        })
+        let preparedCalls = Array<Option<ArrayList<PreparedIndirectCall>>>(countInt, repeat: None)
+        let editIds = ArrayList<Int64>()
+        for (id in 0..countInt) {
+            if (let Some(calls) <- indirectCalls[id]) {
+                let body = bodies[id].getOrThrow()
+                let prepared = ArrayList<PreparedIndirectCall>(calls.size)
+                for (expr in calls) {
+                    let kind = body.ReadExpr(expr).kind
+                    let result = body.ReadExpr(expr).result
+                    let callee = body.Operand(expr, 0)
+                    let original = ValueType(body, callee)
+                    let closure = ConvertType(original)
+                    if (!IsClosureClass(closure)) { continue }
+                    var parent = StripRefs(closure)
+                    var def = types.ReadDefinition(types.ReadType(parent).defId)
+                    while (!ArenaHasAttr((def.attrBits, def.attrHigh), Attribute.ABSTRACT)) {
+                        parent = Parent(parent)
+                        def = types.ReadDefinition(types.ReadType(parent).defId)
+                    }
+                    if (IsCJFunction(original) && HasGenerics(original) && types.ReadType(parent).argLen != 0) {
+                        let args = Array<ChirTypeId>(Int64(body.FirstSuccessor(expr)), { i =>
+                            if (i + 1 == Int64(body.FirstSuccessor(expr))) { ValueType(body, result) }
+                            else { ValueType(body, body.Operand(expr, UInt32(i + 1))) }
+                        })
+                        let old = Args(parent)
+                        parent = ClassType(types.ReadType(parent).defId,
+                            Array<ChirTypeId>(old.size, { i => if (HasGenerics(old[i])) { ConvertType(args[i], concrete: false) } else { old[i] } }),
+                            mode: types.ReadType(parent).modal)
+                    }
+                    let method = types.DeclarationIdAt(def.methods, 0)
+                    let invoke = if (kind == ccApplyKind) { ExprKind.INVOKE } else { ExprKind.TRY_INVOKE }
+                    prepared.add(PreparedIndirectCall(expr, invoke, method, parent))
                 }
-                let method = types.DeclarationIdAt(def.methods, 0)
-                let invoke = if (kind == ExprKind.APPLY) { ExprKind.INVOKE } else { ExprKind.TRY_INVOKE }
-                let overflow = UInt64(OverflowStrategyIndex(OverflowStrategy.NA))
-                Rewrite(body, expr, invoke, AppendArrays([FuncRef(body, method)], Operands(body, expr)),
-                    [0u64, UInt64(parent), overflow, 1u64, 0u64])
-                continue
+                if (!prepared.isEmpty()) { preparedCalls[id] = Some(prepared) }
             }
-            if (kind != ExprKind.CLASS_STATIC_CAST && kind != ExprKind.BOX && kind != ExprKind.UNBOX_TO_VALUE) { continue }
-            let sourceType = ValueType(body, body.Operand(expr, 0))
-            let targetType = ValueType(body, result)
-            let source = IsCJFunction(sourceType) || IsClosureValue(sourceType)
-            let target = IsCJFunction(targetType) || IsClosureValue(targetType)
-            let replacement = match (kind) {
-                case ExprKind.CLASS_STATIC_CAST => if (target && !source) { ExprKind.BOX }
-                    else if (source && !target) { ExprKind.UNBOX_TO_VALUE } else { kind }
-                case ExprKind.BOX => if (source) { ExprKind.CLASS_STATIC_CAST } else { kind }
-                case _ => if (target) { ExprKind.CLASS_STATIC_CAST } else { kind }
-            }
-            if (replacement != kind) { Rewrite(body, expr, replacement, Operands(body, expr), []) }
+            if (preparedCalls[id].isSome() || castRewrites[id].isSome()) { editIds.add(id) }
         }
+        if (editIds.isEmpty()) { return }
+        let editArr = editIds.toArray()
+        let overflow = UInt64(OverflowStrategyIndex(OverflowStrategy.NA))
+        types.WithReadOnlyTypes({ =>
+            RunParallel(editArr.size, { k =>
+                let id = editArr[k]
+                let body = bodies[id].getOrThrow()
+                EnsureUnfrozen(body)
+                let callsOpt = preparedCalls[id]
+                let castsOpt = castRewrites[id]
+                let callsLen = if (let Some(c) <- callsOpt) { c.size } else { 0 }
+                let castsLen = if (let Some(c) <- castsOpt) { c.size } else { 0 }
+                var ci = 0
+                var ki = 0
+                while (ci < callsLen || ki < castsLen) {
+                    let takeCall = if (ci < callsLen && ki < castsLen) {
+                        callsOpt.getOrThrow()[ci].expr < castsOpt.getOrThrow()[ki].expr
+                    } else { ci < callsLen }
+                    if (takeCall) {
+                        let item = callsOpt.getOrThrow()[ci]
+                        ci++
+                        Rewrite(body, item.expr, item.invokeKind,
+                            AppendArrays([FuncRef(body, item.method)], Operands(body, item.expr)),
+                            [0u64, UInt64(item.parent), overflow, 1u64, 0u64])
+                    } else {
+                        let item = castsOpt.getOrThrow()[ki]
+                        ki++
+                        Rewrite(body, item.expr, item.replacement, Operands(body, item.expr), [])
+                    }
+                }
+            })
+        })
     }
 
     private func ConvertGlobals(): Unit {
@@ -1951,39 +2318,92 @@ private class ArenaClosureConversionPass {
         }
     }
 
+    private func ConvertDeclTypesSpan(span: ArenaSpan): ArenaSpan {
+        if (span.len == 0) { return span }
+        var changed = false
+        for (i in 0..span.len) {
+            let ty = types.DeclarationIdAt(span, i)
+            if (ConvertType(ty) != ty) { changed = true; break }
+        }
+        if (!changed) { return span }
+        let updated = Array<UInt32>(Int64(span.len), { i => ConvertType(types.DeclarationIdAt(span, UInt32(i))) })
+        return types.StoreDeclarationIds(updated)
+    }
+
     private func ConvertDeclarations(): Unit {
         while (normalizedFunctions < types.FunctionCount() || normalizedDefinitions < types.DefinitionCount() ||
             normalizedGenerics < types.TypeCount()) {
             while (normalizedFunctions < types.FunctionCount()) {
                 let funcId = normalizedFunctions
                 var row = types.ReadFunction(funcId)
-                row.signature = ConvertSignature(row.signature, genericMethod: Name(row.sourceName) == ccGenericMethod)
-                row.sourceSignature = ConvertSignature(row.sourceSignature)
-                types.SetFunction(funcId, row)
+                let newSig = ConvertSignature(row.signature, genericMethod: row.sourceName == genericMethodName)
+                let newSrcSig = ConvertSignature(row.sourceSignature)
+                if (newSig != row.signature || newSrcSig != row.sourceSignature) {
+                    row.signature = newSig
+                    row.sourceSignature = newSrcSig
+                    types.SetFunction(funcId, row)
+                }
                 normalizedFunctions++
             }
             while (normalizedDefinitions < types.DefinitionCount()) {
                 let defId = normalizedDefinitions
                 var row = types.ReadDefinition(defId)
                 if (!ArenaHasAttr((row.attrBits, row.attrHigh), Attribute.SKIP_ANALYSIS)) {
+                    let oldSuper = row.superClass
+                    let oldExt = row.extendedType
+                    let oldParents = row.parents
+                    let oldExtIfaces = row.extendInterfaces
+                    let oldCtors = row.constructors
+                    let oldVtables = row.vtables
                     row.superClass = ConvertType(row.superClass)
                     row.extendedType = ConvertType(row.extendedType)
-                    row.parents = types.StoreDeclarationIds(Decls(row.parents).map({ ty => ConvertType(ty) }))
-                    row.extendInterfaces = types.StoreDeclarationIds(Decls(row.extendInterfaces).map({ ty => ConvertType(ty) }))
-                    for (member in Decls(row.members)) { types.UpdateMemberType(member, ConvertType(types.ReadMember(member).typeId)) }
-                    row.constructors = types.StoreDeclarationIds(Decls(row.constructors).map({ ctor =>
-                        var constructor = types.ReadEnumConstructor(ctor)
-                        let signature = ConvertSignature(constructor.signature)
-                        let payloads = Decls(constructor.payloadTypes).map({ ty => ConvertType(ty) })
-                        if (signature == constructor.signature && payloads == Decls(constructor.payloadTypes)) { return ctor }
-                        constructor.signature = signature
-                        constructor.payloadTypes = types.StoreDeclarationIds(payloads)
-                        let id = types.AddEnumConstructor(constructor)
-                        if (let Some(extra) <- pkg.wireMetadata.ctors.get(ctor)) { pkg.wireMetadata.ctors[id] = extra }
-                        return id
-                    }))
-                    row.vtables = types.StoreDeclarationIds(Decls(row.vtables).map(ConvertVTable))
-                    types.SetDefinition(defId, row)
+                    row.parents = ConvertDeclTypesSpan(row.parents)
+                    row.extendInterfaces = ConvertDeclTypesSpan(row.extendInterfaces)
+                    for (i in 0..row.members.len) {
+                        let member = types.DeclarationIdAt(row.members, i)
+                        let oldTy = types.ReadMember(member).typeId
+                        let newTy = ConvertType(oldTy)
+                        if (newTy != oldTy) { types.UpdateMemberType(member, newTy) }
+                    }
+                    if (row.constructors.len != 0) {
+                        var ctorChanged = false
+                        let ctors = Array<UInt32>(Int64(row.constructors.len), repeat: 0u32)
+                        for (i in 0..row.constructors.len) {
+                            let ctor = types.DeclarationIdAt(row.constructors, i)
+                            var constructor = types.ReadEnumConstructor(ctor)
+                            let signature = ConvertSignature(constructor.signature)
+                            let payloads = ConvertDeclTypesSpan(constructor.payloadTypes)
+                            if (signature == constructor.signature &&
+                                payloads.start == constructor.payloadTypes.start &&
+                                payloads.len == constructor.payloadTypes.len) {
+                                ctors[Int64(i)] = ctor
+                            } else {
+                                ctorChanged = true
+                                constructor.signature = signature
+                                constructor.payloadTypes = payloads
+                                let id = types.AddEnumConstructor(constructor)
+                                if (let Some(extra) <- pkg.wireMetadata.ctors.get(ctor)) { pkg.wireMetadata.ctors[id] = extra }
+                                ctors[Int64(i)] = id
+                            }
+                        }
+                        if (ctorChanged) { row.constructors = types.StoreDeclarationIds(ctors) }
+                    }
+                    if (row.vtables.len != 0) {
+                        var vtChanged = false
+                        let vts = Array<UInt32>(Int64(row.vtables.len), repeat: 0u32)
+                        for (i in 0..row.vtables.len) {
+                            let vt = types.DeclarationIdAt(row.vtables, i)
+                            let convertedVt = ConvertVTable(vt)
+                            if (convertedVt != vt) { vtChanged = true }
+                            vts[Int64(i)] = convertedVt
+                        }
+                        if (vtChanged) { row.vtables = types.StoreDeclarationIds(vts) }
+                    }
+                    if (row.superClass != oldSuper || row.extendedType != oldExt ||
+                        row.parents.start != oldParents.start || row.extendInterfaces.start != oldExtIfaces.start ||
+                        row.constructors.start != oldCtors.start || row.vtables.start != oldVtables.start) {
+                        types.SetDefinition(defId, row)
+                    }
                 }
                 normalizedDefinitions++
             }
@@ -1991,8 +2411,15 @@ private class ArenaClosureConversionPass {
                 let typeId = normalizedGenerics
                 let row = types.ReadType(typeId)
                 if (row.kind == ccGenericKind && row.auxLen != 0) {
-                    let bounds = Array<ChirTypeId>(Int64(row.auxLen), { i => ConvertType(types.TypeAuxiliary(typeId, UInt32(i)), concrete: false) })
-                    types.SetTypeAuxiliary(typeId, bounds)
+                    var changed = false
+                    for (i in 0..row.auxLen) {
+                        let bound = types.TypeAuxiliary(typeId, i)
+                        if (ConvertType(bound, concrete: false) != bound) { changed = true; break }
+                    }
+                    if (changed) {
+                        let bounds = Array<ChirTypeId>(Int64(row.auxLen), { i => ConvertType(types.TypeAuxiliary(typeId, UInt32(i)), concrete: false) })
+                        types.SetTypeAuxiliary(typeId, bounds)
+                    }
                 }
                 normalizedGenerics++
             }
@@ -2004,21 +2431,22 @@ private class ArenaClosureConversionPass {
         let parent = ConvertType(table.parent)
         var changed = parent != table.parent
         table.parent = parent
-        let methods = ArrayList<UInt32>()
-        for (slot in Decls(table.methods)) {
+        let methods = ArrayList<UInt32>(Int64(table.methods.len))
+        for (i in 0..table.methods.len) {
+            let slot = types.DeclarationIdAt(table.methods, i)
             var row = types.ReadVirtualMethod(slot)
             let sig = ConvertSignature(row.signature)
-            let original = ConvertSignature(row.originalType, genericMethod: Name(row.name) == ccGenericMethod)
-            let parent = ConvertType(row.parent)
+            let original = ConvertSignature(row.originalType, genericMethod: row.name == genericMethodName)
+            let mParent = ConvertType(row.parent)
             let ret = ConvertType(row.returnType)
-            if (sig == row.signature && original == row.originalType && parent == row.parent && ret == row.returnType) {
+            if (sig == row.signature && original == row.originalType && mParent == row.parent && ret == row.returnType) {
                 methods.add(slot)
                 continue
             }
             changed = true
             row.signature = sig
             row.originalType = original
-            row.parent = parent
+            row.parent = mParent
             row.returnType = ret
             methods.add(types.AddVirtualMethod(row))
         }
@@ -2027,28 +2455,307 @@ private class ArenaClosureConversionPass {
         return types.AddVTable(table)
     }
 
+    private func ComputeCJFuncFlags(): Array<UInt8> {
+        let typeCount = Int64(types.TypeCount())
+        let flags = Array<UInt8>(typeCount, repeat: 0u8)
+        let done = Array<Bool>(typeCount, repeat: false)
+        func visit(ty: ChirTypeId): UInt8 {
+            let idx = Int64(ty)
+            if (done[idx]) { return flags[idx] }
+            let row = types.ReadType(ty)
+            var f = if (row.kind == ccFuncKind && (row.flags & 2) == 0) { ccTypeHasCJFunc } else { 0u8 }
+            var argsHave = false
+            for (i in 0..row.argLen) {
+                let child = types.TypeArgument(ty, i)
+                if ((visit(child) & ccTypeHasCJFunc) != 0) { argsHave = true }
+            }
+            if (argsHave) { f |= ccTypeHasCJFunc | ccTypeArgsHaveCJFunc }
+            flags[idx] = f
+            done[idx] = true
+            return f
+        }
+        for (ty in 0..types.TypeCount()) {
+            if (!done[Int64(ty)]) { visit(ty) }
+        }
+        return flags
+    }
+
+    private func ConvertBodyTypesParallel(): Unit {
+        let fnCount = types.FunctionCount()
+        let bodies = pkg.SnapshotBodies()
+        let scanCount = min(Int64(fnCount), bodies.size)
+        let cjFuncFlags = ComputeCJFuncFlags()
+        let preSpec = specializedCache.toArray()
+        let preConv = convertedCache.toArray()
+        let preSigNorm = sigNormalCache.toArray()
+        let preSigGen = sigGenericCache.toArray()
+        let bodyDirty = Array<Bool>(scanCount, repeat: false)
+        let neededTypes = Array<Option<ArrayList<(ChirTypeId, UInt8)>>>(scanCount, repeat: None)
+        let literalRetypes = Array<Option<ArrayList<(ValId, ChirTypeId)>>>(scanCount, repeat: None)
+        types.WithReadOnlyTypes({ =>
+            RunParallel(scanCount, { id =>
+                let body = bodies[id] ?? return
+                let genericMethod = types.ReadFunction(UInt32(id)).sourceName == genericMethodName
+                var dirty = false
+                var needed: Option<ArrayList<(ChirTypeId, UInt8)>> = None
+                var litRetypes: Option<ArrayList<(ValId, ChirTypeId)>> = None
+                func recordNeed(ty: ChirTypeId, mode: UInt8): Unit {
+                    if (ty == ARENA_INVALID_ID) { return }
+                    let idx = Int64(ty)
+                    if (mode <= 1u8) {
+                        if ((cjFuncFlags[idx] & ccTypeHasCJFunc) == 0) { return }
+                        dirty = true
+                        let cached = if (mode == 0u8) {
+                            idx < preSpec.size && preSpec[idx] != ARENA_INVALID_ID
+                        } else {
+                            idx < preConv.size && preConv[idx] != ARENA_INVALID_ID
+                        }
+                        if (!cached) {
+                            let list = if (let Some(existing) <- needed) { existing } else {
+                                let created = ArrayList<(ChirTypeId, UInt8)>()
+                                needed = Some(created)
+                                created
+                            }
+                            list.add((ty, mode))
+                        }
+                    } else {
+                        if ((cjFuncFlags[idx] & ccTypeArgsHaveCJFunc) == 0) { return }
+                        dirty = true
+                        let cached = if (mode == 2u8) {
+                            idx < preSigNorm.size && preSigNorm[idx] != ARENA_INVALID_ID
+                        } else {
+                            idx < preSigGen.size && preSigGen[idx] != ARENA_INVALID_ID
+                        }
+                        if (!cached) {
+                            let list = if (let Some(existing) <- needed) { existing } else {
+                                let created = ArrayList<(ChirTypeId, UInt8)>()
+                                needed = Some(created)
+                                created
+                            }
+                            list.add((ty, mode))
+                        }
+                    }
+                }
+                for (i in 0..body.ValueCount()) {
+                    let value = body.ValueIdAt(i)
+                    let row = body.ReadValue(value)
+                    let tag = ArenaValueTag(value)
+                    if (row.typeId == ARENA_INVALID_ID || (tag == ARENA_LOCAL &&
+                        row.defExpr == ARENA_INVALID_ID && row.userLen == 0)) { continue }
+                    match (tag) {
+                        case 4 =>
+                            let isGen = types.ReadFunction(row.meta).sourceName == genericMethodName
+                            recordNeed(row.typeId, if (isGen) { 3u8 } else { 2u8 })
+                        case 3 =>
+                            if (types.ReadGlobal(row.meta).typeId != row.typeId) { dirty = true }
+                        case 2 =>
+                            if ((cjFuncFlags[Int64(row.typeId)] & ccTypeHasCJFunc) != 0) {
+                                recordNeed(row.typeId, 0u8)
+                                let list = if (let Some(existing) <- litRetypes) { existing } else {
+                                    let created = ArrayList<(ValId, ChirTypeId)>()
+                                    litRetypes = Some(created)
+                                    created
+                                }
+                                list.add((value, row.typeId))
+                            }
+                        case 1 =>
+                            recordNeed(row.typeId, if (genericMethod && IsCJFunction(row.typeId)) { 1u8 } else { 0u8 })
+                        case _ => recordNeed(row.typeId, 0u8)
+                    }
+                }
+                for (block in 0..body.BlockCount()) {
+                    let span = body.CatchTypes(block)
+                    for (k in 0..span.len) { recordNeed(body.IdAt(span, k), 0u8) }
+                }
+                for (expr in 0..body.ExprCount()) {
+                    let row = body.ReadExpr(expr)
+                    if ((row.flags & ARENA_DELETED) != 0) { continue }
+                    let span = body.Payload(expr)
+                    if (span.len == 0) { continue }
+                    let kind = ArenaExprKind(row.kind)
+                    match (ArenaOpcodePayload(kind)) {
+                        case ArenaPayloadFormat.Type =>
+                            let genericArray = kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE
+                            recordNeed(UInt32(body.WordAt(span, 0)), if (genericArray) { 1u8 } else { 0u8 })
+                        case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch | ArenaPayloadFormat.Intrinsic |
+                            ArenaPayloadFormat.Instantiation | ArenaPayloadFormat.Lambda =>
+                            let index = if (kind == ExprKind.LAMBDA) { 4u32 } else { 0u32 }
+                            let argSpan = ArenaSpan.Unpack(body.WordAt(span, index))
+                            for (k in 0..argSpan.len) { recordNeed(body.IdAt(argSpan, k), 0u8) }
+                            if (DirectCall(kind) || Dispatch(kind)) { recordNeed(UInt32(body.WordAt(span, 1)), 0u8) }
+                            if (kind == ExprKind.LAMBDA) { recordNeed(UInt32(body.WordAt(span, 0)), 2u8) }
+                        case _ => ()
+                    }
+                }
+                if (dirty) { bodyDirty[id] = true }
+                if (needed.isSome()) { neededTypes[id] = needed }
+                if (litRetypes.isSome()) { literalRetypes[id] = litRetypes }
+            })
+        })
+        let rewriteIds = ArrayList<Int64>()
+        for (id in 0..scanCount) {
+            if (let Some(list) <- neededTypes[id]) {
+                for ((ty, mode) in list) {
+                    match (mode) {
+                        case 0u8 => ConvertType(ty, concrete: true)
+                        case 1u8 => ConvertType(ty, concrete: false)
+                        case 2u8 => ConvertSignature(ty, genericMethod: false)
+                        case _ => ConvertSignature(ty, genericMethod: true)
+                    }
+                }
+            }
+            if (let Some(lits) <- literalRetypes[id]) {
+                let body = bodies[id].getOrThrow()
+                for ((valId, oldTy) in lits) {
+                    let newTy = ConvertType(oldTy, concrete: true)
+                    if (newTy != oldTy) {
+                        EnsureUnfrozen(body)
+                        body.UpdateValueType(valId, newTy)
+                    }
+                }
+            }
+            if (bodyDirty[id]) { rewriteIds.add(id) }
+        }
+        if (!rewriteIds.isEmpty()) {
+            let rewriteArr = rewriteIds.toArray()
+            let specArr = specializedCache.toArray()
+            let convArr = convertedCache.toArray()
+            let sigNormArr = sigNormalCache.toArray()
+            let sigGenArr = sigGenericCache.toArray()
+            types.WithReadOnlyTypes({ =>
+                RunParallel(rewriteArr.size, { k =>
+                    let id = rewriteArr[k]
+                    let body = bodies[id].getOrThrow()
+                    ConvertBodyTypesFast(body, cjFuncFlags, specArr, convArr, sigNormArr, sigGenArr)
+                })
+            })
+        }
+        var tailId = fnCount
+        while (tailId < types.FunctionCount()) {
+            if (let Some(body) <- pkg.GetBody(tailId)) { ConvertBodyTypes(body) }
+            tailId++
+        }
+    }
+
+    private func ConvertBodyTypesFast(body: ChirFuncArena, cjFuncFlags: Array<UInt8>,
+        specArr: Array<ChirTypeId>, convArr: Array<ChirTypeId>,
+        sigNormArr: Array<ChirTypeId>, sigGenArr: Array<ChirTypeId>): Unit {
+        let fastType = { ty: ChirTypeId, concrete: Bool =>
+            if (ty == ARENA_INVALID_ID) { return ty }
+            let idx = Int64(ty)
+            if (idx >= cjFuncFlags.size || (cjFuncFlags[idx] & ccTypeHasCJFunc) == 0) { return ty }
+            if (concrete) { specArr[idx] } else { convArr[idx] }
+        }
+        let fastSig = { ty: ChirTypeId, genericMethod: Bool =>
+            if (ty == ARENA_INVALID_ID) { return ty }
+            let idx = Int64(ty)
+            if (idx >= cjFuncFlags.size || (cjFuncFlags[idx] & ccTypeArgsHaveCJFunc) == 0) { return ty }
+            if (genericMethod) { sigGenArr[idx] } else { sigNormArr[idx] }
+        }
+        let genericMethod = types.ReadFunction(body.FunctionId()).sourceName == genericMethodName
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            let row = body.ReadValue(value)
+            let tag = ArenaValueTag(value)
+            if (row.typeId == ARENA_INVALID_ID || tag == ARENA_LITERAL || (tag == ARENA_LOCAL &&
+                row.defExpr == ARENA_INVALID_ID && row.userLen == 0)) { continue }
+            let ty = match (tag) {
+                case 4 => fastSig(row.typeId, types.ReadFunction(row.meta).sourceName == genericMethodName)
+                case 3 => types.ReadGlobal(row.meta).typeId
+                case 1 => fastType(row.typeId, !(genericMethod && IsCJFunction(row.typeId)))
+                case _ => fastType(row.typeId, true)
+            }
+            if (ty != row.typeId) {
+                EnsureUnfrozen(body)
+                body.UpdateValueType(value, ty)
+            }
+        }
+        for (block in 0..body.BlockCount()) {
+            let span = body.CatchTypes(block)
+            if (span.len == 0) { continue }
+            var changed = false
+            for (k in 0..span.len) {
+                let oldTy = body.IdAt(span, k)
+                if (fastType(oldTy, true) != oldTy) { changed = true; break }
+            }
+            if (changed) {
+                EnsureUnfrozen(body)
+                let updated = Array<UInt32>(Int64(span.len), { k => fastType(body.IdAt(span, UInt32(k)), true) })
+                body.SetCatchTypes(block, updated)
+            }
+        }
+        for (expr in 0..body.ExprCount()) {
+            let row = body.ReadExpr(expr)
+            if ((row.flags & ARENA_DELETED) != 0) { continue }
+            let span = body.Payload(expr)
+            if (span.len == 0) { continue }
+            let kind = ArenaExprKind(row.kind)
+            match (ArenaOpcodePayload(kind)) {
+                case ArenaPayloadFormat.Type =>
+                    let old = UInt32(body.WordAt(span, 0))
+                    let genericArray = kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE
+                    let ty = fastType(old, !genericArray)
+                    if (old != ty) {
+                        EnsureUnfrozen(body)
+                        body.SetExprPayload(expr, [UInt64(ty)])
+                    }
+                case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch | ArenaPayloadFormat.Intrinsic |
+                    ArenaPayloadFormat.Instantiation | ArenaPayloadFormat.Lambda =>
+                    let index = if (kind == ExprKind.LAMBDA) { 4u32 } else { 0u32 }
+                    let argSpan = ArenaSpan.Unpack(body.WordAt(span, index))
+                    var argsChanged = false
+                    for (k in 0..argSpan.len) {
+                        let oldArg = body.IdAt(argSpan, k)
+                        if (fastType(oldArg, true) != oldArg) { argsChanged = true; break }
+                    }
+                    let isCallOrDispatch = DirectCall(kind) || Dispatch(kind)
+                    let oldThis = if (isCallOrDispatch) { UInt32(body.WordAt(span, 1)) } else { ARENA_INVALID_ID }
+                    let newThis = if (isCallOrDispatch) { fastType(oldThis, true) } else { ARENA_INVALID_ID }
+                    let oldLambdaSig = if (kind == ExprKind.LAMBDA) { UInt32(body.WordAt(span, 0)) } else { ARENA_INVALID_ID }
+                    let newLambdaSig = if (kind == ExprKind.LAMBDA) { fastSig(oldLambdaSig, false) } else { ARENA_INVALID_ID }
+                    if (argsChanged || newThis != oldThis || newLambdaSig != oldLambdaSig) {
+                        EnsureUnfrozen(body)
+                        let words = Words(body, expr)
+                        if (argsChanged) {
+                            let updated = Array<UInt32>(Int64(argSpan.len), { k => fastType(body.IdAt(argSpan, UInt32(k)), true) })
+                            words[Int64(index)] = body.StoreIds(updated).Pack()
+                        }
+                        if (isCallOrDispatch) { words[1] = UInt64(newThis) }
+                        if (kind == ExprKind.LAMBDA) { words[0] = UInt64(newLambdaSig) }
+                        body.SetExprPayload(expr, words)
+                    }
+                case _ => ()
+            }
+        }
+    }
+
     private func ConvertBodyTypes(body: ChirFuncArena): Unit {
-        let fn = types.ReadFunction(body.FunctionId())
-        let genericMethod = Name(fn.sourceName) == ccGenericMethod
+        let genericMethod = types.ReadFunction(body.FunctionId()).sourceName == genericMethodName
         for (i in 0..body.ValueCount()) {
             let value = body.ValueIdAt(i)
             let row = body.ReadValue(value)
             if (row.typeId == ARENA_INVALID_ID || (ArenaValueTag(value) == ARENA_LOCAL &&
                 row.defExpr == ARENA_INVALID_ID && row.userLen == 0)) { continue }
             let ty = match (ArenaValueTag(value)) {
-                case 4 => ConvertSignature(row.typeId, genericMethod: Name(types.ReadFunction(row.meta).sourceName) == ccGenericMethod)
+                case 4 => ConvertSignature(row.typeId, genericMethod: types.ReadFunction(row.meta).sourceName == genericMethodName)
                 case 3 => types.ReadGlobal(row.meta).typeId
                 case 1 => ConvertType(row.typeId, concrete: !(genericMethod && IsCJFunction(row.typeId)))
                 case _ => ConvertType(row.typeId)
             }
-            if (ty != row.typeId) { body.UpdateValueType(value, ty) }
+            if (ty != row.typeId) {
+                EnsureUnfrozen(body)
+                body.UpdateValueType(value, ty)
+            }
         }
         for (block in 0..body.BlockCount()) {
             let span = body.CatchTypes(block)
             if (span.len == 0) { continue }
             let old = Ids(body, span)
             let updated = old.map({ ty => ConvertType(ty) })
-            if (old != updated) { body.SetCatchTypes(block, updated) }
+            if (old != updated) {
+                EnsureUnfrozen(body)
+                body.SetCatchTypes(block, updated)
+            }
         }
         for (expr in 0..body.ExprCount()) {
             if (body.IsDeleted(expr)) { continue }
@@ -2061,7 +2768,10 @@ private class ArenaClosureConversionPass {
                     let old = UInt32(Word(body, expr, 0))
                     let genericArray = kind == ExprKind.RAW_ARRAY_ALLOCATE || kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE
                     let ty = ConvertType(old, concrete: !genericArray)
-                    if (old != ty) { body.SetExprPayload(expr, [UInt64(ty)]) }
+                    if (old != ty) {
+                        EnsureUnfrozen(body)
+                        body.SetExprPayload(expr, [UInt64(ty)])
+                    }
                 case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch | ArenaPayloadFormat.Intrinsic |
                     ArenaPayloadFormat.Instantiation | ArenaPayloadFormat.Lambda =>
                     let words = Words(body, expr)
@@ -2072,7 +2782,10 @@ private class ArenaClosureConversionPass {
                     if (args != updated) { words[index] = body.StoreIds(updated).Pack() }
                     if (DirectCall(kind) || Dispatch(kind)) { words[1] = UInt64(ConvertType(UInt32(words[1]))) }
                     if (kind == ExprKind.LAMBDA) { words[0] = UInt64(ConvertSignature(UInt32(words[0]))) }
-                    if (words != old) { body.SetExprPayload(expr, words) }
+                    if (words != old) {
+                        EnsureUnfrozen(body)
+                        body.SetExprPayload(expr, words)
+                    }
                 case _ => ()
             }
         }
@@ -2149,7 +2862,10 @@ private class ArenaClosureConversionPass {
     private func CastOperand(body: ChirFuncArena, expr: ExprId, index: UInt32, expected: ChirTypeId): Unit {
         let value = body.Operand(expr, index)
         let replacement = Adapt(body, body.ReadLink(expr).parent, expr, value, expected)
-        if (replacement != value) { body.ReplaceOperand(expr, index, replacement) }
+        if (replacement != value) {
+            EnsureUnfrozen(body)
+            body.ReplaceOperand(expr, index, replacement)
+        }
     }
 
     private func CastArguments(body: ChirFuncArena, expr: ExprId, start: UInt32, args: Array<ChirTypeId>): Unit {
@@ -2157,55 +2873,73 @@ private class ArenaClosureConversionPass {
         for (i in 0..count) { CastOperand(body, expr, start + i, args[Int64(i)]) }
     }
 
+    private func HasClosureOperand(body: ChirBodyReader, expr: ExprId, start: UInt32): Bool {
+        let end = body.FirstSuccessor(expr)
+        if (start >= end) { return false }
+        for (i in start..end) {
+            if (IsClosureClass(ValueType(body, body.Operand(expr, i)))) { return true }
+        }
+        return false
+    }
+
     private func ReconcileCall(body: ChirFuncArena, expr: ExprId, kind: ExprKind): Unit {
         let callee = body.Operand(expr, 0)
         if (ArenaValueTag(callee) != ARENA_FUNCTION) { return }
-        let fn = types.ReadFunction(body.ReadValue(callee).meta)
-        let original = Args(fn.signature)
-        let thisType = UInt32(Word(body, expr, 1))
-        let mapping = GenericMap(Decls(fn.genericParams), Ids(body, ArenaSpan.Unpack(Word(body, expr, 0))))
-        if (fn.owner != ARENA_INVALID_ID && thisType != ARENA_INVALID_ID) {
-            let def = types.ReadDefinition(fn.owner)
-            for ((key, value) in GenericMap(Decls(def.genericParams), Args(StripRefs(thisType)))) { mapping[key] = value }
-        }
-        let params = original.map({ ty => Substitute(ty, mapping) })
         let isDispatch = Dispatch(kind)
-        let staticDispatch = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
-        let drop = if (isDispatch && !staticDispatch) { 1 } else { 0 }
-        CastArguments(body, expr, if (isDispatch) { 2u32 } else { 1u32 }, params[drop..params.size - 1])
+        let argStart = if (isDispatch) { 2u32 } else { 1u32 }
+        let hasClosureArg = HasClosureOperand(body, expr, argStart)
+        let thisType = UInt32(Word(body, expr, 1))
+        let isCgDispatch = isDispatch && thisType != ARENA_INVALID_ID && IsGenericBase(thisType)
         let result = body.ReadExpr(expr).result
-        if (result == ARENA_INVALID_ID) { return }
-        if (isDispatch && thisType != ARENA_INVALID_ID && IsClosureClass(thisType)) {
-            let parent = StripRefs(thisType)
-            let parentDef = types.ReadDefinition(types.ReadType(parent).defId)
-            if (Name(parentDef.name).startsWith("$Cg")) {
-                let expected = Args(parent)
-                let actual = ValueType(body, result)
-                let block = body.ReadLink(expr).parent
-                for (i in 0..expected.size - 1) {
-                    let value = body.Operand(expr, UInt32(i + 2))
-                    let ty = expected[i]
-                    if (!IsReferenceABI(ty)) {
-                        let boxed = ConvertABIValue(body, block, expr, value, BoxRef(ty))
-                        body.ReplaceOperand(expr, UInt32(i + 2), boxed)
-                    }
-                }
-                let ret = expected[expected.size - 1]
-                let abiType = if (types.ReadType(ret).kind == ccGenericKind) { ret } else { BoxRef(ret) }
-                if (actual != abiType) { RewriteResult(body, expr, abiType, actual, adaptClosure: IsClosureClass(actual)) }
-                return
+        let actualRet = if (result != ARENA_INVALID_ID) { ValueType(body, result) } else { ARENA_INVALID_ID }
+        let needsRetCheck = actualRet != ARENA_INVALID_ID && IsSpecializedBase(actualRet)
+        if (!hasClosureArg && !isCgDispatch && !needsRetCheck) { return }
+        let fn = types.ReadFunction(body.ReadValue(callee).meta)
+        if (hasClosureArg) {
+            let original = Args(fn.signature)
+            let mapping = GenericMap(Decls(fn.genericParams), Ids(body, ArenaSpan.Unpack(Word(body, expr, 0))))
+            if (fn.owner != ARENA_INVALID_ID && thisType != ARENA_INVALID_ID) {
+                let def = types.ReadDefinition(fn.owner)
+                for ((key, value) in GenericMap(Decls(def.genericParams), Args(StripRefs(thisType)))) { mapping[key] = value }
             }
+            let params = original.map({ ty => Substitute(ty, mapping) })
+            let staticDispatch = kind == ExprKind.INVOKESTATIC || kind == ExprKind.TRY_INVOKESTATIC
+            let drop = if (isDispatch && !staticDispatch) { 1 } else { 0 }
+            CastArguments(body, expr, argStart, params[drop..params.size - 1])
         }
-        let actual = ValueType(body, result)
-        if (IsSpecializedBase(actual) && !IsSpecializedBase(original[original.size - 1])) {
-            let base = StripRefs(actual)
-            let generic = Ref(WithMode(Parent(base), types.ReadType(base).modal))
-            RewriteResult(body, expr, generic, actual, adaptClosure: true)
+        if (result == ARENA_INVALID_ID) { return }
+        if (isCgDispatch) {
+            let parent = StripRefs(thisType)
+            let expected = Args(parent)
+            let block = body.ReadLink(expr).parent
+            for (i in 0..expected.size - 1) {
+                let value = body.Operand(expr, UInt32(i + 2))
+                let ty = expected[i]
+                if (!IsReferenceABI(ty)) {
+                    let boxed = ConvertABIValue(body, block, expr, value, BoxRef(ty))
+                    EnsureUnfrozen(body)
+                    body.ReplaceOperand(expr, UInt32(i + 2), boxed)
+                }
+            }
+            let ret = expected[expected.size - 1]
+            let abiType = if (types.ReadType(ret).kind == ccGenericKind) { ret } else { BoxRef(ret) }
+            if (actualRet != abiType) { RewriteResult(body, expr, abiType, actualRet, adaptClosure: IsClosureClass(actualRet)) }
+            return
+        }
+        if (needsRetCheck) {
+            let sigRow = types.ReadType(fn.signature)
+            let origRet = types.TypeArgument(fn.signature, sigRow.argLen - 1)
+            if (!IsSpecializedBase(origRet)) {
+                let base = StripRefs(actualRet)
+                let generic = Ref(WithMode(Parent(base), types.ReadType(base).modal))
+                RewriteResult(body, expr, generic, actualRet, adaptClosure: true)
+            }
         }
     }
 
     private func RewriteResult(body: ChirFuncArena, expr: ExprId, newType: ChirTypeId, oldType: ChirTypeId,
         adaptClosure!: Bool): Unit {
+        EnsureUnfrozen(body)
         let result = body.ReadExpr(expr).result
         let users = Users(body, result)
         body.UpdateValueType(result, newType)
@@ -2281,6 +3015,7 @@ private class ArenaClosureConversionPass {
             RewriteResult(body, expr, generic, old, adaptClosure: true)
             return
         }
+        EnsureUnfrozen(body)
         let updated = Ref(generic)
         let users = Users(body, value)
         body.UpdateValueType(value, updated)
@@ -2297,15 +3032,16 @@ private class ArenaClosureConversionPass {
         let fn = types.ReadFunction(body.FunctionId())
         if (fn.sourceSignature == ARENA_INVALID_ID) { return }
         let root = body.ReadGroup(body.RootGroup())
-        let inherited = Args(fn.sourceSignature)
-        for (i in 0..min(root.paramLen, UInt32(inherited.size - 1))) {
+        let sigRow = types.ReadType(fn.sourceSignature)
+        let limit = min(root.paramLen, sigRow.argLen - 1)
+        for (i in 0..limit) {
             let param = body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), i)
             let actual = ValueType(body, param)
-            let ancestor = inherited[Int64(i)]
-            if (!IsSpecializedBase(actual) || !IsClosureClass(ancestor) ||
-                !Name(types.ReadDefinition(types.ReadType(StripRefs(ancestor)).defId).name).startsWith("$Cg")) { continue }
+            let ancestor = types.TypeArgument(fn.sourceSignature, i)
+            if (!IsSpecializedBase(actual) || !IsGenericBase(ancestor)) { continue }
             let users = Users(body, param)
             if (users.isEmpty()) { continue }
+            EnsureUnfrozen(body)
             let base = StripRefs(actual)
             body.UpdateValueType(param, Ref(WithMode(Parent(base), types.ReadType(base).modal)))
             var before = body.ReadBlock(root.entry).firstExpr
@@ -2325,35 +3061,203 @@ private class ArenaClosureConversionPass {
         }
     }
 
-    private func ReconcileABI(body: ChirFuncArena): Unit {
-        if (body.RootGroup() == ARENA_INVALID_ID) { return }
-        let groups = ArrayList<GroupId>()
-        Groups(body, body.RootGroup(), groups)
-        for (group in groups) {
-            for (expr in Expressions(body, group)) {
-                let kind = ArenaKind(body, expr)
-                match (kind) {
-                    case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.INVOKE | ExprKind.TRY_INVOKE |
-                        ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC => ReconcileCall(body, expr, kind)
-                    case ExprKind.FIELD | ExprKind.GET_ELEMENT_REF => ReconcileField(body, expr, kind)
-                    case ExprKind.CLASS_STATIC_CAST =>
-                        let value = body.Operand(expr, 0)
-                        let target = ValueType(body, body.ReadExpr(expr).result)
-                        let source = ValueType(body, value)
-                        if (IsSpecializedBase(target) && IsClosureClass(source)) {
-                            let base = StripRefs(target)
-                            if (!InheritsClosureBase(StripRefs(source), types.ReadType(base).defId)) {
-                                let block = body.ReadLink(expr).parent
-                                body.ReplaceOperand(expr, 0, WrapSpecializedBase(body, block, expr, value, base))
+    private func ComputeReconcileTypeFlags(): Array<UInt8> {
+        let typeCount = types.TypeCount()
+        let flags = Array<UInt8>(Int64(typeCount), repeat: 0u8)
+        for (ty in 0..typeCount) {
+            let row = types.ReadType(StripRefs(ty))
+            if (row.kind == ccClassKind) {
+                let dIdx = Int64(row.defId)
+                if (dIdx < defFlags.size) {
+                    let df = defFlags[dIdx]
+                    if (df != 0u8) {
+                        var rf = 0u8
+                        if ((df & ccDefFlagClosure) != 0) { rf |= ccReconcileClosure }
+                        if ((df & ccDefFlagSpecialized) != 0) { rf |= ccReconcileSpecialized }
+                        if ((df & (ccDefFlagClosure | ccDefFlagGeneric)) == (ccDefFlagClosure | ccDefFlagGeneric)) {
+                            rf |= ccReconcileGeneric
+                        }
+                        flags[Int64(ty)] = rf
+                    }
+                }
+            }
+        }
+        return flags
+    }
+
+    private func ReconcileABIAll(count: UInt32, bodies: Array<Option<ChirFuncArena>>, skip: Array<Bool>): Unit {
+        let scanCount = min(Int64(count), bodies.size)
+        let typeFlags = ComputeReconcileTypeFlags()
+        let needsReconcile = Array<Bool>(scanCount, repeat: false)
+        types.WithReadOnlyTypes({ =>
+            RunParallel(scanCount, { id =>
+                if (skip[id]) { return }
+                let body = bodies[id] ?? return
+                let rootId = body.RootGroup()
+                if (rootId == ARENA_INVALID_ID) { return }
+                var hasClosureVal = false
+                for (i in 0..body.ValueCount()) {
+                    let ty = body.ReadValue(body.ValueIdAt(i)).typeId
+                    if (ty != ARENA_INVALID_ID && (typeFlags[Int64(ty)] & ccReconcileClosure) != 0) {
+                        hasClosureVal = true
+                        break
+                    }
+                }
+                if (!hasClosureVal) { return }
+                let fn = types.ReadFunction(UInt32(id))
+                if (fn.sourceSignature != ARENA_INVALID_ID) {
+                    let root = body.ReadGroup(rootId)
+                    let sigRow = types.ReadType(fn.sourceSignature)
+                    let limit = min(root.paramLen, sigRow.argLen - 1)
+                    for (i in 0..limit) {
+                        let param = body.IdAt(ArenaSpan(start: root.paramStart, len: root.paramLen), i)
+                        let actual = ValueType(body, param)
+                        let ancestor = types.TypeArgument(fn.sourceSignature, i)
+                        if (actual != ARENA_INVALID_ID && ancestor != ARENA_INVALID_ID &&
+                            (typeFlags[Int64(actual)] & ccReconcileSpecialized) != 0 &&
+                            (typeFlags[Int64(ancestor)] & ccReconcileGeneric) != 0) {
+                            needsReconcile[id] = true
+                            return
+                        }
+                    }
+                }
+                for (expr in 0..body.ExprCount()) {
+                    let row = body.ReadExpr(expr)
+                    if ((row.flags & ARENA_DELETED) != 0) { continue }
+                    let kind = row.kind
+                    if (IsDirectCallCode(kind) || IsDispatchCode(kind)) {
+                        let callee = body.Operand(expr, 0)
+                        if (ArenaValueTag(callee) != ARENA_FUNCTION) { continue }
+                        let isDisp = IsDispatchCode(kind)
+                        let argStart = if (isDisp) { 2u32 } else { 1u32 }
+                        let firstSucc = body.FirstSuccessor(expr)
+                        for (i in argStart..firstSucc) {
+                            let ty = ValueType(body, body.Operand(expr, i))
+                            if (ty != ARENA_INVALID_ID && (typeFlags[Int64(ty)] & ccReconcileClosure) != 0) {
+                                needsReconcile[id] = true
+                                return
                             }
                         }
-                    case ExprKind.STORE =>
+                        if (isDisp) {
+                            let thisType = UInt32(Word(body, expr, 1))
+                            if (thisType != ARENA_INVALID_ID && (typeFlags[Int64(thisType)] & ccReconcileGeneric) != 0) {
+                                needsReconcile[id] = true
+                                return
+                            }
+                        }
+                        if (row.result != ARENA_INVALID_ID) {
+                            let retTy = ValueType(body, row.result)
+                            if (retTy != ARENA_INVALID_ID && (typeFlags[Int64(retTy)] & ccReconcileSpecialized) != 0) {
+                                needsReconcile[id] = true
+                                return
+                            }
+                        }
+                    } else if (kind == ccFieldKind || kind == ccGetElemRefKind) {
+                        let ty = ValueType(body, row.result)
+                        if (ty != ARENA_INVALID_ID && (typeFlags[Int64(ty)] & ccReconcileSpecialized) != 0) {
+                            needsReconcile[id] = true
+                            return
+                        }
+                    } else if (kind == ccCastKind) {
+                        let target = ValueType(body, row.result)
+                        let source = ValueType(body, body.Operand(expr, 0))
+                        if (target != ARENA_INVALID_ID && source != ARENA_INVALID_ID &&
+                            (typeFlags[Int64(target)] & ccReconcileSpecialized) != 0 &&
+                            (typeFlags[Int64(source)] & ccReconcileClosure) != 0) {
+                            needsReconcile[id] = true
+                            return
+                        }
+                    } else if (kind == ccStoreKind) {
+                        let srcTy = ValueType(body, body.Operand(expr, 0))
+                        if (srcTy != ARENA_INVALID_ID && (typeFlags[Int64(srcTy)] & ccReconcileClosure) != 0) {
+                            let dest = ValueType(body, body.Operand(expr, 1))
+                            if (types.ReadType(dest).kind == ccRefKind && types.TypeArgument(dest, 0) != srcTy) {
+                                needsReconcile[id] = true
+                                return
+                            }
+                        }
+                    } else if (kind == ccStoreElemRefKind) {
+                        let srcTy = ValueType(body, body.Operand(expr, 0))
+                        if (srcTy != ARENA_INVALID_ID && (typeFlags[Int64(srcTy)] & ccReconcileClosure) != 0) {
+                            needsReconcile[id] = true
+                            return
+                        }
+                    } else if (kind == ccTupleKind || kind == ccSpawnKind || kind == ccTrySpawnKind) {
+                        let firstSucc = body.FirstSuccessor(expr)
+                        for (i in 0..firstSucc) {
+                            let ty = ValueType(body, body.Operand(expr, i))
+                            if (ty != ARENA_INVALID_ID && (typeFlags[Int64(ty)] & ccReconcileClosure) != 0) {
+                                needsReconcile[id] = true
+                                return
+                            }
+                        }
+                    } else if (kind == ccRawArrayInitKind) {
+                        let elemTy = ValueType(body, body.Operand(expr, 2))
+                        if (elemTy != ARENA_INVALID_ID && (typeFlags[Int64(elemTy)] & ccReconcileClosure) != 0) {
+                            needsReconcile[id] = true
+                            return
+                        }
+                    }
+                }
+            })
+        })
+        for (id in 0..scanCount) {
+            if (needsReconcile[id]) { ReconcileABI(bodies[id].getOrThrow()) }
+        }
+    }
+
+    private func ReconcileABI(body: ChirFuncArena): Unit {
+        let rootId = body.RootGroup()
+        if (rootId == ARENA_INVALID_ID) { return }
+        let exprs = ArrayList<ExprId>()
+        let groups = ArrayList<GroupId>([rootId])
+        var gi = 0
+        while (gi < groups.size) {
+            let row = body.ReadGroup(groups[gi])
+            let blockSpan = ArenaSpan(start: row.blockStart, len: row.blockLen)
+            for (i in 0..blockSpan.len) {
+                let block = body.IdAt(blockSpan, i)
+                var expr = body.ReadBlock(block).firstExpr
+                while (expr != ARENA_INVALID_ID) {
+                    exprs.add(expr)
+                    let owned = body.OwnedGroups(expr)
+                    for (j in 0..owned.len) { groups.add(body.IdAt(owned, j)) }
+                    expr = body.ReadLink(expr).next
+                }
+            }
+            gi++
+        }
+        for (expr in exprs) {
+            let kind = ArenaKind(body, expr)
+            match (kind) {
+                case ExprKind.APPLY | ExprKind.TRY_APPLY | ExprKind.INVOKE | ExprKind.TRY_INVOKE |
+                    ExprKind.INVOKESTATIC | ExprKind.TRY_INVOKESTATIC => ReconcileCall(body, expr, kind)
+                case ExprKind.FIELD | ExprKind.GET_ELEMENT_REF => ReconcileField(body, expr, kind)
+                case ExprKind.CLASS_STATIC_CAST =>
+                    let value = body.Operand(expr, 0)
+                    let target = ValueType(body, body.ReadExpr(expr).result)
+                    let source = ValueType(body, value)
+                    if (IsSpecializedBase(target) && IsClosureClass(source)) {
+                        let base = StripRefs(target)
+                        if (!InheritsClosureBase(StripRefs(source), types.ReadType(base).defId)) {
+                            let block = body.ReadLink(expr).parent
+                            EnsureUnfrozen(body)
+                            body.ReplaceOperand(expr, 0, WrapSpecializedBase(body, block, expr, value, base))
+                        }
+                    }
+                case ExprKind.STORE =>
+                    let srcTy = ValueType(body, body.Operand(expr, 0))
+                    if (IsClosureClass(srcTy)) {
                         let dest = ValueType(body, body.Operand(expr, 1))
                         if (types.ReadType(dest).kind == ccRefKind) { CastOperand(body, expr, 0, types.TypeArgument(dest, 0)) }
-                    case ExprKind.STORE_ELEMENT_REF =>
+                    }
+                case ExprKind.STORE_ELEMENT_REF =>
+                    if (IsClosureClass(ValueType(body, body.Operand(expr, 0)))) {
                         let field = FieldType(ValueType(body, body.Operand(expr, 1)), Words(body, expr))
                         if (field != ARENA_INVALID_ID) { CastOperand(body, expr, 0, field) }
-                    case ExprKind.TUPLE =>
+                    }
+                case ExprKind.TUPLE =>
+                    if (HasClosureOperand(body, expr, 0)) {
                         let tuple = ValueType(body, body.ReadExpr(expr).result)
                         let row = types.ReadType(tuple)
                         if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_TUPLE))) {
@@ -2369,17 +3273,21 @@ private class ArenaClosureConversionPass {
                                 }
                             }
                         }
-                    case ExprKind.RAW_ARRAY_INIT_BY_VALUE =>
+                    }
+                case ExprKind.RAW_ARRAY_INIT_BY_VALUE =>
+                    if (IsClosureClass(ValueType(body, body.Operand(expr, 2)))) {
                         let ty = StripRefs(ValueType(body, body.Operand(expr, 0)))
                         CastOperand(body, expr, 2, types.TypeArgument(ty, 0))
-                    case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
+                    }
+                case ExprKind.SPAWN | ExprKind.TRY_SPAWN =>
+                    if (HasClosureOperand(body, expr, 0)) {
                         let execute = UInt32(Word(body, expr, 0))
                         if (execute != ARENA_INVALID_ID) {
                             let args = Args(types.ReadFunction(execute).signature)
                             CastArguments(body, expr, 0, args[0..args.size - 1])
                         }
-                    case _ => ()
-                }
+                    }
+                case _ => ()
             }
         }
         ReconcileOverride(body)
