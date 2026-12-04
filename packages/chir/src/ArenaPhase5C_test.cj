@@ -226,7 +226,7 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
-    private func AddBranch(f: Phase5Fixture, skip: Bool): Unit {
+    private func AddBranch(f: Phase5Fixture, skip: Bool): BlockGroup {
         let (fn, group, entry) = f.Func("branch")
         if (skip) { fn.SetSkipCheck(SkipKind.SKIP_DCE_WARNING) }
         let yes = f.b.CreateBlock(group)
@@ -240,12 +240,25 @@ class ArenaPhase5CTest {
         entry.AppendExpression(br)
         f.Exit(yes)
         f.Exit(no)
+        return group
     }
 
     @TestCase func unreachableBranchLocationIsStableAcrossWorkers(): Unit {
         let f = Phase5Fixture()
         AddBranch(f, false)
         Parity(f, 1)
+    }
+
+    @TestCase func structuralReachabilityKeepsUntakenArmsOutOfDisconnectedDiagnostics(): Unit {
+        let f = Phase5Fixture()
+        let group = AddBranch(f, false)
+        let orphan = f.b.CreateBlock(group)
+        orphan.SetDebugLocation(f.Location(9))
+        let expr = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(9), orphan)
+        expr.SetDebugLocation(f.Location(10))
+        orphan.AppendExpression(expr)
+        f.Exit(orphan)
+        Parity(f, 2)
     }
 
     @TestCase func functionSkipSuppressesBranchWarning(): Unit {
