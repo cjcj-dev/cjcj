@@ -34,6 +34,9 @@ private class FunctionGeneratorImpl {
             if (body.Root().entry != ARENA_INVALID_ID) {
                 EmitArenaBasicBlocks(cgMod, body, rawFunction)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
+                // O2: move throw-only raise blocks into cold helpers so small
+                // checked accessors stay under the inline threshold.
+                let _ = OutlineColdRaiseBlocks(cgMod, rawFunction)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {
                 cgMod.GetCGContext().debugValue = LLVMNullValue()

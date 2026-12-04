@@ -1,0 +1,354 @@
+package cjcj::codegen
+
+import std.collection.*
+import cjcj::option.{OptimizationLevel, enumIndex}
+
+foreign func LLVMBasicBlockAsValue(block: LLVMBasicBlockRef): LLVMValueRef
+
+// llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
+private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
+private const COLD_RAISE_OPCODE_LOAD: Int32 = 27
+private const COLD_RAISE_OPCODE_STORE: Int32 = 28
+private const COLD_RAISE_OPCODE_BITCAST: Int32 = 41
+private const COLD_RAISE_OPCODE_PHI: Int32 = 44
+private const COLD_RAISE_OPCODE_CALL: Int32 = 45
+private const COLD_RAISE_OPCODE_LANDINGPAD: Int32 = 59
+private const COLD_RAISE_TYPE_HALF: Int32 = 1
+private const COLD_RAISE_TYPE_FLOAT: Int32 = 2
+private const COLD_RAISE_TYPE_DOUBLE: Int32 = 3
+private const COLD_RAISE_TYPE_INTEGER: Int32 = 8
+private const COLD_RAISE_TYPE_POINTER: Int32 = 12
+private const COLD_RAISE_TYPE_METADATA: Int32 = 14
+private const COLD_RAISE_TYPE_BFLOAT: Int32 = 18
+// Malloc + constructor + throw: anything smaller is not worth a call frame.
+private const COLD_RAISE_MIN_CALLS: Int64 = 3
+
+/**
+ * Moves user raise paths out of hot functions. A candidate is a single block,
+ * not the entry block, whose terminator is `unreachable` directly preceded by a
+ * plain `call` to the cj throw intrinsic. Such a block has no successors, so no
+ * value it defines escapes it, and it contains no invoke (an invoke would be its
+ * terminator), so it has no local landing pad: raise paths inside try/catch are
+ * emitted as invokes and are never outlined.
+ *
+ * The block is spliced into an internal `gc "cangjie"` helper marked
+ * cold/noinline/noreturn (the same recipe as the runtime exception helpers at
+ * IRBuilder.cj:6063-6095), so StringBuilder/exception constructor statepoints
+ * stay ordinary safepoints of a managed frame. Live-in scalars and GC base
+ * references become parameters; region-private entry allocas are recreated in
+ * the helper. Anything else (derived references, parent stack addresses,
+ * aggregates, shared allocas) keeps the block in place.
+ *
+ * Debug info: the helper has no DISubprogram, so moved instructions drop their
+ * parent-scoped locations and dbg intrinsics; the replacing call keeps the
+ * original throw location inside the parent.
+ */
+public func OutlineColdRaiseBlocks(cgMod: CGModule, rawFunction: LLVMValueRef): Int64 {
+    let options = cgMod.GetCGContext().GetCompileOptions()
+    if (enumIndex(options.optimizationLevel) < enumIndex(OptimizationLevel.O2) || options.enableCompileDebug ||
+        options.enableCoverage) {
+        return 0
+    }
+    return OutlineColdRaiseBlocksUnchecked(cgMod, rawFunction)
+}
+
+func OutlineColdRaiseBlocksUnchecked(cgMod: CGModule, rawFunction: LLVMValueRef): Int64 {
+    if (rawFunction.isNull() || unsafe { LLVMIsDeclaration(rawFunction) } != 0) {
+        return 0
+    }
+    let entry = unsafe { LLVMGetEntryBasicBlock(rawFunction) }
+    let candidates = ArrayList<(LLVMBasicBlockRef, LLVMValueRef)>()
+    var block = unsafe { LLVMGetFirstBasicBlock(rawFunction) }
+    while (!block.isNull()) {
+        if (block.toUIntNative() != entry.toUIntNative()) {
+            let throwCall = FindColdRaiseThrow(block)
+            if (!throwCall.isNull()) {
+                candidates.add((block, throwCall))
+            }
+        }
+        block = unsafe { LLVMGetNextBasicBlock(block) }
+    }
+    var outlined: Int64 = 0
+    for ((candidate, throwCall) in candidates) {
+        if (TryOutlineColdRaiseBlock(cgMod, rawFunction, candidate, throwCall, outlined)) {
+            outlined++
+        }
+    }
+    return outlined
+}
+
+private func ColdRaiseValueName(value: LLVMValueRef): String {
+    if (value.isNull()) {
+        return ""
+    }
+    return LLVMCStringToString(unsafe { LLVMGetValueName(value) }) ?? ""
+}
+
+private func ColdRaiseCalleeName(call: LLVMValueRef): String {
+    return ColdRaiseValueName(unsafe { LLVMGetCalledValue(call) })
+}
+
+private func IsColdRaiseDebugIntrinsic(inst: LLVMValueRef): Bool {
+    return !unsafe { LLVMIsACallInst(inst) }.isNull() && ColdRaiseCalleeName(inst).startsWith("llvm.dbg.")
+}
+
+private func IsColdRaiseThrowCall(inst: LLVMValueRef): Bool {
+    return !inst.isNull() && !unsafe { LLVMIsACallInst(inst) }.isNull() &&
+        ColdRaiseCalleeName(inst).endsWith("cj.throw.exception")
+}
+
+// Returns the throw call of a cold raise block, or null when the block does not qualify.
+func FindColdRaiseThrow(block: LLVMBasicBlockRef): LLVMValueRef {
+    let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
+    if (terminator.isNull() || unsafe { LLVMGetInstructionOpcode(terminator) } != COLD_RAISE_OPCODE_UNREACHABLE) {
+        return LLVMNullValue()
+    }
+    var calls: Int64 = 0
+    var last = LLVMNullValue()
+    var inst = unsafe { LLVMGetFirstInstruction(block) }
+    while (!inst.isNull() && inst.toUIntNative() != terminator.toUIntNative()) {
+        let opcode = unsafe { LLVMGetInstructionOpcode(inst) }
+        if (opcode == COLD_RAISE_OPCODE_PHI || opcode == COLD_RAISE_OPCODE_LANDINGPAD) {
+            return LLVMNullValue()
+        }
+        if (!IsColdRaiseDebugIntrinsic(inst)) {
+            if (opcode == COLD_RAISE_OPCODE_CALL) {
+                calls++
+            }
+            last = inst
+        }
+        inst = unsafe { LLVMGetNextInstruction(inst) }
+    }
+    if (calls < COLD_RAISE_MIN_CALLS || !IsColdRaiseThrowCall(last)) {
+        return LLVMNullValue()
+    }
+    return last
+}
+
+private func IsInBlock(value: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
+    return !unsafe { LLVMIsAInstruction(value) }.isNull() &&
+        unsafe { LLVMGetInstructionParent(value) }.toUIntNative() == block.toUIntNative()
+}
+
+// A live-in may cross the call boundary only when the helper sees the same
+// value with the same GC meaning: scalars, managed base references and
+// non-instruction (argument) raw pointers.
+private func IsTransferableLiveIn(value: LLVMValueRef): Bool {
+    let ty = unsafe { LLVMTypeOf(value) }
+    let kind = unsafe { LLVMGetTypeKind(ty) }
+    if (kind == COLD_RAISE_TYPE_INTEGER || kind == COLD_RAISE_TYPE_HALF || kind == COLD_RAISE_TYPE_FLOAT ||
+        kind == COLD_RAISE_TYPE_DOUBLE || kind == COLD_RAISE_TYPE_BFLOAT) {
+        return true
+    }
+    if (kind != COLD_RAISE_TYPE_POINTER) {
+        return false
+    }
+    if (!unsafe { LLVMIsAArgument(value) }.isNull()) {
+        return true
+    }
+    if (unsafe { LLVMGetPointerAddressSpace(ty) } != 1u32) {
+        return false
+    }
+    // Loads and calls produce base references; GEP/cast results may be derived.
+    let opcode = unsafe { LLVMGetInstructionOpcode(value) }
+    return opcode == COLD_RAISE_OPCODE_LOAD || opcode == COLD_RAISE_OPCODE_CALL
+}
+
+private func IsEntryInitCall(user: LLVMValueRef): Bool {
+    if (unsafe { LLVMIsACallInst(user) }.isNull()) {
+        return false
+    }
+    let name = ColdRaiseCalleeName(user)
+    return name.contains("memset") || name.startsWith("llvm.lifetime.")
+}
+
+// The alloca must not carry any value into the raise block: outside the block it
+// may only be initialized (constant store, memset, lifetime markers).
+private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
+    var use = unsafe { LLVMGetFirstUse(alloca) }
+    while (!use.isNull()) {
+        let user = unsafe { LLVMGetUser(use) }
+        use = unsafe { LLVMGetNextUse(use) }
+        if (IsInBlock(user, block)) {
+            continue
+        }
+        if (unsafe { LLVMIsAInstruction(user) }.isNull()) {
+            return false
+        }
+        let opcode = unsafe { LLVMGetInstructionOpcode(user) }
+        if (opcode == COLD_RAISE_OPCODE_STORE) {
+            let stored = unsafe { LLVMGetOperand(user, 0u32) }
+            if (stored.toUIntNative() == alloca.toUIntNative() || !unsafe { LLVMIsAInstruction(stored) }.isNull() ||
+                !unsafe { LLVMIsAArgument(stored) }.isNull()) {
+                return false
+            }
+            continue
+        }
+        if (IsEntryInitCall(user)) {
+            continue
+        }
+        if (opcode != COLD_RAISE_OPCODE_BITCAST) {
+            return false
+        }
+        var castUse = unsafe { LLVMGetFirstUse(user) }
+        while (!castUse.isNull()) {
+            let castUser = unsafe { LLVMGetUser(castUse) }
+            castUse = unsafe { LLVMGetNextUse(castUse) }
+            if (!IsEntryInitCall(castUser) || IsInBlock(castUser, block)) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+private func IndexOfValue(values: ArrayList<LLVMValueRef>, value: LLVMValueRef): Int64 {
+    for (i in 0..values.size) {
+        if (values[i].toUIntNative() == value.toUIntNative()) {
+            return i
+        }
+    }
+    return -1
+}
+
+private func ColdRaiseFunctionType(context: LLVMContextRef, params: ArrayList<LLVMValueRef>): LLVMTypeRef {
+    let voidType = unsafe { LLVMVoidTypeInContext(context) }
+    if (params.isEmpty()) {
+        return unsafe { LLVMFunctionType(voidType, CPointer<LLVMTypeRef>(), 0u32, 0) }
+    }
+    var functionType = LLVMNullType()
+    try (storage = LibC.malloc<LLVMTypeRef>(count: params.size).asResource()) {
+        for (i in 0..params.size) {
+            unsafe { (storage.value + i).write(LLVMTypeOf(params[i])) }
+        }
+        functionType = unsafe { LLVMFunctionType(voidType, storage.value, UInt32(params.size), 0) }
+    }
+    return functionType
+}
+
+func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block: LLVMBasicBlockRef,
+    throwCall: LLVMValueRef, index: Int64): Bool {
+    // 1. Classify every operand defined outside the block.
+    let liveIns = ArrayList<LLVMValueRef>()
+    let allocas = ArrayList<LLVMValueRef>()
+    let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
+    var inst = unsafe { LLVMGetFirstInstruction(block) }
+    while (!inst.isNull() && inst.toUIntNative() != terminator.toUIntNative()) {
+        if (!IsColdRaiseDebugIntrinsic(inst)) {
+            let count = unsafe { LLVMGetNumOperands(inst) }
+            for (i in 0..Int64(count)) {
+                let operand = unsafe { LLVMGetOperand(inst, UInt32(i)) }
+                if (operand.isNull() || IsInBlock(operand, block)) {
+                    continue
+                }
+                if (unsafe { LLVMGetTypeKind(LLVMTypeOf(operand)) } == COLD_RAISE_TYPE_METADATA) {
+                    return false
+                }
+                let isArgument = !unsafe { LLVMIsAArgument(operand) }.isNull()
+                let isInstruction = !unsafe { LLVMIsAInstruction(operand) }.isNull()
+                if (!isArgument && !isInstruction) {
+                    continue // constants, globals and functions are module-wide
+                }
+                if (!unsafe { LLVMIsAAllocaInst(operand) }.isNull()) {
+                    if (!IsRaisePrivateAlloca(operand, block)) {
+                        return false
+                    }
+                    if (IndexOfValue(allocas, operand) < 0) {
+                        allocas.add(operand)
+                    }
+                    continue
+                }
+                if (!IsTransferableLiveIn(operand)) {
+                    return false
+                }
+                if (IndexOfValue(liveIns, operand) < 0) {
+                    liveIns.add(operand)
+                }
+            }
+        }
+        inst = unsafe { LLVMGetNextInstruction(inst) }
+    }
+
+    // 2. Create the helper with the runtime exception helper recipe.
+    let llvmModule = unsafe { LLVMGetGlobalParent(rawFunction) }
+    let context = unsafe { LLVMGetModuleContext(llvmModule) }
+    let helperName = ColdRaiseValueName(rawFunction) + ".cold.raise." + index.toString()
+    let helper = cgMod.GetOrInsertFunction(helperName, ColdRaiseFunctionType(context, liveIns))
+    if (unsafe { LLVMCountBasicBlocks(helper) } != 0u32) {
+        return false
+    }
+    AddLinkageTypeMetadata(helper, LLVMLinkage.Internal, false)
+    SetCangjieGC(helper)
+    cgMod.SetExceptionIntrinsicPersonality(helper)
+    AddFnAttr(helper, "noinline")
+    AddFnAttr(helper, "noreturn")
+    AddFnAttr(helper, "cold")
+
+    try (parentBuilder = IRBuilder2(cgMod), helperBuilder = IRBuilder2(cgMod),
+        unwindScope = CodeGenUnwindBlockScope(cgMod, LLVMNullBasicBlock())) {
+        // Positioning before the throw adopts its parent-scoped DILocation;
+        // positioning at a block end keeps it for the replacement call.
+        parentBuilder.SetInsertPointBefore(throwCall)
+        var stub = LLVMNullBasicBlock()
+        try (name = unsafe { LibC.mallocCString("cold.raise") }.asResource()) {
+            stub = unsafe { LLVMInsertBasicBlockInContext(context, block, name.value) }
+        }
+        unsafe { LLVMReplaceAllUsesWith(LLVMBasicBlockAsValue(block), LLVMBasicBlockAsValue(stub)) }
+
+        // 3. Splice the raise block into the helper behind a fresh entry.
+        var helperEntry = LLVMNullBasicBlock()
+        try (name = unsafe { LibC.mallocCString("entry") }.asResource()) {
+            helperEntry = unsafe { LLVMAppendBasicBlockInContext(context, helper, name.value) }
+        }
+        unsafe { LLVMMoveBasicBlockAfter(block, helperEntry) }
+        helperBuilder.SetInsertPoint(helperEntry)
+        let entryBr = helperBuilder.CreateBr(block)
+        unsafe { LLVMInstructionSetDebugLoc(entryBr, LLVMNullMetadata()) }
+        helperBuilder.SetInsertPointBefore(entryBr)
+        let replacements = ArrayList<LLVMValueRef>()
+        for (alloca in allocas) {
+            let fresh = helperBuilder.CreateEntryAlloca(unsafe { LLVMGetAllocatedType(alloca) })
+            replacements.add(fresh)
+        }
+
+        // 4. Remap operands, drop dbg intrinsics and parent-scoped locations.
+        let dead = ArrayList<LLVMValueRef>()
+        var moved = unsafe { LLVMGetFirstInstruction(block) }
+        while (!moved.isNull()) {
+            if (IsColdRaiseDebugIntrinsic(moved)) {
+                dead.add(moved)
+            } else {
+                let count = unsafe { LLVMGetNumOperands(moved) }
+                for (i in 0..Int64(count)) {
+                    let operand = unsafe { LLVMGetOperand(moved, UInt32(i)) }
+                    if (operand.isNull()) {
+                        continue
+                    }
+                    let paramIndex = IndexOfValue(liveIns, operand)
+                    if (paramIndex >= 0) {
+                        unsafe { LLVMSetOperand(moved, UInt32(i), LLVMGetParam(helper, UInt32(paramIndex))) }
+                        continue
+                    }
+                    let allocaIndex = IndexOfValue(allocas, operand)
+                    if (allocaIndex >= 0) {
+                        unsafe { LLVMSetOperand(moved, UInt32(i), replacements[allocaIndex]) }
+                    }
+                }
+                unsafe { LLVMInstructionSetDebugLoc(moved, LLVMNullMetadata()) }
+            }
+            moved = unsafe { LLVMGetNextInstruction(moved) }
+        }
+        for (debugCall in dead) {
+            unsafe { LLVMInstructionEraseFromParent(debugCall) }
+        }
+
+        // 5. The parent keeps only the call. It is a plain call: the block had no
+        // landing pad, and the helper unwinds straight to the parent's caller.
+        parentBuilder.SetInsertPoint(stub)
+        let _ = parentBuilder.CreateCallOrInvoke(helper, liveIns)
+        let _ = parentBuilder.CreateUnreachable()
+    }
+    // Same as the generated runtime exception helpers: they bypass CGFunction.Opt.
+    CGFunction.AddZeroInitForStructWithRefField(cgMod, helper)
+    return true
+}
