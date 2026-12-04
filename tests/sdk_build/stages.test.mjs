@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 import test from 'node:test';
 import {repo,RELEASE_TARGETS,parallelCompilerBudget,compilerStageBudget,homebrewPrefix,cleanSdkEnvironment,compilerHeap,loadPins,sdkPlatform} from '../../build/common.mjs';
 import {cjpmBuildEnvironment,effectiveLinkOptions,h1HeapDefaultsBuild,h1MimallocBuild,h1PackageLinkOptions,wireAttributeHeader,withWindowsCompilerLinks} from '../../build/build-compiler.mjs';
-import {stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
+import {patchWindowsStdlibCmake,stdlibBuildEnvironment,stdlibCmakePath,stdlibNativeTargetArgs} from '../../build/build-stdlib.mjs';
 
 test('source pins use full commit SHAs and select the expected tools revision',()=>{
   const pins=loadPins();
@@ -1479,6 +1479,8 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
   const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage0'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
   const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
   put(src+'/bounds/header');put(src+'/pcre2/header');put(rt+'/'+lib+'/rt.a');put(rt+'/'+run+'/'+bounds,'validated R');
+  put(src+'/runtime/stdlib/libs/std/ast/native/CMakeLists.txt',
+    'set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\nif(NOT EXISTS ${FLATC_EXECUTABLE})\n  message(FATAL_ERROR "missing")\nendif()\n');
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
@@ -1486,7 +1488,8 @@ test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include t
     run+'/libcangjie-std-core.dll','lib/libstdFFI.dll',lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
     'third_party/flatbuffers/modules/current'];
   put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
-with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME','')}),file=f)
+ast_cmake = pathlib.Path('libs/std/ast/native/CMakeLists.txt').read_text()
+with open('calls.jsonl','a') as f: print(json.dumps({'argv':sys.argv[1:],'home':os.environ.get('CANGJIE_HOME',''),'ast_cmake':ast_cmake}),file=f)
 if sys.argv[1]=='install':
  for rel in ${JSON.stringify(files)}:
   f=pathlib.Path(sys.argv[-1])/rel; f.parent.mkdir(exist_ok=True,parents=True); f.write_text('std')
@@ -1496,6 +1499,8 @@ if sys.argv[1]=='install':
   const calls=fs.readFileSync(src+'/runtime/stdlib/calls.jsonl','utf8').trim().split('\n').map(JSON.parse);
   const buildCall=calls.find(c=>c.argv[0]==='build');
   assert.ok(buildCall,'expected build invocation');
+  assert.ok(buildCall.ast_cmake.includes('set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})'),
+    'expected Windows ast CMakeLists.txt to append ${CMAKE_EXECUTABLE_SUFFIX}: '+buildCall.ast_cmake);
   assert.equal(buildCall.home.includes('\\'),false,'CANGJIE_HOME must not contain backslashes: '+buildCall.home);
   assert.ok(buildCall.home.endsWith('/a/cjcj/stage0'),buildCall.home);
   const targetLibs=buildCall.argv.filter(a=>a.startsWith('--target-lib='));
@@ -1569,4 +1574,23 @@ test('frontend_tool cjpm.toml carries the LLVM shim link-option and rewrites cle
   assert.ok(ft.args.some(a=>a.endsWith('cjselfhost_llvmshim.o')));
   assert.ok(ft.args.some(a=>a.endsWith('libLLVM-15.dll')));
   assert.ok(ft.args.includes('-lc++'));
+});
+
+test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flatc on Windows only',t=>{
+  const dir=fixture(t),cmake=path.join(dir,'libs/std/ast/native/CMakeLists.txt');
+  const orig='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)\nif(NOT EXISTS ${FLATC_EXECUTABLE})\nendif()\n';
+  put(cmake,orig);
+  // Negative control: Linux and Darwin must not modify CMakeLists.txt.
+  assert.equal(patchWindowsStdlibCmake(dir,'linux'),false);
+  assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
+  assert.equal(fs.readFileSync(cmake,'utf8'),orig);
+  // First Windows call patches flatc line.
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
+  const patched=fs.readFileSync(cmake,'utf8');
+  assert.ok(patched.includes('set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})'),patched);
+  // Second Windows call is a no-op (idempotent, no double suffix).
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
+  assert.equal(fs.readFileSync(cmake,'utf8'),patched);
+  // Missing file is a safe no-op.
+  assert.equal(patchWindowsStdlibCmake(path.join(dir,'nonexistent'),'win32'),false);
 });

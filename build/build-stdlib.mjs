@@ -508,6 +508,19 @@ export function stdlibNativeTargetArgs({os,stdlib,snap}){
     '--target-lib='+norm(snap),
   ];
 }
+const FLATC_CMAKE_LINE='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc)';
+const FLATC_CMAKE_PATCHED='set(FLATC_EXECUTABLE ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc${CMAKE_EXECUTABLE_SUFFIX})';
+export function patchWindowsStdlibCmake(stdlib,os){
+  if(os!=='win32')return false;
+  // cangjie-runtime@de3d249886 stdlib/libs/std/ast/native/CMakeLists.txt:12-16 checks
+  // NOT EXISTS ${FLATBUFFERS_TOOLCHAIN_DIR}/bin/flatc without ${CMAKE_EXECUTABLE_SUFFIX}.
+  const file=path.join(stdlib,'libs/std/ast/native/CMakeLists.txt');
+  if(!fs.existsSync(file))return false;
+  const before=fs.readFileSync(file,'utf8');
+  if(before.includes(FLATC_CMAKE_PATCHED)||!before.includes(FLATC_CMAKE_LINE))return false;
+  fs.writeFileSync(file,before.replace(FLATC_CMAKE_LINE,FLATC_CMAKE_PATCHED));
+  return true;
+}
 async function buildStdPass(a,darwinSdk){
   const src=path.resolve(a.sources),stdlib=src+'/runtime/stdlib',out=path.resolve(a.out),parent=path.resolve(a.sdk);
   const cross=a.cross,p=sdkPlatform(a.platform),tuple=cross?crossTuples[cross]:p.tuple;
@@ -554,6 +567,7 @@ async function buildStdPass(a,darwinSdk){
   // Each pass consumes a different compiler/stdlib combination. An old Ninja
   // graph embeds the previous SDK paths even when the target tuple is unchanged.
   buildPy('clean');
+  patchWindowsStdlibCmake(stdlib,p.os);
   if(!cross){
     for(const rel of ['lib/'+tuple+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs',
       'include/flatbuffers/StdAstFormat_generated.h','third_party/flatbuffers/bin/flatc'+p.exe])
