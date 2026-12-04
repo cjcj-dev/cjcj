@@ -1150,7 +1150,8 @@ public class ArenaAST2CHIR {
         FillArenaMetadata(arena)
         CaptureArenaDeclarationMetadata(arena, cold)
         maybeUnreachable.clear()
-        arena.RebuildGlobalUses(jobs: workers)
+        let useWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
+        arena.RebuildGlobalUses(jobs: useWorkers)
         if (opts.enableTimer) {
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
@@ -2331,6 +2332,7 @@ public class ArenaAST2CHIR {
         for ((decl, fn) in fallbackPending) {
             let id = arena.typeArena.ImportFunctionDecl(fn)
             if (!arena.HasBody(id) && seen.add(id)) {
+                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
                 filtered.add((decl, fn))
             }
         }

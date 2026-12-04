@@ -4,11 +4,12 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    Attribute as AstAttr, ClassBody, ClassDecl, ClassTy, ConstPattern, CreateAssignExpr, CreateFuncBody,
+    Attribute as AstAttr, CallExpr, ClassBody, ClassDecl, ClassTy, ConstPattern, CreateAssignExpr, CreateFuncBody,
     CreateFuncDecl, CreateFuncParamList, CreateRefExpr, CreateReturnExpr, Expr as AstExpr,
     ForInExpr, FuncParam, FuncParamList, FuncTy, Generic, GenericParamDecl, GenericsTy,
-    LambdaExpr, MatchCase, MatchExpr, NothingTy, RangeExpr, SrcIdentifier, ThrowExpr, TokenKind,
-    TryExpr, VarDecl as AstVarDecl, VarPattern, WildcardPattern
+    LambdaExpr, MatchCase, MatchCaseOther, MatchExpr, MonoCatalog, MonoItem, NothingTy, RangeExpr, RefExpr,
+    SrcIdentifier, ThrowExpr, TokenKind, TryExpr, TypeSubst, VarDecl as AstVarDecl, VarPattern,
+    WildcardExpr, WildcardPattern
 }
 
 @Test
@@ -400,5 +401,61 @@ class ArenaA2CPerfTest {
             buf1.close()
             buf8.close()
         }
+    }
+
+    @TestCase
+    func publishDirectDemotedBodyChecksMonoCatalogForParallelWorkers(): Unit {
+        let makeFixture = { =>
+            let f = ArenaASTFixture()
+            let gp = GenericParamDecl()
+            gp.identifier = SrcIdentifier("T")
+            gp.mangledName = "T_mono"
+            let t = GenericsTy("T", gp)
+            gp.SetTy(t)
+            let constant = f.Add("constant", [f.Integer(7)], f.intTy)
+            gp.outerDecl = constant
+            let generic = Generic()
+            generic.typeParameters.add(gp)
+            constant.EnableAttr(AstAttr.GENERIC)
+            constant.funcBody.getOrThrow().generic = Some(generic)
+
+            // Catalog specialization for constant<Int64>().
+            let specSig = FuncTy([], f.intTy)
+            let catalog = MonoCatalog()
+            catalog.Add(MonoItem(constant, TypeSubst([(t, f.intTy)]), "constant_i64", specSig, None))
+            f.ast.monoCatalog = Some(catalog)
+
+            // Second ordinary fallback body ensures filtered.size >= 2 so workers=8 enters the parallel path.
+            let (local, assign) = MakeFallbackAssignNode(f, "plain_v", 1)
+            f.Add("plain_fallback", [local, assign, CreateRefExpr(local)], f.intTy)
+
+            // Condition MatchExpr with ReturnExpr in arm passes ArenaTranslator.Prepare, then demotes
+            // in ArenaTranslator.Run() (unreachable inside MatchCaseOther arm) into fallbackPending.
+            let call = (f.Call(constant, f.intTy, []) as CallExpr).getOrThrow()
+            let calleeRef = (call.baseFunc.getOrThrow() as RefExpr).getOrThrow()
+            calleeRef.SetTy(specSig)
+            calleeRef.instTys.add(f.intTy)
+            let earlyRet = CreateReturnExpr(call, None)
+            earlyRet.SetTy(NothingTy())
+            let m = MatchExpr()
+            m.SetTy(f.intTy)
+            let yes = MatchCaseOther()
+            yes.matchExpr = f.Boolean(true)
+            yes.exprOrDecls = f.Block([earlyRet], f.intTy)
+            let no = MatchCaseOther()
+            no.matchExpr = WildcardExpr()
+            no.exprOrDecls = f.Block([f.Integer(0)], f.intTy)
+            m.matchCaseOthers.add(yes)
+            m.matchCaseOthers.add(no)
+            let demoted = f.Add("demoted_caller", [m], f.intTy)
+            earlyRet.refFuncBody = demoted.funcBody
+            f
+        }
+
+        let expected = "compatibility lowering cannot bind catalog specialization of constant"
+        let err1 = try { let _ = makeFixture().Build(workers: 1); "" } catch (e: IllegalStateException) { e.message }
+        let err8 = try { let _ = makeFixture().Build(workers: 8); "" } catch (e: IllegalStateException) { e.message }
+        @Expect(err1, expected)
+        @Expect(err8, expected)
     }
 }
