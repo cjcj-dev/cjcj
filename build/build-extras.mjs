@@ -1,9 +1,29 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,jobs,run,runCapture,ensureDir,copyTree} from './common.mjs';
+import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,jobs,run,runCapture,ensureDir,copyTree,main} from './common.mjs';
 
-const a=parseCliArgs(),p=sdkPlatform(a.platform),src=path.resolve(a.sources),sdk=path.resolve(a.sdk),host=path.resolve(a['host-sdk']||sdk);
+const CJPM_DEBUG_ONLY_LINE=/^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.push\('-g'\);(?=\r?$)(?!\r?\n[ \t]*else\b)/m;
+const CJPM_RELEASE_OPT_PATCHED="common.push(o['build-type']==='debug'?'-g':'-O2');";
+const CJPM_RELEASE_OPT_GUARD=/^[ \t]*(?:common\.push\(\s*o\['build-type'\]\s*===\s*'debug'\s*\?\s*'-g'\s*:\s*'-O2'\s*\)|(?:else\s+|if\([^;\r\n]*\)\s*)common\.push\(\s*'-O2'\s*\))/m;
+
+// cjcj-tools@c06e13cf9851 packages/cjpm/build/build.mjs:52-57,69 adds -g for debug
+// but omits -O2 for release when compiling the six cjpm staticlib packages (only
+// passing -O2 to the final src/ binary link), leaving cjpm.implement at -O0 where
+// AArch64 llc fails with "fixup value out of range".
+export function patchCjpmReleaseOpt(toolsDir){
+  const file=path.join(toolsDir,'packages/cjpm/build/build.mjs');
+  if(!fs.existsSync(file))return false;
+  const before=fs.readFileSync(file,'utf8');
+  if(CJPM_RELEASE_OPT_GUARD.test(before)||!CJPM_DEBUG_ONLY_LINE.test(before))return false;
+  const next=before.replace(CJPM_DEBUG_ONLY_LINE,(_,indent)=>`${indent}${CJPM_RELEASE_OPT_PATCHED}`);
+  if(next===before)return false;
+  fs.writeFileSync(file,next);
+  return true;
+}
+
+async function buildExtras(a){
+const p=sdkPlatform(a.platform),src=path.resolve(a.sources),sdk=path.resolve(a.sdk),host=path.resolve(a['host-sdk']||sdk);
 const work=path.resolve(a.work||sdk+'.extras'),env=cleanSdkEnvironment(sdk,p.key),py=await resolveHostPython(sdk),j=a.jobs||jobs;
 ensureDir(work);
 const setupSource=src+'/compiler/utils/envsetup/llvm_'+(p.os==='win32'?'windows_x86_64':p.os);
@@ -78,6 +98,7 @@ if(steps.includes('tools')){
     modules:{source:tools+'/packages/hle/src/dtsparser/package.json',version:tsha,path:parser+'/node_modules'},
     cjbind:{source:'cjbind',version:loadPins().toolchains.cjbind.version,path:path.resolve(a.cjbind)}}));
   for(const [name,args] of Object.entries(flags)){
+    if(name==='cjpm')patchCjpmReleaseOpt(tools);
     const prefix=work+'/install/'+name;
     const tool=(phase,extra)=>run(process.execPath,[tools+'/build.mjs',phase,'--tool',name,'--build-root',work+'/build',...(phase==='install'?['--prefix',prefix]:[]),'--',...extra],{cwd:tools,env});
     tool('build',args);tool('install',name==='cjlint'?['--analysis-sdk',sdk]:[]);
@@ -105,3 +126,5 @@ if(steps.includes('java-interop')){
   for(const f of [...['internal','lang'].flatMap(n=>['cjo','bc'].map(ext=>'modules/'+p.tuple+'/java.'+n+'.'+ext)),
     ...['internal','lang'].map(n=>'runtime/lib/'+p.tuple+'/libjava.'+n+'.so'),...['internal','internalFFI','lang'].map(n=>'lib/'+p.tuple+'/libjava.'+n+'.a'),'lib/library-loader.jar'])copyTree(prefix+'/'+f,sdk+'/'+f);
 }
+}
+if(main(import.meta.url))await buildExtras(parseCliArgs());
