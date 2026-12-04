@@ -735,3 +735,93 @@ class CjoPackageIndexJobsParityTest {
         }
     }
 }
+
+@Test
+class CjoPrebuiltArtifactsParityTest {
+    private func Seq(values: ArrayList<UInt32>): String {
+        var text = ""
+        for (value in values) { text += "${value}," }
+        return text
+    }
+
+    // Mirrors CjoSignatureMaterializer.BuildDeclIndex on the owner thread with all jobs.
+    private func Reference(bytes: Array<UInt8>): CjoPackageIndex {
+        let reader = CjoFlatBuffer(bytes)
+        let root = reader.RootTable()
+        let vec = reader.VectorField(root, 20)
+        let macroPkg = reader.U8Field(root, 26, 0u8) != 0u8
+        return CjoPackageIndex(reader, vec, false, macroPkg, 4, reader.StringField(root, 8))
+    }
+
+    private func ExpectSameIndex(bytes: Array<UInt8>, left: CjoPackageIndex, right: CjoPackageIndex): Unit {
+        let reader = CjoFlatBuffer(bytes)
+        let vec = reader.VectorField(reader.RootTable(), 20)
+        @Expect(Seq(right.EnumerateTopLevel()), Seq(left.EnumerateTopLevel()))
+        @Expect(Seq(right.implicitAndExtend), Seq(left.implicitAndExtend))
+        for (i in 0..reader.VectorLength(vec)) {
+            let lhs = left.Row(UInt32(i))
+            let rhs = right.Row(UInt32(i))
+            @Expect(rhs.wireDeclIndex, lhs.wireDeclIndex)
+            @Expect(rhs.tableOffset, lhs.tableOffset)
+            @Expect(rhs.flags, lhs.flags)
+            @Expect(rhs.nameHash, lhs.nameHash)
+            @Expect(rhs.nextNameSlot, lhs.nextNameSlot)
+            @Expect(rhs.nextExportSlot, lhs.nextExportSlot)
+            let table = reader.VectorOffsetElement(vec, i)
+            let name = reader.StringField(table, 18)
+            @Expect(Seq(right.LookupByName(name)), Seq(left.LookupByName(name)))
+            let exportId = reader.StringField(table, 30)
+            if (!exportId.isEmpty()) {
+                @Expect(right.LookupByExportId(exportId), left.LookupByExportId(exportId))
+            }
+        }
+    }
+
+    @TestCase
+    func SerialAndParallelPrebuildBatchesAreIdentical(): Unit {
+        let first = IndexFixture()
+        let second = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let corrupt = first.bytes[0..first.bytes.size / 2].clone()
+            let buffers = ArrayList<Array<UInt8>>([first.bytes, second.bytes, corrupt, first.bytes])
+            let serial = PrebuildCjoArtifactsBatch(buffers, false, 1)
+            let parallel = PrebuildCjoArtifactsBatch(buffers, false, 4)
+            @Expect(serial.size, buffers.size)
+            @Expect(parallel.size, buffers.size)
+            for (slot in 0..buffers.size) {
+                let lhs = serial[slot]
+                let rhs = parallel[slot]
+                @Expect(rhs.dataSize, buffers[slot].size)
+                @Expect(rhs.dataSize, lhs.dataSize)
+                @Expect(rhs.verified, lhs.verified)
+                @Expect(rhs.vector, lhs.vector)
+                @Expect(rhs.macroPkg, lhs.macroPkg)
+                @Expect(rhs.packageName, lhs.packageName)
+                @Expect(rhs.index.isSome(), lhs.index.isSome())
+                if (slot == 2) {
+                    // A buffer that fails verification never carries an index; the owner rediagnoses it.
+                    @Expect(rhs.verified, false)
+                    @Expect(rhs.index.isNone(), true)
+                    continue
+                }
+                @Expect(rhs.verified, true)
+                @Expect(rhs.packageName, "indexed")
+                let reference = Reference(buffers[slot])
+                if (let Some(serialIndex) <- lhs.index) { ExpectSameIndex(buffers[slot], reference, serialIndex) }
+                if (let Some(parallelIndex) <- rhs.index) {
+                    ExpectSameIndex(buffers[slot], reference, parallelIndex)
+                } else {
+                    @Expect(rhs.index.isSome(), true)
+                }
+            }
+            // A lone buffer is only verified; its index stays on the serial all-jobs path.
+            let single = PrebuildCjoArtifactsBatch(ArrayList<Array<UInt8>>([second.bytes]), false, 4)
+            @Expect(single.size, 1)
+            @Expect(single[0].verified, true)
+            @Expect(single[0].index.isNone(), true)
+        } finally {
+            second.Close()
+            first.Close()
+        }
+    }
+}

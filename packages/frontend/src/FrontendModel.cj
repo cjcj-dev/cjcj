@@ -1267,6 +1267,8 @@ public class CjoSignatureMaterializer {
     private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
         HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit>()
     var packageIndex: Option<CjoPackageIndex> = None
+    // Worker-side verify/index result for the buffer being loaded; consumed at most once.
+    private var prebuiltArtifacts: Option<PrebuiltCjoArtifacts> = None
     private let pendingDecls = ArrayList<UInt32>()
     private let pendingExprs = ArrayList<UInt32>()
     private let pendingTypes = ArrayList<(Array<Option<Ty>>, Int64)>()
@@ -1341,10 +1343,44 @@ public class CjoSignatureMaterializer {
 
     // ImportManager hands off a freshly read buffer with no external writer.
     func LoadOwnedPackageDependencies(newData: Array<UInt8>): Bool {
+        return LoadOwnedPackageDependencies(newData, None)
+    }
+
+    // A prefetch worker may already have verified the buffer and built its decl index.
+    // Only matching, successful results are adopted; anything else reruns the serial path,
+    // so diagnostics and the resulting index are identical for every job count.
+    func LoadOwnedPackageDependencies(newData: Array<UInt8>, prebuilt: Option<PrebuiltCjoArtifacts>): Bool {
+        prebuiltArtifacts = prebuilt
+        try {
+            return LoadOwnedPackageDependenciesImpl(newData)
+        } finally {
+            prebuiltArtifacts = None
+        }
+    }
+
+    private func PrebuiltVerified(size: Int64): Bool {
+        if (let Some(prebuilt) <- prebuiltArtifacts) {
+            return prebuilt.verified && prebuilt.dataSize == size
+        }
+        return false
+    }
+
+    private func TakePrebuiltIndex(reader: CjoFlatBuffer): Option<CjoPackageIndex> {
+        let prebuilt = prebuiltArtifacts ?? return None
+        prebuiltArtifacts = None
+        if (!prebuilt.verified || prebuilt.dataSize != reader.data.size || prebuilt.vector != flatAllDecls ||
+            prebuilt.source != importSrcCode || prebuilt.macroPkg != pkg.isMacroPackage ||
+            prebuilt.packageName != packageName) {
+            return None
+        }
+        return prebuilt.index
+    }
+
+    private func LoadOwnedPackageDependenciesImpl(newData: Array<UInt8>): Bool {
         let previousData = data
         let previousTable = packageTable
         data = Some(newData)
-        if (!VerifyForData("ast")) { data = previousData; return false }
+        if (!PrebuiltVerified(newData.size) && !VerifyForData("ast")) { data = previousData; return false }
         packageTable = Some(GetPackage(newData))
         if (!CheckCjoVersion()) {
             data = previousData
@@ -2949,8 +2985,8 @@ public class CjoSignatureMaterializer {
         let reader = flat.getOrThrow()
         if (flatAllDecls >= 0 && flatAllTypes >= 0 && reader.StringField(reader.RootTable(), 8) == packageName) {
             try {
-                packageIndex = Some(CjoPackageIndex(reader, flatAllDecls, importSrcCode, pkg.isMacroPackage,
-                    recordDecodeJobs, packageName))
+                packageIndex = Some(TakePrebuiltIndex(reader) ?? CjoPackageIndex(reader, flatAllDecls, importSrcCode,
+                    pkg.isMacroPackage, recordDecodeJobs, packageName))
             } catch (error: Exception) {
                 ReportDecodeFailure(error)
                 return false
@@ -6358,6 +6394,90 @@ private func ReadPrefetchedCjoBytes(path: String, expectedSize: Int64): Option<A
     return None
 }
 
+// Pure verify/index result computed on an import prefetch worker for one CJO buffer.
+class PrebuiltCjoArtifacts {
+    let dataSize: Int64
+    let verified: Bool
+    let index: Option<CjoPackageIndex>
+    let vector: Int64
+    let source: Bool
+    let macroPkg: Bool
+    let packageName: String
+
+    init(dataSize: Int64) {
+        this.dataSize = dataSize
+        this.verified = false
+        this.index = None
+        this.vector = -1
+        this.source = false
+        this.macroPkg = false
+        this.packageName = ""
+    }
+
+    init(dataSize: Int64, index: Option<CjoPackageIndex>, vector: Int64, source: Bool, macroPkg: Bool,
+        packageName: String) {
+        this.dataSize = dataSize
+        this.verified = true
+        this.index = index
+        this.vector = vector
+        this.source = source
+        this.macroPkg = macroPkg
+        this.packageName = packageName
+    }
+}
+
+// Bytes in, artifacts out: never touches diagnostics, SourceManager, packages or ImportManager
+// maps. Any failure yields an unverified, index-less result and the owner reruns the original
+// serial VerifyForData/BuildDeclIndex, which reports exactly the serial diagnostics.
+func PrebuildCjoArtifacts(data: Array<UInt8>, source: Bool, buildIndex: Bool): PrebuiltCjoArtifacts {
+    try {
+        let reader = CjoFlatBuffer(data)
+        if (!reader.VerifyPackageBuffer()) { return PrebuiltCjoArtifacts(data.size) }
+        let root = reader.RootTable()
+        let vector = reader.VectorField(root, 20)
+        let types = reader.VectorField(root, 18)
+        let macroPkg = reader.U8Field(root, 26, 0u8) != 0u8
+        let name = reader.StringField(root, 8)
+        var index: Option<CjoPackageIndex> = None
+        if (buildIndex && vector >= 0 && types >= 0) {
+            // jobs=1: the row table is identical for every job count and the batch is the parallel unit.
+            try {
+                index = Some(CjoPackageIndex(reader, vector, source, macroPkg, 1, name))
+            } catch (_: Exception) {
+                index = None
+            }
+        }
+        return PrebuiltCjoArtifacts(data.size, index, vector, source, macroPkg, name)
+    } catch (_: Exception) {
+        return PrebuiltCjoArtifacts(data.size)
+    }
+}
+
+// One independent slot per buffer, collected in input order regardless of completion order.
+func PrebuildCjoArtifactsBatch(buffers: ArrayList<Array<UInt8>>, source: Bool,
+    jobs: Int64): ArrayList<PrebuiltCjoArtifacts> {
+    let out = ArrayList<PrebuiltCjoArtifacts>()
+    let buildIndex = buffers.size >= 2
+    if (jobs <= 1 || buffers.size < 2) {
+        for (buffer in buffers) { out.add(PrebuildCjoArtifacts(buffer, source, buildIndex)) }
+        return out
+    }
+    let queue = TaskQueue(jobs)
+    let results = ArrayList<TaskResult<PrebuiltCjoArtifacts>>()
+    for (buffer in buffers) {
+        results.add(queue.AddTask<PrebuiltCjoArtifacts>({ => PrebuildCjoArtifacts(buffer, source, buildIndex) }))
+    }
+    queue.RunAndWaitForAllTasksCompleted()
+    for (result in results) { out.add(result.get()) }
+    return out
+}
+
+private func ReadAndPrebuildCjo(path: String, expectedSize: Int64, source: Bool,
+    buildIndex: Bool): Option<(Array<UInt8>, PrebuiltCjoArtifacts)> {
+    let bytes = ReadPrefetchedCjoBytes(path, expectedSize) ?? return None
+    return Some((bytes, PrebuildCjoArtifacts(bytes, source, buildIndex)))
+}
+
 public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImportManager {
     private let diag: DiagnosticEngine
     private let typeManager: FaithfulSemaTypeManager
@@ -6371,6 +6491,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private let cjoFilePaths: HashMap<String, String> = HashMap<String, String>()
     // Only the import owner mutates this map. Workers return independent immutable file buffers.
     private let prefetchedCjoData = HashMap<String, Array<UInt8>>()
+    // Same lifetime and keys as prefetchedCjoData; filled in path order on the owner thread.
+    private let prebuiltCjoArtifacts = HashMap<String, PrebuiltCjoArtifacts>()
     private var prefetchedCjoBytes: Int64 = 0
     private var peakPrefetchedCjoBytes: Int64 = 0
     private let depPkgCjdPaths: HashMap<String, String> = HashMap<String, String>()
@@ -8664,6 +8786,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
 
     private func RemovePrefetchedCjoBytes(path: String): Unit {
+        prebuiltCjoArtifacts.remove(path)
         if (let Some(data) <- prefetchedCjoData.get(path)) {
             prefetchedCjoData.remove(path)
             prefetchedCjoBytes -= data.size
@@ -8673,6 +8796,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
 
     private func ClearPrefetchedCjoBytes(): Unit {
         prefetchedCjoData.clear()
+        prebuiltCjoArtifacts.clear()
         prefetchedCjoBytes = 0
         TracePrefetchedCjoBytes("clear")
         peakPrefetchedCjoBytes = 0
@@ -8703,11 +8827,16 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         if (prefetchedCjoBytes > peakPrefetchedCjoBytes) { peakPrefetchedCjoBytes = prefetchedCjoBytes }
         TracePrefetchedCjoBytes("reserve")
         let queue = TaskQueue(width)
-        let results = ArrayList<TaskResult<Option<Array<UInt8>>>>()
+        let results = ArrayList<TaskResult<Option<(Array<UInt8>, PrebuiltCjoArtifacts)>>>()
+        let source = importSrcCode
+        // A lone buffer keeps the serial index build, which fans rows out over all jobs.
+        let buildIndex = paths.size >= 2
         for (idx in 0..paths.size) {
             let path = paths[idx]
             let size = sizes[idx]
-            results.add(queue.AddTask<Option<Array<UInt8>>>({ => ReadPrefetchedCjoBytes(path, size) }))
+            results.add(queue.AddTask<Option<(Array<UInt8>, PrebuiltCjoArtifacts)>>({ =>
+                ReadAndPrebuildCjo(path, size, source, buildIndex)
+            }))
         }
         try {
             queue.RunAndWaitForAllTasksCompleted()
@@ -8719,8 +8848,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         for (idx in 0..results.size) {
             try {
                 let data = results[idx].get()
-                if (let Some(bytes) <- data) {
-                    prefetchedCjoData[paths[idx]] = bytes
+                if (let Some(entry) <- data) {
+                    prefetchedCjoData[paths[idx]] = entry[0]
+                    prebuiltCjoArtifacts[paths[idx]] = entry[1]
                 } else {
                     prefetchedCjoBytes -= sizes[idx]
                 }
@@ -8734,14 +8864,16 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
 
     private func ConsumeImportedCjoBytes(path: String,
-        window: ImportedCjoPrefetchWindow): (Bool, Array<UInt8>, String) {
+        window: ImportedCjoPrefetchWindow): (Bool, Array<UInt8>, String, Option<PrebuiltCjoArtifacts>) {
         PrefetchImportedCjoBytes(window)
         window.consumed.add(path)
         if (let Some(data) <- prefetchedCjoData.get(path)) {
+            let prebuilt = prebuiltCjoArtifacts.get(path)
             RemovePrefetchedCjoBytes(path)
-            return (true, data, "")
+            return (true, data, "", prebuilt)
         }
-        return FileUtil.ReadBinaryFileToBuffer(path)
+        let (ok, data, reason) = FileUtil.ReadBinaryFileToBuffer(path)
+        return (ok, data, reason, None)
     }
 
     private func LoadImportedPackageFromCjo(fullPackageName: String, cjoPath: String): Bool {
@@ -8754,7 +8886,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             return true
         }
         loadingPackages.add(fullPackageName)
-        let (ok, data, reason) = ConsumeImportedCjoBytes(cjoPath, window)
+        let (ok, data, reason, prebuilt) = ConsumeImportedCjoBytes(cjoPath, window)
         if (!ok) {
             loadingPackages.remove(fullPackageName)
             diag.Diagnose(DiagCategory.IMPORT_PACKAGE, DEFAULT_POSITION,
@@ -8769,7 +8901,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
             canInline: canInlineImportedSource, recordDecodeJobs: Int64(globalOptions.GetJobs()))
         materializer.SetCjoPath(cjoPath)
-        if (!materializer.LoadOwnedPackageDependencies(data)) {
+        if (!materializer.LoadOwnedPackageDependencies(data, prebuilt)) {
             loadingPackages.remove(fullPackageName)
             return false
         }
