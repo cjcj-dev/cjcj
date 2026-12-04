@@ -160,7 +160,9 @@ public class ArenaRulesChecking {
         options!: GlobalOptions = GlobalOptions(), reportUnused!: Bool = true): Bool {
         let targetPtrBits = if (options.target.Is32BitPointer()) { 32u64 } else { 64u64 }
         let count = Int64(pkg.typeArena.FunctionCount())
-        let findings = Array<ArrayList<ArenaFinding>>(count, { _ => ArrayList<ArenaFinding>() })
+        // Most function ids are bodiless declarations or report nothing, so a slot only
+        // receives a list once its worker has a finding to keep.
+        let findings = Array<Option<ArrayList<ArenaFinding>>>(count, repeat: None)
         let constructors = Array<Option<ArenaConstructorCheck>>(count, repeat: None)
         let table = headers ?? ArenaRuleHeaders(pkg)
         let unused = reportUnused && ShouldReportUnusedCodeWarnings()
@@ -173,28 +175,32 @@ public class ArenaRulesChecking {
                 let skip = table.skips[Int64(id)]
                 if (body.RootGroup() == ARENA_INVALID_ID) { return }
                 let fn = pkg.typeArena.ReadFunction(id)
+                let out = ArrayList<ArenaFinding>(0)
                 let flow = if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                     None<ArenaRangeAnalysis>
                 } else { Some(ArenaRangeAnalysis(body, arrayNames, false, targetPtrBits)) }
-                if (let Some(analysis) <- flow) { Analyze(pkg, body, analysis, skip, findings[Int64(id)]) }
+                if (let Some(analysis) <- flow) { Analyze(pkg, body, fn, analysis, skip, out) }
                 if (ArenaConstructor(fn) && ArenaCallableEntry(body, body.RootGroup()) != ARENA_INVALID_ID &&
                     skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) &&
                     !ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) {
                     constructors[Int64(id)] = Some(ArenaConstructorCheck(pkg, body))
                 }
                 if (let Some(uses) <- funcUses) {
-                    CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), usesReflection, findings[Int64(id)])
+                    CollectUnused(pkg, body, flow, skip, options, table, uses.contains(id), usesReflection, out)
                 }
+                if (!out.isEmpty()) { findings[Int64(id)] = Some(out) }
             })
         })
         // VarInitCheck is an error barrier in RulesChecking. Complete that stage
         // before replaying any stable constant-analysis or unused-code diagnostics.
         for (i in 0..count) {
             if (let Some(body) <- pkg.GetBody(UInt32(i))) {
-                for (f in findings[i]) {
-                    match (f.rule) {
-                        case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f, targetPtrBits)
-                        case _ => ()
+                if (let Some(list) <- findings[i]) {
+                    for (f in list) {
+                        match (f.rule) {
+                            case ArenaRule.Dead | ArenaRule.Assign => Replay(pkg.name, body, f, targetPtrBits)
+                            case _ => ()
+                        }
                     }
                 }
                 if (let Some(ctor) <- constructors[i]) { ctor.Replay(diag, table) }
@@ -203,9 +209,9 @@ public class ArenaRulesChecking {
         if (diag.GetErrorCount() != 0) { return false }
         if (unused) { ReportUnusedGlobals(pkg, table) }
         for (i in 0..count) {
-            if (findings[i].isEmpty()) { continue }
+            let list = findings[i] ?? continue
             let body = pkg.GetBody(UInt32(i)).getOrThrow()
-            for (f in findings[i]) {
+            for (f in list) {
                 match (f.rule) {
                     case ArenaRule.Dead | ArenaRule.Assign => ()
                     case _ => Replay(pkg.name, body, f, targetPtrBits)
@@ -215,27 +221,26 @@ public class ArenaRulesChecking {
         return diag.GetErrorCount() == 0
     }
 
-    private func Analyze(pkg: ChirArenaPackage, body: ChirFuncArena, analysis: ArenaRangeAnalysis, skip: UInt8, out: ArrayList<ArenaFinding>): Unit {
-        if (body.RootGroup() == ARENA_INVALID_ID) { return }
-        let fn = pkg.typeArena.ReadFunction(body.FunctionId())
+    private func Analyze(pkg: ChirArenaPackage, body: ChirFuncArena, fn: FuncSlot,
+        analysis: ArenaRangeAnalysis, skip: UInt8, out: ArrayList<ArenaFinding>): Unit {
         let attrs = (fn.attrBits, fn.attrHigh)
-        if (ArenaHasAttr(attrs, Attribute.SKIP_ANALYSIS)) { return }
-        CollectDead(pkg, body, out)
-        let branches = ArrayList<(ExprId, UInt32)>()
-        let successes = HashSet<UInt64>()
+        CollectDead(pkg, body, analysis.StructuralOrder(), out)
+        let branches = ArrayList<(ExprId, UInt32)>(0)
         let warnings = !ArenaHasAttr(attrs, Attribute.GENERIC_INSTANTIATED) &&
             skip != UInt8(SkipKindIndex(SkipKind.SKIP_DCE_WARNING))
-        analysis.Visit({ e =>
-            CheckExpression(body, analysis, e, out)
-            let selected = analysis.Selected(e)
-            if (warnings && ArenaKind(body, e) == ExprKind.BRANCH && selected != 1) {
+        let successes = if (warnings) { Some(HashSet<UInt64>()) } else { None<HashSet<UInt64>> }
+        analysis.VisitExpressions({ e, kind, row =>
+            CheckExpression(body, analysis, e, PlainExprKind(kind), row, out)
+            if (!warnings) { return }
+            let selected = analysis.Selected(e, kind)
+            if (kind == ExprKind.BRANCH && selected != 1) {
                 let (_, failure) = NextPattern(body, body.ReadLink(e).parent)
                 let yes = body.ReadValue(body.Operand(e, 1)).meta
                 if (failure != ARENA_INVALID_ID && analysis.IsReachable(yes)) {
-                    successes.add((UInt64(failure) << 32) | UInt64(yes))
+                    successes.getOrThrow().add((UInt64(failure) << 32) | UInt64(yes))
                 }
             }
-            if (warnings && selected != ARENA_INVALID_ID) { branches.add((e, selected)) }
+            if (selected != ARENA_INVALID_ID) { branches.add((e, selected)) }
         })
         if (skip != UInt8(SkipKindIndex(SkipKind.SKIP_VIC)) && fn.kind != UInt8(FuncKindIndex(FuncKind.INSTANCEVAR_INIT))) {
             let name = if (fn.sourceName == ARENA_INVALID_ID) { "" } else { body.Types().ReadString(fn.sourceName) }
@@ -244,6 +249,7 @@ public class ArenaRulesChecking {
                 CheckAssignments(body, out)
             }
         }
+        if (branches.isEmpty()) { return }
         let seen = Array<Bool>(Int64(body.BlockCount()), repeat: false)
         for ((e, selected) in branches) {
             let first = body.FirstSuccessor(e)
@@ -253,7 +259,7 @@ public class ArenaRulesChecking {
             if (ArenaKind(body, e) == ExprKind.BRANCH && selected == 1) {
                 let (_, failure) = NextPattern(body, body.ReadLink(e).parent)
                 let yes = body.ReadValue(body.Operand(e, 1)).meta
-                if (successes.contains((UInt64(failure) << 32) | UInt64(yes))) { continue }
+                if (successes?.contains((UInt64(failure) << 32) | UInt64(yes)) ?? false) { continue }
             }
             let (_, failure) = NextCase(body, e)
             for (i in first..body.OperandCount(e)) {
@@ -571,9 +577,7 @@ public class ArenaRulesChecking {
     }
 
     private func CheckExpression(body: ChirFuncArena, flow: ArenaRangeAnalysis, e: ExprId,
-        out: ArrayList<ArenaFinding>): Unit {
-        let expr = body.ReadExpr(e)
-        let kind = PlainExprKind(ArenaKind(body, e))
+        kind: ExprKind, expr: ExprSlot, out: ArrayList<ArenaFinding>): Unit {
         if (kind == ExprKind.INTRINSIC || kind == ExprKind.TRY_INTRINSIC) {
             flow.VArrayTarget(e, outOfBounds: { _, range, length, dimension =>
                 out.add(ArenaFinding(ArenaRule.Bounds, e, expr.packedLoc, a: range.lo, b: length,
@@ -581,7 +585,8 @@ public class ArenaRulesChecking {
             })
             return
         }
-        if (let Some(length) <- flow.ArrayAccessLength(e)) {
+        if ((kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY) &&
+            (let Some(length) <- flow.ArrayAccessLength(e))) {
             let index = body.Operand(e, 2)
             let num = flow.Number(index)
             let r = flow.Range(index)
@@ -645,22 +650,16 @@ public class ArenaRulesChecking {
         if (overflow) { out.add(ArenaFinding(ArenaRule.Overflow, e, expr.packedLoc, a: x.lo, b: y.lo)) }
     }
 
-    private func CollectDead(pkg: ChirArenaPackage, body: ChirFuncArena, out: ArrayList<ArenaFinding>): Unit {
+    private func CollectDead(pkg: ChirArenaPackage, body: ChirFuncArena, order: ArenaBlockOrder,
+        out: ArrayList<ArenaFinding>): Unit {
         // Structural reachability deliberately walks both arms of a branch. A
         // constant untaken arm is diagnosed separately at its source construct.
-        let seen = Array<Bool>(Int64(body.BlockCount()), repeat: false)
-        let work = ArrayList<BlockId>()
-        for (g in 0..body.GroupCount()) {
-            let entry = body.ReadGroup(g).entry
-            if (entry != ARENA_INVALID_ID) { work.add(entry); seen[Int64(entry)] = true }
-        }
-        var i = 0
-        while (i < work.size) { AddNeighbors(body, work[i], false, work, seen); i++ }
+        if (order.OrderCount() == Int64(body.BlockCount())) { return }
         // The translator can identify an earlier terminating expression in a
         // different block. Preserve the once-per-function warning for this map.
         for (b in 0..body.BlockCount()) {
             let row = body.ReadBlock(b)
-            if (row.group == ARENA_INVALID_ID || seen[Int64(b)] || row.predLen != 0 ||
+            if (row.group == ARENA_INVALID_ID || order.Rank(b) != ARENA_INVALID_ID || row.predLen != 0 ||
                 ArenaHasAttr(body.ValueAttributes(row.value), Attribute.UNREACHABLE)) { continue }
             let key = (UInt64(body.FunctionId()) << 32) | UInt64(b)
             if (let Some(e) <- pkg.maybeUnreachable.get(key)) {
@@ -668,12 +667,13 @@ public class ArenaRulesChecking {
             }
         }
         let components = ArrayList<(UInt64, ArrayList<BlockId>)>()
+        let seen = Array<Bool>(Int64(body.BlockCount()), { i => order.Rank(UInt32(i)) != ARENA_INVALID_ID })
         for (b in 0..body.BlockCount()) {
             if (seen[Int64(b)] || body.ReadBlock(b).group == ARENA_INVALID_ID) { continue }
             let blocks = ArrayList<BlockId>([b])
             seen[Int64(b)] = true
-            i = 0
-            while (i < blocks.size) { AddNeighbors(body, blocks[i], true, blocks, seen); i++ }
+            var i = 0
+            while (i < blocks.size) { AddNeighbors(body, blocks[i], blocks, seen); i++ }
             sort(blocks, by: { a: BlockId, b: BlockId =>
                 if (EarlierRoot(body, a, b)) { Ordering.LT } else if (EarlierRoot(body, b, a)) { Ordering.GT } else { Ordering.EQ }
             })
@@ -769,10 +769,10 @@ public class ArenaRulesChecking {
         return ToRange(body.DecodeLocation(x.loc)).begin < ToRange(body.DecodeLocation(y.loc)).begin
     }
 
-    private func AddNeighbors(body: ChirFuncArena, block: BlockId, both: Bool, work: ArrayList<BlockId>, seen: Array<Bool>): Unit {
+    private func AddNeighbors(body: ChirFuncArena, block: BlockId, work: ArrayList<BlockId>, seen: Array<Bool>): Unit {
         let row = body.ReadBlock(block)
         let add = { b: BlockId => if (!seen[Int64(b)]) { seen[Int64(b)] = true; work.add(b) } }
-        if (both) { for (p in 0..row.predLen) { add(body.Predecessor(block, p)) } }
+        for (p in 0..row.predLen) { add(body.Predecessor(block, p)) }
         let e = row.lastExpr
         if (e != ARENA_INVALID_ID) {
             for (j in body.FirstSuccessor(e)..body.OperandCount(e)) { add(body.ReadValue(body.Operand(e, j)).meta) }
@@ -985,7 +985,7 @@ public class ArenaRulesChecking {
     private func CheckAssignments(body: ChirFuncArena, out: ArrayList<ArenaFinding>): Unit {
         let rootEntry = ArenaCallableEntry(body, body.RootGroup())
         if (rootEntry == ARENA_INVALID_ID) { return }
-        let slots = Array<Int64>(Int64(body.ValueCount()), repeat: -1)
+        var tracked: Option<Array<Int64>> = None
         var count = 0
         for (e in 0..body.ExprCount()) {
             if (body.IsDeleted(e)) { continue }
@@ -993,11 +993,13 @@ public class ArenaRulesChecking {
             if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { continue }
             let value = body.ReadExpr(e).result
             if (ArenaHasAttr(body.ValueAttributes(value), Attribute.READONLY) && body.GetDebugExpr(value) != ARENA_INVALID_ID) {
+                let slots = tracked ?? Array<Int64>(Int64(body.ValueCount()), repeat: -1)
                 slots[ArenaIndexOfValue(value)] = count
+                tracked = Some(slots)
                 count++
             }
         }
-        if (count == 0) { return }
+        let slots = tracked ?? return
         let words = (count + 63) / 64
         let states = Array<UInt64>(words * Int64(body.BlockCount()), repeat: 0)
         let state = Array<UInt64>(words, repeat: 0)

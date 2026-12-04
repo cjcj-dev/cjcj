@@ -3,62 +3,97 @@ package cjcj::sema.Desugar
 import std.collection.*
 import cjcj::ast.*
 import cjcj::sema.*
+import cjcj::utils.ProfileRecorder
 
-private func IsExtendMember(funcDecl: FuncDecl): Bool {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            return true
-        }
-    }
-    return false
+// Kind ordinals resolved once. `Node.astKindIndex` is a stored UInt8, so comparing it against
+// these replaces the per-node `as` cast chains of the two whole-package walks below: every
+// failed class cast walks the super-class chain, and most visited nodes fail all of them.
+private let KIND_VAR_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.VAR_DECL))
+private let KIND_PROP_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.PROP_DECL))
+private let KIND_FUNC_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_PARAM))
+private let KIND_MACRO_EXPAND_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_PARAM))
+private let KIND_FUNC_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_DECL))
+private let KIND_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE))
+private let KIND_INVALID_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
+
+// True exactly for the kinds whose node is a `VarDecl`: VarDecl itself, PropDecl, FuncParam
+// (ThisParam shares FUNC_PARAM) and MacroExpandParam. VarWithPatternDecl is a VarDeclAbstract only.
+internal func IsVarDeclKindIndex(kind: UInt8): Bool {
+    return kind == KIND_VAR_DECL || kind == KIND_FUNC_PARAM || kind == KIND_PROP_DECL ||
+        kind == KIND_MACRO_EXPAND_PARAM
 }
 
-private func IsCompilerAddedExtendMember(funcDecl: FuncDecl): Bool {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            return outer.TestAttr(Attribute.COMPILER_ADD)
-        }
-    }
-    return false
+// True exactly for the kinds whose node is a `Type` (same TYPE..INVALID_TYPE range as IsTypeNode).
+internal func IsTypeKindIndex(kind: UInt8): Bool {
+    return kind >= KIND_TYPE && kind <= KIND_INVALID_TYPE
 }
 
-private func MarkForTest(funcDecl: FuncDecl): Unit {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            outer.EnableAttr(Attribute.FOR_TEST)
-            return
-        }
+// These are the reference edges outside the structural walk. Call nodes use the
+// resolved callee, while their base expression is visited through the normal children.
+private func UsedImportTarget(node: Node): Option<Decl> {
+    return match (node.astKind) {
+        case ASTKind.REF_EXPR => ((node as RefExpr) ?? return None).ref.target
+        case ASTKind.MEMBER_ACCESS => ((node as MemberAccess) ?? return None).target
+        case ASTKind.REF_TYPE => ((node as RefType) ?? return None).ref.target
+        case ASTKind.QUALIFIED_TYPE => ((node as QualifiedType) ?? return None).target
+        case ASTKind.MACRO_EXPAND_EXPR => ((node as MacroExpandExpr) ?? return None).invocation.target
+        case ASTKind.CALL_EXPR =>
+            let decl: Decl = ((node as CallExpr) ?? return None).resolvedFunction ?? return None
+            Some(decl)
+        case ASTKind.ARRAY_EXPR =>
+            let decl: Decl = ((node as ArrayExpr) ?? return None).initFunc ?? return None
+            Some(decl)
+        case _ => None
     }
-    funcDecl.EnableAttr(Attribute.FOR_TEST)
 }
 
+private func MarkDefaultInitialized(node: Node): Unit {
+    if (!IsVarDeclKindIndex(node.astKindIndex)) {
+        return
+    }
+    if (let Some(varDecl) <- (node as VarDecl)) {
+        if (let Some(_) <- varDecl.initializer) {
+            varDecl.EnableAttr(Attribute.DEFAULT)
+        }
+    }
+}
+
+private func ExportFuncDeclForTest(funcDecl: FuncDecl): Unit {
+    if (funcDecl.TestAttr(Attribute.PRIVATE)) {
+        return
+    }
+    let extendDecl = funcDecl.outerDecl.flatMap({ decl => decl as ExtendDecl })
+    let exportedDecl: Decl = if (let Some(outer) <- extendDecl) {
+        if (outer.TestAttr(Attribute.COMPILER_ADD)) { return }
+        outer
+    } else {
+        if (!funcDecl.TestAttr(Attribute.FOREIGN)) { return }
+        funcDecl
+    }
+    funcDecl.linkage = Linkage.EXTERNAL
+    if (let Some(propDecl) <- funcDecl.propDecl) {
+        propDecl.linkage = Linkage.EXTERNAL
+    }
+    exportedDecl.EnableAttr(Attribute.FOR_TEST)
+}
+
+// The visitor runs once per node of the package, so it gates on the stored kind ordinal instead
+// of casting every node, and the export-for-test branch is hoisted out of the per-node path.
 private func UpdateDeclAttributes(pkg: Package, exportForTest: Bool): Unit {
+    if (!exportForTest) {
+        let plainWalker = Walker(pkg, visitPre: { node: Node =>
+            MarkDefaultInitialized(node)
+            VisitAction.WALK_CHILDREN
+        })
+        let _ = plainWalker.Walk()
+        return
+    }
     let walker = Walker(pkg, visitPre: { node: Node =>
-        if (let Some(varDecl) <- (node as VarDecl)) {
-            if (let Some(_) <- varDecl.initializer) {
-                varDecl.EnableAttr(Attribute.DEFAULT)
+        MarkDefaultInitialized(node)
+        if (node.astKindIndex == KIND_FUNC_DECL) {
+            if (let Some(funcDecl) <- (node as FuncDecl)) {
+                ExportFuncDeclForTest(funcDecl)
             }
-        }
-        if (!exportForTest) {
-            return VisitAction.WALK_CHILDREN
-        }
-        if (let Some(funcDecl) <- (node as FuncDecl)) {
-            if (funcDecl.TestAttr(Attribute.PRIVATE)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            let isExtend = IsExtendMember(funcDecl)
-            let isForeignFunc = funcDecl.TestAttr(Attribute.FOREIGN)
-            if (!isExtend && !isForeignFunc) {
-                return VisitAction.WALK_CHILDREN
-            }
-            if (isExtend && IsCompilerAddedExtendMember(funcDecl)) {
-                return VisitAction.WALK_CHILDREN
-            }
-            funcDecl.linkage = Linkage.EXTERNAL
-            if (let Some(propDecl) <- funcDecl.propDecl) {
-                propDecl.linkage = Linkage.EXTERNAL
-            }
-            MarkForTest(funcDecl)
         }
         VisitAction.WALK_CHILDREN
     })
@@ -81,26 +116,49 @@ private func ClearLineInfoAfterSema(pkg: Package): Unit {
     }
 }
 
+// Slots of the direct-mapped "already marked" type memo in UsedImportMarker.
+private let USED_TY_MEMO_SIZE: Int64 = 1024
+
 private class UsedImportMarker {
     private let typeManager: TypeManager
     private let walkerId: UInt32
     private let visitedTys = HashSet<Int64>()
+    // A recent slot holds either an edge-free type or an id already in visitedTys.
+    // Only types that can reach another type or declaration enter the set.
+    private let recentTys = Array<Int64>(USED_TY_MEMO_SIZE, repeat: Int64.Min)
+    // One walker serves every MarkUsedNode call. The shared walkerId already is the visited set,
+    // so a fresh Walker and closure per reached declaration only allocated.
+    private var sharedWalker: Option<Walker> = None
 
     public init(typeManager: TypeManager) {
         this.typeManager = typeManager
         walkerId = GetNextWalkerID()
     }
 
-    private func MarkTy(ty: Option<Ty>): Unit {
-        let value = ty ?? return ()
-        if (!Ty.IsTyCorrect(value) || !visitedTys.add(value.objectId)) {
+    private func MarkTy(ty: Ty): Unit {
+        let tyId = ty.objectId
+        let slot = tyId & (USED_TY_MEMO_SIZE - 1)
+        if (recentTys[slot] == tyId && tyId != Int64.Min) {
             return
         }
-        if (let Some(decl) <- Ty.GetDeclOfTy(Some(value))) {
+        if (!Ty.IsTyCorrect(ty)) { return }
+        let count = ty.TypeArgCount()
+        let hasDecl = match (ty.kind) {
+            case TypeKind.TYPE_CLASS | TypeKind.TYPE_INTERFACE | TypeKind.TYPE_STRUCT |
+                TypeKind.TYPE_ENUM | TypeKind.TYPE => true
+            case _ => false
+        }
+        if (count == 0 && !hasDecl) {
+            recentTys[slot] = tyId
+            return
+        }
+        if (!visitedTys.add(tyId)) { return }
+        recentTys[slot] = tyId
+        if (hasDecl && (let Some(decl) <- Ty.GetDeclOfTy(Some(ty)))) {
             MarkUsedNode(decl)
         }
-        for (i in 0..value.TypeArgCount()) {
-            MarkTy(Some(value.TypeArgAt(i)))
+        for (i in 0..count) {
+            MarkTy(ty.TypeArgAt(i))
         }
     }
 
@@ -141,27 +199,16 @@ private class UsedImportMarker {
     }
 
     private func CollectUsed(node: Node): VisitAction {
-        MarkTy(node.GetTy())
-        if (let Some(typeNode) <- (node as Type)) {
-            if (!Ty.IsInitialTy(typeNode.aliasTy)) {
-                MarkTy(typeNode.aliasTy)
-            }
-        } else if (let Some(decl) <- (node as Decl)) {
+        if (let Some(ty) <- node.GetTy()) { MarkTy(ty) }
+        if (node.IsDecl() && (let Some(decl) <- (node as Decl))) {
             return MarkUsedDecl(decl)
-        } else if (let Some(arrayExpr) <- (node as ArrayExpr)) {
-            if (let Some(initFunc) <- arrayExpr.initFunc) {
-                MarkUsedNode(initFunc)
-            }
         }
-
-        var target = node.GetTarget()
-        if (let Some(callExpr) <- (node as CallExpr)) {
-            if (let Some(resolved) <- callExpr.resolvedFunction) {
-                target = resolved
-            }
+        if (IsTypeKindIndex(node.astKindIndex) && (let Some(typeNode) <- (node as Type))) {
+            let aliasTy = typeNode.aliasTy
+            if (!Ty.IsInitialTy(aliasTy)) { MarkTy(aliasTy.getOrThrow()) }
         }
-        if (let Some(targetDecl) <- target) {
-            MarkUsedNode(targetDecl)
+        if (let Some(target) <- UsedImportTarget(node)) {
+            MarkUsedNode(target)
         }
         return VisitAction.WALK_CHILDREN
     }
@@ -170,33 +217,31 @@ private class UsedImportMarker {
         if (node.visitedByWalkerID == walkerId) {
             return
         }
-        let walker = Walker(node, walkerId, visitPre: { current: Node =>
+        if (let Some(existing) <- sharedWalker) {
+            let _ = existing.WalkNode(node)
+            return
+        }
+        let created = Walker(node, walkerId, visitPre: { current: Node =>
             CollectUsed(current)
         })
-        let _ = walker.Walk()
+        sharedWalker = Some(created)
+        let _ = created.WalkNode(node)
     }
 }
 
-private func EraseUnusedImportedDecls(values: ArrayList<Decl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (!values[idx].isUsedImports) {
-            values.remove(at: idx)
-            continue
+// Order-preserving single-pass compaction: kept elements slide down once and the
+// tail is truncated in one call, instead of one O(n) `remove(at:)` shift per
+// dropped element (quadratic when most source-imported decls are unused).
+internal func CompactInPlace<T>(values: ArrayList<T>, keep: (T) -> Bool): Unit {
+    var next = 0
+    for (i in 0..values.size) {
+        let value = values[i]
+        if (keep(value)) {
+            if (next != i) { values[next] = value }
+            next++
         }
-        idx++
     }
-}
-
-private func EraseUnusedImportedFuncDecls(values: ArrayList<FuncDecl>): Unit {
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (!values[idx].isUsedImports) {
-            values.remove(at: idx)
-            continue
-        }
-        idx++
-    }
+    if (next < values.size) { values.remove(next..values.size) }
 }
 
 private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, implicitUsedDecls: ArrayList<Decl>): Unit {
@@ -215,8 +260,10 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
     for (decl in pkg.genericInstantiatedDecls) {
         marker.MarkUsedNode(decl)
     }
-    EraseUnusedImportedDecls(pkg.srcImportedNonGenericDecls)
-    EraseUnusedImportedFuncDecls(pkg.inlineFuncDecls)
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "EraseUnusedImports")) {
+        CompactInPlace<Decl>(pkg.srcImportedNonGenericDecls, { decl: Decl => decl.isUsedImports })
+        CompactInPlace<FuncDecl>(pkg.inlineFuncDecls, { funcDecl: FuncDecl => funcDecl.isUsedImports })
+    }
 }
 
 private func DesugarAfterInstantiationCore(pkg: Package, exportForTest: Bool, enableCoverage: Bool): Unit {
@@ -232,9 +279,17 @@ public func DesugarAfterInstantiation(typeManager: TypeManager, importedPkgs: Ar
     if (pkg.files.isEmpty()) {
         return
     }
-    PerformRecursiveTypesElimination(importedPkgs, typeManager)
-    DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage)
+    // These three passes run inside the "Generic Instantiation" stage timer but
+    // outside GenericInstantiatePackage, so they need their own sub-timers.
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "PerformRecursiveTypesElimination")) {
+        PerformRecursiveTypesElimination(importedPkgs, typeManager)
+    }
+    try (recorder = ProfileRecorder("DesugarAfterInstantiation", "UpdateDeclAttributes")) {
+        DesugarAfterInstantiationCore(pkg, exportForTest, enableCoverage)
+    }
     if (let Some(decls) <- implicitUsedDecls) {
-        MarkUsedPackageInFile(typeManager, pkg, decls)
+        try (recorder = ProfileRecorder("DesugarAfterInstantiation", "MarkUsedPackageInFile")) {
+            MarkUsedPackageInFile(typeManager, pkg, decls)
+        }
     }
 }

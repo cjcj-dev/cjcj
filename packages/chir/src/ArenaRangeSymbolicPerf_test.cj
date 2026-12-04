@@ -37,7 +37,7 @@ private class SymbolicPerfFixture {
         return expr.GetResult().getOrThrow()
     }
 
-    func Allocate(block: Block, ty: Type): Allocate {
+    func AllocateSlot(block: Block, ty: Type): Allocate {
         let expr = b.CreateAllocate(c.GetRefTy(ty), ty, block)
         block.AppendExpression(expr)
         return expr
@@ -51,7 +51,7 @@ private class SymbolicPerfFixture {
         lambda.InitBody(body)
         let entry = b.CreateBlock(body)
         body.SetEntryBlock(entry)
-        lambda.SetReturnValue(Allocate(entry, c.GetUnitTy()).GetResult().getOrThrow())
+        lambda.SetReturnValue(AllocateSlot(entry, c.GetUnitTy()).GetResult().getOrThrow())
         return entry
     }
 
@@ -195,8 +195,8 @@ class ArenaRangeSymbolicPerfTest {
         let outer = f.LambdaEntry(f.entry, "outer")
         let inner = f.LambdaEntry(outer, "inner")
         let ty = f.c.GetInt64Ty()
-        let dead = f.Allocate(inner, ty)
-        let live = f.Allocate(inner, ty)
+        let dead = f.AllocateSlot(inner, ty)
+        let live = f.AllocateSlot(inner, ty)
         let value = f.Literal(inner, 5)
         inner.AppendExpression(f.b.CreateStore(value, dead.GetResult().getOrThrow(), inner))
         inner.AppendExpression(f.b.CreateLoad(ty, live.GetResult().getOrThrow(), inner))

@@ -226,7 +226,7 @@ class ArenaPhase5CTest {
         body.Freeze(verify: true)
     }
 
-    private func AddBranch(f: Phase5Fixture, skip: Bool): Unit {
+    private func AddBranch(f: Phase5Fixture, skip: Bool): BlockGroup {
         let (fn, group, entry) = f.Func("branch")
         if (skip) { fn.SetSkipCheck(SkipKind.SKIP_DCE_WARNING) }
         let yes = f.b.CreateBlock(group)
@@ -240,12 +240,25 @@ class ArenaPhase5CTest {
         entry.AppendExpression(br)
         f.Exit(yes)
         f.Exit(no)
+        return group
     }
 
     @TestCase func unreachableBranchLocationIsStableAcrossWorkers(): Unit {
         let f = Phase5Fixture()
         AddBranch(f, false)
         Parity(f, 1)
+    }
+
+    @TestCase func structuralReachabilityKeepsUntakenArmsOutOfDisconnectedDiagnostics(): Unit {
+        let f = Phase5Fixture()
+        let group = AddBranch(f, false)
+        let orphan = f.b.CreateBlock(group)
+        orphan.SetDebugLocation(f.Location(9))
+        let expr = f.b.CreateConstant(f.c.GetInt64Ty(), IntLiteral(9), orphan)
+        expr.SetDebugLocation(f.Location(10))
+        orphan.AppendExpression(expr)
+        f.Exit(orphan)
+        Parity(f, 2)
     }
 
     @TestCase func functionSkipSuppressesBranchWarning(): Unit {
@@ -381,6 +394,39 @@ class ArenaPhase5CTest {
         @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1), 0u64)
         @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_SKIP_CHECK, 0), 1u64)
         @Expect(ArenaRangePropagation.RunOnPackage(pkg, 2), 0)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase func setExprAnnotationReplacesKindAndKeepsOtherRowsInOrder(): Unit {
+        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let body = pkg.GetBody(0).getOrThrow()
+        body.SetExprAnnotations(1, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 1),
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, 1)])
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND, 0)
+        let rows = body.ExprAnnotations(1)
+        @Expect(Int64(rows.len), 2)
+        @Expect(body.ReadAnnotation(rows, 0).kind, CHIRFB_ANNOTATION_SKIP_CHECK)
+        @Expect(body.ReadAnnotation(rows, 0).bits, 1u64)
+        @Expect(body.ReadAnnotation(rows, 1).kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
+        @Expect(body.ReadAnnotation(rows, 1).bits, 0u64)
+        @Expect(body.ReadAnnotation(rows, 1).present, true)
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_SKIP_CHECK, 0)
+        let again = body.ExprAnnotations(1)
+        @Expect(Int64(again.len), 2)
+        @Expect(body.ReadAnnotation(again, 0).kind, CHIRFB_ANNOTATION_NEED_CHECK_ARRAY_BOUND)
+        @Expect(body.ReadAnnotation(again, 1).kind, CHIRFB_ANNOTATION_SKIP_CHECK)
+        @Expect(body.ReadAnnotation(again, 1).bits, 0u64)
+        body.Freeze(verify: true)
+    }
+
+    @TestCase func setExprAnnotationOnBareExprAddsSingleRow(): Unit {
+        let pkg = ArrayFixture(Phase5Fixture(), 3)
+        let body = pkg.GetBody(0).getOrThrow()
+        body.SetExprAnnotations(1, [])
+        ArenaSetExprAnnotation(body, 1, CHIRFB_ANNOTATION_SKIP_CHECK, 1)
+        let rows = body.ExprAnnotations(1)
+        @Expect(Int64(rows.len), 1)
+        @Expect(ArenaAnnotationBits(body, rows, CHIRFB_ANNOTATION_SKIP_CHECK, 0), 1u64)
         body.Freeze(verify: true)
     }
 

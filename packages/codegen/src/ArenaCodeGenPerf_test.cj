@@ -83,7 +83,21 @@ class ArenaCodeGenPerfTest {
                     decodedDead++
                 }
                 @Expect(decodedDead, 0)
+                // The load tables stay unallocated until a Debug node writes a slot.
+                let slotOwner = body.ParameterAt(0)
+                @Expect(body.hasValuesToLoad, false)
+                @Expect(body.hasBoxedValuesToLoad, false)
+                @Expect(cgMod.GetValuesToLoad(slotOwner).isNone())
+                @Expect(cgMod.GetBoxedValuesToLoad(slotOwner).isNone())
+                @Expect(body.hasValuesToLoad, false)
+                @Expect(body.hasBoxedValuesToLoad, false)
                 EmitFunctionIR(cgMod, fn)
+                cgMod.SetValuesToLoad(slotOwner, LLVMNullType(), LLVMNullValue())
+                @Expect(body.hasValuesToLoad, true)
+                @Expect(cgMod.GetValuesToLoad(slotOwner).isSome())
+                cgMod.SetBoxedValuesToLoad(slotOwner, LLVMNullType(), LLVMNullValue())
+                @Expect(body.hasBoxedValuesToLoad, true)
+                @Expect(cgMod.GetBoxedValuesToLoad(slotOwner).isSome())
                 ()
             })
             cgMod.FinalizeDebugInfo()

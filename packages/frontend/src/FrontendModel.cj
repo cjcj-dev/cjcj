@@ -8,7 +8,7 @@ public import cjcj::basic.{
 public import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.StringConvertor
-import cjcj::flatbuffers.{FlatBufferString, Vector, VerifierTemplate}
+import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, VerifierTemplate}
 import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -641,6 +641,33 @@ private func ReadFunctionModes(cfg: FuncTyConfig, info: PackageFormat_FuncTyInfo
     cfg.retMode = ASTMode.FromWire(info.GetRetMode())
 }
 
+// Visits the set bits of one serialized attribute word in ascending order and
+// stops after the highest set bit, so sparse words skip the empty 64-bit probe.
+func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): Unit {
+    var rest = word
+    var bit = base
+    while (rest != 0u64) {
+        if ((rest & 1u64) != 0u64) {
+            visit(bit)
+        }
+        rest = rest >> 1u64
+        bit++
+    }
+}
+
+// One immutable (package table, vector view) pair; published as a single reference.
+class CjoTableVectorCache {
+    let owner: PackageFormat_Package
+    let vector: Vector<Offset<Any>>
+
+    init(owner: PackageFormat_Package, vector: Vector<Offset<Any>>) {
+        this.owner = owner
+        this.vector = vector
+    }
+
+    func IsFor(table: PackageFormat_Package): Bool { return refEq(owner, table) }
+}
+
 class CjoFlatBuffer {
     public let data: Array<UInt8>
 
@@ -759,7 +786,7 @@ class CjoFlatBuffer {
         }
         let len = Int64(ReadU32(pos))
         let start = pos + 4
-        if (len < 0 || !IsInBounds(start, len)) {
+        if (len == 0 || !IsInBounds(start, len)) {
             return ""
         }
         return String.fromUtf8(data[start..start + len])
@@ -1046,6 +1073,56 @@ private class CjoFullId {
     }
 }
 
+// Bumped whenever an export map loses entries or the maps are cleared; export maps otherwise only
+// gain entries, so an imported reference resolved under the current value still resolves the same.
+private let CJO_EXPORT_EPOCH: AtomicInt64 = AtomicInt64(0)
+
+// An imported FullId that resolved through its package's export map, remembered by the raw decl
+// bytes so that later references to the same decl are answered without decoding the string.
+private class CjoResolvedImport {
+    let source: CjoFlatBuffer
+    let pkgId: Int64
+    let start: Int64
+    let len: Int64
+    let epoch: Int64
+    let decl: Decl
+
+    init(source: CjoFlatBuffer, pkgId: Int64, start: Int64, len: Int64, epoch: Int64, decl: Decl) {
+        this.source = source
+        this.pkgId = pkgId
+        this.start = start
+        this.len = len
+        this.epoch = epoch
+        this.decl = decl
+    }
+
+    func Matches(other: CjoFlatBuffer, otherPkgId: Int64, otherStart: Int64, otherLen: Int64): Bool {
+        if (!refEq(source, other) || pkgId != otherPkgId || len != otherLen ||
+            epoch != CJO_EXPORT_EPOCH.load()) {
+            return false
+        }
+        if (start == otherStart) {
+            return true
+        }
+        let bytes = other.data
+        for (i in 0..len) {
+            if (bytes[start + i] != bytes[otherStart + i]) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+@OverflowWrapping
+private func CjoImportedRefHash(bytes: Array<UInt8>, pkgId: Int64, start: Int64, len: Int64): UInt64 {
+    var hash = 5381u64 + UInt64(pkgId)
+    for (i in start..start + len) {
+        hash = hash * 33u64 + UInt64(bytes[i])
+    }
+    return hash
+}
+
 // ReferenceLoader.cpp:25-35 SetFuncParentReference.
 private func SetFuncParentReference(funcDecl: FuncDecl, parentDecl: Decl): Unit {
     let body = funcDecl.funcBody.getOrThrow()
@@ -1220,6 +1297,8 @@ public class CjoSignatureMaterializer {
     private var idToFileMap: HashMap<UInt64, File>
     private let importedPackages: ArrayList<Package>
     private let importedFullPackageNames: ArrayList<String> = ArrayList<String>()
+    private var importedExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
+    private var importedExportMapsEpoch: Int64 = -1
     private let packageDecls: HashMap<String, PackageDecl>
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
     var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
@@ -1229,13 +1308,22 @@ public class CjoSignatureMaterializer {
     private var flatAllTypes: Int64 = -1
     private var flatAllExprs: Int64 = -1
     private var flatImports: Int64 = -1
+    private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
+    private var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
+    private var flatImportExportMapsEpoch: Int64 = -1
+    private let resolvedImports = HashMap<UInt64, CjoResolvedImport>()
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
+    // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
+    private var typeTablesCache: Option<CjoTableVectorCache> = None
+    private var exprTablesCache: Option<CjoTableVectorCache> = None
     private var allTypes: Array<Option<Ty>> = Array<Option<Ty>>()
     private let typeManager: FaithfulSemaTypeManager
     private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
         HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit>()
     var packageIndex: Option<CjoPackageIndex> = None
+    // Worker-side verify/index result for the buffer being loaded; consumed at most once.
+    private var prebuiltArtifacts: Option<PrebuiltCjoArtifacts> = None
     private let pendingDecls = ArrayList<UInt32>()
     private let pendingExprs = ArrayList<UInt32>()
     private let pendingTypes = ArrayList<(Array<Option<Ty>>, Int64)>()
@@ -1310,10 +1398,44 @@ public class CjoSignatureMaterializer {
 
     // ImportManager hands off a freshly read buffer with no external writer.
     func LoadOwnedPackageDependencies(newData: Array<UInt8>): Bool {
+        return LoadOwnedPackageDependencies(newData, None)
+    }
+
+    // A prefetch worker may already have verified the buffer and built its decl index.
+    // Only matching, successful results are adopted; anything else reruns the serial path,
+    // so diagnostics and the resulting index are identical for every job count.
+    func LoadOwnedPackageDependencies(newData: Array<UInt8>, prebuilt: Option<PrebuiltCjoArtifacts>): Bool {
+        prebuiltArtifacts = prebuilt
+        try {
+            return LoadOwnedPackageDependenciesImpl(newData)
+        } finally {
+            prebuiltArtifacts = None
+        }
+    }
+
+    private func PrebuiltVerified(size: Int64): Bool {
+        if (let Some(prebuilt) <- prebuiltArtifacts) {
+            return prebuilt.verified && prebuilt.dataSize == size
+        }
+        return false
+    }
+
+    private func TakePrebuiltIndex(reader: CjoFlatBuffer): Option<CjoPackageIndex> {
+        let prebuilt = prebuiltArtifacts ?? return None
+        prebuiltArtifacts = None
+        if (!prebuilt.verified || prebuilt.dataSize != reader.data.size || prebuilt.vector != flatAllDecls ||
+            prebuilt.source != importSrcCode || prebuilt.macroPkg != pkg.isMacroPackage ||
+            prebuilt.packageName != packageName) {
+            return None
+        }
+        return prebuilt.index
+    }
+
+    private func LoadOwnedPackageDependenciesImpl(newData: Array<UInt8>): Bool {
         let previousData = data
         let previousTable = packageTable
         data = Some(newData)
-        if (!VerifyForData("ast")) { data = previousData; return false }
+        if (!PrebuiltVerified(newData.size) && !VerifyForData("ast")) { data = previousData; return false }
         packageTable = Some(GetPackage(newData))
         if (!CheckCjoVersion()) {
             data = previousData
@@ -1326,6 +1448,7 @@ public class CjoSignatureMaterializer {
         let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
         importedFullPackageNames.clear()
+        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
         let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
@@ -1469,14 +1592,12 @@ public class CjoSignatureMaterializer {
         var wordIndex: UInt32 = 0u32
         while (wordIndex < rawAttrs.size()) {
             let word = rawAttrs.GetUInt64(wordIndex)
-            var bit: Int64 = 0
-            while (bit < 64) {
-                if ((word & (1u64 << UInt64(bit))) != 0u64) {
-                    if (let Some(attr) <- FlatAttributeByIndex(Int64(wordIndex) * 64 + bit)) {
+            if (word != 0u64) {
+                ForEachCjoWireAttrBit(word, Int64(wordIndex) * 64, { idx: Int64 =>
+                    if (let Some(attr) <- FlatAttributeByIndex(idx)) {
                         attrs.SetAttr(attr, true)
                     }
-                }
-                bit++
+                })
             }
             wordIndex++
         }
@@ -1771,6 +1892,9 @@ public class CjoSignatureMaterializer {
             flatAllDecls = reader.VectorField(root, 20)
             flatAllExprs = reader.VectorField(root, 22)
             flatImports = reader.VectorField(root, 12)
+            flatImportNames = Array<Option<String>>()
+            flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+            resolvedImports.clear()
             if (!BuildDeclIndex()) { return HashSet<String>() }
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
@@ -1888,11 +2012,32 @@ public class CjoSignatureMaterializer {
         return PackageFormat_Decl(data.getOrThrow(), row.table)
     }
 
+    // LoadType/GetFormatExprByIndex run once per referenced type/expr; reuse the
+    // root-table vtable walk instead of re-resolving allTypes/allExprs each call.
+    private func AllTypeTables(): Vector<Offset<Any>> {
+        let table = packageTable.getOrThrow()
+        if (let Some(cache) <- typeTablesCache) {
+            if (cache.IsFor(table)) { return cache.vector }
+        }
+        let vector = table.GetAllTypes().getOrThrow()
+        typeTablesCache = Some(CjoTableVectorCache(table, vector))
+        return vector
+    }
+
+    private func AllExprTables(): Vector<Offset<Any>> {
+        let table = packageTable.getOrThrow()
+        if (let Some(cache) <- exprTablesCache) {
+            if (cache.IsFor(table)) { return cache.vector }
+        }
+        let vector = table.GetAllExprs().getOrThrow()
+        exprTablesCache = Some(CjoTableVectorCache(table, vector))
+        return vector
+    }
+
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
     private func GetFormatExprByIndex(exprIndex: UInt32): PackageFormat_Expr {
         CJC_ASSERT(exprIndex != 0u32)
-        let tables = packageTable.getOrThrow().GetAllExprs().getOrThrow()
-        return PackageFormat_Expr(data.getOrThrow(), tables.GetOffset(exprIndex - 1u32))
+        return PackageFormat_Expr(data.getOrThrow(), AllExprTables().GetOffset(exprIndex - 1u32))
     }
 
     // ASTLoaderImpl.h:347-351 GetExprByIndex.
@@ -1923,6 +2068,24 @@ public class CjoSignatureMaterializer {
         return Position(fileId, Int64(line), Int64(column))
     }
 
+    // Same per-slot reuse as FlatImportExportMap, for FullIds read through the generated bindings.
+    // Sized from `importedFullPackageNames`, so appended slots start empty; reset wherever that
+    // list is cleared.
+    private func ImportedExportMap(slot: Int64, fullPackageName: String): Option<HashMap<String, Decl>> {
+        let epoch = CJO_EXPORT_EPOCH.load()
+        if (importedExportMaps.size != importedFullPackageNames.size || importedExportMapsEpoch != epoch) {
+            importedExportMaps = Array<Option<HashMap<String, Decl>>>(importedFullPackageNames.size, repeat: None)
+            importedExportMapsEpoch = epoch
+        }
+        let cached = importedExportMaps[slot]
+        if (cached.isSome()) {
+            return cached
+        }
+        let found = exportIdDeclMaps.get(fullPackageName)
+        importedExportMaps[slot] = found
+        return found
+    }
+
     // ASTLoader.cpp:543-578 GetDeclFromIndex.
     private func GetDeclFromIndex(fullId: Option<PackageFormat_FullId>): Option<Decl> {
         let id = fullId ?? return None
@@ -1938,7 +2101,7 @@ public class CjoSignatureMaterializer {
         }
         let fullPackageName = importedFullPackageNames[Int64(pkgIndex)]
         let exportId = id.GetDecl().getOrThrow().str()
-        if (let Some(exportIdDeclMap) <- exportIdDeclMaps.get(fullPackageName)) {
+        if (let Some(exportIdDeclMap) <- ImportedExportMap(Int64(pkgIndex), fullPackageName)) {
             if (let Some(decl) <- exportIdDeclMap.get(exportId)) { return Some(decl) }
         }
         if (let Some(found) <- ReservePeerExport(fullPackageName, exportId)) { return Some(found) }
@@ -1977,8 +2140,7 @@ public class CjoSignatureMaterializer {
         CheckCjoTypeIndex(tyIndex, allTypes.size)
         let index = tyIndex - 1u32
         if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
-        let typeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
-        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), typeTables.GetOffset(index))
+        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), AllTypeTables().GetOffset(index))
         if (GetPrimitiveTy(index, typeObj)) { return allTypes[Int64(index)].getOrThrow() }
         let kind = typeObj.GetKind()
         if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
@@ -2497,6 +2659,7 @@ public class CjoSignatureMaterializer {
         let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
         allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
         importedFullPackageNames.clear()
+        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
         let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
         var importIndex: UInt32 = 0u32
         while (importIndex < importTables.size()) {
@@ -2509,6 +2672,9 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
+        flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2538,6 +2704,9 @@ public class CjoSignatureMaterializer {
         flatAllDecls = reader.VectorField(root, 20)
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
+        flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         let specificFeatures = CollectFeaturesFromPackage(targetPkg)
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
@@ -2760,6 +2929,9 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
+        flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2792,6 +2964,9 @@ public class CjoSignatureMaterializer {
         flatAllDecls = reader.VectorField(root, 20)
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
+        flatImportNames = Array<Option<String>>()
+        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
         allFileIds = Array<UInt64>(fileSize, repeat: 0u64)
@@ -2895,8 +3070,8 @@ public class CjoSignatureMaterializer {
         let reader = flat.getOrThrow()
         if (flatAllDecls >= 0 && flatAllTypes >= 0 && reader.StringField(reader.RootTable(), 8) == packageName) {
             try {
-                packageIndex = Some(CjoPackageIndex(reader, flatAllDecls, importSrcCode, pkg.isMacroPackage,
-                    recordDecodeJobs, packageName))
+                packageIndex = Some(TakePrebuiltIndex(reader) ?? CjoPackageIndex(reader, flatAllDecls, importSrcCode,
+                    pkg.isMacroPackage, recordDecodeJobs, packageName))
             } catch (error: Exception) {
                 ReportDecodeFailure(error)
                 return false
@@ -3186,6 +3361,8 @@ public class CjoSignatureMaterializer {
     private func DiscardPendingDecls(): Unit {
         for ((types, index) in pendingTypes) { types[index] = None }
         let exports = GetCurrentExportIdDeclMap()
+        // Export entries may be removed below: drop every loader's remembered imported references.
+        if (!pendingCacheExports.isEmpty() || !pendingDecls.isEmpty()) { let _ = CJO_EXPORT_EPOCH.fetchAdd(1) }
         for (key in pendingCacheExports) { exports.remove(key) }
         if (pendingDecls.isEmpty()) { ClearPending(); return }
         let index = packageIndex.getOrThrow()
@@ -5634,45 +5811,104 @@ public class CjoSignatureMaterializer {
         if (fullIdTable < 0) {
             return None
         }
-        let id = ReadFlatFullId(reader, fullIdTable)
-        if (id.pkgId == -1) {
+        // Same-package references (-2) never read the decl string; decode it only for
+        // package (-3) and imported (>= 0) references so the hot local path stays allocation-free.
+        let pkgId = reader.I32Field(fullIdTable, 4, 0)
+        if (pkgId == -1) {
             return None
         }
-        if (id.pkgId == -2) {
-            return if (selective) { LoadDecl(id.index) } else { allLoadedDecls.get(id.index) }
+        if (pkgId == -2) {
+            let index = reader.U32Field(fullIdTable, 8, 0u32)
+            return if (selective) { LoadDecl(index) } else { allLoadedDecls.get(index) }
         }
-        if (id.pkgId == -3) {
-            return FindImportedPackageDecl(id.decl)
+        if (pkgId == -3) {
+            return FindImportedPackageDecl(ReadFlatFullId(reader, fullIdTable, pkgId).decl)
         }
-        return ResolveImportedFullId(id)
+        // A reference that already resolved through its package's export map is answered from the
+        // raw decl bytes; anything else takes the decoding path below unchanged.
+        var start: Int64 = 0
+        var len: Int64 = 0
+        var key: UInt64 = 0
+        let namePos = reader.OffsetField(fullIdTable, 6)
+        if (pkgId >= 0 && namePos >= 0 && namePos + 4 <= reader.data.size) {
+            let nameLen = Int64(reader.U32At(namePos))
+            if (nameLen > 0 && namePos + 4 + nameLen <= reader.data.size) {
+                start = namePos + 4
+                len = nameLen
+                key = CjoImportedRefHash(reader.data, pkgId, start, len)
+                if (let Some(entry) <- resolvedImports.get(key)) {
+                    if (entry.Matches(reader, pkgId, start, len)) {
+                        return Some(entry.decl)
+                    }
+                }
+            }
+        }
+        return ResolveImportedFullId(ReadFlatFullId(reader, fullIdTable, pkgId), reader, key, start, len)
     }
 
     private func LoadFlatLocalDeclFromFullId(reader: CjoFlatBuffer, fullIdTable: Int64): Option<Decl> {
         if (fullIdTable < 0) {
             return None
         }
-        let id = ReadFlatFullId(reader, fullIdTable)
-        if (id.pkgId != -2 || id.index == 0u32) {
+        let pkgId = reader.I32Field(fullIdTable, 4, 0)
+        let index = reader.U32Field(fullIdTable, 8, 0u32)
+        if (pkgId != -2 || index == 0u32) {
             return None
         }
-        if (let Some(loaded) <- allLoadedDecls.get(id.index)) {
+        if (let Some(loaded) <- allLoadedDecls.get(index)) {
             return Some(loaded)
         }
-        if (let Some(record) <- GetFormatDeclByIndexImpl(id.index)) {
+        if (let Some(record) <- GetFormatDeclByIndexImpl(index)) {
             return EnsureFlatDecl(record)
         }
         return None
     }
 
-    private func ReadFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64): CjoFullId {
+    private func ReadFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64, pkgId: Int64): CjoFullId {
         return CjoFullId(
-            reader.I32Field(fullIdTable, 4, 0),
+            pkgId,
             reader.StringField(fullIdTable, 6),
             reader.U32Field(fullIdTable, 8, 0u32)
         )
     }
 
-    private func ResolveImportedFullId(id: CjoFullId): Option<Decl> {
+    // Every imported reference names its package by import slot; decode each slot's UTF-8 once
+    // per flat buffer instead of once per reference. Reset wherever `flatImports` is reassigned.
+    private func FlatImportName(reader: CjoFlatBuffer, importIdx: Int64): String {
+        let count = reader.VectorLength(flatImports)
+        if (flatImportNames.size != count) {
+            flatImportNames = Array<Option<String>>(count, repeat: None)
+        }
+        if (let Some(cached) <- flatImportNames[importIdx]) {
+            return cached
+        }
+        let name = reader.StringAt(reader.VectorOffsetElement(flatImports, importIdx))
+        flatImportNames[importIdx] = Some(name)
+        return name
+    }
+
+    // A package's export map is created once and afterwards only gains or loses entries, so an
+    // imported reference reuses the map found for its import slot instead of hashing the package
+    // name again. A missing map is not remembered; reset together with `flatImportNames`.
+    private func FlatImportExportMap(reader: CjoFlatBuffer, importIdx: Int64,
+        packageName: String): Option<HashMap<String, Decl>> {
+        let count = reader.VectorLength(flatImports)
+        let epoch = CJO_EXPORT_EPOCH.load()
+        if (flatImportExportMaps.size != count || flatImportExportMapsEpoch != epoch) {
+            flatImportExportMaps = Array<Option<HashMap<String, Decl>>>(count, repeat: None)
+            flatImportExportMapsEpoch = epoch
+        }
+        let cached = flatImportExportMaps[importIdx]
+        if (cached.isSome()) {
+            return cached
+        }
+        let found = exportIdDeclMaps.get(packageName)
+        flatImportExportMaps[importIdx] = found
+        return found
+    }
+
+    private func ResolveImportedFullId(id: CjoFullId, source: CjoFlatBuffer, key: UInt64, start: Int64,
+        len: Int64): Option<Decl> {
         let importIdx = id.pkgId
         if (flatImports < 0 || importIdx < 0 || (let None <- flat)) {
             return None
@@ -5681,13 +5917,17 @@ public class CjoSignatureMaterializer {
         if (importIdx >= reader.VectorLength(flatImports)) {
             return None
         }
-        let packageName = reader.StringAt(reader.VectorOffsetElement(flatImports, importIdx))
+        let packageName = FlatImportName(reader, importIdx)
         if (packageName.isEmpty()) {
             return None
         }
         if (!id.decl.isEmpty()) {
-            if (let Some(exportIdDeclMap) <- exportIdDeclMaps.get(packageName)) {
+            if (let Some(exportIdDeclMap) <- FlatImportExportMap(reader, importIdx, packageName)) {
                 if (let Some(found) <- exportIdDeclMap.get(id.decl)) {
+                    if (len > 0) {
+                        resolvedImports[key] = CjoResolvedImport(source, importIdx, start, len,
+                            CJO_EXPORT_EPOCH.load(), found)
+                    }
                     return Some(found)
                 }
             }
@@ -6284,6 +6524,90 @@ private func ReadPrefetchedCjoBytes(path: String, expectedSize: Int64): Option<A
     return None
 }
 
+// Pure verify/index result computed on an import prefetch worker for one CJO buffer.
+class PrebuiltCjoArtifacts {
+    let dataSize: Int64
+    let verified: Bool
+    let index: Option<CjoPackageIndex>
+    let vector: Int64
+    let source: Bool
+    let macroPkg: Bool
+    let packageName: String
+
+    init(dataSize: Int64) {
+        this.dataSize = dataSize
+        this.verified = false
+        this.index = None
+        this.vector = -1
+        this.source = false
+        this.macroPkg = false
+        this.packageName = ""
+    }
+
+    init(dataSize: Int64, index: Option<CjoPackageIndex>, vector: Int64, source: Bool, macroPkg: Bool,
+        packageName: String) {
+        this.dataSize = dataSize
+        this.verified = true
+        this.index = index
+        this.vector = vector
+        this.source = source
+        this.macroPkg = macroPkg
+        this.packageName = packageName
+    }
+}
+
+// Bytes in, artifacts out: never touches diagnostics, SourceManager, packages or ImportManager
+// maps. Any failure yields an unverified, index-less result and the owner reruns the original
+// serial VerifyForData/BuildDeclIndex, which reports exactly the serial diagnostics.
+func PrebuildCjoArtifacts(data: Array<UInt8>, source: Bool, buildIndex: Bool): PrebuiltCjoArtifacts {
+    try {
+        let reader = CjoFlatBuffer(data)
+        if (!reader.VerifyPackageBuffer()) { return PrebuiltCjoArtifacts(data.size) }
+        let root = reader.RootTable()
+        let vector = reader.VectorField(root, 20)
+        let types = reader.VectorField(root, 18)
+        let macroPkg = reader.U8Field(root, 26, 0u8) != 0u8
+        let name = reader.StringField(root, 8)
+        var index: Option<CjoPackageIndex> = None
+        if (buildIndex && vector >= 0 && types >= 0) {
+            // jobs=1: the row table is identical for every job count and the batch is the parallel unit.
+            try {
+                index = Some(CjoPackageIndex(reader, vector, source, macroPkg, 1, name))
+            } catch (_: Exception) {
+                index = None
+            }
+        }
+        return PrebuiltCjoArtifacts(data.size, index, vector, source, macroPkg, name)
+    } catch (_: Exception) {
+        return PrebuiltCjoArtifacts(data.size)
+    }
+}
+
+// One independent slot per buffer, collected in input order regardless of completion order.
+func PrebuildCjoArtifactsBatch(buffers: ArrayList<Array<UInt8>>, source: Bool,
+    jobs: Int64): ArrayList<PrebuiltCjoArtifacts> {
+    let out = ArrayList<PrebuiltCjoArtifacts>()
+    let buildIndex = buffers.size >= 2
+    if (jobs <= 1 || buffers.size < 2) {
+        for (buffer in buffers) { out.add(PrebuildCjoArtifacts(buffer, source, buildIndex)) }
+        return out
+    }
+    let queue = TaskQueue(jobs)
+    let results = ArrayList<TaskResult<PrebuiltCjoArtifacts>>()
+    for (buffer in buffers) {
+        results.add(queue.AddTask<PrebuiltCjoArtifacts>({ => PrebuildCjoArtifacts(buffer, source, buildIndex) }))
+    }
+    queue.RunAndWaitForAllTasksCompleted()
+    for (result in results) { out.add(result.get()) }
+    return out
+}
+
+private func ReadAndPrebuildCjo(path: String, expectedSize: Int64, source: Bool,
+    buildIndex: Bool): Option<(Array<UInt8>, PrebuiltCjoArtifacts)> {
+    let bytes = ReadPrefetchedCjoBytes(path, expectedSize) ?? return None
+    return Some((bytes, PrebuildCjoArtifacts(bytes, source, buildIndex)))
+}
+
 public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImportManager {
     private let diag: DiagnosticEngine
     private let typeManager: FaithfulSemaTypeManager
@@ -6297,6 +6621,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     private let cjoFilePaths: HashMap<String, String> = HashMap<String, String>()
     // Only the import owner mutates this map. Workers return independent immutable file buffers.
     private let prefetchedCjoData = HashMap<String, Array<UInt8>>()
+    // Same lifetime and keys as prefetchedCjoData; filled in path order on the owner thread.
+    private let prebuiltCjoArtifacts = HashMap<String, PrebuiltCjoArtifacts>()
     private var prefetchedCjoBytes: Int64 = 0
     private var peakPrefetchedCjoBytes: Int64 = 0
     private let depPkgCjdPaths: HashMap<String, String> = HashMap<String, String>()
@@ -6620,6 +6946,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         packageDecls.clear()
         indexedLoaders.clear()
         exportIdDeclMaps.clear()
+        let _ = CJO_EXPORT_EPOCH.fetchAdd(1)
         cjoFilePaths.clear()
         ClearPrefetchedCjoBytes()
         depPkgCjdPaths.clear()
@@ -6973,6 +7300,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             writer.ExportAST(pkg, reusePreparedExportIds: preparedHere)
             return writer.AST2FB(pkg)
         } finally {
+            // A closed writer is unusable; dropping it here releases its serialization tables
+            // immediately instead of pinning them until DeleteASTWriters at pipeline end.
+            astWriters.remove(pkg)
             writer.close()
         }
     }
@@ -8587,6 +8917,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
 
     private func RemovePrefetchedCjoBytes(path: String): Unit {
+        prebuiltCjoArtifacts.remove(path)
         if (let Some(data) <- prefetchedCjoData.get(path)) {
             prefetchedCjoData.remove(path)
             prefetchedCjoBytes -= data.size
@@ -8596,6 +8927,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
 
     private func ClearPrefetchedCjoBytes(): Unit {
         prefetchedCjoData.clear()
+        prebuiltCjoArtifacts.clear()
         prefetchedCjoBytes = 0
         TracePrefetchedCjoBytes("clear")
         peakPrefetchedCjoBytes = 0
@@ -8626,11 +8958,16 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         if (prefetchedCjoBytes > peakPrefetchedCjoBytes) { peakPrefetchedCjoBytes = prefetchedCjoBytes }
         TracePrefetchedCjoBytes("reserve")
         let queue = TaskQueue(width)
-        let results = ArrayList<TaskResult<Option<Array<UInt8>>>>()
+        let results = ArrayList<TaskResult<Option<(Array<UInt8>, PrebuiltCjoArtifacts)>>>()
+        let source = importSrcCode
+        // A lone buffer keeps the serial index build, which fans rows out over all jobs.
+        let buildIndex = paths.size >= 2
         for (idx in 0..paths.size) {
             let path = paths[idx]
             let size = sizes[idx]
-            results.add(queue.AddTask<Option<Array<UInt8>>>({ => ReadPrefetchedCjoBytes(path, size) }))
+            results.add(queue.AddTask<Option<(Array<UInt8>, PrebuiltCjoArtifacts)>>({ =>
+                ReadAndPrebuildCjo(path, size, source, buildIndex)
+            }))
         }
         try {
             queue.RunAndWaitForAllTasksCompleted()
@@ -8642,8 +8979,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         for (idx in 0..results.size) {
             try {
                 let data = results[idx].get()
-                if (let Some(bytes) <- data) {
-                    prefetchedCjoData[paths[idx]] = bytes
+                if (let Some(entry) <- data) {
+                    prefetchedCjoData[paths[idx]] = entry[0]
+                    prebuiltCjoArtifacts[paths[idx]] = entry[1]
                 } else {
                     prefetchedCjoBytes -= sizes[idx]
                 }
@@ -8657,14 +8995,16 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     }
 
     private func ConsumeImportedCjoBytes(path: String,
-        window: ImportedCjoPrefetchWindow): (Bool, Array<UInt8>, String) {
+        window: ImportedCjoPrefetchWindow): (Bool, Array<UInt8>, String, Option<PrebuiltCjoArtifacts>) {
         PrefetchImportedCjoBytes(window)
         window.consumed.add(path)
         if (let Some(data) <- prefetchedCjoData.get(path)) {
+            let prebuilt = prebuiltCjoArtifacts.get(path)
             RemovePrefetchedCjoBytes(path)
-            return (true, data, "")
+            return (true, data, "", prebuilt)
         }
-        return FileUtil.ReadBinaryFileToBuffer(path)
+        let (ok, data, reason) = FileUtil.ReadBinaryFileToBuffer(path)
+        return (ok, data, reason, None)
     }
 
     private func LoadImportedPackageFromCjo(fullPackageName: String, cjoPath: String): Bool {
@@ -8677,7 +9017,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             return true
         }
         loadingPackages.add(fullPackageName)
-        let (ok, data, reason) = ConsumeImportedCjoBytes(cjoPath, window)
+        let (ok, data, reason, prebuilt) = ConsumeImportedCjoBytes(cjoPath, window)
         if (!ok) {
             loadingPackages.remove(fullPackageName)
             diag.Diagnose(DiagCategory.IMPORT_PACKAGE, DEFAULT_POSITION,
@@ -8692,7 +9032,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             packageDecls, exportIdDeclMaps, diag, typeManager, importSrcCode: importSrcCode,
             canInline: canInlineImportedSource, recordDecodeJobs: Int64(globalOptions.GetJobs()))
         materializer.SetCjoPath(cjoPath)
-        if (!materializer.LoadOwnedPackageDependencies(data)) {
+        if (!materializer.LoadOwnedPackageDependencies(data, prebuilt)) {
             loadingPackages.remove(fullPackageName)
             return false
         }

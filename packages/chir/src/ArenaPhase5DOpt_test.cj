@@ -215,6 +215,38 @@ class ArenaPhase5DOptTest {
         @Expect(graph.BottomUpSCCs().size, 4)
     }
 
+    // Edge lists exist only for functions that call something. A call-free body and
+    // a pure callee must look the same as before in both graph modes and for every
+    // job count.
+    @TestCase
+    func callGraphLeavesEdgeFreeFunctionsWithoutLists(): Unit {
+        let f = OptPackageFixture()
+        let caller = f.Fn("caller")
+        let quiet = f.Fn("quiet")
+        let callee = f.Fn("callee")
+        caller.Apply(caller.entry, callee.id)
+        for (fn in [caller, quiet, callee]) {
+            fn.Exit(fn.entry)
+            fn.Verify()
+        }
+        let graph = ArenaCallGraph(f.pkg)
+        let jobCounts: Array<Int64> = [1, 4]
+        for (jobs in jobCounts) {
+            let direct = ArenaCallGraph(f.pkg, directOnly: true, jobs: jobs)
+            @Expect(direct.DirectBottomUpSCCs(), graph.DirectBottomUpSCCs())
+            @Expect(direct.Callees(caller.id), [callee.id])
+            @Expect(direct.Callees(quiet.id).isEmpty())
+            @Expect(direct.Callees(callee.id).isEmpty())
+            @Expect(!direct.IsDirectRecursive(quiet.id))
+            @Expect(direct.DirectCallCount(callee.id), 1u32)
+        }
+        @Expect(graph.Callees(caller.id), [callee.id])
+        @Expect(graph.Callees(quiet.id).isEmpty())
+        @Expect(graph.Callees(callee.id).isEmpty())
+        @Expect(!graph.IsRecursive(quiet.id))
+        @Expect(graph.BottomUpSCCs().size, 3)
+    }
+
     @TestCase
     func callGraphIncludesVirtualAndSpawnTargets(): Unit {
         let f = OptPackageFixture()

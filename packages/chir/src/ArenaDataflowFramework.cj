@@ -40,24 +40,17 @@ func ArenaUnreachable(body: ChirBodyReader, block: BlockId): Bool {
     block == ARENA_INVALID_ID || AttributeInfoBits(body.ReadValue(body.ReadBlock(block).value).attrBits).Test(Attribute.UNREACHABLE)
 }
 
-public class ArenaDataflowFramework {
+class ArenaBlockOrder {
     private let body: ChirBodyReader
     private let order: Array<BlockId>
     private let ranks: Array<UInt32>
-    private let queue: Array<BlockId>
-    private let queued: Array<UInt8>
     private var size: Int64 = 0
-    private var head: Int64 = 0
-    private var tail: Int64 = 0
-    private var count: Int64 = 0
 
-    public init(body: ChirBodyReader) {
+    init(body: ChirBodyReader) {
         this.body = body
         let capacity = Int64(body.BlockCount())
         order = Array<BlockId>(capacity, repeat: ARENA_INVALID_ID)
         ranks = Array<UInt32>(capacity, repeat: ARENA_INVALID_ID)
-        queue = Array<BlockId>(capacity, repeat: 0)
-        queued = Array<UInt8>(capacity, repeat: 0)
         let stack = Array<ArenaBlockWorkItem>(capacity, repeat: ArenaBlockWorkItem(0, 0))
         for (g in 0u32..body.GroupCount()) {
             let entry = body.ReadGroup(g).entry
@@ -104,10 +97,30 @@ public class ArenaDataflowFramework {
     public func Rank(block: BlockId): UInt32 { ranks[Int64(block)] }
     public func OrderCount(): Int64 { size }
     public func BlockAt(rank: Int64): BlockId { order[rank] }
+}
+
+public class ArenaDataflowFramework {
+    private let order: ArenaBlockOrder
+    private let queue: Array<BlockId>
+    private let queued: Array<UInt8>
+    private var head: Int64 = 0
+    private var tail: Int64 = 0
+    private var count: Int64 = 0
+
+    public init(body: ChirBodyReader) {
+        order = ArenaBlockOrder(body)
+        queue = Array<BlockId>(order.OrderCount(), repeat: 0)
+        queued = Array<UInt8>(order.OrderCount(), repeat: 0)
+    }
+
+    public func Rank(block: BlockId): UInt32 { order.Rank(block) }
+    public func OrderCount(): Int64 { order.OrderCount() }
+    public func BlockAt(rank: Int64): BlockId { order.BlockAt(rank) }
 
     public func Schedule(block: BlockId): Unit {
-        if (Rank(block) == ARENA_INVALID_ID || queued[Int64(block)] != 0) { return }
-        queued[Int64(block)] = 1
+        let rank = Rank(block)
+        if (rank == ARENA_INVALID_ID || queued[Int64(rank)] != 0) { return }
+        queued[Int64(rank)] = 1
         queue[tail] = block
         tail = (tail + 1) % queue.size
         count++
@@ -116,12 +129,12 @@ public class ArenaDataflowFramework {
     // Start in RPO. Transfers skip bottom blocks and reschedule a successor
     // only when its incoming facts or executable-edge status change.
     public func Solve(transfer: (BlockId) -> Unit): Unit {
-        for (rank in 0..size) { Schedule(order[rank]) }
+        for (rank in 0..OrderCount()) { Schedule(BlockAt(rank)) }
         while (count > 0) {
             let block = queue[head]
             head = (head + 1) % queue.size
             count--
-            queued[Int64(block)] = 0
+            queued[Int64(Rank(block))] = 0
             transfer(block)
         }
     }

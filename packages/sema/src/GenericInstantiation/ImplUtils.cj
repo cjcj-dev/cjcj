@@ -5,6 +5,13 @@ import cjcj::ast.*
 import cjcj::sema.*
 import cjcj::sema.Test.TestManager
 
+private let TYPE_KIND_FIRST = UInt8(ASTKindIndex(ASTKind.TYPE))
+private let TYPE_KIND_LAST = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
+
+internal func IsTypeKindIndex(kind: UInt8): Bool {
+    return kind >= TYPE_KIND_FIRST && kind <= TYPE_KIND_LAST
+}
+
 public func GetDeclTy(decl: Decl): Option<Ty> {
     if (decl.astKind == ASTKind.EXTEND_DECL) {
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {

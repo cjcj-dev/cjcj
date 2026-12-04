@@ -139,6 +139,47 @@ public func IsOperatorMangleCode(code: String): Bool {
         code == "or" || code == "cl"
 }
 
+// IsOperatorMangleCode for a code given as its two bytes.
+public func IsOperatorMangleCodeBytes(first: Byte, second: Byte): Bool {
+    if (first == b'l') {
+        return second == b's' || second == b't' || second == b'e'
+    }
+    if (first == b'n') {
+        return second == b't' || second == b'g' || second == b'e'
+    }
+    if (first == b'p') {
+        return second == b'w' || second == b'l'
+    }
+    if (first == b'r') {
+        return second == b'm' || second == b's'
+    }
+    if (first == b'g') {
+        return second == b't' || second == b'e'
+    }
+    if (first == b'e') {
+        return second == b'q' || second == b'o'
+    }
+    if (first == b'i') {
+        return second == b'x'
+    }
+    if (first == b'm') {
+        return second == b'l'
+    }
+    if (first == b'd') {
+        return second == b'v'
+    }
+    if (first == b'a') {
+        return second == b'n'
+    }
+    if (first == b'o') {
+        return second == b'r'
+    }
+    if (first == b'c') {
+        return second == b'l'
+    }
+    return false
+}
+
 public func IsAutoBoxedBaseDecl(decl: Decl): Bool {
     return decl.TestAttr(Attribute.NO_MANGLE) && decl.astKind == ASTKind.CLASS_DECL
 }

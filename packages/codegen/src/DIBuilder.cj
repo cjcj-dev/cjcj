@@ -93,6 +93,7 @@ public class DIBuilder {
     private var defaultFile: LLVMMetadataRef = LLVMNullMetadata()
     private var compileUnit: LLVMMetadataRef = LLVMNullMetadata()
     private var namespaceScope: LLVMMetadataRef = LLVMNullMetadata()
+    private var defaultFunctionType = LLVMNullMetadata()
     private var refDIType: LLVMMetadataRef = LLVMNullMetadata()
     private var objDIType: LLVMMetadataRef = LLVMNullMetadata()
     private var curScope: LLVMMetadataRef = LLVMNullMetadata()
@@ -100,7 +101,7 @@ public class DIBuilder {
     private var needSubprogram: Bool = false
     private var paramNo: UIntNative = 0
     private var genericID: UInt64 = 0
-    private let lexicalBlocks: HashMap<String, LLVMMetadataRef> = HashMap<String, LLVMMetadataRef>()
+    private let lexicalBlocks = HashMap<LexicalBlockKey, LLVMMetadataRef>()
     private let typeCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
     private let enumCtorCache: HashMap<Int64, LLVMMetadataRef> = HashMap<Int64, LLVMMetadataRef>()
 
@@ -161,7 +162,7 @@ public class DIBuilder {
         }
     }
 
-    public func SetSubprogram(chirFunc: Function, function: LLVMValueRef): Unit {
+    public func SetSubprogram(chirFunc: Function, function: LLVMValueRef, isDefinition!: Bool = true): Unit {
         if (raw.isNull() || (!enabled && !enableLineInfo)) {
             return
         }
@@ -201,9 +202,15 @@ public class DIBuilder {
             scopeLine = 1u32
         }
         let subprogram = CreateFunction(scope, funcIdentifier, funcName, diFile, scopeLine, funcType, scopeLine,
-            flags, SPFlagDefinition, LLVMNullMetadata(), declaration)
+            flags, if (isDefinition) { SPFlagDefinition } else { 0u32 }, LLVMNullMetadata(), declaration)
         unsafe { LLVMSetSubprogram(function, subprogram) }
-        curScope = subprogram
+        if (isDefinition) {
+            curScope = subprogram
+        } else {
+            // DIBuilder tracks definition nodes for finalization. Resolve the
+            // declaration's temporary retained-nodes tuple while it is attached.
+            unsafe { LLVMDIBuilderFinalizeSubprogram(raw, subprogram) }
+        }
     }
 
     @When[os == "macOS" || os == "iOS"]
@@ -319,6 +326,33 @@ public class DIBuilder {
             }
         }
         unsafe { LLVMSelfhostGlobalVariableAddDebugInfo(typeTemplate, globalVar) }
+    }
+
+    // Artificial, line-only subprogram for a compiler-outlined cold helper
+    // (ColdRaiseOutliner.cj). It lives in the parent's file and, like every
+    // line-info-only subprogram, carries no name and the default function type.
+    public func CreateColdHelperSubprogram(helper: LLVMValueRef, parentSubprogram: LLVMMetadataRef,
+        line: UInt32): LLVMMetadataRef {
+        if (raw.isNull() || parentSubprogram.isNull()) {
+            return LLVMNullMetadata()
+        }
+        let file = unsafe { LLVMDIScopeGetFile(parentSubprogram) }
+        if (file.isNull()) {
+            return LLVMNullMetadata()
+        }
+        var subprogram = LLVMNullMetadata()
+        try (empty = unsafe { LibC.mallocCString("") }.asResource()) {
+            subprogram = unsafe {
+                LLVMDIBuilderCreateFunction(raw, file, empty.value, 0, empty.value, 0, file, line,
+                    CreateDefaultFunctionType(), 1, 1, line, FlagPrototyped | FlagArtificial, 1)
+            }
+        }
+        if (subprogram.isNull()) {
+            return subprogram
+        }
+        unsafe { LLVMSetSubprogram(helper, subprogram) }
+        unsafe { LLVMDIBuilderFinalizeSubprogram(raw, subprogram) }
+        return subprogram
     }
 
     public func FinalizeSubProgram(function: LLVMValueRef): Unit {
@@ -608,28 +642,20 @@ public class DIBuilder {
 
     private func GetOrCreateLexicalScope(position: DebugLocation, subprogram: LLVMMetadataRef,
         scopeInfo: ArrayList<Int64>): LLVMMetadataRef {
-        let key = ScopeInfoKey(scopeInfo)
-        if (let Some(scope) <- lexicalBlocks.get(key)) {
-            return scope
-        }
-        let parentInfo = ArrayList<Int64>()
-        var idx: Int64 = 0
-        while (idx < scopeInfo.size - 1) {
-            parentInfo.add(scopeInfo[idx])
-            idx++
-        }
-        let parentScope = if (parentInfo.size == 1) {
-            subprogram
-        } else {
-            GetOrCreateLexicalScope(position, subprogram, parentInfo)
-        }
-        let file = unsafe { LLVMDIScopeGetFile(subprogram) }
+        var parent = subprogram
         let begin = position.GetBeginPos()
-        let lexicalBlock = unsafe {
-            LLVMDIBuilderCreateLexicalBlock(raw, parentScope, file, begin.line, begin.column)
+        for (i in 1..scopeInfo.size) {
+            let key = LexicalBlockKey(scopeInfo[0], parent.toUIntNative(), scopeInfo[i])
+            if (let Some(existing) <- lexicalBlocks.get(key)) {
+                parent = existing
+            } else {
+                parent = unsafe {
+                    LLVMDIBuilderCreateLexicalBlock(raw, parent, LLVMDIScopeGetFile(subprogram), begin.line, begin.column)
+                }
+                lexicalBlocks[key] = parent
+            }
         }
-        lexicalBlocks[ScopeInfoKey(position.GetScopeInfo())] = lexicalBlock
-        return lexicalBlock
+        return parent
     }
 
     public func Finalize(): Unit {
@@ -663,7 +689,12 @@ public class DIBuilder {
     }
 
     private func CreateDefaultFunctionType(): LLVMMetadataRef {
-        return CreateSubroutineType(ArrayList<LLVMMetadataRef>())
+        if (defaultFunctionType.isNull()) {
+            defaultFunctionType = unsafe {
+                LLVMSelfhostDIBuilderCreateSubroutineType(raw, CPointer<LLVMMetadataRef>(), 0, FlagZero)
+            }
+        }
+        return defaultFunctionType
     }
 
     private func CreateFuncType(funcType: FuncType, isImported!: Bool = false, hasThis!: Bool = false): LLVMMetadataRef {
@@ -2195,13 +2226,20 @@ private func GenerateGenericFuncName(funcName: String, genericTypeParams: ArrayL
     return typeName
 }
 
-private func ScopeInfoKey(scopeInfo: ArrayList<Int64>): String {
-    var key = ""
-    for (value in scopeInfo) {
-        key += value.toString()
-        key += ":"
+// The first path component names the root, whose LLVM scope is the subprogram.
+private struct LexicalBlockKey <: Hashable & Equatable<LexicalBlockKey> {
+    LexicalBlockKey(let root: Int64, let parent: UIntNative, let child: Int64) {}
+
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return (root * 31 + parent.hashCode()) * 31 + child
     }
-    return key
+
+    public operator func ==(other: LexicalBlockKey): Bool {
+        return root == other.root && parent == other.parent && child == other.child
+    }
+
+    public operator func !=(other: LexicalBlockKey): Bool { return !(this == other) }
 }
 
 @When[os == "Windows"]

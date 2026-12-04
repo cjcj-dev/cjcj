@@ -538,6 +538,11 @@ public func GetParamTys(fd: FuncDecl, typeManager!: Option<TypeManager> = None):
 
 public func GetRealTarget(decl: Option<Decl>): Option<Decl> {
     if (let Some(value) <- decl) {
+        // Hot path (every resolved RefType/RefExpr/MemberAccess): a non-alias decl resolves to itself, so skip the
+        // visited-set allocation and the interpolated String key built by TypeCheckUtilDeclKey.
+        if (!IsTypeAliasDeclForRealTarget(value)) {
+            return decl
+        }
         let visited = HashSet<String>()
         return Some(GetRealTargetVisit(value, visited))
     }
@@ -560,8 +565,17 @@ public func GetInstanationTys(expr: Expr): ArrayList<Ty> {
 }
 
 public func GetRealTarget(decl: Decl): Decl {
+    if (!IsTypeAliasDeclForRealTarget(decl)) {
+        return decl
+    }
     let visited = HashSet<String>()
     return GetRealTargetVisit(decl, visited)
+}
+
+// Mirrors the `decl as TypeAliasDecl` test in GetRealTargetVisit: only alias decls can redirect, so any other decl is
+// returned unchanged by the visit (first visit, empty set) and the fast path is result-identical.
+func IsTypeAliasDeclForRealTarget(decl: Decl): Bool {
+    return (decl as TypeAliasDecl).isSome()
 }
 
 private func GetRealTargetVisit(decl: Decl, visited: HashSet<String>): Decl {
@@ -1021,58 +1035,51 @@ public func GetTyVars(fd: FuncDecl, ce: CallExpr, ignoreContext: Bool): ArrayLis
 }
 
 public func GetParamTysInArgsOrder(typeManager: TypeManager, ce: CallExpr, fd: FuncDecl): ArrayList<Ty> {
-    let empty = ArrayList<Ty>()
-    if (let None <- fd.funcBody) {
-        return empty
-    }
-    let body = fd.funcBody.getOrThrow()
+    let body = fd.funcBody ?? return ArrayList<Ty>(0)
     if (body.paramLists.isEmpty()) {
-        return empty
+        return ArrayList<Ty>(0)
     }
-    let paramList = body.paramLists[0]
-    let paramHasTy = ArrayList<Bool>()
-    for (param in paramList.params) {
-        paramHasTy.add(param.TestAttr(Attribute.HAS_INITIAL))
-    }
-    var namedArgFound = false
-    let tyInArgOrder = ArrayList<Ty>()
-    var argIdx: Int64 = 0
-    while (argIdx < ce.args.size) {
+    let params = body.paramLists[0].params
+    var namedCoverage: Option<Array<Bool>> = None
+    let tyInArgOrder = ArrayList<Ty>(ce.args.size)
+    for (argIdx in 0..ce.args.size) {
         let argName = GetArgName(fd, ce.args[argIdx])
         if (argName.isEmpty()) {
-            if (namedArgFound) {
-                return empty
+            if (namedCoverage.isSome()) {
+                return ArrayList<Ty>(0)
             }
-            if (argIdx < paramList.params.size) {
-                let param = paramList.params[argIdx]
-                if (let Some(paramTy) <- param.GetTy()) {
-                    tyInArgOrder.add(paramTy)
-                } else {
-                    tyInArgOrder.add(TypeManager.GetInvalidTy())
-                }
-                paramHasTy[argIdx] = true
+            if (argIdx < params.size) {
+                tyInArgOrder.add(params[argIdx].GetTy() ?? TypeManager.GetInvalidTy())
             } else if (fd.TestAttr(Attribute.C)) {
                 tyInArgOrder.add(typeManager.GetCTypeTy())
-
             } else {
-                return empty
+                return ArrayList<Ty>(0)
             }
         } else {
-            namedArgFound = true
-            if (let Some(paramInfo) <- GetParamTyAccordingToArgName(fd, argName, typeManager: Some(typeManager))) {
-                tyInArgOrder.add(paramInfo.ty)
-                if (paramInfo.index < paramHasTy.size) {
-                    paramHasTy[paramInfo.index] = true
-                }
+            let paramInfo = GetParamTyAccordingToArgName(fd, argName, typeManager: Some(typeManager)) ??
+                return ArrayList<Ty>(0)
+            let covered = if (let Some(existing) <- namedCoverage) {
+                existing
             } else {
-                return empty
+                let created = Array<Bool>(params.size, { i => i < argIdx || params[i].TestAttr(Attribute.HAS_INITIAL) })
+                namedCoverage = Some(created)
+                created
+            }
+            tyInArgOrder.add(paramInfo.ty)
+            if (paramInfo.index < covered.size) {
+                covered[paramInfo.index] = true
             }
         }
-        argIdx++
     }
-    for (hasTy in paramHasTy) {
-        if (!hasTy) {
-            return empty
+    if (let Some(covered) <- namedCoverage) {
+        for (hasTy in covered) {
+            if (!hasTy) { return ArrayList<Ty>(0) }
+        }
+    } else {
+        var index = ce.args.size
+        while (index < params.size) {
+            if (!params[index].TestAttr(Attribute.HAS_INITIAL)) { return ArrayList<Ty>(0) }
+            index++
         }
     }
     return tyInArgOrder

@@ -18,6 +18,8 @@ class ArenaCodeGenBody {
     let function: Function
     private var foundLandingPad = false
     prop hasLandingPad: Bool { get() { foundLandingPad } }
+    prop hasValuesToLoad: Bool { get() { valuesToLoad.isSome() } }
+    prop hasBoxedValuesToLoad: Bool { get() { boxedValuesToLoad.isSome() } }
     let symbols: ArenaCodeGenSymbols
     private let groups: Array<Option<BlockGroup>>
     private let blocks: Array<Option<Block>>
@@ -27,8 +29,11 @@ class ArenaCodeGenBody {
     private let blockIds = HashMap<Int64, Int64>()
     let mappedValues: Array<Option<CGValue>>
     let mappedBlocks: Array<Option<LLVMBasicBlockRef>>
-    let valuesToLoad: Array<Option<(LLVMTypeRef, LLVMValueRef)>>
-    let boxedValuesToLoad: Array<Option<(LLVMTypeRef, LLVMValueRef)>>
+    // Written only while lowering CHIR Debug nodes (IRBuilder CreateLocalVarPointer,
+    // CreateValuePointer, CreateBoxedValueForValueType). A body that lowers none
+    // never needs them, so each table is allocated by its first write.
+    private var valuesToLoad: Option<Array<Option<(LLVMTypeRef, LLVMValueRef)>>> = None
+    private var boxedValuesToLoad: Option<Array<Option<(LLVMTypeRef, LLVMValueRef)>>> = None
 
     init(reader: ChirBodyReader, function: Function, symbols: ArenaCodeGenSymbols) {
         this.reader = reader
@@ -40,8 +45,6 @@ class ArenaCodeGenBody {
         expressions = Array<Option<Expression>>(Int64(reader.ExprCount()), { _ => None })
         mappedValues = Array<Option<CGValue>>(values.size, { _ => None })
         mappedBlocks = Array<Option<LLVMBasicBlockRef>>(blocks.size, { _ => None })
-        valuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
-        boxedValuesToLoad = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
 
         for (i in 0..groups.size) {
             let row = reader.ReadGroup(UInt32(i))
@@ -121,6 +124,32 @@ class ArenaCodeGenBody {
     func ExpressionAt(id: ExprId): Expression { expressions[Int64(id)].getOrThrow() }
     func ValueIndex(value: Value): Option<Int64> { valueIds.get(value.nodeId) }
     func BlockIndex(block: Block): Option<Int64> { blockIds.get(block.nodeId) }
+    func SetValueToLoad(index: Int64, slot: (LLVMTypeRef, LLVMValueRef)): Unit {
+        if (let Some(existing) <- valuesToLoad) {
+            existing[index] = Some(slot)
+            return
+        }
+        let created = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
+        created[index] = Some(slot)
+        valuesToLoad = Some(created)
+    }
+    func ValueToLoad(index: Int64): Option<(LLVMTypeRef, LLVMValueRef)> {
+        if (let Some(existing) <- valuesToLoad) { return existing[index] }
+        return None
+    }
+    func SetBoxedValueToLoad(index: Int64, slot: (LLVMTypeRef, LLVMValueRef)): Unit {
+        if (let Some(existing) <- boxedValuesToLoad) {
+            existing[index] = Some(slot)
+            return
+        }
+        let created = Array<Option<(LLVMTypeRef, LLVMValueRef)>>(values.size, { _ => None })
+        created[index] = Some(slot)
+        boxedValuesToLoad = Some(created)
+    }
+    func BoxedValueToLoad(index: Int64): Option<(LLVMTypeRef, LLVMValueRef)> {
+        if (let Some(existing) <- boxedValuesToLoad) { return existing[index] }
+        return None
+    }
     func Root(): GroupSlot { reader.ReadGroup(reader.RootGroup()) }
 
     func ParameterAt(index: Int64): Parameter {

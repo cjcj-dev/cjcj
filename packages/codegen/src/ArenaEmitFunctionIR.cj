@@ -15,7 +15,7 @@ func ArenaBlockSuccessors(reader: ChirBodyReader, block: BlockId): ArrayList<Blo
     return blocks
 }
 
-func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: LLVMValueRef): Unit {
+func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, cgFunc: CGFunction): Unit {
     let reader = body.reader
     let entry = body.Root().entry
     if (entry == ARENA_INVALID_ID) { return }
@@ -23,6 +23,7 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: 
     let pending = ArrayList<BlockId>([entry])
     let order = ArrayList<BlockId>()
     try (builder = IRBuilder2(cgMod)) {
+        builder.SetInsertCGFunction(cgFunc)
         while (!pending.isEmpty()) {
             let id = pending[pending.size - 1]
             pending.remove(at: pending.size - 1)
@@ -30,7 +31,7 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: 
             visited[Int64(id)] = true
             order.add(id)
             let block = body.BlockAt(id)
-            cgMod.CreateOrGetMappedBB(builder, rawFunction, block)
+            cgMod.CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), block)
             EmitLandingPad(cgMod, block)
             let successors = ArenaBlockSuccessors(reader, id)
             var i = successors.size
@@ -40,13 +41,13 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, rawFunction: 
             }
         }
         for (id in order) {
-            try (scope = CodeGenBlockScope(builder, body.BlockAt(id))) {
-                let frozenBlock = Some((body.mappedBlocks[Int64(id)].getOrThrow(), body.function))
+            let block = body.mappedBlocks[Int64(id)].getOrThrow()
+            try (scope = CodeGenBlockScope(builder, block)) {
                 var exprId = reader.ReadBlock(id).firstExpr
-                if (exprId != ARENA_INVALID_ID) { PrepareExpressionBlock(cgMod, builder, body.function) }
+                if (exprId != ARENA_INVALID_ID) { builder.CreateGenericParaDeclare(cgFunc) }
                 while (exprId != ARENA_INVALID_ID) {
                     let expr = body.ExpressionAt(exprId)
-                    let raw = EmitOneExpression(cgMod, builder, expr, frozenBlock: frozenBlock, arenaExpr: Some(exprId))
+                    let raw = EmitOneExpression(cgMod, builder, expr, block, body.function, exprId)
                     let result = reader.ReadExpr(exprId).result
                     if (!raw.isNull() && result != ARENA_INVALID_ID) {
                         let value = body.ValueAt(result).AsLocalVar().getOrThrow()

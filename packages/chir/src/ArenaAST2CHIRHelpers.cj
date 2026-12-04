@@ -97,3 +97,84 @@ func TranslateLocationWithoutScope(context: CHIRContext, beginPos: AstPosition,
 foreign {
     func CJSelfhostStrtoldToFloat32(value: CString): Float64
 }
+
+// Single-entry memo for ChirStringTable.PreparedId keyed by the exact path string.
+// Debug locations of consecutive AST nodes nearly always come from the same file, so a
+// String equality check replaces the hash + table probe. Misses (and failures) defer to
+// PreparedId unchanged, so returned ids and thrown errors are identical to the uncached call.
+// Not thread-safe by design: each ArenaTranslator owns one instance and runs on one thread.
+internal class ArenaLastPathId {
+    private var hasLast: Bool = false
+    private var lastPath: String = ""
+    private var lastId: StrId = 0
+
+    func Resolve(path: String, table: ChirStringTable): StrId {
+        if (hasLast && lastPath == path) { return lastId }
+        let id = table.PreparedId(path)
+        lastPath = path
+        lastId = id
+        hasLast = true
+        return id
+    }
+}
+
+// Translators that are prepared but not yet run are the only owners of their
+// prepare-time side tables, so direct lowering prepares and runs a fixed window
+// of items at a time. The window is a constant rather than a function of the
+// worker count: the items, their preparation order and the publish order are the
+// same for every job count.
+let ARENA_A2C_DIRECT_BATCH: Int64 = 1024
+
+// End of the window that starts at `lo`; a non-positive batch still advances.
+func ArenaDirectBatchEnd(lo: Int64, total: Int64, batch: Int64): Int64 {
+    let step = if (batch > 0) { batch } else { 1 }
+    if (total - lo > step) { lo + step } else { total }
+}
+
+// Import preserves the block order of each group and instruction order within each block.
+// For a flat body only the block directory is needed to locate the recorded terminators.
+private func IndexImportedBlocks(body: ChirFuncArena, group: BlockGroup, groupId: GroupId,
+    ids: HashMap<Block, BlockId>): Unit {
+    let row = body.ReadGroup(groupId)
+    let span = ArenaSpan(start: row.blockStart, len: row.blockLen)
+    let blocks = group.GetBlocksRef()
+    for (i in 0..blocks.size) {
+        let block = blocks[i]
+        let id = body.IdAt(span, UInt32(i))
+        ids[block] = id
+        if (body.GroupCount() == 1) { continue }
+        var exprId = body.ReadBlock(id).firstExpr
+        for (expr in block.GetExpressionsRef()) {
+            if (let Some(groups) <- expr.GetBlockGroupsRef()) {
+                let children = body.OwnedGroups(exprId)
+                for (j in 0..groups.size) {
+                    IndexImportedBlocks(body, groups[j], body.IdAt(children, UInt32(j)), ids)
+                }
+            }
+            exprId = body.ReadLink(exprId).next
+        }
+    }
+}
+
+func ArenaApplyMaybeUnreachable(arena: ChirArenaPackage, body: ChirFuncArena, group: BlockGroup,
+    pending: HashMap<Block, Expression>): Unit {
+    if (pending.isEmpty()) { return }
+    let blocks = HashMap<Block, BlockId>()
+    IndexImportedBlocks(body, group, body.RootGroup(), blocks)
+    for ((block, id) in blocks) {
+        let term = pending.remove(block) ?? continue
+        let source = term.GetParentBlock() ?? continue
+        let sourceId = blocks.get(source) ?? continue
+        let exprs = source.GetExpressionsRef()
+        var legacy = exprs.size
+        var imported = body.ReadBlock(sourceId).lastExpr
+        while (legacy > 0) {
+            legacy--
+            if (refEq(exprs[legacy], term)) {
+                arena.maybeUnreachable[(UInt64(body.FunctionId()) << 32) | UInt64(id)] = imported
+                break
+            }
+            imported = body.ReadLink(imported).prev
+        }
+    }
+}

@@ -119,8 +119,14 @@ class ArenaDeclarationSyncCodeGenTest {
             @Assert(refEq(fn, synced.TryGetGlobalFunc("@call" + suffix).getOrThrow()))
             @Assert(refEq(gv, synced.TryGetGlobalVar("@data" + suffix).getOrThrow()))
         }
-        @ExpectThrows[IllegalStateException](symbols.FunctionReference(fnId, types.strings.Intern("@unknown")))
-        @ExpectThrows[IllegalStateException](symbols.GlobalReference(gvId, types.strings.Intern("@unknown")))
+        try {
+            let _ = symbols.FunctionReference(fnId, types.strings.Intern("@unknown"))
+            @Fail("unexpected function alias resolved")
+        } catch (_: IllegalStateException) {}
+        try {
+            let _ = symbols.GlobalReference(gvId, types.strings.Intern("@unknown"))
+            @Fail("unexpected global alias resolved")
+        } catch (_: IllegalStateException) {}
         let ir = VerifiedIR(cold, synced, arena, ".declarations.ll")
         for (callee in ["@rawExport(", "@_CLdirect(", "@callFirst(", "@callSecond("]) {
             @Assert(ir.split("\n").any({ line => line.contains("call ") && line.contains(callee) }))

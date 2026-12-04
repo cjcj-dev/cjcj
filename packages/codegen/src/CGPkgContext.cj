@@ -7,7 +7,6 @@ import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
 import cjcj::chir.ChirArenaPackage
-import cjcj::chir.Function
 import cjcj::chir.FuncId
 import cjcj::chir.ClassType
 import cjcj::chir.GlobalValue

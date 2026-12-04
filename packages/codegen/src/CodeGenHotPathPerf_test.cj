@@ -21,6 +21,58 @@ public class CodeGenHotPathPerfTest {
     }
 
     @TestCase
+    public func testModeEmitsVerifiableDebugInfoForDeclarations(): Unit {
+        let chir = CHIRBuilder(CHIRContext())
+        let pkg = chir.CreatePackage("declaration_debug_info")
+        let fn = chir.CreateFunction(chir.context.GetFuncTy(ArrayList<Type>(), chir.context.GetUnitTy()), "external")
+        let options = GlobalOptions()
+        options.enableCompileTest = true
+        options.displayLineInfo = true
+        let ctx = TestCodeGenContext(CHIRData(chir.context, pkg), options, false, DiagnosticEngine())
+        let module = CGModule(SubCHIRPackage(1), ctx)
+        try {
+            let raw = EmitFunctionIR(module, fn).getOrThrow().GetRawFunction()
+            module.FinalizeDebugInfo()
+            @Assert(unsafe { LLVMIsDeclaration(raw) } != 0)
+            @Assert(!unsafe { LLVMGetSubprogram(raw) }.isNull())
+            @Expect(module.Verify())
+        } finally {
+            module.Clear()
+            ctx.Clear()
+        }
+    }
+
+    @TestCase
+    public func nestedDebugScopesShareTheirLexicalParent(): Unit {
+        let chir = CHIRBuilder(CHIRContext())
+        let module = NewModule(chir)
+        try (ir = IRBuilder2(module)) {
+            let fn = chir.CreateFunction(chir.context.GetFuncTy(ArrayList<Type>(), chir.context.GetUnitTy()), "scopes")
+            let raw = module.GetOrInsertFunction("scopes", unsafe {
+                LLVMFunctionType(LLVMVoidTypeInContext(ir.GetLLVMContext().raw), CPointer<LLVMTypeRef>(), 0u32, 0)
+            })
+            let di = module.GetDIBuilder().getOrThrow()
+            di.SetSubprogram(fn, raw)
+            for ((i, leaf) in [20i64, 21i64, 20i64].enumerate()) {
+                let bb = ir.CreateBasicBlockAtEnd(raw, "scope")
+                ir.SetInsertPoint(bb)
+                let pos = Position(UInt32(i + 1), 1u32)
+                let loc = DebugLocation("scopes.cj", 1u32, pos, pos, scopeInfo: ArrayList<Int64>([0, 10, leaf]))
+                let md = di.CreateDILoc(bb, loc, ExprKind.EXIT, Some(fn))
+                unsafe { LLVMInstructionSetDebugLoc(ir.CreateRetVoid(), md) }
+            }
+            di.FinalizeSubProgram(raw)
+            module.FinalizeDebugInfo()
+            @Assert(module.Verify())
+            let text = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(text.split("!DILexicalBlock(").size - 1, 3)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func staticGenericTopologicalSortPreservesContentOrderForTies(): Unit {
         let module = NewModule(CHIRBuilder(CHIRContext()))
         try {

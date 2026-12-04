@@ -75,7 +75,7 @@ private let FALLBACK_BATCH_SIZE: Int64 = 256
 
 private class FallbackBodySlot {
     var publish: Option<() -> Unit> = None
-    var maybeUnreachable: HashMap<Block, Expression> = HashMap<Block, Expression>()
+    let maybeUnreachable = HashMap<Block, Expression>()
     var prepDelta: Option<PreparedDelta> = None
     var extraDeltas: Option<HashMap<Int64, PreparedDelta>> = None
     let mergedPtrGroupIds: ArrayList<Int64> = ArrayList<Int64>()
@@ -96,12 +96,53 @@ internal func ArenaCompactLambdaParams(values: ArrayList<Value>, start: Int64): 
     if (write < total) { values.remove(write..total) }
 }
 
-private class ArenaInitFileVars {
+class ArenaInitFileVars {
     public let file: AstFile
     public let vars: ArrayList<AstDecl> = ArrayList<AstDecl>()
 
     public init(file: AstFile) {
         this.file = file
+    }
+}
+
+func ArenaInitSameFile(left: AstFile, right: AstFile): Bool {
+    return left.fileName == right.fileName && left.begin.hashCode() == right.begin.hashCode() &&
+        left.end.hashCode() == right.end.hashCode()
+}
+
+/// Lookup index over per-file init entries, bucketed by file name. Bucket order is insertion order and
+/// `ArenaInitSameFile` implies equal file names, so `Find` returns exactly the first entry a linear scan over
+/// the source list would return, in O(bucket) instead of O(files) per lookup.
+class ArenaInitFileVarsIndex {
+    private let byName = HashMap<String, ArrayList<ArenaInitFileVars>>()
+
+    public init() {}
+
+    public init(values: ArrayList<ArenaInitFileVars>) {
+        for (value in values) {
+            Add(value)
+        }
+    }
+
+    public func Add(value: ArenaInitFileVars): Unit {
+        if (let Some(bucket) <- byName.get(value.file.fileName)) {
+            bucket.add(value)
+            return
+        }
+        let created = ArrayList<ArenaInitFileVars>()
+        created.add(value)
+        byName[value.file.fileName] = created
+    }
+
+    public func Find(file: AstFile): Option<ArenaInitFileVars> {
+        if (let Some(bucket) <- byName.get(file.fileName)) {
+            for (value in bucket) {
+                if (ArenaInitSameFile(value.file, file)) {
+                    return value
+                }
+            }
+        }
+        return None
     }
 }
 
@@ -928,6 +969,24 @@ public struct ArenaAST2CHIRBuildResult {
     }
 }
 
+// Runs `run` over every Some slot of `inputs` on up to `jobs` workers (ArenaRunSlotWorkers). Each slot writes
+// only its own output/error index, so the arrays are identical for every job count and the caller can
+// commit results and rethrow failures in input order.
+func ArenaRunPreparedSlots<T, R>(inputs: Array<Option<T>>, outputs: Array<Option<R>>,
+    errors: Array<Option<Exception>>, jobs: Int64, run: (T) -> Option<R>): Unit {
+    ArenaRunSlotWorkers(inputs.size, jobs, { _ =>
+        { i: Int64 =>
+            if (let Some(input) <- inputs[i]) {
+                try {
+                    outputs[i] = run(input)
+                } catch (e: Exception) {
+                    errors[i] = Some(e)
+                }
+            }
+        }
+    })
+}
+
 func VerifyArenaASTTerminators(body: ChirFuncArena): Unit {
     for (i in 0..body.BlockCount()) {
         let block = body.ReadBlock(i)
@@ -1056,18 +1115,27 @@ public class ArenaAST2CHIR {
             mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager()))
         }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        RegisterAllSources()
-        CollectImportedDecls(node)
-        CollectDeclsInCurPkg(node)
-        let initOrder = GlobalDeclAnalysis(node, lowerWorkers)
+        // Main-thread phase timers: every scope below is one step of the lowering driver, so the
+        // profile shows where the translation stage spends its time without changing any order.
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C CollectDecls")) {
+            RegisterAllSources()
+            CollectImportedDecls(node)
+            CollectDeclsInCurPkg(node)
+        }
+        let analysisTimer = ProfileRecorder("AST to CHIR Translation", "A2C GlobalDeclAnalysis")
+        let initOrder = try { GlobalDeclAnalysis(node, lowerWorkers) } finally { analysisTimer.close() }
         if (failure) { throw IllegalStateException(failureReason) }
-        CacheTopLevelDeclToGlobalSymbolTable()
-        AliasDuplicateInstantiatedDecls()
-        TranslateNominalDecls(node)
-        builder.context.MergeTypes()
-        TranslateInitOfGlobalVars(initOrder)
-        builder.context.MergeTypes()
-        for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C NominalDecls")) {
+            CacheTopLevelDeclToGlobalSymbolTable()
+            AliasDuplicateInstantiatedDecls()
+            TranslateNominalDecls(node)
+            builder.context.MergeTypes()
+        }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C GlobalVarInits")) {
+            TranslateInitOfGlobalVars(initOrder)
+            builder.context.MergeTypes()
+            for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
+        }
 
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
@@ -1075,7 +1143,9 @@ public class ArenaAST2CHIR {
             }
         }
         let types = ChirTypeArena()
-        types.ImportPackageDecls(cold, distinctDefinitions: true)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C ImportPackageDecls")) {
+            types.ImportPackageDecls(cold, distinctDefinitions: true)
+        }
         let arena = ChirArenaPackage(types, name: cold.GetName(),
             access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
         let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
@@ -1105,12 +1175,34 @@ public class ArenaAST2CHIR {
             if (fn.TestAttr(Attribute.INITIALIZER) && !annoFactoryFuncs.isEmpty()) { continue }
             if (!scheduled.contains(fn.nodeId) && !deferred.contains(fn.nodeId)) { PublishFallback(arena, fn) }
         }
-        for ((decl, fn) in initializerBodies) {
+        // Initializer bodies: serial in-order Prepare (shared type/string interning keeps one order for every
+        // job count), parallel Run into per-slot arrays, then serial in-order publish/fallback commit.
+        let initCount = initializerBodies.size
+        let initWorks = Array<Option<ArenaTranslator>>(initCount, repeat: None)
+        let initBodies = Array<Option<ChirFuncArena>>(initCount, repeat: None)
+        let initErrors = Array<Option<Exception>>(initCount, repeat: None)
+        for (i in 0..initCount) {
+            let (decl, fn) = initializerBodies[i]
+            try {
+                initWorks[i] = ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
+                    chirType, builder.context, globalCache, opts, mono: mono)
+            } catch (e: Exception) {
+                initErrors[i] = Some(e)
+                break
+            }
+        }
+        ArenaRunPreparedSlots<ArenaTranslator, ChirFuncArena>(initWorks, initBodies, initErrors, lowerWorkers,
+            { work: ArenaTranslator => work.Run() })
+        for (i in 0..initCount) {
+            let (decl, fn) = initializerBodies[i]
             let oldCount = cold.GetGlobalFunctionsRef().size
             var published = false
             try {
-                if ((let Some(work) <- ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
-                    chirType, builder.context, globalCache, opts, mono: mono)) && (let Some(body) <- work.Run())) {
+                if (let Some(e) <- initErrors[i]) { throw e }
+                // An earlier fallback may have given this shell an entry block after phase 1 prepared it;
+                // the interleaved loop rejected such shells in PrepareInitializer, so reject them here.
+                if ((let Some(work) <- initWorks[i]) && (let Some(body) <- initBodies[i]) &&
+                    ((decl as AstVarDecl).isNone() || fn.GetEntryBlock().isNone())) {
                     PublishDirectBody(arena, work, body)
                     published = true
                     continue
@@ -1138,21 +1230,27 @@ public class ArenaAST2CHIR {
             }
         }
         initializerBodies.clear()
-        TranslateFunctionBodies(arena, bodies, workers)
-        TranslateVecDecl(globalAndStaticVars, CreateTranslator())
-        TranslateAnnotationRelatedDecls(arena)
-        packageInitializerBlocks.clear()
-        MergeColdAllocations()
-        for (fn in cold.GetGlobalFunctionsRef()) {
-            let id = types.ImportFunctionDecl(fn)
-            arena.RegisterFunctionId(fn, id)
-            if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
+            TranslateFunctionBodies(arena, bodies, workers)
         }
-        FillArenaMetadata(arena)
-        CaptureArenaDeclarationMetadata(arena, cold)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
+            TranslateVecDecl(globalAndStaticVars, CreateTranslator())
+            TranslateAnnotationRelatedDecls(arena)
+            packageInitializerBlocks.clear()
+            MergeColdAllocations()
+            for (fn in cold.GetGlobalFunctionsRef()) {
+                let id = types.ImportFunctionDecl(fn)
+                arena.RegisterFunctionId(fn, id)
+                if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
+            }
+            FillArenaMetadata(arena)
+            CaptureArenaDeclarationMetadata(arena, cold)
+        }
         maybeUnreachable.clear()
         let useWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        arena.RebuildGlobalUses(jobs: useWorkers)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C RebuildGlobalUses")) {
+            arena.RebuildGlobalUses(jobs: useWorkers)
+        }
         if (opts.enableTimer) {
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
@@ -2343,6 +2441,8 @@ public class ArenaAST2CHIR {
         let itemCount = items.size
         let seenGenericFuncs = HashSet<Int64>()
         let tryDirectPreFilter = mono.isNone() && kind != IncreKind.INCR
+        let directOutput = ArrayList<Option<ChirFuncArena>>()
+        var preFilter: Option<Array<Bool>> = None
         if (workerCount > 1 && itemCount > 1) {
             let discovered = Array<Option<ArrayList<AstFuncDecl>>>(itemCount, repeat: None)
             let canPrepare = Array<Bool>(itemCount, repeat: false)
@@ -2378,22 +2478,7 @@ public class ArenaAST2CHIR {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
-            for (i in 0..itemCount) {
-                let (decl, fn, activeSubst) = items[i]
-                if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
-                    (!tryDirectPreFilter || canPrepare[i]) &&
-                    (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                        builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst,
-                        preFiltered: tryDirectPreFilter))) {
-                    directPending.add(native)
-                    continue
-                }
-                if (activeSubst.isSome()) {
-                    throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
-                }
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-                fallbackPending.add((decl, fn))
-            }
+            if (tryDirectPreFilter) { preFilter = Some(canPrepare) }
         } else {
             let sharedSeen = HashSet<Int64>()
             for ((decl, _, activeSubst) in items) {
@@ -2403,22 +2488,29 @@ public class ArenaAST2CHIR {
                     }
                 }
             }
-            for ((decl, fn, activeSubst) in items) {
-                if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
-                    (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                        builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst))) {
-                    directPending.add(native)
-                    continue
-                }
-                if (activeSubst.isSome()) {
-                    throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
-                }
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-                fallbackPending.add((decl, fn))
-            }
         }
-        PublishDirect(arena, directPending, workerCount, fallbackPending)
-        TranslateFallbackBodies(arena, fallbackPending, workerCount)
+        // Prepare and run one fixed window of items at a time, so only that window's
+        // prepare-time tables are alive at once. Items are still prepared in list order
+        // and every body is published in the single ordered pass below, which keeps
+        // string and declaration interning identical to preparing the whole list first.
+        var lo = 0i64
+        while (true) {
+            let hi = ArenaDirectBatchEnd(lo, itemCount, ARENA_A2C_DIRECT_BATCH)
+            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Prepare")) {
+                PrepareDirectWindow(arena, items, lo, hi, preFilter, directPending, fallbackPending)
+            }
+            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
+                RunDirectBatch(directPending, directOutput, workerCount)
+            }
+            lo = hi
+            if (lo >= itemCount) { break }
+        }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
+            PublishDirect(arena, directPending, directOutput, fallbackPending)
+        }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FallbackBodies")) {
+            TranslateFallbackBodies(arena, fallbackPending, workerCount)
+        }
     }
 
     private func TranslateFallbackBodies(arena: ChirArenaPackage,
@@ -2483,10 +2575,9 @@ public class ArenaAST2CHIR {
                                         let k = nextIdx.fetchAdd(1)
                                         if (k >= batchLen) { break }
                                         let (decl, fn) = filtered[baseOffset + k]
-                                        let localUnreach = HashMap<Block, Expression>()
                                         workerBuilder.SetCompileTimeValueMark(initialCompileTimeMark)
-                                        let trans = CreateWorkerTranslator(workerBuilder, workerChirType, localUnreach,
-                                            snapshotPkgInit, snapshotBaseExcTy)
+                                        let trans = CreateWorkerTranslator(workerBuilder, workerChirType,
+                                            slots[k].maybeUnreachable, snapshotPkgInit, snapshotBaseExcTy)
                                         trans.SetTopLevel(decl)
                                         let _ = Translator.TranslateASTNode(decl, trans)
                                         if (let Some(group) <- fn.GetBody()) {
@@ -2513,7 +2604,6 @@ public class ArenaAST2CHIR {
                                             }
                                         }
                                         slots[k].publish = workerBuilder.FinishFunction()
-                                        slots[k].maybeUnreachable = localUnreach
                                     }
                                 }
                                 if (canSkipSharedUsers) { WithSkipSharedUserTracking(runLoop) } else { runLoop() }
@@ -2589,62 +2679,22 @@ public class ArenaAST2CHIR {
                 }
 
                 let importedBodies = Array<Option<ChirFuncArena>>(importCount, repeat: None)
-                let importedMat = Array<Option<(ChirFuncArena, Array<Value>, Array<Expression>)>>(importCount, repeat: None)
-                if (importCount > 0) {
-                    arena.typeArena.WithReadOnlyTypes({ =>
-                        let importWorkers = min(activeWorkers, importCount)
-                        if (importWorkers <= 1) {
-                            for (j in 0..importCount) {
-                                let (fn, slotIdx, _) = toImport[j]
-                                if (slots[slotIdx].maybeUnreachable.isEmpty()) {
-                                    importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                                        skipSharedUserOrder: canSkipSharedUsers))
-                                } else {
-                                    importedMat[j] = Some(ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                                        skipSharedUserOrder: canSkipSharedUsers))
-                                }
-                            }
-                        } else {
-                            let nextImport = AtomicInt64(0)
-                            let workers = Array<Future<Unit>>(importWorkers, { _ =>
-                                spawn {
-                                    while (true) {
-                                        let j = nextImport.fetchAdd(1)
-                                        if (j >= importCount) { break }
-                                        let (fn, slotIdx, _) = toImport[j]
-                                        if (slots[slotIdx].maybeUnreachable.isEmpty()) {
-                                            importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                                                skipSharedUserOrder: canSkipSharedUsers))
-                                        } else {
-                                            importedMat[j] = Some(ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                                                skipSharedUserOrder: canSkipSharedUsers))
-                                        }
-                                    }
-                                }
-                            })
-                            var importError: Option<Exception> = None
-                            for (worker in workers) {
-                                try { worker.get() } catch (e: Exception) {
-                                    if (importError.isNone()) { importError = Some(e) }
-                                }
-                            }
-                            if (let Some(e) <- importError) { throw e }
+                arena.typeArena.WithReadOnlyTypes({ =>
+                    ArenaRunSlotWorkers(importCount, activeWorkers, { _ =>
+                        { j: Int64 =>
+                            let (fn, _, _) = toImport[j]
+                            importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
+                                skipSharedUserOrder: canSkipSharedUsers))
                         }
                     })
-                }
+                })
 
                 for (j in 0..importCount) {
                     let (fn, slotIdx, _) = toImport[j]
-                    let id = importIds[j]
-                    if (let Some((body, values, expressions)) <- importedMat[j]) {
-                        ApplyMaybeUnreachable(arena, id, body, values, expressions, slots[slotIdx].maybeUnreachable)
-                        PublishBody(arena, body)
-                        arena.RecordDefinedDeclaration(id, fn)
-                    } else {
-                        let body = importedBodies[j].getOrThrow()
-                        PublishBody(arena, body)
-                        arena.RecordDefinedDeclaration(id, fn)
-                    }
+                    let body = importedBodies[j].getOrThrow()
+                    ArenaApplyMaybeUnreachable(arena, body, fn.GetBody().getOrThrow(), slots[slotIdx].maybeUnreachable)
+                    PublishBody(arena, body)
+                    arena.RecordDefinedDeclaration(importIds[j], fn)
                 }
                 fallbackTranslatedCount += batchLen
             } finally {
@@ -2736,14 +2786,49 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>,
-        workerCount: Int64, fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
-        if (pending.isEmpty()) { return }
-        let total = pending.size
+    // Prepares items [lo, hi) in list order. A pre-filter verdict computed by the
+    // parallel pre-pass replaces the translator's own admission check.
+    private func PrepareDirectWindow(arena: ChirArenaPackage,
+        items: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, lo: Int64, hi: Int64,
+        preFilter: Option<Array<Bool>>, directPending: ArrayList<ArenaTranslator>,
+        fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
+        for (i in lo..hi) {
+            let (decl, fn, activeSubst) = items[i]
+            let admitted = match (preFilter) {
+                case Some(flags) => flags[i]
+                case None => true
+            }
+            if ((activeSubst.isSome() || kind != IncreKind.INCR) && admitted &&
+                (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
+                    builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst,
+                    preFiltered: preFilter.isSome()))) {
+                directPending.add(native)
+                continue
+            }
+            if (activeSubst.isSome()) {
+                throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
+            }
+            if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
+            fallbackPending.add((decl, fn))
+        }
+    }
+
+    // Runs the translators prepared since the previous call and drops their
+    // prepare-time tables. `output` stays index-aligned with `pending`, so the
+    // publish pass still walks every translator in preparation order.
+    private func RunDirectBatch(pending: ArrayList<ArenaTranslator>,
+        output: ArrayList<Option<ChirFuncArena>>, workerCount: Int64): Unit {
+        let start = output.size
+        let total = pending.size - start
+        if (total <= 0) { return }
+        let results = Array<Option<ChirFuncArena>>(total, repeat: None)
         let count = min(workerCount, total)
-        let output = Array<Option<ChirFuncArena>>(total, repeat: None)
-        if (count == 1) {
-            for (i in 0..total) { output[i] = pending[i].Run() }
+        if (count <= 1) {
+            for (i in 0..total) {
+                let work = pending[start + i]
+                results[i] = work.Run()
+                work.ReleasePrepared()
+            }
         } else {
             let nextIdx = AtomicInt64(0)
             let workers = Array<Future<Unit>>(count, { _ =>
@@ -2751,7 +2836,9 @@ public class ArenaAST2CHIR {
                     while (true) {
                         let i = nextIdx.fetchAdd(1)
                         if (i >= total) { break }
-                        output[i] = pending[i].Run()
+                        let work = pending[start + i]
+                        results[i] = work.Run()
+                        work.ReleasePrepared()
                     }
                 }
             })
@@ -2763,6 +2850,12 @@ public class ArenaAST2CHIR {
             }
             if (let Some(e) <- error) { throw e }
         }
+        for (result in results) { output.add(result) }
+    }
+
+    private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>,
+        output: ArrayList<Option<ChirFuncArena>>, fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
+        let total = pending.size
         for (i in 0..total) {
             let work = pending[i]
             if (arena.HasBody(arena.typeArena.PreparedFunction(work.shell))) { continue }
@@ -2776,6 +2869,7 @@ public class ArenaAST2CHIR {
             }
         }
         pending.clear()
+        output.clear()
     }
 
     private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena): Unit {
@@ -2792,23 +2886,6 @@ public class ArenaAST2CHIR {
             VerifyArenaASTTerminators(body)
         }
         arena.AddFunctionBody(body.FunctionId(), body)
-    }
-
-    private func ApplyMaybeUnreachable(arena: ChirArenaPackage, id: FuncId, body: ChirFuncArena,
-        values: Array<Value>, expressions: Array<Expression>,
-        pendingUnreachable: HashMap<Block, Expression>): Unit {
-        let index = HashMap<Int64, ExprId>()
-        for (i in 0..expressions.size) { index[expressions[i].nodeId] = UInt32(i) }
-        for (i in 0..values.size) {
-            if (let Some(block) <- (values[i] as Block)) {
-                if (let Some(term) <- pendingUnreachable.remove(block)) {
-                    if (let Some(expr) <- index.get(term.nodeId)) {
-                        let blockId = body.ReadValue(body.ValueIdAt(UInt32(i))).meta
-                        arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(blockId)] = expr
-                    }
-                }
-            }
-        }
     }
 
     private func PublishFallback(arena: ChirArenaPackage, fn: Function,
@@ -2828,15 +2905,9 @@ public class ArenaAST2CHIR {
                 FlatForInExpr(builder).RunOnFunc(fn)
                 MergeColdAllocations()
                 ChirArenaImporter.PrepareFunction(fn, arena)
-                if (maybeUnreachable.isEmpty()) {
-                    PublishBody(arena, ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                        skipSharedUserOrder: skipSharedUserOrder))
-                } else {
-                    let (body, values, expressions) = ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                        skipSharedUserOrder: skipSharedUserOrder)
-                    ApplyMaybeUnreachable(arena, id, body, values, expressions, maybeUnreachable)
-                    PublishBody(arena, body)
-                }
+                let body = ChirArenaImporter.ImportPreparedFunction(fn, arena, skipSharedUserOrder: skipSharedUserOrder)
+                ArenaApplyMaybeUnreachable(arena, body, group, maybeUnreachable)
+                PublishBody(arena, body)
                 arena.RecordDefinedDeclaration(id, fn)
             } finally {
                 ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
@@ -3090,6 +3161,7 @@ public class ArenaAST2CHIR {
 
     private func CollectFuncsAndVars(funcsAndVars: ElementList,
         fileAndVarMap: ArrayList<ArenaInitFileVars>): Unit {
+        let fileIndex = ArenaInitFileVarsIndex(fileAndVarMap)
         for (varDecl in globalAndStaticVars) {
             if (varDecl.TestAttr(AstAttribute.STATIC) && varDecl.identifier.Val() != STATIC_INIT_VAR) {
                 let fromCommon = varDecl.TestAttr(AstAttribute.FROM_COMMON_PART)
@@ -3100,11 +3172,12 @@ public class ArenaAST2CHIR {
             }
             funcsAndVars.AddElement(varDecl)
             let file = varDecl.curFile.getOrThrow()
-            let entry = if (let Some(existing) <- FindInitEntryForFile(fileAndVarMap, file)) {
+            let entry = if (let Some(existing) <- fileIndex.Find(file)) {
                 existing
             } else {
                 let createdEntry = ArenaInitFileVars(file)
                 fileAndVarMap.add(createdEntry)
+                fileIndex.Add(createdEntry)
                 createdEntry
             }
             entry.vars.add(varDecl)
@@ -3423,9 +3496,10 @@ public class ArenaAST2CHIR {
             return ArrayList<ArenaInitFileVars>()
         }
         let initOrder = ArrayList<ArenaInitFileVars>()
+        let fileIndex = ArenaInitFileVarsIndex(fileAndVarMap)
         for (file in orderedFiles) {
             let entry = ArenaInitFileVars(file)
-            if (let Some(varsInFile) <- FindInitEntryForFile(fileAndVarMap, file)) {
+            if (let Some(varsInFile) <- fileIndex.Find(file)) {
                 for (varDecl in varsInFile.vars) {
                     entry.vars.add(varDecl)
                 }
@@ -5960,21 +6034,6 @@ public class ArenaAST2CHIR {
     private func RequireExtendDecl(decl: AstDecl): AstExtendDecl {
         return (decl as AstExtendDecl) ??
             throw IllegalArgumentException("faithful AST2CHIR expected extend_decl, got ${ASTKindName(decl.astKind)}")
-    }
-
-    private static func FindInitEntryForFile(values: ArrayList<ArenaInitFileVars>,
-        file: AstFile): Option<ArenaInitFileVars> {
-        for (value in values) {
-            if (SameAstFile(value.file, file)) {
-                return value
-            }
-        }
-        return None
-    }
-
-    private static func SameAstFile(left: AstFile, right: AstFile): Bool {
-        return left.fileName == right.fileName && left.begin.hashCode() == right.begin.hashCode() &&
-            left.end.hashCode() == right.end.hashCode()
     }
 
 }

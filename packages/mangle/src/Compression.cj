@@ -1,7 +1,7 @@
 package cjcj::mangle
 
 import std.collection.*
-import cjcj::utils.{CJC_ASSERT, Stoi}
+import cjcj::utils.Stoi
 
 public enum EntityType {
     | NAME
@@ -187,10 +187,46 @@ public class ParseState {
     public init() {}
 }
 
+// Out-parameter for the compressed name. `append` accumulates into a StringBuilder so building a
+// name costs O(output) instead of one full String copy per fragment; `value` materializes lazily
+// and stays a plain cached read when nothing was appended (DeCompression only reads it).
 public class StringRef {
-    public var value: String
+    private var text: String
+    private var buffer: Option<StringBuilder> = None
+    private var dirty: Bool = false
+
     public init(value: String) {
-        this.value = value
+        this.text = value
+    }
+
+    public mut prop value: String {
+        get() {
+            if (dirty) {
+                if (let Some(sb) <- buffer) {
+                    text = sb.toString()
+                }
+                dirty = false
+            }
+            text
+        }
+        set(v) {
+            text = v
+            buffer = None
+            dirty = false
+        }
+    }
+
+    public func append(piece: String): Unit {
+        let sb = match (buffer) {
+            case Some(existing) => existing
+            case None =>
+                let created = StringBuilder()
+                created.append(text)
+                buffer = Some(created)
+                created
+        }
+        sb.append(piece)
+        dirty = true
     }
 }
 
@@ -201,28 +237,29 @@ public class IntRef {
     }
 }
 
-private func CompressionDecimalToManglingNumber(decimal: String): String {
-    CJC_ASSERT(!decimal.isEmpty())
-    let base62Chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    for (ch in decimal.toArray()) {
-        if (!IsDigit(ch)) {
-            return ""
-        }
+// Base62 tree id used by back-references. Formats the id directly instead of
+// round-tripping it through a decimal String, which allocated three temporaries
+// per back-reference: id 0 -> wildcard, id n -> base62(n - 1) + wildcard.
+// Ids outside [0, Int32.Max] yield "" because the old path's Stoi rejected them.
+let COMPRESSION_BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+func CompressedTreeIdSuffix(id: Int64): String {
+    if (id < 0 || id > Int64(Int32.Max)) {
+        return ""
     }
-    if (let Some(parsed) <- Stoi(decimal)) {
-        var num = parsed - 1
-        if (num < 0) {
-            return MANGLE_WILDCARD_PREFIX
-        }
-        var base62 = if (num > 0) { "" } else { "0" }
-        while (num > 0) {
-            let idx = num % base62Chars.size
-            base62 = base62Chars[idx..idx + 1] + base62
-            num /= base62Chars.size
-        }
-        return base62 + MANGLE_WILDCARD_PREFIX
+    if (id == 0) {
+        return MANGLE_WILDCARD_PREFIX
     }
-    return ""
+    var num = id - 1
+    let digits = Array<Byte>(6, repeat: b'0')
+    var pos = digits.size - 1
+    while (num >= 62) {
+        digits[pos] = COMPRESSION_BASE62_CHARS[num % 62]
+        num /= 62
+        pos--
+    }
+    digits[pos] = COMPRESSION_BASE62_CHARS[num]
+    return String.fromUtf8(digits[pos..]) + MANGLE_WILDCARD_PREFIX
 }
 
 private func forwardCompressed(mangled: String, idx: Int64, state: ParseState): Int64 {
@@ -247,15 +284,17 @@ private func isSpecialName(mangled: String, idx: Int64, stdPkg!: Bool = false): 
     if (idx + MANGLE_CHAR_LEN >= mangled.size) {
         return false
     }
-    if (mangled[idx] < b'a' || mangled[idx] > b'y' || mangled[idx + MANGLE_CHAR_LEN] < b'a' ||
-        mangled[idx + MANGLE_CHAR_LEN] > b'y') {
+    // The code is exactly the two bytes at idx (MANGLE_SPECIAL_NAME_LEN == 2): test them in place
+    // instead of slicing a String and comparing it against up to 66 literals per call.
+    let first = mangled[idx]
+    let second = mangled[idx + MANGLE_CHAR_LEN]
+    if (first < b'a' || first > b'y' || second < b'a' || second > b'y') {
         return false
     }
-    let code = mangled[idx..idx + MANGLE_SPECIAL_NAME_LEN]
     if (stdPkg) {
-        return IsStdPackageMangleCode(code)
+        return IsStdPackageMangleCodeBytes(first, second)
     }
-    return IsOperatorMangleCode(code)
+    return IsOperatorMangleCodeBytes(first, second)
 }
 
 private func needCompressed(identifier: String): Bool {
@@ -913,53 +952,50 @@ public func SpanningVarDeclTree(entities: ArrayList<Entity>, mangled: String, co
         var name = mangled[0..idx]
         RecursionHelper(name, treeIdMap, midRef: mid, compressedRef: compressedRef, isReplaced: false)
         if (idx < mangled.size) {
-            compressedRef.value += mangled[idx..]
+            compressedRef.append(mangled[idx..])
         }
     } else if (mangled.size > 0 && !IsDigit(mangled[0])) {
-        compressedRef.value += mangled
+        compressedRef.append(mangled)
     }
     return false
 }
 
-private func spanningFuncSubTree(treeIdMap: HashMap<String, Int64>, mangled: String, compressed: String,
-    idx: Int64, midRef!: IntRef): (Bool, Int64, String) {
+// Appends into the caller's buffer instead of threading an immutable String through one
+// StringRef per type. A `true` result means "already compressed"; the caller restores its buffer.
+private func spanningFuncSubTree(treeIdMap: HashMap<String, Int64>, mangled: String, out: StringRef,
+    idx: Int64, midRef!: IntRef): (Bool, Int64) {
     let n = mangled.size
-    var out = compressed
     var curIdx = idx
     let state = ParseState()
     if (curIdx < n && mangled[curIdx] == b'I') {
-        out += MANGLE_GENERIC_PREFIX
+        out.append(MANGLE_GENERIC_PREFIX)
         let genericTys = ArrayList<CJType>()
         let nextIdx = ForwardTypes(mangled, genericTys, state, startId: curIdx + MANGLE_CHAR_LEN)
         if (state.isCompressed) {
-            return (true, curIdx, out)
+            return (true, curIdx)
         }
         if (nextIdx != curIdx + MANGLE_CHAR_LEN) {
             curIdx = nextIdx
         }
         for (ty in genericTys) {
-            let outRef = StringRef(out)
-            RecursionType(ty, treeIdMap, midRef: midRef, compressedRef: outRef, isReplaced: false)
-            out = outRef.value
+            RecursionType(ty, treeIdMap, midRef: midRef, compressedRef: out, isReplaced: false)
         }
     }
     if (curIdx < n && mangled[curIdx] == b'H') {
         let paramTys = ArrayList<CJType>()
         let nextIdx = ForwardTypes(mangled, paramTys, state, startId: curIdx + MANGLE_CHAR_LEN)
         if (state.isCompressed) {
-            return (true, curIdx, out)
+            return (true, curIdx)
         }
         if (nextIdx != curIdx + MANGLE_CHAR_LEN && !paramTys.isEmpty()) {
-            out += MANGLE_FUNC_PARAM_TYPE_PREFIX
+            out.append(MANGLE_FUNC_PARAM_TYPE_PREFIX)
             for (ty in paramTys) {
-                let outRef = StringRef(out)
-                RecursionType(ty, treeIdMap, midRef: midRef, compressedRef: outRef, isReplaced: false)
-                out = outRef.value
+                RecursionType(ty, treeIdMap, midRef: midRef, compressedRef: out, isReplaced: false)
             }
             curIdx = nextIdx
         }
     }
-    return (false, curIdx, out)
+    return (false, curIdx)
 }
 
 public func SpanningFuncDeclTree(entities: ArrayList<Entity>, mangled: String, compressedRef!: StringRef): Bool {
@@ -970,7 +1006,7 @@ public func SpanningFuncDeclTree(entities: ArrayList<Entity>, mangled: String, c
         RecursionEntity(entity, treeIdMap, midRef: mid, compressedRef: compressedRef)
     }
     if (n == 0 || (n > 0 && mangled[0] == b'L')) {
-        compressedRef.value += mangled
+        compressedRef.append(mangled)
         return false
     }
     var idx: Int64 = 0
@@ -987,14 +1023,15 @@ public func SpanningFuncDeclTree(entities: ArrayList<Entity>, mangled: String, c
             RecursionHelper(funcName, treeIdMap, midRef: mid, compressedRef: compressedRef, isReplaced: false)
         }
     }
-    let sub = spanningFuncSubTree(treeIdMap, mangled, compressedRef.value, idx, midRef: mid)
+    let saved = compressedRef.value
+    let sub = spanningFuncSubTree(treeIdMap, mangled, compressedRef, idx, midRef: mid)
     if (sub[0]) {
+        compressedRef.value = saved
         return true
     }
     idx = sub[1]
-    compressedRef.value = sub[2]
     if (idx < n) {
-        compressedRef.value += mangled[idx..]
+        compressedRef.append(mangled[idx..])
     }
     return false
 }
@@ -1023,78 +1060,72 @@ public func SpanningDefaultParamFuncDeclTree(entities: ArrayList<Entity>, mangle
             RecursionHelper(whole, treeIdMap, midRef: mid, compressedRef: compressedRef, isReplaced: true)
             RecursionHelper(funcName, treeIdMap, midRef: mid, compressedRef: compressedRef, isReplaced: false)
         }
-        let sub = spanningFuncSubTree(treeIdMap, mangled, compressedRef.value, idx, midRef: mid)
+        let saved = compressedRef.value
+        let sub = spanningFuncSubTree(treeIdMap, mangled, compressedRef, idx, midRef: mid)
         if (sub[0]) {
+            compressedRef.value = saved
             return true
         }
         idx = sub[1]
-        compressedRef.value = sub[2]
     }
     if (idx < n) {
-        compressedRef.value += mangled[idx..]
+        compressedRef.append(mangled[idx..])
     }
     return false
 }
 
 public func RecursionHelper(nameRef: String, treeIdMap: HashMap<String, Int64>, midRef!: IntRef,
     compressedRef!: StringRef, isReplaced!: Bool, isLeaf!: Bool = true): Bool {
-    var name = nameRef
+    let name = nameRef
     if (name.isEmpty()) {
         return false
     }
-    if (!treeIdMap.contains(name)) {
+    // One probe instead of contains() + operator[] (two more string hashes/compares).
+    if (let Some(id) <- treeIdMap.get(name)) {
+        if (!isReplaced) {
+            let cid = MANGLE_COMPRESSED_PREFIX + CompressedTreeIdSuffix(id)
+            if (name.size > cid.size) {
+                compressedRef.append(cid)
+            } else {
+                compressedRef.append(name)
+            }
+            return true
+        }
+    } else {
         treeIdMap[name] = midRef.value
         midRef.value++
         if (!isReplaced && isLeaf) {
-            compressedRef.value += name
-        }
-    } else {
-        if (!isReplaced) {
-            let cid = MANGLE_COMPRESSED_PREFIX + CompressionDecimalToManglingNumber("${treeIdMap[name]}")
-            if (name.size > cid.size) {
-                compressedRef.value += cid
-            } else {
-                compressedRef.value += name
-            }
-            return true
+            compressedRef.append(name)
         }
     }
     return false
 }
 
 private func recursionFuncEntity(entity: Entity, treeIdMap: HashMap<String, Int64>, midRef!: IntRef,
-    compressed!: String, isGeneric!: Bool, isReplaced!: Bool): String {
+    compressedRef!: StringRef, isGeneric!: Bool, isReplaced!: Bool): Unit {
     let state = ParseState()
     let idx = ForwardName(entity.mangledName, state, idx: 0)
-    var out = compressed
-    var funcName = entity.mangledName[0..idx]
-    var outRef = StringRef(out)
-    RecursionHelper(funcName, treeIdMap, midRef: midRef, compressedRef: outRef, isReplaced: isReplaced)
-    out = outRef.value
+    let funcName = entity.mangledName[0..idx]
+    RecursionHelper(funcName, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: isReplaced)
     if (let Some(fe) <- (entity as FunctionEntity)) {
         if (isGeneric) {
             if (!fe.genericTys.isEmpty()) {
-                out += MANGLE_GENERIC_PREFIX
+                compressedRef.append(MANGLE_GENERIC_PREFIX)
             }
             for (gty in fe.genericTys) {
-                outRef = StringRef(out)
-                RecursionType(gty, treeIdMap, midRef: midRef, compressedRef: outRef, isReplaced: isReplaced)
-                out = outRef.value
+                RecursionType(gty, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: isReplaced)
             }
         }
         if (!fe.paramTys.isEmpty()) {
-            out += MANGLE_FUNC_PARAM_TYPE_PREFIX
+            compressedRef.append(MANGLE_FUNC_PARAM_TYPE_PREFIX)
         }
         for (pty in fe.paramTys) {
-            outRef = StringRef(out)
-            RecursionType(pty, treeIdMap, midRef: midRef, compressedRef: outRef, isReplaced: isReplaced)
-            out = outRef.value
+            RecursionType(pty, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: isReplaced)
         }
         if (!fe.paramTys.isEmpty()) {
-            out += MANGLE_SUFFIX
+            compressedRef.append(MANGLE_SUFFIX)
         }
     }
-    return out
 }
 
 public func RecursionEntity(entity: Entity, treeIdMap: HashMap<String, Int64>, midRef!: IntRef,
@@ -1124,11 +1155,11 @@ public func RecursionEntity(entity: Entity, treeIdMap: HashMap<String, Int64>, m
             var fid = entity.mangledName[idx..]
             RecursionHelper(fid, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: isReplaced)
         case EntityType.GENERAL_FUNCTION =>
-            compressedRef.value = recursionFuncEntity(entity, treeIdMap, midRef: midRef,
-                compressed: compressedRef.value, isGeneric: false, isReplaced: isReplaced)
+            recursionFuncEntity(entity, treeIdMap, midRef: midRef, compressedRef: compressedRef,
+                isGeneric: false, isReplaced: isReplaced)
         case EntityType.GENERIC_FUNCTION =>
-            compressedRef.value = recursionFuncEntity(entity, treeIdMap, midRef: midRef,
-                compressed: compressedRef.value, isGeneric: true, isReplaced: isReplaced)
+            recursionFuncEntity(entity, treeIdMap, midRef: midRef, compressedRef: compressedRef,
+                isGeneric: true, isReplaced: isReplaced)
         case EntityType.GENERIC_DATA =>
             let state = ParseState()
             let idx = ForwardName(entity.mangledName, state, idx: 0)
@@ -1136,19 +1167,19 @@ public func RecursionEntity(entity: Entity, treeIdMap: HashMap<String, Int64>, m
             RecursionHelper(name, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: isReplaced)
             if (let Some(de) <- (entity as DataEntity)) {
                 if (!de.genericTys.isEmpty()) {
-                    compressedRef.value += MANGLE_GENERIC_PREFIX
+                    compressedRef.append(MANGLE_GENERIC_PREFIX)
                 }
                 for (gty in de.genericTys) {
                     RecursionType(gty, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                         isReplaced: isReplaced)
                 }
                 if (!de.genericTys.isEmpty()) {
-                    compressedRef.value += MANGLE_SUFFIX
+                    compressedRef.append(MANGLE_SUFFIX)
                 }
             }
         case EntityType.EXTEND =>
             if (let Some(ee) <- (entity as ExtendEntity)) {
-                compressedRef.value += MANGLE_EXTEND_PREFIX
+                compressedRef.append(MANGLE_EXTEND_PREFIX)
                 RecursionType(ee.extendTy, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                     isReplaced: isReplaced)
                 var fileId = ee.fileId
@@ -1182,13 +1213,13 @@ public func RecursionType(ty: CJType, treeIdMap: HashMap<String, Int64>, midRef!
     }
     match (ty.baseTy) {
         case BaseType.PRIMITIVE_TYPE =>
-            compressedRef.value += ty.mangledName
+            compressedRef.append(ty.mangledName)
         case BaseType.CSTRING_TYPE | BaseType.GENERIC_TYPE =>
             RecursionHelper(ty.mangledName, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                 isReplaced: replaced)
         case BaseType.RAWARRAY_TYPE | BaseType.VARRAY_TYPE =>
             let idx = ForwardNumber(ty.mangledName, idx: MANGLE_CHAR_LEN)
-            compressedRef.value += ty.mangledName[0..idx]
+            compressedRef.append(ty.mangledName[0..idx])
             let state = ParseState()
             let vty = ArrayList<CJType>()
             ForwardTypeInternal(ty.mangledName, vty, state, idx: idx)
@@ -1197,16 +1228,16 @@ public func RecursionType(ty: CJType, treeIdMap: HashMap<String, Int64>, midRef!
             }
         case BaseType.TUPLE_TYPE =>
             let idx = ForwardNumber(ty.mangledName, idx: MANGLE_CHAR_LEN)
-            compressedRef.value += ty.mangledName[0..idx]
+            compressedRef.append(ty.mangledName[0..idx])
             if (let Some(tty) <- (ty as CompressionTupleType)) {
                 for (param in tty.elementTys) {
                     RecursionType(param, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                         isReplaced: replaced)
                 }
             }
-            compressedRef.value += MANGLE_SUFFIX
+            compressedRef.append(MANGLE_SUFFIX)
         case BaseType.CPOINTER_TYPE =>
-            compressedRef.value += MANGLE_POINTER_PREFIX
+            compressedRef.append(MANGLE_POINTER_PREFIX)
             let state = ParseState()
             let pty = ArrayList<CJType>()
             ForwardTypeInternal(ty.mangledName, pty, state, idx: MANGLE_CHAR_LEN)
@@ -1214,7 +1245,7 @@ public func RecursionType(ty: CJType, treeIdMap: HashMap<String, Int64>, midRef!
                 RecursionType(pty[0], treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: replaced)
             }
         case BaseType.ENUM_TYPE | BaseType.STRUCT_TYPE | BaseType.CLASS_TYPE =>
-            compressedRef.value += ty.mangledName[0..MANGLE_PREFIX_LEN]
+            compressedRef.append(ty.mangledName[0..MANGLE_PREFIX_LEN])
             if (let Some(ct) <- (ty as CompositeType)) {
                 let state = ParseState()
                 let idx = forwardPackageName(ct.pkg, 0, state)
@@ -1228,18 +1259,18 @@ public func RecursionType(ty: CJType, treeIdMap: HashMap<String, Int64>, midRef!
                 var name = ct.name
                 RecursionHelper(name, treeIdMap, midRef: midRef, compressedRef: compressedRef, isReplaced: replaced)
                 if (!ct.genericTys.isEmpty()) {
-                    compressedRef.value += MANGLE_GENERIC_PREFIX
+                    compressedRef.append(MANGLE_GENERIC_PREFIX)
                 }
                 for (gty in ct.genericTys) {
                     RecursionType(gty, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                         isReplaced: replaced)
                 }
                 if (!replaced) {
-                    compressedRef.value += MANGLE_SUFFIX
+                    compressedRef.append(MANGLE_SUFFIX)
                 }
             }
         case BaseType.FUNCTION_TYPE =>
-            compressedRef.value += ty.mangledName[0..MANGLE_PREFIX_LEN]
+            compressedRef.append(ty.mangledName[0..MANGLE_PREFIX_LEN])
             if (let Some(ft) <- (ty as CompressionFunctionType)) {
                 RecursionType(ft.retTy, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                     isReplaced: replaced)
@@ -1248,7 +1279,7 @@ public func RecursionType(ty: CJType, treeIdMap: HashMap<String, Int64>, midRef!
                         isReplaced: replaced)
                 }
             }
-            compressedRef.value += MANGLE_SUFFIX
+            compressedRef.append(MANGLE_SUFFIX)
         case _ =>
             RecursionHelper(ty.mangledName, treeIdMap, midRef: midRef, compressedRef: compressedRef,
                 isReplaced: false)

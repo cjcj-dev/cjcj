@@ -23,13 +23,6 @@ private class MatchingStat {
     public var argNameValid: Bool = false
 
     public init() {}
-
-    public func Clone(): MatchingStat {
-        let out = MatchingStat()
-        out.matchedArgs = matchedArgs
-        out.argNameValid = argNameValid
-        return out
-    }
 }
 
 private class FunctionMatchingUnit {
@@ -53,25 +46,15 @@ private class FunctionMatchingUnit {
 private class FunctionCandidate {
     public var fd: FuncDecl
     public var ce: CallExpr
-    public let argCombinations: ArrayList<ArrayList<Ty>> = ArrayList<ArrayList<Ty>>()
+    public let argCombinations: ArrayList<ArrayList<Ty>>
     public var stat: MatchingStat = MatchingStat()
 
+    // All candidates read the same completed combinations. Inference receives one combination
+    // at a time and copies its types into the solver state.
     public init(fd: FuncDecl, ce: CallExpr, argCombinations: ArrayList<ArrayList<Ty>>) {
         this.fd = fd
         this.ce = ce
-        for (combination in argCombinations) {
-            let cloned = ArrayList<Ty>()
-            for (argTy in combination) {
-                cloned.add(argTy)
-            }
-            this.argCombinations.add(cloned)
-        }
-    }
-
-    public func Clone(): FunctionCandidate {
-        let out = FunctionCandidate(fd, ce, argCombinations)
-        out.stat = stat.Clone()
-        return out
+        this.argCombinations = argCombinations
     }
 }
 
@@ -713,16 +696,24 @@ private func RemoveShadowedFunc(typeManager: TypeManager, fd: FuncDecl, currentL
 }
 
 // C++ src/Sema/TypeCheckCall.cpp:1755-1794 TypeCheckerImpl::FilterShadowedFunc.
+private func ShadowingScopeLevel(fd: FuncDecl): Int64 {
+    if (fd.TestAttr(Attribute.IMPORTED) && fd.TestAttr(Attribute.GLOBAL)) {
+        return -1
+    }
+    return if (fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)) { 0 } else { Int64(fd.scopeLevel) }
+}
+
 private func FilterShadowedFuncInPlace(typeManager: TypeManager, candidates: ArrayList<FuncDecl>): Unit {
+    if (candidates.size < 2) { return }
+    let firstLevel = ShadowingScopeLevel(candidates[0])
+    var index = 1
+    while (index < candidates.size && ShadowingScopeLevel(candidates[index]) == firstLevel) {
+        index++
+    }
+    if (index == candidates.size) { return }
     let levelMap = HashMap<Int64, ArrayList<FuncDecl>>()
     for (fd in candidates) {
-        let scopeLevel = if (fd.TestAttr(Attribute.IMPORTED) && fd.TestAttr(Attribute.GLOBAL)) {
-            -1
-        } else if (fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-            0
-        } else {
-            Int64(fd.scopeLevel)
-        }
+        let scopeLevel = ShadowingScopeLevel(fd)
         if (!levelMap.contains(scopeLevel)) {
             levelMap[scopeLevel] = ArrayList<FuncDecl>()
         }
@@ -738,13 +729,7 @@ private func FilterShadowedFuncInPlace(typeManager: TypeManager, candidates: Arr
     var idx: Int64 = 0
     while (idx < candidates.size) {
         let fd = candidates[idx]
-        let scopeLevel = if (fd.TestAttr(Attribute.IMPORTED) && fd.TestAttr(Attribute.GLOBAL)) {
-            -1
-        } else if (fd.TestAttr(Attribute.ENUM_CONSTRUCTOR)) {
-            0
-        } else {
-            Int64(fd.scopeLevel)
-        }
+        let scopeLevel = ShadowingScopeLevel(fd)
         if (ContainsFuncDecl(levelMap.get(scopeLevel).getOrThrow(), fd)) {
             idx++
         } else {
@@ -754,7 +739,8 @@ private func FilterShadowedFuncInPlace(typeManager: TypeManager, candidates: Arr
 }
 
 private func FilterShadowedFunc(typeManager: TypeManager, candidates: ArrayList<FuncDecl>): ArrayList<FuncDecl> {
-    let filtered = ArrayList<FuncDecl>()
+    if (candidates.size < 2) { return candidates }
+    let filtered = ArrayList<FuncDecl>(candidates.size)
     for (candidate in candidates) {
         filtered.add(candidate)
     }
@@ -824,6 +810,7 @@ private func IsInterfaceAbstractImplementedByExtend(typeManager: TypeManager, in
 }
 
 private func FilterExtendImplAbstractFunc(typeManager: TypeManager, candidates: ArrayList<FuncDecl>): Unit {
+    if (candidates.size < 2) { return }
     let implemented = ArrayList<FuncDecl>()
     for (fd1 in candidates) {
         if (let None <- fd1.outerDecl) {
@@ -2540,20 +2527,17 @@ private func TryUpdateEnumTyByTarget(ce: CallExpr, fd: FuncDecl, retTarget: Opti
 
 // Mirrors C++ TypeArgumentInference.cpp:431-535.
 private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
-    candidate: FunctionCandidate, retTyUB: Option<Ty>, argChecker: Option<CallArgChecker>,
-    argSynthesizer: Option<(FuncArg) -> Ty>, declSynthesizer: Option<CallDeclSynthesizer>): ErrOrSubst {
-    let fd = candidate.fd
-    let ce = candidate.ce
+    fd: FuncDecl, ce: CallExpr, combination: ArrayList<Ty>, retTyUB: Option<Ty>,
+    argChecker: Option<CallArgChecker>, argSynthesizer: Option<(FuncArg) -> Ty>,
+    declSynthesizer: Option<CallDeclSynthesizer>): ErrOrSubst {
     let fdTy = fd.GetTy() ?? TypeManager.GetInvalidTy()
     if (!Ty.IsTyCorrect(fdTy) || !fdTy.IsFunc()) {
         return ErrOrSubst(SolvingErrInfo())
     }
     DisableBodyInferForArgs(ctx, ce)
     let stat = TyArgSynState()
-    if (!candidate.argCombinations.isEmpty()) {
-        for (argTy in candidate.argCombinations[0]) {
-            stat.argTys.add(argTy)
-        }
+    for (argTy in combination) {
+        stat.argTys.add(argTy)
     }
     if (stat.argTys.size != ce.args.size) {
         return ErrOrSubst(SolvingErrInfo())
@@ -2734,14 +2718,9 @@ private func GenerateTypeMappingByInference(typeManager: TypeManager, diag: Opti
     }
     try (ds = DiagSuppressor(diag)) {
         var diagInfo = SolvingErrInfo()
-        let combinationSize = candidate.argCombinations.size
-        var cbIndex: Int64 = 0
-        while (cbIndex < combinationSize) {
-            let curCandidate = candidate.Clone()
-            curCandidate.argCombinations[0] = candidate.argCombinations[cbIndex]
-            cbIndex++
-            let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, curCandidate, target, argChecker,
-                argSynthesizer, declSynthesizer)
+        for (combination in candidate.argCombinations) {
+            let errOrSubst = PrepareTyArgsSynthesis(typeManager, diag, realCtx, fd, ce, combination, target,
+                argChecker, argSynthesizer, declSynthesizer)
             if (let Some(newSubst) <- errOrSubst.subst) {
                 let currentSubst = typeManager.GetInstMapping()
                 typeManager.PackMapping(currentSubst, newSubst)
@@ -2945,6 +2924,9 @@ private func CheckCallArgCompatible(typeManager: TypeManager, diag: Option<Basic
         return false
     }
     let argTy = GetExprTy(ce.args[idx])
+    if (refEq(argTy, paramTy) && argTy.IsPrimitive() && Ty.IsTyCorrect(argTy)) {
+        return true
+    }
     let normalizedParamTy = typeManager.SubstituteTypeAliasInTy(paramTy)
     let normalizedArgTy = typeManager.SubstituteTypeAliasInTy(argTy)
     // C++ CheckWithCache(ctx, paramTy, arg) => arg <: param (TypeCheckCall.cpp)
@@ -2958,15 +2940,14 @@ private func CheckCallArgCompatible(typeManager: TypeManager, diag: Option<Basic
 }
 
 private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ce: CallExpr,
-    fd: FuncDecl, unit: FunctionMatchingUnit, argChecker!: Option<CallArgChecker> = None): Bool {
-    let paramTys = GetParamTysInArgsOrder(typeManager, ce, fd)
+    fd: FuncDecl, paramTys: ArrayList<Ty>, stat: MatchingStat, argChecker: Option<CallArgChecker>): Bool {
     if (paramTys.size != ce.args.size) {
         return false
     }
     let shouldClearArg = argChecker.isSome()
     var idx: Int64 = 0
     while (idx < paramTys.size) {
-        let paramTy = typeManager.ApplySubstPack(paramTys[idx], unit.typeMapping)
+        let paramTy = paramTys[idx]
         if (shouldClearArg) {
             ce.args[idx].Clear()
         }
@@ -2985,7 +2966,7 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
         }
         if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg &&
             idx >= GetParamTys(fd, typeManager: Some(typeManager)).size) {
-            unit.matchedArgs++
+            stat.matchedArgs++
             idx++
             continue
         }
@@ -2995,10 +2976,9 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
             }
             return false
         }
-        unit.matchedArgs++
+        stat.matchedArgs++
         idx++
     }
-    unit.tysInArgOrder = paramTys
     return true
 }
 
@@ -3308,16 +3288,12 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
             case None => return None
         }
     } else {
+        if (!CheckCallCompatible(typeManager, diag, ce, fd, paramTyInArgOrder, candidate.stat, argChecker)) {
+            return None
+        }
         SubstPack()
     }
     let unit = FunctionMatchingUnit(fd, paramTyInArgOrder, typeMapping)
-    if (!isGeneric) {
-        let compatible = CheckCallCompatible(typeManager, diag, ce, fd, unit, argChecker: argChecker)
-        candidate.stat.matchedArgs = unit.matchedArgs
-        if (!compatible) {
-            return None
-        }
-    }
     for (arg in ce.args) { unit.argumentModes.add(arg.checkedMode) }
     unit.argNameValid = candidate.stat.argNameValid
     unit.matchedArgs = candidate.stat.matchedArgs
@@ -3331,7 +3307,8 @@ private func CheckCandidate(typeManager: TypeManager, diag: Option<BasicDiagnost
         return None
     }
     if (let Some(targetTy) <- target) {
-        let instRetTy = typeManager.ApplySubstPack(GetCallTy(typeManager, ctx, ce, fd), typeMapping)
+        let retTy = GetCallTy(typeManager, ctx, ce, fd)
+        let instRetTy = if (isGeneric) { typeManager.ApplySubstPack(retTy, typeMapping) } else { retTy }
         if (!instRetTy.HasIdealTy() && !typeManager.IsSubtype(instRetTy, targetTy)) {
             if (ce.sourceExpr.isNone()) {
                 if (let Some(diagValue) <- diag) {
@@ -3731,20 +3708,16 @@ private func HasBaseOfPlaceholderTy(typeManager: TypeManager, diag: Option<Basic
     return false
 }
 
-// C++ src/Sema/TypeCheckCall.cpp:1647 GetArgTyPossibilities.
-private func GetArgTyPossibilities(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
+// C++ src/Sema/TypeCheckCall.cpp:1692 GetArgsCombination.
+private func GetArgsCombination(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
     ce: CallExpr, argSynthesizer: Option<(FuncArg) -> Ty>, exprSynthesizer: Option<(Expr) -> Ty>,
-    declSynthesizer: Option<CallDeclSynthesizer>): ArrayList<TySet> {
-    let ceArgs = ArrayList<TySet>()
+    declSynthesizer: Option<CallDeclSynthesizer>): ArrayList<ArrayList<Ty>> {
+    let args = ArrayList<Ty>(ce.args.size)
+    var alternatives: Option<ArrayList<(Int64, ArrayList<Ty>)>> = None
     for (arg in ce.args) {
-        let argCandidates = TySet()
-        if (let None <- arg.expr) {
-            continue
-        }
-        let expr = arg.expr.getOrThrow()
+        let expr = arg.expr ?? continue
         if (!expr.IsReferenceExpr() || HasBaseOfPlaceholderTy(typeManager, diag, ctx, Some(expr), exprSynthesizer)) {
-            argCandidates.Add(Ty.GetInitialTy())
-            ceArgs.add(argCandidates)
+            args.add(Ty.GetInitialTy())
             continue
         }
         ctx.targetTypeMap[expr] = TypeManager.GetQuestTy()
@@ -3753,12 +3726,12 @@ private func GetArgTyPossibilities(typeManager: TypeManager, diag: Option<BasicD
         }
         ctx.targetTypeMap.remove(expr)
         let targets = GetFuncTargets(expr)
-        if (!Ty.IsTyCorrect(arg.GetTy()) || targets.isEmpty()) {
-            argCandidates.Add(arg.GetTy() ?? TypeManager.GetInvalidTy())
-            ceArgs.add(argCandidates)
+        let argTy = arg.GetTy() ?? TypeManager.GetInvalidTy()
+        if (!Ty.IsTyCorrect(argTy) || targets.isEmpty()) {
+            args.add(argTy)
             continue
         }
-        let nonNullTargets = ArrayList<FuncDecl>()
+        let nonNullTargets = ArrayList<FuncDecl>(targets.size)
         for (target in targets) {
             if (let Some(funcDecl) <- target) {
                 nonNullTargets.add(funcDecl)
@@ -3766,56 +3739,46 @@ private func GetArgTyPossibilities(typeManager: TypeManager, diag: Option<BasicD
         }
         let validFuncTys = CollectValidFuncTys(typeManager, diag, ctx, nonNullTargets, expr,
             declSynthesizer: declSynthesizer)
-        for (candidate in validFuncTys.candidates) {
-            argCandidates.Add(candidate[1])
-        }
-        if (argCandidates.IsEmpty()) {
-            if (validFuncTys.genericIgnored) {
-                if (let Some(diagValue) <- diag) {
-                    DiagOld(diagValue, arg, BasicDiagKind.sema_generic_type_without_type_argument)
-                }
-                return ArrayList<TySet>()
+        let funcs = validFuncTys.candidates
+        if (funcs.isEmpty() && validFuncTys.genericIgnored) {
+            if (let Some(diagValue) <- diag) {
+                DiagOld(diagValue, arg, BasicDiagKind.sema_generic_type_without_type_argument)
             }
-            argCandidates.Add(arg.GetTy() ?? TypeManager.GetInvalidTy())
+            return ArrayList<ArrayList<Ty>>(0)
         }
-        ceArgs.add(argCandidates)
+        if (funcs.size < 2) {
+            let choice = if (funcs.isEmpty()) { arg.GetTy() ?? TypeManager.GetInvalidTy() } else { funcs[0][1] }
+            args.add(choice)
+            continue
+        }
+        let choices = TySet()
+        for (candidate in funcs) { choices.Add(candidate[1]) }
+        if (choices.values.size > 1) {
+            if (alternatives.isNone()) { alternatives = Some(ArrayList<(Int64, ArrayList<Ty>)>()) }
+            alternatives.getOrThrow().add((args.size, choices.values))
+        }
+        args.add(choices.values[0])
     }
-    return ceArgs
-}
+    if (!ce.args.isEmpty() && args.isEmpty()) { return ArrayList<ArrayList<Ty>>(0) }
 
-// C++ src/Sema/TypeCheckCall.cpp:1692 GetArgsCombination.
-private func GetArgsCombination(typeManager: TypeManager, diag: Option<BasicDiagnosticEngine>, ctx: ASTContext,
-    ce: CallExpr, argSynthesizer: Option<(FuncArg) -> Ty>, exprSynthesizer: Option<(Expr) -> Ty>,
-    declSynthesizer: Option<CallDeclSynthesizer>): ArrayList<ArrayList<Ty>> {
-    let ceArgs = GetArgTyPossibilities(typeManager, diag, ctx, ce, argSynthesizer, exprSynthesizer, declSynthesizer)
-    if (ceArgs.isEmpty()) {
-        return ArrayList<ArrayList<Ty>>()
-    }
-    var combinations = ArrayList<ArrayList<Ty>>()
-    var allSingleton = true
-    for (arg in ceArgs) {
-        if (arg.values.size != 1) { allSingleton = false; break }
-    }
-    if (allSingleton) {
-        let args = ArrayList<Ty>(ceArgs.size)
-        for (arg in ceArgs) { args.add(arg.values[0]) }
-        combinations.add(args)
-        return combinations
-    }
-    combinations.add(ArrayList<Ty>())
-    for (argCandidates in ceArgs) {
-        let nextCombinations = ArrayList<ArrayList<Ty>>()
-        for (prefix in combinations) {
-            for (candidateTy in argCandidates.values) {
-                let combined = ArrayList<Ty>()
-                for (ty in prefix) {
-                    combined.add(ty)
+    var combinations = ArrayList<ArrayList<Ty>>(1)
+    combinations.add(args)
+    if (let Some(overloads) <- alternatives) {
+        // Each vector already contains the first choice at every position. Keep that vector
+        // in place and copy it only for the other choices, in overload order.
+        for ((argIndex, choices) in overloads) {
+            let next = ArrayList<ArrayList<Ty>>()
+            for (combination in combinations) {
+                next.add(combination)
+                for (choiceIndex in 1..choices.size) {
+                    let combined = ArrayList<Ty>(args.size)
+                    for (i in 0..args.size) { combined.add(combination[i]) }
+                    combined[argIndex] = choices[choiceIndex]
+                    next.add(combined)
                 }
-                combined.add(candidateTy)
-                nextCombinations.add(combined)
             }
+            combinations = next
         }
-        combinations = nextCombinations
     }
     return combinations
 }
@@ -3865,23 +3828,12 @@ private func IsGenericCall(ctx: Option<ASTContext>, ce: CallExpr, fd: FuncDecl):
             return true
         }
     }
-    if (let Some(_) <- (baseFunc as RefExpr)) {
-        if (let Some(ctxValue) <- ctx) {
-            let sym1 = TypeCheckCallGetCurStructSymbol(ctxValue, ce.scopeName)
-            let sym2 = TypeCheckCallGetCurStructSymbol(ctxValue, fd.scopeName)
-            if (let Some(sym2Value) <- sym2) {
-                let sameSymbol = if (let Some(sym1Value) <- sym1) { SameSymbol(sym1Value, sym2Value) } else { false }
-                if (!sameSymbol) {
-                    if (let Some(sym2Node) <- sym2Value.node) {
-                        if (let Some(sym2Ty) <- sym2Node.GetTy()) {
-                            if (Ty.IsTyCorrect(sym2Ty) && !sym2Ty.typeArgs.isEmpty()) {
-                                return true
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if (baseFunc.astKind == ASTKind.REF_EXPR && (let Some(ctxValue) <- ctx) &&
+        (let Some(declScope) <- TypeCheckCallGetCurStructSymbol(ctxValue, fd.scopeName)) &&
+        (let Some(declNode) <- declScope.node) && (let Some(declTy) <- declNode.GetTy()) &&
+        Ty.IsTyCorrect(declTy) && !declTy.typeArgs.isEmpty()) {
+        let callScope = TypeCheckCallGetCurStructSymbol(ctxValue, ce.scopeName) ?? return true
+        return !SameSymbol(callScope, declScope)
     }
     return false
 }
@@ -4371,7 +4323,6 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
     effectiveArgChecker!: Option<CallArgChecker> = None): (ArrayList<FuncDecl>, SubstPack) {
     // C++ src/Sema/TypeCheckCall.cpp:2011 MatchFunctionForCall.
     let tyVarScope = BeginTyVarScope(typeManager)
-    let legals = ArrayList<FunctionMatchingUnit>()
     let argCombinations = if (let Some(ctxValue) <- ctx) {
         GetArgsCombination(typeManager, diag, ctxValue, ce, argSynthesizer, exprSynthesizer, declSynthesizer)
     } else {
@@ -4401,9 +4352,6 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
         EndTyVarScope(tyVarScope)
         return (ArrayList<FuncDecl>(), SubstPack())
     }
-    if (ce.args.isEmpty() && argCombinations.isEmpty()) {
-        argCombinations.add(ArrayList<Ty>())
-    }
     if (candidates.size == 1) {
         let candidate = FunctionCandidate(candidates[0], ce, argCombinations)
         let result = CheckFunctionMatch(typeManager, diag, ctx, candidate, target, argChecker, declSynthesizer,
@@ -4411,6 +4359,7 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
         EndTyVarScope(tyVarScope)
         return (filterSum(result[0]), result[1])
     }
+    let legals = ArrayList<FunctionMatchingUnit>()
     let fdScopeLevelMap = HashMap<Node, Int64>()
     let orderedCandidates = GetOrderedCandidates(ctx, ce, candidates, fdScopeLevelMap)
     var compareModes = false

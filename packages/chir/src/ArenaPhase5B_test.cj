@@ -322,6 +322,7 @@ public class ArenaPhase5BTest {
         let types = arena.typeArena
         @Expect((types.ReadFunction(types.PreparedFunction(pure)).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, true)
         @Expect((types.ReadFunction(types.PreparedFunction(impure)).attrBits & ArenaAttr(Attribute.NO_SIDE_EFFECT)) != 0, false)
+        @Expect(ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: 2), 0)
     }
 
     @TestCase
@@ -2138,6 +2139,9 @@ public class ArenaPhase5BTest {
         let signature = pkg.typeArena.ReadEnumConstructor(constructor(pkg)).signature
         let payloadType = pkg.typeArena.TypeArgument(signature, 0)
         @Expect(ArenaTypeIs(pkg.typeArena, ArenaStripRefs(pkg.typeArena, payloadType), TypeKind.TYPE_BOXTYPE))
+        let boxed = constructor(pkg)
+        ArenaBoxRecursionValueType().RunOnPackage(pkg)
+        @Expect(constructor(pkg), boxed)
         for (current in [pkg, ChirArenaPackage.BuildFromWirePackage(Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg)))]) {
             let diag = BasicDiagnosticEngine()
             diag.SetSourceManager(sources)

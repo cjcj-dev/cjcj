@@ -20,6 +20,9 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
         opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
         let stream = CJNATIVEBackend(Job(), opts, driver)
         compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })
+        // Same conditions as bitcodeReady: CodeGen hands each split module to the stream as
+        // soon as it is finalized instead of keeping all of them until `Save bc file`.
+        compilerInvocation.globalOptions.streamFinalizedModules = true
     }
     compilerInvocation.globalOptions.executablePath = driver.executableName
     if (compilerInvocation.globalOptions.scanDepPkg) {
@@ -44,12 +47,22 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     } else {
         DefaultCompilerInstance(compilerInvocation, diag)
     }
+    // Decline the finalized-module stream once a splitting package sees more than one CHIR
+    // package. Finished packages leave that list, so the last package can still stream.
+    compilerInvocation.globalOptions.finalizedStreamSinglePackage = Some({ =>
+        frontendInstance.core.GetAllCHIRPackages().size <= 1
+    })
     var failed = false
     try {
     let frontendOptions = FrontendToolDriverOptions()
     let frontendDriver = FrontendToolDriver(driverOptions: frontendOptions)
     // C++ Driver.cpp:228-246 DeleteInstance joins ~CompilerInstance (destroyFut.get).
     if (!ExecuteFrontendByDriver(frontendInstance, frontendDriver)) {
+        return false
+    }
+    // A streamed module is released before its write or opt+llc start is known to have
+    // succeeded; the stream has already reported the error.
+    if (compilerInvocation.globalOptions.FinalizedStreamFailed()) {
         return false
     }
     if (driver.driverOptions.enableVerbose) {

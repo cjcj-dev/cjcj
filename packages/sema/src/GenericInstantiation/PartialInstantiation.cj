@@ -8,13 +8,37 @@ import cjcj::utils.CJC_ASSERT
 private let ins2generic: HashMap<Int64, Decl> = HashMap<Int64, Decl>()
 private let generic2ins = HashMap<Int64, InstantiatedDecls>()
 
+// Groups up to this size dedup by scanning `values`; larger groups switch to a HashSet.
+let INSTANTIATED_DECLS_SCAN_LIMIT: Int64 = 8
+
+// generic2ins and instantiatedDeclsMap keep one group per generic decl alive until the
+// next GI reset, and reorderInstantiatedDeclsDFS rebuilds every group. A group per cloned
+// member typically holds only a few clones, so an eager default-capacity HashSet per group
+// is avoided. Dedup is still by objectId and `values` keeps first-insertion order.
 class InstantiatedDecls {
-    let values = ArrayList<Decl>()
-    private let ids = HashSet<Int64>()
+    let values = ArrayList<Decl>(2)
+    private var ids: Option<HashSet<Int64>> = None
 
     func Add(decl: Decl): Bool {
-        if (!ids.add(decl.objectId)) {
-            return false
+        let id = decl.objectId
+        if (let Some(seen) <- ids) {
+            if (!seen.add(id)) {
+                return false
+            }
+        } else {
+            for (existing in values) {
+                if (existing.objectId == id) {
+                    return false
+                }
+            }
+            if (values.size >= INSTANTIATED_DECLS_SCAN_LIMIT) {
+                let seen = HashSet<Int64>(values.size * 2)
+                for (existing in values) {
+                    seen.add(existing.objectId)
+                }
+                seen.add(id)
+                ids = Some(seen)
+            }
         }
         values.add(decl)
         return true
@@ -29,10 +53,13 @@ private func CopyNodeField(source: Node, target: Node): Unit {
     target.end = source.end
     target.SetTy(source.GetTy().getOrThrow())
     target.resolvedMode = source.resolvedMode
-    if ((let Some(fromExpr) <- (source as Expr)) && (let Some(toExpr) <- (target as Expr))) {
+    if (source.IsExpr() && (let Some(fromExpr) <- (source as Expr)) &&
+        (let Some(toExpr) <- (target as Expr))) {
         toExpr.expectedLocalMode = fromExpr.expectedLocalMode
+    } else if (IsTypeKindIndex(source.astKindIndex) && (let Some(t) <- (source as Type)) &&
+        (let Some(u) <- (target as Type))) {
+        u.modal = t.modal
     }
-    if ((let Some(t) <- (source as Type)) && (let Some(u) <- (target as Type))) { u.modal = t.modal }
     target.curMacroCall = source.curMacroCall
     target.isInMacroCall = source.isInMacroCall
     CopyNodeScopeInfo(target, source)
@@ -1981,22 +2008,20 @@ public class PartialInstantiation {
 
     private func InstantiateWithRearrange(node: Node, visitor: (Node, Node) -> Unit): Node {
         let collectMap = { from: Node, target: Node =>
-            if (let Some(sourceDecl) <- (from as Decl)) {
+            if (from.IsDecl() && (let Some(sourceDecl) <- (from as Decl))) {
                 if (let Some(targetDecl) <- (target as Decl)) {
                     source2cloned[sourceDecl.objectId] = targetDecl
                     recordDeclRegistration(sourceDecl, targetDecl)
                     AddPointerFixup(sourceDecl.outerDecl, targetDecl, PointerFixup.DeclOuterDecl)
                     AddPointerFixup(sourceDecl.genericDecl, targetDecl, PointerFixup.DeclGenericDecl)
                 }
-            }
-            if (let Some(sourceExpr) <- (from as Expr)) {
+            } else if (from.IsExpr() && (let Some(sourceExpr) <- (from as Expr))) {
                 if (let Some(targetExpr) <- (target as Expr)) {
                     source2cloned[sourceExpr.objectId] = targetExpr
                     AddPointerFixup(sourceExpr.sourceExpr, targetExpr, PointerFixup.ExprSourceExpr)
                     AddPointerFixup(sourceExpr.mapExpr, targetExpr, PointerFixup.ExprMapExpr)
                 }
-            }
-            if (let Some(sourceFuncBody) <- (from as FuncBody)) {
+            } else if (let Some(sourceFuncBody) <- (from as FuncBody)) {
                 if (let Some(targetFuncBody) <- (target as FuncBody)) {
                     source2cloned[sourceFuncBody.objectId] = targetFuncBody
                     AddPointerFixup(sourceFuncBody.funcDecl, targetFuncBody, PointerFixup.FuncBodyFuncDecl)
@@ -2007,8 +2032,7 @@ public class PartialInstantiation {
                         PointerFixup.FuncBodyParentStruct)
                     AddPointerFixup(sourceFuncBody.parentEnum, targetFuncBody, PointerFixup.FuncBodyParentEnum)
                 }
-            }
-            if (let Some(sourcePattern) <- (from as Pattern)) {
+            } else if (let Some(sourcePattern) <- (from as Pattern)) {
                 if (let Some(targetPattern) <- (target as Pattern)) {
                     source2cloned[sourcePattern.objectId] = targetPattern
                     AddPointerFixup(sourcePattern.ctxExpr, targetPattern, PointerFixup.PatternCtxExpr)

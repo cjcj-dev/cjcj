@@ -410,4 +410,127 @@ class ArenaConstRlePerfTest {
         @Expect(fn.Count(ExprKind.LOAD), 3)
         fn.Verify()
     }
+
+    private func PropagateWith(f: OptPackageFixture, jobs: Int64): Unit {
+        let options = GlobalOptions()
+        options.target.arch = ArchType.X86_64
+        options.enableCompileDebug = true
+        options.SelectCHIROpt(OptimizationFlag.CONST_PROPAGATION)
+        ArenaRunConstantPropagation(f.pkg, jobs, opts: options)
+    }
+
+    // entry(0) -> middle(4) -> last(5). Blocks 1..3 are removed and keep their arena
+    // ordinals, so block ids exceed the number of reachable blocks.
+    private func Tombstoned(f: OptPackageFixture, name: String, seed: UInt64): (OptBodyFixture, Array<ValId>, Array<ExprId>) {
+        let fn = f.Fn(name)
+        let body = fn.body
+        let stale = [fn.Block(), fn.Block(), fn.Block()]
+        let middle = fn.Block()
+        let last = fn.Block()
+        for (block in stale) { body.RemoveBlock(block) }
+        let literal = ArenaOptLiteral(body, f.int, LiteralKind.INT, bits: seed)
+        let slot = Slot(fn, f.int, literal)
+        fn.Jump(fn.entry, middle)
+        let first = fn.Value(f.int)
+        let firstLoad = body.AppendExpr(middle, ExprKind.LOAD, [slot], result: first)
+        let firstUse = DebugValue(fn, first, block: middle)
+        fn.Jump(middle, last)
+        let second = fn.Value(f.int)
+        let secondLoad = body.AppendExpr(last, ExprKind.LOAD, [slot], result: second)
+        let secondUse = DebugValue(fn, second, block: last)
+        fn.Exit(last)
+        return (fn, [literal, first, second], [firstLoad, firstUse, secondLoad, secondUse])
+    }
+
+    @TestCase
+    func constMemoryRowsAreKeyedByRankNotByRemovedBlockOrdinals(): Unit {
+        let f = OptPackageFixture()
+        let (fn, values, _) = Tombstoned(f, "tombstones", 7)
+        @Expect(Int64(fn.body.BlockCount()), 6)
+        @Expect(ArenaDataflowFramework(fn.body).OrderCount(), 3)
+        fn.Verify()
+
+        Propagate(f)
+
+        ExpectLiteral(fn, values[1], 7)
+        ExpectLiteral(fn, values[2], 7)
+    }
+
+    @TestCase
+    func constMemoryRowsMatchAcrossWorkerCounts(): Unit {
+        let serial = OptPackageFixture()
+        let parallel = OptPackageFixture()
+        let serialFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(serial, "tombstones${i}", UInt64(i) + 3)
+        })
+        let parallelFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(parallel, "tombstones${i}", UInt64(i) + 3)
+        })
+        for ((fn, _, _) in serialFns) { fn.Verify() }
+        for ((fn, _, _) in parallelFns) { fn.Verify() }
+
+        PropagateWith(serial, 1)
+        PropagateWith(parallel, 4)
+
+        for (i in 0..serialFns.size) {
+            let (one, oneValues, _) = serialFns[i]
+            let (four, fourValues, _) = parallelFns[i]
+            ExpectLiteral(one, oneValues[1], UInt64(i) + 3)
+            ExpectLiteral(one, oneValues[2], UInt64(i) + 3)
+            ExpectLiteral(four, fourValues[1], UInt64(i) + 3)
+            ExpectLiteral(four, fourValues[2], UInt64(i) + 3)
+            @Expect(four.body.BlockCount(), one.body.BlockCount())
+            @Expect(four.body.ExprCount(), one.body.ExprCount())
+            @Expect(four.body.ValueCount(), one.body.ValueCount())
+            @Expect(four.Count(ExprKind.CONSTANT), one.Count(ExprKind.CONSTANT))
+            @Expect(four.Count(ExprKind.LOAD), one.Count(ExprKind.LOAD))
+        }
+    }
+
+    @TestCase
+    func loadFactRowsAreDenseAcrossRemovedBlockOrdinals(): Unit {
+        let f = OptPackageFixture()
+        let (fn, values, exprs) = Tombstoned(f, "tombstoneLoads", 9)
+        let body = fn.body
+        ChirArenaVerifier.Verify(body)
+
+        @Expect(Loads(f), 2)
+        @Expect(body.IsDeleted(exprs[0]))
+        @Expect(body.IsDeleted(exprs[2]))
+        @Expect(body.Operand(exprs[1], 0), values[0])
+        @Expect(body.Operand(exprs[3], 0), values[0])
+        @Expect(fn.Count(ExprKind.LOAD), 0)
+        fn.Verify()
+    }
+
+    @TestCase
+    func loadFactRowsMatchAcrossWorkerCounts(): Unit {
+        let serial = OptPackageFixture()
+        let parallel = OptPackageFixture()
+        let serialFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(serial, "tombstoneLoads${i}", UInt64(i) + 3)
+        })
+        let parallelFns = Array<(OptBodyFixture, Array<ValId>, Array<ExprId>)>(6, { i =>
+            Tombstoned(parallel, "tombstoneLoads${i}", UInt64(i) + 3)
+        })
+
+        let serialCount = ArenaLocalOptRunner.RunOnPackage(serial.pkg, 1, loads: true, getOrThrow: false, allocates: false)
+        let parallelCount = ArenaLocalOptRunner.RunOnPackage(parallel.pkg, 4, loads: true, getOrThrow: false, allocates: false)
+
+        @Expect(serialCount, 12)
+        @Expect(parallelCount, serialCount)
+        for (i in 0..serialFns.size) {
+            let (one, oneValues, oneExprs) = serialFns[i]
+            let (four, fourValues, fourExprs) = parallelFns[i]
+            for (at in [1, 3]) {
+                @Expect(one.body.Operand(oneExprs[at], 0), oneValues[0])
+                @Expect(four.body.Operand(fourExprs[at], 0), fourValues[0])
+            }
+            @Expect(four.Count(ExprKind.LOAD), one.Count(ExprKind.LOAD))
+            @Expect(four.body.ExprCount(), one.body.ExprCount())
+            @Expect(four.body.ValueCount(), one.body.ValueCount())
+            one.Verify()
+            four.Verify()
+        }
+    }
 }

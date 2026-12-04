@@ -910,17 +910,22 @@ private func ClearCacheForNames(ctx: ASTContext, le: LambdaExpr, paramNames: Arr
     }, visitPost: { _: Node =>
         let top = parentStack[parentStack.size - 1]
         parentStack.remove(at: parentStack.size - 1)
-        if (clearedNodes.contains(top) && !parentStack.isEmpty()) {
+        if (!clearedNodes.isEmpty() && clearedNodes.contains(top) && !parentStack.isEmpty()) {
             RegisterNewAliases(top, GetAliasScope(top, parentStack), aliases, aliasDecl)
         }
-        if (let Some(names) <- aliasShadow.get(top)) {
-            for (name in names) {
-                aliases.add(name)
+        // Most lambda bodies never shadow or re-declare an alias; skip the per-node hash probes then.
+        if (!aliasShadow.isEmpty()) {
+            if (let Some(names) <- aliasShadow.get(top)) {
+                for (name in names) {
+                    aliases.add(name)
+                }
             }
         }
-        if (let Some(names2) <- aliasDecl.get(top)) {
-            for (name2 in names2) {
-                let _ = aliases.remove(name2)
+        if (!aliasDecl.isEmpty()) {
+            if (let Some(names2) <- aliasDecl.get(top)) {
+                for (name2 in names2) {
+                    let _ = aliases.remove(name2)
+                }
             }
         }
         VisitAction.WALK_CHILDREN
@@ -6804,6 +6809,10 @@ extend TypeChecker {
     private func GetRealTarget(node: Expr, target: Option<Decl>): Option<Decl> {
         if (let None <- target) {
             return None
+        }
+        // HandleAlias only rewrites TypeAliasDecl entries; skip the per-call ArrayList for every other target.
+        if ((target.getOrThrow() as TypeAliasDecl).isNone()) {
+            return target
         }
         let targets = ArrayList<Decl>()
         targets.add(target.getOrThrow())

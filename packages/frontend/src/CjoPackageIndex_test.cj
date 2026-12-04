@@ -154,6 +154,56 @@ class CjoPackageIndexTest {
     }
 
     @TestCase
+    func RepeatedSerializationIsByteDeterministicAndRoundTrips(): Unit {
+        // Pins the CJO wire bytes across repeated writer runs over the same settled AST
+        // (presized struct buffers, memoized file indexes, lazy top-level probes).
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            let level = f.producer.invocation.globalOptions.optimizationLevel
+            // Warm-up run: the fixture exported with importSrcCode, while these calls export full
+            // content, so let any one-time AST normalization (implicit import specs) settle first.
+            let _ = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let first = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let second = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            @Assert(first.size, second.size)
+            var firstMismatch: Int64 = -1
+            for (i in 0..first.size) {
+                if (first[i] != second[i]) {
+                    firstMismatch = i
+                    break
+                }
+            }
+            @Expect(firstMismatch, -1)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(second))
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func ExportASTDropsClosedSavedWriter(): Unit {
+        let f = IndexFixture()
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            im.DeleteASTWriters()
+            im.ExportDeclsWithContent(false, pkg)
+            let saved = im.ExportAST(false, pkg)
+            // The saved writer is closed by the export above; a later export must not reuse it.
+            let fresh = im.ExportAST(false, pkg)
+            @Expect(saved.size > 0)
+            @Expect(fresh.size > 0)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(fresh))
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
     func SavedWriterExportASTReManglesDeclsAddedAfterPreSave(): Unit {
         let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
         try {
@@ -633,4 +683,206 @@ class CjoPackageIndexTest {
         } finally { f.Close() }
     }
 
+}
+
+@Test
+class CjoPackageIndexJobsParityTest {
+    private func Build(bytes: Array<UInt8>, jobs: Int64): CjoPackageIndex {
+        let reader = CjoFlatBuffer(bytes)
+        let vec = reader.VectorField(reader.RootTable(), 20)
+        return CjoPackageIndex(reader, vec, false, false, jobs, "indexed")
+    }
+
+    private func Seq(values: ArrayList<UInt32>): String {
+        var text = ""
+        for (value in values) { text += "${value}," }
+        return text
+    }
+
+    @TestCase
+    func UpperBoundOrderAndImportedRefsKeepWireBytesAcrossJobs(): Unit {
+        // Four upper bounds drive the writer's sorted upper-bound insertion, and the std.core
+        // references are resolved on load through the per-import-slot export map.
+        let f = IndexFixture(extraSource: """
+            public interface Pc {}
+            public interface Pa {}
+            public interface Pb {}
+            public func pick<T>(x: T): T where T <: Pc & Pa & Pb & ToString { x }
+            public func show(x: String, y: String): String { x + y }
+            public func twice<T>(x: T): (T, T) { (x, x) }
+            """)
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            let level = f.producer.invocation.globalOptions.optimizationLevel
+            let _ = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let first = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let second = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            @Assert(first.size, second.size)
+            var firstMismatch: Int64 = -1
+            for (i in 0..first.size) {
+                if (first[i] != second[i]) {
+                    firstMismatch = i
+                    break
+                }
+            }
+            @Expect(firstMismatch, -1)
+            let serial = Build(second, 1)
+            let parallel = Build(second, 4)
+            @Expect(Seq(parallel.EnumerateTopLevel()), Seq(serial.EnumerateTopLevel()))
+            @Expect(Seq(parallel.LookupByName("show")), Seq(serial.LookupByName("show")))
+            @Expect(Seq(parallel.LookupByName("pick")), Seq(serial.LookupByName("pick")))
+            @Expect(serial.LookupByName("show").size, 1)
+            @Expect(serial.LookupByName("pick").size, 1)
+            // Decl positions decode consistently: begin (slot 14), end (16) and identifier (20)
+            // structs keep their line at +8 and column at +12; all three decls are one-liners.
+            let reader = CjoFlatBuffer(second)
+            var previousLine: Int64 = -1
+            for (name in ["pick", "show", "twice"]) {
+                let wire = serial.LookupByName(name)[0]
+                let table = Int64(serial.Row(serial.SlotForWire(wire)).tableOffset)
+                let beginLine = reader.I32At(reader.TableField(table, 14) + 8)
+                let beginColumn = reader.I32At(reader.TableField(table, 14) + 12)
+                @Expect(reader.I32At(reader.TableField(table, 16) + 8), beginLine)
+                @Expect(reader.I32At(reader.TableField(table, 20) + 8), beginLine)
+                @Expect(reader.I32At(reader.TableField(table, 20) + 12) > beginColumn, true)
+                @Expect(reader.I32At(reader.TableField(table, 16) + 12) > beginColumn, true)
+                if (previousLine >= 0) {
+                    @Expect(beginLine, previousLine + 1)
+                }
+                previousLine = beginLine
+            }
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(second))
+            @Expect(loader.MaterializeByName("show").size, 1)
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func SerialAndParallelIndexBuildsAreIdentical(): Unit {
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let reader = CjoFlatBuffer(f.bytes)
+            let vec = reader.VectorField(reader.RootTable(), 20)
+            let count = reader.VectorLength(vec)
+            let serial = Build(f.bytes, 1)
+            for (jobs in [2, 4, 7]) {
+                let parallel = Build(f.bytes, jobs)
+                @Expect(Seq(parallel.EnumerateTopLevel()), Seq(serial.EnumerateTopLevel()))
+                @Expect(Seq(parallel.implicitAndExtend), Seq(serial.implicitAndExtend))
+                for (i in 0..count) {
+                    let left = serial.Row(UInt32(i))
+                    let right = parallel.Row(UInt32(i))
+                    @Expect(right.wireDeclIndex, left.wireDeclIndex)
+                    @Expect(right.tableOffset, left.tableOffset)
+                    @Expect(right.flags, left.flags)
+                    @Expect(right.nameHash, left.nameHash)
+                    @Expect(right.nextNameSlot, left.nextNameSlot)
+                    @Expect(right.nextExportSlot, left.nextExportSlot)
+                    let table = reader.VectorOffsetElement(vec, i)
+                    let name = reader.StringField(table, 18)
+                    @Expect(Seq(parallel.LookupByName(name)), Seq(serial.LookupByName(name)))
+                    let exportId = reader.StringField(table, 30)
+                    if (!exportId.isEmpty()) {
+                        @Expect(parallel.LookupByExportId(exportId), serial.LookupByExportId(exportId))
+                        @Expect(serial.LookupByExportId(exportId) != 0u32, true)
+                    }
+                }
+            }
+        } finally {
+            f.Close()
+        }
+    }
+}
+
+@Test
+class CjoPrebuiltArtifactsParityTest {
+    private func Seq(values: ArrayList<UInt32>): String {
+        var text = ""
+        for (value in values) { text += "${value}," }
+        return text
+    }
+
+    // Mirrors CjoSignatureMaterializer.BuildDeclIndex on the owner thread with all jobs.
+    private func Reference(bytes: Array<UInt8>): CjoPackageIndex {
+        let reader = CjoFlatBuffer(bytes)
+        let root = reader.RootTable()
+        let vec = reader.VectorField(root, 20)
+        let macroPkg = reader.U8Field(root, 26, 0u8) != 0u8
+        return CjoPackageIndex(reader, vec, false, macroPkg, 4, reader.StringField(root, 8))
+    }
+
+    private func ExpectSameIndex(bytes: Array<UInt8>, left: CjoPackageIndex, right: CjoPackageIndex): Unit {
+        let reader = CjoFlatBuffer(bytes)
+        let vec = reader.VectorField(reader.RootTable(), 20)
+        @Expect(Seq(right.EnumerateTopLevel()), Seq(left.EnumerateTopLevel()))
+        @Expect(Seq(right.implicitAndExtend), Seq(left.implicitAndExtend))
+        for (i in 0..reader.VectorLength(vec)) {
+            let lhs = left.Row(UInt32(i))
+            let rhs = right.Row(UInt32(i))
+            @Expect(rhs.wireDeclIndex, lhs.wireDeclIndex)
+            @Expect(rhs.tableOffset, lhs.tableOffset)
+            @Expect(rhs.flags, lhs.flags)
+            @Expect(rhs.nameHash, lhs.nameHash)
+            @Expect(rhs.nextNameSlot, lhs.nextNameSlot)
+            @Expect(rhs.nextExportSlot, lhs.nextExportSlot)
+            let table = reader.VectorOffsetElement(vec, i)
+            let name = reader.StringField(table, 18)
+            @Expect(Seq(right.LookupByName(name)), Seq(left.LookupByName(name)))
+            let exportId = reader.StringField(table, 30)
+            if (!exportId.isEmpty()) {
+                @Expect(right.LookupByExportId(exportId), left.LookupByExportId(exportId))
+            }
+        }
+    }
+
+    @TestCase
+    func SerialAndParallelPrebuildBatchesAreIdentical(): Unit {
+        let first = IndexFixture()
+        let second = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let corrupt = first.bytes[0..first.bytes.size / 2].clone()
+            let buffers = ArrayList<Array<UInt8>>([first.bytes, second.bytes, corrupt, first.bytes])
+            let serial = PrebuildCjoArtifactsBatch(buffers, false, 1)
+            let parallel = PrebuildCjoArtifactsBatch(buffers, false, 4)
+            @Expect(serial.size, buffers.size)
+            @Expect(parallel.size, buffers.size)
+            for (slot in 0..buffers.size) {
+                let lhs = serial[slot]
+                let rhs = parallel[slot]
+                @Expect(rhs.dataSize, buffers[slot].size)
+                @Expect(rhs.dataSize, lhs.dataSize)
+                @Expect(rhs.verified, lhs.verified)
+                @Expect(rhs.vector, lhs.vector)
+                @Expect(rhs.macroPkg, lhs.macroPkg)
+                @Expect(rhs.packageName, lhs.packageName)
+                @Expect(rhs.index.isSome(), lhs.index.isSome())
+                if (slot == 2) {
+                    // A buffer that fails verification never carries an index; the owner rediagnoses it.
+                    @Expect(rhs.verified, false)
+                    @Expect(rhs.index.isNone(), true)
+                    continue
+                }
+                @Expect(rhs.verified, true)
+                @Expect(rhs.packageName, "indexed")
+                let reference = Reference(buffers[slot])
+                if (let Some(serialIndex) <- lhs.index) { ExpectSameIndex(buffers[slot], reference, serialIndex) }
+                if (let Some(parallelIndex) <- rhs.index) {
+                    ExpectSameIndex(buffers[slot], reference, parallelIndex)
+                } else {
+                    @Expect(rhs.index.isSome(), true)
+                }
+            }
+            // A lone buffer is only verified; its index stays on the serial all-jobs path.
+            let single = PrebuildCjoArtifactsBatch(ArrayList<Array<UInt8>>([second.bytes]), false, 4)
+            @Expect(single.size, 1)
+            @Expect(single[0].verified, true)
+            @Expect(single[0].index.isNone(), true)
+        } finally {
+            second.Close()
+            first.Close()
+        }
+    }
 }

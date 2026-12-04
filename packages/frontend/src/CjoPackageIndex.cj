@@ -187,7 +187,8 @@ class CjoPackageIndex {
 
     func LookupByName(name: String): ArrayList<UInt32> {
         let result = ArrayList<UInt32>()
-        let key = name.toArray()
+        // Read-only view of the UTF-8 bytes; the key is never mutated, so no copy is needed.
+        let key = unsafe { name.rawData() }
         let hash = CjoSpanHash(key, 0, UInt32(key.size))
         var slot = names[Bucket(hash)]
         while (slot != ABSENT_CJO_SLOT) {
@@ -199,7 +200,7 @@ class CjoPackageIndex {
     }
 
     func LookupByExportId(exportId: String): UInt32 {
-        let key = exportId.toArray()
+        let key = unsafe { exportId.rawData() }
         var slot = exports[Bucket(CjoSpanHash(key, 0, UInt32(key.size)))]
         while (slot != ABSENT_CJO_SLOT) {
             let row = Row(slot)

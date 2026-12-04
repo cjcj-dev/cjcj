@@ -23,7 +23,8 @@ private class FunctionGeneratorImpl {
         let shouldGenDebugInfo = isMockMode || arena.isSome()
         if (shouldGenDebugInfo) {
             if (let Some(diBuilder) <- cgMod.GetDIBuilder()) {
-                diBuilder.SetSubprogram(chirFunc, rawFunction)
+                diBuilder.SetSubprogram(chirFunc, rawFunction, isDefinition: arena.isSome() ||
+                    unsafe { LLVMIsDeclaration(rawFunction) } == 0)
             }
         }
         if (let Some(body) <- arena) {
@@ -32,8 +33,11 @@ private class FunctionGeneratorImpl {
                 SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
             }
             if (body.Root().entry != ARENA_INVALID_ID) {
-                EmitArenaBasicBlocks(cgMod, body, rawFunction)
+                EmitArenaBasicBlocks(cgMod, body, cgFunc)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
+                // O2: move throw-only raise blocks into cold helpers so small
+                // checked accessors stay under the inline threshold.
+                let _ = OutlineColdRaiseBlocks(cgMod, rawFunction)
             }
             if (!unsafe { LLVMGetSubprogram(rawFunction) }.isNull()) {
                 cgMod.GetCGContext().debugValue = LLVMNullValue()

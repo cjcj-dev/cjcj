@@ -10,24 +10,25 @@ public func DispatchExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLV
     if (let Some(chirConst) <- (chirExpr as Constant)) {
         return HandleConstantExpression(irBuilder, chirConst)
     }
-    if (chirExpr.IsTerminator()) {
+    let major = chirExpr.GetExprMajorKind()
+    if (major == ExprMajorKind.TERMINATOR) {
         return HandleTerminatorExpression(irBuilder, chirExpr)
     }
-    if (chirExpr.IsUnaryExpr()) {
+    if (major == ExprMajorKind.UNARY_EXPR) {
         if (let Some(unaryExpr) <- (chirExpr as UnaryExpression)) {
             return HandleUnaryExpression(irBuilder, CHIRUnaryExprWrapper(unaryExpr))
         }
         return HandleUnaryExpression(irBuilder, CHIRUnaryExprWrapper(UnaryExpression(chirExpr.GetExprKind(),
             chirExpr.GetOperand(0), chirExpr.GetParentBlock())))
     }
-    if (chirExpr.IsBinaryExpr()) {
+    if (major == ExprMajorKind.BINARY_EXPR) {
         if (let Some(binaryExpr) <- (chirExpr as BinaryExpression)) {
             return HandleBinaryExpression(irBuilder, CHIRBinaryExprWrapper(binaryExpr))
         }
         return HandleBinaryExpression(irBuilder, CHIRBinaryExprWrapper(BinaryExpression(chirExpr.GetExprKind(),
             chirExpr.GetOperand(0), chirExpr.GetOperand(1), chirExpr.GetParentBlock())))
     }
-    if (chirExpr.GetExprMajorKind() == ExprMajorKind.MEMORY_EXPR) {
+    if (major == ExprMajorKind.MEMORY_EXPR) {
         return HandleMemoryExpression(irBuilder, chirExpr)
     }
     return HandleOthersExpression(irBuilder, chirExpr)

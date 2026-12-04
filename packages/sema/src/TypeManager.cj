@@ -226,6 +226,28 @@ private class CheckedTyExtendRelation {
     }
 }
 
+// Exact-identity key of one checked (child, interface) relation: the objectIds of the
+// two Ty objects. Ty.objectId comes from a process-wide counter, so equal keys mean the
+// very same pair of objects.
+private struct TyIdentityPairKey <: Hashable & Equatable<TyIdentityPairKey> {
+    let childId: Int64
+    let interfaceId: Int64
+    let hash: Int64
+
+    @OverflowWrapping
+    init(childId: Int64, interfaceId: Int64) {
+        this.childId = childId
+        this.interfaceId = interfaceId
+        this.hash = childId * 1315423911 + interfaceId
+    }
+
+    public func hashCode(): Int64 { return hash }
+
+    public operator func ==(right: TyIdentityPairKey): Bool {
+        return childId == right.childId && interfaceId == right.interfaceId
+    }
+}
+
 private class DeclInstantiationStatusEntry {
     public let typeArgs: ArrayList<Ty> = ArrayList<Ty>()
     public var value: Bool
@@ -780,6 +802,13 @@ public class TypeManager {
     private var boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
     private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
+    // Identity indexes over the three publication lists above: the objectId of every
+    // element, kept in step with the list. Decl equality is objectId equality (Decl.==),
+    // so the two decl indexes answer membership exactly. For boxedTys a hit means the very
+    // same Ty object is listed (SameTy by refEq); a miss still needs the structural scan.
+    private let boxUsedExtendIds = HashSet<Int64>()
+    private let boxedNonGenericDeclIds = HashSet<Int64>()
+    private let boxedTyIds = HashSet<Int64>()
     private var tyUsedExtends: ArrayList<TyUsedExtendsEntry> = ArrayList<TyUsedExtendsEntry>()
     // objectId also identifies transient types, which may have no arena ID.
     // Nonnegative values are list positions. A negative value remembers a
@@ -793,8 +822,19 @@ public class TypeManager {
     private let tyUsedExtendsByKind: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
     private let tyUsedExtendsAnyLike: ArrayList<Int64> = ArrayList<Int64>()
     private var checkedTyExtendRelation: ArrayList<CheckedTyExtendRelation> = ArrayList<CheckedTyExtendRelation>()
+    // Identity index over checkedTyExtendRelation: exactly one key per list entry. A hit
+    // means the list holds an entry made of the same two Ty objects, which SameTy accepts
+    // by refEq, so the linear scan would match as well. A miss proves nothing (SameTy is
+    // structural) and still falls back to the scan.
+    private let checkedTyExtendRelationIds = HashSet<TyIdentityPairKey>()
     private var tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
     private var tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+    // Identity-indexed mirror of the empty-mapping rows of tyToSuperTysMap, one map per
+    // withExtended variant. Rows are written and dropped together with tyToSuperTysMap, so a
+    // hit returns the very TySet the keyed probe would return, without building a TypeSubst
+    // or a SubstitutionCacheKey for the query.
+    private var noSubstSuperTys = HashMap<Int64, TySet>()
+    private var noSubstSuperTysWithExtended = HashMap<Int64, TySet>()
     private let allowLocalCache: Bool
     internal prop AllowsLocalCache: Bool { get() { allowLocalCache } }
     private var localTypes: Array<Option<(LocalTypeKey, Ty)>> = []
@@ -936,7 +976,7 @@ public class TypeManager {
         for (ty in tys) { addBoxedTy(ty) }
         for (entry in extends) { addTyUsedExtends(entry.ty, entry.extends) }
         for (entry in relations) {
-            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { checkedTyExtendRelation.add(entry) }
+            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { addCheckedTyExtendRelation(entry) }
         }
     }
 
@@ -950,8 +990,12 @@ public class TypeManager {
         boxUsedExtends = ArrayList<ExtendDecl>()
         boxedNonGenericDecls = ArrayList<InheritableDecl>()
         boxedTys = ArrayList<Ty>()
+        boxUsedExtendIds.clear()
+        boxedNonGenericDeclIds.clear()
+        boxedTyIds.clear()
         tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
         checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
+        checkedTyExtendRelationIds.clear()
         tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
@@ -1635,7 +1679,7 @@ public class TypeManager {
     // Read-only queries over the (possibly cached) super type set. They avoid the Clone() done by
     // GetAllSuperTys and never hand the cached TySet itself to the caller.
     internal func AnySuperTy(ty: Ty, pred: (Ty) -> Bool, withExtended!: Bool = true): Bool {
-        for (superTy in ReadAllSuperTys(ty, withExtended: withExtended).values) {
+        for (superTy in readAllSuperTysNoSubst(ty, withExtended).values) {
             if (pred(superTy)) {
                 return true
             }
@@ -1644,19 +1688,37 @@ public class TypeManager {
     }
 
     internal func ForEachSuperTy(ty: Ty, visit: (Ty) -> Unit, withExtended!: Bool = true): Unit {
-        for (superTy in ReadAllSuperTys(ty, withExtended: withExtended).values) {
+        for (superTy in readAllSuperTysNoSubst(ty, withExtended).values) {
             visit(superTy)
         }
     }
 
     internal func CopyAllSuperTysTo(ty: Ty, dst: TySet, withExtended!: Bool = true): Unit {
-        dst.AddAll(ReadAllSuperTys(ty, withExtended: withExtended))
+        dst.AddAll(readAllSuperTysNoSubst(ty, withExtended))
     }
 
     // Internal callers borrow the cached set and must not change it.
+    private func noSubstSuperTysFor(withExtended: Bool): HashMap<Int64, TySet> {
+        return if (withExtended) { noSubstSuperTysWithExtended } else { noSubstSuperTys }
+    }
+
+    // Empty-mapping super-type read for callers that have no substitution at hand. A hit costs
+    // one Int64 probe; only a miss allocates the empty TypeSubst the general path expects.
+    private func readAllSuperTysNoSubst(ty: Ty, withExtended: Bool): TySet {
+        if (let Some(cached) <- noSubstSuperTysFor(withExtended).get(ty.objectId)) {
+            return cached
+        }
+        return ReadAllSuperTys(ty, typeMapping: TypeSubst(), withExtended: withExtended)
+    }
+
     private func ReadAllSuperTys(ty: Ty, typeMapping!: TypeSubst = TypeSubst(), withExtended!: Bool = true): TySet {
         if (!Ty.IsTyCorrect(ty)) {
             return TySet()
+        }
+        if (typeMapping.IsEmpty()) {
+            if (let Some(cached) <- noSubstSuperTysFor(withExtended).get(ty.objectId)) {
+                return cached
+            }
         }
         let cacheKey = SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended)
         if (let Some(cached) <- tyToSuperTysMap.get(cacheKey)) {
@@ -1685,6 +1747,9 @@ public class TypeManager {
         }
         if (!ty.HasPlaceholder()) {
             tyToSuperTysMap[SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended, snapshot: true)] = out
+            if (typeMapping.IsEmpty()) {
+                noSubstSuperTysFor(withExtended)[ty.objectId] = out
+            }
         }
         return out
     }
@@ -1727,7 +1792,7 @@ public class TypeManager {
         for (ty in tys.values) {
             let supersCur = TySet()
             if (Ty.IsTyCorrect(ty)) {
-                supersCur.AddAll(ReadAllSuperTys(ty))
+                supersCur.AddAll(readAllSuperTysNoSubst(ty, true))
                 supersCur.Add(ty)
             }
             for (candidate in supersCur.values) {
@@ -1847,10 +1912,13 @@ public class TypeManager {
     }
 
     public func IsSubtype(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true): Bool {
+        if (refEq(leaf, root)) {
+            return Ty.IsTyCorrect(leaf)
+        }
         if (!Ty.IsTyCorrect(leaf) || !Ty.IsTyCorrect(root)) {
             return false
         }
-        if (refEq(leaf, root) || leaf.IsQuest() || root.IsQuest()) {
+        if (leaf.IsQuest() || root.IsQuest()) {
             return true
         }
         let ffiFastCheck = root.IsCType() && Ty.IsMetCType(leaf)
@@ -1902,9 +1970,13 @@ public class TypeManager {
                 result = true
             }
         }
-        setSubtypeCache(leaf, root, implicitBoxed, allowOptionBox, result)
+        // Placeholder-dependent answers must not outlive this query. Storing the result
+        // and then removing the same key left the cache exactly as a bare remove does,
+        // so skip the redundant key rebuild and hash insert on the inference hot path.
         if (leaf.HasPlaceholder() || root.HasPlaceholder()) {
             removeSubtypeCache(leaf, root, implicitBoxed, allowOptionBox)
+        } else {
+            setSubtypeCache(leaf, root, implicitBoxed, allowOptionBox, result)
         }
         return result
     }
@@ -1998,7 +2070,7 @@ public class TypeManager {
             return true
         }
         if (!childTy.IsClass()) {
-            return ReadAllSuperTys(childTy, typeMapping: TypeSubst(), withExtended: true).Contains(interfaceTy)
+            return readAllSuperTysNoSubst(childTy, true).Contains(interfaceTy)
         }
         return ReadAllExtendInterfaceTy(childTy).Contains(interfaceTy)
     }
@@ -2401,7 +2473,7 @@ public class TypeManager {
         }
         let out = getAllExtendInterfaceTyHelper(GetAllExtendsByTy(ty), GetTypeArgs(ty))
         if (ty.IsClass()) {
-            let directSupers = ReadAllSuperTys(ty, typeMapping: TypeSubst(), withExtended: false)
+            let directSupers = readAllSuperTysNoSubst(ty, false)
             for (superTy in directSupers.values) {
                 if (SameTy(superTy, ty)) {
                     continue
@@ -2574,7 +2646,7 @@ public class TypeManager {
         if (hasCheckedTyExtendRelation(child, interfaceTy)) {
             return
         }
-        checkedTyExtendRelation.add(CheckedTyExtendRelation(child, interfaceTy))
+        addCheckedTyExtendRelation(CheckedTyExtendRelation(child, interfaceTy))
         let extendedTy = GetRealExtendedTy(child, interfaceTy)
         addBoxedTy(extendedTy)
         RecordUsedGenericExtend(extendedTy)
@@ -2642,6 +2714,8 @@ public class TypeManager {
         declToExtendIndex.clear()
         tyExtendInterfaceTyMap.clear()
         tyToSuperTysMap.clear()
+        noSubstSuperTys.clear()
+        noSubstSuperTysWithExtended.clear()
         overrideCache.clear()
         declInstantiationStatus.clear()
         ClearSubtypeCache()
@@ -2669,12 +2743,15 @@ public class TypeManager {
 
     public func ClearRecordUsedExtends(): Unit {
         boxUsedExtends.clear()
+        boxUsedExtendIds.clear()
         boxedTys.clear()
+        boxedTyIds.clear()
         tyUsedExtends.clear()
         tyUsedExtendsIndex.clear()
         tyUsedExtendsByKind.clear()
         tyUsedExtendsAnyLike.clear()
         checkedTyExtendRelation.clear()
+        checkedTyExtendRelationIds.clear()
     }
 
     public func SemaQueryCacheSize(): Int64 {
@@ -2709,6 +2786,8 @@ public class TypeManager {
         overrideCache = TreeMap<OverrideOrShadowKey, Bool>()
         tyExtendInterfaceTyMap = HashMap<Int64, TySet>()
         tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+        noSubstSuperTys = HashMap<Int64, TySet>()
+        noSubstSuperTysWithExtended = HashMap<Int64, TySet>()
         subtypeCache = HashMap<SubtypeCacheKey, Bool>()
         subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
         declInstantiationStatus = HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
@@ -2727,6 +2806,7 @@ public class TypeManager {
         ReleaseSemaQueryCaches()
         ClearRecordUsedExtends()
         boxedNonGenericDecls.clear()
+        boxedNonGenericDeclIds.clear()
     }
 
     public func GetOverrideDeclInClassLike(baseDecl: Decl, funcDecl: FuncDecl,
@@ -3706,7 +3786,7 @@ public class TypeManager {
             }
         }
         if (leaf.IsClassLike() && root.IsClassLike()) {
-            let superTys = ReadAllSuperTys(leaf, typeMapping: TypeSubst(), withExtended: true)
+            let superTys = readAllSuperTysNoSubst(leaf, true)
             for (superTy in superTys.values) {
                 if (isClassTyEqual(superTy, root)) {
                     return true
@@ -4034,7 +4114,7 @@ public class TypeManager {
             if (!g.isUpperBoundLegal || !g.HasUpperBounds()) { return false }
             for (upper in GetAllUpperBounds(g).values) { if (IsCopyInterface(upper)) { return true } }
         } else if (ty.IsStruct()) {
-            for (upper in ReadAllSuperTys(ty).values) { if (IsCopyInterface(upper)) { return true } }
+            for (upper in readAllSuperTysNoSubst(ty, true).values) { if (IsCopyInterface(upper)) { return true } }
         }
         return false
     }
@@ -4125,7 +4205,7 @@ public class TypeManager {
                 if (let Some(inheritedTy) <- superInterfaceTy.GetTy()) {
                     if (IsInheritableType(inheritedTy)) {
                         let instTy = GetInstantiatedTy(inheritedTy, typeMapping)
-                        out.AddAll(ReadAllSuperTys(instTy, typeMapping: TypeSubst(), withExtended: true))
+                        out.AddAll(readAllSuperTysNoSubst(instTy, true))
                     }
                 }
             }
@@ -4211,6 +4291,11 @@ public class TypeManager {
     private func getInstantiatedGenericTy(ty: GenericsTy, typeMapping: TypeSubst): Ty {
         let first = typeMapping.Get(ty) ?? return ty
         if (!first.IsGeneric() && !first.HasGeneric()) { return first }
+        // Single-hop rename (T -> U with U unmapped): the chain walk below would stop at U
+        // and return it unchanged, so answer without allocating the visited list.
+        if (let Some(firstGen) <- (first as GenericsTy)) {
+            if (typeMapping.Get(firstGen).isNone()) { return first }
+        }
         var current = first
         let visited = ArrayList<GenericsTy>([ty])
         var searching = true
@@ -4313,22 +4398,23 @@ public class TypeManager {
     }
 
     private func addBoxedTy(ty: Ty): Unit {
+        if (boxedTyIds.contains(ty.objectId)) {
+            return
+        }
         if (!containsTy(boxedTys, ty)) {
             boxedTys.add(ty)
+            boxedTyIds.add(ty.objectId)
         }
     }
 
     private func addBoxedNonGenericDecl(decl: InheritableDecl): Unit {
-        for (value in boxedNonGenericDecls) {
-            if (SameDecl(value, decl)) {
-                return
-            }
+        if (boxedNonGenericDeclIds.add(decl.objectId)) {
+            boxedNonGenericDecls.add(decl)
         }
-        boxedNonGenericDecls.add(decl)
     }
 
     private func addBoxUsedExtend(extendDecl: ExtendDecl): Unit {
-        if (!containsExtend(boxUsedExtends, extendDecl)) {
+        if (boxUsedExtendIds.add(extendDecl.objectId)) {
             boxUsedExtends.add(extendDecl)
         }
     }
@@ -4339,7 +4425,17 @@ public class TypeManager {
         }
     }
 
+    private func addCheckedTyExtendRelation(entry: CheckedTyExtendRelation): Unit {
+        checkedTyExtendRelation.add(entry)
+        checkedTyExtendRelationIds.add(TyIdentityPairKey(entry.child.objectId, entry.interfaceTy.objectId))
+    }
+
     private func hasCheckedTyExtendRelation(child: Ty, interfaceTy: Ty): Bool {
+        // Repeated records of one relation (the common case, and every duplicate a body
+        // worker publishes) are answered without scanning the whole list.
+        if (checkedTyExtendRelationIds.contains(TyIdentityPairKey(child.objectId, interfaceTy.objectId))) {
+            return true
+        }
         for (entry in checkedTyExtendRelation) {
             if (SameTy(entry.child, child) && SameTy(entry.interfaceTy, interfaceTy)) {
                 return true

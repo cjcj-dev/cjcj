@@ -287,7 +287,10 @@ public class ArenaConstAnalysis {
             if (escapes) { slots[Int64(i)] = escapedSlot } else { slots[Int64(i)] = count; count++ }
         }
         memory = Array<ArenaConstCell>(Int64(count), repeat: unknown)
-        incoming = Array<ArenaConstCell>(memory.size * Int64(body.BlockCount()), repeat: bottom)
+        // Rows are keyed by RPO rank, not by block id. Removed blocks keep their arena
+        // ordinal until late compaction, so a block-id keyed matrix paid slots * 16 bytes
+        // for every tombstone. Only ranked blocks can be scheduled, hence visited.
+        incoming = Array<ArenaConstCell>(memory.size * flow.OrderCount(), repeat: bottom)
         Join(ArenaAnalysisEntry(body))
         flow.Solve({ b => Visit(b) })
     }
@@ -313,12 +316,16 @@ public class ArenaConstAnalysis {
     private func Join(block: BlockId): Unit {
         if (ArenaUnreachable(body, block)) { return }
         var changed = !Reached(block)
-        let base = Int64(block) * memory.size
-        for (i in 0..memory.size) {
-            let old = incoming[base + i]
-            let joined = ArenaConstJoin(old, memory[i])
-            changed = changed || !old.Same(joined)
-            incoming[base + i] = joined
+        let rank = flow.Rank(block)
+        // An unranked block is never scheduled, so its facts would never be read.
+        if (rank != ARENA_INVALID_ID) {
+            let base = Int64(rank) * memory.size
+            for (i in 0..memory.size) {
+                let old = incoming[base + i]
+                let joined = ArenaConstJoin(old, memory[i])
+                changed = changed || !old.Same(joined)
+                incoming[base + i] = joined
+            }
         }
         if (let Some(previous) <- escapedIncoming.get(block)) {
             for (i in 0..previous.size) {
@@ -571,7 +578,8 @@ public class ArenaConstAnalysis {
 
     private func Visit(block: BlockId): Unit {
         if (!Reached(block)) { return }
-        let base = Int64(block) * memory.size
+        // Solve only hands out scheduled blocks, and Schedule rejects unranked ones.
+        let base = Int64(flow.Rank(block)) * memory.size
         for (i in 0..memory.size) { memory[i] = incoming[base + i] }
         escapedMemory.clear()
         if (let Some(previous) <- escapedIncoming.get(block)) {

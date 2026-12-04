@@ -27,12 +27,15 @@ import cjcj::modules.{CreateSemaTy, VerifySemaTyContracts, MF_SEMA_TY_INFO_NONE,
 import cjcj::option.OptimizationLevel
 import cjcj::sema.TypeManager as FaithfulSemaTypeManager
 import cjcj::utils.FileUtil
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, InternalError}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, InternalError}
 import cjcj::utils.{MAIN_INVOKE, STATIC_INIT_FUNC}
 
 private let CJO_FILE_IDENTIFIER: String = "CJOF"
 private let INVALID_PACKAGE_INDEX: Int64 = -1
 private let LOCAL_PACKAGE_INDEX: Int64 = -2
+private let POSITION_STRUCT_BYTES: Int64 = 20
+private let POSITION_MEMO_SLOTS: Int64 = 4
+private let DECL_HASH_STRUCT_BYTES: Int64 = 40
 
 // ASTWriter.cpp:372-380 CanSkip4CJMP.
 private func CanSkip4CJMP(decl: Decl, serializingCommon: Bool): Bool {
@@ -40,80 +43,6 @@ private func CanSkip4CJMP(decl: Decl, serializingCommon: Bool): Bool {
         return false
     }
     return true
-}
-
-// ASTWriter.cpp:240-251 CollectInstantiatedTys.
-private func CollectInstantiatedTys(ty: Option<Ty>, tys: HashSet<Ptr<Ty>>): Unit {
-    if (!Ty.IsTyCorrect(ty)) {
-        return
-    }
-    let instantiatedTy = ty.getOrThrow()
-    if (instantiatedTy.typeArgs.isEmpty()) {
-        return
-    }
-    if (instantiatedTy.IsNominal()) {
-        tys.add(Ptr(instantiatedTy))
-    }
-    for (typeArg in instantiatedTy.typeArgs) {
-        CollectInstantiatedTys(Some(typeArg), tys)
-    }
-}
-
-// ASTWriter.cpp:253-273 CollectInstantiations.
-private func CollectInstantiations(decl: Decl): HashSet<Ptr<Ty>> {
-    if (decl.TestAttr(Attribute.GENERIC)) {
-        return HashSet<Ptr<Ty>>()
-    }
-    let instTys = HashSet<Ptr<Ty>>()
-    if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
-        for (inheritedType in inheritableDecl.inheritedTypes) {
-            CollectInstantiatedTys(inheritedType.GetTy(), instTys)
-        }
-        for (member in inheritableDecl.GetMemberDeclPtrs()) {
-            if (!member.TestAttr(Attribute.GENERIC)) {
-                CollectInstantiatedTys(member.GetTy(), instTys)
-            }
-        }
-    } else {
-        CollectInstantiatedTys(decl.GetTy(), instTys)
-    }
-    return instTys
-}
-
-// ASTWriter.cpp:275-304 CollectInstantiationRecursively.
-private func CollectInstantiationRecursively(instTys: HashSet<Ptr<Ty>>): Unit {
-    let visited = HashSet<Ptr<Ty>>()
-    let queue = ArrayList<Ty>()
-    for (typeIdentity in instTys) {
-        queue.add(typeIdentity.value)
-    }
-    var queueIndex: Int64 = 0
-    while (queueIndex < queue.size) {
-        let ty = queue[queueIndex]
-        queueIndex++
-        let typeIdentity = Ptr(ty)
-        if (visited.contains(typeIdentity)) {
-            continue
-        }
-        visited.add(typeIdentity)
-        let decl = Ty.GetDeclOfTy(Some(ty))
-        CJC_NULLPTR_CHECK(decl)
-        let inheritableDecl = decl.getOrThrow() as InheritableDecl
-        CJC_NULLPTR_CHECK(inheritableDecl)
-        let newTys = HashSet<Ptr<Ty>>()
-        for (inheritedType in inheritableDecl.getOrThrow().inheritedTypes) {
-            CollectInstantiatedTys(inheritedType.GetTy(), newTys)
-        }
-        for (member in inheritableDecl.getOrThrow().GetMemberDeclPtrs()) {
-            if (!member.TestAttr(Attribute.GENERIC)) {
-                CollectInstantiatedTys(member.GetTy(), newTys)
-            }
-        }
-        for (newTypeIdentity in newTys) {
-            instTys.add(newTypeIdentity)
-            queue.add(newTypeIdentity.value)
-        }
-    }
 }
 
 // ASTWriter.cpp:382-405 GetImportPackageNameByImportSpec.
@@ -214,7 +143,10 @@ public func SerializePackageToCjoFlatBuffer(
 
 public class ASTWriter <: Resource {
     public func isClosed(): Bool { return builder.isClosed() }
-    public func close(): Unit { builder.close() }
+    public func close(): Unit {
+        builder.close()
+        ReleaseTransientTables()
+    }
     private let builder: FlatBufferBuilder = FlatBufferBuilder()
     private let packageDepInfo: String
     private let cjoManager: SemaCjoManager
@@ -238,6 +170,21 @@ public class ASTWriter <: Resource {
     private let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     private let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let fileIdToIndex: HashMap<UInt64, (UInt32, UInt32)> = HashMap<UInt64, (UInt32, UInt32)>()
+    // One-entry memo over fileIdToIndex hits: consecutive positions almost always share a file.
+    // Only hits are memoized and fileIdToIndex never rebinds an existing key, so the memo cannot go stale.
+    private var hasLastFileIdHit: Bool = false
+    private var lastFileId: UInt64 = 0u64
+    private var lastFileIndex: (UInt32, UInt32) = (0u32, 0u32)
+    // The most recently encoded Position structs, keyed by the five values that are written. A node
+    // very often begins or ends where its parent or a neighbour does, so the read-only bytes are
+    // handed out again instead of being rebuilt; equal keys always encode to equal bytes.
+    private let positionMemoBytes = Array<Option<ArrayList<UInt8>>>(POSITION_MEMO_SLOTS, repeat: None)
+    private let positionMemoFile = Array<UInt32>(POSITION_MEMO_SLOTS, repeat: 0u32)
+    private let positionMemoPackage = Array<UInt32>(POSITION_MEMO_SLOTS, repeat: 0u32)
+    private let positionMemoLine = Array<Int64>(POSITION_MEMO_SLOTS, repeat: 0)
+    private let positionMemoColumn = Array<Int64>(POSITION_MEMO_SLOTS, repeat: 0)
+    private let positionMemoIgnored = Array<Bool>(POSITION_MEMO_SLOTS, repeat: false)
+    private var positionMemoNext: Int64 = 0
     private let allFiles: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileImports: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileInfo: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
@@ -251,7 +198,6 @@ public class ASTWriter <: Resource {
     private let importedDeclPkgNames: HashSet<String> = HashSet<String>()
     // ASTWriterImpl.h:120 savedExprMap. Node Hashable/Equatable preserves AST object identity.
     private let savedExprMap: HashMap<Node, UInt32> = HashMap<Node, UInt32>()
-    private let paramOwnerMangles: HashMap<String, String> = HashMap<String, String>()
 
     public init(
         packageDepInfo: String,
@@ -281,6 +227,33 @@ public class ASTWriter <: Resource {
         this.exportFuncBody = exportFuncBody
         this.compileCjd = compileCjd
         this.mangleJobs = mangleJobs
+    }
+
+    // Drop every per-package serialization table once the builder is closed. The CJO bytes are
+    // already copied out by AST2FB, and a closed writer may stay reachable (e.g. via an owner map)
+    // until the end of the pipeline, so retaining these maps only inflates peak RSS.
+    private func ReleaseTransientTables(): Unit {
+        exportIdsPreparedFor = None
+        hasLastFileIdHit = false
+        packageFileIndexes.clear()
+        packageNameToIndex.clear()
+        packageNameOffsets.clear()
+        fileIdToIndex.clear()
+        allFiles.clear()
+        allFileImports.clear()
+        allFileInfo.clear()
+        savedTypeMap.clear()
+        allTypes.clear()
+        declKeyToIndex.clear()
+        preSavedDecls.clear()
+        allDecls.clear()
+        allExprs.clear()
+        topLevelDecls.clear()
+        importedDeclPkgNames.clear()
+        savedExprMap.clear()
+        for (slot in 0..POSITION_MEMO_SLOTS) {
+            positionMemoBytes[slot] = None
+        }
     }
 
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
@@ -359,7 +332,7 @@ public class ASTWriter <: Resource {
 
     // ASTWriter.cpp:646-689 ASTWriterImpl::DFSCollectFilesDeclarations.
     private func DFSCollectFilesDeclarations(file: File, alreadyVisitedFiles: HashSet<Node>,
-        topLevelDeclsOrdered: ArrayList<Decl>, usedTys: HashSet<Ptr<Ty>>): Unit {
+        topLevelDeclsOrdered: ArrayList<Decl>): Unit {
         if (alreadyVisitedFiles.contains(file)) {
             return
         }
@@ -372,26 +345,24 @@ public class ASTWriter <: Resource {
             }
             AppendDecl(decl, topLevelDeclsOfFile)
 
-            let dependentFiles = HashSet<Node>()
-            for (dependency in decl.dependencies) {
-                dependentFiles.add(dependency.getOrThrow().curFile.getOrThrow())
-            }
-            for (dependentFileNode in dependentFiles) {
-                let dependentFile = (dependentFileNode as File).getOrThrow()
-                if (alreadyVisitedFiles.contains(dependentFile)) {
-                    continue
+            // Most decls have no dependencies; skip the per-decl set allocation and walk for them.
+            if (!decl.dependencies.isEmpty()) {
+                let dependentFiles = HashSet<Node>()
+                for (dependency in decl.dependencies) {
+                    dependentFiles.add(dependency.getOrThrow().curFile.getOrThrow())
                 }
-                if (dependentFile.curPackage.getOrThrow() != file.curPackage.getOrThrow()) {
-                    continue
+                for (dependentFileNode in dependentFiles) {
+                    let dependentFile = (dependentFileNode as File).getOrThrow()
+                    if (alreadyVisitedFiles.contains(dependentFile)) {
+                        continue
+                    }
+                    if (dependentFile.curPackage.getOrThrow() != file.curPackage.getOrThrow()) {
+                        continue
+                    }
+                    DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered)
                 }
-                DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
             }
 
-            if (exportContent) {
-                for (typeIdentity in CollectInstantiations(decl)) {
-                    usedTys.add(typeIdentity)
-                }
-            }
             AddCurFile(decl, file: Some(file))
         }
 
@@ -438,12 +409,10 @@ public class ASTWriter <: Resource {
         exportIdsPreparedFor = None
         let topLevelDeclsOrdered = ArrayList<Decl>()
         let alreadyVisitedFiles = HashSet<Node>()
-        let usedTys = HashSet<Ptr<Ty>>()
+        // ASTWriter.cpp:731-739 also gathers usedTys and runs CollectInstantiationRecursively, but the
+        // set is never read afterwards; the walk is pure (getters only), so it is skipped here.
         for (file in pkg.files) {
-            DFSCollectFilesDeclarations(file, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
-        }
-        if (exportContent) {
-            CollectInstantiationRecursively(usedTys)
+            DFSCollectFilesDeclarations(file, alreadyVisitedFiles, topLevelDeclsOrdered)
         }
         if (diag.GetErrorCount() == 0u64) {
             CheckForConflictExportId(topLevelDeclsOrdered)
@@ -574,7 +543,17 @@ public class ASTWriter <: Resource {
 
     // ASTWriter.cpp:961-965 GetFileIndex.
     private func GetFileIndex(fileId: UInt64): (UInt32, UInt32) {
-        return if (let Some(index) <- fileIdToIndex.get(fileId)) { index } else { (0u32, 0u32) }
+        if (hasLastFileIdHit && lastFileId == fileId) {
+            return lastFileIndex
+        }
+        if (let Some(index) <- fileIdToIndex.get(fileId)) {
+            hasLastFileIdHit = true
+            lastFileId = fileId
+            lastFileIndex = index
+            return index
+        }
+        // Misses are never memoized: SaveDecl may bind this fileId later.
+        return (0u32, 0u32)
     }
 
     private func SaveImportSpec(importSpec: ImportSpec, content: ImportContent): FlatBufferOffset {
@@ -743,20 +722,24 @@ public class ASTWriter <: Resource {
             decl.fullPackageName = currentPackageName
             exportIdsPreparedFor = None
         }
-        let isGlobal = decl.TestAttr(Attribute.GLOBAL) && !decl.TestAttr(Attribute.HAS_INITIAL)
-        let isTopLevel = isGlobal || topLevelDecls.contains(decl)
         let key: Node = decl
         if (let Some(existing) <- declKeyToIndex.get(key)) {
+            // Hot hit path (every reference to an already-saved decl): no attribute/set probes.
             if (preSavedDecls.contains(key)) {
-                SaveDecl(decl, key, existing, isTopLevel)
+                SaveDecl(decl, key, existing, IsTopLevelForSave(decl))
             }
             return existing
         }
         let next = UInt32(allDecls.size + 1)
         declKeyToIndex[key] = next
         allDecls.add(0u32)
-        SaveDecl(decl, key, next, isTopLevel)
+        SaveDecl(decl, key, next, IsTopLevelForSave(decl))
         return next
+    }
+
+    private func IsTopLevelForSave(decl: Decl): Bool {
+        let isGlobal = decl.TestAttr(Attribute.GLOBAL) && !decl.TestAttr(Attribute.HAS_INITIAL)
+        return isGlobal || topLevelDecls.contains(decl)
     }
 
     private func PreSaveDecl(decl: Decl): UInt32 {
@@ -1163,9 +1146,6 @@ public class ASTWriter <: Resource {
                 param.fullPackageName = currentPackageName
                 exportIdsPreparedFor = None
             }
-            if (let Some(fd) <- funcDecl) {
-                paramOwnerMangles[DeclKey(param)] = ExistingMangledName(fd)
-            }
             params.add(GetDeclIndex(param))
             if (let Some(desugar) <- param.desugarDecl) {
                 if (desugar.fullPackageName.isEmpty()) {
@@ -1399,6 +1379,22 @@ public class ASTWriter <: Resource {
             0u32
         }
         nodeInfo.ov = OverflowPolicyToFlat(overflowStrategy)
+        // Names, member accesses, literals and returns are by far the most frequent expressions, so
+        // test for them first instead of after every other kind. These four classes are final and
+        // no other tested class is one of their ancestors, so the order cannot change which branch
+        // a node takes.
+        if (let Some(refExpr) <- (realExpr as RefExpr)) {
+            return SaveExpression(refExpr, nodeInfo)
+        }
+        if (let Some(ma) <- (realExpr as MemberAccess)) {
+            return SaveExpression(ma, nodeInfo)
+        }
+        if (let Some(lce) <- (realExpr as LitConstExpr)) {
+            return SaveExpression(lce, nodeInfo)
+        }
+        if (let Some(re) <- (realExpr as ReturnExpr)) {
+            return SaveExpression(re, nodeInfo)
+        }
         if (let Some(pte) <- (realExpr as PrimitiveTypeExpr)) {
             return SaveExpression(pte, nodeInfo)
         }
@@ -1478,18 +1474,6 @@ public class ASTWriter <: Resource {
         }
         if (let Some(le) <- (realExpr as LambdaExpr)) {
             return SaveExpression(le, nodeInfo)
-        }
-        if (let Some(ma) <- (realExpr as MemberAccess)) {
-            return SaveExpression(ma, nodeInfo)
-        }
-        if (let Some(refExpr) <- (realExpr as RefExpr)) {
-            return SaveExpression(refExpr, nodeInfo)
-        }
-        if (let Some(re) <- (realExpr as ReturnExpr)) {
-            return SaveExpression(re, nodeInfo)
-        }
-        if (let Some(lce) <- (realExpr as LitConstExpr)) {
-            return SaveExpression(lce, nodeInfo)
         }
         if (let Some(pe2) <- (realExpr as PerformExpr)) {
             return SaveExpression(pe2, nodeInfo)
@@ -2785,8 +2769,15 @@ public class ASTWriter <: Resource {
     }
 
     private func InsertTypeByString(values: ArrayList<Ty>, value: Ty): Unit {
+        // A single upper bound (the common case) needs no ordering key at all; otherwise render
+        // the inserted type once instead of once per comparison.
+        if (values.isEmpty()) {
+            values.add(value)
+            return
+        }
+        let valueText = value.String()
         var index: Int64 = 0
-        while (index < values.size && values[index].String() <= value.String()) {
+        while (index < values.size && values[index].String() <= valueText) {
             index++
         }
         values.add(value, at: index)
@@ -2968,51 +2959,46 @@ public class ASTWriter <: Resource {
         return false
     }
 
-    private func ExistingMangledName(decl: Decl): String {
-        if (!decl.mangledName.isEmpty()) {
-            return decl.mangledName
-        }
-        if (!decl.rawMangleName.isEmpty()) {
-            return decl.rawMangleName
-        }
-        if (!decl.exportId.isEmpty()) {
-            return decl.exportId
-        }
-        return ""
-    }
-
-    private func DeclKey(decl: Decl): String {
-        let fullPkg = if (decl.fullPackageName.isEmpty()) { currentPackageName } else { decl.fullPackageName }
-        let stableName = if (!decl.rawMangleName.isEmpty()) {
-            decl.rawMangleName
-        } else if (!decl.mangledName.isEmpty()) {
-            decl.mangledName
-        } else if (!decl.exportId.isEmpty()) {
-            decl.exportId
-        } else {
-            decl.identifier.Val()
-        }
-        return fullPkg + "|" + ASTKindName(decl.astKind) + "|" + stableName + "|" +
-            decl.begin.fileID.toString() + ":" + decl.begin.line.toString() + ":" + decl.begin.column.toString() +
-            "|" + decl.end.line.toString() + ":" + decl.end.column.toString()
-    }
-
     private func PositionBytes(pos: Position): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>()
         let (packageIndex, fileIndex) = GetFileIndex(pos.fileID)
+        let line = pos.line
+        let column = pos.column
+        let ignored = IsIgnoredPosition(pos)
+        var slot: Int64 = 0
+        while (slot < POSITION_MEMO_SLOTS) {
+            if (positionMemoColumn[slot] == column && positionMemoLine[slot] == line &&
+                positionMemoFile[slot] == fileIndex && positionMemoPackage[slot] == packageIndex &&
+                positionMemoIgnored[slot] == ignored) {
+                if (let Some(cached) <- positionMemoBytes[slot]) {
+                    return cached
+                }
+            }
+            slot++
+        }
+        // Position struct is exactly 20 bytes (4 x u32 + 4 x u8); presize to avoid growth copies.
+        let out = ArrayList<UInt8>(POSITION_STRUCT_BYTES)
         AppendU32(out, fileIndex)
         AppendU32(out, packageIndex)
-        AppendI32(out, pos.line)
-        AppendI32(out, pos.column)
-        AppendU8(out, if (IsIgnoredPosition(pos)) { 1u8 } else { 0u8 })
+        AppendI32(out, line)
+        AppendI32(out, column)
+        AppendU8(out, if (ignored) { 1u8 } else { 0u8 })
         AppendU8(out, 0u8)
         AppendU8(out, 0u8)
         AppendU8(out, 0u8)
+        let target = positionMemoNext
+        positionMemoNext = (target + 1) % POSITION_MEMO_SLOTS
+        positionMemoBytes[target] = Some(out)
+        positionMemoFile[target] = fileIndex
+        positionMemoPackage[target] = packageIndex
+        positionMemoLine[target] = line
+        positionMemoColumn[target] = column
+        positionMemoIgnored[target] = ignored
         return out
     }
 
     private func DeclHashBytes(hash: Option<DeclHash>): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>(0)
+        // DeclHash struct is exactly 5 x u64 = 40 bytes; presize to avoid growth copies.
+        let out = ArrayList<UInt8>(DECL_HASH_STRUCT_BYTES)
         AppendU64(out, hash?.instVar ?? 0u64)
         AppendU64(out, hash?.virt ?? 0u64)
         AppendU64(out, hash?.sig ?? 0u64)
@@ -3030,7 +3016,7 @@ private func IsIgnoredPosition(pos: Position): Bool {
 }
 
 private func CjoVersionBytes(): ArrayList<UInt8> {
-    let out = ArrayList<UInt8>()
+    let out = ArrayList<UInt8>(3)
     out.add(CJO_MAJOR_VERSION)
     out.add(CJO_MINOR_VERSION)
     out.add(CJO_PATCH_VERSION)

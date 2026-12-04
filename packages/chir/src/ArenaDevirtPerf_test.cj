@@ -61,6 +61,36 @@ private func ArenaDevirtTestCast(fn: OptBodyFixture, value: ValId, to: ChirTypeI
 @Test
 class ArenaDevirtPerfTest {
     @TestCase
+    func closedWorldFindsImplementationThroughAnInterfaceDiamond(): Unit {
+        let f = OptPackageFixture()
+        let base = f.Nominal("Base", interfaceDef: true)
+        let left = f.Nominal("Left", interfaceDef: true, parents: [base])
+        let right = f.Nominal("Right", interfaceDef: true, parents: [base])
+        let implementation = f.Nominal("Implementation", parents: [left, right])
+        let baseRef = ArenaOptRef(f.types, base)
+        let implementationRef = ArenaOptRef(f.types, implementation)
+        let slot = f.Decl("read", [baseRef], f.int, owner: f.types.ReadType(base).defId,
+            attrs: ArenaAttr(Attribute.ABSTRACT))
+        let method = f.Decl("read", [implementationRef], f.int, owner: f.types.ReadType(implementation).defId)
+        f.Table(implementation, base, slot, method)
+        let caller = f.Fn("read", params: [baseRef])
+        let result = caller.Value(f.int)
+        caller.Invoke(slot, caller.params[0], base, result)
+        caller.Exit(caller.entry)
+        caller.Verify()
+        let (skipped, hasInstantiated) = ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, instantiatedOnly: true, jobs: 2)
+        @Expect(skipped, 0)
+        @Expect(!hasInstantiated)
+        let (rewritten, hasCandidates) = ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, closedWorld: true, jobs: 2)
+        @Expect(rewritten, 1)
+        @Expect(hasCandidates)
+        let apply = caller.body.ReadValue(result).defExpr
+        @Assert(ArenaKind(caller.body, apply), ExprKind.APPLY)
+        @Expect(caller.body.ReadValue(caller.body.Operand(apply, 0)).meta, method)
+        caller.Verify()
+    }
+
+    @TestCase
     func iteratorReferenceUpcastDispatchesDirectly(): Unit {
         let fixture = ArenaIteratorDispatchFixture()
         let f = fixture.f

@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.ExprMajorKind
 import cjcj::chir.ExprId
 import cjcj::chir.Expression
 import cjcj::chir.Function
@@ -8,40 +7,17 @@ import cjcj::chir.LocalVar
 import cjcj::chir.Type
 import cjcj::chir.TypeKind
 
-func PrepareExpressionBlock(cgMod: CGModule, irBuilder: IRBuilder2, fn: Function): Unit {
-    let cgFunc = cgMod.GetOrInsertCGFunction(fn)
-    irBuilder.SetInsertCGFunction(cgFunc)
-    irBuilder.CreateGenericParaDeclare(cgFunc)
-}
-
-func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
-    frozenBlock!: Option<(LLVMBasicBlockRef, Function)> = None, arenaExpr!: Option<ExprId> = None): LLVMValueRef {
-    let chirExprWrapper = CHIRExprWrapper(chirExpr)
-    if (chirExpr.GetParentBlock().isSome()) {
-        EmitExpressionLocation(cgMod, irBuilder, chirExprWrapper, frozenBlock)
+func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, expr: Expression,
+    block: LLVMBasicBlockRef, fn: Function, id: ExprId): LLVMValueRef {
+    if (cgMod.GetCGContext().IsLineInfoEnabled() && let Some(di) <- cgMod.GetDIBuilder()) {
+        let loc = di.CreateDILoc(block, expr.GetDebugLocation(), expr.GetExprKind(), Some(fn))
+        unsafe { LLVMSetCurrentDebugLocation2(irBuilder.GetBuilder().raw, loc) }
     }
-    irBuilder.SetCHIRExpr(chirExprWrapper, arenaExpr: arenaExpr)
+    irBuilder.SetArenaExpression(CHIRExprWrapper(expr), id)
     if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
-        irBuilder.CreateLoadInstForParameter(chirExpr)
+        irBuilder.CreateLoadInstForParameter(expr)
     }
-    if (chirExpr.GetExprMajorKind() == ExprMajorKind.UNARY_EXPR ||
-        chirExpr.GetExprMajorKind() == ExprMajorKind.BINARY_EXPR) {
-        EmitExpressionLocation(cgMod, irBuilder, chirExprWrapper, frozenBlock)
-    }
-    return DispatchExpression(irBuilder, chirExpr)
-}
-
-private func EmitExpressionLocation(cgMod: CGModule, irBuilder: IRBuilder2, expr: CHIRExprWrapper,
-    frozenBlock: Option<(LLVMBasicBlockRef, Function)>): Unit {
-    if (let Some((block, fn)) <- frozenBlock) {
-        if (cgMod.GetCGContext().IsLineInfoEnabled() && let Some(di) <- cgMod.GetDIBuilder()) {
-            let node = expr.GetExpression()
-            let loc = di.CreateDILoc(block, node.GetDebugLocation(), node.GetExprKind(), Some(fn))
-            unsafe { LLVMSetCurrentDebugLocation2(irBuilder.GetBuilder().raw, loc) }
-        }
-    } else {
-        irBuilder.EmitLocation(expr)
-    }
+    return DispatchExpression(irBuilder, expr)
 }
 
 func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,

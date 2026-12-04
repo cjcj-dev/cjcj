@@ -91,6 +91,45 @@ private class VectorDownward {
         }
     }
 
+    // Writes the list directly into native storage: no intermediate Array copy. The
+    // pointer is never taken before makeSpace because growth may reallocate storage.
+    public func pushList(bytes: ArrayList<UInt8>): Unit {
+        let count = bytes.size
+        if (count == 0) {
+            return
+        }
+        let start = makeSpace(count)
+        var idx: Int64 = 0
+        while (idx < count) {
+            unsafe { storage.write(start + idx, bytes[idx]) }
+            idx++
+        }
+    }
+
+    // Copies the UTF-8 bytes of a string through its read-only raw view (no toArray copy).
+    public func pushString(value: String): Unit {
+        let count = value.size
+        if (count == 0) {
+            return
+        }
+        let bytes = unsafe { value.rawData() }
+        let start = makeSpace(count)
+        var idx: Int64 = 0
+        while (idx < count) {
+            unsafe { storage.write(start + idx, bytes[idx]) }
+            idx++
+        }
+    }
+
+    // Fills [start, start + list.size) of already reserved space with the list bytes.
+    public func writeListAt(start: Int64, bytes: ArrayList<UInt8>): Unit {
+        var idx: Int64 = 0
+        while (idx < bytes.size) {
+            unsafe { storage.write(start + idx, bytes[idx]) }
+            idx++
+        }
+    }
+
     public func pushSmall(value: UInt8): Unit {
         let start = makeSpace(1)
         unsafe { storage.write(start, value) }
@@ -244,11 +283,11 @@ public class FlatBufferBuilder <: Resource {
 
     // flatbuffer_builder.h:530-563,1375-1385 (CreateString/CreateStringImpl).
     public func CreateString(value: String): FlatBufferOffset {
-        let bytes = value.toArray()
-        StartVector(1, bytes.size + 1, 1)
+        let byteCount = value.size
+        StartVector(1, byteCount + 1, 1)
         buffer.fill(1)
-        buffer.push(bytes)
-        PrependU32(UInt32(bytes.size))
+        buffer.pushString(value)
+        PrependU32(UInt32(byteCount))
         return UInt32(buffer.size)
     }
 
@@ -298,14 +337,12 @@ public class FlatBufferBuilder <: Resource {
         for (value in values) {
             byteCount += value.size
         }
-        let bytes = Array<UInt8>(byteCount, repeat: 0u8)
-        var target: Int64 = 0
+        // Reserve the whole element run once, then lay the structs out in ascending order.
+        var target = buffer.makeSpace(byteCount)
         for (value in values) {
-            let element = value.toArray()
-            element.copyTo(bytes, 0, target, element.size)
-            target += element.size
+            buffer.writeListAt(target, value)
+            target += value.size
         }
-        buffer.push(bytes)
         PrependU32(UInt32(values.size))
         return UInt32(buffer.size)
     }
@@ -325,7 +362,7 @@ public class FlatBufferBuilder <: Resource {
     // flatbuffer_builder.h:727-761,798-800 (CreateVector scalar overload).
     public func CreateVectorU8(values: ArrayList<UInt8>): FlatBufferOffset {
         StartVector(1, values.size, 1)
-        buffer.push(values.toArray())
+        buffer.pushList(values)
         PrependU32(UInt32(values.size))
         return UInt32(buffer.size)
     }
@@ -494,7 +531,7 @@ public class FlatBufferBuilder <: Resource {
             throw IllegalStateException("flatbuffer object is nested")
         }
         Prep(alignment, bytes.size)
-        buffer.push(bytes.toArray())
+        buffer.pushList(bytes)
         return UInt32(buffer.size)
     }
 
@@ -504,7 +541,7 @@ public class FlatBufferBuilder <: Resource {
             return
         }
         Prep(alignment, bytes.size)
-        buffer.push(bytes.toArray())
+        buffer.pushList(bytes)
         Slot(field)
     }
 
