@@ -684,3 +684,54 @@ class CjoPackageIndexTest {
     }
 
 }
+
+@Test
+class CjoPackageIndexJobsParityTest {
+    private func Build(bytes: Array<UInt8>, jobs: Int64): CjoPackageIndex {
+        let reader = CjoFlatBuffer(bytes)
+        let vec = reader.VectorField(reader.RootTable(), 20)
+        return CjoPackageIndex(reader, vec, false, false, jobs, "indexed")
+    }
+
+    private func Seq(values: ArrayList<UInt32>): String {
+        var text = ""
+        for (value in values) { text += "${value}," }
+        return text
+    }
+
+    @TestCase
+    func SerialAndParallelIndexBuildsAreIdentical(): Unit {
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let reader = CjoFlatBuffer(f.bytes)
+            let vec = reader.VectorField(reader.RootTable(), 20)
+            let count = reader.VectorLength(vec)
+            let serial = Build(f.bytes, 1)
+            for (jobs in [2, 4, 7]) {
+                let parallel = Build(f.bytes, jobs)
+                @Expect(Seq(parallel.EnumerateTopLevel()), Seq(serial.EnumerateTopLevel()))
+                @Expect(Seq(parallel.implicitAndExtend), Seq(serial.implicitAndExtend))
+                for (i in 0..count) {
+                    let left = serial.Row(UInt32(i))
+                    let right = parallel.Row(UInt32(i))
+                    @Expect(right.wireDeclIndex, left.wireDeclIndex)
+                    @Expect(right.tableOffset, left.tableOffset)
+                    @Expect(right.flags, left.flags)
+                    @Expect(right.nameHash, left.nameHash)
+                    @Expect(right.nextNameSlot, left.nextNameSlot)
+                    @Expect(right.nextExportSlot, left.nextExportSlot)
+                    let table = reader.VectorOffsetElement(vec, i)
+                    let name = reader.StringField(table, 18)
+                    @Expect(Seq(parallel.LookupByName(name)), Seq(serial.LookupByName(name)))
+                    let exportId = reader.StringField(table, 30)
+                    if (!exportId.isEmpty()) {
+                        @Expect(parallel.LookupByExportId(exportId), serial.LookupByExportId(exportId))
+                        @Expect(serial.LookupByExportId(exportId) != 0u32, true)
+                    }
+                }
+            }
+        } finally {
+            f.Close()
+        }
+    }
+}

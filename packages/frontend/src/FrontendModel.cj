@@ -1256,6 +1256,7 @@ public class CjoSignatureMaterializer {
     private var flatAllTypes: Int64 = -1
     private var flatAllExprs: Int64 = -1
     private var flatImports: Int64 = -1
+    private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
     // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
@@ -1799,6 +1800,7 @@ public class CjoSignatureMaterializer {
             flatAllDecls = reader.VectorField(root, 20)
             flatAllExprs = reader.VectorField(root, 22)
             flatImports = reader.VectorField(root, 12)
+            flatImportNames = Array<Option<String>>()
             if (!BuildDeclIndex()) { return HashSet<String>() }
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
@@ -2557,6 +2559,7 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
+        flatImportNames = Array<Option<String>>()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2586,6 +2589,7 @@ public class CjoSignatureMaterializer {
         flatAllDecls = reader.VectorField(root, 20)
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
+        flatImportNames = Array<Option<String>>()
         let specificFeatures = CollectFeaturesFromPackage(targetPkg)
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
@@ -2808,6 +2812,7 @@ public class CjoSignatureMaterializer {
         flatAllTypes = -1
         flatAllExprs = -1
         flatImports = -1
+        flatImportNames = Array<Option<String>>()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2840,6 +2845,7 @@ public class CjoSignatureMaterializer {
         flatAllDecls = reader.VectorField(root, 20)
         flatAllExprs = reader.VectorField(root, 22)
         flatImports = reader.VectorField(root, 12)
+        flatImportNames = Array<Option<String>>()
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
         allFileIds = Array<UInt64>(fileSize, repeat: 0u64)
@@ -5682,14 +5688,18 @@ public class CjoSignatureMaterializer {
         if (fullIdTable < 0) {
             return None
         }
-        let id = ReadFlatFullId(reader, fullIdTable)
-        if (id.pkgId == -1) {
+        // Same-package references (-2) never read the decl string; decode it only for
+        // package (-3) and imported (>= 0) references so the hot local path stays allocation-free.
+        let pkgId = reader.I32Field(fullIdTable, 4, 0)
+        if (pkgId == -1) {
             return None
         }
-        if (id.pkgId == -2) {
-            return if (selective) { LoadDecl(id.index) } else { allLoadedDecls.get(id.index) }
+        if (pkgId == -2) {
+            let index = reader.U32Field(fullIdTable, 8, 0u32)
+            return if (selective) { LoadDecl(index) } else { allLoadedDecls.get(index) }
         }
-        if (id.pkgId == -3) {
+        let id = ReadFlatFullId(reader, fullIdTable, pkgId)
+        if (pkgId == -3) {
             return FindImportedPackageDecl(id.decl)
         }
         return ResolveImportedFullId(id)
@@ -5699,25 +5709,41 @@ public class CjoSignatureMaterializer {
         if (fullIdTable < 0) {
             return None
         }
-        let id = ReadFlatFullId(reader, fullIdTable)
-        if (id.pkgId != -2 || id.index == 0u32) {
+        let pkgId = reader.I32Field(fullIdTable, 4, 0)
+        let index = reader.U32Field(fullIdTable, 8, 0u32)
+        if (pkgId != -2 || index == 0u32) {
             return None
         }
-        if (let Some(loaded) <- allLoadedDecls.get(id.index)) {
+        if (let Some(loaded) <- allLoadedDecls.get(index)) {
             return Some(loaded)
         }
-        if (let Some(record) <- GetFormatDeclByIndexImpl(id.index)) {
+        if (let Some(record) <- GetFormatDeclByIndexImpl(index)) {
             return EnsureFlatDecl(record)
         }
         return None
     }
 
-    private func ReadFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64): CjoFullId {
+    private func ReadFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64, pkgId: Int64): CjoFullId {
         return CjoFullId(
-            reader.I32Field(fullIdTable, 4, 0),
+            pkgId,
             reader.StringField(fullIdTable, 6),
             reader.U32Field(fullIdTable, 8, 0u32)
         )
+    }
+
+    // Every imported reference names its package by import slot; decode each slot's UTF-8 once
+    // per flat buffer instead of once per reference. Reset wherever `flatImports` is reassigned.
+    private func FlatImportName(reader: CjoFlatBuffer, importIdx: Int64): String {
+        let count = reader.VectorLength(flatImports)
+        if (flatImportNames.size != count) {
+            flatImportNames = Array<Option<String>>(count, repeat: None)
+        }
+        if (let Some(cached) <- flatImportNames[importIdx]) {
+            return cached
+        }
+        let name = reader.StringAt(reader.VectorOffsetElement(flatImports, importIdx))
+        flatImportNames[importIdx] = Some(name)
+        return name
     }
 
     private func ResolveImportedFullId(id: CjoFullId): Option<Decl> {
@@ -5729,7 +5755,7 @@ public class CjoSignatureMaterializer {
         if (importIdx >= reader.VectorLength(flatImports)) {
             return None
         }
-        let packageName = reader.StringAt(reader.VectorOffsetElement(flatImports, importIdx))
+        let packageName = FlatImportName(reader, importIdx)
         if (packageName.isEmpty()) {
             return None
         }
