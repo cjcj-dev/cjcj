@@ -130,3 +130,51 @@ func ArenaDirectBatchEnd(lo: Int64, total: Int64, batch: Int64): Int64 {
     let step = if (batch > 0) { batch } else { 1 }
     if (total - lo > step) { lo + step } else { total }
 }
+
+// Import preserves the block order of each group and instruction order within each block.
+// For a flat body only the block directory is needed to locate the recorded terminators.
+private func IndexImportedBlocks(body: ChirFuncArena, group: BlockGroup, groupId: GroupId,
+    ids: HashMap<Block, BlockId>): Unit {
+    let row = body.ReadGroup(groupId)
+    let span = ArenaSpan(start: row.blockStart, len: row.blockLen)
+    let blocks = group.GetBlocksRef()
+    for (i in 0..blocks.size) {
+        let block = blocks[i]
+        let id = body.IdAt(span, UInt32(i))
+        ids[block] = id
+        if (body.GroupCount() == 1) { continue }
+        var exprId = body.ReadBlock(id).firstExpr
+        for (expr in block.GetExpressionsRef()) {
+            if (let Some(groups) <- expr.GetBlockGroupsRef()) {
+                let children = body.OwnedGroups(exprId)
+                for (j in 0..groups.size) {
+                    IndexImportedBlocks(body, groups[j], body.IdAt(children, UInt32(j)), ids)
+                }
+            }
+            exprId = body.ReadLink(exprId).next
+        }
+    }
+}
+
+func ArenaApplyMaybeUnreachable(arena: ChirArenaPackage, body: ChirFuncArena, group: BlockGroup,
+    pending: HashMap<Block, Expression>): Unit {
+    if (pending.isEmpty()) { return }
+    let blocks = HashMap<Block, BlockId>()
+    IndexImportedBlocks(body, group, body.RootGroup(), blocks)
+    for ((block, id) in blocks) {
+        let term = pending.remove(block) ?? continue
+        let source = term.GetParentBlock() ?? continue
+        let sourceId = blocks.get(source) ?? continue
+        let exprs = source.GetExpressionsRef()
+        var legacy = exprs.size
+        var imported = body.ReadBlock(sourceId).lastExpr
+        while (legacy > 0) {
+            legacy--
+            if (refEq(exprs[legacy], term)) {
+                arena.maybeUnreachable[(UInt64(body.FunctionId()) << 32) | UInt64(id)] = imported
+                break
+            }
+            imported = body.ReadLink(imported).prev
+        }
+    }
+}

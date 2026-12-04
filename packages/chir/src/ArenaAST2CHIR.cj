@@ -75,7 +75,7 @@ private let FALLBACK_BATCH_SIZE: Int64 = 256
 
 private class FallbackBodySlot {
     var publish: Option<() -> Unit> = None
-    var maybeUnreachable: HashMap<Block, Expression> = HashMap<Block, Expression>()
+    let maybeUnreachable = HashMap<Block, Expression>()
     var prepDelta: Option<PreparedDelta> = None
     var extraDeltas: Option<HashMap<Int64, PreparedDelta>> = None
     let mergedPtrGroupIds: ArrayList<Int64> = ArrayList<Int64>()
@@ -2575,10 +2575,9 @@ public class ArenaAST2CHIR {
                                         let k = nextIdx.fetchAdd(1)
                                         if (k >= batchLen) { break }
                                         let (decl, fn) = filtered[baseOffset + k]
-                                        let localUnreach = HashMap<Block, Expression>()
                                         workerBuilder.SetCompileTimeValueMark(initialCompileTimeMark)
-                                        let trans = CreateWorkerTranslator(workerBuilder, workerChirType, localUnreach,
-                                            snapshotPkgInit, snapshotBaseExcTy)
+                                        let trans = CreateWorkerTranslator(workerBuilder, workerChirType,
+                                            slots[k].maybeUnreachable, snapshotPkgInit, snapshotBaseExcTy)
                                         trans.SetTopLevel(decl)
                                         let _ = Translator.TranslateASTNode(decl, trans)
                                         if (let Some(group) <- fn.GetBody()) {
@@ -2605,7 +2604,6 @@ public class ArenaAST2CHIR {
                                             }
                                         }
                                         slots[k].publish = workerBuilder.FinishFunction()
-                                        slots[k].maybeUnreachable = localUnreach
                                     }
                                 }
                                 if (canSkipSharedUsers) { WithSkipSharedUserTracking(runLoop) } else { runLoop() }
@@ -2681,62 +2679,22 @@ public class ArenaAST2CHIR {
                 }
 
                 let importedBodies = Array<Option<ChirFuncArena>>(importCount, repeat: None)
-                let importedMat = Array<Option<(ChirFuncArena, Array<Value>, Array<Expression>)>>(importCount, repeat: None)
-                if (importCount > 0) {
-                    arena.typeArena.WithReadOnlyTypes({ =>
-                        let importWorkers = min(activeWorkers, importCount)
-                        if (importWorkers <= 1) {
-                            for (j in 0..importCount) {
-                                let (fn, slotIdx, _) = toImport[j]
-                                if (slots[slotIdx].maybeUnreachable.isEmpty()) {
-                                    importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                                        skipSharedUserOrder: canSkipSharedUsers))
-                                } else {
-                                    importedMat[j] = Some(ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                                        skipSharedUserOrder: canSkipSharedUsers))
-                                }
-                            }
-                        } else {
-                            let nextImport = AtomicInt64(0)
-                            let workers = Array<Future<Unit>>(importWorkers, { _ =>
-                                spawn {
-                                    while (true) {
-                                        let j = nextImport.fetchAdd(1)
-                                        if (j >= importCount) { break }
-                                        let (fn, slotIdx, _) = toImport[j]
-                                        if (slots[slotIdx].maybeUnreachable.isEmpty()) {
-                                            importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                                                skipSharedUserOrder: canSkipSharedUsers))
-                                        } else {
-                                            importedMat[j] = Some(ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                                                skipSharedUserOrder: canSkipSharedUsers))
-                                        }
-                                    }
-                                }
-                            })
-                            var importError: Option<Exception> = None
-                            for (worker in workers) {
-                                try { worker.get() } catch (e: Exception) {
-                                    if (importError.isNone()) { importError = Some(e) }
-                                }
-                            }
-                            if (let Some(e) <- importError) { throw e }
+                arena.typeArena.WithReadOnlyTypes({ =>
+                    ArenaRunSlotWorkers(importCount, activeWorkers, { _ =>
+                        { j: Int64 =>
+                            let (fn, _, _) = toImport[j]
+                            importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
+                                skipSharedUserOrder: canSkipSharedUsers))
                         }
                     })
-                }
+                })
 
                 for (j in 0..importCount) {
                     let (fn, slotIdx, _) = toImport[j]
-                    let id = importIds[j]
-                    if (let Some((body, values, expressions)) <- importedMat[j]) {
-                        ApplyMaybeUnreachable(arena, id, body, values, expressions, slots[slotIdx].maybeUnreachable)
-                        PublishBody(arena, body)
-                        arena.RecordDefinedDeclaration(id, fn)
-                    } else {
-                        let body = importedBodies[j].getOrThrow()
-                        PublishBody(arena, body)
-                        arena.RecordDefinedDeclaration(id, fn)
-                    }
+                    let body = importedBodies[j].getOrThrow()
+                    ArenaApplyMaybeUnreachable(arena, body, fn.GetBody().getOrThrow(), slots[slotIdx].maybeUnreachable)
+                    PublishBody(arena, body)
+                    arena.RecordDefinedDeclaration(importIds[j], fn)
                 }
                 fallbackTranslatedCount += batchLen
             } finally {
@@ -2930,23 +2888,6 @@ public class ArenaAST2CHIR {
         arena.AddFunctionBody(body.FunctionId(), body)
     }
 
-    private func ApplyMaybeUnreachable(arena: ChirArenaPackage, id: FuncId, body: ChirFuncArena,
-        values: Array<Value>, expressions: Array<Expression>,
-        pendingUnreachable: HashMap<Block, Expression>): Unit {
-        let index = HashMap<Int64, ExprId>()
-        for (i in 0..expressions.size) { index[expressions[i].nodeId] = UInt32(i) }
-        for (i in 0..values.size) {
-            if (let Some(block) <- (values[i] as Block)) {
-                if (let Some(term) <- pendingUnreachable.remove(block)) {
-                    if (let Some(expr) <- index.get(term.nodeId)) {
-                        let blockId = body.ReadValue(body.ValueIdAt(UInt32(i))).meta
-                        arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(blockId)] = expr
-                    }
-                }
-            }
-        }
-    }
-
     private func PublishFallback(arena: ChirArenaPackage, fn: Function,
         skipSharedUserOrder!: Bool = false): Unit {
         if (let Some(group) <- fn.GetBody()) {
@@ -2964,15 +2905,9 @@ public class ArenaAST2CHIR {
                 FlatForInExpr(builder).RunOnFunc(fn)
                 MergeColdAllocations()
                 ChirArenaImporter.PrepareFunction(fn, arena)
-                if (maybeUnreachable.isEmpty()) {
-                    PublishBody(arena, ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                        skipSharedUserOrder: skipSharedUserOrder))
-                } else {
-                    let (body, values, expressions) = ChirArenaImporter.ImportPreparedForMaterialization(fn, arena,
-                        skipSharedUserOrder: skipSharedUserOrder)
-                    ApplyMaybeUnreachable(arena, id, body, values, expressions, maybeUnreachable)
-                    PublishBody(arena, body)
-                }
+                let body = ChirArenaImporter.ImportPreparedFunction(fn, arena, skipSharedUserOrder: skipSharedUserOrder)
+                ArenaApplyMaybeUnreachable(arena, body, group, maybeUnreachable)
+                PublishBody(arena, body)
                 arena.RecordDefinedDeclaration(id, fn)
             } finally {
                 ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
