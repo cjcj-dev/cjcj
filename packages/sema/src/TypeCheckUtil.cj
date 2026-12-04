@@ -538,6 +538,11 @@ public func GetParamTys(fd: FuncDecl, typeManager!: Option<TypeManager> = None):
 
 public func GetRealTarget(decl: Option<Decl>): Option<Decl> {
     if (let Some(value) <- decl) {
+        // Hot path (every resolved RefType/RefExpr/MemberAccess): a non-alias decl resolves to itself, so skip the
+        // visited-set allocation and the interpolated String key built by TypeCheckUtilDeclKey.
+        if (!IsTypeAliasDeclForRealTarget(value)) {
+            return decl
+        }
         let visited = HashSet<String>()
         return Some(GetRealTargetVisit(value, visited))
     }
@@ -560,8 +565,17 @@ public func GetInstanationTys(expr: Expr): ArrayList<Ty> {
 }
 
 public func GetRealTarget(decl: Decl): Decl {
+    if (!IsTypeAliasDeclForRealTarget(decl)) {
+        return decl
+    }
     let visited = HashSet<String>()
     return GetRealTargetVisit(decl, visited)
+}
+
+// Mirrors the `decl as TypeAliasDecl` test in GetRealTargetVisit: only alias decls can redirect, so any other decl is
+// returned unchanged by the visit (first visit, empty set) and the fast path is result-identical.
+func IsTypeAliasDeclForRealTarget(decl: Decl): Bool {
+    return (decl as TypeAliasDecl).isSome()
 }
 
 private func GetRealTargetVisit(decl: Decl, visited: HashSet<String>): Decl {

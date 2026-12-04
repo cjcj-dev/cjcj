@@ -278,6 +278,10 @@ private func GetRealTarget(typeManager: TypeManager, expr: Expr, target: Option<
     if (let None <- target) {
         return None
     }
+    // HandleAlias only rewrites TypeAliasDecl entries; skip the per-call ArrayList for every other target.
+    if ((target.getOrThrow() as TypeAliasDecl).isNone()) {
+        return target
+    }
     let targets = ArrayList<Decl>()
     targets.add(target.getOrThrow())
     HandleAlias(typeManager, expr, targets)
