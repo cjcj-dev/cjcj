@@ -641,6 +641,20 @@ private func ReadFunctionModes(cfg: FuncTyConfig, info: PackageFormat_FuncTyInfo
     cfg.retMode = ASTMode.FromWire(info.GetRetMode())
 }
 
+// Visits the set bits of one serialized attribute word in ascending order and
+// stops after the highest set bit, so sparse words skip the empty 64-bit probe.
+func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): Unit {
+    var rest = word
+    var bit = base
+    while (rest != 0u64) {
+        if ((rest & 1u64) != 0u64) {
+            visit(bit)
+        }
+        rest = rest >> 1u64
+        bit++
+    }
+}
+
 class CjoFlatBuffer {
     public let data: Array<UInt8>
 
@@ -1469,14 +1483,12 @@ public class CjoSignatureMaterializer {
         var wordIndex: UInt32 = 0u32
         while (wordIndex < rawAttrs.size()) {
             let word = rawAttrs.GetUInt64(wordIndex)
-            var bit: Int64 = 0
-            while (bit < 64) {
-                if ((word & (1u64 << UInt64(bit))) != 0u64) {
-                    if (let Some(attr) <- FlatAttributeByIndex(Int64(wordIndex) * 64 + bit)) {
+            if (word != 0u64) {
+                ForEachCjoWireAttrBit(word, Int64(wordIndex) * 64, { idx: Int64 =>
+                    if (let Some(attr) <- FlatAttributeByIndex(idx)) {
                         attrs.SetAttr(attr, true)
                     }
-                }
-                bit++
+                })
             }
             wordIndex++
         }
