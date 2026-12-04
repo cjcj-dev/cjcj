@@ -529,4 +529,216 @@ public class ColdRaiseOutlinerTest {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    @TestCase
+    public func skipsRecordMutSRetThisAtParamOneAndAllowsBasePtrAtParamTwo(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let llvmContext = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
+            let i8As1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(llvmContext), 1u32) }
+            let voidType = unsafe { LLVMVoidTypeInContext(llvmContext) }
+            let retTy = MakeNamedRecordType(llvmContext, "record.cold.raise:MutSRet", ArrayList<LLVMTypeRef>([i64]))
+            let retAs0 = unsafe { LLVMPointerType(retTy, 0u32) }
+            let consumeRef = module.GetOrInsertFunction("cold.raise.test.sret.mut.consume", MakeType(i64, [i8As1]))
+            let ctor = module.GetOrInsertFunction("cold.raise.test.ctor", MakeType(i8As1, [i64]))
+            let throwFn = module.GetOrInsertFunction("cold.raise.test.cj.throw.exception", MakeType(voidType, [i8As1]))
+
+            let buildSRetMut = { name: String, liveInParamIdx: UInt32 =>
+                let fn = module.GetOrInsertFunction(name, MakeType(voidType, [retAs0, i8As1, i8As1, i64]))
+                SetCangjieGC(fn)
+                module.SetExceptionIntrinsicPersonality(fn)
+                AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
+                AddNoAliasAttribute(fn)
+                AddSRetAttribute(fn, retTy)
+                let entry = AppendBlock(ir, fn, "entry")
+                let cold = AppendBlock(ir, fn, "cold")
+                let hot = AppendBlock(ir, fn, "hot")
+                let guardVal = unsafe { LLVMGetParam(fn, 3u32) }
+                ir.SetInsertPoint(entry)
+                let isBad = ir.CreateICmp(LLVMIntPredicate.EQ, guardVal, ir.GetInt64(0))
+                let _ = ir.CreateCondBr(isBad, cold, hot)
+                ir.SetInsertPoint(hot)
+                let _ = ir.CreateRetVoid()
+                ir.SetInsertPoint(cold)
+                try (scope = CodeGenUnwindBlockScope(module, LLVMNullBasicBlock())) {
+                    let arg = unsafe { LLVMGetParam(fn, liveInParamIdx) }
+                    let v = ir.CreateCallOrInvoke(consumeRef, ArrayList<LLVMValueRef>([arg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                }
+                let _ = ir.CreateUnreachable()
+                return fn
+            }
+
+            // With `sret` at param 0, `record_mut` `this` sits at param 1 and must not be outlined.
+            let usesThis = buildSRetMut("cold.raise.test.record.mut.sret.this", 1u32)
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, usesThis), 0)
+
+            // Param 2 is the canonical `i8 addrspace(1)*` base pointer and still outlines.
+            let usesBase = buildSRetMut("cold.raise.test.record.mut.sret.base", 2u32)
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, usesBase), 1)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func doesNotPropagateNoAliasFromDisallowedOrNonCangjieGCParent(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let llvmContext = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
+            let i8As1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(llvmContext), 1u32) }
+            let voidType = unsafe { LLVMVoidTypeInContext(llvmContext) }
+            let recordTy = MakeNamedRecordType(llvmContext, "record.cold.raise:NoAliasGate", ArrayList<LLVMTypeRef>([i64]))
+            let recordAs0 = unsafe { LLVMPointerType(recordTy, 0u32) }
+            let readAs0 = module.GetOrInsertFunction("cold.raise.test.noalias.gate.read", MakeType(i64, [recordAs0]))
+            let ctor = module.GetOrInsertFunction("cold.raise.test.ctor", MakeType(i8As1, [i64]))
+            let throwFn = module.GetOrInsertFunction("cold.raise.test.cj.throw.exception", MakeType(voidType, [i8As1]))
+
+            // Parent with `cfunc` must not propagate `noalias` to helper.
+            let cfuncParent = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.cfunc.noalias",
+                [recordAs0, i64], 1u32, { fn, _, ctorFn, throwCallFn =>
+                    let recArg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(readAs0, ArrayList<LLVMValueRef>([recArg]))
+                    let exc = ir.CreateCallOrInvoke(ctorFn, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwCallFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            AddFnStringAttr(cfuncParent, CFUNC_ATTR)
+            AddParamAttr(cfuncParent, 0u32, "noalias")
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, cfuncParent), 1)
+            let cfuncHelper = Callees(cfuncParent)[0]
+            @Expect(HasAttributeAtIndex(cfuncHelper, 1u32, "noalias"), false)
+
+            // Parent with `c2cj` must not propagate `noalias` to helper.
+            let c2cjParent = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.c2cj.noalias",
+                [recordAs0, i64], 1u32, { fn, _, ctorFn, throwCallFn =>
+                    let recArg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(readAs0, ArrayList<LLVMValueRef>([recArg]))
+                    let exc = ir.CreateCallOrInvoke(ctorFn, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwCallFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            AddFnStringAttr(c2cjParent, C2CJ_ATTR)
+            AddParamAttr(c2cjParent, 0u32, "noalias")
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, c2cjParent), 1)
+            let c2cjHelper = Callees(c2cjParent)[0]
+            @Expect(HasAttributeAtIndex(c2cjHelper, 1u32, "noalias"), false)
+
+            // Parent without `gc "cangjie"` must not propagate `noalias` to helper.
+            let noGCParent = module.GetOrInsertFunction("cold.raise.test.nogc.noalias", MakeType(i64, [recordAs0, i64]))
+            module.SetExceptionIntrinsicPersonality(noGCParent)
+            AddParamAttr(noGCParent, 0u32, "noalias")
+            let entry = AppendBlock(ir, noGCParent, "entry")
+            let cold = AppendBlock(ir, noGCParent, "cold")
+            let hot = AppendBlock(ir, noGCParent, "hot")
+            let recArg = unsafe { LLVMGetParam(noGCParent, 0u32) }
+            let guardVal = unsafe { LLVMGetParam(noGCParent, 1u32) }
+            ir.SetInsertPoint(entry)
+            let isBad = ir.CreateICmp(LLVMIntPredicate.EQ, guardVal, ir.GetInt64(0))
+            let _ = ir.CreateCondBr(isBad, cold, hot)
+            ir.SetInsertPoint(hot)
+            let _ = ir.CreateRet(guardVal)
+            ir.SetInsertPoint(cold)
+            try (scope = CodeGenUnwindBlockScope(module, LLVMNullBasicBlock())) {
+                let v = ir.CreateCallOrInvoke(readAs0, ArrayList<LLVMValueRef>([recArg]))
+                let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+            }
+            let _ = ir.CreateUnreachable()
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, noGCParent), 1)
+            let noGCHelper = Callees(noGCParent)[0]
+            @Expect(HasAttributeAtIndex(noGCHelper, 1u32, "noalias"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func doesNotAddNoAliasToPlainAddrSpace0Arg(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let llvmContext = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
+            let recordTy = MakeNamedRecordType(llvmContext, "record.cold.raise:PlainAs0", ArrayList<LLVMTypeRef>([i64]))
+            let recordAs0 = unsafe { LLVMPointerType(recordTy, 0u32) }
+            let readAs0 = module.GetOrInsertFunction("cold.raise.test.plain.as0.read", MakeType(i64, [recordAs0]))
+
+            let function = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.plain.as0.parent",
+                [recordAs0, i64], 1u32, { fn, _, ctor, throwFn =>
+                    let recArg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let v = ir.CreateCallOrInvoke(readAs0, ArrayList<LLVMValueRef>([recArg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, function), 1)
+            let helper = Callees(function)[0]
+            @Expect(unsafe { LLVMCountParams(helper) }, 1u32)
+            @Expect(HasAttributeAtIndex(helper, 1u32, "noalias"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    public func handlesNonZeroIndexByValAndMixedScalarWithAddrSpace0LiveIns(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let llvmContext = ir.GetLLVMContext().raw
+            let i64 = unsafe { LLVMInt64TypeInContext(llvmContext) }
+            let f64 = unsafe { LLVMDoubleTypeInContext(llvmContext) }
+            let recordTy = MakeNamedRecordType(llvmContext, "record.cold.raise:MixedAbi", ArrayList<LLVMTypeRef>([i64]))
+            let recordAs0 = unsafe { LLVMPointerType(recordTy, 0u32) }
+            let readAs0 = module.GetOrInsertFunction("cold.raise.test.mixed.read.as0", MakeType(i64, [recordAs0]))
+            let consumeMixed = module.GetOrInsertFunction("cold.raise.test.mixed.consume",
+                MakeType(i64, [f64, i64, recordAs0, recordAs0]))
+
+            // `byval` at non-zero param index 1 verifies `attrIdx = paramIdx + 1` lookup.
+            let byValNonZero = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.byval.param1",
+                [i64, recordAs0], 0u32, { fn, _, ctor, throwFn =>
+                    let byValArg = unsafe { LLVMGetParam(fn, 1u32) }
+                    let v = ir.CreateCallOrInvoke(readAs0, ArrayList<LLVMValueRef>([byValArg]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            AddByValAttribute(byValNonZero, 1u32, recordTy)
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, byValNonZero), 0)
+
+            // Mix scalar (`double`, `i64`) and AS0 (`noalias` + plain) arguments as live-ins;
+            // non-pointer scalars must never be queried for pointer address space or tagged `noalias`.
+            let mixed = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.mixed.scalar.as0",
+                [f64, i64, recordAs0, recordAs0], 1u32, { fn, _, ctor, throwFn =>
+                    let dblArg = unsafe { LLVMGetParam(fn, 0u32) }
+                    let intArg = unsafe { LLVMGetParam(fn, 1u32) }
+                    let noAliasRec = unsafe { LLVMGetParam(fn, 2u32) }
+                    let plainRec = unsafe { LLVMGetParam(fn, 3u32) }
+                    let v = ir.CreateCallOrInvoke(consumeMixed,
+                        ArrayList<LLVMValueRef>([dblArg, intArg, noAliasRec, plainRec]))
+                    let exc = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([v]))
+                    let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exc]))
+                })
+            AddParamAttr(mixed, 2u32, "noalias")
+            @Expect(OutlineColdRaiseBlocksUnchecked(module, mixed), 1)
+            let helper = Callees(mixed)[0]
+            @Expect(unsafe { LLVMCountParams(helper) }, 4u32)
+            @Expect(HasAttributeAtIndex(helper, 1u32, "noalias"), false)
+            @Expect(HasAttributeAtIndex(helper, 2u32, "noalias"), false)
+            @Expect(HasAttributeAtIndex(helper, 3u32, "noalias"), true)
+            @Expect(HasAttributeAtIndex(helper, 4u32, "noalias"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }

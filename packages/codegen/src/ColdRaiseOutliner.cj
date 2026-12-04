@@ -8,6 +8,8 @@ foreign func LLVMBasicBlockAsValue(block: LLVMBasicBlockRef): LLVMValueRef
 foreign func LLVMInstructionGetDebugLoc(inst: LLVMValueRef): LLVMMetadataRef
 foreign func LLVMDILocationGetLine(location: LLVMMetadataRef): UInt32
 foreign func LLVMDILocationGetColumn(location: LLVMMetadataRef): UInt32
+foreign func LLVMPointerTypeIsOpaque(ty: LLVMTypeRef): Int32
+foreign func LLVMGetGC(fn: LLVMValueRef): CString
 
 // llvm-c/Core.h LLVMOpcode / LLVMTypeKind values used by the cold raise outliner.
 private const COLD_RAISE_OPCODE_UNREACHABLE: Int32 = 7
@@ -260,7 +262,8 @@ private func IsInBlock(value: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
 
 private func IsManagedBasePointerType(ty: LLVMTypeRef): Bool {
     if (unsafe { LLVMGetTypeKind(ty) } != COLD_RAISE_TYPE_POINTER ||
-        unsafe { LLVMGetPointerAddressSpace(ty) } != 1u32) {
+        unsafe { LLVMGetPointerAddressSpace(ty) } != 1u32 ||
+        unsafe { LLVMPointerTypeIsOpaque(ty) } != 0) {
         return false
     }
     let elemTy = unsafe { LLVMGetElementType(ty) }
@@ -288,8 +291,16 @@ private func IsRecordMutThisParam(rawFunction: LLVMValueRef, paramIdx: Int64): B
     return paramIdx == thisIdx
 }
 
+private func HasCangjieGC(rawFunction: LLVMValueRef): Bool {
+    if (rawFunction.isNull()) {
+        return false
+    }
+    return (LLVMCStringToString(unsafe { LLVMGetGC(rawFunction) }) ?? "") == "cangjie"
+}
+
 private func ParentAllowsABIForwardedNoAlias(rawFunction: LLVMValueRef): Bool {
-    return !HasAttributeAtIndex(rawFunction, UInt32.Max, CFUNC_ATTR) &&
+    return HasCangjieGC(rawFunction) &&
+        !HasAttributeAtIndex(rawFunction, UInt32.Max, CFUNC_ATTR) &&
         !HasAttributeAtIndex(rawFunction, UInt32.Max, C2CJ_ATTR) &&
         !HasAttributeAtIndex(rawFunction, UInt32.Max, CJ2C_ATTR) &&
         !HasAttributeAtIndex(rawFunction, UInt32.Max, "pkg_c_wrapper") &&
@@ -501,8 +512,10 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
     if (ParentAllowsABIForwardedNoAlias(rawFunction)) {
         for (i in 0..liveIns.size) {
             let liveIn = liveIns[i]
+            let liveInTy = unsafe { LLVMTypeOf(liveIn) }
             if (!unsafe { LLVMIsAArgument(liveIn) }.isNull() &&
-                unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(liveIn)) } == 0u32) {
+                unsafe { LLVMGetTypeKind(liveInTy) } == COLD_RAISE_TYPE_POINTER &&
+                unsafe { LLVMGetPointerAddressSpace(liveInTy) } == 0u32) {
                 let parentIdx = FindParamIndex(rawFunction, liveIn)
                 if (parentIdx >= 0 && HasAttributeAtIndex(rawFunction, UInt32(parentIdx) + 1u32, "noalias")) {
                     AddParamAttr(helper, UInt32(i), "noalias")
