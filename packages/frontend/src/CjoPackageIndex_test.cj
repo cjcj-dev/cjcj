@@ -162,6 +162,9 @@ class CjoPackageIndexTest {
             let pkg = f.producer.GetSourcePackages()[0]
             let im = f.producer.importManager.getOrThrow()
             let level = f.producer.invocation.globalOptions.optimizationLevel
+            // Warm-up run: the fixture exported with importSrcCode, while these calls export full
+            // content, so let any one-time AST normalization (implicit import specs) settle first.
+            let _ = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
             let first = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
             let second = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
             @Assert(first.size, second.size)

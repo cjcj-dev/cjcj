@@ -261,7 +261,6 @@ public class ASTWriter <: Resource {
     private let importedDeclPkgNames: HashSet<String> = HashSet<String>()
     // ASTWriterImpl.h:120 savedExprMap. Node Hashable/Equatable preserves AST object identity.
     private let savedExprMap: HashMap<Node, UInt32> = HashMap<Node, UInt32>()
-    private let paramOwnerMangles: HashMap<String, String> = HashMap<String, String>()
 
     public init(
         packageDepInfo: String,
@@ -315,7 +314,6 @@ public class ASTWriter <: Resource {
         topLevelDecls.clear()
         importedDeclPkgNames.clear()
         savedExprMap.clear()
-        paramOwnerMangles.clear()
     }
 
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
@@ -1214,9 +1212,6 @@ public class ASTWriter <: Resource {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
                 exportIdsPreparedFor = None
-            }
-            if (let Some(fd) <- funcDecl) {
-                paramOwnerMangles[DeclKey(param)] = ExistingMangledName(fd)
             }
             params.add(GetDeclIndex(param))
             if (let Some(desugar) <- param.desugarDecl) {
@@ -3018,35 +3013,6 @@ public class ASTWriter <: Resource {
             current = value.outerDecl
         }
         return false
-    }
-
-    private func ExistingMangledName(decl: Decl): String {
-        if (!decl.mangledName.isEmpty()) {
-            return decl.mangledName
-        }
-        if (!decl.rawMangleName.isEmpty()) {
-            return decl.rawMangleName
-        }
-        if (!decl.exportId.isEmpty()) {
-            return decl.exportId
-        }
-        return ""
-    }
-
-    private func DeclKey(decl: Decl): String {
-        let fullPkg = if (decl.fullPackageName.isEmpty()) { currentPackageName } else { decl.fullPackageName }
-        let stableName = if (!decl.rawMangleName.isEmpty()) {
-            decl.rawMangleName
-        } else if (!decl.mangledName.isEmpty()) {
-            decl.mangledName
-        } else if (!decl.exportId.isEmpty()) {
-            decl.exportId
-        } else {
-            decl.identifier.Val()
-        }
-        return fullPkg + "|" + ASTKindName(decl.astKind) + "|" + stableName + "|" +
-            decl.begin.fileID.toString() + ":" + decl.begin.line.toString() + ":" + decl.begin.column.toString() +
-            "|" + decl.end.line.toString() + ":" + decl.end.column.toString()
     }
 
     private func PositionBytes(pos: Position): ArrayList<UInt8> {
