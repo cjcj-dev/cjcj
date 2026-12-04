@@ -56,6 +56,31 @@ private func IsModuleGenerationSerial(options: GlobalOptions): Bool {
     return options.disableCodegenConcurrency || options.codegenDebugMode
 }
 
+// Longest-processing-time-first start order for split-module tasks. TaskQueue
+// sorts ascending and pops from the tail, so a larger priority starts earlier.
+// Modules are ranked by load, heaviest first; equal loads keep split order. The
+// result is a permutation of 1..n, so the start order never depends on sort
+// stability. Only start order changes: results are still consumed by index.
+internal func ModuleLPTPriorities(loads: Array<Int64>): Array<UInt64> {
+    let n = loads.size
+    let order = ArrayList<Int64>(n)
+    for (i in 0..n) { order.add(i) }
+    sort(order, by: { a: Int64, b: Int64 =>
+        if (loads[a] != loads[b]) { loads[b].compare(loads[a]) } else { a.compare(b) }
+    })
+    let priorities = Array<UInt64>(n, repeat: 0u64)
+    for (rank in 0..n) { priorities[order[rank]] = UInt64(n - rank) }
+    return priorities
+}
+
+// Incremental builds keep cached split indices, so index order is not load order.
+private func ModuleGenerationPriorities(cgModules: ArrayList<CGModule>): Array<UInt64> {
+    return ModuleLPTPriorities(Array<Int64>(cgModules.size, { i =>
+        let sub = cgModules[i].GetCGContext().GetSubCHIRPackage()
+        sub.exprNumInChirFuncs + sub.importedExprNum
+    }))
+}
+
 private func GetModuleGenerationWidth(cgPkgContext: CGPkgContext): Int64 {
     let modules = cgPkgContext.GetCGModules().size
     let jobs = Int64(cgPkgContext.GetGlobalOptions().GetJobs())
@@ -208,6 +233,11 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             let width = if (IsModuleGenerationSerial(options)) { 1 } else { threadNum }
             eprintln("CJCJ_BACKEND_CONCURRENCY threadNum=${width} cgModules.size=${cgModules.size}")
         }
+        let priorities = if (IsModuleGenerationSerial(options)) {
+            Array<UInt64>()
+        } else {
+            ModuleGenerationPriorities(cgModules)
+        }
         if (IsModuleGenerationSerial(options)) {
             for (cgModule in cgModules) {
                 GenSubCHIRPackage(cgModule)
@@ -215,8 +245,10 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         } else {
             let taskQueueDefinitions = TaskQueue(threadNum)
             let results = ArrayList<TaskResult<Unit>>()
-            for (cgModule in cgModules) {
-                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) }))
+            for (i in 0..cgModules.size) {
+                let cgModule = cgModules[i]
+                results.add(taskQueueDefinitions.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, false) },
+                    priority: priorities[i]))
             }
             taskQueueDefinitions.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
@@ -235,8 +267,10 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         } else {
             let taskQueueFinalize = TaskQueue(threadNum)
             let results = ArrayList<TaskResult<Unit>>()
-            for (cgModule in cgModules) {
-                results.add(taskQueueFinalize.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, true) }))
+            for (i in 0..cgModules.size) {
+                let cgModule = cgModules[i]
+                results.add(taskQueueFinalize.AddTask<Unit>({ => RunModuleGenerationTask(cgModule, true) },
+                    priority: priorities[i]))
             }
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
