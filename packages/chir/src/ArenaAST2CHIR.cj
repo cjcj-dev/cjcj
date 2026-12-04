@@ -1188,7 +1188,10 @@ public class ArenaAST2CHIR {
             var published = false
             try {
                 if (let Some(e) <- initErrors[i]) { throw e }
-                if ((let Some(work) <- initWorks[i]) && (let Some(body) <- initBodies[i])) {
+                // An earlier fallback may have given this shell an entry block after phase 1 prepared it;
+                // the interleaved loop rejected such shells in PrepareInitializer, so reject them here.
+                if ((let Some(work) <- initWorks[i]) && (let Some(body) <- initBodies[i]) &&
+                    ((decl as AstVarDecl).isNone() || fn.GetEntryBlock().isNone())) {
                     PublishDirectBody(arena, work, body)
                     published = true
                     continue
