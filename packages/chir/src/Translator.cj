@@ -430,6 +430,9 @@ public class Translator {
     private let maybeUnreachable: HashMap<Block, Expression>
     private let isComputingAnnos: Bool
     private let initFuncsForAnnoFactory: ArrayList<Function>
+    private let packageInitFunc: Option<Function>
+    private let baseExceptionObjectTy: Option<Type>
+    private let usePackageSnapshots: Bool
     private let annotationFuncMap: HashMap<AstDecl, AnnoInfo> = HashMap<AstDecl, AnnoInfo>()
 
     public init(builder: CHIRBuilder, chirTy: CHIRType, globalSymbolTable: FaithfulAST2CHIRNodeMap,
@@ -442,12 +445,17 @@ public class Translator {
         annoFactoryFuncs!: ArrayList<(AstDecl, Function)> = ArrayList<(AstDecl, Function)>(),
         maybeUnreachable!: HashMap<Block, Expression> = HashMap<Block, Expression>(),
         isComputingAnnos!: Bool = false,
-        initFuncsForAnnoFactory!: ArrayList<Function> = ArrayList<Function>()) {
+        initFuncsForAnnoFactory!: ArrayList<Function> = ArrayList<Function>(),
+        packageInitFunc!: Option<Function> = None,
+        baseExceptionObjectTy!: Option<Type> = None,
+        usePackageSnapshots!: Bool = false) {
         this(builder, chirTy, globalSymbolTable, localConstVars: localConstVars, localConstFuncs: localConstFuncs,
             deserializedVals: deserializedVals, gim: gim, overrideSrcFuncResolver: overrideSrcFuncResolver, opts: opts,
             increKind: increKind, mergingSpecific: opts.IsCompilingCJMPSpecific(), annoFactoryFuncs: annoFactoryFuncs,
             maybeUnreachable: maybeUnreachable, isComputingAnnos: isComputingAnnos,
-            initFuncsForAnnoFactory: initFuncsForAnnoFactory)
+            initFuncsForAnnoFactory: initFuncsForAnnoFactory,
+            packageInitFunc: packageInitFunc, baseExceptionObjectTy: baseExceptionObjectTy,
+            usePackageSnapshots: usePackageSnapshots)
     }
 
     private init(builder: CHIRBuilder, chirTy: CHIRType, globalSymbolTable: FaithfulAST2CHIRNodeMap,
@@ -456,7 +464,9 @@ public class Translator {
         overrideSrcFuncResolver!: Option<(AstFuncDecl) -> Option<AstFuncDecl>>, opts!: GlobalOptions,
         increKind!: IncreKind, mergingSpecific!: Bool, annoFactoryFuncs!: ArrayList<(AstDecl, Function)>,
         maybeUnreachable!: HashMap<Block, Expression>, isComputingAnnos!: Bool,
-        initFuncsForAnnoFactory!: ArrayList<Function>) {
+        initFuncsForAnnoFactory!: ArrayList<Function>,
+        packageInitFunc!: Option<Function>, baseExceptionObjectTy!: Option<Type>,
+        usePackageSnapshots!: Bool) {
         this.builder = builder
         this.chirTy = chirTy
         this.gim = gim
@@ -472,6 +482,9 @@ public class Translator {
         this.maybeUnreachable = maybeUnreachable
         this.isComputingAnnos = isComputingAnnos
         this.initFuncsForAnnoFactory = initFuncsForAnnoFactory
+        this.packageInitFunc = packageInitFunc
+        this.baseExceptionObjectTy = baseExceptionObjectTy
+        this.usePackageSnapshots = usePackageSnapshots
     }
 
     public func SetTopLevel(decl: AstDecl): Unit {
@@ -497,7 +510,9 @@ public class Translator {
             overrideSrcFuncResolver: overrideSrcFuncResolver, opts: opts, increKind: increKind,
             annoFactoryFuncs: annoFactoryFuncs,
             maybeUnreachable: maybeUnreachable,
-            isComputingAnnos: isComputingAnnos, initFuncsForAnnoFactory: initFuncsForAnnoFactory)
+            isComputingAnnos: isComputingAnnos, initFuncsForAnnoFactory: initFuncsForAnnoFactory,
+            packageInitFunc: packageInitFunc, baseExceptionObjectTy: baseExceptionObjectTy,
+            usePackageSnapshots: usePackageSnapshots)
     }
 
     private func CopyForFork(): Translator {
@@ -509,7 +524,9 @@ public class Translator {
             annoFactoryFuncs: annoFactoryFuncs,
             maybeUnreachable: maybeUnreachable,
             isComputingAnnos: isComputingAnnos,
-            initFuncsForAnnoFactory: initFuncsForAnnoFactory)
+            initFuncsForAnnoFactory: initFuncsForAnnoFactory,
+            packageInitFunc: packageInitFunc, baseExceptionObjectTy: baseExceptionObjectTy,
+            usePackageSnapshots: usePackageSnapshots)
         copied.astNodeSymbolTable = AST2CHIRNodeMap<Value>(astNodeSymbolTable)
         copied.localValSymbolTable = AST2CHIRNodeMap<Value>(localValSymbolTable)
         for ((key, value) in exprValueTable) {
@@ -3669,10 +3686,15 @@ public class Translator {
             tryBodyContext.add(expr)
             tryCatchContext.add(exceptionBlock)
             if (expr.TestAttr(AstAttribute.MACRO_INVOKE_BODY)) {
-                let pkg = builder.context.GetCurPackage() ??
-                    throw IllegalStateException("faithful AST2CHIR macro invoke body has no current package")
-                let pkgInit = pkg.GetPackageInitFunc() ??
-                    throw IllegalStateException("faithful AST2CHIR macro invoke body has no package init function")
+                let pkgInit = if (usePackageSnapshots) {
+                    packageInitFunc ??
+                        throw IllegalStateException("faithful AST2CHIR macro invoke body has no package init function")
+                } else {
+                    let pkg = builder.context.GetCurPackage() ??
+                        throw IllegalStateException("faithful AST2CHIR macro invoke body has no current package")
+                    pkg.GetPackageInitFunc() ??
+                        throw IllegalStateException("faithful AST2CHIR macro invoke body has no package init function")
+                }
                 let initFnTy = pkgInit.GetFuncType() ??
                     throw IllegalStateException("faithful AST2CHIR package init function has no FuncType")
                 let _ = CreateApplyMaybeWithException(initFnTy.GetReturnType(), pkgInit, FuncCallContext())
@@ -5714,21 +5736,26 @@ public class Translator {
     }
 
     private func BaseExceptionObjectType(): Type {
+        if (let Some(ty) <- baseExceptionObjectTy) {
+            return ty
+        }
         if (let Some(objectTy) <- builder.context.GetObjectTy()) {
             return builder.context.GetRefTy(objectTy)
         }
         if (let Some(anyTy) <- builder.context.GetAnyTy()) {
             return builder.context.GetRefTy(anyTy)
         }
-        if (let Some(pkg) <- builder.context.GetCurPackage()) {
-            for (classDef in pkg.GetAllClassDef()) {
-                if (classDef.GetPackageName() == "std.core" && classDef.GetSrcCodeIdentifier() == "Object") {
-                    return builder.context.GetRefTy(builder.context.GetClassTy(classDef, ArrayList<Type>()))
+        if (!usePackageSnapshots) {
+            if (let Some(pkg) <- builder.context.GetCurPackage()) {
+                for (classDef in pkg.GetAllClassDef()) {
+                    if (classDef.GetPackageName() == "std.core" && classDef.GetSrcCodeIdentifier() == "Object") {
+                        return builder.context.GetRefTy(builder.context.GetClassTy(classDef, ArrayList<Type>()))
+                    }
                 }
-            }
-            for (classDef0 in pkg.GetAllClassDef()) {
-                if (classDef0.GetSrcCodeIdentifier() == "Object") {
-                    return builder.context.GetRefTy(builder.context.GetClassTy(classDef0, ArrayList<Type>()))
+                for (classDef0 in pkg.GetAllClassDef()) {
+                    if (classDef0.GetSrcCodeIdentifier() == "Object") {
+                        return builder.context.GetRefTy(builder.context.GetClassTy(classDef0, ArrayList<Type>()))
+                    }
                 }
             }
         }

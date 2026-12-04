@@ -41,6 +41,7 @@ public class CHIRContext {
     private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
+    private var mergedPtrKeySink: Option<ArrayList<Int64>> = None
 
     private let invalidTy: BuiltinType = BuiltinType(TypeKind.TYPE_INVALID)
     private let unitTy: UnitType = UnitType()
@@ -744,14 +745,121 @@ public class CHIRContext {
         }
     }
 
+    internal func SetMergedPtrKeySink(sink: Option<ArrayList<Int64>>): Unit {
+        mergedPtrKeySink = sink
+    }
+
     internal func MergeAllocatedPtrInFuncOrLambdaOwned(input: HashMap<Int64, ArrayList<Base>>): Unit {
         if (input.isEmpty()) { return }
         for ((blockGroupId, ptrs) in input) {
+            if (let Some(sink) <- mergedPtrKeySink) { sink.add(blockGroupId) }
             if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
                 allocatedPtrs.add(all: ptrs)
             } else {
                 allocatedPtrInFuncOrLambda[blockGroupId] = ptrs
             }
+        }
+    }
+
+    internal func TakeAllocatedPtrsByIds(groupIds: ArrayList<Int64>): ArrayList<ArrayList<Base>> {
+        let taken = ArrayList<ArrayList<Base>>()
+        for (id in groupIds) {
+            if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.remove(id)) {
+                taken.add(ptrs)
+            }
+        }
+        return taken
+    }
+
+    internal static func ClearBlocksAndGroupFast(bg: BlockGroup): Unit {
+        for (block in bg.GetBlocksRef()) {
+            for (expr in block.GetExpressionsRef()) {
+                if (let Some(groups) <- expr.GetBlockGroupsRef()) {
+                    for (group in groups) {
+                        ClearBlocksAndGroupFast(group)
+                    }
+                }
+                expr.ClearParent()
+                expr.SetInBlock(false)
+            }
+            block.ClearPredecessorsOnly()
+            block.ClearUsersOnly()
+            block.ClearExprsOnly()
+        }
+        bg.ClearOwnedGroupFast()
+    }
+
+    internal static func FreeDetachedPtrLists(ptrLists: ArrayList<ArrayList<Base>>): Unit {
+        for (ptrs in ptrLists) {
+            for (ptr in ptrs) {
+                if (let Some(localVal) <- (ptr as Value)) {
+                    if (localVal.IsLocalVar() || localVal.IsBlock() || localVal.IsBlockGroup()) {
+                        localVal.ClearUsersOnly()
+                    }
+                }
+            }
+            var deadExprIds: Option<HashSet<Int64>> = None
+            var externalOperands: Option<ArrayList<Value>> = None
+            var externalOperandIds: Option<HashSet<Int64>> = None
+            for (ptr in ptrs) {
+                if (let Some(expr) <- (ptr as Expression)) {
+                    if (let Some(lambdaExpr) <- (expr as Lambda)) {
+                        if (let Some(lambdaBody) <- lambdaExpr.GetBody()) {
+                            ClearBlocksAndGroupFast(lambdaBody)
+                        }
+                        lambdaExpr.RemoveBody()
+                        lambdaExpr.ClearBlockGroups()
+                    }
+                    if (expr.IsInBlock()) {
+                        expr.DetachFromBlockOnly()
+                    } else {
+                        expr.ClearParent()
+                    }
+                    let exprOperands = expr.GetOperandsRef()
+                    var addedExpr = false
+                    for (operand in exprOperands) {
+                        if ((operand.IsLocalVar() || operand.IsBlock() || operand.IsBlockGroup()) &&
+                            operand.GetUsersRef().isEmpty()) {
+                            continue
+                        }
+                        if (!addedExpr) {
+                            let ids = if (let Some(existing) <- deadExprIds) {
+                                existing
+                            } else {
+                                let fresh = HashSet<Int64>()
+                                deadExprIds = Some(fresh)
+                                fresh
+                            }
+                            ids.add(expr.nodeId)
+                            addedExpr = true
+                        }
+                        let opIds = if (let Some(existing) <- externalOperandIds) {
+                            existing
+                        } else {
+                            let fresh = HashSet<Int64>()
+                            externalOperandIds = Some(fresh)
+                            fresh
+                        }
+                        if (opIds.add(operand.nodeId)) {
+                            let ops = if (let Some(existing) <- externalOperands) {
+                                existing
+                            } else {
+                                let fresh = ArrayList<Value>()
+                                externalOperands = Some(fresh)
+                                fresh
+                            }
+                            ops.add(operand)
+                        }
+                    }
+                    expr.ClearOperandsOnly()
+                }
+            }
+            if ((let Some(ids) <- deadExprIds) && (let Some(ops) <- externalOperands)) {
+                for (operand in ops) {
+                    operand.RemoveUsersByIds(ids)
+                }
+            }
+            ptrs.clear()
         }
     }
 

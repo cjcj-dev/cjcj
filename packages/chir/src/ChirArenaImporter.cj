@@ -7,6 +7,21 @@ import cjcj::basic.LinkageToInt as BasicLinkageIndex
 // AnnoFactoryInfo is arena-only and has no CHIRFB union arm.
 let ARENA_ANNOTATION_FACTORY_INFO: UInt8 = 15
 
+private let PREP_KIND_TYPE: UInt8 = 1
+private let PREP_KIND_FUNC: UInt8 = 2
+private let PREP_KIND_GLOBAL: UInt8 = 3
+private let PREP_KIND_CONST: UInt8 = 4
+private let PREP_KIND_STRING: UInt8 = 5
+
+class PreparedDelta {
+    let kinds = ArrayList<UInt8>()
+    let types = ArrayList<Type>()
+    let funcs = ArrayList<Function>()
+    let globals = ArrayList<GlobalVar>()
+    let consts = ArrayList<LiteralValue>()
+    let strings = ArrayList<String>()
+}
+
 public class ChirArenaImporter {
     public static func ImportFunction(fn: Function, typeArena: ChirTypeArena): ChirFuncArena {
         return ChirLegacyBodyImport(typeArena, fn).Run(fn)
@@ -18,6 +33,44 @@ public class ChirArenaImporter {
 
     static func PrepareFunction(fn: Function, pkg: ChirArenaPackage): Unit {
         ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), preparing: true).Prepare(fn)
+    }
+
+    static func ScanForPrepare(fn: Function, pkg: ChirArenaPackage, knownStrings: HashSet<String>): PreparedDelta {
+        let delta = PreparedDelta()
+        let scanner = ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), preparing: true,
+            delta: Some(delta), knownStrings: Some(knownStrings))
+        scanner.ScanPrepare(fn)
+        return delta
+    }
+
+    static func CommitPreparedDelta(delta: PreparedDelta, pkg: ChirArenaPackage, knownStrings: HashSet<String>): Unit {
+        let types = pkg.typeArena
+        var ti: Int64 = 0
+        var fi: Int64 = 0
+        var gi: Int64 = 0
+        var ci: Int64 = 0
+        var si: Int64 = 0
+        for (kind in delta.kinds) {
+            if (kind == PREP_KIND_TYPE) {
+                let _ = types.ImportType(delta.types[ti])
+                ti++
+            } else if (kind == PREP_KIND_FUNC) {
+                let fn = delta.funcs[fi]
+                fi++
+                if (pkg.FindFunctionId(fn).isNone()) { let _ = types.ImportFunctionDecl(fn) }
+            } else if (kind == PREP_KIND_GLOBAL) {
+                let _ = types.ImportGlobal(delta.globals[gi])
+                gi++
+            } else if (kind == PREP_KIND_CONST) {
+                let _ = types.ImportConstant(delta.consts[ci])
+                ci++
+            } else if (kind == PREP_KIND_STRING) {
+                let s = delta.strings[si]
+                si++
+                let _ = types.strings.Intern(s)
+                knownStrings.add(s)
+            }
+        }
     }
 
     static func ImportPreparedFunction(fn: Function, pkg: ChirArenaPackage): ChirFuncArena {
@@ -51,6 +104,13 @@ public class ChirArenaImporter {
         let arena = importBody.Run(fn)
         return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
     }
+
+    static func ImportPreparedForMaterialization(fn: Function, pkg: ChirArenaPackage):
+        (ChirFuncArena, Array<Value>, Array<Expression>) {
+        let importBody = ChirLegacyBodyImport(pkg.typeArena, fn, pkg: Some(pkg), prepared: true)
+        let arena = importBody.Run(fn)
+        return (arena, importBody.LegacyValues(), importBody.LegacyExpressions())
+    }
 }
 
 private func ImportArenaFunctionDecl(types: ChirTypeArena, pkg: Option<ChirArenaPackage>, fn: Function,
@@ -75,15 +135,30 @@ private class ChirLegacyBodyImport {
     private let preparing: Bool
     private let prepared: Bool
     private let preparedValues = HashSet<Int64>()
+    private let delta: Option<PreparedDelta>
+    private let knownStrings: Option<HashSet<String>>
+    private let scannedTypes = HashSet<Int64>()
+    private let scannedFuncs = HashSet<Int64>()
+    private let scannedGlobals = HashSet<Int64>()
+    private let scannedConsts = HashSet<Int64>()
+    private let scannedStrings = HashSet<String>()
 
     init(types: ChirTypeArena, fn: Function, pkg!: Option<ChirArenaPackage> = None,
-        preparing!: Bool = false, prepared!: Bool = false) {
+        preparing!: Bool = false, prepared!: Bool = false,
+        delta!: Option<PreparedDelta> = None, knownStrings!: Option<HashSet<String>> = None) {
         this.types = types
         this.pkg = pkg
         this.preparing = preparing
         this.prepared = prepared
-        let id = ImportArenaFunctionDecl(types, pkg, fn, prepared)
+        this.delta = delta
+        this.knownStrings = knownStrings
+        let id = if (delta.isSome()) { ARENA_INVALID_ID } else { ImportArenaFunctionDecl(types, pkg, fn, prepared) }
         arena = ChirFuncArena(types, functionId: id)
+    }
+
+    func ScanPrepare(fn: Function): Unit {
+        let _ = FunctionDecl(fn)
+        Prepare(fn)
     }
 
     // Walk metadata in package order. The worker phase only builds body-local
@@ -145,6 +220,13 @@ private class ChirLegacyBodyImport {
     }
 
     private func TypeId(ty: Type): ChirTypeId {
+        if (let Some(d) <- delta) {
+            if (types.BoundType(ty).isNone() && scannedTypes.add(ty.objectId)) {
+                d.kinds.add(PREP_KIND_TYPE)
+                d.types.add(ty)
+            }
+            return ARENA_INVALID_ID
+        }
         if (prepared) { types.PreparedType(ty) } else { types.ImportType(ty) }
     }
 
@@ -153,18 +235,48 @@ private class ChirLegacyBodyImport {
     }
 
     private func FunctionDecl(fn: Function): FuncId {
+        if (let Some(d) <- delta) {
+            if ((let Some(owner) <- pkg) && owner.FindFunctionId(fn).isSome()) { return ARENA_INVALID_ID }
+            if (types.BoundFunction(fn).isNone() && scannedFuncs.add(fn.nodeId)) {
+                d.kinds.add(PREP_KIND_FUNC)
+                d.funcs.add(fn)
+            }
+            return ARENA_INVALID_ID
+        }
         return ImportArenaFunctionDecl(types, pkg, fn, prepared)
     }
 
     private func GlobalDecl(global: GlobalVar): GlobalId {
+        if (let Some(d) <- delta) {
+            if (types.BoundGlobal(global).isNone() && scannedGlobals.add(global.nodeId)) {
+                d.kinds.add(PREP_KIND_GLOBAL)
+                d.globals.add(global)
+            }
+            return ARENA_INVALID_ID
+        }
         if (prepared) { types.PreparedGlobal(global) } else { types.ImportGlobal(global) }
     }
 
     private func Constant(literal: LiteralValue): ConstId {
+        if (let Some(d) <- delta) {
+            if (scannedConsts.add(literal.nodeId)) {
+                d.kinds.add(PREP_KIND_CONST)
+                d.consts.add(literal)
+            }
+            return ARENA_INVALID_ID
+        }
         if (prepared) { types.PreparedConstant(literal) } else { types.ImportConstant(literal) }
     }
 
     private func StringId(text: String): StrId {
+        if (let Some(d) <- delta) {
+            let known = if (let Some(ks) <- knownStrings) { ks.contains(text) } else { false }
+            if (!known && scannedStrings.add(text)) {
+                d.kinds.add(PREP_KIND_STRING)
+                d.strings.add(text)
+            }
+            return ARENA_INVALID_ID
+        }
         if (prepared) { types.strings.PreparedId(text) } else { types.strings.Intern(text) }
     }
 
