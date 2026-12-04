@@ -2751,8 +2751,15 @@ public class ASTWriter <: Resource {
     }
 
     private func InsertTypeByString(values: ArrayList<Ty>, value: Ty): Unit {
+        // A single upper bound (the common case) needs no ordering key at all; otherwise render
+        // the inserted type once instead of once per comparison.
+        if (values.isEmpty()) {
+            values.add(value)
+            return
+        }
+        let valueText = value.String()
         var index: Int64 = 0
-        while (index < values.size && values[index].String() <= value.String()) {
+        while (index < values.size && values[index].String() <= valueText) {
             index++
         }
         values.add(value, at: index)
