@@ -27,12 +27,14 @@ private const COLD_RAISE_TYPE_METADATA: Int32 = 14
 private const COLD_RAISE_TYPE_BFLOAT: Int32 = 18
 // Malloc + constructor + throw: anything smaller is not worth a call frame.
 private const COLD_RAISE_MIN_CALLS: Int64 = 3
-// Counted on unoptimized codegen IR. inlinehint lifts the O2 threshold to 325
-// and InlineCost charges 5 per surviving instruction, so a body that keeps
-// more than 65 instructions after simplification can never use the hint. 256
-// leaves 4x headroom for the reloads and casts codegen IR still carries. A
-// larger leaf cannot pass; hinting it only makes the cost analysis at each of
-// its call sites run 100 points further before it gives up.
+// Counted on unoptimized codegen IR, and every non-debug hot instruction
+// counts, including the casts, phis, branches and returns InlineCost treats as
+// free. inlinehint only lifts the O2 threshold from 225 to 325 at about 5 per
+// costed instruction, so the bodies it newly admits are a few dozen
+// instructions. 256 keeps several times that for checked accessors such as
+// Matrix.[](Int64,Int64) and stops tagging larger leaves, whose call sites
+// would only run the cost analysis further before giving up. Untuned: no
+// accessor was measured against it.
 private const COLD_EXIT_HINT_MAX_HOT_INSTS: Int64 = 256
 
 // The cap as the rest of the package sees it; the constant stays file-private.
