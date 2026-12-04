@@ -526,6 +526,9 @@ const BOUNDSCHECK_COMPILER_PATCHES=[
 ];
 const MINGW_WARNINGS_LINE=/^([ \t]*)set\(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion"\)(?=\r?$)/m;
 const MINGW_WARNINGS_PATCHED='set(WARNINGS_SETTINGS "-w -Wdate-time -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-incompatible-function-pointer-types -Wno-return-type")';
+const STDFFI_MINGW_BLOCK=/^([ \t]*if\s*\(\s*MINGW\s*\)[ \t]*\r?\n)((?:(?![ \t]*(?:else|elseif|endif)\b).*\r?\n)*?)([ \t]*(?:else|elseif|endif)\s*\()/gm;
+const STDFFI_WS2_LINE=/^([ \t]*)target_link_libraries\(\$\{libname\} ws2_32\)(?=\r?$)/m;
+const STDFFI_PTHREAD_LINE=/^[ \t]*target_link_libraries\(\$\{libname\} pthread\)(?=\r?$)/m;
 export function patchWindowsStdlibCmake(stdlib,os){
   if(os!=='win32')return false;
   let changed=false;
@@ -570,6 +573,24 @@ export function patchWindowsStdlibCmake(stdlib,os){
         fs.writeFileSync(mingwToolchainFile,next);
         changed=true;
       }
+    }
+  }
+  // cangjie-runtime@de3d249886 stdlib/libs/CMakeLists.txt:132-135 links crypt32 and ws2_32 for
+  // stdFFI under MINGW but omits pthread (whereas stdlib/libs/cmake/AddCJNATIVELibrary.cmake:610
+  // passes -lpthread for other targets), leaving clock_gettime64 and pthread_mutex_{lock,unlock}
+  // unresolved when linking libstdFFI.dll with Clang/winpthreads.
+  const libsCmakeFile=path.join(stdlib,'libs/CMakeLists.txt');
+  if(fs.existsSync(libsCmakeFile)){
+    const before=fs.readFileSync(libsCmakeFile,'utf8');
+    const eol=before.includes('\r\n')?'\r\n':'\n';
+    const next=before.replace(STDFFI_MINGW_BLOCK,(block,open,body,close)=>{
+      if(STDFFI_PTHREAD_LINE.test(body)||!STDFFI_WS2_LINE.test(body))return block;
+      const patchedBody=body.replace(STDFFI_WS2_LINE,(line,indent)=>`${line}${eol}${indent}target_link_libraries(\${libname} pthread)`);
+      return `${open}${patchedBody}${close}`;
+    });
+    if(next!==before){
+      fs.writeFileSync(libsCmakeFile,next);
+      changed=true;
     }
   }
   return changed;

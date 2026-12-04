@@ -83,6 +83,37 @@ const MINGW_TOOLCHAIN_EXPECTED=[
   '',
 ].join('\n');
 
+const STDFFI_LIBS_ORIG=[
+  '        set(runtime_lib cangjie-runtime)',
+  '        if(MINGW)',
+  '            set(runtime_lib -L${RUNTIME_COMMON_LIB_DIR} -l:libcangjie-runtime.dll.a)',
+  '        endif()',
+  '        target_link_libraries(${libname} ${runtime_lib})',
+  '    endif()',
+  '    if(MINGW)',
+  '        target_link_libraries(${libname} crypt32)',
+  '        target_link_libraries(${libname} ws2_32)',
+  '    endif()',
+  '    set(tmpdir "lib")',
+  '',
+].join('\n');
+
+const STDFFI_LIBS_EXPECTED=[
+  '        set(runtime_lib cangjie-runtime)',
+  '        if(MINGW)',
+  '            set(runtime_lib -L${RUNTIME_COMMON_LIB_DIR} -l:libcangjie-runtime.dll.a)',
+  '        endif()',
+  '        target_link_libraries(${libname} ${runtime_lib})',
+  '    endif()',
+  '    if(MINGW)',
+  '        target_link_libraries(${libname} crypt32)',
+  '        target_link_libraries(${libname} ws2_32)',
+  '        target_link_libraries(${libname} pthread)',
+  '    endif()',
+  '    set(tmpdir "lib")',
+  '',
+].join('\n');
+
 test('patchWindowsStdlibCmake idempotently appends Clang 16-23 C99/C11 compat flags to mingw_x86_64_toolchain.cmake on Windows only',t=>{
   const dir=fixture(t),toolchain=path.join(dir,'cmake/mingw_x86_64_toolchain.cmake');
   put(toolchain,MINGW_TOOLCHAIN_ORIG);
@@ -118,39 +149,125 @@ test('patchWindowsStdlibCmake idempotently appends Clang 16-23 C99/C11 compat fl
   assert.equal(patchWindowsStdlibCmake(path.join(dir,'nonexistent'),'win32'),false);
 });
 
-test('patchWindowsStdlibCmake patches flatc, BoundsCheck.cmake, and mingw_x86_64_toolchain.cmake without short-circuiting',t=>{
-  // All three files unpatched -> single call patches all three.
+test('patchWindowsStdlibCmake idempotently links pthread for stdFFI in libs/CMakeLists.txt on Windows only',t=>{
+  const dir=fixture(t),libsCmake=path.join(dir,'libs/CMakeLists.txt');
+  put(libsCmake,STDFFI_LIBS_ORIG);
+
+  // Negative controls: non-Windows platforms must not modify libs/CMakeLists.txt.
+  assert.equal(patchWindowsStdlibCmake(dir,'linux'),false);
+  assert.equal(patchWindowsStdlibCmake(dir,'darwin'),false);
+  assert.equal(fs.readFileSync(libsCmake,'utf8'),STDFFI_LIBS_ORIG);
+
+  // First Windows call inserts pthread right after ws2_32 inside the stdFFI if(MINGW) block.
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),true);
+  assert.equal(fs.readFileSync(libsCmake,'utf8'),STDFFI_LIBS_EXPECTED);
+
+  // Second Windows call is idempotent (no-op, returns false, no duplicate pthread line).
+  assert.equal(patchWindowsStdlibCmake(dir,'win32'),false);
+  assert.equal(fs.readFileSync(libsCmake,'utf8'),STDFFI_LIBS_EXPECTED);
+
+  // Pre-existing pthread entry anywhere inside if(MINGW) is a no-op.
+  const preDir=fixture(t),preFile=path.join(preDir,'libs/CMakeLists.txt');
+  const preContent=[
+    '    if(MINGW)',
+    '        target_link_libraries(${libname} pthread)',
+    '        target_link_libraries(${libname} crypt32)',
+    '        target_link_libraries(${libname} ws2_32)',
+    '    endif()',
+    '',
+  ].join('\n');
+  put(preFile,preContent);
+  assert.equal(patchWindowsStdlibCmake(preDir,'win32'),false);
+  assert.equal(fs.readFileSync(preFile,'utf8'),preContent);
+
+  // CRLF line endings and tab indentation are preserved byte-for-byte.
+  const crlfDir=fixture(t),crlfFile=path.join(crlfDir,'libs/CMakeLists.txt');
+  put(crlfFile,STDFFI_LIBS_ORIG.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),true);
+  assert.equal(fs.readFileSync(crlfFile,'utf8'),STDFFI_LIBS_EXPECTED.replaceAll('\n','\r\n'));
+  assert.equal(patchWindowsStdlibCmake(crlfDir,'win32'),false);
+
+  const tabDir=fixture(t),tabFile=path.join(tabDir,'libs/CMakeLists.txt');
+  const tabOrig='if(MINGW)\n\ttarget_link_libraries(${libname} crypt32)\n\ttarget_link_libraries(${libname} ws2_32)\nendif()\n';
+  const tabExpected='if(MINGW)\n\ttarget_link_libraries(${libname} crypt32)\n\ttarget_link_libraries(${libname} ws2_32)\n\ttarget_link_libraries(${libname} pthread)\nendif()\n';
+  put(tabFile,tabOrig);
+  assert.equal(patchWindowsStdlibCmake(tabDir,'win32'),true);
+  assert.equal(fs.readFileSync(tabFile,'utf8'),tabExpected);
+  assert.equal(patchWindowsStdlibCmake(tabDir,'win32'),false);
+
+  // Negative controls: ws2_32 outside if(MINGW), commented-out ws2_32, or missing file are no-ops.
+  const outsideDir=fixture(t),outsideFile=path.join(outsideDir,'libs/CMakeLists.txt');
+  const outsideContent='if(UNIX)\n    target_link_libraries(${libname} ws2_32)\nendif()\n';
+  put(outsideFile,outsideContent);
+  assert.equal(patchWindowsStdlibCmake(outsideDir,'win32'),false);
+  assert.equal(fs.readFileSync(outsideFile,'utf8'),outsideContent);
+
+  const commentDir=fixture(t),commentFile=path.join(commentDir,'libs/CMakeLists.txt');
+  const commentContent='if(MINGW)\n    # target_link_libraries(${libname} ws2_32)\nendif()\n';
+  put(commentFile,commentContent);
+  assert.equal(patchWindowsStdlibCmake(commentDir,'win32'),false);
+  assert.equal(fs.readFileSync(commentFile,'utf8'),commentContent);
+
+  assert.equal(patchWindowsStdlibCmake(path.join(dir,'nonexistent'),'win32'),false);
+});
+
+test('patchWindowsStdlibCmake patches flatc, BoundsCheck.cmake, mingw_x86_64_toolchain.cmake, and libs/CMakeLists.txt without short-circuiting',t=>{
+  // All four files unpatched -> single call patches all four.
   const allDir=fixture(t);
   const astFile=path.join(allDir,'libs/std/ast/native/CMakeLists.txt');
   const boundsFile=path.join(allDir,'cmake/modules/BoundsCheck.cmake');
   const toolchainFile=path.join(allDir,'cmake/mingw_x86_64_toolchain.cmake');
+  const libsFile=path.join(allDir,'libs/CMakeLists.txt');
   put(astFile,FLATC_ORIG);
   put(boundsFile,BOUNDS_ORIG);
   put(toolchainFile,MINGW_TOOLCHAIN_ORIG);
+  put(libsFile,STDFFI_LIBS_ORIG);
 
   assert.equal(patchWindowsStdlibCmake(allDir,'win32'),true);
   assert.equal(fs.readFileSync(astFile,'utf8'),FLATC_EXPECTED);
   assert.equal(fs.readFileSync(boundsFile,'utf8'),BOUNDS_EXPECTED);
   assert.equal(fs.readFileSync(toolchainFile,'utf8'),MINGW_TOOLCHAIN_EXPECTED);
+  assert.equal(fs.readFileSync(libsFile,'utf8'),STDFFI_LIBS_EXPECTED);
   assert.equal(patchWindowsStdlibCmake(allDir,'win32'),false);
 
-  // Partial state: flatc and BoundsCheck already patched, only mingw_x86_64_toolchain.cmake needs patching.
+  // Partial state: flatc, BoundsCheck, and libs/CMakeLists.txt already patched, only mingw_x86_64_toolchain.cmake needs patching.
   const partialDir=fixture(t);
   const partialAst=path.join(partialDir,'libs/std/ast/native/CMakeLists.txt');
   const partialBounds=path.join(partialDir,'cmake/modules/BoundsCheck.cmake');
   const partialToolchain=path.join(partialDir,'cmake/mingw_x86_64_toolchain.cmake');
+  const partialLibs=path.join(partialDir,'libs/CMakeLists.txt');
   put(partialAst,FLATC_EXPECTED);
   put(partialBounds,BOUNDS_EXPECTED);
   put(partialToolchain,MINGW_TOOLCHAIN_ORIG);
+  put(partialLibs,STDFFI_LIBS_EXPECTED);
 
   assert.equal(patchWindowsStdlibCmake(partialDir,'win32'),true);
   assert.equal(fs.readFileSync(partialAst,'utf8'),FLATC_EXPECTED);
   assert.equal(fs.readFileSync(partialBounds,'utf8'),BOUNDS_EXPECTED);
   assert.equal(fs.readFileSync(partialToolchain,'utf8'),MINGW_TOOLCHAIN_EXPECTED);
+  assert.equal(fs.readFileSync(partialLibs,'utf8'),STDFFI_LIBS_EXPECTED);
   assert.equal(patchWindowsStdlibCmake(partialDir,'win32'),false);
+
+  // Partial state: first three already patched, only libs/CMakeLists.txt needs patching.
+  const partialLibsDir=fixture(t);
+  const plAst=path.join(partialLibsDir,'libs/std/ast/native/CMakeLists.txt');
+  const plBounds=path.join(partialLibsDir,'cmake/modules/BoundsCheck.cmake');
+  const plToolchain=path.join(partialLibsDir,'cmake/mingw_x86_64_toolchain.cmake');
+  const plLibs=path.join(partialLibsDir,'libs/CMakeLists.txt');
+  put(plAst,FLATC_EXPECTED);
+  put(plBounds,BOUNDS_EXPECTED);
+  put(plToolchain,MINGW_TOOLCHAIN_EXPECTED);
+  put(plLibs,STDFFI_LIBS_ORIG);
+
+  assert.equal(patchWindowsStdlibCmake(partialLibsDir,'win32'),true);
+  assert.equal(fs.readFileSync(plAst,'utf8'),FLATC_EXPECTED);
+  assert.equal(fs.readFileSync(plBounds,'utf8'),BOUNDS_EXPECTED);
+  assert.equal(fs.readFileSync(plToolchain,'utf8'),MINGW_TOOLCHAIN_EXPECTED);
+  assert.equal(fs.readFileSync(plLibs,'utf8'),STDFFI_LIBS_EXPECTED);
+  assert.equal(patchWindowsStdlibCmake(partialLibsDir,'win32'),false);
 });
 
-test('build-stdlib CLI patches mingw_x86_64_toolchain.cmake alongside flatc and BoundsCheck.cmake on Windows',{skip:process.platform!=='linux'},t=>{
+test('build-stdlib CLI patches mingw_x86_64_toolchain.cmake and libs/CMakeLists.txt alongside flatc and BoundsCheck.cmake on Windows',{skip:process.platform!=='linux'},t=>{
   const dir=fixture(t);
   const src=path.join(dir,'src'),sdk=path.join(dir,'stage0'),rt=path.join(dir,'rt'),out=path.join(dir,'out'),inc=path.join(dir,'inc');
   const winTuple='windows_x86_64_cjnative',lib='lib/'+winTuple,run='runtime/'+lib,bounds='libboundscheck.dll';
@@ -161,6 +278,7 @@ test('build-stdlib CLI patches mingw_x86_64_toolchain.cmake alongside flatc and 
   put(src+'/runtime/stdlib/libs/std/ast/native/CMakeLists.txt',FLATC_ORIG);
   put(src+'/runtime/stdlib/cmake/modules/BoundsCheck.cmake',BOUNDS_ORIG);
   put(src+'/runtime/stdlib/cmake/mingw_x86_64_toolchain.cmake',MINGW_TOOLCHAIN_ORIG);
+  put(src+'/runtime/stdlib/libs/CMakeLists.txt',STDFFI_LIBS_ORIG);
   put(inc+'/cangjie/CHIR/IR/AttributeInfo.h','namespace Cangjie::CHIR { class AttributeInfo {}; }');
   for(const rel of [lib+'/libcangjie-ast-support.a','schema/StdAstFormat.fbs','include/flatbuffers/StdAstFormat_generated.h',
     'third_party/flatbuffers/bin/flatc.exe'])put(sdk+'/'+rel,'native');
@@ -171,8 +289,9 @@ test('build-stdlib CLI patches mingw_x86_64_toolchain.cmake alongside flatc and 
 ast_cmake = pathlib.Path('libs/std/ast/native/CMakeLists.txt').read_text()
 bounds_cmake = pathlib.Path('cmake/modules/BoundsCheck.cmake').read_text()
 mingw_cmake = pathlib.Path('cmake/mingw_x86_64_toolchain.cmake').read_text()
+libs_cmake = pathlib.Path('libs/CMakeLists.txt').read_text()
 with open('calls.jsonl', 'a') as f:
-    print(json.dumps({'argv': sys.argv[1:], 'ast_cmake': ast_cmake, 'bounds_cmake': bounds_cmake, 'mingw_cmake': mingw_cmake}), file=f)
+    print(json.dumps({'argv': sys.argv[1:], 'ast_cmake': ast_cmake, 'bounds_cmake': bounds_cmake, 'mingw_cmake': mingw_cmake, 'libs_cmake': libs_cmake}), file=f)
 if sys.argv[1] == 'install':
     for rel in ${JSON.stringify(outputs)}:
         dest = pathlib.Path(sys.argv[-1]) / rel
@@ -193,4 +312,5 @@ if sys.argv[1] == 'install':
   assert.equal(buildCall.ast_cmake,FLATC_EXPECTED);
   assert.equal(buildCall.bounds_cmake,BOUNDS_EXPECTED);
   assert.equal(buildCall.mingw_cmake,MINGW_TOOLCHAIN_EXPECTED);
+  assert.equal(buildCall.libs_cmake,STDFFI_LIBS_EXPECTED);
 });
