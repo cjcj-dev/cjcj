@@ -72,6 +72,129 @@ class FloatAndSipHashTest {
         }
     }
 
+    @OverflowWrapping
+    private static func refSipRound(v0: Box<UInt64>, v1: Box<UInt64>, v2: Box<UInt64>, v3: Box<UInt64>): Unit {
+        v0.value += v1.value
+        v1.value = (v1.value << 13u64) | (v1.value >> 51u64)
+        v1.value ^= v0.value
+        v0.value = (v0.value << 32u64) | (v0.value >> 32u64)
+        v2.value += v3.value
+        v3.value = (v3.value << 16u64) | (v3.value >> 48u64)
+        v3.value ^= v2.value
+        v0.value += v3.value
+        v3.value = (v3.value << 21u64) | (v3.value >> 43u64)
+        v3.value ^= v0.value
+        v2.value += v1.value
+        v1.value = (v1.value << 17u64) | (v1.value >> 47u64)
+        v1.value ^= v2.value
+        v2.value = (v2.value << 32u64) | (v2.value >> 32u64)
+    }
+
+    private static func refSipHashBytes(bytes: Array<UInt8>): UInt64 {
+        let v0 = Box<UInt64>(0xdeadbeefu64 ^ 0x736f6d6570736575u64)
+        let v1 = Box<UInt64>(0x12345678u64 ^ 0x646f72616e646f6du64)
+        let v2 = Box<UInt64>(0xdeadbeefu64 ^ 0x6c7967656e657261u64)
+        let v3 = Box<UInt64>(0x12345678u64 ^ 0x7465646279746573u64)
+        var i: Int64 = 0
+        while (i + 8 <= bytes.size) {
+            var m = 0u64
+            for (b in 0..8) {
+                m |= UInt64(bytes[i + b]) << UInt64(b * 8)
+            }
+            v3.value ^= m
+            refSipRound(v0, v1, v2, v3)
+            refSipRound(v0, v1, v2, v3)
+            v0.value ^= m
+            i += 8
+        }
+        if (i < bytes.size) {
+            var tail = 0u64
+            var shift: UInt64 = 0u64
+            while (i < bytes.size) {
+                tail |= UInt64(bytes[i]) << shift
+                shift += 8u64
+                i++
+            }
+            v3.value ^= tail
+            refSipRound(v0, v1, v2, v3)
+            refSipRound(v0, v1, v2, v3)
+            v0.value ^= tail
+        }
+        v2.value ^= 0xffu64
+        refSipRound(v0, v1, v2, v3)
+        refSipRound(v0, v1, v2, v3)
+        refSipRound(v0, v1, v2, v3)
+        refSipRound(v0, v1, v2, v3)
+        return v0.value ^ v1.value ^ v2.value ^ v3.value
+    }
+
+    @OverflowWrapping
+    private static func leBytes(value: UInt64, width: Int64): Array<UInt8> {
+        return Array<UInt8>(width, { idx: Int64 => UInt8((value >> UInt64(idx * 8)) & 0xffu64) })
+    }
+
+    @OverflowWrapping
+    @TestCase
+    func sipHashBitParityEdgeLengthsAndPrimitives(): Unit {
+        // Exact bit-parity for every byte length 0..64 across Array<UInt8>, String, and CString.
+        for (len in 0..=64) {
+            let arr = Array<UInt8>(len, { idx: Int64 => UInt8(65 + (idx * 7 + len) % 26) })
+            let expected = refSipHashBytes(arr)
+            @Expect(SipHash.GetHashValue(arr), expected)
+            let str = String.fromUtf8(arr)
+            @Expect(SipHash.GetHashValue(str), expected)
+            try (cstr = unsafe { LibC.mallocCString(str) }.asResource()) {
+                @Expect(SipHash.GetHashValue(cstr.value), expected)
+            }
+        }
+        // UTF-8 multi-byte strings spanning block boundaries.
+        let utf8Samples: Array<String> = ["", "a", "仓颉", "仓颉编译器-SipHash-2-4-🚀", "01234567", "012345678"]
+        for (sample in utf8Samples) {
+            let raw = sample.toArray()
+            @Expect(SipHash.GetHashValue(sample), refSipHashBytes(raw))
+        }
+        // Primitive overloads: Bool, signed/unsigned ints, native ints, floats.
+        @Expect(SipHash.GetHashValue(false), refSipHashBytes([0u8]))
+        @Expect(SipHash.GetHashValue(true), refSipHashBytes([1u8]))
+        for (v in [0u8, 1u8, 127u8, 255u8]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes([v]))
+        }
+        for (v in [Int8(-128), Int8(-23), Int8(-1), Int8(0), Int8(127)]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes([UInt8(v)]))
+        }
+        for (v in [0u16, 120u16, 0x1234u16, 0xffffu16]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(v), 2)))
+        }
+        for (v in [Int16(-32768), Int16(-230), Int16(-1), Int16(0), Int16(32767)]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(UInt16(v)), 2)))
+        }
+        for (v in [0u32, 4500u32, 0x89abcdefu32, 0xffffffffu32]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(v), 4)))
+        }
+        for (v in [Int32(-2147483648), Int32(-5600), Int32(-1), Int32(0), Int32(2147483647)]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(UInt32(v)), 4)))
+        }
+        for (v in [0u64, 7800000u64, 0x0123456789abcdefu64, 0xffffffffffffffffu64]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(v, 8)))
+        }
+        for (v in [Int64.Min, Int64(-89456113), Int64(-1), Int64(0), Int64.Max]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(v), 8)))
+        }
+        let nativeWidth = Int64(sizeOf<UIntNative>())
+        for (v in [UIntNative(0), UIntNative(42), UIntNative(0x12345678)]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(v), nativeWidth)))
+        }
+        for (v in [IntNative(-1), IntNative(0), IntNative(123456)]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(UIntNative(v)), nativeWidth)))
+        }
+        for (v in [Float32(-0.0), Float32(0.0), Float32(789456.222666), Float32(-1.5), Float32.Inf]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(UInt64(v.toBits()), 4)))
+        }
+        for (v in [Float64(-0.0), Float64(0.0), Float64(-89456113.123789), Float64(1.25), Float64.Inf]) {
+            @Expect(SipHash.GetHashValue(v), refSipHashBytes(leBytes(v.toBits(), 8)))
+        }
+    }
+
     // C++ anchor: cangjie_compiler/unittests/Utils/UtilsTests.cpp:949 TEST(UtilsTest, IsUnderFlowFloat)
     @TestCase
     func isUnderFlowFloat(): Unit {

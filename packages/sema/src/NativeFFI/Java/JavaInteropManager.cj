@@ -216,6 +216,8 @@ public class JavaInteropManager {
     private let outputPath: String
     private let targetTriple: String
     private var hasMirrorOrImpl: Bool = false
+    private var hasPackageJavaDecl: Option<Bool> = None
+    private var hasImportedJavaType: Option<Bool> = None
 
     public init(importManager: SemaImportManager, typeManager: TypeManager, diag: DiagnosticEngine,
         mangler: BaseMangler, javagenOutputPath: MaybeString, outputPath: String, targetTriple: String) {
@@ -231,8 +233,12 @@ public class JavaInteropManager {
     // C++ TypeCheckJavaInterop.cpp:351-375.
     public func CheckImplRedefinition(pkg: Package): Unit {
         let javaNameToDecl = HashMap<String, ClassLikeDecl>()
+        var pkgHasJava = false
         for (file in pkg.files) {
             for (decl in file.decls) {
+                if (decl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
+                    pkgHasJava = true
+                }
                 let classLikeDecl = decl as ClassLikeDecl
                 if (classLikeDecl.isNone() || decl.TestAttr(Attribute.IS_BROKEN)) {
                     continue
@@ -250,6 +256,7 @@ public class JavaInteropManager {
                 javaNameToDecl[name] = value
             }
         }
+        hasPackageJavaDecl = Some(pkgHasJava)
     }
 
     // C++ TypeCheckJavaInterop.cpp:280-287.
@@ -313,8 +320,49 @@ public class JavaInteropManager {
         JavaInteropTypeChecker(true, diag).CheckJavaCompatibleDeclSignature(decl)
     }
 
+    private static func FileHasJavaDecl(file: File): Bool {
+        for (decl in file.decls) {
+            if (decl.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func PackageHasJavaDecl(pkg: Package): Bool {
+        for (file in pkg.files) {
+            if (FileHasJavaDecl(file)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func HasAnyJavaDeclForFile(file: File): Bool {
+        if (hasMirrorOrImpl) {
+            return true
+        }
+        if (let Some(cached) <- hasPackageJavaDecl) {
+            if (cached) {
+                return true
+            }
+        } else if (let Some(pkg) <- file.curPackage) {
+            let found = PackageHasJavaDecl(pkg)
+            hasPackageJavaDecl = Some(found)
+            if (found) {
+                return true
+            }
+        } else if (FileHasJavaDecl(file)) {
+            return true
+        }
+        return HasImportedJavaTypeCached()
+    }
+
     // C++ TypeCheckJavaInterop.cpp:377-390.
     public func CheckTypes(file: File): Unit {
+        if (!HasAnyJavaDeclForFile(file)) {
+            return
+        }
         for (decl in file.decls) {
             if (let Some(classLikeDecl) <- (decl as ClassLikeDecl)) {
                 CheckInheritance(classLikeDecl)
@@ -373,6 +421,15 @@ public class JavaInteropManager {
         return false
     }
 
+    private func HasImportedJavaTypeCached(): Bool {
+        if (let Some(cached) <- hasImportedJavaType) {
+            return cached
+        }
+        let result = HasImportedJavaType()
+        hasImportedJavaType = Some(result)
+        return result
+    }
+
     // C++ DesugarPackage.cpp:56-77.
     public func DesugarPackage(pkg: Package,
         desugarPropRef: (Node) -> Unit): Unit {
@@ -383,7 +440,7 @@ public class JavaInteropManager {
             }
             return
         }
-        if (!hasMirrorOrImpl && !HasImportedJavaType()) { return }
+        if (!hasMirrorOrImpl && !HasImportedJavaTypeCached()) { return }
         let desugarer = JavaDesugarManager(importManager, typeManager, diag, mangler, javagenOutputPath, outputPath)
         let ctx = AfterTypeCheckContext(importManager, typeManager, pkg, hasMirrorOrImpl, targetTriple)
         if (hasMirrorOrImpl) {

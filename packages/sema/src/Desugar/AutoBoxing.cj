@@ -8,14 +8,10 @@ import cjcj::sema.Desugar.AfterTypeCheck.LookupEnumMember
 private let OPTION_VALUE_CTOR: String = "Some"
 
 private func NeedBoxOption(typeManager: TypeManager, child: Ty, target: Ty): Bool {
-    if (Ty.IsInitialTy(Some(child)) || Ty.IsInitialTy(Some(target))) {
+    if (target.kind != TypeKind.TYPE_ENUM || !target.IsCoreOptionType()) {
         return false
     }
-    if (typeManager.CheckTypeCompatibility(child, target, implicitBoxed: false,
-        isGeneric: target.IsGeneric()) != TypeCompatibility.INCOMPATIBLE) {
-        return false
-    }
-    if (child.kind == TypeKind.TYPE_NOTHING || target.kind != TypeKind.TYPE_ENUM) {
+    if (child.kind == TypeKind.TYPE_NOTHING || Ty.IsInitialTy(Some(child)) || refEq(child, target)) {
         return false
     }
     let leftLevel = CountOptionNestedLevel(child)
@@ -23,7 +19,8 @@ private func NeedBoxOption(typeManager: TypeManager, child: Ty, target: Ty): Boo
     if (leftLevel == rightLevel && child.HasGeneric()) {
         return false
     }
-    return target.IsCoreOptionType()
+    return typeManager.CheckTypeCompatibility(child, target, implicitBoxed: false,
+        isGeneric: target.IsGeneric()) == TypeCompatibility.INCOMPATIBLE
 }
 
 private func GetTargetEnumDecl(target: EnumTy): Option<EnumDecl> {
@@ -132,6 +129,9 @@ private func AddOptionBoxHandleArrayLit(typeManager: TypeManager, arrayLit: Arra
             return
         }
         let targetTy = arrayTy.typeArgs[0]
+        if (!targetTy.IsCoreOptionType()) {
+            return
+        }
         for (child in arrayLit.children) {
             BoxExprIfNeeded(typeManager, targetTy, child)
         }
@@ -178,6 +178,9 @@ private func AddOptionBoxHandleBlock(typeManager: TypeManager, block: Block, tar
 
 private func AddOptionBoxHandleMatchExpr(typeManager: TypeManager, matchExpr: MatchExpr): Unit {
     if (let Some(matchTy) <- matchExpr.GetTy()) {
+        if (!matchTy.IsCoreOptionType()) {
+            return
+        }
         for (matchCase in matchExpr.matchCases) {
             if (let Some(block) <- matchCase.exprOrDecls) {
                 AddOptionBoxHandleBlock(typeManager, block, matchTy)
@@ -196,7 +199,7 @@ private func AddOptionBoxHandleIfExpr(typeManager: TypeManager, ifExpr: IfExpr):
         return
     }
     if (let Some(ifTy) <- ifExpr.GetTy()) {
-        if (ifTy.IsUnitOrNothing()) {
+        if (ifTy.IsUnitOrNothing() || !ifTy.IsCoreOptionType()) {
             return
         }
         if (let Some(thenBlock) <- ifExpr.thenBody) {
@@ -218,6 +221,9 @@ private func AddOptionBoxHandleIfExpr(typeManager: TypeManager, ifExpr: IfExpr):
 
 private func AddOptionBoxHandleTryExpr(typeManager: TypeManager, tryExpr: TryExpr): Unit {
     if (let Some(tryTy) <- tryExpr.GetTy()) {
+        if (!tryTy.IsCoreOptionType()) {
+            return
+        }
         if (let Some(block) <- tryExpr.tryBlock) {
             AddOptionBoxHandleBlock(typeManager, block, tryTy)
         }
@@ -233,7 +239,7 @@ private func AddOptionBoxHandleArrayExpr(typeManager: TypeManager, arrayExpr: Ar
     }
     if (let Some(arrayTy) <- arrayExpr.GetTy()) {
         let typeArgs = typeManager.GetTypeArgs(arrayTy)
-        if (typeArgs.isEmpty()) {
+        if (typeArgs.isEmpty() || !typeArgs[0].IsCoreOptionType()) {
             return
         }
         var targetArg: Option<FuncArg> = None
@@ -259,24 +265,18 @@ private func AddOptionBoxHandleArrayExpr(typeManager: TypeManager, arrayExpr: Ar
     }
 }
 
-private func AddOptionBoxHandleCallArgs(typeManager: TypeManager, args: ArrayList<Option<FuncArg>>, funcTy: FuncTy): Unit {
-    var idx: Int64 = 0
-    while (idx < args.size && idx < funcTy.paramTys.size) {
-        let arg = args[idx].getOrThrow()
-        if (let Some(expr) <- arg.expr) {
-            if (let Some(exprTy) <- expr.GetTy()) {
-                let paramTy = funcTy.paramTys[idx]
-                if (NeedBoxOption(typeManager, exprTy, paramTy)) {
-                    if (let Some(optionTarget) <- (paramTy as EnumTy)) {
-                        TryOptionBox(typeManager, optionTarget, expr)
-                        if (let Some(boxedTy) <- expr.GetTy()) {
-                            arg.SetTy(boxedTy)
-                        }
+private func AddOptionBoxHandleCallArg(typeManager: TypeManager, arg: FuncArg, paramTy: Ty): Unit {
+    if (let Some(expr) <- arg.expr) {
+        if (let Some(exprTy) <- expr.GetTy()) {
+            if (NeedBoxOption(typeManager, exprTy, paramTy)) {
+                if (let Some(optionTarget) <- (paramTy as EnumTy)) {
+                    TryOptionBox(typeManager, optionTarget, expr)
+                    if (let Some(boxedTy) <- expr.GetTy()) {
+                        arg.SetTy(boxedTy)
                     }
                 }
             }
         }
-        idx++
     }
 }
 
@@ -288,14 +288,23 @@ private func AddOptionBoxHandleCallExpr(typeManager: TypeManager, callExpr: Call
     if (let Some(base) <- callExpr.baseFunc) {
         if (let Some(baseTy) <- base.GetTy()) {
             if (let Some(funcTy) <- (baseTy as FuncTy)) {
+                let paramCount = funcTy.paramTys.size
+                if (paramCount == 0) {
+                    return
+                }
                 if (let Some(desugarArgs) <- callExpr.desugarArgs) {
-                    AddOptionBoxHandleCallArgs(typeManager, desugarArgs, funcTy)
-                } else {
-                    let args = ArrayList<Option<FuncArg>>()
-                    for (arg in callExpr.args) {
-                        args.add(Some(arg))
+                    var idx: Int64 = 0
+                    while (idx < desugarArgs.size && idx < paramCount) {
+                        AddOptionBoxHandleCallArg(typeManager, desugarArgs[idx].getOrThrow(), funcTy.paramTys[idx])
+                        idx++
                     }
-                    AddOptionBoxHandleCallArgs(typeManager, args, funcTy)
+                } else {
+                    let args = callExpr.args
+                    var idx: Int64 = 0
+                    while (idx < args.size && idx < paramCount) {
+                        AddOptionBoxHandleCallArg(typeManager, args[idx], funcTy.paramTys[idx])
+                        idx++
+                    }
                 }
             }
         }
@@ -327,6 +336,9 @@ private func AddOptionBoxHandleReturnExpr(typeManager: TypeManager, returnExpr: 
     if (let Some(funcBody) <- returnExpr.refFuncBody) {
         if (let Some(funcBodyTy) <- funcBody.GetTy()) {
             if (let Some(funcTy) <- (funcBodyTy as FuncTy)) {
+                if (!funcTy.retTy.IsCoreOptionType()) {
+                    return
+                }
                 if (let Some(expr) <- returnExpr.expr) {
                     if (let Some(exprTy) <- expr.GetTy()) {
                         if (NeedBoxOption(typeManager, exprTy, funcTy.retTy)) {
@@ -347,26 +359,48 @@ private func AddOptionBoxHandleReturnExpr(typeManager: TypeManager, returnExpr: 
 
 public func AddOptionBox(typeManager: TypeManager, pkg: Package): Unit {
     let walker = Walker(pkg, visitPre: { node: Node =>
-        if (let Some(varDecl) <- (node as VarDecl)) {
-            AddOptionBoxHandleVarDecl(typeManager, varDecl)
-        } else if (let Some(assignExpr) <- (node as AssignExpr)) {
-            AddOptionBoxHandleAssignExpr(typeManager, assignExpr)
-        } else if (let Some(callExpr) <- (node as CallExpr)) {
-            AddOptionBoxHandleCallExpr(typeManager, callExpr)
-        } else if (let Some(ifExpr) <- (node as IfExpr)) {
-            AddOptionBoxHandleIfExpr(typeManager, ifExpr)
-        } else if (let Some(tryExpr) <- (node as TryExpr)) {
-            AddOptionBoxHandleTryExpr(typeManager, tryExpr)
-        } else if (let Some(returnExpr) <- (node as ReturnExpr)) {
-            AddOptionBoxHandleReturnExpr(typeManager, returnExpr)
-        } else if (let Some(arrayLit) <- (node as ArrayLit)) {
-            AddOptionBoxHandleArrayLit(typeManager, arrayLit)
-        } else if (let Some(matchExpr) <- (node as MatchExpr)) {
-            AddOptionBoxHandleMatchExpr(typeManager, matchExpr)
-        } else if (let Some(tupleLit) <- (node as TupleLit)) {
-            AddOptionBoxHandleTupleList(typeManager, tupleLit)
-        } else if (let Some(arrayExpr) <- (node as ArrayExpr)) {
-            AddOptionBoxHandleArrayExpr(typeManager, arrayExpr)
+        match (node.astKind) {
+            case ASTKind.VAR_DECL | ASTKind.FUNC_PARAM | ASTKind.PROP_DECL | ASTKind.MACRO_EXPAND_PARAM =>
+                if (let Some(varDecl) <- (node as VarDecl)) {
+                    AddOptionBoxHandleVarDecl(typeManager, varDecl)
+                }
+            case ASTKind.ASSIGN_EXPR =>
+                if (let Some(assignExpr) <- (node as AssignExpr)) {
+                    AddOptionBoxHandleAssignExpr(typeManager, assignExpr)
+                }
+            case ASTKind.CALL_EXPR =>
+                if (let Some(callExpr) <- (node as CallExpr)) {
+                    AddOptionBoxHandleCallExpr(typeManager, callExpr)
+                }
+            case ASTKind.IF_EXPR =>
+                if (let Some(ifExpr) <- (node as IfExpr)) {
+                    AddOptionBoxHandleIfExpr(typeManager, ifExpr)
+                }
+            case ASTKind.TRY_EXPR =>
+                if (let Some(tryExpr) <- (node as TryExpr)) {
+                    AddOptionBoxHandleTryExpr(typeManager, tryExpr)
+                }
+            case ASTKind.RETURN_EXPR =>
+                if (let Some(returnExpr) <- (node as ReturnExpr)) {
+                    AddOptionBoxHandleReturnExpr(typeManager, returnExpr)
+                }
+            case ASTKind.ARRAY_LIT =>
+                if (let Some(arrayLit) <- (node as ArrayLit)) {
+                    AddOptionBoxHandleArrayLit(typeManager, arrayLit)
+                }
+            case ASTKind.MATCH_EXPR =>
+                if (let Some(matchExpr) <- (node as MatchExpr)) {
+                    AddOptionBoxHandleMatchExpr(typeManager, matchExpr)
+                }
+            case ASTKind.TUPLE_LIT =>
+                if (let Some(tupleLit) <- (node as TupleLit)) {
+                    AddOptionBoxHandleTupleList(typeManager, tupleLit)
+                }
+            case ASTKind.ARRAY_EXPR =>
+                if (let Some(arrayExpr) <- (node as ArrayExpr)) {
+                    AddOptionBoxHandleArrayExpr(typeManager, arrayExpr)
+                }
+            case _ => ()
         }
         VisitAction.WALK_CHILDREN
     })

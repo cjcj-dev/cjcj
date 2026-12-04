@@ -1237,7 +1237,6 @@ extend TypeChecker {
                     }), callChecker: Some({ checkCtx: ASTContext, target: Ty, call: CallExpr =>
                         ChkCallExpr(checkCtx, Some(target), call)
                     }), diag: impl.diag)
-                TryDesugarForCoalescing(impl.typeManager, pkg)
                 AddOptionBox(impl.typeManager, pkg)
             }
             if (options.enIncrementalCompilation) {
@@ -1262,18 +1261,19 @@ extend TypeChecker {
             }
         } finally {
             EndTyVarScope(tyVarScope)
+            impl.typeManager.ReleaseSemaQueryCaches()
+            FreeIdleMemoryToOS(phase: "post-desugar")
         }
     }
 
     public func SetOverflowStrategy(pkgs: ArrayList<Package>): Unit {
         var optionStrategy = OverflowStrategy.THROWING
+        var jobs: Int64 = 1
         if (let Some(instance) <- impl.ci) {
             optionStrategy = instance.globalOptions.overflowStrategy
+            jobs = if (instance.globalOptions.codegenDebugMode) { 1 } else { Int64(instance.globalOptions.GetJobs()) }
         }
-        SetIntegerOverflowStrategy(pkgs, optionStrategy)
-        for (pkg in pkgs) {
-            SetOverflowStrategyForPkg(pkg)
-        }
+        SetOverflowStrategyForPackages(pkgs, optionStrategy, jobs: jobs)
     }
 
     public func CheckInlineFunctions(pkgs: ArrayList<Package>): Unit {

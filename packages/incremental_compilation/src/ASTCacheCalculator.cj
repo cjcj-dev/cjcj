@@ -4,101 +4,80 @@ import std.collection.*
 import std.sort.*
 import cjcj::ast.*
 import cjcj::mangle.ASTMangler
+import cjcj::option.GetHardwareConcurrency
 import cjcj::parse.{ASTHasher, GetTrimmedPath}
-import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, SipHash}
+import cjcj::utils.{CJC_ASSERT, CJC_NULLPTR_CHECK, SipHash, TaskQueue, TaskResult}
 
-public class ASTCacheCalculator {
-    public let mangled2Decl: RawMangled2DeclMap = RawMangled2DeclMap()
-    public let ret: ASTCache = ASTCache()
-    public let duplicatedMangleNames: HashSet<Decl> = HashSet<Decl>()
-    public let directExtends: HashMap<RawMangledName, ArrayList<(ExtendDecl, Int64)>> =
-        HashMap<RawMangledName, ArrayList<(ExtendDecl, Int64)>>()
-    public let order: ArrayList<Decl> = ArrayList<Decl>()
-    public let fileMap: FileMap = FileMap()
+private struct OrderEvent {
+    let decl: Decl
+    let isDirectExtend: Bool
+    let gvid: Int64
 
-    private let pkg: Package
+    init(decl: Decl, isDirectExtend: Bool, gvid: Int64) {
+        this.decl = decl
+        this.isDirectExtend = isDirectExtend
+        this.gvid = gvid
+    }
+}
+
+private class FileASTCacheResult {
+    let path: String
+    let fileDecls: ArrayList<Decl> = ArrayList<Decl>()
+    let orderEvents: ArrayList<OrderEvent> = ArrayList<OrderEvent>()
+    let retEntries: ArrayList<(RawMangledName, TopLevelDeclCache)> = ArrayList<(RawMangledName, TopLevelDeclCache)>()
+    let collectedDecls: ArrayList<Decl> = ArrayList<Decl>()
+
+    init(path: String) {
+        this.path = path
+    }
+}
+
+private class FileASTCacheWorker {
     private let mangler: ASTMangler
     private let srcInfo: (Bool, Bool)
     private var gid: Int64 = 0
     private var invp: Bool = false
-    private var curFile: Option<ArrayList<Decl>> = None
+    private var curResult: Option<FileASTCacheResult> = None
 
-    public init(pkg: Package, srcInfo: (Bool, Bool)) {
-        this.pkg = pkg
-        this.mangler = ASTMangler(pkg.fullPackageName)
+    init(mangler: ASTMangler, srcInfo: (Bool, Bool)) {
+        this.mangler = mangler
         this.srcInfo = srcInfo
     }
 
-    public func Walk(): Unit {
-        for (file in pkg.files) {
-            gid = 0
-            invp = false
-            let path = GetTrimmedPath(Some(file))
-            if (!fileMap.contains(path)) {
-                fileMap[path] = ArrayList<Decl>()
+    func WalkFile(file: File): FileASTCacheResult {
+        gid = 0
+        invp = false
+        let result = FileASTCacheResult(GetTrimmedPath(Some(file)))
+        curResult = Some(result)
+        var idx: Int64 = 0
+        while (idx < file.decls.size) {
+            let decl = file.decls[idx]
+            if (idx == 0 && (decl as VarDeclAbstract).isSome()) {
+                gid--
             }
-            curFile = Some(fileMap[path])
-            var idx: Int64 = 0
-            while (idx < file.decls.size) {
-                let decl = file.decls[idx]
-                if (idx == 0 && (decl as VarDeclAbstract).isSome()) {
-                    gid--
-                }
-                WalkDecl(decl)
-                idx++
-            }
+            WalkDecl(decl)
+            idx++
         }
-
-        for ((mangle, extends) in directExtends) {
-            mangled2Decl[mangle] = extends[0][0]
-            ret[mangle] = ComputeDirectExtend(extends)
-        }
-    }
-
-    private func ComputeDirectExtend(extends: ArrayList<(ExtendDecl, Int64)>): TopLevelDeclCache {
-        let result = TopLevelDeclCache()
-        let members = ArrayList<Decl>()
-        for (extendEntry in extends) {
-            for (member in extendEntry[0].members) {
-                result.members.add(RevisitDirectExtendMember(member, extendEntry[1]))
-                if (member.TestAttr(Attribute.PUBLIC)) {
-                    members.add(member)
-                }
-            }
-        }
-        let decl = extends[0][0]
-        decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
-        result.srcUse = decl.hash.srcUse
-        decl.hash.sig = ASTHasher.SigHash(decl)
-        result.sigHash = decl.hash.sig
-        decl.hash.bodyHash = ASTHasher.HashMemberAPIs(members)
-        result.bodyHash = decl.hash.bodyHash
-        result.gvid = GlobalVarIndex(GetTrimmedPath(decl.curFile), extends[0][1])
-        decl.hash.gvid = result.gvid.id
-        result.astKind = UInt8(ASTKindIndex(decl.astKind))
-        result.isGV = false
+        curResult = None
         return result
     }
 
     private func WalkDecl(decl: Decl): Unit {
+        let out = curResult.getOrThrow()
         if (let Some(extendDecl) <- (decl as ExtendDecl)) {
             if (extendDecl.inheritedTypes.isEmpty()) {
                 extendDecl.rawMangleName = mangler.Mangle(extendDecl)
-                if (!directExtends.contains(extendDecl.rawMangleName)) {
-                    directExtends[extendDecl.rawMangleName] = ArrayList<(ExtendDecl, Int64)>()
-                    order.add(decl)
-                }
-                directExtends[extendDecl.rawMangleName].add((extendDecl, gid))
+                out.orderEvents.add(OrderEvent(decl, true, gid))
                 for (member in extendDecl.GetMemberDeclPtrs()) {
                     PrevisitDirectExtendMember(member)
                 }
                 return
             }
         }
-        order.add(decl)
+        out.orderEvents.add(OrderEvent(decl, false, gid))
         let declCache = VisitTopLevel(decl)
-        ret[decl.rawMangleName] = declCache
-        CollectDecl(decl)
+        out.retEntries.add((decl.rawMangleName, declCache))
+        out.collectedDecls.add(decl)
     }
 
     private static func CombineDeclHash(acc: UInt64, decl: Decl): UInt64 {
@@ -218,19 +197,20 @@ public class ASTCacheCalculator {
         for (member in GetMembers(decl)) {
             PrevisitDirectExtendMember(member)
         }
+        let out = curResult.getOrThrow()
         decl.rawMangleName = mangler.Mangle(decl)
-        CollectDecl(decl)
+        out.collectedDecls.add(decl)
         decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
         decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
         decl.hash.sig = ASTHasher.SigHash(decl)
         decl.hash.gvid = gid
         if (IsOOEAffectedDecl(decl)) {
-            CJC_NULLPTR_CHECK(curFile)
-            curFile.getOrThrow().add(decl)
+            out.fileDecls.add(decl)
         }
     }
 
     private func VisitTopLevelImpl1(decl: Decl, result: TopLevelDeclCache): Unit {
+        let out = curResult.getOrThrow()
         if (decl.astKind == ASTKind.ENUM_DECL) {
             result.instVarHash = VisitEnumConstructors((decl as EnumDecl).getOrThrow())
         } else if (decl.astKind == ASTKind.INTERFACE_DECL) {
@@ -247,25 +227,21 @@ public class ASTCacheCalculator {
             invp = false
             result.isGV = true
             CJC_ASSERT(IsOOEAffectedDecl(decl))
-            CJC_NULLPTR_CHECK(curFile)
-            curFile.getOrThrow().add(decl)
+            out.fileDecls.add(decl)
         } else if (decl.astKind == ASTKind.VAR_DECL) {
             result.isGV = !invp
             if (!invp) {
                 gid++
                 if (IsOOEAffectedDecl(decl)) {
-                    CJC_NULLPTR_CHECK(curFile)
-                    curFile.getOrThrow().add(decl)
+                    out.fileDecls.add(decl)
                 }
             }
         } else if (decl.astKind == ASTKind.FUNC_DECL) {
             if (IsOOEAffectedDecl(decl)) {
-                CJC_NULLPTR_CHECK(curFile)
-                curFile.getOrThrow().add(decl)
+                out.fileDecls.add(decl)
             }
         } else if (decl.astKind == ASTKind.MAIN_DECL || decl.astKind == ASTKind.MACRO_DECL) {
-            CJC_NULLPTR_CHECK(curFile)
-            curFile.getOrThrow().add(decl)
+            out.fileDecls.add(decl)
         }
     }
 
@@ -293,9 +269,10 @@ public class ASTCacheCalculator {
         for (member in GetMembers(decl)) {
             result.members.add(VisitMember(member))
         }
+        let out = curResult.getOrThrow()
         decl.rawMangleName = mangler.Mangle(decl)
         result.rawMangle = decl.rawMangleName
-        CollectDecl(decl)
+        out.collectedDecls.add(decl)
         decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
         result.srcUse = decl.hash.srcUse
         decl.hash.bodyHash = ASTHasher.BodyHash(decl, srcInfo: srcInfo)
@@ -308,8 +285,7 @@ public class ASTCacheCalculator {
         result.gvid = GlobalVarIndex(GetTrimmedPath(decl.curFile), gid)
         decl.hash.gvid = gid
         if (IsOOEAffectedDecl(decl)) {
-            CJC_NULLPTR_CHECK(curFile)
-            curFile.getOrThrow().add(decl)
+            out.fileDecls.add(decl)
         }
         if (IsMemberParam(decl)) {
             result.astKind = UInt8(ASTKindIndex(ASTKind.VAR_DECL))
@@ -318,6 +294,122 @@ public class ASTCacheCalculator {
             result.astKind = UInt8(ASTKindIndex(decl.astKind))
             result.isGV = decl.astKind == ASTKind.VAR_DECL && decl.TestAttr(Attribute.STATIC)
         }
+        return result
+    }
+}
+
+private func HasUniqueFileNames(files: ArrayList<File>): Bool {
+    let seen = HashSet<String>()
+    for (file in files) {
+        if (!seen.add(file.fileName)) {
+            return false
+        }
+    }
+    return true
+}
+
+public class ASTCacheCalculator {
+    public let mangled2Decl: RawMangled2DeclMap = RawMangled2DeclMap()
+    public let ret: ASTCache = ASTCache()
+    public let duplicatedMangleNames: HashSet<Decl> = HashSet<Decl>()
+    public let directExtends: HashMap<RawMangledName, ArrayList<(ExtendDecl, Int64)>> =
+        HashMap<RawMangledName, ArrayList<(ExtendDecl, Int64)>>()
+    public let order: ArrayList<Decl> = ArrayList<Decl>()
+    public let fileMap: FileMap = FileMap()
+
+    private let pkg: Package
+    private let mangler: ASTMangler
+    private let srcInfo: (Bool, Bool)
+    private let jobs: Int64
+
+    public init(pkg: Package, srcInfo: (Bool, Bool), jobs!: Int64 = 0) {
+        this.pkg = pkg
+        this.mangler = ASTMangler(pkg.fullPackageName)
+        this.srcInfo = srcInfo
+        this.jobs = jobs
+    }
+
+    public func Walk(): Unit {
+        let effectiveJobs = if (jobs > 0) { jobs } else { Int64(GetHardwareConcurrency()) }
+        if (pkg.files.size > 1 && effectiveJobs > 1 && HasUniqueFileNames(pkg.files)) {
+            let width = if (pkg.files.size < effectiveJobs) { pkg.files.size } else { effectiveJobs }
+            let queue = TaskQueue(width)
+            let results = ArrayList<TaskResult<FileASTCacheResult>>(pkg.files.size)
+            let pkgName = pkg.fullPackageName
+            let info = srcInfo
+            for (file in pkg.files) {
+                let targetFile = file
+                results.add(queue.AddTask<FileASTCacheResult>({ =>
+                    FileASTCacheWorker(ASTMangler(pkgName), info).WalkFile(targetFile)
+                }, priority: UInt64(targetFile.decls.size)))
+            }
+            queue.RunAndWaitForAllTasksCompleted()
+            for (result in results) {
+                MergeFileResult(result.get())
+            }
+        } else {
+            let worker = FileASTCacheWorker(mangler, srcInfo)
+            for (file in pkg.files) {
+                MergeFileResult(worker.WalkFile(file))
+            }
+        }
+
+        for ((mangle, extends) in directExtends) {
+            mangled2Decl[mangle] = extends[0][0]
+            ret[mangle] = ComputeDirectExtend(extends)
+        }
+    }
+
+    private func MergeFileResult(fileRes: FileASTCacheResult): Unit {
+        if (!fileMap.contains(fileRes.path)) {
+            fileMap[fileRes.path] = ArrayList<Decl>()
+        }
+        let targetFileDecls = fileMap[fileRes.path]
+        for (decl in fileRes.fileDecls) {
+            targetFileDecls.add(decl)
+        }
+        for (ev in fileRes.orderEvents) {
+            if (ev.isDirectExtend) {
+                let extendDecl = (ev.decl as ExtendDecl).getOrThrow()
+                if (!directExtends.contains(extendDecl.rawMangleName)) {
+                    directExtends[extendDecl.rawMangleName] = ArrayList<(ExtendDecl, Int64)>()
+                    order.add(ev.decl)
+                }
+                directExtends[extendDecl.rawMangleName].add((extendDecl, ev.gvid))
+            } else {
+                order.add(ev.decl)
+            }
+        }
+        for ((mangle, cache) in fileRes.retEntries) {
+            ret[mangle] = cache
+        }
+        for (decl in fileRes.collectedDecls) {
+            CollectDecl(decl)
+        }
+    }
+
+    private func ComputeDirectExtend(extends: ArrayList<(ExtendDecl, Int64)>): TopLevelDeclCache {
+        let result = TopLevelDeclCache()
+        let members = ArrayList<Decl>()
+        for (extendEntry in extends) {
+            for (member in extendEntry[0].members) {
+                result.members.add(RevisitDirectExtendMember(member, extendEntry[1]))
+                if (member.TestAttr(Attribute.PUBLIC)) {
+                    members.add(member)
+                }
+            }
+        }
+        let decl = extends[0][0]
+        decl.hash.srcUse = ASTHasher.SrcUseHash(decl)
+        result.srcUse = decl.hash.srcUse
+        decl.hash.sig = ASTHasher.SigHash(decl)
+        result.sigHash = decl.hash.sig
+        decl.hash.bodyHash = ASTHasher.HashMemberAPIs(members)
+        result.bodyHash = decl.hash.bodyHash
+        result.gvid = GlobalVarIndex(GetTrimmedPath(decl.curFile), extends[0][1])
+        decl.hash.gvid = result.gvid.id
+        result.astKind = UInt8(ASTKindIndex(decl.astKind))
+        result.isGV = false
         return result
     }
 

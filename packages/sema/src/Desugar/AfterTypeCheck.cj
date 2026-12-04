@@ -81,6 +81,9 @@ public func PerformDesugarAfterTypeCheck(typeManager: TypeManager, importManager
             case ASTKind.BINARY_EXPR =>
                 if (let Some(binaryExpr) <- (node as BinaryExpr)) {
                     DesugarBinaryExpr(binaryExpr)
+                    if (binaryExpr.op == TokenKind.COALESCING) {
+                        DesugarForCoalescing(typeManager, binaryExpr)
+                    }
                 }
             case ASTKind.IS_EXPR =>
                 if (let Some(isExpr) <- (node as IsExpr)) {
@@ -104,10 +107,14 @@ public func PerformDesugarAfterTypeCheck(typeManager: TypeManager, importManager
                 }
             case ASTKind.TRY_EXPR =>
                 if (let Some(tryExpr) <- (node as TryExpr)) {
-                    DesugarTryWithResourcesExpr(typeManager, pkg, tryExpr, context: context, synthesizer: synthesizer)
-                    DesugarTryToFrame(typeManager, importManager, context.getOrThrow(), pkg, tryExpr,
-                        { pos: SynPos, node: Node => synthesizer.getOrThrow()(context.getOrThrow(), pos, node) },
-                        { target: Ty, call: CallExpr => callChecker.getOrThrow()(context.getOrThrow(), target, call) })
+                    if (!tryExpr.resourceSpec.isEmpty()) {
+                        DesugarTryWithResourcesExpr(typeManager, pkg, tryExpr, context: context, synthesizer: synthesizer)
+                    }
+                    if (!tryExpr.handlers.isEmpty()) {
+                        DesugarTryToFrame(typeManager, importManager, context.getOrThrow(), pkg, tryExpr,
+                            { pos: SynPos, node: Node => synthesizer.getOrThrow()(context.getOrThrow(), pos, node) },
+                            { target: Ty, call: CallExpr => callChecker.getOrThrow()(context.getOrThrow(), target, call) })
+                    }
                 }
             case ASTKind.PERFORM_EXPR =>
                 if (let Some(performExpr) <- (node as PerformExpr)) {

@@ -2,6 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::utils.TaskQueue
 
 private func IsOverflowOp(op: TokenKind): Bool {
     return match (op) {
@@ -89,32 +90,33 @@ private func SetBinaryOverflowExpr(expr: BinaryExpr): Unit {
 }
 
 public func SetOverflowFlag(node: Node): Unit {
-    if (let Some(expr) <- (node as IncOrDecExpr)) {
-        SetIncOrDecOverflowExpr(expr)
-        return
-    }
-    if (let Some(expr) <- (node as AssignExpr)) {
-        SetAssignOverflowExpr(expr)
-        return
-    }
-    if (!IsIntegerTy(node.GetTy())) {
-        return
-    }
-    if (let Some(expr) <- (node as UnaryExpr)) {
-        SetUnaryOverflowExpr(expr)
-        return
-    }
-    if (let Some(expr) <- (node as BinaryExpr)) {
-        SetBinaryOverflowExpr(expr)
+    match (node.astKind) {
+        case ASTKind.INC_OR_DEC_EXPR =>
+            if (let Some(expr) <- (node as IncOrDecExpr)) {
+                SetIncOrDecOverflowExpr(expr)
+            }
+        case ASTKind.ASSIGN_EXPR =>
+            if (let Some(expr) <- (node as AssignExpr)) {
+                SetAssignOverflowExpr(expr)
+            }
+        case ASTKind.UNARY_EXPR =>
+            if (IsIntegerTy(node.GetTy())) {
+                if (let Some(expr) <- (node as UnaryExpr)) {
+                    SetUnaryOverflowExpr(expr)
+                }
+            }
+        case ASTKind.BINARY_EXPR =>
+            if (IsIntegerTy(node.GetTy())) {
+                if (let Some(expr) <- (node as BinaryExpr)) {
+                    SetBinaryOverflowExpr(expr)
+                }
+            }
+        case _ => ()
     }
 }
 
 public func SetOverflowStrategyForPkg(pkg: Package): Unit {
-    let walker = Walker(pkg, visitPre: { curNode: Node =>
-        SetOverflowFlag(curNode)
-        VisitAction.WALK_CHILDREN
-    })
-    let _ = walker.Walk()
+    WalkOverflowSubtree(pkg, OverflowStrategy.NA, OverflowStrategy.NA, false, true, GetNextWalkerID())
 }
 
 private func EffectiveOverflowStrategy(
@@ -127,31 +129,198 @@ private func EffectiveOverflowStrategy(
     return overflowStrategy
 }
 
-private func SetExprOverflowStrategy(
+private func applyExprOverflowStrategySelected(
     expr: Expr,
-    overflowStrategy: OverflowStrategy,
-    optionStrategy: OverflowStrategy
+    selected: OverflowStrategy
 ): Unit {
-    match (expr.astKind) {
-        case ASTKind.INC_OR_DEC_EXPR => applyExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        case ASTKind.ASSIGN_EXPR => applyExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        case ASTKind.UNARY_EXPR => applyExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        case ASTKind.BINARY_EXPR => applyExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        case ASTKind.TYPE_CONV_EXPR => applyExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        case _ => ()
-    }
-}
-
-private func applyExprOverflowStrategy(
-    expr: Expr,
-    overflowStrategy: OverflowStrategy,
-    optionStrategy: OverflowStrategy
-): Unit {
-    let selected = EffectiveOverflowStrategy(overflowStrategy, optionStrategy)
     expr.overflowStrategy = selected
     if (let Some(desugared) <- expr.desugarExpr) {
         desugared.overflowStrategy = selected
     }
+}
+
+private class OverflowWalkState {
+    var currentSelected: OverflowStrategy
+    var curSetStrategy: Bool
+    var walker: Option<Walker> = None
+
+    init(selected: OverflowStrategy, setStrategy: Bool) {
+        this.currentSelected = selected
+        this.curSetStrategy = setStrategy
+    }
+}
+
+private func WalkOverflowSubtree(
+    root: Node,
+    overflowStrategy: OverflowStrategy,
+    optionStrategy: OverflowStrategy,
+    setStrategy: Bool,
+    setFlags: Bool,
+    walkerID: UInt32
+): Unit {
+    let state = OverflowWalkState(EffectiveOverflowStrategy(overflowStrategy, optionStrategy), setStrategy)
+    let walker = Walker(root, walkerID, visitPre: { curNode: Node =>
+        match (curNode.astKind) {
+            case ASTKind.FUNC_DECL =>
+                if (state.curSetStrategy) {
+                    if (let Some(funcDecl) <- (curNode as FuncDecl)) {
+                        if (funcDecl.TestAttr(Attribute.NUMERIC_OVERFLOW)) {
+                            let w = state.walker.getOrThrow()
+                            if (setFlags) {
+                                let savedSetStrategy = state.curSetStrategy
+                                state.curSetStrategy = false
+                                try {
+                                    if (let Some(annos) <- funcDecl.GetAnnotationsOrNone()) {
+                                        for (anno in annos) {
+                                            let _ = w.WalkNode(anno)
+                                        }
+                                    }
+                                    if (let Some(annoArr) <- funcDecl.annotationsArray) {
+                                        let _ = w.WalkNode(annoArr)
+                                    }
+                                } finally {
+                                    state.curSetStrategy = savedSetStrategy
+                                }
+                            }
+                            if (let Some(funcBody) <- funcDecl.funcBody) {
+                                let savedSelected = state.currentSelected
+                                state.currentSelected = EffectiveOverflowStrategy(funcDecl.overflowStrategy, optionStrategy)
+                                try {
+                                    let _ = w.WalkNode(funcBody)
+                                } finally {
+                                    state.currentSelected = savedSelected
+                                }
+                            }
+                            return VisitAction.SKIP_CHILDREN
+                        }
+                    }
+                }
+            case ASTKind.LAMBDA_EXPR =>
+                if (state.curSetStrategy) {
+                    if (let Some(lambdaExpr) <- (curNode as LambdaExpr)) {
+                        if (lambdaExpr.TestAttr(Attribute.NUMERIC_OVERFLOW)) {
+                            let w = state.walker.getOrThrow()
+                            if (setFlags) {
+                                if (let Some(desugar) <- lambdaExpr.desugarExpr) {
+                                    let savedSetStrategy = state.curSetStrategy
+                                    state.curSetStrategy = false
+                                    try {
+                                        let _ = w.WalkNode(desugar)
+                                    } finally {
+                                        state.curSetStrategy = savedSetStrategy
+                                    }
+                                }
+                            }
+                            if (let Some(funcBody) <- lambdaExpr.funcBody) {
+                                let savedSelected = state.currentSelected
+                                state.currentSelected = EffectiveOverflowStrategy(lambdaExpr.overflowStrategy, optionStrategy)
+                                try {
+                                    let _ = w.WalkNode(funcBody)
+                                } finally {
+                                    state.currentSelected = savedSelected
+                                }
+                            }
+                            return VisitAction.SKIP_CHILDREN
+                        }
+                    }
+                }
+            case ASTKind.INC_OR_DEC_EXPR =>
+                if (let Some(expr) <- (curNode as IncOrDecExpr)) {
+                    if (state.curSetStrategy) {
+                        applyExprOverflowStrategySelected(expr, state.currentSelected)
+                    }
+                    if (setFlags) {
+                        SetIncOrDecOverflowExpr(expr)
+                    }
+                }
+            case ASTKind.ASSIGN_EXPR =>
+                if (let Some(expr) <- (curNode as AssignExpr)) {
+                    if (state.curSetStrategy) {
+                        applyExprOverflowStrategySelected(expr, state.currentSelected)
+                    }
+                    if (setFlags) {
+                        SetAssignOverflowExpr(expr)
+                    }
+                }
+            case ASTKind.UNARY_EXPR =>
+                if (let Some(expr) <- (curNode as UnaryExpr)) {
+                    if (state.curSetStrategy) {
+                        applyExprOverflowStrategySelected(expr, state.currentSelected)
+                    }
+                    if (setFlags && IsIntegerTy(expr.GetTy())) {
+                        SetUnaryOverflowExpr(expr)
+                    }
+                }
+            case ASTKind.BINARY_EXPR =>
+                if (let Some(expr) <- (curNode as BinaryExpr)) {
+                    if (state.curSetStrategy) {
+                        applyExprOverflowStrategySelected(expr, state.currentSelected)
+                    }
+                    if (setFlags && IsIntegerTy(expr.GetTy())) {
+                        SetBinaryOverflowExpr(expr)
+                    }
+                }
+            case ASTKind.TYPE_CONV_EXPR =>
+                if (state.curSetStrategy) {
+                    if (let Some(expr) <- (curNode as Expr)) {
+                        applyExprOverflowStrategySelected(expr, state.currentSelected)
+                    }
+                }
+            case _ => ()
+        }
+        VisitAction.WALK_CHILDREN
+    })
+    state.walker = Some(walker)
+    let _ = walker.Walk()
+}
+
+private func BuildOverflowPartitions(pkg: Package): Option<ArrayList<(Package, Int64)>> {
+    // Route all package roots belonging to the same File into one partition so
+    // disjoint workers never race on visitedByWalkerID, overflowStrategy, or attrs.
+    let byFile = HashMap<Int64, Int64>()
+    let partitions = ArrayList<Package>()
+    let weights = ArrayList<Int64>()
+    let partitionIdxFor = { file: File =>
+        if (let Some(idx) <- byFile.get(file.objectId)) {
+            return idx
+        }
+        let idx = partitions.size
+        let part = Package()
+        part.begin = pkg.begin
+        part.end = pkg.end
+        part.CloneAttrs(pkg)
+        partitions.add(part)
+        weights.add(0)
+        byFile[file.objectId] = idx
+        return idx
+    }
+    for (decl in pkg.genericInstantiatedDecls) {
+        let file = decl.curFile ?? return None
+        let idx = partitionIdxFor(file)
+        partitions[idx].genericInstantiatedDecls.add(decl)
+        weights[idx] += 1
+    }
+    for (file in pkg.files) {
+        let idx = partitionIdxFor(file)
+        partitions[idx].files.add(file)
+        weights[idx] += file.decls.size
+    }
+    for (decl in pkg.srcImportedNonGenericDecls) {
+        let file = decl.curFile ?? return None
+        let idx = partitionIdxFor(file)
+        partitions[idx].srcImportedNonGenericDecls.add(decl)
+        weights[idx] += 1
+    }
+    if (partitions.size <= 1) {
+        return None
+    }
+    let result = ArrayList<(Package, Int64)>(partitions.size)
+    var i: Int64 = 0
+    while (i < partitions.size) {
+        result.add((partitions[i], weights[i]))
+        i++
+    }
+    return Some(result)
 }
 
 public func SetOverflowStrategyForNode(
@@ -159,28 +328,7 @@ public func SetOverflowStrategyForNode(
     overflowStrategy: OverflowStrategy,
     optionStrategy: OverflowStrategy
 ): Unit {
-    let walker = Walker(root, visitPre: { curNode: Node =>
-        if (let Some(funcDecl) <- (curNode as FuncDecl)) {
-            if (funcDecl.TestAttr(Attribute.NUMERIC_OVERFLOW)) {
-                if (let Some(funcBody) <- funcDecl.funcBody) {
-                    SetOverflowStrategyForNode(funcBody, funcDecl.overflowStrategy, optionStrategy)
-                }
-                return VisitAction.SKIP_CHILDREN
-            }
-        } else if (let Some(lambdaExpr) <- (curNode as LambdaExpr)) {
-            if (lambdaExpr.TestAttr(Attribute.NUMERIC_OVERFLOW)) {
-                if (let Some(funcBody) <- lambdaExpr.funcBody) {
-                    SetOverflowStrategyForNode(funcBody, lambdaExpr.overflowStrategy, optionStrategy)
-                }
-                return VisitAction.SKIP_CHILDREN
-            }
-        }
-        if (let Some(expr) <- (curNode as Expr)) {
-            SetExprOverflowStrategy(expr, overflowStrategy, optionStrategy)
-        }
-        VisitAction.WALK_CHILDREN
-    })
-    let _ = walker.Walk()
+    WalkOverflowSubtree(root, overflowStrategy, optionStrategy, true, false, GetNextWalkerID())
 }
 
 public func SetIntegerOverflowStrategy(pkgs: ArrayList<Package>, optionStrategy: OverflowStrategy): Unit {
@@ -195,5 +343,31 @@ public func SetIntegerOverflowStrategy(pkgs: ArrayList<Package>, optionStrategy:
 public func SetOverflowStrategyAfterTypeCheck(pkgs: ArrayList<Package>): Unit {
     for (pkg in pkgs) {
         SetOverflowStrategyForPkg(pkg)
+    }
+}
+
+public func SetOverflowStrategyForPackages(
+    pkgs: ArrayList<Package>,
+    optionStrategy: OverflowStrategy,
+    jobs!: Int64 = 1
+): Unit {
+    let setStrategy = !IsNoOverflowStrategy(optionStrategy)
+    for (pkg in pkgs) {
+        if (jobs > 1) {
+            if (let Some(partitions) <- BuildOverflowPartitions(pkg)) {
+                let width = if (partitions.size < jobs) { partitions.size } else { jobs }
+                let queue = TaskQueue(width)
+                for ((part, weight) in partitions) {
+                    let targetPart = part
+                    let _ = queue.AddTask<Unit>({ =>
+                        WalkOverflowSubtree(targetPart, OverflowStrategy.NA, optionStrategy, setStrategy, true,
+                            GetNextWalkerID())
+                    }, priority: UInt64(weight))
+                }
+                queue.RunAndWaitForAllTasksCompleted()
+                continue
+            }
+        }
+        WalkOverflowSubtree(pkg, OverflowStrategy.NA, optionStrategy, setStrategy, true, GetNextWalkerID())
     }
 }
