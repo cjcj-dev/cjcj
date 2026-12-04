@@ -1,6 +1,12 @@
 package cjcj::mangle
 
 public func StdPackageMangle(pkgName: String): Option<String> {
+    // Every key below starts with "std."; reject all other packages (the common case for user
+    // code) with four byte compares instead of falling through the 66-way string match.
+    if (pkgName.size < 5 || pkgName[0] != b's' || pkgName[1] != b't' || pkgName[2] != b'd' ||
+        pkgName[3] != b'.') {
+        return None
+    }
     return match (pkgName) {
         case "std.ad" => "aa"
         case "std.sync" => "ab"
