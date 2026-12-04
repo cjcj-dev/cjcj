@@ -1379,6 +1379,22 @@ public class ASTWriter <: Resource {
             0u32
         }
         nodeInfo.ov = OverflowPolicyToFlat(overflowStrategy)
+        // Names, member accesses, literals and returns are by far the most frequent expressions, so
+        // test for them first instead of after every other kind. These four classes are final and
+        // no other tested class is one of their ancestors, so the order cannot change which branch
+        // a node takes.
+        if (let Some(refExpr) <- (realExpr as RefExpr)) {
+            return SaveExpression(refExpr, nodeInfo)
+        }
+        if (let Some(ma) <- (realExpr as MemberAccess)) {
+            return SaveExpression(ma, nodeInfo)
+        }
+        if (let Some(lce) <- (realExpr as LitConstExpr)) {
+            return SaveExpression(lce, nodeInfo)
+        }
+        if (let Some(re) <- (realExpr as ReturnExpr)) {
+            return SaveExpression(re, nodeInfo)
+        }
         if (let Some(pte) <- (realExpr as PrimitiveTypeExpr)) {
             return SaveExpression(pte, nodeInfo)
         }
@@ -1458,18 +1474,6 @@ public class ASTWriter <: Resource {
         }
         if (let Some(le) <- (realExpr as LambdaExpr)) {
             return SaveExpression(le, nodeInfo)
-        }
-        if (let Some(ma) <- (realExpr as MemberAccess)) {
-            return SaveExpression(ma, nodeInfo)
-        }
-        if (let Some(refExpr) <- (realExpr as RefExpr)) {
-            return SaveExpression(refExpr, nodeInfo)
-        }
-        if (let Some(re) <- (realExpr as ReturnExpr)) {
-            return SaveExpression(re, nodeInfo)
-        }
-        if (let Some(lce) <- (realExpr as LitConstExpr)) {
-            return SaveExpression(lce, nodeInfo)
         }
         if (let Some(pe2) <- (realExpr as PerformExpr)) {
             return SaveExpression(pe2, nodeInfo)
