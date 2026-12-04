@@ -152,4 +152,25 @@ class CHIRSplitterPerfTest {
 
     @TestCase func closedGenericParentAllowsCrossModuleInlineBody(): Unit { CheckGenericParentImport(true) }
     @TestCase func openGenericParentKeepsBodyInOwner(): Unit { CheckGenericParentImport(false) }
+
+    // One "index:name" entry per owned body, in list order.
+    private func OwnerLayout(parts: ArrayList<SubCHIRPackage>): ArrayList<String> {
+        let layout = ArrayList<String>()
+        for (part in parts) {
+            for (fn in part.chirFuncs) {
+                layout.add("${part.subCHIRPackageIdx}:${fn.GetIdentifierWithoutPrefix()}")
+            }
+        }
+        return layout
+    }
+
+    @TestCase func identicalPackagesGetIdenticalOwnerLayouts(): Unit {
+        let first = OwnerLayout(Fixture(384, 32).Split(16))
+        let second = OwnerLayout(Fixture(384, 32).Split(16))
+        @Expect(first.size, 384)
+        @Expect(second.size, first.size)
+        for (i in 0..first.size) {
+            if (i < second.size) { @Expect(second[i], first[i]) }
+        }
+    }
 }
