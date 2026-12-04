@@ -41,11 +41,6 @@ private func castIsType(node: Node): Bool { return (node as Type).isSome() }
 
 private func castIsDecl(node: Node): Bool { return (node as Decl).isSome() }
 
-private func castHasReferenceTarget(node: Node): Bool {
-    return (node as RefType).isSome() || (node as RefExpr).isSome() || (node as QualifiedType).isSome() ||
-        (node as MemberAccess).isSome() || (node as MacroExpandExpr).isSome()
-}
-
 private func intLiteral(text: String): LitConstExpr {
     let literal = LitConstExpr(LitConstKind.INTEGER, text)
     literal.SetTy(TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64))
@@ -112,23 +107,43 @@ class DesugarAfterInstantiationTest {
     }
 
     @TestCase
-    func referenceTargetKindsAgreeWithTheCastsOutsideDecls(): Unit {
-        for (node in sampleNodes()) {
-            if (castIsDecl(node)) {
-                @Expect(!IsReferenceTargetKindIndex(node.astKindIndex))
-            } else {
-                @Expect(IsReferenceTargetKindIndex(node.astKindIndex), castHasReferenceTarget(node))
-            }
+    func referenceEdgesIncludeTargetsOutsideTheStructuralWalk(): Unit {
+        let fx = PackageFixture()
+        let refs: Array<Node> = [RefType(), QualifiedType(), RefExpr(), MemberAccess(), MacroExpandExpr()]
+        let imported = ArrayList<Decl>()
+        let extra = importedFunc()
+        for (node in refs) {
+            let target = importedFunc()
+            node.SetTarget(target)
+            fx.block.body.add(node)
+            imported.add(target)
         }
+        let macroDecl = MacroExpandDecl()
+        macroDecl.SetTarget(extra)
+        fx.block.body.add(macroDecl)
+        fx.run(false, Some(ArrayList<Decl>()))
+        for (target in imported) { @Expect(target.isUsedImports) }
+        @Expect(!extra.isUsedImports)
     }
 
     @TestCase
-    func kindsOutsideTheTargetSetNeverCarryATarget(): Unit {
-        for (node in sampleNodes()) {
-            if (!castIsDecl(node) && !IsReferenceTargetKindIndex(node.astKindIndex)) {
-                @Expect(node.GetTarget().isNone())
-            }
-        }
+    func typeEdgesReachImportedAliasesAndNestedNominalDeclarations(): Unit {
+        let fx = PackageFixture()
+        let tm = TypeManager()
+        let importedAlias = TypeAliasDecl()
+        importedAlias.EnableAttr(Attribute.IMPORTED)
+        let importedType = StructDecl()
+        importedType.EnableAttr(Attribute.IMPORTED)
+        let writtenType = RefType()
+        writtenType.aliasTy = tm.GetTypeAliasTy(importedAlias, [])
+        let intTy = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let nominalTy = tm.GetStructTy(importedType, [])
+        writtenType.SetTy(tm.GetFunctionTy([intTy], tm.GetTupleTy([intTy, nominalTy])))
+        fx.block.body.add(writtenType)
+
+        fx.run(false, Some(ArrayList<Decl>()))
+        @Expect(importedAlias.isUsedImports)
+        @Expect(importedType.isUsedImports)
     }
 
     @TestCase

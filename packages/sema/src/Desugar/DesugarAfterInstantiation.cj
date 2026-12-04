@@ -15,13 +15,6 @@ private let KIND_MACRO_EXPAND_PARAM: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EX
 private let KIND_FUNC_DECL: UInt8 = UInt8(ASTKindIndex(ASTKind.FUNC_DECL))
 private let KIND_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.TYPE))
 private let KIND_INVALID_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.INVALID_TYPE))
-private let KIND_REF_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.REF_TYPE))
-private let KIND_QUALIFIED_TYPE: UInt8 = UInt8(ASTKindIndex(ASTKind.QUALIFIED_TYPE))
-private let KIND_REF_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.REF_EXPR))
-private let KIND_MEMBER_ACCESS: UInt8 = UInt8(ASTKindIndex(ASTKind.MEMBER_ACCESS))
-private let KIND_CALL_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.CALL_EXPR))
-private let KIND_ARRAY_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.ARRAY_EXPR))
-private let KIND_MACRO_EXPAND_EXPR: UInt8 = UInt8(ASTKindIndex(ASTKind.MACRO_EXPAND_EXPR))
 
 // True exactly for the kinds whose node is a `VarDecl`: VarDecl itself, PropDecl, FuncParam
 // (ThisParam shares FUNC_PARAM) and MacroExpandParam. VarWithPatternDecl is a VarDeclAbstract only.
@@ -35,39 +28,23 @@ internal func IsTypeKindIndex(kind: UInt8): Bool {
     return kind >= KIND_TYPE && kind <= KIND_INVALID_TYPE
 }
 
-// The non-Decl kinds for which `Node.GetTarget` can answer anything but None. The Decl kinds it
-// also knows (MacroExpandDecl, MacroExpandParam) never reach the target step of the used-import walk.
-internal func IsReferenceTargetKindIndex(kind: UInt8): Bool {
-    return kind == KIND_REF_EXPR || kind == KIND_MEMBER_ACCESS || kind == KIND_REF_TYPE ||
-        kind == KIND_QUALIFIED_TYPE || kind == KIND_MACRO_EXPAND_EXPR
-}
-
-private func IsExtendMember(funcDecl: FuncDecl): Bool {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            return true
-        }
+// These are the reference edges outside the structural walk. Call nodes use the
+// resolved callee, while their base expression is visited through the normal children.
+private func UsedImportTarget(node: Node): Option<Decl> {
+    return match (node.astKind) {
+        case ASTKind.REF_EXPR => ((node as RefExpr) ?? return None).ref.target
+        case ASTKind.MEMBER_ACCESS => ((node as MemberAccess) ?? return None).target
+        case ASTKind.REF_TYPE => ((node as RefType) ?? return None).ref.target
+        case ASTKind.QUALIFIED_TYPE => ((node as QualifiedType) ?? return None).target
+        case ASTKind.MACRO_EXPAND_EXPR => ((node as MacroExpandExpr) ?? return None).invocation.target
+        case ASTKind.CALL_EXPR =>
+            let decl: Decl = ((node as CallExpr) ?? return None).resolvedFunction ?? return None
+            Some(decl)
+        case ASTKind.ARRAY_EXPR =>
+            let decl: Decl = ((node as ArrayExpr) ?? return None).initFunc ?? return None
+            Some(decl)
+        case _ => None
     }
-    return false
-}
-
-private func IsCompilerAddedExtendMember(funcDecl: FuncDecl): Bool {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            return outer.TestAttr(Attribute.COMPILER_ADD)
-        }
-    }
-    return false
-}
-
-private func MarkForTest(funcDecl: FuncDecl): Unit {
-    if (let Some(outer) <- funcDecl.outerDecl) {
-        if (let Some(_) <- (outer as ExtendDecl)) {
-            outer.EnableAttr(Attribute.FOR_TEST)
-            return
-        }
-    }
-    funcDecl.EnableAttr(Attribute.FOR_TEST)
 }
 
 private func MarkDefaultInitialized(node: Node): Unit {
@@ -85,19 +62,19 @@ private func ExportFuncDeclForTest(funcDecl: FuncDecl): Unit {
     if (funcDecl.TestAttr(Attribute.PRIVATE)) {
         return
     }
-    let isExtend = IsExtendMember(funcDecl)
-    let isForeignFunc = funcDecl.TestAttr(Attribute.FOREIGN)
-    if (!isExtend && !isForeignFunc) {
-        return
-    }
-    if (isExtend && IsCompilerAddedExtendMember(funcDecl)) {
-        return
+    let extendDecl = funcDecl.outerDecl.flatMap({ decl => decl as ExtendDecl })
+    let exportedDecl: Decl = if (let Some(outer) <- extendDecl) {
+        if (outer.TestAttr(Attribute.COMPILER_ADD)) { return }
+        outer
+    } else {
+        if (!funcDecl.TestAttr(Attribute.FOREIGN)) { return }
+        funcDecl
     }
     funcDecl.linkage = Linkage.EXTERNAL
     if (let Some(propDecl) <- funcDecl.propDecl) {
         propDecl.linkage = Linkage.EXTERNAL
     }
-    MarkForTest(funcDecl)
+    exportedDecl.EnableAttr(Attribute.FOR_TEST)
 }
 
 // The visitor runs once per node of the package, so it gates on the stored kind ordinal instead
@@ -146,8 +123,8 @@ private class UsedImportMarker {
     private let typeManager: TypeManager
     private let walkerId: UInt32
     private let visitedTys = HashSet<Int64>()
-    // Front memo for visitedTys: a slot only ever holds an id that is already in the set, so a hit
-    // answers "seen" without hashing. Nearly every node repeats one of a few recent types.
+    // A recent slot holds either an edge-free type or an id already in visitedTys.
+    // Only types that can reach another type or declaration enter the set.
     private let recentTys = Array<Int64>(USED_TY_MEMO_SIZE, repeat: Int64.Min)
     // One walker serves every MarkUsedNode call. The shared walkerId already is the visited set,
     // so a fresh Walker and closure per reached declaration only allocated.
@@ -158,22 +135,30 @@ private class UsedImportMarker {
         walkerId = GetNextWalkerID()
     }
 
-    private func MarkTy(ty: Option<Ty>): Unit {
-        let value = ty ?? return ()
-        let tyId = value.objectId
+    private func MarkTy(ty: Ty): Unit {
+        let tyId = ty.objectId
         let slot = tyId & (USED_TY_MEMO_SIZE - 1)
         if (recentTys[slot] == tyId && tyId != Int64.Min) {
             return
         }
-        if (!Ty.IsTyCorrect(value) || !visitedTys.add(tyId)) {
+        if (!Ty.IsTyCorrect(ty)) { return }
+        let count = ty.TypeArgCount()
+        let hasDecl = match (ty.kind) {
+            case TypeKind.TYPE_CLASS | TypeKind.TYPE_INTERFACE | TypeKind.TYPE_STRUCT |
+                TypeKind.TYPE_ENUM | TypeKind.TYPE => true
+            case _ => false
+        }
+        if (count == 0 && !hasDecl) {
+            recentTys[slot] = tyId
             return
         }
+        if (!visitedTys.add(tyId)) { return }
         recentTys[slot] = tyId
-        if (let Some(decl) <- Ty.GetDeclOfTy(Some(value))) {
+        if (hasDecl && (let Some(decl) <- Ty.GetDeclOfTy(Some(ty)))) {
             MarkUsedNode(decl)
         }
-        for (i in 0..value.TypeArgCount()) {
-            MarkTy(Some(value.TypeArgAt(i)))
+        for (i in 0..count) {
+            MarkTy(ty.TypeArgAt(i))
         }
     }
 
@@ -213,42 +198,17 @@ private class UsedImportMarker {
         return VisitAction.WALK_CHILDREN
     }
 
-    // Same steps in the same order as the cast-chain form it replaces (type, then alias type or
-    // declaration or array init function, then reference target with the resolved callee winning),
-    // dispatched on the kind ordinal so a node pays only for the casts its kind can satisfy.
     private func CollectUsed(node: Node): VisitAction {
-        MarkTy(node.GetTy())
-        let kind = node.astKindIndex
-        if (node.IsDecl()) {
-            if (let Some(decl) <- (node as Decl)) {
-                return MarkUsedDecl(decl)
-            }
-        } else if (IsTypeKindIndex(kind)) {
-            if (let Some(typeNode) <- (node as Type)) {
-                if (!Ty.IsInitialTy(typeNode.aliasTy)) {
-                    MarkTy(typeNode.aliasTy)
-                }
-            }
-        } else if (kind == KIND_ARRAY_EXPR) {
-            if (let Some(arrayExpr) <- (node as ArrayExpr)) {
-                if (let Some(initFunc) <- arrayExpr.initFunc) {
-                    MarkUsedNode(initFunc)
-                }
-            }
+        if (let Some(ty) <- node.GetTy()) { MarkTy(ty) }
+        if (node.IsDecl() && (let Some(decl) <- (node as Decl))) {
+            return MarkUsedDecl(decl)
         }
-
-        var target: Option<Decl> = None
-        if (IsReferenceTargetKindIndex(kind)) {
-            target = node.GetTarget()
-        } else if (kind == KIND_CALL_EXPR) {
-            if (let Some(callExpr) <- (node as CallExpr)) {
-                if (let Some(resolved) <- callExpr.resolvedFunction) {
-                    target = resolved
-                }
-            }
+        if (IsTypeKindIndex(node.astKindIndex) && (let Some(typeNode) <- (node as Type))) {
+            let aliasTy = typeNode.aliasTy
+            if (!Ty.IsInitialTy(aliasTy)) { MarkTy(aliasTy.getOrThrow()) }
         }
-        if (let Some(targetDecl) <- target) {
-            MarkUsedNode(targetDecl)
+        if (let Some(target) <- UsedImportTarget(node)) {
+            MarkUsedNode(target)
         }
         return VisitAction.WALK_CHILDREN
     }
