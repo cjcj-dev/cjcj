@@ -968,7 +968,7 @@ public class PackageFormat_FuncTyInfo <: Table {
     public func GetParamModes(): Array<UInt8> {
         let vec = ParamModes() ?? return []
         return Array<UInt8>(Int64(vec.size()), { i =>
-            PackageFormat_Mode(data, (vec.Get(UInt32(i)) as Int64).getOrThrow()).Local()
+            PackageFormat_Mode(data, vec.GetOffset(UInt32(i))).Local()
         })
     }
     public func GetRetMode(): UInt8 {
@@ -1106,7 +1106,7 @@ public func VerifySemaTyContracts(data: Array<UInt8>): Bool {
     }
     let types = allTypes.getOrThrow()
     for (index in 0u32..types.size()) {
-        let ty = PackageFormat_SemaTy(data, (types.Get(index) as Int64).getOrThrow())
+        let ty = PackageFormat_SemaTy(data, types.GetOffset(index))
         let kind = ty.GetKind()
         let infoType = ty.GetInfoType()
         let hasInfo = ty.GetInfo().isSome()
@@ -1371,7 +1371,7 @@ func VerifyConstValueVector(data: Array<UInt8>, verifier: VerifierTemplate, valu
             }
             var i = 0u32
             while (i < valueVec.size()) {
-                let elemPos = (valueVec.Get(i) as Int64).getOrThrow()
+                let elemPos = valueVec.GetOffset(i)
                 let elemType = typeVec.Get(i, 0u8)
                 if (!VerifyConstValue(data, verifier, Some(elemPos), elemType)) {
                     return false

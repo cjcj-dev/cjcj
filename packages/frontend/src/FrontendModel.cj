@@ -759,7 +759,7 @@ class CjoFlatBuffer {
         }
         let len = Int64(ReadU32(pos))
         let start = pos + 4
-        if (len < 0 || !IsInBounds(start, len)) {
+        if (len == 0 || !IsInBounds(start, len)) {
             return ""
         }
         return String.fromUtf8(data[start..start + len])

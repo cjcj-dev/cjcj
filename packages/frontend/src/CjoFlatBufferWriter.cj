@@ -27,7 +27,7 @@ import cjcj::modules.{CreateSemaTy, VerifySemaTyContracts, MF_SEMA_TY_INFO_NONE,
 import cjcj::option.OptimizationLevel
 import cjcj::sema.TypeManager as FaithfulSemaTypeManager
 import cjcj::utils.FileUtil
-import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_NULLPTR_CHECK, InternalError}
+import cjcj::utils.{CJC_ABORT, CJC_ASSERT, InternalError}
 import cjcj::utils.{MAIN_INVOKE, STATIC_INIT_FUNC}
 
 private let CJO_FILE_IDENTIFIER: String = "CJOF"
@@ -42,80 +42,6 @@ private func CanSkip4CJMP(decl: Decl, serializingCommon: Bool): Bool {
         return false
     }
     return true
-}
-
-// ASTWriter.cpp:240-251 CollectInstantiatedTys.
-private func CollectInstantiatedTys(ty: Option<Ty>, tys: HashSet<Ptr<Ty>>): Unit {
-    if (!Ty.IsTyCorrect(ty)) {
-        return
-    }
-    let instantiatedTy = ty.getOrThrow()
-    if (instantiatedTy.typeArgs.isEmpty()) {
-        return
-    }
-    if (instantiatedTy.IsNominal()) {
-        tys.add(Ptr(instantiatedTy))
-    }
-    for (typeArg in instantiatedTy.typeArgs) {
-        CollectInstantiatedTys(Some(typeArg), tys)
-    }
-}
-
-// ASTWriter.cpp:253-273 CollectInstantiations.
-private func CollectInstantiations(decl: Decl): HashSet<Ptr<Ty>> {
-    if (decl.TestAttr(Attribute.GENERIC)) {
-        return HashSet<Ptr<Ty>>()
-    }
-    let instTys = HashSet<Ptr<Ty>>()
-    if (let Some(inheritableDecl) <- (decl as InheritableDecl)) {
-        for (inheritedType in inheritableDecl.inheritedTypes) {
-            CollectInstantiatedTys(inheritedType.GetTy(), instTys)
-        }
-        for (member in inheritableDecl.GetMemberDeclPtrs()) {
-            if (!member.TestAttr(Attribute.GENERIC)) {
-                CollectInstantiatedTys(member.GetTy(), instTys)
-            }
-        }
-    } else {
-        CollectInstantiatedTys(decl.GetTy(), instTys)
-    }
-    return instTys
-}
-
-// ASTWriter.cpp:275-304 CollectInstantiationRecursively.
-private func CollectInstantiationRecursively(instTys: HashSet<Ptr<Ty>>): Unit {
-    let visited = HashSet<Ptr<Ty>>()
-    let queue = ArrayList<Ty>()
-    for (typeIdentity in instTys) {
-        queue.add(typeIdentity.value)
-    }
-    var queueIndex: Int64 = 0
-    while (queueIndex < queue.size) {
-        let ty = queue[queueIndex]
-        queueIndex++
-        let typeIdentity = Ptr(ty)
-        if (visited.contains(typeIdentity)) {
-            continue
-        }
-        visited.add(typeIdentity)
-        let decl = Ty.GetDeclOfTy(Some(ty))
-        CJC_NULLPTR_CHECK(decl)
-        let inheritableDecl = decl.getOrThrow() as InheritableDecl
-        CJC_NULLPTR_CHECK(inheritableDecl)
-        let newTys = HashSet<Ptr<Ty>>()
-        for (inheritedType in inheritableDecl.getOrThrow().inheritedTypes) {
-            CollectInstantiatedTys(inheritedType.GetTy(), newTys)
-        }
-        for (member in inheritableDecl.getOrThrow().GetMemberDeclPtrs()) {
-            if (!member.TestAttr(Attribute.GENERIC)) {
-                CollectInstantiatedTys(member.GetTy(), newTys)
-            }
-        }
-        for (newTypeIdentity in newTys) {
-            instTys.add(newTypeIdentity)
-            queue.add(newTypeIdentity.value)
-        }
-    }
 }
 
 // ASTWriter.cpp:382-405 GetImportPackageNameByImportSpec.
@@ -392,7 +318,7 @@ public class ASTWriter <: Resource {
 
     // ASTWriter.cpp:646-689 ASTWriterImpl::DFSCollectFilesDeclarations.
     private func DFSCollectFilesDeclarations(file: File, alreadyVisitedFiles: HashSet<Node>,
-        topLevelDeclsOrdered: ArrayList<Decl>, usedTys: HashSet<Ptr<Ty>>): Unit {
+        topLevelDeclsOrdered: ArrayList<Decl>): Unit {
         if (alreadyVisitedFiles.contains(file)) {
             return
         }
@@ -419,15 +345,10 @@ public class ASTWriter <: Resource {
                     if (dependentFile.curPackage.getOrThrow() != file.curPackage.getOrThrow()) {
                         continue
                     }
-                    DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
+                    DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered)
                 }
             }
 
-            if (exportContent) {
-                for (typeIdentity in CollectInstantiations(decl)) {
-                    usedTys.add(typeIdentity)
-                }
-            }
             AddCurFile(decl, file: Some(file))
         }
 
@@ -474,12 +395,10 @@ public class ASTWriter <: Resource {
         exportIdsPreparedFor = None
         let topLevelDeclsOrdered = ArrayList<Decl>()
         let alreadyVisitedFiles = HashSet<Node>()
-        let usedTys = HashSet<Ptr<Ty>>()
+        // ASTWriter.cpp:731-739 also gathers usedTys and runs CollectInstantiationRecursively, but the
+        // set is never read afterwards; the walk is pure (getters only), so it is skipped here.
         for (file in pkg.files) {
-            DFSCollectFilesDeclarations(file, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
-        }
-        if (exportContent) {
-            CollectInstantiationRecursively(usedTys)
+            DFSCollectFilesDeclarations(file, alreadyVisitedFiles, topLevelDeclsOrdered)
         }
         if (diag.GetErrorCount() == 0u64) {
             CheckForConflictExportId(topLevelDeclsOrdered)
