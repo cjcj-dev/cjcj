@@ -1298,6 +1298,7 @@ public class CjoSignatureMaterializer {
     private let importedPackages: ArrayList<Package>
     private let importedFullPackageNames: ArrayList<String> = ArrayList<String>()
     private var importedExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
+    private var importedExportMapsEpoch: Int64 = -1
     private let packageDecls: HashMap<String, PackageDecl>
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
     var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
@@ -1309,6 +1310,7 @@ public class CjoSignatureMaterializer {
     private var flatImports: Int64 = -1
     private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
     private var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
+    private var flatImportExportMapsEpoch: Int64 = -1
     private let resolvedImports = HashMap<UInt64, CjoResolvedImport>()
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
@@ -2070,8 +2072,10 @@ public class CjoSignatureMaterializer {
     // Sized from `importedFullPackageNames`, so appended slots start empty; reset wherever that
     // list is cleared.
     private func ImportedExportMap(slot: Int64, fullPackageName: String): Option<HashMap<String, Decl>> {
-        if (importedExportMaps.size != importedFullPackageNames.size) {
+        let epoch = CJO_EXPORT_EPOCH.load()
+        if (importedExportMaps.size != importedFullPackageNames.size || importedExportMapsEpoch != epoch) {
             importedExportMaps = Array<Option<HashMap<String, Decl>>>(importedFullPackageNames.size, repeat: None)
+            importedExportMapsEpoch = epoch
         }
         let cached = importedExportMaps[slot]
         if (cached.isSome()) {
@@ -5889,8 +5893,10 @@ public class CjoSignatureMaterializer {
     private func FlatImportExportMap(reader: CjoFlatBuffer, importIdx: Int64,
         packageName: String): Option<HashMap<String, Decl>> {
         let count = reader.VectorLength(flatImports)
-        if (flatImportExportMaps.size != count) {
+        let epoch = CJO_EXPORT_EPOCH.load()
+        if (flatImportExportMaps.size != count || flatImportExportMapsEpoch != epoch) {
             flatImportExportMaps = Array<Option<HashMap<String, Decl>>>(count, repeat: None)
+            flatImportExportMapsEpoch = epoch
         }
         let cached = flatImportExportMaps[importIdx]
         if (cached.isSome()) {
