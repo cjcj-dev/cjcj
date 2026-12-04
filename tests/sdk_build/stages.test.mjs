@@ -1776,7 +1776,7 @@ test('startStage stages third_party/mingw on Windows from host, native (preferre
   {
     const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
     seedMingw(host,'host');
-    startStage(parent,host,native,std,out,p);
+    startStage(parent,host,native,std,out,p,{winToolchain:''});
     for(const crt of WINDOWS_CRT_OBJECTS){
       assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'host:'+crt);
     }
@@ -1791,7 +1791,7 @@ test('startStage stages third_party/mingw on Windows from host, native (preferre
     seedMingw(native,'native');
     seedMingw(host,'host');
     seedMingw(parent,'parent');
-    startStage(parent,host,native,std,out,p);
+    startStage(parent,host,native,std,out,p,{winToolchain:''});
     for(const crt of WINDOWS_CRT_OBJECTS){
       assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'native:'+crt);
     }
@@ -1800,7 +1800,7 @@ test('startStage stages third_party/mingw on Windows from host, native (preferre
   {
     const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
     seedMingw(parent,'parent');
-    startStage(parent,host,native,std,out,p);
+    startStage(parent,host,native,std,out,p,{winToolchain:''});
     for(const crt of WINDOWS_CRT_OBJECTS){
       assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'parent:'+crt);
     }
@@ -1810,12 +1810,12 @@ test('startStage stages third_party/mingw on Windows from host, native (preferre
 test('startStage fails closed on Windows when third_party/mingw or required CRT objects are missing',t=>{
   {
     const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
-    assert.throws(()=>startStage(parent,host,native,std,out,p),/missing Windows MinGW sysroot/);
+    assert.throws(()=>startStage(parent,host,native,std,out,p,{winToolchain:''}),/missing Windows MinGW sysroot/);
   }
   for(const omitted of ['crt2.o','CRT_glob.o']){
     const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
     seedMingw(host,'host',WINDOWS_CRT_OBJECTS.filter(crt=>crt!==omitted));
-    assert.throws(()=>startStage(parent,host,native,std,out,p),
+    assert.throws(()=>startStage(parent,host,native,std,out,p,{winToolchain:''}),
       new RegExp('missing Windows MinGW CRT object: third_party/mingw/lib/'+omitted.replace('.','\\.')));
   }
 });
@@ -1836,6 +1836,118 @@ test('startStage neither copies nor requires third_party/mingw on non-Windows pl
       seedMingw(parent,'parent');
       startStage(parent,host,native,std,out,p);
       assert.equal(fs.existsSync(path.join(out,'third_party/mingw')),false,platformKey+' present');
+    }
+  }
+});
+
+const WINDOWS_DYNAMIC_WINPTHREADS=['libpthread.dll.a','libwinpthread.dll.a','pthread.dll.a','winpthread.dll.a','pthread.lib','libpthread.dll','pthread.dll'];
+
+test('startStage syncs static Windows winpthreads from configured toolchain and strips dynamic variants while preserving CRT objects',t=>{
+  // Preferred x86_64-w64-mingw32/lib layout via CJCJ_WINDOWS_TOOLCHAIN env var.
+  // Both host and toolchain carry dynamic/import winpthreads variants (matching llvm-mingw);
+  // only static libpthread.a/libwinpthread.a may be staged, and every dynamic variant must be removed.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    const dir=path.dirname(out),toolchain=path.join(dir,'win-toolchain');
+    seedMingw(host,'host');
+    put(path.join(host,'third_party/mingw/lib/libpthread.a'),'stale:host:libpthread.a');
+    fs.chmodSync(path.join(host,'third_party/mingw/lib/libpthread.a'),0o444);
+    put(path.join(host,'third_party/mingw/lib/libwinpthread.a'),'stale:host:libwinpthread.a');
+    for(const dyn of WINDOWS_DYNAMIC_WINPTHREADS){
+      put(path.join(host,'third_party/mingw/lib',dyn),'stale:host:'+dyn);
+      put(path.join(toolchain,'x86_64-w64-mingw32/lib',dyn),'modern:toolchain:'+dyn);
+    }
+    put(path.join(toolchain,'x86_64-w64-mingw32/lib/libpthread.a'),'modern:triple:libpthread.a');
+    put(path.join(toolchain,'x86_64-w64-mingw32/lib/libwinpthread.a'),'modern:triple:libwinpthread.a');
+    put(path.join(toolchain,'lib/libpthread.a'),'decoy:flat:libpthread.a');
+    const prevToolchain=process.env.CJCJ_WINDOWS_TOOLCHAIN,prevMingw=process.env.MINGW_PATH;
+    process.env.CJCJ_WINDOWS_TOOLCHAIN=toolchain;
+    delete process.env.MINGW_PATH;
+    try{
+      startStage(parent,host,native,std,out,p);
+    }finally{
+      if(prevToolchain===undefined)delete process.env.CJCJ_WINDOWS_TOOLCHAIN;else process.env.CJCJ_WINDOWS_TOOLCHAIN=prevToolchain;
+      if(prevMingw===undefined)delete process.env.MINGW_PATH;else process.env.MINGW_PATH=prevMingw;
+    }
+    assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib/libpthread.a'),'utf8'),'modern:triple:libpthread.a');
+    assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib/libwinpthread.a'),'utf8'),'modern:triple:libwinpthread.a');
+    for(const dyn of WINDOWS_DYNAMIC_WINPTHREADS){
+      assert.equal(fs.existsSync(path.join(out,'third_party/mingw/lib',dyn)),false,'dynamic winpthreads variant must be absent: '+dyn);
+    }
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'host:'+crt);
+    }
+  }
+  // Fallback lib/ layout via MINGW_PATH env var, dereferencing symlinked libpthread.a and never copying dll.a.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    const dir=path.dirname(out),toolchain=path.join(dir,'flat-toolchain');
+    seedMingw(host,'host');
+    put(path.join(host,'third_party/mingw/lib/libpthread.a'),'stale:host:libpthread.a');
+    put(path.join(host,'third_party/mingw/lib/libwinpthread.dll.a'),'stale:host:libwinpthread.dll.a');
+    put(path.join(toolchain,'lib/libwinpthread.a'),'modern:flat:libwinpthread.a');
+    if(process.platform==='win32')put(path.join(toolchain,'lib/libpthread.a'),'modern:flat:libwinpthread.a');
+    else fs.symlinkSync('libwinpthread.a',path.join(toolchain,'lib/libpthread.a'));
+    put(path.join(toolchain,'lib/libpthread.dll.a'),'modern:flat:libpthread.dll.a');
+    put(path.join(toolchain,'lib/libwinpthread.dll.a'),'modern:flat:libwinpthread.dll.a');
+    const prevToolchain=process.env.CJCJ_WINDOWS_TOOLCHAIN,prevMingw=process.env.MINGW_PATH;
+    delete process.env.CJCJ_WINDOWS_TOOLCHAIN;
+    process.env.MINGW_PATH=toolchain;
+    try{
+      startStage(parent,host,native,std,out,p);
+    }finally{
+      if(prevToolchain===undefined)delete process.env.CJCJ_WINDOWS_TOOLCHAIN;else process.env.CJCJ_WINDOWS_TOOLCHAIN=prevToolchain;
+      if(prevMingw===undefined)delete process.env.MINGW_PATH;else process.env.MINGW_PATH=prevMingw;
+    }
+    const stagedPthread=path.join(out,'third_party/mingw/lib/libpthread.a');
+    assert.equal(fs.lstatSync(stagedPthread).isSymbolicLink(),false,'staged libpthread.a must be a physical file');
+    assert.equal(fs.readFileSync(stagedPthread,'utf8'),'modern:flat:libwinpthread.a');
+    assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib/libwinpthread.a'),'utf8'),'modern:flat:libwinpthread.a');
+    assert.equal(fs.existsSync(path.join(out,'third_party/mingw/lib/libpthread.dll.a')),false,'libpthread.dll.a must never be copied');
+    assert.equal(fs.existsSync(path.join(out,'third_party/mingw/lib/libwinpthread.dll.a')),false,'libwinpthread.dll.a must never be copied');
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'host:'+crt);
+    }
+  }
+  // When winToolchain is unset, existing host/native/parent third_party/mingw behavior is preserved.
+  {
+    const {parent,host,native,std,out,p}=startStageFixture(t,'windows-x64');
+    seedMingw(host,'host');
+    put(path.join(host,'third_party/mingw/lib/libpthread.a'),'host:libpthread.a');
+    startStage(parent,host,native,std,out,p,{winToolchain:''});
+    assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib/libpthread.a'),'utf8'),'host:libpthread.a');
+    for(const crt of WINDOWS_CRT_OBJECTS){
+      assert.equal(fs.readFileSync(path.join(out,'third_party/mingw/lib',crt),'utf8'),'host:'+crt);
+    }
+  }
+});
+
+test('startStage fails closed on Windows when configured toolchain lib dir or libpthread.a is missing',t=>{
+  // Toolchain lib dir exists but lacks libpthread.a.
+  const broken=startStageFixture(t,'windows-x64');
+  const brokenToolchain=path.join(path.dirname(broken.out),'broken-toolchain');
+  seedMingw(broken.host,'host');
+  put(path.join(broken.host,'third_party/mingw/lib/libpthread.a'),'stale:host:libpthread.a');
+  put(path.join(brokenToolchain,'x86_64-w64-mingw32/lib/libc++.a'),'cxx');
+  assert.throws(
+    ()=>startStage(broken.parent,broken.host,broken.native,broken.std,broken.out,broken.p,{winToolchain:brokenToolchain}),
+    /missing Windows toolchain winpthreads library: .*libpthread\.a/,
+  );
+  // Configured winToolchain path does not exist (or lacks both x86_64-w64-mingw32/lib and lib).
+  const missing=startStageFixture(t,'windows-x64');
+  const missingToolchain=path.join(path.dirname(missing.out),'does-not-exist');
+  seedMingw(missing.host,'host');
+  put(path.join(missing.host,'third_party/mingw/lib/libpthread.a'),'stale:host:libpthread.a');
+  assert.throws(
+    ()=>startStage(missing.parent,missing.host,missing.native,missing.std,missing.out,missing.p,{winToolchain:missingToolchain}),
+    /missing Windows toolchain MinGW lib directory/,
+  );
+  // Non-Windows platforms ignore winToolchain even if its lib dir or path is missing.
+  for(const platformKey of ['linux-x64','darwin-arm64']){
+    for(const tc of [brokenToolchain,missingToolchain]){
+      const fx=startStageFixture(t,platformKey);
+      startStage(fx.parent,fx.host,fx.native,fx.std,fx.out,fx.p,{winToolchain:tc});
+      assert.equal(fs.existsSync(path.join(fx.out,'third_party/mingw')),false,platformKey+' unaffected by winToolchain');
     }
   }
 });

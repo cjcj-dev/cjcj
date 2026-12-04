@@ -281,8 +281,23 @@ export function copyHost(host,out,p) {
 // packages/driver/src/MinGW_CJNATIVE.cj:11,136,147 and Gnu.cj:26 link every
 // Windows executable/DLL against ${CANGJIE_HOME}/third_party/mingw/lib/{crt2,dllcrt2,crtbegin,CRT_glob,crtend}.o.
 export const WINDOWS_MINGW_CRT=Object.freeze(['crt2.o','dllcrt2.o','crtbegin.o','CRT_glob.o','crtend.o']);
+// Stdlib archives built with CJCJ_WINDOWS_TOOLCHAIN (e.g. pthread_time.h -> clock_gettime64)
+// link against -Bdynamic -lpthread from ${CANGJIE_HOME}/third_party/mingw/lib (MinGW_CJNATIVE.cj:126,155,182).
+// Sync only static winpthreads archives and remove all dynamic/import variants so ld.lld never
+// resolves -lpthread to an import library for unshipped libwinpthread-1.dll.
+export const WINDOWS_MINGW_WINPTHREADS_STATIC=Object.freeze(['libpthread.a','libwinpthread.a']);
+export const WINDOWS_MINGW_WINPTHREADS_DYNAMIC=Object.freeze([
+  'libpthread.dll.a','libwinpthread.dll.a','pthread.dll.a','winpthread.dll.a','pthread.lib','libpthread.dll','pthread.dll',
+]);
 function isDirectory(dir) {
   try { return sync.statSync(dir).isDirectory(); } catch { return false; }
+}
+function isFile(file) {
+  try { return sync.statSync(file).isFile(); } catch { return false; }
+}
+function removeFile(file) {
+  try { sync.chmodSync(file,0o666); } catch {}
+  try { sync.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') rmrf(file); }
 }
 
 function installNative(native,out,p) {
@@ -294,7 +309,7 @@ function installNative(native,out,p) {
   }
 }
 
-export function startStage(parent,host,native,std,out,p) {
+export function startStage(parent,host,native,std,out,p,{winToolchain=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH}={}) {
   installNative(native,out,p);
   if(p.os==='win32'){
     const target=path.join(out,'third_party/mingw');
@@ -304,9 +319,23 @@ export function startStage(parent,host,native,std,out,p) {
       copyTree(mingw,target);
     }
     for(const crt of WINDOWS_MINGW_CRT){
-      const file=path.join(target,'lib',crt);
-      if(!sync.existsSync(file)||!sync.statSync(file).isFile())
+      if(!isFile(path.join(target,'lib',crt)))
         throw Error('missing Windows MinGW CRT object: third_party/mingw/lib/'+crt);
+    }
+    const toolchain=typeof winToolchain==='string'?winToolchain.trim():'';
+    if(toolchain){
+      const toolchainLib=[path.join(toolchain,'x86_64-w64-mingw32/lib'),path.join(toolchain,'lib')].find(isDirectory);
+      if(!toolchainLib)
+        throw Error('missing Windows toolchain MinGW lib directory under: '+toolchain);
+      if(!isFile(path.join(toolchainLib,'libpthread.a')))
+        throw Error('missing Windows toolchain winpthreads library: '+path.join(toolchainLib,'libpthread.a'));
+      const targetLib=path.join(target,'lib');
+      for(const lib of WINDOWS_MINGW_WINPTHREADS_DYNAMIC)removeFile(path.join(targetLib,lib));
+      for(const lib of WINDOWS_MINGW_WINPTHREADS_STATIC){
+        const src=path.join(toolchainLib,lib),dst=path.join(targetLib,lib);
+        removeFile(dst);
+        if(isFile(src))sync.copyFileSync(src,dst);
+      }
     }
   }
   copyTree(std,out); // fresh install of the selected std and R
@@ -342,15 +371,15 @@ async function assembleStage(a,darwinSdk){
   const budget=compilerStageBudget(a.stage,p,a.jobs);
   if([parent,host,native,std].filter(Boolean).some(input=>out===input||out.startsWith(input+path.sep)))throw Error('stage requires a separate output');
   if(sync.existsSync(out)&&sync.readdirSync(out).length)throw Error('stage output must be empty: '+out);
+  const win=p.os==='win32',mingw=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH;
   if(darwinSdk){
     overlayDarwinStdTuple(std,sdk,p.tuple);
     copyTree(std+'/third_party/flatbuffers/modules',sdk+'/third_party/flatbuffers/modules');
     installNative(native,out,p);
     copyTree(std,out);
     for(const file of ['LICENSE','Open_Source_Software_Notice.docx'])copyTree(parent+'/'+file,out+'/'+file);
-  }else if(std)startStage(parent,host,native,std,out,p);
+  }else if(std)startStage(parent,host,native,std,out,p,{winToolchain:mingw});
   const commit=runCapture('git',['-C',source,'rev-parse','HEAD']).trim(),runtime=seed?host:darwinSdk?out:sdk;
-  const win=p.os==='win32',mingw=process.env.CJCJ_WINDOWS_TOOLCHAIN||process.env.MINGW_PATH;
   const shim='third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',env={
     ...cleanSdkEnvironment(seed?host:sdk,hostPlatform),CJCJ_COMMIT:commit,cjHeapSize:budget.cjHeapSize,
     ...(darwinSdk?{CJCJ_TARGET_ARCH:'x86_64'}:{}),
