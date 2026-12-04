@@ -1,6 +1,8 @@
 package cjcj::chir
 
 import std.collection.*
+import std.sort.sort
+import std.sync.Mutex
 import cjcj::utils.OverflowStrategy
 import cjcj::option.GetHardwareConcurrency
 
@@ -367,7 +369,9 @@ class ArenaDispatchTables {
     // Bucket vtables by nominal parent, with scalar definition/table pairs.
     private let tables: Array<ArrayList<(DefId, UInt32)>>
 
-    private let subtypesByOwner: Array<ArrayList<DefId>>
+    private let directSubtypes: Array<Option<ArrayList<DefId>>>
+    private let subtypeLists = HashMap<DefId, Array<DefId>>()
+    private let subtypeMutex = Mutex()
     private let exactTables = HashMap<UInt64, ArrayList<(DefId, UInt32)>>()
 
     init(types: ChirTypeArena, forResolution!: Bool = false, metadata!: Option<WireMetadata> = None) {
@@ -375,7 +379,7 @@ class ArenaDispatchTables {
         this.metadata = metadata
         tables = Array<ArrayList<(DefId, UInt32)>>(Int64(types.DefinitionCount()),
             { _ => ArrayList<(DefId, UInt32)>() })
-        subtypesByOwner = Array<ArrayList<DefId>>(if (forResolution) { tables.size } else { 0 }, { _ => ArrayList<DefId>() })
+        directSubtypes = Array<Option<ArrayList<DefId>>>(if (forResolution) { tables.size } else { 0 }, repeat: None)
         for (id in 0..types.DefinitionCount()) {
             let def = types.ReadDefinition(id)
             for (i in 0..def.vtables.len) {
@@ -389,8 +393,16 @@ class ArenaDispatchTables {
                     if (extended != ARENA_INVALID_ID && extended != id) { IndexTable(parent, extended, id, table) }
                 }
             }
+            if (forResolution) {
+                AddDirectSubtype(Definition(def.superClass), id)
+                for (j in 0..def.parents.len) {
+                    AddDirectSubtype(Definition(types.DeclarationIdAt(def.parents, j)), id)
+                }
+                for (j in 0..def.extendInterfaces.len) {
+                    AddDirectSubtype(Definition(types.DeclarationIdAt(def.extendInterfaces, j)), id)
+                }
+            }
         }
-        if (forResolution) { IndexSubtypes() }
     }
 
     private func IndexTable(owner: DefId, receiver: DefId, id: DefId, table: UInt32): Unit {
@@ -399,33 +411,33 @@ class ArenaDispatchTables {
         exactTables[key].add((id, table))
     }
 
-    private func IndexSubtypes(): Unit {
-        let count = Int64(types.DefinitionCount())
-        let parents = Array<ArrayList<DefId>>(count, { i =>
-            let def = types.ReadDefinition(UInt32(i))
-            let direct = ArrayList<DefId>()
-            let base = Definition(def.superClass)
-            if (base != ARENA_INVALID_ID) { direct.add(base) }
-            for (span in [def.parents, def.extendInterfaces]) {
-                for (j in 0..span.len) {
-                    let parent = Definition(types.DeclarationIdAt(span, j))
-                    if (parent != ARENA_INVALID_ID) { direct.add(parent) }
+    private func AddDirectSubtype(parent: DefId, child: DefId): Unit {
+        if (parent == ARENA_INVALID_ID) { return }
+        let index = Int64(parent)
+        let children = directSubtypes[index] ?? ArrayList<DefId>()
+        children.add(child)
+        directSubtypes[index] = Some(children)
+    }
+
+    private func SubtypesOf(owner: DefId): Array<DefId> {
+        synchronized(subtypeMutex) {
+            if (let Some(cached) <- subtypeLists.get(owner)) { return cached }
+            let seen = HashSet<DefId>([owner])
+            let work = ArrayList<DefId>([owner])
+            var at = 0
+            while (at < work.size) {
+                let children = directSubtypes[Int64(work[at])]
+                at++
+                if (let Some(ids) <- children) {
+                    for (id in ids) { if (seen.add(id)) { work.add(id) } }
                 }
             }
-            direct
-        })
-        let seen = Array<DefId>(count, repeat: ARENA_INVALID_ID)
-        let work = ArrayList<DefId>()
-        // Append in declaration order. The child ID doubles as the visit stamp.
-        for (child in 0..types.DefinitionCount()) {
-            work.add(child)
-            while (!work.isEmpty()) {
-                let owner = work.remove(at: work.size - 1)
-                if (seen[Int64(owner)] == child) { continue }
-                seen[Int64(owner)] = child
-                subtypesByOwner[Int64(owner)].add(child)
-                for (parent in parents[Int64(owner)]) { work.add(parent) }
-            }
+            // The nominal catalog is immutable during dispatch resolution.
+            // Keep the same order for tie handling and deferred type preparation.
+            sort(work)
+            let result = work.toArray()
+            subtypeLists[owner] = result
+            result
         }
     }
 
@@ -531,7 +543,7 @@ class ArenaDispatchTables {
         // the same nominal ancestor in an interface diamond.
         var target = ARENA_INVALID_ID
         var thisType = ARENA_INVALID_ID
-        for (id in subtypesByOwner[Int64(owner)]) {
+        for (id in SubtypesOf(owner)) {
             let def = types.ReadDefinition(id)
             // A conditional extension interface does not encode its bounds
             // in the nominal parent relation used below.
@@ -656,26 +668,39 @@ public class ArenaDevirtualization {
     public static func RunOnPackageWithCandidates(pkg: ChirArenaPackage, instantiatedOnly!: Bool = false,
         closedWorld!: Bool = false, jobs!: Int64 = Int64(GetHardwareConcurrency()),
         inlineFrozen!: Bool = false): (Int64, Bool) {
-        let tables = ArenaDispatchTables(pkg.typeArena, forResolution: true, metadata: Some(pkg.wireMetadata))
-        let name = pkg.typeArena.strings.Intern(pkg.name)
+        let types = pkg.typeArena
+        let candidates = Array<Option<ArrayList<ExprId>>>(Int64(types.FunctionCount()), repeat: None)
+        types.WithReadOnlyTypes({ =>
+            ArenaForEachFunction(pkg, jobs, { id, body =>
+                if (instantiatedOnly) {
+                    let fn = types.ReadFunction(id)
+                    if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
+                        if (fn.owner == ARENA_INVALID_ID) { return }
+                        let owner = types.ReadDefinition(fn.owner)
+                        if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
+                    }
+                }
+                candidates[Int64(id)] = DispatchCalls(body)
+            })
+        })
+        if (!candidates.any({ calls => calls.isSome() })) { return (0, false) }
+
+        let tables = types.WithReadOnlyTypes({ =>
+            ArenaDispatchTables(types, forResolution: true, metadata: Some(pkg.wireMetadata))
+        })
+        let name = types.strings.Intern(pkg.name)
         let summaries = ArenaTypeSummaries(pkg, jobs: jobs)
-        let calls = Array<Option<ArrayList<ExprId>>>(Int64(pkg.typeArena.FunctionCount()), repeat: None)
+        let calls = Array<Option<ArrayList<ExprId>>>(candidates.size, repeat: None)
         let deferred = Array<Option<() -> ArrayList<ExprId>>>(calls.size, repeat: None)
-        pkg.typeArena.WithReadOnlyTypes({ =>
+        types.WithReadOnlyTypes({ =>
             ArenaForEachFunctionWorkerStriped(pkg, jobs, { _ =>
                 let subtypes = HashMap<UInt64, Bool>()
                 { id: FuncId, body: ChirFuncArena =>
-                    if (instantiatedOnly) {
-                        let fn = pkg.typeArena.ReadFunction(id)
-                        if (!ArenaOptAttr(fn.attrBits, fn.attrHigh, Attribute.GENERIC_INSTANTIATED)) {
-                            if (fn.owner == ARENA_INVALID_ID) { return }
-                            let owner = pkg.typeArena.ReadDefinition(fn.owner)
-                            if (!ArenaOptAttr(owner.attrBits, owner.attrHigh, Attribute.GENERIC_INSTANTIATED)) { return }
-                        }
+                    if (let Some(sites) <- candidates[Int64(id)]) {
+                        calls[Int64(id)] = Run(body, sites, tables, summaries, closedWorld, name, subtypes, onDeferred: Some({ retry =>
+                            deferred[Int64(id)] = Some(retry)
+                        }))
                     }
-                    calls[Int64(id)] = Run(body, tables, summaries, closedWorld, name, subtypes, onDeferred: Some({ retry =>
-                        deferred[Int64(id)] = Some(retry)
-                    }))
                 }
             })
         })
@@ -702,7 +727,8 @@ public class ArenaDevirtualization {
         let frozenSubtypes = HashMap<UInt64, Bool>()
         for (id in frozen.functions) {
             let body = pkg.GetBody(id).getOrThrow()
-            if (let Some(edits) <- Run(body, tables, summaries, closedWorld, name, frozenSubtypes)) { changed += edits.size }
+            let sites = DispatchCalls(body) ?? continue
+            if (let Some(edits) <- Run(body, sites, tables, summaries, closedWorld, name, frozenSubtypes)) { changed += edits.size }
         }
         if (inlineFrozen && !callers.isEmpty()) {
             let inliner = ArenaFunctionInline(pkg, policy: ArenaInlinePolicy(alwaysInline: frozen.functions.toArray()), jobs: jobs)
@@ -733,14 +759,21 @@ public class ArenaDevirtualization {
         return (changed, hadCandidates)
     }
 
-    private static func Run(body: ChirFuncArena, tables: ArenaDispatchTables, summaries: ArenaTypeSummaries,
-        closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>,
-        onDeferred!: Option<(() -> ArrayList<ExprId>) -> Unit> = None): Option<ArrayList<ExprId>> {
-        let calls = ArrayList<ExprId>()
+    private static func DispatchCalls(body: ChirFuncArena): Option<ArrayList<ExprId>> {
+        var calls: Option<ArrayList<ExprId>> = None
         for (expr in 0..body.ExprCount()) {
-            if (!body.IsDeleted(expr) && ArenaOptDispatch(ArenaExprKind(body.ReadExpr(expr).kind))) { calls.add(expr) }
+            let row = body.ReadExpr(expr)
+            if ((row.flags & ARENA_DELETED) != 0 || !ArenaOptDispatch(ArenaExprKind(row.kind))) { continue }
+            let sites = calls ?? ArrayList<ExprId>()
+            sites.add(expr)
+            calls = Some(sites)
         }
-        if (calls.isEmpty()) { return None }
+        return calls
+    }
+
+    private static func Run(body: ChirFuncArena, calls: ArrayList<ExprId>, tables: ArenaDispatchTables,
+        summaries: ArenaTypeSummaries, closedWorld: Bool, packageName: StrId, subtypes: HashMap<UInt64, Bool>,
+        onDeferred!: Option<(() -> ArrayList<ExprId>) -> Unit> = None): Option<ArrayList<ExprId>> {
         let edits = ArrayList<ExprId>()
         let progress = ArenaDevirtProgress()
         let resume = { =>
