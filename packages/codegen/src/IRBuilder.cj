@@ -5265,16 +5265,26 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CallArrayIntrinsicIndexCheck(array: LLVMValueRef, index: LLVMValueRef): Unit {
-        CallIntrinsicIndexCheck(CallArrayIntrinsicGetSize(array), index)
+        EmitIndexCheck(CallArrayIntrinsicGetSize(array), index, true)
     }
 
     public func CallIntrinsicIndexCheck(len: LLVMValueRef, index: LLVMValueRef): Unit {
+        EmitIndexCheck(len, index, false)
+    }
+
+    private func EmitIndexCheck(len: LLVMValueRef, index: LLVMValueRef, nonnegativeLength: Bool): Unit {
         let indexI64 = CastIntegerToInt64(index)
         let lenI64 = CastIntegerToInt64(len)
-        let zero = GetInt64(0)
-        let cmpZero = CreateICmp(LLVMIntPredicate.SLT, indexI64, zero, name: "arr.idx.lt.zero")
-        let cmpLen = CreateICmp(LLVMIntPredicate.SGE, indexI64, lenI64, name: "arr.idx.ge.len")
-        let isThrow = CreateBinary(ExprKind.OR, cmpZero, cmpLen, name: "arr.idx.throw")
+        let isThrow = if (nonnegativeLength || (unsafe { LLVMSelfhostIsConstantInt(lenI64) } != 0 &&
+            unsafe { LLVMConstIntGetZExtValue(lenI64) } <= UInt64(Int64.Max))) {
+            // A negative signed index is greater than every legal array length as an unsigned integer.
+            CreateICmp(LLVMIntPredicate.UGE, indexI64, lenI64, name: "arr.idx.throw")
+        } else {
+            let negative = CreateICmp(LLVMIntPredicate.SLT, indexI64, GetInt64(0))
+            let pastEnd = CreateICmp(LLVMIntPredicate.SGE, indexI64, lenI64)
+            CreateBinary(ExprKind.OR, negative, pastEnd, name: "arr.idx.throw")
+        }
+        if (unsafe { LLVMSelfhostIsNullConstant(isThrow) } != 0) { return }
         let blocks = CreateAndInsertBasicBlocks(ArrayList<String>(["arr.if.then", "arr.if.else"]))
         if (blocks.size < 2) {
             return
