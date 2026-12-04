@@ -11,6 +11,7 @@ let ARENA_NO_FACT: ExprId = ARENA_INVALID_ID
 abstract class ArenaLocalFlow {
     protected let arena: ChirFuncArena
     protected let state: Array<ExprId>
+    private let straightLine: Bool
     // Fact rows are dense in first-touch order. Removed blocks keep their arena
     // ordinal until late compaction, so a block-id keyed matrix paid a full row
     // for every tombstone on every run.
@@ -28,10 +29,17 @@ abstract class ArenaLocalFlow {
 
     protected init(arena: ChirFuncArena, width: Int64) {
         this.arena = arena
-        let blocks = Int64(arena.BlockCount())
+        let root = arena.RootGroup()
+        let entry = if (root == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { arena.ReadGroup(root).entry }
+        let term = if (entry == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { arena.ReadBlock(entry).lastExpr }
+        straightLine = arena.GroupCount() == 1 && entry != ARENA_INVALID_ID &&
+            (term == ARENA_INVALID_ID || arena.FirstSuccessor(term) == arena.OperandCount(term))
+        let blocks = if (straightLine) { 0 } else { Int64(arena.BlockCount()) }
         state = Array<ExprId>(width, repeat: ARENA_NO_FACT)
         var live: Int64 = 0
-        for (g in 0u32..arena.GroupCount()) { live += Int64(arena.ReadGroup(g).blockLen) }
+        if (!straightLine) {
+            for (g in 0u32..arena.GroupCount()) { live += Int64(arena.ReadGroup(g).blockLen) }
+        }
         rowCapacity = min(live, blocks)
         incoming = Array<ExprId>(rowCapacity * width, repeat: ARENA_NO_FACT)
         rows = Array<UInt32>(blocks, repeat: ARENA_INVALID_ID)
@@ -40,7 +48,7 @@ abstract class ArenaLocalFlow {
         queue = Array<BlockId>(blocks, repeat: ARENA_INVALID_ID)
         dfsBlocks = Array<BlockId>(blocks, repeat: ARENA_INVALID_ID)
         dfsNext = Array<UInt32>(blocks, repeat: 0)
-        groups = Array<GroupId>(Int64(arena.GroupCount()), repeat: ARENA_INVALID_ID)
+        groups = Array<GroupId>(if (straightLine) { 0 } else { Int64(arena.GroupCount()) }, repeat: ARENA_INVALID_ID)
     }
 
     protected func Transfer(expr: ExprId, replay: Bool): Unit
@@ -81,6 +89,10 @@ abstract class ArenaLocalFlow {
         if (root == ARENA_INVALID_ID) { return }
         let entry = arena.ReadGroup(root).entry
         if (entry == ARENA_INVALID_ID) { return }
+        if (straightLine) {
+            Walk(entry, true)
+            return
+        }
         reachable[Int64(entry)] = true
         groups[0] = root
         groupCount = 1
@@ -112,6 +124,10 @@ abstract class ArenaLocalFlow {
     private func Visit(block: BlockId, replay: Bool): Unit {
         let base = RowBase(block)
         incoming.copyTo(state, base, 0, state.size)
+        Walk(block, replay)
+    }
+
+    private func Walk(block: BlockId, replay: Bool): Unit {
         var expr = arena.ReadBlock(block).firstExpr
         while (expr != ARENA_INVALID_ID) {
             if (ArenaKind(arena, expr) == ExprKind.LAMBDA) {
@@ -228,23 +244,26 @@ public class ArenaRedundantLoadElimination {
 
     static func Run(editor: ArenaLocalEdits, isDebug: Bool): Int64 {
         let arena = editor.arena
-        let values = Int64(arena.ValueCount())
-        let slots = Array<Int64>(values, repeat: -1)
+        var slots: Option<Array<Int64>> = None
         var count = 0
         for (i in 0..Int64(arena.ExprCount())) {
             let expr: ExprId = UInt32(i)
-            let kind = ArenaKind(arena, expr)
-            if (arena.IsDeleted(expr) || (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE)) { continue }
-            let result = arena.ReadExpr(expr).result
+            let row = arena.ReadExpr(expr)
+            if ((row.flags & ARENA_DELETED) != 0) { continue }
+            let kind = ArenaExprKind(row.kind)
+            if (kind != ExprKind.ALLOCATE && kind != ExprKind.TRY_ALLOCATE) { continue }
+            let result = row.result
             if (result == ARENA_INVALID_ID) { continue }
             let ty = UInt32(arena.WordAt(arena.Payload(expr), 0))
             if (CanTrack(arena.Types(), ty)) {
-                slots[ArenaIndexOfValue(result)] = count
+                let tracked = slots ?? Array<Int64>(Int64(arena.ValueCount()), repeat: -1)
+                tracked[ArenaIndexOfValue(result)] = count
+                slots = Some(tracked)
                 count++
             }
         }
-        if (count == 0) { return 0 }
-        return ArenaReachingLoads(editor, slots, count, isDebug).Run()
+        let tracked = slots ?? return 0
+        return ArenaReachingLoads(editor, tracked, count, isDebug).Run()
     }
 
     private static func CanTrack(types: ChirTypeReader, ty: ChirTypeId): Bool {

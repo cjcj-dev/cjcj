@@ -309,13 +309,14 @@ public class ArenaFunctionInline {
         if (root == ARENA_INVALID_ID) { return None }
         let rootSlot = body.ReadGroup(root)
         let blocks = ArenaSpan(start: rootSlot.blockStart, len: rootSlot.blockLen)
-        let plans = ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>()
+        var plans: Option<ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>> = None
         for (i in 0..blocks.len) {
             let block = body.IdAt(blocks, i)
             let bslot = body.ReadBlock(block)
             if ((bslot.flags & ARENA_LANDING_PAD) != 0 || bslot.exprCount < 4) { continue }
             let e3 = bslot.lastExpr
-            if (e3 == ARENA_INVALID_ID) { continue }
+            if (e3 == ARENA_INVALID_ID || ArenaKind(body, e3) != ExprKind.RAISE_EXCEPTION ||
+                body.OperandCount(e3) != body.FirstSuccessor(e3)) { continue }
             let e2 = body.ReadLink(e3).prev
             if (e2 == ARENA_INVALID_ID) { continue }
             let e1 = body.ReadLink(e2).prev
@@ -326,17 +327,17 @@ public class ArenaFunctionInline {
             if (!IsCompleteThrowConstruction(body, suffix)) { continue }
             let captures = ArrayList<ValId>()
             if (!CollectThrowCaptures(body, suffix, captures)) { continue }
-            plans.add((block, suffix, captures))
+            let found = plans ?? ArrayList<(BlockId, Array<ExprId>, ArrayList<ValId>)>()
+            found.add((block, suffix, captures))
+            plans = Some(found)
         }
-        return if (plans.isEmpty()) { None } else { Some(plans) }
+        return plans
     }
 
     private func IsCompleteThrowConstruction(body: ChirFuncArena, exprs: Array<ExprId>): Bool {
         if (ArenaExprKind(body.ReadExpr(exprs[0]).kind) != ExprKind.APPLY ||
             ArenaExprKind(body.ReadExpr(exprs[1]).kind) != ExprKind.ALLOCATE ||
-            ArenaExprKind(body.ReadExpr(exprs[2]).kind) != ExprKind.APPLY ||
-            ArenaExprKind(body.ReadExpr(exprs[3]).kind) != ExprKind.RAISE_EXCEPTION ||
-            body.OperandCount(exprs[3]) != body.FirstSuccessor(exprs[3])) {
+            ArenaExprKind(body.ReadExpr(exprs[2]).kind) != ExprKind.APPLY) {
             return false
         }
         let types = pkg.typeArena

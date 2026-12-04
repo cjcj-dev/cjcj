@@ -90,15 +90,21 @@ func ArenaRunSlotWorkers(count: Int64, jobs: Int64, worker: (Int64) -> ((Int64) 
 func RunArenaLocalPass(pkg: ChirArenaPackage, jobs: Int64, run: (ChirFuncArena) -> Int64): Int64 {
     let changes = Array<Int64>(Int64(pkg.typeArena.FunctionCount()), repeat: 0)
     try {
-        ArenaForEachFunction(pkg, jobs, { id, body => changes[Int64(id)] = run(body) })
+        ArenaForEachFunction(pkg, jobs, { id, body =>
+            let i = Int64(id)
+            changes[i] = -1
+            changes[i] = run(body)
+        })
     } catch (e: Exception) {
         pkg.MarkGlobalUsesDirty()
         throw e
     } finally {
         let order = pkg.wireMetadata.predecessorOrder
-        let stale = ArrayList<UInt64>()
+        let stale = ArrayList<UInt64>(0)
         for ((key, saved) in order) {
-            if (let Some(body) <- pkg.GetBody(UInt32(key >> 32))) {
+            let id = UInt32(key >> 32)
+            if (Int64(id) >= changes.size || changes[Int64(id)] == 0) { continue }
+            if (let Some(body) <- pkg.GetBody(id)) {
                 let block = UInt32(key & 0xffffffff)
                 if (saved.size != Int64(body.ReadBlock(block).predLen)) { stale.add(key) }
             }

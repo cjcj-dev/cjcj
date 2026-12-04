@@ -106,6 +106,26 @@ private class ArenaOptFixture {
 
 @Test
 public class ArenaLocalOptTest {
+    @TestCase public func straightLineLoadRewriteFollowsReplacedStoreOperands(): Unit {
+        let f = ArenaOptFixture()
+        let b = f.builder
+        let block = f.entry
+        let first = f.Allocate(block)
+        let second = f.Allocate(block)
+        let value = f.Constant(block, 42)
+        block.AppendExpression(b.CreateStore(value, first, block))
+        let forwarded = f.AppendLoad(block, first)
+        block.AppendExpression(b.CreateStore(forwarded.GetResult().getOrThrow(), second, block))
+        let loaded = f.AppendLoad(block, second)
+        let use = b.CreateStore(loaded.GetResult().getOrThrow(), first, block)
+        block.AppendExpression(use)
+        f.Exit(block)
+        @Expect(f.Run("rle", wholePackage: true), 2)
+        @Expect(!f.Kept(forwarded))
+        @Expect(!f.Kept(loaded))
+        @Expect(f.Body().Operand(f.Expr(use), 0), f.ValueId(value))
+    }
+
     private func DefineUnitFunction(builder: CHIRBuilder, context: CHIRContext, fn: Function): Block {
         let group = builder.CreateBlockGroup(fn)
         fn.InitBody(group)
