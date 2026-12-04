@@ -398,41 +398,28 @@ private func markNoReflectInfo(decl: Decl): Unit {
 }
 
 // C++: Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:496-535.
-// `moduleName` is GetRootPackageName(pkg.fullPackageName), computed once per clone root by
-// the caller: this visitor runs for every cloned node, and GetRootPackageName copies the
-// whole package name (toArray) on each call.
 private func PerformUpdateAttrDuringClone(genericNode: Node, clonedNode: Node, pkg: Package,
     moduleName: String): Unit {
-    if (let None <- (clonedNode as Decl)) {
-        return
-    }
-    let clonedDecl = (clonedNode as Decl).getOrThrow()
-    let genericDecl = (genericNode as Decl).getOrThrow()
+    if (!clonedNode.IsDecl()) { return }
+    let clonedDecl = (clonedNode as Decl) ?? return ()
     clonedDecl.moduleName = moduleName
     clonedDecl.fullPackageName = pkg.fullPackageName
     clonedDecl.curFile = pkg.files[0]
     // The selfhost manager has no incremental-package walk, so C++ needCompile remains its default true.
     clonedDecl.toBeCompiled = true
     clonedDecl.DisableAttr(Attribute.IMPORTED)
-    if (let None <- clonedDecl.GetGeneric()) {
-        return
-    }
-    var result = false
-    for (typeParameter in clonedDecl.GetGeneric().getOrThrow().typeParameters) {
-        result = result || typeParameter.GetTy().getOrThrow().IsGeneric()
-    }
-    if (result && clonedNode.TestAttr(Attribute.GENERIC)) {
-        if (let Some(outerDecl) <- clonedDecl.outerDecl) {
-            if (outerDecl.IsFunc()) {
-                return
-            }
+    if (!clonedDecl.TestAttr(Attribute.GENERIC)) { return }
+    let generic = clonedDecl.GetGeneric() ?? return ()
+    for (typeParameter in generic.typeParameters) {
+        if (typeParameter.GetTy().getOrThrow().IsGeneric()) {
+            if (clonedDecl.outerDecl?.IsFunc() ?? false) { return }
+            clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
+            clonedDecl.genericDecl = (genericNode as Decl).getOrThrow()
+            return
         }
-        clonedNode.EnableAttr(Attribute.GENERIC_INSTANTIATED)
-        clonedDecl.genericDecl = genericDecl
-    } else if (!result && clonedNode.TestAttr(Attribute.GENERIC)) {
-        clonedNode.DisableAttr(Attribute.GENERIC)
-        clonedNode.EnableAttr(Attribute.GENERIC_INSTANTIATED)
     }
+    clonedDecl.DisableAttr(Attribute.GENERIC)
+    clonedDecl.EnableAttr(Attribute.GENERIC_INSTANTIATED)
 }
 
 private func buildDefaultParamGenericsTyMap(funcDecl: FuncDecl): TypeSubst {
@@ -560,6 +547,8 @@ private class CloneTypeInstantiator {
     private let typeMapping: TypeSubst
     private let g2gTyMap: TypeSubst
     private let memo = HashMap<Int64, Ty>()
+    private var lastTypeId: Int64 = 0
+    private var lastResult: Option<Ty> = None
 
     init(typeManager: TypeManager, typeMapping: TypeSubst, g2gTyMap: TypeSubst) {
         this.typeManager = typeManager
@@ -568,7 +557,13 @@ private class CloneTypeInstantiator {
     }
 
     private func Instantiate(ty: Ty): Ty {
-        if (let Some(instantiated) <- memo.get(ty.objectId)) {
+        let id = ty.objectId
+        if (id == lastTypeId && (let Some(recent) <- lastResult)) {
+            return recent
+        }
+        if (let Some(instantiated) <- memo.get(id)) {
+            lastTypeId = id
+            lastResult = instantiated
             return instantiated
         }
         // Generic function and tuple types are normalized even with no parameter remapping.
@@ -578,16 +573,18 @@ private class CloneTypeInstantiator {
             GetOriginalTy(ty, g2gTyMap, typeManager)
         }
         let instantiated = typeManager.GetInstantiatedTy(original, typeMapping)
-        memo[ty.objectId] = instantiated
+        memo[id] = instantiated
+        lastTypeId = id
+        lastResult = instantiated
         return instantiated
     }
 
     func UpdateNode(genericNode: Node, clonedNode: Node): Unit {
-        let genericTy = genericNode.GetTy()
-        if (Ty.IsTyCorrect(genericTy)) {
-            clonedNode.SetTy(Instantiate(genericTy.getOrThrow()))
+        if ((let Some(genericTy) <- genericNode.GetTy()) && Ty.IsTyCorrect(genericTy)) {
+            clonedNode.SetTy(Instantiate(genericTy))
         }
-        if (let Some(refExpr) <- (clonedNode as NameReferenceExpr)) {
+        if ((clonedNode.astKind == ASTKind.REF_EXPR || clonedNode.astKind == ASTKind.MEMBER_ACCESS) &&
+            (let Some(refExpr) <- (clonedNode as NameReferenceExpr))) {
             if (let Some(parentTy) <- refExpr.matchedParentTy) {
                 refExpr.matchedParentTy = Instantiate(parentTy)
             }
@@ -847,9 +844,8 @@ internal class InstantiationWalkState {
     let promotion: Promotion
     let policy: InstantiationPolicy
     let structContext = ArrayList<Decl>()
-    // Worker states must not publish visit marks into the shared AST. Such a state keeps one
-    // walker for all of its rearrange roots and nested desugar walks, so that walker's local
-    // visited set is the only per-worker record of the nodes already rearranged.
+    // Each state owns its walker across rearrange roots and nested desugar walks.
+    // Worker walkers keep their visit marks local.
     let localVisits: Bool
     var rearrangeWalker: Option<Walker> = None
     var curTriggerNode: Option<Node> = None
@@ -1653,13 +1649,12 @@ class GenericInstantiationManagerImpl {
     }
 
     private func InstantiateGenericDeclInWorker(decl: Decl, typeMapping: TypeSubst, pkg: Package,
-        workerTm: TypeManager, workerPolicy: InstantiationPolicy,
+        moduleName: String, workerTm: TypeManager, workerPolicy: InstantiationPolicy,
         localRegs: ArrayList<(Decl, Decl)>): Decl {
         if (typeMapping.IsEmpty()) {
             return decl
         }
         let types = CloneTypeInstantiator(workerTm, typeMapping, buildCloneGenericToGenericMap(decl))
-        let moduleName = GetRootPackageName(pkg.fullPackageName)
         let cloned = PartialInstantiation.InstantiateParallel(decl, { source: Node, target: Node =>
             types.UpdateNode(source, target)
             PerformUpdateAttrDuringClone(source, target, pkg, moduleName)
@@ -1798,7 +1793,7 @@ class GenericInstantiationManagerImpl {
             if (!action.isWalkChildren()) {
                 return action
             }
-            if ((let Some(expr) <- (node as Expr)) && (let Some(desugar) <- expr.desugarExpr)) {
+            if (node.IsExpr() && (let Some(expr) <- (node as Expr)) && (let Some(desugar) <- expr.desugarExpr)) {
                 let _ = walkerBox.value.getOrThrow().WalkNode(desugar)
                 return VisitAction.SKIP_CHILDREN
             }
@@ -2089,6 +2084,7 @@ class GenericInstantiationManagerImpl {
         if (ci.diag.getOrThrow().GetErrorCount() != 0u64) { return }
         let tm = ci.typeManager
         let initialInstCount = pkg.genericInstantiatedDecls.size
+        let moduleName = GetRootPackageName(pkg.fullPackageName)
         let discoveryEdges = HashMap<Int64, ArrayList<Node>>()
         let discoverySeen = HashSet<DiscoveryEdgeKey>()
         let cloneRecordsByInstId = HashMap<Int64, (Decl, ArrayList<(Decl, Decl)>)>()
@@ -2326,7 +2322,7 @@ class GenericInstantiationManagerImpl {
                         let task = waveCloneBatch[k]
                         let regs = ArrayList<(Decl, Decl)>()
                         clonedDecls[k] = Some(InstantiateGenericDeclInWorker(
-                            task.genericDecl, task.subst, pkg, tm, policy, regs))
+                            task.genericDecl, task.subst, pkg, moduleName, tm, policy, regs))
                         clonedRegs[k] = regs
                     }
                 } else {
@@ -2341,7 +2337,7 @@ class GenericInstantiationManagerImpl {
                                 let task = waveCloneBatch[k]
                                 let regs = ArrayList<(Decl, Decl)>()
                                 clonedDecls[k] = Some(InstantiateGenericDeclInWorker(
-                                    task.genericDecl, task.subst, pkg, workerTm, workerPolicy, regs))
+                                    task.genericDecl, task.subst, pkg, moduleName, workerTm, workerPolicy, regs))
                                 clonedRegs[k] = regs
                             }
                             workerTm
@@ -2550,7 +2546,7 @@ class GenericInstantiationManagerImpl {
                 if (node.TestAttr(Attribute.HAS_INITIAL)) { return VisitAction.SKIP_CHILDREN }
             case _ => ()
         }
-        if (let Some(decl) <- (node as Decl)) {
+        if (node.IsDecl() && (let Some(decl) <- (node as Decl))) {
             if (decl.astKind == ASTKind.CLASS_DECL && decl.identifier.Val().startsWith(BOX_DECL_PREFIX)) {
                 return VisitAction.SKIP_CHILDREN
             }
@@ -2571,9 +2567,9 @@ class GenericInstantiationManagerImpl {
 
     private func PopStructContext(node: Node, state: InstantiationWalkState): VisitAction {
         let structContext = state.structContext
-        if (let Some(decl) <- (node as Decl)) {
-            if (!structContext.isEmpty() && NeedSwitchContext(decl) &&
-                SameDecl(structContext[structContext.size - 1], decl)) {
+        if (node.IsDecl() && (let Some(decl) <- (node as Decl))) {
+            if (!structContext.isEmpty() && SameDecl(structContext[structContext.size - 1], decl) &&
+                NeedSwitchContext(decl)) {
                 structContext.remove(at: structContext.size - 1)
             }
         }
@@ -2978,28 +2974,17 @@ class GenericInstantiationManagerImpl {
     }
 
     private func RearrangeReferencesInNode(root: Node, state: InstantiationWalkState): Unit {
-        if (!state.localVisits) {
-            let walker = Walker(root, rearrangeWalkerID, visitPre: { node: Node =>
-                CheckNodeRearrangement(node, state)
-            }, visitPost: { node: Node =>
-                PopStructContext(node, state)
-            })
-            let _ = walker.Walk()
-            return
-        }
-        // A fresh local-visits walker per root needed a second, state-wide set to skip nodes an
-        // earlier root had reached, so every node was hashed and stored twice. Reusing the state's
-        // walker makes its own set that state-wide record: a node reached again is dropped by
-        // WalkNode before either callback runs, which is what the second set arranged.
         if (let Some(shared) <- state.rearrangeWalker) {
             let _ = shared.WalkNode(root)
             return
         }
-        let created = Walker(root, localVisits: true, visitPre: { node: Node =>
-            CheckNodeRearrangement(node, state)
-        }, visitPost: { node: Node =>
-            PopStructContext(node, state)
-        })
+        let pre = { node: Node => CheckNodeRearrangement(node, state) }
+        let post = { node: Node => PopStructContext(node, state) }
+        let created = if (state.localVisits) {
+            Walker(root, localVisits: true, visitPre: pre, visitPost: post)
+        } else {
+            Walker(root, rearrangeWalkerID, visitPre: pre, visitPost: post)
+        }
         state.rearrangeWalker = Some(created)
         let _ = created.WalkNode(root)
     }
@@ -3007,7 +2992,7 @@ class GenericInstantiationManagerImpl {
     private func CheckNodeRearrangement(node: Node, state: InstantiationWalkState): VisitAction {
         let action = CheckVisitedNode(node, state, true)
         if (!action.isWalkChildren()) { return action }
-        if ((let Some(expr) <- (node as Expr)) && (let Some(desugar) <- expr.desugarExpr)) {
+        if (node.IsExpr() && (let Some(expr) <- (node as Expr)) && (let Some(desugar) <- expr.desugarExpr)) {
             RearrangeReferencesInNode(desugar, state)
             ClearInstTysIsNeeded(node)
             return VisitAction.SKIP_CHILDREN
@@ -3030,11 +3015,13 @@ class GenericInstantiationManagerImpl {
                     RearrangeTypeReference(typeNode, state)
                     return VisitAction.SKIP_CHILDREN
                 }
-            case _ =>
-                if (let Some(typeNode) <- (node as Type)) {
-                    RearrangeTypeReference(typeNode, state)
-                } else if (let Some(pattern) <- (node as Pattern)) {
+            case ASTKind.TUPLE_PATTERN | ASTKind.ENUM_PATTERN | ASTKind.TYPE_PATTERN =>
+                if (let Some(pattern) <- (node as Pattern)) {
                     UpdateTypePatternMatchResult(pattern, state.typeManager)
+                }
+            case _ =>
+                if (IsTypeKindIndex(node.astKindIndex) && (let Some(typeNode) <- (node as Type))) {
+                    RearrangeTypeReference(typeNode, state)
                 }
         }
         return VisitAction.WALK_CHILDREN
@@ -3227,20 +3214,20 @@ class GenericInstantiationManagerImpl {
     }
 
     private func RearrangeTypeReference(typeNode: Type, state: InstantiationWalkState): Unit {
-        if (!Ty.IsTyCorrect(typeNode.GetTy())) {
+        let typeTy = typeNode.GetTy() ?? return ()
+        if (!Ty.IsTyCorrect(typeTy) || typeTy.HasGeneric() || typeTy.HasIntersectionTy()) {
             return
         }
-        if (let Some(typeTy) <- typeNode.GetTy()) {
-            if (typeTy.HasGeneric() || typeTy.HasIntersectionTy()) {
-                return
-            }
-            if (let Some(target) <- Ty.GetDeclPtrOfTy(typeTy)) {
-                let instantiatedDecl = GetInstantiatedTarget(typeTy, target, typeTy.typeArgs, None, state)
-                if (let Some(refType) <- (typeNode as RefType)) {
+        if (let Some(target) <- Ty.GetDeclPtrOfTy(typeTy)) {
+            let instantiatedDecl = GetInstantiatedTarget(typeTy, target, typeTy.typeArgs, None, state)
+            match (typeNode.astKind) {
+                case ASTKind.REF_TYPE =>
+                    let refType = (typeNode as RefType).getOrThrow()
                     refType.ref.target = instantiatedDecl
-                } else if (let Some(qualifiedType) <- (typeNode as QualifiedType)) {
+                case ASTKind.QUALIFIED_TYPE =>
+                    let qualifiedType = (typeNode as QualifiedType).getOrThrow()
                     qualifiedType.target = instantiatedDecl
-                }
+                case _ => ()
             }
         }
     }

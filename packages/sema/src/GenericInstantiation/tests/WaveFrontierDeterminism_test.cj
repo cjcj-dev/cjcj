@@ -32,6 +32,10 @@ private func runGIWithJobs(code: String, jobs: UInt64): (ArrayList<String>, Int6
     let remainingBoxed = [0]
     for (decl in pkg.genericInstantiatedDecls) {
         if (decl.IsNominalDecl() || decl is FuncDecl) {
+            if (decl.TestAttr(Attribute.GENERIC_INSTANTIATED) && !decl.TestAttr(Attribute.IMPORTED)) {
+                @Expect(decl.fullPackageName, pkg.fullPackageName)
+                @Expect(decl.moduleName, "wave.")
+            }
             names.add(mangler.Mangle(decl))
         }
         Walker(decl, localVisits: true, visitPre: { node: Node =>
@@ -52,6 +56,7 @@ class WaveFrontierDeterminismTest {
     @TestCase
     func serialAndParallelGIProduceIdenticalInstantiationsAndMangledNames(): Unit {
         let code = """
+            package wave.determinism
             import std.collection.{ArrayList, HashMap}
 
             interface Marker {
@@ -120,8 +125,8 @@ class WaveFrontierDeterminismTest {
             }
             """
         let (serialNames, serialNonInt, serialBoxed, serialErrs) = runGIWithJobs(code, 1u64)
-        let (parallelNames1, parallelNonInt, parallelBoxed, parallelErrs) = runGIWithJobs(code, 8u64)
-        let (parallelNames2, _, _, parallelErrs2) = runGIWithJobs(code, 8u64)
+        let (parallelNames1, parallelNonInt, parallelBoxed, parallelErrs) = runGIWithJobs(code, 48u64)
+        let (parallelNames2, _, _, parallelErrs2) = runGIWithJobs(code, 48u64)
 
         @Expect(serialErrs, 0u64)
         @Expect(parallelErrs, 0u64)
@@ -137,7 +142,7 @@ class WaveFrontierDeterminismTest {
         for (i in 0..parallelNames1.size) {
             @Expect(parallelNames2[i], parallelNames1[i])
         }
-        // Serial (jobs=1) and parallel (jobs=8) produce the exact same instantiated decl
+        // Serial (jobs=1) and parallel (jobs=48) produce the exact same instantiated decl
         // set and mangled names (including extend indices and local function ordinals).
         let serialSet = HashSet<String>(serialNames)
         let parallelSet = HashSet<String>(parallelNames1)

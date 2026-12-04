@@ -53,10 +53,13 @@ private func CopyNodeField(source: Node, target: Node): Unit {
     target.end = source.end
     target.SetTy(source.GetTy().getOrThrow())
     target.resolvedMode = source.resolvedMode
-    if ((let Some(fromExpr) <- (source as Expr)) && (let Some(toExpr) <- (target as Expr))) {
+    if (source.IsExpr() && (let Some(fromExpr) <- (source as Expr)) &&
+        (let Some(toExpr) <- (target as Expr))) {
         toExpr.expectedLocalMode = fromExpr.expectedLocalMode
+    } else if (IsTypeKindIndex(source.astKindIndex) && (let Some(t) <- (source as Type)) &&
+        (let Some(u) <- (target as Type))) {
+        u.modal = t.modal
     }
-    if ((let Some(t) <- (source as Type)) && (let Some(u) <- (target as Type))) { u.modal = t.modal }
     target.curMacroCall = source.curMacroCall
     target.isInMacroCall = source.isInMacroCall
     CopyNodeScopeInfo(target, source)
@@ -2005,22 +2008,20 @@ public class PartialInstantiation {
 
     private func InstantiateWithRearrange(node: Node, visitor: (Node, Node) -> Unit): Node {
         let collectMap = { from: Node, target: Node =>
-            if (let Some(sourceDecl) <- (from as Decl)) {
+            if (from.IsDecl() && (let Some(sourceDecl) <- (from as Decl))) {
                 if (let Some(targetDecl) <- (target as Decl)) {
                     source2cloned[sourceDecl.objectId] = targetDecl
                     recordDeclRegistration(sourceDecl, targetDecl)
                     AddPointerFixup(sourceDecl.outerDecl, targetDecl, PointerFixup.DeclOuterDecl)
                     AddPointerFixup(sourceDecl.genericDecl, targetDecl, PointerFixup.DeclGenericDecl)
                 }
-            }
-            if (let Some(sourceExpr) <- (from as Expr)) {
+            } else if (from.IsExpr() && (let Some(sourceExpr) <- (from as Expr))) {
                 if (let Some(targetExpr) <- (target as Expr)) {
                     source2cloned[sourceExpr.objectId] = targetExpr
                     AddPointerFixup(sourceExpr.sourceExpr, targetExpr, PointerFixup.ExprSourceExpr)
                     AddPointerFixup(sourceExpr.mapExpr, targetExpr, PointerFixup.ExprMapExpr)
                 }
-            }
-            if (let Some(sourceFuncBody) <- (from as FuncBody)) {
+            } else if (let Some(sourceFuncBody) <- (from as FuncBody)) {
                 if (let Some(targetFuncBody) <- (target as FuncBody)) {
                     source2cloned[sourceFuncBody.objectId] = targetFuncBody
                     AddPointerFixup(sourceFuncBody.funcDecl, targetFuncBody, PointerFixup.FuncBodyFuncDecl)
@@ -2031,8 +2032,7 @@ public class PartialInstantiation {
                         PointerFixup.FuncBodyParentStruct)
                     AddPointerFixup(sourceFuncBody.parentEnum, targetFuncBody, PointerFixup.FuncBodyParentEnum)
                 }
-            }
-            if (let Some(sourcePattern) <- (from as Pattern)) {
+            } else if (let Some(sourcePattern) <- (from as Pattern)) {
                 if (let Some(targetPattern) <- (target as Pattern)) {
                     source2cloned[sourcePattern.objectId] = targetPattern
                     AddPointerFixup(sourcePattern.ctxExpr, targetPattern, PointerFixup.PatternCtxExpr)
