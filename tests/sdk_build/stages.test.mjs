@@ -1474,6 +1474,42 @@ test('Release builds the Intel host next to cross-std and switches Node only for
   for(const i of [rosetta,x64])assert.equal(pkg.steps[i].if,"matrix.host == 'darwin-x64'");
 });
 
+test('release host-sdk passes --local-mode-api to Build final std only on linux-x64',linux,()=>{
+  const host=releaseJobs()['host-sdk'];
+  assert.equal(host.env.PLATFORM,'${{ matrix.platform }}');
+  const platforms=host.strategy.matrix.include.map(row=>row.platform);
+  assert.deepEqual(platforms,['linux-x64','linux-aarch64','darwin-arm64','windows-x64']);
+  const step=host.steps.find(s=>s.name==='Build final std');
+  assert.ok(step?.run,'missing host-sdk Build final std step');
+  for(const platform of platforms){
+    const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\n`+step.run],
+      {env:{...process.env,PLATFORM:platform},encoding:'utf8'});
+    assert.equal(result.status,0,platform+': '+result.stderr);
+    const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
+    assert.equal(calls.length,1,platform+': expected single node call');
+    const argv=calls[0];
+    assert.equal(argv[0],'build/build-stdlib.mjs',platform);
+    assert.equal(argv[argv.indexOf('--stage')+1],'stage3-std',platform);
+    assert.ok(!argv.includes(''),platform+': unexpected empty argv element: '+JSON.stringify(argv));
+    assert.equal(argv.includes('--local-mode-api'),platform==='linux-x64',platform+': '+JSON.stringify(argv));
+  }
+});
+
+test('release host-sdk-darwin-x64 omits --local-mode-api from Cross-build final std',linux,()=>{
+  const intel=releaseJobs()['host-sdk-darwin-x64'];
+  const step=intel.steps.find(s=>s.run?.includes('build/build-stdlib.mjs'));
+  assert.ok(step?.run,'missing host-sdk-darwin-x64 build-stdlib step');
+  const result=spawnSync('bash',['-euo','pipefail','-c',`node(){ printf '%s\\037' "$@"; printf '\\n'; }\nrm(){ :; }\n`+step.run],
+    {env:{...process.env,VERSION:'0.0.2'},encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const calls=result.stdout.trimEnd().split('\n').map(line=>line.split('\x1f').slice(0,-1));
+  const std=calls.find(c=>c[0]==='build/build-stdlib.mjs');
+  assert.ok(std,'missing build/build-stdlib.mjs invocation');
+  assert.equal(std[std.indexOf('--stage')+1],'stage3-std');
+  assert.equal(std[std.indexOf('--platform')+1],'darwin-x64');
+  assert.equal(std.includes('--local-mode-api'),false,'darwin-x64 must not pass --local-mode-api: '+JSON.stringify(std));
+});
+
 test('Windows stdlib build normalizes CANGJIE_HOME, --target-lib and --include to forward slashes',linux,t=>{
   const dir=fixture(t);
   const src=path.join(dir,'a\\cjcj\\src'),sdk=path.join(dir,'a\\cjcj\\stage0'),rt=path.join(dir,'a\\cjcj\\rt'),out=path.join(dir,'a\\cjcj\\out'),inc=path.join(dir,'a\\cjcj\\inc');
