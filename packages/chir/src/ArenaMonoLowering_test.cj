@@ -27,7 +27,7 @@ private class MonoTestImports <: SemaImportManager {
     public func ExportDeclsWithContent(saveFileWithAbsPath: Bool, pkg: AstPackage): Unit { throw IllegalStateException("unexpected import") }
     public func GetCjoManager(): SemaCjoManager { throw IllegalStateException("unexpected import") }
     public func GetAllImportedPackages(includeMacroPkg: Bool): ArrayList<PackageDecl> { throw IllegalStateException("unexpected import") }
-    public func GetPackageDecl(fullPackageName: String): Option<PackageDecl> { throw IllegalStateException("unexpected import") }
+    public func GetPackageDecl(fullPackageName: String): Option<PackageDecl> { return None }
     public func GetPackage(fullPackageName: String): Option<AstPackage> { throw IllegalStateException("unexpected import") }
     public func GetDepPkgCjoPaths(): HashMap<String, String> { throw IllegalStateException("unexpected import") }
     public func GetImportedDecl<T>(fullPackageName: String, name: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
