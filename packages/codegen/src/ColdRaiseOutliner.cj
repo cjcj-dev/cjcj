@@ -27,10 +27,18 @@ private const COLD_RAISE_TYPE_METADATA: Int32 = 14
 private const COLD_RAISE_TYPE_BFLOAT: Int32 = 18
 // Malloc + constructor + throw: anything smaller is not worth a call frame.
 private const COLD_RAISE_MIN_CALLS: Int64 = 3
-// Backstop only (untuned), counted on unoptimized codegen IR: inlinehint just
-// lifts the threshold to 325 and LLVM still costs the simplified body, so this
-// cap guards pathological leaves rather than sizing the inline decision.
-private const COLD_EXIT_HINT_MAX_HOT_INSTS: Int64 = 512
+// Counted on unoptimized codegen IR. inlinehint lifts the O2 threshold to 325
+// and InlineCost charges 5 per surviving instruction, so a body that keeps
+// more than 65 instructions after simplification can never use the hint. 256
+// leaves 4x headroom for the reloads and casts codegen IR still carries. A
+// larger leaf cannot pass; hinting it only makes the cost analysis at each of
+// its call sites run 100 points further before it gives up.
+private const COLD_EXIT_HINT_MAX_HOT_INSTS: Int64 = 256
+
+// The cap as the rest of the package sees it; the constant stays file-private.
+func ColdExitHintMaxHotInsts(): Int64 {
+    return COLD_EXIT_HINT_MAX_HOT_INSTS
+}
 
 /**
  * Moves user raise paths out of hot functions. A candidate is a single block,
@@ -154,7 +162,7 @@ func MarkColdExitAccessorInlineHint(rawFunction: LLVMValueRef): Bool {
                 }
                 if (hot) {
                     hotInsts++
-                    if (hotInsts > COLD_EXIT_HINT_MAX_HOT_INSTS) {
+                    if (hotInsts > ColdExitHintMaxHotInsts()) {
                         return false
                     }
                 }

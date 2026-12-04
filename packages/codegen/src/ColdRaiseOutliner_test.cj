@@ -225,4 +225,47 @@ public class ColdRaiseOutlinerTest {
             module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
+
+    // A guard into an unreachable cold block, then `hotInsts` hot-path
+    // instructions in total: the entry compare and branch, fillers, and the ret.
+    private func EmitGuardedLeaf(ir: IRBuilder2, module: CGModule, name: String, hotInsts: Int64): LLVMValueRef {
+        let i64 = unsafe { LLVMInt64TypeInContext(ir.GetLLVMContext().raw) }
+        let function = module.GetOrInsertFunction(name, MakeType(i64, [i64]))
+        let entry = AppendBlock(ir, function, "entry")
+        let cold = AppendBlock(ir, function, "cold")
+        let hot = AppendBlock(ir, function, "hot")
+        let index = unsafe { LLVMGetParam(function, 0u32) }
+        ir.SetInsertPoint(entry)
+        let isBad = ir.CreateICmp(LLVMIntPredicate.EQ, index, ir.GetInt64(0))
+        let _ = ir.CreateCondBr(isBad, cold, hot)
+        ir.SetInsertPoint(cold)
+        let _ = ir.CreateUnreachable()
+        ir.SetInsertPoint(hot)
+        var filler: Int64 = 3
+        while (filler < hotInsts) {
+            let _ = ir.CreateICmp(LLVMIntPredicate.EQ, index, ir.GetInt64(filler))
+            filler++
+        }
+        let _ = ir.CreateRet(index)
+        return function
+    }
+
+    @TestCase
+    public func hintStopsAtTheHotInstructionCap(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let module = NewModule(builder)
+        try (ir = IRBuilder2(module)) {
+            let atCap = EmitGuardedLeaf(ir, module, "cold.raise.test.at.cap", ColdExitHintMaxHotInsts())
+            @Expect(MarkColdExitAccessorInlineHint(atCap), true)
+            @Expect(HasEnumFnAttr(atCap, "inlinehint"), true)
+
+            let overCap = EmitGuardedLeaf(ir, module, "cold.raise.test.over.cap", ColdExitHintMaxHotInsts() + 1)
+            @Expect(MarkColdExitAccessorInlineHint(overCap), false)
+            @Expect(HasEnumFnAttr(overCap, "inlinehint"), false)
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
 }
