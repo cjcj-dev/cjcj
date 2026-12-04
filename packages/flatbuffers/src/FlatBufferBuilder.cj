@@ -1,6 +1,7 @@
 package cjcj::flatbuffers
 
 import std.collection.*
+import std.runtime.blackBox
 
 public type FlatBufferOffset = UInt32
 
@@ -20,13 +21,30 @@ private class VectorDownward {
     ~init() { unsafe { LibC.free(storage) } }
 
     public func reset(): Unit {
-        unsafe { LibC.free(storage) }
+        let old = storage
         storage = CPointer<UInt8>()
         reserved = 0
         clear()
+        unsafe { LibC.free(old) }
     }
 
     public func data(): CPointer<UInt8> { return unsafe { storage + cur } }
+
+    public func copyToArray(): Array<UInt8> {
+        let len = size
+        let result = Array<UInt8>(len, repeat: 0u8)
+        if (len > 0) {
+            let ptr = data()
+            let handle = unsafe { acquireArrayRawData(result) }
+            try {
+                unsafe { memcpy(handle.pointer, ptr, UIntNative(len)) }
+            } finally {
+                unsafe { releaseArrayRawData(handle) }
+                let _ = blackBox(this)
+            }
+        }
+        return result
+    }
 
     public func release(): DetachedBuffer {
         let result = DetachedBuffer(storage, data(), size)
@@ -69,6 +87,7 @@ private class VectorDownward {
             unsafe { memcpy(storage + start, handle.pointer, UIntNative(bytes.size)) }
         } finally {
             unsafe { releaseArrayRawData(handle) }
+            let _ = blackBox(this)
         }
     }
 
@@ -150,6 +169,7 @@ private class VectorDownward {
             unsafe { storage.write(start + idx, 0u8) }
             idx++
         }
+        let _ = blackBox(this)
     }
 
     public func pop(bytesToRemove: Int64): Unit {
@@ -225,7 +245,8 @@ public class FlatBufferBuilder <: Resource {
         return buffer.size
     }
 
-    // flatbuffer_builder.h:205-211,218-224. Pointer is borrowed until mutation/Release.
+    // flatbuffer_builder.h:205-211,218-224. Pointer is borrowed until mutation/Release;
+    // callers must keep this builder reachable for the duration of pointer use.
     public func GetBufferPointer(): CPointer<UInt8> {
         if (!finished || closed) {
             throw IllegalStateException("flatbuffer is not finished")
@@ -252,14 +273,11 @@ public class FlatBufferBuilder <: Resource {
 
     // Explicit adapter for consumers whose public wire reader still requires Array.
     public func GetBufferArray(): Array<UInt8> {
-        let ptr = GetBufferPointer()
-        let result = Array<UInt8>(buffer.size, repeat: 0u8)
-        let handle = unsafe { acquireArrayRawData(result) }
-        try {
-            unsafe { memcpy(handle.pointer, ptr, UIntNative(result.size)) }
-        } finally {
-            unsafe { releaseArrayRawData(handle) }
+        if (!finished || closed) {
+            throw IllegalStateException("flatbuffer is not finished")
         }
+        let result = buffer.copyToArray()
+        let _ = blackBox(this)
         return result
     }
 
@@ -653,6 +671,7 @@ public class FlatBufferBuilder <: Resource {
         for (idx in 0..size) {
             hash = (hash ^ UInt64(buffer.readAt(offset, idx))) * 1099511628211u64
         }
+        let _ = blackBox(buffer)
         return hash
     }
 
@@ -662,12 +681,15 @@ public class FlatBufferBuilder <: Resource {
         if (previous < size || previous > candidate - size || Int64(BufferReadU16AtOffset(previous, 0)) != size) {
             return false
         }
+        var equal = true
         for (idx in 2..size) {
             if (buffer.readAt(candidate, idx) != buffer.readAt(previous, idx)) {
-                return false
+                equal = false
+                break
             }
         }
-        return true
+        let _ = blackBox(buffer)
+        return equal
     }
 
     // flatbuffer_builder.h:325-341 (TrackField/AddElement field-location recording).
