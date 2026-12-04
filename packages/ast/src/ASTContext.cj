@@ -864,24 +864,6 @@ public class ASTContext {
         }
     }
 
-    public func DiscardBodyEdits(): Unit {
-        if (bodyParent.isNone()) {
-            throw IllegalStateException("Body edits require a body overlay")
-        }
-        let _ = nodeTypeCheckCache.TakeSparse()
-        let _ = bodyFuncArgReachable.TakeSparse()
-        let _ = bodyLastTargetTypes.TakeSparse()
-        bodyDeletedIds.clear()
-        localDeclEdits.clear()
-        targetTypeMap.ClearBodyTargets()
-        localDeletedIds.clear()
-        localDeclMap.clear()
-        currentCheckingNodes.clear()
-        currentScopeLevel = 0u32
-        currentScopeName = TOPLEVEL_SCOPE_NAME
-        searcher.InvalidateCache()
-    }
-
     private func EditDecls(names: Names): ArrayList<Decl> {
         if (let Some(parent) <- bodyParent) {
             if (let Some(values) <- localDeclMap.get(names)) { return values }

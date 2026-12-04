@@ -2694,19 +2694,6 @@ public class TypeManager {
         }
     }
 
-    public func ResetAfterDeferredBody(): Unit {
-        constraints.Clear()
-        unsolvedTyVars.clear()
-        tyVarScopes.clear()
-        tyVarScopes.add(TyVarScope())
-        tyVarScopeDepth.clear()
-        instCtxScopes.clear()
-        dummyGenDecls.clear()
-        nextUniqId = 0u64
-        ClearRecordUsedExtends()
-        ReleaseWorkerCaches()
-    }
-
     public func ReleaseWorkerCaches(): Unit {
         ReleaseSemaQueryCaches()
         if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {

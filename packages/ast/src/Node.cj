@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.{AtomicInt64, Mutex}
+import std.sync.{AtomicInt64, AtomicOptionReference, Mutex}
 
 public enum ForInKind {
     | FORIN_INVALID
@@ -964,25 +964,25 @@ public class Reference {
     private static let bodyTargets = BodyField<Reference, Option<ArrayList<Option<Decl>>>>(
         { ref, value, cleared =>
             synchronized(targetsLocks[Int64(ref.targetsStripe)]) {
-                ref.storedTargets = ApplyBodyList(ref.storedTargets, value, cleared)
+                ref.storedTargets.store(ApplyBodyList(ref.storedTargets.load(), value, cleared))
             }
         }, index: 13)
-    private var storedTargets: Option<ArrayList<Option<Decl>>> = None
+    private let storedTargets = AtomicOptionReference<ArrayList<Option<Decl>>>(None)
     public prop targets: ArrayList<Option<Decl>> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
                 (let Some(value) <- bodyTargets.Edit(results, this, node,
-                    { => synchronized(targetsLocks[Int64(targetsStripe)]) { CopyBodyList(storedTargets) } },
+                    { => synchronized(targetsLocks[Int64(targetsStripe)]) { CopyBodyList(storedTargets.load()) } },
                     EnsureBodyList<Option<Decl>>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedTargets) {
+            if (let Some(value) <- storedTargets.load()) {
                 return value
             }
             return synchronized(targetsLocks[Int64(targetsStripe)]) {
-                if (let Some(value) <- storedTargets) {
+                if (let Some(value) <- storedTargets.load()) {
                     value
                 } else {
                     let value = ArrayList<Option<Decl>>(0)
-                    storedTargets = Some(value)
+                    storedTargets.store(Some(value))
                     value
                 }
             }
@@ -1001,20 +1001,15 @@ public class Reference {
     public func GetTargetsOrNone(): Option<ArrayList<Option<Decl>>> {
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- owner) &&
             (let Some(value) <- bodyTargets.Find(results, node)) && IsAttachedTo(node)) { return value }
-        return storedTargets
+        return storedTargets.load()
     }
 
     public func ClearTargets(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) && (let Some(node) <- WriteOwner(results)) &&
             bodyTargets.Clear(results, this, node, None, ClearBodyList<Option<Decl>>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedTargets)
-            storedTargets = None
-            return
-        }
         synchronized(targetsLocks[Int64(targetsStripe)]) {
-            ClearBodyList(storedTargets)
-            storedTargets = None
+            ClearBodyList(storedTargets.load())
+            storedTargets.store(None)
         }
     }
 

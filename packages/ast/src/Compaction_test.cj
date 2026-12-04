@@ -415,12 +415,15 @@ class ASTCompactionTest {
         fn.retTy = intTy
         @Expect(!fn.HasIdealTy() && !fn.HasQuestTy() && !fn.HasIntersectionTy())
 
-        // In-place typeArgs mutation + RefreshAggregateFlags updates flags cleanly.
-        let mutableTup = TupleTy([idealInt, intTy])
-        @Expect(mutableTup.HasIdealTy())
-        mutableTup.typeArgs[0] = intTy
-        mutableTup.RefreshAggregateFlags()
-        @Expect(!mutableTup.HasIdealTy())
+        // In-place typeArgs mutation + RefreshAggregateFlags updates flags cleanly,
+        // and parent Ty holding the mutated child must NOT report stale true.
+        let mutableChild = ArrayTy(idealInt, 1)
+        let parentOfMutable = TupleTy([mutableChild, intTy])
+        @Expect(mutableChild.HasIdealTy() && parentOfMutable.HasIdealTy())
+        mutableChild.typeArgs[0] = intTy
+        mutableChild.RefreshAggregateFlags()
+        @Expect(!mutableChild.HasIdealTy())
+        @Expect(!parentOfMutable.HasIdealTy())
     }
 
     @TestCase

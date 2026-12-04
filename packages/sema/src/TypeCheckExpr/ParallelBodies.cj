@@ -433,9 +433,9 @@ extend TypeChecker {
         let results = ArrayList<TaskResult<Unit>>()
         for (ordinal in 0..width) {
             results.add(queue.AddTask<Unit>({ =>
-                let workerCtx = ctx.ForkForBodyOverlay()
-                let buffer = plan.diagnostics.ForkForBody()
-                let worker = NewBodyWorker(UInt64(ordinal), buffer)
+                var workerCtx = ctx.ForkForBodyOverlay()
+                var buffer = plan.diagnostics.ForkForBody()
+                var worker = NewBodyWorker(UInt64(ordinal), buffer)
                 let walkerScratch = BodyWalkerScratch()
                 while (let Some(index) <- scheduler.Claim()) {
                     var checked = false
@@ -456,11 +456,14 @@ extend TypeChecker {
                         scheduler.Release(index)
                     }
                     if (!checked) {
-                        // A defer may unwind an incomplete overload or inference session.
-                        worker.activeEnumConstructorRegistrations.clear()
-                        worker.impl.typeManager.ResetAfterDeferredBody()
-                        workerCtx.DiscardBodyEdits()
-                        let _ = buffer.TakeBodyEmissions()
+                        // A defer may unwind an incomplete overload or inference session;
+                        // allocate a fresh worker so zero state can leak across bodies.
+                        worker.impl.typeManager.ReleaseWorkerCaches()
+                        workerCtx.ReleaseTypeCheckCache()
+                        workerCtx.searcher.InvalidateCache()
+                        workerCtx = ctx.ForkForBodyOverlay()
+                        buffer = plan.diagnostics.ForkForBody()
+                        worker = NewBodyWorker(UInt64(ordinal), buffer)
                     } else {
                         workerCtx.searcher.TrimCacheIfLarge(limit: 256)
                         worker.impl.typeManager.TrimWorkerCachesIfLarge(limit: 1024)

@@ -819,4 +819,38 @@ class PackageSemaTableTest {
         }
         @Expect(refEq(lazy.Get().getOrThrow(), first))
     }
+
+    @TestCase
+    func detachFlushesOnlyCurrentOwnerSymbolBindingDeterministically(): Unit {
+        let pkg = Package("detachOwner")
+        let file = File()
+        let firstOwner = RefExpr()
+        let secondOwner = RefExpr()
+        let oldTarget = VarDecl()
+        let newTarget = VarDecl()
+        let decl1 = VarDecl()
+        let decl2 = VarDecl()
+        decl1.initializer = Some(firstOwner)
+        decl2.initializer = Some(secondOwner)
+        file.decls.add(decl1)
+        file.decls.add(decl2)
+        pkg.files.add(file)
+
+        let ctx = ASTContext(pkg)
+        ctx.AssignPackageNodeIds(pkg)
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let slots = Array<Int32>(nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 0)
+
+        let sym = Symbol("rebound", node: firstOwner)
+        firstOwner.symbol = Some(sym)
+        sym.target = Some(oldTarget)
+        // Reassign symbol ownership to secondOwner and bind a different target.
+        sym.node = Some(secondOwner)
+        secondOwner.symbol = Some(sym)
+        sym.target = Some(newTarget)
+
+        ctx.DetachPackageSemaTable(nodes)
+        @Expect(refEq(sym.target.getOrThrow(), newTarget))
+    }
 }

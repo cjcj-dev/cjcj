@@ -1,8 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.Mutex
-import std.sync.AtomicUInt32
+import std.sync.{AtomicOptionReference, AtomicUInt32, Mutex}
 import cjcj::utils.Identifiable
 
 public struct HashID <: Hashable & Equatable<HashID> {
@@ -83,14 +82,14 @@ public class Symbol <: Identifiable {
         }
     }
     private static let childrenMutex = Mutex()
-    private var storedChildren: Option<ArrayList<Symbol>> = None
+    private let storedChildren = AtomicOptionReference<ArrayList<Symbol>>(None)
     public prop children: ArrayList<Symbol> {
         get() {
-            if (let Some(list) <- storedChildren) { return list }
+            if (let Some(list) <- storedChildren.load()) { return list }
             synchronized(childrenMutex) {
-                if (let Some(list) <- storedChildren) { return list }
+                if (let Some(list) <- storedChildren.load()) { return list }
                 let list = ArrayList<Symbol>(0)
-                storedChildren = list
+                storedChildren.store(Some(list))
                 return list
             }
         }

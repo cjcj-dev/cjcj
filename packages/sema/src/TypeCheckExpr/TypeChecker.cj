@@ -298,6 +298,28 @@ private class ParamMemUsage {
 }
 
 extend TypeChecker {
+    internal func MarkDeclCaptured(decl: Decl): Unit {
+        if (let Some((ownedFile, deferred)) <- deferredCaptureMarks) {
+            if ((let Some(declFile) <- decl.curFile) && refEq(declFile, ownedFile)) {
+                decl.EnableAttr(Attribute.IS_CAPTURE)
+            } else {
+                deferred.add(decl)
+            }
+            return
+        }
+        decl.EnableAttr(Attribute.IS_CAPTURE)
+    }
+
+    internal func IsDeclMarkedCaptured(decl: Decl): Bool {
+        if (decl.TestAttr(Attribute.IS_CAPTURE)) { return true }
+        if (let Some((_, deferred)) <- deferredCaptureMarks) {
+            for (d in deferred) {
+                if (refEq(d, decl)) { return true }
+            }
+        }
+        return false
+    }
+
     // C++ src/Sema/TypeCheckExpr.cpp:98-134.
     public func SetCaptureKind(ctx: ASTContext, nre: NameReferenceExpr, curFuncBody: FuncBody): Unit {
         let decl = nre.GetTarget().getOrThrow()
@@ -308,13 +330,13 @@ extend TypeChecker {
                 return
             }
             if (let Some(varDecl) <- (decl as VarDecl)) {
-                varDecl.EnableAttr(Attribute.IS_CAPTURE)
+                MarkDeclCaptured(varDecl)
                 if (varDecl.isVar) {
                     curFuncBody.AddCapturedVar(nre)
                     curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
                 }
             } else if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                funcDecl.EnableAttr(Attribute.IS_CAPTURE)
+                MarkDeclCaptured(funcDecl)
             }
             return
         }
@@ -323,13 +345,13 @@ extend TypeChecker {
                 if (varDecl2.isVar) {
                     curFuncBody.captureKind = CaptureKind.CAPTURE_VAR
                 }
-                if (!varDecl2.TestAttr(Attribute.GLOBAL) && !varDecl2.TestAttr(Attribute.IS_CAPTURE) &&
+                if (!varDecl2.TestAttr(Attribute.GLOBAL) && !IsDeclMarkedCaptured(varDecl2) &&
                     varDecl2.outerDecl.isNone()) {
-                    varDecl2.EnableAttr(Attribute.IS_CAPTURE)
+                    MarkDeclCaptured(varDecl2)
                 }
             } else if (let Some(funcDecl2) <- (decl as FuncDecl)) {
                 if (!funcDecl2.TestAttr(Attribute.GLOBAL) && funcDecl2.outerDecl.isNone()) {
-                    funcDecl2.EnableAttr(Attribute.IS_CAPTURE)
+                    MarkDeclCaptured(funcDecl2)
                 }
             }
         }
@@ -592,7 +614,7 @@ extend TypeChecker {
 
     // C++ src/Sema/TypeChecker.cpp:1755-1758.
     public func IsCapturedCStructOfClosure(decl: VarDecl): Bool {
-        if (!decl.TestAttr(Attribute.IS_CAPTURE)) {
+        if (!IsDeclMarkedCaptured(decl)) {
             return false
         }
         if (let Some(declTy) <- decl.GetTy()) {
@@ -668,32 +690,39 @@ extend TypeChecker {
     // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:202-259.
     public func CheckClosures(ctx: ASTContext, node: Node): Unit {
         let jobs = PostTypeCheckDiagJobs()
-        if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 && (let Some(diag) <- impl.diag)) {
+        if (jobs > 1 && (let Some(pkg) <- (node as Package)) && pkg.files.size > 1 &&
+            (let Some(diag) <- impl.diag) && impl.typeManager.CanForkForBody()) {
             let capped = if (jobs > 16) { 16 } else { jobs }
             let width = if (pkg.files.size < capped) { pkg.files.size } else { capped }
             let nextFile = AtomicInt64(0)
-            let outputs = Array<Option<(Array<Diagnostic>, Option<Exception>)>>(pkg.files.size, repeat: None)
+            let outputs = Array<Option<(Array<Diagnostic>, ArrayList<Decl>, Option<Exception>)>>(pkg.files.size, repeat: None)
             let queue = TaskQueue(width)
             let results = ArrayList<TaskResult<Unit>>(width)
-            for (_ in 0..width) {
+            for (ordinal in 0..width) {
                 results.add(queue.AddTask<Unit>({ =>
                     let workerCtx = ctx.ForkForBodyOverlay()
+                    let workerTm = impl.typeManager.ForkForBodyLight(UInt64(ordinal))
                     try {
                         while (true) {
                             let idx = nextFile.fetchAdd(1)
                             if (idx >= pkg.files.size) { break }
+                            let file = pkg.files[idx]
                             let workerDiag = diag.ForkForBody()
-                            let worker = TypeChecker(this, impl.typeManager, workerDiag)
+                            let deferredMarks = ArrayList<Decl>(0)
+                            let worker = TypeChecker(this, workerTm, workerDiag)
+                            worker.deferredCaptureMarks = Some((file, deferredMarks))
                             var failure: Option<Exception> = None
                             try {
-                                worker.CheckClosuresSingleRoot(workerCtx, pkg.files[idx])
+                                worker.CheckClosuresSingleRoot(workerCtx, file)
                             } catch (e: Exception) {
                                 failure = Some(e)
                             }
-                            outputs[idx] = Some((workerDiag.TakeBodyEmissions(), failure))
+                            outputs[idx] = Some((workerDiag.TakeBodyEmissions(), deferredMarks, failure))
                             workerCtx.searcher.TrimCacheIfLarge(limit: 256)
+                            workerTm.TrimWorkerCachesIfLarge(limit: 1024)
                         }
                     } finally {
+                        workerTm.ReleaseWorkerCaches()
                         workerCtx.searcher.InvalidateCache()
                     }
                 }))
@@ -701,7 +730,8 @@ extend TypeChecker {
             queue.RunAndWaitForAllTasksCompleted()
             for (result in results) { result.get() }
             for (entry in outputs) {
-                if (let Some((batch, failure)) <- entry) {
+                if (let Some((batch, deferredMarks, failure)) <- entry) {
+                    for (decl in deferredMarks) { decl.EnableAttr(Attribute.IS_CAPTURE) }
                     for (d in batch) { diag.HandleDiagnostic(d) }
                     if (let Some(e) <- failure) { throw e }
                 }
@@ -1137,6 +1167,7 @@ public class TypeChecker {
     internal var currentWorkDecl: Option<FuncDecl> = None
     internal var bodyRootStarted = false
     internal let activeEnumConstructorRegistrations: ArrayList<EnumDecl> = ArrayList<EnumDecl>()
+    internal var deferredCaptureMarks: Option<(File, ArrayList<Decl>)> = None
     internal var mpImpl: MPTypeCheckerImpl = MPTypeCheckerImpl(impl.typeManager)
 
     internal init(parent: TypeChecker, tm: TypeManager, diag: BodyDiagnosticEngine) {

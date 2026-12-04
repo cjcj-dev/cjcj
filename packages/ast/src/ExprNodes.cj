@@ -4,7 +4,7 @@ import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_NULLPTR_CHECK
 import cjcj::utils.Stoi
 import std.collection.*
-import std.sync.AtomicInt64
+import std.sync.{AtomicInt64, AtomicOptionReference}
 
 private func exprJoinExprs(values: ArrayList<Expr>, delimiter: String): String {
     let parts = ArrayList<String>(0)
@@ -75,15 +75,17 @@ public open class Expr <: Node {
     }
     func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     func SetStoredMapExpr(value: Option<Expr>): Unit { storedMapExpr = value }
-    func SetStoredConstNumValue(value: Option<ConstNumValue>): Unit { constNumValueOpt = value }
+    func SetStoredConstNumValue(value: Option<ConstNumValue>): Unit { constNumValueOpt.store(value) }
     func SetStoredIsConst(value: Bool): Unit { storedIsConst = value }
     func SetStoredIsBaseFunc(value: Bool): Unit { storedIsBaseFunc = value }
     func SetStoredIsInFlowExpr(value: Bool): Unit { storedIsInFlowExpr = value }
 
     public var semiPos: Position = INVALID_POSITION
     private static let bodyConstNumValue = BodyField<Expr, Option<ConstNumValue>>(
-        { node, value => node.constNumValueOpt = value }, index: 16)
-    private var constNumValueOpt: Option<ConstNumValue> = None
+        { node, value =>
+            synchronized(node.LazyFieldLock()) { node.constNumValueOpt.store(value) }
+        }, index: 16)
+    private let constNumValueOpt = AtomicOptionReference<ConstNumValue>(None)
 
     private static func CopyConstNum(stored: Option<ConstNumValue>): Option<ConstNumValue> {
         let copy = ConstNumValue()
@@ -103,11 +105,11 @@ public open class Expr <: Node {
     public func GetConstNumValue(): Option<ConstNumValue> {
         if (let Some(table) <- semaStorage) {
             if (table.CanRead(this) && (let Some(value) <- table.FindConstNumValue(this))) { return value }
-            return constNumValueOpt
+            return constNumValueOpt.load()
         }
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyConstNumValue.Find(results, this))) { return value }
-        return constNumValueOpt
+        return constNumValueOpt.load()
     }
 
     public mut prop constNumValue: ConstNumValue {
@@ -121,23 +123,23 @@ public open class Expr <: Node {
                     table.CheckWrite(this)
                     let edited = table.FindConstNumValue(this)
                     if ((let Some(value) <- edited) && (let Some(number) <- value)) { return number }
-                    let value = if (edited.isSome()) { Some(ConstNumValue()) } else { CopyConstNum(constNumValueOpt) }
+                    let value = if (edited.isSome()) { Some(ConstNumValue()) } else { CopyConstNum(constNumValueOpt.load()) }
                     table.SetConstNumValue(this, value)
                     return value.getOrThrow()
                 }
             } else if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyConstNumValue.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt) } },
+                    { => synchronized(LazyFieldLock()) { CopyConstNum(constNumValueOpt.load()) } },
                     EnsureConstNum))) { return value.getOrThrow() }
-            if (let Some(value) <- constNumValueOpt) {
+            if (let Some(value) <- constNumValueOpt.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- constNumValueOpt) {
+                if (let Some(value) <- constNumValueOpt.load()) {
                     value
                 } else {
                     let value = ConstNumValue()
-                    constNumValueOpt = Some(value)
+                    constNumValueOpt.store(Some(value))
                     value
                 }
             }
@@ -148,11 +150,7 @@ public open class Expr <: Node {
                 return
             }
             if (bodyConstNumValue.Write(this, this, Some(value))) { return }
-            if (!IsParallelBodySemaActive()) {
-                constNumValueOpt = Some(value)
-                return
-            }
-            synchronized(LazyFieldLock()) { constNumValueOpt = Some(value) }
+            synchronized(LazyFieldLock()) { constNumValueOpt.store(Some(value)) }
         }
     }
 
@@ -166,11 +164,7 @@ public open class Expr <: Node {
         } else if (let Some(table) <- semaStorage) {
             table.SetConstNumValue(this, None)
         } else if (!bodyConstNumValue.Write(this, this, None)) {
-            if (!IsParallelBodySemaActive()) {
-                constNumValueOpt = None
-            } else {
-                synchronized(LazyFieldLock()) { constNumValueOpt = None }
-            }
+            synchronized(LazyFieldLock()) { constNumValueOpt.store(None) }
         }
     }
     private static let bodyOverflowStrategy = BodyField<Expr, OverflowStrategy>(
@@ -1431,25 +1425,25 @@ public class CallExpr <: Expr {
     private static let bodyDefaultArgs = BodyField<CallExpr, Option<ArrayList<FuncArg>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedDefaultArgs = ApplyBodyList(node.storedDefaultArgs, value, cleared)
+                node.storedDefaultArgs.store(ApplyBodyList(node.storedDefaultArgs.load(), value, cleared))
             }
         }, index: 32)
-    private var storedDefaultArgs: Option<ArrayList<FuncArg>> = None
+    private let storedDefaultArgs = AtomicOptionReference<ArrayList<FuncArg>>(None)
     public prop defaultArgs: ArrayList<FuncArg> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyDefaultArgs.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedDefaultArgs) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedDefaultArgs.load()) } },
                     EnsureBodyList<FuncArg>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedDefaultArgs) {
+            if (let Some(value) <- storedDefaultArgs.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedDefaultArgs) {
+                if (let Some(value) <- storedDefaultArgs.load()) {
                     value
                 } else {
                     let value = ArrayList<FuncArg>(0)
-                    storedDefaultArgs = Some(value)
+                    storedDefaultArgs.store(Some(value))
                     value
                 }
             }
@@ -1468,20 +1462,15 @@ public class CallExpr <: Expr {
     public func GetDefaultArgsOrNone(): Option<ArrayList<FuncArg>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyDefaultArgs.Find(results, this))) { return value }
-        return storedDefaultArgs
+        return storedDefaultArgs.load()
     }
 
     public func ClearDefaultArgs(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyDefaultArgs.Clear(results, this, this, None, ClearBodyList<FuncArg>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedDefaultArgs)
-            storedDefaultArgs = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedDefaultArgs)
-            storedDefaultArgs = None
+            ClearBodyList(storedDefaultArgs.load())
+            storedDefaultArgs.store(None)
         }
     }
 
@@ -1536,25 +1525,25 @@ public open class NameReferenceExpr <: Expr {
     private static let bodyTypeArguments = BodyField<NameReferenceExpr, Option<ArrayList<Type>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+                node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
             }
         }, index: 33)
-    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments.load()) } },
                     EnsureBodyList<Type>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedTypeArguments) {
+            if (let Some(value) <- storedTypeArguments.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedTypeArguments) {
+                if (let Some(value) <- storedTypeArguments.load()) {
                     value
                 } else {
                     let value = ArrayList<Type>(0)
-                    storedTypeArguments = Some(value)
+                    storedTypeArguments.store(Some(value))
                     value
                 }
             }
@@ -1573,30 +1562,25 @@ public open class NameReferenceExpr <: Expr {
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return storedTypeArguments
+        return storedTypeArguments.load()
     }
 
     public func ClearTypeArguments(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
+            ClearBodyList(storedTypeArguments.load())
+            storedTypeArguments.store(None)
         }
     }
 
     public var rightAnglePos: Position = INVALID_POSITION
     private static let bodyInstantiationTypes = BodyTypedField<Option<ArrayList<Ty>>>(bodyInstantiationTypesBit, { edits => edits.instantiationTypes })
-    private var storedInstantiationTypes: Option<ArrayList<Ty>> = None
+    private let storedInstantiationTypes = AtomicOptionReference<ArrayList<Ty>>(None)
     private func EditNameRef(table: PackageSemaTable): NameRefResolution {
         table.CheckWrite(this)
         if (let Some(info) <- table.GetNameRefInfo(this)) { return info }
-        let types = SemaLazyValue(storedInstantiationTypes, LazyFieldLock())
+        let types = SemaLazyValue(storedInstantiationTypes.load(), LazyFieldLock())
         return NameRefResolution(types, (storedCallOrPattern, storedMatchedParentTy, storedAliasTarget))
     }
 
@@ -1625,21 +1609,21 @@ public open class NameReferenceExpr <: Expr {
                     let list = if (edited.isSome()) {
                         ArrayList<Ty>(0)
                     } else {
-                        synchronized(LazyFieldLock()) { CopyBodyList(storedInstantiationTypes).getOrThrow() }
+                        synchronized(LazyFieldLock()) { CopyBodyList(storedInstantiationTypes.load()).getOrThrow() }
                     }
                     bodyInstantiationTypes.SetAt(results, this, offset, Some(list))
                     return list
                 }
             }
-            if (let Some(value) <- storedInstantiationTypes) {
+            if (let Some(value) <- storedInstantiationTypes.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedInstantiationTypes) {
+                if (let Some(value) <- storedInstantiationTypes.load()) {
                     value
                 } else {
                     let value = ArrayList<Ty>(0)
-                    storedInstantiationTypes = Some(value)
+                    storedInstantiationTypes.store(Some(value))
                     value
                 }
             }
@@ -1660,11 +1644,11 @@ public open class NameReferenceExpr <: Expr {
             if (table.CanRead(this) && (let Some(info) <- table.GetNameRefInfo(this))) {
                 return info.GetStoredInstantiationTypes(table)
             }
-            return storedInstantiationTypes
+            return storedInstantiationTypes.load()
         }
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyInstantiationTypes.Find(results, this))) { return value }
-        return storedInstantiationTypes
+        return storedInstantiationTypes.load()
     }
 
     public func ClearInstantiationTypes(): Unit {
@@ -1689,27 +1673,22 @@ public open class NameReferenceExpr <: Expr {
                 return
             }
         }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedInstantiationTypes)
-            storedInstantiationTypes = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedInstantiationTypes)
-            storedInstantiationTypes = None
+            ClearBodyList(storedInstantiationTypes.load())
+            storedInstantiationTypes.store(None)
         }
     }
 
     func ApplyInstantiationTypes(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
         synchronized(LazyFieldLock()) {
-            storedInstantiationTypes = ApplyBodyList(storedInstantiationTypes, edits.instantiationTypes[row.offset],
-                row.Has(bodyClearInstantiationTypesBit))
+            storedInstantiationTypes.store(ApplyBodyList(storedInstantiationTypes.load(),
+                edits.instantiationTypes[row.offset], row.Has(bodyClearInstantiationTypesBit)))
         }
     }
 
     func SetStoredNameRefInfo(types: Option<ArrayList<Ty>>, callOrPattern: Option<Node>,
         matchedParentTy: Option<Ty>, aliasTarget: Option<TypeAliasDecl>): Unit {
-        storedInstantiationTypes = types
+        storedInstantiationTypes.store(types)
         storedCallOrPattern = callOrPattern
         storedMatchedParentTy = matchedParentTy
         storedAliasTarget = aliasTarget
@@ -1838,25 +1817,25 @@ public class MemberAccess <: NameReferenceExpr {
     private static let bodyTargets = BodyField<MemberAccess, Option<ArrayList<Option<FuncDecl>>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedTargets = ApplyBodyList(node.storedTargets, value, cleared)
+                node.storedTargets.store(ApplyBodyList(node.storedTargets.load(), value, cleared))
             }
         }, index: 40)
-    private var storedTargets: Option<ArrayList<Option<FuncDecl>>> = None
+    private let storedTargets = AtomicOptionReference<ArrayList<Option<FuncDecl>>>(None)
     public prop targets: ArrayList<Option<FuncDecl>> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyTargets.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTargets) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTargets.load()) } },
                     EnsureBodyList<Option<FuncDecl>>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedTargets) {
+            if (let Some(value) <- storedTargets.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedTargets) {
+                if (let Some(value) <- storedTargets.load()) {
                     value
                 } else {
                     let value = ArrayList<Option<FuncDecl>>(0)
-                    storedTargets = Some(value)
+                    storedTargets.store(Some(value))
                     value
                 }
             }
@@ -1875,20 +1854,15 @@ public class MemberAccess <: NameReferenceExpr {
     public func GetTargetsOrNone(): Option<ArrayList<Option<FuncDecl>>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTargets.Find(results, this))) { return value }
-        return storedTargets
+        return storedTargets.load()
     }
 
     public func ClearTargets(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTargets.Clear(results, this, this, None, ClearBodyList<Option<FuncDecl>>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedTargets)
-            storedTargets = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTargets)
-            storedTargets = None
+            ClearBodyList(storedTargets.load())
+            storedTargets.store(None)
         }
     }
 
@@ -1901,25 +1875,25 @@ public class MemberAccess <: NameReferenceExpr {
     private static let bodyFoundUpperBoundMap = BodyField<MemberAccess, Option<ArrayList<(Decl, ArrayList<Ty>)>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedFoundUpperBoundMap = ApplyBodyList(node.storedFoundUpperBoundMap, value, cleared)
+                node.storedFoundUpperBoundMap.store(ApplyBodyList(node.storedFoundUpperBoundMap.load(), value, cleared))
             }
         }, index: 41)
-    private var storedFoundUpperBoundMap: Option<ArrayList<(Decl, ArrayList<Ty>)>> = None
+    private let storedFoundUpperBoundMap = AtomicOptionReference<ArrayList<(Decl, ArrayList<Ty>)>>(None)
     public prop foundUpperBoundMap: ArrayList<(Decl, ArrayList<Ty>)> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyFoundUpperBoundMap.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedFoundUpperBoundMap) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedFoundUpperBoundMap.load()) } },
                     EnsureBodyList<(Decl, ArrayList<Ty>)>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedFoundUpperBoundMap) {
+            if (let Some(value) <- storedFoundUpperBoundMap.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedFoundUpperBoundMap) {
+                if (let Some(value) <- storedFoundUpperBoundMap.load()) {
                     value
                 } else {
                     let value = ArrayList<(Decl, ArrayList<Ty>)>(0)
-                    storedFoundUpperBoundMap = Some(value)
+                    storedFoundUpperBoundMap.store(Some(value))
                     value
                 }
             }
@@ -1938,20 +1912,15 @@ public class MemberAccess <: NameReferenceExpr {
     public func GetFoundUpperBoundMapOrNone(): Option<ArrayList<(Decl, ArrayList<Ty>)>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyFoundUpperBoundMap.Find(results, this))) { return value }
-        return storedFoundUpperBoundMap
+        return storedFoundUpperBoundMap.load()
     }
 
     public func ClearFoundUpperBoundMap(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyFoundUpperBoundMap.Clear(results, this, this, None, ClearBodyList<(Decl, ArrayList<Ty>)>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedFoundUpperBoundMap)
-            storedFoundUpperBoundMap = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedFoundUpperBoundMap)
-            storedFoundUpperBoundMap = None
+            ClearBodyList(storedFoundUpperBoundMap.load())
+            storedFoundUpperBoundMap.store(None)
         }
     }
 

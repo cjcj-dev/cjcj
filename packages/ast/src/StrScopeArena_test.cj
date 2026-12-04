@@ -249,4 +249,29 @@ class StrScopeArenaTest {
             @Expect(w.get())
         }
     }
+
+    @TestCase
+    func PopChildNeverReusesPoppedSlotIndicesUnderConcurrentReaders(): Unit {
+        let arena = ScopeArena()
+        let first = arena.AppendChild(ScopeId.TOPLEVEL, "a0popA")
+        @Expect(arena.PopChild(first), "a")
+        let second = arena.AppendChild(ScopeId.TOPLEVEL, "a0popB")
+        @Expect(second.raw != first.raw)
+        @Expect(arena.ScopeName(first), "a0popA")
+        @Expect(arena.ScopeName(second), "a0popB")
+        @Expect(arena.PopChild(second), "a")
+        let reader = spawn {
+            for (_ in 0..200) {
+                if (arena.ScopeName(first) != "a0popA" || arena.ScopeName(second) != "a0popB") {
+                    return false
+                }
+            }
+            true
+        }
+        for (i in 0..200) {
+            let tmp = arena.AppendChild(ScopeId.TOPLEVEL, "a0tmp${i + 1}".replace("0", "z"))
+            let _ = arena.PopChild(tmp)
+        }
+        @Expect(reader.get())
+    }
 }

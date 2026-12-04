@@ -1,7 +1,7 @@
 package cjcj::ast
 
 import std.collection.*
-import std.sync.{AtomicBool, AtomicInt64, AtomicReference, Mutex}
+import std.sync.{AtomicOptionReference, AtomicReference, Mutex}
 
 public struct ScopeId {
     public let raw: UInt32
@@ -27,19 +27,40 @@ public struct ScopeSlot {
     }
 }
 
-private struct ScopeSpellings {
+private class ScopeSpellingsData {
+    let nameId: StrId
+    let gateNameId: StrId
     let withoutTail: StrId
     let child: StrId
-    init(withoutTail: StrId, child: StrId) { this.withoutTail = withoutTail; this.child = child }
+
+    init(nameId: StrId, gateNameId: StrId, withoutTail: StrId, child: StrId) {
+        this.nameId = nameId
+        this.gateNameId = gateNameId
+        this.withoutTail = withoutTail
+        this.child = child
+    }
+}
+
+private class ScopeEntry {
+    let parentRaw: UInt32
+    let depth: UInt32
+    let fullName: String
+    let spellings: AtomicOptionReference<ScopeSpellingsData>
+
+    init(parentRaw: UInt32, depth: UInt32, fullName: String,
+        initialSpellings!: Option<ScopeSpellingsData> = None) {
+        this.parentRaw = parentRaw
+        this.depth = depth
+        this.fullName = fullName
+        this.spellings = AtomicOptionReference<ScopeSpellingsData>(initialSpellings)
+    }
 }
 
 private let SCOPE_BLOCK_SIZE: Int64 = 128
 
 private class ScopeBlock {
-    let fullNames = Array<String>(SCOPE_BLOCK_SIZE, repeat: "")
-    let spellings = Array<ScopeSpellings>(SCOPE_BLOCK_SIZE, repeat: ScopeSpellings(StrId.EMPTY, StrId.EMPTY))
-    let slots = Array<ScopeSlot>(SCOPE_BLOCK_SIZE, repeat: ScopeSlot(ScopeId.INVALID, 0, StrId.EMPTY, StrId.EMPTY))
-    let resolved = Array<AtomicBool>(SCOPE_BLOCK_SIZE, { _ => AtomicBool(false) })
+    let entries = Array<AtomicOptionReference<ScopeEntry>>(SCOPE_BLOCK_SIZE,
+        { _ => AtomicOptionReference<ScopeEntry>(None) })
 }
 
 private class ScopeDirectory {
@@ -52,33 +73,32 @@ private class ScopeDirectory {
 
 // IDs describe spelling relationships within this arena. Symbol ownership and
 // prefix iteration stay in the compilation context's existing ordered indexes.
-// Fixed-size blocks published through an atomic directory keep all read queries
-// completely lock-free while writers remain serialized under mutex.
+// Slot indices grow monotonically and are never reused after PopChild; each
+// slot publishes an immutable ScopeEntry via AtomicOptionReference so all read
+// queries are lock-free and race-free even alongside concurrent writers.
 public class ScopeArena {
     private static let instance = ScopeArena()
     public static func Global(): ScopeArena { instance }
     private let mutex = Mutex()
     private let strings = StringInterner.Global()
     private let directory = AtomicReference<ScopeDirectory>(ScopeDirectory())
-    private let published = AtomicInt64(0)
-    private var indexed: Int64 = 1
+    private var nextIndex: Int64 = 0
+    private let unindexedStack = ArrayList<UInt32>()
     private let names = HashMap<String, ScopeId>()
 
     public init() {
-        let dir = directory.load()
-        let block0 = dir.blocks[0]
-        block0.fullNames[0] = ""
-        block0.spellings[0] = ScopeSpellings(StrId.EMPTY, StrId.EMPTY)
-        block0.slots[0] = ScopeSlot(ScopeId.INVALID, 0, StrId.EMPTY, StrId.EMPTY)
-        block0.resolved[0].store(true)
-        published.store(1)
-        Append("A", ScopeId.INVALID, 0)
-        Append(TOPLEVEL_SCOPE_NAME, ScopeId.GLOBAL_A, 1)
+        let _ = Append("", ScopeId.INVALID, 0,
+            initialSpellings: Some(ScopeSpellingsData(StrId.EMPTY, StrId.EMPTY, StrId.EMPTY, StrId.EMPTY)))
+        let globalA = Append("A", ScopeId.INVALID, 0)
+        names["A"] = globalA
+        let toplevel = Append(TOPLEVEL_SCOPE_NAME, ScopeId.GLOBAL_A, 1)
+        names[TOPLEVEL_SCOPE_NAME] = toplevel
     }
 
-    private func BlockAndOffset(index: Int64): (ScopeBlock, Int64) {
+    private func Entry(id: ScopeId): ScopeEntry {
+        let index = Int64(id.raw)
         let dir = directory.load()
-        return (dir.blocks[index / SCOPE_BLOCK_SIZE], index % SCOPE_BLOCK_SIZE)
+        return dir.blocks[index / SCOPE_BLOCK_SIZE].entries[index % SCOPE_BLOCK_SIZE].load().getOrThrow()
     }
 
     private func EnsureBlock(index: Int64): (ScopeBlock, Int64) {
@@ -91,21 +111,15 @@ public class ScopeArena {
         return (dir.blocks[blockIdx], index % SCOPE_BLOCK_SIZE)
     }
 
-    private func Append(name: String, parent: ScopeId, depth: UInt32): ScopeId {
-        let index = published.load()
+    // Caller holds mutex (or is inside init).
+    private func Append(name: String, parent: ScopeId, depth: UInt32,
+        initialSpellings!: Option<ScopeSpellingsData> = None): ScopeId {
+        let index = nextIndex
+        nextIndex++
         let id = ScopeId(UInt32(index))
         let (block, offset) = EnsureBlock(index)
-        block.fullNames[offset] = name
-        block.spellings[offset] = ScopeSpellings(StrId.INVALID, StrId.INVALID)
-        block.slots[offset] = ScopeSlot(parent, depth, StrId.INVALID, StrId.INVALID)
-        block.resolved[offset].store(false)
-        if (parent.raw != 0) {
-            let (pBlock, pOffset) = BlockAndOffset(Int64(parent.raw))
-            var row = pBlock.slots[pOffset]
-            row.childCount++
-            pBlock.slots[pOffset] = row
-        }
-        published.store(index + 1)
+        let entry = ScopeEntry(parent.raw, depth, name, initialSpellings: initialSpellings)
+        block.entries[offset].store(Some(entry))
         return id
     }
 
@@ -113,40 +127,37 @@ public class ScopeArena {
     // building the reverse index until a caller actually looks up text.
     public func AppendChild(parent: ScopeId, name: String): ScopeId {
         synchronized(mutex) {
-            let (pBlock, pOffset) = BlockAndOffset(Int64(parent.raw))
-            return Append(name, parent, pBlock.slots[pOffset].depth + 1)
+            let parentEntry = Entry(parent)
+            let id = Append(name, parent, parentEntry.depth + 1)
+            unindexedStack.add(id.raw)
+            return id
         }
     }
 
     // A collector owns its unindexed children and releases them in LIFO order.
-    // Scopes published through LookupOrIntern retain their IDs.
+    // Scopes published through LookupOrIntern retain their IDs. Popped slot
+    // indices are never reused so concurrent readers holding an ID stay safe.
     public func PopChild(child: ScopeId): String {
         synchronized(mutex) {
-            let i = Int64(child.raw)
-            let count = published.load()
-            if (i <= Int64(ScopeId.TOPLEVEL.raw) || i < indexed || i != count - 1) {
+            if (child.raw <= ScopeId.TOPLEVEL.raw || unindexedStack.isEmpty() ||
+                unindexedStack[unindexedStack.size - 1] != child.raw) {
                 throw IllegalStateException("expected the last unindexed child")
             }
-            let (block, offset) = BlockAndOffset(i)
-            let parent = Int64(block.slots[offset].parentRaw)
-            block.resolved[offset].store(false)
-            published.store(i)
-            let (pBlock, pOffset) = BlockAndOffset(parent)
-            var row = pBlock.slots[pOffset]
-            row.childCount--
-            pBlock.slots[pOffset] = row
-            return pBlock.fullNames[pOffset]
+            let _ = unindexedStack.remove(at: unindexedStack.size - 1)
+            let entry = Entry(child)
+            return Entry(ScopeId(entry.parentRaw)).fullName
         }
     }
 
     public func LookupOrIntern(scopeName: String): ScopeId {
         mutex.lock()
         try {
-            let count = published.load()
-            while (indexed < count) {
-                let (block, offset) = BlockAndOffset(indexed)
-                names[block.fullNames[offset]] = ScopeId(UInt32(indexed))
-                indexed++
+            if (!unindexedStack.isEmpty()) {
+                for (raw in unindexedStack) {
+                    let id = ScopeId(raw)
+                    names[Entry(id).fullName] = id
+                }
+                unindexedStack.clear()
             }
             if (let Some(id) <- names.get(scopeName)) { return id }
             let missing = ArrayList<String>()
@@ -159,39 +170,29 @@ public class ScopeArena {
                     if (let Some(existing) <- names.get(name)) { parent = existing; break }
                 } else { break }
             }
-            let (pBlock, pOffset) = BlockAndOffset(Int64(parent.raw))
-            var depth = pBlock.slots[pOffset].depth
+            var depth = Entry(parent).depth
             for (i in 0..missing.size) {
                 depth++
-                parent = Append(missing[missing.size - 1 - i], parent, depth)
-                let (newBlock, newOffset) = BlockAndOffset(indexed)
-                names[newBlock.fullNames[newOffset]] = parent
-                indexed++
+                let segName = missing[missing.size - 1 - i]
+                parent = Append(segName, parent, depth)
+                names[segName] = parent
             }
             return parent
         } finally { mutex.unlock() }
     }
 
-    private func Row(id: ScopeId): ScopeSlot {
-        let (block, offset) = BlockAndOffset(Int64(id.raw))
-        return block.slots[offset]
-    }
-    public func Parent(id: ScopeId): ScopeId { ScopeId(Row(id).parentRaw) }
-    public func Depth(id: ScopeId): UInt32 { Row(id).depth }
-    public func ScopeName(id: ScopeId): String {
-        let (block, offset) = BlockAndOffset(Int64(id.raw))
-        return block.fullNames[offset]
-    }
+    public func Parent(id: ScopeId): ScopeId { ScopeId(Entry(id).parentRaw) }
+    public func Depth(id: ScopeId): UInt32 { Entry(id).depth }
+    public func ScopeName(id: ScopeId): String { Entry(id).fullName }
+
     // Only explicit spelling queries need interned data. The Sema stack reads
     // the stored name directly and never enters the process-wide string pool.
-    private func Resolve(id: ScopeId): ScopeSlot {
-        let index = Int64(id.raw)
-        let (block, offset) = BlockAndOffset(index)
-        if (block.resolved[offset].load()) { return block.slots[offset] }
+    private func ResolveSpellings(id: ScopeId): ScopeSpellingsData {
+        let entry = Entry(id)
+        if (let Some(data) <- entry.spellings.load()) { return data }
         synchronized(mutex) {
-            if (block.resolved[offset].load()) { return block.slots[offset] }
-            var row = block.slots[offset]
-            let name = block.fullNames[offset]
+            if (let Some(data) <- entry.spellings.load()) { return data }
+            let name = entry.fullName
             let full = strings.Intern(name)
             let lastTail = name.lastIndexOf(b'_')
             let tail = if (let Some(i) <- lastTail) { name[0..i] } else { name }
@@ -201,25 +202,18 @@ public class ScopeArena {
             let gate = if (let Some(i) <- tail.lastIndexOf(b'0')) {
                 strings.Intern(tail[0..i] + CHILD_SCOPE_SEPARATOR + tail[i + 1..])
             } else { StrId.EMPTY }
-            row.nameId = full
-            row.gateNameId = gate
-            block.spellings[offset] = ScopeSpellings(if (lastTail.isSome()) { strings.Intern(tail) } else { full }, child)
-            block.slots[offset] = row
-            block.resolved[offset].store(true)
-            return row
+            let withoutTail = if (lastTail.isSome()) { strings.Intern(tail) } else { full }
+            let data = ScopeSpellingsData(full, gate, withoutTail, child)
+            entry.spellings.store(Some(data))
+            return data
         }
     }
-    private func Spellings(id: ScopeId): ScopeSpellings {
-        let index = Int64(id.raw)
-        let (block, offset) = BlockAndOffset(index)
-        if (!block.resolved[offset].load()) { let _ = Resolve(id) }
-        return block.spellings[offset]
-    }
-    public func NameId(id: ScopeId): StrId { Resolve(id).nameId }
-    public func GateNameId(id: ScopeId): StrId { Resolve(id).gateNameId }
+
+    public func NameId(id: ScopeId): StrId { ResolveSpellings(id).nameId }
+    public func GateNameId(id: ScopeId): StrId { ResolveSpellings(id).gateNameId }
     public func GateName(id: ScopeId): String { strings.Materialize(GateNameId(id)) }
-    public func WithoutTail(id: ScopeId): String { strings.Materialize(Spellings(id).withoutTail) }
-    public func ChildScopeName(id: ScopeId): String { strings.Materialize(Spellings(id).child) }
+    public func WithoutTail(id: ScopeId): String { strings.Materialize(ResolveSpellings(id).withoutTail) }
+    public func ChildScopeName(id: ScopeId): String { strings.Materialize(ResolveSpellings(id).child) }
     public func IsAncestor(ancestor: ScopeId, scope: ScopeId): Bool {
         var current = scope
         while (current.raw != 0) {

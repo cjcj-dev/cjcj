@@ -935,11 +935,16 @@ public class PackageSemaTable {
         node.semaStorage = None
     }
 
-    private static func FlushBucketBindings(bucket: SemaBucket): Unit {
+    private func FlushBucketBindings(bucket: SemaBucket): Unit {
         if (let Some(map) <- bucket.bindings) {
-            for ((_, entry) in map) {
+            for ((key, entry) in map) {
                 let (sym, target) = entry
-                sym.SetStoredTarget(target)
+                if (let Some(owner) <- sym.node) {
+                    if (UInt32(owner.astIdentity >> 32) == nodeIds.id &&
+                        (key >> 32) == UInt64(owner.nodeId.raw)) {
+                        sym.SetStoredTarget(target)
+                    }
+                }
             }
         }
     }

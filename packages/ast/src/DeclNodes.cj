@@ -2,6 +2,7 @@ package cjcj::ast
 
 import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 public class DeclHash {
     public var instVar: UInt64 = 0
@@ -14,19 +15,19 @@ public class DeclHash {
 }
 
 public open class Decl <: Node & Hashable & Equatable<Decl> {
-    private var storedModifiers: Option<ArrayList<Modifier>> = None
+    private let storedModifiers = AtomicOptionReference<ArrayList<Modifier>>(None)
     public prop modifiers: ArrayList<Modifier> {
         get() {
-            if (let Some(value) <- storedModifiers) {
+            if (let Some(value) <- storedModifiers.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedModifiers) {
+                if (let Some(value) <- storedModifiers.load()) {
                     value
                 } else {
                     RequirePrivateBodySyntax(this)
                     let value = ArrayList<Modifier>(0)
-                    storedModifiers = Some(value)
+                    storedModifiers.store(Some(value))
                     value
                 }
             }
@@ -43,39 +44,32 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetModifiersOrNone(): Option<ArrayList<Modifier>> {
-        return storedModifiers
+        return storedModifiers.load()
     }
 
     public func ClearModifiers(): Unit {
         RequirePrivateBodySyntax(this)
-        if (!IsParallelBodySemaActive()) {
-            if (let Some(value) <- storedModifiers) {
-                value.clear()
-                storedModifiers = None
-            }
-            return
-        }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedModifiers) {
+            if (let Some(value) <- storedModifiers.load()) {
                 value.clear()
-                storedModifiers = None
+                storedModifiers.store(None)
             }
         }
     }
 
-    private var storedAnnotations: Option<ArrayList<Annotation>> = None
+    private let storedAnnotations = AtomicOptionReference<ArrayList<Annotation>>(None)
     public prop annotations: ArrayList<Annotation> {
         get() {
-            if (let Some(value) <- storedAnnotations) {
+            if (let Some(value) <- storedAnnotations.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedAnnotations) {
+                if (let Some(value) <- storedAnnotations.load()) {
                     value
                 } else {
                     RequirePrivateBodySyntax(this)
                     let value = ArrayList<Annotation>(0)
-                    storedAnnotations = Some(value)
+                    storedAnnotations.store(Some(value))
                     value
                 }
             }
@@ -92,22 +86,15 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetAnnotationsOrNone(): Option<ArrayList<Annotation>> {
-        return storedAnnotations
+        return storedAnnotations.load()
     }
 
     public func ClearAnnotations(): Unit {
         RequirePrivateBodySyntax(this)
-        if (!IsParallelBodySemaActive()) {
-            if (let Some(value) <- storedAnnotations) {
-                value.clear()
-                storedAnnotations = None
-            }
-            return
-        }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedAnnotations) {
+            if (let Some(value) <- storedAnnotations.load()) {
                 value.clear()
-                storedAnnotations = None
+                storedAnnotations.store(None)
             }
         }
     }
@@ -124,53 +111,45 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var identifierForLsp: String = ""
     public var keywordPos: Position = INVALID_POSITION
     public var rawMangleName: String = ""
-    private var hashOpt: Option<DeclHash> = None
+    private let hashOpt = AtomicOptionReference<DeclHash>(None)
 
     public func GetHashOrNone(): Option<DeclHash> {
-        return hashOpt
+        return hashOpt.load()
     }
 
     public func CopyHashFrom(source: DeclHash): Unit {
         RequirePrivateBodySyntax(this)
-        let value = DeclHash()
-        value.instVar = source.instVar
-        value.virt = source.virt
-        value.sig = source.sig
-        value.srcUse = source.srcUse
-        value.bodyHash = source.bodyHash
-        value.gvid = source.gvid
-        if (!IsParallelBodySemaActive()) {
-            hashOpt = Some(value)
-            return
-        }
         synchronized(LazyFieldLock()) {
-            hashOpt = Some(value)
+            let value = DeclHash()
+            value.instVar = source.instVar
+            value.virt = source.virt
+            value.sig = source.sig
+            value.srcUse = source.srcUse
+            value.bodyHash = source.bodyHash
+            value.gvid = source.gvid
+            hashOpt.store(Some(value))
         }
     }
 
     public mut prop hash: DeclHash {
         get() {
-            if (let Some(value) <- hashOpt) {
+            if (let Some(value) <- hashOpt.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- hashOpt) {
+                if (let Some(value) <- hashOpt.load()) {
                     value
                 } else {
                     RequirePrivateBodySyntax(this)
                     let value = DeclHash()
-                    hashOpt = Some(value)
+                    hashOpt.store(Some(value))
                     value
                 }
             }
         }
         set(value) {
             RequirePrivateBodySyntax(this)
-            if (!IsParallelBodySemaActive()) {
-                hashOpt = Some(value)
-                return
-            }
-            synchronized(LazyFieldLock()) { hashOpt = Some(value) }
+            synchronized(LazyFieldLock()) { hashOpt.store(Some(value)) }
         }
     }
 
@@ -184,19 +163,19 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     public var doNotExport: Bool = false
     public var isUsedImports: Bool = false
     public var specificImplementation: Option<Decl> = None
-    private var storedDependencies: Option<ArrayList<Option<Decl>>> = None
+    private let storedDependencies = AtomicOptionReference<ArrayList<Option<Decl>>>(None)
     public prop dependencies: ArrayList<Option<Decl>> {
         get() {
-            if (let Some(value) <- storedDependencies) {
+            if (let Some(value) <- storedDependencies.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedDependencies) {
+                if (let Some(value) <- storedDependencies.load()) {
                     value
                 } else {
                     RequirePrivateBodySyntax(this)
                     let value = ArrayList<Option<Decl>>(0)
-                    storedDependencies = Some(value)
+                    storedDependencies.store(Some(value))
                     value
                 }
             }
@@ -213,22 +192,15 @@ public open class Decl <: Node & Hashable & Equatable<Decl> {
     }
 
     public func GetDependenciesOrNone(): Option<ArrayList<Option<Decl>>> {
-        return storedDependencies
+        return storedDependencies.load()
     }
 
     public func ClearDependencies(): Unit {
         RequirePrivateBodySyntax(this)
-        if (!IsParallelBodySemaActive()) {
-            if (let Some(value) <- storedDependencies) {
-                value.clear()
-                storedDependencies = None
-            }
-            return
-        }
         synchronized(LazyFieldLock()) {
-            if (let Some(value) <- storedDependencies) {
+            if (let Some(value) <- storedDependencies.load()) {
                 value.clear()
-                storedDependencies = None
+                storedDependencies.store(None)
             }
         }
     }

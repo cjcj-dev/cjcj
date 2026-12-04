@@ -842,4 +842,20 @@ class TyArenaTest {
         @Expect(tm.GetTyArgument(original, 0) == ideal.tyId)
         @Expect(refEq(replacement, tm.GetTupleTy([integer], isClosureTy: true)))
     }
+
+    @TestCase
+    func parentHasIdealTyIsFalseAfterNonInternedChildReplaceIdealTy(): Unit {
+        let tm = TypeManager()
+        let ideal = TypeManager.GetPrimitiveTy(TypeKind.TYPE_IDEAL_INT)
+        let nonInternedChild = ArrayTy(ideal, 1)
+        @Assert(nonInternedChild.tyId == TyId.INVALID && !nonInternedChild.isEphemeralInterned)
+        let parent = tm.GetTupleTy([nonInternedChild])
+        @Expect(nonInternedChild.HasIdealTy())
+        @Expect(parent.HasIdealTy())
+        let replaced = tm.ReplaceIdealTy(parent)
+        // ReplaceIdealComposite mutates nonInternedChild in place and returns parent itself.
+        @Expect(refEq(replaced, parent))
+        @Expect(!nonInternedChild.HasIdealTy())
+        @Expect(!parent.HasIdealTy())
+    }
 }

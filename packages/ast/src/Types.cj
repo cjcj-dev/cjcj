@@ -658,12 +658,22 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         return invalid
     }
 
+    // tyFlagIdeal/Quest/Intersection serve as conservative O(1) fast-negatives:
+    // if the bit is clear, no descendant has that kind; if set on a composite
+    // type, verify live so in-place child edits (e.g. ReplaceIdealTy on a
+    // non-interned child) never leave a parent reporting stale true.
     public func HasIdealTy(): Bool {
-        return (tyAggregateFlags & tyFlagIdeal) != 0u8
+        if ((tyAggregateFlags & tyFlagIdeal) == 0u8) { return false }
+        if (IsIdeal()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return containsMatch(this, { child: Ty => child.IsIdeal() })
     }
 
     public func HasQuestTy(): Bool {
-        return (tyAggregateFlags & tyFlagQuest) != 0u8
+        if ((tyAggregateFlags & tyFlagQuest) == 0u8) { return false }
+        if (IsQuest()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return containsMatch(this, { child: Ty => child.IsQuest() })
     }
 
     public func HasGeneric(): Bool {
@@ -671,7 +681,10 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     }
 
     public func HasIntersectionTy(): Bool {
-        return (tyAggregateFlags & tyFlagIntersection) != 0u8
+        if ((tyAggregateFlags & tyFlagIntersection) == 0u8) { return false }
+        if (IsIntersection()) { return true }
+        if (!HasTypeChildren()) { return false }
+        return containsMatch(this, { child: Ty => child.IsIntersection() })
     }
 
     public func HasTypeChildren(): Bool {

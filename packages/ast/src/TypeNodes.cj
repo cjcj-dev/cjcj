@@ -3,6 +3,7 @@ package cjcj::ast
 import cjcj::utils.CJC_ASSERT
 import cjcj::utils.CJC_NULLPTR_CHECK
 import std.collection.*
+import std.sync.AtomicOptionReference
 
 private func NextSpan(str: String, begin: Position, end: Position, offset!: Int64 = 0): String {
     let numNewLine = end.line - begin.line
@@ -86,25 +87,25 @@ public class RefType <: Type {
     private static let bodyTypeArguments = BodyField<RefType, Option<ArrayList<Type>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+                node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
             }
         }, index: 45)
-    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments.load()) } },
                     EnsureBodyList<Type>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedTypeArguments) {
+            if (let Some(value) <- storedTypeArguments.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedTypeArguments) {
+                if (let Some(value) <- storedTypeArguments.load()) {
                     value
                 } else {
                     let value = ArrayList<Type>(0)
-                    storedTypeArguments = Some(value)
+                    storedTypeArguments.store(Some(value))
                     value
                 }
             }
@@ -123,20 +124,15 @@ public class RefType <: Type {
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return storedTypeArguments
+        return storedTypeArguments.load()
     }
 
     public func ClearTypeArguments(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
+            ClearBodyList(storedTypeArguments.load())
+            storedTypeArguments.store(None)
         }
     }
 
@@ -284,25 +280,25 @@ public class QualifiedType <: Type {
     private static let bodyTypeArguments = BodyField<QualifiedType, Option<ArrayList<Type>>>(
         { node, value, cleared =>
             synchronized(node.LazyFieldLock()) {
-                node.storedTypeArguments = ApplyBodyList(node.storedTypeArguments, value, cleared)
+                node.storedTypeArguments.store(ApplyBodyList(node.storedTypeArguments.load(), value, cleared))
             }
         }, index: 46)
-    private var storedTypeArguments: Option<ArrayList<Type>> = None
+    private let storedTypeArguments = AtomicOptionReference<ArrayList<Type>>(None)
     public prop typeArguments: ArrayList<Type> {
         get() {
             if ((let Some(results) <- CurrentBodyResults()) &&
                 (let Some(value) <- bodyTypeArguments.Edit(results, this, this,
-                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments) } },
+                    { => synchronized(LazyFieldLock()) { CopyBodyList(storedTypeArguments.load()) } },
                     EnsureBodyList<Type>))) { return value.getOrThrow() }
-            if (let Some(value) <- storedTypeArguments) {
+            if (let Some(value) <- storedTypeArguments.load()) {
                 return value
             }
             return synchronized(LazyFieldLock()) {
-                if (let Some(value) <- storedTypeArguments) {
+                if (let Some(value) <- storedTypeArguments.load()) {
                     value
                 } else {
                     let value = ArrayList<Type>(0)
-                    storedTypeArguments = Some(value)
+                    storedTypeArguments.store(Some(value))
                     value
                 }
             }
@@ -321,20 +317,15 @@ public class QualifiedType <: Type {
     public func GetTypeArgumentsOrNone(): Option<ArrayList<Type>> {
         if ((let Some(results) <- CurrentBodyResults()) &&
             (let Some(value) <- bodyTypeArguments.Find(results, this))) { return value }
-        return storedTypeArguments
+        return storedTypeArguments.load()
     }
 
     public func ClearTypeArguments(): Unit {
         if ((let Some(results) <- CurrentBodyResults()) &&
             bodyTypeArguments.Clear(results, this, this, None, ClearBodyList<Type>)) { return }
-        if (!IsParallelBodySemaActive()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
-            return
-        }
         synchronized(LazyFieldLock()) {
-            ClearBodyList(storedTypeArguments)
-            storedTypeArguments = None
+            ClearBodyList(storedTypeArguments.load())
+            storedTypeArguments.store(None)
         }
     }
 
