@@ -1073,6 +1073,56 @@ private class CjoFullId {
     }
 }
 
+// Bumped whenever an export map loses entries or the maps are cleared; export maps otherwise only
+// gain entries, so an imported reference resolved under the current value still resolves the same.
+private let CJO_EXPORT_EPOCH: AtomicInt64 = AtomicInt64(0)
+
+// An imported FullId that resolved through its package's export map, remembered by the raw decl
+// bytes so that later references to the same decl are answered without decoding the string.
+private class CjoResolvedImport {
+    let source: CjoFlatBuffer
+    let pkgId: Int64
+    let start: Int64
+    let len: Int64
+    let epoch: Int64
+    let decl: Decl
+
+    init(source: CjoFlatBuffer, pkgId: Int64, start: Int64, len: Int64, epoch: Int64, decl: Decl) {
+        this.source = source
+        this.pkgId = pkgId
+        this.start = start
+        this.len = len
+        this.epoch = epoch
+        this.decl = decl
+    }
+
+    func Matches(other: CjoFlatBuffer, otherPkgId: Int64, otherStart: Int64, otherLen: Int64): Bool {
+        if (!refEq(source, other) || pkgId != otherPkgId || len != otherLen ||
+            epoch != CJO_EXPORT_EPOCH.load()) {
+            return false
+        }
+        if (start == otherStart) {
+            return true
+        }
+        let bytes = other.data
+        for (i in 0..len) {
+            if (bytes[start + i] != bytes[otherStart + i]) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+@OverflowWrapping
+private func CjoImportedRefHash(bytes: Array<UInt8>, pkgId: Int64, start: Int64, len: Int64): UInt64 {
+    var hash = 5381u64 + UInt64(pkgId)
+    for (i in start..start + len) {
+        hash = hash * 33u64 + UInt64(bytes[i])
+    }
+    return hash
+}
+
 // ReferenceLoader.cpp:25-35 SetFuncParentReference.
 private func SetFuncParentReference(funcDecl: FuncDecl, parentDecl: Decl): Unit {
     let body = funcDecl.funcBody.getOrThrow()
@@ -1259,6 +1309,7 @@ public class CjoSignatureMaterializer {
     private var flatImports: Int64 = -1
     private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
     private var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
+    private let resolvedImports = HashMap<UInt64, CjoResolvedImport>()
     private var data: Option<Array<UInt8>> = None
     private var packageTable: Option<PackageFormat_Package> = None
     // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
@@ -1841,6 +1892,7 @@ public class CjoSignatureMaterializer {
             flatImports = reader.VectorField(root, 12)
             flatImportNames = Array<Option<String>>()
             flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+            resolvedImports.clear()
             if (!BuildDeclIndex()) { return HashSet<String>() }
             PrepareForLoadTypeCache(sourcePackage)
             let logger = IncrementalCompilationLogger.GetInstance()
@@ -2618,6 +2670,7 @@ public class CjoSignatureMaterializer {
         flatImports = -1
         flatImportNames = Array<Option<String>>()
         flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2649,6 +2702,7 @@ public class CjoSignatureMaterializer {
         flatImports = reader.VectorField(root, 12)
         flatImportNames = Array<Option<String>>()
         flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         let specificFeatures = CollectFeaturesFromPackage(targetPkg)
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
@@ -2873,6 +2927,7 @@ public class CjoSignatureMaterializer {
         flatImports = -1
         flatImportNames = Array<Option<String>>()
         flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         packageIndex = None
         publishedWire.clear()
         ClearPending()
@@ -2907,6 +2962,7 @@ public class CjoSignatureMaterializer {
         flatImports = reader.VectorField(root, 12)
         flatImportNames = Array<Option<String>>()
         flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
+        resolvedImports.clear()
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
         allFileIds = Array<UInt64>(fileSize, repeat: 0u64)
@@ -3301,6 +3357,8 @@ public class CjoSignatureMaterializer {
     private func DiscardPendingDecls(): Unit {
         for ((types, index) in pendingTypes) { types[index] = None }
         let exports = GetCurrentExportIdDeclMap()
+        // Export entries may be removed below: drop every loader's remembered imported references.
+        if (!pendingCacheExports.isEmpty() || !pendingDecls.isEmpty()) { let _ = CJO_EXPORT_EPOCH.fetchAdd(1) }
         for (key in pendingCacheExports) { exports.remove(key) }
         if (pendingDecls.isEmpty()) { ClearPending(); return }
         let index = packageIndex.getOrThrow()
@@ -5759,11 +5817,29 @@ public class CjoSignatureMaterializer {
             let index = reader.U32Field(fullIdTable, 8, 0u32)
             return if (selective) { LoadDecl(index) } else { allLoadedDecls.get(index) }
         }
-        let id = ReadFlatFullId(reader, fullIdTable, pkgId)
         if (pkgId == -3) {
-            return FindImportedPackageDecl(id.decl)
+            return FindImportedPackageDecl(ReadFlatFullId(reader, fullIdTable, pkgId).decl)
         }
-        return ResolveImportedFullId(id)
+        // A reference that already resolved through its package's export map is answered from the
+        // raw decl bytes; anything else takes the decoding path below unchanged.
+        var start: Int64 = 0
+        var len: Int64 = 0
+        var key: UInt64 = 0
+        let namePos = reader.OffsetField(fullIdTable, 6)
+        if (pkgId >= 0 && namePos >= 0 && namePos + 4 <= reader.data.size) {
+            let nameLen = Int64(reader.U32At(namePos))
+            if (nameLen > 0 && namePos + 4 + nameLen <= reader.data.size) {
+                start = namePos + 4
+                len = nameLen
+                key = CjoImportedRefHash(reader.data, pkgId, start, len)
+                if (let Some(entry) <- resolvedImports.get(key)) {
+                    if (entry.Matches(reader, pkgId, start, len)) {
+                        return Some(entry.decl)
+                    }
+                }
+            }
+        }
+        return ResolveImportedFullId(ReadFlatFullId(reader, fullIdTable, pkgId), reader, key, start, len)
     }
 
     private func LoadFlatLocalDeclFromFullId(reader: CjoFlatBuffer, fullIdTable: Int64): Option<Decl> {
@@ -5825,7 +5901,8 @@ public class CjoSignatureMaterializer {
         return found
     }
 
-    private func ResolveImportedFullId(id: CjoFullId): Option<Decl> {
+    private func ResolveImportedFullId(id: CjoFullId, source: CjoFlatBuffer, key: UInt64, start: Int64,
+        len: Int64): Option<Decl> {
         let importIdx = id.pkgId
         if (flatImports < 0 || importIdx < 0 || (let None <- flat)) {
             return None
@@ -5841,6 +5918,10 @@ public class CjoSignatureMaterializer {
         if (!id.decl.isEmpty()) {
             if (let Some(exportIdDeclMap) <- FlatImportExportMap(reader, importIdx, packageName)) {
                 if (let Some(found) <- exportIdDeclMap.get(id.decl)) {
+                    if (len > 0) {
+                        resolvedImports[key] = CjoResolvedImport(source, importIdx, start, len,
+                            CJO_EXPORT_EPOCH.load(), found)
+                    }
                     return Some(found)
                 }
             }
@@ -6859,6 +6940,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         packageDecls.clear()
         indexedLoaders.clear()
         exportIdDeclMaps.clear()
+        let _ = CJO_EXPORT_EPOCH.fetchAdd(1)
         cjoFilePaths.clear()
         ClearPrefetchedCjoBytes()
         depPkgCjdPaths.clear()
