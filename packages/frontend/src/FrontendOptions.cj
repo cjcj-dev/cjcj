@@ -22,6 +22,11 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
     // order while later modules are still finalizing. Without it the emitter keeps the modules
     // and streams them after CodeGen returns.
     public var streamFinalizedModules: Bool = false
+    // Driver probe consulted by every plan. The emitter never streams a multi-package build,
+    // so once the probe reports one the stream stays off for the rest of the invocation.
+    // A package with a single split module does not plan and so does not consult it, and the
+    // driver tolerates the outputs of a build that streamed only some of its packages.
+    public var finalizedStreamSinglePackage: Option<() -> Bool> = None
     private let finalizedStreamFiles = ArrayList<TempFileInfo>()
     private var finalizedStreamFailed: Bool = false
 
@@ -38,6 +43,12 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
         if (!streamFinalizedModules || finalizedStreamFailed || bitcodeReady.isNone() || enIncrementalCompilation) {
             return None
+        }
+        if (let Some(singlePackage) <- finalizedStreamSinglePackage) {
+            if (!singlePackage()) {
+                streamFinalizedModules = false
+                return None
+            }
         }
         let paths = ArrayList<String>(total)
         finalizedStreamFiles.clear()

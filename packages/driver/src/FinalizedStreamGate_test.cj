@@ -20,5 +20,16 @@ class FinalizedStreamGateTest {
         @Expect(options.PlanFinalizedBitcode("demo", 2).isNone(), true)
         @Expect(options.frontendOutputFiles.size, 0)
         @Expect(options.FinalizedStreamFailed(), false)
+
+        // A multi-package build is declined like the emitter declines it, and stays declined
+        // for the later packages of the same invocation.
+        let multiPackage = FrontendGlobalOptions()
+        multiPackage.streamFinalizedModules = true
+        multiPackage.bitcodeReady = Some({ _: TempFileInfo => true })
+        multiPackage.finalizedStreamSinglePackage = Some({ => false })
+        @Expect(multiPackage.PlanFinalizedBitcode("demo", 2).isNone(), true)
+        @Expect(multiPackage.streamFinalizedModules, false)
+        @Expect(multiPackage.frontendOutputFiles.size, 0)
+        @Expect(multiPackage.FinalizedStreamFailed(), false)
     }
 }

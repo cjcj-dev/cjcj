@@ -47,6 +47,11 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     } else {
         DefaultCompilerInstance(compilerInvocation, diag)
     }
+    // Decline the finalized-module stream once a splitting package sees more than one CHIR
+    // package. Finished packages leave that list, so the last package can still stream.
+    compilerInvocation.globalOptions.finalizedStreamSinglePackage = Some({ =>
+        frontendInstance.core.GetAllCHIRPackages().size <= 1
+    })
     var failed = false
     try {
     let frontendOptions = FrontendToolDriverOptions()
