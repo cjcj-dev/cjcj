@@ -709,6 +709,7 @@ class CjoPackageIndexJobsParityTest {
             public interface Pb {}
             public func pick<T>(x: T): T where T <: Pc & Pa & Pb & ToString { x }
             public func show(x: String, y: String): String { x + y }
+            public func twice<T>(x: T): (T, T) { (x, x) }
             """)
         try {
             let pkg = f.producer.GetSourcePackages()[0]
@@ -733,6 +734,24 @@ class CjoPackageIndexJobsParityTest {
             @Expect(Seq(parallel.LookupByName("pick")), Seq(serial.LookupByName("pick")))
             @Expect(serial.LookupByName("show").size, 1)
             @Expect(serial.LookupByName("pick").size, 1)
+            // Decl positions decode consistently: begin (slot 14), end (16) and identifier (20)
+            // structs keep their line at +8 and column at +12; all three decls are one-liners.
+            let reader = CjoFlatBuffer(second)
+            var previousLine: Int64 = -1
+            for (name in ["pick", "show", "twice"]) {
+                let wire = serial.LookupByName(name)[0]
+                let table = Int64(serial.Row(serial.SlotForWire(wire)).tableOffset)
+                let beginLine = reader.I32At(reader.TableField(table, 14) + 8)
+                let beginColumn = reader.I32At(reader.TableField(table, 14) + 12)
+                @Expect(reader.I32At(reader.TableField(table, 16) + 8), beginLine)
+                @Expect(reader.I32At(reader.TableField(table, 20) + 8), beginLine)
+                @Expect(reader.I32At(reader.TableField(table, 20) + 12) > beginColumn, true)
+                @Expect(reader.I32At(reader.TableField(table, 16) + 12) > beginColumn, true)
+                if (previousLine >= 0) {
+                    @Expect(beginLine, previousLine + 1)
+                }
+                previousLine = beginLine
+            }
             let loader = f.Loader()
             @Assert(loader.LoadPackageDependencies(second))
             @Expect(loader.MaterializeByName("show").size, 1)
