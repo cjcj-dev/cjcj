@@ -302,20 +302,20 @@ class ArenaTranslator {
     private let boolConst: Array<ConstId>
     private let returnTy: ChirTypeId
     private let returnRef: ChirTypeId
-    private let symbols = HashMap<Int64, ValId>()
-    private let metadata = HashMap<Int64, ArenaASTNodeInfo>()
-    private let desugared = HashMap<Int64, Expr>()
-    private let instantiations = HashMap<Int64, Array<ChirTypeId>>()
-    private let callArguments = HashMap<Int64, Array<Expr>>()
-    private let exceptions = HashMap<Int64, ArenaTryPlan>()
-    private let sourceFiles = HashSet<UInt64>()
-    private let external = HashMap<Int64, ValId>()
-    private let symbolAnnotations = HashMap<Int64, (Option<DebugLocation>, Option<BasicLinkage>, Option<SkipKind>)>()
+    private var symbols = HashMap<Int64, ValId>()
+    private var metadata = HashMap<Int64, ArenaASTNodeInfo>()
+    private var desugared = HashMap<Int64, Expr>()
+    private var instantiations = HashMap<Int64, Array<ChirTypeId>>()
+    private var callArguments = HashMap<Int64, Array<Expr>>()
+    private var exceptions = HashMap<Int64, ArenaTryPlan>()
+    private var sourceFiles = HashSet<UInt64>()
+    private var external = HashMap<Int64, ValId>()
+    private var symbolAnnotations = HashMap<Int64, (Option<DebugLocation>, Option<BasicLinkage>, Option<SkipKind>)>()
     private let lambdaNames = ArrayList<(ExprId, String)>()
     private let localNames = ArrayList<ValId>()
     private let unreachable = ArrayList<(BlockId, ExprId)>()
-    private let closedRanges = HashMap<Int64, (Expr, Expr, Int64)>()
-    private let loops = HashMap<Int64, (BlockId, BlockId)>()
+    private var closedRanges = HashMap<Int64, (Expr, Expr, Int64)>()
+    private var loops = HashMap<Int64, (BlockId, BlockId)>()
     private let scope = ArrayList<Int64>([0])
     // Consecutive nodes almost always share one source file; skip the per-node path hash probe.
     private let pathIds = ArenaLastPathId()
@@ -1449,6 +1449,23 @@ class ArenaTranslator {
             case _ => return None
         }
         return Some(InternArenaASTConstant(types, ty, kind, bits))
+    }
+
+    // Run is the last reader of the prepare-time side tables: PublishMetadata
+    // only needs the body plus the lambda, local and unreachable lists.
+    // HashMap.clear() keeps its backing arrays, so fresh tables replace the old ones.
+    func ReleasePrepared(): Unit {
+        symbols = HashMap<Int64, ValId>()
+        metadata = HashMap<Int64, ArenaASTNodeInfo>()
+        desugared = HashMap<Int64, Expr>()
+        instantiations = HashMap<Int64, Array<ChirTypeId>>()
+        callArguments = HashMap<Int64, Array<Expr>>()
+        exceptions = HashMap<Int64, ArenaTryPlan>()
+        sourceFiles = HashSet<UInt64>()
+        external = HashMap<Int64, ValId>()
+        symbolAnnotations = HashMap<Int64, (Option<DebugLocation>, Option<BasicLinkage>, Option<SkipKind>)>()
+        closedRanges = HashMap<Int64, (Expr, Expr, Int64)>()
+        loops = HashMap<Int64, (BlockId, BlockId)>()
     }
 
     func Run(): Option<ChirFuncArena> {
