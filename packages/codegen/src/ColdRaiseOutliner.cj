@@ -18,6 +18,7 @@ private const COLD_RAISE_TYPE_FLOAT: Int32 = 2
 private const COLD_RAISE_TYPE_DOUBLE: Int32 = 3
 private const COLD_RAISE_TYPE_INTEGER: Int32 = 8
 private const COLD_RAISE_TYPE_POINTER: Int32 = 12
+private const COLD_RAISE_TYPE_STRUCT: Int32 = 10
 private const COLD_RAISE_TYPE_METADATA: Int32 = 14
 private const COLD_RAISE_TYPE_BFLOAT: Int32 = 18
 // Malloc + constructor + throw: anything smaller is not worth a call frame.
@@ -163,8 +164,11 @@ private func IsEntryInitCall(user: LLVMValueRef): Bool {
 }
 
 // The alloca must not carry any value into the raise block: outside the block it
-// may only be initialized (constant store, memset, lifetime markers).
+// may only be initialized (constant store, memset, lifetime markers), and only
+// in its own (entry allocas) block. A constant store on the normal path is a
+// real assignment (`var x = 1; ...; x = 2; throw E("${x}")`) and blocks outlining.
 private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef): Bool {
+    let home = unsafe { LLVMGetInstructionParent(alloca) }
     var use = unsafe { LLVMGetFirstUse(alloca) }
     while (!use.isNull()) {
         let user = unsafe { LLVMGetUser(use) }
@@ -172,7 +176,7 @@ private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef
         if (IsInBlock(user, block)) {
             continue
         }
-        if (unsafe { LLVMIsAInstruction(user) }.isNull()) {
+        if (!IsInBlock(user, home)) {
             return false
         }
         let opcode = unsafe { LLVMGetInstructionOpcode(user) }
@@ -194,12 +198,20 @@ private func IsRaisePrivateAlloca(alloca: LLVMValueRef, block: LLVMBasicBlockRef
         while (!castUse.isNull()) {
             let castUser = unsafe { LLVMGetUser(castUse) }
             castUse = unsafe { LLVMGetNextUse(castUse) }
-            if (!IsEntryInitCall(castUser) || IsInBlock(castUser, block)) {
+            if (!IsEntryInitCall(castUser) || !IsInBlock(castUser, home)) {
                 return false
             }
         }
     }
     return true
+}
+
+// Empty-struct slots (e.g. the shared %Unit.Type sret scratch of Unit calls)
+// hold no bytes, so a fresh slot in the helper is indistinguishable.
+private func IsDataFreeAlloca(alloca: LLVMValueRef): Bool {
+    let allocated = unsafe { LLVMGetAllocatedType(alloca) }
+    return unsafe { LLVMGetTypeKind(allocated) } == COLD_RAISE_TYPE_STRUCT &&
+        unsafe { LLVMCountStructElementTypes(allocated) } == 0u32
 }
 
 private func IndexOfValue(values: ArrayList<LLVMValueRef>, value: LLVMValueRef): Int64 {
@@ -250,7 +262,7 @@ func TryOutlineColdRaiseBlock(cgMod: CGModule, rawFunction: LLVMValueRef, block:
                     continue // constants, globals and functions are module-wide
                 }
                 if (!unsafe { LLVMIsAAllocaInst(operand) }.isNull()) {
-                    if (!IsRaisePrivateAlloca(operand, block)) {
+                    if (!IsDataFreeAlloca(operand) && !IsRaisePrivateAlloca(operand, block)) {
                         return false
                     }
                     if (IndexOfValue(allocas, operand) < 0) {

@@ -115,9 +115,11 @@ public class ColdRaiseOutlinerTest {
             ir.AddLandingPadCatchAllClause(landing)
             let _ = ir.CreateRet(ir.GetInt64(-1))
         } else {
-            let first = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([index]))
-            let _ = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([index]))
-            let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([first]))
+            try (scope = CodeGenUnwindBlockScope(module, LLVMNullBasicBlock())) {
+                let first = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([index]))
+                let _ = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([index]))
+                let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([first]))
+            }
             let _ = ir.CreateUnreachable()
         }
         return function
