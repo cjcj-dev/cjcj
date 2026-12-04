@@ -6973,6 +6973,9 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
             writer.ExportAST(pkg, reusePreparedExportIds: preparedHere)
             return writer.AST2FB(pkg)
         } finally {
+            // A closed writer is unusable; dropping it here releases its serialization tables
+            // immediately instead of pinning them until DeleteASTWriters at pipeline end.
+            astWriters.remove(pkg)
             writer.close()
         }
     }

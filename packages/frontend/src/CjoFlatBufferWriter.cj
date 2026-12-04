@@ -33,6 +33,8 @@ import cjcj::utils.{MAIN_INVOKE, STATIC_INIT_FUNC}
 private let CJO_FILE_IDENTIFIER: String = "CJOF"
 private let INVALID_PACKAGE_INDEX: Int64 = -1
 private let LOCAL_PACKAGE_INDEX: Int64 = -2
+private let POSITION_STRUCT_BYTES: Int64 = 20
+private let DECL_HASH_STRUCT_BYTES: Int64 = 40
 
 // ASTWriter.cpp:372-380 CanSkip4CJMP.
 private func CanSkip4CJMP(decl: Decl, serializingCommon: Bool): Bool {
@@ -214,7 +216,10 @@ public func SerializePackageToCjoFlatBuffer(
 
 public class ASTWriter <: Resource {
     public func isClosed(): Bool { return builder.isClosed() }
-    public func close(): Unit { builder.close() }
+    public func close(): Unit {
+        builder.close()
+        ReleaseTransientTables()
+    }
     private let builder: FlatBufferBuilder = FlatBufferBuilder()
     private let packageDepInfo: String
     private let cjoManager: SemaCjoManager
@@ -238,6 +243,11 @@ public class ASTWriter <: Resource {
     private let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     private let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let fileIdToIndex: HashMap<UInt64, (UInt32, UInt32)> = HashMap<UInt64, (UInt32, UInt32)>()
+    // One-entry memo over fileIdToIndex hits: consecutive positions almost always share a file.
+    // Only hits are memoized and fileIdToIndex never rebinds an existing key, so the memo cannot go stale.
+    private var hasLastFileIdHit: Bool = false
+    private var lastFileId: UInt64 = 0u64
+    private var lastFileIndex: (UInt32, UInt32) = (0u32, 0u32)
     private let allFiles: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileImports: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
     private let allFileInfo: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
@@ -281,6 +291,31 @@ public class ASTWriter <: Resource {
         this.exportFuncBody = exportFuncBody
         this.compileCjd = compileCjd
         this.mangleJobs = mangleJobs
+    }
+
+    // Drop every per-package serialization table once the builder is closed. The CJO bytes are
+    // already copied out by AST2FB, and a closed writer may stay reachable (e.g. via an owner map)
+    // until the end of the pipeline, so retaining these maps only inflates peak RSS.
+    private func ReleaseTransientTables(): Unit {
+        exportIdsPreparedFor = None
+        hasLastFileIdHit = false
+        packageFileIndexes.clear()
+        packageNameToIndex.clear()
+        packageNameOffsets.clear()
+        fileIdToIndex.clear()
+        allFiles.clear()
+        allFileImports.clear()
+        allFileInfo.clear()
+        savedTypeMap.clear()
+        allTypes.clear()
+        declKeyToIndex.clear()
+        preSavedDecls.clear()
+        allDecls.clear()
+        allExprs.clear()
+        topLevelDecls.clear()
+        importedDeclPkgNames.clear()
+        savedExprMap.clear()
+        paramOwnerMangles.clear()
     }
 
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
@@ -372,19 +407,22 @@ public class ASTWriter <: Resource {
             }
             AppendDecl(decl, topLevelDeclsOfFile)
 
-            let dependentFiles = HashSet<Node>()
-            for (dependency in decl.dependencies) {
-                dependentFiles.add(dependency.getOrThrow().curFile.getOrThrow())
-            }
-            for (dependentFileNode in dependentFiles) {
-                let dependentFile = (dependentFileNode as File).getOrThrow()
-                if (alreadyVisitedFiles.contains(dependentFile)) {
-                    continue
+            // Most decls have no dependencies; skip the per-decl set allocation and walk for them.
+            if (!decl.dependencies.isEmpty()) {
+                let dependentFiles = HashSet<Node>()
+                for (dependency in decl.dependencies) {
+                    dependentFiles.add(dependency.getOrThrow().curFile.getOrThrow())
                 }
-                if (dependentFile.curPackage.getOrThrow() != file.curPackage.getOrThrow()) {
-                    continue
+                for (dependentFileNode in dependentFiles) {
+                    let dependentFile = (dependentFileNode as File).getOrThrow()
+                    if (alreadyVisitedFiles.contains(dependentFile)) {
+                        continue
+                    }
+                    if (dependentFile.curPackage.getOrThrow() != file.curPackage.getOrThrow()) {
+                        continue
+                    }
+                    DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
                 }
-                DFSCollectFilesDeclarations(dependentFile, alreadyVisitedFiles, topLevelDeclsOrdered, usedTys)
             }
 
             if (exportContent) {
@@ -574,7 +612,17 @@ public class ASTWriter <: Resource {
 
     // ASTWriter.cpp:961-965 GetFileIndex.
     private func GetFileIndex(fileId: UInt64): (UInt32, UInt32) {
-        return if (let Some(index) <- fileIdToIndex.get(fileId)) { index } else { (0u32, 0u32) }
+        if (hasLastFileIdHit && lastFileId == fileId) {
+            return lastFileIndex
+        }
+        if (let Some(index) <- fileIdToIndex.get(fileId)) {
+            hasLastFileIdHit = true
+            lastFileId = fileId
+            lastFileIndex = index
+            return index
+        }
+        // Misses are never memoized: SaveDecl may bind this fileId later.
+        return (0u32, 0u32)
     }
 
     private func SaveImportSpec(importSpec: ImportSpec, content: ImportContent): FlatBufferOffset {
@@ -743,20 +791,24 @@ public class ASTWriter <: Resource {
             decl.fullPackageName = currentPackageName
             exportIdsPreparedFor = None
         }
-        let isGlobal = decl.TestAttr(Attribute.GLOBAL) && !decl.TestAttr(Attribute.HAS_INITIAL)
-        let isTopLevel = isGlobal || topLevelDecls.contains(decl)
         let key: Node = decl
         if (let Some(existing) <- declKeyToIndex.get(key)) {
+            // Hot hit path (every reference to an already-saved decl): no attribute/set probes.
             if (preSavedDecls.contains(key)) {
-                SaveDecl(decl, key, existing, isTopLevel)
+                SaveDecl(decl, key, existing, IsTopLevelForSave(decl))
             }
             return existing
         }
         let next = UInt32(allDecls.size + 1)
         declKeyToIndex[key] = next
         allDecls.add(0u32)
-        SaveDecl(decl, key, next, isTopLevel)
+        SaveDecl(decl, key, next, IsTopLevelForSave(decl))
         return next
+    }
+
+    private func IsTopLevelForSave(decl: Decl): Bool {
+        let isGlobal = decl.TestAttr(Attribute.GLOBAL) && !decl.TestAttr(Attribute.HAS_INITIAL)
+        return isGlobal || topLevelDecls.contains(decl)
     }
 
     private func PreSaveDecl(decl: Decl): UInt32 {
@@ -2998,7 +3050,8 @@ public class ASTWriter <: Resource {
     }
 
     private func PositionBytes(pos: Position): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>()
+        // Position struct is exactly 20 bytes (4 x u32 + 4 x u8); presize to avoid growth copies.
+        let out = ArrayList<UInt8>(POSITION_STRUCT_BYTES)
         let (packageIndex, fileIndex) = GetFileIndex(pos.fileID)
         AppendU32(out, fileIndex)
         AppendU32(out, packageIndex)
@@ -3012,7 +3065,8 @@ public class ASTWriter <: Resource {
     }
 
     private func DeclHashBytes(hash: Option<DeclHash>): ArrayList<UInt8> {
-        let out = ArrayList<UInt8>(0)
+        // DeclHash struct is exactly 5 x u64 = 40 bytes; presize to avoid growth copies.
+        let out = ArrayList<UInt8>(DECL_HASH_STRUCT_BYTES)
         AppendU64(out, hash?.instVar ?? 0u64)
         AppendU64(out, hash?.virt ?? 0u64)
         AppendU64(out, hash?.sig ?? 0u64)
@@ -3030,7 +3084,7 @@ private func IsIgnoredPosition(pos: Position): Bool {
 }
 
 private func CjoVersionBytes(): ArrayList<UInt8> {
-    let out = ArrayList<UInt8>()
+    let out = ArrayList<UInt8>(3)
     out.add(CJO_MAJOR_VERSION)
     out.add(CJO_MINOR_VERSION)
     out.add(CJO_PATCH_VERSION)

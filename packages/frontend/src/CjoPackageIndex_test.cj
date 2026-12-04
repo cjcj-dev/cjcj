@@ -154,6 +154,53 @@ class CjoPackageIndexTest {
     }
 
     @TestCase
+    func RepeatedSerializationIsByteDeterministicAndRoundTrips(): Unit {
+        // Pins the CJO wire bytes across repeated writer runs over the same settled AST
+        // (presized struct buffers, memoized file indexes, lazy top-level probes).
+        let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            let level = f.producer.invocation.globalOptions.optimizationLevel
+            let first = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            let second = SerializePackageToCjoFlatBuffer(pkg, "", im, false, level, diag: f.producer.diag)
+            @Assert(first.size, second.size)
+            var firstMismatch: Int64 = -1
+            for (i in 0..first.size) {
+                if (first[i] != second[i]) {
+                    firstMismatch = i
+                    break
+                }
+            }
+            @Expect(firstMismatch, -1)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(second))
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func ExportASTDropsClosedSavedWriter(): Unit {
+        let f = IndexFixture()
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let im = f.producer.importManager.getOrThrow()
+            im.DeleteASTWriters()
+            im.ExportDeclsWithContent(false, pkg)
+            let saved = im.ExportAST(false, pkg)
+            // The saved writer is closed by the export above; a later export must not reuse it.
+            let fresh = im.ExportAST(false, pkg)
+            @Expect(saved.size > 0)
+            @Expect(fresh.size > 0)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(fresh))
+            @Expect(loader.MaterializeByName("Az").size, 2)
+            @Expect(f.producer.diag.GetErrorCount(), 0u64)
+        } finally { f.Close() }
+    }
+
+    @TestCase
     func SavedWriterExportASTReManglesDeclsAddedAfterPreSave(): Unit {
         let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
         try {
