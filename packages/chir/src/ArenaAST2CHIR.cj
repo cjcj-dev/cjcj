@@ -1115,18 +1115,27 @@ public class ArenaAST2CHIR {
             mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager()))
         }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        RegisterAllSources()
-        CollectImportedDecls(node)
-        CollectDeclsInCurPkg(node)
-        let initOrder = GlobalDeclAnalysis(node, lowerWorkers)
+        // Main-thread phase timers: every scope below is one step of the lowering driver, so the
+        // profile shows where the translation stage spends its time without changing any order.
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C CollectDecls")) {
+            RegisterAllSources()
+            CollectImportedDecls(node)
+            CollectDeclsInCurPkg(node)
+        }
+        let analysisTimer = ProfileRecorder("AST to CHIR Translation", "A2C GlobalDeclAnalysis")
+        let initOrder = try { GlobalDeclAnalysis(node, lowerWorkers) } finally { analysisTimer.close() }
         if (failure) { throw IllegalStateException(failureReason) }
-        CacheTopLevelDeclToGlobalSymbolTable()
-        AliasDuplicateInstantiatedDecls()
-        TranslateNominalDecls(node)
-        builder.context.MergeTypes()
-        TranslateInitOfGlobalVars(initOrder)
-        builder.context.MergeTypes()
-        for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C NominalDecls")) {
+            CacheTopLevelDeclToGlobalSymbolTable()
+            AliasDuplicateInstantiatedDecls()
+            TranslateNominalDecls(node)
+            builder.context.MergeTypes()
+        }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C GlobalVarInits")) {
+            TranslateInitOfGlobalVars(initOrder)
+            builder.context.MergeTypes()
+            for ((decl, def) in classDeclWithAnnotation) { SetAnnotationTargets(def, decl) }
+        }
 
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
@@ -1134,7 +1143,9 @@ public class ArenaAST2CHIR {
             }
         }
         let types = ChirTypeArena()
-        types.ImportPackageDecls(cold, distinctDefinitions: true)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C ImportPackageDecls")) {
+            types.ImportPackageDecls(cold, distinctDefinitions: true)
+        }
         let arena = ChirArenaPackage(types, name: cold.GetName(),
             access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
         let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
@@ -1219,21 +1230,27 @@ public class ArenaAST2CHIR {
             }
         }
         initializerBodies.clear()
-        TranslateFunctionBodies(arena, bodies, workers)
-        TranslateVecDecl(globalAndStaticVars, CreateTranslator())
-        TranslateAnnotationRelatedDecls(arena)
-        packageInitializerBlocks.clear()
-        MergeColdAllocations()
-        for (fn in cold.GetGlobalFunctionsRef()) {
-            let id = types.ImportFunctionDecl(fn)
-            arena.RegisterFunctionId(fn, id)
-            if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
+            TranslateFunctionBodies(arena, bodies, workers)
         }
-        FillArenaMetadata(arena)
-        CaptureArenaDeclarationMetadata(arena, cold)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
+            TranslateVecDecl(globalAndStaticVars, CreateTranslator())
+            TranslateAnnotationRelatedDecls(arena)
+            packageInitializerBlocks.clear()
+            MergeColdAllocations()
+            for (fn in cold.GetGlobalFunctionsRef()) {
+                let id = types.ImportFunctionDecl(fn)
+                arena.RegisterFunctionId(fn, id)
+                if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
+            }
+            FillArenaMetadata(arena)
+            CaptureArenaDeclarationMetadata(arena, cold)
+        }
         maybeUnreachable.clear()
         let useWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        arena.RebuildGlobalUses(jobs: useWorkers)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C RebuildGlobalUses")) {
+            arena.RebuildGlobalUses(jobs: useWorkers)
+        }
         if (opts.enableTimer) {
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
@@ -2459,21 +2476,23 @@ public class ArenaAST2CHIR {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
-            for (i in 0..itemCount) {
-                let (decl, fn, activeSubst) = items[i]
-                if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
-                    (!tryDirectPreFilter || canPrepare[i]) &&
-                    (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                        builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst,
-                        preFiltered: tryDirectPreFilter))) {
-                    directPending.add(native)
-                    continue
+            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Prepare")) {
+                for (i in 0..itemCount) {
+                    let (decl, fn, activeSubst) = items[i]
+                    if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
+                        (!tryDirectPreFilter || canPrepare[i]) &&
+                        (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
+                            builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst,
+                            preFiltered: tryDirectPreFilter))) {
+                        directPending.add(native)
+                        continue
+                    }
+                    if (activeSubst.isSome()) {
+                        throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
+                    }
+                    if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
+                    fallbackPending.add((decl, fn))
                 }
-                if (activeSubst.isSome()) {
-                    throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
-                }
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-                fallbackPending.add((decl, fn))
             }
         } else {
             let sharedSeen = HashSet<Int64>()
@@ -2484,22 +2503,28 @@ public class ArenaAST2CHIR {
                     }
                 }
             }
-            for ((decl, fn, activeSubst) in items) {
-                if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
-                    (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                        builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst))) {
-                    directPending.add(native)
-                    continue
+            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Prepare")) {
+                for ((decl, fn, activeSubst) in items) {
+                    if ((activeSubst.isSome() || kind != IncreKind.INCR) &&
+                        (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
+                            builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst))) {
+                        directPending.add(native)
+                        continue
+                    }
+                    if (activeSubst.isSome()) {
+                        throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
+                    }
+                    if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
+                    fallbackPending.add((decl, fn))
                 }
-                if (activeSubst.isSome()) {
-                    throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
-                }
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-                fallbackPending.add((decl, fn))
             }
         }
-        PublishDirect(arena, directPending, workerCount, fallbackPending)
-        TranslateFallbackBodies(arena, fallbackPending, workerCount)
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
+            PublishDirect(arena, directPending, workerCount, fallbackPending)
+        }
+        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FallbackBodies")) {
+            TranslateFallbackBodies(arena, fallbackPending, workerCount)
+        }
     }
 
     private func TranslateFallbackBodies(arena: ChirArenaPackage,
