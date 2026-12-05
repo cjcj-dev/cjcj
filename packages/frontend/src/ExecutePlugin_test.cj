@@ -1,10 +1,13 @@
 package cjcj::frontend
 
 import cjcj::ast.Package as ASTPackage
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, CHIRDeserializer,
-    ChirArenaDeserializer, ChirArenaPackage, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena, DebugLocation, ToCHIRPhase,
-    ToCHIRPhaseIndex}
+    CHIRSerializer, ChirArenaDeserializer, ChirArenaPackage, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena,
+    DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.Attribute as ChirAttribute
+import cjcj::chir.Linkage as ChirLinkage
+import cjcj::chir.LinkageToInt as ChirLinkageToInt
 import cjcj::chir.CHIRContext as PluginCHIRContext
 import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Parameter as PluginCHIRParameter
@@ -188,14 +191,8 @@ class ExecutePluginTest {
             }))
             @Expect(rebindCount[0], 1)
             let restored = builder.context.GetCurPackage().getOrThrow()
-            let extensions = int.GetExtends()
-            @Assert(extensions.size, 1)
+            CheckBuiltinExtension(restored, int.GetExtends().toArray(), old)
             @Expect(other.GetExtends().isEmpty())
-            @Expect(restored.GetAllExtendDef().size, 2)
-            @Expect(restored.GetAllExtendDef().any({ definition => refEq(extensions[0], definition) }))
-            @Expect(extensions[0].GetIdentifier().endsWith("int_extension"))
-            @Expect(!refEq(extensions[0], old))
-            @Expect(!extensions[0].TestAttr(ChirAttribute.GENERIC_INSTANTIATED))
         }
 
         let previous = builder.context.GetCurPackage().getOrThrow()
@@ -211,6 +208,25 @@ class ExecutePluginTest {
         @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), previous))
         @Assert(int.GetExtends().size, 1)
         @Expect(refEq(int.GetExtends()[0], previousExtension))
+
+        other.AddExtend(stale)
+        try (plugin = ExecutePlugin()) {
+            @Assert(plugin.SerializePackage(wire))
+            @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
+            let decoded = plugin.DeserializePluginResult().getOrThrow()
+            let restored = ChirArenaDeserializer.ProjectPluginDeclarations(decoded, builder)
+            CheckBuiltinExtension(restored, int.GetExtends().toArray(), previousExtension)
+            @Expect(other.GetExtends().isEmpty())
+        }
+    }
+
+    private func CheckBuiltinExtension(pkg: PluginCHIRPackage, extensions: Array<ExtendDef>, old: ExtendDef): Unit {
+        @Assert(extensions.size, 1)
+        @Expect(pkg.GetAllExtendDef().size, 2)
+        @Expect(pkg.GetAllExtendDef().any({ definition => refEq(extensions[0], definition) }))
+        @Expect(extensions[0].GetIdentifier().endsWith("int_extension"))
+        @Expect(!refEq(extensions[0], old))
+        @Expect(!extensions[0].TestAttr(ChirAttribute.GENERIC_INSTANTIATED))
     }
 
     @TestCase
@@ -236,6 +252,54 @@ class ExecutePluginTest {
             @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), original))
             @Assert(plugin.Execute({ data, _ => PluginResult(data: data, size: 3, success: true) }))
             @Expect(plugin.DeserializePluginResult().isNone())
+            @Assert(plugin.Execute({ _, _ => PluginResult(success: true) }))
+            @Expect(plugin.DeserializePluginResult().isNone())
+        }
+    }
+
+    @TestCase
+    func pluginAddedDeclarationsKeepLinkageAndFeatures(): Unit {
+        let builder = CHIRBuilder(PluginCHIRContext())
+        let pkg = MakePackageWithInit(builder)
+        try (plugin = ExecutePlugin()) {
+            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
+            let pluginBuilder = CHIRBuilder(PluginCHIRContext())
+            @Assert(plugin.Execute({ data, size =>
+                @Assert(CHIRDeserializer.Deserialize(data, size, pluginBuilder))
+                PluginResult(data: data, size: size, success: true)
+            }))
+            let updated = pluginBuilder.context.GetCurPackage().getOrThrow()
+            let context = pluginBuilder.context
+            let signature = context.GetFuncTy(ArrayList<PluginCHIRType>(), context.GetUnitTy())
+            let ref = context.GetRefTy(context.GetInt64Ty())
+            let externalFn = pluginBuilder.CreateFunction(signature, "plugin_external", packageName: updated.GetName())
+            let internalFn = pluginBuilder.CreateFunction(signature, "plugin_internal", packageName: updated.GetName())
+            let externalVar = pluginBuilder.CreateGlobalVar(ref, "plugin_external_state", packageName: updated.GetName())
+            let internalVar = pluginBuilder.CreateGlobalVar(ref, "plugin_internal_state", packageName: updated.GetName())
+            internalFn.SetLinkage(ChirLinkage.INTERNAL)
+            internalFn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+            internalVar.SetLinkage(ChirLinkage.INTERNAL)
+            internalVar.SetLinkTypeInfo(BasicLinkage.INTERNAL)
+            externalFn.AddFeature("function_feature")
+            externalVar.AddFeature("global_feature")
+
+            try (response = CHIRSerializer.Serialize(updated)) {
+                @Assert(plugin.Execute({ _, _ =>
+                    PluginResult(data: response.GetBufferPointer(), size: response.size, success: true)
+                }))
+                let decoded = plugin.DeserializePluginResult().getOrThrow()
+                let restored = ChirArenaDeserializer.ProjectPluginDeclarations(decoded, builder)
+                let fn = restored.TryGetGlobalFunc(externalFn.GetIdentifier()).getOrThrow()
+                let state = restored.TryGetGlobalVar(externalVar.GetIdentifier()).getOrThrow()
+                @Expect(ChirLinkageToInt(fn.GetLinkage()), ChirLinkageToInt(ChirLinkage.EXTERNAL))
+                @Expect(ChirLinkageToInt(state.GetLinkage()), ChirLinkageToInt(ChirLinkage.EXTERNAL))
+                let internalFunc = restored.TryGetGlobalFunc(internalFn.GetIdentifier()).getOrThrow()
+                let internalState = restored.TryGetGlobalVar(internalVar.GetIdentifier()).getOrThrow()
+                @Expect(ChirLinkageToInt(internalFunc.GetLinkage()), ChirLinkageToInt(ChirLinkage.INTERNAL))
+                @Expect(ChirLinkageToInt(internalState.GetLinkage()), ChirLinkageToInt(ChirLinkage.INTERNAL))
+                @Expect(fn.GetFeatures().toArray(), ["function_feature"])
+                @Expect(state.GetFeatures().toArray(), ["global_feature"])
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import std.collection.*
+import std.fs.{File, removeIfExists}
 import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
@@ -16,6 +17,41 @@ import cjcj::option.GlobalOptions
 @When[os == "Windows"]
 import cjcj::basic.StringConvertor
 import cjcj::utils.{CJC_ASSERT, FileUtil, ProfileRecorder, REFLECT_PACKAGE_NAME, TaskQueue, TaskResult}
+
+@When[os != "Windows"]
+foreign func rename(source: CString, destination: CString): Int32
+
+@When[os == "Windows"]
+foreign {
+    func MultiByteToWideChar(codePage: UInt32, flags: UInt32, input: CString, inputSize: Int32,
+        output: CPointer<UInt16>, outputSize: Int32): Int32
+    func MoveFileExW(source: CPointer<UInt16>, destination: CPointer<UInt16>, flags: UInt32): Int32
+}
+
+// std.fs.rename(overwrite: true) can unlink the destination before renaming.
+@When[os != "Windows"]
+private unsafe func ReplaceSplitCache(source: String, destination: String): Bool {
+    var replaced = false
+    try (src = LibC.mallocCString(source).asResource(), dst = LibC.mallocCString(destination).asResource()) {
+        replaced = rename(src.value, dst.value) == 0
+    }
+    return replaced
+}
+
+@When[os == "Windows"]
+private unsafe func ReplaceSplitCache(source: String, destination: String): Bool {
+    var replaced = false
+    try (src = LibC.mallocCString(source).asResource(), dst = LibC.mallocCString(destination).asResource(),
+        wideSrc = LibC.malloc<UInt16>(count: source.size + 1).asResource(),
+        wideDst = LibC.malloc<UInt16>(count: destination.size + 1).asResource()) {
+        let cpUtf8 = 65001u32
+        let replaceExisting = 1u32
+        replaced = MultiByteToWideChar(cpUtf8, 0, src.value, -1, wideSrc.value, Int32(source.size + 1)) != 0 &&
+            MultiByteToWideChar(cpUtf8, 0, dst.value, -1, wideDst.value, Int32(destination.size + 1)) != 0 &&
+            MoveFileExW(wideSrc.value, wideDst.value, replaceExisting) != 0
+    }
+    return replaced
+}
 
 public func DumpIR(llvmModule: LLVMModuleHandle, filePath: String): Unit {
     if (filePath.isEmpty()) {
@@ -772,7 +808,9 @@ public class CHIRSplitter {
 
     private func LoadSubCHIRPackagesInfo(): Unit {
         if (!cgPkgCtx.IsIncrementEnabled()) { return }
-        let cache = SplitCacheFile.Read(CachePath()) ?? return
+        let path = CachePath()
+        if (!FileUtil.FileExist(path)) { return }
+        let cache = SplitCacheFile.Read(path) ?? throw IllegalStateException("Invalid codegen split cache: " + path)
         let tables = CacheSections()
         for (i in 0..tables.size) { tables[i].add(all: cache.sections[i]) }
         subCHIRPackagesCache.splitNum = cache.splitNum
@@ -784,8 +822,25 @@ public class CHIRSplitter {
         let apc = options.aggressiveParallelCompileSplitNum
         let cache = SplitCacheFile(splitNum, if (apc.hasValue) { Some(apc.value) } else { None },
             sections: CacheSections())
-        if (!FileUtil.WriteBufferToASTFile(CachePath(), cache.Encode())) {
-            Errorln("Failed to write codegen split cache: " + CachePath())
+        let path = CachePath()
+        let dir = FileUtil.GetDirPath(path)
+        var tmpPath = ""
+        try {
+            if (!FileUtil.FileExist(dir) && FileUtil.CreateDirs(dir + "/") != 0) {
+                throw IllegalStateException("cannot create cache directory")
+            }
+            try (tmp = File.createTemp(dir)) {
+                tmpPath = tmp.info.path.toString()
+                tmp.write(cache.Encode())
+            }
+            if (!unsafe { ReplaceSplitCache(tmpPath, path) }) {
+                throw IllegalStateException("cannot replace cache file")
+            }
+        } catch (e: Exception) {
+            Errorln("Failed to write codegen split cache: " + path + ": " + e.message)
+            if (!tmpPath.isEmpty()) {
+                try { let _ = removeIfExists(tmpPath) } catch (_: Exception) {}
+            }
         }
     }
 

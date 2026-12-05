@@ -125,15 +125,33 @@ public class ChirArenaDeserializer {
         if (methods.isEmpty() || bindings.isEmpty()) { return }
         let types = pkg.typeArena
         let convert = { ty: ChirTypeId => ArenaOptSubstitute(types, ty, bindings) }
+        let convertGenerics = { span: ArenaSpan =>
+            types.StoreDeclarationIds(Array<ChirTypeId>(Int64(span.len), { i =>
+                let param = types.DeclarationIdAt(span, UInt32(i))
+                let mapped = convert(param)
+                // A substituted parameter already has the bounds of its replacement.
+                if (param == mapped) {
+                    let count = types.ReadType(param).auxLen
+                    let bounds = Array<ChirTypeId>(Int64(count), { j => convert(types.TypeAuxiliary(param, UInt32(j))) })
+                    for (j in 0..count where bounds[Int64(j)] != types.TypeAuxiliary(param, j)) {
+                        types.SetTypeAuxiliary(param, bounds)
+                        break
+                    }
+                }
+                mapped
+            }))
+        }
         for (id in methods) {
             var row = types.ReadFunction(id)
             row.signature = convert(row.signature)
             row.sourceSignature = convert(row.sourceSignature)
-            let params = row.genericParams
-            row.genericParams = types.StoreDeclarationIds(Array<ChirTypeId>(Int64(params.len),
-                { i => convert(types.DeclarationIdAt(params, UInt32(i))) }))
+            row.genericParams = convertGenerics(row.genericParams)
             types.SetFunction(id, row)
-            if (let Some(extra) <- pkg.wireMetadata.funcs.get(id)) {
+            if (let Some(stored) <- pkg.wireMetadata.funcs.get(id)) {
+                var extra = stored
+                extra.originalSig = convert(extra.originalSig)
+                extra.originalGenerics = convertGenerics(extra.originalGenerics)
+                pkg.wireMetadata.funcs[id] = extra
                 for (i in 0..extra.annotations.len) {
                     let at = extra.annotations.start + i
                     let annotation = pkg.wireMetadata.annotations[at]
@@ -639,6 +657,7 @@ private class ArenaWireDecoder {
         let base = fn.GetBase().getOrThrow()
         let val = base.GetBase().getOrThrow()
         var row = FuncSlot()
+        row.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
         row.name = S(val.GetIdentifier())
         row.signature = T(val.GetType())
         row.sourceName = S(base.GetSrcCodeIdentifier())
@@ -684,6 +703,7 @@ private class ArenaWireDecoder {
         let base = raw.GetBase().getOrThrow()
         let v = base.GetBase().getOrThrow()
         var row = GlobalSlot()
+        row.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
         row.name = S(v.GetIdentifier())
         row.typeId = T(v.GetType())
         row.sourceName = S(base.GetSrcCodeIdentifier())
@@ -699,6 +719,10 @@ private class ArenaWireDecoder {
         }
         var extra = DeclExtra(v.GetBase().getOrThrow(), base.GetAnnoInfo())
         extra.features = Strings(base.GetFeatures())
+        for (j in 0..extra.annotations.len) {
+            let a = metadata.annotations[ArenaSpanIndex(extra.annotations, j, metadata.annotations.size)]
+            if (a.kind == CHIRFB_ANNOTATION_LINK_TYPE_INFO) { row.linkage = UInt8(a.bits) }
+        }
         metadata.globals[G(id)] = extra
         types.SetGlobal(G(id), row)
     }
