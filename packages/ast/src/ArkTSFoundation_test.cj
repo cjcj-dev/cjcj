@@ -37,6 +37,8 @@ class ArkTSFoundationTest {
             @Expect(IsExternalForeign(decl), i >= 4)
             @Expect(decl.TestAttr(Attribute.FOREIGN), true)
         }
+        @Expect(AttributeIndex(Attribute.AST_ATTR_END), 97)
+        @Expect(AttributeIndex(Attribute.ARKTS), 98)
         let pack = AttributePack()
         pack.SetAttr(Attribute.ARKTS_FUNCTION_WRAPPER, true)
         @Expect(pack.ToString(), "[ARKTS_FUNCTION_WRAPPER]")

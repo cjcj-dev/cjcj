@@ -100,6 +100,7 @@ public enum Attribute {
     | DOES_NOT_THROW
     | OBJ_C_EXPORT_REGISTRY_COMPANION
     | OBJ_C_EXPORT_MOVED_MEMBER_PROXY
+    | AST_ATTR_END
     | ARKTS
     | ARKTS_FUNCTION_WRAPPER
     | ARKTS_CLASS_WRAPPER
@@ -107,7 +108,6 @@ public enum Attribute {
     | ARKTS_INTERFACE_WRAPPER
     | ARKTS_LOWERED
     | ARKTS_HAS_THIS
-    | AST_ATTR_END
 }
 
 public func AttributeIndex(attr: Attribute): Int64 {
@@ -209,14 +209,14 @@ public func AttributeIndex(attr: Attribute): Int64 {
         case Attribute.DOES_NOT_THROW => 94
         case Attribute.OBJ_C_EXPORT_REGISTRY_COMPANION => 95
         case Attribute.OBJ_C_EXPORT_MOVED_MEMBER_PROXY => 96
-        case Attribute.ARKTS => 97
-        case Attribute.ARKTS_FUNCTION_WRAPPER => 98
-        case Attribute.ARKTS_CLASS_WRAPPER => 99
-        case Attribute.ARKTS_WRITE_ONLY_PROP => 100
-        case Attribute.ARKTS_INTERFACE_WRAPPER => 101
-        case Attribute.ARKTS_LOWERED => 102
-        case Attribute.ARKTS_HAS_THIS => 103
-        case Attribute.AST_ATTR_END => 104
+        case Attribute.AST_ATTR_END => 97
+        case Attribute.ARKTS => 98
+        case Attribute.ARKTS_FUNCTION_WRAPPER => 99
+        case Attribute.ARKTS_CLASS_WRAPPER => 100
+        case Attribute.ARKTS_WRITE_ONLY_PROP => 101
+        case Attribute.ARKTS_INTERFACE_WRAPPER => 102
+        case Attribute.ARKTS_LOWERED => 103
+        case Attribute.ARKTS_HAS_THIS => 104
     }
 }
 
@@ -328,14 +328,14 @@ private let ATTRIBUTE_NAMES: Array<String> = [
     "DOES_NOT_THROW",
     "OBJ_C_EXPORT_REGISTRY_COMPANION",
     "OBJ_C_EXPORT_MOVED_MEMBER_PROXY",
+    "AST_ATTR_END",
     "ARKTS",
     "ARKTS_FUNCTION_WRAPPER",
     "ARKTS_CLASS_WRAPPER",
     "ARKTS_WRITE_ONLY_PROP",
     "ARKTS_INTERFACE_WRAPPER",
     "ARKTS_LOWERED",
-    "ARKTS_HAS_THIS",
-    "AST_ATTR_END"
+    "ARKTS_HAS_THIS"
 ]
 
 public func AttributeName(attr: Attribute): String {
@@ -430,7 +430,8 @@ public class AttributePack {
     }
 
     public func ToString(): String {
-        let expected = AttributeIndex(Attribute.AST_ATTR_END) + 1
+        // AST_ATTR_END retains its historical ordinal in serialized attribute packs.
+        let expected = AttributeIndex(Attribute.ARKTS_HAS_THIS) + 1
         if (ATTRIBUTE_NAMES.size != expected) {
             return "ATTR2STR has invalid mapping(${ATTRIBUTE_NAMES.size}!=${expected})"
         }
