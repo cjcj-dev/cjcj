@@ -449,11 +449,12 @@ struct DeclTranslator {
             return
         }
         let replaceTable = fn.GetFuncType().getOrThrow().CalculateGenericTyMapping(funcTy)[1]
-        let converter = PrivateTypeConverter({ ty: Type => ReplaceRawGenericArgType(ty, replaceTable, driver.builder) }, driver.builder)
-        converter.VisitSubValue(fn)
+        driver.ConvertImportedCommonTypes(fn, replaceTable)
+        SubstituteFunctionDeclarationTypes(fn, replaceTable, driver.builder)
     }
 
     private func ResetSpecificFunc(funcDecl: AstFuncDecl, fn: Function): Unit {
+        driver.DiscardCommonBody(fn)
         fn.DestroyFuncBody()
         if (!funcDecl.TestAttr(AstAttribute.ABSTRACT)) {
             let body = driver.builder.CreateBlockGroup(fn)
@@ -483,8 +484,7 @@ struct DeclTranslator {
         if (replaceTable.isEmpty()) {
             return
         }
-        let converter = PrivateTypeConverter({ ty: Type => ReplaceRawGenericArgType(ty, replaceTable, driver.builder) }, driver.builder)
-        converter.VisitSubValue(fn)
+        SubstituteFunctionDeclarationTypes(fn, replaceTable, driver.builder)
     }
 
     private func GetGenericParamType(funcDecl: AstFuncDecl): ArrayList<GenericType> {
@@ -1100,4 +1100,24 @@ struct DeclTranslator {
         }
         return driver.CurrentPackage().GetName()
     }
+}
+
+// Specific and imported declarations are still exposed through cold function shells.
+func SubstituteFunctionDeclarationTypes(fn: Function, mapping: HashMap<GenericType, Type>, builder: CHIRBuilder): Unit {
+    let convert = { ty: Type => ReplaceRawGenericArgType(ty, mapping, builder) }
+    fn.SetType(convert(fn.GetFuncType().getOrThrow()))
+    if (let Some(source) <- fn.GetOverrideSrcFuncType()) {
+        fn.SetOverrideSrcFuncType((convert(source) as FuncType).getOrThrow())
+    }
+    if (let Some(original) <- fn.originalLambdaInfo) {
+        let signature = (convert(original.funcType) as FuncType).getOrThrow()
+        let params = ArrayList<GenericType>(original.genericTypeParams.size,
+            { i => (convert(original.genericTypeParams[i]) as GenericType).getOrThrow() })
+        fn.originalLambdaInfo = FuncSigInfo(signature, funcName: original.funcName, genericTypeParams: params)
+    }
+    let generics = fn.GetGenericTypeParamsRef()
+    for (i in 0..generics.size) {
+        generics[i] = (convert(generics[i]) as GenericType).getOrThrow()
+    }
+    for (param in fn.GetParams()) { param.SetType(convert(param.GetType().getOrThrow())) }
 }

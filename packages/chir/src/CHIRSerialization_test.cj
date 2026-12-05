@@ -99,10 +99,9 @@ public class ExpressionFamilySerializationTest {
         @Expect(classCast.IsTypeCast(), true)
         @Expect(classCast.IsNumericCast(), false)
         @Expect(numericCast.IsNumericCast(), true)
-        let restoredContext = CHIRContext()
-        let restoredBuilder = CHIRBuilder(restoredContext)
-        CHIRDeserializerImpl(restoredBuilder).Run(serialized)
-        let restored = restoredContext.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
+        let restoredBuilder = CHIRBuilder(CHIRContext())
+        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(CHIRDeserializer.DeserializeArena(bytes), restoredBuilder))
+        let restored = restoredBuilder.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
         let restoredExpressions = restored.GetEntryBlock().getOrThrow().GetExpressions()
         @Expect(restoredExpressions[2].GetExprKind(), ExprKind.CLASS_STATIC_CAST)
         @Expect(restoredExpressions[3].GetExprKind(), ExprKind.NUMERIC_CAST)
@@ -187,10 +186,9 @@ public class TryKindRenameTest {
         println("TRY_NEG_WIRE_ASSERT_RAN tags=${tryNegTags} ordinal=${CHIRFB_CHIR_EXPR_KIND_TRY_NEG}")
         @Expect(tryNegTags, 1)
         @Expect(neg.GetExprKind(), ExprKind.TRY_NEG)
-        let restoredContext = CHIRContext()
-        let restoredBuilder = CHIRBuilder(restoredContext)
-        CHIRDeserializerImpl(restoredBuilder).Run(serialized)
-        let restored = restoredContext.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
+        let restoredBuilder = CHIRBuilder(CHIRContext())
+        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(CHIRDeserializer.DeserializeArena(bytes), restoredBuilder))
+        let restored = restoredBuilder.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
         let restoredExpressions = restored.GetEntryBlock().getOrThrow().GetExpressions()
         var restoredTryNeg: Int64 = 0
         var index: Int64 = 0

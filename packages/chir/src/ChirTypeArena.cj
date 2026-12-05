@@ -576,6 +576,51 @@ public class ChirTypeArena <: ChirTypeReader {
         return true
     }
 
+    // Keep the decoded directory IDs used by retained bodies while publishing
+    // declaration changes made by specific-part lowering.
+    func RefreshCommonDeclarations(common: ChirArenaPackage, pkg: Package): Unit {
+        synchronized(mutex) {
+            RequireWritable()
+            distinctFunctionDefinitions = true
+            let published = HashSet<DefId>()
+            for (def in pkg.GetAllCustomTypeDef()) {
+                if (let Some(id) <- defIds.get(def.nodeId)) {
+                    filledDefs.remove(id)
+                    published.add(id)
+                }
+            }
+            let removed = ArrayList<DefId>()
+            for (id in common.definitions where !published.contains(id)) {
+                referenceOnlyDefs.add(id)
+                filledDefs.remove(id)
+                removed.add(id)
+            }
+            for (fn in pkg.GetGlobalFunctionsRef()) {
+                let id = funcIds.get(fn.nodeId) ?? continue
+                let previous = funcs[id]
+                if (ReadString(previous.name) != fn.GetIdentifier()) { continue }
+                let defined = fn.IsFuncWithBody() || common.HasBody(id)
+                var row = previous
+                row.owner = ARENA_INVALID_ID
+                funcs[id] = row
+                FillFunctionDecl(fn, id, ImportOptionalTypeLocked(fn.GetType()), defined)
+                let key = ArenaFunctionSymbol(SymbolKey(fn.GetPackageName(), fn.GetIdentifier(), fn.GetRawMangledName()),
+                    funcs[id].signature)
+                funcSymbols[key] = id
+            }
+            for (global in pkg.GetGlobalVarsRef()) {
+                let id = globalIds.get(global.nodeId) ?? continue
+                if (ReadString(globals[id].name) != global.GetIdentifier()) { continue }
+                FillGlobalDecl(global, id)
+                globalSymbols[SymbolKey(global.GetPackageName(), global.GetIdentifier(), global.GetRawMangledName())] = id
+            }
+            ImportPackageDecls(pkg, distinctDefinitions: true)
+            // An extend removed by CJMP merging still needs a directory slot
+            // when a retained declaration refers to it.
+            for (id in removed where !filledDefs.contains(id)) { defs[id] = DefSlot() }
+        }
+    }
+
     public func ImportPackageDecls(pkg: Package, distinctDefinitions!: Bool = false): Unit {
         synchronized(mutex) {
             RequireWritable()
@@ -674,6 +719,11 @@ public class ChirTypeArena <: ChirTypeReader {
             return id
         }
         funcIds[fn.nodeId] = id
+        FillFunctionDecl(fn, id, signature, defined)
+        return id
+    }
+
+    private func FillFunctionDecl(fn: Function, id: FuncId, signature: ChirTypeId, defined: Bool): Unit {
         var row = FuncSlot()
         row.owner = funcs[id].owner
         row.defined = defined
@@ -698,7 +748,6 @@ public class ChirTypeArena <: ChirTypeReader {
         let params = fn.GetParams()
         row.defaultHelpers = declIds.Append(Array<FuncId>(params.size, { i => ImportDefaultHelper(params[i]) }))
         funcs[id] = row
-        return id
     }
 
     private func ImportDefaultHelper(param: Parameter): FuncId {
@@ -728,6 +777,11 @@ public class ChirTypeArena <: ChirTypeReader {
             return id
         }
         globalIds[global.nodeId] = id
+        FillGlobalDecl(global, id)
+        return id
+    }
+
+    private func FillGlobalDecl(global: GlobalVar, id: GlobalId): Unit {
         var row = GlobalSlot()
         let attrs = global.SnapshotAttrs()
         row.attrBits = attrs.GetRawAttrs()
@@ -747,7 +801,6 @@ public class ChirTypeArena <: ChirTypeReader {
             row.initializer = ImportFunctionDeclLocked(fn)
         }
         globals[id] = row
-        return id
     }
 
     public func AddFunction(row: FuncSlot): FuncId {

@@ -43,7 +43,8 @@ class ConstructorReceiverTest {
         let bytes = ChirArenaSerializer.SerializeLegacyPackage(pkg)
         try {
             let restored = CHIRBuilder(CHIRContext())
-            @Assert(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, restored))
+            let wire = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
+            @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, restored))
             let fn = restored.context.GetCurPackage().getOrThrow().GetGlobalFunctions()[0]
             @Expect(ConstructorReturnsReceiver(fn), true)
             @Expect(ReturnTypeShouldBeVoid(fn), false)
@@ -57,7 +58,11 @@ class ConstructorReceiverTest {
             // Mutate only this test-owned serialized identifier; tables remain valid.
             unsafe { (bytes.GetBufferPointer() + 4).write(0u8) }
             let rejected = CHIRBuilder(CHIRContext())
-            @Expect(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, rejected), false)
+            let accepted = try {
+                let invalid = ChirArenaDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size)
+                ChirArenaDeserializer.RestoreLegacyPackage(invalid, rejected)
+            } catch (_: IllegalArgumentException) { false }
+            @Expect(accepted, false)
             @Expect(rejected.context.GetCurPackage().isNone(), true)
         } finally {
             bytes.close()

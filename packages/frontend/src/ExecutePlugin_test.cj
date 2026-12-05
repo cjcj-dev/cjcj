@@ -2,7 +2,7 @@ package cjcj::frontend
 
 import cjcj::ast.Package as ASTPackage
 import cjcj::basic.Linkage as BasicLinkage
-import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, CHIRDeserializer,
+import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder,
     CHIRSerializer, ChirArenaDeserializer, ChirArenaPackage, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena,
     DebugLocation, ExtendDef, ToCHIRPhase, ToCHIRPhaseIndex}
 import cjcj::chir.Attribute as ChirAttribute
@@ -265,7 +265,8 @@ class ExecutePluginTest {
             @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
             let pluginBuilder = CHIRBuilder(PluginCHIRContext())
             @Assert(plugin.Execute({ data, size =>
-                @Assert(CHIRDeserializer.Deserialize(data, size, pluginBuilder))
+                let wire = ChirArenaDeserializer.Deserialize(data, size)
+                @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, pluginBuilder))
                 PluginResult(data: data, size: size, success: true)
             }))
             let updated = pluginBuilder.context.GetCurPackage().getOrThrow()
@@ -350,8 +351,9 @@ class ExecutePluginTest {
             @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
             @Assert(plugin.Execute({ data, size =>
                 let reader = CHIRBuilder(PluginCHIRContext())
-                @Assert(CHIRDeserializer.Deserialize(data, size, reader))
-                CheckDeclarationParams(reader.context.GetCurPackage().getOrThrow(), named.GetIdentifier(),
+                let parsed = ChirArenaDeserializer.DeserializePackage(data, size)
+                let cold = ChirArenaDeserializer.ProjectPluginDeclarations(parsed, reader)
+                CheckDeclarationParams(cold, named.GetIdentifier(),
                     signatureOnly.GetIdentifier())
                 PluginResult(data: data, size: size, success: true)
             }))

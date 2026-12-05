@@ -1,5 +1,8 @@
 package cjcj::chir
 
+import cjcj::ast.{Attribute as AstAttribute, CreateRefType, ExtendDecl as AstExtendDecl, Generic, GenericParamDecl,
+    GenericsTy, SrcIdentifier}
+import cjcj::option.GlobalOptions
 import std.collection.*
 import std.fs.{Directory, removeIfExists}
 import std.unittest.*
@@ -74,6 +77,106 @@ class CommonChirArenaTest {
         pkg.SetPackageInitFunc(initFn)
         pkg.SetPackageLiteralInitFunc(first)
         ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg)), path)
+    }
+
+    private func GenericExtend(f: ArenaASTFixture, name: String, binder: String): AstExtendDecl {
+        let param = GenericParamDecl()
+        param.identifier = SrcIdentifier("T")
+        param.mangledName = binder
+        param.SetTy(GenericsTy("T", param))
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        let decl = AstExtendDecl()
+        decl.generic = generic
+        decl.EnableAttr(AstAttribute.GENERIC)
+        let extended = CreateRefType("Int64")
+        extended.SetTy(f.intTy)
+        decl.extendedType = extended
+        decl.SetTy(f.intTy)
+        f.Publish(decl, name)
+        return decl
+    }
+
+    @TestCase
+    func specificLoweringRetainsCommonBodiesWithSpecificGenericTypes(): Unit {
+        let common = ArenaASTFixture()
+        let (source, cold, context) = common.Arena()
+        let builder = CHIRBuilder(context)
+        let old = context.GetGenericTy("common.T", "T")
+        let sourceExtend = builder.CreateExtend(INVALID_LOCATION, "common_extend", cold.GetName(), false,
+            ArrayList<GenericType>([old]))
+        sourceExtend.EnableAttr(Attribute.COMMON)
+        sourceExtend.SetExtendedType(context.GetInt64Ty())
+        let mergedExtend = builder.CreateExtend(INVALID_LOCATION, "specific_extend", cold.GetName(), false,
+            ArrayList<GenericType>())
+        mergedExtend.SetExtendedType(context.GetInt64Ty())
+
+        let sig = context.GetFuncTy(ArrayList<Type>([old]), context.GetUnitTy())
+        let retained = builder.CreateFunction(sig, "retained", genericTypeParams: ArrayList<GenericType>([old]))
+        mergedExtend.AddMethod(retained)
+        retained.SetFuncKind(FuncKind.LAMBDA)
+        retained.SetOriginalLambdaInfo(FuncSigInfo(sig, funcName: "retained",
+            genericTypeParams: ArrayList<GenericType>([old])))
+        builder.CreateParameter(old, INVALID_LOCATION, retained)
+        let group = builder.CreateBlockGroup(retained)
+        retained.InitBody(group)
+        let block = builder.CreateBlock(group)
+        block.AppendExpression(builder.CreateAllocate(context.GetRefTy(old), old, block))
+        block.AppendExpression(builder.CreateExit(None, block))
+        source.typeArena.ImportPackageDecls(cold, distinctDefinitions: true)
+        let body = ChirArenaImporter.ImportFunction(retained, source)
+        source.AddFunctionBody(body.FunctionId(), body)
+        CaptureArenaDeclarationMetadata(source, cold)
+
+        let second = ArenaASTFixture()
+        second.Add("second_only", [second.Integer(17)], second.intTy)
+        let (other, _, _) = second.Arena()
+        let specific = ArenaASTFixture()
+        let commonDecl = GenericExtend(specific, "common_extend", "common.T")
+        commonDecl.EnableAttr(AstAttribute.COMMON)
+        commonDecl.EnableAttr(AstAttribute.FROM_COMMON_PART)
+        let specificDecl = GenericExtend(specific, "specific_extend", "specific.T")
+        specificDecl.EnableAttr(AstAttribute.SPECIFIC)
+        commonDecl.specificImplementation = specificDecl
+        specific.Add("specific_only", [specific.Integer(29)], specific.intTy)
+        let root = Directory.createTemp(".").toString()
+        try {
+            let opts = GlobalOptions()
+            opts.commonPartChirs.add(root + "/common.chir")
+            opts.commonPartChirs.add(root + "/other.chir")
+            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(source), opts.commonPartChirs[0])
+            ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(other), opts.commonPartChirs[1])
+            let target = CHIRBuilder(CHIRContext())
+            let chirType = CHIRType(target, CHIRTypeCache())
+            // The synthetic extend uses Int64 as its target, so translating the
+            // target cannot cache its generic parameter as a nominal target would.
+            let param = specificDecl.GetGeneric().getOrThrow().typeParameters[0]
+            chirType.TranslateType(param.GetTy().getOrThrow())
+            let lowerer = ArenaAST2CHIR(target, chirType, specific.sources, opts: opts)
+            let result = lowerer.BuildArenaPackage(specific.ast)
+            let declarations = lowerer.GetPackage().getOrThrow()
+            let types = result.typeArena
+            let retainedShell = declarations.TryGetGlobalFunc("@retained").getOrThrow()
+            let id = result.FindFunctionId(retainedShell).getOrThrow()
+            @Expect(result.HasBody(id))
+            @Expect(retainedShell.GetBody().isNone())
+            @Expect(declarations.GetExtends().size, 1)
+            let secondBody = declarations.TryGetGlobalFunc("@second_only").flatMap({ fn =>
+                result.FindFunctionId(fn).flatMap({ fnId => result.GetBody(fnId) })
+            })
+            @Expect(secondBody.isSome())
+            @Expect(ArenaASTBody(result, "specific_only").ExprCount() > 0)
+            let kept = result.GetBody(id).getOrThrow()
+            let binder = UInt32(kept.WordAt(kept.Payload(0), 0))
+            @Expect(types.ReadString(types.ReadType(binder).nameId), "specific.T")
+            @Expect(types.TypeArgument(types.ReadFunction(id).signature, 0), binder)
+            @Expect(retainedShell.GetGenericTypeParams()[0].GetIdentifier(), "specific.T")
+            let metadata = result.wireMetadata.funcs[id]
+            @Expect(types.TypeArgument(metadata.originalSig, 0), types.TypeArgument(types.ReadFunction(id).signature, 0))
+            ChirArenaVerifier.Verify(kept)
+        } finally {
+            removeIfExists(root, recursive: true)
+        }
     }
 
     @TestCase

@@ -886,13 +886,10 @@ class ArenaAST2CHIRTest {
         }
         @Expect(fields, 1)
 
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
         let bytes = ChirArenaSerializer.Serialize(result.arena.ToWirePackage())
-        try {
-            @Assert(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, builder), true)
+        let restored = try {
+            ChirArenaDeserializer.DeserializePackage(bytes.GetBufferPointer(), bytes.size)
         } finally { bytes.close() }
-        let restored = ChirArenaPackage.BuildFromLegacyPackageParallel(context.GetCurPackage().getOrThrow(), 1)
         ArenaUpdateMemberVarPath().RunOnPackage(restored)
         ChirArenaVerifier.Verify(ArenaASTBody(restored, "read_bound"))
     }

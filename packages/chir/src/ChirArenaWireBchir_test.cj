@@ -91,26 +91,15 @@ private class WireFixture {
 
     func Back(decoded: ChirArenaWirePackage): Package {
         let b = CHIRBuilder(CHIRContext())
-        let bytes = ChirArenaSerializer.Serialize(decoded)
-        try {
-            if (!CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, b)) {
-                throw IllegalStateException("legacy CR01 reader failed")
-            }
-        } finally { bytes.close() }
+        @Assert(ChirArenaDeserializer.RestoreLegacyPackage(decoded, b))
         return b.context.GetCurPackage().getOrThrow()
     }
 
-    // Compare the legacy reader directly with the arena decode/re-encode path.
-    // Re-emit both reconstructed packages to compare their wire representations.
     func Differential(decoded: ChirArenaWirePackage): Package {
         let restored = Back(decoded)
-        let input = ChirArenaSerializer.SerializeLegacyPackage(pkg)
         let control = CHIRBuilder(CHIRContext())
-        try {
-            if (!CHIRDeserializer.Deserialize(input.GetBufferPointer(), input.size, control)) {
-                throw IllegalStateException("legacy control decode failed")
-            }
-        } finally { input.close() }
+        let original = ChirArenaPackage.BuildFromWirePackage(Decode())
+        ChirArenaDeserializer.ProjectDeclarations(original, control, restoreBodies: true)
         let expected = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(control.context.GetCurPackage().getOrThrow()))
         let actual = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(restored))
         @Expect(actual == expected, true)

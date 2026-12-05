@@ -943,7 +943,7 @@ public class ArenaAST2CHIR {
     private let initializerSteps = HashMap<Int64, ArrayList<(Translator) -> Unit>>()
     private let initializerOrder = ArrayList<Function>()
     private let memberInitializers = ArrayList<(AstDecl, Function)>()
-    private let commonInputBodies = HashMap<Int64, BlockGroup>()
+    private var commonInput: Option<ChirArenaPackage> = None
     private let initializerBodies = ArrayList<(AstDecl, Function)>()
     private let initFuncsForConstVar: ArrayList<Function> = ArrayList<Function>()
     private let initFuncsForAnnoFactory: ArrayList<Function> = ArrayList<Function>()
@@ -1038,12 +1038,17 @@ public class ArenaAST2CHIR {
                 registry.Register(item, declarations.CreateMonoFunction(item))
             }
         }
-        let types = ChirTypeArena()
+        let types = commonInput?.typeArena ?? ChirTypeArena()
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C ImportPackageDecls")) {
-            types.ImportPackageDecls(cold, distinctDefinitions: true)
+            if (let Some(common) <- commonInput) {
+                types.RefreshCommonDeclarations(common, cold)
+            } else {
+                types.ImportPackageDecls(cold, distinctDefinitions: true)
+            }
         }
         let arena = ChirArenaPackage(types, name: cold.GetName(),
             access: UInt8(AccessLevelIndex(cold.GetPackageAccessLevel())))
+        PreserveCommonInput(arena)
         let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<Int64>()
         let schedule = { decl: AstDecl =>
@@ -1078,7 +1083,6 @@ public class ArenaAST2CHIR {
         var firstMissingBody: Option<Function> = None
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
             TranslateAnnotationRelatedDecls(arena)
-            PreserveCommonInput(arena)
             for (fn in initializerOrder) {
                 let steps = initializerSteps[fn.nodeId]
                 EmitInitializer(arena, fn, { trans => for (step in steps) { step(trans) } },
@@ -1709,8 +1713,8 @@ public class ArenaAST2CHIR {
         return commonDecls
     }
 
-    private func BuildGenericTypeMapping(commonDecls: ArrayList<AstDecl>): HashMap<Int64, Type> {
-        let commonGenericTy2specificGenericTy = HashMap<Int64, Type>()
+    private func BuildGenericTypeMapping(commonDecls: ArrayList<AstDecl>): HashMap<GenericType, Type> {
+        let commonGenericTy2specificGenericTy = HashMap<GenericType, Type>()
         for (commonDecl in commonDecls) {
             if (commonDecl.TestAttr(AstAttribute.GENERIC)) {
                 let commonGeneric = commonDecl.GetGeneric().getOrThrow()
@@ -1725,7 +1729,7 @@ public class ArenaAST2CHIR {
                     if (commonTypeArg.IsGeneric() && specificTypeArg.IsGeneric()) {
                         let commonGenericTy =
                             (chirType.TranslateType(commonTypeArg) as GenericType).getOrThrow()
-                        commonGenericTy2specificGenericTy[commonGenericTy.objectId] =
+                        commonGenericTy2specificGenericTy[commonGenericTy] =
                             chirType.TranslateType(specificTypeArg)
                     }
                 }
@@ -1734,28 +1738,40 @@ public class ArenaAST2CHIR {
         return commonGenericTy2specificGenericTy
     }
 
-    private func ConvertSpecificMemberMethods(chirPkg: Package, replaceGenericFunc: ConvertTypeFunc): Unit {
-        let converter = PrivateTypeConverter(replaceGenericFunc, builder)
-        let preVisit = { expr: Expression =>
-            converter.VisitExpr(expr)
-            VisitResult.CONTINUE
+    private func ConvertSpecificMemberMethods(mapping: HashMap<GenericType, Type>): Unit {
+        let common = commonInput.getOrThrow()
+        let methods = HashSet<FuncId>()
+        for (decl in CurrentPackage().GetExtends() where decl.TestAttr(Attribute.SPECIFIC)) {
+            for (fn in decl.GetMethods() where fn.TestAttr(Attribute.DESERIALIZED)) {
+                let id = common.typeArena.BoundFunction(fn) ?? continue
+                if (!common.HasBody(id)) { continue }
+                methods.add(id)
+                SubstituteFunctionDeclarationTypes(fn, mapping, builder)
+            }
         }
-        for (decl in chirPkg.GetExtends()) {
-            if (!decl.TestAttr(Attribute.SPECIFIC)) {
-                continue
-            }
-            for (funcDef in decl.GetMethods()) {
-                if (!funcDef.TestAttr(Attribute.DESERIALIZED)) {
-                    continue
-                }
-                if (!funcDef.IsFuncWithBody()) {
-                    continue
-                }
-                if (funcDef.GetBody().isSome()) {
-                    Visitor.Visit(funcDef, preVisit)
-                }
-                converter.VisitValue(funcDef)
-            }
+        if (!methods.isEmpty()) {
+            ChirArenaDeserializer.ConvertCommonPrivateTypes(common, methods, CommonTypeBindings(common.typeArena, mapping))
+        }
+    }
+
+    func ConvertImportedCommonTypes(fn: Function, mapping: HashMap<GenericType, Type>): Unit {
+        if (let Some(common) <- commonInput && let Some(id) <- common.typeArena.BoundFunction(fn)) {
+            ChirArenaDeserializer.ConvertCommonFunctionTypes(common, id, CommonTypeBindings(common.typeArena, mapping))
+        }
+    }
+
+    private func CommonTypeBindings(types: ChirTypeArena, mapping: HashMap<GenericType, Type>):
+        HashMap<ChirTypeId, ChirTypeId> {
+        let bindings = HashMap<ChirTypeId, ChirTypeId>()
+        for ((source, target) in mapping) {
+            if (let Some(id) <- types.BoundType(source)) { bindings[id] = types.ImportType(target) }
+        }
+        return bindings
+    }
+
+    func DiscardCommonBody(fn: Function): Unit {
+        if (let Some(common) <- commonInput && let Some(id) <- common.typeArena.BoundFunction(fn)) {
+            common.DetachBody(id)
         }
     }
 
@@ -1840,9 +1856,7 @@ public class ArenaAST2CHIR {
             importedNominalDecls, importedGenericInstantiatedNominalDecls, nominalDecls, genericNominalDecls]))
         let commonGenericTy2specificGenericTy = BuildGenericTypeMapping(commonDecls)
         if (!commonGenericTy2specificGenericTy.isEmpty()) {
-            ConvertSpecificMemberMethods(CurrentPackage(), { ty: Type =>
-                ReplaceRawGenericArgType(ty, commonGenericTy2specificGenericTy, builder)
-            })
+            ConvertSpecificMemberMethods(commonGenericTy2specificGenericTy)
         }
         RemoveUnusedCJMPExtends(CurrentPackage(), commonDecls)
     }
@@ -2272,6 +2286,7 @@ public class ArenaAST2CHIR {
         try {
             if (existing.isSome()) {
                 arena.DetachBody(id)
+                body.Unfreeze()
                 trans.ResumeInitializer()
             } else {
                 trans.BeginInitializer(unitSlot: unitSlot)
@@ -2361,29 +2376,47 @@ public class ArenaAST2CHIR {
     }
 
     private func TryToDeserializeCHIR(): Bool {
-        CJC_ASSERT(!opts.commonPartChirs.isEmpty())
-        let phase = CoreBox<ToCHIRPhase>(ToCHIRPhase.RAW)
-        var success = true
-        for (chirFile in opts.commonPartChirs) {
-            success = CHIRDeserializer.Deserialize(chirFile, builder, phase, compilePlatform: true) && success
+        try {
+            let common = ChirArenaDeserializer.LoadCommonChirArena(opts.commonPartChirs)
+            ChirArenaDeserializer.ProjectDeclarations(common, builder, linkExtensions: false)
+            commonInput = Some(common)
+            return true
+        } catch (e: IllegalArgumentException) {
+            eprintln(e.message)
+            return false
         }
-        return success
     }
 
-    // The CJMP deserializer on this branch supplies compiled common-part bodies as BlockGroups.
-    // Import only those original groups that survived nominal merging and specific-body replacement.
     private func PreserveCommonInput(arena: ChirArenaPackage): Unit {
-        if (commonInputBodies.isEmpty()) { return }
-        for (fn in CurrentPackage().GetGlobalFunctionsRef()) {
-            let original = commonInputBodies.get(fn.nodeId) ?? continue
-            let remaining = fn.GetBody() ?? continue
-            if (!refEq(original, remaining)) { continue }
-            let body = ChirArenaImporter.ImportFunction(fn, arena)
+        let common = commonInput ?? return ()
+        arena.wireMetadata = common.wireMetadata
+        for (fn in CurrentPackage().GetGlobalFunctionsRef() where !fn.IsFuncWithBody()) {
+            let id = arena.typeArena.BoundFunction(fn) ?? continue
+            let body = common.GetBody(id) ?? continue
+            common.DetachBody(id)
+            body.Unfreeze()
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                let row = body.ReadValue(value)
+                let ty = match (ArenaValueTag(value)) {
+                    case tag where tag == ARENA_FUNCTION => arena.typeArena.ReadFunction(row.meta).signature
+                    case tag where tag == ARENA_GLOBAL => arena.typeArena.ReadGlobal(row.meta).typeId
+                    case _ => continue
+                }
+                // An operand alias can carry its own specialized signature.
+                let (name, _) = body.ValueNames(value)
+                let canonical = if (ArenaValueTag(value) == ARENA_FUNCTION) {
+                    arena.typeArena.ReadFunction(row.meta).name
+                } else { arena.typeArena.ReadGlobal(row.meta).name }
+                if (row.typeId != ty && (name == ARENA_INVALID_ID || name == canonical)) {
+                    body.UpdateValueType(value, ty)
+                }
+            }
+            body.Freeze()
             PublishBody(arena, body)
-            arena.RecordDefinedDeclaration(body.FunctionId(), fn)
-            ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
+            arena.RecordDefinedDeclaration(id, fn)
         }
-        commonInputBodies.clear()
+        commonInput = None
     }
 
     private func BuildDeserializedTable(): Unit {
@@ -2400,7 +2433,6 @@ public class ArenaAST2CHIR {
             }
         }
         for (fn in CurrentPackage().GetGlobalFunctions(includePureAbstract: true)) {
-            if (let Some(group) <- fn.GetBody()) { commonInputBodies[fn.nodeId] = group }
             let identifier = if (fn.TestAttr(Attribute.FOREIGN)) {
                 fn.GetRawMangledName()
             } else {

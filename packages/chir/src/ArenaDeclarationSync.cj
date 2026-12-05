@@ -50,7 +50,7 @@ private let coldLinkages = [Linkage.WEAK_ODR, Linkage.EXTERNAL, Linkage.INTERNAL
 private let coldBasicLinkages = [BasicLinkage.WEAK_ODR, BasicLinkage.EXTERNAL, BasicLinkage.INTERNAL,
     BasicLinkage.LINKONCE_ODR, BasicLinkage.EXTERNAL_WEAK]
 
-private class ColdDeclarationProjection {
+class ColdDeclarationProjection {
     let arena: ChirArenaPackage
     let types: ChirTypeArena
     let cold: Package
@@ -81,7 +81,7 @@ private class ColdDeclarationProjection {
         Array<UInt32>(Int64(span.len), { i => types.DeclarationIdAt(span, UInt32(i)) })
     }
 
-    func Run(): Unit {
+    func Run(restoreBodies!: Bool = false, linkExtensions!: Bool = true): Unit {
         let existingNominals = ArrayList<CustomType>()
         for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
             for ((_, bucket) in bucketMap) {
@@ -102,7 +102,9 @@ private class ColdDeclarationProjection {
         let retainedFunctions = ReserveFunctions()
         let retainedGlobals = ReserveGlobals()
         for (id in 0..types.DefinitionCount()) {
-            if (types.ReadDefinition(id).name != ARENA_INVALID_ID) { FillDefinition(id, defs[id]) }
+            if (types.ReadDefinition(id).name != ARENA_INVALID_ID) {
+                FillDefinition(id, defs[id], linkExtensions)
+            }
         }
         for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
         var hasImportedFunctions = false
@@ -114,6 +116,11 @@ private class ColdDeclarationProjection {
         for (fn in retainedFunctions) { CopyAliasMetadata(fn, funcs[types.BoundFunction(fn).getOrThrow()]) }
         for (global in retainedGlobals) { CopyAliasMetadata(global, globals[types.BoundGlobal(global).getOrThrow()]) }
         RestoreOperandAliases(hasImportedFunctions)
+        if (restoreBodies) {
+            for ((id, fn) in funcs where types.ReadFunction(id).defined) {
+                ColdBodyProjection(this, arena.GetBody(id).getOrThrow(), fn).Run()
+            }
+        }
         FillGenericBounds()
         // Interned nominal types can outlive the declarations they were calculated
         // from, including layouts cached before the arena added finalizer fields.
@@ -683,7 +690,7 @@ private class ColdDeclarationProjection {
         }
     }
 
-    func FillDefinition(id: DefId, def: CustomTypeDef): Unit {
+    func FillDefinition(id: DefId, def: CustomTypeDef, linkExtensions: Bool): Unit {
         let row = types.ReadDefinition(id)
         def.SetSrcCodeIdentifier(Name(row.sourceName))
         def.SetAttrBits(AttributeInfoBits(row.attrBits, hi: row.attrHigh))
@@ -694,7 +701,7 @@ private class ColdDeclarationProjection {
         }
         if (let Some(ext) <- (def as ExtendDef)) {
             ext.extendedType = if (row.extendedType == ARENA_INVALID_ID) { None } else { Some(Ty(row.extendedType)) }
-            if (!ext.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
+            if (linkExtensions && !ext.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
                 let Some(target) <- ext.extendedType && let Some(list) <- ExtensionList(target)) {
                 list.add(ext)
             }

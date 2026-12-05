@@ -5,7 +5,6 @@ import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, OptimizationLevel, TripleInfo}
 import cjcj::utils.FileUtil
 import std.collection.ArrayList
-import std.core.Box as CoreBox
 import std.env.getVariable
 import std.process.execute
 import std.unittest.*
@@ -76,17 +75,16 @@ class ArenaEmitFunctionIRTest {
     func sharedExitReturnBoxPassesLLVMVerifier(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         // The delivery runner can supply the same converted package exercised by BCHIR.
-        if (let Some(fixture) <- getVariable("CJCJ_CHIR_NATIVE_TEST_FIXTURE")) {
-            let phase = CoreBox<ToCHIRPhase>(ToCHIRPhase.RAW)
-            @Assert(CHIRDeserializer.Deserialize(fixture, builder, phase))
+        let arena = if (let Some(fixture) <- getVariable("CJCJ_CHIR_NATIVE_TEST_FIXTURE")) {
+            ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(fixture))
         } else {
-            try (buffer = CHIRSerializer.Serialize(BuildSharedExitFixture())) {
-                @Assert(CHIRDeserializer.Deserialize(buffer.GetBufferPointer(), buffer.size, builder))
-            }
+            let buffer = CHIRSerializer.Serialize(BuildSharedExitFixture())
+            try {
+                ChirArenaDeserializer.DeserializePackage(buffer.GetBufferPointer(), buffer.size)
+            } finally { buffer.close() }
         }
-        let pkg = builder.context.GetCurPackage().getOrThrow()
-        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
-        let functions = pkg.GetGlobalFuncsWithBody()
+        let pkg = ChirArenaDeserializer.ProjectPluginDeclarations(arena, builder)
+        let functions = pkg.GetGlobalFunctionsRef().filter({ fn => arena.FindFunctionId(fn).isSome() })
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
@@ -99,7 +97,7 @@ class ArenaEmitFunctionIRTest {
         try {
             for (fn in functions) {
                 let id = arena.FindFunctionId(fn).getOrThrow()
-                builder.context.FreeMemoryInFunc(fn.GetBody().getOrThrow())
+                @Expect(fn.GetBody().isNone())
                 EmitFunctionIR(module, fn)
                 @Assert(!arena.HasBody(id))
             }

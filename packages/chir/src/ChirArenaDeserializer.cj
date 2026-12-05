@@ -93,14 +93,18 @@ public class ChirArenaDeserializer {
         pkg.wireMetadata.declarationParams[body.FunctionId()] = params.toArray()
     }
 
-    // The downstream frontend still needs cold declaration shells. Publish them
-    // transactionally after decoding the response, keeping executable bodies in the arena.
     public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder): Package {
-        ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR plugin literal initializer")
+        ProjectDeclarations(pkg, builder)
+        return builder.context.GetCurPackage().getOrThrow()
+    }
+
+    static func ProjectDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder, restoreBodies!: Bool = false,
+        linkExtensions!: Bool = true, rebind!: (CHIRBuilder) -> Unit = { _ => () }): Unit {
+        ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR literal initializer")
         builder.WithReplacementAllocations({ =>
             builder.context.WithPackageReplacement({ =>
                 let cold = builder.CreatePackage(pkg.name)
-                SyncArenaDeclarationsToColdPackage(pkg, cold, builder)
+                ColdDeclarationProjection(pkg, cold, builder).Run(restoreBodies: restoreBodies, linkExtensions: linkExtensions)
                 // Signature-only declarations may carry fewer explicit parameter rows.
                 for (fn in cold.GetGlobalFunctionsRef()) {
                     let id = pkg.typeArena.BoundFunction(fn) ?? continue
@@ -112,17 +116,39 @@ public class ChirArenaDeserializer {
                     }
                 }
                 builder.UpdateTypeInCorePackage()
+                rebind(builder)
                 true
             })
         })
-        return builder.context.GetCurPackage().getOrThrow()
     }
 
-    // Bindings and selected method IDs belong to the loaded package. Update the
-    // selected methods' private types and every operand naming a changed function.
+    // Bindings and selected method IDs belong to the loaded package.
     public static func ConvertCommonPrivateTypes(pkg: ChirArenaPackage, methods: HashSet<FuncId>,
         bindings: HashMap<ChirTypeId, ChirTypeId>): Unit {
         if (methods.isEmpty() || bindings.isEmpty()) { return }
+        for (id in methods) { ConvertCommonFunctionTypes(pkg, id, bindings) }
+        for (id in 0..pkg.FunctionCount()) {
+            let body = pkg.GetBody(id) ?? continue
+            var changed = false
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                if (ArenaValueTag(value) != ARENA_FUNCTION) { continue }
+                let slot = body.ReadValue(value)
+                if (!methods.contains(slot.meta)) { continue }
+                let fn = pkg.typeArena.ReadFunction(slot.meta)
+                let (name, _) = body.ValueNames(value)
+                if (slot.typeId == fn.signature || (name != ARENA_INVALID_ID && name != fn.name)) { continue }
+                if (!changed) { body.Unfreeze() }
+                body.UpdateValueType(value, fn.signature)
+                changed = true
+            }
+            if (changed) { body.Freeze() }
+        }
+    }
+
+    static func ConvertCommonFunctionTypes(pkg: ChirArenaPackage, id: FuncId,
+        bindings: HashMap<ChirTypeId, ChirTypeId>): Unit {
+        if (bindings.isEmpty()) { return }
         let types = pkg.typeArena
         let convert = { ty: ChirTypeId => ArenaOptSubstitute(types, ty, bindings) }
         let convertGenerics = { span: ArenaSpan =>
@@ -141,54 +167,44 @@ public class ChirArenaDeserializer {
                 mapped
             }))
         }
-        for (id in methods) {
-            var row = types.ReadFunction(id)
-            row.signature = convert(row.signature)
-            row.sourceSignature = convert(row.sourceSignature)
-            row.genericParams = convertGenerics(row.genericParams)
-            types.SetFunction(id, row)
-            if (let Some(stored) <- pkg.wireMetadata.funcs.get(id)) {
-                var extra = stored
-                extra.originalSig = convert(extra.originalSig)
-                extra.originalGenerics = convertGenerics(extra.originalGenerics)
-                pkg.wireMetadata.funcs[id] = extra
-                for (i in 0..extra.annotations.len) {
-                    let at = extra.annotations.start + i
-                    let annotation = pkg.wireMetadata.annotations[at]
-                    if (annotation.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && annotation.present) {
-                        pkg.wireMetadata.annotations[at] = ArenaAnnotationSlot(annotation.kind, UInt64(row.sourceSignature))
-                    }
+        var row = types.ReadFunction(id)
+        row.signature = convert(row.signature)
+        row.sourceSignature = convert(row.sourceSignature)
+        row.genericParams = convertGenerics(row.genericParams)
+        types.SetFunction(id, row)
+        if (let Some(stored) <- pkg.wireMetadata.funcs.get(id)) {
+            var extra = stored
+            extra.originalSig = convert(extra.originalSig)
+            extra.originalGenerics = convertGenerics(extra.originalGenerics)
+            pkg.wireMetadata.funcs[id] = extra
+            for (i in 0..extra.annotations.len) {
+                let at = extra.annotations.start + i
+                let annotation = pkg.wireMetadata.annotations[at]
+                if (annotation.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && annotation.present) {
+                    pkg.wireMetadata.annotations[at] = ArenaAnnotationSlot(annotation.kind, UInt64(row.sourceSignature))
                 }
             }
         }
-        for (id in 0..pkg.FunctionCount()) {
-            let body = pkg.GetBody(id) ?? continue
-            let selected = methods.contains(id)
-            body.Unfreeze()
-            for (i in 0..body.ValueCount()) {
-                let value = body.ValueIdAt(i)
-                let slot = body.ReadValue(value)
-                let tag = ArenaValueTag(value)
-                if (tag == ARENA_FUNCTION && methods.contains(slot.meta)) {
-                    body.UpdateValueType(value, types.ReadFunction(slot.meta).signature)
-                } else if (selected && (tag == ARENA_LOCAL || tag == ARENA_PARAMETER || tag == ARENA_LITERAL)) {
-                    body.UpdateValueType(value, convert(slot.typeId))
-                }
+        let body = pkg.GetBody(id) ?? return ()
+        body.Unfreeze()
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            let tag = ArenaValueTag(value)
+            if (tag == ARENA_LOCAL || tag == ARENA_PARAMETER || tag == ARENA_LITERAL) {
+                body.UpdateValueType(value, convert(body.ReadValue(value).typeId))
             }
-            if (selected) {
-                for (block in 0..body.BlockCount()) {
-                    let span = body.CatchTypes(block)
-                    if (span.len != 0) {
-                        body.SetCatchTypes(block, Array<ChirTypeId>(Int64(span.len), { i => convert(body.IdAt(span, UInt32(i))) }))
-                    }
-                }
-                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
-                    ConvertPayload(body, expr, convert)
-                }
-                if (!types.ReadFunction(id).defined) { CaptureDeclarationParams(pkg, body) }
-            }
-            body.Freeze()
         }
+        for (block in 0..body.BlockCount()) {
+            let span = body.CatchTypes(block)
+            if (span.len != 0) {
+                body.SetCatchTypes(block, Array<ChirTypeId>(Int64(span.len), { i => convert(body.IdAt(span, UInt32(i))) }))
+            }
+        }
+        for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+            ConvertPayload(body, expr, convert)
+        }
+        if (!row.defined) { CaptureDeclarationParams(pkg, body) }
+        body.Freeze()
     }
 
     private static func ConvertPayload(body: ChirFuncArena, expr: ExprId, convert: (ChirTypeId) -> ChirTypeId): Unit {
@@ -214,23 +230,16 @@ public class ChirArenaDeserializer {
         body.SetExprPayload(expr, words)
     }
 
-    // Compatibility conversion for callers that still consume a legacy package.
+    // Registered native callbacks consume mutable CHIR. Decode a private copy
+    // before projecting objects so callback edits cannot affect the input arena.
     public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder,
         rebind!: (CHIRBuilder) -> Unit = { _ => () }): Bool {
         if (pkg.literalInit == ARENA_INVALID_ID) { return false }
-        let data = ChirArenaSerializer.Serialize(pkg)
-        try {
-            let ptr = data.GetBufferPointer()
-            return builder.WithReplacementAllocations({ =>
-                builder.GetChirContext().WithPackageReplacement({ =>
-                    if (!CHIRDeserializer.Deserialize(ptr, data.size, builder)) { return false }
-                    rebind(builder)
-                    return true
-                })
-            })
-        } finally {
-            data.close()
+        try (data = ChirArenaSerializer.Serialize(pkg)) {
+            let decoded = DeserializePackage(data.GetBufferPointer(), data.size)
+            ProjectDeclarations(decoded, builder, restoreBodies: true, linkExtensions: false, rebind: rebind)
         }
+        return true
     }
 
 }
