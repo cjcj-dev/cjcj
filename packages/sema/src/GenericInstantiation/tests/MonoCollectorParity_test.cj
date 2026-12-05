@@ -1,7 +1,7 @@
 package cjcj::sema.GenericInstantiation.tests
 
 import std.collection.*
-import std.env.getVariable
+import std.env.{getVariable, removeVariable, setVariable}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
@@ -60,7 +60,10 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
         @Expect(actual.add(key))
     }
 
+    let beforeLegacy = Node().objectId
     legacy.GenericInstantiatePackage(pkg)
+    let legacyAllocated = Node().objectId - beforeLegacy - 1
+    @Expect(legacyAllocated > 0)
     let expected = HashSet<String>()
     let reference = CHIRMangler(false)
     reference.CollectLocalDecls(reference.PrepareContextForPackage(pkg), pkg)
@@ -89,7 +92,8 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
         if (!expected.contains(entry)) { println("absent from legacy: " + entry) }
         @Expect(expected.contains(entry))
     }
-    println("mono items=${actual.size} legacy=${expected.size} newASTNodes=${after - before - 1}")
+    println("mono items=${actual.size} legacy=${expected.size} newASTNodes=${after - before - 1} " +
+        "legacyASTNodes=${legacyAllocated}")
     return catalog
 }
 
@@ -130,6 +134,46 @@ private func compileImportFixture(code: String, dir: String, name: String): Test
     ci.importManager.getOrThrow().SetSourceCodeImportStatus(true)
     let ok = ci.Compile(stage: CompileStage.DESUGAR_AFTER_SEMA)
     return TestCompileResult(ok, diag, ci, ci.GetSourcePackages(), path)
+}
+
+private func checkImportedFrozenParity(libCode: String, useCode: String, expectedFunction: String): Unit {
+    let dir = (getVariable("TMPDIR") ?? "/tmp") + "/mono-import-" + GenerateRandomHexString()
+    let _ = FileUtil.CreateDirs(dir + "/")
+    let lib = compileImportFixture(libCode, dir, "dep")
+    @Assert(lib.ok)
+    let data = lib.instance.ExportAST(false, RequireFirstPackage(lib))
+    @Assert(FileUtil.WriteBufferToASTFile(dir + "/dep.cjo", data))
+    let result = compileImportFixture(useCode, dir, "use")
+    @Assert(result.ok)
+    let pkg = RequireFirstPackage(result)
+    let ci = result.instance.faithfulSemaInstance.getOrThrow()
+    let legacy = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
+    legacy.ResetGenericInstantiationStage()
+    let key = "CJCJ_ZERO_CLONE_GI"
+    let previous = getVariable(key)
+    let catalog = try {
+        setVariable(key, "shadow")
+        legacy.CollectShadowCatalog(pkg, ci).getOrThrow()
+    } finally {
+        if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
+    }
+    @Expect(pkg.monoCatalog.isNone())
+    @Assert(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == expectedFunction &&
+        item.genericDecl.fullPackageName == "dep" }))
+    legacy.GenericInstantiatePackage(pkg)
+    legacy.VerifyShadowCatalog(pkg, catalog, ci)
+}
+
+private func findMemberAccess(result: TestCompileResult, name: String): MemberAccess {
+    let access = Box<Option<MemberAccess>>(None)
+    Walker(RequireFirstPackage(result).files[0], localVisits: true, visitPre: { node: Node =>
+        if ((let Some(member) <- (node as MemberAccess)) && member.field.Val() == name) {
+            access.value = member
+            return VisitAction.STOP_NOW
+        }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+    return access.value.getOrThrow()
 }
 
 @Test
@@ -217,6 +261,42 @@ class MonoCollectorTest {
             main(): Int64 { outer<Int64>(7) }
             """)
         @Expect(catalog.funcItems.size, 4)
+    }
+
+    @TestCase
+    func firstFileExtendParity(): Unit {
+        let result = CompileSource("""
+            class Holder<T> {}
+            extend<T> Holder<T> { func first(): Int64 { 1 } }
+            extend Holder<Int64> { func second(): Int64 { 2 } }
+            main(): Int64 { Holder<Int64>().first() }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let first = pkg.files[0]
+        let sourceExtends = first.decls.toArray().filter({ decl => decl is ExtendDecl && decl.GetGeneric().isNone() })
+        @Assert(sourceExtends.size, 1)
+        let ext = (sourceExtends[0] as ExtendDecl).getOrThrow()
+        let sourceMangler = CHIRMangler(false)
+        sourceMangler.CollectLocalDecls(sourceMangler.PrepareContextForPackage(pkg), pkg)
+        let sourceName = sourceMangler.Mangle(ext)
+        let ci = result.instance.faithfulSemaInstance.getOrThrow()
+        ci.globalOptions.optimizationLevel = OptimizationLevel.O2
+        let unprepared = CollectPackageMonoItems(pkg, ci.typeManager, CHIRMangler(false),
+            policy: InstantiationPolicy(ci.globalOptions))
+        let catalog = checkParity(result)
+        let reference = CHIRMangler(false)
+        let ctx = reference.PrepareContextForPackage(pkg)
+        reference.CollectLocalDecls(ctx, pkg)
+        @Expect(ctx.GetIndexOfExtend(first, ext).getOrThrow(), 0)
+        @Expect(reference.Mangle(ext), sourceName)
+        let items = catalog.nominalItems.toArray().filter({ item => item.genericDecl is ExtendDecl })
+        @Assert(items.size, 1)
+        let clone = (PartialInstantiation.GetInstantiatedDecl(items[0].genericDecl)[0] as ExtendDecl).getOrThrow()
+        @Expect(ctx.GetIndexOfExtend(first, clone).getOrThrow(), 1)
+        @Expect(items[0].mangledName, reference.Mangle(clone))
+        @Expect(items[0].mangledName != sourceName)
+        @Expect(unprepared.Find(items[0].genericDecl, items[0].subst).getOrThrow().mangledName, items[0].mangledName)
     }
 
     @TestCase
@@ -332,18 +412,67 @@ class MonoCollectorTest {
 
     @TestCase
     func interfaceCallSelectsImplementationExtend(): Unit {
-        let catalog = checkParity("""
+        let result = CompileSource("""
             interface Counted { func count(): Int64 }
             class Counter<T> {}
             extend<T> Counter<T> <: Counted { public func count(): Int64 { 2 } }
             func invoke<T>(x: T): Int64 where T <: Counted { x.count() }
             main(): Int64 { invoke(Counter<Int64>()) }
-            """)
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let call = findMemberAccess(result, "count")
+        let catalog = checkParity(result)
+        let invoke = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "invoke" })[0]
+        let impl = catalog.FindResolvedMethod(call, invoke.subst).getOrThrow()
+        @Expect(impl.outerDecl.getOrThrow() is ExtendDecl)
         var extensions = 0
         for (item in catalog.nominalItems) {
             if (item.genericDecl is ExtendDecl) { extensions++ }
         }
         @Expect(extensions, 1)
+    }
+
+    @TestCase
+    func recordsNonExposedVirtualCall(): Unit {
+        let result = CompileSource("""
+            interface Counted { func count(): Int64 }
+            struct Counter <: Counted { public func count(): Int64 { 2 } }
+            func invoke(x: Counted): Int64 { x.count() }
+            func identity<T>(x: T): T { x }
+            main(): Int64 { identity(invoke(Counter())) }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let call = findMemberAccess(result, "count")
+        let target = call.GetTarget().getOrThrow()
+        @Assert(!call.isExposedAccess && !target.TestAttr(Attribute.GENERIC) && IsVirtualMember(target))
+        let catalog = checkParity(result)
+        @Expect(refEq(catalog.FindResolvedMethod(call, TypeSubst()).getOrThrow(), target))
+    }
+
+    @TestCase
+    func virtualResolutionUsesMatchedParent(): Unit {
+        let result = CompileSource("""
+            interface Reader<T> { static func read(x: T): Int64 }
+            open class Both <: Reader<Int64> & Reader<Bool> {
+                public static func read(x: Int64): Int64 { x }
+                public static func read(x: Bool): Int64 { 0 }
+            }
+            func invoke<T, U>(x: U): Int64 where T <: Reader<U> { T.read(x) }
+            main(): Int64 { invoke<Both, Int64>(7) + invoke<Both, Bool>(true) }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let call = findMemberAccess(result, "read")
+        @Assert(call.matchedParentTy.isSome())
+        let catalog = checkParity(result)
+        let invocations = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "invoke" })
+        @Assert(invocations.size, 2)
+        for (item in invocations) {
+            let impl = catalog.FindResolvedMethod(call, item.subst).getOrThrow()
+            @Expect(impl.outerDecl.getOrThrow().identifier.Val(), "Both")
+            let expected = (item.instTy as FuncTy).getOrThrow().paramTys[0]
+            let actual = (impl.GetTy().getOrThrow() as FuncTy).getOrThrow().paramTys[0]
+            @Expect(refEq(actual, expected))
+        }
     }
 
     @TestCase
@@ -463,6 +592,32 @@ class MonoCollectorTest {
         }
         @Expect(getters, 1)
         @Expect(setters, 1)
+    }
+
+    @TestCase
+    func importedFrozenLocalFunctionParity(): Unit {
+        checkImportedFrozenParity("""
+            package dep
+            @Frozen
+            public func wrap<T>(x: T): T {
+                func localValue(y: T): T { y }
+                localValue(x)
+            }
+            """, "import dep.*\nmain(): Int64 { wrap<Int64>(7) }", "localValue")
+    }
+
+    @TestCase
+    func importedFrozenExtendMethodParity(): Unit {
+        checkImportedFrozenParity("""
+            package dep
+            public struct Token { public init() {} }
+            extend Token {
+                @Frozen
+                private func project<T>(x: T): T { x }
+                @Frozen
+                public func dispatch<T>(x: T): T { this.project<T>(x) }
+            }
+            """, "import dep.*\nmain(): Int64 { Token().dispatch<Int64>(7) }", "project")
     }
 
     @TestCase

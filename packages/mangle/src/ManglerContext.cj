@@ -466,8 +466,9 @@ public class ManglerContext {
     internal func CollectLocalDecls(pkg: Package, visitExportRoot!: Option<(Decl) -> Unit> = None): Unit {
         let bodies = HashMap<Node, LocalScopeEntries>()
         let collectExports = visitExportRoot.isSome()
+        let instantiatedExtends = ArrayList<ExtendDecl>()
         VisitScopeEntries(pkg, bodies, collectExports, visit: { node =>
-            if (let Some(ed) <- (node as ExtendDecl)) { SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
+            if (let Some(ed) <- (node as ExtendDecl)) { CollectExtend(ed, instantiatedExtends) }
             if (let Some(vpd) <- (node as VarWithPatternDecl)) {
                 if (vpd.TestAttr(Attribute.GLOBAL)) { SaveGlobalWildcardVar(vpd.curFile.getOrThrow(), vpd) }
             }
@@ -488,6 +489,7 @@ public class ManglerContext {
                 visit(decl)
             }
         })
+        for (ed in instantiatedExtends) { SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
     }
 
     public func SaveLocalWildcardVar2Decl(node: Node): Unit {
@@ -553,6 +555,13 @@ public class ManglerContext {
         }
     }
 
+    internal func CollectExtend(node: ExtendDecl, instantiatedExtends: ArrayList<ExtendDecl>): Unit {
+        // The package walker visits GI roots first. Reserve the source ordinals
+        // before adding specializations to the same file and type group.
+        if (node.TestAttr(Attribute.GENERIC_INSTANTIATED)) { instantiatedExtends.add(node) }
+        else { SaveExtend2CurFile(node.curFile.getOrThrow(), node) }
+    }
+
     public func SaveExtend2CurFile(file: File, node: ExtendDecl): Unit {
         let name = try {
             node.extendedType.getOrThrow().GetTy().getOrThrow().String()
@@ -580,6 +589,10 @@ public class ManglerContext {
         return None
     }
 
+    public func CountExtendsInFile(file: File, extendedTy: String): Int64 {
+        return extensions.Count(file, extendedTy) ?? 0
+    }
+
     // Extend names carry the file name without its path, so files with the same name in one package must
     // share an index space. Common-part files follow the specific-part files, so the extends of later
     // same-named files are counted first; this keeps the names already used by the common CHIR
@@ -596,7 +609,7 @@ public class ManglerContext {
                 if (!afterFile || other.fileName != file.fileName) {
                     continue
                 }
-                count += extensions.Count(other, extendedTy) ?? 0
+                count += CountExtendsInFile(other, extendedTy)
             }
         }
         return count

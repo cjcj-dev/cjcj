@@ -694,7 +694,7 @@ public class CompilerInstance {
                         return false
                     }
                     if (let Some(catalog) <- shadow) {
-                        genericInstantiationManager.VerifyShadowCatalog(pkg, catalog, invocation.globalOptions.enableCompileTest)
+                        genericInstantiationManager.VerifyShadowCatalog(pkg, catalog, semaInstance)
                     }
                 }
             }

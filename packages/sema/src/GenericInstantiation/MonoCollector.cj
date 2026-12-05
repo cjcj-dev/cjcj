@@ -18,27 +18,38 @@ public func CollectPackageMonoItems(pkg: Package, typeManager: TypeManager, mang
     return catalog
 }
 
+private func PrepareShadowMangler(pkg: Package, ci: CompilerInstance): CHIRMangler {
+    let mangler = CHIRMangler(ci.globalOptions.enableCompileTest)
+    mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg, localVisits: true), pkg)
+    if (let Some(importManager) <- ci.importManager) {
+        for (decl in importManager.GetAllImportedPackages(false)) {
+            let imported = decl.srcPackage
+            if (refEq(imported, pkg)) { continue }
+            let name = ManglerContext.ReduceUnitTestPackageName(imported.fullPackageName)
+            let ctx = mangler.manglerCtxTable.get(name) ?? mangler.PrepareContextForPackage(imported, localVisits: true)
+            mangler.CollectLocalDecls(ctx, imported)
+        }
+    }
+    return mangler
+}
+
 // The frontend invokes both halves around the ordinary GI call. Leave the
 // package's active catalog alone so downstream stages still see legacy input.
 extend GenericInstantiationManager {
     public func CollectShadowCatalog(pkg: Package, ci: CompilerInstance): Option<MonoCatalog> {
         if (getVariable("CJCJ_ZERO_CLONE_GI") != Some("shadow")) { return None }
-        let mangler = CHIRMangler(ci.globalOptions.enableCompileTest)
-        mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
-        let previous = pkg.monoCatalog
         let before = Node().objectId
-        let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
+        let mangler = PrepareShadowMangler(pkg, ci)
+        let catalog = MonoCollector(pkg, ci.typeManager, mangler, InstantiationPolicy(ci.globalOptions)).Collect()
         let allocated = Node().objectId - before - 1
-        pkg.monoCatalog = previous
         if (allocated != 0) {
             throw IllegalStateException("shadow GI ${pkg.fullPackageName} allocated ${allocated} AST nodes")
         }
         return catalog
     }
 
-    public func VerifyShadowCatalog(pkg: Package, catalog: MonoCatalog, compileTest: Bool): Unit {
-        let mangler = CHIRMangler(compileTest)
-        mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+    public func VerifyShadowCatalog(pkg: Package, catalog: MonoCatalog, ci: CompilerInstance): Unit {
+        let mangler = PrepareShadowMangler(pkg, ci)
         let actual = HashSet<String>()
         for (item in catalog.items) {
             actual.add("${item.genericDecl.objectId} ${item.instTy.objectId} ${item.mangledName}")
@@ -84,7 +95,7 @@ private class MonoSymbolMangler <: BaseMangler {
 
     public override func MangleEntryFunction(fn: FuncDecl): Option<String> { return base.MangleEntryFunction(fn) }
 
-    func Symbol(decl: Decl, typePrefixes: HashMap<String, String>, normalized: Option<FuncTy>,
+    func Symbol(decl: Decl, typePrefixes: ArrayList<(String, String)>, normalized: Option<FuncTy>,
         packageOwner: Option<Decl>): String {
         if (decl.TestAttr(Attribute.NO_MANGLE)) { return decl.identifier.Val() }
         if (typePrefixes.isEmpty() && normalized.isNone() && packageOwner.isNone()) { return Mangle(decl) }
@@ -159,9 +170,9 @@ private class MonoCollector {
 
     private static func SourceExtendContext(pkg: Package): ManglerContext {
         let ctx = ManglerContext()
-        // All clones belong to the first file. Only later files sharing its name
-        // can contribute to their offset when no prepared context was supplied.
-        for (i in 1..pkg.files.size where pkg.files[i].fileName == pkg.files[0].fileName) {
+        // All clones belong to the first file and share extend indices with
+        // source extends in that file and later files with the same name.
+        for (i in 0..pkg.files.size where pkg.files[i].fileName == pkg.files[0].fileName) {
             let file = pkg.files[i]
             Walker(file, localVisits: true, visitPre: { node: Node =>
                 if (let Some(ext) <- (node as ExtendDecl)) { ctx.SaveExtend2CurFile(file, ext) }
@@ -253,7 +264,9 @@ private class MonoCollector {
         var index: Option<Int64> = None
         if (decl is ExtendDecl) {
             let group = concrete.String()
-            let next = extendCounts.get(group) ?? extendContext.CountExtendsInLaterSameNamedFiles(pkg.files[0], group)
+            let first = pkg.files[0]
+            let next = extendCounts.get(group) ?? (extendContext.CountExtendsInFile(first, group) +
+                extendContext.CountExtendsInLaterSameNamedFiles(first, group))
             extendCounts[group] = next + 1
             extendIndices[MonoKey(decl, subst)] = next
             index = next
@@ -265,10 +278,11 @@ private class MonoCollector {
             parent.curFile ?? pkg.files[0]
         } else { pkg.files[0] }
         let symbols = MonoSymbolMangler(mangler, subst, file, index, { fn => LocalFuncOrdinal(fn, subst) })
-        let prefixes = HashMap<String, String>()
+        let prefixes = ArrayList<(String, String)>()
         let seen = HashSet<Int64>()
-        PrivateTypePrefixes(concrete, prefixes, seen)
-        for (i in 0..subst.entries.size) { PrivateTypePrefixes(subst.entries.ValueAt(i), prefixes, seen) }
+        let seenPrefixes = HashSet<String>()
+        PrivateTypePrefixes(concrete, prefixes, seen, seenPrefixes)
+        for (i in 0..subst.entries.size) { PrivateTypePrefixes(subst.entries.ValueAt(i), prefixes, seen, seenPrefixes) }
         let normalized: Option<FuncTy> = if (ty is FuncTy && !refEq(Normalize(ty), ty)) { concrete as FuncTy } else { None }
         // A cloned non-generic extend method gets its package prefix from
         // funcBody's concrete parent class/struct/enum when it has one.
@@ -291,16 +305,18 @@ private class MonoCollector {
             else { BaseMangler.FileNameWithoutExtension(file.fileName) + MANGLE_DOLLAR_PREFIX }
     }
 
-    private func PrivateTypePrefixes(ty: Ty, prefixes: HashMap<String, String>, seen: HashSet<Int64>): Unit {
+    private func PrivateTypePrefixes(ty: Ty, prefixes: ArrayList<(String, String)>, seen: HashSet<Int64>,
+        seenPrefixes: HashSet<String>): Unit {
         if (!seen.add(ty.objectId)) { return }
-        for (arg in ty.typeArgs) { PrivateTypePrefixes(arg, prefixes, seen) }
+        for (arg in ty.typeArgs) { PrivateTypePrefixes(arg, prefixes, seen, seenPrefixes) }
         if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.TestAttr(Attribute.PRIVATE) &&
             decl.linkage == Linkage.INTERNAL && decl.GetGeneric().isSome() && policy.RequireInstantiation(decl) &&
             (let Some(file) <- decl.curFile) && file.fileName != pkg.files[0].fileName) {
             let prefix = mangler.GetPrefixOfType(ty) + MANGLE_NESTED_PREFIX + mangler.ManglePackage(decl) +
                 MANGLE_FILE_ID_PREFIX
             let suffix = MangleName(decl.identifier.Val()) + MANGLE_GENERIC_PREFIX
-            prefixes[prefix + FileId(file) + suffix] = prefix + FileId(pkg.files[0]) + suffix
+            let source = prefix + FileId(file) + suffix
+            if (seenPrefixes.add(source)) { prefixes.add((source, prefix + FileId(pkg.files[0]) + suffix)) }
         }
     }
 
@@ -556,26 +572,23 @@ private class MonoCollector {
         let matched = ref.matchedParentTy.map({ ty => ConcreteTy(ty, subst) })
         let frame = PushFrame()
         frame.steps.add({ => CollectMember(ref, target, subst, matched, receiver) })
-        let exposed = (ref as MemberAccess)?.isExposedAccess ?? false
         if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric() &&
-            (let Some(fn) <- (target as FuncDecl)) && IsVirtualMember(fn) &&
-            (fn.TestAttr(Attribute.GENERIC) || exposed)) {
+            (let Some(fn) <- (target as FuncDecl)) && IsVirtualMember(fn)) {
+            let targetBase = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) {
+                matched.getOrThrow()
+            } else { base }
             frame.steps.add({ =>
-                let impl = FindImplFuncForAbstractFunc(base, fn) ?? fn
+                // Legacy RearrangeReferences redirects the call to an existing
+                // implementation. Discovering a virtual target adds no MonoItem.
+                let impl = FindImplFuncForAbstractFunc(base, fn, targetBase) ?? fn
                 catalog.RecordResolvedMethod(ref, subst, impl)
-                // Rearrangement can select a virtual implementation even when
-                // the slot did not request a standalone instantiation.
-                if (!SameDecl(impl, fn) && policy.RequireInstantiation(fn) &&
-                    (fn.TestAttr(Attribute.GENERIC) || !IsInDeclWithAttribute(fn, Attribute.GENERIC))) {
-                    CollectMember(ref, impl, subst, None, receiver)
-                }
             })
         }
     }
 
-    private func FindImplFuncForAbstractFunc(base: Ty, target: FuncDecl): Option<FuncDecl> {
+    private func FindImplFuncForAbstractFunc(base: Ty, target: FuncDecl, targetBase: Ty): Option<FuncDecl> {
         let outer = target.outerDecl ?? return None
-        if (!IsVirtualMember(target) || (base.IsInterface() && !target.TestAttr(Attribute.STATIC)) ||
+        if ((base.IsInterface() && !target.TestAttr(Attribute.STATIC)) ||
             (base.IsClass() && Ty.GetDeclPtrOfTy(outer.GetTy()) == Ty.GetDeclPtrOfTy(base))) {
             return None
         }
@@ -585,7 +598,7 @@ private class MonoCollector {
             if (SameDecl(outer, ancestor)) { continue }
             if ((let Some(inheritable) <- (outer as InheritableDecl)) &&
                 (let Some(superClass) <- (ancestor as ClassLikeDecl)) && inheritable.GetAllSuperDecls().contains(superClass)) { continue }
-            if (Ty.IsTyCorrect(resolver.GetMatchedFuncInstTyByGivenTarget(candidate, target, base))) { return impl }
+            if (Ty.IsTyCorrect(resolver.GetMatchedFuncInstTyByGivenTarget(candidate, target, targetBase))) { return impl }
         }
         return None
     }

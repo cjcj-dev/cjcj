@@ -1028,9 +1028,10 @@ public open class BaseMangler {
         }
         let roots = ArrayList<Decl>()
         let currentOrdinals = ManglerContext()
+        let instantiatedExtends = ArrayList<ExtendDecl>()
         Walker(pkg, localVisits: true, visitPre: { node: Node =>
             if (let Some(ext) <- (node as ExtendDecl)) {
-                currentOrdinals.SaveExtend2CurFile(ext.curFile.getOrThrow(), ext)
+                currentOrdinals.CollectExtend(ext, instantiatedExtends)
             }
             if ((let Some(decl) <- (node as Decl)) && decl.TestAttr(Attribute.GLOBAL)) {
                 if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
@@ -1040,6 +1041,7 @@ public open class BaseMangler {
             }
             VisitAction.WALK_CHILDREN
         }).Walk()
+        for (ext in instantiatedExtends) { currentOrdinals.SaveExtend2CurFile(ext.curFile.getOrThrow(), ext) }
 
         let previousOrdinals = manglerCtxTable.get(ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName))
         let dirtyRoots = ArrayList<Decl>()
@@ -1050,8 +1052,7 @@ public open class BaseMangler {
             touches.clear()
             seen.clear()
             CollectExportIdTouches(decl, touches, seen)
-            // An instantiated extend can precede its source declaration in the walk.
-            // If that changes its ordinal, members can also have a different prefix.
+            // A change to an extend ordinal can also change its members' prefixes.
             let prefixChanged = ExportOrdinalChanged(decl, previousOrdinals, currentOrdinals)
             var stale = false
             for (target in touches) {
