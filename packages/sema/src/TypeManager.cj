@@ -943,10 +943,8 @@ public class TypeManager {
     private let checkedTyExtendRelationIds = HashSet<TyIdentityPairKey>()
     private var tyExtendInterfaceTyMap: HashMap<Int64, TySet> = HashMap<Int64, TySet>()
     private var tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
-    // Identity-indexed mirror of the empty-mapping rows of tyToSuperTysMap, one map per
-    // withExtended variant. Rows are written and dropped together with tyToSuperTysMap, so a
-    // hit returns the very TySet the keyed probe would return, without building a TypeSubst
-    // or a SubstitutionCacheKey for the query.
+    // Unsubstituted super types survive worker pair-cache trimming. Keep each set in
+    // exactly one table, keyed by type identity and the withExtended variant.
     private var noSubstSuperTys = HashMap<Int64, TySet>()
     private var noSubstSuperTysWithExtended = HashMap<Int64, TySet>()
     private let allowLocalCache: Bool
@@ -1869,14 +1867,12 @@ public class TypeManager {
         if (!Ty.IsTyCorrect(ty)) {
             return TySet()
         }
-        if (typeMapping.IsEmpty()) {
-            if (let Some(cached) <- noSubstSuperTysFor(withExtended).get(ty.objectId)) {
-                return cached
-            }
-        }
-        let cacheKey = SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended)
-        if (let Some(cached) <- tyToSuperTysMap.get(cacheKey)) {
-            return cached
+        let unsubstituted = typeMapping.IsEmpty()
+        if (unsubstituted) {
+            if (let Some(cached) <- noSubstSuperTysFor(withExtended).get(ty.objectId)) { return cached }
+        } else {
+            let key = SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended)
+            if (let Some(cached) <- tyToSuperTysMap.get(key)) { return cached }
         }
         let out = TySet()
         let maybeInstTy = ApplyTypeSubstForTy(typeMapping, ty)
@@ -1900,9 +1896,10 @@ public class TypeManager {
             }
         }
         if (!ty.HasPlaceholder()) {
-            tyToSuperTysMap[SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended, snapshot: true)] = out
-            if (typeMapping.IsEmpty()) {
+            if (unsubstituted) {
                 noSubstSuperTysFor(withExtended)[ty.objectId] = out
+            } else {
+                tyToSuperTysMap[SubstitutionCacheKey(ty.objectId, typeMapping, variant: withExtended, snapshot: true)] = out
             }
         }
         return out
@@ -2326,11 +2323,14 @@ public class TypeManager {
                 }
                 idx++
             }
-            if (let None <- decl.GetGeneric()) {
-                return decl.astKind == ASTKind.EXTEND_DECL
-            }
-            if (let Some(value) <- getDeclInstantiationStatus(decl, typeArgs)) {
-                return value
+            let generic = decl.GetGeneric()
+            if (generic.isNone()) { return decl.astKind == ASTKind.EXTEND_DECL }
+            // Without constraints only the instantiated receiver of an extension needs checking.
+            let constrained = !generic.getOrThrow().genericConstraints.isEmpty()
+            if (constrained) {
+                if (let Some(value) <- getDeclInstantiationStatus(decl, typeArgs)) { return value }
+            } else if (decl.astKind != ASTKind.EXTEND_DECL) {
+                return true
             }
             let instantiateMap = GenerateTypeMapping(decl, typeArgs)
             if (decl.astKind == ASTKind.EXTEND_DECL) {
@@ -2338,12 +2338,13 @@ public class TypeManager {
                 while (idx < typeArgs.size) {
                     let instantiatedParam = GetInstantiatedTy(genericParamTys[idx], instantiateMap)
                     if (!SameTy(instantiatedParam, typeArgs[idx])) {
-                        addDeclInstantiationStatus(decl, typeArgs, false)
+                        if (constrained) { addDeclInstantiationStatus(decl, typeArgs, false) }
                         return false
                     }
                     idx++
                 }
             }
+            if (!constrained) { return true }
             let result = CheckGenericConstraints(decl, instantiateMap)
             addDeclInstantiationStatus(decl, typeArgs, result)
             return result
@@ -2791,9 +2792,11 @@ public class TypeManager {
         }
     }
 
-    public func EndMemberLookupIndex(): Unit {
+    public func EndBodyLookupIndexes(): Unit {
         memberNames.clear()
         constructorNames.clear()
+        for (entry in declToExtendMap) { entry.lookupOrder = None }
+        for (entry in builtinTyToExtendMap) { entry.lookupOrder = None }
     }
 
     func MembersForLookup(owner: InheritableDecl, source: ArrayList<Decl>, name: String,
@@ -2981,6 +2984,7 @@ public class TypeManager {
 
     public func SemaQueryCacheSize(): Int64 {
         return overrideCache.size + tyExtendInterfaceTyMap.size + tyToSuperTysMap.size +
+            noSubstSuperTys.size + noSubstSuperTysWithExtended.size +
             subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size
     }
 

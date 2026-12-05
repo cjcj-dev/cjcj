@@ -1227,7 +1227,7 @@ extend TypeChecker {
             }
             prepared
         } finally {
-            impl.typeManager.EndMemberLookupIndex()
+            impl.typeManager.EndBodyLookupIndexes()
         }
         impl.typeManager.ReleasePairQueryCaches()
         FreeIdleMemoryToOS(phase: "post-body-sema")

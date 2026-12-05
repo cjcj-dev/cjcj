@@ -70,23 +70,12 @@ private class InitConditionFlow {
     }
 }
 
-private class ScopedDecls {
-    public var scopeGateName: String
-    public let decls: ArrayList<Decl> = ArrayList<Decl>()
-
-    public init(scopeGateName: String) {
-        this.scopeGateName = scopeGateName
-    }
-}
-
 private class TerminatedScopeInfo {
-    public var scopeGateName: String
     public let variablesBeforeTerminator: ArrayList<Decl> = ArrayList<Decl>()
     public let initVarsAfterTerminator: ArrayList<Decl> = ArrayList<Decl>()
     public var terminationKind: ASTKind
 
-    public init(scopeGateName: String, terminationKind: ASTKind) {
-        this.scopeGateName = scopeGateName
+    public init(terminationKind: ASTKind) {
         this.terminationKind = terminationKind
     }
 }
@@ -266,51 +255,12 @@ private func CurrentScopeGate(scopeName: String): String {
     return ""
 }
 
-private func FindScopedDecls(entries: ArrayList<ScopedDecls>, scopeGateName: String): Option<ScopedDecls> {
-    for (entry in entries) {
-        if (entry.scopeGateName == scopeGateName) {
-            return entry
-        }
-    }
-    return None
-}
-
-private func EnsureScopedDecls(entries: ArrayList<ScopedDecls>, scopeGateName: String): ScopedDecls {
-    if (let Some(entry) <- FindScopedDecls(entries, scopeGateName)) {
-        return entry
-    }
-    let entry = ScopedDecls(scopeGateName)
-    entries.add(entry)
-    return entry
-}
-
-private func RemoveScopedDecls(entries: ArrayList<ScopedDecls>, scopeGateName: String): Unit {
-    var idx: Int64 = 0
-    while (idx < entries.size) {
-        if (entries[idx].scopeGateName == scopeGateName) {
-            entries.remove(at: idx)
-        } else {
-            idx++
-        }
-    }
-}
-
-private func FindTerminatedScope(entries: ArrayList<TerminatedScopeInfo>,
-    scopeGateName: String): Option<TerminatedScopeInfo> {
-    for (entry in entries) {
-        if (entry.scopeGateName == scopeGateName) {
-            return entry
-        }
-    }
-    return None
-}
-
-private func AddVisibleContextDecls(contextVariables: ArrayList<ScopedDecls>, scopeGateName: String,
+private func AddVisibleContextDecls(contextVariables: HashMap<String, ArrayList<Decl>>, scopeGateName: String,
     out: ArrayList<Decl>): Unit {
     var currentGate = scopeGateName
     while (!currentGate.isEmpty()) {
-        if (let Some(entry) <- FindScopedDecls(contextVariables, currentGate)) {
-            for (decl in entry.decls) {
+        if (let Some(entry) <- contextVariables.get(currentGate)) {
+            for (decl in entry) {
                 AddUniqueDecl(out, decl)
             }
         }
@@ -318,7 +268,7 @@ private func AddVisibleContextDecls(contextVariables: ArrayList<ScopedDecls>, sc
     }
 }
 
-private func UpdateContextVariables(contextVariables: ArrayList<ScopedDecls>, decl: Decl): Unit {
+private func UpdateContextVariables(contextVariables: HashMap<String, ArrayList<Decl>>, decl: Decl): Unit {
     if (decl.TestAnyAttr(Attribute.GLOBAL, Attribute.STATIC)) {
         return
     }
@@ -326,15 +276,21 @@ private func UpdateContextVariables(contextVariables: ArrayList<ScopedDecls>, de
     if (scopeGateName.isEmpty()) {
         return
     }
-    let entry = EnsureScopedDecls(contextVariables, scopeGateName)
+    let decls = if (let Some(existing) <- contextVariables.get(scopeGateName)) {
+        existing
+    } else {
+        let created = ArrayList<Decl>()
+        contextVariables[scopeGateName] = created
+        created
+    }
     if (let Some(varDecl) <- (decl as VarDecl)) {
-        AddUniqueDecl(entry.decls, varDecl)
+        AddUniqueDecl(decls, varDecl)
     } else if (let Some(vpd) <- (decl as VarWithPatternDecl)) {
         if (let Some(pattern) <- vpd.irrefutablePattern) {
             let vars = ArrayList<VarDecl>()
             CollectPatternVars(pattern, vars)
             for (varDecl in vars) {
-                AddUniqueDecl(entry.decls, varDecl)
+                AddUniqueDecl(decls, varDecl)
             }
         }
     }
@@ -474,8 +430,8 @@ public class InitializationChecker {
     private let opts: OptionGlobalOptions
     private var currentInitializingVarDependencies: Option<ArrayList<Decl>> = None
     private let currentFuncBodies: ArrayList<FuncBody> = ArrayList<FuncBody>()
-    private let contextVariables: ArrayList<ScopedDecls> = ArrayList<ScopedDecls>()
-    private let terminatedScopes: ArrayList<TerminatedScopeInfo> = ArrayList<TerminatedScopeInfo>()
+    private let contextVariables: HashMap<String, ArrayList<Decl>> = HashMap<String, ArrayList<Decl>>()
+    private let terminatedScopes: HashMap<String, TerminatedScopeInfo> = HashMap<String, TerminatedScopeInfo>()
     private let ctorUninitVars: ArrayList<CtorUninitVars> = ArrayList<CtorUninitVars>()
     private var tryDepth: Int64 = 0
     private var flowTryDepth: Int64 = 0
@@ -606,8 +562,8 @@ public class InitializationChecker {
         if (scopeGateName.isEmpty()) {
             return
         }
-        RemoveScopedDecls(contextVariables, scopeGateName)
-        if (let Some(terminated) <- FindTerminatedScope(terminatedScopes, scopeGateName)) {
+        contextVariables.remove(scopeGateName)
+        if (let Some(terminated) <- terminatedScopes.get(scopeGateName)) {
             terminated.variablesBeforeTerminator.clear()
             terminated.initVarsAfterTerminator.clear()
         }
@@ -807,7 +763,7 @@ public class InitializationChecker {
                 return
             }
             let body = initFunc.funcBody.getOrThrow()
-            if (let Some(terminated) <- FindTerminatedScope(terminatedScopes, body.scopeName)) {
+            if (let Some(terminated) <- terminatedScopes.get(body.scopeName)) {
                 if (terminated.terminationKind == ASTKind.THROW_EXPR) {
                     return
                 }
@@ -1292,10 +1248,10 @@ public class InitializationChecker {
         if (scopeGateName.isEmpty() || !flowReachable) {
             return
         }
-        if (let None <- FindTerminatedScope(terminatedScopes, scopeGateName)) {
-            let terminated = TerminatedScopeInfo(scopeGateName, node.astKind)
+        if (let None <- terminatedScopes.get(scopeGateName)) {
+            let terminated = TerminatedScopeInfo(node.astKind)
             AddVisibleContextDecls(contextVariables, scopeGateName, terminated.variablesBeforeTerminator)
-            terminatedScopes.add(terminated)
+            terminatedScopes[scopeGateName] = terminated
         }
         if (node.astKind != ASTKind.RETURN_EXPR) {
             return
