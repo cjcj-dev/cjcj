@@ -275,16 +275,27 @@ class OpaquePointerCodeGenTest {
         let option = ArrayTestEnum(b, pkg, "MaybeString", [[stringTy], []])
         let boxed = ArrayTestEnum(b, pkg, "StringOrInt", [[stringTy], [c.GetInt64Ty()]])
         let nested = ArrayTestEnum(b, pkg, "StringsOrInt", [[strings], [c.GetInt64Ty()]])
+        let initFn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy()), "package_init")
+        initFn.SetFuncKind(FuncKind.GLOBALVAR_INIT)
+        initFn.ReplaceReturnValue(None, b)
+        pkg.SetPackageInitFunc(initFn)
         let module = Module(b, pkg)
+        let pkgCtx = module.GetCGContext().GetCGPkgContext()
+        pkgCtx.AddCGModule(module)
         let dir = Directory.createTemp(".").toString()
         try (ir = IRBuilder2(module)) {
             let ctx = module.GetLLVMContext()
             let ref = CGType.GetRefType(ctx)
             let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
             let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            // The native verifier disallows stack arrays of bare managed pointers.
+            // Check their storage here and exercise managed array copies with String below.
+            let objectArray = CGType.GetOrCreate(module, objects)
+            @Expect(ir.IsTypeContainsRef(objectArray.GetLLVMType()))
+            @Expect(ir.IsTypeContainsRef(objectArray.GetLayoutType()))
             for ((name, elem, hasRef, scalar) in [
                 ("format", format, false, false), ("numbers", numbers, false, false),
-                ("strings", strings, true, false), ("objects", objects, true, false),
+                ("strings", strings, true, false),
                 ("empty_strings", emptyStrings, false, false), ("option", option, true, false),
                 ("boxed", boxed, true, true), ("nested", nested, true, true)
             ]) {
@@ -319,6 +330,7 @@ class OpaquePointerCodeGenTest {
                     }
                 }
                 ir.CreateRetVoid()
+                CGFunction.AddZeroInitForStructWithRefField(module, fn)
                 let body = module.GetLLVMModule().getOrThrow().PrintToString()
                     .split("@" + name + "(")[1].split("\n}")[0]
                 for ((op, countExpected) in [("gcwrite", 2), ("gcread", 1)]) {
@@ -329,7 +341,11 @@ class OpaquePointerCodeGenTest {
                     if (scalar) { @Expect(body.contains("@llvm.cj." + op + ".ref")) }
                 }
             }
-            let _ = VerifiedIR(module)
+            // Package finalization retains the named layouts for bitcode readers
+            // that resolve AggType after opaque pointers have erased pointee types.
+            GenSubCHIRPackages(pkgCtx)
+            let finalIR = VerifiedIR(module)
+            @Assert(finalIR.contains("define void @strings("))
             let path = dir + "/array.bc"
             @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
             let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
@@ -339,8 +355,7 @@ class OpaquePointerCodeGenTest {
             @Expect(rc, 0)
         } finally {
             let _ = removeIfExists(dir, recursive: true)
-            module.Clear()
-            module.GetCGContext().GetCGPkgContext().Clear()
+            pkgCtx.Clear()
         }
     }
 
