@@ -415,8 +415,7 @@ class Translator {
         ArenaCallContext(args: args.toArray(), instTypeArgs: instTypeArgs.toArray(), thisType: thisType)
     }
 
-    func Lower(decl: AstDecl): Bool {
-        topLevelDecl = decl
+    private func CreateRoot(): GroupId {
         let group = emit.CreateBlockGroup()
         emit.body.SetRootGroup(group)
         for (i in 0..shell.GetNumOfParams()) {
@@ -431,6 +430,50 @@ class Translator {
             }
         }
         emit.inConstFunc = shell.TestAttr(Attribute.CONST)
+        return group
+    }
+
+    func BeginInitializer(unitSlot!: Bool = true): BlockId {
+        let group = CreateRoot()
+        blockGroupStack.add(group)
+        let entry = emit.CreateBlock(group)
+        emit.body.SetGroupEntry(group, entry)
+        currentBlock = entry
+        currentFunc = shell
+        if (unitSlot) {
+            let unit = builder.context.GetUnitTy()
+            SetGroupReturn(group, emit.CreateAllocate(builder.context.GetRefTy(unit), unit, entry))
+        }
+        return entry
+    }
+
+    func FinishInitializer(): Unit {
+        if (TerminatorOf(CurrentBlock()).isNone()) { emit.CreateExit(None, CurrentBlock()) }
+        emit.FlattenForIn()
+    }
+
+    func LowerVariableInitializer(decl: AstDecl): Unit {
+        if (let Some(variable) <- (decl as AstVarDecl)) {
+            let global = External(globalSymbolTable.Get(variable))
+            let expr = TranslatorAST.RequireExpr(variable.initializer, "global variable initializer")
+            let value = TranslateExprArg(expr, RequireRefBaseType(global))
+            CreateAndAppendWrappedStore(value, global, TranslateLocation(variable))
+        } else {
+            let binding = (decl as AstVarWithPatternDecl).getOrThrow()
+            let expr = TranslatorAST.RequireExpr(binding.initializer, "global pattern initializer")
+            FlattenVarWithPatternDecl(TranslatorAST.RequirePattern(binding.irrefutablePattern, "global pattern"),
+                TranslateASTNode(expr, this), isLocalPattern: false)
+        }
+    }
+
+    func LowerAnnotationTarget(global: GlobalVar, expr: AstExpr): Unit {
+        let value = TranslateASTNode(expr, this).getOrThrow()
+        SetExpressionLocation(emit.CreateStore(value, External(global), CurrentBlock()), global.GetDebugLocation())
+    }
+
+    func Lower(decl: AstDecl): Bool {
+        topLevelDecl = decl
+        CreateRoot()
         let _ = TranslateASTNode(decl, this)
         if (emit.body.BlockCount() == 0) { return shell.GetBody().isSome() }
         emit.FlattenForIn()

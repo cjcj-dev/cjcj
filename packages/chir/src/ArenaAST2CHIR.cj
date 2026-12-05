@@ -1094,61 +1094,8 @@ public class ArenaAST2CHIR {
             if (fn.TestAttr(Attribute.INITIALIZER) && !annoFactoryFuncs.isEmpty()) { continue }
             if (!scheduled.contains(fn.nodeId) && !deferred.contains(fn.nodeId)) { PublishFallback(arena, fn) }
         }
-        // Initializer bodies: serial in-order Prepare (shared type/string interning keeps one order for every
-        // job count), parallel Run into per-slot arrays, then serial in-order publish/fallback commit.
-        let initCount = initializerBodies.size
-        let initWorks = Array<Option<ArenaTranslator>>(initCount, repeat: None)
-        let initBodies = Array<Option<ChirFuncArena>>(initCount, repeat: None)
-        let initErrors = Array<Option<Exception>>(initCount, repeat: None)
-        for (i in 0..initCount) {
-            let (decl, fn) = initializerBodies[i]
-            try {
-                initWorks[i] = ArenaTranslator.PrepareInitializer(decl, fn, arena.typeArena,
-                    chirType, builder.context, globalCache, opts, mono: mono)
-            } catch (e: Exception) {
-                initErrors[i] = Some(e)
-                break
-            }
-        }
-        arena.typeArena.WithReadOnlyTypes({ =>
-            ArenaRunPreparedSlots<ArenaTranslator, ChirFuncArena>(initWorks, initBodies, initErrors, lowerWorkers,
-                { work: ArenaTranslator => work.Run() })
-        })
-        for (i in 0..initCount) {
-            let (decl, fn) = initializerBodies[i]
-            let oldCount = cold.GetGlobalFunctionsRef().size
-            var published = false
-            try {
-                if (let Some(e) <- initErrors[i]) { throw e }
-                // An earlier fallback may have given this shell an entry block after phase 1 prepared it;
-                // the interleaved loop rejected such shells in PrepareInitializer, so reject them here.
-                if ((let Some(work) <- initWorks[i]) && (let Some(body) <- initBodies[i]) &&
-                    ((decl as AstVarDecl).isNone() || fn.GetEntryBlock().isNone())) {
-                    PublishDirectBody(arena, work, body)
-                    published = true
-                    continue
-                }
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-                let trans = CreateTranslator()
-                if (let Some(varDecl) <- (decl as AstVarDecl)) {
-                    let global = RequireGlobalVar(globalCache.Get(varDecl))
-                    EnsureInitializerEntry(fn)
-                    trans.TranslateInitializerToFunctionImpl(fn, varDecl, global)
-                } else {
-                    trans.TranslateGlobalVarWithPatternInitializer(fn, (decl as AstVarWithPatternDecl).getOrThrow())
-                }
-                MergeColdAllocations()
-                PublishFallback(arena, fn)
-                fallbackTranslatedCount++
-                published = true
-            } finally {
-                if (!published) {
-                    maybeUnreachable.clear()
-                    MergeColdAllocations()
-                    ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
-                    ReleaseNewLegacyBodies(oldCount)
-                }
-            }
+        for ((decl, fn) in initializerBodies) {
+            EmitInitializer(arena, fn, { trans => trans.LowerVariableInitializer(decl) })
         }
         initializerBodies.clear()
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
@@ -2352,21 +2299,35 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func ReleaseNewLegacyBodies(oldCount: Int64): Unit {
-        let functions = CurrentPackage().GetGlobalFunctionsRef()
-        for (i in oldCount..functions.size) {
-            ChirArenaImporter.ReleaseLegacyBody(functions[i], Some(builder.context))
+    private func EmitInitializer(arena: ChirArenaPackage, fn: Function, lower: (Translator) -> Unit,
+        unitSlot!: Bool = true): Unit {
+        let types = arena.typeArena
+        let id = types.ImportFunctionDecl(fn)
+        let pool = ArenaLocalInternPool(types)
+        let body = ChirFuncArena(types, functionId: id)
+        let emit = ArenaBodyBuilder(body, types, pool, builder.context)
+        let trans = Translator(builder, chirType, globalCache, emit, fn, opts, localConstVars, localConstFuncs,
+            gim, overrideSrcFuncResolver, CurrentPackage().GetPackageInitFunc(), ResolveBaseExceptionObjectType(),
+            ArenaFunctionValues(isComputingAnnos), mono, None)
+        try {
+            trans.BeginInitializer(unitSlot: unitSlot)
+            lower(trans)
+            trans.FinishInitializer()
+            body.PatchProvisionalIds(pool.CommitTo(types))
+            for ((block, term) in emit.maybeUnreachable) {
+                arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
+            }
+            var row = types.ReadFunction(id)
+            row.defined = true
+            row.attrBits = fn.SnapshotAttrs().GetRawAttrs()
+            row.attrHigh = fn.SnapshotAttrs().GetHiAttrs()
+            types.SetFunction(id, row)
+            PublishBody(arena, body)
+            arena.RecordDefinedDeclaration(id, fn)
+            directTranslatedCount++
+        } finally {
+            ReleaseDeclarationShell(fn)
         }
-    }
-
-    private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena,
-        freeze!: Bool = false): Unit {
-        work.PublishMetadata(arena)
-        if (freeze) { body.Freeze() }
-        PublishBody(arena, body)
-        directTranslatedCount++
-        arena.RecordDefinedDeclaration(body.FunctionId(), work.shell)
-        ChirArenaImporter.ReleaseLegacyBody(work.shell, Some(builder.context))
     }
 
     private func PublishBody(arena: ChirArenaPackage, body: ChirFuncArena): Unit {
@@ -2406,28 +2367,10 @@ public class ArenaAST2CHIR {
 
     // C++: CHIR/AST2CHIR/AST2CHIR.cpp:365-390.
     private func TranslateAnnotationRelatedDecls(arena: ChirArenaPackage): Unit {
-        for ((globalVar, (decl, expr)) in annotationTargets) {
-            let initFunc = globalVar.GetInitFunc().getOrThrow()
-            if ((kind != IncreKind.INCR &&
-                (let Some(work) <- ArenaTranslator.PrepareAnnotationTarget(decl, expr, globalVar, initFunc,
-                    arena.typeArena, chirType, builder.context, globalCache, opts, mono: mono))) &&
-                (let Some(body) <- work.Run())) {
-                PublishDirectBody(arena, work, body)
-                continue
-            }
-            if (let Some(registry) <- mono) { registry.CheckFallbackBody(expr) }
-            let entry = initFunc.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
-            let trans = CreateTranslator()
-            trans.SetCurrentBlock(entry)
-            let value = InitializerTranslator.TranslateASTNode(expr, trans).getOrThrow()
-            let parentBlock = trans.GetCurrentBlock()
-            let store = builder.CreateStore(value, globalVar, parentBlock)
-            parentBlock.AppendExpression(store)
-            store.SetDebugLocation(globalVar.GetDebugLocation())
-            CJC_ASSERT(parentBlock.GetTerminator().isNone())
-            let createdExpression2202 = builder.CreateExit(None, parentBlock)
-            parentBlock.AppendExpression(createdExpression2202)
-            fallbackTranslatedCount++
+        for ((globalVar, (_, expr)) in annotationTargets) {
+            EmitInitializer(arena, globalVar.GetInitFunc().getOrThrow(), { trans =>
+                trans.LowerAnnotationTarget(globalVar, expr)
+            })
         }
         for ((decl, funcDef) in annoFactoryFuncs) {
             let trans = CreateTranslator()
@@ -4255,17 +4198,6 @@ public class ArenaAST2CHIR {
         }
         initializerBodies.add((varDecl, initFn))
         return initFn
-    }
-
-    private func EnsureInitializerEntry(fn: Function): Unit {
-        if (fn.GetEntryBlock().isSome()) { return }
-        let group = fn.GetBody().getOrThrow()
-        let entry = builder.CreateBlock(group)
-        group.SetEntryBlock(entry)
-        let unit = builder.context.GetUnitTy()
-        let result = builder.CreateAllocate(builder.context.GetRefTy(unit), unit, entry)
-        entry.AppendExpression(result)
-        fn.SetReturnValue(RequireResult(result))
     }
 
     private func CreateGlobalVarWithPatternInitFunc(decl: AstVarWithPatternDecl): Function {

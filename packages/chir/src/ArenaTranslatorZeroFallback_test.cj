@@ -124,30 +124,6 @@ class ArenaTranslatorZeroFallbackTest {
         CheckTupleBinding(f, binding, decl)
     }
 
-    @TestCase
-    func tupleBindingWithMismatchedElementTypeFailsPreflight(): Unit {
-        let f = ArenaASTFixture()
-        let (binding, decl) = TupleBinding(f, "item")
-        let ast = f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
-        let context = CHIRContext()
-        let builder = CHIRBuilder(context)
-        let _ = builder.CreatePackage("destructure_test")
-        let shell = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetInt64Ty()), "destructure")
-        shell.InitBody(builder.CreateBlockGroup(shell))
-        let types = ChirTypeArena()
-        let chirType = CHIRType(builder, CHIRTypeCache())
-        let globals = FaithfulAST2CHIRNodeMap()
-        let options = GlobalOptions()
-        let field = MakeClosureInitializer(ast, shell, builder, globals)
-        @Assert(ArenaTranslator.PrepareInitializer(field, shell, types, chirType, context, globals, options).isSome(), true)
-
-        let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
-        let ignored = WildcardPattern()
-        ignored.SetTy(f.boolTy)
-        pattern.patterns[1] = ignored
-        @Expect(ArenaTranslator.PrepareInitializer(field, shell, types, chirType, context, globals, options).isNone(), true)
-    }
-
     private func CheckTupleBinding(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
         f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
         let (stats, _, _) = f.Build()

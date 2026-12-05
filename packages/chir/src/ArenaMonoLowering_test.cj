@@ -368,7 +368,7 @@ class ArenaMonoLoweringTest {
     }
 
     @TestCase
-    func fallbackGlobalRejectsGenericInitializer(): Unit {
+    func globalInitializerCallsCatalogSpecialization(): Unit {
         let m = MonoFixture()
         let f = m.f
         let constant = f.Add("constant", [f.Integer(7)], f.intTy)
@@ -384,8 +384,8 @@ class ArenaMonoLoweringTest {
         f.Publish(global, "_CN13arena_payload6answerE")
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
-        let reason = try { f.Build(); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(reason, "compatibility lowering cannot bind catalog specialization of constant")
+        @Expect(BuildOrReportApply(m, "_CGV13arena_payload6answerHv"),
+            "emitted Apply to " + GLOBAL_VALUE_PREFIX + m.Collect().funcItems[0].mangledName)
     }
 
     @TestCase
