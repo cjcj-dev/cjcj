@@ -595,6 +595,32 @@ function invocationImports(options) {
       const ns = id === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6));
       region(out >>> 0,8).setBigUint64(0,ns,true); return 0;
     },
+    // W4 uses one clock subscription when a guest sleeps. A browser window
+    // cannot block, and reports WASI NOTSUP for a pending synchronous wait.
+    poll_oneoff(input,output,n,count) {
+      if (n !== 1) return n ? 58 : 28;
+      const sub = region(input >>> 0,48);
+      if (sub.getUint8(8) !== 0) return 58;
+      const id = sub.getUint32(16,true), flags = sub.getUint16(40,true);
+      if (id > 1 || flags > 1) return 28;
+      const now = () => id === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6));
+      const timeout = sub.getBigUint64(24,true);
+      const end = flags ? timeout : now() + timeout;
+      let remaining = end - now();
+      if (remaining > 0n) {
+        if (typeof SharedArrayBuffer === 'undefined' || (!node && typeof document !== 'undefined')) return 58;
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (remaining > 0n) {
+          Atomics.wait(wait,0,0,Number(remaining)/1e6);
+          remaining = end - now();
+        }
+      }
+      const event = region(output >>> 0,32), user = sub.getBigUint64(0,true);
+      new Uint8Array(event.buffer,event.byteOffset,32).fill(0);
+      event.setBigUint64(0,user,true);
+      region(count >>> 0,4).setUint32(0,1,true);
+      return 0;
+    },
     random_get(p,n) {
       if (!globalThis.crypto) return 52;
       region(p >>> 0,n >>> 0);
