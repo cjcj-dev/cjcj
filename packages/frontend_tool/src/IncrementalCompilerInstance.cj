@@ -2,10 +2,7 @@ package cjcj::frontend_tool
 
 import std.collection.*
 import cjcj::basic.Errorln
-@When[os == "Windows"]
-import cjcj::basic.StringConvertor
-import cjcj::codegen.{getZExtValue, LLVMContextHandle, LLVMGetMDNodeOperands,
-    LLVMGetNamedMetadataOperandValues, LLVMParseIRFile}
+import cjcj::codegen.ReadCodeGenSplitCounts
 import cjcj::frontend.*
 import cjcj::incremental_compilation.{CachedMangleMap, CompilationCache, DeleteRecompiledNodesInCHIROptEffectMap,
     DeleteRemovedNodesInCHIROptEffectMap, IncreKind, IncreResult, IncrementalScopeAnalysis,
@@ -417,35 +414,9 @@ private func UpdateIncrRemovedDeclsForVarInitDep(cacheMangles: CachedMangleMap,
 }
 
 private func GetCachedSplitNum(cachedCodeGenPath: String): (Option<UInt64>, Option<UInt64>) {
-    var splitNum: Option<UInt64> = None
-    var apcSplitNum: Option<UInt64> = None
-    @When[os == "Windows"]
-    let tempPath = StringConvertor.NormalizeStringToUTF8(cachedCodeGenPath)
-    @When[os == "Windows"]
-    let path = if (let Some(value) <- tempPath) {
-        value
-    } else {
-        CJC_ASSERT(false)
-        cachedCodeGenPath
-    }
-    @When[os != "Windows"]
-    let path = cachedCodeGenPath
-    try (context = LLVMContextHandle.Create()) {
-        let parseResult = LLVMParseIRFile(context, path, name: path)
-        if (!parseResult.ok) {
-            Errorln("Illegal cached codegen info detected during incremental compilation.")
-            return (splitNum, apcSplitNum)
-        }
-        try (module = parseResult.module) {
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "splitNum")) {
-                let operands = LLVMGetMDNodeOperands(mdNode)
-                splitNum = getZExtValue(operands[0])
-            }
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "apcSplitNum")) {
-                let operands = LLVMGetMDNodeOperands(mdNode)
-                apcSplitNum = getZExtValue(operands[0])
-            }
-        }
+    let (splitNum, apcSplitNum) = ReadCodeGenSplitCounts(cachedCodeGenPath)
+    if (splitNum.isNone()) {
+        Errorln("Illegal cached codegen info detected during incremental compilation.")
     }
     return (splitNum, apcSplitNum)
 }
