@@ -440,10 +440,6 @@ public class CGContext {
         return generatedStructType.contains(structTypeName)
     }
 
-    public func AddNullableReference(value: LLVMValueRef): Unit {
-        impl.AddNullableReference(value)
-    }
-
     public func AddGlobalsOfCompileUnit(globalsName: String): Unit {
         globalsOfCompileUnit.add(globalsName)
     }

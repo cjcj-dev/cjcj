@@ -437,12 +437,6 @@ private func GenerateGenericTypeCast(irBuilder: IRBuilder2, sourceCGValue: CGVal
             irBuilder.CreateMemCpy(tmp, 0u32, dataPtr, 0u32, irBuilder.GetLayoutSize_32(targetTy))
         }
         return Some(tmp)
-    } else if (IsStaticStruct(sourceTy) && IsDynamicStruct(targetTy)) {
-        let typeInfo = irBuilder.CreateTypeInfo(sourceTy)
-        let size = irBuilder.GetLayoutSize_32(sourceTy)
-        let temp = irBuilder.CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([typeInfo, size]), isLocal: targetTy.IsLocalRegion())
-        irBuilder.CallGCWriteGenericPayloadFromSrc(temp, sourceValue, size, typeInfo)
-        return Some(temp)
     } else if (IsDynamicClass(sourceTy) && IsStaticClass(targetTy)) {
         return Some(sourceValue)
     } else if (IsStaticClass(sourceTy) && IsDynamicClass(targetTy)) {

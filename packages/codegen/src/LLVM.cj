@@ -1,8 +1,7 @@
 package cjcj::codegen
 
 import std.collection.HashMap
-import std.collection.concurrent.ConcurrentHashMap
-import std.sync.Mutex
+import std.sync.{AtomicReference, Mutex}
 
 public type LLVMContextRef = CPointer<Unit>
 public type LLVMModuleRef = CPointer<Unit>
@@ -890,9 +889,9 @@ public func getZExtValue(constantVal: LLVMValueRef): UInt64 {
     return unsafe { LLVMConstIntGetZExtValue(constantVal) }
 }
 
-// These IDs are process-wide. Serialize cache misses so LLVM sees each name once.
+// LLVM IDs are process-wide. Workers read immutable snapshots and serialize first lookups.
 class LLVMNameIDCache {
-    private let ids = ConcurrentHashMap<String, UInt32>()
+    private let ids = AtomicReference<HashMap<String, UInt32>>(HashMap<String, UInt32>())
     private let missLock = Mutex()
     private let lookup: (CString, UIntNative) -> UInt32
 
@@ -901,17 +900,20 @@ class LLVMNameIDCache {
     }
 
     func Get(name: String): UInt32 {
-        if (let Some(id) <- ids.get(name)) {
+        if (let Some(id) <- ids.load().get(name)) {
             return id
         }
         var result = 0u32
         synchronized(missLock) {
-            if (let Some(id) <- ids.get(name)) {
+            let published = ids.load()
+            if (let Some(id) <- published.get(name)) {
                 return id
             }
             try (rawName = unsafe { LibC.mallocCString(name) }.asResource()) {
                 result = lookup(rawName.value, UIntNative(name.size))
-                ids[name] = result
+                let updated = published.clone()
+                updated[name] = result
+                ids.store(updated)
             }
         }
         return result

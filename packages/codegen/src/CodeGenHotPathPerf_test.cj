@@ -1,7 +1,6 @@
 package cjcj::codegen
 
 import std.collection.*
-import std.env.{getVariable, removeVariable, setVariable}
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
@@ -124,15 +123,12 @@ public class CodeGenHotPathPerfTest {
         }
     }
 
-    private func EmitCensusStore(changeEnvAfterModuleInit!: Bool = false): CGValueRepresentationState {
+    @TestCase
+    public func referenceProducerStoresDirectlyToStackSlot(): Unit {
         let chir = CHIRBuilder(CHIRContext())
         let module = NewModule(chir)
-        var result = CGValueRepresentationState.UNKNOWN
         try (ir = IRBuilder2(module)) {
-            if (changeEnvAfterModuleInit) {
-                removeVariable("CJCJ_CGVALSTATE_DUMP")
-            }
-            let node = chir.CreateClassDef("codegen_hot_path", "CensusNode")
+            let node = chir.CreateClassDef("codegen_hot_path", "Node")
             let nodeType = chir.context.GetClassTy(node, ArrayList<Type>())
             node.SetType(nodeType)
             let refType = chir.context.GetRefTy(nodeType)
@@ -142,7 +138,7 @@ public class CodeGenHotPathPerfTest {
             let refTy = cgRef.GetLLVMType()
             let bodyType = unsafe { LLVMFunctionType(voidTy, CPointer<LLVMTypeRef>(), 0u32, 0) }
             let producerType = unsafe { LLVMFunctionType(refTy, CPointer<LLVMTypeRef>(), 0u32, 0) }
-            let body = module.GetOrInsertFunction("census_store", bodyType)
+            let body = module.GetOrInsertFunction("store_to_slot", bodyType)
             let producer = module.GetOrInsertFunction("fixture.GetCurrentCJThreadObject", producerType)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(body, "entry"))
             let raw = ir.CreateCall(producer, producerType, ArrayList<LLVMValueRef>())
@@ -152,60 +148,11 @@ public class CodeGenHotPathPerfTest {
             @Assert(!store.isNull())
             ir.CreateRetVoid()
             @Assert(module.Verify())
-            result = value.GetRepresentationState()
+            @Expect(unsafe { LLVMGetOperand(store, 0u32) }.toUIntNative(), raw.toUIntNative())
+            @Expect(unsafe { LLVMGetOperand(store, 1u32) }.toUIntNative(), slot.toUIntNative())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
-        }
-        return result
-    }
-
-    @TestCase
-    public func censusFlagsGateInferenceAndCountNonHeapStoresPerModule(): Unit {
-        let dump = "CJCJ_CGVALSTATE_DUMP"
-        let posctrl = "CJCJ_CGVALSTATE_POSCTRL"
-        let oldDump = getVariable(dump)
-        let oldPosctrl = getVariable(posctrl)
-        try {
-            removeVariable(dump)
-            removeVariable(posctrl)
-            let (total, safe, plainUnsafe, coloured, unknown) = CGValueRepresentationCensus.GetCounts()
-            @Expect(EmitCensusStore() == CGValueRepresentationState.UNKNOWN)
-            let (disabledTotal, disabledSafe, disabledUnsafe, disabledColoured, disabledUnknown) =
-                CGValueRepresentationCensus.GetCounts()
-            @Expect(disabledTotal, total)
-            @Expect(disabledSafe, safe)
-            @Expect(disabledUnsafe, plainUnsafe)
-            @Expect(disabledColoured, coloured)
-            @Expect(disabledUnknown, unknown)
-
-            setVariable(dump, "1")
-            @Expect(EmitCensusStore(changeEnvAfterModuleInit: true) == CGValueRepresentationState.PLAIN_SAFE)
-            let (dumpTotal, dumpSafe, dumpUnsafe, dumpColoured, dumpUnknown) = CGValueRepresentationCensus.GetCounts()
-            @Expect(dumpTotal - total, 1)
-            @Expect(dumpSafe - safe, 1)
-            @Expect(dumpUnsafe, plainUnsafe)
-            @Expect(dumpColoured, coloured)
-            @Expect(dumpUnknown, unknown)
-
-            setVariable(posctrl, "1")
-            @Expect(EmitCensusStore() == CGValueRepresentationState.PLAIN_SAFE)
-            let (posTotal, posSafe, posUnsafe, posColoured, posUnknown) = CGValueRepresentationCensus.GetCounts()
-            @Expect(posSafe - dumpSafe, 1)
-            @Expect(posUnsafe, dumpUnsafe)
-            @Expect(posColoured, dumpColoured)
-            // A suite launched with POSCTRL may have fired the control before this case.
-            let injected = posUnknown - dumpUnknown
-            @Expect(injected == 1 || (injected == 0 && oldPosctrl == Some("1")))
-            @Expect(posTotal - dumpTotal, 1 + injected)
-            @Expect(EmitCensusStore() == CGValueRepresentationState.PLAIN_SAFE)
-            let (repeatTotal, repeatSafe, _, _, repeatUnknown) = CGValueRepresentationCensus.GetCounts()
-            @Expect(repeatTotal - posTotal, 1)
-            @Expect(repeatSafe - posSafe, 1)
-            @Expect(repeatUnknown, posUnknown)
-        } finally {
-            if (let Some(value) <- oldDump) { setVariable(dump, value) } else { removeVariable(dump) }
-            if (let Some(value) <- oldPosctrl) { setVariable(posctrl, value) } else { removeVariable(posctrl) }
         }
     }
 
@@ -338,6 +285,7 @@ public class CodeGenHotPathPerfTest {
             let body = module.GetOrInsertFunction("birth_init", signature)
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(body, "entry"))
             let plain = ir.CreateEntryAlloca(ty, name: "plain")
+            unsafe { LLVMSetAlignment(plain, 1u32) }
             let observable = ir.CreateEntryAlloca(ty, name: "observable")
             unsafe { LLVMSetVolatile(LLVMGetNextInstruction(observable), 1) }
             ir.CreateRetVoid()
@@ -345,6 +293,8 @@ public class CodeGenHotPathPerfTest {
             @Assert(module.Verify())
             let text = module.GetLLVMModule().getOrThrow().PrintToString()
             @Expect(text.split("call void @llvm.cj.memset").size - 1, 2)
+            @Expect(text.contains("@llvm.cj.memset.p0i8(i8* align 1 "))
+            @Expect(text.contains("@llvm.cj.memset.p0i8(i8* align 8 "))
             @Expect(text.contains("store %RootSlot zeroinitializer"))
             @Expect(text.contains("store volatile %RootSlot zeroinitializer"))
             let cast = unsafe { LLVMGetNextInstruction(plain) }

@@ -2192,12 +2192,17 @@ public class IRBuilder2 <: Resource {
         let len = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(allocatedType), 0)
         }
-        let align = cgMod.GetABITypeAlignment(allocatedType)
-        let memsetCall = CreateMemSet(dest, unsafe { LLVMConstInt(i8Type, 0u64, 0) }, len, align: align)
-        let cjMemset = GetOrInsertIntrinsicDeclaration(CJ_MEMSET_INTRINSIC_NAME, overloadedTypes)
-        let operandCount = unsafe { LLVMGetNumOperands(memsetCall) }
-        if (!cjMemset.isNull() && operandCount > 0) {
-            unsafe { LLVMSetOperand(memsetCall, UInt32(operandCount - 1), cjMemset) }
+        let align = GetAddressAlignment(dest)
+        let zero = unsafe { LLVMConstInt(i8Type, 0u64, 0) }
+        let callee = GetOrInsertIntrinsicDeclaration(CJ_MEMSET_INTRINSIC_NAME, overloadedTypes)
+        let memsetCall = if (callee.isNull()) {
+            CreateMemSet(dest, zero, len, align: align)
+        } else {
+            let call = CreateCall(callee, unsafe { LLVMGlobalGetValueType(callee) },
+                ArrayList<LLVMValueRef>([dest, zero, len, GetFalse()]))
+            let attr = unsafe { LLVMCreateEnumAttribute(GetLLVMContext().raw, GetAttributeKind("align"), UInt64(align)) }
+            unsafe { LLVMAddCallSiteAttribute(call, 1u32, attr) }
+            call
         }
         unsafe { LLVMSetCurrentDebugLocation2(builder.raw, currentLocation) }
         return memsetCall
@@ -5178,9 +5183,7 @@ public class IRBuilder2 <: Resource {
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
             CJC_ASSERT(index == 1u64)
-            let value = cgEnum.GetRawValue()
-            cgMod.GetCGContext().AddNullableReference(value)
-            return value
+            return cgEnum.GetRawValue()
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF) {
             CJC_ASSERT(index == 1u64)

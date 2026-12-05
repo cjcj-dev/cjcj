@@ -91,7 +91,6 @@ public class CGContextImpl {
     private let valueAndBasePtrMap: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private let provenHeapSlotAddrs: HashSet<UIntNative> = HashSet<UIntNative>()
     private let isTypeContainsRefCache: HashMap<UIntNative, Bool> = HashMap<UIntNative, Bool>()
-    private let nullableReferences: HashSet<UIntNative> = HashSet<UIntNative>()
     private let llvmTypeAlignments: HashMap<UIntNative, UInt32> = HashMap<UIntNative, UInt32>()
 
     public init() {}
@@ -103,7 +102,6 @@ public class CGContextImpl {
         valueAndBasePtrMap.clear()
         provenHeapSlotAddrs.clear()
         isTypeContainsRefCache.clear()
-        nullableReferences.clear()
         llvmTypeAlignments.clear()
     }
 
@@ -188,9 +186,5 @@ public class CGContextImpl {
 
     public func GetBasePtr(value: LLVMValueRef): Option<LLVMValueRef> {
         return valueAndBasePtrMap.get(value.toUIntNative())
-    }
-
-    public func AddNullableReference(value: LLVMValueRef): Unit {
-        nullableReferences.add(value.toUIntNative())
     }
 }

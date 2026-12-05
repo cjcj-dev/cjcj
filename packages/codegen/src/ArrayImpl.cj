@@ -272,17 +272,8 @@ private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: ArenaE
         }
     }
 
-    let typedValueState = if (!irBuilder.GetCGModule().valStateCensusEnabled) {
-        CGValueRepresentationState.UNKNOWN
-    } else if (valueToStore.toUIntNative() == value.GetRawValue().toUIntNative()) {
-        value.GetRepresentationState()
-    } else {
-        InferCGValueRepresentationState(valueToStore)
-    }
-    let typedValue = CGValue(valueToStore, storeValCGType, isSRetArg: value.IsSRetArg(),
-        representationState: typedValueState)
-    let typedAddr = CGValue(addr.GetRawValue(), retAddrCGType, isSRetArg: addr.IsSRetArg(),
-        representationState: addr.GetRepresentationState())
+    let typedValue = CGValue(valueToStore, storeValCGType, isSRetArg: value.IsSRetArg())
+    let typedAddr = CGValue(addr.GetRawValue(), retAddrCGType, isSRetArg: addr.IsSRetArg())
     return Some(irBuilder.CreateStore(typedValue, typedAddr, typeArgs[0]))
 }
 
@@ -291,9 +282,6 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
     writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY, isVolatileReference!: Bool = false): LLVMValueRef {
     if (isVolatileReference) {
         return irBuilder.CallReferenceVolatileStore(value.GetRawValue(), addr.GetRawValue())
-    }
-    if (irBuilder.GetCGModule().valStateCensusEnabled) {
-        ReportTypedStoreDestinationProvenance(irBuilder, value, addr)
     }
     if (let Some(genericStore) <- irBuilder.TryCreateGenericStore(value, addr, boxType: boxType, strength: strength, writeKind: writeKind)) {
         return genericStore
@@ -357,36 +345,6 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
         return irBuilder.CallGCWriteStaticRef(storedValue, addr.GetRawValue())
     }
     return irBuilder.CreateStore(storedValue, addr.GetRawValue())
-}
-
-private func IsNonHeapStoreDestination(irBuilder: IRBuilder2, addr: CGValue): Bool {
-    if (irBuilder.GetTrackedManagedBase(addr.GetRawValue()).isSome()) {
-        return false
-    }
-    if (IsAddressSpacePointer(addr.GetRawValue(), 1u32)) {
-        return false
-    }
-    return true
-}
-
-private func IsManagedRefStoreValue(value: CGValue): Bool {
-    if (let Some(valueCGType) <- value.GetCGType()) {
-        if (valueCGType.IsReference() || valueCGType.IsRefType()) {
-            return true
-        }
-    }
-    return IsBareGCRefLLVMType(unsafe { LLVMTypeOf(value.GetRawValue()) })
-}
-
-private func ReportTypedStoreDestinationProvenance(irBuilder: IRBuilder2, value: CGValue, addr: CGValue): Unit {
-    if (!IsNonHeapStoreDestination(irBuilder, addr)) {
-        return
-    }
-    if (!IsManagedRefStoreValue(value)) {
-        return
-    }
-    CGValueRepresentationCensus.FirePositiveControlIfRequested(irBuilder.GetCGModule().valStatePositiveControl)
-    CGValueRepresentationCensus.RecordNonHeapStore(value.GetRepresentationState())
 }
 
 private func IsPointerLLVMValue(value: LLVMValueRef): Bool {
