@@ -98,7 +98,10 @@ private func EmitWasmStaticRoots(cgMod: CGModule, module: LLVMModuleHandle, buil
 
     let table = AddWasmRootGlobal(module, ".cj.wasm.static_roots", ConstLLVMArray(slotPtr, slots),
         LLVMLinkage.Private)
-    unsafe { LLVMSetGlobalConstant(table, 1) }
+    // The reactor scans the concatenated section as an array of wasm32
+    // addresses. Preferred aggregate alignment would insert null padding
+    // between root tables from different packages.
+    unsafe { LLVMSetGlobalConstant(table, 1); LLVMSetAlignment(table, 4u32) }
     let voidType = unsafe { LLVMVoidTypeInContext(context) }
     let ctorType = CGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType)
     let registerType = CGType.GetCodeGenFunctionType(cgMod.GetLLVMContext(), voidType,

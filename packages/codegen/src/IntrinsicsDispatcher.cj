@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import cjcj::chir.*
+import cjcj::option.OSType
 import std.collection.*
 import cjcj::utils.CJC_ASSERT
 
@@ -459,7 +460,13 @@ private func IsInteropIntrinsic(kind: IntrinsicKind): Bool {
 private func GeneratePreInitializeIntrinsics(irBuilder: IRBuilder2): LLVMValueRef {
     let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
     let args = ArrayList<LLVMValueRef>()
-    args.add(unsafe { LLVMConstNull(i8PtrType) })
+    let module = irBuilder.GetCGModule()
+    // Zero starts the JS reactor. Package initializers are already inside it
+    // and must use the image registry's reentrant initialization path.
+    if (module.GetCGContext().GetCompileOptions().target.os == OSType.JS) {
+        let byte = unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) }
+        args.add(GetOrInsertCodeGenGlobal(module, "__CJMetadataStart", byte))
+    } else { args.add(unsafe { LLVMConstNull(i8PtrType) }) }
     return irBuilder.CreateIntrinsicCall("llvm.cj.pre.initialize.package", ArrayList<LLVMTypeRef>(), args)
 }
 
