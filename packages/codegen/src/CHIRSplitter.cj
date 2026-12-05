@@ -760,232 +760,32 @@ public class CHIRSplitter {
         }
     }
 
+    private func CacheSections(): Array<HashMap<String, Int64>> {
+        let cache = subCHIRPackagesCache
+        return [cache.classesCache, cache.enumsCache, cache.structsCache, cache.extendDefCache,
+            cache.gvsCache, cache.funcsCache, cache.foreignsCache, cache.importedCFuncsCache]
+    }
+
+    private func CachePath(): String {
+        return cgPkgCtx.GetGlobalOptions().GenerateCachedPathNameForCodeGen(cgPkgCtx.GetCurrentPkgName(), ".cgCache")
+    }
+
     private func LoadSubCHIRPackagesInfo(): Unit {
-        if (!cgPkgCtx.IsIncrementEnabled()) {
-            return
-        }
-
-        let rawPath = cgPkgCtx.GetGlobalOptions().GenerateCachedPathNameForCodeGen(cgPkgCtx.GetCurrentPkgName(), ".cgCache")
-        if (!FileUtil.FileExist(rawPath)) {
-            return
-        }
-        @When[os == "Windows"]
-        let tempPath = StringConvertor.NormalizeStringToUTF8(rawPath)
-        @When[os == "Windows"]
-        let path = if (let Some(value) <- tempPath) {
-            value
-        } else {
-            CJC_ASSERT(false)
-            rawPath
-        }
-        @When[os != "Windows"]
-        let path = rawPath
-
-        try (context = LLVMContextHandle.Create()) {
-            var parseResult = LLVMParseIRFile(context, path, name: path)
-            if (!parseResult.ok) {
-                parseResult = LLVMParseBitcodeFile(context, path, name: path)
-            }
-            if (!parseResult.ok) {
-                throw IllegalStateException(parseResult.message)
-            }
-            let module = parseResult.module
-
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "splitNum").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "splitNum")) {
-                let operands = LLVMGetMDNodeOperands(mdNode)
-                subCHIRPackagesCache.splitNum = Int64(unsafe { LLVMConstIntGetZExtValue(operands[0]) })
-            }
-
-            let parseEntries = { mdNode: LLVMValueRef =>
-                let operands = LLVMGetMDNodeOperands(mdNode)
-                let name = if (let Some(value) <- LLVMGetMDStringValue(operands[0])) {
-                    value
-                } else {
-                    CJC_ASSERT(false)
-                    ""
-                }
-                let idx = Int64(unsafe { LLVMConstIntGetZExtValue(operands[1]) })
-                (name, idx)
-            }
-
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "classes").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "classes")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.classesCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "enums").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "enums")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.enumsCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "structs").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "structs")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.structsCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "extends").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "extends")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.extendDefCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "gvs").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "gvs")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.gvsCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "funcs").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "funcs")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.funcsCache[name] = idx
-            }
-            CJC_ASSERT(!LLVMGetNamedMetadata(module, "foreigns").isNull())
-            for (mdNode in LLVMGetNamedMetadataOperandValues(module, "foreigns")) {
-                let (name, idx) = parseEntries(mdNode)
-                subCHIRPackagesCache.foreignsCache[name] = idx
-            }
-            module.close()
-        }
+        if (!cgPkgCtx.IsIncrementEnabled()) { return }
+        let cache = SplitCacheFile.Read(CachePath()) ?? return
+        let tables = CacheSections()
+        for (i in 0..tables.size) { tables[i].add(all: cache.sections[i]) }
+        subCHIRPackagesCache.splitNum = cache.splitNum
     }
 
     private func SaveSubCHIRPackagesInfo(): Unit {
-        if (!cgPkgCtx.GetGlobalOptions().enIncrementalCompilation) {
-            return
-        }
-
-        try (context = LLVMContextHandle.Create(), module = LLVMModuleHandle.Create(cgPkgCtx.GetCurrentPkgName(), context)) {
-            LLVMGetOrInsertNamedMetadata(module, "splitNum")
-            LLVMAddNamedMetadataOperand(module, "splitNum",
-                LLVMCreateMDTuple(context, CreateUInt32Metadata(context, UInt64(splitNum))))
-            let options = cgPkgCtx.GetGlobalOptions()
-            if (options.aggressiveParallelCompileSplitNum.hasValue) {
-                LLVMGetOrInsertNamedMetadata(module, "apcSplitNum")
-                LLVMAddNamedMetadataOperand(module, "apcSplitNum", LLVMCreateMDTuple(context,
-                    CreateUInt32Metadata(context, options.aggressiveParallelCompileSplitNum.value)))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "classes")
-            let classEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.classesCache) {
-                classEntries.add((name, idx))
-            }
-            sort(classEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (klass in classEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, klass[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(klass[1])))
-                LLVMAddNamedMetadataOperand(module, "classes", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "enums")
-            let enumEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.enumsCache) {
-                enumEntries.add((name, idx))
-            }
-            sort(enumEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (en in enumEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, en[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(en[1])))
-                LLVMAddNamedMetadataOperand(module, "enums", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "structs")
-            let structEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.structsCache) {
-                structEntries.add((name, idx))
-            }
-            sort(structEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (st in structEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, st[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(st[1])))
-                LLVMAddNamedMetadataOperand(module, "structs", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "extends")
-            let extendEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.extendDefCache) {
-                extendEntries.add((name, idx))
-            }
-            sort(extendEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (extendEntry in extendEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, extendEntry[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(extendEntry[1])))
-                LLVMAddNamedMetadataOperand(module, "extends", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "gvs")
-            let gvEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.gvsCache) {
-                gvEntries.add((name, idx))
-            }
-            sort(gvEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (gv in gvEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, gv[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(gv[1])))
-                LLVMAddNamedMetadataOperand(module, "gvs", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "funcs")
-            let funcEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.funcsCache) {
-                funcEntries.add((name, idx))
-            }
-            sort(funcEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (funcEntry in funcEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, funcEntry[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(funcEntry[1])))
-                LLVMAddNamedMetadataOperand(module, "funcs", LLVMCreateMDTuple(context, operands))
-            }
-
-            LLVMGetOrInsertNamedMetadata(module, "foreigns")
-            let foreignEntries = ArrayList<(String, Int64)>()
-            for ((name, idx) in subCHIRPackagesCache.foreignsCache) {
-                foreignEntries.add((name, idx))
-            }
-            sort(foreignEntries, by: { left: (String, Int64), right: (String, Int64) =>
-                if (left[0] < right[0]) { Ordering.LT } else if (left[0] > right[0]) { Ordering.GT } else { Ordering.EQ }
-            }, stable: true)
-            for (foreignEntry in foreignEntries) {
-                let operands = ArrayList<LLVMMetadataRef>()
-                operands.add(LLVMCreateMDString(context, foreignEntry[0]))
-                operands.add(CreateUInt32Metadata(context, UInt64(foreignEntry[1])))
-                LLVMAddNamedMetadataOperand(module, "foreigns", LLVMCreateMDTuple(context, operands))
-            }
-
-            let rawPath = cgPkgCtx.GetGlobalOptions().GenerateCachedPathNameForCodeGen(cgPkgCtx.GetCurrentPkgName(), ".cgCache")
-            @When[os == "Windows"]
-            let tempPath = StringConvertor.NormalizeStringToUTF8(rawPath)
-            @When[os == "Windows"]
-            let path = if (let Some(value) <- tempPath) {
-                value
-            } else {
-                CJC_ASSERT(false)
-                rawPath
-            }
-            @When[os != "Windows"]
-            let path = rawPath
-            if (cgPkgCtx.GetGlobalOptions().NeedDumpIRToFile()) {
-                DumpIR(module, path)
-            } else {
-                let _ = SaveToBitcodeFile(module, path)
-            }
+        let options = cgPkgCtx.GetGlobalOptions()
+        if (!options.enIncrementalCompilation) { return }
+        let apc = options.aggressiveParallelCompileSplitNum
+        let cache = SplitCacheFile(splitNum, if (apc.hasValue) { Some(apc.value) } else { None },
+            sections: CacheSections())
+        if (!FileUtil.WriteBufferToASTFile(CachePath(), cache.Encode())) {
+            Errorln("Failed to write codegen split cache: " + CachePath())
         }
     }
 
@@ -1006,6 +806,96 @@ public class CHIRSplitter {
             }
         }
     }
+}
+
+// CGCA v1: 8-byte header, little-endian split count and optional APC setting
+// (all ones = absent), then eight counted tables in CacheSections order.
+// Counts and UTF-8 byte lengths are u32. Split indices are nonnegative i64.
+class SplitCacheFile {
+    static let header: Array<UInt8> = [b'C', b'G', b'C', b'A', 1u8, 8u8, 0u8, 0u8]
+    let splitNum: Int64
+    let apc: Option<UInt64>
+    let sections: Array<HashMap<String, Int64>>
+
+    init(splitNum: Int64, apc: Option<UInt64>, sections!: Array<HashMap<String, Int64>>) {
+        this.splitNum = splitNum
+        this.apc = apc
+        this.sections = sections
+    }
+
+    private static func Put(out: ArrayList<UInt8>, n: UInt64, width: Int64): Unit {
+        if (width == 4 && n > UInt64(UInt32.Max)) { throw IllegalArgumentException("CGCA field exceeds u32") }
+        for (i in 0..width) { out.add(UInt8((n >> (i * 8)) & 255)) }
+    }
+
+    func Encode(): Array<UInt8> {
+        CJC_ASSERT(sections.size == Int64(header[5]))
+        let out = ArrayList<UInt8>(header)
+        Put(out, UInt64(splitNum), 8)
+        Put(out, apc ?? UInt64.Max, 8)
+        for (table in sections) {
+            Put(out, UInt64(table.size), 4)
+            let names = ArrayList<String>()
+            for ((name, _) in table) { names.add(name) }
+            sort(names)
+            for (name in names) {
+                let bytes = name.toArray()
+                Put(out, UInt64(bytes.size), 4)
+                out.add(all: bytes)
+                Put(out, UInt64(table[name]), 8)
+            }
+        }
+        return out.toArray()
+    }
+
+    static func Read(path: String): Option<SplitCacheFile> {
+        let (ok, bytes, _) = FileUtil.ReadBinaryFileToBuffer(path)
+        if (!ok) { return None }
+        return Decode(bytes)
+    }
+
+    static func Decode(bytes: Array<UInt8>): Option<SplitCacheFile> {
+        if (bytes.size < header.size || bytes[0..header.size] != header) { return None }
+        let cursor = Box<Int64>(header.size)
+        let read = { width: Int64 =>
+            if (width > bytes.size - cursor.value) { throw IllegalArgumentException("truncated CGCA integer") }
+            var n = 0u64
+            for (i in 0..width) { n = n | (UInt64(bytes[cursor.value + i]) << (8 * i)) }
+            cursor.value += width
+            n
+        }
+        try {
+            let splits = read(8)
+            let apc = read(8)
+            // There is at least one recorded function for every split created.
+            if (splits == 0 || splits > UInt64(bytes.size)) { return None }
+            let sections = Array<HashMap<String, Int64>>(8, { _ => HashMap<String, Int64>() })
+            for (table in sections) {
+                let count = Int64(read(4))
+                if (count > (bytes.size - cursor.value) / 12) { return None }
+                for (_ in 0..count) {
+                    let length = Int64(read(4))
+                    if (length > bytes.size - cursor.value) { return None }
+                    let name = String.fromUtf8(bytes[cursor.value..cursor.value + length])
+                    cursor.value += length
+                    let index = read(8)
+                    if (index >= splits || table.contains(name)) { return None }
+                    table[name] = Int64(index)
+                }
+            }
+            if (cursor.value != bytes.size) { return None }
+            return Some(SplitCacheFile(Int64(splits), if (apc == UInt64.Max) { None } else { Some(apc) },
+                sections: sections))
+        } catch (_: Exception) {
+            return None
+        }
+    }
+}
+
+// Incremental preflight must validate the entire cache before reusing bitcode.
+public func ReadCodeGenSplitCounts(path: String): (Option<UInt64>, Option<UInt64>) {
+    let cache = SplitCacheFile.Read(path) ?? return (None, None)
+    return (Some(UInt64(cache.splitNum)), cache.apc)
 }
 
 private class SplitGraphNode <: FunctionSplitItem {
