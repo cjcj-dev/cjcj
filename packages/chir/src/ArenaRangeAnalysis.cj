@@ -855,6 +855,16 @@ public class ArenaRangeAnalysis {
         }
         if (op == ExprKind.BITAND || op == ExprKind.BITOR || op == ExprKind.BITXOR ||
             op == ExprKind.LSHIFT || op == ExprKind.RSHIFT || op == ExprKind.EXP) {
+            if (op == ExprKind.EXP && lhsNum.kind == UInt8(TypeKindIndex(TypeKind.TYPE_INT64)) &&
+                Number(right).width > 1 && Number(right).sign == 0) {
+                if ((y.Single() && y.lo == 0) || (x.Single() && lhsNum.Bits(x.lo) == 1)) {
+                    let one = num.Rank(1)
+                    return ArenaInterval(one, one)
+                }
+                if (x.Single() && lhsNum.Bits(x.lo) == 0 && y.lo > 0) {
+                    return ArenaInterval(num.sign, num.sign)
+                }
+            }
             if (!x.Single() || !y.Single() || lhsNum.width < 2) { return num.Top() }
             let rhs = Number(right)
             let a = lhsNum.Bits(x.lo)
@@ -867,7 +877,6 @@ public class ArenaRangeAnalysis {
                 case ExprKind.RSHIFT =>
                     if (b >= lhsNum.width) { return num.Top() }
                     if (lhsNum.sign != 0 && x.lo < lhsNum.sign) {
-                        if (rhs.sign == 0) { return num.Top() }
                         BCHIRUInt64FromCell(BCHIRCellFromUInt64(a) >> b)
                     } else { a >> b }
                 case _ =>

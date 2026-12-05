@@ -412,7 +412,6 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
     protected let newSccUnits: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
     protected let diagUnits: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
     protected let units: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
-    private let visitedUnits: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
     private let node2SccUnitMap: ArrayList<ArenaDepsUnit<T>> = ArrayList<ArenaDepsUnit<T>>()
 
     public init() {}
@@ -449,34 +448,42 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
 
     public func DoTarjanSort(): Unit {
         let stack = ArrayList<ArenaDepsUnit<T>>()
-        var index: Int64 = 1
-        for (unit in units) {
-            if (!ContainsUnit(visitedUnits, unit)) {
-                TarjanSortImpl(unit, index, stack)
+        let frames = ArrayList<(ArenaDepsUnit<T>, Int64)>()
+        var index: Int64 = 0
+        let discover = { node: ArenaDepsUnit<T>, discoveryIndex: Int64 =>
+            node.disc = discoveryIndex
+            node.low = discoveryIndex
+            node.stackMember = true
+            stack.add(node)
+            frames.add((node, 0))
+        }
+        for (root in units) {
+            if (root.disc != -1) { continue }
+            discover(root, index)
+            index++
+            while (!frames.isEmpty()) {
+                let top = frames.size - 1
+                let (node, nextDep) = frames[top]
+                if (nextDep < node.depsUnits.size) {
+                    frames[top] = (node, nextDep + 1)
+                    let dep = node.depsUnits[nextDep]
+                    if (dep.disc == -1) {
+                        discover(dep, index)
+                        index++
+                    } else if (dep.stackMember) { node.low = ArenaMinInt64(node.low, dep.disc) }
+                    continue
+                }
+                FinishScc(node, stack)
+                frames.remove(at: top)
+                if (top > 0) {
+                    let parent = frames[top - 1][0]
+                    parent.low = ArenaMinInt64(parent.low, node.low)
+                }
             }
         }
     }
 
-    public func TarjanSortImpl(unit: ArenaDepsUnit<T>, index: Int64, stack: ArrayList<ArenaDepsUnit<T>>): Int64 {
-        var nextIndex = index
-        unit.disc = nextIndex
-        unit.low = nextIndex
-        nextIndex++
-        stack.add(unit)
-        unit.stackMember = true
-        visitedUnits.add(unit)
-
-        for (dep in unit.depsUnits) {
-            if (dep.disc == -1) {
-                nextIndex = TarjanSortImpl(dep, nextIndex, stack)
-                unit.low = ArenaMinInt64(unit.low, dep.low)
-            } else {
-                if (dep.stackMember) {
-                    unit.low = ArenaMinInt64(unit.low, dep.disc)
-                }
-            }
-        }
-
+    private func FinishScc(unit: ArenaDepsUnit<T>, stack: ArrayList<ArenaDepsUnit<T>>): Unit {
         if (unit.disc == unit.low) {
             diagUnits.add(unit)
             let newSccUnit = ArenaDepsUnit<T>(unit.element)
@@ -497,7 +504,6 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
             newSccUnits.add(newSccUnit)
         }
         diagUnits.clear()
-        return nextIndex
     }
 
     public func UpdateSccUnit(dependencyMap: ArenaFileDepMap): Unit {
@@ -573,7 +579,6 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
                 }
             }
         }
-        visitedUnits.clear()
         node2SccUnitMap.clear()
         newSccUnits.clear()
         return sortedNodes
@@ -612,15 +617,6 @@ private abstract class ArenaTarjanSort<T> where T <: AstNode {
             }
         }
         throw IllegalStateException("ArenaTarjanSort missing SCC unit: " + GetEleStr(element))
-    }
-
-    private func ContainsUnit(values: ArrayList<ArenaDepsUnit<T>>, unit: ArenaDepsUnit<T>): Bool {
-        for (value in values) {
-            if (value.element == unit.element) {
-                return true
-            }
-        }
-        return false
     }
 
     private func ContainsElement(values: ArrayList<T>, element: T): Bool {

@@ -533,7 +533,7 @@ class ArenaDispatchTables {
             !ArenaCachedSubtype(types, declared, expectedParent, subtypes)) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
         if (concrete != ARENA_INVALID_ID || ArenaOptFinal(types, receiver)) {
             let method = ExactTarget(slot, receiver, expectedParent)
-            return (method, TargetReceiver(method, receiver))
+            return (method, DeclaringReceiver(method, receiver))
         }
         let base = types.ReadDefinition(owner)
         if (!IsClosed(base, closedWorld, packageName)) {
@@ -556,7 +556,7 @@ class ArenaDispatchTables {
             if (def.isInterface || ArenaOptAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)) { continue }
             for (instance in instances) {
                 let method = ExactTarget(slot, instance, expectedParent)
-                let self = TargetReceiver(method, instance)
+                let self = DeclaringReceiver(method, instance)
                 if (self == ARENA_INVALID_ID || (target != ARENA_INVALID_ID &&
                     (method != target || self != thisType))) { return (ARENA_INVALID_ID, ARENA_INVALID_ID) }
                 target = method
@@ -605,7 +605,7 @@ class ArenaDispatchTables {
         return Some(result)
     }
 
-    private func TargetReceiver(method: FuncId, receiver: ChirTypeId): ChirTypeId {
+    func DeclaringReceiver(method: FuncId, receiver: ChirTypeId): ChirTypeId {
         if (method == ARENA_INVALID_ID) { return ARENA_INVALID_ID }
         let owner = types.ReadFunction(method).owner
         if (owner == ARENA_INVALID_ID || types.ReadDefinition(owner).extendedType != ARENA_INVALID_ID ||
@@ -720,7 +720,7 @@ public class ArenaDevirtualization {
             ArenaOptClearWirePredecessors(pkg, body)
             let specialized = ArrayList<ExprId>()
             for (expr in edits) {
-                if (let Some(apply) <- frozen.Specialize(body, expr)) { specialized.add(apply) }
+                if (let Some(apply) <- frozen.Specialize(body, expr, tables)) { specialized.add(apply) }
             }
             if (!specialized.isEmpty()) { callers.add((body, specialized)) }
         }
@@ -818,11 +818,14 @@ public class ArenaDevirtualization {
         }
         let (callee, receiver) = tables.Resolve(body, expr, concrete, base, closedWorld, packageName, subtypes)
         if (callee == ARENA_INVALID_ID || receiver == ARENA_INVALID_ID) { return None }
-        return Rewrite(body, expr, callee, receiver, staticCall, subtypes)
+        // Generic owner parameters bind against the declaring ancestor. This in a
+        // specialized body binds against the concrete receiver of the dispatch.
+        let thisType = if (concrete == ARENA_INVALID_ID) { receiver } else { concrete }
+        return Rewrite(body, expr, callee, receiver, thisType, staticCall, subtypes)
     }
 
     private static func Rewrite(body: ChirFuncArena, expr: ExprId, target: FuncId, receiver: ChirTypeId,
-        staticCall: Bool, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
+        thisType: ChirTypeId, staticCall: Bool, subtypes: HashMap<UInt64, Bool>): Option<ExprId> {
         let types = (body.Types() as ChirTypeArena).getOrThrow()
         let fn = types.ReadFunction(target)
         if (fn.signature == ARENA_INVALID_ID) { return None }
@@ -883,7 +886,7 @@ public class ArenaDevirtualization {
         }
         let throwing = body.IsTerminator(expr)
         let kind = if (throwing) { ExprKind.TRY_APPLY } else { ExprKind.APPLY }
-        let payload = [words[0], UInt64(receiver), 0u64]
+        let payload = [words[0], UInt64(thisType), 0u64]
         if (resultCast == ExprKind.INVALID) { return Some(ArenaOptRewrite(body, expr, kind, args.toArray(), payload)) }
 
         let callResult = body.CreateValue(ARENA_LOCAL, expectedRet)
@@ -940,7 +943,7 @@ private class ArenaFrozenInstances {
         imported = HashSet<FuncId>(pkg.srcCodeImportedFuncs)
     }
 
-    func Specialize(body: ChirFuncArena, expr: ExprId): Option<ExprId> {
+    func Specialize(body: ChirFuncArena, expr: ExprId, tables: ArenaDispatchTables): Option<ExprId> {
         let target = body.ReadValue(body.Operand(expr, 0)).meta
         if (!imported.contains(target)) { return None }
         let source = pkg.GetBody(target) ?? return None
@@ -961,7 +964,8 @@ private class ArenaFrozenInstances {
         if (fn.owner != ARENA_INVALID_ID) {
             let owner = types.ReadDefinition(fn.owner)
             let pattern = if (owner.extendedType == ARENA_INVALID_ID) { owner.typeId } else { owner.extendedType }
-            if (owner.genericParams.len != 0 && !ArenaOptBind(types, pattern, receiver, bindings)) { return None }
+            if (owner.genericParams.len != 0 &&
+                !ArenaOptBind(types, pattern, tables.DeclaringReceiver(target, receiver), bindings)) { return None }
         }
         if (bindings.isEmpty()) { return None }
         let specialized = instances.get(key) ?? CreateInstFuncIfPossible(source, fn, receiver, bindings) ?? return None

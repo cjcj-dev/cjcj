@@ -362,6 +362,53 @@ class ArenaDevirtPerfTest {
     }
 
     @TestCase
+    func inheritedFrozenStaticUsesCallSiteReceiver(): Unit {
+        let d = ArenaIteratorDispatchFixture()
+        let f = d.f
+        let parent = d.Iterator(f.int)
+        let iface = d.Interface(f.int)
+        let left = f.Nominal("Left", parents: [parent])
+        let right = f.Nominal("Right", parents: [parent])
+        let staticBit = ArenaAttr(Attribute.STATIC)
+        let slot = f.Decl("receiver", [], f.int, owner: d.interfaceId, attrs: staticBit)
+        let raw = f.Fn("receiver", ret: f.int, owner: d.iteratorId,
+            attrs: staticBit | ArenaAttr(Attribute.IMPORTED))
+        f.pkg.srcCodeImportedFuncs.add(raw.id)
+        let self = f.Ty(TypeKind.TYPE_THIS)
+        let rtti = raw.Value(f.int)
+        raw.body.AppendExpr(raw.entry, ExprKind.GET_RTTI_STATIC, [], result: rtti, payload: [UInt64(self)])
+        raw.Exit(raw.entry, args: [rtti])
+        for (receiver in [left, right]) { f.Table(receiver, iface, slot, raw.id, attrs: staticBit) }
+        let caller = f.Fn("caller")
+        for (receiver in [left, right, left]) {
+            let value = caller.Value(f.int)
+            caller.body.AppendExpr(caller.entry, ExprKind.GET_RTTI_STATIC, [], result: value, payload: [UInt64(receiver)])
+            caller.Invoke(slot, value, iface, caller.Value(f.int), staticCall: true)
+        }
+        caller.Exit(caller.entry)
+        @Assert(ArenaDevirtualization.RunOnPackageWithCandidates(f.pkg, jobs: 1, inlineFrozen: false)[0], 3)
+        let calls = [left, right, left]
+        var i: Int64 = 0
+        var first = ARENA_INVALID_ID
+        var e = caller.body.ReadBlock(caller.entry).firstExpr
+        while (e != ARENA_INVALID_ID) {
+            if (ArenaKind(caller.body, e) == ExprKind.APPLY) {
+                let target = caller.body.ReadValue(caller.body.Operand(e, 0)).meta
+                @Assert(f.types.ReadFunction(target).genericDecl, raw.id)
+                let body = f.pkg.GetBody(target).getOrThrow()
+                let lookup = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry).firstExpr
+                @Expect(body.WordAt(body.Payload(lookup), 0), UInt64(calls[i]))
+                if (i == 0) { first = target }
+                else { @Expect(target == first, calls[i] == left) }
+                i++
+            }
+            e = caller.body.ReadLink(e).next
+        }
+        @Expect(i, calls.size)
+        caller.Verify()
+    }
+
+    @TestCase
     func frozenMethodSpecializesAndRunsSecondDevirtualizationBeforeImportStripping(): Unit {
         CheckFrozen(false)
         CheckFrozen(true)

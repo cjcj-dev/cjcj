@@ -321,6 +321,53 @@ class ArenaPhase5CTest {
         @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, 1u64)
     }
 
+    @TestCase func signedRightShiftWithUnsignedCount(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (_, _, entry) = f.Func("signedShift")
+        f.Binary(entry, ty, ExprKind.RSHIFT, f.Lit(entry, ty, UInt64.Max - 7), f.Lit(entry, f.c.GetUInt64Ty(), 2))
+        f.Exit(entry)
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let result = body.ReadExpr(body.ReadBlock(0).lastExpr - 1).result
+        @Expect(ArenaConstAnalysis(body).Value(result).value, UInt64.Max - 1)
+        @Assert(ArenaRangePropagation.RunOnPackage(pkg, 1), 1)
+        let folded = body.ReadValue(result).defExpr
+        @Assert(ArenaKind(body, folded) == ExprKind.CONSTANT)
+        @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(folded, 0)).meta).bits, UInt64.Max - 1)
+    }
+
+    @TestCase func unknownExponentDistinguishesZeroAndOne(): Unit {
+        let f = Phase5Fixture()
+        let ty = f.c.GetInt64Ty()
+        let (fn, _, entry) = f.Func("powers", args: [f.c.GetUInt64Ty()])
+        let zero = f.Lit(entry, ty, 0)
+        let one = f.Lit(entry, ty, 1)
+        let exponent = f.Lit(entry, f.c.GetUInt64Ty(), 0)
+        f.Binary(entry, ty, ExprKind.EXP, zero, exponent)
+        f.Binary(entry, ty, ExprKind.EXP, zero, fn.GetParam(0))
+        f.Binary(entry, ty, ExprKind.EXP, one, fn.GetParam(0))
+        f.Exit(entry)
+        let pkg = f.Import()
+        let body = pkg.GetBody(0).getOrThrow()
+        let exitId = body.ReadBlock(0).lastExpr
+        let facts = ArenaConstAnalysis(body)
+        let zeroToZero = body.ReadExpr(exitId - 3).result
+        let zeroToUnknown = body.ReadExpr(exitId - 2).result
+        let oneToUnknown = body.ReadExpr(exitId - 1).result
+        @Expect(facts.Value(zeroToZero).value, 1u64)
+        @Expect(facts.Value(zeroToUnknown).tag, ArenaConstCell.Top)
+        @Expect(facts.Value(oneToUnknown).tag, ArenaConstCell.Int)
+        @Expect(facts.Value(oneToUnknown).value, 1u64)
+        @Expect(ArenaRangePropagation.RunOnPackage(pkg, 1), 2)
+        @Expect(ArenaKind(body, body.ReadValue(zeroToUnknown).defExpr) == ExprKind.EXP)
+        for (id in [zeroToZero, oneToUnknown]) {
+            let def = body.ReadValue(id).defExpr
+            @Assert(ArenaKind(body, def) == ExprKind.CONSTANT)
+            @Expect(body.Types().ReadConstant(body.ReadValue(body.Operand(def, 0)).meta).bits, 1u64)
+        }
+    }
+
     @TestCase func nativeShiftComparisonFoldsAtTargetWidth(): Unit {
         for (width in [32u64, 64u64]) {
             let f = Phase5Fixture()

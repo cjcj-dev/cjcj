@@ -504,7 +504,12 @@ public class ArenaConstAnalysis {
         }
         if (kind == ExprKind.EXP && ScalarTag(dest) == ArenaConstCell.Int) {
             if (rhs.tag == ArenaConstCell.UInt && rhs.value == 0) { return ArenaConstCell(ArenaConstCell.Int, value: 1) }
-            if (lhs.tag == ArenaConstCell.Int && (lhs.value == 0 || lhs.value == 1) && rhs.IsConstant()) { return lhs }
+            if (lhs.tag == ArenaConstCell.Int && lhs.value == 1 && ScalarTag(KindOf(row.op1)) == ArenaConstCell.UInt) {
+                return lhs
+            }
+            if (lhs.tag == ArenaConstCell.Int && lhs.value == 0 && rhs.tag == ArenaConstCell.UInt && rhs.value > 0) {
+                return lhs
+            }
         }
         if (lhs.tag == ArenaConstCell.Bottom || rhs.tag == ArenaConstCell.Bottom) { return bottom }
         if (!lhs.IsConstant() || !rhs.IsConstant()) {

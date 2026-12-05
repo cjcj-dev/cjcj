@@ -15,11 +15,23 @@ import cjcj::ast.{
     ThrowExpr, TokenKind, TryExpr, TupleTy, Ty, TypeKind as AstTypeKind, UnaryExpr, VArrayTy,
     VarDecl, VarPattern, WhileExpr, WildcardExpr, WildcardPattern
 }
-import cjcj::basic.{DiagnosticEngine, Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt, SourceManager}
+import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandlerKind, DiagKind, Linkage as BasicLinkage, LinkageToInt as BasicLinkageToInt, SourceManager}
 import cjcj::incremental_compilation.IncreKind
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
 import cjcj::utils.OverflowStrategy
+
+private class DependencyCycleHandler <: DiagnosticHandler {
+    var stackDepth: Int64 = 0
+
+    init(diag: DiagnosticEngine) { super(diag, DiagHandlerKind.HANDLER) }
+
+    public override func HandleDiagnose(diagnostic: Diagnostic): Unit {
+        if (diagnostic.kind == DiagKind.chir_file_might_circular_dependency) {
+            stackDepth = Exception().getStackTrace().size
+        }
+    }
+}
 
 class ArenaASTFixture {
     let ast = AstPackage("arena_payload")
@@ -367,6 +379,54 @@ class ArenaAST2CHIRTest {
         @Expect(arena.globals.size, legacy.globals.size)
         @Expect(ArenaASTShape(arena.GetBody(arena.initFunc).getOrThrow()),
             ArenaASTShape(legacy.GetBody(legacy.initFunc).getOrThrow()))
+    }
+
+    @TestCase
+    func deepGlobalFileDependencies(): Unit {
+        let shallow = DependencyCycleDepth(8)
+        let deep = DependencyCycleDepth(256)
+        @Assert(shallow > 0 && deep > 0)
+        @Expect(deep <= shallow + 2)
+    }
+
+    private func DependencyCycleDepth(count: Int64): Int64 {
+        let f = ArenaASTFixture()
+        let globals = ArrayList<VarDecl>()
+        for (i in 0..count) {
+            let file = AstFile()
+            file.fileName = "dep${i}.cj"
+            file.filePath = file.fileName
+            file.curPackage = f.ast
+            file.begin = AstPosition(f.sources.AddSource(file.filePath, "", packageName: Some(f.ast.fullPackageName)), 1, 1)
+            file.end = file.begin
+            f.ast.files.add(file)
+            let decl = VarDecl()
+            decl.identifier = SrcIdentifier("v${i}")
+            decl.begin = file.begin
+            decl.end = file.end
+            decl.SetTy(f.intTy)
+            decl.isVar = true
+            decl.curFile = file
+            decl.fullPackageName = f.ast.fullPackageName
+            decl.mangledName = "_CN13arena_payload${decl.identifier.Val().size}v${i}E"
+            decl.rawMangleName = decl.mangledName
+            decl.toBeCompiled = true
+            decl.EnableAttr(AstAttr.GLOBAL)
+            file.decls.add(decl)
+            globals.add(decl)
+        }
+        for (i in 0..globals.size - 1) {
+            globals[i].initializer = CreateRefExpr(globals[i + 1])
+        }
+        // The last two files form an SCC. Sample the stack when the sorter reports it.
+        globals[count - 1].initializer = CreateRefExpr(globals[count - 2])
+        let diag = DiagnosticEngine()
+        let handler = DependencyCycleHandler(diag)
+        diag.RegisterHandler(handler)
+        let builder = CHIRBuilder(CHIRContext())
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, chirWFC: true, diag: diag)
+        let _ = lower.BuildArenaPackage(f.ast)
+        return handler.stackDepth
     }
 
     private func AddGlobalInitializer(f: ArenaASTFixture, initializer: Expr): VarDecl {
