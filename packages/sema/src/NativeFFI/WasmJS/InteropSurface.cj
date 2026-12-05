@@ -140,8 +140,10 @@ public class WasmJsSurface {
     public func BindMangledNames(): WasmJsInterop {
         let bindings = Array<WasmJsBinding>(pending.size, { i =>
             let b = pending[i]
-            let f = structs.adapters.get(b.decl) ?? (b.decl as FuncDecl)
-            let target = f.flatMap({ fd => values.adapters.get(fd) }) ?? f
+            let target = (b.decl as FuncDecl).map { original =>
+                let f = structs.adapters.get(b.decl) ?? original
+                values.adapters.get(f) ?? f
+            }
             WasmJsBinding(b.kind, target.map({ fd => fd.mangledName }) ?? b.decl.mangledName, b.symbol, b.result, b.parameters)
         })
         return WasmJsInterop(manifest, packages.toArray(), bindings, classTypes: classNames.toArray())

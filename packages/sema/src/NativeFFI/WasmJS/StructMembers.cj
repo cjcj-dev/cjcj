@@ -37,7 +37,7 @@ class JsStructBridges {
                 added.add(all: holder.decls)
                 let fields = ArrayList<VarDecl>()
                 for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED,
-                    Attribute.STATIC, Attribute.COMPILER_ADD, Attribute.JS_EXPORT_IGNORE)) {
+                    Attribute.STATIC) && !m.TestAnyAttr(Attribute.COMPILER_ADD, Attribute.JS_EXPORT_IGNORE)) {
                     if (let Some(v) <- (m as VarDecl)) { fields.add(v) }
                     if (let Some(c) <- (m as PrimaryCtorDecl)) {
                         for (p in c.funcBody.getOrThrow().paramLists[0].params where p.isMemberParam &&
