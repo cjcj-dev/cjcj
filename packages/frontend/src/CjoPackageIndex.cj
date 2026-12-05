@@ -57,13 +57,13 @@ private func HasWireAttribute(word: UInt64, attr: Attribute): Bool {
     return (word & (1u64 << UInt64(AttributeIndex(attr) % 64))) != 0
 }
 
-private func IndexFlags(reader: CjoFlatBuffer, table: Int64, kind: UInt16, source: Bool, macroPkg: Bool): UInt16 {
-    let attrs = reader.VectorField(table, 22)
+private func IndexFlags(reader: CjoFlatBuffer, attrs: Int64, topLevel: Bool, kind: UInt16, source: Bool,
+    macroPkg: Bool): UInt16 {
     let size = reader.VectorLength(attrs)
     let lo = if (size > 0) { reader.VectorU64(attrs, 0) } else { 0u64 }
     let hi = if (size > 1) { reader.VectorU64(attrs, 1) } else { 0u64 }
     var flags = 0u16
-    if (reader.U8Field(table, 6, 0) != 0) { flags |= CJO_TOP_LEVEL }
+    if (topLevel) { flags |= CJO_TOP_LEVEL }
     if (HasWireAttribute(lo, Attribute.GENERIC)) { flags |= CJO_GENERIC }
     if (kind == MF_DECL_KIND_EXTEND_DECL) { flags |= CJO_EXTEND }
     if (HasWireAttribute(lo, Attribute.MACRO_FUNC)) { flags |= CJO_MACRO }
@@ -146,15 +146,18 @@ class CjoPackageIndex {
         let typeCount = reader.VectorLength(reader.VectorField(reader.RootTable(), 18))
         for (i in start..end) {
             let table = reader.VectorOffsetElement(vector, i)
-            CheckCjoTypeIndex(reader.U32Field(table, 26, 0), typeCount)
-            let name = reader.OffsetField(table, 18)
-            let exportId = reader.OffsetField(table, 30)
+            let vtable = reader.TableVTable(table)
+            CheckCjoTypeIndex(reader.U32At(reader.TableField(table, vtable, 26)), typeCount)
+            let name = reader.Indirect(reader.TableField(table, vtable, 18))
+            let exportId = reader.Indirect(reader.TableField(table, vtable, 30))
+            let top = reader.TableField(table, vtable, 6)
+            let attrs = reader.Indirect(reader.TableField(table, vtable, 22))
             var row = CjoDeclIndexSlot()
             row.wireDeclIndex = UInt32(i + 1)
             row.tableOffset = UInt32(table)
-            row.kind = reader.U16Field(table, 4, 0)
-            row.flags = IndexFlags(reader, table, row.kind, source, macroPkg)
-            row.fileIndex = reader.U32At(reader.TableField(table, 14))
+            row.kind = reader.U16At(reader.TableField(table, vtable, 4))
+            row.flags = IndexFlags(reader, attrs, top >= 0 && bytes[top] != 0u8, row.kind, source, macroPkg)
+            row.fileIndex = reader.U32At(reader.TableField(table, vtable, 14))
             if (name >= 0) {
                 row.nameOff = UInt32(name + 4)
                 row.nameLen = reader.U32At(name)

@@ -684,18 +684,26 @@ class CjoFlatBuffer {
     }
 
     public func TableField(table: Int64, slot: Int64): Int64 {
+        return TableField(table, TableVTable(table), slot)
+    }
+
+    func TableVTable(table: Int64): (Int64, Int64) {
         if (!IsInBounds(table, 4)) {
-            return -1
+            return (-1, 0)
         }
         let vtable = table - ReadI32(table)
         if (!IsInBounds(vtable, 4)) {
+            return (-1, 0)
+        }
+        return (vtable, Int64(ReadU16(vtable)))
+    }
+
+    func TableField(table: Int64, vtable: (Int64, Int64), slot: Int64): Int64 {
+        let (vtableOffset, vtableSize) = vtable
+        if (slot < 0 || slot > vtableSize - 2) {
             return -1
         }
-        let vtableSize = Int64(ReadU16(vtable))
-        if (slot < 0 || slot + 2 > vtableSize) {
-            return -1
-        }
-        let fieldOffset = Int64(ReadU16(vtable + slot))
+        let fieldOffset = Int64(ReadU16(vtableOffset + slot))
         if (fieldOffset == 0) {
             return -1
         }
@@ -774,6 +782,10 @@ class CjoFlatBuffer {
 
     public func U32At(pos: Int64): UInt32 {
         return ReadU32(pos)
+    }
+
+    func U16At(pos: Int64): UInt16 {
+        return ReadU16(pos)
     }
 
     public func I32At(pos: Int64): Int64 {
@@ -8890,6 +8902,8 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         if (globalOptions.GetJobs() <= 1u64) { return window }
         let paths = window.paths
         let seen = HashSet<String>()
+        let searchPaths = searchPath.toArray()
+        let candidatePaths = HashMap<String, String>()
         // Name binding and dependency discovery remain ordered: speculation only reads bytes,
         // never registers a package, updates an alias, or reports an error.
         for (file in pkg.files) {
@@ -8897,10 +8911,15 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
                 if (spec.IsImportMulti() || !spec.withImplicitExport) { continue }
                 for (name in spec.content.GetPossiblePackageNames()) {
                     if (GetPackage(name).isSome()) { break }
-                    let path = FileUtil.FindSerializationFile(name, ".cjo", searchPath.toArray())
+                    let path = if (let Some(cached) <- candidatePaths.get(name)) {
+                        cached
+                    } else {
+                        let found = FileUtil.FindSerializationFile(name, ".cjo", searchPaths)
+                        candidatePaths[name] = found
+                        found
+                    }
                     if (path.isEmpty()) { continue }
-                    if (!prefetchedCjoData.contains(path) && !seen.contains(path)) {
-                        seen.add(path)
+                    if (!prefetchedCjoData.contains(path) && seen.add(path)) {
                         paths.add(path)
                     }
                     break

@@ -1018,9 +1018,7 @@ public open class BaseMangler {
                 }
             }
             if (node is FuncDecl || node is LambdaExpr || isGlobal || isCompositeType) {
-                ctx.SaveVar2CurDecl(node)
-                ctx.SaveLambda2CurDecl(node)
-                ctx.SaveLocalWildcardVar2Decl(node)
+                ctx.SaveLocalScope(node)
                 ctx.SaveFunc2CurDecl(node, functionScopes)
             }
             VisitAction.WALK_CHILDREN

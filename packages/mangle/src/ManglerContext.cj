@@ -429,27 +429,13 @@ public class ManglerContext {
 
     public func SaveLocalWildcardVar2Decl(node: Node): Unit {
         if (let Some(root) <- GetVariableKey(node)) {
-            Walker(root, localVisits: localVisits, visitPre: { child: Node =>
-                if (let Some(vda) <- (child as VarWithPatternDecl)) {
-                    if (child != root) {
-                        localWildcards.Add(root, "", vda)
-                    }
-                } else if (child is FuncBody && child != root) { return VisitAction.SKIP_CHILDREN }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
+            CollectLocalScope(root, collectWildcards: true)
         }
     }
 
     public func SaveVar2CurDecl(node: Node): Unit {
         if (let Some(root) <- GetVariableKey(node)) {
-            Walker(root, localVisits: localVisits, visitPre: { child: Node =>
-                if (let Some(vda) <- (child as VarDeclAbstract)) {
-                    if (child != root) {
-                        variables.Add(root, vda.identifier.Val(), vda)
-                    }
-                } else if (child is FuncBody && child != root) { return VisitAction.SKIP_CHILDREN }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
+            CollectLocalScope(root, collectVariables: true)
         }
     }
 
@@ -465,28 +451,47 @@ public class ManglerContext {
     }
 
     public func SaveLambda2CurDecl(node: Node): Unit {
-        if (let Some(lambda) <- (node as LambdaExpr)) { CollectLambdas(lambda.funcBody.getOrThrow()) }
-        else if (let Some(fd) <- (node as FuncDecl)) {
-            CollectLambdas(fd.funcBody.getOrThrow())
-            if (let Some(array) <- fd.annotationsArray) { CollectLambdas(array) }
-        } else if (let Some(ctor) <- (node as PrimaryCtorDecl)) {
-            CollectLambdas(ctor.funcBody.getOrThrow())
-            if (let Some(array) <- ctor.annotationsArray) { CollectLambdas(array) }
-        } else if (let Some(vda) <- (node as VarDeclAbstract)) {
-            if (HasLambdaScope(vda)) {
-                CollectLambdas(vda)
-                if (let Some(array) <- vda.annotationsArray) { CollectLambdas(array) }
-            }
+        SaveScope(node, collectLocals: false)
+    }
+
+    internal func SaveLocalScope(node: Node): Unit {
+        SaveScope(node, collectLocals: true)
+    }
+
+    private func SaveScope(node: Node, collectLocals!: Bool): Unit {
+        if (let Some(lambda) <- (node as LambdaExpr)) {
+            CollectLocalScope(lambda.funcBody.getOrThrow(), collectVariables: collectLocals,
+                collectWildcards: collectLocals, collectLambdas: true)
+            return
+        }
+        let decl = if (let Some(d) <- (node as Decl)) { d } else { return }
+        let root: Node = if (let Some(fd) <- (decl as FuncDecl)) { fd.funcBody.getOrThrow() }
+            else if (let Some(ctor) <- (decl as PrimaryCtorDecl)) { ctor.funcBody.getOrThrow() }
+            else if ((let Some(vda) <- (decl as VarDeclAbstract)) && HasLambdaScope(vda)) { node }
+            else { return }
+        // Member variables have a lambda scope but only global variables have a local variable scope.
+        let locals = collectLocals && (!(root is VarDeclAbstract) || root.TestAttr(Attribute.GLOBAL))
+        CollectLocalScope(root, collectVariables: locals, collectWildcards: locals, collectLambdas: true)
+        if (let Some(array) <- decl.annotationsArray) {
+            CollectLocalScope(array, collectLambdas: true)
         }
     }
 
-    private func CollectLambdas(key: Node): Unit {
-        Walker(key, localVisits: localVisits, visitPre: { child: Node =>
-            if (let Some(lambda) <- (child as LambdaExpr)) {
-                if (child != key) {
-                    lambdas.Add(key, "", lambda)
+    // The three indexes use the same walk order and all prune nested function bodies.
+    // Each index receives its entries in the same order as when collected independently.
+    private func CollectLocalScope(root: Node, collectVariables!: Bool = false, collectWildcards!: Bool = false,
+        collectLambdas!: Bool = false): Unit {
+        Walker(root, localVisits: localVisits, visitPre: { child: Node =>
+            if (child.objectId == root.objectId) { return VisitAction.WALK_CHILDREN }
+            if (child is FuncBody) { return VisitAction.SKIP_CHILDREN }
+            if ((collectVariables || collectWildcards) && (let Some(vda) <- (child as VarDeclAbstract))) {
+                if (collectVariables) { variables.Add(root, vda.identifier.Val(), vda) }
+                if (collectWildcards && (let Some(vpd) <- (vda as VarWithPatternDecl))) {
+                    localWildcards.Add(root, "", vpd)
                 }
-            } else if (child is FuncBody && child != key) { return VisitAction.SKIP_CHILDREN }
+            } else if (collectLambdas && (let Some(lambda) <- (child as LambdaExpr))) {
+                lambdas.Add(root, "", lambda)
+            }
             VisitAction.WALK_CHILDREN
         }).Walk()
     }

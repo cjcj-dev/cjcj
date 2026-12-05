@@ -104,6 +104,7 @@ private class VectorDownward {
             unsafe { storage.write(start + idx, bytes[idx]) }
             idx++
         }
+        let _ = blackBox(this)
     }
 
     // Copies the UTF-8 bytes of a string through its read-only raw view (no toArray copy).
@@ -119,6 +120,7 @@ private class VectorDownward {
             unsafe { storage.write(start + idx, bytes[idx]) }
             idx++
         }
+        let _ = blackBox(this)
     }
 
     // Fills [start, start + list.size) of already reserved space with the list bytes.
@@ -128,6 +130,7 @@ private class VectorDownward {
             unsafe { storage.write(start + idx, bytes[idx]) }
             idx++
         }
+        let _ = blackBox(this)
     }
 
     public func pushSmall(value: UInt8): Unit {
@@ -667,9 +670,10 @@ public class FlatBufferBuilder <: Resource {
 
     @OverflowWrapping
     private func HashVTable(offset: Int64, size: Int64): UInt64 {
+        let bytes = unsafe { buffer.data() + (buffer.size - offset) }
         var hash = 14695981039346656037u64
         for (idx in 0..size) {
-            hash = (hash ^ UInt64(buffer.readAt(offset, idx))) * 1099511628211u64
+            hash = (hash ^ UInt64(unsafe { bytes.read(idx) })) * 1099511628211u64
         }
         let _ = blackBox(buffer)
         return hash
@@ -681,9 +685,12 @@ public class FlatBufferBuilder <: Resource {
         if (previous < size || previous > candidate - size || Int64(BufferReadU16AtOffset(previous, 0)) != size) {
             return false
         }
+        let live = buffer.data()
+        let staged = unsafe { live + (buffer.size - candidate) }
+        let existing = unsafe { live + (buffer.size - previous) }
         var equal = true
         for (idx in 2..size) {
-            if (buffer.readAt(candidate, idx) != buffer.readAt(previous, idx)) {
+            if (unsafe { staged.read(idx) != existing.read(idx) }) {
                 equal = false
                 break
             }
@@ -708,8 +715,9 @@ public class FlatBufferBuilder <: Resource {
             minAlign = alignment
         }
         let remainder = (buffer.size + additionalBytes) % alignment
-        let padding = if (remainder == 0) { 0 } else { alignment - remainder }
-        buffer.fill(padding)
+        if (remainder != 0) {
+            buffer.fill(alignment - remainder)
+        }
     }
 
     // flatbuffer_builder.h:317-321,364-390 (PushElement(Offset)/ReferTo).
