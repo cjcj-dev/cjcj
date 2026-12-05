@@ -574,6 +574,11 @@ public func GetTyFromASTType(typeManager: TypeManager, ctx: ASTContext, node: Ty
 
 public func GetTyFromASTRefType(typeManager: TypeManager, ctx: ASTContext, rt: RefType,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): Ty {
+    if (let Some(support) <- RestoreArkTSSupportType(rt)) {
+        if (support is PackageDecl) { return TypeManager.GetInvalidTy() }
+        let args = getTypeArgTys(typeManager, ctx, rt.GetTypeArgumentsOrNone(), importManager: importManager, diag: diag)
+        return GetTyFromASTDecl(typeManager, support, args)
+    }
     if (let Some(target) <- rt.ref.target) {
         if (target.astKind == ASTKind.PACKAGE_DECL) {
             if (let Some(ty) <- rt.GetTy()) {
@@ -1000,9 +1005,11 @@ func ReplaceThisTypeInFunc(typeManager: TypeManager, funcDecl: FuncDecl): Unit {
 
 public func PreSetDeclType(typeManager: TypeManager, ctx: ASTContext,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None,
-    backendType!: OptionBackendType = OptionGlobalOptions().backend): Unit {
+    backendType!: OptionBackendType = OptionGlobalOptions().backend, aliasesResolved!: Bool = false): Unit {
     ResolveDecls(typeManager, ctx, importManager: importManager, diag: diag)
-    ResolveTypeAlias(typeManager, ctx, importManager: importManager, diag: diag)
+    if (!aliasesResolved) {
+        ResolveTypeAlias(typeManager, ctx, importManager: importManager, diag: diag)
+    }
     MarkAliasGenericParameters(ctx)
     ResolveNames(typeManager, ctx, importManager: importManager, diag: diag)
     // C++: src/Sema/PreCheck.cpp:1774-1782 presets every enum constructor before the function pass.
@@ -1065,7 +1072,7 @@ public func PreSetDeclType(typeManager: TypeManager, ctx: ASTContext,
         let cfg = FuncTyConfig()
         cfg.ReadModes(funcBody)
         cfg.isC = funcBody.TestAttr(Attribute.C) ||
-            (funcDecl.TestAttr(Attribute.FOREIGN) && OptionIsUnsafeBackend(backendType))
+            (IsExternalForeign(funcDecl) && OptionIsUnsafeBackend(backendType))
         cfg.hasVariableLenArg = funcDecl.hasVariableLenArg ||
             (!funcBody.paramLists.isEmpty() && funcBody.paramLists[0].hasVariableLenArg)
         funcDecl.SetTy(typeManager.GetFunctionTy(paramTys.toArray(), retTy, cfg: cfg))

@@ -62,8 +62,10 @@ public func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: Ty
     }
     return (srcTy.IsClassLike() && targetTy.IsClassLike()) || srcTy.IsGeneric() || targetTy.IsGeneric() ||
         srcTy.HasGeneric() || targetTy.HasGeneric() ||
-        typeManager.IsSubtype(srcTy, targetTy, implicitBoxed: true, allowOptionBox: false) ||
-        typeManager.IsSubtype(targetTy, srcTy, implicitBoxed: true, allowOptionBox: false)
+        typeManager.IsSubtype(srcTy, targetTy, implicitBoxed: true, allowOptionBox: false,
+            includeArkTSImplicitSupertype: false) ||
+        typeManager.IsSubtype(targetTy, srcTy, implicitBoxed: true, allowOptionBox: false,
+            includeArkTSImplicitSupertype: false)
 }
 
 public func CreateRuntimePreparedTypePattern(typeManager: TypeManager, pattern: Pattern, typeNode: Type,
@@ -72,7 +74,8 @@ public func CreateRuntimePreparedTypePattern(typeManager: TypeManager, pattern: 
     if (let Some(selectorTy) <- selector.GetTy()) {
         if (let Some(patternTy) <- typePattern.GetTy()) {
             typePattern.matchBeforeRuntime =
-                typeManager.IsSubtype(selectorTy, patternTy, implicitBoxed: true, allowOptionBox: false)
+                typeManager.IsSubtype(selectorTy, patternTy, implicitBoxed: true, allowOptionBox: false,
+                    includeArkTSImplicitSupertype: false)
             typePattern.needRuntimeTypeCheck =
                 !typePattern.matchBeforeRuntime && IsNeedRuntimeCheck(typeManager, selectorTy, patternTy)
         } else {

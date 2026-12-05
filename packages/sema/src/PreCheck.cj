@@ -3,6 +3,7 @@ package cjcj::sema
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.IsArkTSDecl
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
@@ -817,7 +818,7 @@ public func PreCheckPackage(pkg: Package): Bool {
 
 public func PreCheckPackage(ctx: ASTContext, pkg: Package, typeManager!: TypeManager = TypeManager(),
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None,
-    backendType!: OptionBackendType = OptionGlobalOptions().backend): Bool {
+    backendType!: OptionBackendType = OptionGlobalOptions().backend, aliasesResolved!: Bool = false): Bool {
     ctx.curPackage = pkg
     ctx.fullPackageName = pkg.fullPackageName
     ctx.mem2Decls.clear()
@@ -830,7 +831,8 @@ public func PreCheckPackage(ctx: ASTContext, pkg: Package, typeManager!: TypeMan
         }
     }
     collectLetPatternDecls(ctx, pkg)
-    PreSetDeclType(typeManager, ctx, importManager: importManager, diag: diag, backendType: backendType)
+    PreSetDeclType(typeManager, ctx, importManager: importManager, diag: diag, backendType: backendType,
+        aliasesResolved: aliasesResolved)
     return valid
 }
 
@@ -1009,7 +1011,7 @@ private func preCheckFuncRedefinitionForEnum(diag: BasicDiagnosticEngine, funcs:
 private func preCheckFuncRedefinitionForFFI(diag: BasicDiagnosticEngine, funcs: ArrayList<FuncDecl>): Unit {
     let nativeDuplicates = ArrayList<FuncDecl>()
     for (funcDecl in funcs) {
-        if (funcDecl.TestAnyAttr(Attribute.FOREIGN, Attribute.C)) {
+        if (funcDecl.TestAnyAttr(Attribute.FOREIGN, Attribute.C) && !IsArkTSDecl(funcDecl)) {
             nativeDuplicates.add(funcDecl)
         }
     }

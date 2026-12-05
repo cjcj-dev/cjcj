@@ -205,7 +205,8 @@ private func IsSubtypeBoxed(typeManager: TypeManager, leaf: Ty, root: Ty): Bool 
             return IsFuncSubTypeBoxed(typeManager, leafFunc, rootFunc)
         }
     }
-    return typeManager.IsSubtype(leaf, root, implicitBoxed: true, allowOptionBox: false)
+    return typeManager.IsSubtype(leaf, root, implicitBoxed: true, allowOptionBox: false,
+        includeArkTSImplicitSupertype: false)
 }
 
 private func RuntimeDeclOfTy(ty: Ty): Option<Decl> {
@@ -267,8 +268,10 @@ private func IsNeedRuntimeCheck(typeManager: TypeManager, srcTy: Ty, targetTy: T
     }
     return (srcTy.IsClassLike() && targetTy.IsClassLike()) || srcTy.IsGeneric() || targetTy.IsGeneric() ||
         srcTy.HasGeneric() || targetTy.HasGeneric() ||
-        typeManager.IsSubtype(srcTy, targetTy, implicitBoxed: true, allowOptionBox: false) ||
-        typeManager.IsSubtype(targetTy, srcTy, implicitBoxed: true, allowOptionBox: false)
+        typeManager.IsSubtype(srcTy, targetTy, implicitBoxed: true, allowOptionBox: false,
+            includeArkTSImplicitSupertype: false) ||
+        typeManager.IsSubtype(targetTy, srcTy, implicitBoxed: true, allowOptionBox: false,
+            includeArkTSImplicitSupertype: false)
 }
 
 private func FindMemberInEnum(enumDecl: EnumDecl, name: String): ArrayList<Decl> {
@@ -675,7 +678,8 @@ public func ChkTypePattern(typeManager: TypeManager, ctx: ASTContext, target: Ty
     let typeNode = pattern.typeNode.getOrThrow()
     SetTypeTy(typeManager, ctx, typeNode)
     let patternTy = typeNode.GetTy().getOrThrow()
-    if (typeManager.IsSubtype(target, patternTy, implicitBoxed: true, allowOptionBox: false)) {
+    if (typeManager.IsSubtype(target, patternTy, implicitBoxed: true, allowOptionBox: false,
+        includeArkTSImplicitSupertype: false)) {
         pattern.needRuntimeTypeCheck = false
         pattern.matchBeforeRuntime = true
     } else {

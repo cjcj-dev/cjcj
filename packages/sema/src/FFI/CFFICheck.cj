@@ -2,6 +2,7 @@ package cjcj::sema.FFI
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.{IsArkTSDecl, IsGatedArkTSDecl, CheckAnnoRawValue}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::sema.*
 import cjcj::basic.DiagArgument as BasicDiagArgument
@@ -246,7 +247,7 @@ public func CheckAnnoCallingConv(decl: Decl, annotation: Annotation, diag: Basic
         EmitRefactor(diag, BasicDiagKindRefactor.sema_illegal_scope_use_of_annotation, annotation, args: ["@CallingConv"])
         return
     }
-    if (decl.astKind != ASTKind.FUNC_DECL || (!decl.TestAttr(Attribute.FOREIGN) && !decl.TestAttr(Attribute.C))) {
+    if (decl.astKind != ASTKind.FUNC_DECL || (!IsExternalForeign(decl) && !decl.TestAttr(Attribute.C))) {
         EmitRefactor(diag, BasicDiagKindRefactor.sema_only_cfunc_can_use_annotation, annotation, args: ["@CallingConv"])
         return
     }
@@ -280,7 +281,7 @@ public func CheckAnnoFastNative(decl: Decl, annotation: Annotation, diag: BasicD
             args: [BasicDiagArgument("@FastNative"), BasicDiagArgument("no")])
     }
     if (decl.astKind != ASTKind.FUNC_DECL ||
-        (!decl.TestAttr(Attribute.FOREIGN) && !decl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC))) {
+        (!IsExternalForeign(decl) && !decl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC))) {
         let prefix = if (decl.astKind == ASTKind.FUNC_DECL) { "non-foreign " } else { "" }
         EmitLegacy(
             diag,
@@ -377,7 +378,11 @@ public func CheckAnnoFrozen(decl: Decl, annotation: Annotation, diag: BasicDiagn
 }
 
 public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
-    if (HasModifier(decl, TokenKind.FOREIGN) && !HasCAnnotation(decl)) {
+    // The shared FFI traversal applies the default ABI before annotation checks.
+    if (IsArkTSDecl(decl) && decl.TestAttr(Attribute.FOREIGN) && !HasCAnnotation(decl)) {
+        decl.DisableAttr(Attribute.C)
+    }
+    if (HasModifier(decl, TokenKind.FOREIGN) && !HasCAnnotation(decl) && !decl.HasAnno(AstAnnotationKind.ARKTS)) {
         if (decl.astKind == ASTKind.CLASS_DECL) {
             EmitLegacy(
                 diag,
@@ -390,6 +395,8 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
                 BasicDiagKind.sema_unexpected_wrapper,
                 decl,
                 args: [BasicDiagArgument("interface declaration")])
+        } else if (decl.astKind == ASTKind.ENUM_DECL) {
+            EmitLegacy(diag, BasicDiagKind.sema_unexpected_wrapper, decl, args: [BasicDiagArgument("enum declaration")])
         } else if (decl.astKind == ASTKind.VAR_DECL) {
             Diagnose(diag, decl, BasicDiagKind.sema_native_var_error).Emit()
         }
@@ -412,6 +419,7 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
                 case AstAnnotationKind.C => CheckAnnoC(decl, annotation, diag)
                 case AstAnnotationKind.CALLING_CONV => CheckAnnoCallingConv(decl, annotation, diag)
                 case AstAnnotationKind.FASTNATIVE => CheckAnnoFastNative(decl, annotation, diag)
+                case AstAnnotationKind.ARKTS_RAW_VALUE => CheckAnnoRawValue(decl, annotation, diag)
                 case AstAnnotationKind.FROZEN => CheckAnnoFrozen(decl, annotation, diag)
                 case AstAnnotationKind.NO_HEAP_ALLOC => CheckAnnoNoHeapAlloc(decl, annotation, diag)
                 case AstAnnotationKind.NO_WRITE_BARRIER => CheckAnnoNoWriteBarrier(decl, annotation, diag)
@@ -423,7 +431,7 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
         }
     }
     if (let Some(funcDecl) <- (decl as FuncDecl)) {
-        if (decl.TestAttr(Attribute.FOREIGN)) {
+        if (IsExternalForeign(decl) && !IsArkTSDecl(decl)) {
             decl.EnableAttr(Attribute.NO_MANGLE)
             funcDecl.linkage = Linkage.INTERNAL
         }
@@ -471,7 +479,7 @@ public func CheckCFuncParamType(typeNode: Type, diag: BasicDiagnosticEngine): Un
 
 public func CheckCFuncSignature(body: FuncBody, diag: BasicDiagnosticEngine): Unit {
     if (let Some(funcDecl) <- body.funcDecl) {
-        if (!(funcDecl.TestAttr(Attribute.FOREIGN) || funcDecl.TestAttr(Attribute.C))) {
+        if (!RequiresCSignatureCheck(funcDecl)) {
             return
         }
         if (!body.paramLists.isEmpty()) {
@@ -566,7 +574,8 @@ public func CheckUnsafeInvoke(
         if (!Ty.IsTyCorrect(resolved.GetTy())) {
             return
         }
-        var isUnsafe = resolved.TestAnyAttr(Attribute.UNSAFE, Attribute.FOREIGN)
+        if (IsGatedArkTSDecl(resolved)) { return }
+        var isUnsafe = resolved.TestAttr(Attribute.UNSAFE) || IsExternalForeign(resolved)
         if (let Some(funcTy) <- (resolved.GetTy().getOrThrow() as FuncTy)) {
             isUnsafe = isUnsafe || funcTy.isC
         }

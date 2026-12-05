@@ -104,7 +104,7 @@ private class DeclAttributeCheckerImpl {
     private func SetCommonAttributes(decl: Decl): Unit {
         SetDeclInternal(decl)
         for (memberDecl in decl.GetMemberDeclPtrs()) {
-            if (decl.TestAttr(Attribute.FOREIGN)) {
+            if (IsExternalForeign(decl)) {
                 memberDecl.EnableAttr(Attribute.FOREIGN)
             }
             SetDeclInternal(memberDecl)

@@ -446,11 +446,15 @@ public func GetSingleArgumentAnnotationValue(target: Decl, annotationKind: AstAn
             if (annotation.kind != annotationKind) {
                 continue
             }
-            if (annotation.args.size != 1) {
+            if (annotation.args.size != 1 || annotation.TestAttr(Attribute.IS_BROKEN)) {
                 break
             }
-            if (let Some(expr) <- annotation.args[0].expr) {
-                if (let Some(lit) <- (expr as LitConstExpr)) {
+            if (let Some(expr) <- annotation.args[0].expr && let Some(lit) <- (expr as LitConstExpr)) {
+                // Imported Java mirror names may carry only the decoded text.
+                let importedJavaName = target.TestAttr(Attribute.IMPORTED) && lit.kind == LitConstKind.NONE &&
+                    !lit.stringValue.isEmpty() &&
+                    (annotationKind == AstAnnotationKind.JAVA || annotationKind == AstAnnotationKind.JAVA_MIRROR)
+                if (lit.kind == LitConstKind.STRING || importedJavaName) {
                     return Some(lit.stringValue)
                 }
             }

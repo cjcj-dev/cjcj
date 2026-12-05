@@ -1565,7 +1565,7 @@ public class StructInheritanceChecker {
     }
 
     private func DiagnoseForUnimplementedInterfaces(members: MemberMap, structDecl: Decl): Unit {
-        if (structDecl.TestAttr(Attribute.FOREIGN) ||
+        if (structDecl.TestAnyAttr(Attribute.IS_BROKEN, Attribute.HAS_BROKEN) || IsExternalForeign(structDecl) ||
             structDecl.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_FOREIGN_INTERFACE_HANDLE_WRAPPER) ||
             structDecl.TestAttr(Attribute.JAVA_FOREIGN_SYNTHETIC_WRAPPER)) {
             return
@@ -1592,7 +1592,7 @@ public class StructInheritanceChecker {
             }
             var skip = false
             if (let Some(outer) <- memberDecl.outerDecl) {
-                skip = outer.TestAttr(Attribute.FOREIGN)
+                skip = IsExternalForeign(outer)
                 skip = skip || (outer.TestAttr(Attribute.ABSTRACT) && memberDecl.TestAttr(Attribute.ABSTRACT) &&
                     structDecl.astKind == ASTKind.EXTEND_DECL)
             }

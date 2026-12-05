@@ -4,6 +4,12 @@ import std.collection.*
 import std.sort.*
 import std.sync.AtomicInt64
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.PrepareTypeCheck as PrepareArkTSInteropTypeCheck
+import cjcj::sema.NativeFFI.ArkTS.{SetExperimentalEnabled, SetTargetSupported, ArkTSTargetSupported, ResetState,
+    DiagnoseCapabilityGate, ExperimentalEnabled, CapabilityEnabled, PassEnabled, PrepareVariablesAndEnums,
+    LowerArkTSClasses, LowerArkTSForeignFunctions, LowerArkTSVariables, arktsSupportRefs, ValidateArkTSHasThisTypes,
+    CheckArkTSExportedVariables, ArkTSForeignClassLikeMember, IsArkTSPreparedInterface, IsArkTSWrapperDesugarReturn,
+    ApplyArkTSHasThisType}
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
@@ -1309,8 +1315,15 @@ extend TypeChecker {
                 instance.pkgCtxMap[pkg] = ctx
             }
         }
+        let options = impl.ci?.globalOptions ?? OptionGlobalOptions()
+        SetExperimentalEnabled(options.experimentalMode)
+        SetTargetSupported(ArkTSTargetSupported(options))
+        ResetState()
         for (ctx in contexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
+                if (!CapabilityEnabled()) {
+                    DiagnoseCapabilityGate(pkg, impl.diag.getOrThrow(), !ExperimentalEnabled())
+                }
                 PrepareTypeCheck(ctx, pkg)
             }
         }
@@ -1376,6 +1389,7 @@ extend TypeChecker {
     }
 
     private func PrepareTypeCheck(ctx: ASTContext, pkg: Package): Unit {
+        PrepareVariablesAndEnums(pkg, impl.diag.getOrThrow())
         ctx.Reset()
         ctx.curPackage = pkg
         ctx.fullPackageName = pkg.fullPackageName
@@ -1385,6 +1399,10 @@ extend TypeChecker {
         try (recorder = ProfileRecorder("PrepareTypeCheck", "InteropPrepare")) {
             PrepareJavaInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
             PrepareObjCInteropTypeCheck(pkg, impl.importManager.getOrThrow(), impl.typeManager)
+            if (PassEnabled(pkg)) {
+                let diag = impl.diag.getOrThrow()
+                PrepareArkTSInteropTypeCheck(pkg, diag, diag.GetSourceManager(), imports: impl.importManager)
+            }
         }
         SeedImportedPackageDecls(ctx)
         AddDefaultFunction(pkg)
@@ -2180,6 +2198,11 @@ extend TypeChecker {
         ret.EnableAttr(Attribute.IMPLICIT_ADD)
         ret.EnableAttr(Attribute.NO_REFLECT_INFO)
         ret.toBeCompiled = funcDecl.toBeCompiled
+        if ((funcDecl.TestAttr(Attribute.ARKTS) || ArkTSForeignClassLikeMember(funcDecl)) &&
+            IsExternalForeign(funcDecl) && let Some(body) <- funcDecl.funcBody && body.body.isNone()) {
+            ret.toBeCompiled = false
+        }
+        ret.curFile = funcDecl.curFile
         ret.ownerFunc = Some(funcDecl)
         ret.fullPackageName = funcDecl.fullPackageName
         ret.outerDecl = funcDecl.outerDecl
@@ -2208,6 +2231,9 @@ extend TypeChecker {
         }
         let funcParams = ArrayList<FuncParam>()
         let isStatic = funcDecl.TestAttr(Attribute.STATIC)
+        let metadataOnly = funcBody.body.isNone() && (funcDecl.outerDecl.map({ owner =>
+            owner.HasAnno(AstAnnotationKind.ARKTS) && (IsExternalForeign(owner) || IsArkTSPreparedInterface(owner))
+        }) ?? false)
         let walkFunc = { node: Node =>
             if (let Some(nestedFunc) <- (node as FuncDecl)) {
                 if (isStatic) {
@@ -2226,11 +2252,16 @@ extend TypeChecker {
         for (fp in funcBody.paramLists[0].params) {
             if (fp.assignment.isSome() && !fp.TestAttr(Attribute.HAS_INITIAL)) {
                 if (funcDecl.op != TokenKind.ILLEGAL ||
-                    funcDecl.TestAnyAttr(Attribute.OPEN, Attribute.ABSTRACT, Attribute.DEFAULT)) {
+                    funcDecl.TestAnyAttr(Attribute.OPEN, Attribute.DEFAULT) ||
+                    (funcDecl.TestAttr(Attribute.ABSTRACT) && !metadataOnly)) {
                     if (let Some(diagValue) <- impl.diag) {
                         DiagCannotHaveDefaultParam(diagValue, funcDecl, fp)
                     }
                     return
+                }
+                if (metadataOnly) {
+                    funcParams.add(fp)
+                    continue
                 }
                 let desugarDecl = MakeDefaultParamFunction(fp, funcDecl, funcParams)
                 fp.desugarDecl = Some(desugarDecl)
@@ -2633,6 +2664,7 @@ extend TypeChecker {
     }
 
     private func PreCheck(activeContexts: ArrayList<ASTContext>): Unit {
+        arktsSupportRefs.clear()
         let enableMacroInLSP = if (let Some(instance) <- impl.ci) { instance.globalOptions.enableMacroInLSP } else { false }
         for (ctx in activeContexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
@@ -2645,6 +2677,19 @@ extend TypeChecker {
         for (ctx in activeContexts) {
             impl.ResolveDecls(ctx)
         }
+        if (CapabilityEnabled()) {
+            for (ctx in activeContexts) { impl.ResolveTypeAlias(ctx) }
+            for (ctx in activeContexts) {
+                if (let Some(pkg) <- contextPackage(ctx) && PassEnabled(pkg)) {
+                    let lower = impl.ArkTSLowering(ctx)
+                    LowerArkTSClasses(lower, { fd => GetSingleParamFunc(fd) },
+                        { ty => FFICreateOptionNoneRef(impl.importManager.getOrThrow(), impl.typeManager, ty) },
+                        { params, result => impl.typeManager.GetFunctionTy(params, result) })
+                    LowerArkTSForeignFunctions(lower)
+                    LowerArkTSVariables(lower)
+                }
+            }
+        }
         for (ctx in activeContexts) {
             if (let Some(pkg) <- contextPackage(ctx)) {
                 if (let Some(diagValue) <- impl.diag) {
@@ -2653,7 +2698,8 @@ extend TypeChecker {
                     PreCheckAnnoForFFI(pkg)
                 }
                 let _ = PreCheckPackage(ctx, pkg, typeManager: impl.typeManager,
-                    importManager: impl.importManager, diag: impl.diag, backendType: GlobalOptions().backend)
+                    importManager: impl.importManager, diag: impl.diag, backendType: GlobalOptions().backend,
+                    aliasesResolved: CapabilityEnabled())
                 let _ = CheckDeclAttributesForPackage(pkg, impl.diag.getOrThrow(), opts: GlobalOptions())
                 CheckReturnAndJump(ctx)
                 impl.PreCheckInvalidInherit(ctx, pkg)
@@ -2696,7 +2742,9 @@ extend TypeChecker {
                         continue
                     }
                 }
-                returnExpr.refFuncBody = Some(refFuncBody)
+                if (!IsArkTSWrapperDesugarReturn(returnExpr)) {
+                    returnExpr.refFuncBody = Some(refFuncBody)
+                }
             } else {
                 returnExpr.SetTy(TypeManager.GetInvalidTy())
                 DiagnoseRefactor(diag, BasicDiagKindRefactor.sema_invalid_return, node).Emit()
@@ -2806,10 +2854,14 @@ extend TypeChecker {
                 // Check legality of usage after sema type completed.
                 // Mirrors C++ TypeChecker.cpp:2053 (CheckLegalityOfUsage).
                 CheckLegalityOfUsage(ctx, pkg)
+                if (PassEnabled(pkg)) {
+                    ValidateArkTSHasThisTypes(pkg, impl.diag.getOrThrow(), manager)
+                    CheckArkTSExportedVariables(impl.ArkTSLowering(ctx))
+                }
                 mpImpl.CheckReturnAndVariableTypes(pkg)
                 mpImpl.ValidateMatchedAnnotationsAndModifiers(pkg)
                 // C++ TypeChecker.cpp:2060-2062 desugars property access in sema before const checking.
-                DesugarForPropDecl(impl.typeManager, pkg)
+                DesugarCheckedProperties(impl.typeManager, pkg, impl.diag.getOrThrow())
                 CheckConstEvaluation(pkg, impl.diag.getOrThrow())
                 MarkImplicitUsedFunctions(pkg)
                 CollectMainFunctionsFromMainDecls(pkg)
@@ -3095,7 +3147,7 @@ extend TypeChecker {
         ctx.ClearTypeCheckCache(node)
         ctx.SkipSynForCorrectTyRec(node)
         let ret = SynthesizeNode(ctx, pos, node)
-        DesugarForPropDecl(impl.typeManager, node)
+        DesugarCheckedProperties(impl.typeManager, node, impl.diag.getOrThrow())
         return ret
     }
 
@@ -3812,7 +3864,7 @@ extend TypeChecker {
         var isCFunc = fb.TestAttr(Attribute.C)
         if (!isCFunc) {
             if (let Some(funcDecl) <- fb.funcDecl) {
-                isCFunc = funcDecl.TestAttr(Attribute.FOREIGN) && isCFFIBackend
+                isCFunc = IsExternalForeign(funcDecl) && isCFFIBackend
             }
         }
         var hasVariableLenArg = fb.paramLists[0].hasVariableLenArg
@@ -3945,7 +3997,7 @@ extend TypeChecker {
 
     private func UnsafeCheck(fb: FuncBody): Unit {
         if (let Some(funcDecl) <- fb.funcDecl) {
-            if (funcDecl.TestAttr(Attribute.FOREIGN) || funcDecl.TestAttr(Attribute.C)) {
+            if (RequiresCSignatureCheck(funcDecl)) {
                 CJC_ASSERT(!fb.paramLists.isEmpty())
                 if (let Some(diagValue) <- impl.diag) {
                     for (param in fb.paramLists[0].params) {
@@ -4413,6 +4465,7 @@ extend TypeChecker {
             let previousFuncBody = currentFuncBody
             currentFuncBody = Some(fb)
             let _ = CheckFuncBody(ctx, fb)
+            ApplyArkTSHasThisType(fb.funcDecl.getOrThrow(), impl.diag.getOrThrow())
             currentFuncBody = previousFuncBody
             return fb.GetTy() ?? TypeManager.GetInvalidTy()
         }
@@ -4512,7 +4565,7 @@ extend TypeChecker {
         if (fb.TestAttr(Attribute.C)) {
             cfg.isC = true
         } else if (let Some(funcDecl) <- fb.funcDecl) {
-            cfg.isC = funcDecl.TestAttr(Attribute.FOREIGN) && isCFFIBackend
+            cfg.isC = IsExternalForeign(funcDecl) && isCFFIBackend
         }
         if (let Some(funcDecl) <- fb.funcDecl) {
             cfg.hasVariableLenArg = funcDecl.hasVariableLenArg
@@ -9163,6 +9216,7 @@ extend TypeChecker {
     }
 
     func InferRefExpr(ctx: ASTContext, re: RefExpr): Unit {
+        if (RestoreArkTSSupportExpr(impl.typeManager, re)) { return }
         if ((let Some(target) <- re.ref.target) && Ty.IsTyCorrect(re.GetTy()) &&
             !target.GetTy().getOrThrow().IsPlaceholder()) {
             return

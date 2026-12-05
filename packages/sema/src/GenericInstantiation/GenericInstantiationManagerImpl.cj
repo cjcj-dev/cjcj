@@ -3074,7 +3074,8 @@ class GenericInstantiationManagerImpl {
             if (let Some(typeNode) <- typePattern.typeNode) {
                 if (let Some(patternTy) <- typeNode.GetTy()) {
                     typePattern.matchBeforeRuntime =
-                        tm.IsSubtype(targetTy, patternTy, implicitBoxed: true, allowOptionBox: false)
+                        tm.IsSubtype(targetTy, patternTy, implicitBoxed: true, allowOptionBox: false,
+                            includeArkTSImplicitSupertype: false)
                     typePattern.needRuntimeTypeCheck =
                         !typePattern.matchBeforeRuntime && IsNeedRuntimeCheck(tm, targetTy, patternTy)
                 }

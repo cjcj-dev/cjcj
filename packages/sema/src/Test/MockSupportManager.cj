@@ -349,7 +349,7 @@ public class MockSupportManager {
         }
 
         for (decl in decls.functions) {
-            if (decl.TestAttr(Attribute.FOREIGN) && IsUsedInternalDecl(decl) &&
+            if (IsExternalForeign(decl) && IsUsedInternalDecl(decl) &&
                 !decl.funcBody.getOrThrow().paramLists[0].hasVariableLenArg) {
                 let wrapperDecl = CreateForeignFunctionAccessorDecl(decl)
                 mockUtils.AttachGeneratedDecl(wrapperDecl, decl)
@@ -942,7 +942,7 @@ public class MockSupportManager {
 
     // C++: Sema/Test/MockSupportManager.cpp:1017-1038.
     private func CreateForeignFunctionAccessorDecl(funcDecl: FuncDecl): FuncDecl {
-        CJC_ASSERT(funcDecl.TestAttr(Attribute.FOREIGN))
+        CJC_ASSERT(IsExternalForeign(funcDecl))
         let funcBody = funcDecl.funcBody.getOrThrow()
         CJC_ASSERT(funcDecl.TyKind() == TypeKind.TYPE_FUNC)
         let funcTy = (funcDecl.GetTy().getOrThrow() as FuncTy).getOrThrow()

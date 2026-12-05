@@ -2,11 +2,23 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::ast.AnnotationKind as AstAnnotationKind
+import cjcj::sema.NativeFFI.ArkTS.IsGatedArkTSDecl
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
+
+public func RequiresCSignatureCheck(fd: FuncDecl): Bool {
+    if (IsGatedArkTSDecl(fd)) { return false }
+    if (fd.TestAttr(Attribute.FOREIGN)) {
+        if (fd.HasAnno(AstAnnotationKind.ARKTS)) { return false }
+        if (let Some(owner) <- fd.outerDecl && owner.HasAnno(AstAnnotationKind.ARKTS) &&
+            owner.TestAttr(Attribute.FOREIGN)) { return false }
+    }
+    return IsExternalForeign(fd) || fd.TestAttr(Attribute.C)
+}
 
 private func TypeCheckDeclEmitDiag(
     diag: BasicDiagnosticEngine,

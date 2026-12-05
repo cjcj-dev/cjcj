@@ -2,6 +2,7 @@ package cjcj::sema.Desugar
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.{CapabilityEnabled, CheckArkTSWriteOnlyCompoundTarget}
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::mangle.BaseMangler
 import cjcj::option.GlobalOptions
@@ -27,6 +28,30 @@ public func UpdatePosForMacroExpandedNodes(pkgs: ArrayList<Package>): Unit {
     }
 }
 
+private func CheckCompoundPropertyRead(expr: Expr, diag: BasicDiagnosticEngine): Unit {
+    if (expr.desugarExpr.isSome() || !Ty.IsTyCorrect(expr.GetTy())) { return }
+    let lhs: Option<Expr> = match (expr) {
+        case assign: AssignExpr where assign.isCompound || assign.TestAttr(Attribute.SIDE_EFFECT) => assign.leftValue
+        case update: IncOrDecExpr => update.expr
+        case _ => None
+    }
+    if (let Some(target) <- lhs && Ty.IsTyCorrect(target.GetTy()) && let Some(decl) <- target.GetTarget() &&
+        let Some(property) <- (decl as PropDecl) && property.isVar) {
+        CheckArkTSWriteOnlyCompoundTarget(target, diag)
+    }
+}
+
+public func DesugarCheckedProperties(typeManager: TypeManager, root: Node, diag: BasicDiagnosticEngine): Unit {
+    if (CapabilityEnabled()) {
+        Walker(root, visitPre: { node =>
+            if (node.TestAnyAttr(Attribute.HAS_BROKEN, Attribute.IS_BROKEN)) { return VisitAction.SKIP_CHILDREN }
+            if (node is AssignExpr || node is IncOrDecExpr) { CheckCompoundPropertyRead((node as Expr).getOrThrow(), diag) }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+    }
+    DesugarForPropDecl(typeManager, root)
+}
+
 public func PerformDesugarAfterTypeCheck(typeManager: TypeManager, importManager: SemaImportManager,
     mangler: BaseMangler, pkg: Package,
     context!: Option<ASTContext> = None, options!: GlobalOptions = GlobalOptions(),
@@ -41,10 +66,10 @@ public func PerformDesugarAfterTypeCheck(typeManager: TypeManager, importManager
         javaInteropManager.CheckTypes(file)
     }
     javaInteropManager.DesugarPackage(pkg,
-        { node: Node => DesugarForPropDecl(typeManager, node) })
+        { node: Node => DesugarCheckedProperties(typeManager, node, diagValue) })
     DesugarObjC(InteropContext(pkg, typeManager, importManager, diagValue, mangler, options.output,
         options.outputObjCGenDir, options.target.os,
-        { node: Node => DesugarForPropDecl(typeManager, node) }))
+        { node: Node => DesugarCheckedProperties(typeManager, node, diagValue) }))
     DesugarDeclsForPackage(pkg, options.enableCoverage)
     let walker = Walker(pkg, visitPre: { node: Node =>
         match (node.astKind) {

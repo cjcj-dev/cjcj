@@ -223,7 +223,8 @@ private class PatternCtor {
             }
             if (let Some(leftTy) <- typeTy) {
                 if (let Some(rightTy) <- other.typeTy) {
-                    return typeManager.IsSubtype(leftTy, rightTy, implicitBoxed: true, allowOptionBox: false)
+                    return typeManager.IsSubtype(leftTy, rightTy, implicitBoxed: true, allowOptionBox: false,
+                        includeArkTSImplicitSupertype: false)
                 }
             }
         }
@@ -328,8 +329,10 @@ private class DestructedPattern {
             if (goalTy.HasGeneric() || patternTy.HasGeneric() || !IsSealedLike(goalTy) || !IsSealedLike(patternTy)) {
                 return false
             }
-            let goalIsSubtype = typeManager.IsSubtype(goalTy, patternTy, implicitBoxed: true, allowOptionBox: false)
-            let patternIsSubtype = typeManager.IsSubtype(patternTy, goalTy, implicitBoxed: true, allowOptionBox: false)
+            let goalIsSubtype = typeManager.IsSubtype(goalTy, patternTy, implicitBoxed: true, allowOptionBox: false,
+                includeArkTSImplicitSupertype: false)
+            let patternIsSubtype = typeManager.IsSubtype(patternTy, goalTy, implicitBoxed: true, allowOptionBox: false,
+                includeArkTSImplicitSupertype: false)
             return !goalIsSubtype && !patternIsSubtype
         }
         return true
@@ -433,7 +436,8 @@ private class DestructedPattern {
     private static func FromTypePattern(typeManager: TypeManager, goalTy: Ty, pattern: TypePattern): DestructedPattern {
         let patternTy = pattern.GetTy() ?? TypeManager.GetInvalidTy()
         if (!patternTy.IsNothing() &&
-            typeManager.IsSubtype(goalTy, patternTy, implicitBoxed: true, allowOptionBox: false)) {
+            typeManager.IsSubtype(goalTy, patternTy, implicitBoxed: true, allowOptionBox: false,
+                includeArkTSImplicitSupertype: false)) {
             return DestructedPattern(PatternCtor.Wildcard(), ArrayList<DestructedPattern>(), goalTy, pattern)
         }
         return DestructedPattern(PatternCtor.Type(patternTy), ArrayList<DestructedPattern>(), goalTy, pattern)
@@ -921,7 +925,7 @@ private func IsClosedSealedHierarchy(ty: ClassLikeTy, currentPackage: Package, i
     }
     let decl = ty.commonDecl.getOrThrow()
     if (decl.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC, Attribute.FROM_COMMON_PART) ||
-        !IsCurrentPackageDecl(decl, currentPackage) || decl.TestAttr(Attribute.FOREIGN) ||
+        !IsCurrentPackageDecl(decl, currentPackage) || IsExternalForeign(decl) ||
         (if (isRoot) { !IsClosedSealedRoot(ty, decl) } else { !IsClosedSealedLeaf(ty, decl) })) {
         return false
     }

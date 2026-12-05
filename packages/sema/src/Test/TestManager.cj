@@ -300,7 +300,7 @@ public class TestManager {
                 if (let Some(decl) <- (node as Decl)) {
                     if (!decl.TestAttr(Attribute.PRIVATE) &&
                         (decl.IsFuncOrProp() || (decl as FuncParam).isSome() || (decl as ExtendDecl).isSome()) &&
-                        (isInExtend[0] || decl.TestAttr(Attribute.FOREIGN))) {
+                        (isInExtend[0] || IsExternalForeign(decl))) {
                         decl.mangledName = mangler.Mangle(decl)
                     }
                 }
@@ -613,7 +613,7 @@ public class TestManager {
                 return VisitAction.SKIP_CHILDREN
             }
             let foreignDecl = funcDecl.getOrThrow()
-            if (!foreignDecl.TestAttr(Attribute.FOREIGN)) {
+            if (!IsExternalForeign(foreignDecl)) {
                 return VisitAction.SKIP_CHILDREN
             }
             let accessorDecl = mockUtils.getOrThrow().FindMockGlobalDecl(

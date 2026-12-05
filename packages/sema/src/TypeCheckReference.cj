@@ -2,6 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.CheckArkTSWriteOnlyUsage
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
@@ -1125,7 +1126,7 @@ private func TypeCheckReferenceIsNamespaceMemberAccessLegal(
             builder.Emit()
             valid = false
         }
-    } else if (realTarget.IsNominalDecl() && !realTarget.TestAttr(Attribute.FOREIGN) &&
+    } else if (realTarget.IsNominalDecl() && !IsExternalForeign(realTarget) &&
         target.TestAttr(Attribute.ABSTRACT)) {
         let strType = if (target.astKind == ASTKind.FUNC_DECL) { "function" } else { "property" }
         let builder = DiagnoseRefactor(diag,
@@ -2736,6 +2737,7 @@ public func TypeCheckReferenceCheckUsageOfDeprecated(
             }
             return VisitAction.WALK_CHILDREN
         }
+        CheckArkTSWriteOnlyUsage(usage, diag)
         if (let Some(callExpr) <- (usage as CallExpr)) {
             CheckUsageOfDeprecatedParameters(diag, callExpr, state)
         } else if (let Some(assignExpr) <- (usage as AssignExpr)) {

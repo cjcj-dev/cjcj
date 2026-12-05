@@ -2,6 +2,24 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.ARKTS_PRESET_PACKAGE
+
+internal func IsArkTSRootInterface(root: Ty): Bool {
+    if (let Some(iface) <- (root as InterfaceTy) && let Some(decl) <- iface.declPtr) {
+        return decl.fullPackageName == ARKTS_PRESET_PACKAGE && decl.identifier == "ArkTSType"
+    }
+    return false
+}
+
+internal func IsArkTSCompatibleLeaf(leaf: Ty, implicitBoxed: Bool): Bool {
+    let decl = Ty.GetDeclOfTy(leaf) ?? return false
+    if (decl.TestAttr(Attribute.ARKTS) ||
+        (decl.fullPackageName == ARKTS_PRESET_PACKAGE && decl.identifier == "ArkTSType")) {
+        return true
+    }
+    return implicitBoxed && leaf is StructTy && decl.fullPackageName == "std.core" &&
+        decl.identifier == "Extern" && leaf.TypeArgCount() == 1 && IsArkTSCompatibleLeaf(leaf.TypeArgAt(0), implicitBoxed)
+}
 
 public func SameTypeArgs(lhs: ArrayList<Ty>, rhs: ArrayList<Ty>): Bool {
     if (lhs.size != rhs.size) {

@@ -2,6 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.{ArkTSLoweringContext, CreateArkTSLoweringContext}
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -762,6 +763,14 @@ public class TypeCheckerImpl {
 
     public func ResolveDecls(ctx: ASTContext): Unit {
         ResolveDecls(typeManager, ctx, importManager: importManager, diag: diag)
+    }
+
+    public func ArkTSLowering(ctx: ASTContext): ArkTSLoweringContext {
+        let diagnostics = diag.getOrThrow()
+        let collector = Collector(scopeManager: scopeManager, enableMacroInLsp: ci?.globalOptions.enableMacroInLSP ?? false)
+        return CreateArkTSLoweringContext(ctx, diagnostics, diagnostics.GetSourceManager(), importManager.getOrThrow(),
+            { written => SetTypeTy(ctx, written) },
+            { node => collector.BuildSymbolTable(ctx, node, diag, buildTrie: ci?.buildTrie ?? false) })
     }
 
     public func ResolveTypeAlias(ctx: ASTContext): Unit {

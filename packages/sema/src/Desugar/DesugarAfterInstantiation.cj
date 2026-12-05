@@ -67,7 +67,7 @@ private func ExportFuncDeclForTest(funcDecl: FuncDecl): Unit {
         if (outer.TestAttr(Attribute.COMPILER_ADD)) { return }
         outer
     } else {
-        if (!funcDecl.TestAttr(Attribute.FOREIGN)) { return }
+        if (!IsExternalForeign(funcDecl)) { return }
         funcDecl
     }
     funcDecl.linkage = Linkage.EXTERNAL

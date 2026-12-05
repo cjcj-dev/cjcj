@@ -283,22 +283,26 @@ private struct SubtypeCacheKey <: Hashable & Equatable<SubtypeCacheKey> {
     private let root: Ty
     private let implicitBoxed: Bool
     private let allowOptionBox: Bool
+    private let includeArkTSImplicitSupertype: Bool
     private let hash: Int64
 
     @OverflowWrapping
-    public init(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true) {
+    public init(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true,
+        includeArkTSImplicitSupertype!: Bool = true) {
         this.leaf = leaf
         this.root = root
         this.implicitBoxed = implicitBoxed
         this.allowOptionBox = allowOptionBox
+        this.includeArkTSImplicitSupertype = includeArkTSImplicitSupertype
         let types = leaf.hashCode() * 131 + root.hashCode()
         let boxing = types * 131 + (if (implicitBoxed) { 1 } else { 0 })
-        hash = boxing * 131 + (if (allowOptionBox) { 1 } else { 0 })
+        let options = boxing * 131 + (if (allowOptionBox) { 1 } else { 0 })
+        hash = options * 131 + (if (includeArkTSImplicitSupertype) { 1 } else { 0 })
     }
 
     public operator func ==(right: SubtypeCacheKey): Bool {
         return leaf == right.leaf && root == right.root && implicitBoxed == right.implicitBoxed &&
-            allowOptionBox == right.allowOptionBox
+            allowOptionBox == right.allowOptionBox && includeArkTSImplicitSupertype == right.includeArkTSImplicitSupertype
     }
 
     public operator func !=(right: SubtypeCacheKey): Bool {
@@ -313,10 +317,12 @@ internal struct SubtypeIdKey <: Hashable & Equatable<SubtypeIdKey> {
     private let args: UInt64
     private let flags: UInt8
 
-    public init(leaf: TyId, root: TyId, leafArg0Id: TyId, rootArg0Id: TyId, implicitBoxed: Bool, allowOptionBox: Bool) {
+    public init(leaf: TyId, root: TyId, leafArg0Id: TyId, rootArg0Id: TyId, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool) {
         pair = (UInt64(leaf.raw) << 32) | UInt64(root.raw)
         args = (UInt64(leafArg0Id.raw) << 32) | UInt64(rootArg0Id.raw)
-        flags = (if (implicitBoxed) { 1u8 } else { 0u8 }) | (if (allowOptionBox) { 2u8 } else { 0u8 })
+        flags = (if (implicitBoxed) { 1u8 } else { 0u8 }) | (if (allowOptionBox) { 2u8 } else { 0u8 }) |
+            (if (includeArkTSImplicitSupertype) { 4u8 } else { 0u8 })
     }
 
     public operator func ==(other: SubtypeIdKey): Bool { return pair == other.pair && args == other.args && flags == other.flags }
@@ -2054,7 +2060,8 @@ public class TypeManager {
         return out
     }
 
-    public func IsSubtype(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true): Bool {
+    public func IsSubtype(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true,
+        includeArkTSImplicitSupertype!: Bool = true): Bool {
         if (refEq(leaf, root)) {
             return Ty.IsTyCorrect(leaf)
         }
@@ -2074,7 +2081,10 @@ public class TypeManager {
         if (root.IsNothing()) {
             return false
         }
-        let idKey = subtypeKey(leaf, root, implicitBoxed, allowOptionBox)
+        if (includeArkTSImplicitSupertype && IsArkTSRootInterface(root) && IsArkTSCompatibleLeaf(leaf, implicitBoxed)) {
+            return true
+        }
+        let idKey = subtypeKey(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)
         let generation = subtypeGeneration
         let structuralKey: Option<SubtypeCacheKey>
         if (let Some(key) <- idKey) {
@@ -2082,7 +2092,8 @@ public class TypeManager {
             subtypeIdCache[key] = false
             structuralKey = None
         } else {
-            let key = SubtypeCacheKey(leaf, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)
+            let key = SubtypeCacheKey(leaf, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
             if (let Some(cached) <- subtypeCache.get(key)) { return cached }
             subtypeCache[key] = false
             structuralKey = Some(key)
@@ -2092,17 +2103,17 @@ public class TypeManager {
             result = true
         } else if (isPlaceholderSubtype(leaf, root)) {
             result = true
-        } else if (isGenericSubtype(leaf, root, implicitBoxed, allowOptionBox)) {
+        } else if (isGenericSubtype(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)) {
             result = true
-        } else if (isClassLikeSubtype(leaf, root, implicitBoxed, allowOptionBox)) {
+        } else if (isClassLikeSubtype(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)) {
             result = true
         } else if (isPointerSubtype(leaf, root)) {
             result = true
-        } else if (isStructOrEnumSubtype(leaf, root, implicitBoxed, allowOptionBox)) {
+        } else if (isStructOrEnumSubtype(leaf, root, implicitBoxed, allowOptionBox, includeArkTSImplicitSupertype)) {
             result = true
-        } else if (IsFuncSubtype(leaf, root)) {
+        } else if (IsFuncSubtype(leaf, root, includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
             result = true
-        } else if (IsTupleSubtype(leaf, root)) {
+        } else if (IsTupleSubtype(leaf, root, includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
             result = true
         } else if (isArraySubtype(leaf, root)) {
             result = true
@@ -2131,40 +2142,47 @@ public class TypeManager {
         return result
     }
 
-    public func IsFuncSubtype(leaf: Ty, root: Ty): Bool {
+    public func IsFuncSubtype(leaf: Ty, root: Ty,
+        includeArkTSImplicitSupertype!: Bool = true): Bool {
         if (let Some(leftFunc) <- (leaf as FuncTy)) {
             if (let Some(rightFunc) <- (root as FuncTy)) {
-                if (leftFunc.retMode.IsSubMode(rightFunc.retMode) && IsFuncParametersSubtype(leftFunc, rightFunc)) {
+                if (leftFunc.retMode.IsSubMode(rightFunc.retMode) &&
+                    IsFuncParametersSubtype(leftFunc, rightFunc, includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                     let noCast = leftFunc.noCast || rightFunc.noCast
-                    return IsSubtype(leftFunc.retTy, rightFunc.retTy, implicitBoxed: noCast)
+                    return IsSubtype(leftFunc.retTy, rightFunc.retTy, implicitBoxed: noCast,
+                        includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
                 }
             }
         }
         return false
     }
 
-    public func IsFuncParametersSubtype(leaf: FuncTy, root: FuncTy): Bool {
+    public func IsFuncParametersSubtype(leaf: FuncTy, root: FuncTy,
+        includeArkTSImplicitSupertype!: Bool = true): Bool {
         if (leaf.paramTys.size != root.paramTys.size) {
             return false
         }
         let noCast = leaf.noCast || root.noCast
         for (idx in 0..leaf.paramTys.size) {
             if (!root.ParamMode(idx).IsSubMode(leaf.ParamMode(idx)) ||
-                !IsSubtype(root.paramTys[idx], leaf.paramTys[idx], implicitBoxed: noCast)) {
+                !IsSubtype(root.paramTys[idx], leaf.paramTys[idx], implicitBoxed: noCast,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                 return false
             }
         }
         return leaf.isC == root.isC && leaf.hasVariableLenArg == root.hasVariableLenArg
     }
 
-    public func IsTupleSubtype(leaf: Ty, root: Ty): Bool {
+    public func IsTupleSubtype(leaf: Ty, root: Ty,
+        includeArkTSImplicitSupertype!: Bool = true): Bool {
         if (let Some(leftTuple) <- (leaf as TupleTy)) {
             if (let Some(rightTuple) <- (root as TupleTy)) {
                 if (leftTuple.typeArgs.size != rightTuple.typeArgs.size) {
                     return false
                 }
                 for (idx in 0..leftTuple.typeArgs.size) {
-                    if (!IsSubtype(leftTuple.typeArgs[idx], rightTuple.typeArgs[idx], implicitBoxed: false)) {
+                    if (!IsSubtype(leftTuple.typeArgs[idx], rightTuple.typeArgs[idx], implicitBoxed: false,
+                        includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                         return false
                     }
                 }
@@ -3638,6 +3656,7 @@ public class TypeManager {
     }
 
     private func ObtainsAliasTypeOfFuncDecl(fd: FuncDecl): Option<Ty> {
+        if (!(fd.GetTy().getOrThrow() is FuncTy)) { return fd.GetTy() }
         CJC_NULLPTR_CHECK(fd.funcBody)
         let fb = fd.funcBody.getOrThrow()
         let typeArgs = ArrayList<Ty>()
@@ -3817,7 +3836,8 @@ public class TypeManager {
         }
     }
 
-    private func subtypeKey(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Option<SubtypeIdKey> {
+    private func subtypeKey(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool): Option<SubtypeIdKey> {
         // A fork can outlive a parent Clear(), which restarts the ID sequence.
         let owner = canonicalTypes.generation
         if (subtypeGeneration != owner) {
@@ -3828,7 +3848,8 @@ public class TypeManager {
         if (!TyArena.OwnsId(owner, leaf) || !TyArena.OwnsId(owner, root)) { return None }
         let leafArg0Id = subtypeArg0(leaf, owner) ?? return None
         let rootArg0Id = subtypeArg0(root, owner) ?? return None
-        return Some(SubtypeIdKey(leaf.tyId, root.tyId, leafArg0Id, rootArg0Id, implicitBoxed, allowOptionBox))
+        return Some(SubtypeIdKey(leaf.tyId, root.tyId, leafArg0Id, rootArg0Id, implicitBoxed, allowOptionBox,
+            includeArkTSImplicitSupertype))
     }
 
     private func isPlaceholderSubtype(leaf: Ty, root: Ty): Bool {
@@ -3838,7 +3859,8 @@ public class TypeManager {
         return false
     }
 
-    private func isGenericSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Bool {
+    private func isGenericSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool): Bool {
         if (let Some(genTy) <- (leaf as GenericsTy)) {
             if (root.IsAny() && !implicitBoxed) {
                 if (!genTy.HasUpperBounds()) { return false }
@@ -3858,7 +3880,8 @@ public class TypeManager {
             if (genTy.isAliasParam) { return true }
             if (genTy.HasUpperBounds()) {
                 for (upper in genTy.upperBounds) {
-                    if (IsSubtype(upper, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
+                    if (IsSubtype(upper, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                        includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                         return true
                     }
                 }
@@ -3866,14 +3889,16 @@ public class TypeManager {
         }
         if (let Some(intersectionTy) <- (leaf as IntersectionTy)) {
             for (ty in intersectionTy.tys) {
-                if (IsSubtype(ty, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
+                if (IsSubtype(ty, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                     return true
                 }
             }
         }
         if (let Some(intersectionTy) <- (root as IntersectionTy)) {
             for (ty in intersectionTy.tys) {
-                if (!IsSubtype(leaf, ty, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
+                if (!IsSubtype(leaf, ty, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                     return false
                 }
             }
@@ -3881,7 +3906,8 @@ public class TypeManager {
         }
         if (let Some(unionTy) <- (leaf as UnionTy)) {
             for (ty in unionTy.tys) {
-                if (!IsSubtype(ty, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)) {
+                if (!IsSubtype(ty, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                     return false
                 }
             }
@@ -3915,22 +3941,26 @@ public class TypeManager {
         return false
     }
 
-    private func isClassLikeSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Bool {
+    private func isClassLikeSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool): Bool {
         if (let Some(thisTyOfLeaf) <- (leaf as ClassThisTy)) {
             if (let Some(leafDecl) <- thisTyOfLeaf.declPtr) {
                 let leafClassTy = GetClassTy(leafDecl, thisTyOfLeaf.typeArgs.toArray())
                 if (let Some(thisTyOfRoot) <- (root as ClassThisTy)) {
                     if (let Some(rootDecl) <- thisTyOfRoot.declPtr) {
-                        return IsSubtype(leafClassTy, GetClassTy(rootDecl, thisTyOfRoot.typeArgs.toArray()))
+                        return IsSubtype(leafClassTy, GetClassTy(rootDecl, thisTyOfRoot.typeArgs.toArray()),
+                            implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                            includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
                     }
                 }
-                return IsSubtype(leafClassTy, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)
+                return IsSubtype(leafClassTy, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
             }
         }
         if (leaf.IsClassLike() && root.IsClassLike()) {
             let superTys = readAllSuperTysNoSubst(leaf, true)
             for (superTy in superTys.values) {
-                if (isClassTyEqual(superTy, root)) {
+                if (isClassTyEqual(superTy, root, includeArkTSImplicitSupertype)) {
                     return true
                 }
             }
@@ -3938,7 +3968,8 @@ public class TypeManager {
         return false
     }
 
-    private func isClassTyEqual(leaf: Ty, root: Ty): Bool {
+    private func isClassTyEqual(leaf: Ty, root: Ty,
+        includeArkTSImplicitSupertype: Bool): Bool {
         if (SameTy(leaf, root) || isCommonAndSpecificRelation(leaf, root)) {
             return true
         }
@@ -3971,7 +4002,8 @@ public class TypeManager {
             let leafArg = leaf.TypeArgAt(idx)
             let rootArg = root.TypeArgAt(idx)
             if (rootArg.IsIntersection()) {
-                if (!IsSubtype(leafArg, rootArg)) {
+                if (!IsSubtype(leafArg, rootArg,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)) {
                     return false
                 }
             } else if (!SameTy(rootArg, leafArg) && !IsPlaceholderEqual(rootArg, leafArg)) {
@@ -3998,7 +4030,8 @@ public class TypeManager {
         return true
     }
 
-    private func isStructOrEnumSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Bool {
+    private func isStructOrEnumSubtype(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool,
+        includeArkTSImplicitSupertype: Bool): Bool {
         let enumRefCompatible = (isRefEnumType(leaf) && leaf.IsEnum() && root.IsEnum()) ||
             (isRefEnumType(root) && root.IsEnum() && leaf.IsEnum())
         if (enumRefCompatible) {
@@ -4017,7 +4050,8 @@ public class TypeManager {
             }
             if (root.IsCoreOptionType() && root.TypeArgCount() == 1 && allowOptionBox &&
                 CountOptionNestedLevel(leaf) < CountOptionNestedLevel(root)) {
-                return IsSubtype(leaf, root.TypeArgAt(0), implicitBoxed: implicitBoxed)
+                return IsSubtype(leaf, root.TypeArgAt(0), implicitBoxed: implicitBoxed,
+                    includeArkTSImplicitSupertype: includeArkTSImplicitSupertype)
             }
             if (leaf.IsEnum() && root.kind == TypeKind.TYPE_INTERFACE &&
                 HasSuperTy(leaf, root, TypeSubst(), withExtended: implicitBoxed)) {

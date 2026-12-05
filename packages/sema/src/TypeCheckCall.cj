@@ -2964,7 +2964,7 @@ private func CheckCallCompatible(typeManager: TypeManager, diag: Option<BasicDia
             }
             return false
         }
-        if (fd.TestAttr(Attribute.FOREIGN) && fd.hasVariableLenArg &&
+        if (IsExternalForeign(fd) && fd.hasVariableLenArg &&
             idx >= GetParamTys(fd, typeManager: Some(typeManager)).size) {
             stat.matchedArgs++
             idx++
@@ -4106,7 +4106,7 @@ internal func PostCheckCallExpr(typeManager: TypeManager, diag: Option<BasicDiag
     ce.resolvedFunction = Some(fd)
     UpdateCallTargetsForLSP(ce, fd)
     let _ = DynamicBindingThisType(typeManager, ce, fd, typeMapping)
-    if (!fd.TestAttr(Attribute.FOREIGN) && !fd.TestAttr(Attribute.C)) {
+    if (!IsExternalForeign(fd) && !fd.TestAttr(Attribute.C)) {
         var valid = true
         for (arg in ce.args) {
             if (arg.withInout) {

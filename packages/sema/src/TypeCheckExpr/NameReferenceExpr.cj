@@ -3,6 +3,7 @@ package cjcj::sema.TypeCheckExpr
 import std.collection.*
 import std.sort.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.arktsSupportRefs
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
@@ -511,4 +512,17 @@ extend TypeChecker {
         }
         return matched != 0u32
     }
+}
+
+// A speculative clear drops the AST target but must preserve the lowering pass's SDK binding.
+func RestoreArkTSSupportExpr(tm: TypeManager, ref: RefExpr): Bool {
+    if (ref.ref.target.isSome()) { return false }
+    let decl = arktsSupportRefs.get(ref) ?? return false
+    ref.ref.target = decl
+    ref.ref.targets.clear()
+    ref.ref.targets.add(decl)
+    ref.SetTy(if (decl is PackageDecl) { TypeManager.GetInvalidTy() } else {
+        tm.SubstituteTypeAliasInTy(decl.GetTy().getOrThrow())
+    })
+    return true
 }

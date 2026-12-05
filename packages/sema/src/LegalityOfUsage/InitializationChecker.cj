@@ -205,7 +205,8 @@ private func NotAssignableVariable(vd: VarDecl, inInitFunction: Bool): Bool {
 }
 
 private func CanSkipInitCheck(node: Node): Bool {
-    return node.TestAnyAttr(Attribute.IMPORTED, Attribute.FOREIGN, Attribute.ENUM_CONSTRUCTOR)
+    return node.TestAnyAttr(Attribute.IMPORTED, Attribute.ENUM_CONSTRUCTOR) ||
+        ((node as Decl).map({ decl => IsExternalForeign(decl) }) ?? false)
 }
 
 private func IsAssignLetDefinedOuterLoop(ctx: ASTContext, vd: VarDecl, curExpr: Expr): Bool {
@@ -361,7 +362,7 @@ private func RemoveCtorUninitVars(entries: ArrayList<CtorUninitVars>, ctor: Func
 
 private func HasForeignParent(body: FuncBody): Bool {
     if (let Some(parentClassLike) <- body.parentClassLike) {
-        if (parentClassLike.TestAttr(Attribute.FOREIGN)) {
+        if (IsExternalForeign(parentClassLike)) {
             return true
         }
     }

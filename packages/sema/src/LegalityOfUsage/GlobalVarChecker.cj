@@ -156,7 +156,7 @@ private func IsInSameFile(left: Node, right: Node): Bool {
 }
 
 private func CanIgnoreTarget(decl: Decl): Bool {
-    return decl.TestAnyAttr(Attribute.UNSAFE, Attribute.IMPORTED, Attribute.FOREIGN)
+    return decl.TestAnyAttr(Attribute.UNSAFE, Attribute.IMPORTED) || IsExternalForeign(decl)
 }
 
 private func GetTargetIfShouldCollect(expr: Expr): Option<Decl> {
@@ -478,7 +478,7 @@ public class GlobalVarInitializationChecker {
         }
         if (let Some(target) <- refExpr.ref.target) {
             if (target.astKind == ASTKind.GENERIC_PARAM_DECL ||
-                target.TestAnyAttr(Attribute.IMPORTED, Attribute.FOREIGN, Attribute.ENUM_CONSTRUCTOR)) {
+                target.TestAnyAttr(Attribute.IMPORTED, Attribute.ENUM_CONSTRUCTOR) || IsExternalForeign(target)) {
                 return
             }
             if (IsGlobalOrStaticOrConstVar(target)) {

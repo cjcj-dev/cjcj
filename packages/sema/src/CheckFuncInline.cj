@@ -49,7 +49,7 @@ private func CanCountedRefExprOrMemberExpr(expr: Expr): Bool {
                 if (funcDecl.TestAttr(Attribute.INTRINSIC)) {
                     return true
                 }
-                if (funcDecl.TestAnyAttr(Attribute.FOREIGN, Attribute.C) || !CanExportForInline(funcDecl)) {
+                if (IsExternalForeign(funcDecl) || funcDecl.TestAttr(Attribute.C) || !CanExportForInline(funcDecl)) {
                     return false
                 }
             }
@@ -161,7 +161,7 @@ public func IsInlineFunction(fd: FuncDecl): Bool {
             return false
         }
     }
-    if (fd.TestAnyAttr(Attribute.C, Attribute.FOREIGN)) {
+    if (fd.TestAttr(Attribute.C) || IsExternalForeign(fd)) {
         return false
     }
     if (fd.TestAttr(Attribute.OPEN) || fd.TestAttr(Attribute.INTRINSIC)) {

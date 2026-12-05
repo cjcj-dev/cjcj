@@ -166,7 +166,7 @@ public func CanScheduleBody(fd: FuncDecl): Bool {
         fd.ownerFunc.isSome() || fd.IsFinalizer() || fd.HasNonEmptyAnnotations() || fd.annotationsArray.isSome() ||
         fd.TestAnyAttr(Attribute.ENUM_CONSTRUCTOR, Attribute.IS_CHECK_VISITED, Attribute.MAIN_ENTRY) ||
         fd.TestAnyAttr(Attribute.IMPORTED, Attribute.IS_BROKEN, Attribute.HAS_BROKEN) ||
-        fd.TestAnyAttr(Attribute.FOREIGN, Attribute.C) ||
+        IsExternalForeign(fd) || fd.TestAttr(Attribute.C) ||
         fb.TestAttr(Attribute.IS_BROKEN)) {
         return false
     }

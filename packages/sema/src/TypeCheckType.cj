@@ -2,6 +2,7 @@ package cjcj::sema
 
 import std.collection.*
 import cjcj::ast.*
+import cjcj::sema.NativeFFI.ArkTS.arktsSupportRefs
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
 import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
@@ -403,6 +404,21 @@ private func CheckRefTypeWithRealTarget(diag: BasicDiagnosticEngine, tm: TypeMan
     return matched
 }
 
+internal func RestoreArkTSSupportType(ref: RefType): Option<Decl> {
+    let decl = arktsSupportRefs.get(ref) ?? return None
+    if (ref.ref.target.isNone()) {
+        ref.ref.target = decl
+        ref.ref.targets.clear()
+        ref.ref.targets.add(decl)
+        if (decl is PackageDecl) {
+            ref.SetTy(TypeManager.GetInvalidTy())
+        } else if (ref.GetTypeArgumentsOrNone()?.isEmpty() ?? true) {
+            ref.SetTy(decl.GetTy().getOrThrow())
+        }
+    }
+    return Some(decl)
+}
+
 // C++ src/Sema/TypeCheckType.cpp:226-269 TypeCheckerImpl::CheckRefType.
 public func CheckRefType(
     diag: BasicDiagnosticEngine,
@@ -410,6 +426,7 @@ public func CheckRefType(
     refType: RefType,
     importManager!: Option<SemaImportManager> = None
 ): Bool {
+    if (let Some(support) <- RestoreArkTSSupportType(refType) && support is PackageDecl) { return true }
     if (let None <- refType.ref.target) {
         return true
     }

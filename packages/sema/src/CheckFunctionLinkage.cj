@@ -13,7 +13,7 @@ private let TO_ANY: String = "toAny"
 private let MAIN_INVOKE: String = "$mainInvoke"
 
 private func IsSpecialFunction(fd: FuncDecl): Bool {
-    if (fd.TestAnyAttr(Attribute.IMPORTED, Attribute.FOREIGN)) {
+    if (fd.TestAttr(Attribute.IMPORTED) || IsExternalForeign(fd)) {
         return true
     }
     let rawName = fd.identifier.Val()
@@ -338,7 +338,7 @@ private class ExternalLinkageAnalyzer {
 
     private func PerformPublicType(decl: Decl): Unit {
         if (decl.linkage == Linkage.INTERNAL || (decl.astKind == ASTKind.FUNC_DECL &&
-            decl.TestAttr(Attribute.FOREIGN))) {
+            IsExternalForeign(decl))) {
             return
         }
         if (let Some(vd) <- (decl as VarDecl)) {

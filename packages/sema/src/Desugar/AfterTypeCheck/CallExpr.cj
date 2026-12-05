@@ -91,6 +91,22 @@ public func DesugarComparableIntrinsic(expr: CallExpr, op: TokenKind): Unit {
     }
 }
 
+private func DesugarExternPayloadIntrinsic(expr: CallExpr, isSet: Bool): Unit {
+    if (expr.desugarExpr.isSome()) { return }
+    CJC_ASSERT(expr.args.size == (if (isSet) { 2 } else { 1 }))
+    let payload = CreateMemberAccess(expr.args[0].expr.getOrThrow(), "payload")
+    CJC_ASSERT(payload.target.isSome())
+    CopyBasicInfo(expr, payload)
+    if (isSet) {
+        payload.EnableAttr(Attribute.LEFT_VALUE)
+        let assign = CreateAssignExpr(payload, expr.args[1].expr.getOrThrow(), expr.GetTy())
+        CopyBasicInfo(expr, assign)
+        expr.desugarExpr = assign
+    } else {
+        expr.desugarExpr = payload
+    }
+}
+
 public func DesugarIntrinsicCallExpr(expr: CallExpr): Unit {
     if (expr.callKind != CallKind.CALL_INTRINSIC_FUNCTION) {
         return
@@ -100,7 +116,12 @@ public func DesugarIntrinsicCallExpr(expr: CallExpr): Unit {
             if (GetIntrinsicPackage(target) != CORE_PACKAGE_NAME) {
                 return
             }
-            let op = GetIntrinsicOp(target.identifier.Val())
+            let name = target.identifier.Val()
+            if (name == "getExtern" || name == "setExtern") {
+                DesugarExternPayloadIntrinsic(expr, name == "setExtern")
+                return
+            }
+            let op = GetIntrinsicOp(name)
             if (op != TokenKind.ILLEGAL) {
                 DesugarComparableIntrinsic(expr, op)
             }
