@@ -79,7 +79,14 @@ public class WasmJsSurface {
         return t.String()
     }
 
-    private func boundaryValue(t: String): Bool { return t == "JSObject" || coreScalar(t) || classNames.contains(t) || copiedValue(t) }
+    private func copiedBoundary(t: String): Bool {
+        if (!t.startsWith("Option<")) { return copiedValue(t) }
+        let inner = jsInner(t)
+        return inner == "JSObject" || (!inner.startsWith("Future<") && classNames.contains(inner)) ||
+            copiedValue(t) || copiedBoundary(inner)
+    }
+
+    private func boundaryValue(t: String): Bool { return t == "JSObject" || coreScalar(t) || classNames.contains(t) || copiedBoundary(t) }
 
     private func classMembers(pkg: String, d: Decl, owner: String, stem: String): Unit {
         let release = stem + "_release"
@@ -145,10 +152,13 @@ public class WasmJsSurface {
                 pending.add(PendingBinding("env-import", f, symbol,
                     if (symbol == "cjw_host_retain") { "UInt32" } else { "Unit" }, ["UInt32"]))
             }
+            for ((decl, codec) in values.handleHooks) {
+                pending.add(PendingBinding("handle-" + codec[0], decl, "", codec[1], []))
+            }
             for (release in values.releases) {
                 pending.add(PendingBinding("env-import", release, "cjw_import_release", "Unit", ["CPointer<UInt8>"]))
             }
-            for (b in pending where (b.kind == "func" || b.kind == "import") && (copiedValue(b.result) || b.parameters.any(copiedValue) || (b.kind == "func" && b.result == "JSObject"))) {
+            for (b in pending where (b.kind == "func" || b.kind == "import") && (copiedBoundary(b.result) || b.parameters.any({ t => copiedBoundary(t) }) || (b.kind == "func" && b.result == "JSObject"))) {
                 row(["copy-transport", b.symbol])
             }
             for (group in groups) { row(["overload-group", group]) }
@@ -260,14 +270,14 @@ public class WasmJsSurface {
                     if (entry.objectParams[i]) { "JSObject" } else { boundaryType(ty.paramTys[i]) }
                 })
                 let result = if (entry.objectResult) { "JSObject" } else { boundaryType(ty.retTy) }
-                jsRequire(coreScalar(result) || copiedValue(result) || entry.objectResult, "unsupported provider result " + result)
+                jsRequire(boundaryValue(result), "unsupported provider result " + result)
                 let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
                     String.join(params.map(symbolPart), delimiter: "")
                 let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
                     if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
                 let list = entry.function.funcBody.getOrThrow().paramLists[0].params
                 for (i in 0..params.size) {
-                    jsRequire(coreScalar(params[i]) || copiedValue(params[i]) || entry.objectParams[i], "unsupported provider parameter " + params[i])
+                    jsRequire(boundaryValue(params[i]), "unsupported provider parameter " + params[i])
                     fields.add(list[i].identifier.Val())
                     fields.add(params[i])
                 }
@@ -310,7 +320,7 @@ public class WasmJsSurface {
             let result = boundaryType(ty.retTy)
             let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
             if (imported) {
-                jsRequire((coreScalar(result) || copiedValue(result)) && !params.any { t => !coreScalar(t) && !copiedValue(t) }, "unsupported managed provider signature in " + cj)
+                jsRequire(boundaryValue(result) && !params.any { t => !boundaryValue(t) }, "unsupported managed provider signature in " + cj)
             }
             let signature = StringBuilder()
             for (t in params) { signature.append(symbolPart(t)) }

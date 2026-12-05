@@ -9,3 +9,4 @@ export class Box {
 export function getReader() { return {read: () => 91}; }
 export async function ask(n) { await Promise.resolve(); return n + 3; }
 export function reverseText(value) { return Array.from(value).reverse().join(''); }
+export function hostPoint(point) { return {x: point.x + 1, y: point.y - 1}; }

@@ -13,6 +13,12 @@ func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (
             let target = if (accessor) { unsafe { LLVMGetNamedGlobal(module.raw, name.value) } }
                 else { unsafe { LLVMGetNamedFunction(module.raw, name.value) } }
             if (target.isNull()) { continue }
+            if (binding.kind.startsWith("handle-")) {
+                if (unsafe { LLVMIsDeclaration(target) } != 0) {
+                    EmitWasmJsHandleConversion(module, target, binding)
+                }
+                continue
+            }
             if (binding.kind == "import" || binding.kind == "env-import") {
                 AddFnStringAttr(target, "wasm-import-module", attrValue: if (binding.kind == "import") { "cangjie_js" } else { "env" })
                 AddFnStringAttr(target, "wasm-import-name", attrValue: binding.symbol)
@@ -84,6 +90,23 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
         }
     }
     return entry
+}
+
+// These compiler-synthesized, single-argument declarations are internal to a
+// partition. Their parameter or result is a real managed reference.
+private func EmitWasmJsHandleConversion(module: LLVMModuleHandle, target: LLVMValueRef, binding: WasmJsBinding): Unit {
+    let context = module.context.getOrThrow()
+    try (ir = LLVMBuilderHandle.Create(context), label = unsafe { LibC.mallocCString("") }.asResource()) {
+        unsafe {
+            LLVMSetLinkage(target, LLVMLinkageValue(LLVMLinkage.Internal))
+            LLVMPositionBuilderAtEnd(ir.raw, LLVMAppendBasicBlockInContext(context.raw, target, label.value))
+            let read = binding.kind == "handle-deref"
+            let v = WasmJsHandleCall(module, ir.raw, if (read) { "deref" } else { "acquire" }, binding.result,
+                LLVMGetParam(target, 0u32), label.value)
+            let ret = LLVMGetReturnType(LLVMGlobalGetValueType(target))
+            LLVMBuildRet(ir.raw, if (read) { LLVMBuildPointerCast(ir.raw, v, ret, label.value) } else { v })
+        }
+    }
 }
 
 private func EmitWasmJsAccessor(module: LLVMModuleHandle, ir: LLVMBuilderRef, global: LLVMValueRef,

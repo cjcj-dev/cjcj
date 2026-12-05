@@ -467,7 +467,7 @@ function importedResult(t,v,copied = false) {
   const clean = [];
   try {
     const raw = lower(t,v,clean,copied);
-    if (clean.length && ['Option','Array','String'].includes(outer(t))) {
+    if (clean.length && (['Option','Array','String'].includes(outer(t)) || types.get(t)?.[0] === 'export-struct')) {
       const release = () => { transports.delete(raw); owned.delete(release); unwind(clean); };
       transports.set(raw,release); owned.add(release);
     }

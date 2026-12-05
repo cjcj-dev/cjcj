@@ -13,6 +13,8 @@ assert.equal(c.number,10);
 c.number = 7;
 assert.equal(c.add(5),12);
 assert.equal(api.same(c),c);
+assert.equal(api.optionalCounter(c),c);
+assert.equal(api.optionalCounter(null),null);
 c.dispose();
 assert.throws(() => c.add(1), /released/);
 assert.equal(await api.query(39),42);

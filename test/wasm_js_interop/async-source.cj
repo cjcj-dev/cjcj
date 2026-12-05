@@ -13,3 +13,4 @@ package demo
 
 @JS[module: "./host.mjs", async: true] foreign func ask(n: Int32): Int32
 @JSExport[async: true] public func query(n: Int32): Int32 { ask(n) }
+@JSExport public func optionalCounter(value: Option<Counter>): Option<Counter> { value }

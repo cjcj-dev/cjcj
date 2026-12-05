@@ -2005,6 +2005,7 @@ public class ASTCloner {
                 dst.isSetter = src.isSetter
                 dst.isGetter = src.isGetter
                 dst.isInline = src.isInline
+                dst.isWasmJsHandleIntrinsic = src.isWasmJsHandleIntrinsic
                 dst.isFastNative = src.isFastNative
                 dst.isReExportedOrRenamed = src.isReExportedOrRenamed
                 dst.isFrozen = src.isFrozen

@@ -33,3 +33,9 @@ package demo
     public init(n: Int32) { this.value = n }
     public mut func advance(n: Int32): Int32 { value += n; value }
 }
+@JSExport public func optionalPoint(v: Option<Point>): Option<Point> { v }
+@JSExport public func optionalMeter(v: Option<Meter>): Option<Meter> { v }
+@JSExport public func optionalReader(v: Option<Reader>): Option<Reader> { v }
+@JSExport public func optionalText(v: Option<String>): Option<String> { v }
+@JS[module: "./host.mjs"] foreign func hostPoint(v: Point): Point
+@JSExport public func adjustPoint(v: Point): Point { hostPoint(v) }

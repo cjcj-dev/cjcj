@@ -11,6 +11,7 @@ import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
 
 public func RequiresCSignatureCheck(fd: FuncDecl): Bool {
+    if (fd.isWasmJsHandleIntrinsic) { return false }
     if (IsGatedArkTSDecl(fd)) { return false }
     if (fd.TestAttr(Attribute.FOREIGN)) {
         if (fd.HasAnno(AstAnnotationKind.ARKTS)) { return false }

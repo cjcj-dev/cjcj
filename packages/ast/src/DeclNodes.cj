@@ -1000,6 +1000,8 @@ public class FuncDecl <: Decl {
     public var isSetter: Bool = false
     public var isGetter: Bool = false
     public var isInline: Bool = false
+    // Synthesized before type checking and defined by the wasm32-js backend.
+    public var isWasmJsHandleIntrinsic: Bool = false
     public var isFastNative: Bool = false
     public var isReExportedOrRenamed: Bool = false
     public var isFrozen: Bool = false
