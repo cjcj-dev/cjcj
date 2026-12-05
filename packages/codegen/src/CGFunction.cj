@@ -8,6 +8,7 @@ import cjcj::chir.Value
 import cjcj::utils.CJC_ASSERT
 
 private let LLVM_ALLOCA_OPCODE: Int32 = 26
+private let LLVM_STORE_OPCODE: Int32 = 28
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
 
@@ -422,9 +423,22 @@ public class CGFunction <: CGValue {
                 inst = unsafe { LLVMGetNextInstruction(inst) }
             }
 
-            let loopInfo = unsafe { LLVMSelfhostCreateLoopInfo(function) }
-            CJC_ASSERT(!loopInfo.isNull())
+            var loopInfo = LLVMSelfhostNullLoopInfo()
             for (alloca in structAllocas) {
+                // An immediate use in the entry block is the earliest possible
+                // use and dominates all subsequent ones. Keep both forms of
+                // GC initialization in their original order.
+                let next = unsafe { LLVMGetNextInstruction(alloca) }
+                if (!next.isNull() && unsafe { LLVMGetInstructionOpcode(next) } == LLVM_STORE_OPCODE &&
+                    unsafe { LLVMGetOperand(next, 1u32) }.toUIntNative() == alloca.toUIntNative()) {
+                    builder.SetInsertPointBefore(next)
+                    builder.CreateCJMemSetStructWith0(alloca)
+                    continue
+                }
+                if (loopInfo.isNull()) {
+                    loopInfo = unsafe { LLVMSelfhostCreateLoopInfo(function) }
+                    CJC_ASSERT(!loopInfo.isNull())
+                }
                 let basicBlocks = ArrayList<LLVMBasicBlockRef>()
                 var useRef = unsafe { LLVMSelfhostGetFirstUse(alloca) }
                 while (!useRef.isNull()) {
@@ -493,7 +507,7 @@ public class CGFunction <: CGValue {
                     builder.CreateCJMemSetStructWith0(alloca)
                 }
             }
-            unsafe { LLVMSelfhostDisposeLoopInfo(loopInfo) }
+            if (!loopInfo.isNull()) { unsafe { LLVMSelfhostDisposeLoopInfo(loopInfo) } }
         }
     }
 

@@ -96,6 +96,7 @@ public class CGContext {
     private let vtableSizeMap: HashMap<CustomTypeDef, UInt16> = HashMap<CustomTypeDef, UInt16>()
     private var cjStringType: LLVMTypeRef = LLVMNullType()
     private var emptyMDTuple: LLVMMetadataRef = LLVMNullMetadata()
+    private var arrayLengthRange: LLVMMetadataRef = LLVMNullMetadata()
     private var coldTrueBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
     private var coldFalseBranchWeightsMD: LLVMMetadataRef = LLVMNullMetadata()
 
@@ -131,6 +132,7 @@ public class CGContext {
         vtableSizeMap.clear()
         cjStringType = LLVMNullType()
         emptyMDTuple = LLVMNullMetadata()
+        arrayLengthRange = LLVMNullMetadata()
         coldTrueBranchWeightsMD = LLVMNullMetadata()
         coldFalseBranchWeightsMD = LLVMNullMetadata()
         genericParamsCacheMap.clear()
@@ -350,6 +352,16 @@ public class CGContext {
             emptyMDTuple = LLVMCreateMDTuple(llvmContext, ArrayList<LLVMMetadataRef>(0))
         }
         return emptyMDTuple
+    }
+
+    func GetArrayLengthRange(): LLVMMetadataRef {
+        if (arrayLengthRange.isNull()) {
+            let i64 = unsafe { LLVMInt64TypeInContext(llvmContext.raw) }
+            let low = LLVMValueToMetadata(unsafe { LLVMConstInt(i64, 0u64, 0) })
+            let high = LLVMValueToMetadata(unsafe { LLVMConstInt(i64, 1u64 << 63, 0) })
+            arrayLengthRange = LLVMCreateMDTuple(llvmContext, ArrayList<LLVMMetadataRef>([low, high]))
+        }
+        return arrayLengthRange
     }
 
     private func BuildBranchWeightsMD(trueWeight: UInt64, falseWeight: UInt64): LLVMMetadataRef {
@@ -601,15 +613,13 @@ public class CGContext {
             CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
         }
         if (let Some(cached) <- impl.FindDefaultCGType(normalizedTy)) {
-            let cachedType = if (let Some(rawType) <- cached.llvmType) { rawType } else { LLVMNullType() }
-            if (!IsLitStructPtrType(cachedType)) {
+            if (!cached.IsLiteralStructPointer()) {
                 return cached
             }
         }
         let defaultExtraInfo = TypeExtraInfo()
         if (let Some(cached) <- impl.FindCGType(defaultExtraInfo, normalizedTy)) {
-            let cachedType = if (let Some(rawType) <- cached.llvmType) { rawType } else { LLVMNullType() }
-            if (!IsLitStructPtrType(cachedType)) {
+            if (!cached.IsLiteralStructPointer()) {
                 impl.SetDefaultCGType(normalizedTy, cached)
                 return cached
             }
@@ -630,8 +640,7 @@ public class CGContext {
             CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
         }
         if (let Some(cached) <- impl.FindCGType(extraInfo, normalizedTy)) {
-            let cachedType = if (let Some(rawType) <- cached.llvmType) { rawType } else { LLVMNullType() }
-            if (!IsLitStructPtrType(cachedType)) {
+            if (!cached.IsLiteralStructPointer()) {
                 return cached
             }
         }

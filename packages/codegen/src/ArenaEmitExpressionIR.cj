@@ -26,11 +26,11 @@ private struct ArenaExpressionInput {
     let payload: ArenaSpan
     let firstSuccessor: UInt32
 
-    init(body: ArenaCodeGenBody, id: ExprId, parent: Block) {
+    init(body: ArenaCodeGenBody, id: ExprId, row: ExprSlot, parent: Block) {
         this.body = body
         this.id = id
         this.parent = Some(parent)
-        kind = ArenaExprKind(body.reader.ReadExpr(id).kind)
+        kind = ArenaExprKind(row.kind)
         payload = body.reader.Payload(id)
         firstSuccessor = body.reader.FirstSuccessor(id)
     }
@@ -89,15 +89,15 @@ private struct ArenaExpressionInput {
     func Overflow(index!: UInt32 = 0): OverflowStrategy { arenaOverflowStrategies[Int64(Word(index))] }
 }
 
-func DecodeArenaCodeGenExpression(body: ArenaCodeGenBody, id: ExprId, block: Block): Expression {
-    let input = ArenaExpressionInput(body, id, block)
+func DecodeArenaCodeGenExpression(body: ArenaCodeGenBody, id: ExprId, row: ExprSlot, block: Block): Expression {
+    let input = ArenaExpressionInput(body, id, row, block)
     let expr = DecodeArenaOpcode(input)
     if (input.kind != ExprKind.LAMBDA) {
         let groups = body.reader.OwnedGroups(id)
         for (i in 0..Int64(groups.len)) { expr.AppendBlockGroup(body.GroupAt(body.reader.IdAt(groups, UInt32(i)))) }
     }
-    expr.AppendAttributeInfo(DecodeArenaCodeGenAttributes(body.reader.ExprAttributes(id)))
-    expr.SetDebugLocation(body.reader.DecodeLocation(body.reader.ReadExpr(id).packedLoc))
+    ApplyArenaCodeGenAttributes(expr, body.reader.ExprAttributes(id))
+    expr.SetDebugLocation(body.Location(row.packedLoc))
     ApplyArenaCodeGenAnnotations(expr, body.reader, body.reader.ExprAnnotations(id))
     // These constructors register their operands. Reuse the stored operands
     // when dropping the registrations instead of decoding the arena IDs again.

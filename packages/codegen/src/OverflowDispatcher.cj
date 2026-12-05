@@ -534,6 +534,16 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Va
 
 private func GenerateOverflowDivOrMod(irBuilder: IRBuilder2, strategy: OverflowStrategy, kind: ExprKind,
     lhs: Value, lhsValue: LLVMValueRef, rhsValue: LLVMValueRef, resultType: Option<Type>): LLVMValueRef {
+    // Only zero and signed -1 require a guard. Compare uniqued LLVM constants
+    // in the operand's own width so narrow signed integers keep their edge case.
+    if (strategy != OverflowStrategy.CHECKED && unsafe { LLVMSelfhostIsConstantInt(rhsValue) } != 0 &&
+        unsafe { LLVMSelfhostIsNullConstant(rhsValue) } == 0) {
+        let minusOne = unsafe { LLVMConstInt(LLVMTypeOf(rhsValue), UInt64.Max, 1) }
+        if (!IsSignedOverflowType(lhs.GetType()) || rhsValue.toUIntNative() != minusOne.toUIntNative()) {
+            return irBuilder.CreateBinaryTyped(kind, lhsValue, rhsValue, lhs.GetType(), resultType,
+                name: ExprKindNameForIR(kind))
+        }
+    }
     if (!IsSignedOverflowType(lhs.GetType())) {
         if (strategy != OverflowStrategy.CHECKED) {
             return GenerateCheckedDivOrMod(irBuilder, kind, lhs, lhsValue, rhsValue, resultType)

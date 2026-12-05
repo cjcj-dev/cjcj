@@ -187,11 +187,7 @@ public class CGContextImpl {
     }
 
     public func GetBasePtr(value: LLVMValueRef): Option<LLVMValueRef> {
-        let key = value.toUIntNative()
-        if (valueAndBasePtrMap.contains(key)) {
-            return valueAndBasePtrMap[key]
-        }
-        return None
+        return valueAndBasePtrMap.get(value.toUIntNative())
     }
 
     public func AddNullableReference(value: LLVMValueRef): Unit {

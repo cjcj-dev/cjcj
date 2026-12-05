@@ -38,7 +38,7 @@ import cjcj::chir.TypeKind
 import cjcj::chir.Value
 import cjcj::chir.VArrayBuilder
 import cjcj::chir.VArrayType
-import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel}
+import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, enumIndex}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, IsDebugAssertEnabled, InternalError, StaticCast}
 
 private let CREATE_OVERFLOW_EXCEPTION_FUNC_NAME: String = "rt$CreateOverflowException_msg"
@@ -647,6 +647,7 @@ private struct LLVMOperandScratch {
 public class IRBuilder2 <: Resource {
     private let cgMod: CGModule
     private let builder: LLVMBuilderHandle
+    private let nameAddressTemporaries: Bool
     private var chirExpr: Option<CHIRExprWrapper> = None
     private var arenaExprId: Option<ExprId> = None
     // Outer TypeInfo already produced by a fused interface lookup
@@ -654,7 +655,6 @@ public class IRBuilder2 <: Resource {
     // consumed once, by CreateOuterTypeInfo for that same CHIR expression.
     private var fusedOuterTypeInfo: Option<(Expression, LLVMValueRef)> = None
     private var cgFunction: Option<CGFunction> = None
-    private let basePtrs: HashMap<UIntNative, LLVMValueRef> = HashMap<UIntNative, LLVMValueRef>()
     private var closed: Bool = false
     // LLVM copies the arrays synchronously. Between Copy and the native call, helpers must
     // not emit more IR through this builder. PHIs need a second array for incoming blocks.
@@ -663,17 +663,21 @@ public class IRBuilder2 <: Resource {
 
     public init(cgMod: CGModule) {
         this.cgMod = cgMod
+        let options = cgMod.GetCGContext().GetCompileOptions()
+        nameAddressTemporaries = options.enableCompileDebug || enumIndex(options.optimizationLevel) < enumIndex(OptimizationLevel.O2)
         builder = LLVMBuilderHandle.Create(cgMod.GetLLVMContext())
-        if (cgMod.GetCGContext().GetCompileOptions().fastMathMode) {
+        if (options.fastMathMode) {
             unsafe { LLVMSelfhostBuilderSetFastMath(builder.raw) }
         }
     }
 
     public init(cgMod: CGModule, theBB: LLVMBasicBlockRef) {
         this.cgMod = cgMod
+        let options = cgMod.GetCGContext().GetCompileOptions()
+        nameAddressTemporaries = options.enableCompileDebug || enumIndex(options.optimizationLevel) < enumIndex(OptimizationLevel.O2)
         builder = LLVMBuilderHandle.Create(cgMod.GetLLVMContext())
         unsafe { LLVMPositionBuilderAtEnd(builder.raw, theBB) }
-        if (cgMod.GetCGContext().GetCompileOptions().fastMathMode) {
+        if (options.fastMathMode) {
             unsafe { LLVMSelfhostBuilderSetFastMath(builder.raw) }
         }
     }
@@ -1174,6 +1178,7 @@ public class IRBuilder2 <: Resource {
         if (!unsafe { LLVMIsAGetElementPtrInst(address) }.isNull()) {
             let base = unsafe { LLVMGetOperand(address, 0u32) }
             var alignment = GetAddressAlignment(base)
+            if (alignment == 1u32) { return alignment }
             var element = unsafe { LLVMGetElementType(LLVMTypeOf(base)) }
             let count = UInt32(unsafe { LLVMGetNumOperands(address) })
             var index = 1u32
@@ -1693,7 +1698,6 @@ public class IRBuilder2 <: Resource {
         if (value.isNull()) {
             return
         }
-        basePtrs[value.toUIntNative()] = baseObject
         GetCGContext().SetBasePtr(value, baseObject)
     }
 
@@ -1701,14 +1705,7 @@ public class IRBuilder2 <: Resource {
         if (value.isNull()) {
             return None
         }
-        if (let Some(basePtr) <- GetCGContext().GetBasePtrOf(value)) {
-            return basePtr
-        }
-        let key = value.toUIntNative()
-        if (basePtrs.contains(key)) {
-            return basePtrs[key]
-        }
-        return None
+        return GetCGContext().GetBasePtrOf(value)
     }
 
     internal func GetPointerAddressSpace(value: LLVMValueRef): Option<UInt32> {
@@ -4837,6 +4834,12 @@ public class IRBuilder2 <: Resource {
         return result
     }
 
+    // These intermediate names are useful when inspecting debug IR. Optimized
+    // bitcode only needs the name supplied for the field address itself.
+    private func AddressTemporaryName(prefix: String, suffix: String): String {
+        return if (nameAddressTemporaries) { prefix + suffix } else { "" }
+    }
+
     public func CreateGEP(cgVal: CGValue, idxList: ArrayList<UInt64>, name!: String = ""): CGValue {
         var ret = cgVal.GetRawValue()
         let pointerCGType = cgVal.GetCGType() ?? throw IllegalArgumentException("expected CGValue with CGType")
@@ -4899,7 +4902,7 @@ public class IRBuilder2 <: Resource {
             } else if (let Some(classCGType) <- (eleType as CGClassType)) {
                 ret = GetPayloadFromObject(ret)
                 let layoutType = classCGType.GetLayoutType()
-                ret = CreateBitCast(ret, unsafe { LLVMPointerType(layoutType, 1u32) }, name: name + ".payload")
+                ret = CreateBitCast(ret, unsafe { LLVMPointerType(layoutType, 1u32) }, name: AddressTemporaryName(name, ".payload"))
                 ret = CreateStructGEP(layoutType, ret, UInt32(idx + offsetForAutoEnv), name: name)
             } else if (let Some(arrayCGType) <- (eleType as CGArrayType)) {
                 let rawArrayTy = (arrayCGType.GetOriginal() as RawArrayType) ??
@@ -4914,7 +4917,7 @@ public class IRBuilder2 <: Resource {
                     0u32
                 }
                 ret = CreateBitCast(ret, unsafe { LLVMPointerType(eleType.GetLLVMType(), retAddrspace) },
-                    name: name + ".base")
+                    name: AddressTemporaryName(name, ".base"))
                 ret = CreateStructGEP(eleType.GetLLVMType(), ret, UInt32(idx), name: name)
             }
             if (stepEleIsStaticHeap && !stepSkippedHeader) {
@@ -4934,7 +4937,7 @@ public class IRBuilder2 <: Resource {
                         0u32
                     }
                     ret = CreateBitCast(ret, unsafe { LLVMPointerType(eleType.GetLLVMType(), retAddrspace) },
-                        name: name + ".cast")
+                        name: AddressTemporaryName(name, ".cast"))
                 }
             }
             if (let Some(trackedBase) <- basePtr) {
@@ -4958,7 +4961,7 @@ public class IRBuilder2 <: Resource {
         let objectSlotType = unsafe { LLVMPointerType(i8PtrType, 1u32) }
         // C++: CJNativeIRBuilder.cpp:1976-1983 GetPayloadFromObject; peel the AS1 GEP base with
         // SafepointIRVerifier.cpp:991-1003 uncolorIfGCPtr before deriving the payload address.
-        let objectSlot = CreateBitCast(objectValue, objectSlotType, name: "obj.payload.slot")
+        let objectSlot = CreateBitCast(objectValue, objectSlotType, name: AddressTemporaryName("", "obj.payload.slot"))
         let headerSlots = if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
             1u64
         } else {
@@ -4967,7 +4970,7 @@ public class IRBuilder2 <: Resource {
         }
         let indices = ArrayList<LLVMValueRef>()
         indices.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(GetLLVMContext().raw), headerSlots, 0) })
-        let payload = CreateGEP(i8PtrType, objectSlot, indices, name: "obj.payload")
+        let payload = CreateGEP(i8PtrType, objectSlot, indices, name: AddressTemporaryName("", "obj.payload"))
         TrackBasePtr(payload, objectValue)
         return payload
     }
@@ -5244,13 +5247,24 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CallArrayIntrinsicGetSize(array: LLVMValueRef): LLVMValueRef {
+        return LoadArrayLength(GetPayloadFromObject(array))
+    }
+
+    private func LoadArrayLength(payload: LLVMValueRef): LLVMValueRef {
         let i64Type = unsafe { LLVMInt64TypeInContext(GetLLVMContext().raw) }
         let arrayBaseType = CGType.GetArrayBaseType(GetCGContext())
-        let payloadPtr = CreateBitCast(GetPayloadFromObject(array),
+        let payloadPtr = CreateBitCast(payload,
             unsafe { LLVMPointerType(arrayBaseType, 1u32) }, name: "array.base")
         let ptrToArrayLen = CreateBitCast(payloadPtr, unsafe { LLVMPointerType(i64Type, 1u32) },
             name: "array.len.ptr")
-        return CreateLoad(i64Type, ptrToArrayLen, name: "array.len")
+        // Every allocated array has a nonnegative Int64 length, including
+        // empty arrays. The header field is a scalar for every element type.
+        let length = BuildPlainLoad(i64Type, ptrToArrayLen, "array.len")
+        LLVMSetInstructionMetadata(GetLLVMContext(), length, "range", GetCGContext().GetArrayLengthRange())
+        // MArray::SetLength initializes the header before allocation returns.
+        // Element writes and GC relocation preserve its value.
+        LLVMSetInstructionMetadata(GetLLVMContext(), length, "invariant.load", GetCGContext().GetEmptyMDTuple())
+        return length
     }
 
     public func CallArrayIntrinsicIndexCheck(array: LLVMValueRef, index: LLVMValueRef): Unit {
@@ -5288,11 +5302,11 @@ public class IRBuilder2 <: Resource {
 
     public func GetArrayElementAddr(rawArrayTy: RawArrayType, array: LLVMValueRef, index: LLVMValueRef,
         isChecked: Bool): LLVMValueRef {
+        let payload = GetPayloadFromObject(array)
         if (isChecked) {
-            CallArrayIntrinsicIndexCheck(array, index)
+            EmitIndexCheck(LoadArrayLength(payload), index, true)
         }
         let arrayLayoutType = CGArrayType.GenerateArrayLayoutType(cgMod, rawArrayTy)
-        let payload = GetPayloadFromObject(array)
         let typedPayload = CreateBitCast(payload, unsafe { LLVMPointerType(arrayLayoutType, 1u32) },
             name: "arr.payload")
         let indices = ArrayList<LLVMValueRef>()
@@ -5653,7 +5667,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateBitCast(value: LLVMValueRef, destType: LLVMTypeRef, name!: String = "bitcast"): LLVMValueRef {
         var result = LLVMNullValue()
-        if (name.isEmpty()) {
+        if (name.isEmpty() || (!nameAddressTemporaries && name == "bitcast")) {
             result = unsafe { LLVMBuildBitCast(builder.raw, value, destType, EMPTY_CSTRING) }
         } else {
             try (nameCString = InstructionName(name)) {

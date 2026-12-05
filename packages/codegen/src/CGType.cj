@@ -154,6 +154,19 @@ public open class CGType {
     protected let cgCtx: CGContext
     protected let chirType: Type
     protected var llvmType: Option<LLVMTypeRef> = None
+    private var classifiedType = LLVMNullType()
+    private var literalStructPointer: Bool = false
+
+    func IsLiteralStructPointer(): Bool {
+        // Recursive completion can replace llvmType. Literal vs. identified is
+        // immutable for any one LLVM struct, including an opaque named struct.
+        let raw = llvmType ?? LLVMNullType()
+        if (raw.toUIntNative() != classifiedType.toUIntNative()) {
+            literalStructPointer = IsLitStructPtrType(raw)
+            classifiedType = raw
+        }
+        return literalStructPointer
+    }
     protected var layoutType: Option<LLVMTypeRef> = None
     protected let containedCGTypes: ArrayList<CGType> = ArrayList<CGType>()
     protected var cgTypeKind: CGTypeKind

@@ -328,6 +328,38 @@ public class CodeGenHotPathPerfTest {
     }
 
     @TestCase
+    public func gcStructBirthInitPrecedesTheOriginalRootStore(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ty = GetOrCreateNamedStructType(ctx, "RootSlot")
+            SetStructTypeBody(ty, ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)]))
+            let signature = unsafe { LLVMFunctionType(LLVMVoidTypeInContext(ctx.raw), CPointer<LLVMTypeRef>(), 0u32, 0) }
+            let body = module.GetOrInsertFunction("birth_init", signature)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(body, "entry"))
+            let plain = ir.CreateEntryAlloca(ty, name: "plain")
+            let observable = ir.CreateEntryAlloca(ty, name: "observable")
+            unsafe { LLVMSetVolatile(LLVMGetNextInstruction(observable), 1) }
+            ir.CreateRetVoid()
+            CGFunction.AddZeroInitForStructWithRefField(module, body)
+            @Assert(module.Verify())
+            let text = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(text.split("call void @llvm.cj.memset").size - 1, 2)
+            @Expect(text.contains("store %RootSlot zeroinitializer"))
+            @Expect(text.contains("store volatile %RootSlot zeroinitializer"))
+            let cast = unsafe { LLVMGetNextInstruction(plain) }
+            @Assert(!cast.isNull() && !unsafe { LLVMIsABitCastInst(cast) }.isNull())
+            let clear = unsafe { LLVMGetNextInstruction(cast) }
+            @Assert(!clear.isNull() && !unsafe { LLVMIsACallInst(clear) }.isNull())
+            @Expect(unsafe { LLVMGetOperand(cast, 0u32) }.toUIntNative(), plain.toUIntNative())
+            @Expect(unsafe { LLVMSelfhostCallBaseGetArgOperand(clear, 0u32) }.toUIntNative(), cast.toUIntNative())
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     public func scratchGrowthPreservesNestedCallInvokeGEPAndPhiOperands(): Unit {
         let module = NewModule(CHIRBuilder(CHIRContext()))
         let ir = IRBuilder2(module)

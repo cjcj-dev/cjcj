@@ -591,6 +591,31 @@ public class ArenaCodeGenTest {
     }
 
     @TestCase
+    public func nonzeroConstantDivisorNeedsNoExceptionHelper(): Unit {
+        let c = CHIRContext()
+        let b = CHIRBuilder(c)
+        let pkg = b.CreatePackage(fixtureName)
+        let ty = c.GetInt8Ty()
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([ty]), ty), "divideBySeven", packageName: fixtureName)
+        fn.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+        let input = b.CreateParameter(ty, FixtureLocation(1), fn)
+        let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+        let slot = b.CreateAllocate(c.GetRefTy(ty), ty, entry)
+        let ret = slot.GetResult().getOrThrow()
+        fn.SetReturnValue(ret)
+        let seven = b.CreateConstant(ty, IntLiteral(ty, 7u64), entry)
+        let quotient = b.CreateBinaryExpression(ExprKind.DIV, ty, input, seven.GetResult().getOrThrow(), entry,
+            overflowStrategy: OverflowStrategy.THROWING)
+        entry.AppendExpressions(ArrayList<Expression>([slot, seven, quotient,
+            b.CreateStore(quotient.GetResult().getOrThrow(), ret, entry)]))
+        entry.AppendTerminator(b.CreateExit(None, entry))
+        let ir = EmitFixture(b, pkg, [fn])
+        @Expect(ir.contains("sdiv i8"))
+        @Expect(!ir.contains("CreateArithmeticException_msg.cold."))
+        @Expect(!ir.contains("CreateOverflowException_msg.cold."))
+    }
+
+    @TestCase
     public func arenaCodeGenSucceedsWithAllLegacyBodiesDetached(): Unit {
         let (b, pkg, fn, lifted) = BuildArenaFixture()
         let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)

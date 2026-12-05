@@ -21,6 +21,8 @@ class ArenaCodeGenBody {
     prop hasValuesToLoad: Bool { get() { valuesToLoad.isSome() } }
     prop hasBoxedValuesToLoad: Bool { get() { boxedValuesToLoad.isSome() } }
     let symbols: ArenaCodeGenSymbols
+    private var lastPackedLocation: UInt64 = 0
+    private var lastLocation = INVALID_LOCATION
     private let groups: Array<Option<BlockGroup>>
     private let blocks: Array<Option<Block>>
     private let values: Array<Option<Value>>
@@ -90,14 +92,22 @@ class ArenaCodeGenBody {
             let blockId = UInt32(i)
             var exprId = reader.ReadBlock(blockId).firstExpr
             while (exprId != ARENA_INVALID_ID) {
-                let expr = DecodeArenaCodeGenExpression(this, exprId, block)
+                let row = reader.ReadExpr(exprId)
+                let expr = DecodeArenaCodeGenExpression(this, exprId, row, block)
                 expressions[Int64(exprId)] = Some(expr)
                 block.AppendExprOnly(expr)
-                let result = reader.ReadExpr(exprId).result
+                let result = row.result
                 if (result != ARENA_INVALID_ID) { ValueAt(result).AsLocalVar().getOrThrow().SetExpr(expr) }
                 exprId = reader.ReadLink(exprId).next
             }
         }
+    }
+
+    func Location(packed: UInt64): DebugLocation {
+        if (packed == lastPackedLocation) { return lastLocation }
+        lastLocation = reader.DecodeLocation(packed)
+        lastPackedLocation = packed
+        return lastLocation
     }
 
     func BlockAt(id: BlockId): Block { blocks[Int64(id)].getOrThrow() }
@@ -109,13 +119,14 @@ class ArenaCodeGenBody {
         return value
     }
 
+    @When[test]
     func IsValueDecoded(id: ValId): Bool { values[Int64(ArenaValueIndex(id))].isSome() }
 
     private func BindValue(id: ValId, value: Value): Unit {
         let index = Int64(ArenaValueIndex(id))
         if (!value.IsGlobal()) {
-            value.AppendAttributeInfo(DecodeArenaCodeGenAttributes(reader.ValueAttributes(id)))
-            value.SetDebugLocation(reader.DecodeLocation(reader.ValueLocation(id)))
+            ApplyArenaCodeGenAttributes(value, reader.ValueAttributes(id))
+            value.SetDebugLocation(Location(reader.ValueLocation(id)))
             ApplyArenaCodeGenAnnotations(value, reader, reader.ValueAnnotations(id))
             valueIds[value.nodeId] = index
         }
@@ -231,13 +242,14 @@ private let arenaHighAttributes = [
     Attribute.NO_STACK_GROW, Attribute.NO_WRITE_BARRIER, Attribute.SYSTEM_STACK
 ]
 
-func DecodeArenaCodeGenAttributes(words: (UInt64, UInt64)): AttributeInfo {
+func ApplyArenaCodeGenAttributes(node: Base, words: (UInt64, UInt64)): Unit {
     let (low, high) = words
+    if ((low | high) == 0) { return }
     let info = AttributeInfo(low)
     if (high != 0) {
         for (attr in arenaHighAttributes) {
             if ((high & (1u64 << UInt64(AttributeIndex(attr) - 64))) != 0) { info.Enable(attr) }
         }
     }
-    return info
+    node.AppendAttributeInfo(info)
 }
