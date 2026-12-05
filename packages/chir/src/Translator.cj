@@ -3498,7 +3498,10 @@ class Translator {
             SetPayloadWord(lambda, 3, emit.body.WordAt(emit.body.Payload(emit.DefExpr(lambda)), 3) | 2u64)
         }
         let lambdaValue = lambda
-        localValSymbolTable.Set(funcDecl, lambdaValue)
+        // The template owns the declaration binding for local generic functions.
+        if (item.isNone() || !funcDecl.TestAttr(AstAttribute.GENERIC)) {
+            localValSymbolTable.Set(funcDecl, lambdaValue)
+        }
         if (let Some(concrete) <- item) { state.localInstances[concrete.mangledName] = lambdaValue }
         if (item.isNone() && (let Some(registry) <- mono)) {
             for (specialized in registry.catalog.FindByGenericDecl(funcDecl) where registry.MatchesLexicalScope(specialized, subst)) {
