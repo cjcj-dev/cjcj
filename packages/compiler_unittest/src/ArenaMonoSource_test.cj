@@ -129,6 +129,108 @@ class ArenaMonoSourceTest {
     }
 
     @TestCase
+    func localGenericFunctionInGlobalInitializer(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            let value = { =>
+                func id<T>(v: T): T { v }
+                id<Int64>(1)
+            }()
+            public func probe(): Int64 { value }
+            """)
+    }
+
+    @TestCase
+    func localFunctionInGenericMemberInitializer(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            class Box<T> {
+                let f = { x: T =>
+                    func id(v: T): T { v }
+                    id(x)
+                }
+                init() {}
+                func apply(x: T): T { f(x) }
+            }
+            public func probe(): Int64 { Box<Int64>().apply(1) }
+            """)
+    }
+
+    @TestCase
+    func genericInterfaceMethodOnStruct(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            interface I { func f<V>(y: V): V }
+            struct S <: I {
+                public func f<V>(y: V): V { y }
+            }
+            func invoke<T>(x: T): Int64 where T <: I { x.f<Int64>(42) }
+            public func probe(): Int64 { invoke<S>(S()) }
+            """)
+    }
+
+    @TestCase
+    func genericInterfaceMethodOnGenericExtend(): Unit {
+        CompileToRawCHIR("""
+            package mono_source
+            interface I { func f<V>(y: V): V }
+            struct G<A> {
+                let value: A
+                init(value: A) { this.value = value }
+            }
+            extend<A> G<A> <: I {
+                public func f<V>(y: V): V {
+                    let value: A = this.value
+                    y
+                }
+            }
+            func invoke<T>(x: T): Int64 where T <: I { x.f<Int64>(42) }
+            public func probe(): Int64 { invoke<G<Bool>>(G<Bool>(true)) }
+            """)
+    }
+
+    @TestCase
+    func frozenInterfaceImplementationIsRetained(): Unit {
+        let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
+        try {
+            let dep = CompileFixture(dir, "dep", """
+                package dep
+                public interface I { func read(): Int64 }
+                public struct S <: I {
+                    public init() {}
+                    @Frozen
+                    public func read(): Int64 { 42 }
+                }
+                """)
+            @Assert(FileUtil.WriteBufferToASTFile(dir + "/dep.cjo", dep.ExportAST(false, dep.GetSourcePackages()[0])))
+            let ci = CompileFixture(dir, "use", """
+                package use
+                import dep.*
+                func invoke<T>(x: T): Int64 where T <: I { x.read() }
+                public func probe(): Int64 { invoke<S>(S()) }
+                """)
+            let pkg = ci.GetSourcePackages()[0]
+            let catalog = pkg.monoCatalog.getOrThrow()
+            @Expect(catalog.usedSrcImportedDecls.toArray().any({ decl => decl.identifier.Val() == "read" }))
+            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+            @Assert(ci.PerformCHIRCompilation())
+        } finally {
+            removeIfExists(dir, recursive: true)
+        }
+    }
+
+    private func CompileToRawCHIR(source: String): Unit {
+        let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
+        try {
+            let ci = CompileFixture(dir, "mono_source", source)
+            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+            @Assert(ci.PerformCHIRCompilation())
+        } finally {
+            removeIfExists(dir, recursive: true)
+        }
+    }
+
+    @TestCase
     func generatedGenericMockConstructorIsCollected(): Unit {
         let dir = FSDirectory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
         try {

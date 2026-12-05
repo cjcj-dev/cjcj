@@ -662,10 +662,13 @@ private class MonoCollector {
                 matched.getOrThrow()
             } else { base }
             frame.steps.add({ =>
-                // Legacy RearrangeReferences redirects the call to an existing
-                // implementation. Discovering a virtual target adds no MonoItem.
                 let impl = FindImplFuncForAbstractFunc(base, fn, targetBase) ?? fn
                 catalog.RecordResolvedMethod(ref, subst, impl)
+                if (impl != fn && (impl.TestAttr(Attribute.SRC_IMPORTED) || policy.RequireInstantiation(impl) ||
+                    (impl.outerDecl.map({ outer => policy.RequireInstantiation(outer) }) ?? false))) {
+                    // Derive the implementation's owner from the concrete receiver.
+                    CollectMember(ref, impl, subst, None, receiver)
+                }
             })
         }
     }

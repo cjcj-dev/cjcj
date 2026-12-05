@@ -4,7 +4,7 @@ import std.collection.*
 import cjcj::ast.{Attribute as AstAttr, ArrayTy, ClassThisTy, ClassTy, Decl, EnumTy, FuncDecl, FuncTy,
     GenericsTy, InterfaceTy, IntersectionTy, IsInstanceConstructor, MemberAccess, MonoCatalog, MonoItem, MonoKey,
     NameReferenceExpr, RefEnumTy, StructTy, TupleTy, Ty, TypeAliasTy, TypeKind as AstTypeKind,
-    TypeSubst, UnionTy, VArrayTy}
+    TypeSubst, UnionTy, VArrayTy, VarDecl}
 import cjcj::sema.{GenerateTypeMapping, Promotion, TypeManager}
 import cjcj::option.GlobalOptions
 import cjcj::sema.GenericInstantiation.{GetDeclTy, InstantiationPolicy}
@@ -100,8 +100,10 @@ class ArenaMonoFunctions {
 
     func IsNestedLambda(item: MonoItem): Bool {
         let decl = item.genericDecl
+        let owner = (decl as FuncDecl).flatMap({ fn => fn.ownerFunc }).flatMap({ fn => fn.outerDecl }) ??
+            decl.outerDecl
         return !item.isConst && !decl.TestAttr(AstAttr.GLOBAL) &&
-            (decl.outerDecl.map({ owner => owner is FuncDecl }) ?? false)
+            (owner.map({ scope => scope is FuncDecl || scope is VarDecl }) ?? false)
     }
 
     func MatchesLexicalScope(item: MonoItem, active: Option<TypeSubst>): Bool {
