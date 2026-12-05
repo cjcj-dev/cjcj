@@ -572,6 +572,8 @@ function invocationImports(options) {
     fd_seek(fd,offset,whence,out) { return fd >= 0 && fd <= 2 ? 70 : 8; },
     args_sizes_get: (n,s) => sizes(argv,n,s), args_get: (t,p) => write(argv,t,p),
     environ_sizes_get: (n,s) => sizes(environ,n,s), environ_get: (t,p) => write(environ,t,p),
+    // Worker scheduling is preemptive. WASI yield is an advisory hint.
+    sched_yield: () => 0,
     fd_write(fd,iov,n,out) {
       if (fd !== 1 && fd !== 2) return 8;
       const vec = region(iov >>> 0,(n >>> 0)*8); let total = 0;
