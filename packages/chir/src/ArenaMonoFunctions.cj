@@ -1,12 +1,11 @@
 package cjcj::chir
 
 import std.collection.*
-import std.core.Box as CoreBox
-import cjcj::ast.{ASTKind, Attribute as AstAttr, ArrayExpr, ArrayLit, ArrayTy, CallExpr, ClassThisTy,
-    ClassTy, Decl, EnumTy, Expr, FuncDecl, FuncTy, GenericsTy, InterfaceTy, IntersectionTy, IsInstanceConstructor,
-    MemberAccess, MonoCatalog, MonoItem, MonoKey, NameReferenceExpr, Node, RefEnumTy, StructTy, TupleTy, Ty,
-    TypeAliasTy, TypeKind as AstTypeKind, TypeSubst, UnionTy, VArrayTy, VarDecl, VisitAction, Walker}
-import cjcj::sema.{GenerateTypeMapping, GetRealTarget, TypeManager}
+import cjcj::ast.{Attribute as AstAttr, ArrayTy, ClassThisTy, ClassTy, Decl, EnumTy, FuncDecl, FuncTy,
+    GenericsTy, InterfaceTy, IntersectionTy, IsInstanceConstructor, MemberAccess, MonoCatalog, MonoItem, MonoKey,
+    NameReferenceExpr, RefEnumTy, StructTy, TupleTy, Ty, TypeAliasTy, TypeKind as AstTypeKind,
+    TypeSubst, UnionTy, VArrayTy}
+import cjcj::sema.{GenerateTypeMapping, TypeManager}
 
 private func SameMonoType(left: Ty, right: Ty): Bool {
     if (refEq(left, right)) { return true }
@@ -157,61 +156,6 @@ class ArenaMonoFunctions {
             outer = scope.outerDecl
         }
         return if (required) { Some(mapping) } else { None }
-    }
-
-    private func CheckFallbackCallee(ref: Option<NameReferenceExpr>, target: Option<FuncDecl>, result: Option<Ty>,
-        initTypeArgs!: Option<ArrayList<Ty>> = None): Unit {
-        if ((let Some(args) <- initTypeArgs) && args.any({ ty => ty.HasGeneric() })) { return }
-        if ((let Some(fn) <- target) && !fn.TestAttr(AstAttr.ENUM_CONSTRUCTOR) &&
-            ConcreteBindings(ref, fn, result, None).isSome()) {
-            throw IllegalStateException("compatibility lowering cannot bind catalog specialization of " + fn.identifier.Val())
-        }
-    }
-
-    func CheckFallbackBody(root: Node): Unit {
-        let body: Node = if (let Some(fn) <- (root as FuncDecl)) {
-            if (IsInstanceConstructor(fn) && (let Some(owner) <- fn.outerDecl) &&
-                (owner.astKind == ASTKind.CLASS_DECL || owner.astKind == ASTKind.STRUCT_DECL)) {
-                for (member in owner.GetMemberDeclPtrs() where !member.TestAttr(AstAttr.STATIC)) {
-                    if ((let Some(field) <- (member as VarDecl)) && (let Some(expr) <- field.initializer)) {
-                        CheckFallbackBody(expr)
-                    }
-                }
-            }
-            fn.funcBody.flatMap({ b => b.body }) ?? return
-        } else if (let Some(field) <- (root as VarDecl)) { field.initializer ?? return } else { root }
-        let walkerBox = CoreBox<Option<Walker>>(None)
-        let walker = Walker(body, localVisits: true, visitPre: { node: Node =>
-            if ((let Some(expr) <- (node as Expr)) && (let Some(lowered) <- expr.desugarExpr)) {
-                walkerBox.value.getOrThrow().WalkNode(lowered)
-                return VisitAction.SKIP_CHILDREN
-            }
-            match (node) {
-                case call: CallExpr =>
-                    let ref = call.baseFunc.flatMap({ base => base as NameReferenceExpr })
-                    var callee = call.resolvedFunction
-                    if (callee.isNone()) { callee = ref.flatMap({ r => r.GetTarget() }).flatMap({ d => d as FuncDecl }) }
-                    if (let Some(fn) <- callee) {
-                        CheckFallbackCallee(ref, fn, call.GetTy())
-                        let args = Translator.ActiveCallArgs(call)
-                        for (i in 0..args.size where args[i].map({ a => a.TestAttr(AstAttr.HAS_INITIAL) }) ?? false) {
-                            CheckFallbackCallee(ref, Translator.DefaultValueFuncDecl(fn, i), call.GetTy())
-                        }
-                    }
-                case ref: NameReferenceExpr =>
-                    CheckFallbackCallee(ref, GetRealTarget(ref.GetTarget()).flatMap({ d => d as FuncDecl }), ref.GetTy())
-                case array: ArrayExpr =>
-                    let ty = array.GetTy()
-                    CheckFallbackCallee(None, array.initFunc, ty, initTypeArgs: ty.map({ t => t.typeArgs }))
-                case lit: ArrayLit =>
-                    let ty = lit.GetTy()
-                    CheckFallbackCallee(None, lit.initFunc, ty, initTypeArgs: ty.map({ t => t.typeArgs }))
-                case _ => ()
-            }
-            VisitAction.WALK_CHILDREN
-        })
-        walkerBox.value = walker
-        walker.Walk()
     }
 
     func Find(decl: Decl, mapping: TypeSubst): Option<Function> {

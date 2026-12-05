@@ -203,9 +203,9 @@ class ArenaA2CPerfTest {
         let f8 = makeFixture()
         let (res8, _, _) = f8.Build(workers: 8)
 
-        @Expect(res1.directTranslatedCount, 80)
+        @Expect(res1.directTranslatedCount, 84)
         @Expect(res1.fallbackTranslatedCount, 0)
-        @Expect(res8.directTranslatedCount, 80)
+        @Expect(res8.directTranslatedCount, 84)
         @Expect(res8.fallbackTranslatedCount, 0)
 
         let buf1 = ChirArenaSerializer.Serialize(res1.arena.ToWirePackage())

@@ -103,25 +103,20 @@ public class InvokeOriginalCalleeTest {
         decl.SetTy(AstFuncTy(Array<AstTy>(1, repeat: astInt), astInt))
         let table = FaithfulAST2CHIRNodeMap()
         table.Set(decl, parent)
-        let translator = InitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()), table,
-            deserializedVals: HashMap<String, Value>())
         let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
             "_CNhost", srcCodeIdentifier: "host", packageName: "dispatch")
-        let body = builder.CreateBlockGroup(host)
-        host.InitBody(body)
-        let block = builder.CreateBlock(body)
-        body.SetEntryBlock(block)
-        translator.SetCurrentBlock(block)
-        let callerExpr = builder.CreateConstant(int64, IntLiteral(1), block)
-        block.AppendExpression(callerExpr)
+        let types = ChirTypeArena()
+        types.ImportFunctionDecl(parent)
+        types.ImportFunctionDecl(child)
+        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
+            table, host, types)
+        let caller = emit.CreateConstant(int64, IntLiteral(1), block)
         let info = FaithfulInstCalleeInfo(parentTy, childTy, ArrayList<Type>([childTy, int64]), int64,
             ArrayList<Type>(), true, decl)
-        let call = translator.GenerateInvokeCallContext(info, callerExpr.GetResult().getOrThrow(),
-            ArrayList<Value>())
-        let invoke = builder.CreateInvoke(int64, call, block)
-        block.AppendExpression(invoke)
-        let observed = invoke.GetCallee().GetIdentifier()
-        println("INVOKE_ORIGINAL_CALLEE expected=@_CNparentRead observed=${observed} child=@_CNchildRead")
+        let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>())
+        let invoke = emit.CreateInvoke(int64, call, block)
+        let id = emit.body.ReadValue(emit.body.Operand(emit.DefExpr(invoke), 0)).meta
+        let observed = types.ReadString(types.ReadFunction(id).name)
         @Expect(observed, "@_CNparentRead")
     }
 }

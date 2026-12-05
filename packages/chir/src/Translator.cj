@@ -9,6 +9,7 @@ import cjcj::option.{GlobalOptions, OptimizationFlag}
 import cjcj::sema.GenerateTypeMapping
 import cjcj::sema.GenericInstantiation.GenericInstantiationManager
 import cjcj::ast.{ASTKind, ASTMode, TypeSubst}
+import cjcj::ast.GetVarsInitializationOrderWithPositions as AstGetVarsInitializationOrderWithPositions
 import cjcj::ast.GetReceiverMode
 import cjcj::ast.IsInstanceConstructor as AstIsInstanceConstructor
 import cjcj::ast.IsValidCFuncConstructorCall
@@ -91,6 +92,191 @@ import cjcj::ast.VisitAction as AstVisitAction
 import cjcj::ast.Walker as AstWalker
 import cjcj::ast.WildcardPattern as AstWildcardPattern
 import cjcj::ast.WhileExpr as AstWhileExpr
+
+// C++: CHIR/AST2CHIR/TranslateASTNode/TranslateCallExpr.cpp:48-58.
+internal func IsCallRegularInit(expr: AstCallExpr): Bool {
+    if (let Some(resolvedFunction) <- expr.resolvedFunction) {
+        if (AstIsInstanceConstructor(resolvedFunction)) {
+            var callOtherInit = false
+            if (let Some(baseFunc) <- expr.baseFunc) {
+                if (let Some(refExpr) <- (baseFunc as AstRefExpr)) {
+                    callOtherInit = refExpr.isThis || refExpr.isSuper
+                }
+            }
+            return !callOtherInit
+        }
+    }
+    return false
+}
+
+internal class SecondSwitchInfo {
+    public let ep: AstEnumPattern
+    public let caseId: Int64
+    public let loc: DebugLocation
+
+    public init(ep: AstEnumPattern, caseId: Int64, loc: DebugLocation) {
+        this.ep = ep
+        this.caseId = caseId
+        this.loc = loc
+    }
+}
+
+// C++: CHIR/AST2CHIR/Utils.cpp:173-176.
+func CollectFrozenFuncDecl(funcDecl: AstFuncDecl, opts: GlobalOptions): Bool {
+    return opts.IsCHIROptimizationLevelOverO2() && funcDecl.isFrozen &&
+        !funcDecl.TestAttr(AstAttribute.ABSTRACT)
+}
+
+// C++: CHIR/AST2CHIR/Utils.cpp:178-182.
+func IsLocalVarDecl(decl: AstDecl): Bool {
+    return decl.astKind == ASTKind.VAR_DECL && !decl.TestAttr(AstAttribute.STATIC) &&
+        !decl.TestAttr(AstAttribute.GLOBAL)
+}
+
+// C++: CHIR/AST2CHIR/Utils.cpp:184-208.
+func IsSrcImportedDecl(decl: AstDecl, opts: GlobalOptions): Bool {
+    if (!decl.TestAttr(AstAttribute.IMPORTED)) {
+        return false
+    }
+    if (decl.IsConst()) {
+        return true
+    }
+    if (let Some(funcDecl) <- (decl as AstFuncDecl)) {
+        if (CollectFrozenFuncDecl(funcDecl, opts)) {
+            return true
+        }
+    }
+    if (decl.TestAttr(AstAttribute.STATIC) && decl.astKind == ASTKind.VAR_DECL) {
+        if (let Some(outerDecl) <- decl.outerDecl) {
+            if (outerDecl.IsNominalDecl()) {
+                for (member in outerDecl.GetMemberDecls()) {
+                    if (member.TestAttr(AstAttribute.CONSTRUCTOR) &&
+                        member.TestAttr(AstAttribute.STATIC) &&
+                        IsSrcCodeImportedGlobalDecl(member, opts)) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+// C++: CHIR/AST2CHIR/Utils.cpp:210-213.
+func IsSrcCodeImportedGlobalDecl(decl: AstDecl, opts: GlobalOptions): Bool {
+    return IsSrcImportedDecl(decl, opts) && !IsLocalVarDecl(decl)
+}
+
+// Static member func and global func should create alloc node for print `unused variable` warning.
+internal func ShouldCreateAlloc(decl: AstVarDecl, opts: GlobalOptions, rValueIsEmpty: Bool): Bool {
+    if (decl.isConst) {
+        return !rValueIsEmpty
+    }
+    if (rValueIsEmpty || decl.isVar || opts.enableCompileDebug || opts.enableCoverage) {
+        return true
+    }
+    if (let Some(initializerExpr) <- decl.initializer) {
+        if (let Some(refExpr) <- (initializerExpr as AstRefExpr)) {
+            if (let Some(target) <- refExpr.ref.target) {
+                if (target.astKind == ASTKind.FUNC_DECL &&
+                    target.TestAnyAttr(AstAttribute.GLOBAL, AstAttribute.STATIC)) {
+                    return true
+                }
+            }
+        }
+        if (let Some(memberAccess) <- (initializerExpr as AstMemberAccess)) {
+            if (let Some(target) <- memberAccess.target) {
+                if (target.astKind == ASTKind.FUNC_DECL && target.TestAttr(AstAttribute.STATIC)) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+internal class ControlType {
+    public static const BREAK: Int64 = 0
+    public static const CONTINUE: Int64 = 1
+    public static const RETURN: Int64 = 2
+    public static const NORMAL: Int64 = 3
+    public static const MAX_TYPES: Int64 = 4
+}
+
+internal class ScopeContext <: Resource {
+    private let scopeInfo: ArrayList<Int64>
+    private var closed: Bool = false
+
+    public init(scopeInfo: ArrayList<Int64>) {
+        this.scopeInfo = scopeInfo
+        scopeInfo.add(-1)
+    }
+
+    public func close(): Unit {
+        if (closed) {
+            return
+        }
+        scopeInfo.remove(at: scopeInfo.size - 1)
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        return closed
+    }
+
+    public func ScopePlus(): Unit {
+        scopeInfo[scopeInfo.size - 1] = scopeInfo[scopeInfo.size - 1] + 1
+    }
+}
+
+public class FaithfulInstCalleeInfo {
+    public let instParentCustomTy: Type
+    public let thisType: Type
+    public let instParamTys: ArrayList<Type> = ArrayList<Type>()
+    public let instRetTy: Type
+    public let instantiatedTypeArgs: ArrayList<Type> = ArrayList<Type>()
+    public let isVirtualFuncCall: Bool
+    public let originalFuncDecl: AstFuncDecl
+
+    public init(instParentCustomTy: Type, thisType: Type, instParamTys: ArrayList<Type>, instRetTy: Type,
+        instantiatedTypeArgs: ArrayList<Type>, isVirtualFuncCall: Bool, originalFuncDecl: AstFuncDecl) {
+        this.instParentCustomTy = instParentCustomTy
+        this.thisType = thisType
+        for (ty in instParamTys) {
+            this.instParamTys.add(ty)
+        }
+        this.instRetTy = instRetTy
+        for (ty in instantiatedTypeArgs) {
+            this.instantiatedTypeArgs.add(ty)
+        }
+        this.isVirtualFuncCall = isVirtualFuncCall
+        this.originalFuncDecl = originalFuncDecl
+    }
+}
+
+private let FAITHFUL_TRANSLATOR_MANGLE_CANGJIE_PREFIX: String = "_C"
+private let FAITHFUL_TRANSLATOR_MANGLE_CHIR_LAMBDA_PREFIX: String = "_CL"
+private let FAITHFUL_TRANSLATOR_MANGLE_DOLLAR_PREFIX: String = "$"
+private let FAITHFUL_TRANSLATOR_MANGLE_WILDCARD_PREFIX: String = "_"
+
+private func FaithfulTranslatorStartsWith(value: String, prefix: String): Bool {
+    return value.size >= prefix.size && value[0..prefix.size] == prefix
+}
+
+private func FaithfulTranslatorReplaceManglePrefixWith(mangledName: String, newPrefix: String): String {
+    if (FaithfulTranslatorStartsWith(mangledName, FAITHFUL_TRANSLATOR_MANGLE_CANGJIE_PREFIX)) {
+        return newPrefix + mangledName[FAITHFUL_TRANSLATOR_MANGLE_CANGJIE_PREFIX.size..]
+    }
+    throw IllegalArgumentException("Mangle name has no _C prefix to be replaced: " + mangledName)
+}
+
+internal func FaithfulTranslatorGenerateLambdaFuncMangleName(baseFunc: Function, counter: UInt64): String {
+    return FaithfulTranslatorReplaceManglePrefixWith(baseFunc.GetIdentifierWithoutPrefix(),
+        FAITHFUL_TRANSLATOR_MANGLE_CHIR_LAMBDA_PREFIX) +
+        FAITHFUL_TRANSLATOR_MANGLE_DOLLAR_PREFIX + counter.toString() +
+        FAITHFUL_TRANSLATOR_MANGLE_WILDCARD_PREFIX
+}
+
 
 private class ArenaLeftValueInfo {
     public let base: Option<IrVal>
@@ -462,13 +648,168 @@ class Translator {
             let binding = (decl as AstVarWithPatternDecl).getOrThrow()
             let expr = TranslatorAST.RequireExpr(binding.initializer, "global pattern initializer")
             FlattenVarWithPatternDecl(TranslatorAST.RequirePattern(binding.irrefutablePattern, "global pattern"),
-                TranslateASTNode(expr, this), isLocalPattern: false)
+                Some(TranslateASTNode(expr, this).getOrThrow()), isLocalPattern: false)
         }
     }
 
     func LowerAnnotationTarget(global: GlobalVar, expr: AstExpr): Unit {
         let value = TranslateASTNode(expr, this).getOrThrow()
         SetExpressionLocation(emit.CreateStore(value, External(global), CurrentBlock()), global.GetDebugLocation())
+    }
+
+    func GuardPackageInitializer(flag: GlobalVar): Unit {
+        let boolTy = builder.context.GetBoolTy()
+        let entry = CurrentBlock()
+        let done = CreateBlock()
+        let run = CreateBlock()
+        let global = External(flag)
+        emit.CreateBranch(Load(boolTy, global, entry), done, run, entry)
+        emit.CreateExit(None, done)
+        currentBlock = run
+        MarkInitializerBlock()
+        emit.CreateStore(emit.CreateConstant(boolTy, BoolLiteral(true), run), global, run)
+    }
+
+    func MarkInitializerBlock(): Unit {
+        AppendAttrs(emit.body.ReadBlock(CurrentBlock()).value, ArenaAttr(Attribute.INITIALIZER), 0)
+    }
+
+    // A specific package can extend initialization code restored from its common part.
+    func ResumeInitializer(): Unit {
+        let group = emit.body.RootGroup()
+        blockGroupStack.add(group)
+        currentFunc = shell
+        currentBlock = Entry(group)
+        for (block in ArenaGroupBlocks(emit.body, group)) {
+            if ((emit.body.ValueAttributes(emit.body.ReadBlock(block).value)[0] & ArenaAttr(Attribute.INITIALIZER)) != 0) {
+                currentBlock = block
+                break
+            }
+        }
+        if (let Some(term) <- TerminatorOf(CurrentBlock())) { emit.RemoveExpr(term) }
+    }
+
+    func Preinitialize(): Unit {
+        emit.CreateIntrinsic(builder.context.GetUnitTy(), IntrinsicKind.PREINITIALIZE, [], [], CurrentBlock())
+    }
+
+    private func FindInitializerCall(fn: Function): Option<ExprId> {
+        let id = emit.pool.LookupFunction(fn)
+        var expr = emit.body.ReadBlock(CurrentBlock()).firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            if (ArenaKind(emit.body, expr) == ExprKind.APPLY && emit.body.ReadValue(emit.body.Operand(expr, 0)).meta == id) {
+                return expr
+            }
+            expr = emit.body.ReadLink(expr).next
+        }
+        return None
+    }
+
+    func CallInitializer(fn: Function): Unit {
+        if (fn.TestAttr(Attribute.DESERIALIZED) && shell.TestAttr(Attribute.DESERIALIZED)) {
+            if (let Some(expr) <- FindInitializerCall(fn)) {
+                emit.body.MoveExpr(expr, CurrentBlock())
+                return
+            }
+        }
+        emit.CreateApply(fn.GetReturnType().getOrThrow(), External(fn), ArenaCallContext(), CurrentBlock())
+    }
+
+    func RemoveInitializerCall(fn: Function): Unit {
+        if (let Some(expr) <- FindInitializerCall(fn)) { emit.RemoveExpr(expr) }
+    }
+
+    func InsertAnnotationInitializers(funcs: ArrayList<Function>): Unit {
+        if (funcs.isEmpty()) { return }
+        let block = CurrentBlock()
+        var previous = emit.body.ReadBlock(block).firstExpr
+        while (previous != ARENA_INVALID_ID) {
+            if (ArenaKind(emit.body, previous) == ExprKind.INTRINSIC &&
+                ArenaExprWords(emit.body, previous)[1] == UInt64(ArenaIntrinsicOrdinal(IntrinsicKind.PREINITIALIZE))) { break }
+            previous = emit.body.ReadLink(previous).next
+        }
+        ArenaRequire(previous != ARENA_INVALID_ID, "package initializer has no PREINITIALIZE")
+        for (fn in funcs) {
+            let expr = FindInitializerCall(fn) ?? emit.DefExpr(emit.CreateApply(builder.context.GetUnitTy(),
+                External(fn), ArenaCallContext(), block))
+            let next = emit.body.ReadLink(previous).next
+            if (next != expr) { emit.body.MoveExpr(expr, block, before: next) }
+            previous = expr
+        }
+    }
+
+    func StoreLiteral(global: GlobalVar, ty: Type, literal: LiteralValue): Unit {
+        emit.CreateStore(emit.CreateConstant(ty, literal, CurrentBlock()), External(global), CurrentBlock())
+    }
+
+    func LowerAnnotationInstance(global: GlobalVar, expr: AstExpr): Unit {
+        TranslateSubExprToLoc(expr, Some(External(global)))
+    }
+
+    func LowerAnnotationFactory(instances: ArrayList<GlobalVar>): Unit {
+        let block = CurrentBlock()
+        let intTy = builder.context.GetInt64Ty()
+        let size = emit.CreateConstant(intTy, IntLiteral(instances.size), block)
+        let objectTy = builder.context.GetRefTy(builder.context.GetObjectTy().getOrThrow())
+        let raw = emit.CreateRawArrayAllocate(builder.context.GetRefTy(builder.context.GetRawArrayTy(objectTy)),
+            objectTy, size, block)
+        let generic = builder.GetStructType("std.core", "Array").getOrThrow()
+        let table = HashMap<Int64, Type>([(generic.GetGenericArgs()[0].objectId, objectTy)])
+        let arrayTy = ReplaceRawGenericArgType(generic, table, builder)
+        let address = builder.context.GetRefTy(arrayTy)
+        let result = emit.CreateAllocate(address, arrayTy, block)
+        var constructor: Option<Function> = None
+        for (method in generic.GetStructDef().GetMethods()) {
+            if (method.IsConstructor() && method.GetNumOfParams() == 4) {
+                constructor = method
+                break
+            }
+        }
+        let initFn = constructor.getOrThrow()
+        let zero = emit.CreateConstant(intTy, IntLiteral(0), block)
+        emit.CreateApply(ReplaceRawGenericArgType(initFn.GetReturnType().getOrThrow(), table, builder),
+            External(initFn), ArenaCallContext(args: [result, raw, zero, size], thisType: address), block)
+        for (i in 0..instances.size) {
+            let global = External(instances[i])
+            let value = Load(RequireRefBaseType(global), global, block)
+            emit.CreateStoreElementRef(emit.CreateClassStaticCast(objectTy, value, block), raw, [UInt64(i)], block)
+        }
+        SetGroupReturn(emit.body.RootGroup(), result)
+    }
+
+    func LowerMemberInitializer(decl: AstDecl): Unit {
+        let receiver = RootParam(0)
+        let entry = CurrentBlock()
+        emit.CreateDebug(builder.context.GetUnitTy(), receiver, "this", entry)
+        currentBlock = CreateBlock()
+        emit.CreateGoTo(CurrentBlock(), entry)
+        if (let Some(field) <- (decl as AstVarDecl)) {
+            SetSymbolTable(field.outerDecl.getOrThrow(), receiver)
+            let value = TranslateExprArg(field.initializer.getOrThrow())
+            let ty = shell.GetReturnType().getOrThrow()
+            let slot = emit.CreateAllocate(builder.context.GetRefTy(ty), ty, CurrentBlock())
+            let loc = TranslateLocationWithoutScope(builder.context, field.begin, field.end)
+            SetExpressionLocation(slot, loc)
+            SetGroupReturn(emit.body.RootGroup(), slot)
+            SetExpressionLocation(emit.CreateStore(value, slot, CurrentBlock()), loc)
+            return
+        }
+        SetSymbolTable(decl, receiver)
+        let members = HashMap<String, MemberVarInfo>()
+        for (member in chirTy.GetGlobalNominalCache(decl).GetDirectInstanceVars()) { members[member.name] = member }
+        let offset = TranslatorAST.GetSuperInstanceVarSize(receiver.ty)
+        for (item in AstGetVarsInitializationOrderWithPositions(decl)) {
+            let field = item.decl.getOrThrow()
+            let initFn = members[field.identifier.Val()].initializerFunc ?? continue
+            let loc = TranslateLocation(field)
+            let value = emit.CreateApply(initFn.GetReturnType().getOrThrow(), External(initFn),
+                ArenaCallContext(args: [receiver], thisType: receiver.ty), CurrentBlock())
+            SetExpressionLocation(value, loc)
+            let path = ArrayList<UInt64>([offset + item.fieldPosition])
+            let ty = (receiver.ty.StripAllRefs() as CustomType).getOrThrow().GetInstMemberTypeByPath(path, builder)
+            let cast = if (refEq(value.ty, ty)) { value } else { TypeCastOrBoxIfNeeded(value, ty, loc) }
+            SetExpressionLocation(emit.CreateStoreElementRef(cast, receiver, path.toArray(), CurrentBlock()), loc)
+        }
     }
 
     func Lower(decl: AstDecl): Bool {

@@ -11,14 +11,13 @@ import cjcj::ast.{
     TryExpr, TuplePattern, TupleTy, Ty, TypeConvExpr, TypeKind as AstTypeKind, VarDecl, VarPattern,
     VarWithPatternDecl, VArrayTy, WildcardPattern
 }
-import cjcj::option.GlobalOptions
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarForInRangeExpr
 import cjcj::utils.OverflowStrategy
 
 @Test
 class ArenaTranslatorZeroFallbackTest {
     private func SameShape(f: ArenaASTFixture, native: ChirArenaPackage, name: String): Unit {
-        @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(f.Fallback(), name)))
+        @Expect(ArenaASTShape(ArenaASTBody(native, name)), ArenaASTShape(ArenaASTBody(f.IncrementalArena(), name)))
     }
 
     @TestCase
@@ -40,7 +39,7 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "cast")
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             @Expect(ArenaASTExecute(f, arena, "cast"), 42)
         }
     }
@@ -59,7 +58,7 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "deferred")
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             @Expect(ArenaASTExecute(f, arena, "deferred"), 42)
         }
     }
@@ -95,7 +94,7 @@ class ArenaTranslatorZeroFallbackTest {
         let (stats, _, _) = f.Build()
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             @Expect(ArenaASTExecute(f, arena, "sum_range"), 12)
         }
     }
@@ -110,13 +109,13 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(stats.directTranslatedCount > 0, true)
         SameShape(f, stats.arena, "destructure")
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             @Expect(ArenaASTExecute(f, arena, "destructure"), 42)
         }
     }
 
     @TestCase
-    func tupleBindingWithMissingElementFallsBack(): Unit {
+    func tupleBindingWithUnusedElementLowersDirectly(): Unit {
         let f = ArenaASTFixture()
         let (binding, decl) = TupleBinding(f, "item")
         let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
@@ -127,7 +126,7 @@ class ArenaTranslatorZeroFallbackTest {
     private func CheckTupleBinding(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
         f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
         let (stats, _, _) = f.Build()
-        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 5)
         @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, stats.arena, "destructure"), 42)
     }
@@ -249,9 +248,9 @@ class ArenaTranslatorZeroFallbackTest {
         f.Add("payload_case", [call], ty)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 5)
         @Expect(stats.fallbackTranslatedCount, 0)
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             let result = ArenaASTExecuteValue(f, arena, "payload_case")
             @Assert(result.kind == InterpreterValueKind.ITUPLE, true)
             let fields = result.GetElements()
@@ -263,7 +262,7 @@ class ArenaTranslatorZeroFallbackTest {
     }
 
     @TestCase
-    func enumPayloadWithUnregisteredBaseReturnTypeFallsBack(): Unit {
+    func enumPayloadWithUnregisteredBaseReturnTypeUsesResolvedSignature(): Unit {
         let f = ArenaASTFixture()
         let (ty, _, some) = PayloadEnum(f)
         let call = (f.Call(some, ty, [f.Integer(42)]) as CallExpr).getOrThrow()
@@ -277,7 +276,7 @@ class ArenaTranslatorZeroFallbackTest {
             @Expect(e.message, "")
             return
         }
-        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 5)
         @Expect(stats.fallbackTranslatedCount, 0)
         let fields = ArenaASTExecuteValue(f, stats.arena, "payload_case").GetElements()
         @Assert(fields.size, 2)
@@ -435,7 +434,7 @@ class ArenaTranslatorZeroFallbackTest {
 
         let (stats, _, _) = f.Build()
         @Expect(stats.fallbackTranslatedCount, 0)
-        for (arena in [stats.arena, f.Fallback()]) {
+        for (arena in [stats.arena, f.IncrementalArena()]) {
             ArenaUpdateMemberVarPath().RunOnPackage(arena)
             let values = ArenaASTExecuteValue(f, arena, "read_field").GetElements()
             @Assert(values.size, 2)

@@ -478,7 +478,7 @@ class ArenaMonoLoweringTest {
         }
         @Assert(catalog.funcItems.size, 7)
         @Expect(m.f.ast.genericInstantiatedDecls.size, 0)
-        @Expect(one.directTranslatedCount, 14)
+        @Expect(one.directTranslatedCount, 18)
         @Expect(one.fallbackTranslatedCount, 0)
         @Expect(four.directTranslatedCount, one.directTranslatedCount)
         @Expect(four.fallbackTranslatedCount, 0)
@@ -538,7 +538,7 @@ class ArenaMonoLoweringTest {
         @Expect(allocated, 0)
         @Assert(catalog.funcItems.size, 4)
         @Expect(stats.fallbackTranslatedCount, 0)
-        @Expect(stats.directTranslatedCount, 12)
+        @Expect(stats.directTranslatedCount, 16)
         for (item in catalog.funcItems where !item.genericDecl.TestAttr(AstAttr.CONSTRUCTOR)) {
             @Expect(item.subst.entries.size, 2)
             let owner = item.ownerMono.getOrThrow().genericDecl.identifier.Val()

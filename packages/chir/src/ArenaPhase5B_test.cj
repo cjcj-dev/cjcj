@@ -87,31 +87,9 @@ private func Phase5BFunctionNamed(wire: ChirArenaWirePackage, name: String): Chi
     throw IllegalArgumentException("missing CHIR function " + name)
 }
 
-private func Phase5BGraph(body: ChirBodyReader): Array<String> {
-    let order = ArrayList<BlockId>([Phase5BEntry(body)])
-    let positions = HashMap<BlockId, Int64>([(order[0], 0)])
-    let shape = ArrayList<String>()
-    var i = 0i64
-    while (i < order.size) {
-        let block = order[i]
-        var state = ""
-        var expr = body.ReadBlock(block).firstExpr
-        while (expr != ARENA_INVALID_ID) {
-            state += ExprKindName(ArenaExprKind(body.ReadExpr(expr).kind)) + " "
-            for (k in body.FirstSuccessor(expr)..body.OperandCount(expr)) {
-                let target = body.ReadValue(body.Operand(expr, k)).meta
-                if (!positions.contains(target)) {
-                    positions[target] = order.size
-                    order.add(target)
-                }
-                state += positions[target].toString() + " "
-            }
-            expr = body.ReadLink(expr).next
-        }
-        shape.add(state)
-        i++
-    }
-    return shape.toArray()
+private func Phase5BSuccessor(body: ChirBodyReader, block: BlockId, index: UInt32): BlockId {
+    let term = body.ReadBlock(block).lastExpr
+    return body.ReadValue(body.Operand(term, body.FirstSuccessor(term) + index)).meta
 }
 
 @Test
@@ -211,7 +189,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func flattenRangesAndIteratorsMatchLegacyControlFlow(): Unit {
+    public func flattenRangesAndIteratorsPreserveLoopControlFlow(): Unit {
         let f = Phase5BFixture()
         let funcs = ArrayList<Function>()
         for (kind in [ExprKind.FORIN_RANGE, ExprKind.FORIN_ITER, ExprKind.FORIN_CLOSED_RANGE]) {
@@ -239,13 +217,30 @@ public class ArenaPhase5BTest {
             funcs.add(fn)
         }
         let arena = f.Import()
-        FlatForInExpr(f.b).RunOnPackage(f.pkg)
-        ArenaFlatForIn().RunOnPackage(arena, jobs: 3)
-        let legacy = f.Import()
+        let parts = ArrayList<Array<BlockId>>()
         for (fn in funcs) {
-            let actual = Phase5BBody(arena, fn).Freeze(verify: true)
-            let expected = Phase5BBody(legacy, fn).Freeze(verify: true)
-            @Expect(Phase5BGraph(actual), Phase5BGraph(expected))
+            let body = Phase5BBody(arena, fn)
+            let loop = body.ReadBlock(Phase5BEntry(body)).firstExpr
+            let groups = body.OwnedGroups(loop)
+            parts.add(Array<BlockId>(3, { i => body.ReadGroup(body.IdAt(groups, UInt32(i))).entry }))
+        }
+        ArenaFlatForIn().RunOnPackage(arena, jobs: 3)
+        for (i in 0..funcs.size) {
+            let reader = Phase5BBody(arena, funcs[i]).Freeze(verify: true)
+            let body = parts[i][0]
+            let latch = parts[i][1]
+            let cond = parts[i][2]
+            let entry = Phase5BEntry(reader)
+            let first = [cond, latch, body][i]
+            @Expect(Phase5BSuccessor(reader, entry, 0), first)
+            let test = Phase5BSuccessor(reader, if (i == 1) { body } else { cond }, 0)
+            @Expect(Phase5BKinds(reader, test), [ExprKindIndex(ExprKind.LOAD), ExprKindIndex(ExprKind.BRANCH)])
+            @Expect(Phase5BSuccessor(reader, test, 0), if (i == 2) { latch } else { body })
+            let done = Phase5BSuccessor(reader, test, 1)
+            @Expect(Phase5BKinds(reader, done), [ExprKindIndex(ExprKind.CONSTANT), ExprKindIndex(ExprKind.EXIT)])
+            @Expect(Phase5BSuccessor(reader, latch, 0), if (i == 2) { body } else { cond })
+            if (i == 1) { @Expect(Phase5BSuccessor(reader, cond, 0), body) }
+            else { @Expect(Phase5BSuccessor(reader, body, 0), if (i == 0) { latch } else { cond }) }
         }
     }
 

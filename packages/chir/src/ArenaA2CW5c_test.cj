@@ -4,15 +4,10 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    ArrayTy, Attribute as AstAttr, ClassBody, ClassDecl, ClassTy,
-    CreateArrayLit, CreateAssignExpr, CreateFuncBody, CreateFuncDecl,
-    CreateFuncParamList, CreateIfExpr, CreateRefExpr, CreateTupleLit, DoWhileExpr,
-    Expr as AstExpr, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
-    GenericParamDecl, GenericsTy, JumpExpr, LambdaExpr, MatchCase, MatchCaseOther, MatchExpr, NothingTy,
-    RefExpr, SrcIdentifier, TokenKind, TryExpr, TupleTy,
-    UnaryExpr, VarDecl as AstVarDecl, WhileExpr, WildcardExpr, WildcardPattern
+    Attribute as AstAttr, ClassBody, ClassDecl, ClassTy, CreateAssignExpr, CreateFuncBody, CreateFuncDecl,
+    CreateFuncParamList, CreateRefExpr, Expr as AstExpr, FuncParam, FuncParamList, FuncTy,
+    Generic, GenericParamDecl, GenericsTy, SrcIdentifier, TokenKind, VarDecl as AstVarDecl
 }
-import cjcj::option.GlobalOptions
 
 @Test
 class ArenaA2CW5cTest {

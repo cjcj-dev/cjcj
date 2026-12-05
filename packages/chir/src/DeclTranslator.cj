@@ -373,7 +373,7 @@ struct DeclTranslator {
         driver.globalCache.Set(funcDecl, fn)
         if (funcDecl.TestAttr(AstAttribute.GLOBAL) &&
             !funcDecl.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) {
-            let translator = driver.CreateTranslator()
+            let translator = driver.CreateNominalTranslator()
             translator.CreateAnnoFactoryFuncsForFuncDecl(funcDecl, None)
         }
     }
@@ -532,7 +532,7 @@ struct DeclTranslator {
     }
 
     private func CreateGlobalVarSignature(decls: ArrayList<AstDecl>, isLocalConst!: Bool = false): Unit {
-        let translator = driver.CreateTranslator()
+        let translator = driver.CreateNominalTranslator()
         for (decl in decls) {
             if (let Some(varDecl) <- (decl as AstVarDecl)) {
                 let globalVar = CreateAndCacheGlobalVar(varDecl, isLocalConst: isLocalConst)

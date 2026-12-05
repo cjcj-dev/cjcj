@@ -1,6 +1,7 @@
 package cjcj::chir
 
 import std.collection.*
+import cjcj::option.GlobalOptions
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
@@ -13,17 +14,24 @@ import cjcj::ast.SrcIdentifier
 import cjcj::ast.Ty as AstTy
 import cjcj::ast.TypeKind as AstTypeKind
 
+// Exercise the native expression translator with real, registered declaration IDs.
+func TestInitializerTranslator(builder: CHIRBuilder, chirTy: CHIRType, symbols: FaithfulAST2CHIRNodeMap,
+    fn: Function, types: ChirTypeArena): (Translator, ArenaBodyBuilder, BlockId) {
+    let body = ChirFuncArena(types, functionId: types.ImportFunctionDecl(fn))
+    let emit = ArenaBodyBuilder(body, types, ArenaLocalInternPool(types), builder.context)
+    let translator = Translator(builder, chirTy, symbols, emit, fn, GlobalOptions(), ElementList(), ElementList(),
+        None, None, None, None, ArenaFunctionValues(false), None, None)
+    let entry = translator.BeginInitializer()
+    return (translator, emit, entry)
+}
+
 @Test
 public class OverflowDefaultTest {
-    private func Host(builder: CHIRBuilder): Block {
+    private func Host(builder: CHIRBuilder): Function {
         let context = builder.context
         let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
             "_CNoverflow4hostHv", srcCodeIdentifier: "host", packageName: "overflow")
-        let body = builder.CreateBlockGroup(host)
-        host.InitBody(body)
-        let block = builder.CreateBlock(body)
-        body.SetEntryBlock(block)
-        return block
+        return host
     }
 
     private func OverflowDecl(name: String, isStatic: Bool): AstFuncDecl {
@@ -38,11 +46,6 @@ public class OverflowDefaultTest {
             decl.EnableAttr(AstAttribute.STATIC)
         }
         return decl
-    }
-
-    private func TranslatorFor(builder: CHIRBuilder, table: FaithfulAST2CHIRNodeMap): InitializerTranslator {
-        return InitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()), table,
-            deserializedVals: HashMap<String, Value>())
     }
 
     private func ClassWithMethod(builder: CHIRBuilder, name: String, isStatic: Bool): (ClassType, Function) {
@@ -66,104 +69,93 @@ public class OverflowDefaultTest {
         return (classTy, method)
     }
 
-    private func ObserveWrapper(isStatic: Bool, name: String): String {
+    private func ObserveWrapper(isStatic: Bool, name: String): Int64 {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
-        let block = Host(builder)
+        let fn = Host(builder)
         let (classTy, method) = ClassWithMethod(builder, name, isStatic)
         let int64 = context.GetInt64Ty()
         let decl = OverflowDecl(name, isStatic)
         let table = FaithfulAST2CHIRNodeMap()
         table.Set(decl, method)
-        let translator = TranslatorFor(builder, table)
-        translator.SetCurrentBlock(block)
-        var thisObj: Option<Value> = None<Value>
-        if (!isStatic) {
-            let caller = builder.CreateConstant(int64, IntLiteral(1), block)
-            block.AppendExpression(caller)
-            thisObj = Some(caller.GetResult().getOrThrow())
-        }
-        let before = block.GetExpressionsNum()
+        let types = ChirTypeArena()
+        types.ImportFunctionDecl(method)
+        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
+            table, fn, types)
+        var thisObj: Option<IrVal> = None
+        if (!isStatic) { thisObj = emit.CreateConstant(int64, IntLiteral(1), block) }
         let params = if (isStatic) {
             ArrayList<Type>([int64])
         } else {
             ArrayList<Type>([classTy, int64])
         }
         let info = FaithfulInstCalleeInfo(classTy, classTy, params, int64, ArrayList<Type>(), true, decl)
-        let _ = translator.WrapMemberMethodByLambda(decl, info, thisObj)
-        let lambda = (block.GetExpressions()[before] as Lambda).getOrThrow()
-        let entry = lambda.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
-        var observed = ""
-        var found = false
-        for (expr in entry.GetExpressions()) {
-            if (let Some(dispatch) <- (expr as DynamicDispatch)) {
-                found = true
-                observed = dispatch.GetMethodName()
-                println("OVERFLOW_DEFAULT path=wrapper static=${isStatic} op=${name} name=${observed}")
+        let lambda = translator.WrapMemberMethodByLambda(decl, info, thisObj)
+        let entry = emit.body.ReadGroup(emit.body.LambdaGroup(emit.DefExpr(lambda))).entry
+        var expr = emit.body.ReadBlock(entry).firstExpr
+        while (expr != ARENA_INVALID_ID) {
+            let kind = ArenaKind(emit.body, expr)
+            if (kind == ExprKind.INVOKE || kind == ExprKind.INVOKESTATIC) {
+                let overflow = ArenaExprWords(emit.body, expr)[2]
+                @Expect(emit.body.ReadValue(emit.body.Operand(expr, 0)).meta, types.ImportFunctionDecl(method))
+                return Int64(overflow)
             }
+            expr = emit.body.ReadLink(expr).next
         }
-        @Expect(found, true)
-        return observed
+        throw IllegalStateException("wrapper has no invoke")
     }
 
-    private func ObserveExplicit(isStatic: Bool, strategy: OverflowStrategy): String {
+    private func ObserveExplicit(isStatic: Bool, strategy: OverflowStrategy): Int64 {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
-        let block = Host(builder)
+        let fn = Host(builder)
         let (classTy, method) = ClassWithMethod(builder, "+", isStatic)
         let int64 = context.GetInt64Ty()
         let decl = OverflowDecl("+", isStatic)
         let table = FaithfulAST2CHIRNodeMap()
         table.Set(decl, method)
-        let translator = TranslatorFor(builder, table)
-        let callerExpr = builder.CreateConstant(int64, IntLiteral(1), block)
-        block.AppendExpression(callerExpr)
+        let types = ChirTypeArena()
+        types.ImportFunctionDecl(method)
+        let (translator, emit, block) = TestInitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()),
+            table, fn, types)
+        let caller = emit.CreateConstant(int64, IntLiteral(1), block)
         let params = if (isStatic) {
             ArrayList<Type>([int64])
         } else {
             ArrayList<Type>([classTy, int64])
         }
         let info = FaithfulInstCalleeInfo(classTy, classTy, params, int64, ArrayList<Type>(), true, decl)
-        let call = translator.GenerateInvokeCallContext(info, callerExpr.GetResult().getOrThrow(),
-            ArrayList<Value>(), strategy: strategy)
-        let invoke = if (isStatic) {
-            builder.CreateInvokeStatic(int64, call, block)
-        } else {
-            builder.CreateInvoke(int64, call, block)
-        }
-        block.AppendExpression(invoke)
-        let observed = invoke.GetMethodName()
-        println("OVERFLOW_DEFAULT path=explicit static=${isStatic} strategy=${OverflowStrategyIndex(strategy)} name=${observed}")
-        return observed
+        let call = translator.GenerateInvokeCallContext(info, caller, ArrayList<IrVal>(), strategy: strategy)
+        return OverflowStrategyIndex(call.overflow)
     }
 
     @TestCase
     public func StaticOmitted(): Unit {
-        @Expect(ObserveWrapper(true, "+"), "~+")
+        @Expect(ObserveWrapper(true, "+"), OverflowStrategyIndex(OverflowStrategy.THROWING))
     }
 
     @TestCase
     public func InstanceOmitted(): Unit {
-        @Expect(ObserveWrapper(false, "+"), "~+")
+        @Expect(ObserveWrapper(false, "+"), OverflowStrategyIndex(OverflowStrategy.THROWING))
     }
 
     @TestCase
     public func NonOverflowOmitted(): Unit {
-        @Expect(ObserveWrapper(false, "read"), "read")
+        @Expect(ObserveWrapper(false, "read"), OverflowStrategyIndex(OverflowStrategy.NA))
     }
 
     @TestCase
     public func StaticExplicitNA(): Unit {
-        @Expect(ObserveExplicit(true, OverflowStrategy.NA), "+")
+        @Expect(ObserveExplicit(true, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.NA))
     }
 
     @TestCase
     public func InstanceExplicitNA(): Unit {
-        @Expect(ObserveExplicit(false, OverflowStrategy.NA), "+")
+        @Expect(ObserveExplicit(false, OverflowStrategy.NA), OverflowStrategyIndex(OverflowStrategy.NA))
     }
 
     @TestCase
     public func StaticExplicitWrapping(): Unit {
-        @Expect(ObserveExplicit(true, OverflowStrategy.WRAPPING), "&+")
+        @Expect(ObserveExplicit(true, OverflowStrategy.WRAPPING), OverflowStrategyIndex(OverflowStrategy.WRAPPING))
     }
 }
