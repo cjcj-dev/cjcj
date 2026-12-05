@@ -350,7 +350,7 @@ class ChirArenaWireBchirTest {
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
         let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
         bytes[4] = 0
-        @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+        @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
 
     @TestCase
@@ -359,7 +359,7 @@ class ChirArenaWireBchirTest {
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
         let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
         for (i in 0..4) { bytes[i] = 0xffu8 }
-        @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+        @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
 
     @TestCase
@@ -378,7 +378,7 @@ class ChirArenaWireBchirTest {
         for (end in [pos, field + 7]) {
             let truncated = bytes[0..end]
             @Expect(VerifyWireMatchCaseId(truncated, pos, VerifierTemplate(truncated)), false)
-            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(truncated))
+            @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(truncated) }))
         }
         let restored = f.Back(ChirArenaDeserializer.Deserialize(bytes)).GetGlobalFunctions()[0]
         @Expect(restored.GetEntryBlock().getOrThrow().Get<MatchCaseId, Option<Int64>>().getOrThrow(), 321)
@@ -400,7 +400,7 @@ class ChirArenaWireBchirTest {
         let anno = (base.GetAnnos().getOrThrow().Get(0) as Int64).getOrThrow()
         // Clear only this annotation's vtable offset.
         for (i in 0..4) { bytes[anno + i] = 0 }
-        @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+        @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
 
     @TestCase
@@ -414,7 +414,7 @@ class ChirArenaWireBchirTest {
         for (tags in [pkg.GetTypes_type().getOrThrow(), pkg.GetDefs_type().getOrThrow()]) {
             let unknown = bytes.clone()
             unknown[tags.Data()] = 255
-            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(unknown))
+            @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(unknown) }))
         }
     }
 
@@ -433,7 +433,7 @@ class ChirArenaWireBchirTest {
                 for ((at, value) in [(length, 0u8), (length + 4, 0u8), (length + 4, 255u8)]) {
                     let invalid = bytes.clone()
                     for (j in 0..4) { invalid[at + j] = value }
-                    @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(invalid))
+                    @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(invalid) }))
                 }
                 return
             }
@@ -468,7 +468,7 @@ class ChirArenaWireBchirTest {
             @Expect(preds.Get(0, 0u32), blocks.Get(2, 0u32))
             @Expect(preds.Get(1, 0u32), blocks.Get(1, 0u32))
             for (j in 0..4) { data[preds.Data() + j] = 255 }
-            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(data))
+            @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(data) }))
         }
     }
 
@@ -496,7 +496,7 @@ class ChirArenaWireBchirTest {
             lambdaPos + Int64(raw.GetOptionalFieldOffset(CHIRFB_LAMBDA_VT_BODY))]) {
             let invalid = bytes.clone()
             for (i in 0..4) { invalid[at + i] = 0 }
-            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(invalid))
+            @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(invalid) }))
         }
     }
 
@@ -516,7 +516,7 @@ class ChirArenaWireBchirTest {
             row.superClass = invalid
             native.types.SetDefinition(id, row)
             let bytes = WireBytes(ChirArenaSerializer.Serialize(native))
-            @ExpectThrows[IllegalArgumentException](ChirArenaDeserializer.Deserialize(bytes))
+            @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
         }
     }
 

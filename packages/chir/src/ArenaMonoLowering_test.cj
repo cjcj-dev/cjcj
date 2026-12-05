@@ -24,25 +24,25 @@ private class MonoTestImports <: SemaImportManager {
     let diag: DiagnosticEngine
     init(diag: DiagnosticEngine) { this.diag = diag }
     public func GetDiagnosticEngine(): DiagnosticEngine { return diag }
-    public func ExportDeclsWithContent(saveFileWithAbsPath: Bool, pkg: AstPackage): Unit { throw IllegalStateException("unexpected import") }
+    public func ExportDeclsWithContent(_: Bool, _: AstPackage): Unit { throw IllegalStateException("unexpected import") }
     public func GetCjoManager(): SemaCjoManager { throw IllegalStateException("unexpected import") }
-    public func GetAllImportedPackages(includeMacroPkg: Bool): ArrayList<PackageDecl> { throw IllegalStateException("unexpected import") }
-    public func GetPackageDecl(fullPackageName: String): Option<PackageDecl> { return None }
-    public func GetPackage(fullPackageName: String): Option<AstPackage> { throw IllegalStateException("unexpected import") }
+    public func GetAllImportedPackages(_: Bool): ArrayList<PackageDecl> { throw IllegalStateException("unexpected import") }
+    public func GetPackageDecl(_: String): Option<PackageDecl> { return None }
+    public func GetPackage(_: String): Option<AstPackage> { throw IllegalStateException("unexpected import") }
     public func GetDepPkgCjoPaths(): HashMap<String, String> { throw IllegalStateException("unexpected import") }
-    public func GetImportedDecl<T>(fullPackageName: String, name: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetAstDecl<T>(name: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetCoreDecl<T>(name: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetSyncDecl(name: String): Option<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetImportedPackageDecl(node: Node, packageName: String): (Option<PackageDecl>, Bool) { throw IllegalStateException("unexpected import") }
-    public func GetAllImportedDecls(file: AstFile): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetUsedMacroDecls(file: AstFile): HashMap<String, ArrayList<Decl>> { throw IllegalStateException("unexpected import") }
-    public func GetImportedDeclsByName(file: AstFile, name: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetPackageMembersByName(pkg: AstPackage, name: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetImportsOfDecl(fullPackageName: String): HashMap<Decl, ArrayList<ImportSpec>> { throw IllegalStateException("unexpected import") }
-    public func IsExtendAccessible(file: AstFile, ed: AstExtendDecl, builder: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
-    public func IsExtendMemberAccessible(file: AstFile, member: Decl, baseTy: Ty,
-        builder: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
+    public func GetImportedDecl<T>(_: String, _: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
+    public func GetAstDecl<T>(_: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
+    public func GetCoreDecl<T>(_: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
+    public func GetSyncDecl(_: String): Option<Decl> { throw IllegalStateException("unexpected import") }
+    public func GetImportedPackageDecl(_: Node, _: String): (Option<PackageDecl>, Bool) { throw IllegalStateException("unexpected import") }
+    public func GetAllImportedDecls(_: AstFile): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
+    public func GetUsedMacroDecls(_: AstFile): HashMap<String, ArrayList<Decl>> { throw IllegalStateException("unexpected import") }
+    public func GetImportedDeclsByName(_: AstFile, _: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
+    public func GetPackageMembersByName(_: AstPackage, _: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
+    public func GetImportsOfDecl(_: String): HashMap<Decl, ArrayList<ImportSpec>> { throw IllegalStateException("unexpected import") }
+    public func IsExtendAccessible(_: AstFile, _: AstExtendDecl, _: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
+    public func IsExtendMemberAccessible(_: AstFile, _: Decl, _: Ty,
+        _: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
 }
 
 private class MonoFixture {

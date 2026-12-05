@@ -55,7 +55,7 @@ class ArenaDeclarationSyncTest {
         @Assert(live.GetReturnType().getOrThrow().IsVoid())
         @Assert(live.TestAttr(Attribute.NO_INLINE) && live.IsFastNative() && !live.TestAttr(Attribute.EXCLAVE))
         @Assert(!arena.HasBody(deadId) && dead.GetBody().isNone() && arena.FindFunctionId(dead).isNone())
-        @ExpectThrows[IllegalStateException](arena.GetBody(id).getOrThrow().CreateGroup())
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = arena.GetBody(id).getOrThrow().CreateGroup() }))
     }
 
     @TestCase
@@ -288,7 +288,7 @@ class ArenaDeclarationSyncTest {
         types.BindFunctionShell(fn, fa)
         types.BindFunctionShell(fn, fa)
         types.BindFunctionShell(fnAlias, fa)
-        @ExpectThrows[IllegalStateException](types.BindFunctionShell(fn, fb))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = types.BindFunctionShell(fn, fb) }))
         @Expect(types.ImportFunctionDecl(fn), fa)
         @Expect(types.ImportFunctionDecl(fnAlias), fa)
 
@@ -299,7 +299,7 @@ class ArenaDeclarationSyncTest {
         types.BindGlobalShell(gv, ga)
         types.BindGlobalShell(gv, ga)
         types.BindGlobalShell(gvAlias, ga)
-        @ExpectThrows[IllegalStateException](types.BindGlobalShell(gv, gb))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = types.BindGlobalShell(gv, gb) }))
         @Expect(types.ImportGlobal(gv), ga)
         @Expect(types.ImportGlobal(gvAlias), ga)
 
@@ -310,7 +310,7 @@ class ArenaDeclarationSyncTest {
         types.BindDefShell(def, da)
         types.BindDefShell(def, da)
         types.BindDefShell(defAlias, da)
-        @ExpectThrows[IllegalStateException](types.BindDefShell(def, db))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = types.BindDefShell(def, db) }))
         @Expect(types.ImportDefinition(def), da)
         @Expect(types.ImportDefinition(defAlias), da)
 
@@ -321,7 +321,7 @@ class ArenaDeclarationSyncTest {
         types.BindGenericType(ty, ta)
         types.BindGenericType(ty, ta)
         types.BindGenericType(tyAlias, ta)
-        @ExpectThrows[IllegalStateException](types.BindGenericType(ty, tb))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = types.BindGenericType(ty, tb) }))
         @Expect(types.ImportType(ty), ta)
         @Expect(types.ImportType(tyAlias), ta)
     }

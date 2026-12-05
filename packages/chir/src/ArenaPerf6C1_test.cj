@@ -43,7 +43,7 @@ class ArenaPerf6C1Test {
                 var shared = true
                 for (task in tasks) { if (!task.get()) { shared = false } }
                 @Expect(shared)
-                @ExpectThrows[IllegalArgumentException](types.WithReadOnlyTypes({ => () }))
+                @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = types.WithReadOnlyTypes({ => () }) }))
                 var denied = false
                 try { types.strings.Intern("blocked") } catch (_: IllegalArgumentException) { denied = true }
                 @Expect(denied)

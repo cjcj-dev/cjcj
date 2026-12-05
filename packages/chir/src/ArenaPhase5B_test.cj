@@ -339,9 +339,9 @@ public class ArenaPhase5BTest {
         let types = arena.typeArena.TypeCount()
         let exit = body.ReadBlock(Phase5BEntry(body)).lastExpr
         ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: 2)
-        @ExpectThrows[IllegalStateException](body.SetExprLocation(exit, 0))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = body.SetExprLocation(exit, 0) }))
         ArenaSetMemRegion().RunOnPackage(arena, jobs: 2)
-        @ExpectThrows[IllegalStateException](body.SetExprLocation(exit, 0))
+        @Expect(ArenaThrows<IllegalStateException>({ => let _ = body.SetExprLocation(exit, 0) }))
         @Expect(arena.typeArena.TypeCount(), types)
         @Expect(ArenaKind(body, exit), ExprKind.EXIT)
     }
@@ -2184,7 +2184,7 @@ public class ArenaPhase5BTest {
         let (method, methodEntry) = f.Define("deadMethod")
         cls.AddMethod(method)
         f.Exit(methodEntry)
-        let (user, userEntry) = f.Define("keepUser")
+        let (_, userEntry) = f.Define("keepUser")
         for (callee in [keep, dead, initializer, method]) {
             userEntry.AppendExpression(f.b.CreateApply(f.c.GetUnitTy(), callee, FuncCallContext(), userEntry))
         }

@@ -1124,3 +1124,15 @@ class ChirArenaTest {
         @Expect(metadata.bitmap, EmptyBitmap())
     }
 }
+
+// Keep the operation in a closure so exception assertions check runtime behavior
+// even when the compiler can infer the concrete exception type at the call site.
+func ArenaThrows<E>(operation: () -> Unit): Bool where E <: Exception {
+    try {
+        operation()
+    } catch (e: Exception) {
+        if (e is E) { return true }
+        throw e
+    }
+    return false
+}

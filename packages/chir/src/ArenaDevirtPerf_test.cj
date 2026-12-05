@@ -136,7 +136,7 @@ class ArenaDevirtPerfTest {
         caller.Verify()
         let desc = f.types.ReadType(boxed)
         f.types.WithReadOnlyTypes({ =>
-            @ExpectThrows[ArenaOptTypeNotPrepared](f.types.ResolveOptType(desc, [f.int]))
+            @Expect(ArenaThrows<ArenaOptTypeNotPrepared>({ => let _ = f.types.ResolveOptType(desc, [f.int]) }))
         })
         @Assert(ArenaDevirtualization.RunOnPackage(f.pkg, jobs: 8), 1)
         @Expect(caller.body.IsDeleted(invoke))

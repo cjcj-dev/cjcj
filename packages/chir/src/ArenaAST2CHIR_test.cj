@@ -869,7 +869,7 @@ class ArenaAST2CHIRTest {
         let result = body.CreateValue(ARENA_LOCAL, ty)
         body.AppendExpr(block, ExprKind.CONSTANT, [literal], result: result)
         ChirArenaVerifier.Verify(body)
-        @ExpectThrows[IllegalArgumentException](VerifyArenaASTTerminators(body))
+        @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = VerifyArenaASTTerminators(body) }))
         body.AppendExpr(block, ExprKind.EXIT, [])
         VerifyArenaASTTerminators(body)
     }

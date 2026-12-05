@@ -309,15 +309,12 @@ class ArenaA2CW5cTest {
         @Expect(IsSkippingSharedUserTracking(), false)
 
         // Exception unwinding must also restore scope.
-        let threw = try {
-            WithSkipSharedUserTracking({ =>
+        let threw = ArenaThrows<IllegalStateException>({ =>
+            WithSkipSharedUserTracking<Unit>({ =>
                 @Expect(IsSkippingSharedUserTracking(), true)
                 throw IllegalStateException("unwind probe")
             })
-            false
-        } catch (_: IllegalStateException) {
-            true
-        }
+        })
         @Assert(threw, true)
         @Expect(IsSkippingSharedUserTracking(), false)
 
