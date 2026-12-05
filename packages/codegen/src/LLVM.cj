@@ -341,6 +341,7 @@ foreign {
     func LLVMDeleteBasicBlock(block: LLVMBasicBlockRef): Unit
     @FastNative
     func LLVMGetFirstInstruction(block: LLVMBasicBlockRef): LLVMValueRef
+    func LLVMGetLastInstruction(block: LLVMBasicBlockRef): LLVMValueRef
     @FastNative
     func LLVMGetNextInstruction(inst: LLVMValueRef): LLVMValueRef
     @FastNative

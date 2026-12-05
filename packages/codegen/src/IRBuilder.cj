@@ -2085,7 +2085,7 @@ public class IRBuilder2 <: Resource {
     // A fresh Wasm box has an eight-byte header on a four-byte-pointer machine.
     // Initialize its fields from native storage, applying the ordinary strong
     // barrier to each managed reference before publishing the object.
-    public func InitializeWasmBox(ty: LLVMTypeRef, source: LLVMValueRef, box: LLVMValueRef,
+    private func InitializeWasmBox(ty: LLVMTypeRef, source: LLVMValueRef, box: LLVMValueRef,
         payload: LLVMValueRef): Bool {
         if (!GetCGContext().GetCompileOptions().target.IsWasm() ||
             unsafe { LLVMGetTypeKind(ty) } != LLVM_STRUCT_TYPE_KIND ||
@@ -4701,6 +4701,13 @@ public class IRBuilder2 <: Resource {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
         args[2] = MaterializeAggSource(args[2])
+        if (GetCGContext().GetCompileOptions().target.IsWasm() &&
+            DirectCalleeName(args[0]) == MALLOC_OBJECT_INTRINSIC_NAME &&
+            unsafe { LLVMSelfhostIsConstantInt(sizeValue) } != 0 &&
+            unsafe { LLVMConstIntGetZExtValue(sizeValue) } == cgMod.GetTypeSize(structType) &&
+            InitializeWasmBox(structType, args[2], args[0], args[1])) {
+            return unsafe { LLVMGetLastInstruction(GetInsertBlock()) }
+        }
         let sourceRawTy = unsafe { LLVMTypeOf(args[2]) }
         let sourceAddrSpace = if (!sourceRawTy.isNull() && unsafe { LLVMGetTypeKind(sourceRawTy) } == 12) {
             unsafe { LLVMGetPointerAddressSpace(sourceRawTy) }
