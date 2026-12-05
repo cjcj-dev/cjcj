@@ -73,7 +73,7 @@ class CommonChirArenaTest {
         let initFn = if (extra) { make("second", Some(first)) } else { first }
         pkg.SetPackageInitFunc(initFn)
         pkg.SetPackageLiteralInitFunc(first)
-        CHIRSerializer.Serialize(pkg, path, ToCHIRPhase.RAW)
+        ChirArenaSerializer.Serialize(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg)), path)
     }
 
     @TestCase
