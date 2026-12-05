@@ -1024,20 +1024,28 @@ public class ArenaAST2CHIR {
             mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager()))
         }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
+        // Sema may discover imported instances in worker-dependent order. Their
+        // declarations reserve wire IDs before any function bodies are emitted.
+        let instances = ArrayList<AstDecl>(node.genericInstantiatedDecls)
+        sort(instances, by: { a: AstDecl, b: AstDecl =>
+            if (a.begin.fileID != b.begin.fileID) { return a.begin.fileID.compare(b.begin.fileID) }
+            if (a.begin != b.begin) { return if (a.begin < b.begin) { Ordering.LT } else { Ordering.GT } }
+            return a.mangledName.compare(b.mangledName)
+        }, stable: true)
         // Main-thread phase timers: every scope below is one step of the lowering driver, so the
         // profile shows where the translation stage spends its time without changing any order.
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C CollectDecls")) {
             RegisterAllSources()
-            CollectImportedDecls(node)
+            CollectImportedDecls(node, instances)
             CollectDeclsInCurPkg(node)
         }
         let analysisTimer = ProfileRecorder("AST to CHIR Translation", "A2C GlobalDeclAnalysis")
-        let initOrder = try { GlobalDeclAnalysis(node, lowerWorkers) } finally { analysisTimer.close() }
+        let initOrder = try { GlobalDeclAnalysis(instances, lowerWorkers) } finally { analysisTimer.close() }
         if (failure) { throw IllegalStateException(failureReason) }
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C NominalDecls")) {
             declarations.CacheTopLevelDeclToGlobalSymbolTable()
             AliasDuplicateInstantiatedDecls()
-            TranslateNominalDecls(node)
+            TranslateNominalDecls(instances)
             builder.context.MergeTypes()
         }
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C GlobalVarInits")) {
@@ -1146,7 +1154,8 @@ public class ArenaAST2CHIR {
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
             TranslateFunctionBodies(arena, bodies, workers)
         }
-        var userBodyFallbacks = 0i64
+        var missingUserBodies = 0i64
+        var firstMissingBody: Option<Function> = None
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
             TranslateVecDecl(globalAndStaticVars, CreateTranslator())
             TranslateAnnotationRelatedDecls(arena)
@@ -1156,8 +1165,12 @@ public class ArenaAST2CHIR {
                 let id = types.ImportFunctionDecl(fn)
                 arena.RegisterFunctionId(fn, id)
                 if (fn.GetBody().isSome() && !arena.HasBody(id)) {
-                    if (scheduled.contains(fn.nodeId)) { userBodyFallbacks++ }
-                    PublishFallback(arena, fn)
+                    if (scheduled.contains(fn.nodeId)) {
+                        missingUserBodies++
+                        if (firstMissingBody.isNone()) { firstMissingBody = Some(fn) }
+                    } else {
+                        PublishFallback(arena, fn)
+                    }
                 }
             }
             FillArenaMetadata(arena)
@@ -1165,9 +1178,12 @@ public class ArenaAST2CHIR {
         }
         maybeUnreachable.clear()
         if (opts.enableTimer) {
-            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", userBodyFallbacks)
+            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", missingUserBodies)
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
+        }
+        if (let Some(fn) <- firstMissingBody) {
+            throw IllegalStateException("missing directly translated user body: " + fn.GetIdentifier())
         }
         let result = ArenaAST2CHIRBuildResult(arena, directTranslatedCount, fallbackTranslatedCount)
         outputPackage = Some(cold)
@@ -1279,10 +1295,10 @@ public class ArenaAST2CHIR {
         return builder.context.GetCurPackage() ?? throw IllegalStateException("arena AST2CHIR package has not been created")
     }
 
-    private func CollectImportedDecls(node: AstPackage): Unit {
+    private func CollectImportedDecls(node: AstPackage, instances: ArrayList<AstDecl>): Unit {
         let mangledNameSet = HashSet<String>()
         let keptByMangledName = HashMap<String, AstDecl>()
-        for (decl in node.genericInstantiatedDecls) {
+        for (decl in instances) {
             if (let Some(genericDecl) <- decl.genericDecl) {
                 if (let Some(curFile) <- genericDecl.curFile) {
                     if (let Some(curPackage) <- curFile.curPackage) {
@@ -2059,11 +2075,11 @@ public class ArenaAST2CHIR {
         return None
     }
 
-    private func TranslateNominalDecls(node: AstPackage): Unit {
+    private func TranslateNominalDecls(instances: ArrayList<AstDecl>): Unit {
         let trans = CreateTranslator()
         try (recorder = ProfileRecorder("TranslateNominalDecls", "SetGenericFuncMap")) {
             let _ = recorder
-            trans.SetGenericFuncMap(BuildGenericFuncMap(node))
+            trans.SetGenericFuncMap(BuildGenericFuncMap(instances))
         }
         TranslateVecDecl(importedNominalDecls, trans)
         TranslateVecDecl(importedGenericInstantiatedNominalDecls, trans)
@@ -2075,9 +2091,9 @@ public class ArenaAST2CHIR {
         ProcessClassStructVarInits(trans)
     }
 
-    private func BuildGenericFuncMap(pkg: AstPackage): GenericFuncMap {
+    private func BuildGenericFuncMap(instances: ArrayList<AstDecl>): GenericFuncMap {
         let genericFuncMap = GenericFuncMap()
-        for (decl in pkg.genericInstantiatedDecls) {
+        for (decl in instances) {
             if (decl.astKind != ASTKind.FUNC_DECL || decl.outerDecl.isNone()) {
                 continue
             }
@@ -2574,14 +2590,14 @@ public class ArenaAST2CHIR {
         return None
     }
 
-    private func GlobalDeclAnalysis(pkg: AstPackage, workers: Int64): ArrayList<ArenaInitFileVars> {
+    private func GlobalDeclAnalysis(instances: ArrayList<AstDecl>, workers: Int64): ArrayList<ArenaInitFileVars> {
         let funcsAndVars = ElementList()
         let fileAndVarMap = ArrayList<ArenaInitFileVars>()
         funcsAndVarsDepMap = ArenaDeclDepMap()
         localConstVarsDepMap = ArenaDeclDepMap()
         CollectStaticInitFuncInfo()
         CollectFuncsAndVars(funcsAndVars, fileAndVarMap)
-        CollectLocalConstFuncAndVars(pkg, workers)
+        CollectLocalConstFuncAndVars(instances, workers)
 
         let nodesWithDeps = ElementList()
         for (element in funcsAndVars.stableOrderValue) {
@@ -2887,7 +2903,7 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func CollectLocalConstFuncAndVars(pkg: AstPackage, workers: Int64): Unit {
+    private func CollectLocalConstFuncAndVars(instances: ArrayList<AstDecl>, workers: Int64): Unit {
         let instanceMemberVars = ArrayList<AstDecl>()
         for (decl in nominalDecls) {
             for (member in decl.GetMemberDeclPtrs()) {
@@ -2910,7 +2926,7 @@ public class ArenaAST2CHIR {
         }
 
         let instLocalconstFuncs = ArrayList<AstDecl>()
-        for (decl in pkg.genericInstantiatedDecls) {
+        for (decl in instances) {
             if (let Some(funcDecl) <- (decl as AstFuncDecl)) {
                 if (funcDecl.IsConst() && IsLocalFunc(funcDecl)) {
                     instLocalconstFuncs.add(funcDecl)

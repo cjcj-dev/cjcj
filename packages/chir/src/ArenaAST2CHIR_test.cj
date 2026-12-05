@@ -644,6 +644,23 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
+    func importedInstanceDiscoveryOrderPreservesWireBytes(): Unit {
+        let serialize = { jobs: Int64 =>
+            let f = ArenaASTFixture()
+            let a = f.Add("instance_a", [f.Integer(1)], f.intTy)
+            let b = f.Add("instance_b", [f.Integer(2)], f.intTy)
+            f.file.decls.clear()
+            f.ast.genericInstantiatedDecls.add(if (jobs == 1) { a } else { b })
+            f.ast.genericInstantiatedDecls.add(if (jobs == 1) { b } else { a })
+            let (result, _, _) = f.Build(workers: jobs)
+            @Assert(result.directTranslatedCount, 2)
+            ArenaASTBytes(result.arena)
+        }
+        let serial = serialize(1)
+        @Expect(serialize(8) == serial)
+    }
+
+    @TestCase
     func exclaveOwnsTheReturnRegion(): Unit {
         let f = ArenaASTFixture()
         let ex = ExclaveExpr()
