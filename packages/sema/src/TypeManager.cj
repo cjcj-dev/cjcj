@@ -2916,9 +2916,11 @@ public class TypeManager {
         if (removed.isEmpty()) { return }
         for (entry in builtinTyToExtendMap) {
             removeExtends(entry.extends, removed)
+            entry.lookupOrder = None
         }
         for (entry in declToExtendMap) {
             removeExtends(entry.extends, removed)
+            entry.lookupOrder = None
         }
     }
 

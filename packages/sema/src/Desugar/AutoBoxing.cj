@@ -14,10 +14,15 @@ private func NeedBoxOption(typeManager: TypeManager, child: Ty, target: Ty): Boo
     if (child.kind == TypeKind.TYPE_NOTHING || Ty.IsInitialTy(Some(child)) || refEq(child, target)) {
         return false
     }
-    // Only an Option or an inference/special type can match this concrete enum without boxing.
-    if (!child.IsCoreOptionType() && !child.IsGeneric() && !child.HasGeneric() && !child.IsAny() && !child.IsQuest() &&
-        !target.HasPlaceholder() && !Ty.GetDeclPtrOfTy(target).getOrThrow().TestAttr(Attribute.SPECIFIC)) {
-        return true
+    // A closed value with a different nominal type cannot already be an Option.
+    // Set types, inference types and ideal literals have their own subtype rules.
+    if (!child.IsCoreOptionType() && !child.HasGeneric() && !child.IsGeneric() && !child.IsAny() &&
+        !child.IsQuest() && !child.IsIdeal() && !child.IsUnion() && !child.IsIntersection()) {
+        let decl = Ty.GetDeclOfTy(target)
+        if (decl.isNone() || (decl.getOrThrow().specificImplementation.isNone() &&
+            !decl.getOrThrow().TestAttr(Attribute.SPECIFIC))) {
+            return true
+        }
     }
     let leftLevel = CountOptionNestedLevel(child)
     let rightLevel = CountOptionNestedLevel(target)
