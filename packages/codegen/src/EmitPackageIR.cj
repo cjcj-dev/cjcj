@@ -286,6 +286,7 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
+        cgPkgContext.TraceDeclarationCounts()
         cgPkgContext.CollectCrossModuleReferences()
         // A singleton has no subsequent module to overlap. Keep its direct
         // writer and avoid starting a separate driver worker for it.
@@ -506,7 +507,11 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
     ])
     // GenSubCHIRPackages drains each phase before returning or throwing.
     let localizedSymbols = HashSet<String>()
-    WithDeferredConstraintReports(checkers, { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) })
+    let generate = { => GenSubCHIRPackages(cgPkgContext, localizedSymbols: localizedSymbols) }
+    WithDeferredConstraintReports(checkers, { =>
+        if (cgPkgContext.handles.isSome()) { arenaPackage.typeArena.WithReadOnlyTypes(generate) }
+        else { generate() }
+    })
     let localizedSymbolsVec = ArrayList<String>()
     for (symbol in localizedSymbols) {
         localizedSymbolsVec.add(symbol)

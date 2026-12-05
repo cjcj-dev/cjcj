@@ -6,7 +6,7 @@ import std.sync.{AtomicInt64, Mutex}
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.CHIRContext
 import cjcj::chir.CHIRBuilder
-import cjcj::chir.ChirArenaPackage
+import cjcj::chir.{ArenaCodeGenHandles, ChirArenaPackage}
 import cjcj::chir.FuncId
 import cjcj::chir.ClassType
 import cjcj::chir.GlobalValue
@@ -39,7 +39,9 @@ public class CHIRData {
     private let chirContext: CHIRContext
     private var currentPackage: Package
 
-    public init(chirContext: CHIRContext, currentPackage: Package) {
+    let handles: Option<ArenaCodeGenHandles>
+    public init(chirContext: CHIRContext, currentPackage: Package, handles!: Option<ArenaCodeGenHandles> = None) {
+        this.handles = handles
         this.chirContext = chirContext
         this.currentPackage = currentPackage
     }
@@ -62,6 +64,7 @@ public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
     public let arenaDeclarations: ArenaCGDeclarations
+    prop handles: Option<ArenaCodeGenHandles> { get() { chirData.handles } }
     let arenaSymbols: ArenaCodeGenSymbols
     let arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker
     let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
@@ -87,7 +90,9 @@ public class CGPkgContext {
         this.chirData = chirData
         this.options = options
         arenaDeclarations = ArenaCGDeclarations(arenaPackage)
-        arenaSymbols = ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext())
+        arenaSymbols = if (let Some(handles) <- chirData.handles) {
+            ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), handles.types)
+        } else { ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext()) }
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())
         chirBuilder = CHIRBuilder(chirData.GetCHIRContext())
@@ -143,6 +148,16 @@ public class CGPkgContext {
             eprintln("CJCJ_CHIR_ARENA_CODEGEN package=${GetCurrentPkgName()} emitted=${actual} defined=${arenaExpected}")
         }
         if (actual != arenaExpected) { throw IllegalStateException("arena CodeGen missed a function definition") }
+    }
+
+    func TraceDeclarationCounts(): Unit {
+        if (getVariable("CJCJ_CHIR_ARENA_CODEGEN_TRACE") == Some("1")) {
+            for (mod in cgMods) {
+                eprintln("CJCJ_ARENA_DECL package=${GetCurrentPkgName()} functions=${mod.arenaFunctionCount}" +
+                    " globals=${mod.arenaGlobalCount} layouts=${mod.arenaLayoutCount} typeInfos=${mod.arenaTypeInfoCount}" +
+                    " legacyDeclarations=${mod.legacyDeclCount} legacyLayouts=${mod.legacyLayoutCount}")
+            }
+        }
     }
 
     public func Clear(): Unit {

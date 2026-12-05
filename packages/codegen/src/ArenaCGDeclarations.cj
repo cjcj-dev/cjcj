@@ -11,17 +11,37 @@ public class ArenaCGDeclarations {
     let pkg: ChirArenaPackage
     public let types: ChirTypeReader
 
-    public init(pkg: ChirArenaPackage) {
+    let localTypes: Option<ArenaLocalInternPool>
+
+    public init(pkg: ChirArenaPackage, localTypes!: Option<ArenaLocalInternPool> = None) {
+        this.localTypes = localTypes
         this.pkg = pkg
         types = pkg.typeArena
     }
 
     public func Name(id: StrId): String {
-        if (id == ARENA_INVALID_ID) { "" } else { types.ReadString(id) }
+        if (id == ARENA_INVALID_ID) { return "" }
+        if (ArenaIsProvisionalId(id)) { return localTypes.getOrThrow().ReadString(id) }
+        return types.ReadString(id)
+    }
+
+    func TypeRow(id: ChirTypeId): TypeSlot {
+        if (ArenaIsProvisionalId(id)) { return localTypes.getOrThrow().ReadType(id) }
+        return types.ReadType(id)
+    }
+
+    func Argument(id: ChirTypeId, index: UInt32): ChirTypeId {
+        if (ArenaIsProvisionalId(id)) { return localTypes.getOrThrow().TypeArgument(id, index) }
+        return types.TypeArgument(id, index)
+    }
+
+    func Bound(id: ChirTypeId, index: UInt32): ChirTypeId {
+        if (ArenaIsProvisionalId(id)) { return localTypes.getOrThrow().TypeAuxiliary(id, index) }
+        return types.TypeAuxiliary(id, index)
     }
 
     public func DefinitionOf(id: ChirTypeId): DefSlot {
-        types.ReadDefinition(types.ReadType(id).defId)
+        types.ReadDefinition(TypeRow(id).defId)
     }
 
     public func MemberAt(fields: ArenaSpan, index: UInt32): ArenaMemberSlot {
@@ -93,6 +113,7 @@ class ArenaCGTypeUse {
     let decls: ArenaCGDeclarations
     let id: ChirTypeId
     let row: TypeSlot
+    private let originalModal: UInt8
     private let explicitArgs: Option<Array<ArenaCGTypeUse>>
     let bindings: Option<HashMap<ChirTypeId, ArenaCGTypeUse>>
     prop kind: TypeKind { get() { row.typeKind } }
@@ -101,7 +122,8 @@ class ArenaCGTypeUse {
         bindings!: Option<HashMap<ChirTypeId, ArenaCGTypeUse>> = None) {
         this.decls = decls
         this.id = id
-        row = decls.types.ReadType(id)
+        row = decls.TypeRow(id)
+        originalModal = row.modal
         this.bindings = bindings
         explicitArgs = None
     }
@@ -114,6 +136,7 @@ class ArenaCGTypeUse {
         descriptor.kind = UInt8(TypeKindIndex(kind))
         descriptor.argLen = UInt32(args.size)
         row = descriptor
+        originalModal = row.modal
         explicitArgs = Some(args)
         bindings = None
     }
@@ -125,11 +148,12 @@ class ArenaCGTypeUse {
         var descriptor = original.row
         descriptor.modal = modal
         row = descriptor
+        originalModal = original.originalModal
         explicitArgs = args
     }
 
     prop cacheable: Bool {
-        get() { id != ARENA_INVALID_ID && bindings.isNone() && explicitArgs.isNone() && row.modal == decls.types.ReadType(id).modal }
+        get() { id != ARENA_INVALID_ID && bindings.isNone() && explicitArgs.isNone() && row.modal == originalModal }
     }
 
     func WithModal(modal: UInt8): ArenaCGTypeUse {
@@ -190,7 +214,7 @@ class ArenaCGTypeUse {
 
     func Arg(index: UInt32): ArenaCGTypeUse {
         if (let Some(args) <- explicitArgs) { return args[Int64(index)] }
-        let arg = decls.types.TypeArgument(id, index)
+        let arg = decls.Argument(id, index)
         return Member(arg, bindings)
     }
 
@@ -294,10 +318,23 @@ class ArenaCGTypeUse {
         return ArenaDeclAttr(def.attrBits, def.attrHigh, Attribute.ABSTRACT)
     }
 
+    func ContainsGeneric(): Bool {
+        if (kind == TypeKind.TYPE_GENERIC) { return true }
+        for (i in 0..row.argLen) { if (Arg(i).ContainsGeneric()) { return true } }
+        return false
+    }
+
     func IsDynamic(): Bool {
         if (kind == TypeKind.TYPE_GENERIC || kind == TypeKind.TYPE_THIS) { return true }
         for (i in 0..row.argLen) { if (Arg(i).IsDynamic()) { return true } }
         return false
+    }
+
+    func EnumCaseName(index: Int64): String {
+        let def = decls.types.ReadDefinition(row.defId)
+        let prefix = decls.Name(def.packageName) + ":" + QualifiedIdentifier(def) + ":" + index.toString()
+        if (row.argLen == 0 || IsDynamic()) { return prefix }
+        return prefix + "<" + ArgNames(row.argLen, false, None) + ">"
     }
 
     func TypeTemplateName(): String {

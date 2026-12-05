@@ -10,6 +10,8 @@ private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 public struct ArenaCGTypeLayout {
     public let valueType: LLVMTypeRef
     public let layoutType: LLVMTypeRef
+    let unionSize: Option<Int64>
+    let payloadIndex: UInt32
     let enumKind: CGEnumTypeKind
     let incompleteCFunc: Bool
     let associated: Option<ArenaCGTypeUse>
@@ -20,9 +22,11 @@ public struct ArenaCGTypeLayout {
 
     init(valueType: LLVMTypeRef, layoutType: LLVMTypeRef, size: Option<Int64>, alignment: Option<Int64>,
         enumKind!: CGEnumTypeKind = CGEnumTypeKind.UNKNOWN, associated!: Option<ArenaCGTypeUse> = None,
-        incompleteCFunc!: Bool = false) {
+        incompleteCFunc!: Bool = false, unionSize!: Option<Int64> = None, payloadIndex!: UInt32 = 0) {
         this.valueType = valueType
         this.layoutType = layoutType
+        this.unionSize = unionSize
+        this.payloadIndex = payloadIndex
         this.enumKind = enumKind
         this.associated = associated
         this.incompleteCFunc = incompleteCFunc
@@ -60,14 +64,23 @@ public class ArenaCGTypeLayouts {
 
     // Returns None when storage needs more than the public type/declaration rows.
     public func TryGetLayout(id: ChirTypeId): Option<ArenaCGTypeLayout> {
-        let index = Int64(id)
+        if (id == ARENA_INVALID_ID) { return None }
+        let local = ArenaIsProvisionalId(id)
+        let published = Int64(types.TypeCount())
+        let index = if (local) {
+            let slot = ArenaProvisionalIndex(id)
+            if (slot >= (declarations.localTypes.map({ pool => pool.localTypeCount }) ?? 0)) { return None }
+            published + slot
+        } else {
+            if (Int64(id) >= published) { return None }
+            Int64(id)
+        }
         if (index >= slots.size) {
-            let count = Int64(types.TypeCount())
-            if (index >= count) { return None }
-            let expanded = Array<Option<ArenaCGTypeLayout>>(count, repeat: None)
+            let count = index + 1
+            let expanded = Array<Option<ArenaCGTypeLayout>>(max(count, slots.size + 128), repeat: None)
             slots.copyTo(expanded)
             slots = expanded
-            let active = Array<Bool>(count, repeat: false)
+            let active = Array<Bool>(expanded.size, repeat: false)
             resolving.copyTo(active)
             resolving = active
         }
@@ -213,6 +226,7 @@ public class ArenaCGTypeLayouts {
         let def = types.ReadDefinition(ty.row.defId)
         let ctors = def.constructors
         var payload: Option<ArenaCGTypeUse> = None
+        var payloadIndex = 0u32
         var nonempty = 0u32
         var hasRef = false
         var unionSize: Option<Int64> = Some(0)
@@ -229,7 +243,7 @@ public class ArenaCGTypeLayouts {
             if (android) { model.add(unsafe { LLVMInt32TypeInContext(ctx.raw) }) }
             for (j in 0..args - 1) {
                 let arg = ty.Instantiate(types.TypeArgument(sig, j))
-                if (args == 2) { payload = arg }
+                if (args == 2) { payload = arg; payloadIndex = i }
                 if (ContainsActiveEnum(arg)) {
                     hasRef = true
                     unionSize = None
@@ -246,33 +260,33 @@ public class ArenaCGTypeLayouts {
             }
         }
         if (def.isExhaustive && ctors.len == 1 && ty.row.argLen == 0 && unionSize == Some(0i64)) {
-            return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE)
+            return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE, unionSize: unionSize)
         }
         if (nonempty == 0) {
             return FixedEnum(if (def.isExhaustive) { CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED }
-                else { CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED })
+                else { CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED }, unionSize: if (def.isExhaustive) { unionSize } else { None })
         }
         if (ctors.len == 2 && nonempty == 1 && let Some(arg) <- payload) {
             let base = arg.StripRefs()
             if (base.kind == TypeKind.TYPE_CLASS || base.kind == TypeKind.TYPE_RAWARRAY || base.kind == TypeKind.TYPE_BOXTYPE ||
                 base.kind == TypeKind.TYPE_THIS || (base.kind == TypeKind.TYPE_ENUM && IsCommonArenaEnum(base))) {
-                return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF, associated: arg)
+                return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
             }
             let elem = Resolve(arg) ?? return None
             let kind = if (arg.kind == TypeKind.TYPE_GENERIC) { CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T }
                 else { CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF }
             if (elem.knownSize.isNone()) {
-                return ArenaCGTypeLayout(unsafe { LLVMInt8TypeInContext(ctx.raw) }, LLVMNullType(), None, None, enumKind: kind, associated: arg)
+                return ArenaCGTypeLayout(unsafe { LLVMInt8TypeInContext(ctx.raw) }, LLVMNullType(), None, None, enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
             }
             let layout = NamedBody(ENUM_TYPE_PREFIX + ty.Name(), [unsafe { LLVMInt1TypeInContext(ctx.raw) }, elem.valueType])
             return ArenaCGTypeLayout(layout, layout, Int64(data.GetTypeAllocSize(layout)), Int64(data.GetABITypeAlignment(layout)),
-                enumKind: kind, associated: arg)
+                enumKind: kind, associated: arg, unionSize: unionSize, payloadIndex: payloadIndex)
         }
-        if (hasRef || ty.row.argLen != 0) { return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_OTHER) }
+        if (hasRef || ty.row.argLen != 0) { return FixedEnum(CGEnumTypeKind.EXHAUSTIVE_OTHER, unionSize: unionSize) }
         let size = 4 + (unionSize ?? return None)
         let raw = unsafe { LLVMArrayType(LLVMInt8TypeInContext(ctx.raw), UInt32(size)) }
         return ArenaCGTypeLayout(raw, NamedBody(ENUM_TYPE_PREFIX + ty.Name(), [raw]), size, if (android) { 4 } else { 1 },
-            enumKind: CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF)
+            enumKind: CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF, unionSize: unionSize)
     }
 
     private func ContainsActiveEnum(ty: ArenaCGTypeUse): Bool {
@@ -287,10 +301,11 @@ public class ArenaCGTypeLayouts {
         return layout.enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER || layout.enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED
     }
 
-    private func FixedEnum(kind: CGEnumTypeKind, associated!: Option<ArenaCGTypeUse> = None): ArenaCGTypeLayout {
+    private func FixedEnum(kind: CGEnumTypeKind, associated!: Option<ArenaCGTypeUse> = None,
+        unionSize!: Option<Int64> = None, payloadIndex!: UInt32 = 0): ArenaCGTypeLayout {
         let (raw, layout) = FixedEnumLayout(ctx, kind).getOrThrow()
         return ArenaCGTypeLayout(raw, layout, Int64(data.GetTypeAllocSize(raw)), Int64(data.GetABITypeAlignment(raw)),
-            enumKind: kind, associated: associated)
+            enumKind: kind, associated: associated, unionSize: unionSize, payloadIndex: payloadIndex)
     }
 
     private func LayoutTypeName(ty: ArenaCGTypeUse): String {

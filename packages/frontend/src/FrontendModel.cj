@@ -14,7 +14,7 @@ import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.FaithfulUnorderedMap
 import cjcj::basic.Range as BasicRange
-import cjcj::chir.ChirArenaPackage
+import cjcj::chir.{ArenaCodeGenHandles, ChirArenaPackage}
 import cjcj::chir.CHIRContext as RealCHIRContext
 import cjcj::chir.Package as RealCHIRPackage
 import cjcj::modules.{CheckCjoVersionCompat, CjoVersionCompat, CjoVersionTriplet,
@@ -364,6 +364,9 @@ public class CHIRData {
     private let realContext: RealCHIRContext = RealCHIRContext()
     private let realChirPkgs: ArrayList<RealCHIRPackage> = ArrayList<RealCHIRPackage>()
     private var curRealCodegenPkg: Option<RealCHIRPackage> = None
+    private let codeGenHandles = HashMap<String, ArenaCodeGenHandles>()
+    func SetCodeGenHandles(name: String, handles: ArenaCodeGenHandles): Unit { codeGenHandles[name] = handles }
+    func GetCodeGenHandles(name: String): Option<ArenaCodeGenHandles> { codeGenHandles.get(name) }
     private let arenaPackages = HashMap<String, ChirArenaPackage>()
     private let constVarInitFuncs: ArrayList<String> = ArrayList<String>()
     private let constVarInitFuncsPerPkg: HashMap<String, ArrayList<String>> =
@@ -401,6 +404,7 @@ public class CHIRData {
     }
 
     public func ClearRealPackages(): Unit {
+        codeGenHandles.clear()
         arenaPackages.clear()
         realChirPkgs.clear()
         curRealCodegenPkg = None
@@ -418,6 +422,7 @@ public class CHIRData {
     }
 
     func RemoveArenaPackage(name: String): Unit {
+        codeGenHandles.remove(name)
         arenaPackages.remove(name)
     }
 

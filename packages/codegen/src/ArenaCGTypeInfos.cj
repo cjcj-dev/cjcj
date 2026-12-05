@@ -13,6 +13,19 @@ class ArenaCGTypeInfos {
     private let ctx: LLVMContextHandle
     private let moduleHandle: LLVMModuleHandle
     private let genericNames = HashMap<String, ArrayList<ArrayList<String>>>()
+    private let pending = ArrayList<ArenaCGTypeUse>()
+    private let pendingNames = HashSet<String>()
+    var deferDefinitions = false
+
+    func Drain(): Unit {
+        let deferred = deferDefinitions
+        deferDefinitions = false
+        try {
+            while (!pending.isEmpty()) { Get(pending.remove(at: pending.size - 1)) }
+            pendingNames.clear()
+        } finally { deferDefinitions = deferred }
+    }
+
     private let active = HashSet<String>()
 
     init(symbols: ArenaCGModuleDeclarations) {
@@ -29,7 +42,7 @@ class ArenaCGTypeInfos {
 
     private func GenericName(ty: ArenaCGTypeUse): String {
         let bounds = ArrayList<String>(Int64(ty.row.auxLen), { i =>
-            ArenaCGTypeUse(decls, decls.types.TypeAuxiliary(ty.id, UInt32(i))).Name() + ".ti"
+            ArenaCGTypeUse(decls, decls.Bound(ty.id, UInt32(i))).Name() + ".ti"
         })
         if (let Some(owner) <- layouts.owner) { return owner.GetGenericTypeUniqueName(ty.Name(), bounds) }
         return GenericTypeUniqueName(genericNames, ty.Name(), bounds)
@@ -72,6 +85,10 @@ class ArenaCGTypeInfos {
         // Recursive class references can reach this declaration before its
         // initializer has been installed. The outermost caller defines it.
         if (active.contains(globalName) || unsafe { LLVMIsDeclaration(info) } == 0) { return info }
+        if (deferDefinitions && !dynamic) {
+            if (pendingNames.add(globalName)) { pending.add(ty) }
+            return info
+        }
         active.add(globalName)
         try {
             if (dynamic) { DefineGeneric(ty, globalName, infoType, info) }
@@ -90,7 +107,7 @@ class ArenaCGTypeInfos {
             values.add(unsafe { LLVMConstInt(LLVMInt32TypeInContext(ctx.raw), UInt64(ty.row.auxLen), 0) })
             let bounds = ArrayList<LLVMValueRef>()
             for (i in 0..ty.row.auxLen) {
-                let bound = Get(ArenaCGTypeUse(decls, decls.types.TypeAuxiliary(ty.id, i)))
+                let bound = Get(ArenaCGTypeUse(decls, decls.Bound(ty.id, i)))
                 bounds.add(unsafe { LLVMConstBitCast(bound, ptr) })
             }
             values.add(ArrayPointer(name + ".upperBounds", ptr, bounds, ptr, CJTI_UPPER_BOUNDS_ATTR))
@@ -138,7 +155,12 @@ class ArenaCGTypeInfos {
             // initializer also checks the generic declaration's split.
             if (def.genericDecl != ARENA_INVALID_ID && let Some(owner) <- layouts.owner) {
                 let genericDecl = decls.types.ReadDefinition(def.genericDecl)
-                if (!owner.GetSubCHIRPackage().OwnsCustomDefName(ty.NominalIdentifier(genericDecl))) { return }
+                if (!owner.GetSubCHIRPackage().OwnsCustomDefName(ty.NominalIdentifier(genericDecl))) {
+                    if (ty.kind == TypeKind.TYPE_CLASS) {
+                        owner.AddLLVMUsedVars(GenClassTypeInfoExtPart(moduleHandle, ctx, layouts.data, info))
+                    }
+                    return
+                }
             }
         }
 

@@ -117,6 +117,8 @@ public class ArenaLocalInternPool {
         return true
     }
 
+    public prop localTypeCount: Int64 { get() { rows.size } }
+
     public func ReadType(id: ChirTypeId): TypeSlot {
         if (ArenaIsProvisionalId(id)) { return rows[ArenaProvisionalIndex(id)] }
         return types.ReadType(id)

@@ -6,7 +6,7 @@ import std.sort.*
 import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::basic.Errorln
 import cjcj::chir.{ARENA_FUNCTION, ARENA_INVALID_ID, ArenaExprKind, ArenaValueTag, ArenaSpan, BlockId, ChirArenaPackage, ChirFuncArena}
-import cjcj::chir.{ExprKind, FuncKind}
+import cjcj::chir.{ExprKind, FuncKind, FuncKindIndex, FuncSlot, TypeKind}
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::chir.Attribute
 import cjcj::chir.CustomTypeDef
@@ -549,10 +549,10 @@ public class CHIRSplitter {
             let nodes = ArrayList<SplitGraphNode>(normalFuncs.size)
             for (i in 0..normalFuncs.size) {
                 let item = normalFuncs[i]
-                nodes.add(SplitGraphNode(item.exprNum, item.fn, normalBodies[i]))
+                nodes.add(SplitGraphNode(item.exprNum, item.fn, normalBodies[i], cgPkgCtx))
             }
             sort(nodes, by: { a: SplitGraphNode, b: SplitGraphNode => CompareIdentifiers(a.name, b.name) })
-            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaSymbols, cgPkgCtx.GetGlobalOptions())
+            let graph = SplitCallGraph(nodes, total - largest, cgPkgCtx.arenaDeclarations, cgPkgCtx.GetGlobalOptions())
             let importsEnabled = MayImport(cgPkgCtx.GetGlobalOptions())
             let refs = graph.Assign(packages, subCHIRPackagesCache.funcsCache, importsEnabled)
             if (importsEnabled) { graph.SelectImports(packages, cgPkgCtx, refs) }
@@ -966,43 +966,49 @@ private class SplitGraphNode <: FunctionSplitItem {
     var loopCalled: Bool = false
     var owner: Int64 = -1
 
-    init(exprNum: Int64, fn: Function, body: ChirFuncArena) {
+    init(exprNum: Int64, fn: Function, body: ChirFuncArena, pkg: CGPkgContext) {
         super(exprNum, fn)
         this.body = body
-        name = fn.GetIdentifierWithoutPrefix()
-        parentDef = fn.GetParentCustomTypeDef()?.nodeId
-        eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(fn)
+        let decls = pkg.arenaDeclarations
+        let id = body.FunctionId()
+        let row = decls.types.ReadFunction(id)
+        let identifier = decls.FunctionName(id)
+        name = if (identifier.isEmpty()) { identifier } else { identifier[1..] }
+        parentDef = if (row.owner == ARENA_INVALID_ID) { None } else { Some(Int64(row.owner)) }
+        let linkage = if (pkg.handles.isSome()) { decls.pkg.FunctionLinkTypeInfo(id) } else { fn.GetLinkTypeInfo() }
+        let wrapped = if (pkg.handles.isSome()) { decls.pkg.WrappedRawMethod(id).isSome() } else { fn.GetWrappedRawMethod().isSome() }
+        eligible = exprNum >= 1 && exprNum <= 96 && InlineCandidate(decls, row, name, linkage, wrapped)
     }
 }
 
-private func InlineCandidate(fn: Function): Bool {
-    let kind = fn.GetFuncKind()
-    // A source-imported body may be a private specialization made by CHIR
-    // devirtualization, even without GENERIC_INSTANTIATED on the function.
-    // Local and ODR definitions are safe to copy; an interposable body is not.
-    if (fn.TestAttr(Attribute.IMPORTED) && !fn.TestAttr(Attribute.GENERIC_INSTANTIATED) &&
-        fn.GetLinkTypeInfo() != CHIRLinkage.INTERNAL && fn.GetLinkTypeInfo() != CHIRLinkage.LINKONCE_ODR &&
-        fn.GetLinkTypeInfo() != CHIRLinkage.WEAK_ODR) {
+private func InlineCandidate(decls: ArenaCGDeclarations, row: FuncSlot, name: String, linkage: CHIRLinkage, wrapped: Bool): Bool {
+    let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
+    let kind = { k: FuncKind => row.kind == UInt8(FuncKindIndex(k)) }
+    if (attr(Attribute.IMPORTED) && !attr(Attribute.GENERIC_INSTANTIATED) &&
+        linkage != CHIRLinkage.INTERNAL && linkage != CHIRLinkage.LINKONCE_ODR && linkage != CHIRLinkage.WEAK_ODR) {
         return false
     }
-    if (fn.IsGVInit() || fn.IsInstanceVarInit() || fn.IsStaticInit() || fn.TestAttr(Attribute.INITIALIZER) ||
-        kind == FuncKind.MAIN_ENTRY || kind == FuncKind.MACRO_FUNC || kind == FuncKind.ANNOFACTORY_FUNC ||
-        fn.TestAttr(Attribute.NO_INLINE) || fn.TestAttr(Attribute.FOREIGN) ||
-        fn.TestAttr(Attribute.NON_RECOMPILE) || fn.TestAttr(Attribute.GENERIC) || fn.IsCFunc() ||
-        fn.IsCFFIWrapper() || IsCHIRWrapper(fn.GetIdentifierWithoutPrefix()) ||
-        !fn.GetGenericTypeParamsRef().isEmpty() || fn.GetWrappedRawMethod().isSome()) {
+    let ctor = kind(FuncKind.CLASS_CONSTRUCTOR) || kind(FuncKind.STRUCT_CONSTRUCTOR)
+    let primal = kind(FuncKind.PRIMAL_CLASS_CONSTRUCTOR) || kind(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR)
+    if (kind(FuncKind.GLOBALVAR_INIT) || kind(FuncKind.INSTANCEVAR_INIT) ||
+        (ctor && decls.Name(row.sourceName) == "static.init") || attr(Attribute.INITIALIZER) ||
+        kind(FuncKind.MAIN_ENTRY) || kind(FuncKind.MACRO_FUNC) || kind(FuncKind.ANNOFACTORY_FUNC) ||
+        attr(Attribute.NO_INLINE) || attr(Attribute.FOREIGN) || attr(Attribute.NON_RECOMPILE) ||
+        attr(Attribute.GENERIC) || (decls.TypeRow(row.signature).flags & 2) != 0 ||
+        row.isCFFIWrapper || IsCHIRWrapper(name) || row.genericParams.len != 0 || wrapped) {
         return false
     }
-    if (let Some(outer) <- fn.GetParentCustomTypeOrExtendedType() && IsDynamicStruct(outer)) { return false }
-    if (let Some(def) <- fn.GetParentCustomTypeDef()) {
-        if (def.GetGenericTypeParamsOrStored().isEmpty()) { return true }
-        // Only a closed specialization can be emitted in another module.
-        let outer = def.GetType() ?? return false
-        let signature = fn.GetFuncType() ?? return false
-        return fn.TestAttr(Attribute.GENERIC_INSTANTIATED) && !fn.IsConstructor() && !fn.IsPrimalConstructor() &&
-            !outer.IsGenericRelated() && !signature.IsGenericRelated()
+    let canCopy = !primal && !(ctor && !attr(Attribute.STATIC))
+    if (row.owner == ARENA_INVALID_ID) { return canCopy }
+    let def = decls.types.ReadDefinition(row.owner)
+    let outer = if (def.extendedType == ARENA_INVALID_ID) { def.typeId } else { def.extendedType }
+    if (outer != ARENA_INVALID_ID) {
+        let ty = ArenaCGTypeUse(decls, outer)
+        if (ty.kind == TypeKind.TYPE_STRUCT && ty.IsDynamic()) { return false }
     }
-    return !fn.IsConstructor() && !fn.IsPrimalConstructor()
+    if (def.genericParams.len == 0) { return true }
+    return canCopy && attr(Attribute.GENERIC_INSTANTIATED) && def.typeId != ARENA_INVALID_ID &&
+        !ArenaCGTypeUse(decls, def.typeId).ContainsGeneric() && !ArenaCGTypeUse(decls, row.signature).ContainsGeneric()
 }
 
 private func SplitFunctionExprNum(fn: Function, arenaPackage: ChirArenaPackage): Int64 {
@@ -1092,7 +1098,7 @@ private class SplitCallGraph {
     let sizes: Array<Int64>
     let rest: Int64
 
-    init(items: ArrayList<SplitGraphNode>, rest: Int64, symbols: ArenaCodeGenSymbols, options: GlobalOptions) {
+    init(items: ArrayList<SplitGraphNode>, rest: Int64, declarations: ArenaCGDeclarations, options: GlobalOptions) {
         this.items = items
         roots = Array<Int64>(items.size, { i => i })
         sizes = Array<Int64>(items.size, { i => items[i].exprNum })
@@ -1100,21 +1106,21 @@ private class SplitCallGraph {
         let ids = HashMap<Int64, Int64>(items.size)
         // A locally emitted specialization can retain the source package
         // name of its generic declaration.
-        for (i in 0..items.size) { ids[items[i].fn.nodeId] = i }
+        for (i in 0..items.size) { ids[Int64(items[i].body.FunctionId())] = i }
         let jobs = Int64(options.GetJobs())
         if (items.size < 64 || jobs <= 1 || options.disableCodegenConcurrency || options.codegenDebugMode) {
             for (i in 0..items.size) {
-                ScanArena(i, items[i].body, ids, symbols)
+                ScanArena(i, items[i].body, ids, declarations)
             }
         } else {
-            ScanArenasParallel(ids, symbols, jobs)
+            ScanArenasParallel(ids, declarations, jobs)
         }
         for (item in items where item.exprNum > 80 && !item.loopCalled && !item.fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
             item.eligible = false
         }
     }
 
-    private func ScanArenasParallel(ids: HashMap<Int64, Int64>, symbols: ArenaCodeGenSymbols, jobs: Int64): Unit {
+    private func ScanArenasParallel(ids: HashMap<Int64, Int64>, declarations: ArenaCGDeclarations, jobs: Int64): Unit {
         let count = items.size
         let maxWorkers = SplitMin(jobs, (count + 15) / 16)
         let width = if (maxWorkers > 0) { maxWorkers } else { 1 }
@@ -1132,7 +1138,7 @@ private class SplitCallGraph {
             for (u in chunkStart..chunkEnd) { chunkExprs += items[u].exprNum }
             results.add(queue.AddTask<Unit>({ =>
                 for (u in chunkStart..chunkEnd) {
-                    let (aff, loopTargets) = ScanArenaDetached(u, items[u].body, ids, symbols)
+                    let (aff, loopTargets) = ScanArenaDetached(u, items[u].body, ids, declarations)
                     if (!aff.isEmpty()) { outAffinity[u] = Some(aff) }
                     if (!loopTargets.isEmpty()) { outLoopCalled[u] = Some(loopTargets) }
                 }
@@ -1168,7 +1174,7 @@ private class SplitCallGraph {
     }
 
     private func ScanArenaDetached(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
-        symbols: ArenaCodeGenSymbols): (HashMap<Int64, Int64>, ArrayList<Int64>) {
+        declarations: ArenaCGDeclarations): (HashMap<Int64, Int64>, ArrayList<Int64>) {
         let localAffinity = HashMap<Int64, Int64>()
         let loopTargets = ArrayList<Int64>()
         let item = items[u]
@@ -1195,8 +1201,9 @@ private class SplitCallGraph {
                     let callee = reader.Operand(expr, 0)
                     if (ArenaValueTag(callee) == ARENA_FUNCTION) {
                         let (name, _) = reader.ValueNames(callee)
-                        let fn = symbols.FunctionReference(reader.ReadValue(callee).meta, name)
-                        if (let Some(v) <- ids.get(fn.nodeId)) {
+                        let id = reader.ReadValue(callee).meta
+                        let canonical = declarations.types.ReadFunction(id).name
+                        if ((name == ARENA_INVALID_ID || name == canonical) && let Some(v) <- ids.get(Int64(id))) {
                             if (u == v) {
                                 if (kind != ExprKind.GET_INSTANTIATE_VALUE) { item.eligible = false }
                             } else {
@@ -1220,7 +1227,7 @@ private class SplitCallGraph {
     }
 
     private func ScanArena(u: Int64, reader: ChirFuncArena, ids: HashMap<Int64, Int64>,
-        symbols: ArenaCodeGenSymbols): Unit {
+        declarations: ArenaCGDeclarations): Unit {
         let root = reader.ReadGroup(reader.RootGroup())
         let blocks = ArenaSpan(start: root.blockStart, len: root.blockLen)
         let loops = if (root.entry != ARENA_INVALID_ID) {
@@ -1244,8 +1251,9 @@ private class SplitCallGraph {
                     let callee = reader.Operand(expr, 0)
                     if (ArenaValueTag(callee) == ARENA_FUNCTION) {
                         let (name, _) = reader.ValueNames(callee)
-                        let fn = symbols.FunctionReference(reader.ReadValue(callee).meta, name)
-                        if (let Some(v) <- ids.get(fn.nodeId)) { RecordEdge(u, v, kind, direct, weight) }
+                        let id = reader.ReadValue(callee).meta
+                        let canonical = declarations.types.ReadFunction(id).name
+                        if ((name == ARENA_INVALID_ID || name == canonical) && let Some(v) <- ids.get(Int64(id))) { RecordEdge(u, v, kind, direct, weight) }
                     }
                 } else if (kind == ExprKind.LAMBDA || kind == ExprKind.SPAWN ||
                     kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) {

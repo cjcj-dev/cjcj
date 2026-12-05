@@ -8,6 +8,39 @@ public func SyncArenaDeclarationsToColdPackage(arena: ChirArenaPackage, cold: Pa
     ColdDeclarationProjection(arena, cold, builder).Run()
 }
 
+public struct ArenaParameterMetadata {
+    public let sourceName: String
+    public let typeId: ChirTypeId
+    public let factory: StrId
+
+    init(sourceName: String, typeId: ChirTypeId, factory: StrId) {
+        this.sourceName = sourceName
+        this.typeId = typeId
+        this.factory = factory
+    }
+}
+
+public class ArenaCodeGenHandles {
+    public let types: Array<Type>
+    public let parameters: HashMap<FuncId, Array<ArenaParameterMetadata>>
+
+    init(types: Array<Type>, parameters: HashMap<FuncId, Array<ArenaParameterMetadata>>) {
+        this.types = types
+        this.parameters = parameters
+    }
+}
+
+// Retain the canonical body operands and the reflection fields that outlive body emission.
+public func PrepareArenaCodeGenHandles(arena: ChirArenaPackage, cold: Package, builder: CHIRBuilder): ArenaCodeGenHandles {
+    let parameters = HashMap<FuncId, Array<ArenaParameterMetadata>>()
+    let projection = ColdDeclarationProjection(arena, cold, builder, reflectionParams: parameters)
+    projection.Run()
+    let handles = Array<Type>(Int64(arena.typeArena.TypeCount()), { i => projection.Ty(UInt32(i)) })
+    arena.typeArena.BindProjectedTypes(handles)
+    projection.FillGenericBounds()
+    return ArenaCodeGenHandles(handles, parameters)
+}
+
 // Projection and CodeGen resolve the same slot shapes through their respective
 // declaration and binder tables.
 public func DecodeArenaColdType(context: CHIRContext, types: ChirTypeReader, id: ChirTypeId, row: TypeSlot,
@@ -63,12 +96,17 @@ class ColdDeclarationProjection {
     let functionAliases = HashSet<UInt64>()
     let globalAliases = HashSet<UInt64>()
     let existingGenerics = HashMap<ChirTypeId, GenericType>()
+    let existingTypes = HashMap<ChirTypeId, Type>()
     let usedGenerics = ArrayList<ChirTypeId>()
     let decoded = HashMap<ChirTypeId, Type>()
     let parameters = HashMap<UInt64, Parameter>()
     let detachedParams = HashMap<UInt64, ValId>()
 
-    init(arena: ChirArenaPackage, cold: Package, builder: CHIRBuilder) {
+    let reflectionParams: Option<HashMap<FuncId, Array<ArenaParameterMetadata>>>
+
+    init(arena: ChirArenaPackage, cold: Package, builder: CHIRBuilder,
+        reflectionParams!: Option<HashMap<FuncId, Array<ArenaParameterMetadata>>> = None) {
+        this.reflectionParams = reflectionParams
         this.arena = arena
         this.types = arena.typeArena
         this.cold = cold
@@ -86,7 +124,11 @@ class ColdDeclarationProjection {
         for (bucketMap in [context.constAllocatedTys, context.dynamicAllocatedTys]) {
             for ((_, bucket) in bucketMap) {
                 for (ty in bucket) {
-                    if (let Some(generic) <- (ty as GenericType)) { BindGeneric(generic) }
+                    if (let Some(generic) <- (ty as GenericType)) {
+                        BindGeneric(generic)
+                    } else if (reflectionParams.isSome() && let Some(id) <- types.BoundType(ty)) {
+                        existingTypes[id] = ty
+                    }
                     if (let Some(custom) <- (ty as CustomType)) {
                         existingNominals.add(custom)
                         RememberDefinition(custom.GetCustomTypeDef())
@@ -106,7 +148,9 @@ class ColdDeclarationProjection {
                 FillDefinition(id, defs[id], linkExtensions)
             }
         }
-        for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
+        if (reflectionParams.isNone()) {
+            for ((_, fn) in funcs) { fn.ClearParamDftValHostFunc() }
+        }
         var hasImportedFunctions = false
         for ((id, fn) in funcs) {
             FillFunction(id, fn)
@@ -129,7 +173,7 @@ class ColdDeclarationProjection {
             if (let Some(custom) <- (ty as CustomType)) { custom.ResetAllInstantiatedType() }
         }
         for ((id, fn) in funcs) {
-            if (let Some(extra) <- arena.wireMetadata.funcs.get(id)) {
+            if (reflectionParams.isNone() && let Some(extra) <- arena.wireMetadata.funcs.get(id)) {
                 if (let Some(param) <- parameters.get((UInt64(extra.hostFunc) << 32) | UInt64(extra.hostParam))) {
                     fn.SetParamDftValHostParam(param)
                 }
@@ -458,12 +502,18 @@ class ColdDeclarationProjection {
 
     func CopyAliasMetadata(alias: GlobalValue, canonical: GlobalValue): Unit {
         alias.SetFeatures(canonical.GetFeatures())
-        alias.SetAnnoInfo(canonical.GetAnnoInfo())
+        if (reflectionParams.isNone()) { alias.SetAnnoInfo(canonical.GetAnnoInfo()) }
     }
 
     func Ty(id: ChirTypeId): Type {
         if (let Some(ty) <- decoded.get(id)) { return ty }
         let row = types.ReadType(id)
+        // Import preserves the original body handle for immutable type rows. A
+        // coalesced definition or binder can still require canonical children.
+        if (let Some(existing) <- existingTypes.get(id) && HasCanonicalChildren(existing, id, row)) {
+            decoded[id] = existing
+            return existing
+        }
         let ty = DecodeArenaColdType(context, types, id, row, { arg => Ty(arg) }, { def => defs[def] },
             { binder, row, modal => existingGenerics.get(binder) ?? DecodeGeneric(binder, row, modal) })
         decoded[id] = ty
@@ -472,6 +522,18 @@ class ColdDeclarationProjection {
             usedGenerics.add(id)
         }
         return ty
+    }
+
+    private func HasCanonicalChildren(existing: Type, id: ChirTypeId, row: TypeSlot): Bool {
+        if (let Some(custom) <- (existing as CustomType) && !refEq(custom.GetCustomTypeDef(), defs[row.defId])) {
+            return false
+        }
+        let args = existing.GetTypeArgsRef()
+        if (args.size != Int64(row.argLen)) { return false }
+        for (i in 0..args.size) {
+            if (!refEq(args[i], Ty(types.TypeArgument(id, UInt32(i))))) { return false }
+        }
+        return true
     }
 
     func DecodeGeneric(id: ChirTypeId, row: TypeSlot, modal: ModalInfo): GenericType {
@@ -494,6 +556,7 @@ class ColdDeclarationProjection {
             binder.SetUpperBounds(ArrayList<Type>(Int64(count), { j => Ty(types.TypeAuxiliary(id, UInt32(j))) }))
             i++
         }
+        usedGenerics.clear()
     }
 
     func Sig(id: ChirTypeId): FuncType { (Ty(id) as FuncType).getOrThrow() }
@@ -560,7 +623,7 @@ class ColdDeclarationProjection {
         value.SetAttrBits(AttributeInfoBits(low, hi: high))
         let extra = metadata ?? WireDeclExtra()
         Metadata(value, extra)
-        value.SetAnnoInfo(arena.wireMetadata.Anno(types, extra))
+        if (reflectionParams.isNone()) { value.SetAnnoInfo(arena.wireMetadata.Anno(types, extra)) }
         value.SetFeatures(ArrayList<String>(Ids(extra.features).map({ id => Name(id) })))
     }
 
@@ -590,9 +653,6 @@ class ColdDeclarationProjection {
     }
 
     func FillParameters(id: FuncId, fn: Function, row: FuncSlot): Unit {
-        let old = fn.GetParams()
-        fn.RemoveParams()
-        let signature = Sig(row.signature).GetParamTypes()
         let reader = arena.GetBody(id)
         let declared = if (!row.defined) { arena.wireMetadata.declarationParams.get(id) }
             else { None<Array<WireParameter>> }
@@ -615,6 +675,31 @@ class ColdDeclarationProjection {
                 if (i < values.size) { WireParameter(types, body, values[i], metadata) } else { stored[i] }
             })
         }
+        if (let Some(reflection) <- reflectionParams) {
+            var slot = UInt32(ARENA_PARAMETER) << 29
+            let count = Int64(types.ReadType(row.signature).argLen) - 1
+            let params = ArrayList<ArenaParameterMetadata>(count)
+            for (i in 0..count) {
+                var value = slot
+                var source = if (i < fn.GetNumOfParams()) { fn.GetParam(i).GetSrcCodeIdentifier() } else { "" }
+                let helper = UInt32(i) < row.defaultHelpers.len && types.DeclarationIdAt(row.defaultHelpers, UInt32(i)) != ARENA_INVALID_ID
+                if (let Some(body) <- reader && i < values.size) {
+                    value = values[i]
+                    let (_, name) = body.ValueNames(value)
+                    if (name != ARENA_INVALID_ID) { source = Name(name) }
+                    if (!row.defined && value != slot) { detachedParams[(UInt64(id) << 32) | UInt64(value)] = slot }
+                }
+                slot += if (helper) { 2u32 } else { 1u32 }
+                let extra = arena.wireMetadata.params.get((UInt64(id) << 32) | UInt64(value))
+                params.add(ArenaParameterMetadata(source, types.TypeArgument(row.signature, UInt32(i)),
+                    extra.map({ meta => meta.factory }) ?? ARENA_INVALID_ID))
+            }
+            reflection[id] = params.toArray()
+            return
+        }
+        let old = fn.GetParams()
+        let signature = Sig(row.signature).GetParamTypes()
+        fn.RemoveParams()
         var slot = 0u32
         for (i in 0..signature.size) {
             let ty = signature[i]
@@ -727,7 +812,8 @@ class ColdDeclarationProjection {
                 let ctor = types.ReadEnumConstructor(c)
                 let payload = ArrayList<Type>()
                 for (t in Ids(ctor.payloadTypes)) { payload.add(Ty(t)) }
-                let anno = if (let Some(meta) <- arena.wireMetadata.ctors.get(c)) { arena.wireMetadata.Anno(types, meta) }
+                let anno = if (reflectionParams.isSome()) { AnnoInfo() }
+                    else if (let Some(meta) <- arena.wireMetadata.ctors.get(c)) { arena.wireMetadata.Anno(types, meta) }
                     else { types.DecodeEnumConstructorAnnoInfo(c) }
                 ctors.add(EnumCtorInfo(Name(ctor.name), payload, mangledName: Name(ctor.mangledName),
                     funcType: if (ctor.signature == ARENA_INVALID_ID) { None } else { Some(Sig(ctor.signature)) },
@@ -740,7 +826,7 @@ class ColdDeclarationProjection {
         if (let Some(cls) <- (def as ClassDef)) { cls.ClearAnnotationTargets() }
         if (let Some(meta) <- arena.wireMetadata.defs.get(id)) {
             Metadata(def, meta)
-            if (meta.factory != ARENA_INVALID_ID || meta.instances.len != 0) {
+            if (reflectionParams.isNone() && (meta.factory != ARENA_INVALID_ID || meta.instances.len != 0)) {
                 def.SetAnnoInfo(arena.wireMetadata.Anno(types, meta))
             }
             if (let Some(cls) <- (def as ClassDef) && meta.annotationFlag) {

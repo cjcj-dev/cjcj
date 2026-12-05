@@ -15,7 +15,7 @@ import cjcj::chir.Function
 import cjcj::chir.GenericType
 import cjcj::chir.GlobalVar
 import cjcj::chir.MemberVarInfo
-import cjcj::chir.Parameter
+import cjcj::chir.ARENA_INVALID_ID
 import cjcj::chir.StructDef
 import cjcj::chir.Type
 import cjcj::chir.GetTypeQualifiedName
@@ -126,9 +126,22 @@ private open class MetadataInfo {
 
     public open func Gen(): Unit {}
 
-    protected func GenerateParametersMetadata(argsInfo: ArrayList<Parameter>, hasThis!: Bool = false): LLVMMetadataRef {
+    protected func GenerateParametersMetadata(fn: Function, hasThis!: Bool = false): LLVMMetadataRef {
         let llvmCtx = module.GetLLVMContext()
         let res = MetadataVector(llvmCtx)
+        let pkg = module.GetCGContext().GetCGPkgContext()
+        if (let Some(handles) <- pkg.handles && let Some(id) <- pkg.arenaDeclarations.pkg.typeArena.BoundFunction(fn) &&
+            let Some(params) <- handles.parameters.get(id)) {
+            for (i in 0..params.size where i != 0 || !hasThis) {
+                let param = params[i]
+                let factory = if (param.factory == ARENA_INVALID_ID) { "none" } else { pkg.arenaDeclarations.Name(param.factory) }
+                res.AddSubItem(MetadataVector(llvmCtx).Concat(param.sourceName)
+                    .Concat(GetTiName(handles.types[Int64(param.typeId)]))
+                    .Concat(GenerateAttrsMetadata(AttributeInfo(), ExtraAttribute.METHOD, factory)))
+            }
+            return res.CreateMDTuple()
+        }
+        let argsInfo = fn.GetParams()
         var idx: Int64 = 0
         while (idx < argsInfo.size) {
             let arg = argsInfo[idx]
@@ -155,6 +168,40 @@ private open class MetadataInfo {
     }
 
     protected func GenerateAttrsMetadata(attrs: AttributeInfo, extraAttr: ExtraAttribute, annoInfo: AnnoInfo,
+        hasSRetMode!: SRetMode = SRetMode.NO_SRET, enumKind!: String = "", isUnknownSize!: Bool = false):
+        LLVMMetadataRef {
+        return GenerateAttrsMetadata(attrs, extraAttr, annoInfo.GetAnnoFactoryFuncMangledName(),
+            hasSRetMode: hasSRetMode, enumKind: enumKind, isUnknownSize: isUnknownSize)
+    }
+
+    protected func AnnotationFactory(fn: Function): String {
+        let pkg = module.GetCGContext().GetCGPkgContext()
+        let arena = pkg.arenaDeclarations.pkg
+        if (pkg.handles.isSome() && let Some(id) <- arena.typeArena.BoundFunction(fn)) {
+            return arena.FunctionAnnotationFactory(id)
+        }
+        return fn.GetAnnoInfo().GetAnnoFactoryFuncMangledName()
+    }
+
+    protected func AnnotationFactory(global: GlobalVar): String {
+        let pkg = module.GetCGContext().GetCGPkgContext()
+        let arena = pkg.arenaDeclarations.pkg
+        if (pkg.handles.isSome() && let Some(id) <- arena.typeArena.BoundGlobal(global)) {
+            return arena.GlobalAnnotationFactory(id)
+        }
+        return global.GetAnnoInfo().GetAnnoFactoryFuncMangledName()
+    }
+
+    protected func AnnotationFactory(def: CustomTypeDef): String {
+        let pkg = module.GetCGContext().GetCGPkgContext()
+        let arena = pkg.arenaDeclarations.pkg
+        if (pkg.handles.isSome() && let Some(id) <- arena.typeArena.BoundDefinition(def)) {
+            return arena.DefinitionAnnotationFactory(id)
+        }
+        return def.GetAnnoInfo().GetAnnoFactoryFuncMangledName()
+    }
+
+    protected func GenerateAttrsMetadata(attrs: AttributeInfo, extraAttr: ExtraAttribute, annoFactoryFuncName: String,
         hasSRetMode!: SRetMode = SRetMode.NO_SRET, enumKind!: String = "", isUnknownSize!: Bool = false):
         LLVMMetadataRef {
         let attrsStr = HashSet<String>()
@@ -185,9 +232,8 @@ private open class MetadataInfo {
         for (attr in orderedAttrs) {
             ops.Concat(attr)
         }
-        let annoFactoryFuncName = annoInfo.GetAnnoFactoryFuncMangledName()
         ops.Concat(annoFactoryFuncName)
-        if (annoInfo.IsAvailable()) {
+        if (annoFactoryFuncName != "none") {
             if (let Some(chirFunc) <- module.GetCGContext().GetCGPkgContext().FindCHIRGlobalValue(annoFactoryFuncName)) {
                 module.GetOrInsertCGFunction(chirFunc)
             }
@@ -248,7 +294,7 @@ private open class MetadataInfo {
                 } else {
                     ExtraAttribute.MUTABLE_FIELD
                 },
-                staticField.GetAnnoInfo()))
+                AnnotationFactory(staticField)))
             .CreateMDTuple()
     }
 
@@ -264,12 +310,12 @@ private open class MetadataInfo {
         let hasSRetMode = GetSRetMode(funcType.GetReturnType(), module.GetOrInsertCGFunction(method))
         methodMD
             .Concat(if (method.TestAttr(Attribute.STATIC)) {
-                GenerateParametersMetadata(method.GetParams())
+                GenerateParametersMetadata(method)
             } else {
-                GenerateParametersMetadata(method.GetParams(), hasThis: true)
+                GenerateParametersMetadata(method, hasThis: true)
             })
             .Concat(GenerateParametersMetadata(method.GetGenericTypeParams()))
-            .Concat(GenerateAttrsMetadata(method.GetAttributeInfo(), extraAttr, method.GetAnnoInfo(),
+            .Concat(GenerateAttrsMetadata(method.GetAttributeInfo(), extraAttr, AnnotationFactory(method),
                 hasSRetMode: hasSRetMode))
         module.GetOrInsertCGFunction(method)
         return methodMD.CreateMDTuple()
@@ -349,7 +395,7 @@ private class StructMetadataInfo <: MetadataInfo {
             .Concat(GenerateStructStaticFieldMetadata(sd))
             .Concat(LLVMCreateMDTuple(llvmCtx, methodsVec))
             .Concat(LLVMCreateMDTuple(llvmCtx, staticMethodsVec))
-            .Concat(GenerateAttrsMetadata(sd.GetAttributeInfo(), ExtraAttribute.STRUCT, sd.GetAnnoInfo(),
+            .Concat(GenerateAttrsMetadata(sd.GetAttributeInfo(), ExtraAttribute.STRUCT, AnnotationFactory(sd),
                 hasSRetMode: SRetMode.NO_SRET, enumKind: "", isUnknownSize: isUnknownSize))
             .CreateMDTuple()
 
@@ -500,9 +546,9 @@ private class ClassMetadataInfo <: MetadataInfo {
             .Concat(absMethod.GetSrcCodeIdentifier())
             .Concat(retTypeInfo)
             .Concat("")
-            .Concat(GenerateParametersMetadata(absMethod.GetParams(), hasThis: !absMethod.TestAttr(Attribute.STATIC)))
+            .Concat(GenerateParametersMetadata(absMethod, hasThis: !absMethod.TestAttr(Attribute.STATIC)))
             .Concat(GenerateParametersMetadata(absMethod.GetGenericTypeParams()))
-            .Concat(GenerateAttrsMetadata(attr, ExtraAttribute.METHOD, absMethod.GetAnnoInfo()))
+            .Concat(GenerateAttrsMetadata(attr, ExtraAttribute.METHOD, AnnotationFactory(absMethod)))
             .CreateMDTuple()
     }
 
@@ -546,7 +592,7 @@ private class ClassMetadataInfo <: MetadataInfo {
         if (cd.IsClass() && cd.TestAttr(Attribute.ABSTRACT)) {
             attrInfo.Enable(Attribute.VIRTUAL)
         }
-        return GenerateAttrsMetadata(attrInfo, metadataType, cd.GetAnnoInfo())
+        return GenerateAttrsMetadata(attrInfo, metadataType, AnnotationFactory(cd))
     }
 }
 
@@ -659,7 +705,7 @@ private class EnumMetadataInfo <: MetadataInfo {
             let mdTuple = MetadataVector(llvmCtx)
                 .Concat(tiOrTTName)
                 .Concat(GenerateEnumConstructorMetadata(ed))
-                .Concat(GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute.ENUM, ed.GetAnnoInfo(),
+                .Concat(GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute.ENUM, AnnotationFactory(ed),
                     hasSRetMode: SRetMode.NO_SRET, enumKind: GetEnumKindName(module, ed)))
                 .CreateMDTuple()
             LLVMAddNamedMetadataOperand(moduleHandle, typesMD, mdTuple)
@@ -677,7 +723,7 @@ private class EnumMetadataInfo <: MetadataInfo {
             .Concat(LLVMCreateMDTuple(llvmCtx, methodsVec))
             .Concat(LLVMCreateMDTuple(llvmCtx, staticMethodsVec))
             .Concat(GenerateEnumCtorAnnoMetadata(ed))
-            .Concat(GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute.ENUM, ed.GetAnnoInfo(),
+            .Concat(GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute.ENUM, AnnotationFactory(ed),
                 hasSRetMode: SRetMode.NO_SRET, enumKind: GetEnumKindName(module, ed)))
             .CreateMDTuple()
         LLVMAddNamedMetadataOperand(moduleHandle, typesMD, mdTuple)
@@ -706,8 +752,9 @@ private class EnumMetadataInfo <: MetadataInfo {
 
     private func GenerateEnumCtorAnnoMetadata(ed: EnumDef): LLVMMetadataRef {
         let annoVec = MetadataVector(module.GetLLVMContext())
-        for (ctor in ed.GetCtors()) {
-            let mangledName = ctor.annoInfo.GetAnnoFactoryFuncMangledName()
+        let ty = (ed.GetType().getOrThrow() as EnumType).getOrThrow()
+        for (i in 0..ed.GetCtors().size) {
+            let mangledName = module.EnumConstructorFactory(ty, i)
             annoVec.Concat(if (mangledName == "none") { "" } else { mangledName })
         }
         return annoVec.CreateMDTuple()
@@ -815,10 +862,10 @@ private class GFMetadataInfo <: MetadataInfo {
                     .Concat(gf.GetSrcCodeIdentifier())
                     .Concat(retTypeInfo)
                     .Concat(gf.GetIdentifierWithoutPrefix())
-                    .Concat(GenerateParametersMetadata(gf.GetParams()))
+                    .Concat(GenerateParametersMetadata(gf))
                     .Concat(GenerateParametersMetadata(gf.GetGenericTypeParams()))
                     .Concat(GenerateAttrsMetadata(gf.GetAttributeInfo(), ExtraAttribute.METHOD,
-                        gf.GetAnnoInfo(), hasSRetMode: hasSRetMode))
+                        AnnotationFactory(gf), hasSRetMode: hasSRetMode))
                     .CreateMDTuple()
                 LLVMAddNamedMetadataOperand(moduleHandle, METADATA_FUNCTIONS, funcMD)
                 LLVMSetGlobalMetadata(llvmCtx, rawFunction, "ReflectionFunc", funcMD)
@@ -889,7 +936,7 @@ private class GVMetadataInfo <: MetadataInfo {
                 } else {
                     ExtraAttribute.MUTABLE_FIELD
                 },
-                variable.GetAnnoInfo()))
+                AnnotationFactory(variable)))
             .CreateMDTuple()
     }
 }

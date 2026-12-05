@@ -62,7 +62,7 @@ public class ChirStringTable {
         ids.get(value) ?? throw IllegalArgumentException("unprepared arena string: " + value)
     }
 
-    func Lookup(value: String): Option<StrId> {
+    public func Lookup(value: String): Option<StrId> {
         if (phase.readOnly) { return ids.get(value) }
         synchronized(mutex) { ids.get(value) }
     }
@@ -896,7 +896,17 @@ public class ChirTypeArena <: ChirTypeReader {
     func PreparedGlobal(global: GlobalVar): GlobalId { globalIds.get(global.nodeId).getOrThrow() }
     func PreparedConstant(literal: LiteralValue): ConstId { constIds.get(literal.nodeId).getOrThrow() }
 
-    func BoundType(ty: Type): Option<ChirTypeId> {
+    func BindProjectedTypes(handles: Array<Type>): Unit {
+        synchronized(mutex) {
+            RequireWritable()
+            for (i in 0..handles.size) {
+                let key = handles[i].objectId
+                if (!typeIds.contains(key)) { typeIds[key] = UInt32(i) }
+            }
+        }
+    }
+
+    public func BoundType(ty: Type): Option<ChirTypeId> {
         if (readOnly) { return typeIds.get(ty.objectId) }
         synchronized(mutex) { typeIds.get(ty.objectId) }
     }
@@ -904,15 +914,15 @@ public class ChirTypeArena <: ChirTypeReader {
         if (readOnly) { return referenceOnlyDefs.contains(id) }
         synchronized(mutex) { referenceOnlyDefs.contains(id) }
     }
-    func BoundDefinition(def: CustomTypeDef): Option<DefId> {
+    public func BoundDefinition(def: CustomTypeDef): Option<DefId> {
         if (readOnly) { return defIds.get(def.nodeId) }
         synchronized(mutex) { defIds.get(def.nodeId) }
     }
-    func BoundFunction(fn: Function): Option<FuncId> {
+    public func BoundFunction(fn: Function): Option<FuncId> {
         if (readOnly) { return funcIds.get(fn.nodeId) }
         synchronized(mutex) { funcIds.get(fn.nodeId) }
     }
-    func BoundGlobal(global: GlobalVar): Option<GlobalId> {
+    public func BoundGlobal(global: GlobalVar): Option<GlobalId> {
         if (readOnly) { return globalIds.get(global.nodeId) }
         synchronized(mutex) { globalIds.get(global.nodeId) }
     }

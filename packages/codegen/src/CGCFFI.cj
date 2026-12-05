@@ -208,7 +208,7 @@ public open class LinuxCJNativeCGCFFI <: CGCFFI {
     protected let ctx: CGContext
     protected let cgMod: CGModule
     protected let typeMap: ArrayList<(Type, ABIArgInfo)> = ArrayList<(Type, ABIArgInfo)>()
-    protected let cfuncMap: ArrayList<(FuncType, CFuncInfo)> = ArrayList<(FuncType, CFuncInfo)>()
+    private let cfuncMap = HashMap<Int64, CFuncInfo>()
 
     public init(cgMod: CGModule) {
         super()
@@ -308,26 +308,32 @@ public open class LinuxCJNativeCGCFFI <: CGCFFI {
     }
 
     protected func FindCFuncInfo(chirFuncTy: FuncType): Option<CFuncInfo> {
-        for ((cachedTy, cachedInfo) in cfuncMap) {
-            if (refEq(cachedTy, chirFuncTy)) {
-                return cachedInfo
+        if (let Some(info) <- cfuncMap.get(chirFuncTy.objectId)) { return info }
+        if (cgMod.useArenaDeclarations && chirFuncTy.IsCFunc()) {
+            let layouts = cgMod.GetArenaLLVMDeclarations().layouts
+            let signature = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(layouts.declarations, cgMod.ArenaTypeId(chirFuncTy)))
+            if (signature.Build()) {
+                return RememberArenaSignature(chirFuncTy, signature.cABI.getOrThrow(), signature.LLVMType())
             }
         }
         return None
     }
 
+    protected open func ParamClasses(): ArrayList<(Type, ABIArgInfo)> { return typeMap }
+
+    func RememberArenaSignature(ty: FuncType, abi: ArenaCGCFunctionType, raw: LLVMTypeRef): CFuncInfo {
+        if (let Some(info) <- cfuncMap.get(ty.objectId)) { return info }
+        if (let Some(info) <- abi.returnClass) { SetABIArgInfo(typeMap, ty.GetReturnType(), info) }
+        for ((index, info) in abi.paramClasses) { SetABIArgInfo(ParamClasses(), ty.GetParamType(index), info) }
+        let info = CFuncInfo(raw, abi.processKinds)
+        cfuncMap[ty.objectId] = info
+        return info
+    }
+
     protected func SetCFuncInfo(chirFuncTy: FuncType, functionType: LLVMTypeRef,
         kinds: ArrayList<ProcessKind>): LLVMTypeRef {
         let info = CFuncInfo(functionType, kinds)
-        var idx: Int64 = 0
-        while (idx < cfuncMap.size) {
-            if (refEq(cfuncMap[idx][0], chirFuncTy)) {
-                cfuncMap[idx] = (chirFuncTy, info)
-                return functionType
-            }
-            idx++
-        }
-        cfuncMap.add((chirFuncTy, info))
+        cfuncMap[chirFuncTy.objectId] = info
         return functionType
     }
 }
@@ -1076,6 +1082,7 @@ public open class LinuxAarch64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
 
 @When[os == "macOS"]
 public class MacAArch64CJNativeCGCFFI <: LinuxAarch64CJNativeCGCFFI {
+    protected override func ParamClasses(): ArrayList<(Type, ABIArgInfo)> { return paramTypeMap }
     protected let paramTypeMap: ArrayList<(Type, ABIArgInfo)> = ArrayList<(Type, ABIArgInfo)>()
 
     public init(cgMod: CGModule) {
@@ -1419,6 +1426,7 @@ public class WindowsAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
 }
 
 public open class LinuxOhosArm32CJNativeCGCFFI <: LinuxAarch64CJNativeCGCFFI {
+    protected override func ParamClasses(): ArrayList<(Type, ABIArgInfo)> { return paramTypeMap }
     protected let paramTypeMap: ArrayList<(Type, ABIArgInfo)> = ArrayList<(Type, ABIArgInfo)>()
 
     public init(cgMod: CGModule) {

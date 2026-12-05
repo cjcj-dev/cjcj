@@ -11,6 +11,9 @@ class ArenaCGCFunctionType {
     let layouts: ArenaCGTypeLayouts
     let target: TripleInfo
     let ctx: LLVMContextHandle
+    let processKinds = ArrayList<ProcessKind>()
+    let paramClasses = ArrayList<(Int64, ABIArgInfo)>()
+    var returnClass: Option<ABIArgInfo> = None
     private let byVal = ArrayList<(UInt32, LLVMTypeRef, UInt64)>()
     private let integers = ArrayList<(UInt32, ArenaCGTypeUse)>()
     private var integerRegs = 6
@@ -46,6 +49,7 @@ class ArenaCGCFunctionType {
         if (ty.kind != TypeKind.TYPE_STRUCT) { return layout.valueType }
         if (layout.size == 0 && !windows) { return voidTy }
         let info = Classify(ty, layout, false)
+        returnClass = info
         if (info.IsIndirect()) {
             params.add(unsafe { LLVMPointerType(layout.valueType, 0) })
             indirectResult = Some(layout)
@@ -57,11 +61,12 @@ class ArenaCGCFunctionType {
     }
 
     func AddParam(ty: ArenaCGTypeUse, layout: ArenaCGTypeLayout, args: ArrayList<LLVMTypeRef>): Unit {
-        if (layout.size == 0 && !windows) { return }
+        if (layout.size == 0 && !windows) { processKinds.add(ProcessKind.SKIP); return }
         let index = UInt32(args.size)
         if (ty.kind != TypeKind.TYPE_STRUCT) {
             let raw = if (ty.kind == TypeKind.TYPE_VARRAY) { unsafe { LLVMPointerType(LLVMInt8TypeInContext(ctx.raw), 0) } }
                 else { layout.valueType }
+            processKinds.add(ProcessKind.NO_PROCESS)
             args.add(raw)
             let kind = unsafe { LLVMGetTypeKind(raw) }
             if (kind == 8 || kind == 12) {
@@ -71,6 +76,7 @@ class ArenaCGCFunctionType {
             return
         }
         let info = Classify(ty, layout, true)
+        paramClasses.add((processKinds.size, info))
         var gpr = 0
         var sse = 0
         for (i in 0..info.ArgNums()) {
@@ -78,6 +84,7 @@ class ArenaCGCFunctionType {
             if (kind == 8 || kind == 12) { gpr++ } else { sse++ }
         }
         if (info.IsIndirect() || (sysV && (gpr > integerRegs || sse > floatRegs))) {
+            processKinds.add(ProcessKind.INDIRECT)
             args.add(unsafe { LLVMPointerType(layout.valueType, 0) })
             if (sysV || wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
             return
@@ -86,6 +93,7 @@ class ArenaCGCFunctionType {
             integerRegs -= gpr
             floatRegs -= sse
         }
+        processKinds.add(if (info.IsDirect()) { ProcessKind.DIRECT } else { ProcessKind.EXPAND })
         for (i in 0..info.ArgNums()) { args.add(info[i]) }
     }
 

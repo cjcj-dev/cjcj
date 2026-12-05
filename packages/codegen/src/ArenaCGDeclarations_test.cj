@@ -106,7 +106,9 @@ class ArenaCGDeclarationsTest {
         for (def in cold.GetAllCustomTypeDef() where ownedDef.isNone() || ownedDef == Some(def.GetIdentifier())) {
             split.AddCustomDef(def)
         }
-        return (cold, CGModule(split, context))
+        let oracle = CGModule(split, context)
+        oracle.useArenaDeclarations = false
+        return (cold, oracle)
     }
 
     private func Print(ty: LLVMTypeRef): String {
@@ -286,6 +288,8 @@ class ArenaCGDeclarationsTest {
                 @Expect(HasAttributeAtIndex(indirect, 4u32, "byval"))
                 let singleFn = cold.TryGetGlobalFunc("@singleton").getOrThrow()
                 @Expect(ValueText(direct), ValueText(module.GetOrInsertCGFunction(singleFn).GetRawFunction()))
+                @Expect(module.legacyDeclCount > 0)
+                @Expect(module.arenaFunctionCount, 0i64)
                 @Expect(Print(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(direct)) }), "i8")
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "signext"))
                 @Expect(!HasAttributeAtIndex(direct, 0u32, "zeroext"))
@@ -792,8 +796,8 @@ class ArenaCGDeclarationsTest {
     @TestCase
     func concreteTypeInfoFollowsGenericDeclarationOwnership(): Unit {
         let f = DeclarationFixture()
-        let (source, _) = f.Nominal("Source", CustomDefKind.TYPE_STRUCT)
-        let (instance, ty) = f.Nominal("Instance", CustomDefKind.TYPE_STRUCT)
+        let (source, _) = f.Nominal("Source", CustomDefKind.TYPE_CLASS)
+        let (instance, ty) = f.Nominal("Instance", CustomDefKind.TYPE_CLASS)
         var def = f.types.ReadDefinition(instance)
         def.genericDecl = source
         f.types.SetDefinition(instance, def)
@@ -803,9 +807,16 @@ class ArenaCGDeclarationsTest {
             let (cold, module) = SyncedModule(f.pkg, ownedDef: owner)
             try {
                 let info = native.GetArenaLLVMDeclarations().GetTypeInfo(ty)
-                let instanceTy = cold.TryGetStructDef("_Instance").getOrThrow().GetType().getOrThrow()
+                let instanceTy = cold.TryGetClassDef("_Instance").getOrThrow().GetType().getOrThrow()
                 let expected = CGType.GetOrCreate(module, instanceTy).GetOrCreateTypeInfo()
                 module.GenTypeInfo()
+                let ext = "ext_" + LLVMCStringToString(unsafe { LLVMGetValueName(info) }).getOrThrow()
+                try (symbol = unsafe { LibC.mallocCString(ext) }.asResource()) {
+                    let emitted = unsafe { LLVMGetNamedGlobal(native.GetLLVMModule().getOrThrow().raw, symbol.value) }
+                    let oracle = unsafe { LLVMGetNamedGlobal(module.GetLLVMModule().getOrThrow().raw, symbol.value) }
+                    @Expect(emitted.isNull(), oracle.isNull())
+                    @Expect(emitted.isNull(), owner == Some("_Source"))
+                }
                 @Expect(!unsafe { LLVMGetInitializer(expected) }.isNull(), owner.isNone())
                 @Expect(ValueText(unsafe { LLVMGetInitializer(info) }), ValueText(unsafe { LLVMGetInitializer(expected) }))
             } finally { native.Clear(); module.Clear() }

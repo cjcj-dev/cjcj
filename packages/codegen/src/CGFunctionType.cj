@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import std.collection.*
+import cjcj::chir.FuncSlot
 import cjcj::chir.Attribute
 import cjcj::chir.FuncType
 import cjcj::chir.Function
@@ -158,20 +159,72 @@ public class CGFunctionType <: CGType {
         return types[idx + 1]
     }
 
+    func BindDeclaredSignature(sig: ArenaCGFunctionSignature, raw: LLVMTypeRef): Unit {
+        llvmFunctionType = raw
+        llvmType = if (sig.cFunc) { unsafe { LLVMPointerType(raw, 0) } } else { CGType.GetRefType(cgCtx.GetLLVMContext()) }
+        let layout = GetOrCreateNamedStructType(cgCtx.GetLLVMContext(), "Func.Type")
+        if (unsafe { LLVMIsOpaqueStruct(layout) } != 0) {
+            let ptr = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw), 0) }
+            SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([ptr]))
+        }
+        layoutType = layout
+        CalculateSizeAndAlign()
+        hasSRet = !sig.sret.isNull()
+        if (!sig.cFunc) {
+            for (idx in sig.realArgs) { realParamIndices.add(Int64(idx)) }
+            for ((idx, contained) in sig.baseParams) { structParamNeedsBasePtr[Int64(idx)] = Int64(contained) }
+            hasBasePtr = !sig.baseParams.isEmpty()
+            var i = instantiatedParamTypes.size
+            if (let Some(fn) <- chirFunc) {
+                i = 0
+                for (param in fn.GetGenericTypeParamsRef()) {
+                    genericParamIndicesMap.add(GenericParamIndex(param, Int64(sig.names[i][0])))
+                    i++
+                }
+            }
+            if (methodType) { methodTypeInfoIndex = Int64(sig.names[i][0]); i++ }
+            if (staticMethodType) { staticMethodTypeInfoIndex = Int64(sig.names[i][0]) }
+        }
+    }
+
     public func GetLLVMFunctionType(): LLVMTypeRef {
         Complete()
+        if (let Some(raw) <- llvmFunctionType) { return raw }
         if (let Some(funcTy) <- (chirType as FuncType)) {
             if (funcTy.IsCFunc()) {
                 return cgMod.GetCGCFFI().GetCFuncType(funcTy)
             }
         }
-        if (let Some(rawFunctionTy) <- llvmFunctionType) {
-            return rawFunctionTy
-        }
         return GetLLVMType()
     }
 
+    private func TryBindArenaCallSignature(): Bool {
+        let layouts = cgMod.GetArenaLLVMDeclarations().layouts
+        let source = ArenaCGTypeUse(layouts.declarations, cgMod.ArenaTypeId(chirType))
+        let id = chirFunc.flatMap({ fn => cgMod.declarationTypes.BoundFunction(fn) })
+        let row = id.map({ fid => layouts.declarations.types.ReadFunction(fid) }) ?? FuncSlot()
+        let wrapped = chirFunc.map({ fn => fn.GetWrappedRawMethod().isSome() }) ?? false
+        let sig = ArenaCGFunctionSignature(layouts, source, decl: row, wrapped: wrapped,
+            wrapperEntry: IsReceiverWrapper(), allowBasePtr: allowBasePtr, headeredReceiver: headeredReceiverWrapper)
+        if (!sig.Build()) { return false }
+        if (id.isNone() && !sig.cFunc) {
+            for (_ in instantiatedParamTypes) { sig.AddTypeInfo("") }
+            if (methodType) { sig.AddTypeInfo("outerTI") }
+            if (staticMethodType) { sig.AddTypeInfo("thisTI") }
+        }
+        let raw = sig.LLVMType()
+        BindDeclaredSignature(sig, raw)
+        if (let Some(abi) <- sig.cABI && let Some(adapter) <- (cgMod.GetCGCFFI() as LinuxCJNativeCGCFFI)) {
+            adapter.RememberArenaSignature((chirType as FuncType).getOrThrow(), abi, raw)
+        }
+        return true
+    }
+
     protected override func GenLLVMType(): LLVMTypeRef {
+        if (cgMod.useArenaDeclarations) {
+            if (TryBindArenaCallSignature()) { return llvmType.getOrThrow() }
+            cgMod.legacyLayoutCount++
+        }
         let funcTy = (chirType as FuncType).getOrThrow()
         let int8Ty = unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
         let int8PtrTy = unsafe { LLVMPointerType(int8Ty, 0u32) }

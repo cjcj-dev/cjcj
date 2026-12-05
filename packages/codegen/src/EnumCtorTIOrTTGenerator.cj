@@ -112,9 +112,7 @@ public class EnumCtorTIOrTTGenerator {
 
         let className = cgMod.GetEnumCaseClassName(chirEnumType, ctorIndex)
         let tiName = className + ".ti"
-        let ctors = chirEnumType.GetConstructorInfos(cgCtx.GetCHIRBuilder())
-        CJC_ASSERT(ctorIndex >= 0 && ctorIndex < ctors.size)
-        let paramTypes = ctors[ctorIndex].funcType.getOrThrow().GetParamTypes()
+        let paramTypes = cgMod.EnumConstructorParams(chirEnumType, ctorIndex)
         let cgEnumType = (CGType.GetOrCreate(cgMod, chirEnumType) as CGEnumType).getOrThrow()
         var layout = EnumCtorLayout()
         if (cgEnumType.IsOptionLikeRef() || cgEnumType.IsOptionLikeT()) {
@@ -160,7 +158,7 @@ public class EnumCtorTIOrTTGenerator {
         let layoutName = LLVMCStringToString(unsafe { LLVMGetStructName(layoutType) }) ?? ""
         LLVMSetGlobalStringMetadata(llvmCtx, ti, GC_TYPE_META_NAME, layoutName)
         if (!cgCtx.GetCompileOptions().disableReflection) {
-            let mangledName = ctors[ctorIndex].annoInfo.GetAnnoFactoryFuncMangledName()
+            let mangledName = cgMod.EnumConstructorFactory(chirEnumType, ctorIndex)
             LLVMSetGlobalMetadata(llvmCtx, ti, "Reflection", CreateReflectionMetadata(llvmCtx, mangledName))
         }
         cgCtx.AddGeneratedStructType(layoutName)
@@ -215,9 +213,7 @@ public class EnumCtorTIOrTTGenerator {
 
         let className = cgMod.GetEnumCaseClassName(chirEnumType, ctorIndex)
         let ttName = className + ".tt"
-        let ctors = chirEnumType.GetConstructorInfos(cgCtx.GetCHIRBuilder())
-        CJC_ASSERT(ctorIndex >= 0 && ctorIndex < ctors.size)
-        let paramTypes = ctors[ctorIndex].funcType.getOrThrow().GetParamTypes()
+        let paramTypes = cgMod.EnumConstructorParams(chirEnumType, ctorIndex)
         let cgEnumType = (CGType.GetOrCreate(cgMod, chirEnumType) as CGEnumType).getOrThrow()
         var layout = EnumCtorLayout()
         if (cgEnumType.IsOptionLikeRef() || cgEnumType.IsOptionLikeT()) {
@@ -253,7 +249,7 @@ public class EnumCtorTIOrTTGenerator {
         typeTemplateVec.add(unsafe { LLVMConstNull(LLVMPointerType(CGType.GetOrCreateExtensionDefPtrType(llvmCtx), 0u32)) })
         typeTemplateVec.add(unsafe { LLVMConstInt(i16Ty, 0u64, 0) })
         if (!cgCtx.GetCompileOptions().disableReflection) {
-            let mangledName = ctors[ctorIndex].annoInfo.GetAnnoFactoryFuncMangledName()
+            let mangledName = cgMod.EnumConstructorFactory(chirEnumType, ctorIndex)
             LLVMSetGlobalMetadata(llvmCtx, tt, "Reflection", CreateReflectionMetadata(llvmCtx, mangledName))
         }
         unsafe {
@@ -317,13 +313,7 @@ public class EnumCtorTIOrTTGenerator {
         if (cgEnumType.IsOptionLikeT()) {
             layout.fieldTypes.add(CGType.GetRefTypeOfCHIRInt8(cgCtx.GetCHIRBuilder()))
         } else {
-            let ctors = chirEnumType.GetConstructorInfos(cgCtx.GetCHIRBuilder())
-            let associatedValueType = if (cgEnumType.IsAntiOptionLike()) {
-                ctors[1].funcType.getOrThrow().GetParamTypes()[0]
-            } else {
-                ctors[0].funcType.getOrThrow().GetParamTypes()[0]
-            }
-            layout.fieldTypes.add(associatedValueType)
+            layout.fieldTypes.add(cgEnumType.GetAssociatedValueTypeOfOptionLike().getOrThrow())
         }
         let layoutType = GetLLVMStructType(cgMod, layout.fieldTypes, GetClassObjLayoutName(className))
         layout.offsets = CGCustomType.GenOffsetsArray(cgMod, tiName + ".offsets", layoutType)

@@ -3,18 +3,32 @@ package cjcj::codegen
 import std.collection.{ArrayList, HashMap, HashSet}
 import cjcj::chir.*
 
-// ABI and layout helpers still consume the canonical CHIR declaration and
-// Type objects. Resolve session IDs here, before module workers start.
+// Body builders resolve arena operand IDs to their canonical CHIR handles.
 class ArenaCodeGenSymbols {
     let pkg: ChirArenaPackage
-    private var typeTable: Array<Option<Type>> = Array<Option<Type>>()
-    private let definitionIds = HashMap<Int64, DefId>()
+    private let declarations: ArenaCGDeclarations
+    private var typeTable: Array<Type> = Array<Type>()
     private let definitions = HashMap<DefId, CustomTypeDef>()
     private let functionReferences = HashMap<UInt64, Function>()
     private let globalReferences = HashMap<UInt64, GlobalVar>()
 
+    init(pkg: ChirArenaPackage, legacy: Package, handles: Array<Type>) {
+        this.pkg = pkg
+        declarations = ArenaCGDeclarations(pkg)
+        typeTable = handles
+        for (fn in legacy.GetGlobalFunctionsRef()) {
+            let id = pkg.typeArena.BoundFunction(fn).getOrThrow()
+            functionReferences[ReferenceKey(id, ReferenceName(fn))] = fn
+        }
+        for (global in legacy.GetGlobalVarsRef()) {
+            let id = pkg.typeArena.BoundGlobal(global).getOrThrow()
+            globalReferences[ReferenceKey(id, ReferenceName(global))] = global
+        }
+    }
+
     init(pkg: ChirArenaPackage, legacy: Package, context: CHIRContext) {
         this.pkg = pkg
+        declarations = ArenaCGDeclarations(pkg)
         let types = HashMap<ChirTypeId, Type>()
         let seenTypes = HashSet<Int64>()
         let seenDefs = HashSet<Int64>()
@@ -48,7 +62,7 @@ class ArenaCodeGenSymbols {
 
         pkg.typeArena.WithReadOnlyTypes({ => DecodeRemainingTypes(context, types) })
         let typeCount = Int64(pkg.typeArena.TypeCount())
-        typeTable = Array<Option<Type>>(typeCount, { i => types.get(UInt32(i)) })
+        typeTable = Array<Type>(typeCount, { i => types[UInt32(i)] })
     }
 
     // Arguments precede their containing type. Bindings found on the cold
@@ -109,7 +123,7 @@ class ArenaCodeGenSymbols {
         for (ty in generics) { BindType(ty, types, seenTypes, seenDefs, seenFuncs, seenGlobals) }
     }
 
-    func TypeAt(id: ChirTypeId): Type { typeTable[Int64(id)].getOrThrow() }
+    func TypeAt(id: ChirTypeId): Type { typeTable[Int64(id)] }
     func OptionalType(id: ChirTypeId): Option<Type> {
         if (id == ARENA_INVALID_ID) { return None }
         return Some(TypeAt(id))
@@ -117,17 +131,14 @@ class ArenaCodeGenSymbols {
 
     func VirtualMethods(def: CustomTypeDef, parent: Type): ArenaSpan {
         let arena = pkg.typeArena
-        let tables = arena.ReadDefinition(definitionIds[def.nodeId]).vtables
-        for (i in 0..tables.len) {
-            let table = arena.ReadVTable(arena.DeclarationIdAt(tables, i))
-            if (refEq(TypeAt(table.parent), parent)) { return table.methods }
+        if (let Some(typeId) <- arena.BoundType(parent)) {
+            return declarations.VirtualMethods(arena.BoundDefinition(def).getOrThrow(), typeId)
         }
         return ArenaSpan()
     }
 
     func VirtualMethod(methods: ArenaSpan, index: UInt32): ArenaVirtualMethodSlot {
-        let arena = pkg.typeArena
-        return arena.ReadVirtualMethod(arena.DeclarationIdAt(methods, index))
+        declarations.VirtualMethodAt(methods, index)
     }
 
     func VirtualMethodOffset(callee: Function, name: String): UInt64 {
@@ -233,7 +244,6 @@ class ArenaCodeGenSymbols {
         seenDefs: HashSet<Int64>, seenFuncs: HashSet<Int64>, seenGlobals: HashSet<Int64>): Unit {
         if (!seenDefs.add(def.nodeId)) { return }
         let id = pkg.typeArena.ImportDefinition(def)
-        definitionIds[def.nodeId] = id
         if (definitions.contains(id)) { return }
         definitions[id] = def
         if (let Some(ty) <- def.GetType()) { BindType(ty, types, seenTypes, seenDefs, seenFuncs, seenGlobals) }

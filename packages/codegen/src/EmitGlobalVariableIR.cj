@@ -66,13 +66,7 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
                     }
                 }
             } else if (chirGV.GetInitFunc().isSome()) {
-                let globalType = globalValue.GetCGType() ??
-                    throw IllegalStateException("global variable emission produced no CG type: " +
-                        chirGV.GetIdentifierWithoutPrefix())
-                let elementType = globalType.GetPointeeCGType() ??
-                    throw IllegalStateException("global variable emission expected ref type: " +
-                        chirGV.GetIdentifierWithoutPrefix())
-                unsafe { LLVMSetInitializer(rawGlobal, LLVMConstNull(elementType.GetLLVMType())) }
+                unsafe { LLVMSetInitializer(rawGlobal, LLVMConstNull(LLVMGlobalGetValueType(rawGlobal))) }
             }
             if (chirGV.GetParentCustomTypeDef().isNone()) {
                 if (let Some(chirTy) <- chirGV.GetType()) {

@@ -178,6 +178,20 @@ public open class CGType {
 
     public func Complete(): Unit {
         if (llvmType.isNone()) {
+            // Call-specific function types and derived address spaces carry body ABI state.
+            if (cgMod.useArenaDeclarations && !(this is CGFunctionType) && addrspace == 0 &&
+                !(this is CGTIType) && chirType.GetTypeKind() != TypeKind.TYPE_INVALID) {
+                let id = cgMod.ArenaTypeId(chirType)
+                if (let Some(layout) <- cgMod.TryGetArenaTypeLayout(id)) {
+                    llvmType = layout.valueType
+                    if (!layout.layoutType.isNull()) { layoutType = layout.layoutType }
+                    size = layout.knownSize
+                    align = layout.knownAlignment
+                    cgMod.arenaLayoutCount++
+                    return
+                }
+                cgMod.legacyLayoutCount++
+            }
             llvmType = GenLLVMType()
             CalculateSizeAndAlign()
         }
@@ -342,12 +356,16 @@ public open class CGType {
         if (chirType.IsThis() || chirType.IsRef()) {
             throw IllegalArgumentException("typeinfo is not valid for " + chirType.ToString())
         }
+        if (let Some(existingInfo) <- typeInfo) { return existingInfo }
+        if (cgMod.useArenaDeclarations) {
+            let result = cgMod.GetArenaLLVMDeclarations().RequestTypeInfo(cgMod.ArenaTypeId(chirType))
+            typeInfo = result
+            cgMod.arenaTypeInfoCount++
+            return result
+        }
         let dataTy = chirType.GetDataType(cgCtx.GetCHIRBuilder())
         if (!refEq(dataTy, chirType)) {
             return CGType.GetOrCreate(cgMod, dataTy).GetOrCreateTypeInfo()
-        }
-        if (let Some(existingInfo) <- typeInfo) {
-            return existingInfo
         }
         if (chirType.IsGeneric()) {
             let genericInfo = GetOrCreateGenericTypeInfoGlobal(cgMod, chirType)

@@ -61,6 +61,7 @@ extend CGEnumTypeKind <: Equatable<CGEnumTypeKind> {
 public class CGEnumType <: CGCustomType {
     private var cgEnumTypeKind: CGEnumTypeKind = CGEnumTypeKind.UNKNOWN
     private var optionLikeAssociatedValueType: Option<Type> = None
+    private var arenaPayloadIndex: Option<Int64> = None
     private var isAntiOptionLike: Bool = false
     private var sizeOfConstructorUnion: Option<Int64> = None
 
@@ -70,6 +71,15 @@ public class CGEnumType <: CGCustomType {
 
     private func EnsureClassified(): Unit {
         if (cgEnumTypeKind == CGEnumTypeKind.UNKNOWN) {
+            if (cgMod.useArenaDeclarations && let Some(layout) <- cgMod.TryGetArenaTypeLayout(cgMod.ArenaTypeId(chirType))) {
+                cgEnumTypeKind = layout.enumKind
+                sizeOfConstructorUnion = layout.unionSize
+                if (layout.associated.isSome()) {
+                    arenaPayloadIndex = Int64(layout.payloadIndex)
+                    isAntiOptionLike = layout.payloadIndex == 1
+                }
+                return
+            }
             if (let Some(enumTy) <- (chirType as EnumType)) {
                 let defId = enumTy.ToString()
                 if (!cgMod.EnterEnumClassification(defId)) {
@@ -150,6 +160,10 @@ public class CGEnumType <: CGCustomType {
 
     public func GetAssociatedValueTypeOfOptionLike(): Option<Type> {
         EnsureClassified()
+        if (optionLikeAssociatedValueType.isNone() && let Some(index) <- arenaPayloadIndex) {
+            let enumTy = (chirType as EnumType).getOrThrow()
+            optionLikeAssociatedValueType = cgMod.EnumConstructorParams(enumTy, index)[0]
+        }
         return optionLikeAssociatedValueType
     }
 
@@ -350,7 +364,7 @@ public class CGEnumType <: CGCustomType {
     }
 
     private func GenOptionLikeNonRefLLVMType(): LLVMTypeRef {
-        let elemCGType = CGType.GetOrCreate(cgMod, optionLikeAssociatedValueType.getOrThrow())
+        let elemCGType = CGType.GetOrCreate(cgMod, GetAssociatedValueTypeOfOptionLike().getOrThrow())
         if (elemCGType.GetSize().isNone()) {
             return unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
         }
@@ -403,9 +417,7 @@ public class CGEnumType <: CGCustomType {
     }
 
     protected override func GenContainedCGTypes(): Unit {
-        if (cgEnumTypeKind == CGEnumTypeKind.UNKNOWN) {
-            cgEnumTypeKind = ClassifyEnumType()
-        }
+        EnsureClassified()
         if (cgEnumTypeKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
             cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
             containedCGTypes.add(CGType.GetOrCreate(cgMod, cgCtx.GetCHIRBuilder().context.GetInt32Ty()))
@@ -418,14 +430,14 @@ public class CGEnumType <: CGCustomType {
             return
         }
         if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
-            if (let Some(associatedTy) <- optionLikeAssociatedValueType) {
+            if (let Some(associatedTy) <- GetAssociatedValueTypeOfOptionLike()) {
                 containedCGTypes.add(CGType.GetOrCreate(cgMod, associatedTy))
             }
             return
         }
         if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF) {
             containedCGTypes.add(CGType.GetOrCreate(cgMod, cgCtx.GetCHIRBuilder().context.GetBoolTy()))
-            containedCGTypes.add(CGType.GetOrCreate(cgMod, optionLikeAssociatedValueType.getOrThrow()))
+            containedCGTypes.add(CGType.GetOrCreate(cgMod, GetAssociatedValueTypeOfOptionLike().getOrThrow()))
             return
         }
         CJC_ASSERT(false)

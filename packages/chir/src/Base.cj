@@ -192,6 +192,11 @@ public open class Base <: Hashable & Equatable<Base> {
         return AttributeInfo(SnapshotAttrs())
     }
 
+    public func GetAttributeWords(): (UInt64, UInt64) {
+        let bits = SnapshotAttrs()
+        return (bits.GetRawAttrs(), bits.GetHiAttrs())
+    }
+
     func SnapshotAttrs(): AttributeInfoBits {
         if (let Some(mutex) <- attributeMutex) {
             synchronized(mutex) { return attributes }

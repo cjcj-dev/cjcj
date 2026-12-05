@@ -76,6 +76,20 @@ public class ChirArenaPackage {
         return if (entry.present) { Some(UInt32(entry.bits)) } else { None }
     }
 
+    private func FactoryName(extra: Option<WireDeclExtra>): String {
+        let id = extra.map({ data => data.factory }) ?? ARENA_INVALID_ID
+        return if (id == ARENA_INVALID_ID) { "none" } else { typeArena.ReadString(id) }
+    }
+
+    public func FunctionAnnotationFactory(id: FuncId): String { FactoryName(wireMetadata.funcs.get(id)) }
+    public func GlobalAnnotationFactory(id: GlobalId): String { FactoryName(wireMetadata.globals.get(id)) }
+    public func ConstructorAnnotationFactory(id: UInt32): String {
+        if (let Some(extra) <- wireMetadata.ctors.get(id)) { return FactoryName(extra) }
+        let factory = typeArena.ReadEnumConstructor(id).annoFactoryName
+        return if (factory == ARENA_INVALID_ID) { "none" } else { typeArena.ReadString(factory) }
+    }
+    public func DefinitionAnnotationFactory(id: DefId): String { FactoryName(wireMetadata.defs.get(id)) }
+
     public func FunctionLinkTypeInfo(id: FuncId): BasicLinkage {
         LinkageOf(wireMetadata.funcs.get(id), typeArena.ReadFunction(id).linkage)
     }

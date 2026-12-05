@@ -196,37 +196,39 @@ public class CGFunction <: CGValue {
     public let genericParamsNameMap: HashMap<String, (IRBuilder2) -> LLVMValueRef> =
         HashMap<String, (IRBuilder2) -> LLVMValueRef>()
 
-    public init(function: LLVMValueRef, cgType: CGType, chirFunc: Value, cgMod: CGModule) {
+    public init(function: LLVMValueRef, cgType: CGType, chirFunc: Value, cgMod: CGModule, declared!: Bool = false) {
         super(function, cgType)
         this.cgMod = cgMod
         this.chirFunc = chirFunc
         cgFunctionType = cgType as CGFunctionType
         if (let Some(functionType) <- cgFunctionType) {
-            if (functionType.HasSRet()) {
-                let retCGType = functionType.GetContainedTypeAt(0u64).GetPointeeCGType().getOrThrow()
-                let sretType = if (retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()) {
-                    unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
-                } else {
-                    retCGType.GetLLVMType()
+            if (!declared) {
+                if (functionType.HasSRet()) {
+                    let retCGType = functionType.GetContainedTypeAt(0u64).GetPointeeCGType().getOrThrow()
+                    let sretType = if (retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()) {
+                        unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
+                    } else {
+                        retCGType.GetLLVMType()
+                    }
+                    AddNoAliasAttribute(function)
+                    AddSRetAttribute(function, sretType)
                 }
-                AddNoAliasAttribute(function)
-                AddSRetAttribute(function, sretType)
-            }
-            if (!functionType.closureParamIndices.isEmpty()) {
-                LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), function, "ClosureParamIndices",
-                    LLVMCreateMDTuple(cgMod.GetLLVMContext(), functionType.closureParamIndices))
-            }
-            let functionValue = (chirFunc as Function).getOrThrow()
-            if (functionValue.IsFastNative()) {
-                AddFnAttr(function, FAST_NATIVE_ATTR)
-            } else if (chirFunc.TestAttr(Attribute.FOREIGN)) {
-                AddFnAttr(function, CJ2C_ATTR)
-            }
-            if (chirFunc.TestAttr(Attribute.DOES_NOT_THROW)) {
-                AddFnAttr(function, "nounwind")
-            }
-            if (functionValue.TestAttr(Attribute.NO_STACK_GROW)) {
-                AddFnAttr(function, NO_STACK_GROW_ATTR)
+                if (!functionType.closureParamIndices.isEmpty()) {
+                    LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), function, "ClosureParamIndices",
+                        LLVMCreateMDTuple(cgMod.GetLLVMContext(), functionType.closureParamIndices))
+                }
+                let functionValue = (chirFunc as Function).getOrThrow()
+                if (functionValue.IsFastNative()) {
+                    AddFnAttr(function, FAST_NATIVE_ATTR)
+                } else if (chirFunc.TestAttr(Attribute.FOREIGN)) {
+                    AddFnAttr(function, CJ2C_ATTR)
+                }
+                if (chirFunc.TestAttr(Attribute.DOES_NOT_THROW)) {
+                    AddFnAttr(function, "nounwind")
+                }
+                if (functionValue.TestAttr(Attribute.NO_STACK_GROW)) {
+                    AddFnAttr(function, NO_STACK_GROW_ATTR)
+                }
             }
             if (let Some(funcTy) <- (functionType.GetOriginal() as FuncType)) {
                 if (funcTy.IsCFunc()) {

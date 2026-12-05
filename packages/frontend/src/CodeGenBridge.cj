@@ -9,7 +9,7 @@ import cjcj::chir.{
     ArenaNoHeapAllocChecker, ArenaNoSideEffectMarker, ArenaNoWriteBarrierRecChecker, ArenaNothingTypeExprElimination,
     ArenaRangePropagation, ArenaReplaceSrcCodeImportedVal, ArenaRulesChecking,
     ArenaRunConstantPropagation, ArenaSanitizerCoverage, ArenaSetMemRegion, ArenaSmallOpts, ArenaUpdateMemberVarPath,
-    ArenaVTable, ArenaBoxRecursionValueType, SyncArenaDeclarationsToColdPackage, FuncId, ToCHIRPhaseIndex,
+    ArenaVTable, ArenaBoxRecursionValueType, PrepareArenaCodeGenHandles, FuncId, ToCHIRPhaseIndex,
     ChirArenaDeserializer, ChirArenaPrinter, ChirArenaSerializer, ChirArenaWirePackage, RebindArenaPipelineMetadata
 }
 import cjcj::chir.Attribute as ChirAttribute
@@ -367,7 +367,9 @@ class ToCHIR {
                 ChirArenaSerializer.Serialize(wire, temp.filePath)
             }
         }
-        SyncArenaDeclarationsToColdPackage(arena, cold, builder)
+        try (recorder = ProfileRecorder("CHIR", "DeclarationSync")) {
+            instance.chirData.getOrThrow().SetCodeGenHandles(cold.GetName(), PrepareArenaCodeGenHandles(arena, cold, builder))
+        }
         if (options.enIncrementalCompilation) {
             let effects = small.GetEffectMap()
             let effectMap = ChirOptEffectCHIRMap()
@@ -593,7 +595,7 @@ public func GenPackageModules(instance: CompilerInstance, enableIncrement: Bool,
     let realPackage = currentRealPackage.getOrThrow()
     let codegenOptions = ConvertFrontendOptionsToCodegenOptions(instance.invocation.globalOptions)
     instance.invocation.globalOptions.UpdateCachedDirName(realPackage.GetName())
-    let codegenData = CodegenCHIRData(data.GetRealCHIRContext(), realPackage)
+    let codegenData = CodegenCHIRData(data.GetRealCHIRContext(), realPackage, handles: data.GetCodeGenHandles(realPackage.GetName()))
     let diag = instance.diag.AsBasicDiagnosticEngine()
     let arena = data.GetArenaPackage().getOrThrow()
     let heap = ArenaNoHeapAllocChecker(diag)
