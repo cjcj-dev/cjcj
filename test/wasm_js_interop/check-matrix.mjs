@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {load} from './matrix.mjs';
+const module = await WebAssembly.compile(await readFile(new URL('./matrix.wasm', import.meta.url)));
+const imports = WebAssembly.Module.imports(module);
+
+if (process.argv.includes('--threads')) assert.ok(imports.some(x => x.kind === 'memory'));
+const api = await load({module, initial:128});
+assert.equal(await api.query(6), 9);
+assert.equal(api.hostRoundTrip(7), 105);
+assert.deepEqual(api.swap({x:3,y:8}), {x:8,y:3});
+assert.equal(api.echoText('水🌱'), '水🌱');
+assert.deepEqual(api.echoBytes(Uint8Array.of(0,255,3)), Uint8Array.of(0,255,3));
+const reader = {read: () => 2};
+assert.equal(api.identityReader(reader), reader);
+assert.equal(api.fromHost('雪🍀'), '🍀雪');
+assert.deepEqual(api.echoBytes(Uint8Array.of(9,3,4,8).subarray(1,3)), Uint8Array.of(3,4));
+assert.equal(api.optional(0), 0);
+assert.equal(api.optional(null), null);
+api.dispose();
+console.log('matrix passed');
