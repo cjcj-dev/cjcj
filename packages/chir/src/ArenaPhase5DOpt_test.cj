@@ -347,6 +347,40 @@ class ArenaPhase5DOptTest {
     }
 
     @TestCase
+    func inlineSubstitutesNestedTrailingTypeArgumentAcrossCallSites(): Unit {
+        let f = OptPackageFixture()
+        let generic = f.Ty(TypeKind.TYPE_GENERIC)
+        let pair = f.Ty(TypeKind.TYPE_TUPLE, args: [f.unit, generic])
+        let wrapped = ArenaOptRef(f.types, pair)
+        let callee = f.Fn("allocatePair", generics: [generic])
+        let original = callee.body.AppendExpr(callee.entry, ExprKind.ALLOCATE, [], result: callee.Value(wrapped),
+            payload: [UInt64(pair)])
+        callee.Exit(callee.entry)
+        let callers = [f.Fn("first"), f.Fn("second")]
+        let args = [f.int, f.bool]
+        for (i in 0..callers.size) {
+            callers[i].Apply(callers[i].entry, callee.id, generics: [args[i]])
+            callers[i].Exit(callers[i].entry)
+        }
+        let inliner = ArenaFunctionInline(f.pkg, jobs: 2)
+        // Annotation types can also be interned after the inliner's type snapshot.
+        let late = f.Ty(TypeKind.TYPE_FUNC, args: [generic, f.unit])
+        callee.body.SetExprAnnotations(original, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(late))])
+        @Assert(inliner.RunOnPackage(), 2)
+        for (i in 0..callers.size) {
+            let expected = f.Ty(TypeKind.TYPE_TUPLE, args: [f.unit, args[i]])
+            let body = callers[i].body
+            let alloc = callers[i].First(ExprKind.ALLOCATE)
+            @Assert(alloc != ARENA_INVALID_ID)
+            @Expect(body.WordAt(body.Payload(alloc), 0), UInt64(expected))
+            @Expect(body.ReadValue(body.ReadExpr(alloc).result).typeId, ArenaOptRef(f.types, expected))
+            let annotation = body.ReadAnnotation(body.ExprAnnotations(alloc), 0)
+            @Expect(annotation.bits, UInt64(f.Ty(TypeKind.TYPE_FUNC, args: [args[i], f.unit])))
+            callers[i].Verify()
+        }
+    }
+
+    @TestCase
     func inlinesApplyAndSubstitutesGenericSlotAndResult(): Unit {
         let f = OptPackageFixture()
         var binder = TypeSlot()

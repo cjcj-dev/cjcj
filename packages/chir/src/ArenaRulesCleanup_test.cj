@@ -202,6 +202,23 @@ class ArenaRulesCleanupTest {
     }
 
     @TestCase
+    func nothingCleanupRecognizesDistinctTypeIdsOfSameKind(): Unit {
+        let f = CleanupFixture()
+        var row = f.types.ReadType(f.nothing)
+        row.modal = 1
+        let qualified = f.types.InternType(row, [])
+        @Assert(qualified != f.nothing)
+        let body = f.Body()
+        let call = f.Call(body, 0)
+        body.SetValueMetadata(body.ReadExpr(call).result, qualified, 0, 0)
+        let dead = body.AppendExpr(0, ExprKind.EXIT, [])
+        ArenaNothingTypeExprElimination(f.pkg, 2)
+        @Expect(body.IsDeleted(dead))
+        @Expect(ArenaKind(body, body.ReadLink(call).next), ExprKind.EXIT)
+        f.Verify()
+    }
+
+    @TestCase
     func nothingTailReleasesLambdaOperandBeforeRemovingOwnedGroup(): Unit {
         let f = CleanupFixture()
         let body = f.Body()

@@ -81,11 +81,31 @@ public struct ArenaInlinePolicy {
     }
 }
 
+// Type arguments are interned before their parent, and neither their IDs nor the kind changes.
+private func ArenaInlineConcreteTypes(types: ChirTypeArena): Array<Bool> {
+    let concrete = Array<Bool>(Int64(types.TypeCount()), repeat: false)
+    for (i in 0..concrete.size) {
+        let id = UInt32(i)
+        let row = types.ReadType(id)
+        if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS)) ||
+            row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) { continue }
+        concrete[i] = true
+        for (j in 0..row.argLen) {
+            if (!concrete[Int64(types.TypeArgument(id, j))]) {
+                concrete[i] = false
+                break
+            }
+        }
+    }
+    return concrete
+}
+
 public class ArenaFunctionInline {
     private let pkg: ChirArenaPackage
     private let policy: ArenaInlinePolicy
     private let forced: HashSet<FuncId>
     private let effects = ArenaOptEffectMap()
+    private let concreteTypes: Array<Bool>
     private let graph: ArenaCallGraph
     private let jobs: Int64
 
@@ -94,6 +114,7 @@ public class ArenaFunctionInline {
         this.policy = policy
         this.jobs = jobs
         forced = HashSet<FuncId>(policy.alwaysInline)
+        concreteTypes = ArenaInlineConcreteTypes(pkg.typeArena)
         graph = ArenaCallGraph(pkg, directOnly: true, jobs: jobs)
     }
 
@@ -238,7 +259,7 @@ public class ArenaFunctionInline {
         let group = source.ReadGroup(root)
         if (group.entry == ARENA_INVALID_ID) { return (false, false) }
         if (group.paramLen + 1 != body.FirstSuccessor(expr)) { return (false, false) }
-        let expansion = ArenaInlineExpansion(types, body, expr, source)
+        let expansion = ArenaInlineExpansion(types, body, expr, source, concreteTypes)
         if (!expansion.Prepare()) { return (false, false) }
         if (localEffects.isNone()) { pkg.MarkGlobalUsesDirty() }
         expansion.Run()
@@ -614,6 +635,7 @@ private class ArenaInlineExpansion {
     private let resultType: ChirTypeId
     private let dataEnd: UInt32
     private let throwing: Bool
+    private var concreteTypes: Array<Bool>
     private let bindings = HashMap<ChirTypeId, ChirTypeId>()
     private let mapped = HashMap<ValId, ValId>()
     private let argCasts: Array<ExprKind>
@@ -623,7 +645,8 @@ private class ArenaInlineExpansion {
     private var used = false
     private var loadResult = false
 
-    init(types: ChirTypeArena, dst: ChirFuncArena, call: ExprId, src: ChirFuncArena) {
+    init(types: ChirTypeArena, dst: ChirFuncArena, call: ExprId, src: ChirFuncArena, concreteTypes: Array<Bool>) {
+        this.concreteTypes = concreteTypes
         this.types = types
         this.dst = dst
         this.call = call
@@ -664,6 +687,13 @@ private class ArenaInlineExpansion {
                     !BindOwnerType(pattern, ArenaOptWithModal(types, strippedThis, 0)))) { return false }
         }
         if (!bindings.isEmpty() || strippedThis != ARENA_INVALID_ID) {
+            // Explicit bindings take precedence, even if a caller supplied a concrete formal.
+            for (id in bindings.keys()) {
+                if (IsConcrete(id)) {
+                    concreteTypes = []
+                    break
+                }
+            }
             PrepareCloneTypes(strippedThis)
         }
         for (i in 0..source.paramLen) {
@@ -711,8 +741,12 @@ private class ArenaInlineExpansion {
         }
     }
 
+    private func IsConcrete(id: ChirTypeId): Bool {
+        return Int64(id) < concreteTypes.size && concreteTypes[Int64(id)]
+    }
+
     private func RegisterType(id: ChirTypeId, thisType: ChirTypeId): Unit {
-        if (id == ARENA_INVALID_ID || bindings.contains(id)) { return }
+        if (id == ARENA_INVALID_ID || IsConcrete(id) || bindings.contains(id)) { return }
         let row = types.ReadType(id)
         if (row.kind == UInt8(TypeKindIndex(TypeKind.TYPE_THIS)) && thisType != ARENA_INVALID_ID) {
             bindings[id] = if (row.modal != 0) { ArenaOptWithModal(types, thisType, row.modal) } else { thisType }

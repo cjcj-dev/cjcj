@@ -62,7 +62,12 @@ private class NothingCleanup {
     var skipVic = false
     private var removedLambda = false
 
-    init(body: ChirFuncArena) { this.body = body }
+    private let nothingTypes: Array<Bool>
+
+    init(body: ChirFuncArena, nothingTypes: Array<Bool>) {
+        this.body = body
+        this.nothingTypes = nothingTypes
+    }
 
     func Run(): Int64 {
         var changes = 0i64
@@ -103,8 +108,11 @@ private class NothingCleanup {
 
     private func ProducesNothing(expr: ExprId): Bool {
         let result = body.ReadExpr(expr).result
-        if (result == ARENA_INVALID_ID ||
-            !ArenaOptKind(body.Types(), body.ReadValue(result).typeId, TypeKind.TYPE_NOTHING)) { return false }
+        if (result == ARENA_INVALID_ID) { return false }
+        let ty = body.ReadValue(result).typeId
+        let isNothing = if (Int64(ty) < nothingTypes.size) { nothingTypes[Int64(ty)] }
+            else { ArenaOptKind(body.Types(), ty, TypeKind.TYPE_NOTHING) }
+        if (!isNothing) { return false }
         return ArenaKind(body, expr) != ExprKind.CONSTANT ||
             body.Types().ReadConstant(body.ReadValue(body.Operand(expr, 0)).meta).kind != UInt8(LiteralKindIndex(LiteralKind.NULL))
     }
@@ -229,12 +237,17 @@ private class NothingCleanup {
 }
 
 public func ArenaNothingTypeExprElimination(arena: ChirArenaPackage, jobs: Int64): Unit {
+    let types = arena.typeArena
+    // Workers can intern types while rewriting. Previously interned types keep their kind.
+    let nothingTypes = Array<Bool>(Int64(types.TypeCount()), { i =>
+        types.ReadType(UInt32(i)).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))
+    })
     let skips = Array<Bool>(Int64(arena.typeArena.FunctionCount()), repeat: false)
     RunArenaLocalPass(arena, jobs, { body =>
         let fn = arena.typeArena.ReadFunction(body.FunctionId())
         if (ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.SKIP_ANALYSIS)) { return 0i64 }
         body.Unfreeze()
-        let cleanup = NothingCleanup(body)
+        let cleanup = NothingCleanup(body, nothingTypes)
         let changes = cleanup.Run()
         skips[Int64(body.FunctionId())] = cleanup.skipVic
         return changes
