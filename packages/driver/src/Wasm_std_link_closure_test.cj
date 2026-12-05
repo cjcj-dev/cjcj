@@ -180,7 +180,7 @@ class WasmProductDriverTest {
             @Expect(FileUtil.GetFileName(llc.name), "llc")
             @Expect(FileUtil.GetFileName(link.name), "wasm-ld")
             let baseline = "-mattr=+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
-                (if (js) { "-multivalue" } else { "+multivalue" }) + ",+reference-types,+extended-const,+exception-handling"
+                "-multivalue,+reference-types,+extended-const,+exception-handling"
             for (tool in [opt, llc]) {
                 @Expect(tool.GetArgs().contains(baseline + if (features) { ",+atomics,+tail-call,+relaxed-simd" } else { "" }))
                 @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + if (js) { "unknown" } else { "wasi" }))
