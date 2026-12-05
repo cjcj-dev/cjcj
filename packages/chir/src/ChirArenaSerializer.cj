@@ -77,7 +77,7 @@ struct WireParameter {
     let loc: UInt64
     let annotations: ArenaSpan
 
-    init(types: ChirTypeArena, param: Parameter) {
+    init(types: ChirTypeArena, param: Parameter, metadata: WireMetadata) {
         let attrs = param.SnapshotAttrs()
         typeId = types.ImportType(param.GetType().getOrThrow())
         attrBits = attrs.GetRawAttrs()
@@ -85,7 +85,7 @@ struct WireParameter {
         name = types.strings.Intern(param.GetIdentifier())
         sourceName = types.strings.Intern(param.GetSrcCodeIdentifier())
         loc = types.EncodeFunctionLocation(param.GetDebugLocation())
-        annotations = ArenaSpan()
+        annotations = metadata.CaptureBaseAnnotations(types, param)
     }
 
     init(types: ChirTypeArena, body: ChirBodyReader, param: ValId, metadata: WireMetadata) {
@@ -102,6 +102,9 @@ struct WireParameter {
             let entry = body.ReadAnnotation(span, UInt32(i))
             let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
                 types.EncodeFunctionLocation(body.DecodeLocation(entry.bits))
+            } else if (entry.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                let ids = ArenaSpan.Unpack(entry.bits)
+                types.StoreDeclarationIds(Array<GlobalId>(Int64(ids.len), { j => body.IdAt(ids, UInt32(j)) })).Pack()
             } else { entry.bits }
             ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
         }))
@@ -121,6 +124,12 @@ class WireMetadata {
     let localLocations = HashMap<UInt64, UInt64>()
     let instances = ArenaBuffer<WireAnnoInstance>(WireAnnoInstance())
     let annotations = ArenaBuffer<ArenaAnnotationSlot>(ArenaAnnotationSlot(0, 0))
+
+    func CaptureBaseAnnotations(types: ChirTypeArena, base: Base): ArenaSpan {
+        let entries = base.GetAnnotations() ?? return ArenaSpan()
+        return annotations.Append(ImportArenaAnnotations(entries, types.EncodeFunctionLocation,
+            types.ImportFunctionDecl, types.ImportType))
+    }
 
     func Anno(types: ChirTypeArena, extra: WireDeclExtra): AnnoInfo {
         let list = ArrayList<CustomAnnoInstance>()

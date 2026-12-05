@@ -55,6 +55,67 @@ class ArenaDeclarationMetaTest {
     }
 
     @TestCase
+    func customTypeBaseAnnotationsSurviveArenaAndCR01Projection(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("type_base_annotations")
+        let def = builder.CreateClass(INVALID_LOCATION, "Env", "Env", pkg.GetName(), true, false)
+        def.SetType(builder.context.GetClassTy(def, ArrayList<Type>()))
+        let warning = DebugLocation("env.cj", 1u32, Position(7, 1), Position(8, 9))
+        def.Set<IsAutoEnvClass, Bool>(true)
+        def.Set<IsCapturedClassInCC, Bool>(true)
+        def.Set<LinkTypeInfo, BasicLinkage>(BasicLinkage.LINKONCE_ODR)
+        def.SetSkipCheck(SkipKind.SKIP_DCE_WARNING)
+        def.SetDebugLocationInfoForWarning(warning)
+
+        for (arena in [BuildArenaPhase5BPackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeLegacyArena(pkg))]) {
+            let freshBuilder = CHIRBuilder(CHIRContext())
+            let fresh = freshBuilder.CreatePackage(pkg.GetName())
+            SyncArenaDeclarationsToColdPackage(arena, fresh, freshBuilder)
+            let restored = fresh.TryGetClassDef(def.GetIdentifier()).getOrThrow()
+            @Expect(restored.Get<IsAutoEnvClass, Bool>())
+            @Expect(restored.Get<IsCapturedClassInCC, Bool>())
+            @Expect(restored.Get<LinkTypeInfo, BasicLinkage>(), BasicLinkage.LINKONCE_ODR)
+            @Expect(restored.GetSkipCheck(), SkipKind.SKIP_DCE_WARNING)
+            let loc = restored.GetDebugLocationInfoForWarning()
+            @Expect(loc.GetAbsPath(), warning.GetAbsPath())
+            @Expect(loc.GetBeginPos(), warning.GetBeginPos())
+            @Expect(loc.GetEndPos(), warning.GetEndPos())
+        }
+    }
+
+    @TestCase
+    func declaredParameterBaseAnnotationsSurviveArenaAndCR01Projection(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("parameter_base_annotations")
+        let int = builder.context.GetInt64Ty()
+        let signature = builder.context.GetFuncTy(ArrayList<Type>([int]), builder.context.GetUnitTy())
+        let fn = builder.CreateFunction(signature, "declared", packageName: pkg.GetName())
+        fn.EnableAttr(Attribute.IMPORTED)
+        let param = builder.CreateParameter(int, INVALID_LOCATION, fn)
+        let warning = DebugLocation("parameter.cj", 1u32, Position(4, 2), Position(4, 11))
+        param.SetNeverOverflowInfo(true)
+        param.SetEnumCaseIndex(Some(3))
+        param.SetDebugLocationInfoForWarning(warning)
+        @Assert(fn.GetBody().isNone())
+
+        for (arena in [BuildArenaPhase5BPackage(pkg), ChirArenaPackage.BuildFromWirePackage(DecodeLegacyArena(pkg))]) {
+            let freshBuilder = CHIRBuilder(CHIRContext())
+            let fresh = freshBuilder.CreatePackage(pkg.GetName())
+            SyncArenaDeclarationsToColdPackage(arena, fresh, freshBuilder)
+            let restored = fresh.TryGetGlobalFunc(fn.GetIdentifier()).getOrThrow()
+            @Expect(restored.GetBody().isNone())
+            @Assert(restored.GetNumOfParams(), 1)
+            let restoredParam = restored.GetParam(0)
+            @Expect(restoredParam.GetNeverOverflowInfo())
+            @Expect(restoredParam.GetEnumCaseIndex(), Some(3i64))
+            let loc = restoredParam.GetDebugLocationInfoForWarning()
+            @Expect(loc.GetAbsPath(), warning.GetAbsPath())
+            @Expect(loc.GetBeginPos(), warning.GetBeginPos())
+            @Expect(loc.GetEndPos(), warning.GetEndPos())
+        }
+    }
+
+    @TestCase
     func legacyArenaWireUsesPhysicalParamsForTypeOnlyMethods(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)

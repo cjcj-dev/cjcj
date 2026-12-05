@@ -568,9 +568,30 @@ public func ArenaIntrinsicKind(ordinal: UInt16): IntrinsicKind {
 }
 
 internal class ArenaAnnotationEncoder {
-    ArenaAnnotationEncoder(private let EncodeLocation: (DebugLocation) -> UInt64, private let TypeId: (Type) -> ChirTypeId,
-        private let FunctionDecl: (Function) -> FuncId, private let GlobalDecl: (GlobalVar) -> GlobalId,
-        private let StoreIds: (Array<UInt32>) -> ArenaSpan) {}
+    private let EncodeLocation: (DebugLocation) -> UInt64
+    private let TypeId: (Type) -> ChirTypeId
+    private let FunctionDecl: (Function) -> FuncId
+    private let EncodeFactoryInfo: Option<(ArrayList<GlobalVar>) -> ArenaSpan>
+
+    init(encodeLocation: (DebugLocation) -> UInt64, typeId: (Type) -> ChirTypeId,
+        functionDecl: (Function) -> FuncId, globalDecl: (GlobalVar) -> GlobalId,
+        storeIds: (Array<UInt32>) -> ArenaSpan) {
+        this.EncodeLocation = encodeLocation
+        this.TypeId = typeId
+        this.FunctionDecl = functionDecl
+        this.EncodeFactoryInfo = Some({ globals =>
+            storeIds(Array<GlobalId>(globals.size, { i => globalDecl(globals[i]) }))
+        })
+    }
+
+    init(encodeLocation: (DebugLocation) -> UInt64, typeId: (Type) -> ChirTypeId,
+        functionDecl: (Function) -> FuncId,
+        factoryInfo!: Option<(ArrayList<GlobalVar>) -> ArenaSpan> = None) {
+        this.EncodeLocation = encodeLocation
+        this.TypeId = typeId
+        this.FunctionDecl = functionDecl
+        this.EncodeFactoryInfo = factoryInfo
+    }
 
     func Encode(entries: Array<(TypeIndex, AnnotationBase)>): Array<ArenaAnnotationSlot> {
         let annotations = HashMap<TypeIndex, AnnotationBase>(entries.size)
@@ -634,10 +655,19 @@ internal class ArenaAnnotationEncoder {
                 let id = if (let Some(sig) <- ty) { TypeId(sig) } else { ARENA_INVALID_ID }
                 ArenaAnnotationSlot(CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE, UInt64(id), present: ty.isSome())
             case val: AnnoFactoryInfo =>
-                let globals = AnnoFactoryInfo.Extract(val)
-                ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO,
-                    StoreIds(Array<GlobalId>(globals.size, { i => GlobalDecl(globals[i]) })).Pack())
+                if (let Some(encodeFactory) <- EncodeFactoryInfo) {
+                    let globals = AnnoFactoryInfo.Extract(val)
+                    ArenaAnnotationSlot(ARENA_ANNOTATION_FACTORY_INFO, encodeFactory(globals).Pack())
+                } else {
+                    None
+                }
             case _ => None
         }
     }
+}
+
+func ImportArenaAnnotations(entries: Array<(TypeIndex, AnnotationBase)>, encodeLocation: (DebugLocation) -> UInt64,
+    functionId: (Function) -> FuncId, typeId: (Type) -> ChirTypeId,
+    factoryInfo!: Option<(ArrayList<GlobalVar>) -> ArenaSpan> = None): Array<ArenaAnnotationSlot> {
+    return ArenaAnnotationEncoder(encodeLocation, typeId, functionId, factoryInfo: factoryInfo).Encode(entries)
 }

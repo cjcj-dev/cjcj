@@ -242,9 +242,10 @@ private func ArenaCaptureFunctionMetadata(pkg: ChirArenaPackage, functions: Arra
 
 private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: FuncId): Unit {
     let types = pkg.typeArena
+    let metadata = pkg.wireMetadata
     if (!types.ReadFunction(id).defined && !pkg.HasBody(id)) {
-        pkg.wireMetadata.declarationParams[id] = Array<WireParameter>(fn.GetNumOfParams(), { i =>
-            WireParameter(types, fn.GetParam(i))
+        metadata.declarationParams[id] = Array<WireParameter>(fn.GetNumOfParams(), { i =>
+            WireParameter(types, fn.GetParam(i), metadata)
         })
     }
     ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
@@ -260,7 +261,7 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
         ArenaSetFunctionAnnotation(pkg, id, ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
             types.EncodeFunctionLocation(warning)))
     }
-    var extra = pkg.wireMetadata.funcs[id]
+    var extra = metadata.funcs[id]
     extra.loc = types.EncodeFunctionLocation(fn.GetDebugLocation())
     extra.localCounter = fn.localId
     extra.blockCounter = fn.blockId
@@ -270,7 +271,7 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
         extra.originalName = types.strings.Intern(info.funcName)
         extra.originalGenerics = types.StoreDeclarationIds(info.genericTypeParams.toArray().map({ t => types.ImportType(t) }))
     }
-    pkg.wireMetadata.funcs[id] = extra
+    metadata.funcs[id] = extra
 }
 
 private func ArenaCaptureFunctionHost(pkg: ChirArenaPackage, fn: Function, id: FuncId,
@@ -320,10 +321,7 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         let row = types.ReadDefinition(id)
         var extra = metadata.defs.get(id) ?? WireDeclExtra()
         extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
-        if (def.Get<IsAutoEnvClass, Bool>()) {
-            extra = ArenaSetDeclarationAnnotation(metadata, extra,
-                ArenaAnnotationSlot(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, 1u64))
-        }
+        extra.annotations = metadata.CaptureBaseAnnotations(types, def)
         if (let Some(info) <- def.GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
         if ((let Some(cls) <- (def as ClassDef)) && cls.IsAnnotation()) {
             extra.annotationFlag = true

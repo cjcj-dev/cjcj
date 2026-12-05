@@ -117,6 +117,10 @@ public class ChirArenaPackage {
                         let entry = wireMetadata.annotations[info.annotations.start + UInt32(i)]
                         let bits = if (entry.kind == CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING) {
                             body.EncodeLocation(typeArena.DecodeFunctionLocation(entry.bits))
+                        } else if (entry.kind == ARENA_ANNOTATION_FACTORY_INFO) {
+                            let ids = ArenaSpan.Unpack(entry.bits)
+                            body.StoreIds(Array<GlobalId>(Int64(ids.len),
+                                { j => typeArena.DeclarationIdAt(ids, UInt32(j)) })).Pack()
                         } else { entry.bits }
                         ArenaAnnotationSlot(entry.kind, bits, present: entry.present)
                     }))

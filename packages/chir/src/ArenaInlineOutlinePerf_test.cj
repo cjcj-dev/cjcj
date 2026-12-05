@@ -163,6 +163,7 @@ class ArenaInlineOutlinePerfTest {
         let helperRow = f.types.ReadFunction(helperId)
         let helperName = f.types.ReadString(helperRow.name)
         @Expect(helperName.contains(".throw.outline_a."))
+        @Expect(!helperName.contains("#") && helperName.contains(".block."))
         @Expect(ArenaOptAttr(helperRow.attrBits, helperRow.attrHigh, Attribute.NO_INLINE))
         @Expect(ArenaOptAttr(helperRow.attrBits, helperRow.attrHigh, Attribute.COMPILER_ADD))
         @Expect(ArenaOptAttr(helperRow.attrBits, helperRow.attrHigh, Attribute.NO_REFLECT_INFO))

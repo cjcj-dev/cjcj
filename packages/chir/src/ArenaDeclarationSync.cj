@@ -496,9 +496,13 @@ private class ColdDeclarationProjection {
 
     func Metadata(base: Base, extra: WireDeclExtra): Unit {
         if (extra.loc != 0) { base.SetDebugLocation(types.DecodeFunctionLocation(extra.loc)) }
+        DeclarationAnnotations(base, extra.annotations)
+    }
+
+    func DeclarationAnnotations(base: Base, annotations: ArenaSpan): Unit {
         let pool = arena.wireMetadata.annotations
-        for (i in 0..extra.annotations.len) {
-            let a = pool[ArenaSpanIndex(extra.annotations, i, pool.size)]
+        for (i in 0..annotations.len) {
+            let a = pool[ArenaSpanIndex(annotations, i, pool.size)]
             SetAnnotation(base, a, { loc => types.DecodeFunctionLocation(loc) }, { span, j => types.DeclarationIdAt(span, j) })
         }
     }
@@ -583,6 +587,8 @@ private class ColdDeclarationProjection {
         fn.RemoveParams()
         let signature = Sig(row.signature).GetParamTypes()
         let reader = arena.GetBody(id)
+        let declared = if (!row.defined) { arena.wireMetadata.declarationParams.get(id) }
+            else { None<Array<WireParameter>> }
         let values = ArrayList<ValId>()
         if (let Some(body) <- reader) {
             if (body.RootGroup() != ARENA_INVALID_ID) {
@@ -593,6 +599,14 @@ private class ColdDeclarationProjection {
                     if (ArenaValueTag(value) == ARENA_PARAMETER) { values.add(value) }
                 }
             }
+        }
+        // Keep the live declaration values when Run detaches their arena.
+        if (!row.defined && (let Some(body) <- reader) && !values.isEmpty()) {
+            let stored = declared ?? Array<WireParameter>()
+            let metadata = arena.wireMetadata
+            metadata.declarationParams[id] = Array<WireParameter>(max(values.size, stored.size), { i =>
+                if (i < values.size) { WireParameter(types, body, values[i], metadata) } else { stored[i] }
+            })
         }
         var slot = 0u32
         for (i in 0..signature.size) {
@@ -629,6 +643,9 @@ private class ColdDeclarationProjection {
                 paramId = value
                 let bodyHelper = body.ParameterDefault(value)
                 if (bodyHelper != ARENA_INVALID_ID) { helper = bodyHelper }
+            } else if (let Some(params) <- declared && i < params.size) {
+                param.ClearAnnotations()
+                DeclarationAnnotations(param, params[i].annotations)
             }
             let key = (UInt64(id) << 32) | UInt64(paramId)
             parameters[key] = param
