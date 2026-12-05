@@ -128,18 +128,7 @@ public open class DefaultCompilerInstance <: Resource {
 
     public open func PerformCodeGen(): Bool {
         return ProfiledBool("Main Stage", "CodeGen", { =>
-            if (!CodegenAllPackages(false)) {
-                return false
-            }
-            // Codegen rebuilds frontendOutputFiles from scratch for the emitted .bc modules
-            // (CodeGenBridge clears the list first), which drops any .cjo output the earlier SAVE_CJO
-            // stage would register. Re-register each serialized package .cjo here, after codegen, so
-            // the driver publishes <pkg>.cjo next to the built library, mirroring the C++ driver
-            // emitting the package interface alongside the object output.
-            if (ShouldSaveCjoForOutputMode()) {
-                RegisterCjoOutputs(core.GetSourcePackages())
-            }
-            return true
+            CodegenAllPackages(false)
         })
     }
 
@@ -148,21 +137,6 @@ public open class DefaultCompilerInstance <: Resource {
         // SaveCjo has already written these files to the driver's final output
         // directory. There is no codegen cache file to rename in this path.
         return true
-    }
-
-    protected func RegisterCjoOutputs(pkgs: ArrayList<Package>): Unit {
-        for (pkg in pkgs) {
-            if (pkg.IsEmpty()) {
-                continue
-            }
-            let cjoPath = invocation.globalOptions.GenerateCachedPathName(
-                pkg.fullPackageName, SERIALIZED_FILE_EXTENSION)
-            invocation.globalOptions.cjoOutputFiles.add(TempFileInfo(
-                fileName: FileUtil.ToCjoFileName(pkg.fullPackageName),
-                filePath: cjoPath,
-                rawPath: cjoPath,
-                isFrontendOutput: true))
-        }
     }
 
     public open func PerformCjoSaving(): Bool {

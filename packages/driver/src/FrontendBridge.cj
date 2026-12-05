@@ -10,9 +10,6 @@ import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDrive
 import cjcj::option.DiagFormat as OptionDiagFormat
 
 public func ExecuteFrontendPhase(driver: Driver): Bool {
-    if (!PrepareFrontendOutputs(driver.driverOptions)) {
-        return false
-    }
     let compilerInvocation = CompilerInvocation()
     compilerInvocation.globalOptions = GlobalOptions(driver.driverOptions)
     let opts = driver.driverOptions
@@ -86,14 +83,6 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
 private func GetFrontendExecutablePath(cangjieHome: String): String {
     let exeExtension = if (HostOS() == OSType.WINDOWS) { ".exe" } else { "" }
     return FileUtil.JoinPath(FileUtil.JoinPath(cangjieHome, "bin"), "cjc-frontend" + exeExtension)
-}
-
-private func PrepareFrontendOutputs(opts: DriverOptions): Bool {
-    if (!HasFrontendSourceInput(opts) || opts.IsEmitCHIREnable() ||
-        !opts.frontendOutputFiles.isEmpty()) {
-        return true
-    }
-    return true
 }
 
 private func ApplyFrontendOutputs(opts: DriverOptions, frontendOpts: FrontendToolDriverOptions): Unit {
@@ -173,11 +162,8 @@ private func PublishFrontendCjoOutputs(opts: DriverOptions): Bool {
         opts.cjoOutputFiles.isEmpty()) {
         return true
     }
-    // Publish each source package's serialized .cjo into the output directory under its
-    // package-qualified name. The frontend registers these outputs (RegisterCjoOutputs) with fileName
-    // set to ToCjoFileName(pkg); the on-disk path is a hashed cached file, so it is renamed on publish
-    // for the importer to resolve it. When -o names a directory (e.g. --compile-macro), that
-    // directory is the output location; otherwise the .cjo sits next to the -o file.
+    // Only the incremental frontend registers cached interfaces for publication.
+    // SaveCjo already writes the regular interface under its package-qualified name.
     var copied = true
     for (info in opts.cjoOutputFiles) {
         let target = TempFileManager.Instance().CreateNewFileInfo(info, TempFileKind.O_CJO).filePath

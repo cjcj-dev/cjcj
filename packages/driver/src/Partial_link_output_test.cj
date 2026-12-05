@@ -33,17 +33,18 @@ private func PartialLinkHasArg(args: Array<String>, value: String): Bool {
 // Builds the Linux staticlib task graph for the given codegen objects and returns
 // (package roots, archive batch, temporary folder).
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>,
-    check: (ToolBatch, ToolBatch, String) -> Unit): Unit {
-    BuildPartialLinkGraph(symbols, moduleNames, [], check)
+    check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false): Unit {
+    BuildPartialLinkGraph(symbols, moduleNames, [], check, incremental: incremental)
 }
 
 private func BuildPartialLinkGraph(symbols: Array<String>, moduleNames: Array<String>, toolDirs: Array<String>,
-    check: (ToolBatch, ToolBatch, String) -> Unit): Unit {
+    check: (ToolBatch, ToolBatch, String) -> Unit, incremental!: Bool = false): Unit {
     let root = FSDirectory.createTemp(".").toString()
     let options = DriverOptions()
     options.output = root
     options.outputMode = OutputMode.STATIC_LIB
     options.moduleName = "partial_link"
+    options.enIncrementalCompilation = incremental
     options.aggressiveParallelCompile = MaybeUInt64(4u64)
     for (symbol in symbols) {
         options.symbolsNeedLocalized.add(symbol)
@@ -147,7 +148,7 @@ class PartialLinkOutputTest {
             @Expect(arArgs[0], "crD")
             @Expect(arArgs[arArgs.size - 1], packageObject)
             @Expect(PartialLinkHasArg(arArgs, partial), false)
-        })
+        }, incremental: true)
     }
 
     @TestCase
@@ -180,6 +181,18 @@ class PartialLinkOutputTest {
             @Expect(roots[0].successors[0].name, "CacheCopy")
             let arArgs = PartialLinkArgs(archive[0])
             @Expect(arArgs[arArgs.size - 1], packageObject)
+        }, incremental: true)
+    }
+
+    @TestCase
+    func NonIncrementalPartialLinkSkipsCacheCopy(): Unit {
+        BuildPartialLinkGraph([], ["0-pkg", "1-pkg"], { roots, archive, tempDir =>
+            @Assert(roots.size, 1)
+            @Expect(roots[0].name, "/usr/bin/ld")
+            @Expect(roots[0].successors.isEmpty())
+            @Assert(archive.size, 1)
+            @Expect(archive[0].successors.isEmpty())
+            @Expect(PartialLinkHasArg(PartialLinkArgs(archive[0]), FileUtil.JoinPath(tempDir, "pkg.o")))
         })
     }
 

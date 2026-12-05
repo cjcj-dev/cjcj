@@ -198,6 +198,14 @@ public class CJNATIVEBackend <: Backend {
                 }
             }
         }
+        if (driverOptions.enIncrementalCompilation) { GenerateObjectCacheCopies(objFiles) }
+        if (let Some(toolChain) <- TC) {
+            return toolChain.ProcessGeneration(objFiles)
+        }
+        return false
+    }
+
+    private func GenerateObjectCacheCopies(objFiles: ArrayList<TempFileInfo>): Unit {
         var nonForeignObjCount: Int64 = 0
         for (objFile in objFiles) {
             if (!objFile.isForeignInput) {
@@ -238,10 +246,6 @@ public class CJNATIVEBackend <: Backend {
             batch.add(tool)
         }
         backendCmds.add(batch)
-        if (let Some(toolChain) <- TC) {
-            return toolChain.ProcessGeneration(objFiles)
-        }
-        return false
     }
 
     private func PlanObjects(bitCodeFiles: ArrayList<TempFileInfo>): ArrayList<TempFileInfo> {

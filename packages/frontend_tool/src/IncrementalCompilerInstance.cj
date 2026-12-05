@@ -312,6 +312,21 @@ public class IncrementalCompilerInstance <: DefaultCompilerInstance {
         }
     }
 
+    private func RegisterCjoOutputs(pkgs: ArrayList<Package>): Unit {
+        for (pkg in pkgs) {
+            if (pkg.IsEmpty()) {
+                continue
+            }
+            let cjoPath = invocation.globalOptions.GenerateCachedPathName(
+                pkg.fullPackageName, SERIALIZED_FILE_EXTENSION)
+            invocation.globalOptions.cjoOutputFiles.add(TempFileInfo(
+                fileName: FileUtil.ToCjoFileName(pkg.fullPackageName),
+                filePath: cjoPath,
+                rawPath: cjoPath,
+                isFrontendOutput: true))
+        }
+    }
+
     public override func PerformCjoSaving(): Bool {
         let logger = IncrementalCompilationLogger.GetInstance()
         if (logger.IsEnable()) {
