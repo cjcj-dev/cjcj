@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{Attribute, Decl, Diagnose, FuncDecl, FuncTy, Package, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, VarDecl, WasmJsAnnotationInfo}
 import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -89,6 +89,53 @@ public class WasmJsSurface {
         return name
     }
 
+    private func addCallable(key: String): Unit {
+        if (!names.add(key)) { groups.add(key) }
+    }
+
+    private func interfaceMembers(pkg: String, decl: InterfaceDecl, owner: String): Unit {
+        row(["export-interface",pkg,decl.identifier.Val(),owner])
+        for (member in decl.GetMemberDecls() where !member.TestAnyAttr(Attribute.JS_EXPORT_IGNORE,
+            Attribute.COMPILER_ADD, Attribute.PRIVATE, Attribute.PROTECTED)) {
+            let info = annotation(member)
+            let name = info.name ?? member.identifier.Val()
+            let stem = "cjw_interface_" + symbolPart(pkg) + symbolPart(owner) + symbolPart(name)
+            jsRequire(!member.TestAttr(Attribute.STATIC), "unsupported static interface member " + name)
+            if (let Some(f) <- (member as FuncDecl)) {
+                let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
+                let params = Array<String>(ty.paramTys.size, { i => ty.paramTys[i].String() })
+                let symbol = stem + "_method" + String.join(params.map(symbolPart), delimiter: "")
+                let result = ty.retTy.String()
+                let fields = ArrayList<String>(["member",owner,"method",name,symbol,
+                    if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
+                appendParameters(f, ty, params, fields)
+                jsRequire(coreScalar(result), "unsupported boundary type " + result + " in " + name)
+                row(fields.toArray())
+                addCallable(owner + "." + name)
+                asyncCalls = asyncCalls || info.isAsync
+            } else if (let Some(propertyDecl) <- (member as PropDecl)) {
+                let t = propertyDecl.GetTy().getOrThrow().String()
+                jsRequire(!info.isAsync && coreScalar(t) && t != "Unit", "invalid interface property " + name)
+                row(["member",owner,"get",name,stem + "_get",t,"0"])
+                if (propertyDecl.isVar) { row(["member",owner,"set",name,stem + "_set","Unit","1","value",t]) }
+            }
+        }
+    }
+
+    private func appendParameters(f: FuncDecl, ty: FuncTy, params: Array<String>, fields: ArrayList<String>): Unit {
+        let cj = f.identifier.Val()
+        jsRequire(f.GetGeneric().isNone() && !f.hasVariableLenArg && ty.retMode == ASTMode.NOT,
+            "unsupported generic, variadic or local signature in " + cj)
+        let list = f.funcBody.getOrThrow().paramLists[0].params
+        for (i in 0..params.size) {
+            let param = list[i]
+            jsRequire(!param.isNamedParam && param.assignment.isNone() && ty.ParamMode(i) == ASTMode.NOT, "expected positional value parameter in " + cj)
+            fields.add(param.identifier.Val())
+            fields.add(params[i])
+            jsRequire(coreScalar(params[i]), "unsupported boundary type " + params[i] + " in " + cj)
+        }
+    }
+
     private func project(pkg: String, d: Decl): Unit {
         let info = annotation(d)
         let cj = d.identifier.Val()
@@ -96,7 +143,10 @@ public class WasmJsSurface {
         let imported = d.TestAttr(Attribute.JS_IMPORT)
         jsRequire(d.GetGeneric().isNone(), "generic boundary declaration " + cj)
         let prefix = "cjw_" + symbolPart(pkg) + symbolPart(cj)
-        if (let Some(f) <- (d as FuncDecl)) {
+        if (!imported && (let Some(intf) <- (d as InterfaceDecl))) {
+            jsRequire(!info.isAsync, "async requires a function or method")
+            interfaceMembers(pkg, intf, name)
+        } else if (let Some(f) <- (d as FuncDecl)) {
             let ty = (d.GetTy().getOrThrow() as FuncTy).getOrThrow()
             let result = ty.retTy.String()
             let params = Array<String>(ty.paramTys.size, { i => ty.paramTys[i].String() })
@@ -108,19 +158,12 @@ public class WasmJsSurface {
             if (imported) {
                 fields.add(all: ["import",provider(pkg, info),name,"cangjie_js",symbol])
             } else {
-                if (!names.add(name)) { groups.add(name) }
+                addCallable(name)
                 fields.add(all: ["func",pkg,cj,name,symbol])
             }
             fields.add(projected)
             fields.add(params.size.toString())
-            let list = f.funcBody.getOrThrow().paramLists[0].params
-            for (i in 0..params.size) {
-                let param = list[i]
-                jsRequire(!param.isNamedParam && param.assignment.isNone(), "expected positional parameter in " + cj)
-                fields.add(param.identifier.Val())
-                fields.add(params[i])
-                jsRequire(coreScalar(params[i]), "unsupported boundary type " + params[i] + " in " + cj)
-            }
+            appendParameters(f, ty, params, fields)
             jsRequire(coreScalar(result), "unsupported boundary type " + result + " in " + cj)
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync

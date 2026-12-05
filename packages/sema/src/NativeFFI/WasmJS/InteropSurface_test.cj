@@ -55,6 +55,34 @@ class WasmJsSurfaceTest {
     }
 
     @TestCase
+    func exportedInterfaceOnlyProjectsVisibleMembers(): Unit {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let file = Parser(#"
+@JSExport[name: "Receiver"] public interface Reporter {
+    @JSExport[name: "log"] func report(n: Int32): Int32
+    @JSExport[ignore] func hidden(n: Int32): Int32
+}
+"#,diag,sm).SetWasmJsInteropEnabled(true).ParseTopLevel()
+        @Assert(diag.GetErrorCount(),0u64)
+        let i = PrimitiveTy(TypeKind.TYPE_INT32)
+        for (d in file.decls[0].GetMemberDecls()) { d.SetTy(FuncTy([i],i)) }
+        let pkg = Package("demo")
+        pkg.files.add(file)
+        let opts = GlobalOptions()
+        opts.target.os = OSType.JS
+        let surface = WasmJsSurface()
+        surface.Resolve(ArrayList<Package>([pkg]),opts,diag)
+        @Assert(diag.GetErrorCount(),0u64)
+        let api = WasmJsExportRecord.Parse(surface.BindMangledNames().manifest)
+        @Expect(api.operations.size,1)
+        @Expect(api.operations[0].owner,"Receiver")
+        @Expect(api.operations[0].name,"log")
+        @Expect(api.types.contains("Receiver"))
+    }
+
+    @TestCase
     func invalidAndOverlappingSignatures(): Unit {
         let i = PrimitiveTy(TypeKind.TYPE_INT32)
         let d = PrimitiveTy(TypeKind.TYPE_FLOAT64)
