@@ -38,7 +38,8 @@ def main():
         command += ['--import-path', str(directory)]
     command += ['--link-options', shlex.join([
         '--start-group', *(str(p) for p in archives), '--end-group',
-        str(tree / 'runtime_shim/cjselfhost_llvmshim.o'),
+        str(tree / 'runtime_shim/cjc_runtime_config.o'), str(tree / 'runtime_shim/cjselfhost_llvmshim.o'),
+        str(tree / 'runtime_shim/cjc_llvm_backend.o'),
         str(sdk / 'third_party/llvm/lib/libLLVM-15.so'), '-lstdc++'])]
     result = {'command': command, 'source_sha256': sha(source),
               'archives': {str(p): sha(p) for p in archives},

@@ -594,14 +594,25 @@ test('whitespace-only cjHeapSize preserves the trimmed repository override in st
 // Drive the tools-only CLI and record its child commands for each LSP host.
 // Stand in for git, npm and tools/build.mjs; the stage copies real fixture outputs.
 for(const platform of ['linux-x64','windows-x64']){
-  test('tools-only LSP selects the stdx JSON layout for '+platform,linux,t=>{
+  test('frontend tools link the backend and LSP selects the stdx JSON layout for '+platform,linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',host=dir+'/bootstrap',p=sdkPlatform(platform);
     const windows=p.os==='win32',tools=src+'/tools',log=dir+'/tools.jsonl',preload=dir+'/children.mjs';
     for(const ext of windows?['sh','bat','ps1']:['sh'])put(src+'/compiler/utils/envsetup/llvm_'+(windows?'windows_x86_64':'linux')+'.'+ext);
     put(tools+'/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');put(dir+'/lombok.jar');
+    const archive='codegen@cjcj/libcodegen@cjcj.a',backend=sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o';
+    const emptyArchive='!<arch>\n';
+    put(sdk+'/share/cjcj/cjo/'+archive,emptyArchive);put(backend,'backend');
+    put(dir+'/foundation-import.o','import record');
     put(preload,`import fs from 'node:fs';
 import cp from 'node:child_process';
+const spawn=cp.spawnSync;
 cp.spawnSync=(cmd,args)=>{
+  if(cmd.endsWith('/gendef.exe')){
+    if(args[0]!=='-'||args[1]!==${JSON.stringify(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll')})throw Error('wrong DLL');
+    return {status:0,stdout:'EXPORTS'};
+  }
+  if(cmd.endsWith('/llvm-dlltool.exe'))return spawn('ar',['rcs',args.at(-1),${JSON.stringify(dir+'/foundation-import.o')}]);
+  if(cmd===${JSON.stringify(sdk+'/third_party/llvm/bin/llvm-ar'+p.exe)})return spawn('llvm-ar',args);
   if(cmd==='git')return {status:0,stdout:'fixture-ref'};
   if(cmd==='npm'||args[0].endsWith('/npm-cli.js'))return {status:0};
   if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);
@@ -614,13 +625,23 @@ cp.spawnSync=(cmd,args)=>{
   return {status:0};
 };`);
     cli('build-extras',['--platform',platform,'--only','tools','--sdk',sdk,'--host-sdk',host,'--sources',src,
-      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{JAVA_HOME:dir+'/jdk'},['--import',preload]);
+      '--lombok',dir+'/lombok.jar','--cjbind',dir+'/cjbind'],{JAVA_HOME:dir+'/jdk',CJCJ_WINDOWS_TOOLCHAIN:dir+'/mingw'},['--import',preload]);
     const calls=fs.readFileSync(log,'utf8').trimEnd().split('\n').map(JSON.parse);
     function option(tool,key){
       const {args}=calls.find(c=>c.tool===tool),i=args.indexOf(key);
       assert.notEqual(i,-1,tool+' '+key);return args[i+1];
     }
     assert.equal(option('lsp','--json-build'),windows?sdk+'/stdx':src+'/stdx/build_temp/build');
+    for(const [tool,flag] of [['cjcompat','--compiler-libs'],['lsp','--frontend-packages'],
+      ['cjhead','--frontend-dir'],['cjlint','--frontend-artifacts']]){
+      const member=spawnSync('ar',['p',option(tool,flag)+'/'+archive,'cjc_llvm_backend.o'],{encoding:'utf8'});
+      assert.equal(member.status,0,member.stderr);assert.equal(member.stdout,'backend',tool);
+      const members=spawnSync('ar',['t',option(tool,flag)+'/'+archive],{encoding:'utf8'});
+      assert.equal(members.stdout.includes('foundation-import.o'),windows,tool);
+      const shimFlag=['cjcompat','cjhead'].includes(tool)?'--shim':'--llvm-shim';
+      assert.equal(option(tool,shimFlag),sdk+'/share/cjcj/runtime_shim/cjselfhost_llvmshim.o');
+    }
+    assert.equal(fs.readFileSync(sdk+'/share/cjcj/cjo/'+archive,'utf8'),emptyArchive);
     assert.equal(option('lsp','--cjpm'),host+'/tools/bin/cjpm'+p.exe);
     for(const tool of ['cjfmt','cjlint'])assert.equal(option(tool,'--cjpm-sdk'),host);
   });
@@ -1344,9 +1365,61 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
   }
 });
 
+for(const [osName,platform,cxx] of [
+  ['linux','linux-x64','clang++-15'],['darwin','darwin-arm64','/usr/bin/clang++'],
+  ['win32','windows-x64','clang++'],
+]){
+  test('native shim compiler selection, PATH and PIC on '+platform,linux,t=>{
+    const {dir,src,host,native,out,exec}=compilerFixture(t);
+    const log=dir+'/compile.jsonl',preload=dir+'/compilers.mjs',mingw=dir+'/mingw';
+    const delimiter=osName==='win32'?';':':',hostBin=dir+'/bin';
+    const shadow=[host+'/bin',host+'/tools/bin',native+'/third_party/llvm/bin/',hostBin].join(delimiter);
+    const pollution=['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'];
+    // Stop stage0 at its backend compile. Record the standalone compiles too,
+    // including the legacy shim rebuilt from the selected source tree.
+    put(preload,`import cp from 'node:child_process';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+Object.defineProperty(process,'platform',{value:${JSON.stringify(osName)}});
+const original=cp.spawnSync;
+cp.spawnSync=(cmd,args,opts)=>{
+  if(args.includes('-c')){
+    const env=opts.env;
+    fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({cmd,args,path:env.PATH,
+      leaked:${JSON.stringify(pollution)}.filter(k=>Object.hasOwn(env,k))})+'\\n');
+    return {status:process.env.STOP_AT_COMPILE==='1'?42:0};
+  }
+  if(cmd==='git')return {status:0,stdout:args.includes('rev-parse')?'cafef00d':''};
+  if(args.includes('--version') || cmd==='nm')return {status:0,stdout:''};
+  return original(cmd,args,opts);
+};
+syncBuiltinESMExports();`);
+    const cpp=dir+'/cpp';
+    for(const file of ['third_party/llvm-project/llvm/include/llvm/IR/Module.h',
+      'build/build/third_party/llvm/include/llvm/Config/llvm-config.h','build/build/include/flatbuffers.h',
+      'build/build/schema/flatbuffers/CjoFormat_generated.h'])put(cpp+'/'+file);
+    const env={...Object.fromEntries(pollution.map(k=>[k,dir+'/polluted'])),CXX:'',CANGJIE_HOME:host,PATH:shadow,
+      CJCJ_WINDOWS_TOOLCHAIN:mingw,CANGJIE_CPP_SRC:cpp,CJCJ_LLVM_SHIM_O:'',SDKROOT:'/fixture/MacOSX.sdk'};
+    const stopped=exec(process.execPath,['--import',preload,'build/build-compiler.mjs','--platform',platform,'--stage','stage0',
+      '--host-sdk',host,'--native',native,'--out',out],{...env,STOP_AT_COMPILE:'1'},1);
+    assert.match(stopped,/exited 42/);
+    exec(process.execPath,['--import',preload,'runtime_shim/build_shim.mjs'],env);
+    const [seed,...standalone]=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(seed.cmd,osName==='win32'?mingw+'/bin/clang++.exe':cxx);
+    assert.ok(seed.args.includes('runtime_shim/cjc_llvm_backend.cpp'));
+    assert.deepEqual(standalone.filter(call=>call.args.includes('-std=c++17')).map(call=>call.cmd),[cxx,cxx]);
+    for(const call of [seed,...standalone]){
+      assert.equal(call.path,hostBin);
+      assert.deepEqual(call.leaked,[]);
+      assert.equal(call.args.includes('-fPIC'),osName!=='win32');
+    }
+  });
+}
+
 test('Darwin shim passes -arch to all target compiles and selects zone override or disabled stub',linux,t=>{
   for(const disabled of [false,true]){
     const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
+    put(dir+'/build/common.mjs',fs.readFileSync(repo+'/build/common.mjs'));
     put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
     put(dir+'/prebuilt','intel');
     put(dir+'/sdk/third_party/llvm/include/llvm/IR/Module.h');
@@ -1419,6 +1492,7 @@ test('windows mimalloc: both present with CJCJ_DISABLE_MIMALLOC=1 disables wrapp
 
 test('Rosetta tools validate the copied Node and all six installed executables',linux,t=>{
   const dir=fixture(t),{src,out}=macInputs(dir);
+  put(out+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
   put(src+'/compiler/utils/envsetup/llvm_darwin.sh');put(src+'/tools/packages/hle/src/dtsparser/package.json','{}');put(dir+'/cjbind');
   const {calls,child}=darwinStage(dir,'build-extras',['--only','tools','--platform','darwin-x64','--sdk',out,
     '--sources',src,'--cjbind',dir+'/cjbind'],`

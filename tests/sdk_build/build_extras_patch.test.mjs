@@ -118,11 +118,13 @@ test('build-extras CLI patches packages/cjpm/build/build.mjs before invoking too
   put(path.join(src,'compiler/utils/envsetup/llvm_linux.sh'));
   put(path.join(tools,'packages/hle/src/dtsparser/package.json'),'{}');
   put(cjpmBuild,CJPM_BUILD_ORIG);
+  put(sdk+'/share/cjcj/cjo/codegen@cjcj/libcodegen@cjcj.a');
   put(path.join(dir,'cjbind'));
   put(preload,`import fs from 'node:fs';
 import cp from 'node:child_process';
 cp.spawnSync=(cmd,args)=>{
   if(cmd==='git')return {status:0,stdout:'fixture-ref'};
+  if(cmd.endsWith('/llvm-ar'))return {status:0};
   if(cmd==='npm')return {status:0};
   if(cmd!==process.execPath||args[0]!==${JSON.stringify(tools)}+'/build.mjs')throw Error('unexpected command: '+cmd+' '+args);
   const tool=args[args.indexOf('--tool')+1];

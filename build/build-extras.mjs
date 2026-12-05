@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,jobs,run,runCapture,ensureDir,copyTree,main} from './common.mjs';
+import {loadPins,parseCliArgs,sdkPlatform,darwinX64OnArm,darwinStdTargetArgs,withDarwinWorkSdk,overlayDarwinStdTuple,parallelCompilerBudget,checkDarwinX64,homebrewPrefix,repo,cleanSdkEnvironment,resolveHostPython,requireCompilerInclude,jobs,run,runCapture,ensureDir,copyTree,rmrf,main} from './common.mjs';
 
 const CJPM_DEBUG_ONLY_LINE=/^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.push\('-g'\);(?=\r?$)(?!\r?\n[ \t]*else\b)/m;
 const CJPM_RELEASE_OPT_PATCHED="common.push(o['build-type']==='debug'?'-g':'-O2');";
@@ -20,6 +20,27 @@ export function patchCjpmReleaseOpt(toolsDir){
   if(next===before)return false;
   fs.writeFileSync(file,next);
   return true;
+}
+
+export function prepareToolsFrontend(sdk,work,p,env){
+  // The pinned tools accept one shim path; cjhead even passes it before the
+  // frontend archives. Keep the backend in the archive that references it.
+  const toolCjo=work+'/frontend-cjo',codegen=toolCjo+'/codegen@cjcj/libcodegen@cjcj.a';
+  rmrf(toolCjo);
+  fs.cpSync(sdk+'/share/cjcj/cjo',toolCjo,{recursive:true,dereference:true,mode:fs.constants.COPYFILE_FICLONE});
+  fs.accessSync(codegen); // llvm-ar would create a missing archive
+  const ar=sdk+'/third_party/llvm/bin/llvm-ar'+p.exe;
+  run(ar,['rs',codegen,sdk+'/share/cjcj/runtime_shim/cjc_llvm_backend.o'],{env});
+  // The tools accept one LLVM DLL. Include the split Foundation DLL's import
+  // records for LLVMCore and LLVMSupport so MinGW can resolve them as well.
+  if(p.llvmFoundationLibrary){
+    const bin=env.CJCJ_WINDOWS_TOOLCHAIN+'/bin',dll=p.llvmFoundationLibrary;
+    const def=work+'/llvm-foundation.def',imports=work+'/'+dll+'.a';
+    fs.writeFileSync(def,runCapture(bin+'/gendef.exe',['-',sdk+'/third_party/llvm/bin/'+dll],{env}));
+    run(bin+'/llvm-dlltool.exe',['-m','i386:x86-64','-d',def,'-l',imports],{env});
+    run(ar,['qLs',codegen,imports],{env});
+  }
+  return toolCjo;
 }
 
 async function buildExtras(a){
@@ -65,6 +86,7 @@ if(steps.includes('stdx')){
 if(steps.includes('tools')){
   const tools=src+'/tools',sha=runCapture('git',['-C',repo,'rev-parse','HEAD']).trim(),tsha=runCapture('git',['-C',tools,'rev-parse','HEAD']).trim();
   const cjo=sdk+'/share/cjcj/cjo',rc=sdk+'/share/cjcj/runtime_shim/cjc_runtime_config.o',shim=sdk+'/share/cjcj/runtime_shim/cjselfhost_llvmshim.o';
+  const toolCjo=prepareToolsFrontend(sdk,work,p,env);
   const llvm=sdk+'/third_party/llvm/'+p.llvmDirectory+'/'+p.llvmLibrary,runtime=sdk+'/runtime/lib/'+p.tuple;
   Object.assign(env,{CANGJIE_STDX_PATH:sdk+'/stdx/'+p.tuple+'/static/stdx',CJFMT_FRONTEND_CJO:cjo,CJFMT_FRONTEND_LIB:cjo,CJFMT_FRONTEND_NATIVE:rc,CJFMT_FRONTEND_REF:sha,CJFMT_SOURCE_REF:tsha});
   if(p.os==='win32')Object.assign(env,{MINGW_PATH:env.CJCJ_WINDOWS_TOOLCHAIN,CC:env.CJCJ_WINDOWS_TOOLCHAIN+'/bin/clang.exe',CXX:env.CJCJ_WINDOWS_TOOLCHAIN+'/bin/clang++.exe'});
@@ -73,15 +95,15 @@ if(steps.includes('tools')){
     cjpm:['-t','release','--jobs',j,...(p.os!=='win32'?['--set-rpath',origin+'/../../runtime/lib/'+p.tuple]:[])],
     cjfmt:['-t','release','--jobs',j,'--cjpm-sdk',host],hle:['-t','release'],cjcov:['-t','release'],
     'cjtrace-recover':['-t','release','--cangjie-sdk',sdk,'--mangle-source',repo+'/packages/mangle/src',...(p.os!=='win32'?['--set-rpath',origin+'/../lib']:[])],
-    cjcompat:['--type','release','--sdk',sdk,'--compiler-source',repo,'--frontend-ref',sha,'--compiler-libs',cjo,'--runtime-config',rc,'--shim',shim,'--llvm',llvm,'--jobs',j,'--tools-revision',tsha],
+    cjcompat:['--type','release','--sdk',sdk,'--compiler-source',repo,'--frontend-ref',sha,'--compiler-libs',toolCjo,'--runtime-config',rc,'--shim',shim,'--llvm',llvm,'--jobs',j,'--tools-revision',tsha],
   };
   if(['linux-x64','windows-x64'].includes(p.key)){
     const lombok=a.lombok||env.CJPROF_LOMBOK_JAR;
     if(!lombok||!fs.existsSync(lombok))throw Error('cjprof requires --lombok <jar>');
     Object.assign(flags,{
-      lsp:['--sdk',sdk,'--cjpm',host+'/tools/bin/cjpm'+p.exe,'--server','stdio','--jobs',j,'--frontend-packages',cjo,'--runtime-config',rc,'--json-build',p.os==='win32'?sdk+'/stdx':src+'/stdx/build_temp/build','--llvm-shim',shim,'--llvm-library',llvm],
-      cjhead:['--cjc',sdk+'/bin/cjc'+p.exe,'--frontend-dir',cjo,'--shim',shim,'--runtime-config',rc,'--llvm-lib',llvm,'--frontend-commit',sha,'--source-commit',tsha,'--runtime-dir',runtime,'--jobs',j],
-      cjlint:['--sdk',sdk,'--cjpm-sdk',host,'--analysis-sdk',sdk,'--frontend-source',repo,'--frontend-ref',sha,'--frontend-artifacts',cjo,'--frontend-runtime-object',rc,'--llvm-shim',shim,'--llvm-library',llvm,'--jobs',j],
+      lsp:['--sdk',sdk,'--cjpm',host+'/tools/bin/cjpm'+p.exe,'--server','stdio','--jobs',j,'--frontend-packages',toolCjo,'--runtime-config',rc,'--json-build',p.os==='win32'?sdk+'/stdx':src+'/stdx/build_temp/build','--llvm-shim',shim,'--llvm-library',llvm],
+      cjhead:['--cjc',sdk+'/bin/cjc'+p.exe,'--frontend-dir',toolCjo,'--shim',shim,'--runtime-config',rc,'--llvm-lib',llvm,'--frontend-commit',sha,'--source-commit',tsha,'--runtime-dir',runtime,'--jobs',j],
+      cjlint:['--sdk',sdk,'--cjpm-sdk',host,'--analysis-sdk',sdk,'--frontend-source',repo,'--frontend-ref',sha,'--frontend-artifacts',toolCjo,'--frontend-runtime-object',rc,'--llvm-shim',shim,'--llvm-library',llvm,'--jobs',j],
       cjprof:['--sdk',sdk,'--jni-home',env.JAVA_HOME,'--runtime-header',sdk+'/runtime/include/Cangjie.h','--lombok-jar',path.resolve(lombok)],
     });
   }

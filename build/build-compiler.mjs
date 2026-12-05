@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import sync from 'node:fs';
 import path from 'node:path';
-import {repo,compilerStageBudget,darwinX64OnArm,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,linkCompilerRuntime,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main,makeLauncher,installEntry} from './common.mjs';
+import {repo,compilerStageBudget,darwinX64OnArm,withDarwinWorkSdk,overlayDarwinStdTuple,checkDarwinX64,parseCliArgs,sdkPlatform,linkCompilerRuntime,shimCompileEnvironment,shimCxx,cleanSdkEnvironment,ensureDir,copyTree,rmrf,run,runCapture,main,makeLauncher,installEntry} from './common.mjs';
 export const HOST_TRIPLES = Object.freeze({
   linux_x86_64: 'x86_64-unknown-linux-gnu', linux_aarch64: 'aarch64-unknown-linux-gnu',
   darwin_x86_64: 'x86_64-apple-darwin', darwin_aarch64: 'aarch64-apple-darwin',
@@ -415,17 +415,18 @@ async function assembleStage(a,darwinSdk){
       }
       await fs.writeFile(manifest,withSeedOptimization(rootText));
       copyTree(path.join(native,shim),source+'/runtime_shim/cjselfhost_llvmshim.o');
+      const compileEnv=shimCompileEnvironment(process.env,p.os),pic=win?[]:['-fPIC'];
       // Historical H1 checkouts predate the standalone backend.
       if(effectiveLinkOptions(pkgText,platform).includes(backendObject)){
-        const cxx=env.CXX||'clang++',cache=env.CMAKE_CXX_COMPILER_LAUNCHER;
-        run(cache||cxx,[...(cache?[cxx]:[]),'-std=c++17','-O2','-fPIC','-fno-rtti','-fno-exceptions',
+        const cxx=env.CXX||shimCxx(compileEnv,p.os),cache=env.CMAKE_CXX_COMPILER_LAUNCHER;
+        run(cache||cxx,[...(cache?[cxx]:[]),'-std=c++17','-O2',...pic,'-fno-rtti','-fno-exceptions',
           '-I'+env.CJCJ_LLVM_INCLUDE_DIR,'-c','runtime_shim/cjc_llvm_backend.cpp','-o',backendObject],
-          {cwd:source,env:{...env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+          {cwd:source,env:compileEnv});
       }
       const heap=source+'/runtime_shim/cjc_heap_defaults.c';
       for(const name of ['cjc_runtime_config',...(h1HeapDefaultsBuild({workspaceText:rootText,packageText:pkgText,platform,sourcePresent:sync.existsSync(heap)})?['cjc_heap_defaults']:[])]){
         const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
-        run(cache||cc,[...(cache?[cc]:[]),'-std=c11','-O2','-fPIC','-D_POSIX_C_SOURCE=200809L','-DCJCJ_COMMIT="'+commit+'"',...(!supports?['-DCJCJ_LEGACY_HOST_RUNTIME']:[]),'-c','runtime_shim/'+name+'.c','-o','runtime_shim/'+name+'.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+        run(cache||cc,[...(cache?[cc]:[]),'-std=c11','-O2',...pic,'-D_POSIX_C_SOURCE=200809L','-DCJCJ_COMMIT="'+commit+'"',...(!supports?['-DCJCJ_LEGACY_HOST_RUNTIME']:[]),'-c','runtime_shim/'+name+'.c','-o','runtime_shim/'+name+'.o'],{cwd:source,env:compileEnv});
       }
       const mimallocSrc=source+'/runtime_shim/cjc_mimalloc.c';
       const disableMimalloc=process.env.CJCJ_DISABLE_MIMALLOC==='1';
@@ -434,11 +435,11 @@ async function assembleStage(a,darwinSdk){
         const mimallocFlags=disableMimalloc?['-DCJCJ_DISABLE_MIMALLOC=1']
           :p.os==='darwin'?['-DMI_MALLOC_OVERRIDE=1','-DMI_OSX_ZONE=1','-DMI_OSX_INTERPOSE=0','-Iruntime_shim/third_party/mimalloc/include']
           :['-DMI_MALLOC_OVERRIDE=1','-Iruntime_shim/third_party/mimalloc/include'];
-        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2','-fPIC',...mimallocFlags,'-c','runtime_shim/cjc_mimalloc.c','-o','runtime_shim/cjc_mimalloc.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2',...pic,...mimallocFlags,'-c','runtime_shim/cjc_mimalloc.c','-o','runtime_shim/cjc_mimalloc.o'],{cwd:source,env:compileEnv});
       }
       if(win&&!disableMimalloc&&sync.existsSync(source+'/runtime_shim/cjc_mimalloc_win_shim.c')&&await windowsMimallocImportLib(native)){
         const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
-        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2','-DMI_SHARED_LIB=1','-Iruntime_shim/third_party/mimalloc/include','-c','runtime_shim/cjc_mimalloc_win_shim.c','-o','runtime_shim/cjc_mimalloc_win_shim.o'],{cwd:source,env:{...process.env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+        run(cache||cc,[...(cache?[cc]:[]),'-std=gnu11','-O2','-DMI_SHARED_LIB=1','-Iruntime_shim/third_party/mimalloc/include','-c','runtime_shim/cjc_mimalloc_win_shim.c','-o','runtime_shim/cjc_mimalloc_win_shim.o'],{cwd:source,env:compileEnv});
       }
     }else{
       // Stamp the checkout before the build edits tracked version metadata.

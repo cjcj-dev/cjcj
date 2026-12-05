@@ -147,6 +147,30 @@ export function pathEnvironment(base=process.env,native=sdkPlatform()) {
   }
   return env;
 }
+// Native shim compilers need host tools and headers even after SDK envsetup.
+export function shimCompileEnvironment(base,os=process.platform) {
+  const env=pathEnvironment(base,{os}),paths=os==='win32'?path.win32:path.posix;
+  for(const key of ['LD_LIBRARY_PATH','DYLD_LIBRARY_PATH','CPATH','CPLUS_INCLUDE_PATH','C_INCLUDE_PATH','OBJC_INCLUDE_PATH'])
+    delete env[key];
+  const normalize=dir=>{
+    const absolute=paths.resolve(dir);
+    return os==='win32'?absolute.replaceAll('\\','/').toLowerCase():absolute;
+  };
+  const sdk=env.CANGJIE_HOME && normalize(env.CANGJIE_HOME);
+  if(env.PATH!==undefined)env.PATH=env.PATH.split(paths.delimiter).filter(dir=>{
+    const entry=normalize(dir);
+    return !(sdk && (entry===sdk || entry.startsWith(sdk+'/'))) && !entry.endsWith('/third_party/llvm/bin');
+  }).join(paths.delimiter);
+  return env;
+}
+
+export function shimCxx(env,os=process.platform) {
+  if(env.CXX)return env.CXX;
+  if(os==='darwin')return '/usr/bin/clang++';
+  if(os==='linux' && childProcess.spawnSync('clang++-15',['--version'],{env,stdio:'ignore'}).status===0)return 'clang++-15';
+  return 'clang++';
+}
+
 // xcrun follows the active Xcode selection. An explicit caller SDK always wins.
 const macosSdkRoots = new Map();
 function macosSdkRoot(env) {

@@ -6,11 +6,10 @@ import path from 'node:path';
 
 import {spawnSync} from 'node:child_process';
 
-// Native compilers must load their own LLVM and use the selected headers.
-const compileEnv = {...process.env};
-for (const key of ['LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'CPATH', 'CPLUS_INCLUDE_PATH', 'C_INCLUDE_PATH', 'OBJC_INCLUDE_PATH']) {
-  delete compileEnv[key];
-}
+import {shimCompileEnvironment, shimCxx} from '../build/common.mjs';
+
+const compileEnv = shimCompileEnvironment(process.env);
+const pic = process.platform === 'win32' ? [] : ['-fPIC'];
 function compile(argv) {
   const result = spawnSync(argv[0], argv.slice(1), {env: compileEnv, stdio: 'inherit'});
   if (result.error) throw result.error;
@@ -24,7 +23,7 @@ const llvmGenInc = `${cpp}/build/build/third_party/llvm/include`;
 const flatbuffersInc = `${cpp}/build/build/include`;
 const schemaGenInc = `${cpp}/build/build/schema`;
 const schemaHeader = `${schemaGenInc}/flatbuffers/CjoFormat_generated.h`;
-let cxx = process.env.CXX || 'clang++';
+const cxx = shimCxx(compileEnv);
 const archArgs = process.platform === 'darwin' && process.env.CJCJ_TARGET_ARCH === 'x86_64' ? ['-arch','x86_64'] : [];
 const cc = process.env.CC || 'cc';
 // The same launcher cmake-driven builds use (sccache on GitHub Actions), so the
@@ -51,10 +50,6 @@ if (!/^[0-9A-Za-z._-]+$/.test(cjcjCommit)) {
 }
 const commitDefine = `-DCJCJ_COMMIT="${cjcjCommit}"`;
 
-async function commandExists(command) {
-  return spawnSync(command, ['--version'], {env: compileEnv, stdio: 'ignore'}).status === 0;
-}
-
 async function isDirectory(target) {
   try { return (await fs.stat(target)).isDirectory(); } catch { return false; }
 }
@@ -63,8 +58,8 @@ async function isFile(target) {
   try { return (await fs.stat(target)).isFile(); } catch { return false; }
 }
 
-compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', '-fPIC', '-D_POSIX_C_SOURCE=200809L', commitDefine, '-c', here+'/cjc_runtime_config.c', '-o', here+'/cjc_runtime_config.o']);
-compile([...ccLauncher, cc, ...archArgs, '-std=c11','-O2','-fPIC','-c',here+'/cjc_heap_defaults.c','-o',here+'/cjc_heap_defaults.o']);
+compile([...ccLauncher, cc, ...archArgs, '-std=c11', '-O2', ...pic, '-D_POSIX_C_SOURCE=200809L', commitDefine, '-c', here+'/cjc_runtime_config.c', '-o', here+'/cjc_runtime_config.o']);
+compile([...ccLauncher, cc, ...archArgs, '-std=c11','-O2',...pic,'-c',here+'/cjc_heap_defaults.c','-o',here+'/cjc_heap_defaults.o']);
 const disableMimalloc = process.env.CJCJ_DISABLE_MIMALLOC === '1';
 const mimallocInc = `${here}/third_party/mimalloc/include`;
 const mimallocArgs = disableMimalloc || process.platform === 'win32'
@@ -72,17 +67,11 @@ const mimallocArgs = disableMimalloc || process.platform === 'win32'
   : process.platform === 'darwin'
     ? ['-DMI_MALLOC_OVERRIDE=1', '-DMI_OSX_ZONE=1', '-DMI_OSX_INTERPOSE=0', `-I${mimallocInc}`]
     : ['-DMI_MALLOC_OVERRIDE=1', `-I${mimallocInc}`];
-compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', '-fPIC', ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);
+compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', ...pic, ...mimallocArgs, '-c', here+'/cjc_mimalloc.c', '-o', here+'/cjc_mimalloc.o']);
 if (process.platform === 'win32' && !disableMimalloc) {
   compile([...ccLauncher, cc, ...archArgs, '-std=gnu11', '-O2', '-DMI_SHARED_LIB=1', `-I${mimallocInc}`, '-c', here+'/cjc_mimalloc_win_shim.c', '-o', here+'/cjc_mimalloc_win_shim.o']);
 }
 console.log(`CJCJ_COMMIT=${cjcjCommit}`);
-
-// Respect an explicitly selected compiler. A default compiler may use its
-// versioned executable name; LLVM headers never fall back to llvm-config.
-if (!process.env.CXX && !(await commandExists(cxx)) && await commandExists('clang++-15')) {
-  cxx = 'clang++-15';
-}
 
 // The caller validates an explicitly selected installed object. Without one,
 // always compile the current translation unit against the selected header tree.
@@ -113,7 +102,7 @@ if (sourceBuiltObject) {
       throw new Error(`ERR: selected shim header missing: ${header}`);
     }
   }
-  compile([...cxxLauncher,cxx,...archArgs,"-std=c++17","-O2","-fPIC","-fno-rtti","-fno-exceptions","-c",here+"/cjselfhost_llvmshim.cpp","-o",shimObject,...[llvmSrcInc,llvmGenInc,flatbuffersInc,schemaGenInc].map(dir=>"-I"+dir)]);
+  compile([...cxxLauncher,cxx,...archArgs,"-std=c++17","-O2",...pic,"-fno-rtti","-fno-exceptions","-c",here+"/cjselfhost_llvmshim.cpp","-o",shimObject,...[llvmSrcInc,llvmGenInc,flatbuffersInc,schemaGenInc].map(dir=>"-I"+dir)]);
   console.log(`built: ${shimObject}`);
 }
 
@@ -124,7 +113,7 @@ const backendIncludes = sourceBuiltObject ? [installedInclude] : [llvmSrcInc, ll
 if (!backendIncludes[0] || !(await isFile(path.join(backendIncludes[0], 'llvm/IR/Module.h')))) {
   throw Error('Missing LLVM backend headers under ' + backendIncludes[0]);
 }
-compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', '-fPIC', '-fno-rtti', '-fno-exceptions',
+compile([...cxxLauncher, cxx, ...archArgs, '-std=c++17', '-O2', ...pic, '-fno-rtti', '-fno-exceptions',
   ...backendIncludes.map(dir => '-I' + dir), '-c', here+'/cjc_llvm_backend.cpp', '-o', here+'/cjc_llvm_backend.o']);
 console.log(`built: ${here}/cjc_llvm_backend.o`);
 console.log(`built: ${here}/cjc_runtime_config.o`);

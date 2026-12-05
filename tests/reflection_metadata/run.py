@@ -71,7 +71,9 @@ try:
     archives = sorted((a.tree / 'target/release').glob('*@cjcj/*.a'))
     if not archives:
         raise RuntimeError('product archives missing')
-    for path in [a.compiler, a.sdk / 'bin/cjc', *archives,
+    native_objects = [a.tree / 'runtime_shim/cjc_runtime_config.o', a.tree / 'runtime_shim/cjselfhost_llvmshim.o',
+                      a.tree / 'runtime_shim/cjc_llvm_backend.o']
+    for path in [a.compiler, a.sdk / 'bin/cjc', *archives, *native_objects,
                  *sorted((a.sdk / 'runtime/lib/linux_x86_64_cjnative').glob('*.so')),
                  a.sdk / 'lib/linux_x86_64_cjnative/libcangjie-std-core.a',
                  a.sdk / 'third_party/llvm/lib/libLLVM-15.so']:
@@ -81,7 +83,7 @@ try:
     for directory in sorted((a.tree / 'target/release').glob('*@cjcj')):
         cmd += ['--import-path', directory]
     cmd += ['--link-options', '--start-group ' + ' '.join(str(x) for x in archives) +
-            ' --end-group ' + str(a.tree / 'runtime_shim/cjselfhost_llvmshim.o') +
+            ' --end-group ' + ' '.join(map(str, native_objects)) +
             ' ' + str(a.sdk / 'third_party/llvm/lib/libLLVM-15.so') + ' -lstdc++']
     if run(cmd, 'inspector-build'):
         raise RuntimeError('inspector build failed')
