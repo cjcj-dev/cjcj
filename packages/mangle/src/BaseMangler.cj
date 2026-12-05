@@ -1019,39 +1019,79 @@ public open class BaseMangler {
     // Check both global roots and the members/accessors/generic parameters they write.
     public func RefreshExportIds(pkg: Package, prepared: HashMap<Decl, String>, threadNum!: Int64 = 1): Unit {
         let roots = ArrayList<Decl>()
-        let dirty = HashSet<Decl>()
-        let touches = HashSet<Decl>()
-        let seen = HashSet<Decl>()
+        let currentOrdinals = ManglerContext()
         Walker(pkg, localVisits: true, visitPre: { node: Node =>
-            if ((let Some(decl) <- (node as Decl)) && decl.TestAttr(Attribute.GLOBAL) &&
-                Ty.IsTyCorrect(decl.GetTy())) {
-                touches.clear()
-                seen.clear()
-                CollectExportIdTouches(decl, touches, seen)
-                var stale = false
-                for (target in touches) {
-                    if (ExportIdNeedsRefresh(target, prepared)) {
-                        dirty.add(target)
-                        stale = true
-                    }
+            if (let Some(ext) <- (node as ExtendDecl)) {
+                currentOrdinals.SaveExtend2CurFile(ext.curFile.getOrThrow(), ext)
+            }
+            if ((let Some(decl) <- (node as Decl)) && decl.TestAttr(Attribute.GLOBAL)) {
+                if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
+                    currentOrdinals.SaveGlobalWildcardVar(pattern.curFile.getOrThrow(), pattern)
                 }
-                if (stale) { roots.add(decl) }
+                if (Ty.IsTyCorrect(decl.GetTy())) { roots.add(decl) }
             }
             VisitAction.WALK_CHILDREN
         }).Walk()
-        if (roots.isEmpty()) { return }
+
+        let previousOrdinals = manglerCtxTable.get(ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName))
+        let dirtyRoots = ArrayList<Decl>()
+        let dirty = HashSet<Decl>()
+        let touches = HashSet<Decl>()
+        let seen = HashSet<Decl>()
+        for (decl in roots) {
+            touches.clear()
+            seen.clear()
+            CollectExportIdTouches(decl, touches, seen)
+            // An instantiated extend can precede its source declaration in the walk.
+            // If that changes its ordinal, members can also have a different prefix.
+            let prefixChanged = ExportOrdinalChanged(decl, previousOrdinals, currentOrdinals)
+            var stale = false
+            for (target in touches) {
+                if (prefixChanged || ExportIdNeedsRefresh(target, prepared)) {
+                    dirty.add(target)
+                    stale = true
+                }
+            }
+            if (stale) { dirtyRoots.add(decl) }
+        }
+        if (dirtyRoots.isEmpty()) { return }
         CollectLocalDecls(PrepareContextForPackage(pkg), pkg)
         exportIdMode = true
-        RunExportIdWork(roots, threadNum, None, Some(dirty))
+        RunExportIdWork(dirtyRoots, threadNum, None, Some(dirty))
+    }
+
+    private func ExportOrdinalChanged(decl: Decl, previous: Option<ManglerContext>, current: ManglerContext): Bool {
+        if (let Some(ext) <- (decl as ExtendDecl)) {
+            let file = ext.curFile.getOrThrow()
+            return previous.flatMap({ ctx => ctx.FindExtendIndex(file, ext) }) != current.FindExtendIndex(file, ext)
+        }
+        if (let Some(pattern) <- (decl as VarWithPatternDecl)) {
+            let file = pattern.curFile.getOrThrow()
+            return previous.flatMap({ ctx => ctx.GetIndexOfGlobalWildcardVar(file, pattern) }) !=
+                current.GetIndexOfGlobalWildcardVar(file, pattern)
+        }
+        return false
     }
 
     private func ExportIdNeedsRefresh(decl: Decl, prepared: HashMap<Decl, String>): Bool {
         if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL) { return false }
         if (decl.exportId.isEmpty() || prepared.get(decl) != Some(decl.fullPackageName)) { return true }
         // The later mangling stage fills mangledName, which MangleFunctionDecl uses
-        // in preference to regenerating a function's name.
-        return decl.astKind == ASTKind.FUNC_DECL && !decl.TestAttr(Attribute.NO_MANGLE) &&
-            !decl.mangledName.isEmpty() && decl.exportId != decl.mangledName
+        // in preference to regenerating a function's name. DeclName does so for test exports.
+        if (decl.mangledName.isEmpty() || decl.exportId == decl.mangledName || decl.TestAttr(Attribute.NO_MANGLE)) {
+            return false
+        }
+        return match (decl.astKind) {
+            case ASTKind.FUNC_DECL => true
+            case ASTKind.VAR_DECL | ASTKind.VAR_WITH_PATTERN_DECL => false
+            case _ =>
+                var outer: Option<Decl> = decl
+                while (let Some(node) <- outer) {
+                    if (node.TestAttr(Attribute.FOR_TEST)) { return true }
+                    outer = node.outerDecl
+                }
+                false
+        }
     }
 
     private func RunExportIdWork(roots: ArrayList<Decl>, threadNum: Int64, prepared: Option<HashMap<Decl, String>>,

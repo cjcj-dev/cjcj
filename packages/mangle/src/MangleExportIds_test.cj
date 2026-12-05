@@ -131,6 +131,42 @@ class MangleExportIdsTest {
     }
 
     @TestCase
+    func RefreshUpdatesExistingExtendAfterOrdinalShift(): Unit {
+        let pkg = Package("extend_export_ids")
+        let file = File()
+        file.curPackage = pkg
+        file.fileName = "extends.cj"
+        file.fileHash = 1u64
+        pkg.files.add(file)
+        func makeExtend(): ExtendDecl {
+            let decl = ExtendDecl()
+            decl.fullPackageName = pkg.fullPackageName
+            decl.curFile = file
+            decl.EnableAttr(Attribute.GLOBAL)
+            let ty = Ty(TypeKind.TYPE_INT64)
+            let extendedType = PrimitiveType("Int64")
+            extendedType.SetTy(ty)
+            decl.extendedType = extendedType
+            decl.SetTy(ty)
+            return decl
+        }
+        let source = makeExtend()
+        file.decls.add(source)
+        let mangler = BaseMangler()
+        let prepared = HashMap<Decl, String>()
+        mangler.MangleExportIds(pkg, prepared: Some(prepared))
+        let before = source.exportId
+        let instantiated = makeExtend()
+        pkg.genericInstantiatedDecls.add(instantiated)
+        mangler.RefreshExportIds(pkg, prepared, threadNum: 16)
+        let after = source.exportId
+        @Expect(after != before)
+        @Expect(instantiated.exportId, before)
+        BaseMangler().MangleExportIds(pkg)
+        @Expect(source.exportId, after)
+    }
+
+    @TestCase
     func ParallelExportFailureKeepsSourceOrderAndDrainsIndependentWork(): Unit {
         let pkg = Package("failed_export_ids")
         pkg.files.add(File())

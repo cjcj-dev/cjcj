@@ -569,8 +569,12 @@ public class ManglerContext {
     }
 
     public func GetIndexOfExtend(file: File, target: ExtendDecl): Option<Int64> {
+        return FindExtendIndex(file, target, requireGroup: true)
+    }
+
+    internal func FindExtendIndex(file: File, target: ExtendDecl, requireGroup!: Bool = false): Option<Int64> {
         let extendedTy = target.extendedType.getOrThrow().GetTy().getOrThrow().String()
-        if (let Some(i) <- extensions.Index(file, extendedTy, target, requireGroup: true)) {
+        if (let Some(i) <- extensions.Index(file, extendedTy, target, requireGroup: requireGroup)) {
             return i + CountExtendsInLaterSameNamedFiles(file, extendedTy)
         }
         return None
