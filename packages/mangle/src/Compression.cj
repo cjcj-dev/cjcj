@@ -385,31 +385,17 @@ public func ForwardNumber(mangled: String, idx!: Int64 = 0): Int64 {
     return idx
 }
 
-private func forwardFileNameNumber(mangled: String, idx: Int64): Int64 {
+func ForwardFileNameNumber(mangled: String, idx: Int64): Int64 {
+    var alphanumeric = true
     var curIdx = idx
-    var isValid = false
-    while (true) {
-        if (curIdx >= mangled.size) {
-            return idx
-        }
-        if (mangled[curIdx] == b'$') {
-            return curIdx + 1
-        }
-        if (curIdx + 1 - idx == FILE_HASH_LEN) {
-            isValid = true
-            break
-        }
+    while (curIdx < mangled.size) {
+        let ch = mangled[curIdx]
         curIdx++
-    }
-    if (isValid) {
-        var i = idx
-        while (i <= curIdx) {
-            if (!IsAlnum(mangled[i])) {
-                return idx
-            }
-            i++
+        if (ch == b'$') { return curIdx }
+        alphanumeric = alphanumeric && IsAlnum(ch)
+        if (curIdx - idx == FILE_HASH_LEN) {
+            return if (alphanumeric) { curIdx } else { idx }
         }
-        return curIdx + 1
     }
     return idx
 }
@@ -432,7 +418,7 @@ private func forwardUnitPackageName(mangled: String, idx: Int64, state: ParseSta
 private func forwardPackageName(mangled: String, idx: Int64, state: ParseState): Int64 {
     let curIdx = forwardUnitPackageName(mangled, idx, state)
     if (curIdx < mangled.size && mangled[curIdx] == b'U') {
-        return forwardFileNameNumber(mangled, curIdx + MANGLE_CHAR_LEN)
+        return ForwardFileNameNumber(mangled, curIdx + MANGLE_CHAR_LEN)
     }
     return curIdx
 }
@@ -808,7 +794,7 @@ private func tryNamePrefixPath(mangled: String, state: ParseState, entities: Arr
     }
     if (nextIdx < n) {
         if (mangled[nextIdx] == b'U') {
-            nextIdx = forwardFileNameNumber(mangled, nameIdx + MANGLE_CHAR_LEN)
+            nextIdx = ForwardFileNameNumber(mangled, nameIdx + MANGLE_CHAR_LEN)
             entityTy = if (nextIdx == nameIdx + MANGLE_CHAR_LEN) { EntityType.ERROR_ENTITY_TYPE } else { EntityType.PACKAGE }
             nextIdx = if (nextIdx == nameIdx + MANGLE_CHAR_LEN) { nameIdx } else { nextIdx }
         } else if (mangled[nextIdx] == b'I') {
@@ -862,7 +848,7 @@ private func tryExtendPath(mangled: String, state: ParseState, entities: ArrayLi
     var localId = ""
     if (nextIdx < n && mangled[nextIdx] == b'U') {
         let fileIdx = nextIdx
-        nextIdx = forwardFileNameNumber(mangled, nextIdx + MANGLE_CHAR_LEN)
+        nextIdx = ForwardFileNameNumber(mangled, nextIdx + MANGLE_CHAR_LEN)
         fileId = mangled[fileIdx..nextIdx]
         if (nextIdx < n && mangled[nextIdx] == b'K') {
             let localIdx = nextIdx

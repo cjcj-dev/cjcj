@@ -50,6 +50,7 @@ class PackageFormat_UnaryExpressionBase <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_Expression> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_UNARY_EXPRESSION_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
@@ -73,10 +74,6 @@ class PackageFormat_BinaryExpressionBase <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_BINARY_EXPRESSION_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetOverflowStrategy(): UInt8 {
         return GetField(CHIRFB_BINARY_EXPRESSION_BASE_VT_OVERFLOWSTRATEGY, 0u8)
     }
@@ -96,10 +93,6 @@ class PackageFormat_AllocateBase <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_ALLOCATE_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetAllocatedType(): UInt32 {
         return GetField(CHIRFB_ALLOCATE_BASE_VT_ALLOCATEDTYPE, 0u32)
     }
@@ -117,10 +110,6 @@ class PackageFormat_AllocateBase <: Table {
 class PackageFormat_FuncCall <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_FUNC_CALL_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetInstantiatedTypeArgs(): Option<Vector<UInt32>> {
@@ -217,6 +206,7 @@ class PackageFormat_NumericCastBase <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_Expression> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_NUMERIC_CAST_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
@@ -240,10 +230,6 @@ class PackageFormat_Branch <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_BRANCH_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetSourceExpr(): UInt8 {
         return GetField(CHIRFB_BRANCH_VT_SOURCEEXPR, 0u8)
     }
@@ -261,10 +247,6 @@ class PackageFormat_Branch <: Table {
 class PackageFormat_MultiBranch <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_MULTI_BRANCH_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetCaseValues(): Option<Vector<UInt64>> {
@@ -291,10 +273,6 @@ class PackageFormat_GetElementRef <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_ELEMENT_REF_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetPath(): Option<Vector<UInt64>> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_ELEMENT_REF_VT_PATH)) { Some(Vector<UInt64>(data, pointerPos)) } else { None }
     }
@@ -313,10 +291,6 @@ class PackageFormat_GetElementRef <: Table {
 class PackageFormat_GetElementByName <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_ELEMENT_BY_NAME_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetFieldNames(): Option<Vector<Offset<FlatBufferString>>> {
@@ -340,10 +314,6 @@ class PackageFormat_StoreElementRef <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_STORE_ELEMENT_REF_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetPath(): Option<Vector<UInt64>> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_STORE_ELEMENT_REF_VT_PATH)) { Some(Vector<UInt64>(data, pointerPos)) } else { None }
     }
@@ -362,10 +332,6 @@ class PackageFormat_StoreElementRef <: Table {
 class PackageFormat_StoreElementByName <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_STORE_ELEMENT_BY_NAME_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetFieldNames(): Option<Vector<Offset<FlatBufferString>>> {
@@ -389,10 +355,6 @@ class PackageFormat_InstanceOf <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_INSTANCE_OF_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetTargetType(): UInt32 {
         return GetField(CHIRFB_INSTANCE_OF_VT_TARGETTYPE, 0u32)
     }
@@ -410,10 +372,6 @@ class PackageFormat_InstanceOf <: Table {
 class PackageFormat_Field <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_FIELD_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetPath(): Option<Vector<UInt64>> {
@@ -434,10 +392,6 @@ class PackageFormat_Field <: Table {
 class PackageFormat_FieldByName <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_FIELD_BY_NAME_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetFieldNames(): Option<Vector<Offset<FlatBufferString>>> {
@@ -461,10 +415,6 @@ class PackageFormat_RawArrayAllocateBase <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_RAW_ARRAY_ALLOCATE_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetElementType(): UInt32 {
         return GetField(CHIRFB_RAW_ARRAY_ALLOCATE_BASE_VT_ELEMENTTYPE, 0u32)
     }
@@ -482,10 +432,6 @@ class PackageFormat_RawArrayAllocateBase <: Table {
 class PackageFormat_Debug <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_DEBUG_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetSrcCodeName(): Option<FlatBufferString> {
@@ -508,10 +454,6 @@ class PackageFormat_SpawnBase <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_SPAWN_BASE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetExecuteClosure(): UInt32 {
         return GetField(CHIRFB_SPAWN_BASE_VT_EXECUTECLOSURE, 0u32)
     }
@@ -529,10 +471,6 @@ class PackageFormat_SpawnBase <: Table {
 class PackageFormat_Lambda <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_LAMBDA_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetFuncTy(): UInt32 {
@@ -604,10 +542,6 @@ class PackageFormat_GetInstantiateValue <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_INSTANTIATE_VALUE_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
-    }
-
     func GetInstantiateTypes(): Option<Vector<UInt32>> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_INSTANTIATE_VALUE_VT_INSTANTIATETYPES)) { Some(Vector<UInt32>(data, pointerPos)) } else { None }
     }
@@ -626,10 +560,6 @@ class PackageFormat_GetInstantiateValue <: Table {
 class PackageFormat_GetRTTIStatic <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Expression> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_GET_RTTI_STATIC_VT_BASE)) { Some(PackageFormat_Expression(data, pointerPos)) } else { None }
     }
 
     func GetRttiType(): UInt32 {

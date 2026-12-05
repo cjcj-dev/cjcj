@@ -127,35 +127,6 @@ private func ForwardPrimitiveType(mangled: String, idx: Int64): Int64 {
     return idx
 }
 
-private func ForwardFileNameNumber(mangled: String, idx: Int64): Int64 {
-    var curIdx = idx
-    var isValid = false
-    while (true) {
-        if (curIdx >= mangled.size) {
-            return idx
-        }
-        if (mangled[curIdx] == b'$') {
-            return curIdx + 1
-        }
-        if (curIdx + 1 - idx == FILE_HASH_LEN) {
-            isValid = true
-            break
-        }
-        curIdx++
-    }
-    if (isValid) {
-        var i = idx
-        while (i <= curIdx) {
-            if (!IsAlnum(mangled[i])) {
-                return idx
-            }
-            i++
-        }
-        return curIdx + 1
-    }
-    return idx
-}
-
 class DeCompression {
     private var pid: Int64 = 0
     private var isRecord: Bool

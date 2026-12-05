@@ -487,6 +487,7 @@ public class NodeReachabilityMap {
         this.owner = owner
     }
 
+    @When[test]
     prop capacity: Int64 { get() { local.size * 32 } }
 
     public func get(node: Node): Option<Bool> {

@@ -147,7 +147,6 @@ class ArenaMonoFunctions {
         shells[key] = fn
     }
     func Bind(id: FuncId, fn: Function): Unit { byId[id] = fn }
-    func Shell(id: FuncId): Function { return byId[id] }
     func Shell(item: MonoItem): Function {
         let canonical = aliases.get(MonoKey(item.genericDecl, item.subst, snapshot: false)) ?? item
         return shells[MonoKey(canonical.genericDecl, canonical.subst, snapshot: false)]

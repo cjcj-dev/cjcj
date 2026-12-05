@@ -128,6 +128,7 @@ public open class Value <: Base & Hashable & Equatable<Value> {
     }
 
     // Dedicated per-value mutex (globals only). Literal user lists share stripes.
+    @When[test]
     func GetUserMutex(): Option<Mutex> {
         return userMutex
     }

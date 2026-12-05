@@ -13,19 +13,12 @@ public struct ScopeId {
 
 // Retained as a public layout type verified by StrScopeArenaTest.RuntimeLayout.
 public struct ScopeSlot {
-    public let parentRaw: UInt32
-    public let depth: UInt32
-    public let flags: UInt16
-    public var nameId: StrId
-    public var gateNameId: StrId
+    public let parentRaw: UInt32 = 0
+    public let depth: UInt32 = 0
+    public let flags: UInt16 = 0
+    public var nameId: StrId = StrId.EMPTY
+    public var gateNameId: StrId = StrId.EMPTY
     public var childCount: UInt32 = 0
-    init(parent: ScopeId, depth: UInt32, name: StrId, gate: StrId) {
-        parentRaw = parent.raw
-        this.depth = depth
-        flags = 0
-        nameId = name
-        gateNameId = gate
-    }
 }
 
 private class ScopeSpellingsData {

@@ -56,10 +56,6 @@ class PackageFormat_RawArrayType <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Type> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_RAW_ARRAY_TYPE_VT_BASE)) { Some(PackageFormat_Type(data, pointerPos)) } else { None }
-    }
-
     func GetDims(): UInt32 {
         return GetField(CHIRFB_RAW_ARRAY_TYPE_VT_DIMS, 0u32)
     }
@@ -77,10 +73,6 @@ class PackageFormat_RawArrayType <: Table {
 class PackageFormat_VArrayType <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Type> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_V_ARRAY_TYPE_VT_BASE)) { Some(PackageFormat_Type(data, pointerPos)) } else { None }
     }
 
     func GetSize(): Int64 {
@@ -102,6 +94,7 @@ class PackageFormat_FuncType <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_Type> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_FUNC_TYPE_VT_BASE)) { Some(PackageFormat_Type(data, pointerPos)) } else { None }
     }
@@ -130,10 +123,6 @@ class PackageFormat_CustomType <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_Type> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_CUSTOM_TYPE_VT_BASE)) { Some(PackageFormat_Type(data, pointerPos)) } else { None }
-    }
-
     func GetCustomTypeDef(): UInt32 {
         return GetField(CHIRFB_CUSTOM_TYPE_VT_CUSTOMTYPEDEF, 0u32)
     }
@@ -151,10 +140,6 @@ class PackageFormat_CustomType <: Table {
 class PackageFormat_GenericType <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Type> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_GENERIC_TYPE_VT_BASE)) { Some(PackageFormat_Type(data, pointerPos)) } else { None }
     }
 
     func GetIdentifier(): Option<FlatBufferString> {
@@ -246,14 +231,10 @@ class PackageFormat_DebugLocation <: Table {
     }
 }
 
-// PackageFormat_generated.h:3273-3286. LinkTypeInfo read accessors and Verify.
+// PackageFormat_generated.h:3273-3286. LinkTypeInfo verifier.
 class PackageFormat_LinkTypeInfo <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetLinkage(): Int16 {
-        return GetField(CHIRFB_LINK_TYPE_INFO_VT_LINKAGE, 0i16)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -263,14 +244,10 @@ class PackageFormat_LinkTypeInfo <: Table {
     }
 }
 
-// PackageFormat_generated.h:3314-3327. SkipCheck read accessors and Verify.
+// PackageFormat_generated.h:3314-3327. SkipCheck verifier.
 class PackageFormat_SkipCheck <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetSkipKind(): UInt8 {
-        return GetField(CHIRFB_SKIP_CHECK_VT_SKIPKIND, 0u8)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -280,14 +257,10 @@ class PackageFormat_SkipCheck <: Table {
     }
 }
 
-// PackageFormat_generated.h:3355-3368. NeedCheckArrayBound read accessors and Verify.
+// PackageFormat_generated.h:3355-3368. NeedCheckArrayBound verifier.
 class PackageFormat_NeedCheckArrayBound <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetNeed(): Bool {
-        return GetField(CHIRFB_NEED_CHECK_ARRAY_BOUND_VT_NEED, true)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -297,14 +270,10 @@ class PackageFormat_NeedCheckArrayBound <: Table {
     }
 }
 
-// PackageFormat_generated.h:3396-3409. NeedCheckCast read accessors and Verify.
+// PackageFormat_generated.h:3396-3409. NeedCheckCast verifier.
 class PackageFormat_NeedCheckCast <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetNeed(): Bool {
-        return GetField(CHIRFB_NEED_CHECK_CAST_VT_NEED, true)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -314,14 +283,10 @@ class PackageFormat_NeedCheckCast <: Table {
     }
 }
 
-// PackageFormat_generated.h:3437-3450. NeverOverflowInfo read accessors and Verify.
+// PackageFormat_generated.h:3437-3450. NeverOverflowInfo verifier.
 class PackageFormat_NeverOverflowInfo <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetNeverOverflow(): Bool {
-        return GetField(CHIRFB_NEVER_OVERFLOW_INFO_VT_NEVEROVERFLOW, false)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -331,14 +296,10 @@ class PackageFormat_NeverOverflowInfo <: Table {
     }
 }
 
-// PackageFormat_generated.h:3478-3491. GeneratedFromForIn read accessors and Verify.
+// PackageFormat_generated.h:3478-3491. GeneratedFromForIn verifier.
 class PackageFormat_GeneratedFromForIn <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetValue(): Bool {
-        return GetField(CHIRFB_GENERATED_FROM_FOR_IN_VT_VALUE, false)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -348,14 +309,10 @@ class PackageFormat_GeneratedFromForIn <: Table {
     }
 }
 
-// PackageFormat_generated.h:3519-3532. IsAutoEnvClass read accessors and Verify.
+// PackageFormat_generated.h:3519-3532. IsAutoEnvClass verifier.
 class PackageFormat_IsAutoEnvClass <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetValue(): Bool {
-        return GetField(CHIRFB_IS_AUTO_ENV_CLASS_VT_VALUE, false)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -365,14 +322,10 @@ class PackageFormat_IsAutoEnvClass <: Table {
     }
 }
 
-// PackageFormat_generated.h:3560-3573. IsCapturedClassInCC read accessors and Verify.
+// PackageFormat_generated.h:3560-3573. IsCapturedClassInCC verifier.
 class PackageFormat_IsCapturedClassInCC <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetValue(): Bool {
-        return GetField(CHIRFB_IS_CAPTURED_CLASS_IN_CC_VT_VALUE, false)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -382,25 +335,16 @@ class PackageFormat_IsCapturedClassInCC <: Table {
     }
 }
 
-// PackageFormat_generated.h:3601-3614. EnumCaseIndex read accessors and Verify.
 class PackageFormat_MatchCaseId <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
     }
-
-    func GetId(): Int64 {
-        return GetField(CHIRFB_MATCH_CASE_ID_VT_ID, -1)
-    }
-
 }
 
+// PackageFormat_generated.h:3601-3614. EnumCaseIndex verifier.
 class PackageFormat_EnumCaseIndex <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetIndex(): Int64 {
-        return GetField(CHIRFB_ENUM_CASE_INDEX_VT_INDEX, -1)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -410,14 +354,10 @@ class PackageFormat_EnumCaseIndex <: Table {
     }
 }
 
-// PackageFormat_generated.h:3642-3655. VirMethodOffset read accessors and Verify.
+// PackageFormat_generated.h:3642-3655. VirMethodOffset verifier.
 class PackageFormat_VirMethodOffset <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetOffset(): Int64 {
-        return GetField(CHIRFB_VIR_METHOD_OFFSET_VT_OFFSET, -1)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -427,14 +367,10 @@ class PackageFormat_VirMethodOffset <: Table {
     }
 }
 
-// PackageFormat_generated.h:3683-3696. WrappedRawMethod read accessors and Verify.
+// PackageFormat_generated.h:3683-3696. WrappedRawMethod verifier.
 class PackageFormat_WrappedRawMethod <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetRawMethod(): UInt32 {
-        return GetField(CHIRFB_WRAPPED_RAW_METHOD_VT_RAWMETHOD, 0u32)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -444,14 +380,10 @@ class PackageFormat_WrappedRawMethod <: Table {
     }
 }
 
-// PackageFormat_generated.h:3724-3737. OverrideSrcFuncType read accessors and Verify.
+// PackageFormat_generated.h:3724-3737. OverrideSrcFuncType verifier.
 class PackageFormat_OverrideSrcFuncType <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetType(): UInt32 {
-        return GetField(CHIRFB_OVERRIDE_SRC_FUNC_TYPE_VT_TYPE, 0u32)
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -815,10 +747,6 @@ class PackageFormat_EnumDef <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_CustomTypeDef> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_ENUM_DEF_VT_BASE)) { Some(PackageFormat_CustomTypeDef(data, pointerPos)) } else { None }
-    }
-
     func GetCtors(): Option<Vector<Offset<PackageFormat_EnumCtorInfo>>> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_ENUM_DEF_VT_CTORS)) { Some(Vector<Offset<PackageFormat_EnumCtorInfo>>(data, pointerPos)) } else { None }
     }
@@ -843,10 +771,6 @@ class PackageFormat_EnumDef <: Table {
 class PackageFormat_StructDef <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_CustomTypeDef> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_STRUCT_DEF_VT_BASE)) { Some(PackageFormat_CustomTypeDef(data, pointerPos)) } else { None }
     }
 
     func GetIsCStruct(): Bool {
@@ -878,10 +802,6 @@ class PackageFormat_ExtendDef <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_CustomTypeDef> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_EXTEND_DEF_VT_BASE)) { Some(PackageFormat_CustomTypeDef(data, pointerPos)) } else { None }
-    }
-
     func GetExtendedType(): UInt32 {
         return GetField(CHIRFB_EXTEND_DEF_VT_EXTENDEDTYPE, 0u32)
     }
@@ -905,10 +825,6 @@ class PackageFormat_ExtendDef <: Table {
 class PackageFormat_ClassDef <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_CustomTypeDef> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_CLASS_DEF_VT_BASE)) { Some(PackageFormat_CustomTypeDef(data, pointerPos)) } else { None }
     }
 
     func GetIsClass(): Bool {

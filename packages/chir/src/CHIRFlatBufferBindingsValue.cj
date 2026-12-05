@@ -20,10 +20,6 @@ class PackageFormat_Value <: Table {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_VALUE_VT_IDENTIFIER)) { Some(FlatBufferString(data, pointerPos)) } else { None }
     }
 
-    func GetKind(): UInt8 {
-        return GetField(CHIRFB_VALUE_VT_KIND, 0u8)
-    }
-
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyOffset(verifier, CHIRFB_VALUE_VT_BASE) &&
@@ -42,6 +38,7 @@ class PackageFormat_LiteralValue <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_Value> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_LITERAL_VALUE_VT_BASE)) { Some(PackageFormat_Value(data, pointerPos)) } else { None }
     }
@@ -61,10 +58,6 @@ class PackageFormat_BoolLiteral <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_BOOL_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
-    }
-
     func GetVal(): Bool {
         return GetField(CHIRFB_BOOL_LITERAL_VT_VAL, false)
     }
@@ -82,10 +75,6 @@ class PackageFormat_BoolLiteral <: Table {
 class PackageFormat_StringLiteral <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_STRING_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
     }
 
     func GetVal(): Option<FlatBufferString> {
@@ -108,10 +97,6 @@ class PackageFormat_RuneLiteral <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_RUNE_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
-    }
-
     func GetVal(): UInt32 {
         return GetField(CHIRFB_RUNE_LITERAL_VT_VAL, 0u32)
     }
@@ -131,6 +116,7 @@ class PackageFormat_IntLiteral <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_LiteralValue> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_INT_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
     }
@@ -154,10 +140,6 @@ class PackageFormat_FloatLiteral <: Table {
         super(data, pos)
     }
 
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_FLOAT_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
-    }
-
     func GetVal(): Float64 {
         return GetField(CHIRFB_FLOAT_LITERAL_VT_VAL, 1.0f64)
     }
@@ -171,14 +153,10 @@ class PackageFormat_FloatLiteral <: Table {
     }
 }
 
-// PackageFormat_generated.h:4268-4282. UnitLiteral read accessors and Verify.
+// PackageFormat_generated.h:4268-4282. UnitLiteral verifier.
 class PackageFormat_UnitLiteral <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_UNIT_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -189,14 +167,10 @@ class PackageFormat_UnitLiteral <: Table {
     }
 }
 
-// PackageFormat_generated.h:4310-4324. NullLiteral read accessors and Verify.
+// PackageFormat_generated.h:4310-4324. NullLiteral verifier.
 class PackageFormat_NullLiteral <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_LiteralValue> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_NULL_LITERAL_VT_BASE)) { Some(PackageFormat_LiteralValue(data, pointerPos)) } else { None }
     }
 
     func Verify(verifier: VerifierTemplate): Bool {
@@ -211,10 +185,6 @@ class PackageFormat_NullLiteral <: Table {
 class PackageFormat_Parameter <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Value> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_PARAMETER_VT_BASE)) { Some(PackageFormat_Value(data, pointerPos)) } else { None }
     }
 
     func GetOwnedFunc(): UInt32 {
@@ -253,10 +223,6 @@ class PackageFormat_Parameter <: Table {
 class PackageFormat_LocalVar <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Value> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_LOCAL_VAR_VT_BASE)) { Some(PackageFormat_Value(data, pointerPos)) } else { None }
     }
 
     func GetAssociatedExpr(): UInt32 {
@@ -483,6 +449,7 @@ class PackageFormat_Block <: Table {
         super(data, pos)
     }
 
+    @When[test]
     func GetBase(): Option<PackageFormat_Value> {
         return if (let Some(pointerPos) <- GetPointer(CHIRFB_BLOCK_VT_BASE)) { Some(PackageFormat_Value(data, pointerPos)) } else { None }
     }
@@ -527,10 +494,6 @@ class PackageFormat_Block <: Table {
 class PackageFormat_BlockGroup <: Table {
     init(data: Array<UInt8>, pos: Int64) {
         super(data, pos)
-    }
-
-    func GetBase(): Option<PackageFormat_Value> {
-        return if (let Some(pointerPos) <- GetPointer(CHIRFB_BLOCK_GROUP_VT_BASE)) { Some(PackageFormat_Value(data, pointerPos)) } else { None }
     }
 
     func GetEntryBlock(): UInt32 {

@@ -70,6 +70,7 @@ extend Option<TreeMap<UInt8, TrieNode>> {
     }
 }
 
+@When[test]
 extend Option<SymbolSet> {
     public func contains(value: Ptr<Symbol>): Bool {
         if (let Some(values) <- this) { return values.contains(value) }

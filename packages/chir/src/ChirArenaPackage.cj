@@ -30,7 +30,9 @@ public class ChirArenaPackage {
     private let bodies = ArrayList<Option<ChirFuncArena>>()
     private var secondaryUseBodies = 0i64
     private let cachedSharedEpoch = AtomicInt64(-1)
+    @When[test]
     private var rebuildCount = 0i64
+    @When[test]
     prop globalUsesRebuildCount: Int64 { get() { synchronized(bodyMutex) { rebuildCount } } }
     private let functionIds = HashMap<Int64, FuncId>()
     // Keep the defining shell after its legacy body has been released.
@@ -443,7 +445,8 @@ public class ChirArenaPackage {
             }
         }
         cachedSharedEpoch.store(if (secondaryUseBodies == 0) { -1 } else { typeArena.ObserveSharedUses() })
-        rebuildCount++
+        @When[test]
+        let _ = rebuildCount++
         globalUsesDirtyFlag.store(false)
     }
 

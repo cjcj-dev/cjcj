@@ -9,15 +9,6 @@ private let CORE_PACKAGE_NAME: String = "std.core"
 private let STD_LIB_OPTION: String = "Option"
 private let CTYPE_NAME: String = "CType"
 
-private func anyGeneric(values: ArrayList<Ty>): Bool {
-    for (value in values) {
-        if (value.HasGeneric()) {
-            return true
-        }
-    }
-    return false
-}
-
 private func typeArgsString(values: ArrayList<Ty>, delimiter: String): String {
     let parts = ArrayList<String>(0)
     for (value in values) {
@@ -1001,10 +992,6 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
             }
         }
         return true
-    }
-
-    public static func ExistGeneric(tys: ArrayList<Ty>): Bool {
-        return anyGeneric(tys)
     }
 
     public static func GetInitialTy(): Ty {

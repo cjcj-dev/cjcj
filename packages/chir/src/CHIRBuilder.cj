@@ -8,9 +8,6 @@ public class CHIRBuilder {
     // package access for the duration of their callbacks.
     public let context: CHIRContext
     private var markAsCompileTimeValue: Bool = false
-    private let threadIdx: Int64
-    private var canPublish: () -> Bool = { => false }
-    private var workerPackage: Option<Package> = None
     var bodyMethods: Option<BodyMethodIndex> = None
     private let functionWorker: Bool
     private let deferPackagePublication: Bool
@@ -21,25 +18,11 @@ public class CHIRBuilder {
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
 
-    public init(context: CHIRContext, threadIdx!: Int64 = 0, deferPackagePublication!: Bool = false,
+    public init(context: CHIRContext, deferPackagePublication!: Bool = false,
         functionWorker!: Bool = false) {
         this.context = context
-        this.threadIdx = threadIdx
         this.functionWorker = functionWorker
         this.deferPackagePublication = deferPackagePublication || functionWorker
-    }
-
-    // Borrow the publication destination on the owner, before the context closes
-    // mutable package access. Workers receive only the read side of the join gate.
-    func FunctionWorkerFactory(canPublish: () -> Bool): (Int64) -> CHIRBuilder {
-        RequirePackageOwner()
-        let pkg = context.GetCurPackage()
-        return { w =>
-            let worker = CHIRBuilder(context, threadIdx: w, functionWorker: true)
-            worker.workerPackage = pkg
-            worker.canPublish = canPublish
-            worker
-        }
     }
 
     private func RequirePackageOwner(): Unit {
@@ -331,30 +314,6 @@ public class CHIRBuilder {
         }
     }
 
-    // Package definitions and their vtables have a single owner. Function passes can
-    // allocate values and body nodes, which the join publishes in input order.
-    func FinishFunction(): Option<() -> Unit> {
-        if (allocatedValues.isEmpty() && allocatedPtrInFuncOrLambda.isEmpty()) { return None }
-        let values = allocatedValues
-        let bodies = allocatedPtrInFuncOrLambda
-        allocatedValues = ArrayList<Value>()
-        allocatedPtrInFuncOrLambda = HashMap<Int64, ArrayList<Base>>()
-        return Some({ =>
-            if (functionWorker && !canPublish()) {
-                throw IllegalStateException("worker builder cannot publish to Package before parallel join")
-            }
-            let destination = if (functionWorker) { workerPackage } else { context.GetCurPackage() }
-            if (let Some(pkg) <- destination) {
-                for (v in values) {
-                    if (let Some(fn) <- (v as Function)) { pkg.AddGlobalFunc(fn) }
-                    if (let Some(gv) <- (v as GlobalVar)) { pkg.AddGlobalVar(gv) }
-                }
-            }
-            context.GetAllocatedValues().add(all: values)
-            context.MergeAllocatedPtrInFuncOrLambdaOwned(bodies)
-        })
-    }
-
     func WithReplacementAllocations(replace: () -> Bool): Bool {
         RequirePackageOwner()
         let previousValues = allocatedValues
@@ -416,6 +375,7 @@ public class CHIRBuilder {
         }
     }
 
+    @When[test]
     internal func AllocatedPtrMapRefForTest(): HashMap<Int64, ArrayList<Base>> {
         return allocatedPtrInFuncOrLambda
     }

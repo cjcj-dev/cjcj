@@ -40,6 +40,15 @@ class CompressionBufferParityTest {
     }
 
     @TestCase
+    func fileNameNumberEndsAtDelimiterOrFullHash(): Unit {
+        @Expect(ForwardFileNameNumber("U-$tail", 1), 3)
+        @Expect(ForwardFileNameNumber("U0123456789abc!", 1), 14)
+        @Expect(ForwardFileNameNumber("U0123456789ab$", 1), 14)
+        @Expect(ForwardFileNameNumber("U0123456789ab!", 1), 1)
+        @Expect(ForwardFileNameNumber("U0123456789ab", 1), 1)
+    }
+
+    @TestCase
     func alreadyCompressedSubTreeRestoresCallerBuffer(): Unit {
         let sink = StringRef("seed")
         let failed = SpanningFuncDeclTree(ArrayList<Entity>(), "3fooHCNY_4TypeE", compressedRef: sink)

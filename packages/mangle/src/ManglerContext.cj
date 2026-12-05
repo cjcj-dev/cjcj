@@ -220,6 +220,7 @@ private class MangleIndex<T> where T <: Node {
         synchronized(mutex) { return MaterializeNamed() }
     }
 
+    @When[test]
     func HasNamedMap(): Bool {
         synchronized(mutex) { return named.isSome() }
     }
@@ -351,6 +352,7 @@ public class ManglerContext {
     public prop file2ExtendDecl: HashMap<Node, HashMap<String, ArrayList<ExtendDecl>>> {
         get() { extensions.NamedMap() }
     }
+    @When[test]
     internal func HasExtendMap(): Bool { extensions.HasNamedMap() }
 
     public let fileIndexes = ArrayList<UInt64>()
