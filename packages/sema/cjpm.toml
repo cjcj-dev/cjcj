@@ -17,10 +17,12 @@
   "cjcj::ast" = { path = "../ast" }
   "cjcj::basic" = { path = "../basic" }
   "cjcj::incremental_compilation" = { path = "../incremental_compilation" }
+  "cjcj::lex" = { path = "../lex" }
   "cjcj::mangle" = { path = "../mangle" }
   "cjcj::macro_pkg" = { path = "../macro" }
   "cjcj::modules" = { path = "../modules" }
   "cjcj::option" = { path = "../option" }
+  "cjcj::parse" = { path = "../parse" }
   "cjcj::utils" = { path = "../utils" }
 
 [test-dependencies]
