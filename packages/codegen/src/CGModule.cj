@@ -710,6 +710,7 @@ public class CGModule {
             if (let Some(funcType) <- (chirType as FuncType)) {
                 if (!funcType.IsCFunc()) {
                     if (let Some(functionCGType) <- (cgFuncType as CGFunctionType)) {
+                        functionCGType.SetAggregateParamAttributes(rawFunction)
                         let realArgIndices = functionCGType.GetRealArgIndices()
                         let chirParamTypes = funcType.GetParamTypes()
                         var idx: Int64 = 0

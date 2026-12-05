@@ -234,20 +234,6 @@ void ConvertArgsType(IRBuilder<> &builder, Function *func, std::vector<Value*> &
     }
 }
 
-CallInst *CreateCall(IRBuilder<> &builder, FunctionType *functionType, Value *callee, ArrayRef<Value*> args,
-    const Twine &name = "")
-{
-    if (auto *func = dyn_cast<Function>(callee)) {
-        return builder.CreateCall(func, args, name);
-    }
-    return builder.CreateCall(functionType, callee, args, name);
-}
-
-CallInst *CreateCall(IRBuilder<> &builder, Function *callee, ArrayRef<Value*> args, const Twine &name = "")
-{
-    return builder.CreateCall(callee, args, name);
-}
-
 LLVMValueRef CreateGCStaticAggCall(LLVMBuilderRef Builder, LLVMModuleRef Module, LLVMTypeRef AggType,
     LLVMValueRef Dest, LLVMValueRef Source, LLVMValueRef Size, LLVMTypeRef SizeType, Intrinsic::ID ID)
 {
@@ -277,7 +263,7 @@ LLVMValueRef CreateGCStaticAggCall(LLVMBuilderRef Builder, LLVMModuleRef Module,
     }
     args[2] = builder->CreateZExtOrTrunc(args[2], sizeType);
     ConvertArgsType(*builder, func, args);
-    auto *inst = CreateCall(*builder, func, args);
+    auto *inst = builder->CreateCall(func->getFunctionType(), func, args);
     (void)AggType;
     return wrap(inst);
 }
@@ -681,17 +667,7 @@ extern "C" LLVMValueRef LLVMSelfhostGetInsertPointInstruction(LLVMBuilderRef Bui
 extern "C" LLVMValueRef LLVMSelfhostCreateCall(LLVMBuilderRef Builder, LLVMTypeRef FunctionTy, LLVMValueRef Callee,
     LLVMValueRef *Args, unsigned NumArgs, const char *Name)
 {
-    auto *builder = unwrap(Builder);
-    std::vector<Value*> args;
-    args.reserve(NumArgs);
-    for (unsigned idx = 0; idx < NumArgs; ++idx) {
-        args.push_back(unwrap(Args[idx]));
-    }
-    auto *callee = unwrap<Value>(Callee);
-    if (auto *func = dyn_cast<Function>(callee)) {
-        return wrap(CreateCall(*builder, func, args, Name));
-    }
-    return wrap(CreateCall(*builder, unwrap<FunctionType>(FunctionTy), callee, args, Name));
+    return LLVMBuildCall2(Builder, FunctionTy, Callee, Args, NumArgs, Name);
 }
 
 	extern "C" LLVMValueRef LLVMSelfhostCreatePointerCast(
@@ -977,7 +953,7 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
     Type *ptrTy = PointerType::get(i8, 0);
     FunctionType *fnTy = FunctionType::get(Type::getVoidTy(ctx), {ptrTy, ptrTy, sizeType}, false);
     FunctionCallee callee = module->getOrInsertFunction("llvm.cj.copy.no.ref.struct", fnTy);
-    if (auto *fn = dyn_cast<Function>(callee.getCallee())) {
+    if (auto *fn = dyn_cast<Function>(callee.getCallee()); fn && fn->getFunctionType() == fnTy) {
         fn->setDoesNotThrow();
         fn->addFnAttr(Attribute::NoUnwind);
         fn->addFnAttr("gc-leaf-function");
@@ -992,7 +968,7 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
     };
     Value *sizeAdj = builder->CreateZExtOrTrunc(size, sizeType);
     std::vector<Value*> args{as0i8(dest), as0i8(source), sizeAdj};
-    auto *inst = CreateCall(*builder, fnTy, callee.getCallee(), args);
+    auto *inst = builder->CreateCall(fnTy, callee.getCallee(), args);
     (void)AggType;
     return wrap(inst);
 }

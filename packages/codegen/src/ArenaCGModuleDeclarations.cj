@@ -130,6 +130,10 @@ class ArenaCGFunctionSignature {
             AddParamAttr(fn, realArgs[Int64(i)], "readonly")
             AddParamAttr(fn, realArgs[Int64(i)], "nocapture")
         }
+        for (i in 0..signature.row.argLen - 1) {
+            let layout = layouts.Resolve(signature.Arg(i)).getOrThrow()
+            if (layout.knownSize.isSome()) { AddAggregateParamAttribute(fn, realArgs[Int64(i)], layout.valueType) }
+        }
         if (receiverBase) {
             AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
             AddFnStringAttr(fn, THIS_PARAM_HAS_BP)

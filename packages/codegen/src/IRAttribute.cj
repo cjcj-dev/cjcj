@@ -5,6 +5,8 @@ import cjcj::chir.FuncKind
 import cjcj::chir.Function
 
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
+private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
+private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 private let LLVM_ZEROEXT_ATTR: String = "zeroext"
 
 private let attributeKinds = LLVMNameIDCache({ name, size => unsafe { LLVMGetEnumAttributeKindForName(name, size) } })
@@ -195,6 +197,22 @@ public func RemoveAttributeAtIndex(llvmValue: LLVMValueRef, idx: UInt32, attrNam
         } else {
             unsafe { LLVMRemoveCallSiteStringAttribute(llvmValue, idx, attrCString.value, UInt32(attrName.size)) }
         }
+    }
+}
+
+// Only named struct value storage has a name the backend can look up. In
+// particular a VArray's value storage is an LLVM array, even for reference elements.
+func AddAggregateParamAttribute(fn: LLVMValueRef, paramIdx: UInt32, storage: LLVMTypeRef): Unit {
+    if (unsafe { LLVMGetTypeKind(storage) } != LLVM_STRUCT_TYPE_KIND || unsafe { LLVMIsLiteralStruct(storage) } != 0 ||
+        paramIdx >= unsafe { LLVMCountParams(fn) }) {
+        return
+    }
+    let paramTy = unsafe { LLVMTypeOf(LLVMGetParam(fn, paramIdx)) }
+    if (unsafe { LLVMGetTypeKind(paramTy) } != LLVM_POINTER_TYPE_KIND || unsafe { LLVMGetPointerAddressSpace(paramTy) } != 0) {
+        return
+    }
+    if (let Some(name) <- LLVMCStringToString(unsafe { LLVMGetStructName(storage) }) && !name.isEmpty()) {
+        AddStringAttributeAtIndex(fn, paramIdx + 1, "cj-agg-type", attrValue: name)
     }
 }
 

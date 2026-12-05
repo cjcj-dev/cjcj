@@ -2806,9 +2806,12 @@ public class IRBuilder2 <: Resource {
             } else {
                 name
             }
-            let callBase = CreateCallOrInvoke(callee, calleeType.GetLLVMFunctionType(), llvmCallArgs, name: callName)
-            if (!unsafe { LLVMIsAFunction(callee) }.isNull() &&
-                HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
+            let callType = calleeType.GetLLVMFunctionType()
+            let callBase = CreateCallOrInvoke(callee, callType, llvmCallArgs, name: callName)
+            // An opaque-pointer bitcast can return the declaration even for a specialized call ABI.
+            let callsDeclaredSignature = !unsafe { LLVMIsAFunction(callee) }.isNull() &&
+                unsafe { LLVMGlobalGetValueType(callee) }.toUIntNative() == callType.toUIntNative()
+            if (callsDeclaredSignature && HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
                 let currentExpression = chirExpr.getOrThrow()
                 var applyExprWrapper: Option<ArenaExpr> = None
                 if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
@@ -2824,10 +2827,10 @@ public class IRBuilder2 <: Resource {
                     thisParamType, applyWrapper.IsCalleeStructMutOrCtorMethod()))
             }
             if (funcType.IsCFunc()) {
-                SetZExtAttrForCFunc(callBase, calleeType.GetLLVMFunctionType())
+                SetZExtAttrForCFunc(callBase, callType)
             }
             let isIndirectManagedRefResult = !funcType.IsCFunc() && calleeType.HasSRet() == false &&
-                unsafe { LLVMIsAFunction(callee) }.isNull() && IsTypeContainsRef(unsafe { LLVMTypeOf(callBase) })
+                !callsDeclaredSignature && IsTypeContainsRef(unsafe { LLVMTypeOf(callBase) })
             if (isIndirectManagedRefResult) {
                 AddStringAttributeAtIndex(callBase, 0u32, PLAIN_SAFE_RETURN_CONTRACT,
                     attrValue: PLAIN_SAFE_REPRESENTATION_CONTRACT)
@@ -6444,7 +6447,6 @@ public class IRBuilder2 <: Resource {
 
     public func CallIntrinsicIsTupleTypeOf(parameters: ArrayList<LLVMValueRef>): LLVMValueRef {
         CJC_ASSERT(parameters.size == 3)
-        let boolType = unsafe { LLVMInt1TypeInContext(GetLLVMContext().raw) }
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let i8PtrType = unsafe { LLVMPointerType(i8Type, 0u32) }
         let i8PtrType1 = unsafe { LLVMPointerType(i8Type, 1u32) }
@@ -6452,20 +6454,12 @@ public class IRBuilder2 <: Resource {
         let isRefType = unsafe { LLVMGetTypeKind(objectLLVMType) } == LLVM_POINTER_TYPE_KIND &&
             unsafe { LLVMGetPointerAddressSpace(objectLLVMType) } == 1u32
         let objectParamType = if (isRefType) { i8PtrType1 } else { i8PtrType }
-        let functionName = if (isRefType) {
-            "llvm.cj.is.tupletype.of.p1i8"
-        } else {
-            "llvm.cj.is.tupletype.of.p0i8"
-        }
-        let functionType = MakeFunctionType(boolType,
-            ArrayList<LLVMTypeRef>([objectParamType, i8PtrType, i8PtrType]))
-        let function = cgMod.GetOrInsertFunction(functionName, functionType)
         let args = ArrayList<LLVMValueRef>([
             CreateBitCast(parameters[0], objectParamType),
             CreateBitCast(parameters[1], i8PtrType),
             CreateBitCast(parameters[2], i8PtrType)
         ])
-        return CreateCall(function, functionType, args)
+        return CreateIntrinsicCallNoInvoke("llvm.cj.is.tupletype.of", ArrayList<LLVMTypeRef>([objectParamType]), args)
     }
 
     public func CallIntrinsicIsTypeEqualTo(parameters: ArrayList<LLVMValueRef>): LLVMValueRef {

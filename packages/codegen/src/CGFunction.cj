@@ -175,6 +175,7 @@ private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionTyp
         }
     }
     let wrapperF = cgMod.GetOrInsertFunction(wrapperFName, wrapperFType)
+    cgType.SetAggregateParamAttributes(wrapperF, omitReceiverBase: cgType.ReceiverHasBasePtr())
     if (cgType.HasSRet()) {
         if (let Some(storage) <- GetTypeAttributeValueAtIndex(function, 1u32, "sret")) {
             AddSRetAttribute(wrapperF, storage)

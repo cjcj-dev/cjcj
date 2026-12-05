@@ -159,6 +159,18 @@ public class CGFunctionType <: CGType {
         return types[idx + 1]
     }
 
+    func SetAggregateParamAttributes(fn: LLVMValueRef, omitReceiverBase!: Bool = false): Unit {
+        let params = (chirType as FuncType).getOrThrow().GetParamTypes()
+        let indices = GetRealArgIndices()
+        for (i in 0..params.size) {
+            let storage = CGType.GetOrCreate(cgMod, params[i])
+            if (storage.GetSize().isSome()) {
+                let idx = indices[i] - (if (omitReceiverBase && i > 0) { 1 } else { 0 })
+                AddAggregateParamAttribute(fn, UInt32(idx), storage.GetLLVMType())
+            }
+        }
+    }
+
     func BindDeclaredSignature(sig: ArenaCGFunctionSignature, raw: LLVMTypeRef): Unit {
         llvmFunctionType = raw
         llvmType = if (sig.cFunc) { unsafe { LLVMPointerType(raw, 0) } } else { CGType.GetRefType(cgCtx.GetLLVMContext()) }

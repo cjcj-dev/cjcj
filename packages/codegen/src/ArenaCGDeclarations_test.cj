@@ -392,6 +392,49 @@ class ArenaCGDeclarationsTest {
     }
 
     @TestCase
+    func aggregateValueParametersNameTheirStorage(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_INT64)
+        let (_, objectTy) = f.Nominal("Object", CustomDefKind.TYPE_CLASS)
+        let ref = f.Ty(TypeKind.TYPE_REFTYPE, args: [objectTy])
+        let (_, record) = f.Nominal("Record", CustomDefKind.TYPE_STRUCT, fields: [ref])
+        let pair = f.Ty(TypeKind.TYPE_TUPLE, args: [word, ref])
+        let maybe = f.EnumCase("MaybeInt", true, [[word], []])
+        var array = TypeSlot()
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+        array.auxBits = 2
+        let refs = f.types.InternType(array, [ref])
+        var row = FuncSlot()
+        row.name = f.types.strings.Intern("@take")
+        row.packageName = f.types.strings.Intern(f.pkg.name)
+        row.signature = f.Ty(TypeKind.TYPE_FUNC, args: [record, pair, refs, ref, maybe, record])
+        let id = f.types.AddFunction(row)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("attrs", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let fn = ArenaCGModuleDeclarations(layouts, mod, options).TryDeclareFunction(id).getOrThrow()
+            let (cold, module) = SyncedModule(f.pkg)
+            try {
+                let legacy = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@take").getOrThrow()).GetRawFunction()
+                @Expect(Print(layouts.TryGetLayout(refs).getOrThrow().valueType), "[2 x ptr addrspace(1)]")
+                for (decl in [fn, legacy]) {
+                    @Expect(!HasAttributeAtIndex(decl, 1u32, "cj-agg-type")) // sret
+                    for ((idx, ty) in [(2u32, record), (3u32, pair), (6u32, maybe)]) {
+                        let raw = layouts.TryGetLayout(ty).getOrThrow().valueType
+                        let name = LLVMCStringToString(unsafe { LLVMGetStructName(raw) }).getOrThrow()
+                        @Expect(GetStringAttributeValueAtIndex(decl, idx, "cj-agg-type"), Some(name))
+                    }
+                    @Expect(!HasAttributeAtIndex(decl, 4u32, "cj-agg-type")) // LLVM array
+                    @Expect(!HasAttributeAtIndex(decl, 5u32, "cj-agg-type")) // AS1 reference
+                }
+                @Expect(ValueText(fn), ValueText(legacy))
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
     func instantiatedDeclarationsMatchSyncedLLVM(): Unit {
         let f = DeclarationFixture()
         let t = f.types

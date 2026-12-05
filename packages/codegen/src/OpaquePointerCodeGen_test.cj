@@ -4,6 +4,9 @@ import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
 import std.collection.*
+import std.env.getVariable
+import std.fs.{Directory, removeIfExists}
+import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -52,6 +55,103 @@ class OpaquePointerCodeGenTest {
             @Expect(SameLLVMType(left, right))
             @Expect(SameLLVMType(left, managed), false)
             @Expect(SameLLVMType(unsafe { LLVMArrayType(left, 2u32) }, unsafe { LLVMArrayType(right, 2u32) }))
+        }
+    }
+
+    @TestCase
+    func castFunctionCallRoundTripsBitcode(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("opaque_call"))
+        let dir = Directory.createTemp(".").toString()
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let declTy = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word, word]))
+            let callTy = CGType.GetCodeGenFunctionType(ctx, unit, ArrayList<LLVMTypeRef>([word]))
+            let target = module.GetOrInsertFunction("target", declTy)
+            let fn = module.GetOrInsertFunction("caller", CGType.GetCodeGenFunctionType(ctx, unit))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let callee = ir.CreateBitCast(target, unsafe { LLVMPointerType(callTy, 0) })
+            @Assert(callee.toUIntNative(), target.toUIntNative())
+            ir.CreateCall(callee, callTy, ArrayList<LLVMValueRef>([ir.GetInt64(17)]))
+            ir.CreateRetVoid()
+            module.FinalizeDebugInfo()
+            let handle = module.GetLLVMModule().getOrThrow()
+            let path = dir + "/call.bc"
+            @Assert(LLVMWriteBitcodeToFileChecked(handle, path).ok)
+            let dis = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/llvm-dis"
+            let (rc, output, error) = executeWithOutput(dis, [path, "-o", "-"])
+            @Assert(String.fromUtf8(error), "")
+            @Assert(rc, 0)
+            @Expect(String.fromUtf8(output).contains("call void @target(i64 17)"))
+            @Expect(VerifyModule(handle).ok)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func specializedManagedCallUsesCallSiteContract(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("opaque_managed")
+        let object = b.CreateClassDef(pkg.GetName(), "Object")
+        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        pkg.AddClass(object)
+        let module = Module(b, pkg)
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let signature = c.GetFuncTy(ArrayList<Type>(), c.GetRefTy(objectTy))
+            let callTy = (CGType.GetOrCreate(module, signature) as CGFunctionType).getOrThrow()
+            let raw = callTy.GetLLVMFunctionType()
+            let declTy = CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMGetReturnType(raw) },
+                ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
+            let target = module.GetOrInsertFunction("specialized", declTy)
+            AddFnStringAttr(target, HAS_WITH_TI_WRAPPER_ATTR)
+            let direct = module.GetOrInsertFunction("direct", raw)
+            let fn = module.GetOrInsertFunction("caller", raw)
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            ir.CreateCallOrInvoke(callTy, direct, ArrayList<CGValue>())
+            let casted = ir.CreateBitCast(target, unsafe { LLVMPointerType(raw, 0) })
+            let result = ir.CreateCallOrInvoke(callTy, casted, ArrayList<CGValue>())
+            ir.CreateRet(result)
+            let text = VerifiedIR(module)
+            @Expect(text.contains("call ptr addrspace(1) @direct()"))
+            @Expect(text.contains('call "cj.repr.ret"="plain_safe" ptr addrspace(1) @specialized()'))
+            @Expect(text.contains("@llvm.ptr.annotation.p1("))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func tupleTypeIntrinsicUsesPointerAddressSpace(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("opaque_tuple"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let unit = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            let byte = unsafe { LLVMInt8TypeInContext(ctx.raw) }
+            let ti = unsafe { LLVMConstNull(LLVMPointerType(byte, 0)) }
+            let fn = module.GetOrInsertFunction("check", CGType.GetCodeGenFunctionType(ctx, unit))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            for (space in [0u32, 1u32]) {
+                let obj = unsafe { LLVMConstNull(LLVMPointerType(byte, space)) }
+                ir.CallIntrinsicIsTupleTypeOf(ArrayList<LLVMValueRef>([obj, ti, ti]))
+            }
+            ir.CreateRetVoid()
+            let text = VerifiedIR(module)
+            for (suffix in ["p0", "p1"]) {
+                @Expect(text.contains("call i1 @llvm.cj.is.tupletype.of." + suffix + "("))
+            }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
         }
     }
 
