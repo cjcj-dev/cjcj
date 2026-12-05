@@ -45,6 +45,8 @@ private func AnnotationKindName(kind: AstAnnotationKind): String {
         case AstAnnotationKind.ARKTS_WRITE_ONLY => "WriteOnly"
         case AstAnnotationKind.ARKTS_RAW_VALUE => "RawValue"
         case AstAnnotationKind.ARKTS_HAS_THIS => "HasThis"
+        case AstAnnotationKind.JS => "JS"
+        case AstAnnotationKind.JS_EXPORT => "JSExport"
     }
 }
 
