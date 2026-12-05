@@ -333,6 +333,7 @@ function observe(p) {
   });
 }
 function freeTransport(t,p) {
+  if (t === 'JSObject') { drop(p); return; }
   if (!['Option','String','Array'].includes(outer(t))) return;
   try {
     if (outer(t) === 'Option' && region(p >>> 0,16).getUint8(0))

@@ -19,12 +19,17 @@ class JsStructBridges {
     private let types = HashSet<String>()
 
     func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+        let proxies = HashMap<String,String>()
         for (file in pkg.files) {
+            for (d in file.decls where d is ClassLikeDecl && d.TestAttr(Attribute.JS_IMPORT)) {
+                let name = d.identifier.Val()
+                proxies.add(name, if (d is InterfaceDecl) { "__cj_wasm_proxy_" + name } else { name })
+            }
             for (d in file.decls where d is StructDecl && d.TestAttr(Attribute.JS_EXPORT)) {
                 types.add(d.identifier.Val())
             }
         }
-        if (types.isEmpty()) { return }
+        if (types.isEmpty() && proxies.isEmpty()) { return }
         for (file in pkg.files) {
             let added = ArrayList<Decl>()
             for (d in file.decls where d is StructDecl && d.TestAttr(Attribute.JS_EXPORT) && d.GetGeneric().isNone()) {
@@ -73,22 +78,28 @@ class JsStructBridges {
                 let ret = body.retType ?? continue
                 let params = ArrayList<FuncParam>()
                 let args = ArrayList<FuncArg>()
-                var wrapped = types.contains(ret.ToString())
+                let hostResult = proxies.contains(ret.ToString())
+                var wrapped = types.contains(ret.ToString()) || hostResult
                 for (p in body.paramLists[0].params) {
                     let t = p.typeNode.getOrThrow()
                     let st = types.contains(t.ToString())
-                    wrapped = wrapped || st
+                    let proxy = proxies.get(t.ToString())
+                    wrapped = wrapped || st || proxy.isSome()
                     params.add(CreateFuncParam(p.identifier.Val(), if (st) { CreateRefType(structBox(t.ToString())) }
-                        else { cloneStructType(t) }, None, None))
+                        else if (proxy.isSome()) { PrimitiveType("UInt32") } else { cloneStructType(t) }, None, None))
                     let v = CreateRefExpr(p.identifier.Val())
-                    args.add(CreateFuncArg(if (st) { CreateMemberAccess(v, "value") } else { v }))
+                    args.add(CreateFuncArg(if (st) { CreateMemberAccess(v, "value") } else if (let Some(cls) <- proxy) {
+                        CreateCallExpr(CreateRefExpr(cls), ArrayList<FuncArg>([
+                            CreateFuncArg(argumentCall("__cj_wasm_keep", v)), CreateFuncArg(CreateUnitExpr())]))
+                    } else { v }))
                 }
                 if (!wrapped) { continue }
                 let result = types.contains(ret.ToString())
                 let call = CreateCallExpr(CreateRefExpr(f.identifier.Val()), args)
                 let adapter = bridgeFunction("$js_value_entry_" + adapters.size.toString(), f, params,
-                    if (result) { CreateRefType(structBox(ret.ToString())) } else { cloneStructType(ret) },
-                    if (result) { argumentCall(structBox(ret.ToString()), call) } else { call })
+                    if (result) { CreateRefType(structBox(ret.ToString())) } else if (hostResult) { PrimitiveType("UInt32") } else { cloneStructType(ret) },
+                    if (result) { argumentCall(structBox(ret.ToString()), call) }
+                    else if (hostResult) { argumentCall("__cj_wasm_keep", CreateMemberAccess(call, tokenProperty)) } else { call })
                 adapters.add(f, adapter)
                 added.add(adapter)
             }

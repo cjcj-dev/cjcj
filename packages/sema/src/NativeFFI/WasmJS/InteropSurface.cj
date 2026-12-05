@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassLikeTy, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
 import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -48,6 +48,9 @@ public class WasmJsSurface {
     }
 
     private func boundaryType(t: Ty): String {
+        if ((t as ClassLikeTy).flatMap({ j => j.commonDecl }).map({ d => d.TestAttr(Attribute.JS_IMPORT) }) ?? false) {
+            return "JSObject"
+        }
         if (t.IsString()) { return "String" }
         if (t.TypeArgCount() == 1 && (t.IsStructArray() || t.IsCoreOptionType())) {
             return (if (t.IsCoreOptionType()) { "Option" } else { "Array" }) + "<" + boundaryType(t.TypeArgAt(0)) + ">"
@@ -69,7 +72,7 @@ public class WasmJsSurface {
         return t.String()
     }
 
-    private func boundaryValue(t: String): Bool { return coreScalar(t) || classNames.contains(t) || copiedValue(t) }
+    private func boundaryValue(t: String): Bool { return t == "JSObject" || coreScalar(t) || classNames.contains(t) || copiedValue(t) }
 
     private func classMembers(pkg: String, d: ClassDecl, owner: String, stem: String): Unit {
         let release = stem + "_release"
@@ -120,10 +123,14 @@ public class WasmJsSurface {
                     }
                 }
             }
+            for ((f, symbol) in foreignClasses.handleImports) {
+                pending.add(PendingBinding("env-import", f, symbol,
+                    if (symbol == "cjw_host_retain") { "UInt32" } else { "Unit" }, ["UInt32"]))
+            }
             for (release in values.releases) {
                 pending.add(PendingBinding("env-import", release, "cjw_import_release", "Unit", ["CPointer<UInt8>"]))
             }
-            for (b in pending where (b.kind == "func" || b.kind == "import") && (copiedValue(b.result) || b.parameters.any(copiedValue))) {
+            for (b in pending where (b.kind == "func" || b.kind == "import") && (copiedValue(b.result) || b.parameters.any(copiedValue) || (b.kind == "func" && b.result == "JSObject"))) {
                 row(["copy-transport", b.symbol])
             }
             for (group in groups) { row(["overload-group", group]) }

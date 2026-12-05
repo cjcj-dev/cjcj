@@ -10,7 +10,7 @@ struct JsProviderEntry {
         let objectResult: Bool, let objectParams: Array<Bool>) {}
 }
 
-private let tokenProperty = "__cj_wasm_js_handle"
+let tokenProperty = "__cj_wasm_js_handle"
 private let tokenField = "__cj_wasm_js_token"
 
 func makeManaged(d: Decl): Unit {
@@ -29,6 +29,7 @@ func makeManaged(d: Decl): Unit {
 class JsForeignBridges {
     let entries = HashMap<Decl, ArrayList<JsProviderEntry>>()
     private let generated = HashSet<Decl>()
+    let handleImports = HashMap<FuncDecl,String>()
 
     func isGenerated(d: Decl): Bool { return generated.contains(d) }
 
@@ -41,6 +42,23 @@ class JsForeignBridges {
             }
         }
         if (proxies.isEmpty()) { return }
+        let hooks = pkg.files[0]
+        let hookSource = "foreign func __cj_wasm_host_retain(h: UInt32): UInt32\n" +
+            "foreign func __cj_wasm_host_release(h: UInt32): Unit\n" +
+            "func __cj_wasm_keep(h: UInt32): UInt32 { unsafe { __cj_wasm_host_retain(h) } }"
+        let parsedHooks = Parser(hookSource, diag, sources, pos: hooks.begin).ParseTopLevel()
+        for (decl in parsedHooks.decls) {
+            let f = (decl as FuncDecl).getOrThrow()
+            if (f.TestAttr(Attribute.FOREIGN)) {
+                f.EnableAttr(Attribute.C)
+                f.EnableAttr(Attribute.JS_IMPORT)
+                f.funcBody.getOrThrow().EnableAttr(Attribute.C)
+                handleImports.add(f, f.identifier.Val().replace("__cj_wasm_", "cjw_"))
+                generated.add(f)
+            }
+            attachJsDecl(f, hooks, pkg.fullPackageName)
+            hooks.decls.add(f)
+        }
         for (file in pkg.files) {
             let added = ArrayList<Decl>()
             for (d in file.decls where d.TestAttr(Attribute.JS_IMPORT)) {
@@ -51,7 +69,8 @@ class JsForeignBridges {
                     let cls = proxies[name]
                     let support = "class " + cls + (if (iface) { " <: " + name } else { "" }) + " {\n" +
                         "private let " + tokenField + ": UInt32\npublic prop " + tokenProperty + ": UInt32 { get() { " +
-                        tokenField + " } }\npublic init(raw: UInt32, _: Unit) { this." + tokenField + " = raw }\n}"
+                        tokenField + " } }\npublic init(raw: UInt32, _: Unit) { this." + tokenField + " = raw }\n" +
+                        "~init() { if (" + tokenField + " != 0u32) { unsafe { __cj_wasm_host_release(" + tokenField + ") } } }\n}"
                     let parsed = Parser(support, diag, sources, pos: owner.begin).SetCurFile(file).ParseTopLevel()
                     if (parsed.decls.isEmpty()) { continue }
                     let holder = (parsed.decls[0] as ClassDecl).getOrThrow()
