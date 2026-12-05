@@ -174,13 +174,13 @@ private func descriptorFunctions(t: String, suffix: String): String {
     let start = if (str) { "Int64(CPointer<UInt32>(p + 4).read())" } else { "CPointer<Int64>(p + 8).read()" }
     return read + "let data = CPointer<" + rawPtr + ">(p).read() + 16 + " + start + "\n" +
         "let count = " + len + "\nlet bytes = Array<UInt8>(count, repeat: 0u8)\n" +
-        "var i = 0i64\nwhile (i < count) { bytes[i] = (data + i).read(); i++ }\n" +
+        "let h = acquireArrayRawData(bytes)\nvar i = 0i64\nwhile (i < count) { (h.pointer + i).write((data + i).read()); i++ }\nreleaseArrayRawData(h)\n" +
         (if (str) { "String.fromUtf8(bytes)" } else { "bytes" }) + "\n} }\n" + write +
-        "let data = " + (if (str) { "v.toArray()" } else { "v" }) + "\n" +
+        "let data = " + (if (str) { "v.rawData()" } else { "v" }) + "\n" +
         "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nif (p.isNull()) { return p }\nlet raw = p + 24\n" +
         "CPointer<" + rawPtr + ">(p).write(raw)\nCPointer<UInt64>(raw).write(0u64)\n" +
         "CPointer<Int64>(raw + 8).write(data.size)\n" +
         (if (str) { "CPointer<UInt32>(p + 4).write(0u32)\nCPointer<UInt32>(p + 8).write(UInt32(data.size))\n" }
          else { "CPointer<Int64>(p + 8).write(0i64)\nCPointer<Int64>(p + 16).write(data.size)\n" }) +
-        "var i = 0i64\nwhile (i < data.size) { (raw + 16 + i).write(data[i]); i++ }\np\n} }"
+        "let h = acquireArrayRawData(data)\nvar i = 0i64\nwhile (i < data.size) { (raw + 16 + i).write((h.pointer + i).read()); i++ }\nreleaseArrayRawData(h)\np\n} }"
 }
