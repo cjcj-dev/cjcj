@@ -97,6 +97,8 @@ public class ArenaBodyBuilder {
         return body.EncodeLocationWithPath(loc, pool.InternString(loc.GetAbsPath()))
     }
 
+    func Decode(packed: UInt64): DebugLocation { body.DecodeWorkerLocation(packed, pool) }
+
     public func CreateBlockGroup(): GroupId {
         let group = body.CreateGroup()
         body.SetValueMetadata(body.ReadGroup(group).value, ARENA_INVALID_ID, 0, 0,
@@ -202,6 +204,26 @@ public class ArenaBodyBuilder {
         let value = CreateLocalVar(ty)
         body.AppendExpr(block, kind, args, result: value.id, payload: words)
         return value
+    }
+
+    func CastOrBox(value: IrVal, target: Type, parent: BlockId, loc: DebugLocation,
+        needCheck!: Bool = true, before!: ExprId = ARENA_INVALID_ID): IrVal {
+        return LowerCastOrBox<IrVal>(value, value.ty, target, loc, { kind, ty, operand, at =>
+            let words: Array<UInt64> = if (kind == ExprKind.NUMERIC_CAST) {
+                [UInt64(OverflowStrategyIndex(OverflowStrategy.NA))]
+            } else { [] }
+            let result = CreateLocalVar(ty)
+            let expr = if (before == ARENA_INVALID_ID) {
+                body.AppendExpr(parent, kind, [operand.id], result: result.id, payload: words, loc: Encode(at))
+            } else {
+                body.InsertBefore(before, kind, [operand.id], result: result.id, payload: words, loc: Encode(at))
+            }
+            if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.CLASS_STATIC_CAST) {
+                body.SetExprAnnotations(expr, [ArenaAnnotationSlot(CHIRFB_ANNOTATION_NEED_CHECK_CAST,
+                    if (needCheck) { 1u64 } else { 0u64 })])
+            }
+            result
+        })
     }
 
     public func CreateConstant(ty: Type, literal: LiteralValue, parent: BlockId): IrVal {

@@ -115,6 +115,8 @@ class ArenaBodyBuilderTest {
             let nameList = body.StoreIds([name, other]).Pack()
             let one = f.b.Encode(compact)
             let two = f.b.Encode(full)
+            @Expect(f.b.Decode(one), compact)
+            @Expect(f.b.Decode(two), full)
             body.SetValueMetadata(body.ReadGroup(child).value, ARENA_INVALID_ID, 0, 0, name: name, sourceName: other, loc: two)
             body.SetValueMetadata(local, refTy, 0, 0, name: other, sourceName: name, loc: one)
             body.SetCatchTypes(f.entry, [refTy])
@@ -288,12 +290,19 @@ class ArenaBodyBuilderTest {
                     case 1 => b.CreateForInIter(unit, v, cond, groups, f.entry)
                     case _ => b.CreateForInClosedRange(unit, v, cond, groups, f.entry)
                 }
+                let entries = groups.map({ group => f.body.ReadGroup(group).entry })
+                let exits = entries.map({ block => f.body.ReadBlock(block).lastExpr })
                 let expr = b.DefExpr(loop)
                 b.CreateExit(None, f.entry)
                 @Expect(b.hasForIn)
                 b.FlattenForIn()
                 @Expect(!b.hasForIn)
                 @Expect(f.body.IsDeleted(expr))
+                for (i in 0..entries.size) {
+                    @Expect(f.body.ReadBlock(entries[i]).group, f.group)
+                    @Expect(f.body.ReadBlock(entries[i]).lastExpr, exits[i])
+                    @Expect(ArenaExprKind(f.body.ReadExpr(exits[i]).kind), ExprKind.GOTO)
+                }
                 for (block in ArenaGroupBlocks(f.body, f.group)) {
                     if (block != f.entry) {
                         @Expect(f.body.ValueAttributes(f.body.ReadBlock(block).value)[0] & ArenaAttr(Attribute.CONST),

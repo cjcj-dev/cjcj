@@ -2783,59 +2783,6 @@ func HasGenericInNonFuncScope(ty: Type): Bool {
     return hasGenericInNonFuncScope[0]
 }
 
-private func TypeCastIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
-    loc: DebugLocation, needCheck!: Bool = true): (Value, ArrayList<Expression>) {
-    let valueTy = value.GetType() ?? return (value, ArrayList<Expression>())
-    if (valueTy.IsNothing()) {
-        return (value, ArrayList<Expression>())
-    }
-    if (valueTy != expectedTy) {
-        let newExprs = ArrayList<Expression>()
-        var tmpValue = value
-        if (valueTy.StripAllRefs().IsGeneric() && valueTy.IsRef()) {
-            let load = builder.CreateLoad(valueTy.StripAllRefs(), value, parentBlock)
-            newExprs.add(load)
-            tmpValue = load.GetResult().getOrThrow()
-        }
-        let ret: Expression = if (valueTy.IsNumeric() && expectedTy.IsNumeric()) {
-            builder.CreateNumericCast(expectedTy, tmpValue, parentBlock, overflowStrategy: OverflowStrategy.NA)
-        } else {
-            builder.CreateClassStaticCast(expectedTy, tmpValue, parentBlock)
-        }
-        ret.SetDebugLocation(loc)
-        newExprs.add(ret)
-        ret.Set<NeedCheckCast, Bool>(needCheck)
-        return (ret.GetResult().getOrThrow(), newExprs)
-    }
-    return (value, ArrayList<Expression>())
-}
-
-private func TransformGenericIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
-    loc: DebugLocation, needCheck!: Bool = true): (Option<Value>, ArrayList<Expression>) {
-    let valueTy = value.GetType() ?? return (None, ArrayList<Expression>())
-    if (valueTy.IsEnum() && (expectedTy.IsTuple() || expectedTy.IsUnsignedInteger())) {
-        return (None, ArrayList<Expression>())
-    }
-    if ((valueTy.IsTuple() || valueTy.IsUnsignedInteger()) && expectedTy.IsEnum()) {
-        return (None, ArrayList<Expression>())
-    }
-    if (valueTy.IsStructArray() && expectedTy.IsStructArray()) {
-        return (None, ArrayList<Expression>())
-    }
-    if (HasGenericInNonFuncScope(expectedTy) && !HasGenericInNonFuncScope(valueTy)) {
-        let ret = builder.CreateCastToGeneric(expectedTy, value, parentBlock)
-        ret.SetDebugLocation(loc)
-        let _ = needCheck
-        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
-    } else if (HasGenericInNonFuncScope(valueTy) && !HasGenericInNonFuncScope(expectedTy)) {
-        let ret = builder.CreateCastToConcrete(expectedTy, value, parentBlock)
-        ret.SetDebugLocation(loc)
-        let _ = needCheck
-        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
-    }
-    return (None, ArrayList<Expression>())
-}
-
 func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
     if (!left.IsRef()) {
         return false
@@ -2845,60 +2792,36 @@ func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
     return right == boxType.GetBaseType()
 }
 
-private func BoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
-    loc: DebugLocation, needCheck!: Bool = true): (Option<Value>, ArrayList<Expression>) {
-    let srcTy = value.GetType() ?? return (None, ArrayList<Expression>())
-    var srcIsValueTy = srcTy.IsValueType()
-    if (let Some(refTy) <- (srcTy as RefType)) {
-        CJC_ASSERT(!refTy.GetBaseType().IsRef())
-        srcIsValueTy = refTy.GetBaseType().IsValueType()
+// Keep coercion choice and evaluation order identical for detached legacy
+// expressions and for instructions emitted directly into a worker's arena.
+func LowerCastOrBox<V>(value: V, src: Type, dst: Type, loc: DebugLocation,
+    emit: (ExprKind, Type, V, DebugLocation) -> V): V {
+    let srcBase = if (let Some(refTy) <- (src as RefType)) { refTy.GetBaseType() } else { src }
+    let dstBase = if (let Some(refTy) <- (dst as RefType)) { refTy.GetBaseType() } else { dst }
+    CJC_ASSERT(!srcBase.IsRef() && !dstBase.IsRef())
+    if (srcBase.IsValueType() && dst.IsRef() && dstBase.IsReferenceType()) {
+        let operand = if (src.IsRef()) { emit(ExprKind.LOAD, srcBase, value, loc) } else { value }
+        return emit(ExprKind.BOX, dst, operand, loc)
     }
-    let srcIsReferenceTy = srcTy.IsRef() && (srcTy as RefType).getOrThrow().GetBaseType().IsReferenceType()
-
-    var dstIsValueTy = expectedTy.IsValueType()
-    if (let Some(refTy) <- (expectedTy as RefType)) {
-        CJC_ASSERT(!refTy.GetBaseType().IsRef())
-        dstIsValueTy = refTy.GetBaseType().IsValueType()
+    if (src.IsRef() && srcBase.IsReferenceType() && dstBase.IsValueType()) {
+        return emit(if (dst.IsRef()) { ExprKind.UNBOX_TO_REF } else { ExprKind.UNBOX_TO_VALUE }, dst, value, loc)
     }
-    let dstIsReferenceTy = expectedTy.IsRef() && (expectedTy as RefType).getOrThrow().GetBaseType().IsReferenceType()
-    if (srcIsValueTy && dstIsReferenceTy) {
-        let newExprs = ArrayList<Expression>()
-        var boxSrcVal = value
-        if (srcTy.IsRef()) {
-            let loadSrc = builder.CreateLoad((srcTy as RefType).getOrThrow().GetBaseType(), boxSrcVal, parentBlock)
-            newExprs.add(loadSrc)
-            loadSrc.SetDebugLocation(loc)
-            boxSrcVal = loadSrc.GetResult().getOrThrow()
-        }
-        let ret = builder.CreateBox(expectedTy, boxSrcVal, parentBlock)
-        ret.SetDebugLocation(loc)
-        let _ = needCheck
-        newExprs.add(ret)
-        return (Some(ret.GetResult().getOrThrow()), newExprs)
-    } else if (srcIsReferenceTy && dstIsValueTy) {
-        if (expectedTy.IsRef()) {
-            let ret = builder.CreateUnBoxToRef(expectedTy, value, parentBlock)
-            ret.SetDebugLocation(loc)
-            let _ = needCheck
-            return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
-        } else {
-            let ret = builder.CreateUnBoxToValue(expectedTy, value, parentBlock)
-            ret.SetDebugLocation(loc)
-            let _ = needCheck
-            return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
-        }
-    } else if (LeftTypeIsBoxOfRightType(srcTy, expectedTy)) {
-        let ret = builder.CreateUnBoxToValue(expectedTy, value, parentBlock)
-        ret.SetDebugLocation(loc)
-        let _ = needCheck
-        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
-    } else if (LeftTypeIsBoxOfRightType(expectedTy, srcTy)) {
-        let ret = builder.CreateBox(expectedTy, value, parentBlock)
-        ret.SetDebugLocation(loc)
-        let _ = needCheck
-        return (Some(ret.GetResult().getOrThrow()), ArrayList<Expression>([ret]))
+    if (LeftTypeIsBoxOfRightType(src, dst)) { return emit(ExprKind.UNBOX_TO_VALUE, dst, value, loc) }
+    if (LeftTypeIsBoxOfRightType(dst, src)) { return emit(ExprKind.BOX, dst, value, loc) }
+    let enumRepresentation = (src.IsEnum() && (dst.IsTuple() || dst.IsUnsignedInteger())) ||
+        ((src.IsTuple() || src.IsUnsignedInteger()) && dst.IsEnum())
+    if (!enumRepresentation && !(src.IsStructArray() && dst.IsStructArray())) {
+        let fromGeneric = HasGenericInNonFuncScope(src)
+        let toGeneric = HasGenericInNonFuncScope(dst)
+        if (toGeneric && !fromGeneric) { return emit(ExprKind.CAST_TO_GENERIC, dst, value, loc) }
+        if (fromGeneric && !toGeneric) { return emit(ExprKind.CAST_TO_CONCRETE, dst, value, loc) }
     }
-    return (None, ArrayList<Expression>())
+    if (src.IsNothing() || src == dst) { return value }
+    let operand = if (src.IsRef() && src.StripAllRefs().IsGeneric()) {
+        emit(ExprKind.LOAD, src.StripAllRefs(), value, INVALID_LOCATION)
+    } else { value }
+    let kind = if (src.IsNumeric() && dst.IsNumeric()) { ExprKind.NUMERIC_CAST } else { ExprKind.CLASS_STATIC_CAST }
+    return emit(kind, dst, operand, loc)
 }
 
 public func TypeCastOrBoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
@@ -2908,15 +2831,29 @@ public func TypeCastOrBoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRB
 
 public func TypeCastOrBoxIfNeeded(value: Value, expectedTy: Type, builder: CHIRBuilder, parentBlock: Block,
     loc: DebugLocation, needCheck!: Bool = true): (Value, ArrayList<Expression>) {
-    var ret = BoxIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
-    if (let Some(result) <- ret[0]) {
-        return (result, ret[1])
-    }
-    ret = TransformGenericIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
-    if (let Some(result) <- ret[0]) {
-        return (result, ret[1])
-    }
-    return TypeCastIfNeeded(value, expectedTy, builder, parentBlock, loc, needCheck: needCheck)
+    let exprs = ArrayList<Expression>()
+    let ty = value.GetType() ?? return (value, exprs)
+    let result = LowerCastOrBox<Value>(value, ty, expectedTy, loc, { kind, target, operand, at =>
+        let expr: Expression = match (kind) {
+            case ExprKind.LOAD => builder.CreateLoad(target, operand, parentBlock)
+            case ExprKind.BOX => builder.CreateBox(target, operand, parentBlock)
+            case ExprKind.UNBOX_TO_REF => builder.CreateUnBoxToRef(target, operand, parentBlock)
+            case ExprKind.UNBOX_TO_VALUE => builder.CreateUnBoxToValue(target, operand, parentBlock)
+            case ExprKind.CAST_TO_GENERIC => builder.CreateCastToGeneric(target, operand, parentBlock)
+            case ExprKind.CAST_TO_CONCRETE => builder.CreateCastToConcrete(target, operand, parentBlock)
+            case ExprKind.NUMERIC_CAST =>
+                builder.CreateNumericCast(target, operand, parentBlock, overflowStrategy: OverflowStrategy.NA)
+            case ExprKind.CLASS_STATIC_CAST => builder.CreateClassStaticCast(target, operand, parentBlock)
+            case _ => throw IllegalStateException("invalid coercion opcode")
+        }
+        expr.SetDebugLocation(at)
+        if (kind == ExprKind.NUMERIC_CAST || kind == ExprKind.CLASS_STATIC_CAST) {
+            expr.Set<NeedCheckCast, Bool>(needCheck)
+        }
+        exprs.add(expr)
+        expr.GetResult().getOrThrow()
+    })
+    return (result, exprs)
 }
 
 public open class ExpressionBase {

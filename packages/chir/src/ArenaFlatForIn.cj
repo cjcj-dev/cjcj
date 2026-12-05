@@ -56,104 +56,9 @@ func ArenaRefType(types: ChirTypeArena, base: ChirTypeId): ChirTypeId {
     return types.InternType(row, [base])
 }
 
-private class ArenaMovedTerminator {
-    let dest: BlockId
-    let kind: ExprKind
-    let operands: Array<ValId>
-    let result: ValId
-    let words: Array<UInt64>
-    let loc: UInt64
-    let attrs: (UInt64, UInt64)
-    let annotations: Array<ArenaAnnotationSlot>
-    let groups: Array<GroupId>
-
-    init(body: ChirFuncArena, expr: ExprId, dest: BlockId, blockValues: HashMap<ValId, ValId>) {
-        this.dest = dest
-        let row = body.ReadExpr(expr)
-        kind = ArenaExprKind(row.kind)
-        operands = Array<ValId>(Int64(body.OperandCount(expr)), { i =>
-            let value = body.Operand(expr, UInt32(i))
-            blockValues.get(value) ?? value
-        })
-        result = row.result
-        words = ArenaExprWords(body, expr)
-        loc = row.packedLoc
-        attrs = body.ExprAttributes(expr)
-        let span = body.ExprAnnotations(expr)
-        annotations = Array<ArenaAnnotationSlot>(Int64(span.len), { i => body.ReadAnnotation(span, UInt32(i)) })
-        groups = body.DetachOwnedGroups(expr)
-    }
-
-    func Append(body: ChirFuncArena, replacement: ValId): Unit {
-        let args = if (result == ARENA_INVALID_ID) { operands } else {
-            operands.map({ operand => if (operand == result) { replacement } else { operand } })
-        }
-        let expr = body.AppendExpr(dest, kind, args, result: replacement, payload: words, loc: loc)
-        body.SetExprAttributes(expr, attrs[0], attrs[1])
-        if (annotations.size != 0) { body.SetExprAnnotations(expr, annotations) }
-        if (groups.size != 0) { body.SetOwnedGroups(expr, groups) }
-    }
-}
-
-// Move instructions by ID. Successor operands belong to a group, so give every
-// block a destination before moving the terminators that connect them.
-func ArenaMoveGroupBlocks(body: ChirFuncArena, source: GroupId, target: GroupId,
-    exitTarget!: BlockId = ARENA_INVALID_ID, entryTarget!: BlockId = ARENA_INVALID_ID): BlockId {
-    let sourceEntry = body.ReadGroup(source).entry
-    let blocks = ArenaGroupBlocks(body, source)
-    let destinations = HashMap<ValId, ValId>()
-    for (old in blocks) {
-        let block = if (old == sourceEntry && entryTarget != ARENA_INVALID_ID) { entryTarget }
-            else { body.CreateBlock(target) }
-        let row = body.ReadBlock(old)
-        let value = body.ReadBlock(block).value
-        destinations[row.value] = value
-        let (low, high) = body.ValueAttributes(row.value)
-        let (name, sourceName) = body.ValueNames(row.value)
-        body.SetValueMetadata(value, ARENA_INVALID_ID, low, high, name: name, sourceName: sourceName, loc: row.loc)
-        let types = body.CatchTypes(old)
-        if (types.len != 0 || (row.flags & ARENA_LANDING_PAD) != 0) {
-            body.SetCatchTypes(block, Array<ChirTypeId>(Int64(types.len), { i => body.IdAt(types, UInt32(i)) }),
-                landingPad: (row.flags & ARENA_LANDING_PAD) != 0)
-        }
-        let info = body.ValueAnnotations(row.value)
-        if (info.len != 0) {
-            body.SetValueAnnotations(value, Array<ArenaAnnotationSlot>(Int64(info.len), { i =>
-                body.ReadAnnotation(info, UInt32(i))
-            }))
-        }
-    }
-    let entry = body.ReadValue(destinations[body.ReadBlock(sourceEntry).value]).meta
-    for (old in blocks) {
-        let dest = body.ReadValue(destinations[body.ReadBlock(old).value]).meta
-        var expr = body.ReadBlock(old).firstExpr
-        while (expr != ARENA_INVALID_ID && !body.IsTerminator(expr)) {
-            let next = body.ReadLink(expr).next
-            body.MoveExpr(expr, dest)
-            expr = next
-        }
-        if (expr == ARENA_INVALID_ID) { continue }
-        let row = body.ReadExpr(expr)
-        if (exitTarget != ARENA_INVALID_ID && ArenaExprKind(row.kind) == ExprKind.EXIT) {
-            let jump = ArenaAppendGoto(body, dest, exitTarget)
-            body.SetExprLocation(jump, row.packedLoc)
-            ArenaExprMetadata(body, expr, jump)
-            body.RemoveExpr(expr)
-        } else {
-            let term = ArenaMovedTerminator(body, expr, dest, destinations)
-            // Try operations can define a result used in their normal successor.
-            let result = if (term.result == ARENA_INVALID_ID) { ARENA_INVALID_ID }
-                else { body.CreateValue(ARENA_LOCAL, body.ReadValue(term.result).typeId) }
-            if (result != ARENA_INVALID_ID) {
-                ArenaCopyValueInfo(body, term.result, result)
-                body.ReplaceUses(term.result, result)
-            }
-            body.RemoveExpr(expr)
-            term.Append(body, result)
-        }
-    }
-    for (old in blocks) { body.RemoveBlock(old) }
-    body.RemoveGroup(source)
+func ArenaMoveGroupBlocks(body: ChirFuncArena, source: GroupId, target: GroupId): BlockId {
+    let entry = body.ReadGroup(source).entry
+    body.AbsorbBlockGroup(source, target)
     return entry
 }
 
@@ -220,17 +125,24 @@ public class ArenaFlatForIn {
         let subgroups = body.DetachOwnedGroups(expr)
         body.RemoveExpr(expr)
         let kind = if (first == 0) { SourceExpr.OTHER } else { SourceExpr.FOR_IN_EXPR }
-        // Preallocate entries so all three parts can target the next one.
-        let entries = Array<BlockId>(3, repeat: ARENA_INVALID_ID)
-        for (i in [first, second, third]) { entries[i] = body.CreateBlock(group) }
+        // Transfer all three groups before connecting them. Successor operands
+        // stay within one group throughout the edit.
+        let entries = subgroups.map({ g => body.ReadGroup(g).entry })
+        let order = [first, second, third]
+        let moved = order.map({ i => body.AbsorbBlockGroup(subgroups[i], group) })
         let testAfter = if (first == 2) { first } else if (first == 1) { third } else { second }
         let onTrue = if (first == 0) { third } else { 0 }
-        for (i in [first, second, third]) {
-            let target = if (i == testAfter) { test }
-                else if (i == first) { entries[second] }
-                else if (i == second) { entries[third] }
-                else { entries[first] }
-            ArenaMoveGroupBlocks(body, subgroups[i], group, exitTarget: target, entryTarget: entries[i])
+        for (part in 0..order.size) {
+            let i = order[part]
+            let target = if (i == testAfter) { test } else { entries[order[(part + 1) % order.size]] }
+            let span = moved[part]
+            for (n in 0..span.len) {
+                let block = body.IdAt(span, n)
+                let term = body.ReadBlock(block).lastExpr
+                if (term != ARENA_INVALID_ID && ArenaExprKind(body.ReadExpr(term).kind) == ExprKind.EXIT) {
+                    body.RedirectExit(term, target)
+                }
+            }
         }
         if (first == 0) {
             body.SetValueAnnotations(body.ReadBlock(test).value, [

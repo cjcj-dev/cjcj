@@ -183,7 +183,9 @@ class ArenaLocationTable {
         }
     }
 
-    func Decode(packed: UInt64): DebugLocation {
+    func Decode(packed: UInt64): DebugLocation { Decode(packed, { id => strings.Read(id) }) }
+
+    func Decode(packed: UInt64, readString: (StrId) -> String): DebugLocation {
         return match (packed >> 62) {
             case 0 =>
                 ArenaRequire(packed == 0, "invalid absent arena location")
@@ -193,12 +195,12 @@ class ArenaLocationTable {
                 let line = UInt32((packed >> 24) & 0xFFFFFFu64)
                 let begin = Position(line, UInt32((packed >> 12) & 0xFFFu64))
                 let end = Position(line, UInt32(packed & 0xFFFu64))
-                DebugLocation(strings.Read(CompactPath(file)), file, begin, end)
+                DebugLocation(readString(CompactPath(file)), file, begin, end)
             case 2 =>
                 let row = fullLocations[FullLocationIndex(packed)]
                 let scope = ArrayList<Int64>(Int64(row.scope.len))
                 for (i in 0..Int64(row.scope.len)) { scope.add(scopes[row.scope.start + UInt32(i)]) }
-                DebugLocation(strings.Read(row.path), row.file, Position(row.firstLine, row.firstColumn),
+                DebugLocation(readString(row.path), row.file, Position(row.firstLine, row.firstColumn),
                     Position(row.lastLine, row.lastColumn), scopeInfo: scope)
             case _ => throw IllegalArgumentException("invalid arena location tag")
         }
@@ -569,6 +571,38 @@ public class ChirFuncArena <: ChirArenaEditor {
         return id
     }
 
+    // Move a detached region as a unit. Its internal edges, expression IDs and
+    // block IDs stay valid, including IDs recorded for source diagnostics.
+    func AbsorbBlockGroup(source: GroupId, target: GroupId): ArenaSpan {
+        Mutable()
+        let region = LiveGroup(source)
+        var parent = LiveGroup(target)
+        ArenaRequire(source != root && source != target && region.ownerExpr == ARENA_INVALID_ID &&
+            ReadValue(region.value).userLen == 0, "expected an unreferenced detached block group")
+        var ancestor = target
+        while (ancestor != ARENA_INVALID_ID) {
+            ArenaRequire(ancestor != source, "cannot move a block group into its descendant")
+            let owner = groups[ancestor].ownerExpr
+            ancestor = if (owner == ARENA_INVALID_ID) { ARENA_INVALID_ID } else { blocks[links[owner].parent].group }
+        }
+        for (i in 0..region.blockLen) {
+            let id = idPool[region.blockStart + i]
+            var block = blocks[id]
+            block.group = target
+            blocks[id] = block
+            parent.blockStart = AppendArenaEntry(idPool, parent.blockStart, parent.blockLen, id)
+            parent.blockLen++
+        }
+        groups[target] = parent
+        var emptied = region
+        emptied.blockLen = 0
+        emptied.blockStart = 0
+        emptied.entry = ARENA_INVALID_ID
+        groups[source] = emptied
+        RemoveGroup(source)
+        return ArenaSpan(start: region.blockStart, len: region.blockLen)
+    }
+
     // Incoming edges and expressions must be moved or removed before detaching the block.
     public func RemoveBlock(block: BlockId): Unit {
         Mutable()
@@ -866,6 +900,10 @@ public class ChirFuncArena <: ChirArenaEditor {
     }
 
     public func DecodeLocation(packed: UInt64): DebugLocation { locations.Decode(packed) }
+
+    func DecodeWorkerLocation(packed: UInt64, pool: ArenaLocalInternPool): DebugLocation {
+        return locations.Decode(packed, { id => pool.ReadString(id) })
+    }
 
     private func Active(id: ExprId): ExprSlot {
         let row = exprs[id]
@@ -1292,6 +1330,23 @@ public class ChirFuncArena <: ChirArenaEditor {
         let payload = Payload(expr)
         extraData[payload.start + 1] = UInt64(typeId)
         TrackWord(payload, 1, false)
+    }
+
+    func RedirectExit(expr: ExprId, target: BlockId): Unit {
+        Mutable()
+        var row = Active(expr)
+        let parent = links[expr].parent
+        let dest = blocks[target]
+        ArenaRequire(row.kind == UInt8(ExprKindIndex(ExprKind.EXIT)) && OperandCount(expr) <= 1 &&
+            row.result == ARENA_INVALID_ID && dest.group == blocks[parent].group, "invalid loop exit")
+        if (row.inlineCount != 0) { RemoveUsers(row.op0, expr, true) }
+        row.kind = UInt8(ExprKindIndex(ExprKind.GOTO))
+        row.op0 = dest.value
+        row.inlineCount = 1
+        row.firstSuccessor = 0
+        exprs[expr] = row
+        AppendUser(dest.value, expr)
+        AddPredecessor(target, parent)
     }
 
     private func CheckReplacement(expr: ExprId, old: ValId, value: ValId): Unit {
