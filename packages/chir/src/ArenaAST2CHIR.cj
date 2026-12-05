@@ -1432,6 +1432,8 @@ public class ArenaAST2CHIR {
                 CollectDesugarDecl(decl)
             case ASTKind.MACRO_DECL =>
                 CollectDesugarDecl(decl)
+            case ASTKind.PROP_DECL =>
+                CollectMemberDecl(decl)
             case ASTKind.VAR_DECL =>
                 CollectVarandVarwithpatternDecl(decl)
             case ASTKind.VAR_WITH_PATTERN_DECL =>

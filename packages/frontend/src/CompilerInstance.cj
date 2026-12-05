@@ -1,6 +1,6 @@
 package cjcj::frontend
 
-import cjcj::sema.NativeFFI.WasmJS.WasmJsSurface
+import cjcj::sema.NativeFFI.WasmJS.{PrepareWasmJsGlobals, WasmJsSurface}
 import cjcj::option.OSType as WasmTargetOS
 
 import cjcj::ast.PackageDecl as RealASTPackageDecl
@@ -743,6 +743,7 @@ public class CompilerInstance {
         if (srcPkgs.isEmpty()) { return true }
         let compatibleSDKVersion = invocation.globalOptions.passedWhenKeyValue.get("APILevel_level") ?? ""
         for (pkg in srcPkgs) {
+            if (invocation.globalOptions.target.os == WasmTargetOS.JS) { PrepareWasmJsGlobals(pkg) }
             FaithfulDesugarBeforeTypeCheck(pkg,
                 desugarMacrocall: invocation.globalOptions.enableMacroInLSP,
                 compatibleSDKVersion: compatibleSDKVersion)

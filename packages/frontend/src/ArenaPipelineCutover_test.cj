@@ -455,6 +455,49 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
         }
     }
 
+    @TestCase
+    func wasmJsScalarSurfaceReachesLLVM(): Unit {
+        if (!RunChild("wasmJsScalarSurfaceReachesLLVM")) { return }
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, #"
+package arena_cutover
+@JS[module: "./host.mjs"] foreign func twice(n: Int32): Int32
+@JS[module: "./host.mjs"] foreign var limit: Int32
+@JSExport[name: "compute"] public func calculate(n: Int32): Int32 {
+    limit = twice(n)
+    return limit
+}
+"#)
+        try {
+            let opts = instance.invocation.globalOptions
+            // Only declarations from std.core are needed to compile these scalar expressions.
+            let stdModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
+            opts.importPaths.add(stdModules)
+            @Assert(ParseTargetTriple(opts, "wasm32-js"))
+            @Assert(instance.Compile(stage: CompileStage.CHIR))
+            let surface = opts.wasmJsInterop.getOrThrow()
+            @Assert(surface.bindings.size, 4)
+            @Expect(surface.manifest.contains("as=set"))
+            @Expect(surface.manifest.contains("as=get"))
+            let modules = GenPackageModules(instance, false, CachedMangleMap())
+            try {
+                let ir = StringBuilder()
+                for (module in modules) {
+                    @Assert(VerifyModule(module).ok)
+                    ir.append(module.PrintToString())
+                }
+                let text = ir.toString()
+                for (binding in surface.bindings) {
+                    let attr = if (binding.kind == "import") { "wasm-import-name" } else { "wasm-export-name" }
+                    @Expect(text.contains("\"" + attr + "\"=\"" + binding.symbol + "\""))
+                }
+            } finally { ClearPackageModules(modules) }
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
     private func CheckConstraint(source: String, annotation: String): Unit {
         let root = Directory.createTemp(".").toString()
         let instance = NewInstance(root, "package arena_cutover\n" + source)

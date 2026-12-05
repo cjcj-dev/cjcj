@@ -2,6 +2,9 @@ package cjcj::codegen
 
 import cjcj::option.{WasmJsBinding, WasmJsInterop}
 import std.collection.ArrayList
+import std.env.getVariable
+import std.fs.{Directory, File, remove}
+import std.process.executeWithOutput
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -45,10 +48,42 @@ class WasmJsInteropCodeGenTest {
                     @Expect(text.contains("call i32 @guest(i32"))
                     @Expect(text.contains("define void @exact_action()"))
                     @Expect(text.contains(" sret(%Unit) "))
-                    @Expect(text.contains("load i32, "))
+                    @Expect(text.contains(if (opaque == 0) { "load i32, i32* @counter" } else { "load i32, ptr @counter" }))
                     @Expect(text.contains("store i32 "))
+                    if (let Some(bin) <- getVariable("WASM_JS_LLVM_BIN")) {
+                        exerciseLinkedGuest(bin, opaque, text)
+                    }
                 }
             }
         }
+    }
+
+    private func exerciseLinkedGuest(bin: String, opaque: Int32, ir: String): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            let src = root.join("guest.ll").toString()
+            let obj = root.join("guest.o").toString()
+            let wasm = root.join("guest.wasm").toString()
+            File.writeTo(src, ir.toArray())
+            func run(command: String, args: Array<String>) {
+                let (rc, out, err) = executeWithOutput(command, args)
+                if (rc != 0) { throw IllegalStateException(command + ": " + String.fromUtf8(err)) }
+                print(String.fromUtf8(out))
+            }
+            run(bin + "/llc", ["-mtriple=wasm32-unknown-unknown", "-opaque-pointers=" + opaque.toString(),
+                "-filetype=obj", src, "-o", obj])
+            run(bin + "/wasm-ld", ["--no-entry", obj, "-o", wasm])
+            run("node", ["-e", #"
+const assert = require('node:assert/strict');
+const m = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
+assert.deepEqual(WebAssembly.Module.imports(m), [{module:'cangjie_js',name:'exact_host',kind:'function'}]);
+const {exports:e} = new WebAssembly.Instance(m, {cangjie_js:{exact_host:x=>x+10}});
+assert.equal(e.exact_guest(32),42);
+assert.equal(e.exact_action(),undefined);
+e.write_counter(-70);
+assert.equal(e.read_counter(),-70);
+console.log('linked scalar guest passed');
+"#, wasm])
+        } finally { remove(root, recursive: true) }
     }
 }

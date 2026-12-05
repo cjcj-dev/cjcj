@@ -1,6 +1,5 @@
 package cjcj::codegen
 
-import std.math.max
 import cjcj::option.{WasmJsBinding, WasmJsInterop}
 
 // Imports can appear in several split modules. Only an owning definition
@@ -51,39 +50,41 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
         throw IllegalStateException("wasm32-js: unexpected parameter layout for " + binding.targetName)
     }
     // Keep a real allocation even for void(void). LLVM receives the exact count.
-    try (buffer = LibC.malloc<LLVMTypeRef>(count: max(1, count)).asResource()) {
+    var entry = LLVMNullValue()
+    try (buffer = LibC.malloc<LLVMTypeRef>(count: count + 1).asResource()) {
         unsafe {
             LLVMGetParamTypes(managed, buffer.value)
             let result = if (unit) { LLVMVoidTypeInContext(LLVMGetModuleContext(module.raw)) }
                 else { LLVMGetReturnType(managed) }
             let abi = LLVMFunctionType(result, buffer.value + offset, UInt32(count - offset), 0)
-            let entry = StartWasmJsEntry(module, ir, abi, symbol, label)
+            entry = StartWasmJsEntry(module, ir, abi, symbol, label)
             if (offset == 1) { buffer.value.write(LLVMBuildAlloca(ir, slot.getOrThrow(), label)) }
             for (i in offset..count) { (buffer.value + i).write(LLVMGetParam(entry, UInt32(i - offset))) }
             let call = LLVMBuildCall2(ir, managed, target, buffer.value, UInt32(count), label)
             if (offset == 1) { AddSRetAttribute(call, slot.getOrThrow()) }
             if (unit) { LLVMBuildRetVoid(ir) } else { LLVMBuildRet(ir, call) }
-            return entry
         }
     }
+    return entry
 }
 
 private func EmitWasmJsAccessor(module: LLVMModuleHandle, ir: LLVMBuilderRef, global: LLVMValueRef,
     getter: Bool, symbol: CString, label: CString): LLVMValueRef {
     let element = unsafe { LLVMGlobalGetValueType(global) }
+    var entry = LLVMNullValue()
     try (param = LibC.malloc<LLVMTypeRef>().asResource()) {
         unsafe {
             param.value.write(element)
             let result = if (getter) { element } else { LLVMVoidTypeInContext(LLVMGetModuleContext(module.raw)) }
             let ty = LLVMFunctionType(result, param.value, if (getter) { 0u32 } else { 1u32 }, 0)
-            let entry = StartWasmJsEntry(module, ir, ty, symbol, label)
+            entry = StartWasmJsEntry(module, ir, ty, symbol, label)
             if (getter) {
                 LLVMBuildRet(ir, LLVMBuildLoad2(ir, element, global, label))
             } else {
                 LLVMBuildStore(ir, LLVMGetParam(entry, 0u32), global)
                 LLVMBuildRetVoid(ir)
             }
-            return entry
         }
     }
+    return entry
 }

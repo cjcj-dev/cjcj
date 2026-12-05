@@ -168,6 +168,19 @@ public class WasmJsSurface {
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync
             pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params))
+        } else if (imported && (let Some(property) <- (d as PropDecl))) {
+            jsRequire(!info.isAsync, "async requires a function or method")
+            let t = property.GetTy().getOrThrow().String()
+            jsRequire(coreScalar(t) && t != "Unit", "unsupported boundary type " + t + " in " + cj)
+            let id = provider(pkg, info)
+            let get = prefix + "_get"
+            row(["import",id,name,"cangjie_js",get,t,"0",if (property.isVar) { "as=get" } else { "as=read" }])
+            pending.add(PendingBinding("import", property.getters[0], get, t, []))
+            if (property.isVar) {
+                let set = prefix + "_set"
+                row(["import",id,name,"cangjie_js",set,"Unit","1","value",t,"as=set"])
+                pending.add(PendingBinding("import", property.setters[0], set, "Unit", [t]))
+            }
         } else if (let Some(v) <- (d as VarDecl)) {
             jsRequire(!imported && !info.isAsync, "unsupported import or async global " + cj)
             let t = d.GetTy().getOrThrow().String()

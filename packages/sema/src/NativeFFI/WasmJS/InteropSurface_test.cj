@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{FuncTy, Package, PrimitiveTy, Ty, TypeKind}
+import cjcj::ast.{AddCurFile, FuncTy, Package, PrimitiveTy, Ty, TypeKind}
 import cjcj::basic.{DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OSType, OutputMode}
 import cjcj::parse.Parser
@@ -19,6 +19,8 @@ class WasmJsSurfaceTest {
         @Assert(file.decls.size,types.size)
         let pkg = Package("demo")
         pkg.files.add(file)
+        AddCurFile(pkg)
+        if (enabled) { PrepareWasmJsGlobals(pkg) }
         for (i in 0..types.size) {
             file.decls[i].SetTy(types[i])
             file.decls[i].mangledName = "resolved_" + i.toString()
@@ -52,6 +54,20 @@ class WasmJsSurfaceTest {
         @Expect(record.groups.contains("tag"))
         @Expect(record.operations.size,5)
         @Expect(model.bindings[0].targetName,"resolved_0")
+    }
+
+    @TestCase
+    func hostGlobalsUseAccessorImports(): Unit {
+        let i = PrimitiveTy(TypeKind.TYPE_INT32)
+        let (surface, errors) = resolve(#"
+@JS[module: "./settings.mjs", name: "limit"] foreign var limit: Int32
+@JS[module: "./settings.mjs", name: "version"] foreign let version: Int32
+"#, [i, i])
+        @Assert(errors, 0u64)
+        let api = WasmJsExportRecord.Parse(surface.BindMangledNames().manifest)
+        let modes = api.operations.toArray().map { op => op.row[op.row.size - 1] }
+        @Expect(modes.size, 3)
+        for (mode in ["as=get", "as=set", "as=read"]) { @Expect(modes.contains(mode)) }
     }
 
     @TestCase
