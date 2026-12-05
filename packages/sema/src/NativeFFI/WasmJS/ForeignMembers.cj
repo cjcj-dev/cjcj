@@ -134,7 +134,9 @@ class JsForeignBridges {
             let obj = proxies.contains(t.ToString())
             let pt: Type = if (obj) { PrimitiveType("UInt32") } else { (ASTCloner.Clone(t) as Type).getOrThrow() }
             params.add(CreateFuncParam(p.identifier.Val(), pt, None, None))
-            let arg = CreateRefExpr(p.identifier.Val())
+            let arg = CreateRefExpr(p, f)
+            arg.begin = f.end
+            arg.end = f.end
             args.add(CreateFuncArg(if (obj) { CreateMemberAccess(arg, tokenProperty) } else { arg }))
             objects.add(obj)
         }
@@ -157,7 +159,10 @@ class JsForeignBridges {
             else if (let Some(cls) <- proxy) {
                 CreateCallExpr(CreateRefExpr(cls), ArrayList<FuncArg>([CreateFuncArg(call), CreateFuncArg(CreateUnitExpr())]))
             } else { call }
-        body.body = CreateBlock(ArrayList<Node>([value]))
+        let block = CreateBlock(ArrayList<Node>([value]))
+        block.begin = f.end
+        block.end = f.end
+        body.body = block
         body.DisableAttr(Attribute.C)
         makeManaged(f)
     }

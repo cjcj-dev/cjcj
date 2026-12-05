@@ -92,7 +92,7 @@ private func descriptorFunctions(t: String, suffix: String): String {
         let lower = if (copiedValue(item)) { helperName("write", item) + suffix + "(x)" }
             else if (item == "Bool") { "if (x) { 1u8 } else { 0u8 }" } else { "x" }
         return read + "if (p.read() == 0) { None } else { Some(" + lift + ") }\n} }\n" +
-            write + "let p = LibC.malloc<UInt8>(count: 16)\nif (let Some(x) <- v) { " +
+            write + "let p = LibC.malloc<UInt8>(count: 16)\nif (p.isNull()) { return p }\nCPointer<UInt64>(p + 8).write(0u64)\nif (let Some(x) <- v) { " +
             "p.write(1u8)\n" + slot + ".write(" + lower + ")\n} else { p.write(0u8) }\np\n} }"
     }
     let str = t == "String"
@@ -102,7 +102,7 @@ private func descriptorFunctions(t: String, suffix: String): String {
         "let bytes = Array<UInt8>(" + len + ", { i => data.read(i) })\n" +
         (if (str) { "String.fromUtf8(bytes)" } else { "bytes" }) + "\n} }\n" + write +
         "let data = " + (if (str) { "v.toArray()" } else { "v" }) + "\n" +
-        "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nlet raw = p + 24\n" +
+        "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nif (p.isNull()) { return p }\nlet raw = p + 24\n" +
         "CPointer<" + rawPtr + ">(p).write(raw)\nCPointer<UInt64>(raw).write(0u64)\n" +
         "CPointer<Int64>(raw + 8).write(data.size)\n" +
         (if (str) { "CPointer<UInt32>(p + 4).write(0u32)\nCPointer<UInt32>(p + 8).write(UInt32(data.size))\n" }
