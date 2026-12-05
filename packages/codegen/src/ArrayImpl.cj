@@ -484,7 +484,9 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         return Some(LLVMNullValue())
     }
     let aggregateType = destCGType.GetLLVMType()
-    if (!irBuilder.IsTypeContainsRef(aggregateType)) {
+    // Both managed-owner paths have already emitted their barriers. Preserve
+    // typed root slots when copying the remaining native Wasm aggregate.
+    if (!irBuilder.IsTypeContainsRef(aggregateType) || irBuilder.GetCGModule().GetCGContext().GetCompileOptions().target.IsWasm()) {
         irBuilder.CopyNativeAggregate(aggregateType, source, addr.GetRawValue())
         return Some(LLVMNullValue())
     }
