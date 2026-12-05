@@ -14,8 +14,12 @@ public class Wasm_CJNATIVE <: Gnu {
     }
 
     private func CangjieLibPath(): String {
-        return FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"),
-            driverOptions.GetCangjieLibTargetPathName())
+        let target = driverOptions.GetCangjieLibTargetPathName()
+        if (driverOptions.wasmThreads) {
+            let threaded = FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "install-ON/lib"), target)
+            if (FileUtil.FileExist(FileUtil.JoinPath(threaded, "libcangjie-std-core.a"))) { return threaded }
+        }
+        return FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "lib"), target)
     }
 
     public override func PrepareDependencyPath(): Bool {
