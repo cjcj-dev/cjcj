@@ -418,9 +418,9 @@ class ArenaA2CW5cTest {
         let f8 = makeFixture()
         let (res8, cold8, _) = f8.Build(workers: 8)
 
-        // Positive controls: both direct and fallback bodies were translated, and global uses are populated.
+        // All source bodies are emitted directly, including the nested generic functions.
         @Assert(res1.directTranslatedCount > 0)
-        @Assert(res1.fallbackTranslatedCount > 0)
+        @Expect(res1.fallbackTranslatedCount, 0)
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
         @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
 

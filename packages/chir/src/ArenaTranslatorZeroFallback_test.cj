@@ -121,7 +121,7 @@ class ArenaTranslatorZeroFallbackTest {
         let (binding, decl) = TupleBinding(f, "item")
         let pattern = (binding.irrefutablePattern.getOrThrow() as TuplePattern).getOrThrow()
         pattern.patterns.remove(at: 1)
-        CheckTupleBindingFallback(f, binding, decl)
+        CheckTupleBinding(f, binding, decl)
     }
 
     @TestCase
@@ -146,11 +146,11 @@ class ArenaTranslatorZeroFallbackTest {
         @Expect(ArenaTranslator.Prepare(ast, shell, types, chirType, context, globals, options).isNone(), true)
     }
 
-    private func CheckTupleBindingFallback(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
+    private func CheckTupleBinding(f: ArenaASTFixture, binding: VarWithPatternDecl, decl: VarDecl): Unit {
         f.Add("destructure", [binding, CreateRefExpr(decl)], f.intTy)
         let (stats, _, _) = f.Build()
-        @Expect(stats.directTranslatedCount, 0)
-        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, stats.arena, "destructure"), 42)
     }
 
@@ -299,8 +299,8 @@ class ArenaTranslatorZeroFallbackTest {
             @Expect(e.message, "")
             return
         }
-        @Expect(stats.directTranslatedCount, 0)
-        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
         let fields = ArenaASTExecuteValue(f, stats.arena, "payload_case").GetElements()
         @Assert(fields.size, 2)
         @Expect(fields[0].GetBool(), true)

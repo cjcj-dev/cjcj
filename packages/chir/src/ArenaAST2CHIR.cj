@@ -13,7 +13,7 @@ import std.collection.*
 import std.convert.*
 import std.core.Box as CoreBox
 import std.sort.*
-import std.sync.{AtomicBool, AtomicInt64}
+import std.sync.{AtomicInt64}
 
 import cjcj::ast.ASTKind
 import cjcj::ast.ASTKindName
@@ -60,16 +60,6 @@ import cjcj::incremental_compilation.{CompilationCache, IncreKind}
 import cjcj::sema.GenericInstantiation.GenericInstantiationManager
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, FileUtil,
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_VAR}
-
-private let FALLBACK_BATCH_SIZE: Int64 = 256
-
-private class FallbackBodySlot {
-    var publish: Option<() -> Unit> = None
-    let maybeUnreachable = HashMap<Block, Expression>()
-    var prepDelta: Option<PreparedDelta> = None
-    var extraDeltas: Option<HashMap<Int64, PreparedDelta>> = None
-    let mergedPtrGroupIds: ArrayList<Int64> = ArrayList<Int64>()
-}
 
 internal func ArenaCompactLambdaParams(values: ArrayList<Value>, start: Int64): Unit {
     let total = values.size
@@ -1070,6 +1060,8 @@ public class ArenaAST2CHIR {
         let bodies = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<Int64>()
         let schedule = { decl: AstDecl =>
+            if (kind == IncreKind.INCR && decl.astKind == ASTKind.FUNC_DECL && !decl.toBeCompiled &&
+                !IsSrcCodeImportedGlobalDecl(decl)) { return }
             let fn = ChIRFunction(decl).getOrThrow()
             if (scheduled.add(fn.nodeId)) { bodies.add((decl, fn, None)) }
         }
@@ -1154,6 +1146,7 @@ public class ArenaAST2CHIR {
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FunctionBodies")) {
             TranslateFunctionBodies(arena, bodies, workers)
         }
+        var userBodyFallbacks = 0i64
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Finish")) {
             TranslateVecDecl(globalAndStaticVars, CreateTranslator())
             TranslateAnnotationRelatedDecls(arena)
@@ -1162,13 +1155,17 @@ public class ArenaAST2CHIR {
             for (fn in cold.GetGlobalFunctionsRef()) {
                 let id = types.ImportFunctionDecl(fn)
                 arena.RegisterFunctionId(fn, id)
-                if (fn.GetBody().isSome() && !arena.HasBody(id)) { PublishFallback(arena, fn) }
+                if (fn.GetBody().isSome() && !arena.HasBody(id)) {
+                    if (scheduled.contains(fn.nodeId)) { userBodyFallbacks++ }
+                    PublishFallback(arena, fn)
+                }
             }
             FillArenaMetadata(arena)
             CaptureArenaDeclarationMetadata(arena, cold)
         }
         maybeUnreachable.clear()
         if (opts.enableTimer) {
+            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", userBodyFallbacks)
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
         }
@@ -1920,7 +1917,7 @@ public class ArenaAST2CHIR {
         RemoveUnusedCJMPExtends(CurrentPackage(), commonDecls)
     }
 
-    private func ProcessClassStructVarInits(trans: Translator): Unit {
+    private func ProcessClassStructVarInits(trans: InitializerTranslator): Unit {
         if (!opts.IsCompilingCJMP()) {
             return
         }
@@ -2214,7 +2211,6 @@ public class ArenaAST2CHIR {
     private func TranslateFunctionBodies(arena: ChirArenaPackage,
         bodies: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, workers: Int64): Unit {
         let workerCount = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        let fallbackPending = ArrayList<(AstDecl, Function)>()
         let items = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<FuncId>()
         let rootIds = HashSet<Int64>()
@@ -2273,314 +2269,71 @@ public class ArenaAST2CHIR {
         let chunkSize = ARENA_A2C_DIRECT_BATCH
         let chunkCount = (itemCount + chunkSize - 1) / chunkSize
         let baseExceptionType = ResolveBaseExceptionObjectType()
-        let chunks = Array<ArenaBodyTranslationContext>(chunkCount, { _ =>
-            ArenaBodyTranslationContext(arena.typeArena, chirType.Fork(builder), globalCache, builder.context, baseExceptionType)
+        let packageInit = CurrentPackage().GetPackageInitFunc()
+        let names = ArenaBodyNames(arena.typeArena)
+        let chunks = Array<ArenaBodyTranslationContext>(chunkCount, { chunk =>
+            ArenaBodyTranslationContext(arena.typeArena, chirType, globalCache, builder.context, baseExceptionType,
+                mono: mono.map({ registry => ArenaMonoFunctions(registry, UInt64(chunk)) }))
         })
-        let output = Array<Option<(ArenaTranslator, ChirFuncArena)>>(itemCount, repeat: None)
+        let output = Array<Option<ArenaBodyBuilder>>(itemCount, repeat: None)
+        let errors = Array<Option<Exception>>(chunkCount, repeat: None)
         builder.context.MergeTypes()
         arena.typeArena.WithReadOnlyTypes({ =>
             builder.context.WithFunctionWorkers({ =>
                 ArenaRunSlotWorkers(chunkCount, workerCount, { _ =>
                     { chunk: Int64 =>
                         let start = chunk * chunkSize
-                        for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
-                            let (decl, fn, subst) = items[i]
-                            if (subst.isSome() || kind != IncreKind.INCR) {
-                                output[i] = ArenaTranslator.LowerFunction(decl, fn, chunks[chunk], opts, mono, subst)
+                        let ctx = chunks[chunk]
+                        try {
+                            for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
+                                let (decl, fn, subst) = items[i]
+                                let body = ChirFuncArena(arena.typeArena, functionId: ctx.pool.LookupFunction(fn))
+                                let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, builder.context, names: names)
+                                let translator = Translator(ctx.builder, ctx.chirType, globalCache, emit, fn, opts,
+                                    localConstVars, localConstFuncs, gim, overrideSrcFuncResolver, packageInit,
+                                    baseExceptionType, ArenaFunctionValues(isComputingAnnos), ctx.mono, subst)
+                                if (translator.Lower(decl)) { output[i] = emit }
                             }
+                        } catch (e: Exception) {
+                            errors[chunk] = Some(e)
                         }
                     }
                 })
             })
         })
-        // Diagnose unsupported specializations in source order, before installing bodies.
-        for (i in 0..itemCount) {
-            if (output[i].isSome()) { continue }
-            let (decl, fn, subst) = items[i]
-            if (subst.isSome()) { throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier()) }
-            if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-            fallbackPending.add((decl, fn))
+        for (error in errors) {
+            if (let Some(failure) <- error) {
+                // No worker publishes a body. Release the declaration shells after they have all joined.
+                for ((_, fn, _) in items) { ReleaseDeclarationShell(fn) }
+                throw failure
+            }
         }
         for (chunk in chunks) { chirType.MergeFrom(chunk.chirType) }
         builder.context.MergeTypes()
         let remaps = Array<ProvisionalIdMaps>(chunkCount, { i => chunks[i].pool.CommitTo(arena.typeArena) })
         for (i in 0..itemCount) {
-            if (let Some((work, body)) <- output[i]) {
+            if (let Some(emit) <- output[i]) {
+                let body = emit.body
+                let id = body.FunctionId()
+                let (_, shell, _) = items[i]
                 body.PatchProvisionalIds(remaps[i / chunkSize])
-                PublishDirectBody(arena, work, body, freeze: true)
+                for ((block, term) in emit.maybeUnreachable) {
+                    arena.maybeUnreachable[(UInt64(id) << 32) | UInt64(block)] = term
+                }
+                body.Freeze()
+                PublishBody(arena, body)
+                arena.RecordDefinedDeclaration(id, shell)
+                ReleaseDeclarationShell(shell)
+                directTranslatedCount++
             }
-        }
-        if (opts.enableTimer) {
-            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", fallbackPending.size)
-        }
-        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FallbackBodies")) {
-            TranslateFallbackBodies(arena, fallbackPending, workerCount)
         }
     }
 
-    private func TranslateFallbackBodies(arena: ChirArenaPackage,
-        fallbackPending: ArrayList<(AstDecl, Function)>, workerCount: Int64): Unit {
-        let filtered = ArrayList<(AstDecl, Function)>()
-        let seen = HashSet<FuncId>()
-        for ((decl, fn) in fallbackPending) {
-            let id = arena.typeArena.ImportFunctionDecl(fn)
-            if (!arena.HasBody(id) && seen.add(id)) {
-                filtered.add((decl, fn))
-            }
+    private func ReleaseDeclarationShell(shell: Function): Unit {
+        if (let Some(group) <- shell.GetBody()) {
+            builder.context.FreeMemoryInFunc(group)
+            shell.DestroyFuncBody()
         }
-        if (filtered.isEmpty()) { return }
-        if (workerCount <= 1 || filtered.size <= 1) {
-            for ((decl, fn) in filtered) {
-                let id = arena.typeArena.ImportFunctionDecl(fn)
-                if (arena.HasBody(id)) { continue }
-                TranslateFallbackDecl(arena, decl, fn)
-            }
-            return
-        }
-        let snapshotPkgInit = CurrentPackage().GetPackageInitFunc()
-        let snapshotBaseExcTy = ResolveBaseExceptionObjectType()
-        builder.context.MergeTypes()
-        let ownerThreadId = Thread.currentThread.id
-        let knownStrings = HashSet<String>()
-        var batchStart: Int64 = 0
-        while (batchStart < filtered.size) {
-            let baseOffset = batchStart
-            let batchEnd = min(baseOffset + FALLBACK_BATCH_SIZE, filtered.size)
-            let batchLen = batchEnd - baseOffset
-            let activeWorkers = min(workerCount, batchLen)
-            let slots = Array<FallbackBodySlot>(batchLen, { _ => FallbackBodySlot() })
-            let workerChirTypes = Array<Option<CHIRType>>(activeWorkers, repeat: None)
-            let publishArmed = AtomicBool(false)
-            let newWorker = builder.FunctionWorkerFactory({ =>
-                publishArmed.load() && Thread.currentThread.id == ownerThreadId
-            })
-            let initialCompileTimeMark = builder.GetCompileTimeValueMark()
-            let extraFuncs = ArrayList<(Function, Int64)>()
-            var canSkip = true
-            for (k in 0..batchLen) {
-                if (filtered[baseOffset + k][1].GetBody().map({ b => !b.GetBlocksRef().isEmpty() }) ?? false) {
-                    canSkip = false
-                    break
-                }
-            }
-            let canSkipSharedUsers = canSkip
-            try {
-                // Step A: Parallel legacy translation, CONST flagging, FlatForInExpr, and read-only Prepare scan.
-                arena.typeArena.WithReadOnlyTypes({ =>
-                    builder.context.WithFunctionWorkers({ =>
-                        let nextIdx = AtomicInt64(0)
-                        let workers = Array<Future<Unit>>(activeWorkers, { w =>
-                            let workerBuilder = newWorker(w)
-                            let workerChirType = chirType.Fork(workerBuilder)
-                            workerChirTypes[w] = Some(workerChirType)
-                            spawn {
-                                let runLoop = { =>
-                                    while (true) {
-                                        let k = nextIdx.fetchAdd(1)
-                                        if (k >= batchLen) { break }
-                                        let (decl, fn) = filtered[baseOffset + k]
-                                        workerBuilder.SetCompileTimeValueMark(initialCompileTimeMark)
-                                        let trans = CreateWorkerTranslator(workerBuilder, workerChirType,
-                                            slots[k].maybeUnreachable, snapshotPkgInit, snapshotBaseExcTy)
-                                        trans.SetTopLevel(decl)
-                                        let _ = Translator.TranslateASTNode(decl, trans)
-                                        if (let Some(group) <- fn.GetBody()) {
-                                            if (fn.TestAttr(Attribute.CONST)) { SetCompileTimeValueFlagRecursively(group) }
-                                            FlatForInExpr(workerBuilder).RunOnFunc(fn)
-                                            slots[k].prepDelta = Some(ChirArenaImporter.ScanForPrepare(fn, arena, knownStrings))
-                                        }
-                                        for (v in workerBuilder.GetUnpublishedValues()) {
-                                            if (let Some(extraFn) <- (v as Function)) {
-                                                if (let Some(extraGroup) <- extraFn.GetBody()) {
-                                                    if (extraFn.TestAttr(Attribute.CONST)) {
-                                                        SetCompileTimeValueFlagRecursively(extraGroup)
-                                                    }
-                                                    FlatForInExpr(workerBuilder).RunOnFunc(extraFn)
-                                                    let map = if (let Some(existing) <- slots[k].extraDeltas) {
-                                                        existing
-                                                    } else {
-                                                        let fresh = HashMap<Int64, PreparedDelta>()
-                                                        slots[k].extraDeltas = Some(fresh)
-                                                        fresh
-                                                    }
-                                                    map[extraFn.nodeId] = ChirArenaImporter.ScanForPrepare(extraFn, arena, knownStrings)
-                                                }
-                                            }
-                                        }
-                                        slots[k].publish = workerBuilder.FinishFunction()
-                                    }
-                                }
-                                if (canSkipSharedUsers) { WithSkipSharedUserTracking(runLoop) } else { runLoop() }
-                            }
-                        })
-                        var firstError: Option<Exception> = None
-                        for (worker in workers) {
-                            try { worker.get() } catch (e: Exception) {
-                                if (firstError.isNone()) { firstError = Some(e) }
-                            }
-                        }
-                        if (let Some(e) <- firstError) { throw e }
-                    })
-                })
-
-                // Step B: Deterministic merge, ordered delta commit, parallel arena import, and serial publish.
-                for (w in 0..activeWorkers) {
-                    if (let Some(wt) <- workerChirTypes[w]) { chirType.MergeFrom(wt) }
-                }
-                builder.context.MergeTypes()
-
-                publishArmed.store(true)
-                let pkgFunctions = CurrentPackage().GetGlobalFunctionsRef()
-                let contextValues = builder.context.GetAllocatedValues()
-                let toImport = ArrayList<(Function, Int64, Option<PreparedDelta>)>()
-                for (k in 0..batchLen) {
-                    let oldFuncCount = pkgFunctions.size
-                    if (let Some(publish) <- slots[k].publish) {
-                        let start = contextValues.size
-                        builder.context.SetMergedPtrKeySink(Some(slots[k].mergedPtrGroupIds))
-                        try {
-                            publish()
-                        } finally {
-                            builder.context.SetMergedPtrKeySink(None)
-                        }
-                        ArenaCompactLambdaParams(contextValues, start)
-                    }
-                    let (_, fn) = filtered[baseOffset + k]
-                    if (fn.GetBody().isSome()) {
-                        toImport.add((fn, k, slots[k].prepDelta))
-                    }
-                    for (fi in oldFuncCount..pkgFunctions.size) {
-                        let extraFn = pkgFunctions[fi]
-                        extraFuncs.add((extraFn, k))
-                        if (extraFn.GetBody().isSome()) {
-                            let extraDelta: Option<PreparedDelta> = if (let Some(map) <- slots[k].extraDeltas) {
-                                map.get(extraFn.nodeId)
-                            } else { None }
-                            toImport.add((extraFn, k, extraDelta))
-                        }
-                    }
-                }
-
-                let importCount = toImport.size
-                let importIds = Array<FuncId>(importCount, repeat: ARENA_INVALID_ID)
-                for (j in 0..importCount) {
-                    let (fn, _, deltaOpt) = toImport[j]
-                    let id = arena.FindFunctionId(fn) ?? arena.typeArena.ImportFunctionDecl(fn)
-                    importIds[j] = id
-                    var declaration = arena.typeArena.ReadFunction(id)
-                    if (!declaration.defined) {
-                        declaration.defined = true
-                        let attrs = fn.SnapshotAttrs()
-                        declaration.attrBits = attrs.GetRawAttrs()
-                        declaration.attrHigh = attrs.GetHiAttrs()
-                        arena.typeArena.SetFunction(id, declaration)
-                    }
-                    if (let Some(delta) <- deltaOpt) {
-                        ChirArenaImporter.CommitPreparedDelta(delta, arena, knownStrings)
-                    } else {
-                        ChirArenaImporter.PrepareFunction(fn, arena)
-                    }
-                }
-
-                let importedBodies = Array<Option<ChirFuncArena>>(importCount, repeat: None)
-                arena.typeArena.WithReadOnlyTypes({ =>
-                    ArenaRunSlotWorkers(importCount, activeWorkers, { _ =>
-                        { j: Int64 =>
-                            let (fn, _, _) = toImport[j]
-                            importedBodies[j] = Some(ChirArenaImporter.ImportPreparedFunction(fn, arena,
-                                skipSharedUserOrder: canSkipSharedUsers))
-                        }
-                    })
-                })
-
-                for (j in 0..importCount) {
-                    let (fn, slotIdx, _) = toImport[j]
-                    let body = importedBodies[j].getOrThrow()
-                    ArenaApplyMaybeUnreachable(arena, body, fn.GetBody().getOrThrow(), slots[slotIdx].maybeUnreachable)
-                    PublishBody(arena, body)
-                    arena.RecordDefinedDeclaration(importIds[j], fn)
-                }
-                fallbackTranslatedCount += batchLen
-            } finally {
-                let takenBySlot = Array<ArrayList<ArrayList<Base>>>(batchLen, { k =>
-                    builder.context.TakeAllocatedPtrsByIds(slots[k].mergedPtrGroupIds)
-                })
-                let extraBySlot = Array<ArrayList<Function>>(batchLen, { _ => ArrayList<Function>() })
-                for ((extraFn, slotIdx) in extraFuncs) { extraBySlot[slotIdx].add(extraFn) }
-                let releaseSlot = { k: Int64 =>
-                    let (_, fn) = filtered[baseOffset + k]
-                    let taken = takenBySlot[k]
-                    if (!taken.isEmpty()) {
-                        if (let Some(group) <- fn.GetBody()) { CHIRContext.ClearBlocksAndGroupFast(group) }
-                        for (extraFn in extraBySlot[k]) {
-                            if (let Some(extraGroup) <- extraFn.GetBody()) {
-                                CHIRContext.ClearBlocksAndGroupFast(extraGroup)
-                            }
-                        }
-                        CHIRContext.FreeDetachedPtrLists(taken, skipSharedUsers: canSkipSharedUsers)
-                        fn.DestroyFuncBody()
-                        for (extraFn in extraBySlot[k]) { extraFn.DestroyFuncBody() }
-                    } else {
-                        let releaseEmpty = { =>
-                            ChirArenaImporter.ReleaseLegacyBody(fn, None)
-                            for (extraFn in extraBySlot[k]) { ChirArenaImporter.ReleaseLegacyBody(extraFn, None) }
-                        }
-                        if (canSkipSharedUsers) { WithSkipSharedUserTracking(releaseEmpty) } else { releaseEmpty() }
-                    }
-                }
-                if (activeWorkers <= 1) {
-                    for (k in 0..batchLen) { releaseSlot(k) }
-                } else {
-                    let nextRelease = AtomicInt64(0)
-                    let releaseWorkers = Array<Future<Unit>>(activeWorkers, { _ =>
-                        spawn {
-                            while (true) {
-                                let k = nextRelease.fetchAdd(1)
-                                if (k >= batchLen) { break }
-                                releaseSlot(k)
-                            }
-                        }
-                    })
-                    var releaseError: Option<Exception> = None
-                    for (worker in releaseWorkers) {
-                        try { worker.get() } catch (e: Exception) {
-                            if (releaseError.isNone()) { releaseError = Some(e) }
-                        }
-                    }
-                    if (let Some(e) <- releaseError) { throw e }
-                }
-            }
-            batchStart = batchEnd
-        }
-    }
-
-    private func TranslateFallbackDecl(arena: ChirArenaPackage, decl: AstDecl, fn: Function): Unit {
-        if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-        // Compatibility for AST forms or compilation modes the direct translator cannot represent yet.
-        let canSkipShared = !(fn.GetBody().map({ b => !b.GetBlocksRef().isEmpty() }) ?? false)
-        let runDecl = { =>
-            let oldCount = CurrentPackage().GetGlobalFunctionsRef().size
-            let trans = CreateTranslator()
-            trans.SetTopLevel(decl)
-            var published = false
-            try {
-                let _ = Translator.TranslateASTNode(decl, trans)
-                MergeColdAllocations()
-                PublishFallback(arena, fn, skipSharedUserOrder: canSkipShared)
-                let functions = CurrentPackage().GetGlobalFunctionsRef()
-                for (i in oldCount..functions.size) {
-                    PublishFallback(arena, functions[i], skipSharedUserOrder: canSkipShared)
-                }
-                fallbackTranslatedCount++
-                published = true
-            } finally {
-                if (!published) { maybeUnreachable.clear() }
-                MergeColdAllocations()
-                ChirArenaImporter.ReleaseLegacyBody(fn, Some(builder.context))
-                ReleaseNewLegacyBodies(oldCount)
-            }
-        }
-        if (canSkipShared) { WithSkipSharedUserTracking(runDecl) } else { runDecl() }
     }
 
     private func ReleaseNewLegacyBodies(oldCount: Int64): Unit {
@@ -2650,7 +2403,7 @@ public class ArenaAST2CHIR {
             let entry = initFunc.GetBody().getOrThrow().GetEntryBlock().getOrThrow()
             let trans = CreateTranslator()
             trans.SetCurrentBlock(entry)
-            let value = Translator.TranslateASTNode(expr, trans).getOrThrow()
+            let value = InitializerTranslator.TranslateASTNode(expr, trans).getOrThrow()
             let parentBlock = trans.GetCurrentBlock()
             let store = builder.CreateStore(value, globalVar, parentBlock)
             parentBlock.AppendExpression(store)
@@ -2662,7 +2415,6 @@ public class ArenaAST2CHIR {
         }
         for ((decl, funcDef) in annoFactoryFuncs) {
             let trans = CreateTranslator()
-            trans.SetTopLevel(decl)
             trans.TranslateAnnoFactoryFuncBody(decl, funcDef)
         }
     }
@@ -2712,12 +2464,12 @@ public class ArenaAST2CHIR {
         }
     }
 
-    private func TranslateVecDecl(decls: ArrayList<AstDecl>, trans: Translator): Unit {
+    private func TranslateVecDecl(decls: ArrayList<AstDecl>, trans: InitializerTranslator): Unit {
         for (decl in decls) {
             if (noNeedToTranslateDecls.contains(decl)) {
                 continue
             }
-            let _ = Translator.TranslateASTNode(decl, trans)
+            let _ = InitializerTranslator.TranslateASTNode(decl, trans)
         }
     }
 
@@ -2793,10 +2545,9 @@ public class ArenaAST2CHIR {
         return result
     }
 
-    func CreateTranslator(): Translator {
-        return Translator(builder, chirType, globalCache, localConstVars: localConstVars, localConstFuncs: localConstFuncs,
+    func CreateTranslator(): InitializerTranslator {
+        return InitializerTranslator(builder, chirType, globalCache, localConstVars: localConstVars, localConstFuncs: localConstFuncs,
             deserializedVals: deserializedVals, gim: gim, overrideSrcFuncResolver: overrideSrcFuncResolver, opts: opts,
-            increKind: kind,
             annoFactoryFuncs: annoFactoryFuncs,
             maybeUnreachable: maybeUnreachable,
             isComputingAnnos: isComputingAnnos,
@@ -2821,18 +2572,6 @@ public class ArenaAST2CHIR {
             }
         }
         return None
-    }
-
-    private func CreateWorkerTranslator(workerBuilder: CHIRBuilder, workerChirType: CHIRType,
-        localMaybeUnreachable: HashMap<Block, Expression>, snapshotPkgInit: Option<Function>,
-        snapshotBaseExcTy: Option<Type>): Translator {
-        return Translator(workerBuilder, workerChirType, globalCache, localConstVars: localConstVars,
-            localConstFuncs: localConstFuncs, deserializedVals: deserializedVals, gim: gim,
-            overrideSrcFuncResolver: overrideSrcFuncResolver, opts: opts, increKind: kind,
-            annoFactoryFuncs: annoFactoryFuncs, maybeUnreachable: localMaybeUnreachable,
-            isComputingAnnos: isComputingAnnos, initFuncsForAnnoFactory: initFuncsForAnnoFactory,
-            packageInitFunc: snapshotPkgInit, baseExceptionObjectTy: snapshotBaseExcTy,
-            usePackageSnapshots: true)
     }
 
     private func GlobalDeclAnalysis(pkg: AstPackage, workers: Int64): ArrayList<ArenaInitFileVars> {
@@ -4540,7 +4279,7 @@ public class ArenaAST2CHIR {
         }
         let initExpr = RequireExpr(varDecl.initializer, "global variable initializer")
         if (IsSimpleLiteralValue(initExpr)) {
-            if (let Some(litExpr) <- (Translator.GetDesugaredExpr(initExpr) as AstLitConstExpr)) {
+            if (let Some(litExpr) <- (InitializerTranslator.GetDesugaredExpr(initExpr) as AstLitConstExpr)) {
                 let declTy = chirType.TranslateType(varDecl)
                 let initTy = chirType.TranslateType(initExpr)
                 return !declTy.IsEqual(initTy)
@@ -4550,7 +4289,7 @@ public class ArenaAST2CHIR {
     }
 
     private func IsSimpleLiteralValue(node: AstExpr): Bool {
-        let realNode = Translator.GetDesugaredExpr(node)
+        let realNode = InitializerTranslator.GetDesugaredExpr(node)
         if (realNode.astKind != ASTKind.LIT_CONST_EXPR) {
             return false
         }

@@ -286,7 +286,7 @@ class ArenaMonoLoweringTest {
     }
 
     @TestCase
-    func fallbackRejectsConcreteCalleeEvenWhenRegistered(): Unit {
+    func unsafeCallUsesRegisteredSpecialization(): Unit {
         let m = MonoFixture()
         let constant = m.f.Add("constant", [m.f.Integer(7)], m.f.intTy)
         m.GenericDecl(constant, [m.Formal("T")])
@@ -295,12 +295,11 @@ class ArenaMonoLoweringTest {
         m.f.Add("caller", [call], m.f.intTy)
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
-        let reason = try { m.f.Build(); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(reason, "compatibility lowering cannot bind catalog specialization of constant")
+        @Expect(BuildOrReportApply(m, "caller"), "emitted Apply to " + GLOBAL_VALUE_PREFIX + m.Collect().funcItems[0].mangledName)
     }
 
     @TestCase
-    func fallbackConstructorRejectsGenericFieldInitializer(): Unit {
+    func constructorUsesSpecializedFieldInitializer(): Unit {
         let m = MonoFixture()
         let f = m.f
         let constant = f.Add("constant", [f.Integer(7)], f.intTy)
@@ -327,7 +326,7 @@ class ArenaMonoLoweringTest {
         cls.body.getOrThrow().decls.add(ctor)
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
-        @Expect(BuildOrReportApply(m, "initHolder"), "compatibility lowering cannot bind catalog specialization of constant")
+        @Expect(BuildOrReportApply(m, "initHolder"), "emitted Apply to " + GLOBAL_VALUE_PREFIX + m.Collect().funcItems[0].mangledName)
     }
 
     private func AddMakeArray(m: MonoFixture, element: Ty): FuncDecl {
@@ -348,12 +347,12 @@ class ArenaMonoLoweringTest {
     }
 
     @TestCase
-    func fallbackArrayRejectsGenericInitFunc(): Unit {
+    func arrayUsesSpecializedInitFunction(): Unit {
         let m = MonoFixture()
         AddMakeArray(m, m.f.intTy)
         m.Prepare()
         @Assert(m.Collect().funcItems.size, 1)
-        @Expect(BuildOrReportApply(m, "makeArray"), "compatibility lowering cannot bind catalog specialization of initArray")
+        @Expect(BuildOrReportApply(m, "makeArray"), "emitted Apply to " + GLOBAL_VALUE_PREFIX + m.Collect().funcItems[0].mangledName)
         m.f.ast.monoCatalog = None
         @Expect(BuildOrReportApply(m, "makeArray"), "emitted Apply to @initArray")
     }
@@ -390,7 +389,7 @@ class ArenaMonoLoweringTest {
     }
 
     @TestCase
-    func unsupportedSpecializationLeavesPackageUnpublished(): Unit {
+    func unsafeExpressionIsLoweredInSpecializedBody(): Unit {
         let m = MonoFixture()
         let value = m.f.Integer(7)
         value.EnableAttr(AstAttr.UNSAFE)
@@ -401,9 +400,9 @@ class ArenaMonoLoweringTest {
         let catalog = m.Collect()
         @Assert(catalog.funcItems.size, 1)
         let lower = m.f.Lowerer(CHIRContext())
-        let reason = try { lower.BuildArenaPackage(m.f.ast, workers: 4); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(reason, "cannot prepare arena specialization " + GLOBAL_VALUE_PREFIX + catalog.funcItems[0].mangledName)
-        @Expect(lower.GetPackage().isNone())
+        let built = lower.BuildArenaPackageWithStats(m.f.ast, workers: 4)
+        @Expect(built.fallbackTranslatedCount, 0)
+        @Expect(Calls(ArenaASTBody(built.arena, "caller"), catalog.funcItems[0].mangledName), true)
     }
 
     @TestCase

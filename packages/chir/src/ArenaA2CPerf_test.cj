@@ -220,19 +220,19 @@ class ArenaA2CPerfTest {
         }
     }
 
-    private func MakeFallbackAssignNode(f: ArenaASTFixture, name: String, value: Int64): (AstVarDecl, AstExpr) {
+    private func MakeLocalAssignment(f: ArenaASTFixture, name: String, value: Int64): (AstVarDecl, AstExpr) {
         let local = AstVarDecl()
         local.identifier = SrcIdentifier(name)
         local.isVar = true
         local.SetTy(f.intTy)
         local.initializer = f.Integer(0)
-        // Missing AssignExpr.ty triggers fallback lowering cleanly in default mode.
+        // Assignment nodes from this frontend entry point can omit their result type.
         let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(value))
         return (local, assign)
     }
 
     @TestCase
-    func parallelFallbackMultiBatchDeterminismCoversRealConstructs(): Unit {
+    func parallelBodyChunksPreserveWireAndUnreachableLocations(): Unit {
         let totalFuncs: Int64 = 540
         let makeFixture = { =>
             let f = ArenaASTFixture()
@@ -249,7 +249,7 @@ class ArenaA2CPerfTest {
             for (i in 0..totalFuncs) {
                 let kind = i % 6
                 if (kind == 0) {
-                    // match (x) selector fallback
+                    // match (x) with a parameter selector
                     let x = f.Parameter("x", f.intTy)
                     let m = MatchExpr()
                     m.matchMode = true
@@ -268,7 +268,7 @@ class ArenaA2CPerfTest {
                     c2.exprOrDecls = f.Block([f.Call(callee, f.intTy, [])], f.intTy)
                     m.matchCases.add(c1)
                     m.matchCases.add(c2)
-                    let (local, assign) = MakeFallbackAssignNode(f, "m_v_${i}", i)
+                    let (local, assign) = MakeLocalAssignment(f, "m_v_${i}", i)
                     f.Add("fb_match_${i}", [local, assign, m], f.intTy, params: [x])
                 } else if (kind == 1) {
                     // TryExpr with MACRO_INVOKE_BODY + catch + finally + early return (maybeUnreachable)
@@ -284,7 +284,7 @@ class ArenaA2CPerfTest {
                     tryExpr.catchPatterns.add(pat)
                     tryExpr.catchBlocks.add(f.Block([f.Integer(42)], f.intTy))
                     tryExpr.finallyBlock = f.Block([], f.unitTy)
-                    let (local, assign) = MakeFallbackAssignNode(f, "t_v_${i}", i)
+                    let (local, assign) = MakeLocalAssignment(f, "t_v_${i}", i)
                     let fn = f.Add("fb_try_macro_${i}", [local, assign, tryExpr], f.intTy, params: [divisor])
                     earlyRet.refFuncBody = fn.funcBody
                 } else if (kind == 2) {
@@ -298,12 +298,12 @@ class ArenaA2CPerfTest {
                         Some(lamSig))
                     let lam = LambdaExpr(lamBody)
                     lam.SetTy(lamSig)
-                    let (local, assign) = MakeFallbackAssignNode(f, "c_v_${i}", i)
+                    let (local, assign) = MakeLocalAssignment(f, "c_v_${i}", i)
                     let fn = f.Add("fb_const_lam_${i}", [local, assign, lam], lamSig, params: [x])
                     fn.isConst = true
                 } else if (kind == 3) {
-                    // ForInExpr inside fallback function (FlatForInExpr on worker builder)
-                    let (local, assign) = MakeFallbackAssignNode(f, "for_sum_${i}", i)
+                    // ForInExpr flattened inside the worker arena
+                    let (local, assign) = MakeLocalAssignment(f, "for_sum_${i}", i)
                     let range = RangeExpr()
                     range.startExpr = f.Integer(1)
                     range.stopExpr = f.Integer(4)
@@ -319,7 +319,7 @@ class ArenaA2CPerfTest {
                     loop.body = f.Block([acc], f.unitTy)
                     f.Add("fb_forin_${i}", [local, assign, loop, CreateRefExpr(local)], f.intTy)
                 } else if (kind == 4) {
-                    // Nested generic local FuncDecl with upper bound (PrepareLoweringGenericBounds + frozenGenericBounds)
+                    // Nested generic local FuncDecl with a precomputed upper bound
                     let gp = GenericParamDecl()
                     gp.identifier = SrcIdentifier("T_${i}")
                     gp.mangledName = "T_${i}_mangled"
@@ -337,7 +337,7 @@ class ArenaA2CPerfTest {
                     let innerFn = CreateFuncDecl("nested_gen_${i}", Some(innerBody), Some(innerSig))
                     innerFn.mangledName = "nested_gen_${i}"
                     innerFn.EnableAttr(AstAttr.GENERIC)
-                    let (local, assign) = MakeFallbackAssignNode(f, "g_v_${i}", i)
+                    let (local, assign) = MakeLocalAssignment(f, "g_v_${i}", i)
                     f.Add("fb_generic_nested_${i}", [local, assign, innerFn, CreateRefExpr(local)], f.intTy)
                 } else {
                     // ThrowExpr inside try (maybeUnreachable + BaseExceptionObjectType)
@@ -352,7 +352,7 @@ class ArenaA2CPerfTest {
                     pat.SetTy(objectTy)
                     tryExpr.catchPatterns.add(pat)
                     tryExpr.catchBlocks.add(f.Block([f.Integer(i)], f.intTy))
-                    let (local, assign) = MakeFallbackAssignNode(f, "th_v_${i}", i)
+                    let (local, assign) = MakeLocalAssignment(f, "th_v_${i}", i)
                     f.Add("fb_throw_${i}", [local, assign, tryExpr], f.intTy, params: [err])
                 }
             }
@@ -364,9 +364,8 @@ class ArenaA2CPerfTest {
         let f8 = makeFixture()
         let (res8, _, _) = f8.Build(workers: 8)
 
-        // Multi-batch check (> 256 fallback bodies) and exact fallback/direct parity.
-        @Assert(res1.fallbackTranslatedCount > 256)
-        @Assert(res1.directTranslatedCount >= totalFuncs / 6)
+        @Expect(res1.fallbackTranslatedCount, 0)
+        @Assert(res1.directTranslatedCount >= totalFuncs)
         @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
 
@@ -426,12 +425,11 @@ class ArenaA2CPerfTest {
             catalog.Add(MonoItem(constant, TypeSubst([(t, f.intTy)]), "constant_i64", specSig, None))
             f.ast.monoCatalog = Some(catalog)
 
-            // Second ordinary fallback body ensures filtered.size >= 2 so workers=8 enters the parallel path.
-            let (local, assign) = MakeFallbackAssignNode(f, "plain_v", 1)
+            // Include an ordinary body alongside the catalog specialization.
+            let (local, assign) = MakeLocalAssignment(f, "plain_v", 1)
             f.Add("plain_fallback", [local, assign, CreateRefExpr(local)], f.intTy)
 
-            // Condition MatchExpr with ReturnExpr in arm passes ArenaTranslator.Prepare, then demotes
-            // in ArenaTranslator.Run() (unreachable inside MatchCaseOther arm) into fallbackPending.
+            // An early return from a condition-match arm calls the concrete specialization.
             let call = (f.Call(constant, f.intTy, []) as CallExpr).getOrThrow()
             let calleeRef = (call.baseFunc.getOrThrow() as RefExpr).getOrThrow()
             calleeRef.SetTy(specSig)
@@ -453,10 +451,19 @@ class ArenaA2CPerfTest {
             f
         }
 
-        let expected = "compatibility lowering cannot bind catalog specialization of constant"
-        let err1 = try { let _ = makeFixture().Build(workers: 1); "" } catch (e: IllegalStateException) { e.message }
-        let err8 = try { let _ = makeFixture().Build(workers: 8); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(err1, expected)
-        @Expect(err8, expected)
+        for (jobs in [1i64, 8i64]) {
+            let f = makeFixture()
+            let (result, _, _) = f.Build(workers: jobs)
+            @Expect(result.fallbackTranslatedCount, 0)
+            let body = ArenaASTBody(result.arena, "demoted_caller")
+            var concreteCalls = 0i64
+            for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.APPLY) {
+                let id = body.ReadValue(body.Operand(i, 0)).meta
+                if (body.Types().ReadString(body.Types().ReadFunction(id).name) == GLOBAL_VALUE_PREFIX + "constant_i64") {
+                    concreteCalls++
+                }
+            }
+            @Expect(concreteCalls, 1)
+        }
     }
 }

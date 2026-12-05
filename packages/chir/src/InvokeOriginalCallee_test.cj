@@ -103,7 +103,7 @@ public class InvokeOriginalCalleeTest {
         decl.SetTy(AstFuncTy(Array<AstTy>(1, repeat: astInt), astInt))
         let table = FaithfulAST2CHIRNodeMap()
         table.Set(decl, parent)
-        let translator = Translator(builder, CHIRType(builder, CHIRTypeCache()), table,
+        let translator = InitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()), table,
             deserializedVals: HashMap<String, Value>())
         let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
             "_CNhost", srcCodeIdentifier: "host", packageName: "dispatch")

@@ -187,6 +187,10 @@ public class CHIRType {
     // expression; the underlying data type is shared across occurrences.
     public func TranslateType(node: AstNode): Type {
         let ty = node.GetTy() ?? throw IllegalStateException("AST to CHIR requires a resolved Sema type")
+        return TranslateResolvedType(node, ty)
+    }
+
+    func TranslateResolvedType(node: AstNode, ty: AstTy): Type {
         return if (localSlots) { TranslateType(ty, node.resolvedMode) } else { TranslateType(ty) }
     }
 

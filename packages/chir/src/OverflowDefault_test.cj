@@ -40,8 +40,8 @@ public class OverflowDefaultTest {
         return decl
     }
 
-    private func TranslatorFor(builder: CHIRBuilder, table: FaithfulAST2CHIRNodeMap): Translator {
-        return Translator(builder, CHIRType(builder, CHIRTypeCache()), table,
+    private func TranslatorFor(builder: CHIRBuilder, table: FaithfulAST2CHIRNodeMap): InitializerTranslator {
+        return InitializerTranslator(builder, CHIRType(builder, CHIRTypeCache()), table,
             deserializedVals: HashMap<String, Value>())
     }
 

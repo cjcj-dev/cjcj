@@ -310,7 +310,7 @@ class BackportCHIR1129Test {
             let _ = builder.CreateParameter(receiverType, DebugLocation(), stale)
             deserialized[GLOBAL_VALUE_PREFIX + "_CNvalue$varInit"] = stale
         }
-        let translator = Translator(builder, chirTypes, FaithfulAST2CHIRNodeMap(), deserializedVals: deserialized)
+        let translator = InitializerTranslator(builder, chirTypes, FaithfulAST2CHIRNodeMap(), deserializedVals: deserialized)
         let result = translator.TranslateVarInit(field).getOrThrow()
         @Expect(result.GetReturnType().getOrThrow() == context.GetInt64Ty(), true)
         @Expect(result.GetReturnValue().getOrThrow().GetType().getOrThrow().StripAllRefs() == context.GetInt64Ty(),

@@ -142,13 +142,16 @@ private enum ArenaMonoCallee {
 class ArenaMonoFunctions {
     let catalog: MonoCatalog
     let manager: TypeManager
-    private let shells = HashMap<MonoKey, Function>()
-    private let byId = HashMap<FuncId, Function>()
-    private let byDecl = HashMap<Int64, ArrayList<MonoItem>>()
+    private let shells: HashMap<MonoKey, Function>
+    private let byId: HashMap<FuncId, Function>
+    private let byDecl: HashMap<Int64, ArrayList<MonoItem>>
 
     init(catalog: MonoCatalog, manager: TypeManager) {
         this.catalog = catalog
         this.manager = manager
+        shells = HashMap<MonoKey, Function>()
+        byId = HashMap<FuncId, Function>()
+        byDecl = HashMap<Int64, ArrayList<MonoItem>>()
         let names = HashSet<String>()
         for (item in catalog.funcItems) {
             if (!names.add(item.mangledName)) {
@@ -158,6 +161,16 @@ class ArenaMonoFunctions {
             if (!byDecl.contains(id)) { byDecl[id] = ArrayList<MonoItem>() }
             byDecl[id].add(item)
         }
+    }
+
+    // Registration finishes before the body workers start. Substitution may intern
+    // composite semantic types, so only the completed catalog indexes are shared.
+    init(registry: ArenaMonoFunctions, chunk: UInt64) {
+        catalog = registry.catalog
+        shells = registry.shells
+        byId = registry.byId
+        byDecl = registry.byDecl
+        manager = registry.manager.ForkForBodyLight(chunk)
     }
 
     func Register(item: MonoItem, fn: Function): Unit {
@@ -395,21 +408,6 @@ class ArenaTranslator {
         if (!HasBodySignature(node, shell, opts, activeSubst: activeSubst)) { return false }
         let block = (node as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
         return PreFilterNode(block, activeSubst.isSome())
-    }
-
-    static func LowerFunction(node: Decl, shell: Function, ctx: ArenaBodyTranslationContext, opts: GlobalOptions,
-        mono: Option<ArenaMonoFunctions>, subst: Option<TypeSubst>): Option<(ArenaTranslator, ChirFuncArena)> {
-        if (!HasBodySignature(node, shell, opts, activeSubst: subst, workerBody: true)) { return None }
-        let sig = (node as FuncDecl).getOrThrow().funcBody.getOrThrow()
-        let work = ArenaTranslator(node, sig.body, shell, ctx.context, ctx.pool.types, mono: mono,
-            activeSubst: subst, worker: Some(ctx))
-        for (p in sig.paramLists[0].params) {
-            let ty = work.ResolveTy(p) ?? return None
-            if (!NativeType(ctx.chirType.TranslateType(ty))) { return None }
-        }
-        let body = work.Run() ?? return None
-        work.ReleasePrepared()
-        return Some((work, body))
     }
 
     private static func PreFilterRangeBinding(pattern: Pattern): Option<Option<VarDecl>> {
