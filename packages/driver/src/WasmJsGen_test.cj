@@ -1,0 +1,374 @@
+package cjcj::driver
+
+import std.env.getVariable
+import std.fs.*
+import std.process.executeWithOutput
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private func jsRecords(lines: Array<String>): WasmJsExportRecord {
+    if (lines.isEmpty()) { return WasmJsExportRecord.Parse(wasmJsHeader + "\n") }
+    return WasmJsExportRecord.Parse(wasmJsHeader + "\n" + String.join(lines, delimiter: "\n").replace("|","\t") + "\n")
+}
+
+private func jsFails(action: () -> Unit, message: String): Bool {
+    try { action() } catch (e: Exception) {
+        if (e.message.contains(message)) { return true }
+        println("Expected ${message}, received ${e.message}")
+    }
+    return false
+}
+
+private let jsFixture = [
+    "module|dylib", "features|eh", "provider|p|demo|./host.mjs", "import|p|twice|host|twice|Int32|1|x|Int32",
+    "export-func|demo|double|doubleIt|double|Int32|1|x|Int32",
+    "func|demo|text|text|id|String|1|x|String", "func|demo|bytes|bytes|id|Array<UInt8>|1|x|Array<Byte>",
+    "func|demo|list|list|id|JSArray<Int32>|1|xs|JSArray<Int32>",
+    "func|demo|host|host|id|JSObject|1|x|JSObject",
+    "func|demo|rawToken|rawToken|id|UInt32|1|x|JSObject",
+    "func|demo|testStale|testStale|first|JSObject|2|old|UInt32|live|JSObject",
+    "func|demo|fail|fail|fail|Unit|1|message|String",
+    "func|demo|optional|optional|id|Option<Int32>|1|x|Option<Int32>",
+    "func|demo|len|len|rawLength|UInt64|1|text|String",
+    "func|demo|payload|payload|firstByte|UInt8|1|bytes|Array<UInt8>",
+    "func|demo|pointer|pointer|id|CPointer<Byte>|1|p|CPointer<Byte>",
+    "func|demo|big|big|id64|UInt64|1|x|UInt64", "func|demo|small|small|id|Int8|1|x|Int8",
+    "func|demo|f|tag|id|Bool|1|x|Bool","func|demo|g|tag|double|Int32|1|x|Int32","overload-group|tag",
+    "export-var|demo|count|count|Int32|getCount|setCount","export-var|demo|version|version|Int32|getCount",
+    "export-class|demo|Counter|Counter|release","member|Counter|ctor|constructor|id|Counter|1|value|Int32",
+    "member|Counter|method|secret|missingSymbol|Int32|0|Invisible","member|Counter|get|value|id|Int32|0","member|Counter|method|read|id|Int32|0",
+    "func|demo|same|same|id|Counter|1|obj|Counter",
+    "export-struct|demo|Point|Point|id","member|Point|field|x|id|Float64|0",
+    "func|demo|point|point|id|Point|1|p|Point",
+    "export-interface|demo|Reporter|Reporter","member|Reporter|method|report|report|Int32|1|n|Int32",
+    "func|demo|notify|notify|notify|Int32|1|r|Reporter",
+    "callback|Unary|guestInvoke|release|hostInvoke|Int32|1|x|Int32",
+    "func|demo|apply|apply|apply|Int32|1|fn|Unary", "func|demo|getFn|getFn|getCount|Unary|0",
+    "promise|Answer|Int32","func|demo|unwrap|unwrap|id|Answer|1|p|Answer",
+    "future|Later|Int32","func|demo|later|later|id|Later|1|n|Int32",
+    "func|demo|bad|bad|bad|String|0","func|demo|trap|trap|trap|Unit|0"
+]
+
+// A tiny core-module encoder keeps the executable test independent of a WAT compiler.
+// Opcodes below are the complete bodies; registrations carry their exact core signatures.
+private let jsNodeFixture = """
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+const utf8 = s => [...new TextEncoder().encode(s)];
+function u(n) {
+  const bytes = []; do { const b=n&127; n>>>=7; bytes.push(b|(n?128:0)); } while(n); return bytes;
+}
+const vec = items => [...u(items.length),...items.flat()];
+const str = s => vec(utf8(s));
+function fixture(product) {
+  const types=[], imports=[], funcs=[], exports=[], bodies=[];
+  const i=0x7f, j=0x7e, get=0x20, call=0x10, constant=0x41;
+  function signature(args,result) { types.push([0x60,...vec(args),...vec(result)]); return types.length-1; }
+  function imp(ns,name,args,result) {
+    const idx = imports.length;
+    imports.push([...str(ns),...str(name),0,...u(signature(args,result))]); return idx;
+  }
+  let importedFunctions = 0;
+  function fn(name,args,result,code) {
+    funcs.push(signature(args,result)); exports.push([...str(name),0,...u(importedFunctions+funcs.length-1)]);
+    const body=[0,...code,0x0b]; bodies.push([...u(body.length),...body]);
+  }
+  const report = product==='api' ? imp('env','report',[i,i],[i]) : 0;
+  const host = product==='api' ? imp('host','twice',[i],[i]) : 0;
+  const cb = product==='api' ? imp('env','hostInvoke',[i,i],[i]) : 0;
+  const done = product==='api' ? imp('env','cjw_future_complete',[i,i,i],[]) : 0;
+  const observe = product==='api' ? imp('test','observe',[i],[]) : 0;
+  const spawn = product==='thread' ? imp('cangjie_threads','spawn',[i],[i]) : 0;
+  const join = product==='thread' ? imp('env','cjw_thread_join',[i],[i]) : 0;
+  const asyncFn = product==='async' ? imp('host','async',[i],[i]) : 0;
+  const argc = product==='app' ? imp('wasi_snapshot_preview1','args_sizes_get',[i,i],[i]) : 0;
+  importedFunctions=imports.length;
+  if (product === 'thread') imports.push([...str('env'),...str('memory'),2,3,1,2]);
+  if (product === 'api') imports.push([...str('env'),...str('cjw_host_exception_tag'),4,0,...u(signature([i],[]))]);
+  if (product === 'api') {
+    imports.push([...str('test'),...str('guestTag'),4,0,...u(signature([i],[]))]);
+    exports.push([...str('cjw_exception_tag'),4,1]);
+  }
+  const global = n => [i,1,constant,...u(n),0x0b];
+  // malloc advances global 0, free increments global 1. Global 2 stores the exported variable.
+  fn('malloc',[i],[i],[0x23,0,0x23,0,get,0,0x6a,0x24,0]);
+  fn('free',[i],[],[0x23,1,constant,1,0x6a,0x24,1]);
+  fn('cjw_byte_array_typeinfo',[],[i],[constant,32]);
+  for (const [index,name] of ['__wasm_call_ctors','CJ_MRT_CjRuntimeInit','CJ_MRT_PreInitializePackage'].entries()) {
+    fn(name,index===2?[i]:[],[],product==='api'?[constant,index+1,call,observe]:[]);
+  }
+  fn('id',[i],[i],[get,0]); fn('id64',[j],[j],[get,0]);
+  fn('getCount',[],[i],[0x23,2]); fn('setCount',[i],[],[get,0,0x24,2]);
+  fn('release',[i],[],[]);
+  if (product==='api') {
+    fn('double',[i],[i],[get,0,call,host]);
+    fn('first',[i,i],[i],[get,0]);
+    fn('fail',[i],[],[get,0,0x08,1]);
+    fn('cjw_exception_message',[i],[i],[get,0]);
+    fn('rawLength',[i],[j],[get,0,0x28,2,0,0x29,3,8]);
+    fn('firstByte',[i],[i],[get,0,0x28,2,0,0x2d,0,16]);
+    fn('notify',[i],[i],[get,0,constant,7,call,report]);
+    fn('apply',[i],[i],[get,0,constant,6,call,cb]);
+    fn('guestInvoke',[i,i],[i],[get,0,get,1,0x6a]);
+    fn('cjw_future_subscribe',[i,i],[],[get,1,constant,0,get,0,call,done]);
+    fn('cjw_future_unsubscribe',[i,i],[],[]); fn('cjw_sched_drain_one',[],[i],[constant,0]);
+    fn('cjw_dispose',[],[],[constant,4,call,observe]);
+    fn('bad',[],[i],[constant,0x7f]); fn('trap',[],[],[0x00]);
+  } else if (product==='thread') {
+    fn('wasi_thread_start',[i,i],[],[constant,0,get,1,0x36,2,0]);
+    fn('parallel',[i],[i],[get,0,call,spawn,call,join,0x1a,constant,0,0x28,2,0]);
+  } else if (product==='async') fn('ask',[i],[i],[get,0,call,asyncFn]);
+  else fn('_start',[],[i],[constant,0,constant,4,call,argc,0x1a,constant,0,0x28,2,0]);
+  exports.push([...str('memory'),2,0]);
+  const section=(id,body)=>[id,...u(body.length),...body];
+  return Uint8Array.from([0,97,115,109,1,0,0,0,...section(1,vec(types)),...section(2,vec(imports)),
+    ...section(3,vec(funcs)),...(product==='thread'?[]:section(5,[1,0,1])),
+    ...section(6,vec([global(1024),global(0),global(0)])),...section(7,vec(exports)),...section(10,vec(bodies))]);
+}
+const here = file => new URL(file,import.meta.url);
+for (const name of ['api','app','async','thread']) {
+  await writeFile(here(name+'.wasm'),fixture(name));
+  const check = spawnSync(process.execPath,['--check',here(name+'.mjs').pathname]);
+  assert.equal(check.status,0,check.stderr.toString());
+}
+const m = await import('./api.mjs');
+assert.throws(() => m.tag(true),/new/);
+await assert.rejects(m.later(2),/new/);
+const calls=[], guestTag=new WebAssembly.Tag({parameters:['i32']});
+const pending=m.load({imports:{test:{guestTag,observe(n) {
+  calls.push(n); if(n<4) assert.throws(() => m.doubleIt(2),/starting/);
+}}}});
+assert.equal(m.load(),pending);
+await assert.rejects(m.load({}),/starting/);
+const api=await pending;
+await m.default();
+assert.deepEqual(calls,[1,2,3]);
+assert.equal(api.doubleIt(9),18);
+assert.throws(() => api.doubleIt(13),e => e.cause?.message==='provider failure');
+assert.throws(() => api.fail('guest failure'), e => e.message==='guest failure' && e.cause instanceof WebAssembly.Exception);
+assert.equal(api.tag(true),true);
+assert.equal(api.tag(3),6);
+assert.throws(() => api.tag('3'),TypeError);
+assert.throws(() => api.tag(),TypeError);
+assert.throws(() => api.small(128),RangeError);
+assert.throws(() => api.small(1.5),RangeError);
+assert.equal(api.big(0xffffffffffffffffn),0xffffffffffffffffn);
+assert.throws(() => api.big(1n<<64n),RangeError);
+const text='A'+String.fromCharCode(0)+'雪😀';
+assert.equal(api.len(text),9n);
+assert.equal(api.text(text),text);
+assert.equal(api.text(''),'');
+const src=Uint8Array.of(8,7,6,5);
+const bytes=api.bytes(src.subarray(1,3));
+assert.deepEqual([...bytes],[7,6]); bytes[0]=99; assert.equal(src[1],7);
+assert.equal(api.payload(src.subarray(1)),7);
+assert.throws(api.bad,RangeError);
+const object={}, list=[];
+const stale=api.rawToken(object); assert.throws(() => api.testStale(stale,{}),/invalid host handle/);
+assert.equal(api.host(object),object); assert.equal(api.list(list),list);
+assert.equal(api.optional(null),null); assert.equal(api.optional(0),0);
+const buffer=api.allocateByteView(4); buffer.bytes()[0]=123;
+const address=api.pointer(buffer.pointer);
+const view=api.byteView(address,4,false); assert.equal(view.bytes()[0],123);
+view.bytes()[0]=0; assert.equal(buffer.bytes()[0],123);
+assert.throws(() => api.pointer({offset:address.offset}),TypeError);
+api.getWasmMemory().grow(1); assert.equal(buffer.bytes()[0],123);
+assert.throws(() => api.byteView(address,5),RangeError);
+buffer.release(); assert.throws(() => buffer.bytes(),TypeError); assert.throws(() => view.bytes(),TypeError);
+api.setCount(3); assert.equal(api.getCount(),3); assert.equal(api.getVersion(),3);
+const c=new api.Counter(6);
+assert.equal(c.value,6); assert.equal(c.read(),6); assert.equal(api.same(c),c);
+c.release(); assert.throws(() => c.read(),TypeError);
+const c2=new api.Counter(6); c.release(); assert.equal(c2.read(),6);
+assert.deepEqual(api.Point({x:5,extra:9}),{x:5});
+assert.deepEqual(api.point({x:5,unused:true}),{x:5});
+assert.throws(() => api.point({}),/field/);
+assert.equal(api.notify({base:2,report(n){return this.base+n;}}),9);
+assert.equal(api.apply(x => api.doubleIt(x)),12);
+const fn=api.getFn(); assert.equal(fn(7),10); fn.release(); assert.throws(() => fn(7),TypeError);
+assert.equal(await api.later(21),21);
+assert.equal(await api.unwrap(Promise.resolve(14)),14);
+await assert.rejects(api.unwrap(Promise.resolve('bad')),TypeError);
+const hanging=api.unwrap(new Promise(() => {}));
+if (Symbol.dispose) api[Symbol.dispose]();
+api.dispose(); m.dispose();
+assert.deepEqual(calls,[1,2,3,4]); assert.throws(() => m.text('x'),/disposed/);
+await assert.rejects(hanging,/disposed/); await assert.rejects(m.load(),/disposed/);
+const trapped = await import('./api.mjs?trap');
+const t = await trapped.load({module:await WebAssembly.compile(fixture('api')),imports:{test:{guestTag,observe(){}}}});
+const lost = t.unwrap(new Promise(() => {})); assert.throws(t.trap,WebAssembly.RuntimeError);
+await assert.rejects(lost,WebAssembly.RuntimeError); assert.throws(() => t.host({}),/failed/);
+const early=await import('./api.mjs?early'); early.dispose(); await assert.rejects(early.load(),/disposed/);
+const mismatch=await import('./api.mjs?mismatch');
+await assert.rejects(mismatch.load(fixture('app')),WebAssembly.LinkError);
+await assert.rejects(mismatch.load(),/failed/);
+const app=await import('./app.mjs');
+assert.equal(await app.run(['a','b']),2); assert.equal(await app.run(),2); app.dispose();
+const launch=spawnSync(process.execPath,[here('app.mjs').pathname,'a','b','c']);
+assert.equal(launch.status,4,launch.stderr.toString());
+if (process.env.WASM_JS_CJPM_RUNNER) {
+  const cjpm=spawnSync(process.execPath,['--no-warnings','--no-turbo-fast-api-calls',
+    process.env.WASM_JS_CJPM_RUNNER,here('app.mjs').pathname,'a','b']);
+  assert.equal(cjpm.status,3,cjpm.stderr.toString());
+  console.log('W7 runner passed the adapter path and two arguments; exit 3');
+}
+const parallel=await (await import('./thread.mjs')).load();
+assert.equal(parallel.parallel(37),37); assert.equal(parallel.parallel(23),23);
+parallel.dispose();
+const asyncModule=await import('./async.mjs');
+if (typeof WebAssembly.Suspending==='function' && typeof WebAssembly.promising==='function') {
+  const a=await asyncModule.load(); assert.equal(await a.ask(6),18); a.dispose();
+  console.log('native JSPI suspend/resume passed');
+} else { await assert.rejects(asyncModule.load(),/requires WebAssembly JSPI/); console.log('JSPI capability diagnostic passed'); }
+console.log('Node '+process.version+' verified library, CLI, Wasm EH, worker spawn/join, transports and lifetimes');
+"""
+
+@Test
+class WasmJsGenTest {
+    @TestCase
+    func RecordRoundTrip(): Unit {
+        let api = jsRecords(jsFixture)
+        let normalized = api.Serialize()
+        @Expect(WasmJsExportRecord.Parse(normalized) == api,true)
+        @Expect(jsRecords(["module|exe","features|threads|jspi"]) == jsRecords(["features|jspi|threads","module|exe"]),true)
+        @Expect(WasmJsExportRecord.Parse(normalized.replace("\n","\r\n")).Serialize(), normalized)
+        @Expect(jsRecords(["func|math|plus|add|exact.1|Int32|2|x|Int32|y|Int32"]).Serialize(),
+            wasmJsHeader + "\nfunc\tmath\tplus\tadd\texact.1\tInt32\t2\tx\tInt32\ty\tInt32\n")
+    }
+
+    @TestCase
+    func RejectsDuplicateExport(): Unit {
+        let f = "func|demo|a|thing|one|Unit|0"
+        @Expect(jsFails({ => jsRecords([f,"func|demo|b|thing|two|Unit|0"]); () }, "duplicate export thing"),true)
+    }
+
+    @TestCase
+    func MalformedRecords(): Unit {
+        @Expect(jsFails({ => WasmJsExportRecord.Parse(wasmJsHeader + "\n\n"); () },"empty record"),true)
+        for (s in ["", "# cangjie-wasm-js-exports-v2", " " + wasmJsHeader]) {
+            @Expect(jsFails({ => WasmJsExportRecord.Parse(s); () },"header"),true)
+        }
+        for (row in ["unknown|x","func|a|b|bad-name|z|Unit|0","func|a|b|default|z|Unit|0",
+            "func|a|b|load|z|Unit|0","func|a|b|f|z|Unit|1","func|a|b|f|z|Option<>|0",
+            "features|memory=2:1","features|threads|threads","provider|p|pkg|/absolute.mjs","provider|p|pkg|./../outside",
+            "provider|p|pkg|file:secret","provider|p|pkg|C:secret","overload-group|absent","func|a|b|f|z|Unknown|0"]) {
+            @Expect(jsFails({ => jsRecords([row]); () },"wasm32-js"),true)
+        }
+        @Expect(jsFails({ => jsRecords(["func|a|b|f|z|Unit|1|x|UInt32", "func|a|c|f|y|Unit|1|x|Float64",
+            "overload-group|f"]); () },"ambiguous"),true)
+        @Expect(jsFails({ => jsRecords(["export-class|a|C|C|release","member|C|method|release|f|Unit|0"]); () },"class member"),true)
+    }
+
+    @TestCase
+    func DeclarationsAndEntrypoints(): Unit {
+        let extra = ["func|demo|number|numberFn|n|Float32|3|class|Int16|_class|UInt16|z|Float64",
+            "member|Counter|get|count|get|Int32|0","member|Counter|set|count|set|Unit|1|n|Int32"]
+        let api = jsRecords(jsFixture.concat(extra))
+        let ts = WasmJsDtsGenerator.Generate(api)
+        for (fragment in ["text(x: string): string","bytes(x: Uint8Array | ArrayBuffer): Uint8Array",
+            "tag(x: number): number","tag(x: boolean): boolean","getCount(): number","setCount(value: number): void",
+            "getVersion(): number","optional(x: number | null | undefined): number | null | undefined",
+            "constructor(value: number)","readonly value: number","  count: number","read(): number","release(): void",
+            "report(n: number): number","  x: number","Promise<number>","big(x: bigint): bigint",
+            "xs: Array<number>","host(x: object): object","WasmPointer<\"byte\">",
+            "numberFn(_class: number, __class: number, z: number): number"]) {
+            @Expect(ts.contains(fragment),true)
+        }
+        @Expect(ts.contains("setVersion"),false)
+        @Expect(ts.contains("secret"),false)
+        @Expect(ts.contains("function run("),false)
+        let exeApi = jsRecords(["module|exe","features|threads|jspi"])
+        @Expect(WasmJsDtsGenerator.Generate(exeApi).contains("function run("),true)
+        let js = WasmJsAdapterGenerator.Generate(exeApi,"app")
+        for (fragment in ["new WebAssembly.Suspending","WebAssembly.promising","new SharedArrayBuffer",
+            "node:worker_threads","wasi_thread_start","cjw_thread_join","import.meta.url","export async function run"]) {
+            @Expect(js.contains(fragment),true)
+        }
+    }
+
+    @TestCase
+    func ProviderBoundaries(): Unit {
+        let temp = Directory.createTemp(".")
+        let root = temp.join("pkg")
+        let outDir = temp.join("out")
+        Directory.create(root); Directory.create(outDir)
+        let output = outDir.join("api.wasm").toString()
+        let p = root.toString()
+        try {
+            File.writeTo(root.join("clock.mjs"),"export const n=2".toArray())
+            File.writeTo(temp.join("private.mjs"),"outside".toArray())
+            SymbolicLink.create(root.join("symlink.mjs"),to: temp.join("private.mjs"))
+            SymbolicLink.create(root.join("dir-link"),to: temp)
+            let record = jsRecords(["provider|clock|alpha|./clock.mjs","provider|builtin|alpha|node:fs"])
+            for (bad in ["../private.mjs",temp.join("private.mjs").toString(),"C:/x.mjs","x\u{0}.mjs","symlink.mjs","dir-link/private.mjs"]) {
+                @Expect(jsFails({ => WasmJsBundleEmitter.EmitBundle(output,record,
+                    [WasmJsAssetPackage("alpha",p,assets:[bad])]) },"wasm32-js"),true)
+            }
+            let pkgs = [WasmJsAssetPackage("alpha",p,assets:["./clock.mjs"]),WasmJsAssetPackage("beta/2",p,assets:["clock.mjs"])]
+            WasmJsBundleEmitter.EmitBundle(output,record,pkgs)
+            let before = String.fromUtf8(File.readFrom(outDir.join("api.mjs")))
+            @Expect(before.contains("./api.providers/alpha/clock.mjs"),true)
+            @Expect(exists(outDir.join("api.providers/beta%2F2/clock.mjs")),true)
+            @Expect(jsFails({ => WasmJsBundleEmitter.EmitBundle(output,record,
+                [pkgs[0],WasmJsAssetPackage("alpha",temp.toString())]) },"conflicting"),true)
+            @Expect(String.fromUtf8(File.readFrom(outDir.join("api.mjs"))),before)
+            WasmJsBundleEmitter.EmitBundle(output,jsRecords([]),[])
+            @Expect(exists(outDir.join("api.providers")),false)
+            remove(outDir.join("api.mjs"))
+            SymbolicLink.create(outDir.join("api.mjs"),to: temp.join("private.mjs"))
+            @Expect(jsFails({ => WasmJsBundleEmitter.EmitBundle(output,record,pkgs) },"symlink"),true)
+            @Expect(String.fromUtf8(File.readFrom(temp.join("private.mjs"))),"outside")
+        } finally { remove(temp,recursive:true) }
+    }
+
+    @TestCase
+    func RealNodeBundle(): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            File.writeTo(root.join("dep.mjs"),"export const factor=2;".toArray())
+            File.writeTo(root.join("host.mjs"),("import {factor} from './dep.mjs';\n" +
+                "export function twice(x){if(x===13)throw Error('provider failure');return x*factor;}\n" +
+                "export async function triple(n){await Promise.resolve();return n*3;}").toArray())
+            let pkgs = [WasmJsAssetPackage("demo",root.toString(),assets:["dep.mjs"])]
+            WasmJsBundleEmitter.EmitBundle(root.join("api.wasm").toString(),jsRecords(jsFixture),pkgs)
+            WasmJsBundleEmitter.EmitBundle(root.join("app.wasm").toString(),wasmJsHeader,[],mode:"exe")
+            WasmJsBundleEmitter.EmitBundle(root.join("thread.wasm").toString(),jsRecords(["features|threads|memory=1:2",
+                "func|demo|parallel|parallel|parallel|Int32|1|n|Int32"]).Serialize(),[],threads:true)
+            WasmJsBundleEmitter.EmitBundle(root.join("async.wasm").toString(),jsRecords(["features|jspi",
+                "provider|p|demo|./host.mjs","import|p|triple|host|async|Async<Int32>|1|n|Int32",
+                "func|demo|ask|ask|ask|Async<Int32>|1|n|Int32"]),pkgs)
+            let script = root.join("verify.mjs").toString()
+            File.writeTo(script,jsNodeFixture.toArray())
+            func runNode(node: String,args: Array<String>) {
+                let (rc, stdout, stderr) = executeWithOutput(node,args)
+                println(String.fromUtf8(stdout) + String.fromUtf8(stderr))
+                @Assert(rc,0)
+            }
+            runNode("node",[script])
+            if (let Some(node) <- getVariable("WASM_JS_JSPINODE")) {
+                runNode(node,["--experimental-wasm-jspi",script])
+            }
+            if (let Some(tsc) <- getVariable("WASM_JS_TSC")) {
+                File.writeTo(root.join("consumer.mts"),"""
+import init, {load, tag, Counter, type Point, type Reporter, type Answer} from './api.mjs';
+import run from './app.mjs';
+await init();
+const x: number = tag(2);
+const y: boolean = tag(true);
+const p: Point = {x};
+const reporter: Reporter = {report(n) {return n;}};
+const i = await load();
+const c: Counter = new i.Counter(x);
+const a: Answer = i.later(reporter.report(p.x));
+c.release();
+i.getFn().release();
+await run(['a']);
+""".toArray())
+                runNode("node",[tsc,"--version"])
+                runNode("node",[tsc,"--noEmit","--strict","--target","ES2022","--module","NodeNext",
+                    root.join("consumer.mts").toString()])
+            }
+        } finally { remove(root,recursive:true) }
+    }
+}

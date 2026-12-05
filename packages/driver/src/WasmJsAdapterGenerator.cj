@@ -1,0 +1,847 @@
+package cjcj::driver
+
+import std.collection.*
+
+private let jsAdapterRuntime = """
+const api = Object.create(null);
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+const node = typeof process === 'object' && !!process.versions?.node;
+let phase = 'new', startup, wasm, moduleObject, memory, exitCode = 0, depth = 0;
+let hostTag, shared, workers, mainThread = true;
+const pending = new Set(), owned = new Set(), wrappers = new Map();
+let pointers = new WeakMap(), wrapped = new WeakMap(), hostIdentities = new WeakMap();
+const allocations = new Map();
+const functions = new Map(), futureListeners = new Map();
+const slots = [], vacant = [];
+const finalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry(key => { if (phase === 'ready') releaseWrapper(key); }) : null;
+const outer = t => t.split('<', 1)[0];
+const inner = t => t.slice(t.indexOf('<') + 1, -1);
+const isAsync = t => ['Async', 'Future', 'JSPromise'].includes(outer(t));
+const members = name => ops.filter(f => f.owner === name && !['import','callback'].includes(f.op));
+function check(ok, message) { if (!ok) throw new TypeError(message); }
+function bounds(ok, message) { if (!ok) throw new RangeError(message); }
+function ready() { if (phase !== 'ready') throw new Error('Cangjie instance is ' + phase); }
+function exact(name) {
+  const f = wasm?.[name];
+  if (typeof f !== 'function') throw new WebAssembly.LinkError('Missing Wasm function ' + name);
+  return f;
+}
+function close(error) {
+  for (const reject of pending) reject(error);
+  pending.clear(); futureListeners.clear();
+  workers?.stop();
+  slots.length = vacant.length = 0;
+  pointers = new WeakMap(); wrapped = new WeakMap(); hostIdentities = new WeakMap();
+  wrappers.clear(); owned.clear(); allocations.clear(); transports.clear(); functions.clear();
+  wasm = memory = moduleObject = shared = hostTag = workers = undefined;
+}
+function mapped(error) {
+  if (error instanceof WebAssembly.RuntimeError) { phase = 'failed'; close(error); }
+  if (typeof WebAssembly.Exception === 'function' && error instanceof WebAssembly.Exception) {
+    if (hostTag && error.is(hostTag)) {
+      const id = error.getArg(hostTag, 0), cause = lookup(id, 'error');
+      drop(id);
+      return cause;
+    }
+    if (wasm?.cjw_exception_tag && error.is(wasm.cjw_exception_tag)) {
+      const handle = error.getArg(wasm.cjw_exception_tag, 0);
+      const detail = lift('String', exact('cjw_exception_message')(handle));
+      return new Error(detail, {cause: error});
+    }
+  }
+  return error;
+}
+function guestAction(action) {
+  ++depth;
+  try { return action(); } catch (e) { throw mapped(e); } finally { --depth; }
+}
+function marshall(error, operation) {
+  if (error instanceof WebAssembly.RuntimeError ||
+      (typeof WebAssembly.Exception === 'function' && error instanceof WebAssembly.Exception)) throw error;
+  const failure = new Error('Host import ' + operation + ': ' + (error?.message ?? error), {cause: error});
+  if (hostTag) throw new WebAssembly.Exception(hostTag, [hold(failure, 'error')]);
+  throw failure;
+}
+// The low 20 bits encode slot+1. Retire a slot when its last generation has been used.
+function hold(value, type) {
+  const object = value !== null && (typeof value === 'object' || typeof value === 'function');
+  const ids = object && (hostIdentities.get(value) ?? new Map());
+  if (ids && ids.has(type)) {
+    const id = ids.get(type); ++slot(id).refs; return id;
+  }
+  const index = vacant.pop() ?? slots.length;
+  bounds(index < 0xfffff, 'Host handle table exhausted');
+  const generation = slots[index]?.generation ?? 1;
+  slots[index] = {generation, type, value, refs: 1};
+  const token = ((generation << 20) | (index + 1)) >>> 0;
+  if (ids) { ids.set(type,token); hostIdentities.set(value,ids); }
+  return token;
+}
+function slot(token) {
+  const index = (token & 0xfffff) - 1, s = slots[index];
+  check(s && s.refs && s.generation === token >>> 20, 'Released or invalid host handle');
+  return s;
+}
+function lookup(token, type) {
+  const s = slot(token);
+  check(s.type === type, 'Host handle kind mismatch: expected ' + type);
+  return s.value;
+}
+function drop(token) {
+  const s = slot(token);
+  if (--s.refs === 0) {
+    hostIdentities.get(s.value)?.delete(s.type);
+    s.value = undefined;
+    if (s.generation < 4095) { s.generation++; vacant.push((token & 0xfffff) - 1); }
+  }
+}
+function region(p, n) {
+  bounds(memory && Number.isSafeInteger(p) && p >= 0 && Number.isSafeInteger(n) &&
+    n >= 0 && p + n <= memory.buffer.byteLength, 'Range outside Wasm memory');
+  return new DataView(memory.buffer, p, n);
+}
+function small(n) {
+  bounds(n <= 0xffffffffn, 'Transport length exceeds wasm32');
+  return Number(n);
+}
+function alloc(n, clean) {
+  bounds(Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff, 'Invalid allocation size');
+  const p = exact('malloc')(Math.max(n, 1)) >>> 0;
+  bounds(p !== 0, 'Guest allocation failed');
+  clean.push(() => exact('free')(p));
+  region(p, n);
+  return p;
+}
+function bytesInput(v) {
+  check(v instanceof Uint8Array || v instanceof ArrayBuffer, 'Expected Uint8Array or ArrayBuffer');
+  return v instanceof Uint8Array ? v : new Uint8Array(v);
+}
+function writeBytes(t, v, clean) {
+  // Snapshot before malloc can grow memory and detach a supplied subview.
+  const bytes = t === 'String' ? encoder.encode(v) : bytesInput(v).slice();
+  const raw = alloc(16 + bytes.length, clean);
+  const d = alloc(t === 'String' ? 12 : 24, clean);
+  const info = wasm.cjw_byte_array_typeinfo;
+  check(info !== undefined, 'Missing backing-array type information cjw_byte_array_typeinfo');
+  const typeInfo = (typeof info === 'function' ? info() : Number(info)) >>> 0;
+  bounds(typeInfo !== 0,'Invalid backing-array type information');
+  const a = region(raw, 16), h = region(d, t === 'String' ? 12 : 24);
+  a.setUint32(0, typeInfo, true);
+  a.setUint32(4, 0, true); a.setBigUint64(8, BigInt(bytes.length), true);
+  new Uint8Array(memory.buffer, raw + 16, bytes.length).set(bytes);
+  h.setUint32(0, raw, true); h.setUint32(4, 0, true);
+  if (t === 'String') h.setUint32(8, bytes.length, true);
+  else { h.setBigUint64(8, 0n, true); h.setBigUint64(16, BigInt(bytes.length), true); }
+  return d;
+}
+function readBytes(t, p) {
+  bounds((p >>> 0) !== 0,'Null transport descriptor');
+  const str = t === 'String', h = region(p >>> 0, str ? 12 : 24);
+  const raw = h.getUint32(0, true);
+  bounds(raw !== 0,'Null backing array');
+  const total = small(region(raw, 16).getBigUint64(8, true));
+  region(raw + 16, total);
+  const start = str ? h.getUint32(4, true) : small(h.getBigUint64(8, true));
+  const len = str ? h.getUint32(8, true) : small(h.getBigUint64(16, true));
+  bounds(start + len <= total, 'Invalid backing array slice');
+  const bytes = new Uint8Array(memory.buffer, raw + 16 + start, len).slice();
+  return str ? decoder.decode(bytes) : bytes;
+}
+function checkedNumber(t, value) {
+  check(typeof value === 'number', 'Expected number for ' + t);
+  if (t === 'Float64') return value;
+  if (t === 'Float32') return Math.fround(value);
+  const unsigned = t === 'Byte' || t.startsWith('U'), bits = t === 'Byte' ? 8 : Number(t.match(/[0-9]+/)[0]);
+  bounds(Number.isInteger(value) && value >= (unsigned ? 0 : -(2 ** (bits-1))) &&
+    value < 2 ** (unsigned ? bits : bits-1), 'Value outside ' + t);
+  return value;
+}
+function pointer(offset) {
+  offset >>>= 0;
+  const p = Object.freeze({offset});
+  for (const [base,allocation] of allocations) {
+    if (offset >= base && offset < base + Math.max(1,allocation.length)) {
+      pointers.set(p,allocation); return p;
+    }
+  }
+  pointers.set(p,{live:true}); return p;
+}
+function pointerOffset(p) {
+  check(pointers.get(p)?.live, 'Released pointer or pointer from another instance'); return p.offset;
+}
+function releaseWrapper(key) {
+  const root = wrappers.get(key);
+  if (!root) return;
+  wrappers.delete(key); finalizer?.unregister(root);
+  if (wasm) guestAction(() => exact(root.release)(root.token));
+}
+function guestWrapper(t, token) {
+  token >>>= 0;
+  const r = types.get(t);
+  // Stable-token thunks transfer one root per canonical wrapper. Runtimes returning
+  // a fresh root per crossing supply the stable identity thunk and balance each root.
+  const independentRoot = r[0] === 'export-class' && r.length === 6;
+  const identity = independentRoot ? exact(r[5])(token) : token;
+  const key = t + ':' + identity, old = wrappers.get(key), existing = old?.ref.deref();
+  if (existing) { if (independentRoot) exact(r[4])(token); return existing; }
+  if (old && independentRoot) releaseWrapper(key);
+  const callback = r[0] === 'callback';
+  const obj = callback ? (...args) => {
+    ready(); const f = ops.find(f => f.op === 'callback' && f.owner === t);
+    return invoke(f, args, [wrapperToken(t, obj)], r[2]);
+  } : Object.create(api[t].prototype);
+  const root = {token, release: callback ? r[3] : r[4], ref: typeof WeakRef === 'function' ? new WeakRef(obj) : {deref: () => obj}};
+  if (old) finalizer?.unregister(old);
+  wrappers.set(key, root); wrapped.set(obj, {t, key});
+  finalizer?.register(obj, key, root);
+  if (callback) Object.defineProperty(obj, 'release', {value: () => { if (wrappers.get(key) === root) releaseWrapper(key); }});
+  return obj;
+}
+function wrapperToken(t, obj) {
+  const item = wrapped.get(obj), root = wrappers.get(item?.key);
+  check(item?.t === t && root?.ref.deref() === obj, 'Invalid or released ' + t + ' wrapper');
+  return root.token;
+}
+function kind(t, v) {
+  switch (outer(t)) {
+    case 'Unit': return v === undefined;
+    case 'Bool': return typeof v === 'boolean';
+    case 'Int64': case 'UInt64': return typeof v === 'bigint';
+    case 'String': return typeof v === 'string';
+    case 'Option': return v == null || kind(inner(t), v);
+    case 'Array': return v instanceof ArrayBuffer || v instanceof Uint8Array;
+    case 'JSArray': return Array.isArray(v);
+    case 'CPointer': return pointers.has(v);
+    case 'JSValue': return true;
+    case 'JSPromise': return v instanceof Promise;
+    case 'JSObject': return v !== null && (typeof v === 'object' || typeof v === 'function');
+  }
+  const desc = types.get(t);
+  if (!desc) return typeof v === 'number';
+  if (desc[0] === 'export-class') return wrapped.get(v)?.t === t;
+  if (desc[0] === 'callback') return typeof v === 'function';
+  return v !== null && (typeof v === 'object' || typeof v === 'function');
+}
+function optionField(t) {
+  if (t === 'Int64' || t === 'UInt64') return 'BigInt64';
+  return t === 'Float64' || t === 'Float32' ? t : 'Int32';
+}
+// An option descriptor is a presence byte and an aligned lowered value at +8.
+// Each level has its own presence tag, including Some(0).
+function lower(t, v, clean) {
+  check(kind(t,v), 'Expected ' + t);
+  const base = outer(t);
+  switch (base) {
+    case 'Unit': return undefined;
+    case 'Bool': return +v;
+    case 'Int64': case 'UInt64': {
+      const bits = base === 'Int64' ? BigInt.asIntN : BigInt.asUintN;
+      bounds(bits(64,v) === v, 'Value outside ' + t); return v;
+    }
+    case 'String': case 'Array': return writeBytes(t,v,clean);
+    case 'Option': {
+      const p = alloc(16,clean), arg = inner(t);
+      region(p,16).setUint8(0, v == null ? 0 : 1);
+      if (v != null) {
+        const value = lower(arg,v,clean);
+        region(p,16)['set' + optionField(arg)](8,value,true);
+      }
+      return p;
+    }
+    case 'CPointer': return pointerOffset(v);
+  }
+  const desc = types.get(t);
+  if (desc?.[0] === 'export-class') return wrapperToken(t,v);
+  if (desc?.[0] === 'export-struct') {
+    // The construction thunk lifts all borrowed fields before returning its managed value.
+    const fields = [];
+    try {
+      const values = members(t).map(f => {
+        check(f.name in v, 'Missing field ' + t + '.' + f.name);
+        return lower(f.result,v[f.name],fields);
+      });
+      return exact(desc[4])(...values);
+    } finally { unwind(fields); }
+  }
+  if (desc?.[0] === 'export-interface') {
+    for (const f of members(t)) {
+      check(f.name in v && (f.op !== 'method' || typeof v[f.name] === 'function'), 'Missing ' + t + '.' + f.name);
+    }
+  }
+  if (desc || ['JSObject','JSValue','JSArray','JSPromise'].includes(base)) {
+    const id = hold(v,t); clean.push(() => drop(id)); return id;
+  }
+  return checkedNumber(t,v);
+}
+function lift(t, v) {
+  switch (outer(t)) {
+    case 'Unit': return undefined;
+    case 'Bool': check(v === 0 || v === 1, 'Invalid guest Bool'); return !!v;
+    case 'UInt64': return BigInt.asUintN(64,v);
+    case 'Int64': return BigInt.asIntN(64,v);
+    case 'Int8': return (v << 24) >> 24;
+    case 'Int16': return (v << 16) >> 16;
+    case 'UInt8': case 'Byte': return v & 255;
+    case 'UInt16': return v & 65535;
+    case 'UInt32': return v >>> 0;
+    case 'String': case 'Array': return readBytes(t,v);
+    case 'CPointer': return pointer(v);
+    case 'Option': {
+      const d = region(v >>> 0,16), present = d.getUint8(0), arg = inner(t);
+      check(present <= 1, 'Invalid Option presence tag');
+      return present ? lift(arg,d['get' + optionField(arg)](8,true)) : null;
+    }
+    case 'JSArray': case 'JSValue': case 'JSObject': return lookup(v,t);
+    case 'JSPromise': return lookup(v,t).then(value => validateValue(inner(t),value));
+    case 'Future': return observeFuture(v,inner(t));
+  }
+  const r = types.get(t);
+  if (!r) return v;
+  if (r[0] === 'export-interface') return lookup(v,t);
+  if (r[0] === 'export-struct') {
+    return Object.fromEntries(members(t).map(f => [f.name,lift(f.result,exact(f.symbol)(v))]));
+  }
+  return guestWrapper(t,v);
+}
+function validateValue(t,v) {
+  check(phase === 'ready' || phase === 'starting','Instance closed before promise settlement');
+  check(kind(t,v),'Expected ' + t);
+  if (t === 'Float32') return Math.fround(v);
+  if (outer(t) === 'Array') return bytesInput(v).slice();
+  if (outer(t) === 'Option') return v == null ? null : validateValue(inner(t),v);
+  const desc = types.get(t);
+  if (desc?.[0] === 'export-struct') {
+    return Object.fromEntries(members(t).map(f => {
+      check(f.name in v,'Missing field ' + f.name); return [f.name,validateValue(f.result,v[f.name])];
+    }));
+  }
+  const clean = [];
+  try { lower(t,v,clean); return v; } finally { unwind(clean); }
+}
+function unwind(clean) {
+  while (clean.length && wasm) clean.pop()();
+}
+function observe(p) {
+  return new Promise((resolve,reject) => {
+    pending.add(reject);
+    Promise.resolve(p).then(v => { pending.delete(reject); resolve(v); }, e => { pending.delete(reject); reject(e); });
+  });
+}
+function invoke(f, args, prefix = [], symbol = f.symbol) {
+  ready(); check(args.length === f.args.length, 'Incorrect arity for ' + f.name);
+  const clean = [];
+  let suspended = false;
+  ++depth;
+  try {
+    const values = args.map((v,i) => lower(f.args[i],v,clean));
+    if (outer(f.result) === 'Async') {
+      const raw = functions.get(symbol)(...prefix,...values);
+      suspended = true;
+      return observe(raw.then(v => { ready(); return lift(inner(f.result),v); })
+        .catch(e => { throw mapped(e); }).finally(() => unwind(clean)));
+    }
+    const value = lift(f.result,exact(symbol)(...prefix,...values));
+    return isAsync(f.result) ? observe(value) : value;
+  } catch (e) { throw mapped(e); }
+  finally { --depth; if (!suspended) unwind(clean); }
+}
+function dispatch(fs,args,prefix = []) {
+  const f = fs.find(f => f.args.length === args.length && f.args.every((t,i) => kind(t,args[i])));
+  if (!f) {
+    const err = new TypeError('No matching signature for ' + (fs[0]?.name ?? 'constructor'));
+    if (fs.length && fs.every(f => isAsync(f.result))) return Promise.reject(err);
+    throw err;
+  }
+  if (isAsync(f.result)) { try { return Promise.resolve(invoke(f,args,prefix)); } catch (e) { return Promise.reject(e); } }
+  return invoke(f,args,prefix);
+}
+function expose() {
+  for (const f of ops.filter(f => f.op === 'func')) {
+    if (!Object.hasOwn(api,f.name)) {
+      const group = ops.filter(g => g.op === 'func' && g.name === f.name);
+      api[f.name] = (...args) => dispatch(group,args);
+    }
+  }
+  for (const [name,r] of types) {
+    if (r[0] === 'export-interface' || r[0] === 'export-struct') {
+      api[name] = value => { ready(); return validateValue(name,value); };
+      continue;
+    }
+    if (r[0] !== 'export-class') continue;
+    const fs = members(name);
+    const cls = class {
+      constructor(...args) { ready(); return dispatch(fs.filter(f => f.op === 'ctor'),args); }
+      release() {
+        if (phase === 'disposed' || phase === 'failed') return;
+        const item = wrapped.get(this);
+        check(item?.t === name, 'Invalid ' + name + ' receiver');
+        if (wrappers.get(item.key)?.ref.deref() === this) releaseWrapper(item.key);
+      }
+    };
+    for (const f of fs) {
+      if (f.op === 'ctor' || Object.hasOwn(cls.prototype,f.name)) continue;
+      const group = fs.filter(g => g.name === f.name);
+      const getter = group.find(g => g.op === 'get'), setter = group.find(g => g.op === 'set');
+      Object.defineProperty(cls.prototype,f.name, f.op === 'method' ? {
+        value: function(...args) { return dispatch(group,args,[wrapperToken(name,this)]); }
+      } : {
+        get: function() { return invoke(getter,[],[wrapperToken(name,this)]); },
+        set: setter && function(v) { invoke(setter,[v],[wrapperToken(name,this)]); }
+      });
+    }
+    api[name] = cls;
+  }
+}
+export function getWasmMemory() { ready(); return memory; }
+export function byteView(p,n,writable = true) {
+  ready(); const start = pointerOffset(p), allocation = pointers.get(p);
+  if (allocation.end !== undefined) bounds(start + n <= allocation.end,'Range exceeds owned allocation');
+  region(start,n);
+  return {pointer:p, bytes() {
+    ready(); const offset = pointerOffset(p); region(offset,n);
+    const v = new Uint8Array(memory.buffer,offset,n); return writable ? v : v.slice();
+  }};
+}
+export function allocateByteView(n) {
+  ready(); const clean = [], off = alloc(n,clean);
+  const allocation = {live:true,length:n,end:off+n};
+  allocations.set(off,allocation);
+  const release = () => {
+    if (!owned.delete(release)) return;
+    allocation.live = false; allocations.delete(off); unwind(clean);
+  };
+  owned.add(release);
+  return Object.assign(byteView(pointer(off),n),{release});
+}
+export function dispose() {
+  if (phase === 'disposed') return;
+  if (phase === 'starting' || depth) throw new Error('Cannot dispose during a guest activation');
+  const live = phase === 'ready';
+  phase = 'disposed';
+  try {
+    if (live) {
+      workers?.stop();
+      for (const listener of futureListeners.values()) listener.cancel();
+      for (const fn of owned) fn();
+      for (const key of wrappers.keys()) releaseWrapper(key);
+      wasm.cjw_dispose?.();
+    }
+  } finally { close(new Error('Cangjie instance disposed')); }
+}
+expose();
+Object.assign(api,{dispose,getWasmMemory,byteView,allocateByteView});
+if (Symbol.dispose) Object.defineProperty(api,Symbol.dispose,{value:dispose});
+Object.freeze(api);
+"""
+
+private let jsAdapterImports = """
+// Result transport from an import remains owned by the binding until the generated
+// guest stub has copied it and calls cjw_import_release(pointer). Reference results
+// instead transfer one host-table reference, released via cjw_host_release.
+const transports = new Map();
+function importedResult(t,v) {
+  const clean = [];
+  try {
+    const raw = lower(t,v,clean);
+    if (clean.length && ['Option','Array','String'].includes(outer(t))) {
+      const release = () => { transports.delete(raw); owned.delete(release); unwind(clean); };
+      transports.set(raw,release); owned.add(release);
+    }
+    return raw;
+  } catch (e) { unwind(clean); throw e; }
+}
+function hostBinding(f,call,receiverType) {
+  const convert = (...raw) => {
+    const receiver = receiverType && lookup(raw.shift(),receiverType);
+    const values = raw.map((v,i) => lift(f.args[i],v));
+    const result = receiverType ? call(receiver,...values) : call(...values);
+    if (outer(f.result) === 'Async') {
+      return Promise.resolve(result).then(v => {
+        check(wasm,'Instance closed during suspended import'); return importedResult(inner(f.result),v);
+      }).catch(e => marshall(e,f.symbol));
+    }
+    if (result && typeof result.then === 'function' && outer(f.result) !== 'JSPromise')
+      throw new TypeError('Unexpected Promise from synchronous import ' + f.symbol);
+    return f.result === 'Unit' ? undefined : importedResult(f.result,result);
+  };
+  const fn = (...raw) => {
+    ++depth;
+    try { return convert(...raw); } catch (e) { marshall(e,f.symbol); } finally { --depth; }
+  };
+  return outer(f.result) === 'Async' ? new WebAssembly.Suspending(fn) : fn;
+}
+
+let listenerId = 0, turnScheduled = false;
+function scheduleTurn() {
+  if (turnScheduled || !wasm) return;
+  turnScheduled = true;
+  setTimeout(() => {
+    turnScheduled = false;
+    if (phase !== 'ready') return;
+    try { if (guestAction(() => exact('cjw_sched_drain_one')())) scheduleTurn(); }
+    catch (e) { phase = 'failed'; close(e); }
+  },0);
+}
+function observeFuture(token,type) {
+  const id = ++listenerId;
+  return new Promise((resolve,reject) => {
+    const cancel = () => {
+      if (futureListeners.delete(id)) exact('cjw_future_unsubscribe')(token,id);
+    };
+    futureListeners.set(id,{cancel, complete(failed,value) {
+      try {
+        if (failed) reject(lookup(value,'JSValue')); else resolve(lift(type,value));
+      } catch (e) { reject(e); } finally { cancel(); }
+    }});
+    try { exact('cjw_future_subscribe')(token,id); scheduleTurn(); }
+    catch (e) { futureListeners.delete(id); reject(mapped(e)); }
+  });
+}
+function invocationImports(options) {
+  const args = options.args ?? [], env = options.env ?? {};
+  const strings = values => values.map(x => encoder.encode(String(x) + String.fromCharCode(0)));
+  const argv = strings(args), environ = strings(Object.entries(env).map(([k,v]) => k + '=' + v));
+  function sizes(items,count,size) {
+    region(count >>> 0,4).setUint32(0,items.length,true);
+    region(size >>> 0,4).setUint32(0,items.reduce((n,b) => n+b.length,0),true); return 0;
+  }
+  function write(items,table,ptr) {
+    ptr >>>= 0;
+    const view = region(table >>> 0,4*items.length);
+    items.forEach((b,i) => {
+      region(ptr,b.length); new Uint8Array(memory.buffer,ptr,b.length).set(b);
+      view.setUint32(4*i,ptr,true); ptr += b.length;
+    }); return 0;
+  }
+  return {
+    args_sizes_get: (n,s) => sizes(argv,n,s), args_get: (t,p) => write(argv,t,p),
+    environ_sizes_get: (n,s) => sizes(environ,n,s), environ_get: (t,p) => write(environ,t,p),
+    fd_write(fd,iov,n,out) {
+      if (fd !== 1 && fd !== 2) return 8;
+      const vec = region(iov >>> 0,(n >>> 0)*8); let total = 0;
+      for (let i=0;i<n;i++) {
+        const start=vec.getUint32(i*8,true), len=vec.getUint32(i*8+4,true);
+        region(start,len); const bytes = new Uint8Array(memory.buffer,start,len);
+        if (node) (fd === 1 ? process.stdout : process.stderr).write(bytes);
+        else (fd === 1 ? console.log : console.error)(decoder.decode(bytes));
+        total += len;
+      }
+      region(out >>> 0,4).setUint32(0,total,true); return 0;
+    },
+    fd_read(fd,iov,n,out) {
+      if (fd !== 0) return 8;
+      region(out >>> 0,4).setUint32(0,0,true); return 0;
+    },
+    clock_time_get(id,precision,out) {
+      if (id !== 0 && id !== 1) return 28;
+      const ns = id === 0 ? BigInt(Date.now())*1000000n : BigInt(Math.floor(performance.now()*1e6));
+      region(out >>> 0,8).setBigUint64(0,ns,true); return 0;
+    },
+    random_get(p,n) {
+      if (!globalThis.crypto) return 52;
+      region(p >>> 0,n >>> 0);
+      for (let i=0;i<(n>>>0);i+=65536)
+        crypto.getRandomValues(new Uint8Array(memory.buffer,(p>>>0)+i,Math.min(65536,(n>>>0)-i)));
+      return 0;
+    },
+    proc_exit(code) { throw new CommandExit(code); }
+  };
+}
+class CommandExit extends Error { constructor(code) { super('Command exited'); this.code = code; } }
+async function importsFor(options) {
+  const imports = Object.create(null);
+  function ns(name) { return imports[name] ??= Object.create(null); }
+  Object.assign(ns('wasi_snapshot_preview1'),invocationImports(options));
+  for (const [k,values] of Object.entries(options.imports ?? {})) Object.assign(ns(k),values);
+  const env = ns('env');
+  const needed = WebAssembly.Module.imports(moduleObject);
+  if (needed.some(d => d.module === 'env' && d.name === 'cjw_host_exception_tag')) {
+    check(typeof WebAssembly.Tag === 'function' && typeof WebAssembly.Exception === 'function','Native Wasm EH unavailable');
+    hostTag = new WebAssembly.Tag({parameters:['i32']}); env.cjw_host_exception_tag = hostTag;
+  }
+  Object.assign(env,{
+    cjw_host_retain: token => { ++slot(token).refs; return token; }, cjw_host_release: drop,
+    cjw_import_release(p) {
+      const fn = transports.get(p >>> 0); check(fn,'Invalid import allocation'); fn();
+    },
+    cjw_future_complete: (id,failed,value) => futureListeners.get(id)?.complete(failed,value),
+    cjw_sched_wake: scheduleTurn,
+    cjw_js_array_get(token,index) {
+      const s = slot(token); check(outer(s.type) === 'JSArray','Expected JSArray');
+      return importedResult(inner(s.type),s.value[index >>> 0]);
+    },
+    cjw_js_array_set(token,index,value) {
+      const s = slot(token); check(outer(s.type) === 'JSArray','Expected JSArray');
+      s.value[index >>> 0] = lift(inner(s.type),value);
+    },
+    cjw_promise_observe(token,fulfilled,rejected) {
+      const s = slot(token); check(outer(s.type) === 'JSPromise','Expected JSPromise');
+      let live = true;
+      const cancel = () => {
+        if (!live) return;
+        live = false; owned.delete(cancel);
+        exact('cjw_observer_release')(fulfilled,rejected);
+      };
+      const id = hold(cancel,'subscription');
+      owned.add(cancel);
+      s.value.then(v => guestAction(() => {
+        if (!live || phase !== 'ready') return;
+        const clean = [];
+        try {
+          let raw;
+          try { raw = lower(inner(s.type),v,clean); }
+          catch (e) { exact('cjw_observer_reject')(rejected,lower('JSValue',e,clean)); return; }
+          exact('cjw_observer_resolve')(fulfilled,raw);
+        } finally { unwind(clean); cancel(); }
+      }), e => guestAction(() => {
+        if (!live || phase !== 'ready') return;
+        const clean = [];
+        try { exact('cjw_observer_reject')(rejected,lower('JSValue',e,clean)); }
+        finally { unwind(clean); cancel(); }
+      }));
+      return id;
+    },
+    cjw_subscription_cancel(id) { lookup(id,'subscription')(); }
+  });
+  if (threads) {
+    mainThread = node ? (await import('node:worker_threads')).isMainThread : typeof document !== 'undefined';
+    workers = await workerPool(options);
+    Object.assign(ns('cangjie_threads'),{spawn:workers.spawn,is_main_thread:() => +mainThread,join:workers.join});
+    Object.assign(env,{cjw_thread_spawn:workers.spawn,cjw_thread_join:workers.join});
+    for (const d of needed.filter(d => d.kind === 'memory')) ns(d.module)[d.name] = shared;
+  }
+  const modules = new Map();
+  for (const [id,pkg,spec] of providers) {
+    try { modules.set(id,await import(spec)); }
+    catch (cause) { throw new Error('Cannot load provider ' + pkg + ' ' + spec,{cause}); }
+  }
+  for (const f of ops) {
+    if (f.op === 'import') {
+      const m = modules.get(f.owner), p = providers.find(p => p[0] === f.owner);
+      const kind = f.row.at(-1).startsWith('as=') ? f.row.at(-1).slice(3) : 'call';
+      const label = p[1] + ' ' + p[2] + ' ' + f.name;
+      let fn;
+      if (kind === 'method') fn = (obj,...args) => obj[f.name](...args);
+      else if (kind === 'get-property') fn = obj => obj[f.name];
+      else if (kind === 'set-property') fn = (obj,v) => { obj[f.name] = v; };
+      else {
+        check(Object.hasOwn(m,f.name),'Missing provider export ' + label);
+        if (kind === 'read') fn = () => m[f.name];
+        else if (kind === 'set' || kind === 'get') {
+          const binding = m[f.name];
+          check(typeof binding?.[kind] === 'function','Invalid provider binding ' + label);
+          fn = binding[kind].bind(binding);
+        } else {
+          const target = m[f.name];
+          check(typeof target === 'function','Missing provider function ' + label);
+          if (kind === 'construct') {
+            Reflect.construct(Object,[],target);
+            fn = (...args) => Reflect.construct(target,args);
+          } else fn = target;
+        }
+      }
+      ns(f.row[3])[f.symbol] = hostBinding(f,fn);
+    } else if (f.op === 'callback') {
+      env[f.symbol] = hostBinding(f,(fn,...args) => fn(...args),f.owner);
+    } else if (types.get(f.owner)?.[0] === 'export-interface') {
+      env[f.symbol] = hostBinding(f,(receiver,...args) => {
+        if (f.op === 'get') return receiver[f.name];
+        if (f.op === 'set') { receiver[f.name] = args[0]; return; }
+        return receiver[f.name](...args);
+      },f.owner);
+    }
+  }
+  return imports;
+}
+"""
+
+private let jsAdapterLoader = """
+async function compile(input) {
+  if (input instanceof WebAssembly.Module) return input;
+  if (ArrayBuffer.isView(input) || input instanceof ArrayBuffer) return WebAssembly.compile(input);
+  let url = input ?? new URL(binary,import.meta.url);
+  if (node && typeof url === 'string' && ((await import('node:path')).isAbsolute(url) || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)))
+    return WebAssembly.compile(await (await import('node:fs/promises')).readFile(url));
+  url = new URL(url,import.meta.url);
+  if (node && url.protocol === 'file:') return WebAssembly.compile(await (await import('node:fs/promises')).readFile(url));
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Loading ' + url + ' failed: ' + response.status);
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+let threadSequence;
+async function workerPool(options) {
+  const WorkerClass = node ? (await import('node:worker_threads')).Worker : globalThis.Worker;
+  check(typeof WorkerClass === 'function' && shared.buffer instanceof SharedArrayBuffer,'Shared Wasm workers unavailable');
+  const pool = new Set(), idle = [], jobs = new Map();
+  const url = new URL(import.meta.url); url.searchParams.set('cj-worker','1');
+  function spawn(arg) {
+    let w = idle.pop();
+    if (!w) {
+      w = new WorkerClass(url,{type:'module',workerData:{cjWorker:url.pathname}}); pool.add(w);
+      const done = () => { if (pool.has(w)) { idle.push(w); w.unref?.(); } };
+      if (node) {
+        w.on('message',done); w.on('error',() => { pool.delete(w); });
+      } else { w.onmessage = done; w.onerror = () => pool.delete(w); }
+    }
+    const tid = Atomics.add(threadSequence,0,1) + 1;
+    const status = new Int32Array(new SharedArrayBuffer(4));
+    jobs.set(tid,status); w.ref?.();
+    w.postMessage({module:moduleObject,memory:shared,sequence:threadSequence,status,tid,arg,
+      args:options.args,env:options.env});
+    return tid;
+  }
+  function join(tid) {
+    const s = jobs.get(tid); check(s,'Unknown worker thread ' + tid);
+    for (;;) {
+      const state = Atomics.load(s,0);
+      if (state === 1 || state === -1) break;
+      // Browser window agents cannot block. The threaded runtime must join on a worker.
+      if (!node && typeof document !== 'undefined') throw new Error('Blocking Wasm join requires a Worker');
+      if (state === 0 && Atomics.wait(s,0,0,30000) === 'timed-out') throw new Error('Wasm worker failed to start');
+      if (state === -2) Atomics.wait(s,0,-2);
+    }
+    jobs.delete(tid); return Atomics.load(s,0) === 1 ? 0 : -1;
+  }
+  const joinAsync = async tid => {
+    const s = jobs.get(tid); check(s,'Unknown worker thread ' + tid);
+    for (;;) {
+      const state = Atomics.load(s,0);
+      if (state === -1 || state === 1) break;
+      await Atomics.waitAsync(s,0,state).value;
+    }
+    jobs.delete(tid); return Atomics.load(s,0) === 1 ? 0 : -1;
+  };
+  return {spawn,join:jspi && !node && typeof document !== 'undefined' ? new WebAssembly.Suspending(joinAsync) : join,stop() { for (const w of pool) w.terminate();
+    for (const status of jobs.values()) { Atomics.store(status,0,-1); Atomics.notify(status,0); }
+    pool.clear(); idle.length = 0; jobs.clear(); }};
+}
+async function startWorker(packet) {
+  const {status,tid,arg} = packet;
+  try {
+    Atomics.store(status,0,-2); Atomics.notify(status,0);
+    moduleObject = packet.module; shared = packet.memory;
+    memory = shared; threadSequence = packet.sequence;
+    const instance = await WebAssembly.instantiate(moduleObject,await importsFor(packet));
+    wasm = instance.exports;
+    phase = 'ready'; exact('wasi_thread_start')(tid,arg);
+    Atomics.store(status,0,1);
+  } catch (e) { Atomics.store(status,0,-1); }
+  finally { Atomics.notify(status,0); phase = 'disposed'; close(new Error('Worker finished')); }
+}
+const location = new URL(import.meta.url);
+const workerEntry = threads && (node ? (await import('node:worker_threads')).workerData?.cjWorker === location.pathname
+  : location.searchParams.has('cj-worker'));
+if (threads && workerEntry) {
+  if (node) {
+    const {parentPort} = await import('node:worker_threads');
+    parentPort.on('message',async packet => { await startWorker(packet); parentPort.postMessage(1); });
+  } else {
+    self.onmessage = async ({data}) => { await startWorker(data); self.postMessage(1); };
+  }
+}
+async function initialize(options) {
+  if (nativeEH) check(typeof WebAssembly.Exception === 'function' && typeof WebAssembly.Tag === 'function','Native Wasm EH unavailable');
+  if (jspi && (typeof WebAssembly.Suspending !== 'function' || typeof WebAssembly.promising !== 'function'))
+    throw new Error('This Cangjie module requires WebAssembly JSPI (Suspending and promising)');
+  moduleObject = await compile(options.module);
+  if (threads) {
+    check(typeof SharedArrayBuffer === 'function','Wasm threads require SharedArrayBuffer');
+    check(WebAssembly.Module.imports(moduleObject).some(d => d.kind === 'memory'),'Wasm threads require imported shared memory');
+    shared = new WebAssembly.Memory({initial:options.initial ?? initialPages,maximum:options.maximum ?? maximumPages,shared:true});
+    memory = shared; threadSequence = new Int32Array(new SharedArrayBuffer(4));
+  }
+  const instance = await WebAssembly.instantiate(moduleObject,await importsFor(options));
+  wasm = instance.exports; memory = wasm.memory ?? shared;
+  for (const f of ops) {
+    if (f.op === 'import' || types.get(f.owner)?.[0] === 'export-interface') continue;
+    if (f.op === 'callback') { exact(f.row[2]); exact(f.row[3]); continue; }
+    const fn = exact(f.symbol);
+    if (outer(f.result) === 'Async') functions.set(f.symbol,WebAssembly.promising(fn));
+  }
+  for (const [,r] of types) {
+    if (['export-class','export-struct'].includes(r[0])) exact(r[4]);
+    if (r[0] === 'export-class' && r.length === 6) exact(r[5]);
+  }
+  if (mode === 'exe') {
+    try { exitCode = (jspi ? await WebAssembly.promising(exact(entry))() : exact(entry)()) ?? 0; }
+    catch (e) { if (!(e instanceof CommandExit)) throw e; exitCode = e.code; }
+  } else {
+    for (const [name,args] of [['__wasm_call_ctors',[]],['CJ_MRT_CjRuntimeInit',[]],['CJ_MRT_PreInitializePackage',[0]]]) {
+      if (jspi) await WebAssembly.promising(exact(name))(...args); else exact(name)(...args);
+    }
+  }
+  phase = 'ready'; return api;
+}
+export function load(input) {
+  if (phase !== 'new') {
+    if (input === undefined && (phase === 'starting' || phase === 'ready')) return startup;
+    return Promise.reject(new Error('Cannot initialize Cangjie instance: ' + phase));
+  }
+  phase = 'starting';
+  const options = input === undefined ? {} :
+    input !== null && typeof input === 'object' && !(input instanceof URL) && !(input instanceof WebAssembly.Module)
+      && !(input instanceof ArrayBuffer) && !ArrayBuffer.isView(input) ? input : {module:input};
+  startup = initialize(options).catch(e => { const error = mapped(e); phase = 'failed'; close(error); throw error; });
+  return startup;
+}
+"""
+
+private let jsAdapterCommand = """
+export async function run(argsOrOptions) {
+  await load(Array.isArray(argsOrOptions) ? {args:argsOrOptions} : argsOrOptions);
+  return exitCode;
+}
+export default run;
+if (node && !workerEntry && process.argv[1] && (await import('node:url')).pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try { process.exitCode = await run({args:process.argv.slice(1),env:process.env}); }
+  finally { dispose(); }
+}
+"""
+
+private func jsStrings(xs: Array<String>): String {
+    return "[" + String.join(Array<String>(xs.size, { i => jsQuote(xs[i]) }), delimiter: ",") + "]"
+}
+
+public class WasmJsAdapterGenerator {
+    public static func Generate(api: WasmJsExportRecord, stem: String): String {
+        let out = StringBuilder()
+        out.append("const binary = " + jsQuote("./" + jsUrlPart(stem) + ".wasm") + ";\n")
+        out.append("const mode = " + jsQuote(api.mode) + ", entry = " + jsQuote(api.entry) + ";\n")
+        out.append("const threads = " + api.features.contains("threads").toString() + ";\n")
+        out.append("const nativeEH = " + api.features.contains("eh").toString() + ";\n")
+        out.append("const initialPages = ${api.initialPages}, maximumPages = ${api.maximumPages};\n")
+        var suspends = api.features.contains("jspi")
+        let ops = ArrayList<String>()
+        for (f in api.operations) {
+            let result = api.resolveType(f.result)
+            suspends = suspends || jsOuter(result) == "Async"
+            let args = Array<String>(f.params.size, { i => api.resolveType(f.params[i]) })
+            ops.add("{op:" + jsQuote(f.op) + ",owner:" + jsQuote(f.owner) + ",name:" + jsQuote(f.name) +
+                ",symbol:" + jsQuote(f.symbol) + ",result:" + jsQuote(result) + ",args:" + jsStrings(args) +
+                ",row:" + jsStrings(f.row) + "}")
+        }
+        out.append("const jspi = " + suspends.toString() + ";\n")
+        out.append("const ops = [" + String.join(ops.toArray(), delimiter: ",\n") + "];\n")
+        out.append("const types = new Map([\n")
+        for (r in api.rows where ["export-class","export-interface","export-struct","callback"].contains(r[0])) {
+            let name = if (r[0] == "callback") { r[1] } else { r[3] }
+            out.append("[" + jsQuote(name) + "," + jsStrings(r) + "],\n")
+        }
+        out.append("]);\nconst providers = [\n")
+        for (r in api.rows where r[0] == "provider") {
+            out.append(jsStrings([r[1], r[2], jsProviderSpecifier(stem, r)]) + ",\n")
+        }
+        out.append("];\n" + jsAdapterRuntime + jsAdapterImports + jsAdapterLoader)
+        let names = ArrayList<String>()
+        for (r in api.rows where ["export-class","export-interface","export-struct"].contains(r[0])) { names.add(r[3]) }
+        for (f in api.operations where f.op == "func" && !names.contains(f.name)) { names.add(f.name) }
+        for (i in 0..names.size) {
+            out.append("const cjExport${i} = api[" + jsQuote(names[i]) + "]; export { cjExport${i} as " + names[i] + " };\n")
+        }
+        if (api.mode == "exe") { out.append(jsAdapterCommand) }
+        else { out.append("export default async function init(input) { await load(input); }\n") }
+        return out.toString()
+    }
+}
