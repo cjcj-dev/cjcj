@@ -35,7 +35,7 @@ class ArkTSParserImpl {
 
     func CheckRestParamPlacement(decl: Decl, body: Option<FuncBody>, annos: ArrayList<Annotation>,
         scope: ScopeKind): Unit {
-        if (!parser.arktsAnnotationNamesEnabled) { return }
+        if (!parser.compileOptions.experimentalMode) { return }
         if (body.isNone()) { return }
         let fb = body.getOrThrow()
         if (fb.paramLists.isEmpty()) { return }
@@ -87,7 +87,7 @@ class ArkTSParserImpl {
     }
 
     func CheckForeignBlockAnnotations(annos: ArrayList<Annotation>): Unit {
-        if (!parser.arktsAnnotationNamesEnabled) { return }
+        if (!parser.compileOptions.experimentalMode) { return }
         var i: Int64 = 0
         while (i < annos.size) {
             let anno = annos[i]

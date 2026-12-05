@@ -600,12 +600,8 @@ public func IsBuiltinAnnotation(moduleName: String, identifier: String, arktsEna
     if (identifier == "ConstSafe") {
         return moduleName == "std"
     }
-    return match (NameToAnnotationKind(identifier)) {
-        case AnnotationKind.ARKTS | AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_REST_PARAM |
-            AnnotationKind.ARKTS_WRITE_ONLY | AnnotationKind.ARKTS_HAS_THIS => arktsEnabled
-        case AnnotationKind.CUSTOM => false
-        case _ => true
-    }
+    let kind = NameToAnnotationKind(identifier)
+    return kind != AnnotationKind.CUSTOM && (arktsEnabled || !IsArkTSOnlyAnnotationKind(kind))
 }
 
 public func AnnotationKindToString(kind: AnnotationKind): String {

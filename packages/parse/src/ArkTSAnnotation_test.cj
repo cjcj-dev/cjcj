@@ -796,4 +796,12 @@ foreign func greet(other: Int32, prefix!: Option<String> = None): String"#)
         @Expect(original == copy.ToSerialized(), false)
         @Expect(opts.ToSerialized() == copy.ToSerialized(), true)
     }
+    @TestCase
+    func invalidModifierKeepsArkTSForeignSourceIdentity(): Unit {
+        let (file, diag) = arktsFile("@ArkTS foreign common func f(): Unit")
+        @Expect(countArkTSDiagnostic(diag, DiagKindRefactor.parse_unexpected_cjmp_decl), 1)
+        @Expect(file.decls[0].TestAttr(Attribute.FOREIGN), true)
+        @Expect(file.decls[0].HasAnno(AstAnnotationKind.ARKTS), true)
+    }
+
 }

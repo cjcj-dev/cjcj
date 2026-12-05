@@ -82,6 +82,7 @@ extend ParserImpl {
     }
 
     private func CheckArkTSLiteralOrType(anno: Annotation): Unit {
+        if (!compileOptions.experimentalMode) { return }
         if (anno.args.size != 1) {
             DiagAnnotationExpectsOneArgument(anno, "@" + anno.identifier.Val())
             return

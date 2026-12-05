@@ -582,8 +582,14 @@ extend ParserImpl {
                 HasModifier(modifiers, TokenKind.MUT)) {
                 funcScopeKind = ScopeKind.INTERFACE_BODY
             }
+            let arktsAnnotated = HasAnnotation(annos, AnnotationKind.ARKTS)
+            if (arktsAnnotated && ScopeKindEquals(funcScopeKind, ScopeKind.TOPLEVEL) &&
+                HasModifier(modifiers, TokenKind.FOREIGN)) {
+                // Preserve source identity even when another modifier fails validation.
+                ret.EnableAttr(Attribute.FOREIGN)
+            }
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, funcScopeKind, DefKind.FUNC,
-                arktsAnnotated: HasAnnotation(annos, AnnotationKind.ARKTS)))
+                arktsAnnotated: arktsAnnotated))
             if (ret.TestAttr(Attribute.OPERATOR)) {
                 ret.identifier = ExpectOperatorIdentifier(ret)
             } else {
@@ -831,6 +837,7 @@ extend ParserImpl {
                     DiagKindRefactor.parse_expected_left_brace, body.paramLists[1].begin, "(").Emit()
             }
             for (anno in annos) {
+                if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
                 if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.NUMERIC_OVERFLOW &&
                     anno.kind != AnnotationKind.C) {
                     DiagUnexpectedAnnoOn(annos[0], ret.identifier.Begin(), annos[0].identifier.Val(),
@@ -2348,6 +2355,7 @@ extend ParserImpl {
                 DiagExpectNoModifier(firstMod)
             }
             for (anno in decl.annotations) {
+                if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
                 if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.DEPRECATED &&
                     anno.kind != AnnotationKind.ARKTS_RAW_VALUE) {
                     DiagUnexpectedAnnoOn(anno, identifier.Begin(), anno.identifier.Val(), identifier.Val())
@@ -2986,12 +2994,14 @@ extend ParserImpl {
 
     private func CheckGetterAnnotations(annos: ArrayList<Annotation>, getter: Node): Unit {
         for (anno in annos) {
+            if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
             DiagUnexpectedAnnoOn(anno, getter.begin, anno.identifier.Val(), "get")
         }
     }
 
     private func CheckSetterAnnotations(annos: ArrayList<Annotation>, setter: Node): Unit {
         for (anno in annos) {
+            if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
             if (anno.kind != AnnotationKind.DEPRECATED) {
                 DiagUnexpectedAnnoOn(anno, setter.begin, anno.identifier.Val(), "set")
             }

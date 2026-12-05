@@ -7,6 +7,14 @@ import cjcj::basic.Range as BasicRange
 import cjcj::option.EnvironmentType
 import std.collection.*
 
+public func IsArkTSOnlyAnnotationKind(kind: AnnotationKind): Bool {
+    return match (kind) {
+        case AnnotationKind.ARKTS | AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_REST_PARAM |
+            AnnotationKind.ARKTS_WRITE_ONLY | AnnotationKind.ARKTS_HAS_THIS => true
+        case _ => false
+    }
+}
+
 public func IsArkTSInteropAnnotationEnabled(opts: GlobalOptions): Bool {
     return opts.enableArktsInterop && opts.experimentalMode && opts.target.env == EnvironmentType.OHOS
 }

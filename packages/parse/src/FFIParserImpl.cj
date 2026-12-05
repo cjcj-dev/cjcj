@@ -42,7 +42,8 @@ public open class FFIParserImpl {
         var index: Int64 = 1
         while (index < candidates.size) {
             let current = candidates[index]
-            if (first.identifier.Val() != current.identifier.Val()) {
+            let arktsConflict = first.kind == AnnotationKind.ARKTS || current.kind == AnnotationKind.ARKTS
+            if (first.identifier.Val() != current.identifier.Val() && (!arktsConflict || parser.compileOptions.experimentalMode)) {
                 DiagConflictingAnnos(parser.diag, first, current, parser.lookView.Value())
             }
             index++
@@ -59,9 +60,9 @@ public open class FFIParserImpl {
                 DiagDeprecatedAnnotation(anno)
             } else if (anno.kind == AnnotationKind.JAVA || anno.kind == AnnotationKind.JAVA_HAS_DEFAULT) {
                 java.CheckAnnotation(anno)
-            } else if (anno.kind == AnnotationKind.ARKTS_WRITE_ONLY) {
+            } else if (anno.kind == AnnotationKind.ARKTS_WRITE_ONLY && parser.compileOptions.experimentalMode) {
                 CheckNoArgAnnotation(anno, "@WriteOnly")
-            } else if (anno.kind == AnnotationKind.ARKTS_REST_PARAM) {
+            } else if (anno.kind == AnnotationKind.ARKTS_REST_PARAM && parser.compileOptions.experimentalMode) {
                 parser.DiagUnexpectedAnnoOn(anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
                 anno.EnableAttr(Attribute.IS_BROKEN)
             } else if (anno.kind == AnnotationKind.FOREIGN_NAME) {
