@@ -143,6 +143,9 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         } else {
             sourceCGType.GetLLVMType()
         }
+        if (irBuilder.InitializeWasmBox(payloadElementType, sourceRawValue, objectValue, payloadPtr)) {
+            return objectValue
+        }
         let addr = irBuilder.CreateBitCast(payloadPtr, unsafe { LLVMPointerType(payloadElementType, 1u32) })
         let addrTy = if (sourceTy.IsRef()) {
             sourceTy
@@ -259,6 +262,9 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
         (srcCGType.GetPointeeCGType() ?? srcCGType).GetLLVMType()
     } else {
         srcCGType.GetLLVMType()
+    }
+    if (irBuilder.InitializeWasmBox(elemLLVMType, sourceCGValue.GetRawValue(), boxedValue, payloadPtr)) {
+        return boxedValue
     }
     let addr = irBuilder.CreateBitCast(payloadPtr, unsafe { LLVMPointerType(elemLLVMType, 1u32) })
     let refChirTy: Type = if (sourceTy.IsRef()) {

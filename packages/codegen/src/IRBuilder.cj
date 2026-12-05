@@ -2082,12 +2082,23 @@ public class IRBuilder2 <: Resource {
             src, GetAddressAlignment(src), size) }
     }
 
-    // Copy an aggregate through its LLVM field types. This is a code-generation helper
-    // only: it emits GEPs and typed leaf loads/stores, never a runtime copy call. Managed
-    // callers keep reference-bearing aggregates on their existing GC barrier path; the
-    // helper itself also serves native aggregates whose pointer-shaped leaves are not oops.
+    // A fresh Wasm box has an eight-byte header on a four-byte-pointer machine.
+    // Initialize its fields from native storage, applying the ordinary strong
+    // barrier to each managed reference before publishing the object.
+    public func InitializeWasmBox(ty: LLVMTypeRef, source: LLVMValueRef, box: LLVMValueRef,
+        payload: LLVMValueRef): Bool {
+        if (!GetCGContext().GetCompileOptions().target.IsWasm() ||
+            unsafe { LLVMGetTypeKind(ty) } != LLVM_STRUCT_TYPE_KIND ||
+            unsafe { LLVMIsOpaqueStruct(ty) } != 0 || !IsTypeContainsRef(ty) ||
+            (GetPointerAddressSpace(source) ?? 1u32) != 0u32) {
+            return false
+        }
+        CopyAggregateTyped(ty, source, payload, box: box)
+        return true
+    }
+
     private func CopyAggregateTyped(aggregateType: LLVMTypeRef, source: LLVMValueRef,
-        destination: LLVMValueRef): Unit {
+        destination: LLVMValueRef, box!: LLVMValueRef = LLVMNullValue()): Unit {
         let kind = unsafe { LLVMGetTypeKind(aggregateType) }
         if (kind == LLVM_STRUCT_TYPE_KIND) {
             CJC_ASSERT(unsafe { LLVMIsOpaqueStruct(aggregateType) } == 0)
@@ -2098,7 +2109,7 @@ public class IRBuilder2 <: Resource {
                 let sourceField = CreateStructGEP(aggregateType, source, index, name: "typed.copy.src.field")
                 let destinationField = CreateStructGEP(
                     aggregateType, destination, index, name: "typed.copy.dst.field")
-                CopyAggregateTyped(fieldType, sourceField, destinationField)
+                CopyAggregateTyped(fieldType, sourceField, destinationField, box: box)
                 index++
             }
             return
@@ -2113,7 +2124,7 @@ public class IRBuilder2 <: Resource {
                     aggregateType, source, indices, name: "typed.copy.src.element")
                 let destinationElement = CreateInBoundsGEP(
                     aggregateType, destination, indices, name: "typed.copy.dst.element")
-                CopyAggregateTyped(elementType, sourceElement, destinationElement)
+                CopyAggregateTyped(elementType, sourceElement, destinationElement, box: box)
                 index++
             }
             return
@@ -2123,7 +2134,11 @@ public class IRBuilder2 <: Resource {
             leaf = unsafe { LLVMBuildLoad2(builder.raw, aggregateType, source, nameCString.value) }
         }
         SetMemoryAlignment(leaf, source)
-        let _ = CreateStore(leaf, destination)
+        if (!box.isNull() && kind == LLVM_POINTER_TYPE_KIND && unsafe { LLVMGetPointerAddressSpace(aggregateType) } == 1u32) {
+            CallGCWrite(leaf, box, destination, GCWriteStrength.STRONG)
+        } else {
+            let _ = CreateStore(leaf, destination)
+        }
     }
 
     // Keep managed addresses and unconstrained native aliases on the typed
