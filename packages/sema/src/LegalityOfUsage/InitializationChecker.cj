@@ -30,13 +30,17 @@ private class InitBoolBox {
 }
 
 private class InitFlowState {
-    public var reachable: Bool
-    public let definite: HashSet<Decl> = HashSet<Decl>()
-    public let possible: HashSet<Decl> = HashSet<Decl>()
-    public let writes: HashSet<Decl> = HashSet<Decl>()
+    public let reachable: Bool
+    public let definite: HashSet<Decl>
+    public let possible: HashSet<Decl>
+    public let writes: HashSet<Decl>
 
-    public init(reachable: Bool) {
+    public init(reachable: Bool, definite!: HashSet<Decl> = HashSet<Decl>(0),
+        possible!: HashSet<Decl> = HashSet<Decl>(0), writes!: HashSet<Decl> = HashSet<Decl>(0)) {
         this.reachable = reachable
+        this.definite = definite
+        this.possible = possible
+        this.writes = writes
     }
 }
 
@@ -486,23 +490,24 @@ public class InitializationChecker {
     private var flowReachable: Bool = true
     private var flowDecls: HashSet<Decl> = HashSet<Decl>()
     private var flowExits: ArrayList<InitFlowExit> = ArrayList<InitFlowExit>()
-    private let possibleReassignments: HashSet<Decl> = HashSet<Decl>()
-    private let flowWrites: HashSet<Decl> = HashSet<Decl>()
+    private var possibleReassignments = HashSet<Decl>(0)
+    private var flowWrites = HashSet<Decl>(0)
+    // Saved states borrow these sets until the checker next records an assignment.
+    private var assignmentsShared = false
 
     private func TrackFlowDecls(node: Node): Unit {
         GetUnInitsInExpr(node, flowDecls)
     }
 
     private func SaveFlow(): InitFlowState {
-        let state = InitFlowState(flowReachable)
+        let definite = HashSet<Decl>(0)
         for (decl in flowDecls) {
             if (decl.TestAttr(Attribute.INITIALIZED)) {
-                state.definite.add(decl)
+                definite.add(decl)
             }
         }
-        CopyFlowSet(state.possible, possibleReassignments)
-        CopyFlowSet(state.writes, flowWrites)
-        return state
+        assignmentsShared = true
+        return InitFlowState(flowReachable, definite: definite, possible: possibleReassignments, writes: flowWrites)
     }
 
     private func RestoreFlow(state: InitFlowState): Unit {
@@ -514,24 +519,22 @@ public class InitializationChecker {
                 decl.DisableAttr(Attribute.INITIALIZED)
             }
         }
-        CopyFlowSet(possibleReassignments, state.possible)
-        CopyFlowSet(flowWrites, state.writes)
+        possibleReassignments = state.possible
+        flowWrites = state.writes
+        assignmentsShared = true
     }
 
     private func MergeFlow(left: InitFlowState, right: InitFlowState): InitFlowState {
-        let result = InitFlowState(left.reachable || right.reachable)
-        let first = if (left.reachable) { left } else { right }
-        for (decl in first.definite) {
-            if (!left.reachable || !right.reachable || right.definite.contains(decl)) {
+        if (!left.reachable) { return right }
+        if (!right.reachable || refEq(left, right)) { return left }
+        let result = InitFlowState(true, possible: left.possible.clone(), writes: left.writes.clone())
+        for (decl in left.definite) {
+            if (right.definite.contains(decl)) {
                 result.definite.add(decl)
             }
         }
-        CopyFlowSet(result.possible, first.possible)
-        CopyFlowSet(result.writes, first.writes)
-        if (left.reachable && right.reachable) {
-            for (decl in right.possible) { result.possible.add(decl) }
-            for (decl in right.writes) { result.writes.add(decl) }
-        }
+        for (decl in right.possible) { result.possible.add(decl) }
+        for (decl in right.writes) { result.writes.add(decl) }
         return result
     }
 
@@ -847,7 +850,7 @@ public class InitializationChecker {
         flowReachable = true
         // Captured lets retain the enclosing point's possible assignments;
         // assignments made while checking this function never escape back out.
-        flowWrites.clear()
+        flowWrites = HashSet<Decl>(0)
         TrackFlowDecls(body)
         if (let Some(funcDecl) <- body.funcDecl) {
             if (IsInstanceConstructor(funcDecl)) {
@@ -1296,6 +1299,11 @@ public class InitializationChecker {
         // scope-wide record of an earlier transfer, owns this assignment.
         if (!flowReachable) { return }
         decl.EnableAttr(Attribute.INITIALIZED)
+        if (assignmentsShared) {
+            possibleReassignments = possibleReassignments.clone()
+            flowWrites = flowWrites.clone()
+            assignmentsShared = false
+        }
         possibleReassignments.add(decl)
         flowWrites.add(decl)
     }
@@ -2126,7 +2134,7 @@ public class InitializationChecker {
             var finallyEntry = normal
             for (exit in pending) { finallyEntry = MergeFlow(finallyEntry, exit.state) }
             RestoreFlow(finallyEntry)
-            flowWrites.clear()
+            flowWrites = HashSet<Decl>(0)
             CheckInitialization(finallyBlock)
             let finallyOutput = SaveFlow()
             for (exit in pending) {
@@ -2176,10 +2184,7 @@ public class InitializationChecker {
             return InitConditionFlow(SaveFlow(), onFalse, valid)
         }
         let valid = CheckInitInExpr(value)
-        if (!foldBoolLiterals) {
-            return InitConditionFlow(SaveFlow(), SaveFlow(), valid)
-        }
-        if (let Some(literal) <- (value as LitConstExpr)) {
+        if (foldBoolLiterals && (let Some(literal) <- (value as LitConstExpr))) {
             if (literal.kind == LitConstKind.BOOL) {
                 if (literal.stringValue == "true") {
                     return InitConditionFlow(SaveFlow(), InitFlowState(false), valid)
@@ -2189,7 +2194,8 @@ public class InitializationChecker {
                 }
             }
         }
-        return InitConditionFlow(SaveFlow(), SaveFlow(), valid)
+        let state = SaveFlow()
+        return InitConditionFlow(state, state, valid)
     }
 
     private func CheckInitInBinaryExpr(binary: BinaryExpr): Bool {
