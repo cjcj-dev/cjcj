@@ -1,9 +1,12 @@
 package cjcj::sema.GenericInstantiation
 
 import std.collection.*
+import std.env.getVariable
 import cjcj::ast.*
-import cjcj::mangle.{BaseMangler, ManglerContext}
+import cjcj::mangle.{BaseMangler, CHIRMangler, CJMangledCompression, MangleName, ManglerContext,
+    MANGLE_CANGJIE_PREFIX, MANGLE_DOLLAR_PREFIX, MANGLE_FILE_ID_PREFIX, MANGLE_GENERIC_PREFIX, MANGLE_NESTED_PREFIX}
 import cjcj::sema.*
+import cjcj::sema.Test.TestManager as RealTestManager
 import cjcj::utils.BOX_DECL_PREFIX
 
 // Call after type checking and desugaring, with the compilation's instantiation
@@ -13,6 +16,104 @@ public func CollectPackageMonoItems(pkg: Package, typeManager: TypeManager, mang
     let catalog = MonoCollector(pkg, typeManager, mangler, policy).Collect()
     pkg.monoCatalog = catalog
     return catalog
+}
+
+// The frontend invokes both halves around the ordinary GI call. Leave the
+// package's active catalog alone so downstream stages still see legacy input.
+extend GenericInstantiationManager {
+    public func CollectShadowCatalog(pkg: Package, ci: CompilerInstance): Option<MonoCatalog> {
+        if (getVariable("CJCJ_ZERO_CLONE_GI") != Some("shadow")) { return None }
+        let mangler = CHIRMangler(ci.globalOptions.enableCompileTest)
+        mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+        let previous = pkg.monoCatalog
+        let before = Node().objectId
+        let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
+        let allocated = Node().objectId - before - 1
+        pkg.monoCatalog = previous
+        if (allocated != 0) {
+            throw IllegalStateException("shadow GI ${pkg.fullPackageName} allocated ${allocated} AST nodes")
+        }
+        return catalog
+    }
+
+    public func VerifyShadowCatalog(pkg: Package, catalog: MonoCatalog, compileTest: Bool): Unit {
+        let mangler = CHIRMangler(compileTest)
+        mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+        let actual = HashSet<String>()
+        for (item in catalog.items) {
+            actual.add("${item.genericDecl.objectId} ${item.instTy.objectId} ${item.mangledName}")
+        }
+        let expected = HashSet<String>()
+        for (root in pkg.genericInstantiatedDecls) {
+            Walker(root, localVisits: true, visitPre: { node: Node =>
+                if (node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
+                if ((let Some(decl) <- (node as Decl)) && (decl.IsNominalDecl() || decl is FuncDecl)) {
+                    var original = PartialInstantiation.GetGeneralDecl(decl)
+                    while (IsInDeclWithAttribute(original, Attribute.GENERIC_INSTANTIATED)) {
+                        let parent = PartialInstantiation.GetGeneralDecl(original)
+                        if (SameDecl(parent, original)) { break }
+                        original = parent
+                    }
+                    let ty = GetDeclTy(decl).getOrThrow()
+                    expected.add("${original.objectId} ${ty.objectId} ${mangler.Mangle(decl)}")
+                }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
+        let missing = expected - actual
+        let extra = actual - expected
+        println("shadow GI ${pkg.fullPackageName} catalog=${actual.size} legacy=${expected.size} " +
+            "missing=${missing.size} extra=${extra.size} newASTNodes=0")
+        if (!missing.isEmpty() || !extra.isEmpty()) {
+            for (key in missing) { println("shadow GI missing " + key) }
+            for (key in extra) { println("shadow GI extra " + key) }
+            throw IllegalStateException("shadow GI set mismatch for " + pkg.fullPackageName)
+        }
+    }
+}
+
+// Compression assigns back-references to complete types. Substitute the
+// instantiated file identity in the type encoding before assigning those IDs.
+private class MonoSymbolMangler <: BaseMangler {
+    private let base: BaseMangler
+
+    init(base: BaseMangler, subst: TypeSubst, file: File, index: Option<Int64>, ordinal: (FuncDecl) -> Int64) {
+        super(base, subst, file, index, localFuncOrdinal: ordinal)
+        this.base = base
+    }
+
+    public override func MangleEntryFunction(fn: FuncDecl): Option<String> { return base.MangleEntryFunction(fn) }
+
+    func Symbol(decl: Decl, typePrefixes: HashMap<String, String>, normalized: Option<FuncTy>,
+        packageOwner: Option<Decl>): String {
+        if (decl.TestAttr(Attribute.NO_MANGLE)) { return decl.identifier.Val() }
+        if (typePrefixes.isEmpty() && normalized.isNone() && packageOwner.isNone()) { return Mangle(decl) }
+        let prefix = ArrayList<Node>()
+        var outer = decl.outerDecl
+        while (let Some(parent) <- outer) {
+            prefix.add(parent, at: 0)
+            outer = parent.outerDecl
+        }
+        let stack = ArrayList<String>()
+        var name = if (let Some(fn) <- (decl as FuncDecl)) { MangleFunctionDecl(fn, prefix, stack, true) }
+            else { DeclName(decl, prefix, stack, true) }
+        if ((let Some(fn) <- (decl as FuncDecl)) && (let Some(sig) <- normalized) && !sig.paramTys.isEmpty()) {
+            let suffix = MangleFuncParams(fn, stack, false)
+            if (name.endsWith(suffix)) {
+                name = name[0..name.size - suffix.size]
+                for (param in sig.paramTys where param.kind != TypeKind.TYPE_INITIAL) {
+                    name += MangleSemaType(param, stack)
+                }
+            }
+        }
+        if (let Some(parent) <- packageOwner) {
+            let start = MANGLE_CANGJIE_PREFIX + MANGLE_NESTED_PREFIX
+            let source = start + ManglePackage(decl)
+            if (name.startsWith(source)) { name = start + ManglePackage(parent) + name[source.size..] }
+        }
+        for ((source, inst) in typePrefixes) { name = name.replace(source, inst) }
+        return CJMangledCompression(name)
+    }
 }
 
 // Steps run in source order. A step can push a child frame, which the driver
@@ -35,8 +136,11 @@ private class MonoCollector {
     private let catalog = MonoCatalog()
     private let frames = ArrayList<MonoWalkFrame>()
     private let activeDeclCount = HashMap<Int64, Int64>()
-    private let importedRoots = HashSet<Int64>()
-    private let layouts = HashSet<Int64>()
+    private let layouts = HashMap<Int64, Int64>()
+    // Keep discoveries private so shadow collection cannot seed the legacy run.
+    private let usedExtends = HashMap<Int64, ArrayList<ExtendDecl>>()
+    private let normalizedTypes = HashMap<Int64, Ty>()
+    private let resolver: OverrideFunctionResolver
     private let extendContext: ManglerContext
     private let extendCounts = HashMap<String, Int64>()
     private let extendIndices = HashMap<MonoKey, Int64>()
@@ -47,6 +151,7 @@ private class MonoCollector {
         this.policy = policy
         this.pkg = pkg
         this.tm = tm
+        resolver = OverrideFunctionResolver(tm)
         this.mangler = mangler
         let pkgName = ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
         extendContext = mangler.manglerCtxTable.get(pkgName) ?? SourceExtendContext(pkg)
@@ -68,6 +173,8 @@ private class MonoCollector {
 
     func Collect(): MonoCatalog {
         let empty = TypeSubst()
+        for (file in pkg.files) { PushWalk(file, empty, None, recordOnly: true) }
+        for (decl in pkg.srcImportedNonGenericDecls) { PushWalk(decl, empty, None, recordOnly: true) }
         for (file in pkg.files) {
             // Walker also visits exported internal declarations in source order.
             PushWalk(file, empty, None)
@@ -91,11 +198,53 @@ private class MonoCollector {
         return catalog
     }
 
+    // Legacy specialization rebuilds generic signatures and tuples with their
+    // ordinary calling convention before applying the concrete arguments.
+    private func ConcreteTy(ty: Ty, subst: TypeSubst): Ty {
+        if (subst.IsEmpty()) { return ty }
+        return tm.GetInstantiatedTy(Normalize(ty), subst)
+    }
+
+    private func Normalize(ty: Ty): Ty {
+        if (!ty.HasGeneric() || ty.IsGeneric()) { return ty }
+        if (let Some(value) <- normalizedTypes.get(ty.objectId)) { return value }
+        let value = NormalizeComposite(ty)
+        normalizedTypes[ty.objectId] = value
+        return value
+    }
+
+    private func NormalizeComposite(ty: Ty): Ty {
+        if (let Some(fn) <- (ty as FuncTy)) {
+            let params = Array<Ty>(fn.paramTys.size, { i => Normalize(fn.paramTys[i]) })
+            let ret = Normalize(fn.retTy)
+            var changed = fn.isC || fn.isClosureTy || fn.hasVariableLenArg || fn.noCast ||
+                fn.retMode != ASTMode.NOT || !refEq(ret, fn.retTy)
+            for (i in 0..params.size) {
+                changed = changed || fn.ParamMode(i) != ASTMode.NOT || !refEq(params[i], fn.paramTys[i])
+            }
+            if (!changed) { return ty }
+            return tm.GetFunctionTy(params, ret)
+        }
+        let args = Array<Ty>(ty.TypeArgCount(), { i => Normalize(ty.TypeArgAt(i)) })
+        var changed = ty is RefEnumTy || ((ty as TupleTy)?.isClosureTy ?? false)
+        for (i in 0..args.size) { changed = changed || !refEq(args[i], ty.TypeArgAt(i)) }
+        if (!changed) { return ty }
+        if (ty is TupleTy) { return tm.GetTupleTy(args) }
+        match (Ty.GetDeclPtrOfTy(ty)) {
+            case Some(cd: ClassDecl) => if (ty is ClassThisTy) { return tm.GetClassThisTy(cd, args) }
+                return tm.GetClassTy(cd, args)
+            case Some(ed: EnumDecl) => return tm.GetEnumTy(ed, typeArgs: args)
+            case Some(id: InterfaceDecl) => return tm.GetInterfaceTy(id, args)
+            case Some(sd: StructDecl) => return tm.GetStructTy(sd, args)
+            case _ => return ty
+        }
+    }
+
     private func Register(decl: Decl, subst: TypeSubst, owner: Option<MonoItem>): Option<MonoItem> {
         if (subst.IsEmpty() || (!decl.IsNominalDecl() && !(decl is FuncDecl))) { return None }
         if (let Some(existing) <- catalog.Find(decl, subst)) { return existing }
         let ty = GetDeclTy(decl) ?? return None
-        let concrete = tm.GetInstantiatedTy(ty, subst)
+        let concrete = ConcreteTy(ty, subst)
         if (!Ty.IsTyCorrect(concrete) || concrete.HasGeneric()) { return None }
         let count = activeDeclCount.get(decl.objectId) ?? 0
         if (count >= 128) {
@@ -111,8 +260,23 @@ private class MonoCollector {
         } else if (let Some(parent) <- owner) {
             index = extendIndices.get(MonoKey(parent.genericDecl, parent.subst))
         }
-        let name = mangler.MangleDeclWithSubst(decl, subst, file: pkg.files[0], extendIndex: index,
-            localFuncOrdinal: { fn => LocalFuncOrdinal(fn, subst) })
+        let outer = GetOuterStructDecl(decl)
+        let file = if ((let Some(parent) <- outer) && parent.GetGeneric().isNone()) {
+            parent.curFile ?? pkg.files[0]
+        } else { pkg.files[0] }
+        let symbols = MonoSymbolMangler(mangler, subst, file, index, { fn => LocalFuncOrdinal(fn, subst) })
+        let prefixes = HashMap<String, String>()
+        let seen = HashSet<Int64>()
+        PrivateTypePrefixes(concrete, prefixes, seen)
+        for (i in 0..subst.entries.size) { PrivateTypePrefixes(subst.entries.ValueAt(i), prefixes, seen) }
+        let normalized: Option<FuncTy> = if (ty is FuncTy && !refEq(Normalize(ty), ty)) { concrete as FuncTy } else { None }
+        // A cloned non-generic extend method gets its package prefix from
+        // funcBody's concrete parent class/struct/enum when it has one.
+        let packageOwner: Option<Decl> = if (decl is FuncDecl && decl.GetGeneric().isNone() &&
+            (let Some(parent) <- owner) && parent.genericDecl is ExtendDecl &&
+            (let Some(base) <- Ty.GetDeclPtrOfTy(parent.instTy)) && base.GetGeneric().isSome() &&
+            base.fullPackageName != decl.fullPackageName) { Some(base) } else { None }
+        let name = symbols.Symbol(decl, prefixes, normalized, packageOwner)
         let item = MonoItem(decl, subst, name, concrete, owner)
         catalog.Add(item)
         // Register before descending so recursive calls reuse this item and local
@@ -122,9 +286,27 @@ private class MonoCollector {
         return item
     }
 
+    private static func FileId(file: File): String {
+        return if (BaseMangler.IsHashable(file.fileName)) { BaseMangler.HashToBase62(file.fileName) }
+            else { BaseMangler.FileNameWithoutExtension(file.fileName) + MANGLE_DOLLAR_PREFIX }
+    }
+
+    private func PrivateTypePrefixes(ty: Ty, prefixes: HashMap<String, String>, seen: HashSet<Int64>): Unit {
+        if (!seen.add(ty.objectId)) { return }
+        for (arg in ty.typeArgs) { PrivateTypePrefixes(arg, prefixes, seen) }
+        if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.TestAttr(Attribute.PRIVATE) &&
+            decl.linkage == Linkage.INTERNAL && decl.GetGeneric().isSome() && policy.RequireInstantiation(decl) &&
+            (let Some(file) <- decl.curFile) && file.fileName != pkg.files[0].fileName) {
+            let prefix = mangler.GetPrefixOfType(ty) + MANGLE_NESTED_PREFIX + mangler.ManglePackage(decl) +
+                MANGLE_FILE_ID_PREFIX
+            let suffix = MangleName(decl.identifier.Val()) + MANGLE_GENERIC_PREFIX
+            prefixes[prefix + FileId(file) + suffix] = prefix + FileId(pkg.files[0]) + suffix
+        }
+    }
+
     private func Instantiate(decl: Decl, args: ArrayList<Ty>, owner!: Option<MonoItem> = None,
-        lexicalSubst!: Option<TypeSubst> = None): Option<MonoItem> {
-        if (!policy.RequireInstantiation(decl)) { return None }
+        lexicalSubst!: Option<TypeSubst> = None, attachedHelper!: Bool = false): Option<MonoItem> {
+        if (!attachedHelper && !policy.RequireInstantiation(decl)) { return None }
         let mapping = GenerateTypeMapping(decl, args)
         if ((let Some(params) <- decl.GetGeneric()) && mapping.entries.size != params.typeParameters.size) {
             return None
@@ -191,11 +373,17 @@ private class MonoCollector {
         return frame
     }
 
-    private func PushWalk(root: Node, subst: TypeSubst, item: Option<MonoItem>): Unit {
-        let frame = PushFrame(activeDecl: item.map({ current => current.genericDecl }))
+    private func PushWalk(root: Node, subst: TypeSubst, item: Option<MonoItem>, recordOnly!: Bool = false): Unit {
+        let frame = if (recordOnly) { MonoWalkFrame(None) }
+            else { PushFrame(activeDecl: item.map({ current => current.genericDecl })) }
         let owner = if ((let Some(current) <- item) && current.genericDecl.IsNominalDecl()) {
             item
         } else { item.flatMap({ current => current.ownerMono }) }
+        let receivers = ArrayList<Ty>()
+        if (let Some(parent) <- owner) { receivers.add(parent.instTy) }
+        else if ((let Some(decl) <- (root as Decl)) && (let Some(outer) <- GetOuterStructDecl(decl)) &&
+            (let Some(ty) <- GetDeclTy(outer))) { receivers.add(ConcreteTy(ty, subst)) }
+        let pushed = HashSet<Int64>()
         // Desugared expressions replace their original children for reachability.
         // Use the same local visit set for these explicit edges and Walker children.
         let walkerBox = Box<Option<Walker>>(None)
@@ -204,7 +392,7 @@ private class MonoCollector {
                 walkerBox.value.getOrThrow().WalkNode(lowered)
                 return VisitAction.SKIP_CHILDREN
             }
-            if (node != root && node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
+            if ((node != root || item.isNone()) && node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
             if (node.astKind == ASTKind.GENERIC_PARAM_DECL || node.astKind == ASTKind.GENERIC_CONSTRAINT ||
                 node.astKind == ASTKind.PRIMARY_CTOR_DECL || node.astKind == ASTKind.MODIFIER ||
                 (node.astKind == ASTKind.FUNC_ARG && node.TestAttr(Attribute.HAS_INITIAL))) {
@@ -213,11 +401,31 @@ private class MonoCollector {
             if ((let Some(cls) <- (node as ClassDecl)) && cls.identifier.Val().startsWith(BOX_DECL_PREFIX)) {
                 return VisitAction.SKIP_CHILDREN
             }
+            if ((let Some(decl) <- (node as Decl)) && decl.IsNominalDecl() && (let Some(ty) <- GetDeclTy(decl))) {
+                receivers.add(ConcreteTy(ty, subst))
+                pushed.add(node.objectId)
+            }
+            let receiver: Option<Ty> = if (receivers.isEmpty()) { None } else { receivers[receivers.size - 1] }
+            if (let Some(ref) <- (node as NameReferenceExpr)) {
+                RecordExtend(ref, subst, receiver, frame)
+            }
+            if (recordOnly) { return VisitAction.WALK_CHILDREN }
             if ((let Some(parent) <- owner) && (let Some(decl) <- (node as Decl)) && decl != root &&
                 decl.outerDecl == Some(parent.genericDecl)) {
                 if (IsStaticVar(decl) || IsStaticInitializer(decl) ||
-                    (!(decl is VarDecl) && !decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+                    (decl.astKind != ASTKind.VAR_DECL && !decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
                         !policy.RequireInstantiation(decl, eager: true))) {
+                    return VisitAction.SKIP_CHILDREN
+                }
+                if (let Some(propDecl) <- (decl as PropDecl)) {
+                    // A retained property is cloned with both accessor lists,
+                    // even when only the property carries the Frozen annotation.
+                    for (getter in propDecl.getters) {
+                        frame.steps.add({ => let _ = Register(getter, parent.subst, owner) })
+                    }
+                    for (setter in propDecl.setters) {
+                        frame.steps.add({ => let _ = Register(setter, parent.subst, owner) })
+                    }
                     return VisitAction.SKIP_CHILDREN
                 }
                 if (decl is FuncDecl) {
@@ -225,24 +433,32 @@ private class MonoCollector {
                     return VisitAction.SKIP_CHILDREN
                 }
             }
+            if (item.isSome() && node != root && (let Some(local) <- (node as FuncDecl)) &&
+                mangler.IsLocalFunc(local)) {
+                frame.steps.add({ => let _ = Register(local, subst, owner) })
+                return VisitAction.SKIP_CHILDREN
+            }
             if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
                 (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
                 frame.steps.add({ => CollectDefaultHelper(fn, helper, subst, owner) })
             }
             if (let Some(ty) <- node.GetTy()) {
-                frame.steps.add({ => CollectTypedNode(node, ty, subst, owner) })
+                frame.steps.add({ => CollectTypedNode(node, ty, subst, receiver) })
             }
             VisitAction.WALK_CHILDREN
+        }, visitPost: { node: Node =>
+            if (pushed.remove(node.objectId)) { receivers.remove(at: receivers.size - 1) }
+            VisitAction.KEEP_DECISION
         })
         walkerBox.value = walker
         let _ = walker.Walk()
     }
 
-    private func CollectTypedNode(node: Node, ty: Ty, subst: TypeSubst, owner: Option<MonoItem>): Unit {
-        let concrete = tm.GetInstantiatedTy(ty, subst)
+    private func CollectTypedNode(node: Node, ty: Ty, subst: TypeSubst, receiver: Option<Ty>): Unit {
+        let concrete = ConcreteTy(ty, subst)
         // Save the reference or initializer as the continuation of the type walk.
         if ((let Some(ref) <- (node as NameReferenceExpr)) && Ty.IsTyCorrect(concrete)) {
-            PushFrame().steps.add({ => CollectReference(ref, subst, owner) })
+            PushFrame().steps.add({ => CollectReference(ref, subst, receiver) })
         } else if ((let Some(array) <- (node as ArrayExpr)) && concrete.IsArray() &&
             (let Some(initFunc) <- array.initFunc)) {
             PushFrame().steps.add({ => let _ = Instantiate(initFunc, concrete.typeArgs) })
@@ -256,23 +472,67 @@ private class MonoCollector {
         let args = ArrayList<Ty>()
         if (let Some(params) <- fn.GetGeneric()) {
             for (param in params.typeParameters) {
-                args.add(tm.GetInstantiatedTy(param.GetTy().getOrThrow(), subst))
+                args.add(ConcreteTy(param.GetTy().getOrThrow(), subst))
             }
         }
-        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner, lexicalSubst: subst) }
+        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner, lexicalSubst: subst, attachedHelper: true) }
         else { Register(helper, subst, owner) }
     }
 
     private func CollectType(ty: Ty): Unit {
-        if (!Ty.IsTyCorrect(ty) || ty.HasGeneric() || ty.HasIntersectionTy() || !layouts.add(ty.objectId)) { return }
+        if (!Ty.IsTyCorrect(ty) || ty.HasGeneric() || ty.HasIntersectionTy()) { return }
+        let existing = tm.FindTyUsedExtends(ty)
+        let discovered = usedExtends.get(ty.objectId)
+        let count = (existing?.size ?? 0) + (discovered?.size ?? 0)
+        let previous = layouts.get(ty.objectId) ?? -1
+        if (previous >= count) { return }
+        layouts[ty.objectId] = count
         let frame = PushFrame()
-        for (arg in ty.typeArgs) { frame.steps.add({ => CollectType(arg) }) }
-        if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.GetGeneric().isSome()) {
-            frame.steps.add({ => let _ = Instantiate(decl, ty.typeArgs) })
+        if (previous < 0) {
+            for (arg in ty.typeArgs) { frame.steps.add({ => CollectType(arg) }) }
+            if ((let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) && decl.GetGeneric().isSome()) {
+                frame.steps.add({ => let _ = Instantiate(decl, ty.typeArgs) })
+            }
         }
-        for (ext in tm.GetTyUsedExtends(ty)) {
-            frame.steps.add({ => let _ = CollectOwner(ext, ty) })
+        for (group in [existing, discovered]) {
+            if (let Some(extendsUsed) <- group) {
+                for (ext in extendsUsed where policy.RequireInstantiation(ext, eager: true)) {
+                    frame.steps.add({ => let _ = CollectOwner(ext, ty) })
+                }
+            }
         }
+    }
+
+    private func Receiver(ref: NameReferenceExpr, subst: TypeSubst, context: Option<Ty>): Option<Ty> {
+        if (let Some(access) <- (ref as MemberAccess)) {
+            return access.baseExpr.flatMap({ base => base.GetTy() }).map({ ty => ConcreteTy(ty, subst) })
+        }
+        return context
+    }
+
+    private func RecordExtend(ref: NameReferenceExpr, subst: TypeSubst, context: Option<Ty>, frame: MonoWalkFrame): Unit {
+        let target = ref.GetTarget() ?? return ()
+        let outer = target.outerDecl ?? return ()
+        if (!(outer is ExtendDecl || (ref is MemberAccess && outer is InterfaceDecl && target is FuncDecl))) { return }
+        let base = Receiver(ref, subst, context) ?? return ()
+        if (!Ty.IsTyCorrect(base) || base.HasGeneric()) { return }
+        var ty = base
+        let ext = if (let Some(ed) <- (outer as ExtendDecl)) {
+            let promoted = Promotion(tm).Promote(base, GetDeclTy(ed) ?? return ())
+            if (promoted.IsEmpty()) { return }
+            ty = promoted.values[0]
+            ed
+        } else {
+            let matched = ref.matchedParentTy.map({ t => ConcreteTy(t, subst) })
+            FindImplementationExtend(tm, base, (target as FuncDecl).getOrThrow(), matched) ?? return ()
+        }
+        if (ext.GetGeneric().isNone() || ext.TestAttr(Attribute.GENERIC_INSTANTIATED)) { return }
+        let group = usedExtends.get(ty.objectId) ?? ArrayList<ExtendDecl>()
+        if (group.contains(ext) || (tm.FindTyUsedExtends(ty)?.contains(ext) ?? false)) { return }
+        group.add(ext)
+        usedExtends[ty.objectId] = group
+        let recorded = ty
+        if (layouts.contains(recorded.objectId)) { frame.steps.add({ => CollectType(recorded) }) }
     }
 
     private func CollectOwner(decl: Decl, base: Ty): Option<MonoItem> {
@@ -287,61 +547,103 @@ private class MonoCollector {
         return Instantiate(decl, tm.GetTypeArgs(receiver))
     }
 
-    private func CollectReference(ref: NameReferenceExpr, subst: TypeSubst, context: Option<MonoItem>): Unit {
-        let referenced = ref.GetTarget() ?? return
+    private func CollectReference(ref: NameReferenceExpr, subst: TypeSubst, context: Option<Ty>): Unit {
+        let referenced = ref.GetTarget() ?? return ()
+        if (ref is MemberAccess && RealTestManager.IsMockAccessor(referenced)) { return }
         let target = GetRealTarget(referenced)
         if (target.IsBuiltIn()) { return }
-        let receiver = if ((let Some(access) <- (ref as MemberAccess)) && (let Some(base) <- access.baseExpr)) {
-            base.GetTy().map({ ty => tm.GetInstantiatedTy(ty, subst) })
-        } else { context.map({ item => item.instTy }) }
-        let matched = ref.matchedParentTy.map({ ty => tm.GetInstantiatedTy(ty, subst) })
-        if (let Some(outer) <- GetOuterStructDecl(target)) {
+        let receiver = Receiver(ref, subst, context)
+        let matched = ref.matchedParentTy.map({ ty => ConcreteTy(ty, subst) })
+        let frame = PushFrame()
+        frame.steps.add({ => CollectMember(ref, target, subst, matched, receiver) })
+        let exposed = (ref as MemberAccess)?.isExposedAccess ?? false
+        if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric() &&
+            (let Some(fn) <- (target as FuncDecl)) && IsVirtualMember(fn) &&
+            (fn.TestAttr(Attribute.GENERIC) || exposed)) {
+            frame.steps.add({ =>
+                let impl = FindImplFuncForAbstractFunc(base, fn) ?? fn
+                catalog.RecordResolvedMethod(ref, subst, impl)
+                // Rearrangement can select a virtual implementation even when
+                // the slot did not request a standalone instantiation.
+                if (!SameDecl(impl, fn) && policy.RequireInstantiation(fn) &&
+                    (fn.TestAttr(Attribute.GENERIC) || !IsInDeclWithAttribute(fn, Attribute.GENERIC))) {
+                    CollectMember(ref, impl, subst, None, receiver)
+                }
+            })
+        }
+    }
+
+    private func FindImplFuncForAbstractFunc(base: Ty, target: FuncDecl): Option<FuncDecl> {
+        let outer = target.outerDecl ?? return None
+        if (!IsVirtualMember(target) || (base.IsInterface() && !target.TestAttr(Attribute.STATIC)) ||
+            (base.IsClass() && Ty.GetDeclPtrOfTy(outer.GetTy()) == Ty.GetDeclPtrOfTy(base))) {
+            return None
+        }
+        for (candidate in resolver.GetInstMemberFuncWithInstTyReadOnly(base, target.identifier.Val())) {
+            let impl = candidate[0]
+            let ancestor = impl.outerDecl ?? continue
+            if (SameDecl(outer, ancestor)) { continue }
+            if ((let Some(inheritable) <- (outer as InheritableDecl)) &&
+                (let Some(superClass) <- (ancestor as ClassLikeDecl)) && inheritable.GetAllSuperDecls().contains(superClass)) { continue }
+            if (Ty.IsTyCorrect(resolver.GetMatchedFuncInstTyByGivenTarget(candidate, target, base))) { return impl }
+        }
+        return None
+    }
+
+    private func CollectMember(ref: NameReferenceExpr, target: Decl, subst: TypeSubst, matched: Option<Ty>,
+        receiver: Option<Ty>): Unit {
+        if ((let Some(outer) <- GetOuterStructDecl(target)) && outer.GetGeneric().isSome()) {
+            let base = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) { matched } else { receiver }
+            let selected = base ?? return ()
             let frame = PushFrame()
             let owner = Box<Option<MonoItem>>(None)
-            // The extend recorder resolves against the actual receiver. Its matched
-            // parent may still mention a type parameter of an inherited method.
-            if ((let Some(base) <- receiver) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
-                if (outer is ExtendDecl) {
-                    frame.steps.add({ => owner.value = CollectOwner(outer, base) })
-                } else if (outer is InterfaceDecl && (let Some(fn) <- (target as FuncDecl)) &&
-                    (let Some(ext) <- FindImplementationExtend(tm, base, fn, matched))) {
-                    frame.steps.add({ => let _ = CollectOwner(ext, base) })
-                }
-            }
+            frame.steps.add({ => owner.value = CollectOwner(outer, selected) })
+            let member = GetRealMemberDecl(target)
+            let used = GetUsedMemberDecl(member.decl, member.isGetter)
             frame.steps.add({ =>
-                if (outer.GetGeneric().isSome() && owner.value.isNone()) {
-                    if ((let Some(base) <- matched) && Ty.IsTyCorrect(base) && !base.HasGeneric()) {
-                        owner.value = CollectOwner(outer, base)
-                    } else if (let Some(base) <- receiver) {
-                        owner.value = CollectOwner(outer, base)
+                if (let Some(parent) <- owner.value) {
+                    if ((let Some(propDecl) <- (member.decl as PropDecl)) &&
+                        policy.IsDeferredLocalFrozenMember(propDecl) && policy.RequireInstantiation(propDecl)) {
+                        for (getter in propDecl.getters) { let _ = Register(getter, parent.subst, parent) }
+                        for (setter in propDecl.setters) { let _ = Register(setter, parent.subst, parent) }
                     }
+                    CollectTarget(ref, used, subst, parent)
                 }
             })
-            frame.steps.add({ =>
-                if (outer.GetGeneric().isNone() || owner.value.isSome()) { CollectTarget(ref, target, subst, owner.value) }
-            })
-            return
+        } else {
+            CollectTarget(ref, target, subst, None)
         }
-        CollectTarget(ref, target, subst, None)
+    }
+
+    private func CollectImported(decl: Decl): Unit {
+        if (decl.TestAttr(Attribute.SRC_IMPORTED) && catalog.usedSrcImportedDecls.add(decl)) {
+            PushWalk(decl, TypeSubst(), None)
+        }
     }
 
     private func CollectTarget(ref: NameReferenceExpr, target: Decl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
+        if ((target.GetGeneric().isNone() || !policy.RequireInstantiation(target)) && owner.isNone() &&
+            target.TestAnyAttr(Attribute.IMPORTED, Attribute.SRC_IMPORTED, Attribute.GENERATED_TO_MOCK)) {
+            if ((let Some(fn) <- (target as FuncDecl)) && (let Some(body) <- fn.funcBody) && !body.paramLists.isEmpty()) {
+                for (param in body.paramLists[0].params) {
+                    if (let Some(helper) <- param.desugarDecl) { CollectImported(helper) }
+                }
+            }
+            CollectImported(target)
+        }
         if (!policy.RequireInstantiation(target)) { return }
         if (IsClassOrEnumConstructor(target)) {
-            let ty = tm.GetInstantiatedTy(ref.GetTy().getOrThrow(), subst)
+            let ty = ConcreteTy(ref.GetTy().getOrThrow(), subst)
             let base = if (let Some(fn) <- (ty as FuncTy)) { fn.retTy } else { ty }
             CollectType(base)
             return
         }
         if (target.GetGeneric().isNone() && owner.isNone()) {
-            if (target.TestAttr(Attribute.SRC_IMPORTED) && importedRoots.add(target.objectId)) {
-                PushWalk(target, TypeSubst(), None)
-            }
             return
         }
         let args = ArrayList<Ty>()
         if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
-            for (ty in types) { args.add(tm.GetInstantiatedTy(ty, subst)) }
+            for (ty in types) { args.add(ConcreteTy(ty, subst)) }
         }
         Instantiate(target, args, owner: owner, lexicalSubst: subst)
     }

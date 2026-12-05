@@ -687,10 +687,14 @@ public class CompilerInstance {
                 genericInstantiationManager.ResetGenericInstantiationStage()
                 var resetGlobalState = true
                 for (pkg in srcPkgs) {
+                    let shadow = genericInstantiationManager.CollectShadowCatalog(pkg, semaInstance)
                     genericInstantiationManager.GenericInstantiatePackage(pkg, resetGlobalState: resetGlobalState)
                     resetGlobalState = false
                     if (diag.GetErrorCount() != 0) {
                         return false
+                    }
+                    if (let Some(catalog) <- shadow) {
+                        genericInstantiationManager.VerifyShadowCatalog(pkg, catalog, invocation.globalOptions.enableCompileTest)
                     }
                 }
             }

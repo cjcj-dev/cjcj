@@ -39,6 +39,30 @@ public class MonoCatalog {
     public let funcItems = ArrayList<MonoItem>()
     private let byKey = HashMap<MonoKey, MonoItem>()
 
+    private let byDecl = HashMap<Decl, ArrayList<MonoItem>>()
+    private let byName = HashMap<String, MonoItem>()
+    private let resolvedMethods = HashMap<SubstitutionCacheKey, FuncDecl>()
+    // Each overload retains its substitution and source identity. Code generation
+    // can resolve the duplicate item to the first definition of the symbol.
+    public let aliasMap = HashMap<MonoKey, MonoItem>()
+    public let usedSrcImportedDecls = HashSet<Decl>()
+
+    // One source call site can select different overrides in different
+    // specializations. A dynamically dispatched slot need not emit a clone.
+    public func RecordResolvedMethod(ref: NameReferenceExpr, subst: TypeSubst, impl: FuncDecl): Unit {
+        resolvedMethods[SubstitutionCacheKey(ref.objectId, subst, snapshot: true)] = impl
+    }
+
+    public func FindResolvedMethod(ref: NameReferenceExpr, subst: TypeSubst): Option<FuncDecl> {
+        return resolvedMethods.get(SubstitutionCacheKey(ref.objectId, subst))
+    }
+
+    public func FindByMangledName(name: String): Option<MonoItem> { return byName.get(name) }
+
+    public func FindByGenericDecl(decl: Decl): ArrayList<MonoItem> {
+        return byDecl.get(decl) ?? ArrayList<MonoItem>()
+    }
+
     public func Find(decl: Decl, subst: TypeSubst): Option<MonoItem> {
         return byKey.get(MonoKey(decl, subst))
     }
@@ -55,6 +79,14 @@ public class MonoCatalog {
         let key = MonoKey(item.genericDecl, item.subst)
         if (byKey.contains(key)) { return }
         byKey[key] = item
+        if (let Some(group) <- byDecl.get(item.genericDecl)) { group.add(item) }
+        else {
+            let group = ArrayList<MonoItem>()
+            group.add(item)
+            byDecl[item.genericDecl] = group
+        }
+        if (let Some(first) <- byName.get(item.mangledName)) { aliasMap[key] = first }
+        else { byName[item.mangledName] = item }
         items.add(item)
         if (item.genericDecl is FuncDecl) { funcItems.add(item) }
         else { nominalItems.add(item) }

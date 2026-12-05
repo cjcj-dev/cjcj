@@ -135,7 +135,7 @@ private class UsedImportMarker {
         walkerId = GetNextWalkerID()
     }
 
-    private func MarkTy(ty: Ty): Unit {
+    public func MarkTy(ty: Ty): Unit {
         let tyId = ty.objectId
         let slot = tyId & (USED_TY_MEMO_SIZE - 1)
         if (recentTys[slot] == tyId && tyId != Int64.Min) {
@@ -260,9 +260,27 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
     for (decl in pkg.genericInstantiatedDecls) {
         marker.MarkUsedNode(decl)
     }
+    if (let Some(catalog) <- pkg.monoCatalog) {
+        for (decl in catalog.usedSrcImportedDecls) { marker.MarkUsedNode(decl) }
+        for (decl in pkg.srcImportedNonGenericDecls where decl.IsConst()) { marker.MarkUsedNode(decl) }
+        for (item in catalog.items) {
+            marker.MarkUsedNode(item.genericDecl)
+            marker.MarkTy(item.instTy)
+            for (i in 0..item.subst.entries.size) { marker.MarkTy(item.subst.entries.ValueAt(i)) }
+        }
+    }
     try (recorder = ProfileRecorder("DesugarAfterInstantiation", "EraseUnusedImports")) {
-        CompactInPlace<Decl>(pkg.srcImportedNonGenericDecls, { decl: Decl => decl.isUsedImports })
-        CompactInPlace<FuncDecl>(pkg.inlineFuncDecls, { funcDecl: FuncDecl => funcDecl.isUsedImports })
+        let keep = { decl: Decl =>
+            decl.isUsedImports || (pkg.monoCatalog.map({ catalog =>
+                decl.IsConst() || catalog.usedSrcImportedDecls.contains(decl)
+            }) ?? false)
+        }
+        CompactInPlace<Decl>(pkg.srcImportedNonGenericDecls, { decl =>
+            if (keep(decl)) { return true }
+            if (pkg.monoCatalog.isSome()) { decl.DisableAttr(Attribute.SRC_IMPORTED) }
+            false
+        })
+        CompactInPlace<FuncDecl>(pkg.inlineFuncDecls, { decl => keep(decl) })
     }
 }
 

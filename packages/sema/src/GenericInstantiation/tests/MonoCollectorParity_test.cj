@@ -1,13 +1,19 @@
 package cjcj::sema.GenericInstantiation.tests
 
 import std.collection.*
+import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
 import cjcj::compiler_unittest.{CompileSource, RequireFirstPackage, TestCompileResult}
-import cjcj::frontend.CompileStage
+import cjcj::frontend.{CompileStage, CompilerInstance, CompilerInvocation, DiagnosticEngine}
+import cjcj::driver.HostTripleInfo
+import cjcj::utils.{FileUtil, GenerateRandomHexString}
+import cjcj::incremental_compilation.SemanticInfo
+import cjcj::sema.{CollectChangedStructTypes, CollectCompilerAddedDeclUsage, PerformRecursiveTypesElimination, TypeManager}
+import cjcj::sema.Desugar.DesugarAfterInstantiation
 import cjcj::mangle.CHIRMangler
-import cjcj::option.OptimizationLevel
+import cjcj::option.{OptimizationLevel, OutputMode}
 import cjcj::sema.GenericInstantiation.*
 
 private func monoSignature(source: Decl, ty: Ty, name: String): String {
@@ -37,6 +43,7 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
     @Expect(refEq(pkg.monoCatalog.getOrThrow(), catalog))
     @Expect(pkg.genericInstantiatedDecls.isEmpty())
     let repeated = CollectPackageMonoItems(pkg, ci.typeManager, mangler)
+    @Expect(Node().objectId - after - 1, 0)
     @Assert(repeated.items.size, catalog.items.size)
     for (i in 0..catalog.items.size) {
         @Expect(repeated.items[i].mangledName, catalog.items[i].mangledName)
@@ -46,6 +53,8 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
     for (item in catalog.items) {
         @Expect(!item.instTy.HasGeneric())
         @Expect(refEq(catalog.Find(item.genericDecl, item.subst).getOrThrow(), item))
+        @Expect(catalog.FindByGenericDecl(item.genericDecl).any({ found => refEq(found, item) }))
+        @Expect(catalog.FindByMangledName(item.mangledName).isSome())
         @Expect(PartialInstantiation.GetInstantiatedDecl(item.genericDecl).isEmpty())
         let key = monoSignature(item.genericDecl, item.instTy, item.mangledName)
         @Expect(actual.add(key))
@@ -96,6 +105,31 @@ private class StackDepthTy <: Ty {
             return super.typeArgs
         }
     }
+}
+
+private func compileImportFixture(code: String, dir: String, name: String): TestCompileResult {
+    let path = FileUtil.JoinPath(dir, name + ".cj")
+    let _ = FileUtil.WriteToFile(path, code)
+    let invocation = CompilerInvocation()
+    let opts = invocation.globalOptions
+    opts.cangjieHome = getVariable("CANGJIE_HOME").getOrThrow()
+    opts.executablePath = opts.cangjieHome + "/bin/cjc"
+    opts.host = HostTripleInfo()
+    opts.target = HostTripleInfo()
+    opts.srcFiles.add(path)
+    opts.importPaths.add(dir)
+    opts.outputMode = OutputMode.STATIC_LIB
+    opts.output = dir + "/" + name + ".a"
+    opts.disableCodeGen = true
+    opts.optimizationLevel = OptimizationLevel.O2
+    opts.SetCompilationCachedPath()
+    opts.UpdateCachedDirName(name)
+    let diag = DiagnosticEngine()
+    let ci = CompilerInstance(invocation, diag)
+    ci.buildTrie = false
+    ci.importManager.getOrThrow().SetSourceCodeImportStatus(true)
+    let ok = ci.Compile(stage: CompileStage.DESUGAR_AFTER_SEMA)
+    return TestCompileResult(ok, diag, ci, ci.GetSourcePackages(), path)
 }
 
 @Test
@@ -339,5 +373,232 @@ class MonoCollectorTest {
             main(): Int64 { choose<Int64>(7) }
             """)
         @Expect(catalog.funcItems.size >= 2)
+    }
+
+    @TestCase
+    func discoversImportedTypeExtendInSpecialization(): Unit {
+        let result = CompileSource("""
+            import std.collection.ArrayList
+            extend<T> ArrayList<T> {
+                func probe(): Int64 { 7 }
+            }
+            extend<T> CPointer<T> where T <: CType {
+                func probePointer(): Int64 { 2 }
+            }
+            func indirect<T>(x: ArrayList<T>): Int64 { x.probe() }
+            func pointer<T>(x: CPointer<T>): Int64 where T <: CType { x.probePointer() }
+            public func usePointer(x: CPointer<Int64>): Int64 { pointer(x) }
+            main(): Int64 { indirect(ArrayList<Int64>()) }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        result.instance.faithfulSemaInstance.getOrThrow().typeManager.ClearRecordUsedExtends()
+        let catalog = checkParity(result)
+        @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probe" }))
+        @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probePointer" }))
+    }
+
+    @TestCase
+    func exposedDiamondDefault(): Unit {
+        let result = CompileSource("""
+            interface Root {
+                func value(): Int64
+                func value(this @local?): Int64 { 0 }
+                func project<U>(x: U): U
+            }
+            interface Left <: Root {}
+            interface Right <: Root { func value(this @local?): Int64 { 1 } }
+            struct Leaf <: Left & Right {
+                public func value(): Int64 { 2 }
+                public func project<U>(x: U): U { x }
+            }
+            func read<T>(x: T @local?): Int64 where T <: Right { x.value() }
+            func projectLeaf<T>(x: T): Int64 where T <: Right { x.project<Int64>(7) }
+            main(): Int64 {
+                let _ = Leaf().project<Bool>(true)
+                read(Leaf()) + projectLeaf(Leaf())
+            }
+            """, localMode: true, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let exposed = HashMap<String, MemberAccess>()
+        Walker(RequireFirstPackage(result).files[0], visitPre: { n: Node =>
+            if ((let Some(ma) <- (n as MemberAccess)) && ma.isExposedAccess) { exposed[ma.field.Val()] = ma }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        @Assert(exposed.contains("value") && exposed.contains("project"))
+        let catalog = checkParity(result)
+        for (item in catalog.funcItems) {
+            let fn = item.genericDecl.identifier.Val()
+            if (fn == "read" || fn == "projectLeaf") {
+                let field = if (fn == "read") { "value" } else { "project" }
+                let impl = catalog.FindResolvedMethod(exposed[field], item.subst).getOrThrow()
+                @Expect(impl.outerDecl.getOrThrow().identifier.Val(), if (fn == "read") { "Right" } else { "Leaf" })
+            }
+        }
+        var projects = 0
+        for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "project") {
+            @Expect(item.genericDecl.outerDecl.getOrThrow().identifier.Val(), "Leaf")
+            @Expect((item.instTy as FuncTy).getOrThrow().retTy.kind == TypeKind.TYPE_BOOLEAN)
+            projects++
+        }
+        @Expect(projects, 1)
+    }
+
+    @TestCase
+    func propertyAccessors(): Unit {
+        let catalog = checkParity("""
+            class Cell<T> {
+                var stored: T
+                init(x: T) { stored = x }
+                public mut prop value: T { get() { stored } set(x) { stored = x } }
+            }
+            main(): Int64 { let c = Cell<Int64>(1); c.value = 2; c.value }
+            """)
+        var getters = 0
+        var setters = 0
+        for (item in catalog.funcItems) {
+            let fn = (item.genericDecl as FuncDecl).getOrThrow()
+            if (fn.propDecl.isSome()) {
+                if (fn.isGetter) { getters++ } else { setters++ }
+            }
+        }
+        @Expect(getters, 1)
+        @Expect(setters, 1)
+    }
+
+    @TestCase
+    func importedDefaultHelperAndConst(): Unit {
+        let dir = (getVariable("TMPDIR") ?? "/tmp") + "/mono-import-" + GenerateRandomHexString()
+        let _ = FileUtil.CreateDirs(dir + "/")
+        let lib = compileImportFixture("""
+            package dep
+            public const func seed(): Int64 { 7 }
+            @Frozen
+            public func id<T>(x: T): T { x }
+            @Frozen
+            public func read(x!: Int64 = id<Int64>(seed())): Int64 { x }
+            """, dir, "dep")
+        @Assert(lib.ok)
+        let data = lib.instance.ExportAST(false, RequireFirstPackage(lib))
+        @Assert(FileUtil.WriteBufferToASTFile(dir + "/dep.cjo", data))
+        let result = compileImportFixture("import dep.*\nmain(): Int64 { read() }", dir, "use")
+        let catalog = checkParity(result)
+        @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "id" }))
+        @Expect(catalog.usedSrcImportedDecls.any({ decl => decl.TestAttr(Attribute.HAS_INITIAL) }))
+        @Expect(catalog.usedSrcImportedDecls.any({ decl => decl.IsConst() }))
+    }
+
+    @TestCase
+    func frozenMangledAliases(): Unit {
+        let result = CompileSource("""
+            func plain(buf: Array<Byte>): Unit {
+                unsafe { let p: CPointerHandle<Byte> = acquireArrayRawData(buf); releaseArrayRawData(p) }
+            }
+            func localHandle(buf: Array<Byte> @local?): Unit {
+                unsafe {
+                    let p: CPointerHandle<Byte> @local? = acquireArrayRawData(buf)
+                    releaseArrayRawData(p)
+                }
+            }
+            main() { let a = [1u8]; plain(a); localHandle(a) }
+            """, localMode: true, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        let catalog = checkParity(result)
+        var aliases = 0
+        for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "acquireArrayRawData") {
+            if (let Some(first) <- catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst))) {
+                @Expect(!SameDecl(first.genericDecl, item.genericDecl))
+                @Expect(refEq(catalog.FindByMangledName(item.mangledName).getOrThrow(), first))
+                aliases++
+            }
+        }
+        @Expect(aliases, 1)
+    }
+
+    @TestCase
+    func privateTypesInAnotherFile(): Unit {
+        let result = CompileSource("""
+            private class Token<T> {}
+            private class Reader {
+                func read<T>(x: T): ?T { Some(x) }
+            }
+            main() { let _ = Reader().read(Token<Int64>()) }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let first = File()
+        first.fileName = "Inst.cj"
+        first.curPackage = pkg
+        pkg.files.add(first, at: 0)
+        let _ = checkParity(result)
+    }
+
+    @TestCase
+    func catalogOnlyImportAndIncrementalUsage(): Unit {
+        let tm = TypeManager()
+        let pkg = Package("consumer")
+        pkg.files.add(File())
+        let argument = ClassDecl()
+        argument.rawMangleName = "Foreign"
+        argument.EnableAttr(Attribute.IMPORTED)
+        let argTy = tm.GetClassTy(argument, [])
+        argument.SetTy(argTy)
+        let storage = StructDecl()
+        storage.EnableAttr(Attribute.IMPORTED)
+        let param = tm.GetGenericsTy(GenericParamDecl())
+        storage.SetTy(tm.GetStructTy(storage, [param]))
+        let inst = tm.GetStructTy(storage, [argTy])
+        let catalog = MonoCatalog()
+        catalog.Add(MonoItem(storage, TypeSubst([(param, argTy)]), "StorageForeign", inst, None))
+        let helper = FuncDecl()
+        let unused = FuncDecl()
+        for (fn in [helper, unused]) {
+            fn.EnableAttr(Attribute.SRC_IMPORTED)
+            pkg.srcImportedNonGenericDecls.add(fn)
+            pkg.inlineFuncDecls.add(fn)
+        }
+        catalog.usedSrcImportedDecls.add(helper)
+        pkg.monoCatalog = catalog
+        let changed = HashSet<Decl>()
+        changed.add(storage)
+        @Expect(CollectChangedStructTypes(pkg, changed).contains(inst))
+        DesugarAfterInstantiation(tm, ArrayList<PackageDecl>(), pkg, implicitUsedDecls: ArrayList<Decl>())
+        @Expect(argument.isUsedImports && storage.isUsedImports)
+        @Expect(pkg.srcImportedNonGenericDecls.size, 1)
+        @Expect(pkg.inlineFuncDecls.size, 1)
+        @Expect(refEq(pkg.inlineFuncDecls[0], helper))
+        @Expect(!unused.TestAttr(Attribute.SRC_IMPORTED))
+        let usage = SemanticInfo()
+        CollectCompilerAddedDeclUsage(pkg, usage)
+        @Expect(usage.compilerAddedUsages["Foreign"].contains("StorageForeign"))
+    }
+
+    @TestCase
+    func recursiveGenericEnumBoxesOnlyConcreteTypes(): Unit {
+        let result = CompileSource("""
+            enum Chain<T> { | End | More(Link<T>) }
+            struct Link<T> {
+                let next: Chain<T>
+                init(x: Chain<T>) { next = x }
+            }
+            main() { let x = Link<Int64>(Chain<Int64>.End) }
+            """, stage: CompileStage.DESUGAR_AFTER_SEMA)
+        @Assert(result.ok)
+        let pkg = RequireFirstPackage(result)
+        let ci = result.instance.faithfulSemaInstance.getOrThrow()
+        ci.globalOptions.optimizationLevel = OptimizationLevel.O2
+        let catalog = CollectPackageMonoItems(pkg, ci.typeManager, CHIRMangler(false), policy: InstantiationPolicy(ci.globalOptions))
+        let packages = ArrayList<PackageDecl>()
+        packages.add(PackageDecl(pkg))
+        let link = (pkg.files[0].decls[1] as StructDecl).getOrThrow()
+        let field = link.GetMemberDecls()[0]
+        let genericField = field.GetTy().getOrThrow()
+        PerformRecursiveTypesElimination(packages, ci.typeManager)
+        var boxed = 0
+        for (item in catalog.nominalItems where item.genericDecl is EnumDecl) {
+            if ((item.instTy as EnumTy).getOrThrow().hasCorrespondRefEnumTy) { boxed++ }
+        }
+        @Expect(boxed, 1)
+        @Expect(refEq(field.GetTy().getOrThrow(), genericField))
+        @Expect(genericField.HasGeneric())
+        @Expect(!(genericField as EnumTy).getOrThrow().hasCorrespondRefEnumTy)
     }
 }

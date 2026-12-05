@@ -66,6 +66,12 @@ public func CollectChangedStructTypes(pkg: Package, declsToBeReCompiled: HashSet
             tys.add((decl.GetTy().getOrThrow() as StructTy).getOrThrow())
         }
     }
+    if (let Some(catalog) <- pkg.monoCatalog) {
+        for (item in catalog.nominalItems where item.genericDecl is StructDecl) {
+            if ((item.genericDecl.toBeCompiled || declsToBeReCompiled.contains(item.genericDecl)) &&
+                (let Some(ty) <- (item.instTy as StructTy))) { tys.add(ty) }
+        }
+    }
     return tys
 }
 
@@ -175,6 +181,24 @@ public func CollectCompilerAddedDeclUsage(pkg: Package, usageCache: SemanticInfo
             usageCache.compilerAddedUsages[rawMangleName] = HashSet<String>()
         }
         usageCache.compilerAddedUsages[rawMangleName].add(decl.mangledName)
+    }
+    if (let Some(catalog) <- pkg.monoCatalog) {
+        for (item in catalog.items where !item.mangledName.isEmpty()) {
+            let pending = ArrayList<Ty>(item.instTy.typeArgs)
+            for (i in 0..item.subst.entries.size) { pending.add(item.subst.entries.ValueAt(i)) }
+            let seen = HashSet<Int64>()
+            while (!pending.isEmpty()) {
+                let ty = pending.remove(at: pending.size - 1)
+                if (!seen.add(ty.objectId)) { continue }
+                for (arg in ty.typeArgs) { pending.add(arg) }
+                if ((let Some(decl) <- Ty.GetDeclPtrOfTy(ty)) && !decl.rawMangleName.isEmpty()) {
+                    if (!usageCache.compilerAddedUsages.contains(decl.rawMangleName)) {
+                        usageCache.compilerAddedUsages[decl.rawMangleName] = HashSet<String>()
+                    }
+                    usageCache.compilerAddedUsages[decl.rawMangleName].add(item.mangledName)
+                }
+            }
+        }
     }
     for (decl in pkg.genericInstantiatedDecls) {
         if (decl.mangledName.isEmpty()) {

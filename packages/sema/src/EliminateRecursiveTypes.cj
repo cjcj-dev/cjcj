@@ -6,17 +6,17 @@ import cjcj::ast.*
 import cjcj::utils.CJC_ASSERT
 
 private class RecursiveEdges {
-    public let values = ArrayList<Decl>()
-    public let members = HashSet<Decl>()
+    public let values = ArrayList<Ty>()
+    public let members = HashSet<Int64>()
 
-    public func Add(decl: Decl): Unit {
-        if (members.add(decl)) { values.add(decl) }
+    public func Add(decl: Ty): Unit {
+        if (members.add(decl.objectId)) { values.add(decl) }
     }
 
-    public func Remove(decl: Decl): Unit {
-        if (!members.remove(decl)) { return }
+    public func Remove(decl: Ty): Unit {
+        if (!members.remove(decl.objectId)) { return }
         for (i in 0..values.size) {
-            if (SameDecl(values[i], decl)) {
+            if (refEq(values[i], decl)) {
                 values.remove(at: i)
                 return
             }
@@ -32,189 +32,160 @@ private class TarjanState {
 
 private class TarjanContext {
     public var index: Int64 = 0
-    public let stack = ArrayList<Decl>()
-    public let states = HashMap<Decl, TarjanState>()
+    public let stack = ArrayList<Ty>()
+    public let states = HashMap<Int64, TarjanState>()
     public let sccs = ArrayList<RecursiveTypeGraph>()
 }
 
-private func isNonGenericValueDecl(decl: Decl): Bool {
-    if (!Ty.IsTyCorrect(decl.GetTy())) {
-        return false
-    }
-    if (let Some(ty) <- decl.GetTy()) {
-        return !ty.HasGeneric()
-    }
-    return false
-}
-
 private class RecursiveTypeGraph {
-    private let vertices = ArrayList<Decl>()
-    private let vertexOrder = HashMap<Decl, Int64>()
-    private let outEdges = HashMap<Decl, RecursiveEdges>()
-    private let enumInEdges = HashMap<Decl, RecursiveEdges>()
+    private let vertices = ArrayList<Ty>()
+    private let vertexOrder = HashMap<Int64, Int64>()
+    private let outEdges = HashMap<Int64, RecursiveEdges>()
+    private let enumInEdges = HashMap<Int64, RecursiveEdges>()
     private var nextVertex: Int64 = 0
 
     public init() {}
 
-    public init(pkgs: ArrayList<PackageDecl>) {
+    public init(pkgs: ArrayList<PackageDecl>, tm: TypeManager) {
         for (pkgDecl in pkgs) {
-            AddArcs(pkgDecl.srcPackage)
+            AddArcs(pkgDecl.srcPackage, tm)
         }
     }
 
-    public func InEdges(enumDecl: EnumDecl): ArrayList<Decl> {
-        if (let Some(entry) <- enumInEdges.get(enumDecl)) {
+    public func InEdges(enumDecl: EnumTy): ArrayList<Ty> {
+        if (let Some(entry) <- enumInEdges.get(enumDecl.objectId)) {
             return entry.values
         }
-        return ArrayList<Decl>()
+        return ArrayList<Ty>()
     }
 
     public func StronglyConnectedComponents(): ArrayList<RecursiveTypeGraph> {
         let ctx = TarjanContext()
         for (vertex in vertices) {
-            if (vertexOrder.contains(vertex) && !ctx.states.contains(vertex)) {
+            if (vertexOrder.contains(vertex.objectId) && !ctx.states.contains(vertex.objectId)) {
                 TarjanSCC(ctx, vertex)
             }
         }
         return ctx.sccs
     }
 
-    public func PeekEnumToBox(): Option<EnumDecl> {
-        var candidate: Option<EnumDecl> = None
+    public func PeekEnumToBox(): Option<EnumTy> {
+        var candidate: Option<EnumTy> = None
         var maxInDegree: Int64 = 0
         for (vertex in vertices) {
-            if ((let Some(edges) <- enumInEdges.get(vertex)) && edges.values.size > maxInDegree) {
-                candidate = vertex as EnumDecl
+            if ((let Some(edges) <- enumInEdges.get(vertex.objectId)) && edges.values.size > maxInDegree) {
+                candidate = vertex as EnumTy
                 maxInDegree = edges.values.size
             }
         }
         return candidate
     }
 
-    public func RemoveVertex(enumDecl: EnumDecl): Unit {
-        vertexOrder.remove(enumDecl)
+    public func RemoveVertex(enumDecl: EnumTy): Unit {
+        vertexOrder.remove(enumDecl.objectId)
         for (inEdge in InEdges(enumDecl)) {
-            if (let Some(edges) <- outEdges.get(inEdge)) {
+            if (let Some(edges) <- outEdges.get(inEdge.objectId)) {
                 edges.Remove(enumDecl)
             }
         }
-        outEdges.remove(enumDecl)
-        enumInEdges.remove(enumDecl)
+        outEdges.remove(enumDecl.objectId)
+        enumInEdges.remove(enumDecl.objectId)
     }
 
-    private func AddVertex(decl: Decl): Unit {
-        if (vertexOrder.contains(decl)) { return }
-        vertexOrder[decl] = nextVertex
+    private func AddVertex(decl: Ty): Unit {
+        if (vertexOrder.contains(decl.objectId)) { return }
+        vertexOrder[decl.objectId] = nextVertex
         nextVertex++
         vertices.add(decl)
-        outEdges[decl] = RecursiveEdges()
-        if (decl is EnumDecl) { enumInEdges[decl] = RecursiveEdges() }
+        outEdges[decl.objectId] = RecursiveEdges()
+        if (decl is EnumTy) { enumInEdges[decl.objectId] = RecursiveEdges() }
     }
 
-    private func AddArc(u: Decl, v: Decl): Unit {
-        if (!isNonGenericValueDecl(u) || !isNonGenericValueDecl(v)) {
-            return
-        }
+    private func AddArc(u: Ty, v: Ty): Unit {
         AddVertex(u)
         AddVertex(v)
-        outEdges[u].Add(v)
-        if (let Some(inEdges) <- enumInEdges.get(v)) { inEdges.Add(u) }
+        outEdges[u.objectId].Add(v)
+        if (let Some(inEdges) <- enumInEdges.get(v.objectId)) { inEdges.Add(u) }
     }
 
-    private func AddArcs(decl: Decl, fieldTy: Ty): Unit {
-        if (!Ty.IsTyCorrect(fieldTy)) {
-            return
-        }
-        if ((fieldTy.IsStruct() || fieldTy.IsEnum())) {
-            if (let Some(targetDecl) <- Ty.GetDeclOfTy(fieldTy)) {
-                AddArc(decl, targetDecl)
-            }
-        } else if (let Some(tupleTy) <- (fieldTy as TupleTy)) {
-            for (typeArg in tupleTy.typeArgs) {
-                AddArcs(decl, typeArg)
-            }
+    private func AddField(owner: Ty, field: Ty): Unit {
+        if (!Ty.IsTyCorrect(field) || field.HasGeneric() || field is RefEnumTy) { return }
+        if (field.IsStruct() || field.IsEnum()) {
+            AddArc(owner, field)
+        } else if (field is TupleTy) {
+            for (arg in field.typeArgs) { AddField(owner, arg) }
         }
     }
 
-    private func AddArcs(structDecl: StructDecl): Unit {
-        if (let Some(body) <- structDecl.body) {
-            for (decl in body.decls) {
-                if (decl.astKind != ASTKind.VAR_DECL || decl.TestAttr(Attribute.STATIC) || !Ty.IsTyCorrect(decl.GetTy())) {
-                    continue
-                }
-                if (let Some(ty) <- decl.GetTy()) {
-                    AddArcs(structDecl, ty)
-                }
+    private func AddFields(decl: Decl, owner: Ty, subst: TypeSubst, tm: TypeManager): Unit {
+        if (owner.HasGeneric()) { return }
+        if (decl is StructDecl) {
+            for (member in decl.GetMemberDecls()) {
+                if (member.astKind == ASTKind.VAR_DECL && !member.TestAttr(Attribute.STATIC) &&
+                    (let Some(ty) <- member.GetTy())) { AddField(owner, tm.GetInstantiatedTy(ty, subst)) }
             }
-        }
-    }
-
-    private func AddArcs(enumDecl: EnumDecl): Unit {
-        for (constructor in enumDecl.constructors) {
-            if (let Some(funcDecl) <- (constructor as FuncDecl)) {
-                if (let Some(body) <- funcDecl.funcBody) {
-                    if (!body.paramLists.isEmpty()) {
-                        for (param in body.paramLists[0].params) {
-                            if (let Some(paramTy) <- param.GetTy()) {
-                                AddArcs(enumDecl, paramTy)
-                            }
-                        }
+        } else if (let Some(ed) <- (decl as EnumDecl)) {
+            for (ctor in ed.constructors) {
+                if ((let Some(fn) <- (ctor as FuncDecl)) && (let Some(body) <- fn.funcBody) && !body.paramLists.isEmpty()) {
+                    for (param in body.paramLists[0].params) {
+                        if (let Some(ty) <- param.GetTy()) { AddField(owner, tm.GetInstantiatedTy(ty, subst)) }
                     }
                 }
             }
         }
     }
 
-    private func AddArcs(decl: Decl): Unit {
-        if (let Some(structDecl) <- (decl as StructDecl)) {
-            AddArcs(structDecl)
-        } else if (let Some(enumDecl) <- (decl as EnumDecl)) {
-            AddArcs(enumDecl)
+    private func AddArcs(pkg: Package, tm: TypeManager): Unit {
+        let empty = TypeSubst()
+        let add = { decl: Decl =>
+            if ((decl is StructDecl || decl is EnumDecl) && (let Some(ty) <- decl.GetTy()) && Ty.IsTyCorrect(ty)) {
+                AddFields(decl, ty, empty, tm)
+            }
+        }
+        IterateToplevelDecls(pkg, add)
+        for (decl in pkg.genericInstantiatedDecls) { add(decl) }
+        if (let Some(catalog) <- pkg.monoCatalog) {
+            for (item in catalog.nominalItems) {
+                AddFields(item.genericDecl, item.instTy, item.subst, tm)
+            }
         }
     }
 
-    private func AddArcs(pkg: Package): Unit {
-        IterateToplevelDecls(pkg, { decl: Decl => AddArcs(decl) })
-        for (decl in pkg.genericInstantiatedDecls) {
-            AddArcs(decl)
-        }
-    }
-
-    private func SubGraph(subVertices: ArrayList<Decl>): RecursiveTypeGraph {
+    private func SubGraph(subVertices: ArrayList<Ty>): RecursiveTypeGraph {
         // Keep the original insertion order, including enum boxing ties.
-        sort(subVertices, by: { left: Decl, right: Decl =>
-            vertexOrder[left].compare(vertexOrder[right])
+        sort(subVertices, by: { left: Ty, right: Ty =>
+            vertexOrder[left.objectId].compare(vertexOrder[right.objectId])
         })
-        let isMember = HashSet<Decl>()
-        for (vertex in subVertices) { isMember.add(vertex) }
+        let isMember = HashSet<Int64>()
+        for (vertex in subVertices) { isMember.add(vertex.objectId) }
         let subGraph = RecursiveTypeGraph()
         for (u in subVertices) {
             subGraph.AddVertex(u)
-            for (v in outEdges[u].values) {
-                if (isMember.contains(v)) { subGraph.AddArc(u, v) }
+            for (v in outEdges[u.objectId].values) {
+                if (isMember.contains(v.objectId)) { subGraph.AddArc(u, v) }
             }
         }
         return subGraph
     }
 
-    private func TarjanSCC(ctx: TarjanContext, u: Decl): Unit {
+    private func TarjanSCC(ctx: TarjanContext, u: Ty): Unit {
         let uState = TarjanState()
-        ctx.states[u] = uState
+        ctx.states[u.objectId] = uState
         uState.index = ctx.index
         uState.lowlink = ctx.index
         ctx.index++
         ctx.stack.add(u)
         uState.onStack = true
 
-        let edges = outEdges[u]
+        let edges = outEdges[u.objectId]
         for (v in edges.values) {
-            if (let Some(vState) <- ctx.states.get(v)) {
+            if (let Some(vState) <- ctx.states.get(v.objectId)) {
                 if (vState.onStack && vState.index < uState.lowlink) {
                     uState.lowlink = vState.index
                 }
             } else {
                 TarjanSCC(ctx, v)
-                let lowlink = ctx.states[v].lowlink
+                let lowlink = ctx.states[v.objectId].lowlink
                 if (lowlink < uState.lowlink) { uState.lowlink = lowlink }
             }
         }
@@ -222,18 +193,18 @@ private class RecursiveTypeGraph {
         if (uState.lowlink == uState.index) {
             // An acyclic singleton has no incoming edge within its own component.
             let last = ctx.stack.size - 1
-            if (SameDecl(ctx.stack[last], u) && !edges.members.contains(u)) {
+            if (refEq(ctx.stack[last], u) && !edges.members.contains(u.objectId)) {
                 ctx.stack.remove(at: last)
                 uState.onStack = false
                 return
             }
-            let subVertices = ArrayList<Decl>()
+            let subVertices = ArrayList<Ty>()
             while (true) {
                 let w = ctx.stack[ctx.stack.size - 1]
                 ctx.stack.remove(at: ctx.stack.size - 1)
-                ctx.states[w].onStack = false
+                ctx.states[w.objectId].onStack = false
                 subVertices.add(w)
-                if (SameDecl(w, u)) { break }
+                if (refEq(w, u)) { break }
             }
             ctx.sccs.add(SubGraph(subVertices))
         }
@@ -309,23 +280,23 @@ public func UpdateMemberVariableTy(decl: Decl, enumTy: EnumTy, typeManager: Type
 }
 
 public func PerformRecursiveTypesElimination(importedPkgs: ArrayList<PackageDecl>, typeManager: TypeManager): Unit {
-    let graph = RecursiveTypeGraph(importedPkgs)
+    let graph = RecursiveTypeGraph(importedPkgs, typeManager)
     let sccs = graph.StronglyConnectedComponents()
     while (!sccs.isEmpty()) {
         let scc = sccs[sccs.size - 1]
         sccs.remove(at: sccs.size - 1)
-        if (let Some(enumDecl) <- scc.PeekEnumToBox()) {
-            if (let Some(declTy) <- enumDecl.GetTy()) {
-                if (let Some(enumTy) <- (declTy as EnumTy)) {
-                for (u in scc.InEdges(enumDecl)) {
-                    UpdateMemberVariableTy(u, enumTy, typeManager)
-                }
-                scc.RemoveVertex(enumDecl)
-                for (subScc in scc.StronglyConnectedComponents()) {
-                    sccs.add(subScc)
-                }
-                }
+        if ((let Some(ty) <- scc.PeekEnumToBox()) && (let Some(ed) <- ty.declPtr)) {
+            let boxed = typeManager.GetRefEnumTy(ed, ty.typeArgs.toArray())
+            ty.hasCorrespondRefEnumTy = true
+            boxed.decl = ty.decl
+            for (incoming in scc.InEdges(ty)) {
+                // A catalog specialization shares its AST with all substitutions.
+                // Only concrete legacy declarations have writable field slots.
+                if ((let Some(decl) <- Ty.GetDeclOfTy(incoming)) && (let Some(declTy) <- decl.GetTy()) &&
+                    refEq(declTy, incoming)) { UpdateMemberVariableTy(decl, ty, typeManager) }
             }
+            scc.RemoveVertex(ty)
+            for (subScc in scc.StronglyConnectedComponents()) { sccs.add(subScc) }
         }
     }
 }
