@@ -101,9 +101,8 @@ class ArenaMonoFunctions {
     func IsNestedLambda(item: MonoItem): Bool {
         let decl = item.genericDecl
         let owner = (decl as FuncDecl).flatMap({ fn => fn.ownerFunc }).flatMap({ fn => fn.outerDecl }) ??
-            decl.outerDecl
-        return !item.isConst && !decl.TestAttr(AstAttr.GLOBAL) &&
-            (owner.map({ scope => scope is FuncDecl || scope is VarDecl }) ?? false)
+            decl.outerDecl ?? return false
+        return !item.isConst && !decl.TestAttr(AstAttr.GLOBAL) && (owner is FuncDecl || owner is VarDecl)
     }
 
     func MatchesLexicalScope(item: MonoItem, active: Option<TypeSubst>): Bool {
