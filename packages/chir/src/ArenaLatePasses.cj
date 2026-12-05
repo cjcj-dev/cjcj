@@ -320,6 +320,10 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
         let row = types.ReadDefinition(id)
         var extra = metadata.defs.get(id) ?? WireDeclExtra()
         extra.loc = types.EncodeFunctionLocation(def.GetDebugLocation())
+        if (def.Get<IsAutoEnvClass, Bool>()) {
+            extra = ArenaSetDeclarationAnnotation(metadata, extra,
+                ArenaAnnotationSlot(CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS, 1u64))
+        }
         if (let Some(info) <- def.GetAnnoInfoIfPresent()) { extra = ArenaCaptureAnno(pkg, extra, info) }
         if ((let Some(cls) <- (def as ClassDef)) && cls.IsAnnotation()) {
             extra.annotationFlag = true
