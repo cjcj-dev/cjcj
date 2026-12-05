@@ -2599,6 +2599,7 @@ class ArenaTranslator {
     private func TranslateExclave(expr: ExclaveExpr): ValId {
         let builder = emitter.getOrThrow()
         let parentGroup = group
+        let continuation = NewBlock()
         let subgroup = builder.CreateBlockGroup()
         let ex = builder.CreateExclave(subgroup, current)
         let loc = Location(expr)
@@ -2615,8 +2616,8 @@ class ArenaTranslator {
         body.SetExprLocation(exit, loc)
         MarkSkipWarning(exit)
         group = parentGroup
-        current = NewBlock()
-        unreachable.add((current, ex))
+        current = continuation
+        unreachable.add((continuation, ex))
         return ARENA_INVALID_ID
     }
 
