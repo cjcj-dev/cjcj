@@ -2,8 +2,6 @@ package cjcj::macro_pkg
 
 import cjcj::basic.{DiagArgument, DiagKind}
 import cjcj::lex.{Lexer as RealLexer, StringPartKind, TOKEN_KIND_VALUES}
-import cjcj::option.GetHardwareConcurrency
-import cjcj::utils.{TaskQueue, TaskResult}
 import std.collection.*
 import std.fs.File as FSFile
 import std.fs.exists
@@ -192,44 +190,22 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
         var prevNonTrivia = Token(TokenKind.END)
         var beforePrevNonTrivia = TokenKind.END
         invocation.macroAtPosition.add(mcPos)
-        let taskQueue = TaskQueue(Int64(GetHardwareConcurrency()))
-        let results = ArrayList<TaskResult<Unit>>()
-        var tokenIdx: Int64 = 0
-        while (tokenIdx < invocation.newTokens.size) {
-            let currentTokenIdx = tokenIdx
-            results.add(taskQueue.AddTask<Unit>({ =>
-                var token = invocation.newTokens[currentTokenIdx]
-                if (token.kind == TokenKind.NL || token.kind == TokenKind.COMMENT) {
-                    token.SetCurFile(true)
-                } else if (mcPos.fileID != token.Begin().fileID) {
-                    token.SetCurFile(false)
-                } else {
-                    var isAtMacroPosition = false
-                    for (atPos in invocation.macroAtPosition) {
-                        if (token.Begin() == atPos || token.Begin() == atPos + 1) {
-                            isAtMacroPosition = true
-                            break
-                        }
-                    }
-                    token.SetCurFile(!isAtMacroPosition)
-                }
-                invocation.newTokens[currentTokenIdx] = token
-            }))
-            tokenIdx++
-        }
-        taskQueue.RunAndWaitForAllTasksCompleted()
-        var firstFailure: Option<Exception> = None
-        for (result in results) {
-            try {
-                result.get()
-            } catch (e: Exception) {
-                if (firstFailure.isNone()) { firstFailure = Some(e) }
-            }
-        }
-        if (let Some(e) <- firstFailure) { throw e }
-        tokenIdx = 0
-        while (tokenIdx < invocation.newTokens.size) {
+        for (tokenIdx in 0..invocation.newTokens.size) {
             var token = invocation.newTokens[tokenIdx]
+            if (token.kind == TokenKind.NL || token.kind == TokenKind.COMMENT) {
+                token.SetCurFile(true)
+            } else if (mcPos.fileID != token.Begin().fileID) {
+                token.SetCurFile(false)
+            } else {
+                var isAtMacroPosition = false
+                for (atPos in invocation.macroAtPosition) {
+                    if (token.Begin() == atPos || token.Begin() == atPos + 1) {
+                        isAtMacroPosition = true
+                        break
+                    }
+                }
+                token.SetCurFile(!isAtMacroPosition)
+            }
             if (!isSpecialToken(prevTokenKind, token.kind) && prevNonTrivia.kind != TokenKind.AT &&
                 !(prevTokenKind == prevNonTrivia.kind &&
                 isMacroModalPair(beforePrevNonTrivia, prevNonTrivia, token))) {
@@ -260,7 +236,6 @@ public func RefreshNewTokensPos(node: Node, sm: SourceManager, ci: MacroHost): U
                 prevNonTrivia = token
             }
             invocation.newTokens[tokenIdx] = token
-            tokenIdx++
         }
         if (ci.GetGlobalOptions().enableCompileDebug || ci.GetGlobalOptions().displayLineInfo) {
             // C++ MacroProcess.cpp:219 assigns through the map, replacing a
