@@ -166,7 +166,7 @@ public class ArenaVTable {
 
     private func SplitOperator(def: DefId, methods: ArrayList<UInt32>, index: Int64): Unit {
         let entry = types.ReadVirtualMethod(methods[index])
-        let self = types.ReadDefinition(def).typeId
+        let self = VTableDefType(types.ReadDefinition(def))
         let name = types.ReadString(entry.name)
         for (strategy in [OverflowStrategy.WRAPPING, OverflowStrategy.THROWING, OverflowStrategy.SATURATING]) {
             var slot = entry
@@ -227,7 +227,7 @@ public class ArenaVTable {
         annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(fn.linkage)))
         annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.NO_SKIP))))
         var extra = WireDeclExtra()
-        extra.factory = fn.linkageName
+        extra.factory = types.strings.Intern("none")
         extra.annotations = pkg.wireMetadata.annotations.Append(annotations.toArray())
         pkg.wireMetadata.funcs[id] = extra
         if (!fn.defined) { ArenaPublishDeclaration(pkg, id) }
@@ -251,11 +251,12 @@ public class ArenaVTable {
         let emit = ArrayList<() -> ChirFuncArena>()
         for (id in definitions) {
             let def = types.ReadDefinition(id)
+            let self = VTableDefType(def)
             let tables = Ids(def.vtables)
             var changed = false
             for (i in 0..tables.size) {
                 let table = types.ReadVTable(tables[i])
-                if (def.typeId == table.parent || VTableAttr(def, Attribute.SKIP_ANALYSIS)) { continue }
+                if (self == table.parent || VTableAttr(def, Attribute.SKIP_ANALYSIS)) { continue }
                 let decl = SourceTable(types.ReadType(table.parent).defId)
                 let methods = Ids(table.methods)
                 var replaced = false
@@ -264,11 +265,11 @@ public class ArenaVTable {
                     let raw = types.ReadFunction(slot.implementation)
                     if (VTablePure(raw)) { continue }
                     let inherited = types.ReadVirtualMethod(types.DeclarationIdAt(decl.methods, UInt32(j)))
-                    let wrapper = if (NeedsWrapper(raw, inherited, def.typeId)) {
+                    let wrapper = if (NeedsWrapper(raw, inherited, self)) {
                         let fn = CreateVirtualWrapper(id, table.parent, slot, inherited, targetIsWin, emit)
                         slot.implementation = fn
                         slot.originalType = types.ReadFunction(fn).signature
-                        slot.parent = def.typeId
+                        slot.parent = self
                         methods[j] = types.AddVirtualMethod(slot)
                         replaced = true
                         Some(fn)
@@ -287,6 +288,7 @@ public class ArenaVTable {
         }
         for (id in definitions) {
             let def = types.ReadDefinition(id)
+            let self = VTableDefType(def)
             for (tableId in Ids(def.vtables)) {
                 let table = types.ReadVTable(tableId)
                 let source = SourceTable(types.ReadType(table.parent).defId)
@@ -300,7 +302,7 @@ public class ArenaVTable {
                         row.sourceSignature = types.ReadVirtualMethod(types.DeclarationIdAt(source.methods, i)).originalType
                         types.SetFunction(fn, row)
                     }
-                    if (!VTableAttr(def, Attribute.SKIP_ANALYSIS) && ArenaOptKind(types, def.typeId, TypeKind.TYPE_STRUCT) &&
+                    if (!VTableAttr(def, Attribute.SKIP_ANALYSIS) && ArenaOptKind(types, self, TypeKind.TYPE_STRUCT) &&
                         (def.extendedType != ARENA_INVALID_ID || def.parents.len > 0)) {
                         CreateMutWrapper(id, table.parent, slot, emit)
                     }
@@ -319,7 +321,7 @@ public class ArenaVTable {
 
     private func NeedsWrapper(fn: FuncSlot, inherited: ArenaVirtualMethodSlot, self: ChirTypeId): Bool {
         if (!ClassOrArray(self) && !VTableAttr(fn, Attribute.STATIC)) { return true }
-        let owner = types.ReadDefinition(fn.owner).typeId
+        let owner = VTableDefType(types.ReadDefinition(fn.owner))
         if (owner != self && ArenaOptIsGenericRelated(types, owner) && !generator.Subtype(owner, inherited.parent)) {
             return true
         }
@@ -402,7 +404,7 @@ public class ArenaVTable {
         let inst = ArenaOptSubstitute(types, orig, bindings)
         let params = VTableParams(types, inst)
         let isStatic = VTableAttr(raw, Attribute.STATIC)
-        let self = def.typeId
+        let self = VTableDefType(def)
         for (i in 0..params.size) {
             if (i == 0 && !isStatic) { continue }
             if (!VTableAbiMatch(types, params[i], types.TypeArgument(orig, UInt32(i)), false)) {
@@ -463,7 +465,7 @@ public class ArenaVTable {
         let rawId = current
         let raw = types.ReadFunction(rawId)
         let def = types.ReadDefinition(id)
-        let self = def.typeId
+        let self = VTableDefType(def)
         let receiverDef = types.ReadType(self).defId
         if (!VTableAttr(raw, Attribute.MUT) || raw.owner == id ||
             (def.extendedType != ARENA_INVALID_ID && raw.owner == receiverDef)) { return }
@@ -471,7 +473,7 @@ public class ArenaVTable {
         if (wrappers.contains(name)) { return }
         let bindings = VTableBindings()
         let rawSelf = ArenaOptStripRefs(types, types.TypeArgument(raw.signature, 0))
-        let rawOwner = types.ReadDefinition(raw.owner).typeId
+        let rawOwner = VTableDefType(types.ReadDefinition(raw.owner))
         let instantiated = wrappedOwners.get(slot.implementation) ?? slot.parent
         if (!ArenaOptBind(types, rawOwner, instantiated, bindings)) {
             bindings.clear()
@@ -766,6 +768,10 @@ private func VTableUnbox(types: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
     ty
 }
 
+private func VTableDefType(def: DefSlot): ChirTypeId {
+    if (def.extendedType != ARENA_INVALID_ID) { def.extendedType } else { def.typeId }
+}
+
 private func VTableAttr(fn: FuncSlot, attr: Attribute): Bool { ArenaOptAttr(fn.attrBits, fn.attrHigh, attr) }
 private func VTableAttr(def: DefSlot, attr: Attribute): Bool { ArenaOptAttr(def.attrBits, def.attrHigh, attr) }
 private func VTablePure(fn: FuncSlot): Bool { !fn.defined && VTableAttr(fn, Attribute.ABSTRACT) }
@@ -864,7 +870,9 @@ private class VTableGenerator {
         if (row.defId != ARENA_INVALID_ID) { return extendsByDef.get(row.defId) ?? ArrayList<DefId>() }
         let extensions = extendsByBuiltinKind.get(row.kind) ?? return ArrayList<DefId>()
         if (ArenaOptKind(types, ty, TypeKind.TYPE_CPOINTER)) { return extensions }
-        return ArrayList<DefId>(extensions.toArray().filter({ id => types.ReadDefinition(id).extendedType == ty }))
+        return ArrayList<DefId>(extensions.toArray().filter({ id =>
+            ArenaOptSameTypeIgnoringModal(types, types.ReadDefinition(id).extendedType, ty)
+        }))
     }
 
     func DirectParents(def: DefSlot, bindings: VTableBindings): ArrayList<ChirTypeId> {
@@ -882,7 +890,11 @@ private class VTableGenerator {
         for (id in Extensions(ty)) {
             let ext = types.ReadDefinition(id)
             let bindings = VTableBindings()
-            if (!ArenaOptBind(types, ext.extendedType, ty, bindings)) { continue }
+            // Builtin extensions are registered on the underlying data type.
+            let target = if (types.ReadType(ty).defId == ARENA_INVALID_ID) {
+                ArenaOptWithModal(types, ty, types.ReadType(ext.extendedType).modal)
+            } else { ty }
+            if (!ArenaOptBind(types, ext.extendedType, target, bindings)) { continue }
             var applicable = true
             for ((param, actual) in bindings) {
                 for (i in 0..types.ReadType(param).auxLen) {
@@ -914,29 +926,97 @@ private class VTableGenerator {
     }
 
     private func Subtype(child: ChirTypeId, parent: ChirTypeId, checking: HashSet<UInt64>): Bool {
-        if (parent == anyTypeId || ArenaOptKind(types, child, TypeKind.TYPE_NOTHING) ||
-            ArenaOptSubtype(types, child, parent)) { return true }
+        if (child == ARENA_INVALID_ID || parent == ARENA_INVALID_ID) { return false }
+        if (ArenaOptKind(types, child, TypeKind.TYPE_REFTYPE) && ArenaOptKind(types, parent, TypeKind.TYPE_REFTYPE)) {
+            return Subtype(types.TypeArgument(child, 0), types.TypeArgument(parent, 0), checking)
+        }
+        let childDeref = ArenaOptStripRefs(types, child)
+        let parentDeref = ArenaOptStripRefs(types, parent)
+        if (childDeref == parentDeref) { return child == parent }
+        if (ArenaOptKind(types, childDeref, TypeKind.TYPE_NOTHING) || parentDeref == anyTypeId) { return true }
+        if (ArenaOptKind(types, childDeref, TypeKind.TYPE_INVALID) ||
+            ArenaOptKind(types, parentDeref, TypeKind.TYPE_INVALID) || ArenaOptKind(types, parentDeref, TypeKind.TYPE_GENERIC)) {
+            return false
+        }
+
         let key = (UInt64(child) << 32) | UInt64(parent)
         if (!checking.add(key)) { return false }
         try {
-            if (ArenaOptKind(types, child, TypeKind.TYPE_GENERIC)) {
-                for (i in 0..types.ReadType(child).auxLen) {
-                    if (!Subtype(types.TypeAuxiliary(child, i), parent, checking)) { return false }
-                }
-                return true
-            }
-            if (ArenaOptKind(types, parent, TypeKind.TYPE_CLASS)) {
-                let base = types.ReadDefinition(types.ReadType(parent).defId)
+            if (ArenaOptKind(types, parentDeref, TypeKind.TYPE_CLASS)) {
+                let base = types.ReadDefinition(types.ReadType(parentDeref).defId)
                 if (base.packageName != ARENA_INVALID_ID && base.sourceName != ARENA_INVALID_ID &&
                     types.ReadString(base.packageName) == "std.core" && types.ReadString(base.sourceName) == "CType") {
                     return SatisfiesCType(child)
                 }
             }
-            for (p in InstanceParents(child, checking)) {
-                if (ArenaOptBind(types, parent, p, VTableBindings()) || Subtype(p, parent, checking)) { return true }
+            if (ArenaOptKind(types, childDeref, TypeKind.TYPE_GENERIC)) {
+                for (i in 0..types.ReadType(childDeref).auxLen) {
+                    let bound = ArenaOptStripRefs(types, types.TypeAuxiliary(childDeref, i))
+                    if (!Subtype(bound, parentDeref, checking)) { return false }
+                }
+                return true
+            }
+            let isFunction = ArenaOptKind(types, childDeref, TypeKind.TYPE_FUNC)
+            if (isFunction || ArenaOptKind(types, childDeref, TypeKind.TYPE_TUPLE)) {
+                let left = types.ReadType(childDeref)
+                let right = types.ReadType(parentDeref)
+                return left.kind == right.kind && left.flags == right.flags &&
+                    SubtypeArguments(childDeref, parentDeref, isFunction, checking)
+            }
+            if (IsAutoEnv(childDeref)) {
+                if (!IsAutoEnv(parentDeref)) { return false }
+                return SubtypeArguments(AutoEnvBase(childDeref), AutoEnvBase(parentDeref), true, checking)
+            }
+            if (!ArenaOptKind(types, parentDeref, TypeKind.TYPE_CLASS)) { return false }
+            let seen = HashSet<ChirTypeId>([childDeref])
+            let pending = ArrayList<ChirTypeId>([childDeref])
+            while (!pending.isEmpty()) {
+                for (ancestor in InstanceParents(pending.remove(at: pending.size - 1), checking)) {
+                    if (ancestor == parentDeref || ArenaOptBind(types, parentDeref, ancestor, VTableBindings())) {
+                        return true
+                    }
+                    if (seen.add(ancestor)) { pending.add(ancestor) }
+                }
             }
             false
         } finally { checking.remove(key) }
+    }
+
+    // Tuple fields and function results are covariant. Function parameters are contravariant.
+    private func SubtypeArguments(child: ChirTypeId, parent: ChirTypeId, isFunction: Bool,
+        checking: HashSet<UInt64>): Bool {
+        if (child == ARENA_INVALID_ID || parent == ARENA_INVALID_ID) { return false }
+        let count = types.ReadType(child).argLen
+        if (count != types.ReadType(parent).argLen) { return false }
+        for (i in 0..count) {
+            let childArg = types.TypeArgument(child, i)
+            let parentArg = types.TypeArgument(parent, i)
+            if (isFunction && i + 1 < count) {
+                if (!Subtype(parentArg, childArg, checking)) { return false }
+            } else if (!Subtype(childArg, parentArg, checking)) { return false }
+        }
+        true
+    }
+
+    private func IsAutoEnv(ty: ChirTypeId): Bool {
+        if (!ArenaOptKind(types, ty, TypeKind.TYPE_CLASS)) { return false }
+        let extra = pkg.wireMetadata.defs.get(types.ReadType(ty).defId) ?? return false
+        VTableAnnotation(pkg, extra, CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS) == Some(1u64)
+    }
+
+    private func AutoEnvBase(ty: ChirTypeId): ChirTypeId {
+        var current = ty
+        let seen = HashSet<DefId>()
+        while (IsAutoEnv(current)) {
+            let row = types.ReadType(current)
+            let def = types.ReadDefinition(row.defId)
+            if (VTableAttr(def, Attribute.ABSTRACT) && row.argLen != 0) { return current }
+            if (!seen.add(row.defId) || def.superClass == ARENA_INVALID_ID) { break }
+            let bindings = VTableBindings()
+            ArenaOptBind(types, def.typeId, current, bindings)
+            current = ArenaOptSubstitute(types, def.superClass, bindings)
+        }
+        ARENA_INVALID_ID
     }
 
     private func SatisfiesCType(ty: ChirTypeId): Bool {
@@ -992,7 +1072,7 @@ private class VTableGenerator {
         slot.signature = VTableSignature(types, VTableParams(types, inst), unit)
         slot.originalType = fn.signature
         slot.returnType = ArenaFuncResult(types, inst)
-        slot.parent = ArenaOptSubstitute(types, types.ReadDefinition(fn.owner).typeId, bindings)
+        slot.parent = ArenaOptSubstitute(types, VTableDefType(types.ReadDefinition(fn.owner)), bindings)
         slot.implementation = id
         slot
     }
@@ -1094,7 +1174,7 @@ private class VTableGenerator {
 
     private func MergeSibling(rows: VTableRows, sibling: DefSlot, ty: ChirTypeId): Unit {
         let bindings = VTableBindings()
-        ArenaOptBind(types, sibling.typeId, ty, bindings)
+        ArenaOptBind(types, VTableDefType(sibling), ty, bindings)
         for (p in Ancestors(sibling, bindings)) {
             let inherited = VTableBindings()
             BindOwner(p, inherited)

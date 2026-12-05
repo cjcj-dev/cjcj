@@ -662,6 +662,149 @@ public class ArenaPhase5BTest {
         @Expect(compile(1) == compile(8))
     }
 
+    private func InterfaceType(f: Phase5BFixture, name: String, packageName: String): ClassType {
+        let def = f.b.CreateClassDef(packageName, name, name, isClass: false)
+        f.pkg.AddClass(def)
+        let ty = f.c.GetClassTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        ty
+    }
+
+    // extend<T> Carrier<T> <: Enabled where T <: bound. Observe the Enabled slot on
+    // a separate class implementing each Carrier<argument>, through the production pass.
+    private func ConditionalExtensionTables(f: Phase5BFixture, bound: Type, arguments: Array<Type>): Array<Bool> {
+        let enabled = InterfaceType(f, "Enabled", f.pkg.GetName())
+        let sig = f.c.GetFuncTy(ArrayList<Type>([f.c.GetRefTy(enabled)]), f.c.GetUnitTy())
+        let method = f.b.CreateFunction(sig, "enabled", srcCodeIdentifier: "enabled")
+        f.b.CreateParameter(f.c.GetRefTy(enabled), DebugLocation(), method)
+        method.EnableAttr(Attribute.PUBLIC)
+        method.EnableAttr(Attribute.ABSTRACT)
+        enabled.GetClassDef().AddMethod(method)
+
+        let carrier = f.b.CreateClassDef(f.pkg.GetName(), "Carrier", isClass: false)
+        f.pkg.AddClass(carrier)
+        let u = f.c.GetGenericTy("Carrier_U", "U")
+        carrier.EnableAttr(Attribute.GENERIC)
+        carrier.AddGenericTypeParam(u)
+        carrier.SetType(f.c.GetClassTy(carrier, ArrayList<Type>([u])))
+        let t = f.c.GetGenericTy("Extend_T", "T")
+        t.SetUpperBounds(ArrayList<Type>([bound]))
+        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "EnabledCarrier")
+        ext.EnableAttr(Attribute.GENERIC)
+        ext.AddGenericTypeParam(t)
+        ext.SetExtendedType(f.c.GetClassTy(carrier, ArrayList<Type>([t])))
+        ext.AddImplementedInterfaceTy(enabled)
+        f.pkg.AddExtend(ext)
+        let children = Array<ClassDef>(arguments.size, { i =>
+            let child = f.b.CreateClassDef(f.pkg.GetName(), "Child" + i.toString())
+            child.SetType(f.c.GetClassTy(child, ArrayList<Type>()))
+            child.AddImplementedInterfaceTy(f.c.GetClassTy(carrier, ArrayList<Type>([arguments[i]])))
+            f.pkg.AddClass(child)
+            child
+        })
+        let pkg = ChirArenaPackage.BuildFromWirePackage(Phase5BDecode(CHIRSerializer.Serialize(f.pkg)))
+        let types = pkg.typeArena
+        ArenaVTable(pkg).CreateDeclarationTables(pkg.definitions, 8)
+        let defs = HashMap<String, DefSlot>()
+        for (id in pkg.definitions) {
+            let def = types.ReadDefinition(id)
+            defs[types.ReadString(def.name)] = def
+        }
+        let enabledId = defs[enabled.GetClassDef().GetIdentifier()].typeId
+        return children.map({ child =>
+            let tables = defs[child.GetIdentifier()].vtables
+            for (i in 0..tables.len) {
+                if (types.ReadVTable(types.DeclarationIdAt(tables, i)).parent == enabledId) { return true }
+            }
+            false
+        })
+    }
+
+    @TestCase
+    public func conditionalExtensionChecksReferenceInterfaceBoundOnClassesAndValues(): Unit {
+        let f = Phase5BFixture()
+        let iface = InterfaceType(f, "I", f.pkg.GetName())
+        let cls = f.b.CreateClassDef(f.pkg.GetName(), "MyClass")
+        f.pkg.AddClass(cls)
+        let clsTy = f.c.GetClassTy(cls, ArrayList<Type>())
+        cls.SetType(clsTy)
+        cls.AddImplementedInterfaceTy(iface)
+        let int = f.c.GetInt64Ty()
+        let ext = f.b.CreateExtendDef(f.pkg.GetName(), "IntI")
+        ext.SetExtendedType(int)
+        ext.AddImplementedInterfaceTy(iface)
+        f.pkg.AddExtend(ext)
+        let generic = f.c.GetGenericTy("Bounded")
+        generic.SetUpperBounds(ArrayList<Type>([f.c.GetRefTy(clsTy)]))
+        let results = ConditionalExtensionTables(f, f.c.GetRefTy(iface), [
+            f.c.GetRefTy(clsTy), int, f.b.WithModal(int, ModalInfo(CHIRMode.MUST)), generic, f.c.GetBoolTy(), iface
+        ])
+        @Expect(results, [true, true, true, true, false, false])
+    }
+
+    @TestCase
+    public func conditionalExtensionChecksReferenceAnyBound(): Unit {
+        let f = Phase5BFixture()
+        let any = InterfaceType(f, "Any", "std.core")
+        f.c.SetAnyTy(any)
+        @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(any), [f.c.GetInt64Ty(), f.c.GetRefTy(any), any]),
+            [true, true, false])
+    }
+
+    @TestCase
+    public func conditionalExtensionChecksReferenceCTypeBound(): Unit {
+        let f = Phase5BFixture()
+        let ctype = InterfaceType(f, "CType", "std.core")
+        let int = f.c.GetInt64Ty()
+        let ref = f.c.GetRefTy(int)
+        @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(ctype), [int, ref, f.c.GetRefTy(ref)]), [true, true, false])
+    }
+
+    @TestCase
+    public func conditionalExtensionRejectsUnrelatedGenericBound(): Unit {
+        let f = Phase5BFixture()
+        let parent = InterfaceType(f, "Parent", f.pkg.GetName())
+        let child = InterfaceType(f, "ChildInterface", f.pkg.GetName())
+        child.GetClassDef().AddImplementedInterfaceTy(parent)
+        let u = f.c.GetGenericTy("U")
+        @Expect(ConditionalExtensionTables(f, u, [u, child]), [true, false])
+    }
+
+    @TestCase
+    public func conditionalExtensionUsesFunctionVarianceInTuplesAndClosureEnvironments(): Unit {
+        let f = Phase5BFixture()
+        let parent = InterfaceType(f, "Parent", f.pkg.GetName())
+        let child = InterfaceType(f, "ChildInterface", f.pkg.GetName())
+        child.GetClassDef().AddImplementedInterfaceTy(parent)
+        let env = f.b.CreateClassDef(f.pkg.GetName(), "ClosureBase")
+        env.Set<IsAutoEnvClass, Bool>(true)
+        env.EnableAttr(Attribute.GENERIC)
+        env.EnableAttr(Attribute.ABSTRACT)
+        f.pkg.AddClass(env)
+        let param = f.c.GetGenericTy("Param")
+        let ret = f.c.GetGenericTy("Ret")
+        env.AddGenericTypeParam(param)
+        env.AddGenericTypeParam(ret)
+        env.SetType(f.c.GetClassTy(env, ArrayList<Type>([param, ret])))
+        let narrow = f.c.GetFuncTy(ArrayList<Type>([child]), parent)
+        let wide = f.c.GetFuncTy(ArrayList<Type>([parent]), child)
+        let envType = { arg: Type, result: Type =>
+            f.c.GetClassTy(env, ArrayList<Type>([arg, f.c.GetTupleTy(ArrayList<Type>([result]))]))
+        }
+        let narrowEnv = envType(child, narrow)
+        let closure = f.b.CreateClassDef(f.pkg.GetName(), "Closure")
+        closure.Set<IsAutoEnvClass, Bool>(true)
+        let closureTy = f.c.GetClassTy(closure, ArrayList<Type>())
+        closure.SetType(closureTy)
+        closure.SetSuperClassTy(envType(parent, wide))
+        f.pkg.AddClass(closure)
+        let wrongParam = f.c.GetFuncTy(ArrayList<Type>([f.c.GetInt64Ty()]), child)
+        let cFunc = f.c.GetFuncTy(ArrayList<Type>([parent]), child, isCFunc: true)
+        @Expect(ConditionalExtensionTables(f, f.c.GetRefTy(narrowEnv), [
+            f.c.GetRefTy(closureTy), f.c.GetRefTy(envType(parent, wrongParam)), f.c.GetRefTy(envType(parent, cFunc)), child
+        ]), [true, false, false, false])
+    }
+
     @TestCase
     public func pointerExtensionFindsSiblingRegisteredOnGenericPointer(): Unit {
         let f = Phase5BFixture()
@@ -773,18 +916,22 @@ public class ArenaPhase5BTest {
             pass.CreateDeclarationTables(pkg.definitions, jobs)
             pass.CreateWrapperBodiesForDefs(pkg.definitions, jobs: jobs)
             @Assert(pkg.typeArena.FunctionCount(), first + 8)
+            let wire = OptWireBytes(pkg)
+            SyncArenaDeclarationsToColdPackage(pkg, f.pkg, f.b)
             for (id in first..pkg.typeArena.FunctionCount()) {
                 let wrapper = pkg.GetBody(id).getOrThrow().Freeze(verify: true)
                 @Expect(Phase5BKinds(wrapper, Phase5BEntry(wrapper)).contains(ExprKindIndex(ExprKind.APPLY)))
                 let extra = pkg.wireMetadata.funcs[id]
-                @Expect(extra.factory != ARENA_INVALID_ID)
+                @Expect(pkg.typeArena.ReadString(extra.factory), "none")
+                let shell = f.pkg.TryGetGlobalFunc(pkg.typeArena.ReadString(pkg.typeArena.ReadFunction(id).name)).getOrThrow()
+                @Expect(!shell.GetAnnoInfo().IsAvailable())
                 let annotations = Array<UInt8>(Int64(extra.annotations.len), { i =>
                     pkg.wireMetadata.annotations[extra.annotations.start + UInt32(i)].kind
                 })
                 @Expect(annotations.contains(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD))
                 @Expect(annotations.contains(CHIRFB_ANNOTATION_SKIP_CHECK))
             }
-            OptWireBytes(pkg)
+            wire
         }
         @Expect(compile(1) == compile(8))
     }
@@ -963,11 +1110,16 @@ public class ArenaPhase5BTest {
         ext.AddImplementedInterfaceTy(ifaceType)
         raw.EnableAttr(Attribute.PUBLIC)
         let pkg = f.Import()
+        // CR01 permits an ExtendDef with only extendedType populated.
+        let extId = pkg.typeArena.ImportDefinition(ext)
+        var extRow = pkg.typeArena.ReadDefinition(extId)
+        extRow.typeId = ARENA_INVALID_ID
+        pkg.typeArena.SetDefinition(extId, extRow)
         let pass = ArenaVTable(pkg)
         pass.CreateDeclarationTables(pkg.definitions, 8)
         pass.UpdateOperatorVirFunc()
         let types = pkg.typeArena
-        let def = types.ReadDefinition(types.ImportDefinition(ext))
+        let def = types.ReadDefinition(extId)
         @Assert(def.vtables.len, 1u32)
         let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, 0))
         @Expect(table.parent, types.ImportType(ifaceType))
@@ -977,7 +1129,7 @@ public class ArenaPhase5BTest {
             let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, UInt32(i)))
             @Expect(types.ReadString(method.name), prefixes[i] + "+")
             @Expect(types.ReadString(types.ReadFunction(method.implementation).name), "@_CO" + prefixes[i] + "plHll")
-            @Expect(method.parent, types.ImportType(int))
+            @Assert(method.parent, types.ImportType(int))
         }
         let decoded = Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))
         let strategies = HashSet<UInt64>()
