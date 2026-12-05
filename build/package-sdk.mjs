@@ -63,6 +63,10 @@ function overlay(sdk,dirs,targets,p) {
       rmrf(sdk+'/'+rel);copyTree(from+'/'+rel,sdk+'/'+rel,{filter:f=>!/\.(?:O0|O1)\.a$/.test(f)});
     }
     if(cross==='windows-x64')for(const f of ['libstdFFI.dll','libstdFFI.dll.a'])copyTree(from+'/lib/'+f,sdk+'/lib/'+f);
+    if(cross==='wasm32-wasi'||cross==='wasm32-js'){
+      const threaded='install-ON/runtime/lib/'+tuple;
+      if(fs.existsSync(from+'/'+threaded))copyTree(from+'/'+threaded,sdk+'/'+threaded);
+    }
     if(cross==='wasm32-wasi'){
       for(const rel of ['third_party/wasi-sysroot','tools/wasm/run_wasi.mjs'])copyTree(from+'/'+rel,sdk+'/'+rel);
       const lld=fs.realpathSync(sdk+'/third_party/llvm/bin/lld'+p.exe),wasm=sdk+'/third_party/llvm/bin/wasm-ld'+p.exe;

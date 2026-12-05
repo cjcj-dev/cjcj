@@ -6,7 +6,7 @@ import cjcj::chir.{ARENA_FUNCTION, ArenaExprKind, ArenaValueTag, ChirArenaDeseri
 import cjcj::chir.Attribute as ChirAttribute
 import cjcj::codegen.{ClearPackageModules, VerifyModule}
 import cjcj::incremental_compilation.CachedMangleMap
-import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode}
+import cjcj::option.{CandidateEmitCHIRPhase, MaybeUInt64, OptimizationFlag, OptimizationLevel, OutputMode, ParseTargetTriple}
 import cjcj::utils.CHIR_READABLE_FILE_EXTENSION
 import std.collection.{ArrayList, HashMap}
 import std.env.{getCommand, getVariable, getVariables}
@@ -427,6 +427,31 @@ public func outOfBounds(values: VArray<Int64, $2>): Int64 {
                     let _ = removeIfExists(root, recursive: true)
                 }
             }
+        }
+    }
+
+    @TestCase
+    func wasmJsCommandEntry(): Unit {
+        if (!RunChild("wasmJsCommandEntry")) { return }
+        let root = Directory.createTemp(".").toString()
+        let instance = NewInstance(root, "package arena_cutover\nmain(): Int64 { 17 }", executable: true)
+        try {
+            // Resolve the fixture against the host SDK, then lower its CHIR for the JS guest.
+            @Assert(instance.Compile(stage: CompileStage.CHIR))
+            @Assert(ParseTargetTriple(instance.invocation.globalOptions, "wasm32-js"))
+            let modules = GenPackageModules(instance, false, CachedMangleMap())
+            try {
+                @Assert(modules.size, 1)
+                let ir = modules[0].PrintToString()
+                @Expect(ir.contains("define i32 @_start()"))
+                @Expect(ir.contains("call void @__wasm_call_ctors()"))
+                @Expect(ir.contains("call i32 @__main_void()"))
+                @Expect(ir.contains("call void @CJ_MRT_CjRuntimeStart("))
+                @Expect(VerifyModule(modules[0]).ok)
+            } finally { ClearPackageModules(modules) }
+        } finally {
+            instance.FreeCHIRData()
+            let _ = removeIfExists(root, recursive: true)
         }
     }
 

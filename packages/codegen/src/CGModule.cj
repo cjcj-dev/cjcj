@@ -1511,7 +1511,7 @@ public class CGModule {
             return "armv7a-linux-gnu"
         }
         if (target.IsWasm()) {
-            return "wasm32-unknown-wasi"
+            return target.ToTripleString()
         }
         let defaultTriple = LLVMGetDefaultTargetTripleString()
         if (!defaultTriple.isEmpty()) {

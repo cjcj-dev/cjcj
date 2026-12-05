@@ -51,7 +51,9 @@ public class Wasm_CJNATIVE <: Gnu {
 
     protected override func GenerateLinking(objFiles: ArrayList<TempFileInfo>): Bool {
         let cangjieLibPath = CangjieLibPath()
-        let runtimeLib = FileUtil.JoinPath(FileUtil.JoinPath(FileUtil.JoinPath(driver.cangjieHome, "runtime/lib"),
+        let prefix = if (driverOptions.wasmThreads) { FileUtil.JoinPath(driver.cangjieHome, "install-ON") }
+            else { driver.cangjieHome }
+        let runtimeLib = FileUtil.JoinPath(FileUtil.JoinPath(FileUtil.JoinPath(prefix, "runtime/lib"),
             driverOptions.GetCangjieLibTargetPathName()), "libcangjie-runtime.a")
         let tool = Tool(ldPath, ToolType.BACKEND, driverOptions.environment.allVariables)
         let output = GetOutputFileInfo(objFiles).filePath
@@ -64,9 +66,8 @@ public class Wasm_CJNATIVE <: Gnu {
         tool.AppendArgIf(!driverOptions.enableCompileDebug, "--compress-relocations")
         let js = driverOptions.target.os == OSType.JS
         if (js || driverOptions.outputMode == OutputMode.SHARED_LIB) {
-            // W4's runtime archive supplies _initialize, including constructors and package init.
             tool.AppendArg("--no-entry")
-            tool.AppendArg("--export=_initialize")
+            tool.AppendArgIf(driverOptions.outputMode == OutputMode.SHARED_LIB, "--export=_initialize")
             tool.AppendArg("--export-dynamic")
         } else {
             tool.AppendArg(FileUtil.JoinPath(WasiSysrootLibPath(), "crt1-command.o"))
@@ -78,7 +79,7 @@ public class Wasm_CJNATIVE <: Gnu {
             tool.AppendArg("--export=CJ_MRT_PreInitializePackage")
             tool.AppendArg("--export=malloc")
             tool.AppendArg("--export=free")
-            tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=cj_main")
+            tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=_start")
         }
         if (driverOptions.wasmThreads) {
             tool.AppendArg("--shared-memory")
@@ -117,7 +118,11 @@ public class Wasm_CJNATIVE <: Gnu {
         // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
         tool.AppendArg(runtimeLib)
         if (!js) { tool.AppendArg("-L" + WasiSysrootLibPath()) }
-        tool.AppendArg("-lc")
+        if (js && driverOptions.wasmThreads) {
+            tool.AppendArg(FileUtil.JoinPath(FileUtil.GetDirPath(runtimeLib), "libc.a"))
+        } else {
+            tool.AppendArg("-lc")
+        }
         backendCmds.add(MakeSingleToolBatch(tool))
         return true
     }

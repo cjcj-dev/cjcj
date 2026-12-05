@@ -741,6 +741,10 @@ public class ArenaCodeGenTest {
                 @Assert(modules.size, 1)
                 let ir = modules[0].PrintToString()
                 let wasm = target.startsWith("wasm")
+                if (wasm) {
+                    let os = if (target == "wasm32-js") { "unknown" } else { "wasi" }
+                    @Expect(ir.contains("target triple = \"wasm32-unknown-" + os + "\""))
+                }
                 @Expect(ir.contains("section \"cjmetadata_globalinitfunc\""), wasm)
                 @Expect(ir.contains("section \"cjmetadata_gcroots\""), wasm)
                 @Expect(ir.contains("section \"cjmetadata_typeinfo\""), wasm)

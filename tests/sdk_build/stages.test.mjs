@@ -1184,7 +1184,7 @@ test('cross install rejects a missing std.ast module for each native target',lin
 });
 
 test('WASI builds std.core without compiler sources or an include argument',linux,t=>{
-  const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out',tuple='wasi_wasm32_cjnative';
+  const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out',tuple='wasm32_wasi_cjnative';
   const core=src+'/runtime/stdlib/libs/std/core',bin=sdk+'/third_party/llvm/bin';
   put(core+'/core.cj','package std.core');put(core+'/native/typetemplate.c');
   put(core+'/native/CMakeLists.txt','--redefine-sym ${SYM_PREFIX}Old=${SYM_PREFIX}New');
@@ -1197,6 +1197,33 @@ test('WASI builds std.core without compiler sources or an include argument',linu
   assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),'mod\n');
   assert.match(fs.readFileSync(out+'/lib/'+tuple+'/wasm-toolchain.id','utf8'),/^cjw2-[0-9a-f]{32}\n$/);
 });
+
+for(const os of ['wasi','js']){
+  test('Wasm std stage installs the '+os+' guest and threaded runtime',linux,t=>{
+    const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out';
+    const profile='wasm32-'+os,tuple='wasm32_'+os+'_cjnative',stdlib=src+'/runtime/stdlib';
+    put(src+'/bounds/include/b.h');put(src+'/pcre2/p.h');
+    put(stdlib+'/cmake/wasm32_toolchain.cmake','set(CMAKE_SYSTEM_NAME Generic)\n');
+    put(stdlib+'/CMakeLists.txt',[
+      'cmake_minimum_required(VERSION 3.16)','project(guest NONE)',
+      'if(NOT TRIPLE STREQUAL "'+profile+'")','message(FATAL_ERROR "wrong guest")','endif()',
+      'install(FILES std.core.cjo DESTINATION modules/'+tuple+'/std)',
+      'install(FILES libcangjie-std-core.a DESTINATION lib/'+tuple+')',
+    ].join('\n'));
+    put(stdlib+'/std.core.cjo',profile);put(stdlib+'/libcangjie-std-core.a','core');
+    put(dir+'/sysroot/lib/wasm32-wasi-threads/libc.a','threaded libc');
+    const archive='runtime/lib/'+tuple+'/libcangjie-runtime.a';
+    put(rt+'/'+archive,'default');put(rt+'/install-ON/'+archive,'threads');
+    put(sdk+'/third_party/llvm/bin/llvm-ar','#!/bin/sh\ntest -s "$2"\n',0o755);
+    cli('build-stdlib',['--cross',profile,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
+      {...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot'},hardware(dir,16,4));
+    assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),profile);
+    assert.equal(fs.readFileSync(out+'/'+archive,'utf8'),'default');
+    assert.equal(fs.readFileSync(out+'/install-ON/'+archive,'utf8'),'threads');
+    if(os==='js')assert.equal(fs.readFileSync(path.join(out,'install-ON',path.dirname(archive),'libc.a'),'utf8'),'threaded libc');
+    assert.equal(fs.existsSync(out+'/tools/wasm/run_wasi.mjs'),os==='wasi');
+  });
+}
 
 test('Homebrew follows the installed brew under x64 Node',t=>{
   const exists=fs.existsSync;

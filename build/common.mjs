@@ -125,7 +125,8 @@ export function sdkPlatform(name) {
 export const crossTuples={
   'windows-x64':'windows_x86_64_cjnative','android-aarch64':'linux_android_aarch64_cjnative',
   'ios-aarch64':'ios_aarch64_cjnative','ios-simulator-aarch64':'ios_simulator_aarch64_cjnative','ios-simulator-x86_64':'ios_simulator_x86_64_cjnative',
-  'ohos-aarch64':'linux_ohos_aarch64_cjnative','ohos-x86_64':'linux_ohos_x86_64_cjnative','wasm32-wasi':'wasi_wasm32_cjnative','linux-x64':'linux_x86_64_cjnative',
+  'wasm32-wasi':'wasm32_wasi_cjnative','wasm32-js':'wasm32_js_cjnative',
+  'ohos-aarch64':'linux_ohos_aarch64_cjnative','ohos-x86_64':'linux_ohos_x86_64_cjnative','linux-x64':'linux_x86_64_cjnative',
 };
 export const RELEASE_TARGETS=[
   ['linux-x64','linux-x64','windows-x64'],['linux-arm64','linux-aarch64','windows-x64'],['win32-x64','windows-x64'],

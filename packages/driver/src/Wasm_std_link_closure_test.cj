@@ -2,6 +2,7 @@ package cjcj::driver
 
 import cjcj::frontend.DiagnosticEngine
 import cjcj::option.*
+import cjcj::option.MaybeString as OptionString
 import cjcj::option.TempFileInfo as WasmTempFileInfo
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
@@ -161,7 +162,7 @@ class WasmProductDriverTest {
             @Assert(driver.ParseArgs())
             driver.cangjieHome = root
             let options = driver.driverOptions
-            options.environment.cangjieHome = MaybeString(root)
+            options.environment.cangjieHome = OptionString(root)
             options.frontendOutputFiles.add(WasmTempFileInfo(fileName: "input", filePath: root + "/input.bc",
                 isFrontendOutput: true))
             @Assert(manager.Init(options, false))
@@ -187,16 +188,19 @@ class WasmProductDriverTest {
             let ld = link.GetArgs()
             let reactor = js || product == "dylib"
             @Expect(ld.contains("--no-entry"), reactor)
-            @Expect(ld.contains("--export=_initialize"), reactor)
+            @Expect(ld.contains("--export=_initialize"), product == "dylib")
             @Expect(ld.contains("--export-dynamic"), reactor)
-            @Expect(ld.contains("--export=cj_main"), js && product == "exe")
+            @Expect(ld.contains("--export=_start"), js && product == "exe")
             @Expect(ld.contains(sysLib + "/crt1-command.o"), !reactor)
             @Expect(ld.contains("-L" + sysLib), !js)
             @Expect(ld.contains("--shared-memory"), features)
             @Expect(ld.contains("--import-memory"), features)
             @Expect(ld.contains("--max-memory=33554432"), features)
             @Expect(ld.contains(envArchive))
-            @Expect(ld.contains(root + "/runtime/lib/" + layout + "/libcangjie-runtime.a"))
+            let prefix = if (features) { root + "/install-ON" } else { root }
+            let runtime = prefix + "/runtime/lib/" + layout
+            @Expect(ld.contains(runtime + "/libcangjie-runtime.a"))
+            @Expect(ld.contains(runtime + "/libc.a"), js && features)
         } finally {
             manager.DeleteTempFiles()
             let _ = removeIfExists(root, recursive: true)

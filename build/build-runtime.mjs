@@ -16,13 +16,23 @@ if(intelMac){
   env.CMAKE_OSX_ARCHITECTURES='x86_64';
   env.CMAKE_APPLE_SILICON_PROCESSOR='x86_64';
 }
-if(cross==='wasm32-wasi'){
+if(cross==='wasm32-wasi'||cross==='wasm32-js'){
   const bin=path.resolve(a.sdk,'third_party/llvm/bin');
   env.LD_LIBRARY_PATH=[path.resolve(a.sdk,'third_party/llvm/lib'),env.LD_LIBRARY_PATH].filter(Boolean).join(':');
-  run('cmake',['-G','Ninja','-S',cwd+'/src/wasm','-B',work,'-DCMAKE_C_COMPILER='+bin+'/clang',
-    '-DCMAKE_AR='+bin+'/llvm-ar','-DCMAKE_RANLIB='+bin+'/llvm-ranlib','-DWASI_SYSROOT='+env.CJCJ_WASI_SYSROOT,'-DCMAKE_INSTALL_PREFIX='+out],opts);
-  run('cmake',['--build',work],opts);run('cmake',['--install',work],opts);
-  run(bin+'/llvm-ar',['s',out+'/runtime/lib/'+tuple+'/libcangjie-runtime.a'],opts);
+  const archive='/runtime/lib/'+tuple+'/libcangjie-runtime.a';
+  const hasThreadRuntime=fs.existsSync(cwd+'/src/wasm/CjWasmThreads.c');
+  const threads=hasThreadRuntime&&fs.existsSync(env.CJCJ_WASI_SYSROOT+'/lib/wasm32-wasi-threads/libc.a');
+  for(const mode of threads?['OFF','ON']:['OFF']){
+    const buildDir=work+'/build-'+mode,prefix=mode==='ON'?out+'/install-ON':out;
+    run('cmake',['-G','Ninja','-S',cwd+'/src/wasm','-B',buildDir,'-DCMAKE_C_COMPILER='+bin+'/clang',
+      '-DCMAKE_AR='+bin+'/llvm-ar','-DCMAKE_RANLIB='+bin+'/llvm-ranlib','-DWASI_SYSROOT='+env.CJCJ_WASI_SYSROOT,
+      ...(hasThreadRuntime?['-DCJW_THREADS='+mode]:[]),'-DCMAKE_INSTALL_PREFIX='+prefix],opts);
+    run('cmake',['--build',buildDir],opts);run('cmake',['--install',buildDir],opts);
+    // The pinned pre-W4 runtime installs the default WASI archive in its original layout.
+    if(mode==='OFF'&&cross==='wasm32-wasi'&&!fs.existsSync(prefix+archive))
+      copyTree(prefix+'/runtime/lib/wasi_wasm32_cjnative/libcangjie-runtime.a',prefix+archive);
+    run(bin+'/llvm-ar',['s',prefix+archive],opts);
+  }
 }else{
   const windows=(cross||p.key)==='windows-x64',ios=cross?.startsWith('ios-'),ohos=cross?.startsWith('ohos-');
   const target=cross==='windows-x64'?'windows-x86_64':cross||(windows?'windows-x86_64':'native');

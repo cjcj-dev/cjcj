@@ -68,7 +68,7 @@ for (const split of [1, 8]) {
   for (const line of returns) assert.match(line.split(' @')[0], fact, 'proven AS1 return on each reference');
   console.log('WASM_ROOT_PROVENANCE_REACHED split=' + split);
   if (split === 1) {
-    const std = join(sdk, 'lib/wasi_wasm32_cjnative/libcangjie-std-core.a');
+    const std = join(sdk, 'lib/wasm32_wasi_cjnative/libcangjie-std-core.a');
     const linked = await run(out, 'external-current', sdk, [join(sdk, 'bin/cjc'), '--target=wasm32-wasi',
       '--experimental', '-O0', '-V', partitions[0], std, '-o', join(out, 'external-current.wasm')]);
     assert.equal(linked.rc, 0, linked.log);

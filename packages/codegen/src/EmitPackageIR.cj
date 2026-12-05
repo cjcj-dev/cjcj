@@ -1020,6 +1020,22 @@ private func EmitMain(cgMod: CGModule): Unit {
                     userMainFunc.GetRawFunction())
                 let voidFnType = unsafe { LLVMFunctionType(voidType, CPointer<LLVMTypeRef>(), 0u32, 0) }
                 let i32FnType = unsafe { LLVMFunctionType(i32Type, CPointer<LLVMTypeRef>(), 0u32, 0) }
+                if (cgMod.GetCGContext().GetCompileOptions().target.os == OSType.JS) {
+                    // The adapter calls _start() once. libc reads the host arguments and enters
+                    // this main through W4's __main_argc_argv, just as it does for a WASI command.
+                    let start = GetOrInsertLLVMFunction(moduleHandle, "_start", i32FnType)
+                    let startBlock = unsafe { LLVMAppendBasicBlockInContext(llvmContext, start, blockName.value) }
+                    unsafe { LLVMPositionBuilderAtEnd(builder, startBlock) }
+                    let ctors = GetOrInsertLLVMFunction(moduleHandle, "__wasm_call_ctors", voidFnType)
+                    BuildVoidCall(builder, voidFnType, ctors, ArrayList<LLVMValueRef>())
+                    let invokeMain = GetOrInsertLLVMFunction(moduleHandle, "__main_void", i32FnType)
+                    unsafe {
+                        let result = LLVMBuildCall2(builder, i32FnType, invokeMain, CPointer<LLVMValueRef>(),
+                            0u32, blockName.value)
+                        LLVMBuildRet(builder, result)
+                        LLVMPositionBuilderAtEnd(builder, entryBlock)
+                    }
+                }
                 if (cgMod.GetCGContext().GetCompileOptions().runtimeConfigs.isEmpty()) {
                     let runtimeInit = GetOrInsertLLVMFunction(moduleHandle, PREFIX_OF_RUNTIME_SYMS + "CjRuntimeInit",
                         voidFnType)
