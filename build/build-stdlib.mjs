@@ -665,45 +665,55 @@ async function buildStdPass(a,darwinSdk){
       copyTree(native+'/libcangjie-ast-support.a',sdk+'/'+roots[0]+'/libcangjie-ast-support.a');
   }
   if(cross){
-    copyTree(parent,sdk,{filter:f=>![...roots,'modules/'+tuple].includes(path.relative(parent,f).split(path.sep).join('/'))});
+    const excluded=[...roots,'modules/'+tuple];
+    if(wasm)excluded.push('install-ON');
+    copyTree(parent,sdk,{filter:f=>!excluded.includes(path.relative(parent,f).split(path.sep).join('/'))});
     for(const rel of roots)if(fs.existsSync(runtime+'/'+rel))copyTree(runtime+'/'+rel,sdk+'/'+rel);
   }
   if(wasm){
     copyTree(process.env.CJCJ_WASI_SYSROOT,sdk+'/'+SYSROOT_DIR);
     const bin=sdk+'/third_party/llvm/bin',lib='lib/'+tuple,mods='modules/'+tuple+'/std',rt='runtime/lib/'+tuple+'/libcangjie-runtime.a';
+    // cjc validates the target module directory before compiling std.core.
+    ensureDir(sdk+'/modules/'+tuple);
     run(bin+'/llvm-ar',['s',sdk+'/'+rt]);
-    if(fs.existsSync(stdlib+'/cmake/wasm32_toolchain.cmake')||cross==='wasm32-js'){
-      // W3 owns the guest package list, native objects and JS libc installation.
-      const guest=work+'/wasm',sysroot=sdk+'/'+SYSROOT_DIR;
-      run('cmake',['-G','Ninja','-S',stdlib,'-B',guest,'-DCMAKE_BUILD_TYPE=Release',
-        '-DCMAKE_TOOLCHAIN_FILE='+stdlib+'/cmake/wasm32_toolchain.cmake','-DTRIPLE='+cross,
-        '-DCANGJIE_TARGET_TOOLCHAIN='+bin,'-DCANGJIE_TARGET_SYSROOT='+sysroot,'-DCANGJIE_DOWNLOAD_DEPS=OFF',
-        '-DCANGJIE_TARGET_LIB='+sdk+'/'+lib,'-DCANGJIE_BUILD_ARGS=--import-path='+guest+'/modules/'+tuple],{env});
-      run('cmake',['--build',guest,'--parallel',j],{env});
-      run('cmake',['--install',guest,'--prefix',sdk],{env});
-    }else{
-      const {results}=buildWasmStdFull({sdk,env,stdlibSource:stdlib,boundscheckSource:src+'/bounds',pcre2Source:src+'/pcre2',clang:bin+'/clang',llvmAr:bin+'/llvm-ar',work:work+'/wasm'});
-      const bad=results.filter(r=>!['BUILT','BUILT_CORE_DEFAULT_OPT','HOST_ONLY'].includes(r.status));
-      if(bad.length)throw Error('WASI std packages: '+JSON.stringify(bad));
-    }
-    const threaded='install-ON/runtime/lib/'+tuple,threadInputs=[];
-    if(fs.existsSync(runtime+'/'+threaded)){
-      const archive=threaded+'/libcangjie-runtime.a';
-      copyTree(runtime+'/'+archive,sdk+'/'+archive);
-      threadInputs.push(archive);
-      if(cross==='wasm32-js'){
-        const libc=threaded+'/libc.a';
-        copyTree(sdk+'/'+SYSROOT_DIR+'/lib/wasm32-wasi-threads/libc.a',sdk+'/'+libc);
-        threadInputs.push(libc);
+    const threaded=fs.existsSync(runtime+'/install-ON/'+rt);
+    const cmakeGuest=fs.existsSync(stdlib+'/cmake/wasm32_toolchain.cmake')||cross==='wasm32-js';
+    const inputs=[],outputs=[SYSROOT_DIR];
+    for(const prefix of threaded?['','install-ON/']:['']){
+      const install=path.join(sdk,prefix);
+      if(prefix)copyTree(runtime+'/'+prefix+rt,install+'/'+rt);
+      if(cmakeGuest){
+        const guest=work+(prefix?'/wasm-threads':'/wasm');
+        const args='--import-path='+guest+'/modules/'+tuple+(prefix?' --wasm-threads':'');
+        run('cmake',['-G','Ninja','-S',stdlib,'-B',guest,'-DCMAKE_BUILD_TYPE=Release',
+          '-DCMAKE_TOOLCHAIN_FILE='+stdlib+'/cmake/wasm32_toolchain.cmake','-DTRIPLE='+cross,
+          '-DCANGJIE_TARGET_TOOLCHAIN='+bin,'-DCANGJIE_TARGET_SYSROOT='+sdk+'/'+SYSROOT_DIR,'-DCANGJIE_DOWNLOAD_DEPS=OFF',
+          '-DCANGJIE_TARGET_LIB='+install+'/'+lib,'-DCANGJIE_BUILD_ARGS='+args],{env});
+        run('cmake',['--build',guest,'--parallel',j],{env});
+        run('cmake',['--install',guest,'--prefix',install],{env});
+      }else if(!prefix){
+        const {results}=buildWasmStdFull({sdk,env,stdlibSource:stdlib,boundscheckSource:src+'/bounds',pcre2Source:src+'/pcre2',clang:bin+'/clang',llvmAr:bin+'/llvm-ar',work:work+'/wasm'});
+        const bad=results.filter(r=>!['BUILT','BUILT_CORE_DEFAULT_OPT','HOST_ONLY'].includes(r.status));
+        if(bad.length)throw Error('WASI std packages: '+JSON.stringify(bad));
       }
+      if(prefix&&cross==='wasm32-js'){
+        const libc=path.posix.join(path.posix.dirname(rt),'libc.a');
+        copyTree(sdk+'/'+SYSROOT_DIR+'/lib/wasm32-wasi-threads/libc.a',install+'/'+libc);
+        inputs.push(prefix+libc);
+      }
+      inputs.push(prefix+rt);
+      outputs.push(prefix+'runtime/lib/'+tuple);
+      // Older sources have only the single-profile stdlib builder.
+      if(prefix&&!cmakeGuest)continue;
+      const archives=fs.readdirSync(install+'/'+lib).filter(x=>x.endsWith('.a')).sort().map(n=>prefix+lib+'/'+n);
+      for(const archive of archives)run(bin+'/llvm-ar',['s',sdk+'/'+archive]);
+      inputs.push(...archives,...fs.readdirSync(install+'/'+mods).filter(x=>x.endsWith('.cjo')).sort().map(n=>prefix+mods+'/'+n));
+      outputs.push(prefix+lib,prefix+'modules/'+tuple);
     }
-    const archives=fs.readdirSync(sdk+'/'+lib).filter(x=>x.endsWith('.a')).sort().map(n=>lib+'/'+n);
-    for(const archive of archives)run(bin+'/llvm-ar',['s',sdk+'/'+archive]);
     const hash=crypto.createHash('sha256');
-    for(const rel of [rt,...threadInputs,...archives,...fs.readdirSync(sdk+'/'+mods).filter(x=>x.endsWith('.cjo')).sort().map(n=>mods+'/'+n)])
-      hash.update(rel+'='+await sha256File(sdk+'/'+rel)+'\n');
+    for(const rel of inputs)hash.update(rel+'='+await sha256File(sdk+'/'+rel)+'\n');
     fs.writeFileSync(sdk+'/'+lib+'/wasm-toolchain.id','cjw2-'+hash.digest('hex').slice(0,32)+'\n');
-    for(const rel of [...roots,...threadInputs,'modules/'+tuple,SYSROOT_DIR])copyTree(sdk+'/'+rel,out+'/'+rel);
+    for(const rel of outputs)copyTree(sdk+'/'+rel,out+'/'+rel);
     if(cross==='wasm32-wasi'){
       ensureDir(out+'/tools/wasm');fs.writeFileSync(out+'/tools/wasm/run_wasi.mjs',wasiRunner,{mode:0o755});
     }

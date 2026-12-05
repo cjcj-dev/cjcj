@@ -376,17 +376,18 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   assert.equal(fs.readFileSync(sdk+'/tools/bin/native-only','utf8'),'native');
 });
 
-test('JS-only SDK overlay ships the wasm-ld executable',linux,t=>{
+test('JS-only SDK overlay ships wasm-ld and the threaded stdlib',linux,t=>{
   const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',tuple='wasm32_js_cjnative';
   for(const name of ['LICENSE','envsetup.sh','libexec/compiler/cjcj-stage1','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
   const linker='#!/bin/sh\necho wasm-linker-fixture\n';
   put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
-  for(const name of ['modules/'+tuple+'/std/std.core.cjo','lib/'+tuple+'/std.a','runtime/lib/'+tuple+'/rt.a'])put(cross+'/'+name);
+  for(const name of ['modules/'+tuple+'/std/std.core.cjo','lib/'+tuple+'/std.a','runtime/lib/'+tuple+'/rt.a','install-ON/lib/'+tuple+'/std.a'])put(cross+'/'+name);
   cli('package-sdk',['--sdk',sdk,'--cross-dir',cross,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist']);
   cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
   const run=spawnSync(dir+'/fresh/cangjie/third_party/llvm/bin/wasm-ld',[],{encoding:'utf8'});
   assert.equal(run.status,0,run.error?.message);
   assert.equal(run.stdout,'wasm-linker-fixture\n');
+  assert.ok(fs.existsSync(dir+'/fresh/cangjie/install-ON/lib/'+tuple+'/std.a'));
 });
 
 function stdlibFixture(t,tuple,suffix,withAst=false){
@@ -1221,7 +1222,7 @@ test('WASI builds std.core without compiler sources or an include argument',linu
 });
 
 for(const os of ['wasi','js']){
-  test('Wasm std stage installs the '+os+' guest and threaded runtime',linux,t=>{
+  test('Wasm std stage installs the '+os+' default and threaded libraries',linux,t=>{
     const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/rt',out=dir+'/out';
     const profile='wasm32-'+os,tuple='wasm32_'+os+'_cjnative',stdlib=src+'/runtime/stdlib';
     put(src+'/bounds/include/b.h');put(src+'/pcre2/p.h');
@@ -1229,10 +1230,14 @@ for(const os of ['wasi','js']){
     put(stdlib+'/CMakeLists.txt',[
       'cmake_minimum_required(VERSION 3.16)','project(guest NONE)',
       'if(NOT TRIPLE STREQUAL "'+profile+'")','message(FATAL_ERROR "wrong guest")','endif()',
+      'if(NOT IS_DIRECTORY "$ENV{CANGJIE_HOME}/modules/'+tuple+'")',
+      'message(FATAL_ERROR "missing compiler module directory")','endif()',
       'install(FILES std.core.cjo DESTINATION modules/'+tuple+'/std)',
-      'install(FILES libcangjie-std-core.a DESTINATION lib/'+tuple+')',
+      'if(CANGJIE_BUILD_ARGS MATCHES "--wasm-threads")','set(mode threads)','else()','set(mode default)','endif()',
+      'file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libcangjie-std-core.a" "${mode}")',
+      'install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libcangjie-std-core.a" DESTINATION lib/'+tuple+')',
     ].join('\n'));
-    put(stdlib+'/std.core.cjo',profile);put(stdlib+'/libcangjie-std-core.a','core');
+    put(stdlib+'/std.core.cjo',profile);
     put(dir+'/sysroot/lib/wasm32-wasi-threads/libc.a','threaded libc');
     const archive='runtime/lib/'+tuple+'/libcangjie-runtime.a';
     put(rt+'/'+archive,'default');put(rt+'/install-ON/'+archive,'threads');
@@ -1240,6 +1245,8 @@ for(const os of ['wasi','js']){
     cli('build-stdlib',['--cross',profile,'--sources',src,'--runtime',rt,'--sdk',sdk,'--out',out],
       {...noHeap,CJCJ_WASI_SYSROOT:dir+'/sysroot'},hardware(dir,16,4));
     assert.equal(fs.readFileSync(out+'/modules/'+tuple+'/std/std.core.cjo','utf8'),profile);
+    assert.equal(fs.readFileSync(out+'/lib/'+tuple+'/libcangjie-std-core.a','utf8'),'default');
+    assert.equal(fs.readFileSync(out+'/install-ON/lib/'+tuple+'/libcangjie-std-core.a','utf8'),'threads');
     assert.equal(fs.readFileSync(out+'/'+archive,'utf8'),'default');
     assert.equal(fs.readFileSync(out+'/install-ON/'+archive,'utf8'),'threads');
     if(os==='js')assert.equal(fs.readFileSync(path.join(out,'install-ON',path.dirname(archive),'libc.a'),'utf8'),'threaded libc');

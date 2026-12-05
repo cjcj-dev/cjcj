@@ -66,8 +66,11 @@ function overlay(sdk,dirs,targets,p) {
     if(cross==='wasm32-wasi'||cross==='wasm32-js'){
       const lld=fs.realpathSync(sdk+'/third_party/llvm/bin/lld'+p.exe),wasm=sdk+'/third_party/llvm/bin/wasm-ld'+p.exe;
       if(!fs.existsSync(wasm))copyTree(lld,wasm);
-      const threaded='install-ON/runtime/lib/'+tuple;
-      if(fs.existsSync(from+'/'+threaded))copyTree(from+'/'+threaded,sdk+'/'+threaded);
+      for(const kind of ['lib','runtime/lib','modules']){
+        const rel='install-ON/'+kind+'/'+tuple;
+        rmrf(sdk+'/'+rel);
+        if(fs.existsSync(from+'/'+rel))copyTree(from+'/'+rel,sdk+'/'+rel);
+      }
     }
     if(cross==='wasm32-wasi'){
       for(const rel of ['third_party/wasi-sysroot','tools/wasm/run_wasi.mjs'])copyTree(from+'/'+rel,sdk+'/'+rel);
