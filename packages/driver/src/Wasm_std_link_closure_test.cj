@@ -185,6 +185,13 @@ class WasmProductDriverTest {
                 @Expect(tool.GetArgs().contains(baseline + if (features) { ",+atomics,+tail-call,+relaxed-simd" } else { "" }))
                 @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + if (js) { "unknown" } else { "wasi" }))
             }
+            @Expect(link.successors.size, if (js) { 1 } else { 0 })
+            if (js) {
+                @Assert(Job().ExecuteBatch(MakeSingleToolBatch(link), false))
+                @Expect(FileUtil.FileExist(root + "/app.mjs"))
+                @Expect(FileUtil.FileExist(root + "/app.d.mts"))
+                @Expect(FileUtil.FileExist(root + "/app.wasm.wasm-js-exports"))
+            }
             let ld = link.GetArgs()
             let reactor = js || product == "dylib"
             @Expect(ld.contains("--no-entry"), reactor)

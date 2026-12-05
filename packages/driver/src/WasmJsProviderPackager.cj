@@ -75,7 +75,8 @@ public class WasmJsProviderPackager {
 }
 
 public class WasmJsBundleEmitter {
-    public static func EmitBundle(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>): Unit {
+    public static func EmitBundle(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>,
+        manifest!: Bool = false): Unit {
         let path = Path(output)
         let stem = path.fileName.removeSuffix(".wasm")
         jsRequire(!stem.isEmpty() && stem != "." && stem != ".." &&
@@ -88,17 +89,18 @@ public class WasmJsBundleEmitter {
             WasmJsProviderPackager.stage(record, packages, stage.join("providers"))
             File.writeTo(stage.join("mjs"), WasmJsAdapterGenerator.Generate(record, stem).toArray())
             File.writeTo(stage.join("d.mts"), WasmJsDtsGenerator.Generate(record).toArray())
+            if (manifest) { File.writeTo(stage.join("wasm-js-exports"), record.Serialize().toArray()) }
             Directory.create(lock)
-            try { publish(dir, stage, stem) } finally { remove(lock) }
+            try { publish(dir, stage, stem, path.fileName, manifest) } finally { remove(lock) }
         } finally { remove(stage, recursive: true) }
     }
 
     // W2 can pass the frontend's unmodified Level 1 sidecar together with the final link
     // mode, --wasm-threads and JSPI selection. W5 can pass a fully resolved record instead.
     public static func EmitBundle(output: String, source: String, packages: Array<WasmJsAssetPackage>,
-        mode!: ?String = None, threads!: Bool = false, jspi!: Bool = false): Unit {
+        mode!: ?String = None, threads!: Bool = false, jspi!: Bool = false, manifest!: Bool = false): Unit {
         let api = WasmJsExportRecord.Parse(source)
-        if (mode.isNone() && !threads && !jspi) { EmitBundle(output, api, packages); return }
+        if (mode.isNone() && !threads && !jspi) { EmitBundle(output, api, packages, manifest: manifest); return }
         let lines = ArrayList<String>([wasmJsHeader])
         var hasMode = false
         for (r in api.rows where r[0] != "features") {
@@ -118,15 +120,20 @@ public class WasmJsBundleEmitter {
         if (threads || api.features.contains("threads")) { flags.add("threads") }
         if (jspi || api.features.contains("jspi")) { flags.add("jspi") }
         if (flags.size > 1) { lines.add(String.join(flags.toArray(), delimiter: "\t")) }
-        EmitBundle(output, WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")), packages)
+        EmitBundle(output, WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")), packages, manifest: manifest)
     }
 
-    private static func publish(dir: Path, stage: Path, stem: String): Unit {
+    private static func publish(dir: Path, stage: Path, stem: String, binary: String, manifest: Bool): Unit {
         let old = ArrayList<String>()
         let installed = ArrayList<String>()
+        func destination(ext: String): Path {
+            return dir.join((if (ext == "wasm-js-exports") { binary } else { stem }) + "." + ext)
+        }
         try {
-            for (ext in ["providers","d.mts","mjs"]) {
-                let dest = dir.join(stem + "." + ext)
+            let outputs = ArrayList<String>(["providers","d.mts","mjs"])
+            if (manifest) { outputs.add("wasm-js-exports") }
+            for (ext in outputs) {
+                let dest = destination(ext)
                 if (exists(dest)) {
                     let info = FileInfo(dest)
                     jsRequire(!info.isSymbolicLink(), "symlink at bundle destination " + dest.toString())
@@ -141,8 +148,8 @@ public class WasmJsBundleEmitter {
                 }
             }
         } catch (e: Exception) {
-            for (ext in installed) { remove(dir.join(stem + "." + ext), recursive: true) }
-            for (ext in old) { rename(stage.join("old." + ext), to: dir.join(stem + "." + ext)) }
+            for (ext in installed) { remove(destination(ext), recursive: true) }
+            for (ext in old) { rename(stage.join("old." + ext), to: destination(ext)) }
             throw e
         }
     }

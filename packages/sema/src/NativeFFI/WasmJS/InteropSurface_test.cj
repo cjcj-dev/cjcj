@@ -1,0 +1,70 @@
+package cjcj::sema.NativeFFI.WasmJS
+
+import cjcj::ast.{FuncTy, Package, PrimitiveTy, Ty, TypeKind}
+import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::option.{GlobalOptions, OSType, OutputMode}
+import cjcj::parse.Parser
+import std.collection.ArrayList
+import std.unittest.*
+import std.unittest.testmacro.*
+
+@Test
+class WasmJsSurfaceTest {
+    private func resolve(source: String, types: Array<Ty>, enabled!: Bool = true): (WasmJsSurface, UInt64) {
+        let diag = DiagnosticEngine()
+        let sm = SourceManager()
+        diag.SetSourceManager(sm)
+        let file = Parser(source,diag,sm).EnableCustomAnno().SetWasmJsInteropEnabled(enabled).ParseTopLevel()
+        @Assert(diag.GetErrorCount(), 0u64)
+        @Assert(file.decls.size,types.size)
+        let pkg = Package("demo")
+        pkg.files.add(file)
+        for (i in 0..types.size) {
+            file.decls[i].SetTy(types[i])
+            file.decls[i].mangledName = "resolved_" + i.toString()
+        }
+        let opts = GlobalOptions()
+        opts.target.os = if (enabled) { OSType.JS } else { OSType.LINUX }
+        opts.outputMode = OutputMode.SHARED_LIB
+        opts.wasmThreads = true
+        let surface = WasmJsSurface()
+        surface.Resolve(ArrayList<Package>([pkg]), opts, diag)
+        return (surface,diag.GetErrorCount())
+    }
+
+    @TestCase
+    func signaturesProvidersGlobalsAndFeatures(): Unit {
+        let i = PrimitiveTy(TypeKind.TYPE_INT32)
+        let b = PrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let fi = FuncTy([i],i)
+        let (surface, errors) = resolve(#"
+@JS[module: "./math.mjs", name: "twice"] foreign func host(n: Int32): Int32
+@JSExport[name: "tag", async: true] public func boolean(n: Bool): Bool { n }
+@JSExport[name: "tag"] public func integer(n: Int32): Int32 { n }
+@JSExport public var count: Int32 = 0
+"#,[fi,FuncTy([b],b),fi,i])
+        @Assert(errors,0u64)
+        let model = surface.BindMangledNames()
+        let record = WasmJsExportRecord.Parse(model.manifest)
+        @Expect(record.Serialize(),model.manifest)
+        @Expect(record.features.contains("jspi") && record.features.contains("threads"))
+        @Expect(record.providers.size,1)
+        @Expect(record.groups.contains("tag"))
+        @Expect(record.operations.size,5)
+        @Expect(model.bindings[0].targetName,"resolved_0")
+    }
+
+    @TestCase
+    func invalidAndOverlappingSignatures(): Unit {
+        let i = PrimitiveTy(TypeKind.TYPE_INT32)
+        let d = PrimitiveTy(TypeKind.TYPE_FLOAT64)
+        let f = FuncTy([i],i)
+        let source = #"@JSExport[name: "f"] public func first(x: Int32): Int32 { x }"#
+        @Expect(resolve(source + "\n" + #"@JSExport[name: "f"] public func second(x: Float64): Float64 { x }"#,
+            [f,FuncTy([d],d)])[1],1u64)
+        @Expect(resolve(source,[FuncTy([f],i)])[1],1u64)
+        let (native, errors) = resolve(source,[f], enabled: false)
+        @Expect(errors,0u64)
+        @Expect(native.BindMangledNames().bindings.isEmpty())
+    }
+}

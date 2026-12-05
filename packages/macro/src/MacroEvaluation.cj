@@ -76,7 +76,7 @@ private func isEscapedAt(pos: Position, escapePosVec: ArrayList<Position>): Bool
     return false
 }
 
-private func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token>, curIndex: Int64,
+func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token>, curIndex: Int64,
     escapePosVec: ArrayList<Position>, requireAdjacent: Bool, arktsEnabled: Bool, wasmJsEnabled: Bool): Bool {
     if (curIndex >= inputTokens.size - 1 || inputTokens[curIndex].Value() != "@") {
         return false
@@ -105,7 +105,7 @@ private func hasChildMacroCall(macCall: MacroCall): Bool {
     return false
 }
 
-private func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String,
+func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String,
     arktsEnabled: Bool, wasmJsEnabled: Bool): Bool {
     var idx: Int64 = 0
     while (idx + 1 < tokens.size) {

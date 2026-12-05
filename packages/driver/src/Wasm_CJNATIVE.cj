@@ -1,7 +1,6 @@
 package cjcj::driver
 
 import std.collection.*
-import std.fs.File as ManifestFile
 
 // Commands, reactors and JS modules are statically linked core Wasm products.
 public class Wasm_CJNATIVE <: Gnu {
@@ -145,8 +144,7 @@ public class Wasm_CJNATIVE <: Gnu {
         }
         try {
             WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(), threads: driverOptions.wasmThreads,
-                mode: mode)
-            ManifestFile.writeTo(output + ".wasm-js-exports", source.toArray())
+                mode: mode, manifest: true)
             return true
         } catch (e: Exception) {
             eprintln("error: cannot publish JavaScript bundle for " + output + ": " + e.message)
