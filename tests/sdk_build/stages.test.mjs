@@ -131,6 +131,9 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
     const {platform,llvmDirectory,llvmLibrary,os}=sdkPlatform(key);
     const workspaceText=fs.readFileSync(path.join(repo,'cjpm.toml'),'utf8');
     const packageText=fs.readFileSync(path.join(repo,'packages/cjc/cjpm.toml'),'utf8');
+    const codegen=effectiveLinkOptions(fs.readFileSync(path.join(repo,'packages/codegen/cjpm.toml'),'utf8'),platform);
+    assert.ok(codegen.includes('runtime_shim/cjc_llvm_backend.o'));
+    assert.ok(codegen.includes('${CANGJIE_HOME}/third_party/llvm/'+llvmDirectory+'/'+llvmLibrary));
     const link='runtime_shim/h1-'+llvmLibrary;
     const llvmLibraryFile=path.resolve(repo,'../native/third_party/llvm',llvmDirectory,llvmLibrary);
     for(const supports of [true,false]){
@@ -139,6 +142,7 @@ for(const key of ['linux-x64','linux-aarch64','darwin-arm64','darwin-x64']){
       const flags=effectiveLinkOptions(rewritten,platform);
       assert.ok(flags.includes(path.normalize(link)));
       assert.ok(flags.includes('runtime_shim/cjc_mimalloc.o'));
+      assert.ok(flags.includes('runtime_shim/cjc_llvm_backend.o'));
       assert.equal(flags.includes('--wrap=CJ_MRT_CjRuntimeInitWithConfigV1'),os==='linux'&&supports);
     }
     const sourcePresent=fs.existsSync(path.join(repo,'runtime_shim/cjc_heap_defaults.c'));
@@ -170,9 +174,9 @@ function compilerFixture(t){
   const shim='runtime_shim/cjselfhost_llvmshim.o',selected=native+'/third_party/llvm/fixed-llc/cjselfhost_llvmshim.o';
   for(const file of ['.gitignore','cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml','build/common.mjs',
     'packages/basic/src/Version.cj','schema/StdxChirFormat.fbs','packages/chir/src/Enums.cj',
-    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
+    'build/build-compiler.mjs','runtime_shim/build_shim.mjs','runtime_shim/cjc_llvm_backend.cpp','runtime_shim/cjc_heap_defaults.c','runtime_shim/cjc_runtime_config.c','runtime_shim/cjc_mimalloc.c','runtime_shim/cjc_mimalloc_win_shim.c'])
     put(src+'/'+file,fs.readFileSync(path.join(repo,file)));
-  const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_C_COMPILER_LAUNCHER:'',
+  const env={...process.env,CC:dir+'/bin/cc',CXX:dir+'/bin/cc',CMAKE_CXX_COMPILER_LAUNCHER:'',CMAKE_C_COMPILER_LAUNCHER:'',
     PATH:dir+'/bin:'+process.env.PATH};
   function exec(cmd,args,extra={},expected=0){
     const child=spawnSync(cmd,args,{cwd:src,env:{...env,...extra},encoding:'utf8'});
@@ -182,6 +186,7 @@ function compilerFixture(t){
   exec('git',['init','-q']);exec('git',['add','.']);
   exec('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture']);
   const commit=exec('git',['rev-parse','HEAD']);
+  put(native+'/third_party/llvm/include/llvm/IR/Module.h');
   put(selected,'stage0 shim');put(native+'/third_party/llvm/lib/libLLVM-15.so');
   put(host+'/lib/'+tuple+'/host');put(host+'/runtime/lib/'+tuple+'/host');
   // Stand in for native tools: record which inputs the real stage scripts selected.
@@ -199,6 +204,7 @@ test('stage0 leaves a clean checkout for the stage2 shim build',linux,t=>{
 set -eu
 test "$(cat runtime_shim/cjselfhost_llvmshim.o)" = 'stage0 shim'
 test -f runtime_shim/h1-libLLVM-15.so
+test -s runtime_shim/cjc_llvm_backend.o
 test -s runtime_shim/cjc_heap_defaults.o
 test -s runtime_shim/cjc_mimalloc.o
 grep -q -- '-DCJCJ_LEGACY_HOST_RUNTIME' runtime_shim/cjc_runtime_config.o
@@ -207,12 +213,14 @@ echo changed > cjpm.lock
 mkdir -p "$3/release/bin"
 echo stage0 > "$3/release/bin/cjc"
 `,0o755);
+  put(src+'/runtime_shim/cjc_llvm_backend.o','existing backend');
   put(src+'/'+shim,'existing shim');put(src+'/runtime_shim/cjc_runtime_config.o','existing config');
   const args=['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out];
   for(const fail of [true,false]){
     const result=exec(process.execPath,args,{FAIL_CJPM:fail?'yes':'no'},fail?1:0);
     if(fail)assert.match(result,/cjpm build .* exited 42/);
     assert.equal(fs.readFileSync(src+'/'+shim,'utf8'),'existing shim');
+    assert.equal(fs.readFileSync(src+'/runtime_shim/cjc_llvm_backend.o','utf8'),'existing backend');
     assert.equal(fs.readFileSync(src+'/runtime_shim/cjc_runtime_config.o','utf8'),'existing config');
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_heap_defaults.o'));
     assert.ok(!fs.existsSync(src+'/runtime_shim/cjc_mimalloc.o'));
@@ -282,6 +290,31 @@ fs.writeFileSync(target+'/cmc.json',JSON.stringify(Object.fromEntries(${JSON.str
   }
 });
 
+test('compiler stages build and ship the backend with the selected native LLVM headers',linux,t=>{
+  const {dir,src,host,native,out,exec}=compilerFixture(t);
+  put(host+'/tools/bin/cjpm',`#!/bin/sh
+set -eu
+grep -Fq -- "-I$CJCJ_LLVM_INCLUDE_DIR" runtime_shim/cjc_llvm_backend.o
+grep -Fq -- 'cjc_llvm_backend.cpp' runtime_shim/cjc_llvm_backend.o
+mkdir -p "$3/release/bin"
+echo built > "$3/release/bin/cjc"
+`,0o755);
+  exec(process.execPath,['build/build-compiler.mjs','--stage','stage0','--host-sdk',host,'--native',native,'--out',out]);
+  let parent=out;
+  for(const stage of ['stage2','stage3','installed']){
+    const dest=dir+'/'+stage;
+    exec(process.execPath,['build/build-compiler.mjs','--stage',stage,'--sdk',parent,'--native',native,
+      '--host-sdk',host,'--std',dir+'/std','--out',dest]);
+    const object='runtime_shim/cjc_llvm_backend.o';
+    const args=fs.readFileSync(dest+'/share/cjcj/'+object,'utf8');
+    assert.equal(args,fs.readFileSync(src+'/'+object,'utf8'));
+    assert.ok(args.includes('-I'+(stage==='installed'?parent:native)+'/third_party/llvm/include'));
+    assert.ok(args.includes('-c '+src+'/runtime_shim/cjc_llvm_backend.cpp'));
+    assert.doesNotMatch(args,/flatbuffers|schema/i);
+    parent=dest;
+  }
+});
+
 test('stage 2, stage 3 and the relocated package exclude bootstrap tools',linux,t=>{
   const dir=fixture(t),host=dir+'/H',native=dir+'/N',src=dir+'/source';
   let parent=dir+'/bootstrap';
@@ -302,7 +335,7 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   put(native+'/tools/bin/native-only','native');put(native+'/third_party/llvm/lib/libLLVM-15.so','N LLVM');
   put(native+'/third_party/llvm/bin/lldb');put(native+'/third_party/flatbuffers/bin/flatc','#!/bin/sh\nexit 0\n',0o755);
   put(src+'/cjpm.toml','[workspace]\ncompile-option = "-O2"\n');put(src+'/packages/cjc/cjpm.toml','[package]\n');
-  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
+  put(src+'/runtime_shim/build_shim.mjs',`import fs from 'node:fs'; for(const n of ['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])fs.writeFileSync('runtime_shim/'+n+'.o','fixture');`);
   put(src+'/schema/StdxChirFormat.fbs');put(src+'/packages/chir/src/Enums.cj','public func AttributeIndex(attr: Attribute): Int64 {\ncase Attribute.Debug => 0\n}\n');
   put(parent+'/.compiler-exec/runtime/lib/'+tuple+'/previous','official private');
   put(parent+'/libexec/compiler/cjcj-stage1','old compiler');
@@ -1276,7 +1309,7 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
       put(native+'/'+rel,'intel');
     for(const dir of ['lib/'+macTuple,'runtime/lib/'+macTuple,'modules/'+macTuple,'third_party/flatbuffers/modules'])
       put(std+'/'+dir+'/current','final');
-    const objects=['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'];
+    const objects=['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'];
     const {child,calls}=darwinStage(dir,'build-compiler',['--platform','darwin-x64','--stage','stage3','--sdk',parent,
       '--native',native,'--std',std,'--source',source,'--out',out,'--host-sdk',host],`
       const put=(p,s)=>{fs.mkdirSync(p.slice(0,p.lastIndexOf('/')),{recursive:true});fs.writeFileSync(p,s)};
@@ -1311,20 +1344,23 @@ test('ARM64 stage3 keeps native tools, links Intel LLVM, restores manifests and 
   }
 });
 
-test('Darwin shim passes -arch to all target C compiles and selects zone override or disabled stub',linux,t=>{
+test('Darwin shim passes -arch to all target compiles and selects zone override or disabled stub',linux,t=>{
   for(const disabled of [false,true]){
     const dir=fixture(t),src=dir+'/runtime_shim',cc=dir+'/cc';
     put(src+'/build_shim.mjs',fs.readFileSync(repo+'/runtime_shim/build_shim.mjs'));
     put(dir+'/prebuilt','intel');
+    put(dir+'/sdk/third_party/llvm/include/llvm/IR/Module.h');
     put(cc,'#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\n',0o755);
     put(dir+'/darwin.mjs',"Object.defineProperty(process,'platform',{value:'darwin'});");
     const child=spawnSync(process.execPath,['--import',dir+'/darwin.mjs',src+'/build_shim.mjs'],{encoding:'utf8',
-      env:{...process.env,CC:cc,CC_LOG:dir+'/log',CMAKE_C_COMPILER_LAUNCHER:'',CANGJIE_HOME:'',CJCJ_COMMIT:'fixture',
+      env:{...process.env,CC:cc,CXX:cc,CC_LOG:dir+'/log',CMAKE_CXX_COMPILER_LAUNCHER:'',CMAKE_C_COMPILER_LAUNCHER:'',CANGJIE_HOME:dir+'/sdk',CJCJ_COMMIT:'fixture',
         CJCJ_TARGET_ARCH:'x86_64',CJCJ_LLVM_SHIM_O:dir+'/prebuilt',
         ...(disabled?{CJCJ_DISABLE_MIMALLOC:'1'}:{CJCJ_DISABLE_MIMALLOC:''})}});
     assert.equal(child.status,0,child.stderr);
     const lines=fs.readFileSync(dir+'/log','utf8').trim().split('\n');
-    assert.equal(lines.length,3);
+    assert.equal(lines.length,4);
+    assert.ok(lines[3].includes('-arch x86_64'));
+    assert.ok(lines[3].includes('-I'+dir+'/sdk/third_party/llvm/include -c '+src+'/cjc_llvm_backend.cpp'));
     for(const [i,name] of ['cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].entries()){
       assert.ok(lines[i].includes('-arch x86_64'));assert.ok(lines[i].includes(name+'.c'));
     }
@@ -1603,20 +1639,22 @@ test('stdlib helpers normalize Windows drive paths for CMake and select Apple /u
   ]);
 });
 
-test('frontend_tool cjpm.toml carries the LLVM shim link-option and rewrites cleanly on Windows',async t=>{
+test('Windows response files link both shim objects for cjc, codegen and frontend_tool',async t=>{
   const dir=fixture(t),source=dir+'/src',sdk=dir+'/sdk',mingw=dir+'/mingw';
   put(sdk+'/third_party/llvm/bin/libLLVM-15.dll','dll');
   put(sdk+'/third_party/llvm/bin/libLLVM-Foundation-15.dll','dll');
   put(mingw+'/x86_64-w64-mingw32/lib/libc++.a','cxx');
-  for(const rel of ['packages/cjc/cjpm.toml','packages/frontend_tool/cjpm.toml']){
+  for(const rel of ['packages/cjc/cjpm.toml','packages/codegen/cjpm.toml','packages/frontend_tool/cjpm.toml']){
     put(source+'/'+rel,fs.readFileSync(path.join(repo,rel),'utf8'));
   }
   const changes=await withWindowsCompilerLinks(source,sdk,mingw,async()=>{});
-  const ft=changes['packages/frontend_tool/cjpm.toml'];
-  assert.ok(ft,'expected frontend_tool/cjpm.toml to be rewritten for Windows');
-  assert.ok(ft.args.some(a=>a.endsWith('cjselfhost_llvmshim.o')));
-  assert.ok(ft.args.some(a=>a.endsWith('libLLVM-15.dll')));
-  assert.ok(ft.args.includes('-lc++'));
+  for(const name of ['cjc','codegen','frontend_tool']){
+    const args=changes['packages/'+name+'/cjpm.toml'].args;
+    assert.ok(args.includes(path.join(source,'runtime_shim/cjc_llvm_backend.o')),name);
+    assert.ok(args.includes(path.join(source,'runtime_shim/cjselfhost_llvmshim.o')),name);
+    assert.ok(args.some(a=>a.endsWith('libLLVM-15.dll')),name);
+    assert.ok(args.includes('-lc++'),name);
+  }
 });
 
 test('patchWindowsStdlibCmake idempotently adds CMAKE_EXECUTABLE_SUFFIX for flatc on Windows only',t=>{

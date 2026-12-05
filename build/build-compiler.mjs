@@ -43,6 +43,7 @@ export function rewriteEffectiveLinkOptions(text, platform, rewrite) {
   return result + text.slice(last);
 }
 
+const backendObject='runtime_shim/cjc_llvm_backend.o';
 const H1_ELF_LLVM='${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so';
 function h1DarwinFromElf(token,{link,nativeDirectory,count}) {
   if(token==='--export-dynamic')return ['-export_dynamic'];
@@ -80,6 +81,7 @@ export function h1PackageLinkOptions(text,{platform,source,linkFile,llvmLibraryF
   if(darwin) {
     const expected=['runtime_shim/cjselfhost_llvmshim.o','-headerpad_max_install_names','-export_dynamic',link,'-lc++',
       '-rpath',nativeDirectory,...(fromElf?['runtime_shim/cjc_runtime_config.o']:['runtime_shim/cjc_mimalloc.o'])];
+    if(effectiveLinkOptions(text,platform).includes(backendObject))expected.push(backendObject);
     const sorted=tokens=>[...tokens].sort().join('\n');
     if(sorted(effective)!==sorted(expected))
       throw Error('H1_PACKAGE_DARWIN_LINK_SET '+effective.filter(token=>!expected.includes(token)).join(' '));
@@ -383,6 +385,7 @@ async function assembleStage(a,darwinSdk){
   const shim='third_party/llvm/fixed-llc/cjselfhost_llvmshim.o',env={
     ...cleanSdkEnvironment(seed?host:sdk,hostPlatform),CJCJ_COMMIT:commit,cjHeapSize:budget.cjHeapSize,
     ...(darwinSdk?{CJCJ_TARGET_ARCH:'x86_64'}:{}),
+    CJCJ_LLVM_INCLUDE_DIR:path.join(native,'third_party/llvm/include'),
     CANGJIE_BUILD_JOBS:budget.jobs,CJCJ_LLVM_SHIM_O:path.join(native,shim),
     ...(win?{MINGW_PATH:mingw,CC:path.join(mingw,'bin/clang.exe'),CXX:path.join(mingw,'bin/clang++.exe')}:{})};
   const files=['cjpm.toml','cjpm.lock','packages/cjc/cjpm.toml',...(!seed&&a.version?[VERSION_SOURCE]:[])];
@@ -396,7 +399,7 @@ async function assembleStage(a,darwinSdk){
   let link;
   try{
     if(seed){
-      for(const name of ['cjselfhost_llvmshim.o','cjc_runtime_config.o','cjc_heap_defaults.o','cjc_mimalloc.o','cjc_mimalloc_win_shim.o']){
+      for(const name of ['cjselfhost_llvmshim.o','cjc_llvm_backend.o','cjc_runtime_config.o','cjc_heap_defaults.o','cjc_mimalloc.o','cjc_mimalloc_win_shim.o']){
         const file=path.join(shimDir,name),prior=path.join(backup,name);
         try{await fs.rename(file,prior);objects.push([file,prior]);}
         catch(e){if(e.code!=='ENOENT')throw e;objects.push([file,null]);}
@@ -412,6 +415,13 @@ async function assembleStage(a,darwinSdk){
       }
       await fs.writeFile(manifest,withSeedOptimization(rootText));
       copyTree(path.join(native,shim),source+'/runtime_shim/cjselfhost_llvmshim.o');
+      // Historical H1 checkouts predate the standalone backend.
+      if(effectiveLinkOptions(pkgText,platform).includes(backendObject)){
+        const cxx=env.CXX||'clang++',cache=env.CMAKE_CXX_COMPILER_LAUNCHER;
+        run(cache||cxx,[...(cache?[cxx]:[]),'-std=c++17','-O2','-fPIC','-fno-rtti','-fno-exceptions',
+          '-I'+env.CJCJ_LLVM_INCLUDE_DIR,'-c','runtime_shim/cjc_llvm_backend.cpp','-o',backendObject],
+          {cwd:source,env:{...env,LD_LIBRARY_PATH:'',DYLD_LIBRARY_PATH:''}});
+      }
       const heap=source+'/runtime_shim/cjc_heap_defaults.c';
       for(const name of ['cjc_runtime_config',...(h1HeapDefaultsBuild({workspaceText:rootText,packageText:pkgText,platform,sourcePresent:sync.existsSync(heap)})?['cjc_heap_defaults']:[])]){
         const cc=env.CC||'cc',cache=env.CMAKE_C_COMPILER_LAUNCHER;
@@ -480,8 +490,10 @@ async function assembleStage(a,darwinSdk){
   if(!seed){
     const cjo=out+'/share/cjcj/cjo';rmrf(cjo);
     copyTree(release,cjo,{filter:file=>!['bin','runtime'].includes(path.relative(release,file).split(path.sep)[0])});
-    for(const name of ['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'])copyTree(source+'/runtime_shim/'+name+'.o',out+'/share/cjcj/runtime_shim/'+name+'.o');
-    if(darwinSdk)for(const rel of [body,'bin/cjc',...['cjselfhost_llvmshim','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc'].map(n=>'share/cjcj/runtime_shim/'+n+'.o')])
+    const shimObjects=['cjselfhost_llvmshim','cjc_llvm_backend','cjc_runtime_config','cjc_heap_defaults','cjc_mimalloc']
+      .map(name=>'runtime_shim/'+name+'.o');
+    for(const object of shimObjects)copyTree(path.join(source,object),path.join(out,'share/cjcj',object));
+    if(darwinSdk)for(const rel of [body,'bin/cjc',...shimObjects.map(obj=>'share/cjcj/'+obj)])
       checkDarwinX64(out+'/'+rel,{thin:true});
     const schema='schema/StdxChirFormat.fbs',header=out+'/include/cangjie/CHIR/IR/AttributeInfo.h';
     copyTree(source+'/'+schema,out+'/'+schema);ensureDir(path.dirname(header));

@@ -9,7 +9,7 @@
   output-type = "executable"
   compile-option = ""
   override-compile-option = ""
-  link-option = "runtime_shim/cjselfhost_llvmshim.o"
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o"
   package-configuration = {}
 
 # ELF link inputs (in-process libLLVM-15.so, libstdc++, dynamic export) and the

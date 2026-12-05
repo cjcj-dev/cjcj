@@ -10,7 +10,7 @@
   output-type = "static"
   compile-option = ""
   override-compile-option = ""
-  link-option = "runtime_shim/cjselfhost_llvmshim.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
+  link-option = "runtime_shim/cjselfhost_llvmshim.o runtime_shim/cjc_llvm_backend.o ${CANGJIE_HOME}/third_party/llvm/lib/libLLVM-15.so -lstdc++"
   package-configuration = {}
 
 # The macro library calls back into the test executable, just as it does into cjc.
