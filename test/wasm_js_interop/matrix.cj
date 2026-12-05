@@ -28,3 +28,8 @@ package demo
 @JSExport public func identityReader(reader: Reader): Reader { reader }
 @JS[module: "./host.mjs"] foreign func reverseText(value: String): String
 @JSExport public func fromHost(value: String): String { reverseText(value) }
+@JSExport public struct Meter {
+    public var value: Int32
+    public init(n: Int32) { this.value = n }
+    public mut func advance(n: Int32): Int32 { value += n; value }
+}

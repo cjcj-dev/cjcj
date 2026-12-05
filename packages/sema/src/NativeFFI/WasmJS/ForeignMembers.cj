@@ -67,10 +67,14 @@ class JsForeignBridges {
                     let name = owner.identifier.Val()
                     let iface = owner is InterfaceDecl
                     let cls = proxies[name]
+                    let hasDispose = owner.GetMemberDecls().toArray().any { m => m.identifier.Val() == "dispose" }
+                    let disposeName = if (hasDispose) { "__cj_wasm_dispose" } else { "dispose" }
                     let support = "class " + cls + (if (iface) { " <: " + name } else { "" }) + " {\n" +
-                        "private let " + tokenField + ": UInt32\npublic prop " + tokenProperty + ": UInt32 { get() { " +
+                        "private var " + tokenField + ": UInt32\npublic prop " + tokenProperty + ": UInt32 { get() { " +
                         tokenField + " } }\npublic init(raw: UInt32, _: Unit) { this." + tokenField + " = raw }\n" +
-                        "~init() { if (" + tokenField + " != 0u32) { unsafe { __cj_wasm_host_release(" + tokenField + ") } } }\n}"
+                        "public func " + disposeName + "(): Unit { let h = " + tokenField +
+                        "\nif (h != 0u32) { " + tokenField + " = 0u32; unsafe { __cj_wasm_host_release(h) } } }\n" +
+                        "~init() { " + disposeName + "() }\n}"
                     let parsed = Parser(support, diag, sources, pos: owner.begin).SetCurFile(file).ParseTopLevel()
                     if (parsed.decls.isEmpty()) { continue }
                     let holder = (parsed.decls[0] as ClassDecl).getOrThrow()
@@ -78,6 +82,13 @@ class JsForeignBridges {
                     let originals = owner.GetMemberDecls().toArray()
                     if (iface) {
                         added.add(holder)
+                        for (source in holder.GetMemberDecls() where source.identifier.Val() == disposeName) {
+                            let dispose = (ASTCloner.Clone(source) as FuncDecl).getOrThrow()
+                            dispose.funcBody.getOrThrow().body = None
+                            dispose.EnableAttr(Attribute.ABSTRACT)
+                            dispose.outerDecl = owner
+                            owner.GetMemberDecls().add(dispose)
+                        }
                         let signature = PropDecl()
                         signature.identifier = SrcIdentifier(tokenProperty)
                         signature.typeNode = PrimitiveType("UInt32")
