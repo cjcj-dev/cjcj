@@ -4,514 +4,562 @@ import std.collection.*
 import std.sort.sort
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
+import cjcj::mangle.{DecimalToManglingNumber, OperatorTypeMangle}
 import cjcj::incremental_compilation.{CompilationCache, IncreKind, VirtualWrapperDepMap}
-import cjcj::utils.{CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex, ProfileRecorder, TaskQueue, TaskResult}
-
-private func ArenaFuncTypeMatch(parentFuncType: FuncType, curFuncType: FuncType): Bool {
-    let parentFuncParamTypes = parentFuncType.GetParamTypes()
-    let curFuncParamTypes = curFuncType.GetParamTypes()
-    CJC_ASSERT(parentFuncParamTypes.size == curFuncParamTypes.size)
-    var idx: Int64 = 0
-    while (idx < parentFuncParamTypes.size) {
-        if (!VirMethodParamTypeIsMatched(parentFuncParamTypes[idx], curFuncParamTypes[idx])) {
-            return false
-        }
-        idx++
-    }
-    return VirMethodReturnTypeIsMatched(parentFuncType.GetReturnType(), curFuncType.GetReturnType())
-}
-
-private func ArenaNeedsVirtualWrapper(parentFuncInfo: VirtualMethodInfo, virtualFunc: Function, selfTy: Type,
-    builder: CHIRBuilder): Bool {
-    if (!selfTy.IsClassOrArray() && !virtualFunc.TestAttr(Attribute.STATIC)) {
-        return true
-    }
-    let funcParentType = virtualFunc.GetParentCustomTypeDef().getOrThrow().GetType().getOrThrow()
-    if (funcParentType != selfTy && funcParentType.IsGenericRelated() &&
-        !funcParentType.IsEqualOrSubTypeOf(parentFuncInfo.GetInstParentType(), builder)) {
-        return true
-    }
-    let parentFuncType = parentFuncInfo.GetOriginalFuncType()
-    return !ArenaFuncTypeMatch(parentFuncType, virtualFunc.GetFuncType().getOrThrow())
-}
-
-private class ArenaWrapperGenericTable {
-    let funcGenericTypeParams = ArrayList<GenericType>()
-    let replaceTable = HashMap<Int64, Type>()
-}
+import cjcj::utils.{CJC_ASSERT, OverflowStrategy, OverflowStrategyIndex, ProfileRecorder}
 
 public class ArenaVTable {
     private let pkg: ChirArenaPackage
-    private let builder: CHIRBuilder
-    private let wrappers = HashMap<String, Function>()
+    private let types: ChirTypeArena
+    private let generator: VTableGenerator
+    private let wrappers = HashMap<String, FuncId>()
     private let mutWrappers = HashMap<DefId, HashMap<FuncId, ArrayList<FuncId>>>()
     private let wrappedIds = HashSet<FuncId>()
-    private let newDeclarations = ArrayList<(Function, FuncId)>()
+    private let wrappedOwners = HashMap<FuncId, ChirTypeId>()
+
+    public init(pkg: ChirArenaPackage) {
+        this.pkg = pkg
+        types = pkg.typeArena
+        generator = VTableGenerator(pkg)
+    }
 
     public init(pkg: ChirArenaPackage, builder: CHIRBuilder) {
-        this.pkg = pkg
-        this.builder = builder
+        this(pkg)
+        let _ = builder
+    }
+
+    private func Candidates(definitions: ArrayList<CustomTypeDef>): ArrayList<DefId> {
+        ArrayList<DefId>(definitions.toArray().map({ def => types.BoundDefinition(def).getOrThrow() }))
     }
 
     public func CreateDeclarationTables(candidateDefs: ArrayList<CustomTypeDef>, jobs: UInt64): Unit {
+        CreateDeclarationTables(Candidates(candidateDefs), Int64(jobs))
+    }
+
+    public func CreateDeclarationTables(definitions: ArrayList<DefId>, jobs: Int64): Unit {
         try (recorder = ProfileRecorder("GenerateVTable", "CreateVTable")) {
-            if (jobs == 1u64) {
-                let vtableGenerator = VTableGenerator(builder)
-                for (customDef in candidateDefs) {
-                    vtableGenerator.GenerateVTable(customDef)
+            let defs = ArrayList<DefId>(definitions.toArray().filter({ id =>
+                !VTableAttr(types.ReadDefinition(id), Attribute.GENERIC_INSTANTIATED)
+            }))
+            // Workers only look up interned types. Replay misses in declaration order so
+            // both newly interned types and published method/table IDs are deterministic.
+            let results = types.WithReadOnlyTypes({ =>
+                MapPassInputs<DefId, Option<VTableRows>>(defs, jobs, { id =>
+                    try { Some(generator.Generate(id)) } catch (_: ArenaOptTypeNotPrepared) { None<VTableRows> }
+                })
+            })
+            for (i in 0..defs.size) {
+                let rows = results[i] ?? generator.Generate(defs[i])
+                let tables = ArrayList<UInt32>()
+                for ((parent, entries) in rows) {
+                    let methods = entries.toArray().map({ entry =>
+                        var slot = entry
+                        let fn = types.ReadFunction(slot.implementation)
+                        slot.attrBits = fn.attrBits
+                        slot.attrHigh = fn.attrHigh
+                        types.AddVirtualMethod(slot)
+                    })
+                    tables.add(StoreTable(parent, methods))
                 }
-            } else {
-                let chunks = Int64(min(jobs, UInt64(candidateDefs.size)))
-                if (chunks > 0) {
-                    GenerateDeclarationChunks(candidateDefs, chunks)
+                types.UpdateDefVTable(defs[i], tables.toArray())
+                for ((_, entries) in rows) {
+                    for (slot in entries) { SetFinal(slot.implementation) }
                 }
-            }
-            // Function instances are shared between definitions. Replay attribute snapshots
-            // in candidate order only after all workers have finished reading them.
-            for (customDef in candidateDefs) {
-                if (customDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-                    continue
-                }
-                let vtable = customDef.GetDefVTable()
-                for (typeVTable in vtable.GetModifiableTypeVTables()) {
-                    for (info in typeVTable.GetModifiableVirtualMethods()) {
-                        info.UpdateInstanceAttributeInfo()
-                    }
-                }
-                UpdateInstanceAttr(vtable)
             }
         }
     }
 
-    private func GenerateDeclarationChunks(defs: ArrayList<CustomTypeDef>, chunks: Int64): Unit {
-        let queue = TaskQueue(chunks)
-        let results = ArrayList<TaskResult<Unit>>(chunks)
-        for (chunk in 0..chunks) {
-            let start = defs.size * chunk / chunks
-            let end = defs.size * (chunk + 1) / chunks
-            results.add(queue.AddTask<Unit>({ =>
-                let generator = VTableGenerator(builder)
-                for (i in start..end) { generator.GenerateVTable(defs[i]) }
-            }))
+    private func SetFinal(id: FuncId): Unit {
+        var fn = types.ReadFunction(id)
+        if (!VTablePure(fn) && !VTableAttr(fn, Attribute.VIRTUAL) && !VTableAttr(fn, Attribute.FINAL)) {
+            fn.attrBits = fn.attrBits | ArenaAttr(Attribute.FINAL)
+            types.SetFunction(id, fn)
         }
-        queue.RunAndWaitForAllTasksCompleted()
-        for (result in results) { result.get() }
+    }
+
+    private func StoreTable(parent: ChirTypeId, methods: Array<UInt32>): UInt32 {
+        var table = ArenaVTableSlot()
+        table.parent = parent
+        table.methods = types.StoreDeclarationIds(methods)
+        types.AddVTable(table)
+    }
+
+    private func Ids(span: ArenaSpan): Array<UInt32> {
+        Array<UInt32>(Int64(span.len), { i => types.DeclarationIdAt(span, UInt32(i)) })
+    }
+
+    private func SourceTable(owner: DefId): ArenaVTableSlot {
+        let def = types.ReadDefinition(owner)
+        for (i in 0..def.vtables.len) {
+            let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
+            if (table.parent == def.typeId) { return table }
+        }
+        ArenaVTableSlot()
     }
 
     public func UpdateOperatorVirFunc(declarations: Package): Unit {
-        let definitions = declarations.GetAllCustomTypeDef()
-        let interfaces = ArrayList<ClassDef>()
-        for (def in definitions) {
-            if ((let Some(parent) <- (def as ClassDef)) && parent.IsInterface()) { interfaces.add(parent) }
+        let _ = declarations
+        UpdateOperatorVirFunc()
+    }
+
+    public func UpdateOperatorVirFunc(): Unit {
+        let users = HashMap<DefId, ArrayList<(DefId, Int64)>>()
+        let interfaces = ArrayList<DefId>()
+        for (id in pkg.definitions) {
+            let def = types.ReadDefinition(id)
+            if (def.isInterface) { interfaces.add(id) }
+            if (VTableAttr(def, Attribute.SKIP_ANALYSIS)) { continue }
+            for (i in 0..def.vtables.len) {
+                let table = types.ReadVTable(types.DeclarationIdAt(def.vtables, i))
+                let owner = types.ReadType(table.parent).defId
+                if (!users.contains(owner)) { users[owner] = ArrayList<(DefId, Int64)>() }
+                users[owner].add((id, Int64(i)))
+            }
         }
-        sort(interfaces, by: { a: ClassDef, b: ClassDef =>
-            let left = a.GetIdentifier()
-            let right = b.GetIdentifier()
-            if (left < right) { Ordering.LT } else if (left > right) { Ordering.GT } else { Ordering.EQ }
+        sort(interfaces, by: { a: DefId, b: DefId =>
+            types.ReadString(types.ReadDefinition(a).name).compare(types.ReadString(types.ReadDefinition(b).name))
         })
-        let affected = HashSet<Int64>()
-        let users = HashMap<Int64, ArrayList<(CustomTypeDef, VTableInType)>>()
-        for (def in definitions) {
-            if (def.TestAttr(Attribute.SKIP_ANALYSIS)) { continue }
-            for (table in def.GetDefVTable().GetTypeVTables()) {
-                let parent = table.GetSrcParentType().getOrThrow().GetClassDef().nodeId
-                let uses = users.get(parent) ?? ArrayList<(CustomTypeDef, VTableInType)>()
-                if (uses.isEmpty()) { users[parent] = uses }
-                uses.add((def, table))
+        for (owner in interfaces) {
+            let uses = users.get(owner) ?? continue
+            let source = SourceTable(owner)
+            let offsets = ArrayList<Int64>()
+            for (i in 0..source.methods.len) {
+                let method = types.ReadVirtualMethod(types.DeclarationIdAt(source.methods, i))
+                if (OverflowOperator(method, ARENA_INVALID_ID)) { offsets.add(Int64(i)) }
             }
-        }
-        for (parent in interfaces) {
-            let uses = users.get(parent.nodeId) ?? continue
-            let parentType = (parent.GetType().getOrThrow() as ClassType).getOrThrow()
-            let table = parent.GetDefVTable().GetExpectedTypeVTable(parentType)
-            let entries = table.GetVirtualMethods()
-            let indices = ArrayList<Int64>()
-            for (i in 0..entries.size) { if (ArenaPossibleOverflowOperator(entries[i])) { indices.add(i) } }
-            if (indices.isEmpty()) { continue }
-            for ((def, target) in uses) {
-                let methods = target.GetVirtualMethods()
-                for (index in indices) { SplitOperator(def, target.GetSrcParentType().getOrThrow(), methods[index], index) }
-                affected.add(def.nodeId)
-            }
-        }
-        for (def in definitions) {
-            if (affected.contains(def.nodeId)) { UpdateTables(def, setSourceTypes: false) }
-        }
-    }
-
-    private func SplitOperator(def: CustomTypeDef, parent: ClassType, entry: VirtualMethodInfo, index: Int64): Unit {
-        let strategies = [OverflowStrategy.WRAPPING, OverflowStrategy.THROWING, OverflowStrategy.SATURATING]
-        let builtin = ArenaBuiltinOverflowOperator(def, entry)
-        for (i in 0..strategies.size) {
-            let strategy = strategies[i]
-            let name = OverflowStrategyPrefix(strategy) + entry.GetMethodName()
-            let target = if (builtin) {
-                Some(EmitOperator((def as ExtendDef).getOrThrow(), entry.GetMethodName(), strategy,
-                    ArenaOperatorOperands(entry).size == 1))
-            } else { entry.GetVirtualMethod() }
-            let self: Option<Type> = if (builtin) { def.GetType() } else { None }
-            if (i + 1 == strategies.size) {
-                def.UpdateVtableItem(parent, index, target, self, name)
-            } else {
-                let item = VirtualMethodInfo(FuncSigInfo(entry.GetMethodSigType(), funcName: name,
-                    genericTypeParams: entry.GetGenericTypeParams()), target, entry.GetAttributeInfo(),
-                    if (builtin) { target.getOrThrow().GetFuncType().getOrThrow() } else { entry.GetOriginalFuncType() },
-                    self ?? entry.GetInstParentType(), entry.GetMethodInstRetType())
-                def.AddVtableItem(parent, item)
+            if (offsets.isEmpty()) { continue }
+            for ((def, index) in uses) {
+                let tables = Ids(types.ReadDefinition(def).vtables)
+                let table = types.ReadVTable(tables[index])
+                let methods = ArrayList<UInt32>(Ids(table.methods))
+                for (offset in offsets) { SplitOperator(def, methods, offset) }
+                tables[index] = StoreTable(table.parent, methods.toArray())
+                types.UpdateDefVTable(def, tables)
             }
         }
     }
 
-    private func EmitOperator(owner: ExtendDef, name: String, strategy: OverflowStrategy, binary: Bool): Function {
-        let ty = (owner.GetExtendedType().getOrThrow() as BuiltinType).getOrThrow()
-        let symbol = GenerateOverflowOperatorFuncMangleName(name, strategy, binary, ty)
-        if (let Some(existing) <- wrappers.get(symbol)) { return existing }
-        let args = ArrayList<Type>(if (binary) { [ty, ty] } else { [ty] })
-        let signature = builder.context.GetFuncTy(args, ty)
-        let fn = builder.CreateFunction(signature, symbol, srcCodeIdentifier: OverflowStrategyPrefix(strategy) + name,
-            packageName: owner.GetPackageName())
-        fn.EnableAttr(Attribute.NO_REFLECT_INFO)
-        fn.EnableAttr(Attribute.NO_DEBUG_INFO)
-        fn.EnableAttr(Attribute.COMPILER_ADD)
-        fn.EnableAttr(Attribute.OPERATOR)
-        fn.EnableAttr(Attribute.VIRTUAL)
-        fn.EnableAttr(Attribute.FINAL)
-        fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-        let id = RegisterDeclaration(owner, fn, true)
-        owner.AddMethod(fn)
-        let types = pkg.typeArena
+    private func Integer(ty: ChirTypeId): Bool {
+        let kind = types.ReadType(ty).kind
+        kind >= UInt8(TypeKindIndex(TypeKind.TYPE_INT8)) && kind <= UInt8(TypeKindIndex(TypeKind.TYPE_UINT_NATIVE))
+    }
+
+    private func OperatorArgs(method: ArenaVirtualMethodSlot): ArrayList<ChirTypeId> {
+        let args = VTableParams(types, method.signature)
+        if (!ArenaOptAttr(method.attrBits, method.attrHigh, Attribute.STATIC)) { args.remove(at: 0) }
+        args
+    }
+
+    private func OverflowOperator(method: ArenaVirtualMethodSlot, self: ChirTypeId): Bool {
+        let name = types.ReadString(method.name)
+        let args = OperatorArgs(method)
+        let ret = method.returnType
+        if (self != ARENA_INVALID_ID) {
+            if (!Integer(self) || !Integer(ret)) { return false }
+            return (args.size == 1 && args[0] == self && ret == self && IsOverflowOperator(name)) ||
+                (args.isEmpty() && name == "-")
+        }
+        let integerLike = { ty: ChirTypeId => Integer(ty) || ArenaOptKind(types, ty, TypeKind.TYPE_GENERIC) }
+        integerLike(ret) && ((args.size == 1 && IsOverflowOperator(name) && integerLike(args[0])) ||
+            (args.isEmpty() && name == "-"))
+    }
+
+    private func SplitOperator(def: DefId, methods: ArrayList<UInt32>, index: Int64): Unit {
+        let entry = types.ReadVirtualMethod(methods[index])
+        let self = types.ReadDefinition(def).typeId
+        let name = types.ReadString(entry.name)
+        for (strategy in [OverflowStrategy.WRAPPING, OverflowStrategy.THROWING, OverflowStrategy.SATURATING]) {
+            var slot = entry
+            slot.name = types.strings.Intern(OverflowStrategyPrefix(strategy) + name)
+            if (OverflowOperator(entry, self)) {
+                slot.implementation = EmitOperator(def, name, strategy, OperatorArgs(entry).size == 1)
+                slot.originalType = types.ReadFunction(slot.implementation).signature
+                slot.parent = self
+            }
+            if (strategy == OverflowStrategy.SATURATING) {
+                slot.originalType = types.ReadFunction(slot.implementation).signature
+                methods[index] = types.AddVirtualMethod(slot)
+            } else { methods.add(types.AddVirtualMethod(slot)) }
+            SetFinal(slot.implementation)
+        }
+    }
+
+    private func EmitOperator(owner: DefId, name: String, strategy: OverflowStrategy, binary: Bool): FuncId {
+        let self = types.ReadDefinition(owner).extendedType
+        let symbol = ArenaMangleOverflowOpName(types, name, strategy, self, binary)
+        if (let Some(id) <- wrappers.get(symbol)) { return id }
+        let args = ArrayList<ChirTypeId>([self])
+        if (binary) { args.add(self) }
+        var fn = FuncSlot()
+        fn.signature = VTableSignature(types, args, self)
+        fn.defined = true
+        for (attr in [Attribute.NO_REFLECT_INFO, Attribute.NO_DEBUG_INFO, Attribute.COMPILER_ADD, Attribute.OPERATOR,
+            Attribute.VIRTUAL, Attribute.FINAL]) { fn = VTableSetAttr(fn, attr, true) }
+        let id = Register(owner, fn, symbol, OverflowStrategyPrefix(strategy) + name, BasicLinkage.INTERNAL)
         let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
-        let storage = AllocateReturn(body, entry, params, ty)
-        let value = body.CreateValue(ARENA_LOCAL, types.ImportType(ty))
+        let storage = AllocateReturn(body, entry, params, self, ArenaRefType(types, self))
+        let value = body.CreateValue(ARENA_LOCAL, self)
         body.AppendExpr(entry, if (binary) { ArenaOperatorKind(name) } else { ExprKind.NEG }, params, result: value,
             payload: [UInt64(OverflowStrategyIndex(strategy))])
         body.AppendExpr(entry, ExprKind.STORE, [value, storage])
         body.AppendExpr(entry, ExprKind.EXIT, [])
         pkg.AddFunctionBody(id, body)
-        wrappers[symbol] = fn
-        return fn
+        id
     }
 
-    // The declaration phase computes inherited tables on the shells. Wrapper
-    // generation updates those tables and emits their bodies directly in the arena.
+    private func Register(owner: DefId, row: FuncSlot, symbol: String, source: String, linkage: BasicLinkage,
+        raw!: FuncId = ARENA_INVALID_ID): FuncId {
+        var fn = row
+        fn.owner = owner
+        fn.name = types.strings.Intern("@" + symbol)
+        fn.sourceName = types.strings.Intern(source)
+        fn.linkageName = types.strings.Intern("")
+        fn.packageName = types.ReadDefinition(owner).packageName
+        fn.linkage = UInt8(BasicLinkageIndex(linkage))
+        let id = types.AddFunction(fn)
+        types.AddDefMethod(owner, id)
+        wrappers[symbol] = id
+        let annotations = ArrayList<ArenaAnnotationSlot>()
+        if (raw != ARENA_INVALID_ID) {
+            annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(raw)))
+            wrappedIds.add(id)
+        }
+        annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_LINK_TYPE_INFO, UInt64(fn.linkage)))
+        annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(SkipKind.NO_SKIP))))
+        var extra = WireDeclExtra()
+        extra.factory = fn.linkageName
+        extra.annotations = pkg.wireMetadata.annotations.Append(annotations.toArray())
+        pkg.wireMetadata.funcs[id] = extra
+        if (!fn.defined) { ArenaPublishDeclaration(pkg, id) }
+        id
+    }
+
     public func CreateWrapperBodies(definitions: ArrayList<CustomTypeDef>, targetIsWin!: Bool = false,
+        incrementalKind!: IncreKind = IncreKind.INVALID, cache!: CompilationCache = CompilationCache(),
+        currentWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(),
+        deletedWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(), jobs!: Int64 = 1): Unit {
+        CreateWrapperBodiesForDefs(Candidates(definitions), targetIsWin: targetIsWin, incrementalKind: incrementalKind,
+            cache: cache, currentWrappers: currentWrappers, deletedWrappers: deletedWrappers, jobs: jobs)
+    }
+
+    public func CreateWrapperBodiesForDefs(definitions: ArrayList<DefId>, targetIsWin!: Bool = false,
         incrementalKind!: IncreKind = IncreKind.INVALID, cache!: CompilationCache = CompilationCache(),
         currentWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(),
         deletedWrappers!: VirtualWrapperDepMap = VirtualWrapperDepMap(), jobs!: Int64 = 1): Unit {
         currentWrappers.clear()
         deletedWrappers.clear()
-        let entries = pkg.typeArena.WithReadOnlyTypes({ =>
-            MapPassInputs<CustomTypeDef, ArrayList<(ClassType, Int64, VirtualMethodInfo, VirtualMethodInfo, Bool)>>(
-                definitions, jobs, { def => FindVirtualWrappers(def, incrementalKind != IncreKind.INVALID) })
-        })
         let emit = ArrayList<() -> ChirFuncArena>()
-        for (d in 0..definitions.size) {
-            let def = definitions[d]
-            if (entries[d].isEmpty()) { continue }
-            let self = def.GetType().getOrThrow()
-            for ((parent, index, child, inherited, needsWrapper) in entries[d]) {
-                let method = child.GetVirtualMethod().getOrThrow()
-                if (IsPureAbstract(method)) { continue }
-                let wrapper: Option<Function> = if (needsWrapper) {
-                    Some(CreateVirtualWrapper(child, inherited, self, def, parent, targetIsWin, emit))
-                } else { None }
-                if (incrementalKind != IncreKind.INVALID) {
-                    RecordIncremental(wrapper, method, incrementalKind, cache, currentWrappers, deletedWrappers)
+        for (id in definitions) {
+            let def = types.ReadDefinition(id)
+            let tables = Ids(def.vtables)
+            var changed = false
+            for (i in 0..tables.size) {
+                let table = types.ReadVTable(tables[i])
+                if (def.typeId == table.parent || VTableAttr(def, Attribute.SKIP_ANALYSIS)) { continue }
+                let decl = SourceTable(types.ReadType(table.parent).defId)
+                let methods = Ids(table.methods)
+                var replaced = false
+                for (j in 0..methods.size) {
+                    var slot = types.ReadVirtualMethod(methods[j])
+                    let raw = types.ReadFunction(slot.implementation)
+                    if (VTablePure(raw)) { continue }
+                    let inherited = types.ReadVirtualMethod(types.DeclarationIdAt(decl.methods, UInt32(j)))
+                    let wrapper = if (NeedsWrapper(raw, inherited, def.typeId)) {
+                        let fn = CreateVirtualWrapper(id, table.parent, slot, inherited, targetIsWin, emit)
+                        slot.implementation = fn
+                        slot.originalType = types.ReadFunction(fn).signature
+                        slot.parent = def.typeId
+                        methods[j] = types.AddVirtualMethod(slot)
+                        replaced = true
+                        Some(fn)
+                    } else { None<FuncId> }
+                    if (incrementalKind != IncreKind.INVALID && raw.linkageName != ARENA_INVALID_ID) {
+                        let name = types.ReadString(raw.linkageName)
+                        if (name.isEmpty()) { continue }
+                        if (let Some(fn) <- wrapper) { currentWrappers[name] = ArenaSymbolName(types, types.ReadFunction(fn).name) }
+                        if (incrementalKind == IncreKind.INCR && (let Some(old) <- cache.virtualFuncDep.get(name)) &&
+                            currentWrappers.get(name) != Some(old)) { deletedWrappers[name] = old }
+                    }
                 }
-                if (let Some(fn) <- wrapper) { def.UpdateVtableItem(parent, index, fn, self, "") }
+                if (replaced) { tables[i] = StoreTable(table.parent, methods); changed = true }
+            }
+            if (changed) { types.UpdateDefVTable(id, tables) }
+        }
+        for (id in definitions) {
+            let def = types.ReadDefinition(id)
+            for (tableId in Ids(def.vtables)) {
+                let table = types.ReadVTable(tableId)
+                let source = SourceTable(types.ReadType(table.parent).defId)
+                for (i in 0..table.methods.len) {
+                    let slot = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, i))
+                    let fn = slot.implementation
+                    if (VTablePure(types.ReadFunction(fn))) { continue }
+                    SetFinal(fn)
+                    if (i < source.methods.len) {
+                        var row = types.ReadFunction(fn)
+                        row.sourceSignature = types.ReadVirtualMethod(types.DeclarationIdAt(source.methods, i)).originalType
+                        types.SetFunction(fn, row)
+                    }
+                    if (!VTableAttr(def, Attribute.SKIP_ANALYSIS) && ArenaOptKind(types, def.typeId, TypeKind.TYPE_STRUCT) &&
+                        (def.extendedType != ARENA_INVALID_ID || def.parents.len > 0)) {
+                        CreateMutWrapper(id, table.parent, slot, emit)
+                    }
+                }
             }
         }
-        // Mut wrappers see the installed virtual slots and unwrap the same raw methods as dispatch.
-        let mutEntries = MapPassInputs<CustomTypeDef, ArrayList<(Function, ClassType)>>(definitions, jobs,
-            { def => FindMutWrappers(def) })
-        for (d in 0..definitions.size) {
-            let def = definitions[d]
-            if (!mutEntries[d].isEmpty()) {
-                let self = def.GetType().getOrThrow()
-                for ((raw, parent) in mutEntries[d]) { CreateMutWrapper(raw, def, parent, self, emit) }
-            }
-            UpdateTables(def)
-        }
-        let bodies = MapPassInputs<() -> ChirFuncArena, ChirFuncArena>(emit, jobs, { build => build() })
-        for (body in bodies) { pkg.AddFunctionBody(body.FunctionId(), body) }
-        ArenaCaptureNewFunctionMetadata(pkg, newDeclarations.toArray())
-        newDeclarations.clear()
-    }
-
-    private func FindVirtualWrappers(def: CustomTypeDef, recordUnwrapped: Bool):
-        ArrayList<(ClassType, Int64, VirtualMethodInfo, VirtualMethodInfo, Bool)> {
-        let result = ArrayList<(ClassType, Int64, VirtualMethodInfo, VirtualMethodInfo, Bool)>()
-        if (def.TestAttr(Attribute.SKIP_ANALYSIS)) { return result }
-        let self = def.GetType().getOrThrow()
-        for (table in def.GetDefVTable().GetTypeVTables()) {
-            let parent = table.GetSrcParentType().getOrThrow()
-            if (self == parent) { continue }
-            let owner = parent.GetClassDef()
-            let decl = owner.GetDefVTable().GetExpectedTypeVTable((owner.GetType().getOrThrow() as ClassType).getOrThrow())
-            let inherited = decl.GetVirtualMethods()
-            let entries = table.GetVirtualMethods()
-            for (i in 0..entries.size) {
-                let entry = entries[i]
-                let method = entry.GetVirtualMethod().getOrThrow()
-                if (method.TestAttr(Attribute.ABSTRACT) && (let Some(id) <- pkg.FindFunctionId(method)) &&
-                    !pkg.typeArena.ReadFunction(id).defined) { continue }
-                let needsWrapper = ArenaNeedsVirtualWrapper(inherited[i], method, self, builder)
-                if (needsWrapper || recordUnwrapped) { result.add((parent, i, entry, inherited[i], needsWrapper)) }
-            }
-        }
-        return result
-    }
-
-    private func RecordIncremental(wrapper: Option<Function>, raw: Function, kind: IncreKind,
-        cache: CompilationCache, current: VirtualWrapperDepMap, deleted: VirtualWrapperDepMap): Unit {
-        let name = raw.GetRawMangledName()
-        if (name.isEmpty()) { return }
-        if (let Some(fn) <- wrapper) { current[name] = fn.GetIdentifierWithoutPrefix() }
-        if (kind == IncreKind.INCR) {
-            if ((let Some(old) <- cache.virtualFuncDep.get(name)) && current.get(name) != Some(old)) {
-                deleted[name] = old
-            }
-        }
-    }
-
-    private func IsPureAbstract(fn: Function): Bool {
-        return fn.TestAttr(Attribute.ABSTRACT) && !pkg.typeArena.ReadFunction(FunctionId(fn)).defined
-    }
-
-    private func GetReplaceTableForVirtualFunc(parentTy: ClassType, funcIdentifier: String,
-        parentFuncInfo: VirtualMethodInfo): ArenaWrapperGenericTable {
-        let genericParentTypeArgs = parentTy.GetCustomTypeDef().GetGenericTypeParams()
-        let instParentTypeArgs = parentTy.GetTypeArgs()
-        if (!genericParentTypeArgs.isEmpty()) {
-            CJC_ASSERT(genericParentTypeArgs.size == instParentTypeArgs.size)
-        }
-        let resultTable = ArenaWrapperGenericTable()
-        var newGenericIdx: Int64 = 0
-        var idx: Int64 = 0
-        while (idx < genericParentTypeArgs.size) {
-            resultTable.replaceTable[genericParentTypeArgs[idx].objectId] = instParentTypeArgs[idx]
-            idx++
-        }
-        let parentMethodGenericTys = parentFuncInfo.GetGenericTypeParams()
-        for (parentMethodGenericTy in parentMethodGenericTys) {
-            let srcIdentifier = "fT" + newGenericIdx.toString()
-            newGenericIdx++
-            let tyIdentifier = funcIdentifier + "_" + srcIdentifier
-            let funcGenericParam = builder.context.GetGenericTy(tyIdentifier, srcIdentifier)
-            resultTable.funcGenericTypeParams.add(funcGenericParam)
-            resultTable.replaceTable[parentMethodGenericTy.objectId] = funcGenericParam
-        }
-        CJC_ASSERT(resultTable.funcGenericTypeParams.size == parentMethodGenericTys.size)
-        var boundIdx: Int64 = 0
-        while (boundIdx < resultTable.funcGenericTypeParams.size) {
-            let newUpperBounds = ArrayList<Type>()
-            for (ty in parentMethodGenericTys[boundIdx].GetUpperBounds()) {
-                newUpperBounds.add(ReplaceRawGenericArgType(ty, resultTable.replaceTable, builder))
-            }
-            resultTable.funcGenericTypeParams[boundIdx].SetUpperBounds(newUpperBounds)
-            boundIdx++
-        }
-        return resultTable
-    }
-
-    private func GetWrapperFuncType(parentFuncTyWithoutThisArg: FuncType, selfTy: Type,
-        replaceTable: HashMap<Int64, Type>, isStatic: Bool, modal: ModalInfo): FuncType {
-        let erasedFuncTy = (ReplaceRawGenericArgType(parentFuncTyWithoutThisArg, replaceTable, builder) as FuncType)
-            .getOrThrow()
-        let wrapperParamTypes = erasedFuncTy.GetParamTypes()
-        var wrapperRetTy = erasedFuncTy.GetReturnType()
-        let parentParamTypes = parentFuncTyWithoutThisArg.GetParamTypes()
-        let parentRetType = parentFuncTyWithoutThisArg.GetReturnType()
-        CJC_ASSERT(wrapperParamTypes.size == parentParamTypes.size)
-        var idx: Int64 = 0
-        while (idx < wrapperParamTypes.size) {
-            if (!VirMethodParamTypeIsMatched(wrapperParamTypes[idx], parentParamTypes[idx])) {
-                wrapperParamTypes[idx] = CreateBoxRefTypeIfNeed(wrapperParamTypes[idx], builder)
-            }
-            idx++
-        }
-        if (!VirMethodReturnTypeIsMatched(wrapperRetTy, parentRetType)) {
-            wrapperRetTy = CreateBoxRefTypeIfNeed(wrapperRetTy, builder)
-        }
-        if (!isStatic) {
-            var thisArgTy: Type = builder.context.GetRefTy(selfTy)
-            if (!selfTy.IsClassOrArray()) {
-                thisArgTy = builder.context.GetRefTy(builder.context.GetAnyTy().getOrThrow())
-            }
-            wrapperParamTypes.add(builder.WithModal(thisArgTy, modal), at: 0)
-        }
-        return builder.context.GetFuncTy(wrapperParamTypes, wrapperRetTy)
-    }
-
-    private func RemoveThisArg(funcTy: FuncType): FuncType {
-        let paramTys = funcTy.GetParamTypes()
-        let retTy = funcTy.GetReturnType()
-        paramTys.remove(at: 0)
-        return builder.context.GetFuncTy(paramTys, retTy)
-    }
-
-    private func CreateVirtualWrapper(funcInfo: VirtualMethodInfo, parentFuncInfo: VirtualMethodInfo,
-        selfTy: Type, customTypeDef: CustomTypeDef, parentTy: ClassType, targetIsWin: Bool,
-        emit: ArrayList<() -> ChirFuncArena>): Function {
-        let curFunc = funcInfo.GetVirtualMethod().getOrThrow()
-        let isStatic = curFunc.TestAttr(Attribute.STATIC)
-        let parentFuncTy = parentFuncInfo.GetOriginalFuncType()
-        let parentFuncTyWithoutThisArg = if (!isStatic) { RemoveThisArg(parentFuncTy) } else { parentFuncTy }
-        let funcIdentifier = GenerateVirtualFuncMangleName(curFunc, customTypeDef, parentTy, true)
-        if (let Some(cached) <- wrappers.get(funcIdentifier)) {
-            return cached
-        }
-        let genericTable = GetReplaceTableForVirtualFunc(parentTy, funcIdentifier, parentFuncInfo)
-        let modal = if (isStatic) { ModalInfo() } else {
-            curFunc.GetFuncType().getOrThrow().GetParamTypes()[0].StripAllRefs().GetModalInfo()
-        }
-        let wrapperTy = GetWrapperFuncType(parentFuncTyWithoutThisArg, selfTy, genericTable.replaceTable, isStatic, modal)
-        let packageName = customTypeDef.GetPackageName()
-        let isImported = customTypeDef.TestAttr(Attribute.IMPORTED) &&
-            parentTy.GetCustomTypeDef().TestAttr(Attribute.IMPORTED)
-        let parentIsFromExtend = ParentDefIsFromExtend(customTypeDef, parentTy.GetClassDef())
-        let wrapperFunc = builder.CreateFunction(wrapperTy, funcIdentifier, srcCodeIdentifier: "",
-            rawMangledName: "", packageName: packageName, genericTypeParams: genericTable.funcGenericTypeParams)
-        wrapperFunc.SetWrappedRawMethod(curFunc)
-        wrapperFunc.AppendAttributeInfo(curFunc.GetAttributeInfo())
-        wrapperFunc.EnableAttr(Attribute.NO_REFLECT_INFO)
-        wrapperFunc.EnableAttr(Attribute.NO_DEBUG_INFO)
-        if (isImported && !parentIsFromExtend) {
-            wrapperFunc.EnableAttr(Attribute.IMPORTED)
-        } else {
-            wrapperFunc.DisableAttr(Attribute.IMPORTED)
-        }
-        wrapperFunc.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
-        if (parentIsFromExtend) {
-            if (targetIsWin) {
-                wrapperFunc.SetLinkTypeInfo(BasicLinkage.INTERNAL)
-            } else {
-                wrapperFunc.SetLinkTypeInfo(BasicLinkage.WEAK_ODR)
-            }
-        }
-        wrappers[funcIdentifier] = wrapperFunc
-        let id = RegisterWrapper(customTypeDef, wrapperFunc, curFunc, defined: !isImported || parentIsFromExtend)
-        customTypeDef.AddMethod(wrapperFunc)
-        if (!isImported || parentIsFromExtend) {
-            let rawId = FunctionId(curFunc)
-            let parent = funcInfo.GetInstParentType()
-            emit.add({ => EmitVirtualBody(id, wrapperFunc, curFunc, rawId, parent, selfTy, genericTable) })
-        }
-        return wrapperFunc
-    }
-
-
-    private func FunctionId(fn: Function): FuncId {
-        return pkg.FindFunctionId(fn) ?? pkg.typeArena.ImportFunctionDecl(fn)
-    }
-
-    private func RegisterDeclaration(owner: CustomTypeDef, wrapper: Function, defined: Bool): FuncId {
-        let types = pkg.typeArena
-        let def = types.ImportDefinition(owner)
-        var fn = FuncSlot()
-        let attrs = wrapper.SnapshotAttrs()
-        fn.defined = defined
-        fn.owner = def
-        fn.signature = types.ImportType(wrapper.GetFuncType().getOrThrow())
-        fn.name = types.strings.Intern(wrapper.GetIdentifier())
-        fn.sourceName = types.strings.Intern(wrapper.GetSrcCodeIdentifier())
-        fn.linkageName = types.strings.Intern(wrapper.GetRawMangledName())
-        fn.packageName = types.strings.Intern(wrapper.GetPackageName())
-        fn.attrBits = attrs.GetRawAttrs()
-        fn.attrHigh = attrs.GetHiAttrs()
-        fn.genericParams = types.StoreDeclarationIds(wrapper.GetGenericTypeParams().toArray().map({ t =>
-            types.ImportType(t)
-        }))
-        fn.linkage = UInt8(BasicLinkageIndex(wrapper.GetLinkTypeInfo()))
-        let id = types.AddFunction(fn)
-        pkg.RegisterFunctionId(wrapper, id)
-        types.AddDefMethod(def, id)
-        ArenaSetFunctionLinkage(pkg, id, fn.linkage)
-        newDeclarations.add((wrapper, id))
-        return id
-    }
-
-    private func RegisterWrapper(owner: CustomTypeDef, wrapper: Function, raw: Function, defined!: Bool): FuncId {
-        let id = RegisterDeclaration(owner, wrapper, defined)
-        wrappedIds.add(id)
-        var extra = pkg.wireMetadata.funcs[id]
-        let linkage = pkg.wireMetadata.annotations[extra.annotations.start]
-        extra.annotations = pkg.wireMetadata.annotations.Append([
-            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(FunctionId(raw))),
-            linkage
-        ])
-        pkg.wireMetadata.funcs[id] = extra
-        if (!defined) { ArenaPublishDeclaration(pkg, id) }
-        return id
-    }
-
-    private func EmitVirtualBody(id: FuncId, wrapper: Function, raw: Function, rawId: FuncId, parentType: Type,
-        self: Type, genericTable: ArenaWrapperGenericTable): ChirFuncArena {
-        let types = pkg.typeArena
-        let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
-        let resultType = wrapper.GetReturnType().getOrThrow()
-        let returnSlot = AllocateReturn(body, entry, params, resultType)
-        var parent = parentType
-        if (parent.IsClassOrArray() || (parent.IsStruct() && raw.TestAttr(Attribute.MUT))) {
-            parent = builder.context.GetRefTy(parent)
-        }
-        let expected = wrapper.GetFuncType().getOrThrow().GetParamTypes()
-        for (i in 0..expected.size) { expected[i] = RemoveBoxTypeShellIfNeed(expected[i]) }
-        if (!raw.TestAttr(Attribute.STATIC)) {
-            let modal = raw.GetFuncType().getOrThrow().GetParamType(0).StripAllRefs().GetModalInfo()
-            expected[0] = if (modal == ModalInfo()) { parent } else { builder.WithModal(parent, modal) }
-        }
-        let args = Array<ValId>(params.size, { i =>
-            Adapt(body, entry, params[i], wrapper.GetFuncType().getOrThrow().GetParamType(i), expected[i])
+        let bodies = types.WithReadOnlyTypes({ =>
+            MapPassInputs<() -> ChirFuncArena, ChirFuncArena>(emit, jobs, { build => build() })
         })
-        let rawRet = raw.GetReturnType().getOrThrow()
-        let callRet = if (rawRet.IsGenericRelated()) { RemoveBoxTypeShellIfNeed(resultType) } else { rawRet }
-        let receiver = if (self.IsClassOrArray()) { builder.context.GetRefTy(self) } else { self }
-        let result = ArenaEmitCall(body, entry, rawId, args, receiver: types.ImportType(receiver),
-            instTypes: genericTable.funcGenericTypeParams.toArray().map({ t => types.ImportType(t) }),
-            resultType: types.ImportType(callRet), loc: body.EncodeLocation(raw.GetDebugLocation()))
-        body.AppendExpr(entry, ExprKind.STORE, [Adapt(body, entry, result, callRet, resultType), returnSlot])
-        body.AppendExpr(entry, ExprKind.EXIT, [])
-        return body
+        for (body in bodies) { pkg.AddFunctionBody(body.FunctionId(), body) }
     }
 
-    private func AllocateReturn(body: ChirFuncArena, entry: BlockId, params: Array<ValId>, ty: Type): ValId {
-        let types = pkg.typeArena
-        let result = types.ImportType(ty)
-        let storage = body.CreateValue(ARENA_LOCAL, ArenaRefType(types, result))
-        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: storage, payload: [UInt64(result)])
+    private func ClassOrArray(ty: ChirTypeId): Bool {
+        ArenaOptKind(types, ty, TypeKind.TYPE_CLASS) || ArenaOptKind(types, ty, TypeKind.TYPE_RAWARRAY)
+    }
+
+    private func NeedsWrapper(fn: FuncSlot, inherited: ArenaVirtualMethodSlot, self: ChirTypeId): Bool {
+        if (!ClassOrArray(self) && !VTableAttr(fn, Attribute.STATIC)) { return true }
+        let owner = types.ReadDefinition(fn.owner).typeId
+        if (owner != self && ArenaOptIsGenericRelated(types, owner) && !generator.Subtype(owner, inherited.parent)) {
+            return true
+        }
+        let sig = inherited.originalType
+        let count = types.ReadType(sig).argLen
+        ArenaRequire(count == types.ReadType(fn.signature).argLen, "virtual method arity differs from source")
+        for (i in 0..count) {
+            if (!VTableAbiMatch(types, types.TypeArgument(sig, i), types.TypeArgument(fn.signature, i), i + 1 == count)) {
+                return true
+            }
+        }
+        false
+    }
+
+    private func WrapperGenerics(span: ArenaSpan, symbol: String, bindings: VTableBindings): Array<ChirTypeId> {
+        let raw = Ids(span)
+        let fresh = Array<ChirTypeId>(raw.size, { i =>
+            let source = "fT" + i.toString()
+            var row = TypeSlot()
+            row.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+            row.binderId = types.ReserveBinder()
+            row.nameId = types.strings.Intern(symbol + "_" + source)
+            row.auxBits = UInt64(types.strings.Intern(source))
+            let id = types.InternType(row, [])
+            bindings[raw[i]] = id
+            id
+        })
+        for (i in 0..raw.size) {
+            let count = types.ReadType(raw[i]).auxLen
+            if (count > 0) {
+                types.SetTypeAuxiliary(fresh[i], Array<ChirTypeId>(Int64(count), { j =>
+                    ArenaOptSubstitute(types, types.TypeAuxiliary(raw[i], UInt32(j)), bindings)
+                }))
+            }
+        }
+        fresh
+    }
+
+    private func BoxIfNeeded(ty: ChirTypeId): ChirTypeId {
+        if (ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE)) { return ty }
+        ArenaRefType(types, VTableType(types, TypeKind.TYPE_BOXTYPE, [ty]))
+    }
+
+    private func WrapperRow(raw: FuncSlot, sig: ChirTypeId, generics: Array<ChirTypeId>, imported: Bool): FuncSlot {
+        var row = FuncSlot()
+        row.signature = sig
+        row.genericParams = types.StoreDeclarationIds(generics)
+        row.attrBits = raw.attrBits
+        row.attrHigh = raw.attrHigh
+        row.defined = !imported
+        row = VTableSetAttr(row, Attribute.IMPORTED, imported)
+        VTableSetAttr(row, Attribute.NO_REFLECT_INFO, true)
+    }
+
+    private func FromExtend(def: DefId, parent: DefId): Bool {
+        let seen = HashSet<DefId>()
+        let work = ArrayList<DefId>([def])
+        while (!work.isEmpty()) {
+            let id = work.remove(at: work.size - 1)
+            if (id == parent) { return false }
+            if (!seen.add(id)) { continue }
+            for (ty in generator.DirectParents(types.ReadDefinition(id), VTableBindings())) {
+                work.add(types.ReadType(ty).defId)
+            }
+        }
+        true
+    }
+
+    private func CreateVirtualWrapper(id: DefId, parent: ChirTypeId, slot: ArenaVirtualMethodSlot,
+        inherited: ArenaVirtualMethodSlot, windows: Bool, emit: ArrayList<() -> ChirFuncArena>): FuncId {
+        let raw = types.ReadFunction(slot.implementation)
+        let def = types.ReadDefinition(id)
+        let symbol = ArenaMangleVirtualFuncName(types, raw, def, parent, true)
+        if (let Some(existing) <- wrappers.get(symbol)) { return existing }
+        let base = types.ReadDefinition(types.ReadType(parent).defId)
+        let bindings = VTableBindings()
+        ArenaOptBind(types, base.typeId, parent, bindings)
+        let generics = WrapperGenerics(inherited.genericParams, symbol, bindings)
+        let orig = inherited.originalType
+        let inst = ArenaOptSubstitute(types, orig, bindings)
+        let params = VTableParams(types, inst)
+        let isStatic = VTableAttr(raw, Attribute.STATIC)
+        let self = def.typeId
+        for (i in 0..params.size) {
+            if (i == 0 && !isStatic) { continue }
+            if (!VTableAbiMatch(types, params[i], types.TypeArgument(orig, UInt32(i)), false)) {
+                params[i] = BoxIfNeeded(params[i])
+            }
+        }
+        let instRet = ArenaFuncResult(types, inst)
+        let ret = if (VTableAbiMatch(types, instRet, ArenaFuncResult(types, orig), true)) { instRet }
+            else { BoxIfNeeded(instRet) }
+        let expected = params.toArray().map({ ty => VTableUnbox(types, ty) })
+        if (!isStatic) {
+            let modal = types.ReadType(ArenaOptStripRefs(types, types.TypeArgument(raw.signature, 0))).modal
+            let receiver = if (ClassOrArray(self)) { self } else { generator.anyTypeId }
+            ArenaRequire(receiver != ARENA_INVALID_ID, "std.core.Any is missing from the arena")
+            params[0] = ArenaOptWithModal(types, ArenaRefType(types, receiver), modal)
+            var rawSelf = slot.parent
+            if (ClassOrArray(rawSelf) || (ArenaOptKind(types, rawSelf, TypeKind.TYPE_STRUCT) && VTableAttr(raw, Attribute.MUT))) {
+                rawSelf = ArenaRefType(types, rawSelf)
+            }
+            expected[0] = if (modal == 0) { rawSelf } else { ArenaOptWithModal(types, rawSelf, modal) }
+        }
+        let viaExtend = FromExtend(id, types.ReadType(parent).defId)
+        let imported = VTableAttr(def, Attribute.IMPORTED) && VTableAttr(base, Attribute.IMPORTED) && !viaExtend
+        let row = VTableSetAttr(WrapperRow(raw, VTableSignature(types, params, ret), generics, imported),
+            Attribute.NO_DEBUG_INFO, true)
+        let linkage = if (!viaExtend) { BasicLinkage.EXTERNAL } else if (windows) { BasicLinkage.INTERNAL }
+            else { BasicLinkage.WEAK_ODR }
+        let fn = Register(id, row, symbol, "", linkage, raw: slot.implementation)
+        wrappedOwners[fn] = slot.parent
+        if (!imported) {
+            let receiver = if (ClassOrArray(self)) { ArenaRefType(types, self) } else { self }
+            let rawRet = ArenaFuncResult(types, raw.signature)
+            let callRet = if (ArenaOptIsGenericRelated(types, rawRet)) { VTableUnbox(types, ret) } else { rawRet }
+            let returnRef = ArenaRefType(types, ret)
+            let loc = ArenaFunctionDebugLocation(pkg, slot.implementation)
+            let path = if (loc == INVALID_LOCATION) { ARENA_INVALID_ID } else { types.strings.Intern(loc.GetAbsPath()) }
+            emit.add({ =>
+                let (body, entry, args) = ArenaCreateFunctionBody(pkg, fn)
+                let storage = AllocateReturn(body, entry, args, ret, returnRef)
+                let adapted = Array<ValId>(args.size, { i => Adapt(body, entry, args[i], params[i], expected[i]) })
+                let result = ArenaEmitCall(body, entry, slot.implementation, adapted, receiver: receiver,
+                    instTypes: generics, resultType: callRet, loc: body.EncodeLocationWithPath(loc, path))
+                body.AppendExpr(entry, ExprKind.STORE, [Adapt(body, entry, result, callRet, ret), storage])
+                body.AppendExpr(entry, ExprKind.EXIT, [])
+                body
+            })
+        }
+        fn
+    }
+
+    private func CreateMutWrapper(id: DefId, parent: ChirTypeId, slot: ArenaVirtualMethodSlot,
+        emit: ArrayList<() -> ChirFuncArena>): Unit {
+        var current = slot.implementation
+        while (let Some(extra) <- pkg.wireMetadata.funcs.get(current)) {
+            let original = VTableAnnotation(pkg, extra, CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) ?? break
+            current = UInt32(original)
+        }
+        let rawId = current
+        let raw = types.ReadFunction(rawId)
+        let def = types.ReadDefinition(id)
+        let self = def.typeId
+        let receiverDef = types.ReadType(self).defId
+        if (!VTableAttr(raw, Attribute.MUT) || raw.owner == id ||
+            (def.extendedType != ARENA_INVALID_ID && raw.owner == receiverDef)) { return }
+        let name = ArenaMangleVirtualFuncName(types, raw, def, parent, false)
+        if (wrappers.contains(name)) { return }
+        let bindings = VTableBindings()
+        let rawSelf = ArenaOptStripRefs(types, types.TypeArgument(raw.signature, 0))
+        let rawOwner = types.ReadDefinition(raw.owner).typeId
+        let instantiated = wrappedOwners.get(slot.implementation) ?? slot.parent
+        if (!ArenaOptBind(types, rawOwner, instantiated, bindings)) {
+            bindings.clear()
+            // A wrapper imported from the wire may already have replaced the owner.
+            for (ty in generator.Ancestors(def, VTableBindings())) {
+                if (types.ReadType(ty).defId == raw.owner && generator.Subtype(ty, parent)) {
+                    ArenaOptBind(types, rawOwner, ty, bindings)
+                    break
+                }
+            }
+        }
+        let generics = WrapperGenerics(raw.genericParams, name, bindings)
+        let inst = ArenaOptSubstitute(types, raw.signature, bindings)
+        let params = VTableParams(types, inst)
+        let parameter = ArenaRefType(types, self)
+        params[0] = parameter
+        let ret = ArenaFuncResult(types, inst)
+        let imported = VTableAttr(def, Attribute.IMPORTED)
+        let row = VTableSetAttr(WrapperRow(raw, VTableSignature(types, params, ret), generics, imported),
+            Attribute.VIRTUAL, false)
+        let fn = Register(id, row, name, "", BasicLinkage.EXTERNAL, raw: rawId)
+        if (!mutWrappers.contains(receiverDef)) { mutWrappers[receiverDef] = HashMap<FuncId, ArrayList<FuncId>>() }
+        let byCallee = mutWrappers[receiverDef]
+        if (!byCallee.contains(rawId)) { byCallee[rawId] = ArrayList<FuncId>() }
+        byCallee[rawId].add(fn)
+        if (imported) { return }
+        let receiver = ArenaRefType(types, ArenaOptSubstitute(types, rawSelf, bindings))
+        let fields = ArenaLayoutTypes(types, self)
+        let returnRef = ArenaRefType(types, ret)
+        emit.add({ =>
+            let (body, entry, args) = ArenaCreateFunctionBody(pkg, fn)
+            let storage = AllocateReturn(body, entry, args, ret, returnRef)
+            let adapted = args.clone()
+            adapted[0] = Adapt(body, entry, args[0], parameter, receiver)
+            let result = ArenaEmitCall(body, entry, rawId, adapted, receiver: self, resultType: ret, instTypes: generics)
+            body.AppendExpr(entry, ExprKind.STORE, [result, storage])
+            let updated = Adapt(body, entry, adapted[0], receiver, parameter)
+            let value = body.CreateValue(ARENA_LOCAL, self)
+            body.AppendExpr(entry, ExprKind.LOAD, [updated], result: value)
+            for (i in 0..fields.size) {
+                let field = body.CreateValue(ARENA_LOCAL, fields[i])
+                body.AppendExpr(entry, ExprKind.FIELD, [value], result: field, payload: [UInt64(i)])
+                body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [field, args[0]], payload: [UInt64(i)])
+            }
+            body.AppendExpr(entry, ExprKind.EXIT, [])
+            body
+        })
+    }
+
+    private func AllocateReturn(body: ChirFuncArena, entry: BlockId, params: Array<ValId>, ty: ChirTypeId,
+        returnRef: ChirTypeId): ValId {
+        let storage = body.CreateValue(ARENA_LOCAL, returnRef)
+        body.AppendExpr(entry, ExprKind.ALLOCATE, [], result: storage, payload: [UInt64(ty)])
         body.SetGroupParameters(body.RootGroup(), params, returnValue: storage)
-        return storage
+        storage
     }
 
-    private func Adapt(body: ChirFuncArena, entry: BlockId, arg: ValId, source: Type, target: Type): ValId {
-        if (source == target || source.IsNothing()) { return arg }
-        let types = pkg.typeArena
-        let from = source.StripAllRefs()
-        let to = target.StripAllRefs()
-        let result = body.CreateValue(ARENA_LOCAL, types.ImportType(target))
+    private func Adapt(body: ChirFuncArena, entry: BlockId, arg: ValId, source: ChirTypeId, target: ChirTypeId): ValId {
+        if (source == target || ArenaOptKind(types, source, TypeKind.TYPE_NOTHING)) { return arg }
+        let from = ArenaOptStripRefs(types, source)
+        let to = ArenaOptStripRefs(types, target)
+        let fromKind = ArenaWireTypeKind(types.ReadType(from).kind)
+        let toKind = ArenaWireTypeKind(types.ReadType(to).kind)
+        let sourceRef = ArenaOptKind(types, source, TypeKind.TYPE_REFTYPE)
+        let targetRef = ArenaOptKind(types, target, TypeKind.TYPE_REFTYPE)
+        let result = body.CreateValue(ARENA_LOCAL, target)
         var value = arg
-        let kind = if (from.IsValueType() && target.IsRef() && to.IsReferenceType()) {
-            if (source.IsRef()) {
-                value = body.CreateValue(ARENA_LOCAL, types.ImportType(from))
+        let kind = if (ArenaOptIsValueKind(fromKind) && targetRef && ArenaOptIsReferenceKind(toKind)) {
+            if (sourceRef) {
+                value = body.CreateValue(ARENA_LOCAL, from)
                 body.AppendExpr(entry, ExprKind.LOAD, [arg], result: value)
             }
             ExprKind.BOX
-        } else if (source.IsRef() && from.IsReferenceType() && to.IsValueType()) {
-            if (target.IsRef()) { ExprKind.UNBOX_TO_REF } else { ExprKind.UNBOX_TO_VALUE }
-        } else if (RemoveBoxTypeShellIfNeed(source) == target) {
+        } else if (sourceRef && ArenaOptIsReferenceKind(fromKind) && ArenaOptIsValueKind(toKind)) {
+            if (targetRef) { ExprKind.UNBOX_TO_REF } else { ExprKind.UNBOX_TO_VALUE }
+        } else if (VTableUnbox(types, source) == target) {
             ExprKind.UNBOX_TO_VALUE
-        } else if (RemoveBoxTypeShellIfNeed(target) == source) {
+        } else if (VTableUnbox(types, target) == source) {
             ExprKind.BOX
-        } else if (ArenaWrapperGenericCast(source, target)) {
+        } else if (WrapperGenericCast(source, target)) {
             ExprKind.CAST_TO_GENERIC
-        } else if (ArenaWrapperGenericCast(target, source)) {
+        } else if (WrapperGenericCast(target, source)) {
             ExprKind.CAST_TO_CONCRETE
-        } else if (source.IsNumeric() && target.IsNumeric()) {
+        } else if (!sourceRef && !targetRef && ArenaOptIsNumericKind(fromKind) && ArenaOptIsNumericKind(toKind)) {
             ExprKind.NUMERIC_CAST
         } else {
-            if (source.IsRef() && from.IsGeneric()) {
-                value = body.CreateValue(ARENA_LOCAL, types.ImportType(from))
+            if (sourceRef && ArenaOptKind(types, from, TypeKind.TYPE_GENERIC)) {
+                value = body.CreateValue(ARENA_LOCAL, from)
                 body.AppendExpr(entry, ExprKind.LOAD, [arg], result: value)
             }
             ExprKind.CLASS_STATIC_CAST
@@ -524,136 +572,22 @@ public class ArenaVTable {
         return result
     }
 
-    private func FindMutWrappers(def: CustomTypeDef): ArrayList<(Function, ClassType)> {
-        let result = ArrayList<(Function, ClassType)>()
-        if (def.TestAttr(Attribute.SKIP_ANALYSIS)) { return result }
-        let self = def.GetType().getOrThrow()
-        if (!self.IsStruct() || (def.GetCustomKind() != CustomDefKind.TYPE_EXTEND &&
-            def.GetImplementedInterfacesNum() == 0)) { return result }
-        for (table in def.GetDefVTable().GetTypeVTables()) {
-            for (method in table.GetVirtualMethods()) {
-                var raw = method.GetVirtualMethod().getOrThrow()
-                if (IsPureAbstract(raw)) { continue }
-                while (let Some(original) <- raw.GetWrappedRawMethod()) { raw = original }
-                let owner = raw.GetParentCustomTypeDef().getOrThrow()
-                if (!raw.TestAttr(Attribute.MUT) || owner.nodeId == def.nodeId) { continue }
-                if ((let Some(extension) <- (def as ExtendDef)) &&
-                    (let Some(extended) <- extension.GetExtendedCustomTypeDef()) && extended.nodeId == owner.nodeId) {
-                    continue
-                }
-                result.add((raw, table.GetSrcParentType().getOrThrow()))
-            }
+    private func WrapperGenericCast(source: ChirTypeId, target: ChirTypeId): Bool {
+        let tupleOrUInt = { ty: ChirTypeId =>
+            let kind = types.ReadType(ty).kind
+            ArenaOptKind(types, ty, TypeKind.TYPE_TUPLE) || (kind >= UInt8(TypeKindIndex(TypeKind.TYPE_UINT8)) &&
+                kind <= UInt8(TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)))
         }
-        return result
-    }
-
-    private func CreateMutWrapper(raw: Function, def: CustomTypeDef, parent: ClassType, self: Type,
-        emit: ArrayList<() -> ChirFuncArena>): Unit {
-        let types = pkg.typeArena
-        let name = GenerateVirtualFuncMangleName(raw, def, parent, false)
-        if (wrappers.contains(name)) { return }
-        let substitutions = ArenaCollectReplaceTable(def, parent, raw, builder)
-        let generics = ArenaCreateWrapperFuncGenericParams(raw, name, substitutions, builder)
-        let inst = (ReplaceRawGenericArgType(raw.GetFuncType().getOrThrow(), substitutions, builder) as FuncType).getOrThrow()
-        let paramTypes = inst.GetParamTypes()
-        paramTypes[0] = builder.context.GetRefTy(self)
-        let ret = inst.GetReturnType()
-        let signature = builder.context.GetFuncTy(paramTypes, ret)
-        let wrapper = builder.CreateFunction(signature, name, packageName: def.GetPackageName(), genericTypeParams: generics)
-        wrappers[name] = wrapper
-        wrapper.SetWrappedRawMethod(raw)
-        wrapper.AppendAttributeInfo(raw.GetAttributeInfo())
-        wrapper.DisableAttr(Attribute.VIRTUAL)
-        wrapper.EnableAttr(Attribute.NO_REFLECT_INFO)
-        let imported = def.TestAttr(Attribute.IMPORTED)
-        if (imported) { wrapper.EnableAttr(Attribute.IMPORTED) } else { wrapper.DisableAttr(Attribute.IMPORTED) }
-        let id = RegisterWrapper(def, wrapper, raw, defined: !imported)
-        def.AddMethod(wrapper)
-        let selfId = types.ImportType(self)
-        let receiverDef = types.ReadType(selfId).defId
-        let byCallee = mutWrappers.get(receiverDef) ?? HashMap<FuncId, ArrayList<FuncId>>()
-        let rawId = FunctionId(raw)
-        if (byCallee.isEmpty()) { mutWrappers[receiverDef] = byCallee }
-        let candidates = byCallee.get(rawId) ?? ArrayList<FuncId>()
-        if (candidates.isEmpty()) { byCallee[rawId] = candidates }
-        candidates.add(id)
-        if (imported) { return }
-        let receiver = builder.context.GetRefTy(GetInstSubType(
-            raw.GetFuncType().getOrThrow().GetParamType(0).StripAllRefs(), parent, builder))
-        emit.add({ => EmitMutBody(id, rawId, selfId, paramTypes[0], ret, receiver, generics) })
-    }
-
-    private func EmitMutBody(id: FuncId, rawId: FuncId, selfId: ChirTypeId, parameter: Type, ret: Type,
-        receiver: Type, generics: ArrayList<GenericType>): ChirFuncArena {
-        let types = pkg.typeArena
-        let (body, entry, params) = ArenaCreateFunctionBody(pkg, id)
-        let returnSlot = AllocateReturn(body, entry, params, ret)
-        let args = params.clone()
-        args[0] = Adapt(body, entry, params[0], parameter, receiver)
-        let result = ArenaEmitCall(body, entry, rawId, args, receiver: selfId, resultType: types.ImportType(ret),
-            instTypes: generics.toArray().map({ t => types.ImportType(t) }))
-        body.AppendExpr(entry, ExprKind.STORE, [result, returnSlot])
-        let updated = Adapt(body, entry, args[0], receiver, parameter)
-        let structValue = body.CreateValue(ARENA_LOCAL, selfId)
-        body.AppendExpr(entry, ExprKind.LOAD, [updated], result: structValue)
-        let fields = ArenaLayoutTypes(types, selfId)
-        for (i in 0..fields.size) {
-            let field = body.CreateValue(ARENA_LOCAL, fields[i])
-            body.AppendExpr(entry, ExprKind.FIELD, [structValue], result: field, payload: [UInt64(i)])
-            body.AppendExpr(entry, ExprKind.STORE_ELEMENT_REF, [field, params[0]], payload: [UInt64(i)])
+        let structArray = { ty: ChirTypeId =>
+            let base = if (ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE)) { types.TypeArgument(ty, 0) } else { ty }
+            if (!ArenaOptKind(types, base, TypeKind.TYPE_STRUCT)) { return false }
+            let def = types.ReadDefinition(types.ReadType(base).defId)
+            types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Array"
         }
-        body.AppendExpr(entry, ExprKind.EXIT, [])
-        return body
-    }
-
-    private func UpdateTables(def: CustomTypeDef, setSourceTypes!: Bool = true): Unit {
-        let types = pkg.typeArena
-        let id = types.ImportDefinition(def)
-        let tables = def.GetDefVTable().GetTypeVTables()
-        let ids = Array<UInt32>(tables.size, { i =>
-            let table = tables[i]
-            let parent = table.GetSrcParentType().getOrThrow()
-            let owner = parent.GetClassDef()
-            let sourceTable = owner.GetDefVTable().GetExpectedTypeVTable(
-                (owner.GetType().getOrThrow() as ClassType).getOrThrow()).GetVirtualMethods()
-            let entries = table.GetVirtualMethods()
-            let methods = Array<UInt32>(entries.size, { j =>
-                let entry = entries[j]
-                let method = entry.GetVirtualMethod().getOrThrow()
-                let implementation = FunctionId(method)
-                var fn = types.ReadFunction(implementation)
-                if (!IsPureAbstract(method)) {
-                    if (!method.TestAttr(Attribute.VIRTUAL)) { method.EnableAttr(Attribute.FINAL) }
-                    // The source ABI belongs to the vtable's final entry after wrapping.
-                    if (setSourceTypes && j < sourceTable.size) {
-                        let signature = sourceTable[j].GetOriginalFuncType()
-                        method.SetOverrideSrcFuncType(signature)
-                        fn.sourceSignature = types.ImportType(signature)
-                    }
-                    let attrs = method.SnapshotAttrs()
-                    fn.attrBits = attrs.GetRawAttrs()
-                    fn.attrHigh = attrs.GetHiAttrs()
-                    types.SetFunction(implementation, fn)
-                }
-                var row = ArenaVirtualMethodSlot()
-                row.name = types.strings.Intern(entry.GetMethodName())
-                let attrs = entry.GetAttributeInfo().GetBits()
-                row.attrBits = attrs.GetRawAttrs()
-                row.attrHigh = attrs.GetHiAttrs()
-                row.signature = types.ImportType(entry.GetMethodSigType())
-                row.originalType = types.ImportType(entry.GetOriginalFuncType())
-                row.parent = types.ImportType(entry.GetInstParentType())
-                row.returnType = types.ImportType(entry.GetMethodInstRetType())
-                row.implementation = implementation
-                row.genericParams = types.StoreDeclarationIds(entry.GetGenericTypeParams().toArray().map({ t => types.ImportType(t) }))
-                return types.AddVirtualMethod(row)
-            })
-            var row = ArenaVTableSlot()
-            row.parent = types.ImportType(parent)
-            row.methods = types.StoreDeclarationIds(methods)
-            return types.AddVTable(row)
-        })
-        types.UpdateDefVTable(id, ids)
+        if ((ArenaOptKind(types, source, TypeKind.TYPE_ENUM) && tupleOrUInt(target)) ||
+            (ArenaOptKind(types, target, TypeKind.TYPE_ENUM) && tupleOrUInt(source)) ||
+            (structArray(source) && structArray(target))) { return false }
+        !ArenaOptHasGenericInNonFuncScope(types, source) && ArenaOptHasGenericInNonFuncScope(types, target)
     }
 
     public func UpdateFuncCall(jobs!: Int64 = 1): Unit {
@@ -664,7 +598,6 @@ public class ArenaVTable {
 
     private func UpdateCalls(body: ChirFuncArena): Unit {
         body.Unfreeze()
-        let types = pkg.typeArena
         let owner = types.ReadFunction(body.FunctionId())
         let normalize = (owner.attrBits & ArenaAttr(Attribute.DESERIALIZED)) != 0
         for (expr in 0..body.ExprCount()) {
@@ -752,7 +685,6 @@ public class ArenaVTable {
     }
 
     private func UpdateInvoke(body: ChirFuncArena, expr: ExprId, normalize: Bool): Unit {
-        let types = pkg.typeArena
         let callee = body.Operand(expr, 0)
         if (ArenaValueTag(callee) != ARENA_FUNCTION) { return }
         let id = body.ReadValue(callee).meta
@@ -805,162 +737,493 @@ public class ArenaVTable {
     }
 }
 
-private func ArenaWrapperGenericCast(source: Type, target: Type): Bool {
-    if ((source.IsEnum() && (target.IsTuple() || target.IsUnsignedInteger())) ||
-        ((source.IsTuple() || source.IsUnsignedInteger()) && target.IsEnum()) ||
-        (source.IsStructArray() && target.IsStructArray())) { return false }
-    return !ArenaWrapperHasGeneric(source) && ArenaWrapperHasGeneric(target)
+private type VTableRows = ArrayList<(ChirTypeId, ArrayList<ArenaVirtualMethodSlot>)>
+private type VTableBindings = HashMap<ChirTypeId, ChirTypeId>
+
+private func VTableType(types: ChirTypeArena, kind: TypeKind, args: Array<ChirTypeId>): ChirTypeId {
+    var row = TypeSlot()
+    row.kind = UInt8(TypeKindIndex(kind))
+    types.ResolveOptType(row, args)
 }
 
-private func ArenaWrapperHasGeneric(ty: Type): Bool {
-    let hasGenericInNonFuncScope = ArrayList<Bool>()
-    hasGenericInNonFuncScope.add(false)
-    ty.VisitTypeRecursively({ current: Type =>
-        if (current.IsFunc()) {
-            return false
-        }
-        if (current.IsGeneric()) {
-            hasGenericInNonFuncScope[0] = true
-        }
-        return true
-    })
-    return hasGenericInNonFuncScope[0]
+private func VTableParams(types: ChirTypeReader, sig: ChirTypeId): ArrayList<ChirTypeId> {
+    ArrayList<ChirTypeId>(Array<ChirTypeId>(Int64(types.ReadType(sig).argLen) - 1, { i =>
+        types.TypeArgument(sig, UInt32(i))
+    }))
 }
 
-private func ArenaFindPathToTarget(cur: ClassType, targetParent: ClassType, builder: CHIRBuilder,
-    replaceTable: HashMap<GenericType, Type>, outPath: ArrayList<ClassType>, onPath: HashSet<Int64>): Bool {
-    if (cur == targetParent) {
-        outPath.add((ReplaceRawGenericArgType(cur, replaceTable, builder) as ClassType).getOrThrow())
-        return true
+private func VTableSignature(types: ChirTypeArena, params: ArrayList<ChirTypeId>, ret: ChirTypeId): ChirTypeId {
+    let args = params.clone()
+    args.add(ret)
+    VTableType(types, TypeKind.TYPE_FUNC, args.toArray())
+}
+
+private func VTableUnbox(types: ChirTypeReader, ty: ChirTypeId): ChirTypeId {
+    if (ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE)) {
+        let base = types.TypeArgument(ty, 0)
+        if (ArenaOptKind(types, base, TypeKind.TYPE_BOXTYPE)) { return types.TypeArgument(base, 0) }
     }
-    if (onPath.contains(cur.objectId)) {
+    ty
+}
+
+private func VTableAttr(fn: FuncSlot, attr: Attribute): Bool { ArenaOptAttr(fn.attrBits, fn.attrHigh, attr) }
+private func VTableAttr(def: DefSlot, attr: Attribute): Bool { ArenaOptAttr(def.attrBits, def.attrHigh, attr) }
+private func VTablePure(fn: FuncSlot): Bool { !fn.defined && VTableAttr(fn, Attribute.ABSTRACT) }
+
+private func VTableAnnotation(pkg: ChirArenaPackage, extra: WireDeclExtra, kind: UInt8): Option<UInt64> {
+    for (i in 0..extra.annotations.len) {
+        let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]
+        if (annotation.present && annotation.kind == kind) { return annotation.bits }
+    }
+    None
+}
+
+private func VTableParamEquivalent(pkg: ChirArenaPackage, decl: ChirTypeId, actual: ChirTypeId): Bool {
+    let types = pkg.typeArena
+    if (decl == actual || ArenaOptKind(types, actual, TypeKind.TYPE_NOTHING) ||
+        VTableUnbox(types, decl) == actual || VTableUnbox(types, actual) == decl) { return true }
+    let child = types.ReadType(ArenaOptStripRefs(types, actual))
+    let parent = ArenaOptStripRefs(types, decl)
+    let base = types.ReadType(parent)
+    if (child.defId == ARENA_INVALID_ID || base.defId == ARENA_INVALID_ID || child.argLen != 0 ||
+        base.argLen == 0 || types.ReadDefinition(child.defId).superClass != parent) { return false }
+    for (id in [child.defId, base.defId]) {
+        if (!VTableAttr(types.ReadDefinition(id), Attribute.ABSTRACT)) { return false }
+        let extra = pkg.wireMetadata.defs.get(id) ?? return false
+        if (VTableAnnotation(pkg, extra, CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS) != Some(1u64)) { return false }
+    }
+    true
+}
+
+private func ArenaFuncSigIsMatched(pkg: ChirArenaPackage, slot: ArenaVirtualMethodSlot,
+    candidate: ArenaVirtualMethodSlot): Bool {
+    let types = pkg.typeArena
+    if (slot.name != candidate.name || slot.genericParams.len != candidate.genericParams.len ||
+        types.ReadType(slot.signature).argLen != types.ReadType(candidate.signature).argLen) { return false }
+    let isStatic = ArenaOptAttr(slot.attrBits, slot.attrHigh, Attribute.STATIC)
+    if (isStatic != ArenaOptAttr(candidate.attrBits, candidate.attrHigh, Attribute.STATIC) ||
+        (VTablePure(types.ReadFunction(candidate.implementation)) && !VTablePure(types.ReadFunction(slot.implementation)))) {
         return false
     }
-    onPath.add(cur.objectId)
-    for (ex in cur.GetCustomTypeDef().GetExtends()) {
-        let res = ex.GetExtendedType().getOrThrow().CalculateGenericTyMapping(cur)
-        if (!res[0]) {
-            continue
-        }
-        for (interfaceTy in ex.GetImplementedInterfaceTys()) {
-            if (ArenaFindPathToTarget(interfaceTy, targetParent, builder, res[1], outPath, onPath)) {
-                outPath.add((ReplaceRawGenericArgType(cur, replaceTable, builder) as ClassType).getOrThrow())
-                onPath.remove(cur.objectId)
-                return true
+    let bindings = VTableBindings()
+    for (i in 0..slot.genericParams.len) {
+        bindings[types.DeclarationIdAt(slot.genericParams, i)] = types.DeclarationIdAt(candidate.genericParams, i)
+    }
+    for (i in 0..types.ReadType(slot.signature).argLen - 1) {
+        let declared = ArenaOptSubstitute(types, types.TypeArgument(slot.signature, i), bindings)
+        let actual = types.TypeArgument(candidate.signature, i)
+        if (i == 0 && !isStatic) {
+            if (types.ReadType(ArenaOptStripRefs(types, declared)).modal !=
+                types.ReadType(ArenaOptStripRefs(types, actual)).modal) { return false }
+        } else if (!VTableParamEquivalent(pkg, declared, actual)) { return false }
+    }
+    true
+}
+
+private func VTableOverride(slot: ArenaVirtualMethodSlot, method: ArenaVirtualMethodSlot): ArenaVirtualMethodSlot {
+    var result = method
+    result.name = slot.name
+    result.signature = slot.signature
+    result.genericParams = slot.genericParams
+    result
+}
+
+private class VTableGenerator {
+    let pkg: ChirArenaPackage
+    let types: ChirTypeArena
+    let extendsByDef = HashMap<DefId, ArrayList<DefId>>()
+    let extendsByBuiltinKind = HashMap<UInt8, ArrayList<DefId>>()
+    let unit: ChirTypeId
+    var anyTypeId = ARENA_INVALID_ID
+
+    init(pkg: ChirArenaPackage) {
+        this.pkg = pkg
+        types = pkg.typeArena
+        unit = ArenaPrimitive(types, TypeKind.TYPE_UNIT)
+        for (id in 0..types.DefinitionCount()) {
+            let def = types.ReadDefinition(id)
+            if (def.packageName != ARENA_INVALID_ID && def.sourceName != ARENA_INVALID_ID &&
+                types.ReadString(def.packageName) == "std.core" && types.ReadString(def.sourceName) == "Any") {
+                anyTypeId = def.typeId
+            }
+            if (def.extendedType == ARENA_INVALID_ID || VTableAttr(def, Attribute.GENERIC_INSTANTIATED)) { continue }
+            let target = types.ReadType(def.extendedType)
+            if (target.defId != ARENA_INVALID_ID) {
+                if (!extendsByDef.contains(target.defId)) { extendsByDef[target.defId] = ArrayList<DefId>() }
+                extendsByDef[target.defId].add(id)
+            } else {
+                // All CPointer<T> extensions share the CPointer<Unit> registry bucket.
+                if (!extendsByBuiltinKind.contains(target.kind)) { extendsByBuiltinKind[target.kind] = ArrayList<DefId>() }
+                extendsByBuiltinKind[target.kind].add(id)
             }
         }
     }
-    for (interfaceTy in cur.GetImplementedInterfaceTys(builder)) {
-        if (ArenaFindPathToTarget(interfaceTy, targetParent, builder, replaceTable, outPath, onPath)) {
-            outPath.add((ReplaceRawGenericArgType(cur, replaceTable, builder) as ClassType).getOrThrow())
-            onPath.remove(cur.objectId)
+
+    func Extensions(ty: ChirTypeId): ArrayList<DefId> {
+        let row = types.ReadType(ty)
+        if (row.defId != ARENA_INVALID_ID) { return extendsByDef.get(row.defId) ?? ArrayList<DefId>() }
+        let extensions = extendsByBuiltinKind.get(row.kind) ?? return ArrayList<DefId>()
+        if (ArenaOptKind(types, ty, TypeKind.TYPE_CPOINTER)) { return extensions }
+        return ArrayList<DefId>(extensions.toArray().filter({ id => types.ReadDefinition(id).extendedType == ty }))
+    }
+
+    func DirectParents(def: DefSlot, bindings: VTableBindings): ArrayList<ChirTypeId> {
+        let result = ArrayList<ChirTypeId>()
+        for (i in 0..def.parents.len) {
+            let parent = types.DeclarationIdAt(def.parents, i)
+            if (parent != def.superClass) { result.add(ArenaOptSubstitute(types, parent, bindings)) }
+        }
+        if (def.superClass != ARENA_INVALID_ID) { result.add(ArenaOptSubstitute(types, def.superClass, bindings)) }
+        result
+    }
+
+    private func InstanceParents(ty: ChirTypeId, checking: HashSet<UInt64>): ArrayList<ChirTypeId> {
+        let parents = ArrayList<ChirTypeId>()
+        for (id in Extensions(ty)) {
+            let ext = types.ReadDefinition(id)
+            let bindings = VTableBindings()
+            if (!ArenaOptBind(types, ext.extendedType, ty, bindings)) { continue }
+            var applicable = true
+            for ((param, actual) in bindings) {
+                for (i in 0..types.ReadType(param).auxLen) {
+                    let bound = ArenaOptSubstitute(types, types.TypeAuxiliary(param, i), bindings)
+                    if (!Subtype(actual, bound, checking)) { applicable = false; break }
+                }
+                if (!applicable) { break }
+            }
+            if (applicable) { parents.add(all: DirectParents(ext, bindings)) }
+        }
+        let owner = types.ReadType(ty).defId
+        if (owner != ARENA_INVALID_ID) {
+            let def = types.ReadDefinition(owner)
+            let bindings = VTableBindings()
+            ArenaOptBind(types, def.typeId, ty, bindings)
+            parents.add(all: DirectParents(def, bindings))
+        }
+        parents
+    }
+
+    private func VisitParent(ty: ChirTypeId, seen: HashSet<ChirTypeId>, order: ArrayList<ChirTypeId>): Unit {
+        if (!seen.add(ty)) { return }
+        for (parent in InstanceParents(ty, HashSet<UInt64>())) { VisitParent(parent, seen, order) }
+        order.add(ty)
+    }
+
+    func Subtype(child: ChirTypeId, parent: ChirTypeId): Bool {
+        Subtype(child, parent, HashSet<UInt64>())
+    }
+
+    private func Subtype(child: ChirTypeId, parent: ChirTypeId, checking: HashSet<UInt64>): Bool {
+        if (parent == anyTypeId || ArenaOptKind(types, child, TypeKind.TYPE_NOTHING) ||
+            ArenaOptSubtype(types, child, parent)) { return true }
+        let key = (UInt64(child) << 32) | UInt64(parent)
+        if (!checking.add(key)) { return false }
+        try {
+            if (ArenaOptKind(types, child, TypeKind.TYPE_GENERIC)) {
+                for (i in 0..types.ReadType(child).auxLen) {
+                    if (!Subtype(types.TypeAuxiliary(child, i), parent, checking)) { return false }
+                }
+                return true
+            }
+            if (ArenaOptKind(types, parent, TypeKind.TYPE_CLASS)) {
+                let base = types.ReadDefinition(types.ReadType(parent).defId)
+                if (base.packageName != ARENA_INVALID_ID && base.sourceName != ARENA_INVALID_ID &&
+                    types.ReadString(base.packageName) == "std.core" && types.ReadString(base.sourceName) == "CType") {
+                    return SatisfiesCType(child)
+                }
+            }
+            for (p in InstanceParents(child, checking)) {
+                if (ArenaOptBind(types, parent, p, VTableBindings()) || Subtype(p, parent, checking)) { return true }
+            }
+            false
+        } finally { checking.remove(key) }
+    }
+
+    private func SatisfiesCType(ty: ChirTypeId): Bool {
+        let row = types.ReadType(ty)
+        if (ArenaOptKind(types, ty, TypeKind.TYPE_VARRAY)) { return SatisfiesCType(types.TypeArgument(ty, 0)) }
+        (row.kind >= UInt8(TypeKindIndex(TypeKind.TYPE_INT8)) && row.kind <= UInt8(TypeKindIndex(TypeKind.TYPE_UNIT))) ||
+            ArenaOptKind(types, ty, TypeKind.TYPE_CPOINTER) || ArenaOptKind(types, ty, TypeKind.TYPE_CSTRING) ||
+            (ArenaOptKind(types, ty, TypeKind.TYPE_FUNC) && (row.flags & 2) != 0) ||
+            (ArenaOptKind(types, ty, TypeKind.TYPE_STRUCT) && types.ReadDefinition(row.defId).isCStruct)
+    }
+
+    func Ancestors(def: DefSlot, bindings: VTableBindings): ArrayList<ChirTypeId> {
+        let order = ArrayList<ChirTypeId>()
+        let seen = HashSet<ChirTypeId>()
+        for (p in DirectParents(def, bindings)) { VisitParent(p, seen, order) }
+        order
+    }
+
+    private func Eligible(id: FuncId): Bool {
+        let fn = types.ReadFunction(id)
+        let staticMethod = VTableAttr(fn, Attribute.STATIC)
+        let kind = fn.kind
+        if (!staticMethod && (kind == UInt8(FuncKindIndex(FuncKind.CLASS_CONSTRUCTOR)) ||
+            kind == UInt8(FuncKindIndex(FuncKind.STRUCT_CONSTRUCTOR)) ||
+            kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_CLASS_CONSTRUCTOR)) ||
+            kind == UInt8(FuncKindIndex(FuncKind.PRIMAL_STRUCT_CONSTRUCTOR)))) { return false }
+        if (kind == UInt8(FuncKindIndex(FuncKind.FINALIZER)) || kind == UInt8(FuncKindIndex(FuncKind.ANNOFACTORY_FUNC)) ||
+            VTableAttr(fn, Attribute.GENERIC_INSTANTIATED)) { return false }
+        if (let Some(extra) <- pkg.wireMetadata.funcs.get(id)) {
+            if (VTableAnnotation(pkg, extra, CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD).isSome()) { return false }
+        }
+        VTableAttr(fn, Attribute.PUBLIC) || VTableAttr(fn, Attribute.PROTECTED) ||
+            (staticMethod && !VTableAttr(fn, Attribute.PRIVATE))
+    }
+
+    private func Virtual(fn: FuncSlot): Bool {
+        let owner = types.ReadDefinition(fn.owner)
+        if (owner.isInterface) { return true }
+        if (owner.extendedType != ARENA_INVALID_ID || !ArenaOptKind(types, owner.typeId, TypeKind.TYPE_CLASS) ||
+            !(VTableAttr(owner, Attribute.ABSTRACT) || VTableAttr(owner, Attribute.VIRTUAL))) { return false }
+        VTableAttr(fn, Attribute.STATIC) || VTableAttr(fn, Attribute.ABSTRACT) ||
+            VTableAttr(fn, Attribute.OVERRIDE) || VTableAttr(fn, Attribute.VIRTUAL)
+    }
+
+    private func Method(id: FuncId, bindings: VTableBindings): ArenaVirtualMethodSlot {
+        let fn = types.ReadFunction(id)
+        var slot = ArenaVirtualMethodSlot()
+        slot.name = fn.sourceName
+        slot.genericParams = fn.genericParams
+        slot.attrBits = fn.attrBits
+        slot.attrHigh = fn.attrHigh
+        let inst = ArenaOptSubstitute(types, fn.signature, bindings)
+        slot.signature = VTableSignature(types, VTableParams(types, inst), unit)
+        slot.originalType = fn.signature
+        slot.returnType = ArenaFuncResult(types, inst)
+        slot.parent = ArenaOptSubstitute(types, types.ReadDefinition(fn.owner).typeId, bindings)
+        slot.implementation = id
+        slot
+    }
+
+    private func Merge(rows: VTableRows, method: ArenaVirtualMethodSlot, newParent: ChirTypeId): Unit {
+        var add = newParent != ARENA_INVALID_ID && Virtual(types.ReadFunction(method.implementation))
+        for ((parent, entries) in rows) {
+            for (i in 0..entries.size) {
+                if (ArenaFuncSigIsMatched(pkg, entries[i], method)) {
+                    entries[i] = VTableOverride(entries[i], method)
+                    if (add && (!ArenaOptKind(types, method.parent, TypeKind.TYPE_CLASS) ||
+                        (method.parent != parent && IsAncestor(method.parent, parent)))) { add = false }
+                    break
+                }
+            }
+        }
+        if (!add) { return }
+        for ((parent, entries) in rows) {
+            if (parent == newParent) { entries.add(method); return }
+        }
+        rows.add((newParent, ArrayList<ArenaVirtualMethodSlot>([method])))
+    }
+
+    private func IsAncestor(child: ChirTypeId, parent: ChirTypeId): Bool {
+        if (ArenaOptSubtype(types, child, parent)) { return true }
+        let def = types.ReadDefinition(types.ReadType(child).defId)
+        let bindings = VTableBindings()
+        ArenaOptBind(types, def.typeId, child, bindings)
+        Ancestors(def, bindings).contains(parent)
+    }
+
+    private func MergeMethods(rows: VTableRows, def: DefSlot, bindings: VTableBindings, parent: ChirTypeId): Unit {
+        for (i in 0..def.methods.len) {
+            let id = types.DeclarationIdAt(def.methods, i)
+            if (Eligible(id)) { Merge(rows, Method(id, bindings), parent) }
+        }
+    }
+
+    private func BindOwner(ty: ChirTypeId, bindings: VTableBindings): Unit {
+        let def = types.ReadDefinition(types.ReadType(ty).defId)
+        ArenaOptBind(types, def.typeId, ty, bindings)
+        for (ext in Extensions(ty)) {
+            let pattern = types.ReadDefinition(ext).extendedType
+            for (i in 0..types.ReadType(pattern).argLen) {
+                let param = types.TypeArgument(pattern, i)
+                if (ArenaOptKind(types, param, TypeKind.TYPE_GENERIC)) { bindings[param] = types.TypeArgument(ty, i) }
+            }
+        }
+    }
+
+    private func MergeType(rows: VTableRows, ty: ChirTypeId, bindings: VTableBindings, parent: ChirTypeId): Unit {
+        let owner = types.ReadType(ty).defId
+        if (owner != ARENA_INVALID_ID) { MergeMethods(rows, types.ReadDefinition(owner), bindings, parent) }
+        for (id in Extensions(ty)) { MergeMethods(rows, types.ReadDefinition(id), bindings, parent) }
+    }
+
+    private func FillAbstract(rows: VTableRows): Unit {
+        for ((parent, entries) in rows) {
+            for (i in 0..entries.size) {
+                if (!VTablePure(types.ReadFunction(entries[i].implementation))) { continue }
+                var filled = false
+                for ((other, candidates) in rows) {
+                    if (other == parent || !types.ReadDefinition(types.ReadType(other).defId).isInterface) { continue }
+                    for (candidate in candidates) {
+                        if (!VTablePure(types.ReadFunction(candidate.implementation)) &&
+                            ArenaFuncSigIsMatched(pkg, entries[i], candidate)) {
+                            entries[i] = VTableOverride(entries[i], candidate)
+                            filled = true
+                            break
+                        }
+                    }
+                    if (filled) { break }
+                }
+            }
+        }
+    }
+
+    private func MergeInterfaces(rows: VTableRows, def: DefSlot, bindings: VTableBindings): Unit {
+        for (i in 0..def.parents.len) {
+            let ty = types.DeclarationIdAt(def.parents, i)
+            if (ty == def.superClass) { continue }
+            MergeType(rows, ty, bindings, ARENA_INVALID_ID)
+            MergeInterfaces(rows, types.ReadDefinition(types.ReadType(ty).defId), bindings)
+        }
+    }
+
+    private func Compatible(a: ChirTypeId, b: ChirTypeId): Bool {
+        if (a == b || ArenaOptKind(types, a, TypeKind.TYPE_GENERIC) || ArenaOptKind(types, b, TypeKind.TYPE_GENERIC)) {
             return true
         }
+        let left = types.ReadType(a)
+        let right = types.ReadType(b)
+        if (left.kind != right.kind || left.defId != right.defId || left.argLen != right.argLen) { return false }
+        for (i in 0..left.argLen) {
+            if (!Compatible(types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
+        }
+        true
     }
-    if (let Some(superClass) <- cur.GetSuperClassTy(builder: builder)) {
-        if (ArenaFindPathToTarget(superClass, targetParent, builder, replaceTable, outPath, onPath)) {
-            outPath.add((ReplaceRawGenericArgType(cur, replaceTable, builder) as ClassType).getOrThrow())
-            onPath.remove(cur.objectId)
-            return true
+
+    private func MergeSibling(rows: VTableRows, sibling: DefSlot, ty: ChirTypeId): Unit {
+        let bindings = VTableBindings()
+        ArenaOptBind(types, sibling.typeId, ty, bindings)
+        for (p in Ancestors(sibling, bindings)) {
+            let inherited = VTableBindings()
+            BindOwner(p, inherited)
+            for ((key, value) in inherited where !bindings.contains(key)) { bindings[key] = value }
+        }
+        MergeInterfaces(rows, sibling, bindings)
+        var parent = sibling.superClass
+        while (parent != ARENA_INVALID_ID) {
+            MergeType(rows, parent, bindings, ARENA_INVALID_ID)
+            let base = types.ReadDefinition(types.ReadType(parent).defId)
+            MergeInterfaces(rows, base, bindings)
+            parent = base.superClass
+        }
+        MergeMethods(rows, sibling, bindings, ARENA_INVALID_ID)
+    }
+
+    func Generate(id: DefId): VTableRows {
+        let def = types.ReadDefinition(id)
+        let rows = VTableRows()
+        let empty = VTableBindings()
+        for (parent in Ancestors(def, empty)) {
+            let bindings = VTableBindings()
+            BindOwner(parent, bindings)
+            MergeType(rows, parent, bindings, parent)
+        }
+        FillAbstract(rows)
+        if (def.extendedType != ARENA_INVALID_ID) {
+            for (sibling in Extensions(def.extendedType)) {
+                let other = types.ReadDefinition(sibling)
+                if (sibling != id && Compatible(other.extendedType, def.extendedType)) {
+                    MergeSibling(rows, other, def.extendedType)
+                }
+            }
+            let owner = types.ReadType(def.extendedType).defId
+            if (owner != ARENA_INVALID_ID) { MergeSibling(rows, types.ReadDefinition(owner), def.extendedType) }
+        }
+        let ownParent = if (def.extendedType == ARENA_INVALID_ID && ArenaOptKind(types, def.typeId, TypeKind.TYPE_CLASS)) {
+            def.typeId
+        } else { ARENA_INVALID_ID }
+        MergeMethods(rows, def, empty, ownParent)
+        rows
+    }
+}
+
+private func VTableSetAttr(row: FuncSlot, attr: Attribute, enabled: Bool): FuncSlot {
+    var fn = row
+    let bit = ArenaAttr(attr)
+    if (AttributeIndex(attr) < 64) {
+        fn.attrBits = if (enabled) { fn.attrBits | bit } else { fn.attrBits & !bit }
+    } else { fn.attrHigh = if (enabled) { fn.attrHigh | bit } else { fn.attrHigh & !bit } }
+    fn
+}
+
+private func VTableShapeMatch(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId): Bool {
+    if (a == b) { return true }
+    let left = types.ReadType(a)
+    let right = types.ReadType(b)
+    if (left.kind != right.kind || left.argLen != right.argLen) { return false }
+    for (i in 0..left.argLen) {
+        if (!VTableShapeMatch(types, types.TypeArgument(a, i), types.TypeArgument(b, i))) { return false }
+    }
+    true
+}
+
+private func VTableAbiMatch(types: ChirTypeReader, a: ChirTypeId, b: ChirTypeId, result: Bool): Bool {
+    let pointerAbi = { ty: ChirTypeId =>
+        ArenaOptKind(types, ty, TypeKind.TYPE_REFTYPE) ||
+            (ArenaOptKind(types, ty, TypeKind.TYPE_FUNC) && (types.ReadType(ty).flags & 2) == 0) ||
+            (!result && ArenaOptKind(types, ty, TypeKind.TYPE_GENERIC))
+    }
+    (pointerAbi(a) && pointerAbi(b)) || VTableShapeMatch(types, a, b)
+}
+
+private func VTableDefSymbol(types: ChirTypeReader, def: DefSlot): String {
+    let name = types.ReadString(def.name)
+    if (name.startsWith("_") || name.startsWith("@")) { name[1..] } else { name }
+}
+
+private func VTableMangleType(types: ChirTypeReader, ty: ChirTypeId, generics: ArenaSpan): String {
+    let row = types.ReadType(ty)
+    let kind = ArenaWireTypeKind(row.kind)
+    var token = ManglePrimitive(kind)
+    if (token.isEmpty()) {
+        let args = Array<String>(Int64(row.argLen), { i => VTableMangleType(types, types.TypeArgument(ty, UInt32(i)), generics) })
+        let items = String.join(args, delimiter: "")
+        token = match (kind) {
+            case TypeKind.TYPE_TUPLE => "T" + DecimalToManglingNumber(args.size.toString()) + items + "E"
+            case TypeKind.TYPE_CLASS | TypeKind.TYPE_STRUCT | TypeKind.TYPE_ENUM =>
+                let prefix = if (kind == TypeKind.TYPE_CLASS) { "C" } else if (kind == TypeKind.TYPE_STRUCT) { "R" } else { "N" }
+                prefix + StripCangjiePrefix(VTableDefSymbol(types, types.ReadDefinition(row.defId))) + items
+            case TypeKind.TYPE_FUNC =>
+                let params = if (args.size == 1) { "v" } else { String.join(args[0..args.size - 1], delimiter: "") }
+                (if ((row.flags & 2) != 0) { "FC" } else { "F0" }) + args[args.size - 1] + params + "E"
+            case TypeKind.TYPE_RAWARRAY => "A" + DecimalToManglingNumber(row.auxBits.toString()) + items
+            case TypeKind.TYPE_VARRAY => "V" + DecimalToManglingNumber(row.auxBits.toString()) + items
+            case TypeKind.TYPE_REFTYPE => items
+            case TypeKind.TYPE_CPOINTER => "P" + items
+            case TypeKind.TYPE_GENERIC =>
+                var i = Int64(generics.len) - 1
+                while (i >= 0 && types.ReadType(types.DeclarationIdAt(generics, UInt32(i))).auxBits != row.auxBits) { i-- }
+                ArenaRequire(i >= 0, "undeclared generic in virtual wrapper name")
+                "G" + DecimalToManglingNumber(i.toString())
+            case _ => throw IllegalArgumentException("cannot mangle virtual wrapper type " + TypeKindName(kind))
         }
     }
-    onPath.remove(cur.objectId)
-    return false
+    token + (if (row.modal == 0) { "" } else if (row.modal == 1) { "QlE" } else { "QLE" })
 }
 
-private func ArenaGetTargetInheritanceList(curDef: CustomTypeDef, targetParent: ClassType,
-    builder: CHIRBuilder): ArrayList<ClassType> {
-    let path = ArrayList<ClassType>()
-    let onPath = HashSet<Int64>()
-    let emptyTable = HashMap<GenericType, Type>()
-    let structTy = (curDef.GetType().getOrThrow() as StructType).getOrThrow()
-    for (interfaceTy in structTy.GetImplementedInterfaceTys(builder)) {
-        path.clear()
-        onPath.clear()
-        if (ArenaFindPathToTarget(interfaceTy, targetParent, builder, emptyTable, path, onPath)) {
-            return path
-        }
-    }
-    CJC_ASSERT(false)
-    return path
+private func ArenaMangleVirtualFuncName(types: ChirTypeReader, raw: FuncSlot, def: DefSlot, parent: ChirTypeId,
+    virtual: Bool): String {
+    let symbol = ArenaSymbolName(types, raw.name)
+    var name = ReplaceManglePrefixWith(symbol, if (virtual) { "_CV" } else { "_CM" })
+    if (def.extendedType != ARENA_INVALID_ID) {
+        name += "$X" + VTableMangleType(types, def.extendedType, def.genericParams)
+        let interfaces = Array<String>(Int64(def.parents.len), { i =>
+            VTableMangleType(types, types.DeclarationIdAt(def.parents, UInt32(i)), def.genericParams)
+        })
+        sort(interfaces)
+        let packageName = types.ReadString(def.packageName)
+        name += String.join(interfaces, delimiter: "") + packageName.size.toString() + packageName
+    } else { name += "$" + ReplaceManglePrefixWith(VTableDefSymbol(types, def), "") }
+    name + "$" + VTableMangleType(types, parent, def.genericParams)
 }
 
-private func ArenaCollectReplaceTable(curDef: CustomTypeDef, targetParent: ClassType, rawFunc: Function,
-    builder: CHIRBuilder): HashMap<GenericType, Type> {
-    let inheritanceList = ArenaGetTargetInheritanceList(curDef, targetParent, builder)
-    var replaceTable = HashMap<GenericType, Type>()
-    let targetParentDef = rawFunc.GetParentCustomTypeDef().getOrThrow()
-    for (parent in inheritanceList) {
-        if (parent.GetCustomTypeDef().nodeId != targetParentDef.nodeId) {
-            continue
-        }
-        let res = parent.GetCustomTypeDef().GetType().getOrThrow().CalculateGenericTyMapping(parent)
-        CJC_ASSERT(res[0])
-        replaceTable = res[1]
-        break
-    }
-    return replaceTable
-}
-
-private func ArenaCreateWrapperFuncGenericParams(rawFunc: Function, funcIdentifier: String,
-    replaceTable: HashMap<GenericType, Type>, builder: CHIRBuilder): ArrayList<GenericType> {
-    let wrapperGenericParams = ArrayList<GenericType>()
-    let rawFuncGenericParams = rawFunc.GetGenericTypeParams()
-    var idx: Int64 = 0
-    while (idx < rawFuncGenericParams.size) {
-        let srcIdentifier = "fT" + idx.toString()
-        let tyIdentifier = funcIdentifier + "_" + srcIdentifier
-        let wrapperGenericParam = builder.context.GetGenericTy(tyIdentifier, srcIdentifier)
-        wrapperGenericParams.add(wrapperGenericParam)
-        replaceTable[rawFuncGenericParams[idx]] = wrapperGenericParam
-        idx++
-    }
-    idx = 0
-    while (idx < wrapperGenericParams.size) {
-        let newUpperBounds = ArrayList<Type>()
-        for (ty in rawFuncGenericParams[idx].GetUpperBounds()) {
-            newUpperBounds.add(ReplaceRawGenericArgType(ty, replaceTable, builder))
-        }
-        wrapperGenericParams[idx].SetUpperBounds(newUpperBounds)
-        idx++
-    }
-    return wrapperGenericParams
-}
-
-private func ArenaOperatorOperands(info: VirtualMethodInfo): ArrayList<Type> {
-    let params = info.GetMethodSigType().GetParamTypes()
-    if (!info.TestAttr(Attribute.STATIC)) { params.remove(at: 0) }
-    return params
-}
-
-private func ArenaPossibleOverflowOperator(info: VirtualMethodInfo): Bool {
-    let name = info.GetMethodName()
-    let paramTypes = ArenaOperatorOperands(info)
-    if (paramTypes.size == 1 && IsOverflowOperator(name)) {
-        return CanBeIntegerType(paramTypes[0]) && CanBeIntegerType(info.GetMethodInstRetType())
-    }
-    if (paramTypes.size == 0 && name == "-") {
-        return CanBeIntegerType(info.GetMethodInstRetType())
-    }
-    return false
-}
-
-private func ArenaBuiltinOverflowOperator(def: CustomTypeDef, info: VirtualMethodInfo): Bool {
-    let defType = def.GetType().getOrThrow()
-    let builtinDefType = (defType as BuiltinType) ?? return false
-    if (!builtinDefType.IsInteger()) {
-        return false
-    }
-    let name = info.GetMethodName()
-    let paramTypes = ArenaOperatorOperands(info)
-    if (paramTypes.size == 1 && paramTypes[0].IsEqual(defType) && paramTypes[0].IsInteger() &&
-        paramTypes[0].IsEqual(info.GetMethodInstRetType())) {
-        return IsOverflowOperator(name)
-    }
-    if (paramTypes.size == 0 && info.GetMethodInstRetType().IsInteger()) {
-        return name == "-"
-    }
-    return false
+private func ArenaMangleOverflowOpName(types: ChirTypeReader, name: String, strategy: OverflowStrategy,
+    ty: ChirTypeId, binary: Bool): String {
+    let op = OperatorTypeMangle(name) ?? throw IllegalArgumentException("unsupported overflow operator " + name)
+    let arg = VTableMangleType(types, ty, ArenaSpan())
+    "_CO" + OverflowStrategyPrefix(strategy) + op + "H" + arg + (if (binary) { arg } else { "" })
 }
 
 private func ArenaOperatorKind(name: String): ExprKind {
@@ -978,99 +1241,6 @@ private func ArenaOperatorKind(name: String): ExprKind {
 }
 
 private let OVERFLOW_OPERATOR_NAMES: Array<String> = ["+", "-", "*", "/"]
-
-public func IsVirtualFunction(funcDecl: Function): Bool {
-    let parent = funcDecl.GetParentCustomTypeDef() ?? return false
-    let parentClass = (parent as ClassDef) ?? return false
-    if (parentClass.IsInterface()) {
-        return true
-    }
-    if (!parentClass.CanBeInherited()) {
-        return false
-    }
-    if (funcDecl.TestAttr(Attribute.STATIC)) {
-        return true
-    }
-    if (funcDecl.GetFuncKind() == FuncKind.CLASS_CONSTRUCTOR || funcDecl.GetFuncKind() == FuncKind.FINALIZER) {
-        return false
-    }
-    if (funcDecl.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-        return false
-    }
-    if (!funcDecl.TestAttr(Attribute.PUBLIC) && !funcDecl.TestAttr(Attribute.PROTECTED)) {
-        return false
-    }
-    return funcDecl.TestAttr(Attribute.VIRTUAL) || funcDecl.TestAttr(Attribute.ABSTRACT) ||
-        funcDecl.TestAttr(Attribute.OVERRIDE)
-}
-
-private func CollectNonExtendParentDefs(cur: ClassDef, allParents: HashSet<Int64>): Unit {
-    if (allParents.contains(cur.nodeId)) {
-        return
-    }
-    allParents.add(cur.nodeId)
-    for (parent in cur.GetImplementedInterfaceDefs()) {
-        CollectNonExtendParentDefs(parent, allParents)
-    }
-    if (let Some(superDef) <- cur.GetSuperClassDef()) {
-        CollectNonExtendParentDefs(superDef, allParents)
-    }
-}
-
-public func ParentDefIsFromExtend(cur: CustomTypeDef, parent: ClassDef): Bool {
-    let allParents = HashSet<Int64>()
-    for (parentDef in cur.GetImplementedInterfaceDefs()) {
-        CollectNonExtendParentDefs(parentDef, allParents)
-    }
-    if (let Some(clsDef) <- (cur as ClassDef)) {
-        if (let Some(superDef) <- clsDef.GetSuperClassDef()) {
-            CollectNonExtendParentDefs(superDef, allParents)
-        }
-    }
-    return cur.nodeId != parent.nodeId && !allParents.contains(parent.nodeId)
-}
-
-public func GetInstSubType(genericSubType: Type, instParentType: ClassType, builder: CHIRBuilder): Type {
-    if (!genericSubType.IsGenericRelated()) {
-        return genericSubType
-    }
-    if (genericSubType == instParentType) {
-        return genericSubType
-    }
-    var pair = genericSubType.CalculateGenericTyMapping(instParentType)
-    var res = pair[0]
-    var replaceTable = pair[1]
-    if (!res) {
-        for (parent in genericSubType.GetSuperTypesRecusively(builder)) {
-            pair = parent.CalculateGenericTyMapping(instParentType)
-            res = pair[0]
-            replaceTable = pair[1]
-            if (res) {
-                break
-            }
-        }
-    }
-    CJC_ASSERT(res)
-    return ReplaceRawGenericArgType(genericSubType, replaceTable, builder)
-}
-
-public func RemoveBoxTypeShellIfNeed(ty: Type): Type {
-    if (!ty.IsRef()) {
-        return ty
-    }
-    let baseType = (ty as RefType).getOrThrow().GetBaseType()
-    if (!baseType.IsBox()) {
-        return ty
-    }
-    return (baseType as BoxType).getOrThrow().GetBaseType()
-}
-
-public func CreateBoxRefTypeIfNeed(baseType: Type, builder: CHIRBuilder): Type {
-    if (baseType.IsRef()) {
-        return baseType
-    }
-    return builder.context.GetRefTy(builder.context.GetBoxTy(baseType))
-}
 
 public func IsOverflowOperator(name: String): Bool {
     for (operatorName in OVERFLOW_OPERATOR_NAMES) {
@@ -1101,373 +1271,5 @@ public func OverflowStrategyPrefix(ovf: OverflowStrategy): String {
         case OverflowStrategy.WRAPPING => "&"
         case OverflowStrategy.THROWING => "~"
         case _ => "%"
-    }
-}
-
-private func GetInstMapFromDefAndExtends(customTy: CustomType): HashMap<GenericType, Type> {
-    let replaceTable = HashMap<GenericType, Type>()
-    let def = customTy.GetCustomTypeDef()
-    if (!def.TestAttr(Attribute.GENERIC)) {
-        return replaceTable
-    }
-    let genericParams = def.GetGenericTypeParams()
-    let instantiatedArgs = customTy.GetTypeArgs()
-    if (!genericParams.isEmpty()) {
-        CJC_ASSERT(genericParams.size == instantiatedArgs.size)
-    }
-    var idx: Int64 = 0
-    while (idx < genericParams.size) {
-        replaceTable[genericParams[idx]] = instantiatedArgs[idx]
-        idx++
-    }
-    for (exDef in def.GetExtends()) {
-        let genericParamsInExtendTy = exDef.GetExtendedType().getOrThrow().GetTypeArgs()
-        CJC_ASSERT(genericParamsInExtendTy.size == instantiatedArgs.size)
-        var extendIdx: Int64 = 0
-        while (extendIdx < genericParamsInExtendTy.size) {
-            if (let Some(genericTy) <- (genericParamsInExtendTy[extendIdx] as GenericType)) {
-                replaceTable[genericTy] = instantiatedArgs[extendIdx]
-            }
-            extendIdx++
-        }
-    }
-    return replaceTable
-}
-
-private func FuncMayBeInVtable(fn: Function): Bool {
-    if (fn.IsConstructor() || fn.IsFinalizer()) {
-        return false
-    }
-    if (fn.GetFuncKind() == FuncKind.ANNOFACTORY_FUNC) {
-        return false
-    }
-    if (fn.GetWrappedRawMethod().isSome()) {
-        return false
-    }
-    if (fn.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-        return false
-    }
-    return fn.TestAttr(Attribute.PUBLIC) || fn.TestAttr(Attribute.PROTECTED) ||
-        (fn.TestAttr(Attribute.STATIC) && !fn.TestAttr(Attribute.PRIVATE))
-}
-
-private func UpdateInstanceAttr(vtable: VTableInDef): Unit {
-    for (vtableIt in vtable.GetModifiableTypeVTables()) {
-        for (infoIt in vtableIt.GetModifiableVirtualMethods()) {
-            let method = infoIt.GetVirtualMethod().getOrThrow()
-            if (method.IsPureAbstract()) {
-                continue
-            }
-            if (!method.TestAttr(Attribute.VIRTUAL)) {
-                method.EnableAttr(Attribute.FINAL)
-            }
-        }
-    }
-}
-
-private func TypeIsMatchedForVTable(type1: Type, type2: Type): Bool {
-    if (type1 == type2) {
-        return true
-    }
-    if (type1.IsGeneric() || type2.IsGeneric()) {
-        return true
-    }
-    if (!type1.IsSameTypeKind(type2)) {
-        return false
-    }
-    if (let Some(customType1) <- (type1 as CustomType)) {
-        let customType2 = (type2 as CustomType).getOrThrow()
-        if (customType1.GetCustomTypeDef().nodeId != customType2.GetCustomTypeDef().nodeId) {
-            return false
-        }
-    }
-    let type1Args = type1.GetTypeArgs()
-    let type2Args = type2.GetTypeArgs()
-    if (type1Args.size != type2Args.size) {
-        return false
-    }
-    var idx: Int64 = 0
-    while (idx < type1Args.size) {
-        if (!TypeIsMatchedForVTable(type1Args[idx], type2Args[idx])) {
-            return false
-        }
-        idx++
-    }
-    return true
-}
-
-private func CollectBrotherDefs(curExtend: ExtendDef, builder: CHIRBuilder): ArrayList<CustomTypeDef> {
-    let extendDefs = curExtend.GetExtendedType().getOrThrow().GetExtends(builder)
-    CJC_ASSERT(!extendDefs.isEmpty())
-    let brotherDefs = ArrayList<CustomTypeDef>()
-    for (def in extendDefs) {
-        if (def.nodeId != curExtend.nodeId &&
-            TypeIsMatchedForVTable(def.GetExtendedType().getOrThrow(), curExtend.GetExtendedType().getOrThrow())) {
-            brotherDefs.add(def)
-        }
-    }
-    if (let Some(extendedTy) <- (curExtend.GetExtendedType().getOrThrow() as CustomType)) {
-        brotherDefs.add(extendedTy.GetCustomTypeDef())
-    }
-    return brotherDefs
-}
-
-public class VTableGenerator {
-    private let builder: CHIRBuilder
-
-    public init(builder: CHIRBuilder) {
-        this.builder = builder
-    }
-
-    private func GetAllMethods(ty: Type): ArrayList<Function> {
-        let methods = ArrayList<Function>()
-        if (let Some(customTy) <- (ty as CustomType)) {
-            for (method in customTy.GetCustomTypeDef().GetMethods()) {
-                methods.add(method)
-            }
-        }
-        for (extendDef in ty.GetExtends(builder)) {
-            for (method in extendDef.GetMethods()) {
-                methods.add(method)
-            }
-        }
-        return methods
-    }
-
-    private func GetAllMethods(def: CustomTypeDef): ArrayList<Function> {
-        if (let Some(extendDef) <- (def as ExtendDef)) {
-            if (let Some(ty) <- extendDef.GetExtendedType()) {
-                return GetAllMethods(ty)
-            }
-            return ArrayList<Function>()
-        }
-        return GetAllMethods(def.GetType().getOrThrow())
-    }
-
-    private func CollectCurDefMethodsMayBeInVtable(def: CustomTypeDef, publicFuncs: ArrayList<Function>): Unit {
-        for (fn in GetAllMethods(def)) {
-            if (FuncMayBeInVtable(fn)) {
-                publicFuncs.add(fn)
-            }
-        }
-    }
-
-    private func CreateVirtualFuncInfo(method: Function, originalParentType: Type,
-        replaceTable: HashMap<GenericType, Type>): VirtualMethodInfo {
-        let originalFuncType = method.GetFuncType().getOrThrow()
-        let originalParamTypes = originalFuncType.GetParamTypes()
-        let instParamTypes = ArrayList<Type>()
-        for (paramTy in originalParamTypes) {
-            instParamTypes.add(ReplaceRawGenericArgType(paramTy, replaceTable, builder))
-        }
-        let sigType = builder.context.GetFuncTy(instParamTypes, builder.context.GetUnitTy())
-        let instParentType = ReplaceRawGenericArgType(originalParentType, replaceTable, builder)
-        let instRetType = ReplaceRawGenericArgType(originalFuncType.GetReturnType(), replaceTable, builder)
-        let condition = FuncSigInfo(sigType, funcName: method.GetSrcCodeIdentifier(),
-            genericTypeParams: method.GetGenericTypeParams())
-        return VirtualMethodInfo(condition, method, method.GetAttributeInfo(), originalFuncType, instParentType,
-            instRetType)
-    }
-
-    private func IsSigTypeMatched(curFuncInfo: VirtualMethodInfo, funcInfoInVtable: VirtualMethodInfo): Bool {
-        if (curFuncInfo.GetAttributeInfo().Test(Attribute.STATIC) !=
-            funcInfoInVtable.GetAttributeInfo().Test(Attribute.STATIC)) {
-            return false
-        }
-        if (curFuncInfo.GetVirtualMethod().getOrThrow().IsPureAbstract() &&
-            !funcInfoInVtable.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
-            return false
-        }
-        return funcInfoInVtable.FuncSigIsMatched(curFuncInfo.GetCondition(), builder)
-    }
-
-    private func VirtualFuncShouldAddToVTableInItsOwnParent(ownParent: ClassType, alreadyIn: ClassType): Bool {
-        let inheritanceList = ArrayList<ClassType>()
-        let res = ownParent.GetCustomTypeDef().GetType().getOrThrow().CalculateGenericTyMapping(ownParent)
-        CJC_ASSERT(res[0])
-        for (ty in ownParent.GetCustomTypeDef().GetImplementedInterfaceTys()) {
-            let instTy = (ReplaceRawGenericArgType(ty, res[1], builder) as ClassType).getOrThrow()
-            GetAllInstantiatedParentType(instTy, builder, inheritanceList)
-        }
-        if (let Some(superClass) <- ownParent.GetSuperClassTy(builder: builder)) {
-            GetAllInstantiatedParentType(superClass, builder, inheritanceList)
-        }
-        for (parent in inheritanceList) {
-            if (parent == alreadyIn) {
-                return false
-            }
-        }
-        return true
-    }
-
-    private func UpdateVtable(curFuncInfo: VirtualMethodInfo, vtable: VTableInDef): Bool {
-        var maybeAddNewItemToVtable = true
-        for (vtableIt in vtable.GetModifiableTypeVTables()) {
-            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
-                if (IsSigTypeMatched(curFuncInfo, funcInfo)) {
-                    funcInfo.UpdateMethodInfo(curFuncInfo)
-                    let parentTy = curFuncInfo.GetInstParentType() as ClassType
-                    if (parentTy.isNone()) {
-                        maybeAddNewItemToVtable = false
-                    } else {
-                        maybeAddNewItemToVtable = maybeAddNewItemToVtable &&
-                            VirtualFuncShouldAddToVTableInItsOwnParent(parentTy.getOrThrow(),
-                                vtableIt.GetSrcParentType().getOrThrow())
-                    }
-                    break
-                }
-            }
-        }
-        return maybeAddNewItemToVtable
-    }
-
-    private func MergeVtable(instParentTy: ClassType, vtable: VTableInDef): Unit {
-        let replaceTable = GetInstMapFromDefAndExtends(instParentTy)
-        let parentDef = instParentTy.GetClassDef()
-        let funcsMayBeInVtable = ArrayList<Function>()
-        CollectCurDefMethodsMayBeInVtable(parentDef, funcsMayBeInVtable)
-        for (fn in funcsMayBeInVtable) {
-            let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
-            let funcInfo = CreateVirtualFuncInfo(fn, parentType, replaceTable)
-            let maybeAddNewItemToVtable = UpdateVtable(funcInfo, vtable)
-            if (maybeAddNewItemToVtable && IsVirtualFunction(funcInfo.GetVirtualMethod().getOrThrow())) {
-                vtable.AddNewItemToTypeVTable(instParentTy, funcInfo)
-            }
-        }
-    }
-
-    private func UpdateAbstractMethodWithImplementedMethod(vtable: VTableInDef, curParentTy: ClassType,
-        abstractFuncInfo: VirtualMethodInfo): Unit {
-        var done = false
-        for (vtableIt in vtable.GetModifiableTypeVTables()) {
-            let srcParent = vtableIt.GetSrcParentType().getOrThrow()
-            if (srcParent.GetClassDef().IsClass() || srcParent == curParentTy) {
-                continue
-            }
-            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
-                if (funcInfo.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
-                    continue
-                }
-                if (IsSigTypeMatched(funcInfo, abstractFuncInfo)) {
-                    abstractFuncInfo.UpdateMethodInfo(funcInfo)
-                    done = true
-                    break
-                }
-            }
-            if (done) {
-                break
-            }
-        }
-    }
-
-    private func UpdateAbstractMethodInVtable(vtable: VTableInDef): Unit {
-        for (vtableIt in vtable.GetModifiableTypeVTables()) {
-            for (funcInfo in vtableIt.GetModifiableVirtualMethods()) {
-                if (!funcInfo.GetVirtualMethod().getOrThrow().IsPureAbstract()) {
-                    continue
-                }
-                UpdateAbstractMethodWithImplementedMethod(vtable, vtableIt.GetSrcParentType().getOrThrow(), funcInfo)
-            }
-        }
-    }
-
-    private func GetInstMapFromDefIncludeParents(def: CustomTypeDef, curType: Type): HashMap<GenericType, Type> {
-        let inheritanceList = def.GetSuperTypesRecusively(builder)
-        let replaceTable = HashMap<GenericType, Type>()
-        for (parent in inheritanceList) {
-            let fromParent = GetInstMapFromDefAndExtends(parent)
-            for ((key, value) in fromParent) {
-                if (!replaceTable.contains(key)) {
-                    replaceTable[key] = value
-                }
-            }
-        }
-        let res = def.GetType().getOrThrow().CalculateGenericTyMapping(curType)
-        for ((key, value) in replaceTable) {
-            replaceTable[key] = ReplaceRawGenericArgType(value, res[1], builder)
-        }
-        for ((key, value) in res[1]) {
-            if (!replaceTable.contains(key)) {
-                replaceTable[key] = value
-            }
-        }
-        return replaceTable
-    }
-
-    private func CollectMethodsFromAncestorInterfaceMayBeInVTable(curDef: CustomTypeDef,
-        methods: ArrayList<Function>): Unit {
-        for (parent in curDef.GetImplementedInterfaceDefs()) {
-            CollectCurDefMethodsMayBeInVtable(parent, methods)
-            CollectMethodsFromAncestorInterfaceMayBeInVTable(parent, methods)
-        }
-    }
-
-    private func CollectMethodsIncludeParentsMayBeInVtable(curDef: CustomTypeDef): ArrayList<Function> {
-        let methods = ArrayList<Function>()
-        CollectMethodsFromAncestorInterfaceMayBeInVTable(curDef, methods)
-        if (let Some(clsDef) <- (curDef as ClassDef)) {
-            var superOpt = clsDef.GetSuperClassDef()
-            while (let Some(superDef) <- superOpt) {
-                CollectCurDefMethodsMayBeInVtable(superDef, methods)
-                CollectMethodsFromAncestorInterfaceMayBeInVTable(superDef, methods)
-                superOpt = superDef.GetSuperClassDef()
-            }
-        }
-        for (fn in curDef.GetMethods()) {
-            if (FuncMayBeInVtable(fn)) {
-                methods.add(fn)
-            }
-        }
-        return methods
-    }
-
-    private func CollectAllPublicAndProtectedMethods(curDef: CustomTypeDef): ArrayList<VirtualMethodInfo> {
-        let allMethods = ArrayList<VirtualMethodInfo>()
-        if (let Some(extendDef) <- (curDef as ExtendDef)) {
-            let brotherDefs = CollectBrotherDefs(extendDef, builder)
-            for (brotherDef in brotherDefs) {
-                let replaceTable = GetInstMapFromDefIncludeParents(brotherDef, extendDef.GetExtendedType().getOrThrow())
-                let publicFuncs = CollectMethodsIncludeParentsMayBeInVtable(brotherDef)
-                for (fn in publicFuncs) {
-                    let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
-                    let funcInfo = CreateVirtualFuncInfo(fn, parentType, replaceTable)
-                    allMethods.add(funcInfo)
-                }
-            }
-        }
-                let emptyTable = HashMap<GenericType, Type>()
-        for (fn in curDef.GetMethods()) {
-            if (FuncMayBeInVtable(fn)) {
-                let parentType = fn.GetParentCustomTypeOrExtendedType().getOrThrow()
-                let funcInfo = CreateVirtualFuncInfo(fn, parentType, emptyTable)
-                allMethods.add(funcInfo)
-            }
-        }
-        return allMethods
-    }
-
-    public func GenerateVTable(customTypeDef: CustomTypeDef): Unit {
-        if (customTypeDef.TestAttr(Attribute.GENERIC_INSTANTIATED)) {
-            return
-        }
-        let inheritanceList = customTypeDef.GetSuperTypesRecusively(builder)
-        let vtable = VTableInDef()
-        for (parent in inheritanceList) {
-            MergeVtable(parent, vtable)
-        }
-        UpdateAbstractMethodInVtable(vtable)
-        let publicAndProtectedMethods = CollectAllPublicAndProtectedMethods(customTypeDef)
-        for (funcInfo in publicAndProtectedMethods) {
-            let maybeAddNewItemToVtable = UpdateVtable(funcInfo, vtable)
-            if (!maybeAddNewItemToVtable) {
-                continue
-            }
-            if (customTypeDef.IsClassLike() && IsVirtualFunction(funcInfo.GetVirtualMethod().getOrThrow())) {
-                let srcParentType = (funcInfo.GetVirtualMethod().getOrThrow().GetParentCustomTypeOrExtendedType()
-                    .getOrThrow() as ClassType).getOrThrow()
-                vtable.AddNewItemToTypeVTable(srcParentType, funcInfo)
-            }
-        }
-        customTypeDef.SetVTable(vtable)
     }
 }
