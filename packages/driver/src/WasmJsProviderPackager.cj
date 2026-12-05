@@ -77,6 +77,15 @@ public class WasmJsProviderPackager {
 public class WasmJsBundleEmitter {
     public static func EmitBundle(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>,
         manifest!: Bool = false): Unit {
+        emit(output, record, packages, manifest, false)
+    }
+
+    static func EmitArchive(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>): Unit {
+        emit(output, record, packages, true, true)
+    }
+
+    private static func emit(output: String, record: WasmJsExportRecord, packages: Array<WasmJsAssetPackage>,
+        manifest: Bool, archive: Bool): Unit {
         let path = Path(output)
         let stem = path.fileName.removeSuffix(".wasm")
         jsRequire(!stem.isEmpty() && stem != "." && stem != ".." &&
@@ -87,11 +96,13 @@ public class WasmJsBundleEmitter {
         let lock = dir.join("." + stem + ".wasm-js.lock")
         try {
             WasmJsProviderPackager.stage(record, packages, stage.join("providers"))
-            File.writeTo(stage.join("mjs"), WasmJsAdapterGenerator.Generate(record, stem).toArray())
-            File.writeTo(stage.join("d.mts"), WasmJsDtsGenerator.Generate(record).toArray())
+            if (!archive) {
+                File.writeTo(stage.join("mjs"), WasmJsAdapterGenerator.Generate(record, stem).toArray())
+                File.writeTo(stage.join("d.mts"), WasmJsDtsGenerator.Generate(record).toArray())
+            }
             if (manifest) { File.writeTo(stage.join("wasm-js-exports"), record.Serialize().toArray()) }
             Directory.create(lock)
-            try { publish(dir, stage, stem, path.fileName, manifest) } finally { remove(lock) }
+            try { publish(dir, stage, stem, path.fileName, manifest, archive) } finally { remove(lock) }
         } finally { remove(stage, recursive: true) }
     }
 
@@ -123,14 +134,15 @@ public class WasmJsBundleEmitter {
         EmitBundle(output, WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n")), packages, manifest: manifest)
     }
 
-    private static func publish(dir: Path, stage: Path, stem: String, binary: String, manifest: Bool): Unit {
+    private static func publish(dir: Path, stage: Path, stem: String, binary: String, manifest: Bool, archive: Bool): Unit {
         let old = ArrayList<String>()
         let installed = ArrayList<String>()
         func destination(ext: String): Path {
             return dir.join((if (ext == "wasm-js-exports") { binary } else { stem }) + "." + ext)
         }
         try {
-            let outputs = ArrayList<String>(["providers","d.mts","mjs"])
+            let outputs = ArrayList<String>(["providers"])
+            if (!archive) { outputs.add(all: ["d.mts","mjs"]) }
             if (manifest) { outputs.add("wasm-js-exports") }
             for (ext in outputs) {
                 let dest = destination(ext)

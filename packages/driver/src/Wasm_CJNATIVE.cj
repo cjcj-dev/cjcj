@@ -49,6 +49,18 @@ public class Wasm_CJNATIVE <: Gnu {
     // bundled llvm-objcopy (wasm --localize-symbols), as for ELF. Without it a user package and a
     // statically linked std package both define the same global-init functions.
 
+    protected override func GenerateArchiveTool(objFiles: ArrayList<TempFileInfo>): Bool {
+        if (!super.GenerateArchiveTool(objFiles)) { return false }
+        if (driverOptions.target.os == OSType.JS) {
+            let tool = backendCmds[backendCmds.size - 1][0]
+            let output = tool.GetArgs()[1]
+            tool.successors.add(Tool("EmitWasmJsArchive", driverOptions.environment.allVariables, { =>
+                PublishJsBundle(output, ownManifest(), [], archive: true)
+            }))
+        }
+        return true
+    }
+
     protected override func GenerateLinking(objFiles: ArrayList<TempFileInfo>): Bool {
         let cangjieLibPath = CangjieLibPath()
         let prefix = if (driverOptions.wasmThreads) { FileUtil.JoinPath(driver.cangjieHome, "install-ON") }
@@ -124,27 +136,45 @@ public class Wasm_CJNATIVE <: Gnu {
             tool.AppendArg("-lc")
         }
         if (js) {
+            let deps = WasmJsDependencies()
+            var source = ownManifest()
+            try {
+                deps.Collect(tool.GetArgs())
+                source = MergeWasmJsRecords(WasmJsExportRecord.Parse(source), deps.records.toArray()).Serialize()
+                for (symbol in deps.exports) { tool.AppendArg("--export=" + symbol) }
+            } catch (e: Exception) {
+                eprintln("error: cannot collect JavaScript dependencies for " + output + ": " + e.message)
+                return false
+            }
             tool.successors.add(Tool("EmitWasmJsBundle", driverOptions.environment.allVariables, { =>
-                PublishJsBundle(output)
+                PublishJsBundle(output, source, deps.packages.toArray())
             }))
         }
         backendCmds.add(MakeSingleToolBatch(tool))
         return true
     }
 
-    private func PublishJsBundle(output: String): Bool {
+    private func ownManifest(): String {
+        return driverOptions.wasmJsInterop.map({ m => m.manifest }) ?? wasmJsHeader
+    }
+
+    private func PublishJsBundle(output: String, source: String, dependencyPackages: Array<WasmJsAssetPackage>,
+        archive!: Bool = false): Bool {
         let mode = if (driverOptions.outputMode == OutputMode.EXECUTABLE) { "exe" } else { "dylib" }
         let api = driverOptions.wasmJsInterop
-        let source = api.map({ m => m.manifest }) ?? wasmJsHeader
         let assets = driverOptions.wasmJsAssets.toArray()
-        let packages = ArrayList<WasmJsAssetPackage>()
+        let packages = ArrayList<WasmJsAssetPackage>(dependencyPackages)
         let identities = api.map({ m => m.packages }) ?? [driverOptions.moduleName]
         for (id in identities) {
             packages.add(WasmJsAssetPackage(if (id.isEmpty()) { "default" } else { id }, ".", assets: assets))
         }
         try {
-            WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(), threads: driverOptions.wasmThreads,
-                mode: mode, manifest: true)
+            if (archive) {
+                WasmJsBundleEmitter.EmitArchive(output, WasmJsExportRecord.Parse(source), packages.toArray())
+            } else {
+                WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(),
+                    threads: driverOptions.wasmThreads, mode: mode, manifest: true)
+            }
             return true
         } catch (e: Exception) {
             eprintln("error: cannot publish JavaScript bundle for " + output + ": " + e.message)

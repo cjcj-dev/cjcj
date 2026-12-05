@@ -227,6 +227,39 @@ console.log('Node '+process.version+' verified library, CLI, Wasm EH, worker spa
 @Test
 class WasmJsGenTest {
     @TestCase
+    func staticArchiveSidecarsRetainExportsAndProviderAssets(): Unit {
+        let dir = Directory.createTemp(".")
+        try {
+            let path = dir.join("libdep.a").toString()
+            File.writeTo(path, [])
+            File.writeTo(dir.join("host.mjs"), "export const value = 42;".toArray())
+            File.writeTo(dir.join("extra.mjs"), "export {};".toArray())
+            let archive = jsRecords(["features|jspi", "provider|p|dep|./host.mjs",
+                "func|dep|answer|answer|exact_answer|Int32|0"])
+            WasmJsBundleEmitter.EmitArchive(path, archive,
+                [WasmJsAssetPackage("dep", dir.toString(), assets: ["extra.mjs"])])
+            let deps = WasmJsDependencies()
+            deps.Collect(["-L" + dir.toString(), "-ldep", path])
+            @Assert(deps.records.size, 1)
+            @Expect(deps.exports.contains("exact_answer"))
+            let merged = MergeWasmJsRecords(jsRecords(["module|exe"]), [archive, deps.records[0]])
+            @Expect(merged.features.contains("jspi"))
+            @Expect(merged.mode, "exe")
+            @Expect(merged.operations.size, 1)
+            WasmJsBundleEmitter.EmitBundle(dir.join("entry.wasm").toString(), merged, deps.packages.toArray())
+            @Expect(exists(dir.join("entry.providers/dep/extra.mjs")))
+            @Expect(exists(dir.join("entry.providers/dep/host.mjs")))
+        } finally { remove(dir, recursive: true) }
+    }
+
+    @TestCase
+    func conflictingArchiveDeclarationsNameTheExport(): Unit {
+        let first = jsRecords(["func|first|a|same|one|Int32|0"])
+        let second = jsRecords(["func|second|b|same|two|Int32|0"])
+        @Expect(jsFails({ => MergeWasmJsRecords(first, [second]); () }, "conflicting JavaScript export same"))
+    }
+
+    @TestCase
     func ReservedDeclarationBindings(): Unit {
         for (name in ["Instance","LoadOptions","CangjieWasmInitOptions","CangjieWasmInput",
             "ByteView","OwnedByteView","WasmPointer"]) {
