@@ -173,7 +173,8 @@ private func descriptorFunctions(t: String, suffix: String): String {
     let len = if (str) { "Int64(CPointer<UInt32>(p + 8).read())" } else { "CPointer<Int64>(p + 16).read()" }
     let start = if (str) { "Int64(CPointer<UInt32>(p + 4).read())" } else { "CPointer<Int64>(p + 8).read()" }
     return read + "let data = CPointer<" + rawPtr + ">(p).read() + 16 + " + start + "\n" +
-        "let bytes = Array<UInt8>(" + len + ", { i => data.read(i) })\n" +
+        "let count = " + len + "\nlet bytes = Array<UInt8>(count, repeat: 0u8)\n" +
+        "for (i in 0..count) { bytes[i] = data.read(i) }\n" +
         (if (str) { "String.fromUtf8(bytes)" } else { "bytes" }) + "\n} }\n" + write +
         "let data = " + (if (str) { "v.toArray()" } else { "v" }) + "\n" +
         "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nif (p.isNull()) { return p }\nlet raw = p + 24\n" +
