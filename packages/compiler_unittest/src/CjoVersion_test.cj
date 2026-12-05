@@ -101,7 +101,7 @@ public class CjoVersionTest {
         @Assert(result.ok)
         let data = result.instance.ExportAST(false, RequireFirstPackage(result))
         let offset = VersionOffset(data)
-        for (minor in [0u8, 1u8, 2u8]) {
+        for (minor in [0u8, 1u8, 2u8, 3u8]) {
             let copy = data.clone()
             copy[offset + 1] = minor
             let diag = HeaderDiagnostics()
