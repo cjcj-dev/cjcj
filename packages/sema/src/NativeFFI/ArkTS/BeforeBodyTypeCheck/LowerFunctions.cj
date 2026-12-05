@@ -6,7 +6,7 @@ package cjcj::sema.NativeFFI.ArkTS.BeforeBodyTypeCheck
 import std.collection.*
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as Anno
-import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, SourceManager}
+import cjcj::basic.{DiagnosticEngine, DiagKindRefactor, Range as BasicRange, SourceManager}
 import cjcj::modules.SemaImportManager
 import cjcj::sema.NativeFFI.ArkTS.Utils.*
 
@@ -60,7 +60,7 @@ private func FindSupport(imports: SemaImportManager, pkg: String, name: String):
 
 public func BindArkTSSupportReferences(owner: Decl, root: Node, imports: SemaImportManager, diag: DiagnosticEngine,
     references: HashMap<Node, Decl>, diagnosticName: String, anchor!: Option<Decl> = None,
-    reported!: HashSet<Decl> = HashSet<Decl>()): Bool {
+    reported!: HashSet<Decl> = HashSet<Decl>(), entryReports!: Option<HashSet<BasicRange>> = None): Bool {
     let staged = HashMap<Node, Decl>()
     let resolved = HashMap<String, Option<Decl>>()
     let valid = [true]
@@ -99,12 +99,15 @@ public func BindArkTSSupportReferences(owner: Decl, root: Node, imports: SemaImp
                     staged[node] = d
                 } else {
                     let at = anchor ?? owner
-                    if (valid[0] && (anchor.isNone() || (!owner.TestAttr(Attribute.COMPILER_ADD) &&
-                        !IsArkTSConversionExceptionSupport(declName)) || reported.add(at))) {
-                        if (IsArkTSConversionExceptionSupport(declName)) {
+                    let runtimeMissing = IsArkTSConversionExceptionSupport(declName)
+                    // A member's missing import must leave the class runtime diagnostic available.
+                    if ((valid[0] || (runtimeMissing && anchor.isSome() && entryReports.isNone())) &&
+                        (entryReports?.add(BasicRange(owner.begin, owner.end)) ?? true)) {
+                        if (runtimeMissing && reported.add(at)) {
                             let kind = if (at is ClassDecl) { "class" } else if (at is InterfaceDecl) { "interface" } else { "function" }
-                            DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_runtime_unavailable, at, kind, at.identifier.Val()).Emit()
-                        } else {
+                            let name = if (anchor.isSome()) { at.identifier.Val() } else { diagnosticName }
+                            DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_runtime_unavailable, at, kind, name).Emit()
+                        } else if (!runtimeMissing) {
                             DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_support_unavailable, owner, diagnosticName).Emit()
                         }
                     }
@@ -377,7 +380,7 @@ public func LowerArkTSFunctions(lower: ArkTSLoweringContext): Unit {
     let pkg = lower.ctx.curPackage ?? return;
     if (!PassEnabled(pkg)) { return }
     for (file in pkg.files) {
-        let reported = HashSet<Decl>()
+        let entryReports = HashSet<BasicRange>()
         for (decl in file.decls) {
             if (decl.TestAttr(Attribute.COMPILER_ADD) && decl.identifier.Val().startsWith(ARKTS_GENERATED_PREFIX)) {
                 var anchor = decl
@@ -388,7 +391,7 @@ public func LowerArkTSFunctions(lower: ArkTSLoweringContext): Unit {
                     }
                 }
                 if (!BindArkTSSupportReferences(decl, decl, lower.imports, lower.diag, lower.arktsSupportRefs,
-                    anchor.identifier.Val(), anchor: anchor, reported: reported)) { decl.EnableAttr(Attribute.IS_BROKEN) }
+                    anchor.identifier.Val(), anchor: anchor, entryReports: entryReports)) { decl.EnableAttr(Attribute.IS_BROKEN) }
             }
             if (let Some(fd) <- (decl as FuncDecl) && fd.TestAttr(Attribute.ARKTS_FUNCTION_WRAPPER) &&
                 let Some(fb) <- fd.funcBody && fb.body.isNone() && !IsGlobalVar(fd)) {

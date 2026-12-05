@@ -1331,24 +1331,22 @@ public func ArkTSDeclOptionsDiagnose(pkg: Package, diag: DiagnosticEngine): Unit
                 }
                 if (invalid) { break }
             }
-            if (let Some(f) <- (d as FuncDecl) && let Some(fb) <- f.funcBody && fb.body.isNone() &&
-                let Some(owner) <- f.outerDecl && (IsArkTSClassWrapper(owner) || IsArkTSPreparedInterface(owner) ||
-                (owner.HasAnno(ArkTSAnnotation.ARKTS) && owner.TestAttr(Attribute.FOREIGN)))) {
-                var hasRest = false
-                for (list in fb.paramLists) {
-                    for (p in list.params) { if (p.HasAnno(ArkTSAnnotation.ARKTS_REST_PARAM)) { hasRest = true } }
-                }
-                for (list in fb.paramLists) {
+            let body = if (let Some(f) <- (d as FuncDecl)) { f.funcBody }
+                else { (d as PrimaryCtorDecl)?.funcBody ?? None }
+            if (let Some(fb) <- body && fb.body.isNone() && ArkTSForeignClassLikeMember(d)) {
+                let hasRest = ArkTSBodyHasRestParam(fb)
+                for ((j, list) in fb.paramLists.iterator().enumerate()) {
                     for (i in 0..list.params.size) {
                         let p = list.params[i]
                         if (p.isNamedParam && p.assignment.isNone()) {
-                            if (f.identifier.Val() == "[]" && list.params.size == 2 && i == 1) { continue }
-                            if (!hasRest && !p.TestAnyAttr(Attribute.HAS_BROKEN, Attribute.IS_BROKEN)) {
+                            if (j == 0 && i == 1 && list.params.size == 2 && d is FuncDecl &&
+                                d.TestAttr(Attribute.OPERATOR) && d.identifier.Val() == "[]") { continue }
+                            if (!hasRest && !ArkTSParamIsBroken(p)) {
                                 DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_foreign_named_param_without_default,
-                                    p, p.identifier.Val(), f.identifier.Val()).Emit()
+                                    p, p.identifier.Val(), d.identifier.Val()).Emit()
                             }
-                            f.EnableAttr(Attribute.IS_BROKEN)
-                        } else if (DiagnoseArkTSDefaultedNamedParamNotOption(diag, p, f)) { f.EnableAttr(Attribute.IS_BROKEN) }
+                            d.EnableAttr(Attribute.IS_BROKEN)
+                        } else if (DiagnoseArkTSDefaultedNamedParamNotOption(diag, p, d)) { d.EnableAttr(Attribute.IS_BROKEN) }
                     }
                 }
             }

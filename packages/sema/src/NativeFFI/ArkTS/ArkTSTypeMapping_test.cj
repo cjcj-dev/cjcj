@@ -10,6 +10,7 @@ import cjcj::ast.*
 import cjcj::ast.AnnotationKind as Anno
 import cjcj::basic.{DiagnosticEngine, SourceManager, DiagCategory, DiagKindRefactor, DiagnosticBuilder}
 import cjcj::modules.{SemaCjoManager, SemaImportManager}
+import cjcj::option.{EnvironmentType, GlobalOptions}
 import cjcj::parse.Parser
 import cjcj::sema.NativeFFI.ArkTS.Utils.*
 
@@ -1586,6 +1587,124 @@ class ArkTSTypeMappingTest {
             d.SetTy(ClassTy(name, d, []))
             imports.AddGeneratedDeclToDeclMap(d)
         }
+    }
+
+    private func WithPreparedForeignType(source: String, run: (ArkTSLoweringContext, ClassLikeDecl, WrapperImports) -> Unit): Unit {
+        let experimental = ExperimentalEnabled()
+        let target = TargetSupported()
+        try {
+            SetExperimentalEnabled(true)
+            SetTargetSupported(true)
+            let sm = SourceManager()
+            diag.SetSourceManager(sm)
+            let opts = GlobalOptions()
+            opts.experimentalMode = true
+            opts.enableArktsInterop = true
+            opts.target.env = EnvironmentType.OHOS
+            let parser = Parser(source, diag, sm).EnableCustomAnno()
+            parser.SetCompileOptions(opts)
+            let file = parser.ParseTopLevel()
+            let pkg = Package("sample")
+            file.curPackage = pkg
+            pkg.files.add(file)
+            let owner = (file.decls[0] as ClassLikeDecl).getOrThrow()
+            owner.curFile = file
+            owner.fullPackageName = pkg.fullPackageName
+            let imports = WrapperImports()
+            PopulateSupport(imports)
+            AddArkTSInteropImports(ArrayList<Package>([pkg]), true, diag, sm, { _ => true })
+            PrepareClasses(pkg, diag, sm, imports)
+            PrepareInterfaces(pkg, diag, sm, imports)
+            @Assert(diag.GetErrorCount(), 0u64)
+            @Assert(IsArkTSClassWrapper(owner) || IsArkTSPreparedInterface(owner))
+            let lower = CreateArkTSLoweringContext(ASTContext(pkg), diag, sm, imports, { t =>
+                if (let Some(written) <- (t as PrimitiveType)) { written.SetTy(PrimitiveTy(written.kind)) }
+            }, { _ => }, references: HashMap<Node, Decl>())
+            let _ = diag.DisableDiagnose()
+            run(lower, owner, imports)
+        } finally {
+            diag.EnableDiagnose()
+            SetExperimentalEnabled(experimental)
+            SetTargetSupported(target)
+        }
+    }
+
+    private func LowerPreparedForeignType(lower: ArkTSLoweringContext): Unit {
+        LowerArkTSClasses(lower, { _ => throw Exception("unexpected default argument") },
+            { _ => throw Exception("unexpected None") }, { _, _ => throw Exception("unexpected function type") })
+    }
+
+    @TestCase
+    func ForeignInterfaceOptionalParamBreaksInterfaceAndImpl(): Unit {
+        WithPreparedForeignType(#"@ArkTS
+public foreign interface Listener {
+    func read(x!: Int32 = 1): Int32
+}"#, { lower, owner, imports =>
+            let impl = ArkTSInterfaceImpl(owner, imports).getOrThrow()
+            @Expect(impl.identifier.Val(), "Listener$arkts_impl")
+            LowerPreparedForeignType(lower)
+            let reported = diag.GetStoredDiags()
+            @Expect(reported.size, 1)
+            @Expect(reported[0].rKind, DiagKindRefactor.sema_arkts_foreign_interface_invalid)
+            @Expect(reported[0].errorMessage.contains("optional parameters on foreign interface members"))
+            @Expect(owner.TestAttr(Attribute.IS_BROKEN))
+            @Expect(impl.TestAttr(Attribute.IS_BROKEN))
+        })
+    }
+
+    @TestCase
+    func ForeignPropertiesReportMissingSupportSeparatelyFromRuntime(): Unit {
+        WithPreparedForeignType(#"@ArkTS
+public foreign class Point {
+    public prop visible: Bool
+    public prop selected: Bool
+}"#, { lower, owner, imports =>
+            for (member in owner.GetMemberDecls()) {
+                if (let Some(property) <- (member as PropDecl)) {
+                    let getter = property.getters[0]
+                    @Assert(getter.TestAttr(Attribute.COMPILER_ADD))
+                    getter.curFile = owner.curFile
+                    getter.begin = property.begin
+                    getter.end = property.end
+                }
+            }
+            imports.packageDecls.remove(ARKTS_INTEROP_FULL_PACKAGE)
+            imports.members[ARKTS_CORE_PACKAGE].remove(ARKTS_CONVERSION_EXCEPTION)
+            LowerPreparedForeignType(lower)
+            let reported = diag.GetStoredDiags()
+            @Expect(reported.size, 3)
+            let properties = ArrayList<String>()
+            var runtimeCount = 0
+            for (d in reported) {
+                if (d.rKind == DiagKindRefactor.sema_arkts_foreign_support_unavailable) {
+                    properties.add(d.errorMessage)
+                } else if (d.rKind == DiagKindRefactor.sema_arkts_foreign_runtime_unavailable) {
+                    runtimeCount++
+                    @Expect(d.GetBegin() == owner.GetBegin())
+                    @Expect(d.errorMessage.contains("class 'Point'"))
+                }
+            }
+            @Expect(properties.size, 2)
+            @Expect(properties.any({ msg => msg.contains("'visible'") }))
+            @Expect(properties.any({ msg => msg.contains("'selected'") }))
+            @Expect(runtimeCount, 1)
+        })
+    }
+
+    @TestCase
+    func BrokenForeignPropertyIsNotDiagnosedAgain(): Unit {
+        WithPreparedForeignType(#"@ArkTS
+public foreign class Point {
+    public prop broken: Missing
+    public prop unchecked: Missing
+}"#, { lower, owner, _ =>
+            owner.GetMemberDecls()[0].EnableAttr(Attribute.IS_BROKEN)
+            LowerPreparedForeignType(lower)
+            let reported = diag.GetStoredDiags()
+            @Expect(reported.size, 1)
+            @Expect(reported[0].rKind, DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported)
+            @Expect(reported[0].errorMessage.contains("'unchecked'"))
+        })
     }
 
     @TestCase

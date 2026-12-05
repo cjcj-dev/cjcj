@@ -224,7 +224,7 @@ private func LowerProperty(lower: ArkTSLoweringContext, owner: ClassLikeDecl, pd
             else if (InstallArkTSBody(lower, fd, code, loc.literals, refs, owner: owner, reported: reported)) {
                 fd.DisableAttr(Attribute.ABSTRACT)
                 if (iface) { Promote(fd) }
-            } else { fd.EnableAttr(Attribute.IS_BROKEN) }
+            } else if (!fd.TestAttr(Attribute.IS_BROKEN)) { Refuse(lower, owner, fd, "cannot generate the wrapper body") }
             if (iface && fd.TestAttr(Attribute.IS_BROKEN)) { pd.EnableAttr(Attribute.IS_BROKEN) }
         }
     }
@@ -291,7 +291,8 @@ public func LowerArkTSClasses(lower: ArkTSLoweringContext, desugarDefaults: (Fun
                     if (let Some(f) <- (member as FuncDecl)) { LowerMethod(lower, owner, f, loc, reported) }
                 }
                 for (member in owner.GetMemberDecls()) {
-                    if (let Some(p) <- (member as PropDecl)) { LowerProperty(lower, owner, p, loc, reported) }
+                    if (let Some(p) <- (member as PropDecl) && (owner is InterfaceDecl ||
+                        !p.TestAnyAttr(Attribute.COMPILER_ADD, Attribute.IS_BROKEN))) { LowerProperty(lower, owner, p, loc, reported) }
                 }
             }
             if (let Some(id) <- (owner as InterfaceDecl) && id.TestAttr(Attribute.IS_BROKEN)) { MarkImpl(lower, id) }

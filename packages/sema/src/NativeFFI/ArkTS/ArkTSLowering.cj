@@ -250,9 +250,13 @@ public func AttachEnumMembers(desc: ArkTSTypeDesc, classify: (Option<Type>) -> A
 
 public func ArkTSClassifyValuePosition(ty: Option<Ty>, imports: SemaImportManager, resolve: (Type) -> Unit,
     allowNestedOptional!: Bool = false): ArkTSTypeDesc {
+    return ArkTSClassifyValuePosition(ty, imports, allowNestedOptional, { t => ArkTSClassifyPosition(t, imports, resolve) })
+}
+
+private func ArkTSClassifyValuePosition(ty: Option<Ty>, imports: SemaImportManager, allowNestedOptional: Bool,
+    classify: (Option<Type>) -> ArkTSTypeDesc): ArkTSTypeDesc {
     let desc = ArkTSClassifyType(ty, imports: imports, allowNestedOptional: allowNestedOptional)
-    AttachEnumMembers(desc, { t => ArkTSClassifyPosition(t, imports, resolve) },
-        { t => ArkTSClassifyValuePosition(t, imports, resolve) }, imports)
+    AttachEnumMembers(desc, classify, { t => ArkTSClassifyValuePosition(t, imports, false, classify) }, imports)
     return desc
 }
 
@@ -282,8 +286,7 @@ public func CheckArkTSExportedVariables(lower: ArkTSLoweringContext): Unit {
     for (file in pkg.files) {
         for (decl in file.decls) {
             if (let Some(v) <- (decl as VarDecl) && Exported(v) && v.typeNode.isNone() && Ty.IsTyCorrect(v.GetTy())) {
-                let desc = ArkTSClassifyType(v.GetTy(), imports: lower.imports, allowNestedOptional: true)
-                AttachEnumMembers(desc, { t => lower.classify(t, false) }, { t => ArkTSClassifyType(t, imports: lower.imports) }, lower.imports)
+                let desc = ArkTSClassifyValuePosition(v.GetTy(), lower.imports, true, { t => lower.classify(t, false) })
                 CheckExported(desc, v, v.GetTy(), lower.diag)
             }
         }

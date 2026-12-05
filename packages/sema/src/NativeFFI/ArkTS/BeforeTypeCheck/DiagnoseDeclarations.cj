@@ -122,14 +122,17 @@ public func DiagnoseArkTSDeclarations(pkg: Package, diag: DiagnosticEngine): Uni
                         t.ToString()
                     } else { decl.identifier.Val() }
                     DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_annotation_placement_invalid, anno, kind, display).Emit()
-                } else if (top && !(decl is EnumDecl) && !(decl is FuncDecl && IsArkTSEntry((decl as FuncDecl).getOrThrow())) &&
+                } else if (top && (decl is FuncDecl || decl is ClassDecl || decl is InterfaceDecl || decl.astKind == ASTKind.VAR_DECL) &&
+                    !(decl is FuncDecl && IsArkTSEntry((decl as FuncDecl).getOrThrow())) &&
                     CheckArkTSOptionLayer(anno).problem == ArkTSOptionProblem.NONE) {
                     for (arg in anno.args) {
-                        if (arg.name.Val() == "module" && let Some(expr) <- arg.expr &&
-                            let Some(lit) <- (expr as LitConstExpr) && !lit.stringValue.trimAscii().isEmpty()) {
+                        if (arg.name.Val() != "module") { continue }
+                        if (let Some(expr) <- arg.expr && let Some(lit) <- (expr as LitConstExpr) &&
+                            lit.kind == LitConstKind.STRING && !ArkTSOptionValueEmpty(lit.stringValue)) {
                             DiagnoseRefactor(diag, DiagKindRefactor.sema_arkts_option_module_only_foreign, expr,
                                 decl.identifier.Val()).Emit()
                         }
+                        break
                     }
                 }
                 break
