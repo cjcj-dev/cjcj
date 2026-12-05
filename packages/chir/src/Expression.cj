@@ -2768,7 +2768,7 @@ private func ValueIdsToString(values: ArrayList<Value>): String {
     return JoinStrings(parts, ", ")
 }
 
-private func HasGenericInNonFuncScope(ty: Type): Bool {
+func HasGenericInNonFuncScope(ty: Type): Bool {
     let hasGenericInNonFuncScope = ArrayList<Bool>()
     hasGenericInNonFuncScope.add(false)
     ty.VisitTypeRecursively({ current: Type =>
@@ -2836,7 +2836,7 @@ private func TransformGenericIfNeeded(value: Value, expectedTy: Type, builder: C
     return (None, ArrayList<Expression>())
 }
 
-private func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
+func LeftTypeIsBoxOfRightType(left: Type, right: Type): Bool {
     if (!left.IsRef()) {
         return false
     }
