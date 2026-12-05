@@ -754,6 +754,7 @@ public func SetDeclTy(typeManager: TypeManager, decl: Decl): Unit {
 
 public func SetTypeAliasDeclTy(typeManager: TypeManager, ctx: ASTContext, tad: TypeAliasDecl,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): Unit {
+    if (tad.TestAttr(Attribute.IS_BROKEN)) { return }
     SetDeclTy(typeManager, tad)
     if (let Some(typeNode) <- tad.typeNode) {
         typeNode.SetTy(GetTyFromASTType(typeManager, ctx, typeNode, importManager: importManager, diag: diag))
@@ -861,6 +862,7 @@ public func SetTypeTy(typeManager: TypeManager, ctx: ASTContext, typeNode: Type,
 }
 
 public func SubstituteTypeAliasForAlias(typeManager: TypeManager, tad: TypeAliasDecl): Unit {
+    if (tad.TestAttr(Attribute.IS_BROKEN)) { return }
     let walker = Walker(tad, visitPre: { node: Node =>
         if (let Some(typeNode) <- (node as Type)) {
             if (node.astKind == ASTKind.THIS_TYPE || node.astKind == ASTKind.INVALID_TYPE) {
@@ -941,6 +943,9 @@ public func ResolveNames(typeManager: TypeManager, ctx: ASTContext,
     importManager!: Option<SemaImportManager> = None, diag!: Option<BasicDiagnosticEngine> = None): Unit {
     let box = ResolveTypeWalkerBox(typeManager, ctx)
     let resolveSingleType = { node: Node =>
+        if (node.astKind == ASTKind.TYPE_ALIAS_DECL && node.TestAttr(Attribute.IS_BROKEN)) {
+            return VisitAction.SKIP_CHILDREN
+        }
         if (let Some(typeNode) <- (node as Type)) {
             if (typeNode.astKind == ASTKind.THIS_TYPE || typeNode.astKind == ASTKind.INVALID_TYPE) {
                 return VisitAction.WALK_CHILDREN

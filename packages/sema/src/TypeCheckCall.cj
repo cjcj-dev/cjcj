@@ -583,7 +583,7 @@ private func SyntaxFilterCandidates(typeManager: TypeManager, ce: CallExpr, cand
                 continue
             }
             if (arg.TestAttr(Attribute.IMPLICIT_ADD)) {
-                definitelyMismatch = paramTys.isEmpty() || !IsTrailingClosureParam(paramTys[paramTys.size - 1])
+                definitelyMismatch = paramTys.isEmpty() || !IsPossibleTrailingClosureParam(paramTys[paramTys.size - 1])
                 break
             }
             if (arg.name.Empty() && paramTys.size <= idx) {
@@ -2542,7 +2542,7 @@ private func PrepareTyArgsSynthesis(typeManager: TypeManager, diag: Option<Basic
     if (stat.argTys.size != ce.args.size) {
         return ErrOrSubst(SolvingErrInfo())
     }
-    if (NeedSynOnUsed(fd)) {
+    if (NeedSynOnUsed(fd) && Ty.IsTyCorrect(retTyUB)) {
         if (let Some(synthesizer) <- declSynthesizer) {
             let _ = synthesizer(fd)
         }
@@ -4322,7 +4322,7 @@ internal func MatchFunctionForCall(ctx: Option<ASTContext>, candidates: ArrayLis
     exprSynthesizer!: Option<(Expr) -> Ty> = None,
     effectiveArgChecker!: Option<CallArgChecker> = None): (ArrayList<FuncDecl>, SubstPack) {
     // C++ src/Sema/TypeCheckCall.cpp:2011 MatchFunctionForCall.
-    let tyVarScope = BeginTyVarScope(typeManager)
+    let tyVarScope = TyVarScope(typeManager, introducingNode: ce)
     let argCombinations = if (let Some(ctxValue) <- ctx) {
         GetArgsCombination(typeManager, diag, ctxValue, ce, argSynthesizer, exprSynthesizer, declSynthesizer)
     } else {
@@ -4893,8 +4893,7 @@ private func CheckGenericCallCompatible(typeManager: TypeManager, diag: Option<B
                     matched = false
                     break
                 }
-                // C++ TypeCheckCall.cpp:1094 — uses the original (pre-substitution) param type.
-                if (!CheckUseTrailingClosureWithFunctionType(diag, ce.args[i], paramTyInArgOrder[i], fd)) {
+                if (!CheckUseTrailingClosureWithFunctionType(diag, ce.args[i], paramTy, fd)) {
                     matched = false
                     break
                 }
@@ -4927,25 +4926,16 @@ private func CheckGenericCallCompatible(typeManager: TypeManager, diag: Option<B
     return None
 }
 
-// Syntax filtering and final argument checking must agree on the callable parameter.
-private func IsTrailingClosureParam(param: Ty): Bool {
+private func IsPossibleTrailingClosureParam(param: Ty): Bool {
     let ty = GetRealNonOptionTy(param)
-    if (let Some(genericTy) <- (ty as GenericsTy)) {
-        for (upper in genericTy.upperBounds) {
-            if (upper.IsFunc()) {
-                return true
-            }
-        }
-        return false
-    }
-    return ty.IsFunc()
+    return ty.IsGeneric() || ty.IsFunc()
 }
 
 // C++ src/Sema/TypeCheckCall.cpp:605 CheckUseTrailingClosureWithFunctionType.
 private func CheckUseTrailingClosureWithFunctionType(diag: Option<BasicDiagnosticEngine>, arg: FuncArg,
     originalTy: Ty, candidate: FuncDecl): Bool {
     // Implicit added func argument is added by trailing closure.
-    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || IsTrailingClosureParam(originalTy)) {
+    if (!arg.TestAttr(Attribute.IMPLICIT_ADD) || GetRealNonOptionTy(originalTy).IsFunc()) {
         return true
     }
     arg.SetTy(TypeManager.GetInvalidTy())

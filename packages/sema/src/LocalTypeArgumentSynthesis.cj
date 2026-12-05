@@ -659,7 +659,7 @@ public class LocalTypeArgumentSynthesis {
                 } else if (lb.IsAny()) {
                     cms.values[0].hasAnyTy = true
                 }
-                if (deterministic && IsGreedySolution(paramVar, lb, false)) {
+                if (deterministic && tyMgr.IsUsableInferenceBound(paramVar, lb) && IsGreedySolution(paramVar, lb, false)) {
                     ub = lb
                     let eq = cms.values[0].constraint.GetOrCreate(paramVar).eq
                     if (eq.IsEmpty()) {
@@ -679,7 +679,7 @@ public class LocalTypeArgumentSynthesis {
                 } else if (ub.IsAny()) {
                     cms.values[0].hasAnyTy = true
                 }
-                if (deterministic && IsGreedySolution(argVar, ub, true)) {
+                if (deterministic && tyMgr.IsUsableInferenceBound(argVar, ub) && IsGreedySolution(argVar, ub, true)) {
                     lb = ub
                     let eq = cms.values[0].constraint.GetOrCreate(argVar).eq
                     if (eq.IsEmpty()) {
@@ -699,21 +699,23 @@ public class LocalTypeArgumentSynthesis {
         }
         let lb = lbTTy.ty
         let ub = ubTTy.ty
+        let usableLower = Ty.IsTyCorrect(lb) && tyMgr.IsUsableInferenceBound(tyVar, lb)
+        let usableUpper = Ty.IsTyCorrect(ub) && tyMgr.IsUsableInferenceBound(tyVar, ub)
         let c = cms.values[0].constraint
-        if (Ty.IsTyCorrect(lb)) {
+        if (usableLower) {
             let bounds = TyVarBounds()
             bounds.lbs.Add(lb)
             bounds.lb2Blames.add(TyBlameEntry(lb, blames: lbTTy.blames.Clone()))
             InsertConstraint(c, tyVar, bounds)
         }
-        if (Ty.IsTyCorrect(ub)) {
+        if (usableUpper) {
             let bounds = TyVarBounds()
             bounds.ubs.Add(ub)
             bounds.ub2Blames.add(TyBlameEntry(ub, blames: ubTTy.blames.Clone()))
             InsertConstraint(c, tyVar, bounds)
         }
 
-        if (Ty.IsTyCorrect(lb)) {
+        if (usableLower) {
             let tyVarBounds = c.GetOrCreate(tyVar)
             let ubs = tyVarBounds.ubs.Clone()
             let ub2Blames = cloneTyBlameEntries(tyVarBounds.ub2Blames)
@@ -749,7 +751,7 @@ public class LocalTypeArgumentSynthesis {
                 }
             }
         }
-        if (Ty.IsTyCorrect(ub)) {
+        if (usableUpper) {
             let tyVarBounds = c.GetOrCreate(tyVar)
             let lbs = tyVarBounds.lbs.Clone()
             let lb2Blames = cloneTyBlameEntries(tyVarBounds.lb2Blames)

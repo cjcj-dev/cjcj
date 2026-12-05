@@ -325,7 +325,7 @@ public class OverrideFunctionResolver {
     }
 
     public func GetTopOverriddenFuncs(instBaseTy: Ty, funcDecl: FuncDecl): MemberFuncSet {
-        // Share completed subproblems within this one query only: the cache is not kept across
+        // Share subproblems within this one query only: the cache is not kept across
         // compiler stages, incremental compilations or independent queries.
         return GetTopOverriddenFuncs(instBaseTy, funcDecl, HashMap<TopOverriddenFuncsKey, MemberFuncSet>())
     }
@@ -336,6 +336,8 @@ public class OverrideFunctionResolver {
         if (let Some(found) <- cache.get(key)) {
             return found
         }
+        // A back edge contributes no completed roots to this path.
+        cache[key] = MemberFuncSet()
         let baseDecl = Ty.GetInheritableDeclPtrOfTy(Some(instBaseTy))
         let superDecls = TreeSet<ClassLikeDecl>()
         let extendDecls = TreeSet<ExtendDecl>()

@@ -5528,6 +5528,11 @@ extend TypeChecker {
             funcBody.Clear()
             if (let Some(body) <- funcBody.body) {
                 let walker = Walker(body, visitPre: { node: Node =>
+                    // PreCheck owns the generic parameter type and the default argument marker.
+                    if (node is GenericParamDecl) { return VisitAction.SKIP_CHILDREN }
+                    if (node is FuncParam && node.TestAttr(Attribute.HAS_INITIAL)) {
+                        return VisitAction.WALK_CHILDREN
+                    }
                     if (((node as Decl).isSome() || (node as Expr).isSome()) && !Ty.IsInitialTy(node.GetTy())) {
                         node.Clear()
                     }
@@ -5778,7 +5783,7 @@ extend TypeChecker {
         retType.begin = le.begin
         retType.end = le.end
 
-        let tyVarScope = BeginTyVarScope(impl.typeManager)
+        let tyVarScope = TyVarScope(impl.typeManager, introducingNode: le)
         for (param in funcBody.paramLists[0].params) {
             let paramTy = if (let Some(typeNode) <- param.typeNode) {
                 SynthesizeNode(ctx, SynPos.NONE, typeNode)

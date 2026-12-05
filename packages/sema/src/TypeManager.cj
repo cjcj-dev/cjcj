@@ -39,12 +39,15 @@ public let INT32_SIZE: Int64 = 4
 
 public class TyVarScope {
     private var manager: Option<TypeManager> = None
+    private var introducingNode: Option<Node> = None
+    private var innerParams: Option<HashSet<Int64>> = None
     private let tyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     private var closed: Bool = false
 
     public init() {}
 
-    public init(typeManager: TypeManager) {
+    public init(typeManager: TypeManager, introducingNode!: Option<Node> = None) {
+        this.introducingNode = introducingNode
         manager = typeManager
         typeManager.PushTyVarScope(this)
     }
@@ -62,6 +65,18 @@ public class TyVarScope {
             }
         }
         return false
+    }
+
+    func ContainsGenericParam(decl: GenericParamDecl): Bool {
+        let root = introducingNode ?? return false
+        if (let Some(params) <- innerParams) { return params.contains(decl.objectId) }
+        let params = HashSet<Int64>()
+        let _ = Walker(root, visitPre: { node: Node =>
+            if (node is GenericParamDecl) { params.add(node.objectId) }
+            VisitAction.WALK_CHILDREN
+        }).Walk()
+        innerParams = Some(params)
+        return params.contains(decl.objectId)
     }
 
     public func AddUnsolvedTyVars(out: ArrayList<GenericsTy>, unsolved: ArrayList<GenericsTy>): Unit {
@@ -3357,6 +3372,18 @@ public class TypeManager {
             idx++
         }
         return None
+    }
+
+    func IsUsableInferenceBound(tyVar: GenericsTy, bound: Ty): Bool {
+        if (!bound.HasGeneric() || bound.IsPlaceholder()) { return true }
+        let depth = findTyVarScopeDepth(tyVar) ?? return true
+        for (ty in bound.GetGenericTyArgs()) {
+            if ((let Some(param) <- (ty as GenericsTy)) && !param.isPlaceholder &&
+                (let Some(decl) <- param.decl) && tyVarScopes[depth].ContainsGenericParam(decl)) {
+                return false
+            }
+        }
+        return true
     }
 
     private func currentTyVarScopeDepth(): Int64 {
