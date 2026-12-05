@@ -1191,8 +1191,10 @@ public class ArenaAST2CHIR {
                 break
             }
         }
-        ArenaRunPreparedSlots<ArenaTranslator, ChirFuncArena>(initWorks, initBodies, initErrors, lowerWorkers,
-            { work: ArenaTranslator => work.Run() })
+        arena.typeArena.WithReadOnlyTypes({ =>
+            ArenaRunPreparedSlots<ArenaTranslator, ChirFuncArena>(initWorks, initBodies, initErrors, lowerWorkers,
+                { work: ArenaTranslator => work.Run() })
+        })
         for (i in 0..initCount) {
             let (decl, fn) = initializerBodies[i]
             let oldCount = cold.GetGlobalFunctionsRef().size
@@ -2500,7 +2502,7 @@ public class ArenaAST2CHIR {
                 PrepareDirectWindow(arena, items, lo, hi, preFilter, directPending, fallbackPending)
             }
             try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
-                RunDirectBatch(directPending, directOutput, workerCount)
+                arena.typeArena.WithReadOnlyTypes({ => RunDirectBatch(directPending, directOutput, workerCount) })
             }
             lo = hi
             if (lo >= itemCount) { break }
