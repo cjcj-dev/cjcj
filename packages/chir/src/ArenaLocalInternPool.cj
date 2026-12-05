@@ -2,12 +2,12 @@ package cjcj::chir
 
 import std.collection.*
 
-public struct ArenaProvisionalRemap {
+public struct ProvisionalIdMaps {
     public let strMap: Array<StrId>
     public let typeMap: Array<ChirTypeId>
     public let constMap: Array<ConstId>
 
-    init(strings: Array<StrId>, types: Array<ChirTypeId>, constants: Array<ConstId>) {
+    init(strings: Array<StrId>, types: Array<ChirTypeId>, constants!: Array<ConstId>) {
         strMap = strings
         typeMap = types
         constMap = constants
@@ -177,7 +177,7 @@ public class ArenaLocalInternPool {
     public func LookupGlobal(global: GlobalVar): GlobalId { types.BoundGlobal(global).getOrThrow() }
     public func LookupDefinition(def: CustomTypeDef): DefId { types.BoundDefinition(def).getOrThrow() }
 
-    public func CommitTo(target: ChirTypeArena): ArenaProvisionalRemap {
+    public func CommitTo(target: ChirTypeArena): ProvisionalIdMaps {
         ArenaRequire(refEq(types, target) && !target.IsReadOnly(), "invalid local intern pool commit")
         let strMap = Array<StrId>(strings.size, { i => target.strings.Intern(strings[i]) })
         let typeMap = Array<ChirTypeId>(rows.size, repeat: ARENA_INVALID_ID)
@@ -210,6 +210,6 @@ public class ArenaLocalInternPool {
             }
             target.InternConstant(row)
         })
-        return ArenaProvisionalRemap(strMap, typeMap, constMap)
+        return ProvisionalIdMaps(strMap, typeMap, constants: constMap)
     }
 }

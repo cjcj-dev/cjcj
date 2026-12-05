@@ -161,7 +161,7 @@ public class ArenaBodyBuilder {
 
     public func FlattenForIn(): Unit {
         if (hasForIn) {
-            ArenaFlatForIn().RunOnFunc(body, pool.ImportType(context.GetBoolTy()))
+            ArenaFlatForIn().RunOnFunc(body, pool.ImportType(context.GetBoolTy()), markAsCompileTimeValue: inConstFunc)
             hasForIn = false
         }
     }

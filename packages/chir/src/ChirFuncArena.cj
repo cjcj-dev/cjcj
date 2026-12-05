@@ -225,7 +225,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     // consuming opcode. Typed stores can also be patched before consumption.
     private var spanFixups: Option<HashMap<UInt32, Option<Bool>>> = None
     private var receiverUpdates: Option<HashMap<UInt32, ArrayList<ChirTypeId>>> = None
-    private var literalRetypes: Option<HashSet<UInt32>> = None
+    private var literalRetypes: Option<ArrayList<UInt32>> = None
     private var frozen = false
     private var verified = false
     private let globalUsesDirtyFlag = AtomicOptionReference<AtomicBool>()
@@ -763,8 +763,9 @@ public class ChirFuncArena <: ChirArenaEditor {
         else if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
         if (ArenaValueTag(id) == ARENA_LITERAL && row.typeId != typeId) {
             if (ArenaIsProvisionalId(typeId) || ArenaIsProvisionalId(row.meta) || typeArena.IsReadOnly()) {
-                let deferred = literalRetypes ?? HashSet<UInt32>()
-                deferred.add(ArenaValueIndex(id))
+                let deferred = literalRetypes ?? ArrayList<UInt32>()
+                let index = ArenaValueIndex(id)
+                if (!deferred.contains(index)) { deferred.add(index) }
                 literalRetypes = Some(deferred)
                 provisional = true
             } else {
@@ -1191,8 +1192,11 @@ public class ChirFuncArena <: ChirArenaEditor {
         }
     }
 
-    public func PatchProvisionalIds(strMap: Array<StrId>, typeMap: Array<ChirTypeId>, constMap: Array<ConstId>): Unit {
+    public func PatchProvisionalIds(maps: ProvisionalIdMaps): Unit {
         if (!provisional) { return }
+        let strMap = maps.strMap
+        let typeMap = maps.typeMap
+        let constMap = maps.constMap
         Mutable()
         if (let Some(fixups) <- spanFixups) {
             for ((_, domain) in fixups) {

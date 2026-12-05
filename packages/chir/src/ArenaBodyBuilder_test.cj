@@ -26,9 +26,9 @@ private class BodyBuilderFixture {
         body.SetGroupEntry(group, entry)
     }
 
-    func Commit(): ArenaProvisionalRemap {
+    func Commit(): ProvisionalIdMaps {
         let ids = pool.CommitTo(types)
-        body.PatchProvisionalIds(ids.strMap, ids.typeMap, ids.constMap)
+        body.PatchProvisionalIds(ids)
         return ids
     }
 
@@ -88,7 +88,7 @@ class ArenaBodyBuilderTest {
             f.Commit()
             @Expect(!f.body.hasProvisionalIds)
             f.body.Freeze(verify: true)
-            f.body.PatchProvisionalIds([], [], [])
+            f.body.PatchProvisionalIds(ProvisionalIdMaps([], [], constants: []))
         }
     }
 
@@ -278,6 +278,7 @@ class ArenaBodyBuilderTest {
             let f = BodyBuilderFixture()
             let b = f.b
             f.types.WithReadOnlyTypes({ =>
+                b.inConstFunc = true
                 let v = b.CreateLocalVar(f.ctx.GetInt64Ty())
                 let cond = b.CreateLocalVar(f.ctx.GetRefTy(f.ctx.GetBoolTy()))
                 let groups = [f.Child(), f.Child(), f.Child()]
@@ -293,6 +294,12 @@ class ArenaBodyBuilderTest {
                 b.FlattenForIn()
                 @Expect(!b.hasForIn)
                 @Expect(f.body.IsDeleted(expr))
+                for (block in ArenaGroupBlocks(f.body, f.group)) {
+                    if (block != f.entry) {
+                        @Expect(f.body.ValueAttributes(f.body.ReadBlock(block).value)[0] & ArenaAttr(Attribute.CONST),
+                            ArenaAttr(Attribute.CONST))
+                    }
+                }
                 let n = f.body.ExprCount()
                 b.FlattenForIn()
                 @Expect(n, f.body.ExprCount())
@@ -494,6 +501,12 @@ private func BuilderWire(jobs: Int64): (Array<UInt8>, Array<UInt32>) {
                 let block = b.CreateBlock(group)
                 body.SetGroupEntry(group, block)
                 let number = b.CreateConstant(ty, IntLiteral(i % 7), block)
+                for (j in 0..2) {
+                    let lit = body.CreateValue(ARENA_LITERAL, pool.ImportType(ty),
+                        meta: pool.ImportConstant(IntLiteral(i + j), ty))
+                    body.UpdateValueType(lit, pool.ImportType(c.GetInt32Ty()))
+                    body.UpdateValueType(lit, pool.ImportType(c.GetInt16Ty()))
+                }
                 let name = "worker${i % 4}"
                 let debug = b.CreateDebug(c.GetUnitTy(), number, name, block)
                 body.SetExprLocation(b.DefExpr(debug), b.Encode(DebugLocation(name, UInt32(i + 1), Position(1, 1), Position(1, 3))))
@@ -506,12 +519,13 @@ private func BuilderWire(jobs: Int64): (Array<UInt8>, Array<UInt32>) {
             pool
         })
     })
+    let remaps = Array<ProvisionalIdMaps>(pools.size, { i => pools[i].CommitTo(types) })
     let orderedIds = ArrayList<UInt32>()
     for (chunk in chunks) {
-        let ids = pools[chunk].CommitTo(types)
+        let ids = remaps[chunk]
         for (i in (chunk * chunkSize)..((chunk + 1) * chunkSize)) {
             let body = bodies[i]
-            body.PatchProvisionalIds(ids.strMap, ids.typeMap, ids.constMap)
+            body.PatchProvisionalIds(ids)
             body.Freeze(verify: true)
             for (index in 0..body.ValueCount()) {
                 let id = body.ValueIdAt(index)

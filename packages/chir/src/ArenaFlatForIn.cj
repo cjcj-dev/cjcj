@@ -168,26 +168,28 @@ public class ArenaFlatForIn {
         RunOnFunc(body, ARENA_INVALID_ID)
     }
 
-    public func RunOnFunc(body: ChirFuncArena, boolType: ChirTypeId): Unit {
+    public func RunOnFunc(body: ChirFuncArena, boolType: ChirTypeId, markAsCompileTimeValue!: Bool = false): Unit {
         if (body.FunctionId() != ARENA_INVALID_ID &&
             (body.Types().ReadFunction(body.FunctionId()).attrBits & ArenaAttr(Attribute.SKIP_ANALYSIS)) != 0) {
             return
         }
         body.Unfreeze()
-        FlattenGroup(body, body.RootGroup(), boolType)
+        let markConst = markAsCompileTimeValue || (body.FunctionId() != ARENA_INVALID_ID &&
+            (body.Types().ReadFunction(body.FunctionId()).attrBits & ArenaAttr(Attribute.CONST)) != 0)
+        FlattenGroup(body, body.RootGroup(), boolType, markConst)
     }
 
-    private func FlattenGroup(body: ChirFuncArena, group: GroupId, boolType: ChirTypeId): Unit {
+    private func FlattenGroup(body: ChirFuncArena, group: GroupId, boolType: ChirTypeId, markConst: Bool): Unit {
         for (block in ArenaGroupBlocks(body, group)) {
             var expr = body.ReadBlock(block).firstExpr
             while (expr != ARENA_INVALID_ID) {
                 let children = body.OwnedGroups(expr)
-                for (i in 0..children.len) { FlattenGroup(body, body.IdAt(children, i), boolType) }
+                for (i in 0..children.len) { FlattenGroup(body, body.IdAt(children, i), boolType, markConst) }
                 let next = body.ReadLink(expr).next
                 match (ArenaExprKind(body.ReadExpr(expr).kind)) {
-                    case ExprKind.FORIN_RANGE => Flatten(body, group, expr, boolType, 2, 0, 1)
-                    case ExprKind.FORIN_ITER => Flatten(body, group, expr, boolType, 1, 2, 0)
-                    case ExprKind.FORIN_CLOSED_RANGE => Flatten(body, group, expr, boolType, 0, 2, 1)
+                    case ExprKind.FORIN_RANGE => Flatten(body, group, expr, boolType, markConst, 2, 0, 1)
+                    case ExprKind.FORIN_ITER => Flatten(body, group, expr, boolType, markConst, 1, 2, 0)
+                    case ExprKind.FORIN_CLOSED_RANGE => Flatten(body, group, expr, boolType, markConst, 0, 2, 1)
                     case _ => ()
                 }
                 expr = next
@@ -195,8 +197,8 @@ public class ArenaFlatForIn {
         }
     }
 
-    private func Flatten(body: ChirFuncArena, group: GroupId, expr: ExprId, boolType: ChirTypeId, first: Int64, second: Int64,
-        third: Int64): Unit {
+    private func Flatten(body: ChirFuncArena, group: GroupId, expr: ExprId, boolType: ChirTypeId, markConst: Bool,
+        first: Int64, second: Int64, third: Int64): Unit {
         let parent = body.ReadLink(expr).parent
         let continuation = body.CreateBlock(group)
         var next = body.ReadLink(expr).next
@@ -206,6 +208,10 @@ public class ArenaFlatForIn {
             next = following
         }
         let test = body.CreateBlock(group)
+        if (markConst) {
+            body.SetBlockAttributes(continuation, ArenaAttr(Attribute.CONST), 0)
+            body.SetBlockAttributes(test, ArenaAttr(Attribute.CONST), 0)
+        }
         let cond = body.Operand(expr, 1)
         let loadedType = if (boolType == ARENA_INVALID_ID) { ArenaStripRefs(body.Types(), body.ReadValue(cond).typeId) }
             else { boolType }
