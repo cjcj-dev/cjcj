@@ -250,6 +250,11 @@ private func ArenaCaptureFunctionABI(pkg: ChirArenaPackage, fn: Function, id: Fu
     ArenaSetFunctionLinkage(pkg, id, UInt8(BasicLinkageIndex(fn.GetLinkTypeInfo())))
     ArenaSetFunctionAnnotation(pkg, id,
         ArenaAnnotationSlot(CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(fn.GetSkipCheck()))))
+    if (let Some(raw) <- fn.GetWrappedRawMethod()) {
+        let rawId = pkg.FindFunctionId(raw) ?? types.BoundFunction(raw) ?? types.ImportFunctionDecl(raw)
+        ArenaSetFunctionAnnotation(pkg, id,
+            ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD, UInt64(rawId)))
+    }
     let warning = fn.GetDebugLocationInfoForWarning()
     if (ToRangeIfNotZero(warning)[0]) {
         ArenaSetFunctionAnnotation(pkg, id, ArenaAnnotationSlot(CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING,
@@ -483,7 +488,8 @@ func ArenaRemapDetachedParameters(pkg: ChirArenaPackage, detachedParams: HashMap
 public class ArenaReplaceSrcCodeImportedVal {
     public init() {}
 
-    public func Run(pkg: ChirArenaPackage, uselessClasses!: Array<DefId> = [], uselessLambda!: Array<FuncId> = []): Unit {
+    public func Run(pkg: ChirArenaPackage, uselessClasses!: Array<DefId> = [], uselessLambda!: Array<FuncId> = [],
+        jobs!: Int64 = 1): Unit {
         let dead = HashSet<FuncId>()
         for (id in uselessLambda) { dead.add(id) }
         let types = pkg.typeArena
@@ -547,8 +553,8 @@ public class ArenaReplaceSrcCodeImportedVal {
                 types.SetFunction(id, FuncSlot())
                 pkg.wireMetadata.funcs.remove(id)
             }
+            pkg.EnsureGlobalUses(jobs: jobs)
             let funcUses = pkg.funcUses
-            var removed = false
             for (id in dead) {
                 if (let Some(uses) <- funcUses.get(id)) {
                     for ((fn, expr) in uses) {
@@ -556,12 +562,10 @@ public class ArenaReplaceSrcCodeImportedVal {
                         if (!body.IsDeleted(expr)) {
                             body.Unfreeze()
                             body.RemoveExpr(expr)
-                            removed = true
                         }
                     }
                 }
             }
-            if (removed) { pkg.MarkGlobalUsesDirty() }
             var index = pkg.initFuncsForConstVar.size
             while (index > 0) {
                 index--
@@ -702,13 +706,12 @@ public class ArenaEraseDebugExpr {
 public class ArenaCFFIFuncWrapper {
     public init() {}
 
-    public func RunOnPackage(pkg: ChirArenaPackage, declarations!: Option<Package> = None): Unit {
+    public func RunOnPackage(pkg: ChirArenaPackage, declarations!: Option<Package> = None, jobs!: Int64 = 1): Unit {
         let types = pkg.typeArena
         if (let Some(shells) <- declarations) {
             let functions = ArenaDeclarationFunctions(pkg, shells)
             ArenaCaptureFunctionMetadata(pkg, functions, ArenaCanonicalDeclarations(pkg, functions))
         }
-        pkg.MarkGlobalUsesDirty()
         let bodies = HashMap<FuncId, ChirFuncArena>()
         let linkage = HashMap<FuncId, UInt8>()
         for (body in ArenaBodies(pkg)) {
@@ -726,6 +729,9 @@ public class ArenaCFFIFuncWrapper {
                 }
             }
         }
+        // Creating a wrapper adds a direct call to the function already being
+        // processed. Rewriting its uses only targets the newly allocated ID.
+        var funcUses: Option<HashMap<FuncId, ArrayList<(FuncId, ExprId)>>> = None
         for (id in 0..types.FunctionCount()) {
             let row = types.ReadFunction(id)
             if (row.signature == ARENA_INVALID_ID || row.isCFFIWrapper ||
@@ -741,7 +747,11 @@ public class ArenaCFFIFuncWrapper {
             let external = link == UInt8(LinkageToInt(Linkage.EXTERNAL))
             let local = row.defined && bodies.contains(id)
             if (!local && (!external || (row.attrBits & ArenaAttr(Attribute.ABSTRACT)) != 0)) { continue }
-            let uses = pkg.funcUses.get(id) ?? ArrayList<(FuncId, ExprId)>()
+            if (funcUses.isNone()) {
+                pkg.EnsureGlobalUses(jobs: jobs)
+                funcUses = Some(pkg.funcUses)
+            }
+            let uses = funcUses.getOrThrow().get(id) ?? ArrayList<(FuncId, ExprId)>()
             let allApply = uses.all({ use => IsDirectCall(bodies[use[0]], use[1], id) })
             if (local && !external && allApply) { continue }
             let isForeign = !local && (row.attrBits & ArenaAttr(Attribute.FOREIGN)) != 0
@@ -752,7 +762,6 @@ public class ArenaCFFIFuncWrapper {
                 RewriteUses(types, bodies, id, wrapper, uses, replaceDirect: !local)
             }
         }
-        pkg.MarkGlobalUsesDirty()
     }
 
     private func IsDirectCall(body: ChirBodyReader, expr: ExprId, id: FuncId): Bool {
@@ -853,13 +862,12 @@ public class ArenaAnnotationChecker {
         this.diag = diag
     }
 
-    public func Run(declarations!: Option<Package> = None): Bool {
-        pkg.MarkGlobalUsesDirty()
+    public func Run(declarations!: Option<Package> = None, jobs!: Int64 = 1): Bool {
         targets.clear()
         if (let Some(shells) <- declarations) {
             ArenaCaptureAnnotations(pkg, shells, ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells)))
         }
-        CheckWire()
+        CheckWire(jobs)
         return diag.GetErrorCount() == 0
     }
 
@@ -883,12 +891,13 @@ public class ArenaAnnotationChecker {
         return types.ReadString(ctor.name)
     }
 
-    private func CheckWire(): Unit {
+    private func CheckWire(jobs: Int64): Unit {
         let types = pkg.typeArena
         let metadata = pkg.wireMetadata
         for ((id, extra) in metadata.defs) {
             if (!extra.annotationFlag) { continue }
             let declared = HashSet<String>()
+            if (extra.annotationTargets.len != 0) { pkg.EnsureGlobalUses(jobs: jobs) }
             for (i in 0..extra.annotationTargets.len) {
                 declared.add(CalculateTarget(types.DeclarationIdAt(extra.annotationTargets, i)))
             }

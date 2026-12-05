@@ -79,10 +79,9 @@ private class LazySlotFixture {
     }
 
     func Rules(jobs: Int64): Array<Diagnostic> {
-        let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2)
+        let arena = BuildArenaPhase5BPackage(pkg, jobs: 2)
         let diag = Diag()
-        ArenaRulesChecking(diag).RunOnPackage(arena, jobs,
-            headers: Some(ArenaRuleHeaders.FromDeclarations(arena, pkg)), reportUnused: false)
+        ArenaRulesChecking(diag).RunOnPackage(arena, jobs, reportUnused: false)
         return diag.GetCategoryDiagnostic(DiagCategory.CHIR)
     }
 

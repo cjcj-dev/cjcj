@@ -687,7 +687,7 @@ public class ArenaPhase5BTest {
     }
 
     @TestCase
-    public func vtableWrapperFollowedBySetMemRegionDeclarationsSucceedsWithoutBodyProbe(): Unit {
+    public func vtableWrapperFollowedBySetMemRegionSucceedsWithoutBodyProbe(): Unit {
         let (f, structDef, interfaceDef) = VirtualWrapperFixture()
         let pkg = f.Import()
         let id = pkg.typeArena.FunctionCount()
@@ -699,7 +699,7 @@ public class ArenaPhase5BTest {
         @Assert(shell.GetBody().isNone())
         @Assert(pkg.FindFunctionId(shell), Some(id))
         let completed = try {
-            ArenaSetMemRegion().RunOnPackage(pkg, declarations: Some(f.pkg))
+            ArenaSetMemRegion().RunOnPackage(pkg)
             true
         } catch (_: Exception) { false }
         @Assert(completed)
@@ -2045,8 +2045,12 @@ public class ArenaPhase5BTest {
         f.Exit(entry)
         let pkg = f.Import()
         let count = pkg.typeArena.FunctionCount()
-        ArenaCFFIFuncWrapper().RunOnPackage(pkg)
+        pkg.EnsureGlobalUses(jobs: 2)
+        let rebuilds = pkg.globalUsesRebuildCount
+        ArenaCFFIFuncWrapper().RunOnPackage(pkg, jobs: 2)
         @Expect(pkg.typeArena.FunctionCount(), count)
+        pkg.EnsureGlobalUses(jobs: 2)
+        @Expect(pkg.globalUsesRebuildCount, rebuilds)
     }
 
     @TestCase

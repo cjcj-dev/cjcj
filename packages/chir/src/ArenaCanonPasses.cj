@@ -825,7 +825,7 @@ private func ArenaLocalMode(types: ChirTypeReader, ty: ChirTypeId): UInt8 {
 public class ArenaSetMemRegion {
     public init() {}
 
-    public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1, declarations!: Option<Package> = None): Unit {
+    public func RunOnPackage(pkg: ChirArenaPackage, jobs!: Int64 = 1): Unit {
         let types = pkg.typeArena
         let hasModalTypes = types.WithReadOnlyTypes({ =>
             for (id in 0..types.TypeCount()) {
@@ -835,11 +835,6 @@ public class ArenaSetMemRegion {
         })
         let wrappers = HashSet<FuncId>()
         if (hasModalTypes) {
-            if (let Some(shells) <- declarations) {
-                for ((fn, id) in ArenaCanonicalDeclarations(pkg, ArenaDeclarationFunctions(pkg, shells))) {
-                    if (fn.GetWrappedRawMethod().isSome()) { wrappers.add(id) }
-                }
-            }
             for ((id, extra) in pkg.wireMetadata.funcs) {
                 for (i in 0..extra.annotations.len) {
                     let annotation = pkg.wireMetadata.annotations[extra.annotations.start + i]

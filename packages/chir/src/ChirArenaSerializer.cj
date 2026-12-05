@@ -138,23 +138,7 @@ let arenaFastNativeHighBit = 1u64 << UInt64(AttributeIndex(Attribute.FAST_NATIVE
 public class ChirArenaSerializer {
     // The frontend's plugin caller still owns declaration shells.
     public static func SerializeLegacyPackage(pkg: Package): DetachedBuffer {
-        let arena = BuildArenaPhase5BPackage(pkg)
-        let types = arena.typeArena
-        let metadata = arena.wireMetadata
-        for ((fn, id) in ArenaCanonicalDeclarations(arena, ArenaDeclarationFunctions(arena, pkg))) {
-            var extra = metadata.funcs[id]
-            if ((let Some(method) <- fn.GetWrappedRawMethod()) && method.IsFuncWithBody()) {
-                let span = extra.annotations
-                let annotations = WireList<ArenaAnnotationSlot>(span.len, { i =>
-                    metadata.annotations[span.start + i]
-                })
-                annotations.add(ArenaAnnotationSlot(CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD,
-                    UInt64(types.ImportFunctionDecl(method))))
-                extra.annotations = metadata.annotations.Append(annotations.toArray())
-            }
-            metadata.funcs[id] = extra
-        }
-        return Serialize(ArenaPhase5BWirePackage(arena))
+        return Serialize(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg)))
     }
 
     public static func Serialize(pkg: ChirArenaWirePackage): DetachedBuffer {

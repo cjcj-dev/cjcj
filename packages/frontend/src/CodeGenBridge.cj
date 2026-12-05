@@ -7,7 +7,7 @@ import cjcj::chir.{
     ArenaClearUnreachableMarkBlock, ArenaClosureConversion, ArenaConstEval, ArenaDevirtualization,
     ArenaEraseDebugExpr, ArenaFunctionInline, ArenaInlinePolicy, ArenaLocalOptRunner, ArenaMarkClassHasInited,
     ArenaNoHeapAllocChecker, ArenaNoSideEffectMarker, ArenaNoWriteBarrierRecChecker, ArenaNothingTypeExprElimination,
-    ArenaRangePropagation, ArenaReplaceSrcCodeImportedVal, ArenaRuleHeaders, ArenaRulesChecking,
+    ArenaRangePropagation, ArenaReplaceSrcCodeImportedVal, ArenaRulesChecking,
     ArenaRunConstantPropagation, ArenaSanitizerCoverage, ArenaSetMemRegion, ArenaSmallOpts, ArenaUpdateMemberVarPath,
     ArenaVTable, ArenaBoxRecursionValueType, SyncArenaDeclarationsToColdPackage, FuncId, ToCHIRPhaseIndex,
     ChirArenaDeserializer, ChirArenaPrinter, ChirArenaSerializer, ChirArenaWirePackage, RebindArenaPipelineMetadata
@@ -288,7 +288,7 @@ class ToCHIR {
             ArenaUpdateMemberVarPath().RunOnPackage(arena, jobs: jobs)
             ArenaNoSideEffectMarker().RunOnPackage(arena, jobs: jobs)
             ArenaBoxRecursionValueType().RunOnPackage(arena, jobs: jobs)
-            ArenaSetMemRegion().RunOnPackage(arena, jobs: jobs, declarations: Some(cold))
+            ArenaSetMemRegion().RunOnPackage(arena, jobs: jobs)
             DumpCHIRToFile(arena, "SetMemoryRegion")
         }
         DumpCHIRToFile(arena, "Canonicalization")
@@ -305,8 +305,7 @@ class ToCHIR {
         let small = ArenaSmallOpts(arena, jobs: jobs)
         try (recorder = ProfileRecorder("CHIR", "RulesChecking")) {
             // Keep unreachable and match metadata live until diagnostics consume it.
-            if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs,
-                headers: Some(ArenaRuleHeaders.FromDeclarations(arena, cold)), options: options)) {
+            if (!ArenaRulesChecking(diag).RunOnPackage(arena, jobs, options: options)) {
                 return None
             }
             ArenaClearUnreachableMarkBlock(arena, jobs)
@@ -345,8 +344,8 @@ class ToCHIR {
             }
         }
         ArenaReplaceSrcCodeImportedVal().Run(arena, uselessClasses: closure.uselessClasses.toArray(),
-            uselessLambda: closure.uselessLambdas.toArray())
-        if (!ArenaAnnotationChecker(arena, diag).Run()) { return None }
+            uselessLambda: closure.uselessLambdas.toArray(), jobs: jobs)
+        if (!ArenaAnnotationChecker(arena, diag).Run(jobs: jobs)) { return None }
         if (options.IsSancovOptionEnabled()) {
             try (recorder = ProfileRecorder("CHIR", "Sanitizer Coverage")) {
                 if (!ArenaSanitizerCoverage(options).RunOnPackage(arena, diag)) { return None }
@@ -355,7 +354,7 @@ class ToCHIR {
         }
         ArenaEraseDebugExpr().RunOnPackage(arena, jobs: jobs)
         DumpCHIRToFile(arena, "EraseUselessDebugExpr")
-        ArenaCFFIFuncWrapper().RunOnPackage(arena)
+        ArenaCFFIFuncWrapper().RunOnPackage(arena, jobs: jobs)
         DumpCHIRToFile(arena, "CFFIFuncWrapper")
         if (options.NeedDumpCHIRToScreen() || options.emitCHIRPhase == CandidateEmitCHIRPhase.OPT || options.saveTemps) {
             let wire = ArenaPhase5BWirePackage(arena, phase: Some(ToCHIRPhaseIndex(ToCHIRPhase.OPT)))

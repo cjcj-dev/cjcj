@@ -49,7 +49,7 @@ private class Phase5Fixture {
         diag.SetIsEmitter(false)
         return diag
     }
-    func Import(): ChirArenaPackage { ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 2) }
+    func Import(): ChirArenaPackage { BuildArenaPhase5BPackage(pkg, jobs: 2) }
     func Decode(buffer: DetachedBuffer): ChirArenaPackage {
         try {
             let bytes = Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
@@ -59,7 +59,7 @@ private class Phase5Fixture {
     func Arena(jobs: Int64, unused!: Bool = false): Array<Diagnostic> {
         let arena = Import()
         let diag = Diag()
-        ArenaRulesChecking(diag).RunOnPackage(arena, jobs, headers: Some(ArenaRuleHeaders.FromDeclarations(arena, pkg)), reportUnused: unused)
+        ArenaRulesChecking(diag).RunOnPackage(arena, jobs, reportUnused: unused)
         for (i in 0..arena.typeArena.FunctionCount()) {
             if (let Some(body) <- arena.GetBody(i)) { body.Freeze(verify: true) }
         }
@@ -823,10 +823,10 @@ class ArenaPhase5CTest {
             @Assert(rs[0].subDiags.size, legacy[0].subDiags.size)
             @Expect(rs[0].subDiags[0].subDiagMessage, legacy[0].subDiags[0].subDiagMessage)
         }
-        // Unprepared declarations are lookup misses even when they own methods.
+        // Header creation uses the arena declaration directory.
         let empty = ChirArenaPackage(ChirTypeArena())
         def.AddMethod(ctor)
-        ArenaRuleHeaders.FromDeclarations(empty, f.pkg)
+        ArenaRuleHeaders(empty)
         @Expect(empty.typeArena.DefinitionCount(), 0u32)
         @Expect(empty.typeArena.FunctionCount(), 0u32)
     }
@@ -878,7 +878,7 @@ class ArenaPhase5CTest {
         fZero.Exit(entryZero)
         let zeroArena = fZero.Import()
         let zeroId = zeroArena.FindFunctionId(fnZero).getOrThrow()
-        let zeroHeaders = ArenaRuleHeaders.FromDeclarations(zeroArena, fZero.pkg)
+        let zeroHeaders = ArenaRuleHeaders(zeroArena)
         @Assert(zeroHeaders.functionLocations[Int64(zeroId)] != 0u64)
         let zeroDiag = fZero.Diag()
         @Assert(ArenaRulesChecking(zeroDiag).RunOnPackage(zeroArena, 1, headers: Some(zeroHeaders), reportUnused: true))

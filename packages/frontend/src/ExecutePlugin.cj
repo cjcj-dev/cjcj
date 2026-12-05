@@ -119,17 +119,8 @@ class ExecutePlugin <: Resource {
         try {
             CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
             if (!ChirArenaDeserializer.RestoreLegacyPackage(pkg.getOrThrow(), builder, rebind: { target =>
-                try {
-                    StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
-                    validateRebind(target)
-                } finally {
-                    if (!refEq(target, builder)) {
-                        restoredFuncs.clear()
-                        restoredVars.clear()
-                        restoredInits.clear()
-                        restoredUnreachable.clear()
-                    }
-                }
+                StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
+                validateRebind(target)
             })) {
                 return None
             }

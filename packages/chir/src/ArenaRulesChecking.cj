@@ -10,8 +10,7 @@ import cjcj::option.{CompileTarget, GlobalOptions, OutputMode}
 import std.collection.*
 import std.sort.sort
 
-// Decode declaration annotations before the workers start. Legacy imports can
-// supplement these rows from declaration shells without importing any bodies.
+// Decode declaration metadata before the workers start.
 public class ArenaRuleHeaders {
     let skips: Array<UInt8>
     let declarationLocations: Array<UInt64>
@@ -68,41 +67,6 @@ public class ArenaRuleHeaders {
                 }
             }
         }
-    }
-    public func SetSkip(id: FuncId, kind: SkipKind): Unit { skips[Int64(id)] = UInt8(SkipKindIndex(kind)) }
-    public static func FromDeclarations(pkg: ChirArenaPackage, declarations: Package): ArenaRuleHeaders {
-        let result = ArenaRuleHeaders(pkg)
-        for (fn in declarations.GetGlobalFunctionsRef()) {
-            if (let Some(id) <- pkg.FindFunctionId(fn)) {
-                result.SetSkip(id, fn.GetSkipCheck())
-                result.declarationLocations[Int64(id)] = pkg.typeArena.EncodeFunctionLocation(fn.GetDebugLocation())
-                let loc = fn.GetDebugLocationInfoForWarning()
-                result.functionLocations[Int64(id)] = pkg.typeArena.EncodeFunctionLocation(
-                    if (loc.GetBeginPos().IsZero()) { fn.GetDebugLocation() } else { loc })
-                result.externalFunctions[Int64(id)] = fn.GetLinkTypeInfo() == BasicLinkage.EXTERNAL
-            }
-        }
-        for (global in declarations.GetGlobalVarsRef()) {
-            let id = try { Int64(pkg.typeArena.PreparedGlobal(global)) } catch (_: NoneValueException) { continue }
-            let loc = global.GetDebugLocationInfoForWarning()
-            result.globalLocations[id] = pkg.typeArena.EncodeFunctionLocation(
-                if (ToRangeIfNotZero(loc)[0]) { loc } else { global.GetDebugLocation() })
-            result.suppressGlobal[id] = global.GetSkipCheck() == SkipKind.SKIP_DCE_WARNING ||
-                global.GetLinkTypeInfo() == BasicLinkage.EXTERNAL ||
-                (!global.TestAttr(Attribute.PRIVATE) && global.TestAttr(Attribute.CONST) && !global.IsLocalConst())
-        }
-        for (def in declarations.GetAllCustomTypeDef()) {
-            // A type slot can be shared by nominal aliases. The shell binding
-            // identifies the declaration that owns these source locations.
-            let id = pkg.typeArena.BoundDefinition(def) ?? continue
-            let rows = pkg.typeArena.ReadDefinition(id).members
-            let members = def.GetDirectInstanceVars()
-            if (Int64(rows.len) != members.size) { continue }
-            for (i in 0..rows.len) {
-                result.memberLines[pkg.typeArena.DeclarationIdAt(rows, i)] = members[Int64(i)].loc.GetBeginPos().line
-            }
-        }
-        return result
     }
 }
 

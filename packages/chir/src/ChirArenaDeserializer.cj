@@ -33,8 +33,6 @@ public class ChirArenaDeserializer {
         let data = ChirArenaSerializer.Serialize(pkg)
         try {
             let ptr = data.GetBufferPointer()
-            if (!CheckLegacyPackage(ptr, data.size, rebind)) { return false }
-
             return builder.WithReplacementAllocations({ =>
                 builder.GetChirContext().WithPackageReplacement({ =>
                     if (!CHIRDeserializer.Deserialize(ptr, data.size, builder)) { return false }
@@ -47,12 +45,6 @@ public class ChirArenaDeserializer {
         }
     }
 
-    private static func CheckLegacyPackage(ptr: CPointer<UInt8>, size: Int64, rebind: (CHIRBuilder) -> Unit): Bool {
-        let staged = CHIRBuilder(CHIRContext())
-        if (!CHIRDeserializer.Deserialize(ptr, size, staged)) { return false }
-        rebind(staged)
-        return true
-    }
 }
 
 private class WireTable <: Table {

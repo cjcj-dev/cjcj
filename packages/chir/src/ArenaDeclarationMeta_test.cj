@@ -295,7 +295,7 @@ class ArenaDeclarationMetaTest {
                 @Expect(!(annotation.kind == CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD && annotation.present))
             }
         }
-        ArenaSetMemRegion().RunOnPackage(arena, declarations: Some(pkg))
+        ArenaSetMemRegion().RunOnPackage(arena)
         let body = arena.GetBody(id).getOrThrow().Freeze(verify: true)
         let block = body.ReadBlock(body.ReadGroup(body.RootGroup()).entry)
         let beforeExit = body.ReadLink(block.lastExpr).prev

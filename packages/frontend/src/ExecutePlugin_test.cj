@@ -185,7 +185,12 @@ class ExecutePluginTest {
 
         let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
         for (_ in 0..2) {
-            @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: PrepareRestoredPluginPackage))
+            let rebindCount = [0]
+            @Assert(ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: { target =>
+                rebindCount[0]++
+                PrepareRestoredPluginPackage(target)
+            }))
+            @Expect(rebindCount[0], 1)
             let restored = builder.context.GetCurPackage().getOrThrow()
             let extensions = int.GetExtends()
             @Assert(extensions.size, 1)
@@ -304,13 +309,14 @@ class ExecutePluginTest {
         let importedVars = ArrayList<PluginCHIRGlobal>([global])
         let initFuncs = ArrayList<PluginCHIRFunction>([fn])
         let unreachable = HashMap<CHIRBlock, CHIRExpression>([(end, jump)])
-        let stagedRebound = Box<Bool>(false)
+        let rebindCount = [0]
         let activeRebound = Box<Bool>(false)
         try (plugin = ExecutePlugin(builder)) {
             @Assert(plugin.SerializePackage(pkg))
             @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
             let result = plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable,
                 validateRebind: { target =>
+                    rebindCount[0]++
                     if (refEq(target, builder)) {
                         let replayed = context.GetCurPackage().getOrThrow()
                         activeRebound.value = !refEq(replayed, pkg) && replayed.TryGetGlobalFunc(fn.GetIdentifier()).isSome()
@@ -318,9 +324,8 @@ class ExecutePluginTest {
                         let _ = context.GetVArrayTy(unit, 7u64)
                         throw IllegalStateException("injected active rebind failure")
                     }
-                    stagedRebound.value = target.context.GetCurPackage().getOrThrow().TryGetGlobalFunc(fn.GetIdentifier()).isSome()
                 })
-            @Expect(stagedRebound.value)
+            @Expect(rebindCount[0], 1)
             @Expect(activeRebound.value)
             @Expect(result.isNone())
             @Expect(refEq(context.GetCurPackage().getOrThrow(), pkg))
