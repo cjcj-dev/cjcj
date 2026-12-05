@@ -7,6 +7,8 @@ import cjcj::ast.*
 import cjcj::basic.{DiagCategory, DiagKindRefactor}
 import cjcj::compiler_unittest.{RequireFirstPackage, TestCompileResult}
 import cjcj::frontend.CompileStage
+import cjcj::chir.{ArenaExprKind, ExprKind as ChirExprKind, ValId}
+import cjcj::option.CandidateEmitCHIRPhase
 import cjcj::sema.GenericInstantiation.PartialInstantiation
 
 private let operatorSource = """
@@ -265,6 +267,37 @@ public class ReadOnlyAstDesugarTest {
         @Assert(boxed.args[0].expr.getOrThrow() is CallExpr)
 
         @Assert(result.instance.PerformGenericInstantiation())
+        let pkg = RequireFirstPackage(result)
+        if (let Some(catalog) <- pkg.monoCatalog) {
+            let items = catalog.FindByGenericDecl(FindResolverDecl(result, "compare"))
+            @Assert(items.size, 1)
+            @Expect(HasChild(source.desugarExpr, boxed))
+            @Expect((boxed.baseFunc.getOrThrow() as RefExpr).getOrThrow().ref.identifier.Val(), "Some")
+            @Expect(boxed.GetTy().getOrThrow().IsCoreOptionType())
+            let ci = result.instance
+            @Assert(ci.PerformOverflowStrategy() && ci.PerformMangling())
+            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+            @Assert(ci.PerformCHIRCompilation())
+            let data = ci.chirData.getOrThrow()
+            let arena = data.GetArenaPackage().getOrThrow()
+            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+                .filter({ shell => shell.GetIdentifierWithoutPrefix() == items[0].mangledName })[0]
+            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+            var equal: Option<ValId> = None
+            var wrapsEqual = false
+            for (i in 0..body.ExprCount()) {
+                let expr = body.ReadExpr(i)
+                if (ArenaExprKind(expr.kind) == ChirExprKind.EQUAL) {
+                    @Expect(equal.isNone())
+                    equal = expr.result
+                }
+                if (ArenaExprKind(expr.kind) == ChirExprKind.TUPLE && body.OperandCount(i) == 2) {
+                    wrapsEqual = wrapsEqual || equal == Some(body.Operand(i, 1))
+                }
+            }
+            @Expect(wrapsEqual)
+            return
+        }
         var matches = 0
         for (decl in RequireFirstPackage(result).genericInstantiatedDecls) {
             if (decl.identifier.Val() != "compare") { continue }

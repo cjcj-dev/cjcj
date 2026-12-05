@@ -1,7 +1,7 @@
 package cjcj::compiler_unittest
 
 import std.collection.*
-import std.env.getVariable
+import std.env.{getVariable, removeVariable, setVariable}
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
 import std.unittest.*
@@ -74,9 +74,13 @@ public class ArrayCloneMetadataTest {
         } else {
             FSDirectory.createTemp(getVariable("TMPDIR") ?? ".").toString()
         }
+        let saved = getVariable("CJCJ_LEGACY_CLONE_GI")
         try {
+            setVariable("CJCJ_LEGACY_CLONE_GI", "1")
             checkArrayCloneMetadata(dir)
         } finally {
+            if (let Some(value) <- saved) { setVariable("CJCJ_LEGACY_CLONE_GI", value) }
+            else { removeVariable("CJCJ_LEGACY_CLONE_GI") }
             // Only the default path is owned by this test; retain manual-driver evidence.
             if (explicitRoot.isNone()) { let _ = removeIfExists(dir, recursive: true) }
         }

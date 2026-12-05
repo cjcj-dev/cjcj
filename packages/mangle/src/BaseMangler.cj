@@ -91,6 +91,7 @@ public open class BaseMangler {
     // BaseMangler.h:184 unordered_map<string, Ptr<ManglerContext>>. HashMap so clear drops values
     // (ConcurrentHashMap.remove keeps removed values reachable).
     public let manglerCtxTable: HashMap<String, ManglerContext>
+    private var pendingContexts: Option<HashMap<String, ArrayList<Package>>> = None
     private let activeSubst: Option<TypeSubst>
     private let localFuncOrdinal: (FuncDecl) -> Int64
     private let instanceFile: Option<File>
@@ -113,6 +114,7 @@ public open class BaseMangler {
         localFuncOrdinal!: (FuncDecl) -> Int64 = { _ => 0 }) {
         moduleDelimiter = base.moduleDelimiter
         manglerCtxTable = base.manglerCtxTable
+        pendingContexts = base.pendingContexts
         exportIdMode = base.exportIdMode
         this.localFuncOrdinal = localFuncOrdinal
         activeSubst = subst
@@ -128,6 +130,7 @@ public open class BaseMangler {
     }
 
     public func ClearManglerCtxTable(): Unit {
+        pendingContexts = None
         manglerCtxTable.clear()
     }
 
@@ -351,7 +354,7 @@ public open class BaseMangler {
                 if (pkgName.isEmpty()) {
                     throw IllegalArgumentException("Package name of lambda is empty.")
                 }
-                let ctx = if (let Some(value) <- manglerCtxTable.get(pkgName)) {
+                let ctx = if (let Some(value) <- LookupContext(pkgName)) {
                     value
                 } else {
                     throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
@@ -798,7 +801,7 @@ public open class BaseMangler {
         mangleStr += ManglePrefix(decl, prefix, genericsTypeStack, false)
         mangleStr += MangleName(decl.identifier.Val())
         if (IsLocalVariable(decl)) {
-            if (let Some(ctx) <- manglerCtxTable.get(decl.fullPackageName)) {
+            if (let Some(ctx) <- LookupContext(decl.fullPackageName)) {
                 mangleStr += MANGLE_COUNT_PREFIX
                 if (let Some(outerNode) <- findOuterNodeOfLocal(prefix)) {
                     if (outerNode.astKind == ASTKind.CLASS_DECL || outerNode.astKind == ASTKind.INTERFACE_DECL ||
@@ -830,7 +833,7 @@ public open class BaseMangler {
         if (pkgName.isEmpty()) {
             throw IllegalArgumentException("Package name of VarWithPattern declaration is empty.")
         }
-        let ctx = if (let Some(value) <- manglerCtxTable.get(pkgName)) {
+        let ctx = if (let Some(value) <- LookupContext(pkgName)) {
             value
         } else {
             throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
@@ -902,7 +905,7 @@ public open class BaseMangler {
     }
 
     private func LookupExtendIndex(decl: ExtendDecl, file: File): Int64 {
-        let ctx = manglerCtxTable.get(ManglerContext.ReduceUnitTestPackageName(decl.fullPackageName)) ??
+        let ctx = LookupContext(ManglerContext.ReduceUnitTestPackageName(decl.fullPackageName)) ??
             throw IllegalArgumentException("Mangler context not prepared for package: " + decl.fullPackageName)
         return ctx.GetIndexOfExtend(file, decl) ??
             throw IllegalArgumentException("Extend declaration not registered in mangler context.")
@@ -929,7 +932,7 @@ public open class BaseMangler {
         if (pkgName.isEmpty()) {
             throw IllegalArgumentException("Package name of lambda is empty.")
         }
-        let ctx = if (let Some(value) <- manglerCtxTable.get(pkgName)) {
+        let ctx = if (let Some(value) <- LookupContext(pkgName)) {
             value
         } else {
             throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
@@ -949,7 +952,7 @@ public open class BaseMangler {
     public func GetMangledLocalFuncIndex(decl: FuncDecl): String {
         if (let Some(outerNode) <- GetOuterDecl(decl)) {
             let pkgName = ManglerContext.ReduceUnitTestPackageName(decl.fullPackageName)
-            let ctx = if (let Some(value) <- manglerCtxTable.get(pkgName)) {
+            let ctx = if (let Some(value) <- LookupContext(pkgName)) {
                 value
             } else {
                 throw IllegalArgumentException("Mangler context not prepared for package: " + pkgName)
@@ -993,6 +996,21 @@ public open class BaseMangler {
 
     public func GetAnyMangledTypeName(): String {
         return "CNat3AnyE"
+    }
+
+    // A serial specialization walk only needs scope ordinals for packages whose
+    // declarations actually occur in a mangled name. Its substitution views
+    // share both the pending groups and the materialized contexts.
+    public func DeferContexts(groups: HashMap<String, ArrayList<Package>>): Unit {
+        pendingContexts = groups
+    }
+
+    public func LookupContext(name: String): Option<ManglerContext> {
+        if (let Some(ctx) <- manglerCtxTable.get(name)) { return ctx }
+        let group = pendingContexts.flatMap({ groups => groups.get(name) }) ?? return None
+        let ctx = PrepareContextForPackage(group[0], localVisits: true)
+        for (pkg in group) { CollectLocalDecls(ctx, pkg) }
+        return ctx
     }
 
     public func PrepareContextForPackage(pkg: Package, localVisits!: Bool = false): ManglerContext {

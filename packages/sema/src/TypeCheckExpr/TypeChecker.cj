@@ -3053,7 +3053,7 @@ extend TypeChecker {
             activeContexts.add(ctx)
         }
         let recursivePkgs = BuildRecursiveEliminationPackages(activeContexts)
-        let options = GlobalOptions()
+        let options = impl.ci.map({ ci => ci.globalOptions }) ?? GlobalOptions()
         DesugarAfterInstantiation(impl.typeManager, recursivePkgs, pkg,
             exportForTest: options.exportForTest, enableCoverage: options.enableCoverage,
             implicitUsedDecls: Some(GetImplicitUsedCoreDecls()))

@@ -4,11 +4,12 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    ArrayExpr, Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, CreateFuncArg, CreateIfExpr,
+    ArrayExpr, TokenKind, Attribute as AstAttr, CallExpr, CallKind, ClassBody, ClassDecl, CreateFuncArg, CreateIfExpr,
     CreateRefExpr, CreateTupleLit, Decl, Expr, FuncDecl, FuncTy, Generic, GenericParamDecl, GenericsTy,
     MemberAccess, MonoCatalog, MonoItem, Node, RefExpr, SrcIdentifier, StructBody, StructDecl,
     Ty, TypeSubst, VarDecl, VisitAction, Walker
 }
+import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
 import cjcj::basic.DiagnosticEngine
 import cjcj::mangle.CHIRMangler
 import cjcj::modules.{SemaImportManager, SemaCjoManager}
@@ -48,10 +49,10 @@ private class MonoTestImports <: SemaImportManager {
 private class MonoFixture {
     let f = ArenaASTFixture()
     let tm = TypeManager()
-    let opts = GlobalOptions()
+    let opts: GlobalOptions
     let mangler = CHIRMangler(false)
 
-    init() { opts.optimizationLevel = OptimizationLevel.O2 }
+    init() { opts = f.options; opts.optimizationLevel = OptimizationLevel.O2 }
 
     func Formal(name: String): GenericsTy {
         let param = GenericParamDecl()
@@ -228,7 +229,8 @@ private class MonoFixture {
             }).Walk()
         }
         let builder = CHIRBuilder(CHIRContext())
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, gim: manager, diag: diag)
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, clonedDecls: f.ast.genericInstantiatedDecls,
+            clonesOf: Some({ decl => manager.GetInstantiatedDecls(decl) }), diag: diag)
         return lower.BuildArenaPackage(f.ast)
     }
 }
@@ -272,7 +274,7 @@ class ArenaMonoLoweringTest {
         m.Prepare()
         m.f.ast.monoCatalog = MonoCatalog()
         let reason = BuildOrReportApply(m, "caller")
-        @Expect(reason, "missing catalog specialization of constant")
+        @Expect(reason.startsWith("missing catalog specialization of constant from "))
 
         // The constructor has no type parameters of its own. Its concrete receiver requires the shell.
         let record = MonoFixture()
@@ -282,7 +284,31 @@ class ArenaMonoLoweringTest {
         for (item in record.Collect().items where !item.genericDecl.TestAttr(AstAttr.CONSTRUCTOR)) { incomplete.Add(item) }
         record.f.ast.monoCatalog = incomplete
         let ownerReason = try { record.f.Build(); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(ownerReason, "missing catalog specialization of initRecord")
+        @Expect(ownerReason.startsWith("missing catalog specialization of initRecord from "))
+    }
+
+    @TestCase
+    func concreteArithmeticInheritsEnclosingOverflow(): Unit {
+        for (strategy in [OverflowStrategy.WRAPPING, OverflowStrategy.SATURATING, OverflowStrategy.THROWING]) {
+            let m = MonoFixture()
+            let add = m.f.Binary(TokenKind.ADD, m.f.Integer(1), m.f.Integer(2))
+            add.overflowStrategy = OverflowStrategy.NA
+            let fn = m.f.Add("add", [add], m.f.intTy)
+            fn.overflowStrategy = strategy
+            m.GenericDecl(fn, [m.Formal("T")])
+            m.f.Add("caller", [m.Call(fn, [], [m.f.intTy], m.f.intTy)], m.f.intTy)
+            m.Prepare()
+            let item = m.Collect().FindByGenericDecl(fn)[0]
+            let (result, _, _) = m.f.Build()
+            let body = ArenaASTBody(result.arena, item.mangledName)
+            var count = 0
+            for (i in 0..body.ExprCount() where ArenaExprKind(body.ReadExpr(i).kind) == ExprKind.ADD) {
+                @Expect(body.WordAt(body.Payload(i), 0), UInt64(OverflowStrategyIndex(strategy)))
+                count++
+            }
+            @Expect(count, 1)
+            @Expect(add.overflowStrategy == OverflowStrategy.NA)
+        }
     }
 
     @TestCase
@@ -450,9 +476,9 @@ class ArenaMonoLoweringTest {
         let collision = MonoCatalog()
         collision.Add(first)
         collision.Add(MonoItem(fn, second.subst, first.mangledName, sig, None))
-        m.f.ast.monoCatalog = collision
-        let reason = try { m.f.Build(); "" } catch (e: IllegalStateException) { e.message }
-        @Expect(reason, "duplicate catalog function name first")
+        let aliases = ArenaMonoFunctions(collision, fresh)
+        aliases.Register(first, a)
+        @Expect(refEq(aliases.Find(fn, second.subst).getOrThrow(), a))
     }
 
     @TestCase

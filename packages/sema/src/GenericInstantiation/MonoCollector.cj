@@ -6,15 +6,27 @@ import cjcj::ast.*
 import cjcj::mangle.{BaseMangler, CHIRMangler, CJMangledCompression, MangleName, ManglerContext,
     MANGLE_CANGJIE_PREFIX, MANGLE_DOLLAR_PREFIX, MANGLE_FILE_ID_PREFIX, MANGLE_GENERIC_PREFIX, MANGLE_NESTED_PREFIX}
 import cjcj::sema.*
+import cjcj::sema.Test.MockManager
 import cjcj::sema.Test.TestManager as RealTestManager
 import cjcj::utils.BOX_DECL_PREFIX
 
 // Call after type checking and desugaring, with the compilation's instantiation
 // options, or inherit those installed by SetOptLevel. Publish at the fixed point.
 public func CollectPackageMonoItems(pkg: Package, typeManager: TypeManager, mangler: BaseMangler,
-    policy!: InstantiationPolicy = CurrentInstantiationPolicy()): MonoCatalog {
-    let catalog = MonoCollector(pkg, typeManager, mangler, policy).Collect()
+    policy!: InstantiationPolicy = CurrentInstantiationPolicy(), testManager!: Option<RealTestManager> = None,
+    recordAllocations!: Option<(Int64) -> Unit> = None): MonoCatalog {
+    let collector = MonoCollector(pkg, typeManager, mangler, policy)
+    let before = if (recordAllocations.isSome()) { Node().objectId } else { 0 }
+    let catalog = collector.Collect()
+    if (let Some(record) <- recordAllocations) { record(Node().objectId - before - 1) }
     pkg.monoCatalog = catalog
+    if (let Some(manager) <- testManager) {
+        manager.HandleCreateMock(pkg, collect: { root, subst =>
+            let start = if (recordAllocations.isSome()) { Node().objectId } else { 0 }
+            collector.CollectRoot(root, subst)
+            if (let Some(record) <- recordAllocations) { record(Node().objectId - start - 1) }
+        })
+    }
     return catalog
 }
 
@@ -146,11 +158,16 @@ private class MonoCollector {
     private let mangler: BaseMangler
     private let catalog = MonoCatalog()
     private let frames = ArrayList<MonoWalkFrame>()
+    // Source order and subtree pruning depend on the template and its enclosing
+    // declaration. Keep the typed nodes once, then replay them with each substitution.
+    private let walks = HashMap<Int64, (Int64, ArrayList<(Node, Option<Ty>)>)>()
     private let activeDeclCount = HashMap<Int64, Int64>()
     private let layouts = HashMap<Int64, Int64>()
     // Keep discoveries private so shadow collection cannot seed the legacy run.
     private let usedExtends = HashMap<Int64, ArrayList<ExtendDecl>>()
     private let normalizedTypes = HashMap<Int64, Ty>()
+    private let concreteTypes = HashMap<SubstitutionCacheKey, Ty>()
+    private let owners = HashMap<Int64, HashMap<Int64, Option<MonoItem>>>()
     private let resolver: OverrideFunctionResolver
     private let extendContext: ManglerContext
     private let extendCounts = HashMap<String, Int64>()
@@ -165,7 +182,7 @@ private class MonoCollector {
         resolver = OverrideFunctionResolver(tm)
         this.mangler = mangler
         let pkgName = ManglerContext.ReduceUnitTestPackageName(pkg.fullPackageName)
-        extendContext = mangler.manglerCtxTable.get(pkgName) ?? SourceExtendContext(pkg)
+        extendContext = mangler.LookupContext(pkgName) ?? SourceExtendContext(pkg)
     }
 
     private static func SourceExtendContext(pkg: Package): ManglerContext {
@@ -186,34 +203,41 @@ private class MonoCollector {
         let empty = TypeSubst()
         for (file in pkg.files) { PushWalk(file, empty, None, recordOnly: true) }
         for (decl in pkg.srcImportedNonGenericDecls) { PushWalk(decl, empty, None, recordOnly: true) }
-        for (file in pkg.files) {
-            // Walker also visits exported internal declarations in source order.
-            PushWalk(file, empty, None)
-            while (!frames.isEmpty()) {
-                let frame = frames[frames.size - 1]
-                if (frame.next < frame.steps.size) {
-                    let step = frame.steps[frame.next]
-                    frame.next++
-                    step()
-                } else {
-                    frames.remove(at: frames.size - 1)
-                    if (let Some(decl) <- frame.activeDecl) {
-                        let id = decl.objectId
-                        let count = activeDeclCount[id] - 1
-                        if (count == 0) { activeDeclCount.remove(id) }
-                        else { activeDeclCount[id] = count }
-                    }
+        for (file in pkg.files) { CollectRoot(file, empty) }
+        return catalog
+    }
+
+    func CollectRoot(root: Node, subst: TypeSubst): Unit {
+        PushWalk(root, subst, None)
+        while (!frames.isEmpty()) {
+            let frame = frames[frames.size - 1]
+            if (frame.next < frame.steps.size) {
+                let step = frame.steps[frame.next]
+                frame.next++
+                step()
+            } else {
+                frames.remove(at: frames.size - 1)
+                if (let Some(decl) <- frame.activeDecl) {
+                    let id = decl.objectId
+                    let count = activeDeclCount[id] - 1
+                    if (count == 0) { activeDeclCount.remove(id) }
+                    else { activeDeclCount[id] = count }
                 }
             }
         }
-        return catalog
     }
 
     // Legacy specialization rebuilds generic signatures and tuples with their
     // ordinary calling convention before applying the concrete arguments.
     private func ConcreteTy(ty: Ty, subst: TypeSubst): Ty {
         if (subst.IsEmpty()) { return ty }
-        return tm.GetInstantiatedTy(Normalize(ty), subst)
+        if (!ty.HasTypeChildren() && !ty.IsGeneric()) { return ty }
+        let key = SubstitutionCacheKey(ty.objectId, subst)
+        if (let Some(concrete) <- concreteTypes.get(key)) { return concrete }
+        let concrete = tm.GetInstantiatedTy(Normalize(ty), subst)
+        // The collector never mutates a substitution after publishing its item.
+        concreteTypes[key] = concrete
+        return concrete
     }
 
     private func Normalize(ty: Ty): Ty {
@@ -395,10 +419,21 @@ private class MonoCollector {
         let owner = if ((let Some(current) <- item) && current.genericDecl.IsNominalDecl()) {
             item
         } else { item.flatMap({ current => current.ownerMono }) }
+        let initialReceiver: Option<Ty> = if (let Some(parent) <- owner) { parent.instTy }
+            else if ((let Some(decl) <- (root as Decl)) && (let Some(outer) <- GetOuterStructDecl(decl))) {
+                GetDeclTy(outer).map({ ty => ConcreteTy(ty, subst) })
+            } else { None }
+        let ownerId = owner.map({ parent => parent.genericDecl.objectId }) ?? -1
+        if (item.isSome() && (let Some(plan) <- walks.get(root.objectId)) && plan[0] == ownerId) {
+            for ((node, lexical) in plan[1]) {
+                let receiver: Option<Ty> = if (let Some(ty) <- lexical) { ConcreteTy(ty, subst) } else { initialReceiver }
+                ScheduleNode(node, root, item, owner, subst, receiver, frame, recordOnly)
+            }
+            return
+        }
+        let plan = ArrayList<(Node, Option<Ty>)>()
+        let seenTypes = HashSet<Int64>()
         let receivers = ArrayList<Ty>()
-        if (let Some(parent) <- owner) { receivers.add(parent.instTy) }
-        else if ((let Some(decl) <- (root as Decl)) && (let Some(outer) <- GetOuterStructDecl(decl)) &&
-            (let Some(ty) <- GetDeclTy(outer))) { receivers.add(ConcreteTy(ty, subst)) }
         let pushed = HashSet<Int64>()
         // Desugared expressions replace their original children for reachability.
         // Use the same local visit set for these explicit edges and Walker children.
@@ -418,59 +453,91 @@ private class MonoCollector {
                 return VisitAction.SKIP_CHILDREN
             }
             if ((let Some(decl) <- (node as Decl)) && decl.IsNominalDecl() && (let Some(ty) <- GetDeclTy(decl))) {
-                receivers.add(ConcreteTy(ty, subst))
+                receivers.add(ty)
                 pushed.add(node.objectId)
             }
-            let receiver: Option<Ty> = if (receivers.isEmpty()) { None } else { receivers[receivers.size - 1] }
-            if (let Some(ref) <- (node as NameReferenceExpr)) {
-                RecordExtend(ref, subst, receiver, frame)
-            }
-            if (recordOnly) { return VisitAction.WALK_CHILDREN }
-            if ((let Some(parent) <- owner) && (let Some(decl) <- (node as Decl)) && decl != root &&
-                decl.outerDecl == Some(parent.genericDecl)) {
-                if (IsStaticVar(decl) || IsStaticInitializer(decl) ||
-                    (decl.astKind != ASTKind.VAR_DECL && !decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
-                        !policy.RequireInstantiation(decl, eager: true))) {
-                    return VisitAction.SKIP_CHILDREN
-                }
-                if (let Some(propDecl) <- (decl as PropDecl)) {
-                    // A retained property is cloned with both accessor lists,
-                    // even when only the property carries the Frozen annotation.
-                    for (getter in propDecl.getters) {
-                        frame.steps.add({ => let _ = Register(getter, parent.subst, owner) })
-                    }
-                    for (setter in propDecl.setters) {
-                        frame.steps.add({ => let _ = Register(setter, parent.subst, owner) })
-                    }
-                    return VisitAction.SKIP_CHILDREN
-                }
-                if (decl is FuncDecl) {
-                    frame.steps.add({ => let _ = Register(decl, parent.subst, owner) })
-                    return VisitAction.SKIP_CHILDREN
-                }
-            }
-            if (item.isSome() && node != root && (let Some(local) <- (node as FuncDecl)) &&
-                mangler.IsLocalFunc(local)) {
-                frame.steps.add({ => let _ = Register(local, subst, owner) })
-                return VisitAction.SKIP_CHILDREN
-            }
-            if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
-                (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
-                frame.steps.add({ => CollectDefaultHelper(fn, helper, subst, owner) })
-            }
-            if (let Some(ty) <- node.GetTy()) {
-                frame.steps.add({ => CollectTypedNode(node, ty, subst, receiver) })
-            }
-            VisitAction.WALK_CHILDREN
+            let lexical: Option<Ty> = if (receivers.isEmpty()) { None } else { receivers[receivers.size - 1] }
+            if (!recordOnly && !NeedsNode(node, seenTypes)) { return VisitAction.WALK_CHILDREN }
+            if (item.isSome()) { plan.add((node, lexical)) }
+            let receiver: Option<Ty> = if (let Some(ty) <- lexical) { ConcreteTy(ty, subst) } else { initialReceiver }
+            ScheduleNode(node, root, item, owner, subst, receiver, frame, recordOnly)
         }, visitPost: { node: Node =>
             if (pushed.remove(node.objectId)) { receivers.remove(at: receivers.size - 1) }
             VisitAction.KEEP_DECISION
         })
         walkerBox.value = walker
         let _ = walker.Walk()
+        if (item.isSome()) { walks[root.objectId] = (ownerId, plan) }
+    }
+
+    private func NeedsNode(node: Node, seenTypes: HashSet<Int64>): Bool {
+        // Declarations can prune their subtrees or enqueue helpers. References to
+        // local variables contribute only their type when there is no nominal owner.
+        if (node.IsDecl() || node is ArrayExpr || node is ArrayLit || node is TuplePattern || node is EnumPattern) { return true }
+        if ((let Some(call) <- (node as CallExpr)) && MockManager.IsMockCall(call)) { return true }
+        if (let Some(ref) <- (node as NameReferenceExpr)) {
+            if (let Some(target) <- ref.GetTarget()) {
+                if (!(target is VarDecl) || target.TestAnyAttr(Attribute.IMPORTED, Attribute.SRC_IMPORTED) ||
+                    GetOuterStructDecl(target).isSome()) { return true }
+            }
+        }
+        return node.GetTy().map({ ty => seenTypes.add(ty.objectId) }) ?? false
+    }
+
+    private func ScheduleNode(node: Node, root: Node, item: Option<MonoItem>, owner: Option<MonoItem>,
+        subst: TypeSubst, receiver: Option<Ty>, frame: MonoWalkFrame, recordOnly: Bool): VisitAction {
+        if (let Some(ref) <- (node as NameReferenceExpr)) {
+            RecordExtend(ref, subst, receiver, frame)
+        }
+        if (recordOnly) { return VisitAction.WALK_CHILDREN }
+        if ((let Some(parent) <- owner) && (let Some(decl) <- (node as Decl)) && decl != root &&
+            decl.outerDecl == Some(parent.genericDecl)) {
+            if (IsStaticVar(decl) || IsStaticInitializer(decl) ||
+                (decl.astKind != ASTKind.VAR_DECL && !decl.TestAttr(Attribute.ENUM_CONSTRUCTOR) &&
+                    !policy.RequireInstantiation(decl, eager: true))) {
+                return VisitAction.SKIP_CHILDREN
+            }
+            if (let Some(propDecl) <- (decl as PropDecl)) {
+                // A retained property is cloned with both accessor lists,
+                // even when only the property carries the Frozen annotation.
+                for (getter in propDecl.getters) {
+                    frame.steps.add({ => let _ = Register(getter, parent.subst, owner) })
+                }
+                for (setter in propDecl.setters) {
+                    frame.steps.add({ => let _ = Register(setter, parent.subst, owner) })
+                }
+                return VisitAction.SKIP_CHILDREN
+            }
+            if (decl is FuncDecl) {
+                frame.steps.add({ => let _ = Register(decl, parent.subst, owner) })
+                return VisitAction.SKIP_CHILDREN
+            }
+        }
+        if (item.isSome() && node != root && (let Some(local) <- (node as FuncDecl)) &&
+            mangler.IsLocalFunc(local)) {
+            frame.steps.add({ => let _ = Register(local, subst, owner) })
+            return VisitAction.SKIP_CHILDREN
+        }
+        if ((let Some(param) <- (node as FuncParam)) && (let Some(helper) <- param.desugarDecl) &&
+            (let Some(fn) <- (root as FuncDecl)) && item.isSome()) {
+            frame.steps.add({ => CollectDefaultHelper(fn, helper, subst, owner, item.getOrThrow()) })
+        }
+        if (let Some(ty) <- node.GetTy()) {
+            frame.steps.add({ => CollectTypedNode(node, ty, subst, receiver) })
+        }
+        return VisitAction.WALK_CHILDREN
     }
 
     private func CollectTypedNode(node: Node, ty: Ty, subst: TypeSubst, receiver: Option<Ty>): Unit {
+        if (!subst.IsEmpty() && (let Some(call) <- (node as CallExpr)) && MockManager.IsMockCall(call)) {
+            catalog.mockCalls.add((call, subst))
+        }
+        if (let Some(tuple) <- (node as TuplePattern)) {
+            RecordPatternInputs(tuple.patterns, ty.typeArgs)
+        } else if ((let Some(ep) <- (node as EnumPattern)) &&
+            (let Some(sig) <- ep.constructor.flatMap({ c => c.GetTy() }).flatMap({ t => t as FuncTy }))) {
+            RecordPatternInputs(ep.patterns, sig.paramTys)
+        }
         let concrete = ConcreteTy(ty, subst)
         // Save the reference or initializer as the continuation of the type walk.
         if ((let Some(ref) <- (node as NameReferenceExpr)) && Ty.IsTyCorrect(concrete)) {
@@ -484,15 +551,23 @@ private class MonoCollector {
         CollectType(concrete)
     }
 
-    private func CollectDefaultHelper(fn: FuncDecl, helper: FuncDecl, subst: TypeSubst, owner: Option<MonoItem>): Unit {
+    private func RecordPatternInputs(patterns: ArrayList<Pattern>, types: ArrayList<Ty>): Unit {
+        for (i in 0..min(patterns.size, types.size) where patterns[i] is TypePattern) {
+            catalog.patternInputTypes[patterns[i].objectId] = types[i]
+        }
+    }
+
+    private func CollectDefaultHelper(fn: FuncDecl, helper: FuncDecl, subst: TypeSubst, owner: Option<MonoItem>, host: MonoItem): Unit {
         let args = ArrayList<Ty>()
         if (let Some(params) <- fn.GetGeneric()) {
             for (param in params.typeParameters) {
                 args.add(ConcreteTy(param.GetTy().getOrThrow(), subst))
             }
         }
-        if (helper.GetGeneric().isSome()) { Instantiate(helper, args, owner: owner, lexicalSubst: subst, attachedHelper: true) }
-        else { Register(helper, subst, owner) }
+        let item = if (helper.GetGeneric().isSome()) {
+            Instantiate(helper, args, owner: owner, lexicalSubst: subst, attachedHelper: true)
+        } else { Register(helper, subst, owner) }
+        if (let Some(found) <- item) { catalog.RecordDefaultHelper(host, found) }
     }
 
     private func CollectType(ty: Ty): Unit {
@@ -553,6 +628,15 @@ private class MonoCollector {
 
     private func CollectOwner(decl: Decl, base: Ty): Option<MonoItem> {
         if (decl.GetGeneric().isNone() || base.HasGeneric()) { return None }
+        if (!owners.contains(decl.objectId)) { owners[decl.objectId] = HashMap<Int64, Option<MonoItem>>() }
+        let entries = owners[decl.objectId]
+        if (let Some(item) <- entries.get(base.objectId)) { return item }
+        let owner = InstantiateOwner(decl, base)
+        entries[base.objectId] = owner
+        return owner
+    }
+
+    private func InstantiateOwner(decl: Decl, base: Ty): Option<MonoItem> {
         let targetTy = GetDeclTy(decl) ?? return None
         let promoted = Promotion(tm).Promote(base, targetTy)
         if (promoted.IsEmpty()) { return None }
@@ -649,6 +733,9 @@ private class MonoCollector {
             let ty = ConcreteTy(ref.GetTy().getOrThrow(), subst)
             let base = if (let Some(fn) <- (ty as FuncTy)) { fn.retTy } else { ty }
             CollectType(base)
+            if ((let Some(parent) <- owner) && (let Some(ctor) <- catalog.FindFunc(target, parent.subst))) {
+                catalog.RecordCallee(ref, subst, ctor)
+            }
             return
         }
         if (target.GetGeneric().isNone() && owner.isNone()) {
@@ -658,6 +745,8 @@ private class MonoCollector {
         if (let Some(types) <- ref.GetInstantiationTypesOrNone()) {
             for (ty in types) { args.add(ConcreteTy(ty, subst)) }
         }
-        Instantiate(target, args, owner: owner, lexicalSubst: subst)
+        if (let Some(item) <- Instantiate(target, args, owner: owner, lexicalSubst: subst)) {
+            catalog.RecordCallee(ref, subst, item)
+        }
     }
 }

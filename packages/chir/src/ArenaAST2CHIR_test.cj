@@ -19,6 +19,7 @@ import cjcj::basic.{Diagnostic, DiagnosticEngine, DiagnosticHandler, DiagHandler
 import cjcj::incremental_compilation.IncreKind
 import cjcj::sema.TypeManager
 import cjcj::sema.Desugar.AfterTypeCheck.DesugarRangeExpr
+import cjcj::option.GlobalOptions
 import cjcj::utils.OverflowStrategy
 
 private class DependencyCycleHandler <: DiagnosticHandler {
@@ -34,6 +35,7 @@ private class DependencyCycleHandler <: DiagnosticHandler {
 }
 
 class ArenaASTFixture {
+    let options = GlobalOptions()
     let ast = AstPackage("arena_payload")
     let file = AstFile()
     let intTy = PrimitiveTy(AstTypeKind.TYPE_INT64)
@@ -103,7 +105,8 @@ class ArenaASTFixture {
 
     func Lowerer(context: CHIRContext): ArenaAST2CHIR {
         let builder = CHIRBuilder(context)
-        return ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true)
+        return ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), sources, chirWFC: true, opts: options,
+            clonedDecls: ast.genericInstantiatedDecls)
     }
 
     func Build(workers!: Int64 = 1): (ArenaAST2CHIRBuildResult, Package, CHIRContext) {

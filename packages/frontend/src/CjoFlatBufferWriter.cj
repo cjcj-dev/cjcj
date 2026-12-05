@@ -1093,20 +1093,13 @@ public class ASTWriter <: Resource {
         }
         let paramListsVec = builder.CreateVectorOffsets(paramLists)
         let retType = SaveFuncReturnType(body)
-        if (let Some(frozenFd) <- funcDecl) {
-            if (let Some(outer) <- frozenFd.outerDecl) {
-                if (let Some(outerFunc) <- (outer as FuncDecl)) {
-                    frozenFd.isFrozen = outerFunc.isFrozen
-                }
-            }
-        }
         // Mirror ASTWriter.cpp:1383-1389 SaveFuncBody body gating. The whole body-expr
         // subtree is serialized before the FuncBody table is opened below.
         var bodyIdx = 0u32
         var captureKind = 0u8
         let isGenericCJMP = if (let Some(fd4) <- funcDecl) { IsGenericInCommonSerialization(fd4) } else { false }
         let shouldExportBody = exportContent && exportFuncBody &&
-            (if (let Some(fd3) <- funcDecl) { CanBeSrcExported(fd3) || isGenericCJMP } else { true })
+            (if (let Some(fd3) <- funcDecl) { ExportFunctionBody(fd3) || isGenericCJMP } else { true })
         let validBody = shouldExportBody && Ty.IsTyCorrect(body.GetTy()) && body.body.isSome()
         if (validBody) {
             bodyIdx = SaveExpr(body.body.getOrThrow())
@@ -1120,6 +1113,17 @@ public class ASTWriter <: Resource {
         builder.AddU32(1, retType)
         builder.AddOffset(0, paramListsVec)
         return builder.EndTable()
+    }
+
+    private func ExportFunctionBody(fd: FuncDecl): Bool {
+        // Nested functions and parameter initializers are executable parts of
+        // their enclosing exported body, including helpers without annotations.
+        var current: Option<FuncDecl> = fd
+        while (let Some(fn) <- current) {
+            if (CanBeSrcExported(fn)) { return true }
+            current = fn.ownerFunc ?? fn.outerDecl.flatMap({ decl => decl as FuncDecl })
+        }
+        return false
     }
 
     private func IsGenericInCommonSerialization(decl: Decl): Bool {

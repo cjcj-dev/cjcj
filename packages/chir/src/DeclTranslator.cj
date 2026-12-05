@@ -314,8 +314,9 @@ struct DeclTranslator {
         let sig = AdjustFuncType(decl, driver.RequireFuncType(driver.chirType.TranslateType(item.instTy)), receiver: receiver)
         let fn = driver.builder.CreateFunction(sig, item.mangledName, srcCodeIdentifier: EffectiveFunctionSrcIdentifier(decl),
             rawMangledName: item.mangledName, packageName: GetNameOfDefinedPackage(decl))
-        fn.SetDebugLocation(TranslateLocationWithoutScope(driver.builder.context, decl.begin, decl.end))
+        fn.SetDebugLocation(MonoLocation(TranslateLocationWithoutScope(driver.builder.context, decl.begin, decl.end)))
         SetFuncAttributeAndLinkageType(decl, fn)
+        if (item.isConst) { fn.EnableAttr(Attribute.CONST) }
         fn.DisableAttr(Attribute.GENERIC)
         fn.DisableAttr(Attribute.IMPORTED)
         fn.SetLinkTypeInfo(BasicLinkage.INTERNAL)
@@ -620,6 +621,12 @@ struct DeclTranslator {
         return globalVar
     }
 
+    private func MonoLocation(loc: DebugLocation): DebugLocation {
+        return if (driver.opts.enableCoverage) {
+            DebugLocation(loc.GetAbsPath(), loc.GetFileID(), Position(), Position())
+        } else { loc }
+    }
+
     private func TranslateFuncParams(funcDecl: AstFuncDecl, fn: Function, cacheSourceParams!: Bool = true): Unit {
         let funcTy = fn.GetFuncType() ??
             throw IllegalStateException("faithful AST2CHIR function has no FuncType: ${fn.GetIdentifier()}")
@@ -636,7 +643,8 @@ struct DeclTranslator {
             throw IllegalStateException("faithful AST2CHIR function has no parameter list: ${fn.GetIdentifier()}")
         }
         for (param in body.paramLists[0].params) {
-            paramLoc.add(TranslateLocationWithoutScope(driver.builder.context, param.begin, param.end))
+            let loc = TranslateLocationWithoutScope(driver.builder.context, param.begin, param.end)
+            paramLoc.add(if (cacheSourceParams) { loc } else { MonoLocation(loc) })
             paramSrcCodeIdentifiers.add(param.identifier.GetRawText())
         }
         if (paramTys.size != paramLoc.size || paramTys.size != paramSrcCodeIdentifiers.size) {
@@ -647,7 +655,7 @@ struct DeclTranslator {
             let parameter = driver.builder.CreateParameter(paramTys[paramIndex], paramLoc[paramIndex], fn)
             parameter.SetSrcCodeIdentifier(paramSrcCodeIdentifiers[paramIndex])
             let astIndex = paramIndex - (paramTys.size - body.paramLists[0].params.size)
-            if (astIndex >= 0 && (let Some(decl) <- body.paramLists[0].params[astIndex].desugarDecl)) {
+            if (cacheSourceParams && astIndex >= 0 && (let Some(decl) <- body.paramLists[0].params[astIndex].desugarDecl)) {
                 driver.pendingDefaultArgs.add((parameter, decl))
             }
             paramIndex++

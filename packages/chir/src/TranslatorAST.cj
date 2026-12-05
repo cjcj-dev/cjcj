@@ -2,7 +2,6 @@ package cjcj::chir
 
 import std.collection.*
 import cjcj::utils.{CJC_ASSERT, OverflowStrategy, STATIC_INIT_FUNC}
-import cjcj::sema.GenericInstantiation.GenericInstantiationManager
 import cjcj::ast.ASTKind
 import cjcj::ast.ArrayExpr as AstArrayExpr
 import cjcj::ast.ArrayLit as AstArrayLit
@@ -120,12 +119,12 @@ class TranslatorAST {
 
     // C++: TranslateBlock.cpp:12-23 CollectInstantiatedFuncNodes.
     static func CollectInstantiatedFuncNodes(nodes: ArrayList<AstNode>, genericFunc: AstFuncDecl,
-        manager: GenericInstantiationManager): Unit {
-        var decls = manager.GetInstantiatedDecls(genericFunc)
+        clonesOf: (AstDecl) -> ArrayList<AstDecl>): Unit {
+        var decls = clonesOf(genericFunc)
         if (decls.isEmpty()) {
             if (let Some(genericDecl) <- genericFunc.genericDecl) {
                 // 'genericFunc' may be partially instantiated decl which cannot be found in map.
-                decls = manager.GetInstantiatedDecls(genericDecl)
+                decls = clonesOf(genericDecl)
             }
         }
         for (instantiatedDecl in decls) {
@@ -372,14 +371,18 @@ class TranslatorAST {
     }
 
     static func OverloadableExprMayThrowException(expr: AstOverloadableExpr, leftValTy: Type): Bool {
-        let mayOverflow = leftValTy.IsInteger() && expr.overflowStrategy == OverflowStrategy.THROWING
-        let mayDivZero = (expr.op == AstTokenKind.DIV || expr.op == AstTokenKind.DIV_ASSIGN ||
-            expr.op == AstTokenKind.MOD || expr.op == AstTokenKind.MOD_ASSIGN) && leftValTy.IsInteger()
-        let mayOverShift = expr.op == AstTokenKind.LSHIFT || expr.op == AstTokenKind.LSHIFT_ASSIGN ||
-            expr.op == AstTokenKind.RSHIFT || expr.op == AstTokenKind.RSHIFT_ASSIGN
-        let noException = expr.op == AstTokenKind.BITAND || expr.op == AstTokenKind.BITAND_ASSIGN ||
-            expr.op == AstTokenKind.BITOR || expr.op == AstTokenKind.BITOR_ASSIGN ||
-            expr.op == AstTokenKind.BITXOR || expr.op == AstTokenKind.BITXOR_ASSIGN || expr.op == AstTokenKind.NOT
+        return OperatorMayThrow(expr.op, expr.overflowStrategy, leftValTy)
+    }
+
+    static func OperatorMayThrow(op: AstTokenKind, strategy: OverflowStrategy, leftValTy: Type): Bool {
+        let mayOverflow = leftValTy.IsInteger() && strategy == OverflowStrategy.THROWING
+        let mayDivZero = (op == AstTokenKind.DIV || op == AstTokenKind.DIV_ASSIGN ||
+            op == AstTokenKind.MOD || op == AstTokenKind.MOD_ASSIGN) && leftValTy.IsInteger()
+        let mayOverShift = op == AstTokenKind.LSHIFT || op == AstTokenKind.LSHIFT_ASSIGN ||
+            op == AstTokenKind.RSHIFT || op == AstTokenKind.RSHIFT_ASSIGN
+        let noException = op == AstTokenKind.BITAND || op == AstTokenKind.BITAND_ASSIGN ||
+            op == AstTokenKind.BITOR || op == AstTokenKind.BITOR_ASSIGN ||
+            op == AstTokenKind.BITXOR || op == AstTokenKind.BITXOR_ASSIGN || op == AstTokenKind.NOT
         return (mayOverflow || mayDivZero || mayOverShift) && !noException
     }
 

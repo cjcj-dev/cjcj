@@ -2,7 +2,7 @@ package cjcj::sema.GenericInstantiation
 
 import std.collection.ArrayList
 import cjcj::ast.*
-import cjcj::sema.BuildDisjointPackagePartitions
+import cjcj::sema.{BuildDisjointPackagePartitions, CompilerInstance}
 import cjcj::utils.{ProfileRecorder, TaskQueue, TaskResult}
 
 // Mirrors ASTTypeValidator's exact node checks while collecting NEED_AUTO_BOX
@@ -140,6 +140,11 @@ internal func ValidateAndCollectBoxNodes(pkg: Package): (Bool, ArrayList<Node>) 
 }
 
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
+public func ValidateAndUnsetBoxStatus(pkg: Package, ci: CompilerInstance): Unit {
+    ValidateAndUnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()),
+        { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) }, validatePartitionFused: ValidateAndCollectBoxNodes)
+}
+
 internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit,
     validatePartitionFused!: Option<(Package) -> (Bool, ArrayList<Node>)> = None): Unit {
     try (recorder = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodesAndUnsetBoxStatus")) {

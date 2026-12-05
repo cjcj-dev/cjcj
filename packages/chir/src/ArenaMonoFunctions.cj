@@ -5,7 +5,9 @@ import cjcj::ast.{Attribute as AstAttr, ArrayTy, ClassThisTy, ClassTy, Decl, Enu
     GenericsTy, InterfaceTy, IntersectionTy, IsInstanceConstructor, MemberAccess, MonoCatalog, MonoItem, MonoKey,
     NameReferenceExpr, RefEnumTy, StructTy, TupleTy, Ty, TypeAliasTy, TypeKind as AstTypeKind,
     TypeSubst, UnionTy, VArrayTy}
-import cjcj::sema.{GenerateTypeMapping, TypeManager}
+import cjcj::sema.{GenerateTypeMapping, Promotion, TypeManager}
+import cjcj::option.GlobalOptions
+import cjcj::sema.GenericInstantiation.{GetDeclTy, InstantiationPolicy}
 
 private func SameMonoType(left: Ty, right: Ty): Bool {
     if (refEq(left, right)) { return true }
@@ -69,35 +71,70 @@ private func SameMonoBindings(left: TypeSubst, right: TypeSubst): Bool {
 class ArenaMonoFunctions {
     let catalog: MonoCatalog
     let manager: TypeManager
+    private let options: GlobalOptions
+    let policy: InstantiationPolicy
     private let shells: HashMap<MonoKey, Function>
     private let byId: HashMap<FuncId, Function>
-    private let byDecl: HashMap<Int64, ArrayList<MonoItem>>
 
-    init(catalog: MonoCatalog, manager: TypeManager) {
+    init(catalog: MonoCatalog, manager: TypeManager, options!: GlobalOptions = GlobalOptions()) {
+        this.options = options
+        policy = InstantiationPolicy(options)
         this.catalog = catalog
         this.manager = manager
         shells = HashMap<MonoKey, Function>()
         byId = HashMap<FuncId, Function>()
-        byDecl = HashMap<Int64, ArrayList<MonoItem>>()
-        let names = HashSet<String>()
-        for (item in catalog.funcItems) {
-            if (!names.add(item.mangledName)) {
-                throw IllegalStateException("duplicate catalog function name " + item.mangledName)
-            }
-            let id = item.genericDecl.objectId
-            if (!byDecl.contains(id)) { byDecl[id] = ArrayList<MonoItem>() }
-            byDecl[id].add(item)
-        }
     }
 
     // Registration finishes before the body workers start. Substitution may intern
     // composite semantic types, so only the completed catalog indexes are shared.
     init(registry: ArenaMonoFunctions, chunk: UInt64) {
+        options = registry.options
+        policy = InstantiationPolicy(options)
         catalog = registry.catalog
         shells = registry.shells
         byId = registry.byId
-        byDecl = registry.byDecl
         manager = registry.manager.ForkForBodyLight(chunk)
+    }
+
+    func IsAlias(item: MonoItem): Bool { catalog.aliasMap.contains(MonoKey(item.genericDecl, item.subst)) }
+
+    func IsNestedLambda(item: MonoItem): Bool {
+        let decl = item.genericDecl
+        return !item.isConst && !decl.TestAttr(AstAttr.GLOBAL) &&
+            (decl.outerDecl.map({ owner => owner is FuncDecl }) ?? false)
+    }
+
+    func MatchesLexicalScope(item: MonoItem, active: Option<TypeSubst>): Bool {
+        var outer = item.genericDecl.outerDecl
+        while (let Some(scope) <- outer) {
+            if (let Some(generic) <- scope.GetGeneric()) {
+                for (param in generic.typeParameters) {
+                    let ty = param.GetTy().flatMap({ t => t as GenericsTy }) ?? continue
+                    let expected = item.subst.Get(ty) ?? continue
+                    let actual = active.flatMap({ mapping => mapping.Get(ty) }) ?? return false
+                    if (!SameMonoType(actual, expected)) { return false }
+                }
+            }
+            outer = scope.outerDecl
+        }
+        return true
+    }
+
+    func LinkDefaultParameters(): Unit {
+        for (item in catalog.funcItems where !IsAlias(item) && !IsNestedLambda(item)) {
+            let decl = (item.genericDecl as FuncDecl).getOrThrow()
+            let body = decl.funcBody ?? continue
+            if (body.paramLists.isEmpty()) { continue }
+            let params = body.paramLists[0].params
+            let fn = Shell(item)
+            let offset = fn.GetNumOfParams() - params.size
+            for (i in 0..params.size) {
+                let helper = params[i].desugarDecl ?? continue
+                if (let Some(defaultFn) <- catalog.DefaultHelper(item, helper)) {
+                    Shell(defaultFn).SetParamDftValHostParam(fn.GetParam(i + offset))
+                }
+            }
+        }
     }
 
     func Register(item: MonoItem, fn: Function): Unit {
@@ -107,7 +144,10 @@ class ArenaMonoFunctions {
     }
     func Bind(id: FuncId, fn: Function): Unit { byId[id] = fn }
     func Shell(id: FuncId): Function { return byId[id] }
-    func Shell(item: MonoItem): Function { return shells[MonoKey(item.genericDecl, item.subst)] }
+    func Shell(item: MonoItem): Function {
+        let canonical = catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst)) ?? item
+        return shells[MonoKey(canonical.genericDecl, canonical.subst)]
+    }
 
     // None means that this reference has no concrete specialization to dispatch to.
     // An empty or incomplete mapping for a generic target still requires a catalog hit.
@@ -134,6 +174,14 @@ class ArenaMonoFunctions {
                 if (scope.IsNominalDecl()) {
                     let matched = ref.flatMap({ r => r.matchedParentTy }).map(resolve)
                     if (IsInstanceConstructor(target)) { receiver = result.map(resolve) }
+                    else if ((let Some(site) <- ref) && site.GetTarget() != Some(target) &&
+                        (let Some(member) <- (site as MemberAccess)) && (let Some(base) <- member.baseExpr) &&
+                        (let Some(ty) <- base.GetTy()) && (let Some(ownerTy) <- GetDeclTy(scope))) {
+                        // The matched parent belongs to the interface reference. Bind the
+                        // implementation's parameters from the actual receiver.
+                        let promoted = Promotion(manager).Promote(resolve(ty), ownerTy)
+                        if (!promoted.IsEmpty()) { receiver = promoted.values[0] }
+                    }
                     else if ((let Some(ty) <- matched) && Ty.IsTyCorrect(ty) && !ty.HasGeneric()) { receiver = matched }
                     else if (let Some(member) <- ref.flatMap({ r => r as MemberAccess })) {
                         receiver = member.baseExpr.flatMap({ e => e.GetTy() }).map(resolve)
@@ -159,12 +207,16 @@ class ArenaMonoFunctions {
     }
 
     func Find(decl: Decl, mapping: TypeSubst): Option<Function> {
-        if (let Some(fn) <- shells.get(MonoKey(decl, mapping))) { return fn }
-        let items = byDecl.get(decl.objectId) ?? return None
-        var found: Option<Function> = None
+        FindItem(decl, mapping).map({ item => Shell(item) })
+    }
+
+    func FindItem(decl: Decl, mapping: TypeSubst): Option<MonoItem> {
+        if (let Some(item) <- catalog.Find(decl, mapping)) { return item }
+        let items = catalog.FindByGenericDecl(decl)
+        var found: Option<MonoItem> = None
         for (item in items where SameMonoBindings(item.subst, mapping)) {
-            if (found.isSome()) { throw IllegalStateException("ambiguous catalog specialization of " + decl.identifier.Val()) }
-            found = Shell(item)
+            if ((let Some(previous) <- found) && previous.mangledName != item.mangledName) { throw IllegalStateException("ambiguous catalog specialization of " + decl.identifier.Val()) }
+            found = item
         }
         return found
     }

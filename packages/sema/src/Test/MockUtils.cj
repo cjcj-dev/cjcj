@@ -825,21 +825,48 @@ public class MockUtils {
         } else {
             originalDecl.generic.getOrThrow()
         }
-        let newGeneric = CloneGeneric(generic)
-        for (typeParam in newGeneric.typeParameters) {
+        let newGeneric = Generic()
+        let typeMapping = TypeSubst()
+        for (source in generic.typeParameters) {
+            let typeParam = GenericParamDecl()
+            CopyBasicInfo(source, typeParam)
+            typeParam.identifier = SrcIdentifier(source.identifier.Val(), source.identifier.Begin(),
+                source.identifier.End(), source.identifier.IsRaw())
+            typeParam.CloneAttrs(source)
+            typeParam.EnableAttr(Attribute.COMPILER_ADD)
+            newGeneric.typeParameters.add(typeParam)
             typeParam.outerDecl = mockedDecl
             typeParam.SetTy(typeManager.GetGenericsTy(typeParam))
             typeParam.fullPackageName = mockedDecl.fullPackageName
             typeParam.curFile = mockedDecl.curFile
             typeParam.DisableAttr(Attribute.IMPORTED)
-            typeParamTys.add(typeParam.GetTy().getOrThrow())
+            let paramTy = typeParam.GetTy().getOrThrow()
+            typeParamTys.add(paramTy)
+            typeMapping.Put((source.GetTy().getOrThrow() as GenericsTy).getOrThrow(), paramTy)
+        }
+        // Materialize the checked bounds with the new parameter identities.
+        for (source in generic.genericConstraints) {
+            let refType = source.refType ?? continue
+            let ty = typeManager.GetInstantiatedTy(refType.GetTy().getOrThrow(), typeMapping)
+            let param = (ty as GenericsTy).getOrThrow()
+            let constraint = GenericConstraint()
+            let ref = CreateRefType(param.name)
+            ref.ref.target = param.decl.getOrThrow()
+            ref.SetTy(param)
+            constraint.refType = ref
+            constraint.isImplicitlyIntroduced = source.isImplicitlyIntroduced
+            for (upper in source.upperBounds) {
+                let bound = typeManager.GetInstantiatedTy(upper.GetTy().getOrThrow(), typeMapping)
+                constraint.upperBounds.add(CreateType(bound))
+                if (!param.upperBounds.contains(bound)) { param.upperBounds.add(bound) }
+            }
+            newGeneric.genericConstraints.add(constraint)
         }
         if (originalFuncDecl.isSome()) {
             let mockedFuncDecl = (mockedDecl as FuncDecl).getOrThrow()
             CJC_ASSERT(mockedFuncDecl.funcBody.isSome())
             let mockedFuncBody = mockedFuncDecl.funcBody.getOrThrow()
             if (let Some(retType) <- mockedFuncBody.retType) {
-                let typeMapping = GenerateTypeMapping(originalDecl, typeParamTys)
                 mockedFuncBody.retType = CreateType(typeManager.GetInstantiatedTy(
                     retType.GetTy().getOrThrow(), typeMapping))
             }

@@ -715,24 +715,19 @@ public class TestManager {
     }
 
     // C++: Sema/Test/TestManager.cpp:186-207.
-    private func CreateMockCalls(pkg: Package, callExprs: ArrayList<CallExpr>): Unit {
-        for (callExpr in callExprs) {
-            if (let Some(mockClass) <- GenerateMockClassIfNeededAndGet(callExpr, pkg)) {
-                let valueParamTys = ArrayList<Ty>()
-                valueParamTys.add(callExpr.args[0].GetTy().getOrThrow())
-                if (MockManager.GetMockKind(callExpr) == MockKind.SPY) {
-                    valueParamTys.add(mockClass.GetTy().getOrThrow())
-                }
-                let typeArgument = callExpr.baseFunc.getOrThrow().GetTy().getOrThrow().typeArgs[1]
-                callExpr.desugarExpr = MockManager.CreateInitCallOfMockClass(
-                    mockClass, callExpr.args, typeManager, typeArgument.typeArgs, valueParamTys)
-            }
-        }
+    private func CreateMockCall(pkg: Package, call: CallExpr, subst: TypeSubst,
+        collect: (Node, TypeSubst) -> Unit): Option<Expr> {
+        let typeArgument = typeManager.GetInstantiatedTy(call.baseFunc.getOrThrow().GetTy().getOrThrow().typeArgs[1], subst)
+        let mockClass = GenerateMockClassIfNeededAndGet(call, pkg, typeArgument, collect) ?? return None
+        let values = ArrayList<Ty>([typeManager.GetInstantiatedTy(call.args[0].GetTy().getOrThrow(), subst)])
+        if (MockManager.GetMockKind(call) == MockKind.SPY) { values.add(mockClass.GetTy().getOrThrow()) }
+        return MockManager.CreateInitCallOfMockClass(mockClass, call.args, typeManager, typeArgument.typeArgs, values,
+            shareArguments: pkg.monoCatalog.isSome())
     }
 
     // C++: Sema/Test/TestManager.cpp:374-400.
-    private func GenerateMockClassIfNeededAndGet(callExpr: CallExpr, pkg: Package): Option<ClassDecl> {
-        let typeArgument = callExpr.baseFunc.getOrThrow().GetTy().getOrThrow().typeArgs[1]
+    private func GenerateMockClassIfNeededAndGet(callExpr: CallExpr, pkg: Package, typeArgument: Ty,
+        collect: (Node, TypeSubst) -> Unit): Option<ClassDecl> {
         if (!typeArgument.IsClass() && !typeArgument.IsInterface()) {
             ReportUnsupportedType(callExpr)
             return None
@@ -747,6 +742,7 @@ public class TestManager {
                     mockSupportManager.getOrThrow().PrepareClassLikeWithDefaults(
                         result.classDecl, ifaceDecl, None)
                 }
+                collect(result.classDecl, TypeSubst())
             }
             return Some(result.classDecl)
         }
@@ -760,17 +756,24 @@ public class TestManager {
         return None
     }
 
-    public func HandleCreateMock(pkg: Package): Unit {
+    public func HandleCreateMock(pkg: Package, collect!: (Node, TypeSubst) -> Unit = { _, _ => }): Unit {
         if (!NeedsMockWalk(pkg, importManager, mockMode == MockMode.ON)) {
             return
         }
-        let callExprs = ArrayList<CallExpr>()
+        let calls = ArrayList<(CallExpr, TypeSubst)>()
+        let empty = TypeSubst()
+        let replace = { call: CallExpr, subst: TypeSubst, expr: Expr =>
+            if (let Some(catalog) <- pkg.monoCatalog) {
+                catalog.mockReplacements[SubstitutionCacheKey(call.objectId, subst, snapshot: true)] = expr
+                collect(expr, subst)
+            } else { call.desugarExpr = expr }
+        }
         let walker = Walker(pkg, visitPre: { node: Node =>
             if (!node.IsSamePackage(pkg)) {
                 return VisitAction.WALK_CHILDREN
             }
             if (let Some(callExpr) <- (node as CallExpr)) {
-                return CollectToCreateMockCalls(callExpr, callExprs)
+                return CollectToCreateMockCalls(callExpr, empty, calls, replace)
             }
             if (let Some(funcDecl) <- (node as FuncDecl)) {
                 if (funcDecl.TestAttr(Attribute.CONTAINS_MOCK_CREATION_CALL) && IsGenericFuncDecl(funcDecl) &&
@@ -781,7 +784,25 @@ public class TestManager {
             return VisitAction.WALK_CHILDREN
         })
         let _ = walker.Walk()
-        CreateMockCalls(pkg, callExprs)
+        var nextCall = 0
+        var nextSite = 0
+        while (true) {
+            if (let Some(catalog) <- pkg.monoCatalog) {
+                while (nextSite < catalog.mockCalls.size) {
+                    let (call, subst) = catalog.mockCalls[nextSite]
+                    nextSite++
+                    if (!catalog.mockReplacements.contains(SubstitutionCacheKey(call.objectId, subst))) {
+                        CollectToCreateMockCalls(call, subst, calls, replace)
+                    }
+                }
+            }
+            if (nextCall >= calls.size) { break }
+            let (call, subst) = calls[nextCall]
+            nextCall++
+            if (let Some(catalog) <- pkg.monoCatalog &&
+                catalog.mockReplacements.contains(SubstitutionCacheKey(call.objectId, subst))) { continue }
+            if (let Some(expr) <- CreateMockCall(pkg, call, subst, collect)) { replace(call, subst, expr) }
+        }
     }
 
     private func ShouldMarkMockSupported(pkg: Package): Bool {
@@ -809,31 +830,32 @@ public class TestManager {
         let _ = walker.Walk()
     }
 
-    private func CollectToCreateMockCalls(callExpr: CallExpr, callExprs: ArrayList<CallExpr>): VisitAction {
+    private func CollectToCreateMockCalls(callExpr: CallExpr, subst: TypeSubst, calls: ArrayList<(CallExpr, TypeSubst)>,
+        replace: (CallExpr, TypeSubst, Expr) -> Unit): VisitAction {
         let isMockCall = MockManager.IsMockCall(callExpr)
         if (!isMockCall) {
             return VisitAction.WALK_CHILDREN
         }
         if (let Some(callTy) <- callExpr.GetTy()) {
-            if (callTy.HasGeneric()) {
-                callExpr.desugarExpr = MockManager.CreateIllegalMockCallException(
-                    callExpr.curFile.getOrThrow(), typeManager, importManager)
+            if (typeManager.GetInstantiatedTy(callTy, subst).HasGeneric()) {
+                replace(callExpr, subst, MockManager.CreateIllegalMockCallException(
+                    callExpr.curFile.getOrThrow(), typeManager, importManager))
                 return VisitAction.WALK_CHILDREN
             }
         }
 
-        let typeArgument = callExpr.baseFunc.getOrThrow().GetTy().getOrThrow().typeArgs[1]
+        let typeArgument = typeManager.GetInstantiatedTy(callExpr.baseFunc.getOrThrow().GetTy().getOrThrow().typeArgs[1], subst)
         if (!typeArgument.IsClass() && !typeArgument.IsInterface()) {
             ReportUnsupportedType(callExpr)
             return VisitAction.SKIP_CHILDREN
         }
 
         if (mockCompatible && testEnabled) {
-            callExprs.add(callExpr)
+            calls.add((callExpr, subst))
             return VisitAction.WALK_CHILDREN
         } else if (mockMode == MockMode.RUNTIME_ERROR && testEnabled) {
-            callExpr.desugarExpr = MockManager.CreateIllegalMockCallException(
-                callExpr.curFile.getOrThrow(), typeManager, importManager)
+            replace(callExpr, subst, MockManager.CreateIllegalMockCallException(
+                callExpr.curFile.getOrThrow(), typeManager, importManager))
         } else if (!testEnabled) {
             ReportNotInTestMode(callExpr)
         } else {

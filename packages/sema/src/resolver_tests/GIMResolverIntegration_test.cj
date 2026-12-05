@@ -9,6 +9,23 @@ import cjcj::compiler_unittest.*
 
 @Test
 public class GIMResolverIntegrationTest {
+    private func VisitInvokeSites(result: TestCompileResult, check: (MemberAccess, Option<MonoItem>) -> Unit): Unit {
+        let pkg = RequireFirstPackage(result)
+        let visit = { decl: Decl, item: Option<MonoItem> =>
+            Walker(decl, localVisits: true, visitPre: { node: Node =>
+                if ((let Some(site) <- (node as MemberAccess)) && site.field.Val() == "foo") { check(site, item) }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }
+        if (let Some(catalog) <- pkg.monoCatalog) {
+            for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "invoke") {
+                visit(item.genericDecl, item)
+            }
+        } else {
+            for (decl in pkg.genericInstantiatedDecls where decl.identifier.Val() == "invoke") { visit(decl, None) }
+        }
+    }
+
     @TestCase
     public func GenericCallRearrangesToConcreteMember(): Unit {
         let result = CompileResolverSource("""
@@ -20,22 +37,15 @@ public class GIMResolverIntegrationTest {
         @Assert(result.ok)
         let cls = FindResolverDecl(result, "C")
         let observed = ArrayList<MemberAccess>()
-        for (decl in RequireFirstPackage(result).genericInstantiatedDecls) {
-            if (decl.identifier.Val() != "invoke") { continue }
-            let walker = Walker(decl, visitPre: { node: Node =>
-                if (let Some(ma) <- (node as MemberAccess)) {
-                    if (ma.field.Val() == "foo") {
-                        let target = ma.GetTarget().getOrThrow()
-                        let owner = target.outerDecl.getOrThrow()
-                        println("RESOLVER_ASSERT call_owner=${owner.identifier.Val()}")
-                        @Expect(SameDecl(owner, cls))
-                        observed.add(ma)
-                    }
-                }
-                return VisitAction.WALK_CHILDREN
-            })
-            walker.Walk()
-        }
+        VisitInvokeSites(result, { site, item =>
+            let target = if (let Some(inst) <- item) {
+                RequireFirstPackage(result).monoCatalog.getOrThrow().FindResolvedMethod(site, inst.subst).getOrThrow()
+            } else { site.GetTarget().getOrThrow() }
+            let owner = target.outerDecl.getOrThrow()
+            println("RESOLVER_ASSERT call_owner=${owner.identifier.Val()}")
+            @Expect(SameDecl(owner, cls))
+            observed.add(site)
+        })
         @Expect(!observed.isEmpty())
     }
 
@@ -50,22 +60,22 @@ public class GIMResolverIntegrationTest {
             """)
         @Assert(result.ok)
         let observed = ArrayList<MemberAccess>()
-        for (decl in RequireFirstPackage(result).genericInstantiatedDecls) {
-            if (decl.identifier.Val() != "invoke") { continue }
-            let walker = Walker(decl, visitPre: { node: Node =>
-                if (let Some(ma) <- (node as MemberAccess)) {
-                    if (ma.field.Val() == "foo") {
-                        let baseTy = ma.baseExpr.getOrThrow().GetTy().getOrThrow()
-                        let used = result.instance.faithfulSemaInstance.getOrThrow().typeManager.GetTyUsedExtends(baseTy)
-                        println("RESOLVER_ASSERT recorded_extends=${used.size}")
-                        @Expect(!used.isEmpty())
-                        observed.add(ma)
-                    }
-                }
-                return VisitAction.WALK_CHILDREN
-            })
-            walker.Walk()
-        }
+        let tm = result.instance.faithfulSemaInstance.getOrThrow().typeManager
+        VisitInvokeSites(result, { site, item =>
+            let base = site.baseExpr.getOrThrow().GetTy().getOrThrow()
+            if (let Some(inst) <- item) {
+                let catalog = RequireFirstPackage(result).monoCatalog.getOrThrow()
+                let impl = catalog.FindResolvedMethod(site, inst.subst).getOrThrow()
+                let ext = (impl.outerDecl.getOrThrow() as ExtendDecl).getOrThrow()
+                let concrete = tm.GetInstantiatedTy(base, inst.subst)
+                @Expect(catalog.FindByGenericDecl(ext).any({ extension => refEq(extension.instTy, concrete) }))
+            } else {
+                let used = tm.GetTyUsedExtends(base)
+                println("RESOLVER_ASSERT recorded_extends=${used.size}")
+                @Expect(!used.isEmpty())
+            }
+            observed.add(site)
+        })
         @Expect(!observed.isEmpty())
     }
 }

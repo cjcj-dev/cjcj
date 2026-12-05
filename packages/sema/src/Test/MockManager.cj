@@ -293,10 +293,11 @@ public class MockManager {
 
     // C++: Sema/Test/MockManager.cpp:397-413.
     public static func CreateInitCallOfMockClass(mockClass: ClassDecl, mockCallArgs: ArrayList<FuncArg>,
-        typeManager: TypeManager, instTys: ArrayList<Ty>, valueParamTys: ArrayList<Ty>): CallExpr {
+        typeManager: TypeManager, instTys: ArrayList<Ty>, valueParamTys: ArrayList<Ty>, shareArguments!: Bool = false): CallExpr {
         let initArgs = ArrayList<Expr>()
         for (arg in mockCallArgs) {
-            initArgs.add((ASTCloner.Clone(arg.expr.getOrThrow()) as Expr).getOrThrow())
+            let expr = arg.expr.getOrThrow()
+            initArgs.add(if (shareArguments) { expr } else { (ASTCloner.Clone(expr) as Expr).getOrThrow() })
         }
         let initDecl = FindInitDecl(mockClass, typeManager, valueParamTys, instTys: instTys)
         CJC_ASSERT(initDecl.isSome())
@@ -320,6 +321,24 @@ public class MockManager {
         receiverExpr.desugarExpr = requireMockObjCall
     }
 
+    // A generated override owns its signature and body. Only source-level identity
+    // and declaration attributes are needed from the member it implements.
+    private static func InitMockMember(member: Decl, original: Decl, owner: ClassDecl): Unit {
+        CopyBasicInfo(original, member)
+        member.CloneAttrs(original)
+        member.DisableAttr(Attribute.IMPORTED)
+        member.DisableAttr(Attribute.SRC_IMPORTED)
+        member.toBeCompiled = true
+        member.EnableAttr(Attribute.COMPILER_ADD)
+        member.identifier = SrcIdentifier(original.identifier.Val(), original.identifier.Begin(),
+            original.identifier.End(), original.identifier.IsRaw())
+        member.outerDecl = owner
+        member.moduleName = owner.moduleName
+        member.fullPackageName = owner.fullPackageName
+        member.curFile = owner.curFile
+        member.SetTy(original.GetTy().getOrThrow())
+    }
+
     // C++: Sema/Test/MockManager.cpp:284-326.
     private func AddMockedInterface(mockedDecl: ClassDecl, handlerFieldDecl: VarDecl): Unit {
         let nothingTy = TypeManager.GetNothingTy()
@@ -331,7 +350,8 @@ public class MockManager {
         let getHandlerMethodDecl = (interfaceMembers[0] as FuncDecl).getOrThrow()
         CJC_ASSERT(getHandlerMethodDecl.identifier.Val() == "getHandler")
 
-        let getHandlerMethod = (ASTCloner.Clone(getHandlerMethodDecl) as FuncDecl).getOrThrow()
+        let getHandlerMethod = FuncDecl()
+        InitMockMember(getHandlerMethod, getHandlerMethodDecl, mockedDecl)
         let getHandlerMethodBody = FuncBody()
         let returnExpr = CreateReturnExpr(CreateRefExpr(handlerFieldDecl), Some(getHandlerMethodBody))
         returnExpr.SetTy(nothingTy)
@@ -346,10 +366,6 @@ public class MockManager {
         getHandlerMethodBody.parentClassLike = mockedDecl
         getHandlerMethodBody.body = getHandlerMethodBlock
 
-        getHandlerMethod.outerDecl = mockedDecl
-        getHandlerMethod.curFile = mockedDecl.curFile
-        getHandlerMethod.moduleName = mockedDecl.moduleName
-        getHandlerMethod.fullPackageName = mockedDecl.fullPackageName
         getHandlerMethod.EnableAttr(Attribute.OVERRIDE)
         getHandlerMethod.DisableAttr(Attribute.ABSTRACT)
         getHandlerMethod.EnableAttr(Attribute.IN_CLASSLIKE)
@@ -1046,42 +1062,41 @@ public class MockManager {
     // C++: Sema/Test/MockManager.cpp:1158-1202.
     private func CreateMockedMethodWithoutBody(originalMethod: FuncDecl, mockedDecl: ClassDecl,
         classGenericSubsts: ArrayList<TypeSubst>): FuncDecl {
-        let mockedMethod = (ASTCloner.Clone(originalMethod) as FuncDecl).getOrThrow()
-
-        mockUtils.AddGenericIfNeeded(originalMethod, mockedMethod)
-        MockUtils.PrependFuncGenericSubst(originalMethod.funcBody.getOrThrow().generic,
-            mockedMethod.funcBody.getOrThrow().generic, classGenericSubsts)
-
-        let funcTy = mockUtils.GetInstantiatedTy(originalMethod.GetTy().getOrThrow(), classGenericSubsts)
-        let retTy = mockUtils.GetInstantiatedTy(
-            originalMethod.funcBody.getOrThrow().retType.getOrThrow().GetTy().getOrThrow(), classGenericSubsts)
+        let mockedMethod = FuncDecl()
+        InitMockMember(mockedMethod, originalMethod, mockedDecl)
+        mockedMethod.op = originalMethod.op
+        mockedMethod.isGetter = originalMethod.isGetter
+        mockedMethod.isSetter = originalMethod.isSetter
+        mockedMethod.hasVariableLenArg = originalMethod.hasVariableLenArg
+        mockedMethod.variadicArgIndex = originalMethod.variadicArgIndex
         let mockedMethodBody = FuncBody()
-        mockedMethodBody.generic = mockedMethod.funcBody.getOrThrow().generic
+        mockedMethod.funcBody = mockedMethodBody
+        mockUtils.AddGenericIfNeeded(originalMethod, mockedMethod)
+        let substs = ArrayList<TypeSubst>(classGenericSubsts)
+        MockUtils.PrependFuncGenericSubst(originalMethod.funcBody.getOrThrow().generic, mockedMethodBody.generic, substs)
+        let funcTy = mockUtils.GetInstantiatedTy(originalMethod.GetTy().getOrThrow(), substs)
+        let retTy = (funcTy as FuncTy).getOrThrow().retTy
         mockedMethodBody.parentClassLike = mockedDecl
         mockedMethodBody.funcDecl = mockedMethod
         mockedMethodBody.SetTy(funcTy)
-        mockedMethodBody.retType = mockedMethod.funcBody.getOrThrow().retType
-        mockedMethodBody.retType.getOrThrow().SetTy(retTy)
+        mockedMethodBody.retType = MockUtils.CreateType(retTy)
 
         let mockedMethodParams = ArrayList<FuncParam>()
         for (param in originalMethod.funcBody.getOrThrow().paramLists[0].params) {
             let funcParam = CreateFuncParam(param.identifier.Val(), None, None,
-                Some(mockUtils.GetInstantiatedTy(param.GetTy().getOrThrow(), classGenericSubsts)))
+                Some(mockUtils.GetInstantiatedTy(param.GetTy().getOrThrow(), substs)))
             funcParam.outerDecl = mockedMethod
             funcParam.curFile = mockedDecl.curFile
             mockedMethodParams.add(funcParam)
         }
         mockedMethodBody.paramLists.add(CreateFuncParamList(mockedMethodParams, None))
 
-        mockedMethod.outerDecl = mockedDecl
         mockedMethod.SetTy(funcTy)
         mockedMethod.linkage = Linkage.EXTERNAL
         mockedMethod.EnableAttr(Attribute.OVERRIDE)
         mockedMethod.DisableAttr(Attribute.ABSTRACT)
         mockedMethod.EnableAttr(Attribute.IN_CLASSLIKE)
         mockedMethod.EnableAttr(Attribute.OPEN)
-        mockedMethod.curFile = mockedDecl.curFile
-        mockedMethod.funcBody = mockedMethodBody
         mockedMethod.mangledName = mockUtils.Mangle(mockedMethod)
         return mockedMethod
     }
@@ -1529,27 +1544,28 @@ public class MockManager {
         if (MockUtils.IsMockAccessorRequired(originalProp)) {
             return None
         }
-        let mockedProp = (ASTCloner.Clone(originalProp) as PropDecl).getOrThrow()
+        let mockedProp = PropDecl()
+        InitMockMember(mockedProp, originalProp, mockedDecl)
+        let propTy = mockUtils.GetInstantiatedTy(originalProp.GetTy().getOrThrow(), classGenericSubsts)
+        mockedProp.SetTy(propTy)
+        mockedProp.typeNode = MockUtils.CreateType(propTy)
+        mockedProp.isVar = originalProp.isVar
         mockedProp.EnableAttr(Attribute.OVERRIDE)
         mockedProp.DisableAttr(Attribute.ABSTRACT)
         mockedProp.EnableAttr(Attribute.IN_CLASSLIKE)
 
-        let mockedGetters = ArrayList<FuncDecl>()
-        let mockedSetters = ArrayList<FuncDecl>()
         for (getter in originalProp.getters) {
             if (let Some(mockedGetter) <- CreateMockedMethod(getter, mockedDecl, classGenericSubsts)) {
-                mockedGetters.add(mockedGetter)
+                mockedGetter.propDecl = mockedProp
+                mockedProp.getters.add(mockedGetter)
             }
         }
         for (setter in originalProp.setters) {
             if (let Some(mockedSetter) <- CreateMockedMethod(setter, mockedDecl, classGenericSubsts)) {
-                mockedSetters.add(mockedSetter)
+                mockedSetter.propDecl = mockedProp
+                mockedProp.setters.add(mockedSetter)
             }
         }
-        mockedProp.getters.clear()
-        mockedProp.getters.add(all: mockedGetters)
-        mockedProp.setters.clear()
-        mockedProp.setters.add(all: mockedSetters)
         mockedProp.linkage = Linkage.INTERNAL
         return Some(mockedProp)
     }

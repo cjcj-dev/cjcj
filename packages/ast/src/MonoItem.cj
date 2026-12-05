@@ -41,6 +41,7 @@ public class MonoCatalog {
 
     private let byDecl = HashMap<Decl, ArrayList<MonoItem>>()
     private let byName = HashMap<String, MonoItem>()
+    public let methodTargets = HashMap<Int64, ArrayList<FuncDecl>>()
     private let resolvedMethods = HashMap<SubstitutionCacheKey, FuncDecl>()
     // Each overload retains its substitution and source identity. Code generation
     // can resolve the duplicate item to the first definition of the symbol.
@@ -51,10 +52,39 @@ public class MonoCatalog {
     // specializations. A dynamically dispatched slot need not emit a clone.
     public func RecordResolvedMethod(ref: NameReferenceExpr, subst: TypeSubst, impl: FuncDecl): Unit {
         resolvedMethods[SubstitutionCacheKey(ref.objectId, subst, snapshot: true)] = impl
+        if (!methodTargets.contains(ref.objectId)) { methodTargets[ref.objectId] = ArrayList<FuncDecl>() }
+        let targets = methodTargets[ref.objectId]
+        if (!targets.contains(impl)) { targets.add(impl) }
     }
 
     public func FindResolvedMethod(ref: NameReferenceExpr, subst: TypeSubst): Option<FuncDecl> {
         return resolvedMethods.get(SubstitutionCacheKey(ref.objectId, subst))
+    }
+
+    public let patternInputTypes = HashMap<Int64, Ty>()
+    public let mockCalls = ArrayList<(CallExpr, TypeSubst)>()
+    public let mockReplacements = HashMap<SubstitutionCacheKey, Expr>()
+
+    private let callees = HashMap<SubstitutionCacheKey, MonoItem>()
+
+    public func RecordCallee(node: Node, subst: TypeSubst, item: MonoItem): Unit {
+        callees[SubstitutionCacheKey(node.objectId, subst, snapshot: true)] = item
+    }
+
+    public func FindCallee(node: Node, subst: TypeSubst): Option<MonoItem> {
+        callees.get(SubstitutionCacheKey(node.objectId, subst))
+    }
+
+    private let defaultHelpers = HashMap<MonoKey, HashMap<Decl, MonoItem>>()
+
+    public func RecordDefaultHelper(host: MonoItem, helper: MonoItem): Unit {
+        let key = MonoKey(host.genericDecl, host.subst)
+        if (!defaultHelpers.contains(key)) { defaultHelpers[key] = HashMap<Decl, MonoItem>() }
+        defaultHelpers[key][helper.genericDecl] = helper
+    }
+
+    public func DefaultHelper(host: MonoItem, helper: Decl): Option<MonoItem> {
+        defaultHelpers.get(MonoKey(host.genericDecl, host.subst)).flatMap({ helpers => helpers.get(helper) })
     }
 
     public func FindByMangledName(name: String): Option<MonoItem> { return byName.get(name) }

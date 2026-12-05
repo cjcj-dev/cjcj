@@ -6,8 +6,10 @@ import cjcj::utils.OverflowStrategyIndex
 
 import cjcj::utils.{CFFI_FUNC_SUFFIX, CJC_ABORT, CJC_ASSERT, InternalError, OverflowStrategy}
 import cjcj::option.{GlobalOptions, OptimizationFlag}
-import cjcj::sema.GenerateTypeMapping
-import cjcj::sema.GenericInstantiation.GenericInstantiationManager
+import cjcj::sema.{GenerateTypeMapping, IsBuiltinBinaryExpr, IsBuiltinUnaryExpr}
+import cjcj::sema.Desugar.AfterTypeCheck.IsNeedRuntimeCheck
+import cjcj::sema.GenericInstantiation.{GetDeclTy, GetOuterStructDecl}
+import cjcj::ast.{ClassThisTy, IsInDeclWithAttribute, MonoItem, SubstitutionCacheKey}
 import cjcj::ast.{ASTKind, ASTMode, TypeSubst}
 import cjcj::ast.GetVarsInitializationOrderWithPositions as AstGetVarsInitializationOrderWithPositions
 import cjcj::ast.GetReceiverMode
@@ -368,6 +370,8 @@ private struct BodyIntrinsicArgs {
 
 class ArenaFunctionValues {
     let globals = HashMap<Int64, IrVal>()
+    let localInstances = HashMap<String, IrVal>()
+    var nextLambda: UInt64 = 0
     let rootParams = ArrayList<IrVal>()
     let localGenerics = HashMap<ExprId, ArrayList<GenericType>>()
     let typesByValue = HashMap<ValId, Type>()
@@ -379,7 +383,7 @@ class ArenaFunctionValues {
 class Translator {
     private let builder: CHIRBuilder
     private let chirTy: CHIRType
-    private let gim: Option<GenericInstantiationManager>
+    private let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     private let globalSymbolTable: FaithfulAST2CHIRNodeMap
     private let localConstVars: ElementList
     private let localConstFuncs: ElementList
@@ -406,6 +410,7 @@ class Translator {
 
     private let emit: ArenaBodyBuilder
     private let mono: Option<ArenaMonoFunctions>
+    private var scopeOverflow = OverflowStrategy.NA
     private let subst: Option<TypeSubst>
     private let shell: Function
     private let state: ArenaFunctionValues
@@ -415,7 +420,7 @@ class Translator {
 
     init(builder: CHIRBuilder, chirTy: CHIRType, globalSymbolTable: FaithfulAST2CHIRNodeMap,
         emit: ArenaBodyBuilder, shell: Function, opts: GlobalOptions, localConstVars: ElementList,
-        localConstFuncs: ElementList, gim: Option<GenericInstantiationManager>,
+        localConstFuncs: ElementList, clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>,
         overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>,
         packageInitFunc: Option<Function>, baseExceptionObjectTy: Option<Type>,
         state: ArenaFunctionValues, mono: Option<ArenaMonoFunctions>, subst: Option<TypeSubst>) {
@@ -429,7 +434,7 @@ class Translator {
         this.opts = opts
         this.localConstVars = localConstVars
         this.localConstFuncs = localConstFuncs
-        this.gim = gim
+        this.clonesOf = clonesOf
         this.overrideSrcFuncResolver = overrideSrcFuncResolver
         this.packageInitFunc = packageInitFunc
         this.baseExceptionObjectTy = baseExceptionObjectTy
@@ -464,7 +469,7 @@ class Translator {
             sourceName: if (src.isEmpty()) { ARENA_INVALID_ID } else { emit.pool.InternString(src) },
             loc: emit.Encode(GetDebugLocation(symbol)))
         if (let Some(entries) <- symbol.GetAnnotations()) {
-            let encoder = ArenaAnnotationEncoder({ loc => emit.Encode(loc) }, { ty => emit.pool.ImportType(ty) },
+            let encoder = ArenaAnnotationEncoder({ loc => emit.Encode(BodyLocation(loc)) }, { ty => emit.pool.ImportType(ty) },
                 { fn => emit.pool.LookupFunction(fn) }, { gv => emit.pool.LookupGlobal(gv) },
                 { ids => emit.body.StoreIds(ids) })
             emit.body.SetValueAnnotations(id, encoder.Encode(entries))
@@ -537,14 +542,20 @@ class Translator {
     private func Users(value: IrVal): Array<ExprId> {
         Array<ExprId>(Int64(emit.UserCount(value)), { i => emit.UserAt(value, UInt32(i)) })
     }
+    private func BodyLocation(loc: DebugLocation): DebugLocation {
+        if (subst.isSome() && opts.enableCoverage) {
+            return DebugLocation(loc.GetAbsPath(), loc.GetFileID(), Position(), Position())
+        }
+        return loc
+    }
     private func SetExpressionLocation(expr: ExprId, loc: DebugLocation): Unit {
-        emit.body.SetExprLocation(expr, emit.Encode(loc))
+        emit.body.SetExprLocation(expr, emit.Encode(BodyLocation(loc)))
     }
     private func SetExpressionLocation(value: IrVal, loc: DebugLocation): Unit {
         SetExpressionLocation(emit.DefExpr(value), loc)
     }
     private func SetWarning(value: IrVal, loc: DebugLocation): Unit {
-        ArenaSetExprAnnotation(emit.body, emit.DefExpr(value), CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, emit.Encode(loc))
+        ArenaSetExprAnnotation(emit.body, emit.DefExpr(value), CHIRFB_ANNOTATION_DEBUG_LOCATION_INFO_FOR_WARNING, emit.Encode(BodyLocation(loc)))
     }
     private func SetSkipCheck(expr: ExprId, skip: SkipKind): Unit {
         ArenaSetExprAnnotation(emit.body, expr, CHIRFB_ANNOTATION_SKIP_CHECK, UInt64(SkipKindIndex(skip)))
@@ -575,7 +586,7 @@ class Translator {
         let id = emit.body.ReadBlock(block).value
         let (low, high) = emit.body.ValueAttributes(id)
         let (name, src) = emit.body.ValueNames(id)
-        emit.body.SetValueMetadata(id, ARENA_INVALID_ID, low, high, name: name, sourceName: src, loc: emit.Encode(loc))
+        emit.body.SetValueMetadata(id, ARENA_INVALID_ID, low, high, name: name, sourceName: src, loc: emit.Encode(BodyLocation(loc)))
     }
     private func AppendAttrs(id: ValId, low: UInt64, high: UInt64): Unit {
         let (a, b) = emit.body.ValueAttributes(id)
@@ -821,13 +832,15 @@ class Translator {
         return true
     }
 
-    private func Copy(): Translator {
-        Translator(builder, chirTy, globalSymbolTable, emit, shell, opts, localConstVars, localConstFuncs,
-            gim, overrideSrcFuncResolver, packageInitFunc, baseExceptionObjectTy, state, mono, subst)
+    private func Copy(mapping: Option<TypeSubst>): Translator {
+        let result = Translator(builder, chirTy, globalSymbolTable, emit, shell, opts, localConstVars, localConstFuncs,
+            clonesOf, overrideSrcFuncResolver, packageInitFunc, baseExceptionObjectTy, state, mono, mapping)
+        result.scopeOverflow = scopeOverflow
+        return result
     }
 
     private func CopyForFork(): Translator {
-        let copied = Copy()
+        let copied = Copy(subst)
         copied.astNodeSymbolTable = AST2CHIRNodeMap<BlockId>(astNodeSymbolTable)
         copied.localValSymbolTable = AST2CHIRNodeMap<IrVal>(localValSymbolTable)
         for ((key, value) in exprValueTable) {
@@ -867,7 +880,7 @@ class Translator {
     public static func TranslateASTNode(node: AstNode, trans: Translator): Option<IrVal> {
         var base = node
         let backBlock = trans.currentBlock
-        let nodePtr = GetDesugaredExpr(node)
+        let nodePtr = trans.DesugaredNode(node)
         if (let Some(expr) <- (nodePtr as AstExpr)) {
             if (let Some(mapExpr) <- expr.mapExpr) {
                 base = mapExpr
@@ -930,6 +943,17 @@ class Translator {
         return None
     }
 
+    private func DesugaredNode(node: AstNode): AstNode {
+        let registry = mono ?? return GetDesugaredExpr(node)
+        if (registry.catalog.mockReplacements.isEmpty()) { return GetDesugaredExpr(node) }
+        var current = node
+        while (let Some(expr) <- (current as AstExpr)) {
+            let replacement = registry.catalog.mockReplacements.get(SubstitutionCacheKey(expr.objectId, subst ?? TypeSubst()))
+            current = replacement ?? expr.desugarExpr ?? return current
+        }
+        return current
+    }
+
     public static func GetDesugaredExpr(node: AstNode): AstNode {
         var nodePtr = node
         var keepGoing = true
@@ -955,7 +979,7 @@ class Translator {
     private func TranslateType(ty: AstTy, mode: ASTMode): Type { chirTy.TranslateType(ResolveType(ty), mode) }
 
     private func TranslateType(node: AstNode): Type {
-        chirTy.TranslateResolvedType(node, ResolveType(node.GetTy().getOrThrow()))
+        chirTy.TranslateResolvedType(node, RequireAstTy(node))
     }
 
     public func Visit(funcDecl: AstFuncDecl): Option<IrVal> {
@@ -974,7 +998,14 @@ class Translator {
         } else {
             !AstIsGlobalOrMember(funcDecl)
         }
-        if (isLocal && !isLifted) {
+        if (isLocal && !isLifted && !(IsTopLevel(funcDecl) && subst.isSome() && funcDecl.isConst)) {
+            if (let Some(registry) <- mono) {
+                for (item in registry.catalog.FindByGenericDecl(funcDecl) where registry.IsNestedLambda(item)) {
+                    if (!registry.MatchesLexicalScope(item, subst)) { continue }
+                    let lowered = TranslateNestedFunc(funcDecl, item: item) ?? continue
+                    if (!funcDecl.TestAttr(AstAttribute.GENERIC)) { return lowered }
+                }
+            }
             return TranslateNestedFunc(funcDecl)
         }
         let fn = shell
@@ -996,6 +1027,7 @@ class Translator {
         delayExitSignal = None
         currentFunc = fn
         currentAstFuncDecl = funcDecl
+        scopeOverflow = funcDecl.overflowStrategy
         let savedBlock = currentBlock
         let entry = emit.CreateBlock(body)
         emit.body.SetGroupEntry(body, entry)
@@ -1236,8 +1268,8 @@ class Translator {
         for (body in block.body) {
             if (let Some(funcDecl) <- (body as AstFuncDecl)) {
                 if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
-                    if (let Some(manager) <- gim) {
-                        TranslatorAST.CollectInstantiatedFuncNodes(nodes, funcDecl, manager)
+                    if (let Some(lookup) <- clonesOf) {
+                        TranslatorAST.CollectInstantiatedFuncNodes(nodes, funcDecl, lookup)
                     }
                     nodes.add(funcDecl)
                     continue
@@ -1311,13 +1343,14 @@ class Translator {
         if (!target.TestAttr(AstAttribute.STATIC)) {
             thisObj = Some(GetImplicitThisParam())
         }
-        let targetFuncDecl = (target as AstFuncDecl).getOrThrow()
+        let targetFuncDecl = ResolvedMethod(refExpr, (target as AstFuncDecl).getOrThrow())
         let instFuncType = GetInstCalleeInfoFromRefExpr(refExpr, targetFuncDecl)
         if (!instFuncType.isVirtualFuncCall && target.TestAttr(AstAttribute.STATIC)) {
-            let targetFunc = GetSymbolTable(target)
+            if (let Some(fn) <- Specialization(refExpr, targetFuncDecl, None)) { return fn }
+            let targetFunc = GetSymbolTable(targetFuncDecl)
             return TranslateGlobalOrLocalFuncRef(refExpr, targetFunc)
         } else {
-            return WrapMemberMethodByLambda(targetFuncDecl, instFuncType, thisObj)
+            return WrapMemberMethodByLambda(targetFuncDecl, instFuncType, thisObj, ref: refExpr)
         }
     }
 
@@ -1379,7 +1412,7 @@ class Translator {
                 return TranslateMemberFuncRef(refExpr)
             }
         }
-        if (let Some(fn) <- Specialization(refExpr, (target as AstFuncDecl).getOrThrow(), None)) { return External(fn) }
+        if (let Some(fn) <- Specialization(refExpr, (target as AstFuncDecl).getOrThrow(), None)) { return fn }
         let targetFunc = GetSymbolTable(target)
         return TranslateGlobalOrLocalFuncRef(refExpr, targetFunc)
     }
@@ -1439,12 +1472,21 @@ class Translator {
     }
 
     private func ProcessBinaryExpr(expr: AstBinaryExpr): Option<IrVal> {
+        EmitBinary(expr, expr.op, TranslatorAST.RequireExpr(expr.leftExpr, "binary lhs"),
+            TranslatorAST.RequireExpr(expr.rightExpr, "binary rhs"), GetOperatorLoc(expr))
+    }
+
+    private func EffectiveOverflow(expr: AstExpr): OverflowStrategy {
+        if (subst.isNone() || expr.overflowStrategy != OverflowStrategy.NA) { return expr.overflowStrategy }
+        return if (scopeOverflow != OverflowStrategy.NA) { scopeOverflow } else { opts.overflowStrategy }
+    }
+
+    private func EmitBinary(expr: AstExpr, op: AstTokenKind, leftExpr: AstExpr, rightExpr: AstExpr,
+        operatorLoc: DebugLocation): Option<IrVal> {
         let resultTy = TranslateType(expr)
         let loc = TranslateLocation(expr)
-        let binaryKind = TranslatorAST.ToCHIRBinaryOp(expr.op)
-        let leftExpr = TranslatorAST.RequireExpr(expr.leftExpr, "binary lhs")
+        let binaryKind = TranslatorAST.ToCHIRBinaryOp(op)
         let lhs = TranslateExprArg(leftExpr)
-        let rightExpr = TranslatorAST.RequireExpr(expr.rightExpr, "binary rhs")
         if (binaryKind == ExprKind.AND) {
             return TransShortCircuitAnd(lhs, rightExpr, loc, expr.TestAttr(AstAttribute.COMPILER_ADD))
         }
@@ -1452,47 +1494,51 @@ class Translator {
             return TransShortCircuitOr(lhs, rightExpr, loc, expr.TestAttr(AstAttribute.COMPILER_ADD))
         }
         let rhs = TranslateExprArg(rightExpr)
-        let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(expr, resultTy)
+        let mayHaveException = TranslatorAST.OperatorMayThrow(op, EffectiveOverflow(expr), resultTy)
         let locForWarning = if (RequireAstTy(leftExpr).IsNothing()) {
             TranslateLocation(rightExpr)
         } else {
-            GetOperatorLoc(expr)
+            operatorLoc
         }
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
             let binary = emit.CreateTryBinaryExpression(resultTy, binaryKind, lhs, rhs, successBlock,
                 errorBlock, CurrentBlock())
 
-            emit.body.SetExprPayload(emit.DefExpr(binary), [UInt64(OverflowStrategyIndex(expr.overflowStrategy))])
+            emit.body.SetExprPayload(emit.DefExpr(binary), [UInt64(OverflowStrategyIndex(EffectiveOverflow(expr)))])
             SetExpressionLocation(binary, loc)
             SetWarning(binary, locForWarning)
             currentBlock = successBlock
             return binary
         }
         let binary = emit.CreateBinaryExpression(binaryKind, resultTy, lhs, rhs, CurrentBlock(),
-            overflowStrategy: expr.overflowStrategy)
+            overflowStrategy: EffectiveOverflow(expr))
         SetExpressionLocation(binary, loc)
         SetWarning(binary, locForWarning)
         return binary
     }
 
     public func Visit(expr: AstUnaryExpr): Option<IrVal> {
+        EmitUnary(expr, expr.op, TranslatorAST.RequireExpr(expr.expr, "unary operand"), GetOperatorLoc(expr))
+    }
+
+    private func EmitUnary(expr: AstExpr, op: AstTokenKind, operandExpr: AstExpr,
+        operatorLoc: DebugLocation): Option<IrVal> {
         let astTy = RequireAstTy(expr)
         let resultTy = TranslateType(expr)
-        let kind = if (expr.op == AstTokenKind.NOT) {
+        let kind = if (op == AstTokenKind.NOT) {
             if (astTy.IsBoolean()) { ExprKind.NOT } else { ExprKind.BITNOT }
-        } else if (expr.op == AstTokenKind.SUB) {
+        } else if (op == AstTokenKind.SUB) {
             ExprKind.NEG
         } else {
             CJC_ASSERT(false)
             ExprKind.INVALID
         }
-        let operandExpr = TranslatorAST.RequireExpr(expr.expr, "unary operand")
         let operand = TranslateExprArg(operandExpr)
         let loc = TranslateLocation(expr)
-        let overflowStrategy = expr.overflowStrategy
-        let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(expr, resultTy)
-        let locForWarning = GetOperatorLoc(expr)
+        let overflowStrategy = EffectiveOverflow(expr)
+        let mayHaveException = TranslatorAST.OperatorMayThrow(op, EffectiveOverflow(expr), resultTy)
+        let locForWarning = operatorLoc
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
             let unary = emit.CreateTryUnaryExpression(resultTy, kind, operand, successBlock,
@@ -1569,33 +1615,82 @@ class Translator {
         return futureObj
     }
 
-    private func Specialization(ref: Option<AstNameReferenceExpr>, target: AstFuncDecl, result: Option<AstTy>): Option<Function> {
-        let registry = mono ?? return None
-        let mapping = registry.ConcreteBindings(ref, target, result, subst) ?? return None
-        return registry.Find(target, mapping) ??
-            throw IllegalStateException("missing catalog specialization of " + target.identifier.Val())
+    private func ResolvedMethod(ref: Option<AstNameReferenceExpr>, target: AstFuncDecl): AstFuncDecl {
+        if ((let Some(site) <- ref) && (let Some(registry) <- mono)) {
+            return registry.catalog.FindResolvedMethod(site, subst ?? TypeSubst()) ?? target
+        }
+        return target
     }
 
-    private func Specialization(call: AstCallExpr, target: AstFuncDecl): Option<Function> {
+    private func OutsideCollection(registry: ArenaMonoFunctions): Bool {
+        let fn = currentAstFuncDecl ?? return false
+        // CHIR also emits reusable templates and frozen imported bodies outside the GI worklist.
+        return subst.isNone() && (IsInDeclWithAttribute(fn, AstAttribute.GENERIC) ||
+            (fn.TestAttr(AstAttribute.IMPORTED) && !registry.catalog.usedSrcImportedDecls.contains(fn)))
+    }
+
+    private func ConcreteItem(ref: Option<AstNameReferenceExpr>, target: AstFuncDecl, result: Option<AstTy>): Option<MonoItem> {
+        let registry = mono ?? return None
+        if ((let Some(site) <- ref) && (let Some(item) <- registry.catalog.FindCallee(site, subst ?? TypeSubst())) &&
+            item.genericDecl == target) { return item }
+        let mapping = registry.ConcreteBindings(ref, target, result, subst) ?? return None
+        if (let Some(item) <- registry.FindItem(target, mapping)) { return item }
+        if (!registry.policy.RequireInstantiation(target) ||
+            registry.policy.IsDeferredLocalFrozenMember(target)) { return None }
+        if ((let Some(owner) <- target.outerDecl) && owner.IsNominalDecl() && owner.GetGeneric().isSome() &&
+            !registry.policy.RequireInstantiation(owner)) { return None }
+        if (OutsideCollection(registry)) { return None }
+        throw IllegalStateException("missing catalog specialization of " + target.identifier.Val() +
+            " from " + shell.GetIdentifierWithoutPrefix())
+    }
+
+    private func MonoValue(item: MonoItem): IrVal {
+        let registry = mono.getOrThrow()
+        if (registry.IsNestedLambda(item)) { return state.localInstances[item.mangledName] }
+        return External(registry.Shell(item))
+    }
+
+    private func Specialization(ref: Option<AstNameReferenceExpr>, target: AstFuncDecl, result: Option<AstTy>): Option<IrVal> {
+        ConcreteItem(ref, target, result).map({ item => MonoValue(item) })
+    }
+
+    private func Specialization(call: AstCallExpr, target: AstFuncDecl): Option<IrVal> {
         Specialization(call.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), target, call.GetTy())
     }
 
     private func ArrayCallee(expr: AstExpr, target: AstFuncDecl): (IrVal, Bool) {
-        if ((let Some(registry) <- mono) && target.TestAttr(AstAttribute.GENERIC)) {
+        if ((let Some(registry) <- mono) && target.TestAttr(AstAttribute.GENERIC) &&
+            registry.policy.RequireInstantiation(target)) {
             let args = ArrayList<AstTy>()
             for (arg in RequireAstTy(expr).typeArgs) {
                 let ty = ResolveType(arg)
                 if (ty.HasGeneric()) { return (GetSymbolTable(target), false) }
                 args.add(ty)
             }
-            let fn = registry.Find(target, GenerateTypeMapping(target, args)) ??
+            if (let Some(fn) <- registry.Find(target, GenerateTypeMapping(target, args))) {
+                return (External(fn), true)
+            }
+            if (!OutsideCollection(registry)) {
                 throw IllegalStateException("missing catalog specialization of " + target.identifier.Val())
-            return (External(fn), true)
+            }
         }
         return (GetSymbolTable(target), false)
     }
 
     private func ProcessCallExpr(expr: AstCallExpr): Option<IrVal> {
+        if (subst.isSome() && (let Some(target) <- expr.resolvedFunction) &&
+            (let Some(member) <- expr.baseFunc.flatMap({ base => base as AstMemberAccess })) &&
+            (let Some(receiver) <- member.baseExpr)) {
+            let op = target.op
+            let ty = RequireAstTy(receiver)
+            if (expr.args.isEmpty() && IsBuiltinUnaryExpr(op, ty)) {
+                return EmitUnary(expr, op, receiver, TranslateLocation(expr))
+            }
+            if (expr.args.size == 1 && (let Some(rhs) <- expr.args[0].expr) &&
+                op != AstTokenKind.LSQUARE && IsBuiltinBinaryExpr(op, ty, RequireAstTy(rhs))) {
+                return EmitBinary(expr, op, receiver, rhs, TranslateLocation(expr))
+            }
+        }
         if (let Some(intrinsicResult) <- TranslateIntrinsicCall(expr)) {
             return Some(intrinsicResult)
         }
@@ -1622,7 +1717,8 @@ class Translator {
         if (let Some(funcTypeValueCall) <- TranslateFuncTypeValueCall(expr)) {
             return Some(funcTypeValueCall)
         }
-        let calleeDecl = expr.resolvedFunction ?? ResolveCalleeFromBase(expr)
+        let original = expr.resolvedFunction ?? ResolveCalleeFromBase(expr)
+        let calleeDecl = ResolvedMethod(expr.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), original)
         if (calleeDecl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
             return TranslateEnumCtorCall(expr, calleeDecl)
         }
@@ -1633,10 +1729,10 @@ class Translator {
             return TranslateMemberFuncCall(expr, calleeDecl)
         }
         if (let Some(fn) <- Specialization(expr, calleeDecl)) {
-            let sig = fn.GetFuncType().getOrThrow()
+            let sig = TranslatorAST.RequireFuncType(fn.ty)
             let args = ArrayList<IrVal>()
             AppendTranslatedCallArgs(expr, calleeDecl, args, sig.GetParamTypes(), ArrayList<IrVal>())
-            return CreateAndAppendApplyCallFromCallExpr(sig.GetReturnType(), External(fn), Call(args: args), expr)
+            return CreateAndAppendApplyCallFromCallExpr(sig.GetReturnType(), fn, Call(args: args), expr)
         }
         let callee = GetSymbolTable(calleeDecl)
         let argValues = ArrayList<IrVal>()
@@ -1728,7 +1824,8 @@ class Translator {
             throw IllegalStateException("faithful AST2CHIR LambdaExpr has no FuncBody")
         let astBody = funcBody.body ??
             throw IllegalStateException("faithful AST2CHIR LambdaExpr FuncBody has no body")
-        let lambdaTrans = SetupContextForLambda(astBody)
+        let lambdaTrans = SetupContextForLambda(astBody, subst)
+        if (expr.overflowStrategy != OverflowStrategy.NA) { lambdaTrans.scopeOverflow = expr.overflowStrategy }
         let funcTy = TranslatorAST.RequireFuncType(TranslateType(expr))
         let body = emit.CreateBlockGroup()
         var mangledName = LambdaIdentifier(expr)
@@ -1746,8 +1843,8 @@ class Translator {
     }
 
     // C++: CHIR/AST2CHIR/TranslateASTNode/TranslateLambdaExpr.cpp:62-103.
-    private func SetupContextForLambda(body: AstBlock): Translator {
-        let trans = Copy()
+    private func SetupContextForLambda(body: AstBlock, mapping: Option<TypeSubst>): Translator {
+        let trans = Copy(mapping)
         let usedCapturedDecls = HashSet<AstNode>()
         AstWalker(body, localVisits: true, visitPre: { node: AstNode =>
             if (let Some(target) <- node.GetTarget()) {
@@ -2414,10 +2511,11 @@ class Translator {
         return None
     }
 
-    private func TranslateFuncMemberAccess(member: AstMemberAccess, funcDecl: AstFuncDecl): IrVal {
+    private func TranslateFuncMemberAccess(member: AstMemberAccess, source: AstFuncDecl): IrVal {
+        let funcDecl = ResolvedMethod(member, source)
         let instFuncType = GetInstCalleeInfoFromMemberAccess(member, funcDecl)
         let thisVal = TranslateThisObjectForFuncMemberAccess(member, funcDecl)
-        return WrapMemberMethodByLambda(funcDecl, instFuncType, Some(thisVal))
+        return WrapMemberMethodByLambda(funcDecl, instFuncType, Some(thisVal), ref: member)
     }
 
     private func GetInstCalleeInfoFromMemberAccess(member: AstMemberAccess,
@@ -2538,7 +2636,9 @@ class Translator {
             return GetInstCalleeInfoFromVarInit(expr, calleeDecl)
         }
 
-        let thisType = currentFunc.GetParentCustomTypeOrExtendedType() ??
+        let concreteOwner = subst.flatMap({ _ => currentAstFuncDecl.flatMap({ fn => GetOuterStructDecl(fn) })
+            .flatMap({ owner => GetDeclTy(owner) }).map({ ty => TranslateType(ty) }) })
+        let thisType = concreteOwner ?? currentFunc.GetParentCustomTypeOrExtendedType() ??
             throw IllegalStateException("faithful AST2CHIR expected parent custom/extended type when translating member call")
         let thisTypeRef = GetThisTypeWithModal(thisType, calleeDecl)
         var caller = currentFunc.GetParentCustomTypeDef() ??
@@ -2606,7 +2706,7 @@ class Translator {
     }
 
     public func WrapMemberMethodByLambda(funcDecl: AstFuncDecl, instFuncType: FaithfulInstCalleeInfo,
-        thisObj: Option<IrVal>): IrVal {
+        thisObj: Option<IrVal>, ref!: Option<AstNameReferenceExpr> = None): IrVal {
         let topLevelFunc = CurrentFunction()
         let lambdaMangledName = FaithfulTranslatorGenerateLambdaFuncMangleName(topLevelFunc, lambdaWrapperCounter)
         lambdaWrapperCounter++
@@ -2638,7 +2738,7 @@ class Translator {
         let ret = if (instFuncType.isVirtualFuncCall) {
             CreateMemberWrapperInvoke(funcDecl, instFuncType, thisObj, args)
         } else {
-            CreateMemberWrapperApply(funcDecl, instFuncType, thisObj, lambda, args)
+            CreateMemberWrapperApply(funcDecl, instFuncType, thisObj, lambda, args, ref)
         }
         emit.CreateStore(CastValueIfNeeded(ret, RequireRefBaseType(retVal)), retVal, CurrentBlock())
         emit.CreateExit(None, CurrentBlock())
@@ -2672,7 +2772,7 @@ class Translator {
     }
 
     private func CreateMemberWrapperApply(funcDecl: AstFuncDecl, instFuncType: FaithfulInstCalleeInfo,
-        thisObj: Option<IrVal>, lambda: IrVal, lambdaArgs: ArrayList<IrVal>): IrVal {
+        thisObj: Option<IrVal>, lambda: IrVal, lambdaArgs: ArrayList<IrVal>, ref: Option<AstNameReferenceExpr>): IrVal {
         let args = lambdaArgs.clone()
         if (let Some(rawThis) <- thisObj) {
             let objExpectedType = AddRefIfFuncIsMutOrClass(instFuncType.instParentCustomTy, funcDecl)
@@ -2681,8 +2781,9 @@ class Translator {
         if (args.size != instFuncType.instParamTys.size) {
             throw IllegalStateException("faithful AST2CHIR member wrapper argument count mismatch")
         }
-        let instTypeArgs = instFuncType.instantiatedTypeArgs.clone()
-        let callee = GetSymbolTable(instFuncType.originalFuncDecl)
+        let specialized = Specialization(ref, funcDecl, None)
+        let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { instFuncType.instantiatedTypeArgs }
+        let callee = specialized ?? GetSymbolTable(instFuncType.originalFuncDecl)
         return emit.CreateApply(instFuncType.instRetTy, callee, Call(args: args,
             instTypeArgs: instTypeArgs, thisType: Some(instFuncType.thisType)), CurrentBlock())
     }
@@ -2888,9 +2989,10 @@ class Translator {
         }
         let getter = propDecl.getters[0]
         let resultTy = TranslateType(expr)
-        let callee = GetSymbolTable(getter)
+        let specialized = Specialization(expr, getter, None)
+        let callee = specialized ?? GetSymbolTable(getter)
         if (getter.TestAttr(AstAttribute.STATIC) || propDecl.TestAttr(AstAttribute.STATIC)) {
-            let instTypeArgs = TranslateMemberAccessInstArgs(expr)
+            let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { TranslateMemberAccessInstArgs(expr) }
             let parentTy = TranslateMemberOwnerType(getter)
             return CreateApplyMaybeWithException(resultTy, callee,
                 Call(args: ArrayList<IrVal>(), instTypeArgs: instTypeArgs, thisType: parentTy))
@@ -3324,7 +3426,7 @@ class Translator {
         if (sourceTy.IsFunc() || sourceTy.IsTuple()) {
             return CreateWrappedTypeCast(loc, resultTy, operand, CurrentBlock())
         }
-        let overflowStrategy = expr.overflowStrategy
+        let overflowStrategy = EffectiveOverflow(expr)
         let mayHaveException = !(targetTy.IsInteger() && overflowStrategy != OverflowStrategy.THROWING)
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
@@ -3358,7 +3460,7 @@ class Translator {
         return None
     }
 
-    private func TranslateNestedFunc(funcDecl: AstFuncDecl): Option<IrVal> {
+    private func TranslateNestedFunc(funcDecl: AstFuncDecl, item!: Option<MonoItem> = None): Option<IrVal> {
         if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT, AstAttribute.FOREIGN)) {
             return None
         }
@@ -3366,18 +3468,21 @@ class Translator {
             throw IllegalStateException("faithful AST2CHIR nested FuncDecl has no FuncBody")
         let astBody = funcBody.body ??
             throw IllegalStateException("faithful AST2CHIR nested FuncDecl has no body")
-        let lambdaTrans = SetupContextForLambda(astBody)
-        let funcTy = TranslatorAST.RequireFuncType(TranslateType(funcDecl))
+        let lambdaTrans = SetupContextForLambda(astBody, item.map({ found => found.subst }) ?? subst)
+        if (funcDecl.overflowStrategy != OverflowStrategy.NA) { lambdaTrans.scopeOverflow = funcDecl.overflowStrategy }
+        let funcTy = TranslatorAST.RequireFuncType(lambdaTrans.TranslateType(funcDecl))
         let body = emit.CreateBlockGroup()
         let genericTys = ArrayList<GenericType>()
         if (let Some(generic) <- funcBody.generic) {
-            if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
+            if (item.isNone() && funcDecl.TestAttr(AstAttribute.GENERIC)) {
                 for (typeParam in generic.typeParameters) {
                     genericTys.add((TranslateType(typeParam) as GenericType).getOrThrow())
                 }
             }
         }
-        let identifier = if (funcDecl.mangledName.isEmpty()) {
+        let identifier = if (let Some(concrete) <- item) { concrete.mangledName }
+            else if (subst.isSome()) { CurrentFunction().GetIdentifierWithoutPrefix() + "$local$" + funcDecl.mangledName }
+            else if (funcDecl.mangledName.isEmpty()) {
             CurrentFunction().GetIdentifierWithoutPrefix() + "$local$" + funcDecl.identifier.Val()
         } else {
             funcDecl.mangledName
@@ -3394,8 +3499,16 @@ class Translator {
         }
         let lambdaValue = lambda
         localValSymbolTable.Set(funcDecl, lambdaValue)
-        if (funcDecl.TestAttr(AstAttribute.GENERIC) && (let Some(manager) <- gim)) {
-            for (inst in manager.GetInstantiatedDecls(funcDecl)) {
+        if (let Some(concrete) <- item) { state.localInstances[concrete.mangledName] = lambdaValue }
+        if (item.isNone() && (let Some(registry) <- mono)) {
+            for (specialized in registry.catalog.FindByGenericDecl(funcDecl) where registry.MatchesLexicalScope(specialized, subst)) {
+                if (let Some(value) <- state.localInstances.get(specialized.mangledName)) {
+                    SetPayloadWord(value, 6, UInt64(emit.DefExpr(lambda)))
+                }
+            }
+        }
+        if (funcDecl.TestAttr(AstAttribute.GENERIC) && (let Some(lookup) <- clonesOf)) {
+            for (inst in lookup(funcDecl)) {
                 let expr = GetSymbolTable(inst)
                 SetPayloadWord(expr, 6, UInt64(emit.DefExpr(lambda)))
             }
@@ -3407,7 +3520,8 @@ class Translator {
             if (let Some(desugarDecl) <- param.desugarDecl) {
                 // C++ Translator::TranslateNestedFunc recursively translates a local function's default-parameter
                 // functions and records their host lambda (TranslateFuncDecl.cpp:505-514).
-                let defaultArgFunc = TranslateNestedFunc(desugarDecl).getOrThrow()
+                let helperItem = item.flatMap({ host => mono.getOrThrow().catalog.DefaultHelper(host, desugarDecl) })
+                let defaultArgFunc = TranslateNestedFunc(desugarDecl, item: helperItem).getOrThrow()
                 let host = Param(lambda, i)
                 SetPayloadWord(defaultArgFunc, 5, UInt64(host.id))
                 emit.body.SetParameterDefaultValue(host.id, defaultArgFunc.id)
@@ -3479,6 +3593,11 @@ class Translator {
     }
 
     private func LambdaIdentifier(expr: AstLambdaExpr): String {
+        if (subst.isSome()) {
+            let ordinal = state.nextLambda
+            state.nextLambda++
+            return CurrentFunction().GetIdentifierWithoutPrefix() + "$lambda$" + ordinal.toString()
+        }
         if (!expr.mangledName.isEmpty()) {
             return expr.mangledName
         }
@@ -5185,10 +5304,23 @@ class Translator {
         return TranslateExprArg(operatorCallExpr)
     }
 
+    private func TypePatternFlags(pattern: AstTypePattern): (Bool, Bool) {
+        let original = (pattern.matchBeforeRuntime, pattern.needRuntimeTypeCheck)
+        if (subst.isNone() || pattern.matchBeforeRuntime) { return original }
+        let registry = mono.getOrThrow()
+        let input = registry.catalog.patternInputTypes.get(pattern.objectId) ?? pattern.ctxExpr.flatMap({ e => e.GetTy() }) ?? return original
+        let patternTy = pattern.typeNode.flatMap({ t => t.GetTy() }) ?? return original
+        let target = ResolveType(input)
+        let expected = ResolveType(patternTy)
+        let matches = registry.manager.IsSubtype(target, expected, implicitBoxed: true, allowOptionBox: false)
+        return (matches, !matches && IsNeedRuntimeCheck(registry.manager, target, expected))
+    }
+
     private func HandleTypePattern(typePattern: AstTypePattern, value: IrVal,
         queue: ArrayList<(AstPattern, IrVal)>): Option<IrVal> {
         let innerPattern = TranslatorAST.RequirePattern(typePattern.pattern, "type pattern inner")
-        if (typePattern.matchBeforeRuntime) {
+        let (matches, check) = TypePatternFlags(typePattern)
+        if (matches) {
             if (let Some(desugarExpr) <- typePattern.desugarExpr) {
                 let desugarVarPattern = typePattern.desugarVarPattern ??
                     throw IllegalStateException("faithful AST2CHIR type pattern missing desugar var pattern")
@@ -5207,7 +5339,7 @@ class Translator {
             throw IllegalStateException("faithful AST2CHIR type pattern has no type node")
         let targetTy = TranslateType(typeNode)
         queue.add((innerPattern, value))
-        if (typePattern.needRuntimeTypeCheck) {
+        if (check) {
             return emit.CreateInstanceOf(builder.context.GetBoolTy(), value, targetTy, CurrentBlock())
         }
         return emit.CreateConstant(builder.context.GetBoolTy(), BoolLiteral(false), CurrentBlock())
@@ -5876,7 +6008,8 @@ class Translator {
 
     private func TranslateTypePatternBranch(pattern: AstTypePattern, selector: IrVal, trueBlock: BlockId,
         falseBlock: BlockId): Unit {
-        if (pattern.matchBeforeRuntime) {
+        let (matches, check) = TypePatternFlags(pattern)
+        if (matches) {
             if (let Some(inner) <- pattern.pattern) {
                 if (let Some(desugar) <- pattern.desugarExpr) {
                     if (let Some(varPattern) <- pattern.desugarVarPattern) {
@@ -5893,7 +6026,7 @@ class Translator {
             }
             return
         }
-        if (pattern.needRuntimeTypeCheck) {
+        if (check) {
             let typeCond = emit.CreateInstanceOf(builder.context.GetBoolTy(), selector,
                 TranslateType(pattern), CurrentBlock())
             if (let Some(inner) <- pattern.pattern) {
@@ -6725,8 +6858,9 @@ class Translator {
         expectedTy: Option<Type>, previousDefaultArgs: ArrayList<IrVal>): IrVal {
         if (arg.TestAttr(AstAttribute.HAS_INITIAL)) {
             let helper = DefaultValueFuncDecl(calleeDecl, idx)
-            let specialized = Specialization(expr, helper)
-            let defaultFunc = specialized.map({ fn => External(fn) }) ?? GetSymbolTable(helper)
+            let host = ConcreteItem(expr.baseFunc.flatMap({ base => base as AstNameReferenceExpr }), calleeDecl, expr.GetTy())
+            let specialized = host.flatMap({ item => mono.getOrThrow().catalog.DefaultHelper(item, helper) }).map({ item => MonoValue(item) })
+            let defaultFunc = specialized ?? GetSymbolTable(helper)
             let retTy = TranslateType(arg)
             let instArgs = if (specialized.isSome() || calleeDecl.TestAttr(AstAttribute.CONSTRUCTOR)) {
                 ArrayList<Type>()
@@ -6945,7 +7079,7 @@ class Translator {
         } else {
             throw IllegalStateException("faithful AST2CHIR member call has no base")
         }
-        let resultTy = calleeInfo.instRetTy
+        let resultTy = if (subst.isSome() && !ConstructorReturnsReceiver(calleeDecl)) { TranslateType(expr) } else { calleeInfo.instRetTy }
         var thisType: Option<Type> = Some(calleeInfo.thisType)
         var thisObj: Option<IrVal> = None
         var expectedThisObjTy: Option<Type> = None
@@ -6991,7 +7125,7 @@ class Translator {
                 }
                 // C++ TranslateCallExpr.cpp:910-911 delegates overflow-name selection to GenerateInvokeCallContext.
                 let invokeCtx = GenerateInvokeCallContext(calleeInfo, rtti, argValues,
-                    strategy: expr.overflowStrategy)
+                    strategy: EffectiveOverflow(expr))
                 let invoke = CreateInvokeStaticMaybeWithException(resultTy, invokeCtx, loc: loc)
                 if (GetFirstNothingTypeArgIndex(argValues.toArray()).isSome()) {
                     FinalizeNothingCallArguments(invoke, loc, TranslateLocation(
@@ -7002,7 +7136,7 @@ class Translator {
             let obj = thisObj ?? throw IllegalStateException("faithful AST2CHIR virtual member call has no this object")
             // C++ TranslateCallExpr.cpp:918-919 delegates overflow-name selection to GenerateInvokeCallContext.
             let invokeCtx = GenerateInvokeCallContext(calleeInfo, obj, argValues,
-                strategy: expr.overflowStrategy)
+                strategy: EffectiveOverflow(expr))
             let invoke = CreateInvokeMaybeWithException(resultTy, invokeCtx, loc: loc)
             if (GetFirstNothingTypeArgIndex(argValues.toArray()).isSome()) {
                 FinalizeNothingCallArguments(invoke, loc, TranslateLocation(
@@ -7015,7 +7149,7 @@ class Translator {
         }
         let specialized = Specialization(expr, calleeDecl)
         let instTypeArgs = if (specialized.isSome()) { ArrayList<Type>() } else { calleeInfo.instantiatedTypeArgs }
-        let callee = specialized.map({ fn => External(fn) }) ?? GetSymbolTable(calleeInfo.originalFuncDecl)
+        let callee = specialized ?? GetSymbolTable(calleeInfo.originalFuncDecl)
         return CreateAndAppendApplyCallFromCallExpr(resultTy, callee, Call(args: argValues,
             instTypeArgs: instTypeArgs, thisType: Some(calleeInfo.thisType)), expr)
     }
@@ -7330,7 +7464,7 @@ class Translator {
         for (arg in userArgs) {
             args.add(arg)
         }
-        let callee = Specialization(expr, calleeDecl).map({ fn => External(fn) }) ?? GetSymbolTable(calleeDecl)
+        let callee = Specialization(expr, calleeDecl) ?? GetSymbolTable(calleeDecl)
         let returnsReceiver = ConstructorReturnsReceiver(calleeDecl)
         let resultType = if (returnsReceiver) { thisRefTy } else { builder.context.GetUnitTy() }
         let result = CreateAndAppendApplyCallFromCallExpr(resultType, callee,
@@ -7521,19 +7655,19 @@ class Translator {
             let rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
                 throw IllegalStateException("faithful AST2CHIR compound rhs produced no value")
             let resultTy = lhsValue.ty
-            let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(expr, resultTy)
+            let mayHaveException = TranslatorAST.OperatorMayThrow(expr.op, EffectiveOverflow(expr), resultTy)
             if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
                 let successBlock = CreateBlock()
                 let opResult = emit.CreateTryBinaryExpression(resultTy, TranslatorAST.ToCHIRCompoundAssignOp(expr.op),
                     lhsValue, rhsValue, successBlock, errorBlock, CurrentBlock())
 
-                emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(expr.overflowStrategy))])
+                emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(EffectiveOverflow(expr)))])
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
                 currentBlock = successBlock
             } else {
                 let opResult = emit.CreateBinaryExpression(TranslatorAST.ToCHIRCompoundAssignOp(expr.op), resultTy, lhsValue,
-                    rhsValue, CurrentBlock(), overflowStrategy: expr.overflowStrategy)
+                    rhsValue, CurrentBlock(), overflowStrategy: EffectiveOverflow(expr))
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
             }
@@ -7552,7 +7686,7 @@ class Translator {
             return false
         }
         let setter = propDecl.setters[0]
-        let callee = GetSymbolTable(setter)
+        let callee = Specialization(leftExpr as AstNameReferenceExpr, setter, None) ?? GetSymbolTable(setter)
         let args = ArrayList<IrVal>()
         var thisTy: Option<Type> = None
         if (let Some(memberAccess) <- (leftExpr as AstMemberAccess)) {
@@ -7700,19 +7834,19 @@ class Translator {
             let rhsValue = Translator.TranslateASTNode(rightExpr, this) ??
                 throw IllegalStateException("faithful AST2CHIR VArray compound rhs produced no value")
             let resultTy = lhsValue.ty
-            let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(assign, resultTy)
+            let mayHaveException = TranslatorAST.OperatorMayThrow(assign.op, EffectiveOverflow(assign), resultTy)
             if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
                 let successBlock = CreateBlock()
                 let opResult = emit.CreateTryBinaryExpression(resultTy, TranslatorAST.ToCHIRCompoundAssignOp(assign.op),
                     lhsValue, rhsValue, successBlock, errorBlock, CurrentBlock())
 
-                emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(assign.overflowStrategy))])
+                emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(EffectiveOverflow(assign)))])
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
                 currentBlock = successBlock
             } else {
                 let opResult = emit.CreateBinaryExpression(TranslatorAST.ToCHIRCompoundAssignOp(assign.op), resultTy, lhsValue,
-                    rhsValue, CurrentBlock(), overflowStrategy: assign.overflowStrategy)
+                    rhsValue, CurrentBlock(), overflowStrategy: EffectiveOverflow(assign))
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
             }
@@ -7734,7 +7868,7 @@ class Translator {
     private func TranslateExprAsLeftValue(expr: AstExpr): ArenaLeftValueInfo {
         var base = expr
         let backBlock = currentBlock
-        let nodePtr = Translator.GetDesugaredExpr(expr)
+        let nodePtr = DesugaredNode(expr)
         if (let Some(mapExpr) <- TranslatorAST.GetMapExpr(nodePtr)) {
             base = mapExpr
         }
@@ -7806,7 +7940,7 @@ class Translator {
         for (arg in userArgs) {
             args.add(arg)
         }
-        let callee = Specialization(expr, calleeDecl).map({ fn => External(fn) }) ?? GetSymbolTable(calleeDecl)
+        let callee = Specialization(expr, calleeDecl) ?? GetSymbolTable(calleeDecl)
         let returnsReceiver = ConstructorReturnsReceiver(calleeDecl)
         let resultType = if (returnsReceiver) { thisRefTy } else { builder.context.GetUnitTy() }
         let result = CreateAndAppendApplyCallFromCallExpr(resultType, callee,
@@ -7961,7 +8095,7 @@ class Translator {
             var readOnly = false
             while (base.isSome()) {
                 let baseExpr = base.getOrThrow()
-                let desugarBaseExpr = (Translator.GetDesugaredExpr(baseExpr) as AstExpr) ??
+                let desugarBaseExpr = (DesugaredNode(baseExpr) as AstExpr) ??
                     throw IllegalStateException("faithful AST2CHIR member access base is not an expression")
                 if (let Some(ma) <- (desugarBaseExpr as AstMemberAccess)) {
                     let maTy = RequireAstTy(ma)
@@ -8143,7 +8277,7 @@ class Translator {
     private func TranslateStaticTargetOrPackageMemberAccess(expr: AstMemberAccess, target: AstDecl): Option<IrVal> {
         if (let Some(funcDecl) <- (target as AstFuncDecl)) {
             if (funcDecl.outerDecl.isSome()) {
-                return Some(WrapMemberMethodByLambda(funcDecl, GetInstCalleeInfoFromMemberAccess(expr, funcDecl), None))
+                return Some(WrapMemberMethodByLambda(funcDecl, GetInstCalleeInfoFromMemberAccess(expr, funcDecl), None, ref: expr))
             }
         }
         let targetNode = GetSymbolTable(target)
@@ -8259,6 +8393,7 @@ class Translator {
     }
 
     public func TranslateLocation(beginPos: AstPosition, endPos: AstPosition): DebugLocation {
+        if (subst.isSome() && opts.enableCoverage) { return TranslateFileLocation(beginPos.fileID) }
         match (beginPos.GetStatus()) {
             case AstPositionStatus.IGNORE => return TranslateFileLocation(beginPos.fileID)
             case _ => ()
@@ -8433,7 +8568,7 @@ class Translator {
 
     private func ResolveMemberAccessTargetFromBase(member: AstMemberAccess): Option<AstDecl> {
         if (let Some(baseExpr) <- member.baseExpr) {
-            let baseNode = Translator.GetDesugaredExpr(baseExpr)
+            let baseNode = DesugaredNode(baseExpr)
             if (let Some(refExpr) <- (baseNode as AstRefExpr)) {
                 if (refExpr.isThis || refExpr.isSuper) {
                     return ResolveMemberTargetFromCurrentThis(member.field.Val(), refExpr.isSuper)
@@ -8470,8 +8605,15 @@ class Translator {
     }
 
     private func RequireAstTy(node: AstNode): AstTy {
-        return ResolveType(node.GetTy() ??
+        let ty = ResolveType(node.GetTy() ??
             throw IllegalStateException("faithful AST2CHIR requires Sema type for ${ASTKindName(node.astKind)}"))
+        if (subst.isSome() && (let Some(call) <- (node as AstCallExpr)) &&
+            (let Some(member) <- call.baseFunc.flatMap({ base => base as AstMemberAccess })) &&
+            (ty is ClassThisTy || (call.resolvedFunction.flatMap({ fn => fn.GetTy() }).flatMap({ t => t as AstFuncTy })
+                .map({ sig => sig.retTy is ClassThisTy }) ?? false)) && (let Some(receiver) <- member.baseExpr)) {
+            return RequireAstTy(receiver)
+        }
+        return ty
     }
 
     private func RequireBlockExpr(value: Option<AstExpr>, name: String): AstBlock {

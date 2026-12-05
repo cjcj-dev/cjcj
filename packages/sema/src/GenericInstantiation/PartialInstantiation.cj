@@ -1,6 +1,7 @@
 package cjcj::sema.GenericInstantiation
 
 import std.collection.*
+import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::sema.*
 import cjcj::utils.CJC_ASSERT
@@ -351,6 +352,9 @@ private struct PointerFixup {
 }
 
 public class PartialInstantiation {
+    private static let clonedNodes = AtomicInt64(0)
+    public static func GetClonedNodeCount(): Int64 { return clonedNodes.load() }
+
     private let pointerFixups = ArrayList<PointerFixup>()
     private let source2cloned = HashMap<Int64, Node>()
     private let policy: InstantiationPolicy
@@ -2007,7 +2011,9 @@ public class PartialInstantiation {
     }
 
     private func InstantiateWithRearrange(node: Node, visitor: (Node, Node) -> Unit): Node {
+        let count = [0]
         let collectMap = { from: Node, target: Node =>
+            count[0]++
             if (from.IsDecl() && (let Some(sourceDecl) <- (from as Decl))) {
                 if (let Some(targetDecl) <- (target as Decl)) {
                     source2cloned[sourceDecl.objectId] = targetDecl
@@ -2233,6 +2239,7 @@ public class PartialInstantiation {
                 }
             }
         }
+        clonedNodes.fetchAdd(count[0])
         return targetNode
     }
 

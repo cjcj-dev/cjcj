@@ -57,7 +57,6 @@ import cjcj::ast.Walker as AstWalker
 import cjcj::ast.WildcardPattern as AstWildcardPattern
 import cjcj::ast.IsStaticInitializer as AstIsStaticInitializer
 import cjcj::incremental_compilation.{CompilationCache, IncreKind}
-import cjcj::sema.GenericInstantiation.GenericInstantiationManager
 import cjcj::utils.{ANNOTATION_VAR_POSTFIX, CJC_ABORT, CJC_ASSERT, FileUtil,
     MAIN_INVOKE, ProfileRecorder, STATIC_INIT_VAR}
 
@@ -889,7 +888,8 @@ public class ArenaAST2CHIR {
     private let sourceManager: BasicSourceManager
     private let importedPackages: ArrayList<AstPackage>
     private let directImportedPackages: ArrayList<AstPackage>
-    private let gim: Option<GenericInstantiationManager>
+    private let clonedDecls: ArrayList<AstDecl>
+    private let clonesOf: Option<(AstDecl) -> ArrayList<AstDecl>>
     private let overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>
     let opts: GlobalOptions
     let kind: IncreKind
@@ -955,7 +955,8 @@ public class ArenaAST2CHIR {
     public init(builder: CHIRBuilder, chirType: CHIRType, sourceManager: BasicSourceManager,
         importedPkgs!: ArrayList<AstPackage> = ArrayList<AstPackage>(),
         directImportedPkgs!: ArrayList<AstPackage> = ArrayList<AstPackage>(),
-        gim!: Option<GenericInstantiationManager> = None,
+        clonedDecls!: ArrayList<AstDecl> = ArrayList<AstDecl>(),
+        clonesOf!: Option<(AstDecl) -> ArrayList<AstDecl>> = None,
         overrideSrcFuncResolver!: Option<(AstFuncDecl) -> Option<AstFuncDecl>> = None,
         opts!: GlobalOptions = GlobalOptions(), kind!: IncreKind = IncreKind.INVALID,
         cachedInfo!: CompilationCache = CompilationCache(),
@@ -968,7 +969,8 @@ public class ArenaAST2CHIR {
         this.sourceManager = sourceManager
         this.importedPackages = importedPkgs
         this.directImportedPackages = directImportedPkgs
-        this.gim = gim
+        this.clonesOf = clonesOf
+        this.clonedDecls = clonedDecls
         this.overrideSrcFuncResolver = overrideSrcFuncResolver
         this.opts = opts
         this.kind = kind
@@ -1000,12 +1002,12 @@ public class ArenaAST2CHIR {
         let cold = CurrentPackage()
         cold.SetPackageAccessLevel(ArenaBuildPackageAccessLevel(node.accessible))
         if (let Some(catalog) <- node.monoCatalog) {
-            mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager()))
+            mono = Some(ArenaMonoFunctions(catalog, monoTypeManager ?? TypeManager(), options: opts))
         }
         let lowerWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
         // Sema may discover imported instances in worker-dependent order. Their
         // declarations reserve wire IDs before any function bodies are emitted.
-        let instances = ArrayList<AstDecl>(node.genericInstantiatedDecls)
+        let instances = ArrayList<AstDecl>(clonedDecls)
         sort(instances, by: { a: AstDecl, b: AstDecl =>
             if (a.begin.fileID != b.begin.fileID) { return a.begin.fileID.compare(b.begin.fileID) }
             if (a.begin != b.begin) { return if (a.begin < b.begin) { Ordering.LT } else { Ordering.GT } }
@@ -1035,8 +1037,11 @@ public class ArenaAST2CHIR {
 
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
-                registry.Register(item, declarations.CreateMonoFunction(item))
+                if (!registry.IsAlias(item) && !registry.IsNestedLambda(item)) {
+                    registry.Register(item, declarations.CreateMonoFunction(item))
+                }
             }
+            registry.LinkDefaultParameters()
         }
         let types = commonInput?.typeArena ?? ChirTypeArena()
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C ImportPackageDecls")) {
@@ -1061,6 +1066,7 @@ public class ArenaAST2CHIR {
         for (decl in localConstFuncs.stableOrderValue) { schedule(decl) }
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
+                if (registry.IsAlias(item) || registry.IsNestedLambda(item)) { continue }
                 let fn = registry.Shell(item)
                 registry.Bind(types.ImportFunctionDecl(fn), fn)
                 scheduled.add(fn.nodeId)
@@ -1254,6 +1260,14 @@ public class ArenaAST2CHIR {
                 keptByMangledName[decl.mangledName] = decl
             }
             CollectDecls(decl, instantiated: true)
+        }
+        if (let Some(registry) <- mono) {
+            for (item in registry.catalog.funcItems) {
+                let decl = RequireFuncDecl(item.genericDecl)
+                if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item)) {
+                    CollectImportedFuncDeclAndDesugarParams(decl)
+                }
+            }
         }
         for (importedPackage in importedPackages) {
             if (importedPackage.fullPackageName == node.fullPackageName) {
@@ -1496,13 +1510,13 @@ public class ArenaAST2CHIR {
         if (curPackage.fullPackageName != CurrentPackage().GetName()) {
             return
         }
-        let manager = match (gim) {
+        let lookup = match (clonesOf) {
             case Some(value) => value
             case None => return
         }
         let instantiatedDecls = ArrayList<AstDecl>()
         let instantiatedDeclIds = HashSet<Int64>()
-        for (instantiatedDecl in manager.GetInstantiatedDecls(decl)) {
+        for (instantiatedDecl in lookup(decl)) {
             if (!instantiatedDeclIds.contains(instantiatedDecl.objectId)) {
                 instantiatedDeclIds.add(instantiatedDecl.objectId)
                 instantiatedDecls.add(instantiatedDecl)
@@ -2000,7 +2014,7 @@ public class ArenaAST2CHIR {
         let trans = CreateNominalTranslator()
         try (recorder = ProfileRecorder("TranslateNominalDecls", "SetGenericFuncMap")) {
             let _ = recorder
-            trans.SetGenericFuncMap(BuildGenericFuncMap(instances))
+            if (mono.isNone()) { trans.SetGenericFuncMap(BuildGenericFuncMap(instances)) }
         }
         TranslateVecDecl(importedNominalDecls, trans)
         TranslateVecDecl(importedGenericInstantiatedNominalDecls, trans)
@@ -2096,11 +2110,11 @@ public class ArenaAST2CHIR {
                         }
                         list.add(fn)
                     }
-                    if (fn.TestAttr(AstAttribute.GENERIC) && (let Some(manager) <- gim)) {
-                        var insts = manager.GetInstantiatedDecls(fn)
+                    if (fn.TestAttr(AstAttribute.GENERIC) && (let Some(lookup) <- clonesOf)) {
+                        var insts = lookup(fn)
                         if (insts.isEmpty()) {
                             if (let Some(genericDecl) <- fn.genericDecl) {
-                                insts = manager.GetInstantiatedDecls(genericDecl)
+                                insts = lookup(genericDecl)
                             }
                         }
                         for (inst in insts) {
@@ -2155,12 +2169,14 @@ public class ArenaAST2CHIR {
             let id = arena.typeArena.ImportFunctionDecl(fn)
             if (arena.HasBody(id) || !scheduled.add(id)) { continue }
             items.add((decl, fn, activeSubst))
-            if (activeSubst.isNone()) { rootIds.add(decl.objectId) }
+            rootIds.add(decl.objectId)
         }
         let itemCount = items.size
         let seenGenericFuncs = HashSet<Int64>()
         if (workerCount > 1 && itemCount > 1) {
             let discovered = Array<Option<ArrayList<AstFuncDecl>>>(itemCount, repeat: None)
+            let unique = HashSet<Int64>()
+            let scan = Array<Bool>(itemCount, { i => unique.add(items[i][0].objectId) })
             let activeWorkers = min(workerCount, itemCount)
             let nextIdx = AtomicInt64(0)
             let tasks = Array<Future<Unit>>(activeWorkers, { _ =>
@@ -2170,8 +2186,8 @@ public class ArenaAST2CHIR {
                         if (start >= itemCount) { break }
                         let end = min(start + 16, itemCount)
                         for (i in start..end) {
-                            let (decl, _, activeSubst) = items[i]
-                            if (activeSubst.isNone()) {
+                            let decl = items[i][0]
+                            if (scan[i]) {
                                 discovered[i] = DiscoverLoweringGenericBounds(decl, rootIds, localVisits: true)
                             }
                         }
@@ -2192,11 +2208,9 @@ public class ArenaAST2CHIR {
             }
         } else {
             let sharedSeen = HashSet<Int64>()
-            for ((decl, _, activeSubst) in items) {
-                if (activeSubst.isNone()) {
-                    if (let Some(fns) <- DiscoverLoweringGenericBounds(decl, rootIds, sharedSeen: Some(sharedSeen))) {
-                        for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
-                    }
+            for ((decl, _, _) in items) {
+                if (let Some(fns) <- DiscoverLoweringGenericBounds(decl, rootIds, sharedSeen: Some(sharedSeen))) {
+                    for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
         }
@@ -2227,7 +2241,7 @@ public class ArenaAST2CHIR {
                                 let body = ChirFuncArena(arena.typeArena, functionId: ctx.pool.LookupFunction(fn))
                                 let emit = ArenaBodyBuilder(body, arena.typeArena, ctx.pool, builder.context, names: names)
                                 let translator = Translator(ctx.builder, ctx.chirType, globalCache, emit, fn, opts,
-                                    localConstVars, localConstFuncs, gim, overrideSrcFuncResolver, packageInit,
+                                    localConstVars, localConstFuncs, clonesOf, overrideSrcFuncResolver, packageInit,
                                     baseExceptionType, ArenaFunctionValues(isComputingAnnos), ctx.mono, subst)
                                 if (translator.Lower(decl)) { output[i] = emit }
                             }
@@ -2281,7 +2295,7 @@ public class ArenaAST2CHIR {
         let body = existing ?? ChirFuncArena(types, functionId: id)
         let emit = ArenaBodyBuilder(body, types, pool, builder.context)
         let trans = Translator(builder, chirType, globalCache, emit, fn, opts, localConstVars, localConstFuncs,
-            gim, overrideSrcFuncResolver, CurrentPackage().GetPackageInitFunc(), ResolveBaseExceptionObjectType(),
+            clonesOf, overrideSrcFuncResolver, CurrentPackage().GetPackageInitFunc(), ResolveBaseExceptionObjectType(),
             ArenaFunctionValues(isComputingAnnos), mono, None)
         try {
             if (existing.isSome()) {
@@ -3235,8 +3249,8 @@ public class ArenaAST2CHIR {
                 return AstVisitAction.WALK_CHILDREN
             }
             if (let Some(funcDecl) <- (node as AstFuncDecl)) {
-                if (let Some(manager) <- gim && funcDecl.TestAttr(AstAttribute.GENERIC)) {
-                    for (instance in manager.GetInstantiatedDecls(funcDecl)) {
+                if (let Some(lookup) <- clonesOf && funcDecl.TestAttr(AstAttribute.GENERIC)) {
+                    for (instance in lookup(funcDecl)) {
                         WalkAndCollectDep(instance, dependencies, localConstVarDeps, dependencySet,
                             localConstVarDepSet, candidateSet, globalVarSet, patternOwnerMap, localVisits: localVisits)
                     }
@@ -3300,6 +3314,12 @@ public class ArenaAST2CHIR {
         localConstVarDeps: ArrayList<AstDecl>, dependencySet: ArenaInitDeclSet,
         localConstVarDepSet: ArenaInitDeclSet, candidateSet: ArenaInitDeclSet, globalVarSet: ArenaInitDeclSet,
         patternOwnerMap: ArenaInitDeclOwnerMap): AstVisitAction {
+        if ((let Some(registry) <- mono) &&
+            (let Some(targets) <- registry.catalog.methodTargets.get(expr.objectId))) {
+            for (target in targets) {
+                AddDependency(target, dependencies, dependencySet, candidateSet, globalVarSet, patternOwnerMap)
+            }
+        }
         if (let Some(callExpr) <- (expr as AstCallExpr)) {
             return CollectDepInCallExpr(callExpr, dependencies, dependencySet, candidateSet, globalVarSet,
                 patternOwnerMap)

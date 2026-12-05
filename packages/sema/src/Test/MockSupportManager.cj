@@ -436,8 +436,7 @@ public class MockSupportManager {
         let toBody = toDecl.funcBody.getOrThrow()
         let fromBody = fromDecl.funcBody.getOrThrow()
         toBody.SetTy(toDecl.GetTy().getOrThrow())
-        toBody.retType = (ASTCloner.Clone(fromBody.retType.getOrThrow()) as Type).getOrThrow()
-        toBody.retType.getOrThrow().SetTy((toDecl.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy)
+        toBody.retType = MockUtils.CreateType((toDecl.GetTy().getOrThrow() as FuncTy).getOrThrow().retTy)
         toBody.funcDecl = toDecl
         toBody.parentClassLike = toBody.parentClassLike
 

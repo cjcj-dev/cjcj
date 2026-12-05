@@ -85,7 +85,7 @@ public struct InstantiationPolicy {
     }
 
     // A non-local compilation does not need unreferenced local-mode overloads.
-    func IsDeferredLocalFrozenMember(decl: Decl): Bool {
+    public func IsDeferredLocalFrozenMember(decl: Decl): Bool {
         if (enableLocalMode || !decl.IsFuncOrProp() || !decl.HasAnno(AstAnnotationKind.FROZEN) ||
             !IsInDeclWithAttribute(decl, Attribute.IMPORTED)) {
             return false

@@ -261,6 +261,10 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
         marker.MarkUsedNode(decl)
     }
     if (let Some(catalog) <- pkg.monoCatalog) {
+        for (targets in catalog.methodTargets.values()) {
+            for (target in targets) { marker.MarkUsedNode(target) }
+        }
+        for (expr in catalog.mockReplacements.values()) { marker.MarkUsedNode(expr) }
         for (decl in catalog.usedSrcImportedDecls) { marker.MarkUsedNode(decl) }
         for (decl in pkg.srcImportedNonGenericDecls where decl.IsConst()) { marker.MarkUsedNode(decl) }
         for (item in catalog.items) {
@@ -271,9 +275,9 @@ private func MarkUsedPackageInFile(typeManager: TypeManager, pkg: Package, impli
     }
     try (recorder = ProfileRecorder("DesugarAfterInstantiation", "EraseUnusedImports")) {
         let keep = { decl: Decl =>
-            decl.isUsedImports || (pkg.monoCatalog.map({ catalog =>
+            pkg.monoCatalog.map({ catalog =>
                 decl.IsConst() || catalog.usedSrcImportedDecls.contains(decl)
-            }) ?? false)
+            }) ?? decl.isUsedImports
         }
         CompactInPlace<Decl>(pkg.srcImportedNonGenericDecls, { decl =>
             if (keep(decl)) { return true }
