@@ -141,60 +141,6 @@ internal func ValidateAndCollectBoxNodes(pkg: Package): (Bool, ArrayList<Node>) 
     return (!failed[0], marked)
 }
 
-internal func BuildValidateBoxPartitions(pkg: Package, jobs: Int64): Option<ArrayList<Package>> {
-    if (jobs <= 1) { return None }
-    let byFile = HashMap<Int64, Int64>()
-    let partitions = ArrayList<Package>()
-    let getOrCreatePartition = { idx: Int64 =>
-        while (partitions.size <= idx) {
-            let part = Package()
-            part.begin = pkg.begin
-            part.end = pkg.end
-            part.CloneAttrs(pkg)
-            partitions.add(part)
-        }
-        partitions[idx]
-    }
-    let partitionIndexForFile = { file: File =>
-        if (let Some(idx) <- byFile.get(file.objectId)) { return idx }
-        let idx = byFile.size % jobs
-        let _ = getOrCreatePartition(idx)
-        byFile[file.objectId] = idx
-        idx
-    }
-    let sharedRootPartition = HashMap<Int64, Int64>()
-    for (file in pkg.files) {
-        let idx = partitionIndexForFile(file)
-        partitions[idx].files.add(file)
-        for (decl in file.decls) {
-            sharedRootPartition[decl.objectId] = idx
-        }
-    }
-    for (decl in pkg.srcImportedNonGenericDecls) {
-        let file = decl.curFile ?? return None
-        let idx = partitionIndexForFile(file)
-        partitions[idx].srcImportedNonGenericDecls.add(decl)
-        sharedRootPartition[decl.objectId] = idx
-    }
-    // Instantiated clones all carry curFile = pkg.files[0] (PerformUpdateAttrDuringClone),
-    // yet each clone owns a disjoint AST. Spread them evenly across all jobs partitions
-    // instead of routing 100% of them to Partition 0.
-    let seenInst = HashSet<Int64>()
-    var nextInstIdx = byFile.size
-    for (decl in pkg.genericInstantiatedDecls) {
-        if (!seenInst.add(decl.objectId)) { continue }
-        if (let Some(sharedIdx) <- sharedRootPartition.get(decl.objectId)) {
-            partitions[sharedIdx].genericInstantiatedDecls.add(decl)
-        } else {
-            let idx = nextInstIdx % jobs
-            getOrCreatePartition(idx).genericInstantiatedDecls.add(decl)
-            nextInstIdx++
-        }
-    }
-    if (partitions.size <= 1) { return None }
-    return Some(partitions)
-}
-
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
 internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit,
     validatePartition!: Option<(Package) -> Bool> = None,
@@ -223,7 +169,7 @@ internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () 
 
 private func ValidateBoxPartitionsFused(pkg: Package, jobs: Int64, check: (Package) -> (Bool, ArrayList<Node>),
     replayDiagnostics: () -> Unit): Bool {
-    let partitions = BuildValidateBoxPartitions(pkg, jobs) ?? return false
+    let partitions = BuildDisjointPackagePartitions(pkg, jobs) ?? return false
     let queue = TaskQueue(partitions.size)
     let results = ArrayList<TaskResult<(Bool, ArrayList<Node>)>>(partitions.size)
     for (part in partitions) {
@@ -249,7 +195,7 @@ private func ValidateBoxPartitionsFused(pkg: Package, jobs: Int64, check: (Packa
 
 private func ValidateBoxPartitions(pkg: Package, jobs: Int64, check: (Package) -> Bool,
     replayDiagnostics: () -> Unit): Bool {
-    let partitions = BuildValidateBoxPartitions(pkg, jobs) ?? return false
+    let partitions = BuildDisjointPackagePartitions(pkg, jobs) ?? return false
 
     let queue = TaskQueue(partitions.size)
     let results = ArrayList<TaskResult<(Bool, ArrayList<Node>)>>(partitions.size)

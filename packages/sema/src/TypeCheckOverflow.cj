@@ -274,53 +274,58 @@ private func WalkOverflowSubtree(
     let _ = walker.Walk()
 }
 
-private func BuildOverflowPartitions(pkg: Package): Option<ArrayList<(Package, Int64)>> {
-    // Route all package roots belonging to the same File into one partition so
-    // disjoint workers never race on visitedByWalkerID, overflowStrategy, or attrs.
+internal func BuildDisjointPackagePartitions(pkg: Package, jobs: Int64): Option<ArrayList<Package>> {
+    if (jobs <= 1) { return None }
     let byFile = HashMap<Int64, Int64>()
     let partitions = ArrayList<Package>()
-    let weights = ArrayList<Int64>()
-    let partitionIdxFor = { file: File =>
-        if (let Some(idx) <- byFile.get(file.objectId)) {
-            return idx
+    let getOrCreatePartition = { idx: Int64 =>
+        while (partitions.size <= idx) {
+            let part = Package()
+            part.begin = pkg.begin
+            part.end = pkg.end
+            part.CloneAttrs(pkg)
+            partitions.add(part)
         }
-        let idx = partitions.size
-        let part = Package()
-        part.begin = pkg.begin
-        part.end = pkg.end
-        part.CloneAttrs(pkg)
-        partitions.add(part)
-        weights.add(0)
+        partitions[idx]
+    }
+    let partitionIndexForFile = { file: File =>
+        if (let Some(idx) <- byFile.get(file.objectId)) { return idx }
+        let idx = byFile.size % jobs
+        let _ = getOrCreatePartition(idx)
         byFile[file.objectId] = idx
-        return idx
+        idx
     }
-    for (decl in pkg.genericInstantiatedDecls) {
-        let file = decl.curFile ?? return None
-        let idx = partitionIdxFor(file)
-        partitions[idx].genericInstantiatedDecls.add(decl)
-        weights[idx] += 1
-    }
+    let sharedRootPartition = HashMap<Int64, Int64>()
     for (file in pkg.files) {
-        let idx = partitionIdxFor(file)
+        let idx = partitionIndexForFile(file)
         partitions[idx].files.add(file)
-        weights[idx] += file.decls.size
+        for (decl in file.decls) {
+            sharedRootPartition[decl.objectId] = idx
+        }
     }
     for (decl in pkg.srcImportedNonGenericDecls) {
         let file = decl.curFile ?? return None
-        let idx = partitionIdxFor(file)
+        let idx = partitionIndexForFile(file)
         partitions[idx].srcImportedNonGenericDecls.add(decl)
-        weights[idx] += 1
+        sharedRootPartition[decl.objectId] = idx
     }
-    if (partitions.size <= 1) {
-        return None
+    // Instantiated clones all carry curFile = pkg.files[0] (PerformUpdateAttrDuringClone),
+    // yet each clone owns a disjoint AST. Spread them evenly across all jobs partitions
+    // instead of routing 100% of them to Partition 0.
+    let seenInst = HashSet<Int64>()
+    var nextInstIdx = byFile.size
+    for (decl in pkg.genericInstantiatedDecls) {
+        if (!seenInst.add(decl.objectId)) { continue }
+        if (let Some(sharedIdx) <- sharedRootPartition.get(decl.objectId)) {
+            partitions[sharedIdx].genericInstantiatedDecls.add(decl)
+        } else {
+            let idx = nextInstIdx % jobs
+            getOrCreatePartition(idx).genericInstantiatedDecls.add(decl)
+            nextInstIdx++
+        }
     }
-    let result = ArrayList<(Package, Int64)>(partitions.size)
-    var i: Int64 = 0
-    while (i < partitions.size) {
-        result.add((partitions[i], weights[i]))
-        i++
-    }
-    return Some(result)
+    if (partitions.size <= 1) { return None }
+    return Some(partitions)
 }
 
 public func SetOverflowStrategyForNode(
@@ -354,11 +359,13 @@ public func SetOverflowStrategyForPackages(
     let setStrategy = !IsNoOverflowStrategy(optionStrategy)
     for (pkg in pkgs) {
         if (jobs > 1) {
-            if (let Some(partitions) <- BuildOverflowPartitions(pkg)) {
+            if (let Some(partitions) <- BuildDisjointPackagePartitions(pkg, jobs)) {
                 let width = if (partitions.size < jobs) { partitions.size } else { jobs }
                 let queue = TaskQueue(width)
-                for ((part, weight) in partitions) {
+                for (part in partitions) {
                     let targetPart = part
+                    var weight = part.genericInstantiatedDecls.size + part.srcImportedNonGenericDecls.size
+                    for (file in part.files) { weight += file.decls.size }
                     let _ = queue.AddTask<Unit>({ =>
                         WalkOverflowSubtree(targetPart, OverflowStrategy.NA, optionStrategy, setStrategy, true,
                             GetNextWalkerID())

@@ -244,6 +244,32 @@ private func assertOverflowFixture(f: OverflowFixtureNodes): Unit {
 @Test
 class TypeCheckOverflowSinglePassTest {
     @TestCase
+    func clonesOwnedByOneFileUseAllOverflowPartitions(): Unit {
+        let pkg = Package()
+        let file = File()
+        pkg.files.add(file)
+        let shared = VarDecl()
+        shared.curFile = file
+        file.decls.add(shared)
+        pkg.genericInstantiatedDecls.add(shared)
+        for (_ in 0..12) {
+            let clone = VarDecl()
+            clone.curFile = file
+            pkg.genericInstantiatedDecls.add(clone)
+        }
+
+        let partitions = BuildDisjointPackagePartitions(pkg, 4).getOrThrow()
+        @Assert(partitions.size, 4)
+        @Expect(partitions[0].files[0].objectId, file.objectId)
+        @Expect(partitions[0].genericInstantiatedDecls[0].objectId, shared.objectId)
+        @Expect(partitions[0].genericInstantiatedDecls.size, 4)
+        for (i in 1..4) {
+            @Expect(partitions[i].files.isEmpty())
+            @Expect(partitions[i].genericInstantiatedDecls.size, 3)
+        }
+    }
+
+    @TestCase
     func singlePassSerialAndParallelPreserveNestedOverflowScopes(): Unit {
         let serialFixture = OverflowFixtureNodes()
         SetOverflowStrategyForPackages(ArrayList<Package>([serialFixture.pkg]), OverflowStrategy.THROWING, jobs: 1)

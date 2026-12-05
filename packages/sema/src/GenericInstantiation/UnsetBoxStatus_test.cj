@@ -2,7 +2,7 @@ package cjcj::sema.GenericInstantiation
 
 import cjcj::ast.*
 import cjcj::basic.DiagnosticEngine
-import cjcj::sema.TypeManager
+import cjcj::sema.{BuildDisjointPackagePartitions, TypeManager}
 import std.collection.ArrayList
 import std.sync.AtomicInt64
 import std.unittest.*
@@ -93,7 +93,7 @@ class UnsetBoxStatusTest {
             pkg.genericInstantiatedDecls.add(decl)
             decls.add(decl)
         }
-        let partitions = BuildValidateBoxPartitions(pkg, 8).getOrThrow()
+        let partitions = BuildDisjointPackagePartitions(pkg, 8).getOrThrow()
         @Assert(partitions.size, 8)
         var total = 0
         for (part in partitions) {
