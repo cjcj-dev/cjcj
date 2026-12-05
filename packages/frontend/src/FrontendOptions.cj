@@ -10,11 +10,14 @@ public import cjcj::utils.{
 }
 
 import std.collection.ArrayList
+public import cjcj::codegen.{InProcessBackendConfig, InitInProcessLLVMBackend}
 import cjcj::codegen.{FinalizedModuleStream, FinalizedModuleWriter, ModuleEmission}
 import cjcj::option.{TempFileInfo, TempFileKind, TempFileManager}
 import cjcj::utils.FileUtil
 
 public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & FinalizedModuleStream {
+    public var inProcessBackendConfig: Option<InProcessBackendConfig> = None
+    public var objectReady: Option<(TempFileInfo) -> Bool> = None
     public var bitcodeReady: Option<(TempFileInfo) -> Bool> = None
     var finalizedModuleWriter: Option<FinalizedModuleWriter> = None
     // Opt-in set by the driver together with bitcodeReady. CodeGen then writes and releases
@@ -22,38 +25,42 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
     // order while later modules are still finalizing. Without it the emitter keeps the modules
     // and streams them after CodeGen returns.
     public var streamFinalizedModules: Bool = false
-    // Driver probe consulted by every plan. The emitter never streams a multi-package build,
-    // so once the probe reports one the stream stays off for the rest of the invocation.
-    // A package with a single split module does not plan and so does not consult it, and the
-    // driver tolerates the outputs of a build that streamed only some of its packages.
+    // Legacy split bitcode streaming stops when the frontend sees multiple packages.
     public var finalizedStreamSinglePackage: Option<() -> Bool> = None
     private let finalizedStreamFiles = ArrayList<TempFileInfo>()
     private var finalizedStreamFailed: Bool = false
+
+    public func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return inProcessBackendConfig }
 
     public func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter> {
         return finalizedModuleWriter
     }
 
-    // True once a streamed bitcode write or a bitcodeReady notification failed. The modules
+    // True once a streamed write or a ready notification failed. The modules
     // are already released by then, so the caller must fail the compilation.
     public func FinalizedStreamFailed(): Bool {
         return finalizedStreamFailed
     }
 
     public func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>> {
-        if (!streamFinalizedModules || finalizedStreamFailed || bitcodeReady.isNone() || enIncrementalCompilation) {
-            return None
-        }
-        if (let Some(singlePackage) <- finalizedStreamSinglePackage) {
-            if (!singlePackage()) {
-                streamFinalizedModules = false
-                return None
+        if (finalizedStreamFailed || enIncrementalCompilation) { return None }
+        let object = inProcessBackendConfig.isSome()
+        if (object) {
+            if (objectReady.isNone()) { return None }
+        } else {
+            if (!streamFinalizedModules || bitcodeReady.isNone()) { return None }
+            if (let Some(singlePackage) <- finalizedStreamSinglePackage) {
+                if (!singlePackage()) {
+                    streamFinalizedModules = false
+                    return None
+                }
             }
         }
+        let kind = if (object) { TempFileKind.T_OBJ } else { TempFileKind.T_BC }
         let paths = ArrayList<String>(total)
         finalizedStreamFiles.clear()
         for (index in 0..total) {
-            let path = NewFinalizedBitcodeFile(packageName, index)
+            let path = NewFinalizedFile(packageName, if (total == 1) { "" } else { "${index}-" }, kind)
             if (path.isEmpty()) {
                 finalizedStreamFailed = true
                 return None
@@ -67,13 +74,14 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
     public func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit {
         let file = finalizedStreamFiles[index]
         if (!saved) {
-            eprintln("error: failed to write LLVM bitcode file: " + file.filePath)
+            eprintln("error: failed to emit LLVM output file: " + file.filePath)
             finalizedStreamFailed = true
         }
         if (finalizedStreamFailed) {
             return
         }
-        if (let Some(ready) <- bitcodeReady) {
+        let callback = if (inProcessBackendConfig.isSome()) { objectReady } else { bitcodeReady }
+        if (let Some(ready) <- callback) {
             if (!ready(file)) {
                 finalizedStreamFailed = true
             }
@@ -82,14 +90,14 @@ public open class GlobalOptions <: OptionBaseGlobalOptions & ModuleEmission & Fi
 
     // Mirrors GenerateFileName and GenerateBCFilePathAndUpdateToInvocation in CodeGenBridge.cj,
     // so a streamed package registers the same frontend outputs in the same split order.
-    private func NewFinalizedBitcodeFile(packageName: String, index: Int64): String {
+    private func NewFinalizedFile(packageName: String, prefix: String, kind: TempFileKind): String {
         let stem = if (compilePackage || packageName != DEFAULT_PACKAGE_NAME) {
             FileUtil.ToCjoFileName(packageName)
         } else {
             FileUtil.GetFileNameWithoutExtension(srcFiles[0])
         }
         let info = TempFileManager.Instance().CreateNewFileInfo(
-            TempFileInfo(fileName: "${index}-${stem}", isFrontendOutput: true), TempFileKind.T_BC)
+            TempFileInfo(fileName: prefix + stem, isFrontendOutput: true), kind)
         frontendOutputFiles.add(info)
         let path = info.filePath
         if (FileUtil.FileExist(path) && !FileUtil.Remove(path)) {

@@ -54,7 +54,9 @@ public class CJNATIVEBackend <: Backend {
     }
 
     protected override func PrepareDependencyPath(): Bool {
-        if (!ResolveCompilerTools()) { return false }
+        let needsCompilerTools = !driverOptions.bcInputFiles.isEmpty() ||
+            driverOptions.frontendOutputFiles.any({ file => !driver.streamObjects.contains(file.filePath) })
+        if (needsCompilerTools && !ResolveCompilerTools()) { return false }
         if (let Some(toolChain) <- TC) {
             return toolChain.PrepareDependencyPath()
         }
@@ -177,10 +179,8 @@ public class CJNATIVEBackend <: Backend {
         if (driver.streamObjects.isEmpty()) {
             objFiles.add(all: PlanObjects(bitCodeFiles))
         } else {
-            // The stream is installed only with no foreign bitcode. Use frontend order
-            // even when children finish out of order. A multi-package build whose last package
-            // is the first to split still streams that package; the outputs the stream never
-            // saw are planned here instead of failing the lookup.
+            // Foreign bitcode and any unstreamed frontend output still need opt and llc.
+            // Preserve input order when merging those objects with the finalized ones.
             let unstreamed = ArrayList<TempFileInfo>()
             for (file in bitCodeFiles) {
                 if (!driver.streamObjects.contains(file.filePath)) {
@@ -304,24 +304,6 @@ public class CJNATIVEBackend <: Backend {
         return false
     }
 
-    private func PreprocessOfNewPassManager(tool: Tool): Unit {
-        var passesCollector = "-passes="
-        let passItems = ArrayList<String>()
-        OPTSetOptimizationLevelOptions({ option: String => passItems.add(option) }, driverOptions)
-        OPTSetNewPassManagerOptions({ option: String =>
-            if (option.startsWith("-")) { passItems.add(option[1..]) } else { passItems.add(option) }
-        }, driverOptions)
-        var idx: Int64 = 0
-        while (idx < passItems.size) {
-            if (idx > 0) {
-                passesCollector += ","
-            }
-            passesCollector += passItems[idx]
-            idx++
-        }
-        tool.AppendArg(passesCollector)
-    }
-
     // llc_i only reads opt_i's output, so a partition's llc can start without waiting for the other opts.
     private func ChainCompileAfterPreprocess(saveAssembly: Bool): Unit {
         let compileBatch = backendCmds.remove(at: backendCmds.size - 1)
@@ -346,7 +328,7 @@ public class CJNATIVEBackend <: Backend {
         for (bitCodeFile in bitCodeFiles) {
             let tool = GenerateCJNativeBaseTool(optPath)
             tool.AppendArg(bitCodeFile.filePath)
-            PreprocessOfNewPassManager(tool)
+            tool.AppendArg("-passes=" + BackendPassPipeline(driverOptions))
             OPTSetOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetVerifyOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             OPTSetTripleOptions({ option: String => tool.AppendArg(option) }, driverOptions)
@@ -383,7 +365,12 @@ public class CJNATIVEBackend <: Backend {
             LLCSetTransparentOptions({ option: String => tool.AppendArg(option) }, driverOptions)
             tool.AppendArg(if (emitAssembly) { "--filetype=asm" } else { "--filetype=obj" })
             let fileKind = if (emitAssembly) { TempFileKind.T_ASM } else { TempFileKind.T_OBJ }
-            let fileInfo = TempFileManager.Instance().CreateNewFileInfo(bitCodeFile, fileKind)
+            var fileInfo = TempFileManager.Instance().CreateNewFileInfo(bitCodeFile, fileKind)
+            if (bitCodeFile.isForeignInput && driver.streamObjects.contains(fileInfo.filePath)) {
+                // A foreign .bc may have the same basename as a finalized frontend object.
+                fileInfo.filePath = TempFileManager.Instance().CreateUniqueTempFileInfo(fileKind,
+                    stem: fileInfo.fileName).filePath
+            }
             tool.AppendArg("-o")
             tool.AppendArg(fileInfo.filePath)
             outputFiles.add(fileInfo)

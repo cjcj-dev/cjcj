@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 public class InProcessBackendConfig {
+    public var clArgs = Array<String>()
     public var passes = "default<O2>"
     public var triple = ""
     public var cpu = ""

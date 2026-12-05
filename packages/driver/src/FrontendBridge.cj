@@ -1,19 +1,93 @@
 package cjcj::driver
 
 import std.collection.*
+import std.convert.*
+import std.env.getVariable
 import cjcj::utils.ConcurrencyBudget
 import cjcj::basic.DiagFormat as BasicDiagFormat
-import cjcj::frontend.{CompilerInvocation, DumpAction, GlobalOptions}
+import cjcj::frontend.{CompilerInvocation, DumpAction, GlobalOptions, InProcessBackendConfig, InitInProcessLLVMBackend}
 import cjcj::frontend_tool.{DefaultCompilerInstance, Driver as FrontendToolDriver,
     DriverOptions as FrontendToolDriverOptions, ExecuteFrontendByDriver, IncrementalCompilerInstance,
     NeedCreateIncrementalCompilerInstance}
 import cjcj::option.DiagFormat as OptionDiagFormat
 
+func ShouldUseInProcessBackend(opts: DriverOptions): Bool {
+    let arch = opts.target.arch
+    let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
+        arch == ArchType.ARM32
+    return (getVariable("CJCJ_INPROCESS_BACKEND") ?? "1") != "0" && !opts.IsLTOEnabled() && !opts.saveTemps &&
+        !opts.NeedDumpIRToScreen() && !opts.target.IsWasm() && !opts.enIncrementalCompilation &&
+        opts.optArg.isEmpty() && opts.llcArg.isEmpty() && !opts.enablePgoInstrGen && !opts.enablePgoInstrUse &&
+        !opts.IsObfuscationEnabled() && opts.outputMode != OutputMode.CJO && opts.outputMode != OutputMode.CHIR &&
+        !opts.IsEmitCHIREnable() && supported
+}
+
+func BackendPassPipeline(opts: DriverOptions): String {
+    let items = ArrayList<String>()
+    OPTSetOptimizationLevelOptions({ option => items.add(option) }, opts)
+    OPTSetNewPassManagerOptions({ option =>
+        items.add(if (option.startsWith("-")) { option[1..] } else { option })
+    }, opts)
+    return String.join(items.toArray(), delimiter: ",")
+}
+
+func BuildInProcessBackendConfig(opts: DriverOptions): InProcessBackendConfig {
+    let cfg = InProcessBackendConfig()
+    cfg.passes = BackendPassPipeline(opts)
+    LLCSetTripleOptions({ option => cfg.triple = option["--mtriple=".size..] }, opts)
+    LLCSetOptimizationLevelOptions({ option => cfg.cgOptLevel = Int32.parse(option[2..]) }, opts)
+    let args = ArrayList<String>(["cjc"])
+    let features = ArrayList<String>()
+    // The shim takes TargetMachine settings per module. All remaining switches are
+    // registered LLVM command-line options shared by opt and llc in this process.
+    let collect = { option: String =>
+        if (option == "-function-sections") {
+            cfg.functionSections = true
+        } else if (option == "-data-sections") {
+            cfg.dataSections = true
+            cfg.useDefaultDataSections = false
+        } else if (option.startsWith("-mcpu=")) {
+            cfg.cpu = option["-mcpu=".size..]
+        } else if (option.startsWith("-mattr=")) {
+            features.add(option["-mattr=".size..])
+        } else if (option.startsWith("--frame-pointer=")) {
+            cfg.framePointer = option["--frame-pointer=".size..]
+        } else if (option == "--relocation-model=pic") {
+            cfg.relocMode = 2
+        } else if (option == "--relocation-model=static") {
+            cfg.relocMode = 1
+        } else if (option == "--code-model=large") {
+            cfg.codeModel = 1
+        } else if (option == "-fp-contract=fast") {
+            cfg.fastMathContract = true
+        } else if (!args.contains(option)) {
+            args.add(option)
+        }
+    }
+    OPTSetOptions(collect, opts)
+    LLCSetOptions(collect, opts)
+    cfg.clArgs = args.toArray()
+    cfg.features = String.join(features.toArray(), delimiter: ",")
+    return cfg
+}
+
 public func ExecuteFrontendPhase(driver: Driver): Bool {
     let compilerInvocation = CompilerInvocation()
     compilerInvocation.globalOptions = GlobalOptions(driver.driverOptions)
     let opts = driver.driverOptions
-    if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
+    if (ShouldUseInProcessBackend(opts)) {
+        let cfg = BuildInProcessBackendConfig(opts)
+        let (ok, message) = InitInProcessLLVMBackend(cfg.clArgs)
+        if (!ok) {
+            eprintln("error: failed to initialize in-process LLVM backend: " + message)
+            return false
+        }
+        compilerInvocation.globalOptions.inProcessBackendConfig = Some(cfg)
+        compilerInvocation.globalOptions.objectReady = Some({ file: TempFileInfo =>
+            driver.streamObjects[file.filePath] = file
+            true
+        })
+    } else if (opts.adaptiveOptimizedAPC && opts.GetJobs() > 1 && !opts.saveTemps &&
         opts.bcInputFiles.isEmpty() && !ConcurrencyBudget.Get().IsEnabled()) {
         let stream = CJNATIVEBackend(Job(), opts, driver)
         compilerInvocation.globalOptions.bitcodeReady = Some({ file: TempFileInfo => stream.StartBitcode(file) })

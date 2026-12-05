@@ -219,15 +219,15 @@ public interface ModuleEmission {
     func GetFinalizedModuleWriter(): Option<FinalizedModuleWriter>
 }
 
-// Streaming hand-off for finalized split modules. Unlike FinalizedModuleWriter the module is
-// not lent out: its own finalizer writes the bitcode and releases the LLVM module, the LLVM
-// context and the CodeGen tables as soon as linkage is final, without waiting for the others.
+// The frontend thread allocates output paths and publishes results in split order.
+// Each finalizer owns its module through bitcode or object emission.
 public interface FinalizedModuleStream {
-    // Calling thread, before any finalizer is queued. Returns one bitcode path per split
+    func GetInProcessBackendConfig(): Option<InProcessBackendConfig> { return None }
+    // Calling thread, before any finalizer is queued. Returns one output path per split
     // module in split order, or None to keep every module for the caller.
     func PlanFinalizedBitcode(packageName: String, total: Int64): Option<ArrayList<String>>
     // Calling thread, in split order, once module `index` is written and released.
-    // `saved` is false when its bitcode write failed.
+    // `saved` is false when emission failed.
     func PublishFinalizedBitcode(index: Int64, saved: Bool): Unit
 }
 
@@ -315,19 +315,20 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
 
 // Streaming is declined whenever something still reads the modules after finalization:
 // a borrowed-module writer, the wasm root pass, the screen dump and the incremental cache.
-// CJCJ_FINALIZED_STREAM=0 keeps every module for the caller.
+// CJCJ_FINALIZED_STREAM controls the legacy split bitcode stream.
 private func PlanFinalizedModuleStream(cgPkgContext: CGPkgContext, hasWriter: Bool,
     paths: ArrayList<String>): Option<FinalizedModuleStream> {
     let options = cgPkgContext.GetGlobalOptions()
     let total = cgPkgContext.GetCGModules().size
-    if (hasWriter || total <= 1 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
+    if (hasWriter || total == 0 || cgPkgContext.IsIncrementEnabled() || options.enIncrementalCompilation ||
         options.target.IsWasm() || options.NeedDumpIRToScreen()) {
         return None
     }
-    if ((getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0") {
+    let stream = (options as FinalizedModuleStream) ?? return None
+    if (stream.GetInProcessBackendConfig().isNone() &&
+        (total <= 1 || (getVariable("CJCJ_FINALIZED_STREAM") ?? "") == "0")) {
         return None
     }
-    let stream = (options as FinalizedModuleStream) ?? return None
     let planned = stream.PlanFinalizedBitcode(cgPkgContext.GetCurrentPkgName(), total) ?? return None
     if (planned.size != total) {
         throw IllegalStateException("finalized module stream planned ${planned.size} paths for ${total} modules")
@@ -342,6 +343,9 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     writer: Option<FinalizedModuleWriter>, stream: Option<FinalizedModuleStream>,
     streamPaths: ArrayList<String>): Unit {
     let modules = pkgCtx.GetCGModules()
+    let cfg: Option<InProcessBackendConfig> = if (let Some(sink) <- stream) {
+        sink.GetInProcessBackendConfig()
+    } else { None }
     let streamed = stream.isSome()
     let finish = { index: Int64, names: ArrayList<String>, saved: Bool =>
         if (let Some(output) <- localizedSymbols) {
@@ -362,7 +366,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     if (width <= 1 || IsModuleGenerationSerial(pkgCtx.GetGlobalOptions())) {
         for (i in 0..modules.size) {
             let path = if (streamed) { streamPaths[i] } else { "" }
-            let (names, saved) = FinalizeSplitModule(modules[i], streamed, path)
+            let (names, saved) = FinalizeSplitModule(modules[i], streamed, path, cfg)
             finish(i, names, saved)
         }
         return
@@ -372,7 +376,7 @@ private func FinalizeSplitModules(pkgCtx: CGPkgContext, localizedSymbols: Option
     for (i in 0..modules.size) {
         let module = modules[i]
         let path = if (streamed) { streamPaths[i] } else { "" }
-        results.add(queue.AddTask<(ArrayList<String>, Bool)>({ => FinalizeSplitModule(module, streamed, path) },
+        results.add(queue.AddTask<(ArrayList<String>, Bool)>({ => FinalizeSplitModule(module, streamed, path, cfg) },
             priority: UInt64(modules.size - i)))
     }
     queue.RunInBackground()
@@ -395,34 +399,30 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
     return names
 }
 
-// The second element reports the streamed bitcode write; it is true when nothing is streamed.
-private func FinalizeSplitModule(module: CGModule, streamed: Bool, bitcodePath: String): (ArrayList<String>, Bool) {
+private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
+    cfg: Option<InProcessBackendConfig>): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
-    let saved = if (streamed) { StreamFinalizedModule(module, bitcodePath) } else { true }
+    let saved = if (streamed) { StreamFinalizedModule(module, path, cfg) } else { true }
     return (names, saved)
 }
 
-// Runs on the module's own finalizer. No other worker reads this module once its linkage is
-// final, so the bitcode write and the release do not wait for the remaining modules. The
-// release order matches CGPkgContext.ReleaseLLVMModules: CodeGen tables, then module and
-// context. ReleaseLLVMModules later skips the module because it no longer owns a handle.
-internal func StreamFinalizedModule(module: CGModule, bitcodePath: String): Bool {
+private func StreamFinalizedModule(module: CGModule, path: String, cfg: Option<InProcessBackendConfig>): Bool {
     let handle = module.ReleaseLLVMModule() ?? return false
-    var saved = false
     try {
-        saved = SavePackageModule(handle, bitcodePath)
+        module.GetCGContext().Clear()
+        if (let Some(config) <- cfg) {
+            let (ok, message) = CompileModuleToObjectInProcess(handle, config, path)
+            if (!ok) { eprintln("error: LLVM object emission failed for " + path + ": " + message) }
+            return ok
+        }
+        return SavePackageModule(handle, path)
     } finally {
         try {
-            module.GetCGContext().Clear()
+            handle.close()
         } finally {
-            try {
-                handle.close()
-            } finally {
-                module.Clear()
-            }
+            module.Clear()
         }
     }
-    return saved
 }
 
 // Definitions must finish successfully before finalization; both phases must
