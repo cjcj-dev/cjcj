@@ -177,6 +177,35 @@ private class MonoFixture {
 
 @Test
 class ArenaMonoLoweringTest {
+    @TestCase
+    func bodyLookupKeepsWrapperNamesAndFirstMatchingOverload(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("body_lookup")
+        let record = builder.CreateStructDef(pkg.GetName(), "Record")
+        pkg.AddStruct(record)
+        let intSig = context.GetFuncTy(ArrayList<Type>([context.GetInt64Ty()]), context.GetUnitTy())
+        let boolSig = context.GetFuncTy(ArrayList<Type>([context.GetBoolTy()]), context.GetUnitTy())
+        let raw = Function(intSig, "@raw", "apply", "", pkg.GetName())
+        let wrapper = Function(intSig, "@wrapped", "wrapped", "", pkg.GetName())
+        wrapper.SetWrappedRawMethod(raw)
+        let other = Function(boolSig, "@bool", "apply", "", pkg.GetName())
+        let duplicate = Function(intSig, "@second", "apply", "", pkg.GetName())
+        for (method in [other, wrapper, duplicate]) {
+            method.EnableAttr(Attribute.STATIC)
+            record.AddMethod(method)
+        }
+        let lookup = { name: String, sig: FuncType =>
+            record.GetExpectedFunc(name, sig, true, HashMap<GenericType, Type>(), ArrayList<Type>(), builder, false)
+        }
+        for (indexed in [false, true]) {
+            if (indexed) { builder.bodyMethods = BodyMethodIndex(pkg) }
+            @Expect(lookup("apply", intSig), Some(wrapper))
+            @Expect(lookup("apply", boolSig), Some(other))
+            @Expect(lookup("wrapped", intSig).isNone())
+        }
+    }
+
     private func Bytes(pkg: ChirArenaPackage): Array<UInt8> {
         let data = ChirArenaSerializer.Serialize(pkg.ToWirePackage())
         try { return Array<UInt8>(data.size, { i => unsafe { data.GetBufferPointer().read(i) } }) }

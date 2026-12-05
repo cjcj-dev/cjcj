@@ -2224,9 +2224,12 @@ public class ArenaAST2CHIR {
         let baseExceptionType = ResolveBaseExceptionObjectType()
         let packageInit = CurrentPackage().GetPackageInitFunc()
         let names = ArenaBodyNames(arena.typeArena)
+        let bodyMethods = BodyMethodIndex(CurrentPackage())
         let chunks = Array<ArenaBodyTranslationContext>(chunkCount, { chunk =>
-            ArenaBodyTranslationContext(arena.typeArena, chirType, globalCache, builder.context, baseExceptionType,
+            let ctx = ArenaBodyTranslationContext(arena.typeArena, chirType, globalCache, builder.context, baseExceptionType,
                 mono: mono.map({ registry => ArenaMonoFunctions(registry, UInt64(chunk)) }))
+            ctx.builder.bodyMethods = bodyMethods
+            ctx
         })
         let output = Array<Option<ArenaBodyBuilder>>(itemCount, repeat: None)
         let errors = Array<Option<Exception>>(chunkCount, repeat: None)

@@ -11,6 +11,7 @@ public class CHIRBuilder {
     private let threadIdx: Int64
     private var canPublish: () -> Bool = { => false }
     private var workerPackage: Option<Package> = None
+    var bodyMethods: Option<BodyMethodIndex> = None
     private let functionWorker: Bool
     private let deferPackagePublication: Bool
     private var allocatedValues: ArrayList<Value> = ArrayList<Value>()

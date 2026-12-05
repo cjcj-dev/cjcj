@@ -1057,32 +1057,6 @@ public class TypeManager {
         }
     }
 
-    internal func ResetInstantiationWorker(parent: TypeManager): Unit {
-        // Serial registration can change the AST and extend tables between
-        // phases. Keep the descriptor cache, which validates each live hit.
-        if (!overrideCache.isEmpty()) { overrideCache.clear() }
-        if (!tyExtendInterfaceTyMap.isEmpty()) { tyExtendInterfaceTyMap.clear() }
-        if (!tyToSuperTysMap.isEmpty()) { tyToSuperTysMap.clear() }
-        if (!noSubstSuperTys.isEmpty()) { noSubstSuperTys.clear() }
-        if (!noSubstSuperTysWithExtended.isEmpty()) { noSubstSuperTysWithExtended.clear() }
-        if (!subtypeCache.isEmpty()) { subtypeCache.clear() }
-        if (!subtypeIdCache.isEmpty()) { subtypeIdCache.clear() }
-        if (!declInstantiationStatus.isEmpty()) { declInstantiationStatus.clear() }
-        if (!constraints.entries.isEmpty()) { constraints.Clear() }
-        CopyBodyConstraints(parent)
-        if (!tyVarPool.isEmpty()) { tyVarPool.clear() }
-        if (!dummyGenDecls.isEmpty()) { dummyGenDecls.clear() }
-        if (!tyVarScopeDepth.isEmpty() || tyVarScopes.size != 1) {
-            tyVarScopeDepth.clear()
-            tyVarScopes.clear()
-            tyVarScopes.add(TyVarScope())
-        }
-        if (!instCtxScopes.isEmpty()) { instCtxScopes.clear() }
-        if (!unsolvedTyVars.isEmpty()) { unsolvedTyVars.clear() }
-        ephemeralTypes.Clear()
-        nextUniqId = 0u64
-    }
-
     public func MergeBodyUsage(body: TypeManager): Unit {
         MergeBodyUsageLists(Some(body.boxUsedExtends), Some(body.boxedNonGenericDecls), Some(body.boxedTys),
             Some(body.tyUsedExtends), Some(body.checkedTyExtendRelation))

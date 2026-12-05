@@ -321,8 +321,6 @@ public class CompilerInstance {
             info.testManager = testManager
             testManager = None
 
-            // 4) GIM
-
             // 5) PackageManager
             info.packageManager = packageManager
             packageManager = None

@@ -502,6 +502,34 @@ public class VTableSearchRes {
     public init() {}
 }
 
+private func MethodLookupName(method: Function): String {
+    (method.GetWrappedRawMethod() ?? method).GetSrcCodeIdentifier()
+}
+
+// Method declarations and wrapper links are fixed while body workers run.
+// Retain overload order and leave the signature and modal checks to the caller.
+class BodyMethodIndex {
+    private let methods = HashMap<Int64, HashMap<String, ArrayList<Function>>>()
+    private let empty = ArrayList<Function>()
+
+    init(pkg: Package) {
+        for (def in pkg.GetAllCustomTypeDef()) {
+            let names = HashMap<String, ArrayList<Function>>()
+            for (method in def.GetMethods()) {
+                let name = MethodLookupName(method)
+                if (let Some(group) <- names.get(name)) { group.add(method) }
+                else { names[name] = ArrayList<Function>([method]) }
+            }
+            methods[def.nodeId] = names
+        }
+    }
+
+    func Find(def: CustomTypeDef, name: String): Option<ArrayList<Function>> {
+        let names = methods.get(def.nodeId) ?? return None
+        return Some(names.get(name) ?? empty)
+    }
+}
+
 public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
     private let customKind: CustomDefKind
     public let packageName: String
@@ -871,6 +899,8 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         replaceTable: HashMap<GenericType, Type>, funcInstTypeArgs: ArrayList<Type>, builder: CHIRBuilder,
         checkAbstractMethod: Bool): Option<Function> {
         CJC_ASSERT(!funcName.isEmpty())
+        let indexed = builder.bodyMethods.flatMap({ index => index.Find(this, funcName) })
+        let candidates = indexed ?? methods
         let instParamTys = funcType.GetParamTypes()
         var foundFunc: Option<Function> = None
         // Pass 1 compares parameter types exactly. Pass 2 runs only when pass 1 finds nothing and ignores
@@ -879,15 +909,11 @@ public open class CustomTypeDef <: Base & Hashable & Equatable<CustomTypeDef> {
         // which is what distinguishes local-mode overloads, is still compared exactly.
         for (relaxed in [false, true]) {
         if (foundFunc.isSome()) { break }
-        for (method in methods) {
+        for (method in candidates) {
             if (isStatic != method.TestAttr(Attribute.STATIC)) {
                 continue
             }
-            var methodName = method.GetSrcCodeIdentifier()
-            if (let Some(rawMethod) <- method.GetWrappedRawMethod()) {
-                methodName = rawMethod.GetSrcCodeIdentifier()
-            }
-            if (methodName != funcName) {
+            if (indexed.isNone() && MethodLookupName(method) != funcName) {
                 continue
             }
             let originalFuncParamTys = method.GetFuncType().getOrThrow().GetParamTypes()
