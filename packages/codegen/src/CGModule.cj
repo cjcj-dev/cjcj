@@ -19,6 +19,7 @@ import cjcj::chir.Type
 import cjcj::chir.Value
 import cjcj::chir.GetTypeArgsQualifiedName
 import cjcj::chir.GetCustomTypeDefIdentifier
+import cjcj::option.GlobalOptions
 import cjcj::option.ArchType
 import cjcj::option.EnvironmentType
 import cjcj::option.OSType
@@ -50,11 +51,11 @@ public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType:
     return false
 }
 
-private func SetCFFIStub(fn: Function, rawFunction: LLVMValueRef): Unit {
+func SetCFFIStub(wrapper: Bool, identifier: String, rawFunction: LLVMValueRef): Unit {
     CJC_ASSERT(!rawFunction.isNull())
-    if (!fn.IsCFFIWrapper()) {
+    if (!wrapper) {
         AddFnAttr(rawFunction, C2CJ_ATTR)
-    } else if (fn.GetIdentifier().contains(":")) {
+    } else if (identifier.contains(":")) {
         AddFnAttr(rawFunction, "pkg_c_wrapper")
     } else {
         AddFnAttr(rawFunction, CJSTUB_ATTR)
@@ -145,6 +146,7 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
+    private var arenaLLVMDecls: Option<ArenaCGModuleDeclarations> = None
     private var arenaTypeLayouts: Option<ArenaCGTypeLayouts> = None
     private var cachedTargetData: Option<LLVMTargetDataHandle> = None
     private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
@@ -160,6 +162,7 @@ public class CGModule {
     private let externalExtensionDefs: ArrayList<LLVMValueRef> = ArrayList<LLVMValueRef>()
     private let nonExternalExtensionDefs: ArrayList<LLVMValueRef> = ArrayList<LLVMValueRef>()
     private let extensionDefStartIndices: HashMap<String, Int64> = HashMap<String, Int64>()
+    private let extensionMatches = HashMap<String, Array<Bool>>()
     private let extensionDefInterfaces: HashMap<String, ArrayList<MTableInterfaceInfo>> =
         HashMap<String, ArrayList<MTableInterfaceInfo>>()
     private var cffi: Option<CGCFFI> = None
@@ -208,15 +211,26 @@ public class CGModule {
     }
 
     public func TryGetArenaTypeLayout(id: ChirTypeId): Option<ArenaCGTypeLayout> {
+        return GetArenaTypeLayouts().TryGetLayout(id)
+    }
+
+    public func GetArenaLLVMDeclarations(): ArenaCGModuleDeclarations {
+        if (arenaLLVMDecls.isNone()) {
+            let emitter = ArenaCGModuleDeclarations(GetArenaTypeLayouts(), module.getOrThrow(), cgCtx.GetCompileOptions(),
+                parallel: cgCtx.IsCGParallelEnabled())
+            emitter.extensionStarts = extensionDefStartIndices
+            emitter.extensionMatches = extensionMatches
+            arenaLLVMDecls = emitter
+        }
+        return arenaLLVMDecls.getOrThrow()
+    }
+
+    private func GetArenaTypeLayouts(): ArenaCGTypeLayouts {
         if (arenaTypeLayouts.isNone()) {
             arenaTypeLayouts = ArenaCGTypeLayouts(cgCtx.GetCGPkgContext().arenaDeclarations, GetLLVMContext(),
-                GetModuleTargetData(), cgCtx.GetCompileOptions().target)
+                GetModuleTargetData(), cgCtx.GetCompileOptions().target, owner: cgCtx)
         }
-        let layout = arenaTypeLayouts.getOrThrow().TryGetLayout(id) ?? return None
-        if (!layout.layoutType.isNull() && UInt32(layout.alignment) > GetABITypeAlignment(layout.layoutType)) {
-            cgCtx.SetLLVMTypeAlignment(layout.layoutType, UInt32(layout.alignment))
-        }
-        return layout
+        return arenaTypeLayouts.getOrThrow()
     }
 
     public func GetCGContext(): CGContext { return cgCtx }
@@ -361,28 +375,7 @@ public class CGModule {
         let context = GetLLVMContext().raw
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(context), 0u32) }
         let moduleHandle = module ?? return unsafe { LLVMConstNull(i8PtrType) }
-        let value = if (!qualifiedName.isEmpty()) { qualifiedName } else { typeMangledName }
-        var strConstant = LLVMNullValue()
-        try (valueCString = unsafe { LibC.mallocCString(value) }.asResource()) {
-            strConstant = unsafe { LLVMConstStringInContext(context, valueCString.value, UInt32(value.size), 0) }
-        }
-        let globalName = typeMangledName + ".name"
-        var klassName = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(globalName) }.asResource()) {
-            klassName = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
-            if (klassName.isNull()) {
-                klassName = unsafe { LLVMAddGlobal(moduleHandle.raw, LLVMTypeOf(strConstant), nameCString.value) }
-            }
-        }
-        unsafe {
-            LLVMSetInitializer(klassName, strConstant)
-            LLVMSetAlignment(klassName, 1u32)
-            LLVMSetGlobalConstant(klassName, 1)
-            LLVMSetUnnamedAddress(klassName, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
-        }
-        addAttribute(klassName, CJTYPE_NAME_ATTR)
-        AddLinkageTypeMetadata(klassName, if (isWeakODR) { LLVMLinkage.WeakODR } else { LLVMLinkage.Private }, false)
-        return unsafe { LLVMConstBitCast(klassName, i8PtrType) }
+        return LLVMTypeNameString(moduleHandle, GetLLVMContext(), typeMangledName, isWeakODR, qualifiedName)
     }
 
     private func GeneratePrivateUnnamedAddrConstant(name: String, constVal: LLVMValueRef): LLVMValueRef {
@@ -522,6 +515,7 @@ public class CGModule {
         externalExtensionDefs.clear()
         nonExternalExtensionDefs.clear()
         extensionDefStartIndices.clear()
+        extensionMatches.clear()
         extensionDefInterfaces.clear()
         cffi = None
         ghostCFuncArgValues.clear()
@@ -567,14 +561,7 @@ public class CGModule {
             cgFuncType.GetLLVMType()
         }
         let rawFunction = if (let Some(moduleHandle) <- module) {
-            var createdFunction = LLVMNullValue()
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-                createdFunction = unsafe { LLVMGetNamedFunction(moduleHandle.raw, nameCString.value) }
-                if (createdFunction.isNull()) {
-                    createdFunction = unsafe { LLVMAddFunction(moduleHandle.raw, nameCString.value, functionType) }
-                }
-            }
-            createdFunction
+            GetOrInsertFunctionDeclaration(moduleHandle, name, functionType)
         } else {
             LLVMNullValue()
         }
@@ -621,7 +608,7 @@ public class CGModule {
             }
         }
         if (hasBody && chirFunc.IsCFunc()) {
-            SetCFFIStub(chirFunc, rawFunction)
+            SetCFFIStub(chirFunc.IsCFFIWrapper(), chirFunc.GetIdentifier(), rawFunction)
         }
         ApplyFunctionABIAttributes(rawFunction, chirValue, cgFuncType)
         MaybeSetCangjieGC(rawFunction, chirFunc, hasBody)
@@ -906,29 +893,12 @@ public class CGModule {
             cgType.GetLLVMType()
         }
         let rawGlobal = if (let Some(moduleHandle) <- module) {
-            var createdGlobal = LLVMNullValue()
-            try (nameCString = unsafe { LibC.mallocCString(name) }.asResource()) {
-                createdGlobal = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
-                if (createdGlobal.isNull()) {
-                    createdGlobal = unsafe { LLVMAddGlobal(moduleHandle.raw, globalType, nameCString.value) }
-                }
-            }
-            createdGlobal
+            GetOrInsertLLVMGlobal(moduleHandle, name, globalType)
         } else {
             LLVMNullValue()
         }
-        if (!chirGV.TestAttr(Attribute.IMPORTED) || chirGV.IsLocalConst()) {
-            AddLinkageTypeMetadata(rawGlobal, CHIRLinkage2LLVMLinkage(chirGV.GetLinkTypeInfo()),
-                cgCtx.IsCGParallelEnabled())
-        }
-        addAttribute(rawGlobal, CJGLOBAL_VALUE_ATTR)
-        let compileOptions = cgCtx.GetCompileOptions()
-        if (compileOptions.EnableAsan() || compileOptions.EnableHwAsan()) {
-            addAttribute(rawGlobal, "address_sanitize_global")
-        }
-        if (chirGV.TestAttr(Attribute.NON_RECOMPILE)) {
-            addAttribute(rawGlobal, "nonRecompile")
-        }
+        SetGlobalDeclAttributes(rawGlobal, chirGV.GetLinkTypeInfo(), !chirGV.TestAttr(Attribute.IMPORTED) ||
+            chirGV.IsLocalConst(), cgCtx.IsCGParallelEnabled(), cgCtx.GetCompileOptions(), chirGV.TestAttr(Attribute.NON_RECOMPILE))
         let cgValue = CGValue(rawGlobal, cgType)
         globalVariables[name] = cgValue
         localValueMapping[chirGV] = cgValue
@@ -1421,7 +1391,11 @@ public class CGModule {
         for (interfaceInfo in interfaces) {
             copied.add(interfaceInfo)
         }
-        extensionDefInterfaces[CGType.GetRuntimeTypeName(chirTy.StripAllRefs())] = copied
+        let key = CGType.GetRuntimeTypeName(chirTy.StripAllRefs())
+        extensionDefInterfaces[key] = copied
+        extensionMatches[key] = Array<Bool>(interfaces.size, { i =>
+            chirTy.GetTypeArgs().isEmpty() || (interfaces[i].candidateTy.map({ ty => IsEqualOrInstantiatedTypeOf(chirTy, ty) }) ?? true)
+        })
     }
 
     public func GetExtensionDefInterfaces(chirTy: Type): ArrayList<MTableInterfaceInfo> {
@@ -1545,4 +1519,53 @@ public class CGModule {
         }
         return false
     }
+}
+
+
+func GetOrInsertFunctionDeclaration(moduleHandle: LLVMModuleHandle, name: String, ty: LLVMTypeRef): LLVMValueRef {
+    var result = LLVMNullValue()
+    try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+        result = unsafe { LLVMGetNamedFunction(moduleHandle.raw, symbol.value) }
+        if (result.isNull()) { result = unsafe { LLVMAddFunction(moduleHandle.raw, symbol.value, ty) } }
+    }
+    return result
+}
+
+func GetOrInsertLLVMGlobal(moduleHandle: LLVMModuleHandle, name: String, ty: LLVMTypeRef): LLVMValueRef {
+    var result = LLVMNullValue()
+    try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+        result = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, symbol.value) }
+        if (result.isNull()) { result = unsafe { LLVMAddGlobal(moduleHandle.raw, ty, symbol.value) } }
+    }
+    return result
+}
+
+func SetGlobalDeclAttributes(raw: LLVMValueRef, linkage: Linkage, local: Bool, parallel: Bool,
+    options: GlobalOptions, nonRecompile: Bool): Unit {
+    if (local) { AddLinkageTypeMetadata(raw, CHIRLinkage2LLVMLinkage(linkage), parallel) }
+    addAttribute(raw, CJGLOBAL_VALUE_ATTR)
+    if (options.EnableAsan() || options.EnableHwAsan()) { addAttribute(raw, "address_sanitize_global") }
+    if (nonRecompile) { addAttribute(raw, "nonRecompile") }
+}
+
+func LLVMTypeNameString(moduleHandle: LLVMModuleHandle, ctx: LLVMContextHandle, typeMangledName: String,
+    isWeakODR: Bool, qualifiedName: String): LLVMValueRef {
+    let context = ctx.raw
+    let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(context), 0u32) }
+    let value = if (!qualifiedName.isEmpty()) { qualifiedName } else { typeMangledName }
+    var strConstant = LLVMNullValue()
+    try (valueCString = unsafe { LibC.mallocCString(value) }.asResource()) {
+        strConstant = unsafe { LLVMConstStringInContext(context, valueCString.value, UInt32(value.size), 0) }
+    }
+    let globalName = typeMangledName + ".name"
+    let klassName = GetOrInsertLLVMGlobal(moduleHandle, globalName, unsafe { LLVMTypeOf(strConstant) })
+    unsafe {
+        LLVMSetInitializer(klassName, strConstant)
+        LLVMSetAlignment(klassName, 1u32)
+        LLVMSetGlobalConstant(klassName, 1)
+        LLVMSetUnnamedAddress(klassName, LLVMUnnamedAddrValue(LLVMUnnamedAddr.GlobalUnnamedAddr))
+    }
+    addAttribute(klassName, CJTYPE_NAME_ATTR)
+    AddLinkageTypeMetadata(klassName, if (isWeakODR) { LLVMLinkage.WeakODR } else { LLVMLinkage.Private }, false)
+    return unsafe { LLVMConstBitCast(klassName, i8PtrType) }
 }

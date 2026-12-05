@@ -530,7 +530,10 @@ public open class CGType {
     }
 
     public static func GetArrayBaseType(cgCtx: CGContext): LLVMTypeRef {
-        let context = cgCtx.GetLLVMContext()
+        return GetArrayBaseType(cgCtx.GetLLVMContext())
+    }
+
+    static func GetArrayBaseType(context: LLVMContextHandle): LLVMTypeRef {
         var result = LLVMNullType()
         var created = false
         try (nameCString = unsafe { LibC.mallocCString("ArrayBase") }.asResource()) {
@@ -572,9 +575,9 @@ public open class CGType {
     }
 
     public static func GetCodeGenFunctionType(_: LLVMContextHandle, retType: LLVMTypeRef,
-        paramTypes: ArrayList<LLVMTypeRef>): LLVMTypeRef {
+        paramTypes: ArrayList<LLVMTypeRef>, variadic!: Bool = false): LLVMTypeRef {
         if (paramTypes.isEmpty()) {
-            return unsafe { LLVMFunctionType(retType, CPointer<LLVMTypeRef>(), 0u32, 0) }
+            return unsafe { LLVMFunctionType(retType, CPointer<LLVMTypeRef>(), 0u32, if (variadic) { 1 } else { 0 }) }
         }
         var result = LLVMNullType()
         try (paramPtr = LibC.malloc<LLVMTypeRef>(count: paramTypes.size).asResource()) {
@@ -583,7 +586,7 @@ public open class CGType {
                 unsafe { (paramPtr.value + idx).write(paramTypes[idx]) }
                 idx++
             }
-            result = unsafe { LLVMFunctionType(retType, paramPtr.value, UInt32(paramTypes.size), 0) }
+            result = unsafe { LLVMFunctionType(retType, paramPtr.value, UInt32(paramTypes.size), if (variadic) { 1 } else { 0 }) }
         }
         return result
     }

@@ -1,5 +1,6 @@
 package cjcj::chir
 
+import cjcj::basic.Linkage as BasicLinkage
 import std.collection.*
 import std.sync.{AtomicBool, AtomicInt64, Mutex}
 
@@ -41,6 +42,47 @@ public class ChirArenaPackage {
     private var wireFuncIds: Option<Array<FuncId>> = None
     private var wireDeclIds: Option<Array<DefId>> = None
     var wireMetadata = WireMetadata()
+
+    // A declaration can have a row without a wire sidecar. Match the defaults
+    // used by declaration projection and let the last annotation win.
+    private func DeclarationAnnotation(extra: Option<WireDeclExtra>, kind: UInt8): Option<ArenaAnnotationSlot> {
+        let span = (extra ?? return None).annotations
+        var i = span.len
+        while (i > 0) {
+            i--
+            let entry = wireMetadata.annotations[span.start + i]
+            if (entry.kind == kind) { return entry }
+        }
+        return None
+    }
+
+    public func IsAutoEnvClass(id: DefId): Bool {
+        let entry = DeclarationAnnotation(wireMetadata.defs.get(id), CHIRFB_ANNOTATION_IS_AUTO_ENV_CLASS) ?? return false
+        return entry.bits != 0
+    }
+
+    private func LinkageOf(extra: Option<WireDeclExtra>, fallback: UInt8): BasicLinkage {
+        let index = DeclarationAnnotation(extra, CHIRFB_ANNOTATION_LINK_TYPE_INFO).map({ a => a.bits }) ?? UInt64(fallback)
+        return [BasicLinkage.WEAK_ODR, BasicLinkage.EXTERNAL, BasicLinkage.INTERNAL,
+            BasicLinkage.LINKONCE_ODR, BasicLinkage.EXTERNAL_WEAK][Int64(index)]
+    }
+
+    public func DefinitionLinkTypeInfo(id: DefId): BasicLinkage {
+        LinkageOf(wireMetadata.defs.get(id), 1)
+    }
+
+    public func WrappedRawMethod(id: FuncId): Option<FuncId> {
+        let entry = DeclarationAnnotation(wireMetadata.funcs.get(id), CHIRFB_ANNOTATION_WRAPPED_RAW_METHOD) ?? return None
+        return if (entry.present) { Some(UInt32(entry.bits)) } else { None }
+    }
+
+    public func FunctionLinkTypeInfo(id: FuncId): BasicLinkage {
+        LinkageOf(wireMetadata.funcs.get(id), typeArena.ReadFunction(id).linkage)
+    }
+
+    public func GlobalLinkTypeInfo(id: GlobalId): BasicLinkage {
+        LinkageOf(wireMetadata.globals.get(id), typeArena.ReadGlobal(id).linkage)
+    }
 
     public init(typeArena: ChirTypeArena, name!: String = "", access!: UInt8 = 0,
         phase!: UInt8 = ToCHIRPhaseIndex(ToCHIRPhase.RAW), path!: String = "") {

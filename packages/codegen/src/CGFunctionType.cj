@@ -272,23 +272,8 @@ public class CGFunctionType <: CGType {
             paramLLVMTypes.add(CGType.GetOrCreateTypeInfoPtrType(cgCtx.GetLLVMContext()))
             realArgIdx++
         }
-        if (paramLLVMTypes.isEmpty()) {
-            llvmFunctionType = unsafe {
-                LLVMFunctionType(retLLVMType, CPointer<LLVMTypeRef>(), 0u32, if (funcTy.HasVarArg()) { 1 } else { 0 })
-            }
-        } else {
-            try (paramPtr = LibC.malloc<LLVMTypeRef>(count: paramLLVMTypes.size).asResource()) {
-                var idx: Int64 = 0
-                while (idx < paramLLVMTypes.size) {
-                    unsafe { (paramPtr.value + idx).write(paramLLVMTypes[idx]) }
-                    idx++
-                }
-                llvmFunctionType = unsafe {
-                    LLVMFunctionType(retLLVMType, paramPtr.value, UInt32(paramLLVMTypes.size),
-                        if (funcTy.HasVarArg()) { 1 } else { 0 })
-                }
-            }
-        }
+        llvmFunctionType = CGType.GetCodeGenFunctionType(cgCtx.GetLLVMContext(), retLLVMType, paramLLVMTypes,
+            variadic: funcTy.HasVarArg())
         if (let Some(rawFunctionType) <- llvmFunctionType) {
             if (!funcTy.IsCFunc()) {
                 return CGType.GetRefType(cgCtx.GetLLVMContext())

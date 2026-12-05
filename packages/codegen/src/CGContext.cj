@@ -392,11 +392,13 @@ public class CGContext {
         if (!cgPkgContext.GetGlobalOptions().enIncrementalCompilation) {
             return
         }
-        if (!(ty.IsClass() || ty.IsStruct() || ty.IsEnum())) {
-            return
+        if (let Some(customTy) <- (ty as CustomType)) {
+            AddCodeGenAddedFuncsOrVars(customTy.GetCustomTypeDef().GetIdentifierWithoutPrefix(), codegenAddedName)
         }
-        let customTy = (ty as CustomType) ?? return
-        let declMangledName = customTy.GetCustomTypeDef().GetIdentifierWithoutPrefix()
+    }
+
+    func AddCodeGenAddedFuncsOrVars(declMangledName: String, codegenAddedName: String): Unit {
+        if (!cgPkgContext.GetGlobalOptions().enIncrementalCompilation) { return }
         if (!codegenAddedFuncsOrVars.contains(declMangledName)) {
             codegenAddedFuncsOrVars[declMangledName] = HashSet<String>()
         }
@@ -486,36 +488,12 @@ public class CGContext {
 
     // Mirrors CodeGen/CGContext.h:338-356 CGContext::GetGenericTypeUniqueName.
     public func GetGenericTypeUniqueName(genericTypeName: String, upperBounds: ArrayList<Type>): String {
-        if (let Some(upperBoundsVec) <- genericTypeWithUpperBoundsMap.get(genericTypeName)) {
-            var idx: Int64 = 0
-            while (idx < upperBoundsVec.size) {
-                let currentNames = upperBoundsVec[idx]
-                let expectedNames = CGContext.GetTINameArrayForUpperBounds(upperBounds)
-                var same = currentNames.size == expectedNames.size
-                var nameIdx: Int64 = 0
-                while (same && nameIdx < currentNames.size) {
-                    if (currentNames[nameIdx] != expectedNames[nameIdx]) {
-                        same = false
-                    }
-                    nameIdx++
-                }
-                if (same) {
-                    return genericTypeName + "." + idx.toString()
-                }
-                idx++
-            }
-            let newIndex = upperBoundsVec.size
-            genericTypeWithUpperBoundsMap[genericTypeName].add(
-                CGContext.GetTINameArrayForUpperBounds(upperBounds))
-            return genericTypeName + "." + newIndex.toString()
-        } else {
-            let upperBoundsVec = ArrayList<ArrayList<String>>()
-            upperBoundsVec.add(CGContext.GetTINameArrayForUpperBounds(upperBounds))
-            genericTypeWithUpperBoundsMap[genericTypeName] = upperBoundsVec
-            return genericTypeName + ".0"
-        }
+        return GetGenericTypeUniqueName(genericTypeName, CGContext.GetTINameArrayForUpperBounds(upperBounds))
     }
 
+    func GetGenericTypeUniqueName(genericTypeName: String, expectedNames: ArrayList<String>): String {
+        return GenericTypeUniqueName(genericTypeWithUpperBoundsMap, genericTypeName, expectedNames)
+    }
     public func AddDependentPartialOrderOfTypes(smaller: LLVMValueRef, bigger: LLVMValueRef): Unit {
         for (pair in dependentPartialOrderOfTypes) {
             if (pair.smaller.toUIntNative() == smaller.toUIntNative() &&
@@ -645,5 +623,35 @@ public class CGContext {
         impl.SetCGType(extraInfo, normalizedTy, created)
         created.Complete()
         return created
+    }
+}
+
+func GenericTypeUniqueName(registry: HashMap<String, ArrayList<ArrayList<String>>>, genericTypeName: String,
+    expectedNames: ArrayList<String>): String {
+    if (let Some(upperBoundsVec) <- registry.get(genericTypeName)) {
+        var idx: Int64 = 0
+        while (idx < upperBoundsVec.size) {
+            let currentNames = upperBoundsVec[idx]
+            var same = currentNames.size == expectedNames.size
+            var nameIdx: Int64 = 0
+            while (same && nameIdx < currentNames.size) {
+                if (currentNames[nameIdx] != expectedNames[nameIdx]) {
+                    same = false
+                }
+                nameIdx++
+            }
+            if (same) {
+                return genericTypeName + "." + idx.toString()
+            }
+            idx++
+        }
+        let newIndex = upperBoundsVec.size
+        upperBoundsVec.add(expectedNames)
+        return genericTypeName + "." + newIndex.toString()
+    } else {
+        let upperBoundsVec = ArrayList<ArrayList<String>>()
+        upperBoundsVec.add(expectedNames)
+        registry[genericTypeName] = upperBoundsVec
+        return genericTypeName + ".0"
     }
 }

@@ -20,6 +20,8 @@ public struct TypeSlot {
     public var modal: UInt8 = 0
     public var kind: UInt8 = 0
 
+    public prop typeKind: TypeKind { get() { ArenaWireTypeKind(kind) } }
+
     public init() {}
 }
 

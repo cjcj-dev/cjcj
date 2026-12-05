@@ -28,38 +28,29 @@ import cjcj::chir.{GetCustomTypeIdentifier, GetTypeQualifiedName}
 import cjcj::option.{ArchType, EnvironmentType, OSType}
 import cjcj::utils.{CJC_ASSERT, REF_PACKAGE_NAME, STD_LIB_WEAK_REF, StaticCast}
 
-private let UG_CLASS_KIND: UInt64 = 128u64
-private let UG_INTERFACE_KIND: UInt64 = 129u64
-private let UG_RAW_ARRAY_KIND: UInt64 = 130u64
-private let UG_COMMON_ENUM_KIND: UInt64 = 132u64
-private let UG_WEAKREF_KIND: UInt64 = 133u64
-private let UG_FINALREF_KIND: UInt64 = 136u64
-private let UG_FUNC_KIND: UInt64 = 131u64
-private let UG_GENERIC_CUSTOM_KIND: UInt64 = 254u64
-private let UG_GENERIC_KIND: UInt64 = 255u64
-private let UG_CSTRING: UInt64 = 17u64
-private let UG_CPOINTER: UInt64 = 18u64
-private let UG_CFUNC: UInt64 = 19u64
-private let UG_VARRAY: UInt64 = 20u64
-private let UG_TUPLE_KIND: UInt64 = 21u64
+let UG_CLASS_KIND: UInt64 = 128u64
+let UG_INTERFACE_KIND: UInt64 = 129u64
+let UG_RAW_ARRAY_KIND: UInt64 = 130u64
+let UG_COMMON_ENUM_KIND: UInt64 = 132u64
+let UG_WEAKREF_KIND: UInt64 = 133u64
+let UG_FINALREF_KIND: UInt64 = 136u64
+let UG_FUNC_KIND: UInt64 = 131u64
+let UG_GENERIC_CUSTOM_KIND: UInt64 = 254u64
+let UG_GENERIC_KIND: UInt64 = 255u64
+let UG_CSTRING: UInt64 = 17u64
+let UG_CPOINTER: UInt64 = 18u64
+let UG_CFUNC: UInt64 = 19u64
+let UG_VARRAY: UInt64 = 20u64
+let UG_TUPLE_KIND: UInt64 = 21u64
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
-private let UG_STRUCT_KIND: UInt64 = 22u64
-private let UG_ENUM_KIND: UInt64 = 23u64
+let UG_STRUCT_KIND: UInt64 = 22u64
+let UG_ENUM_KIND: UInt64 = 23u64
 private let TYPEINFO_MTABLE_INLINE_FLAG: UInt64 = 9223372036854775808u64
 private let MTABLE_INLINE_BITS_LIMIT: Int64 = 63
 
 public func GetOrInsertCodeGenGlobal(cgMod: CGModule, globalName: String, globalType: LLVMTypeRef): LLVMValueRef {
-    if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
-        var result = LLVMNullValue()
-        try (nameCString = unsafe { LibC.mallocCString(globalName) }.asResource()) {
-            result = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
-            if (result.isNull()) {
-                result = unsafe { LLVMAddGlobal(moduleHandle.raw, globalType, nameCString.value) }
-            }
-        }
-        return result
-    }
-    return LLVMNullValue()
+    let moduleHandle = cgMod.GetLLVMModule() ?? return LLVMNullValue()
+    return GetOrInsertLLVMGlobal(moduleHandle, globalName, globalType)
 }
 
 public func GetOrCreateTypeInfoGlobal(cgMod: CGModule, chirTy: Type, genericKind: CGGenericKind): LLVMValueRef {
@@ -245,7 +236,7 @@ private func GenerateUpperBoundsOfGenericTypeInfo(cgMod: CGModule, genericTy: Ge
     let upperBoundsGlobal = GetOrInsertCodeGenGlobal(cgMod, typeInfoName + ".upperBounds", arrayType)
     if (unsafe { LLVMIsDeclaration(upperBoundsGlobal) } != 0) {
         unsafe {
-            LLVMSetInitializer(upperBoundsGlobal, ConstArray(i8PtrType, values))
+            LLVMSetInitializer(upperBoundsGlobal, TypeInfoConstArray(i8PtrType, values))
             LLVMSetLinkage(upperBoundsGlobal, LLVMLinkageValue(LLVMLinkage.Private))
             LLVMSetGlobalConstant(upperBoundsGlobal, 1)
         }
@@ -294,7 +285,7 @@ private func GenTypeArgsOfGenericCustomTypeInfo(cgMod: CGModule, chirTy: Type): 
         GetTypeQualifiedNameForReflect(cgMod, chirTy) + ".ti.typeArgs", arrayType)
     if (unsafe { LLVMIsDeclaration(typeArgsGlobal) } != 0) {
         unsafe {
-            LLVMSetInitializer(typeArgsGlobal, ConstArray(i8PtrType, values))
+            LLVMSetInitializer(typeArgsGlobal, TypeInfoConstArray(i8PtrType, values))
             LLVMSetLinkage(typeArgsGlobal, LLVMLinkageValue(LLVMLinkage.Private))
         }
     }
@@ -788,7 +779,7 @@ public func GenFieldsFnsOfTypeTemplate(cgMod: CGModule, funcPrefixName: String,
     let globalArray = GetOrInsertCodeGenGlobal(cgMod, funcPrefixName + ".fieldTiFns", arrayType)
     unsafe {
         LLVMSetLinkage(globalArray, LLVMLinkageValue(LLVMLinkage.Private))
-        LLVMSetInitializer(globalArray, ConstArray(fieldFnPtrType, fieldsFn))
+        LLVMSetInitializer(globalArray, TypeInfoConstArray(fieldFnPtrType, fieldsFn))
     }
     addAttribute(globalArray, CJTT_FIELDS_FNS_ATTR)
     return unsafe { LLVMConstBitCast(globalArray, i8PtrType) }
@@ -1243,7 +1234,7 @@ private func GenerateTypeArgsOfTypeInfo(cgMod: CGModule, chirTy: Type, typeInfo:
             values.add(unsafe { LLVMConstBitCast(argTI, typeInfoPtrType) })
         }
         unsafe {
-            LLVMSetInitializer(typeArgsGlobal, ConstArray(typeInfoPtrType, values))
+            LLVMSetInitializer(typeArgsGlobal, TypeInfoConstArray(typeInfoPtrType, values))
             LLVMSetLinkage(typeArgsGlobal, LLVMLinkageValue(LLVMLinkage.Private))
             addAttribute(typeArgsGlobal, CJTI_TYPE_ARGS_ATTR)
             LLVMSetGlobalConstant(typeArgsGlobal, 1)
@@ -1269,7 +1260,7 @@ private func GenFieldsOfTypeInfo(cgMod: CGModule, chirTy: Type, typeInfoName: St
                 CGType.GetOrCreate(cgMod, fieldTy.StripAllRefs()).GetOrCreateTypeInfo())
         }
         unsafe {
-            LLVMSetInitializer(fieldsGlobal, ConstArray(typeInfoPtrType, fieldInfos))
+            LLVMSetInitializer(fieldsGlobal, TypeInfoConstArray(typeInfoPtrType, fieldInfos))
             LLVMSetLinkage(fieldsGlobal, LLVMLinkageValue(LLVMLinkage.Private))
             addAttribute(fieldsGlobal, CJTI_FIELDS_ATTR)
             LLVMSetGlobalConstant(fieldsGlobal, 1)
@@ -1298,7 +1289,7 @@ private func GenOffsetsOfTypeInfo(cgMod: CGModule, chirTy: Type, cgType: CGType,
             idx++
         }
         unsafe {
-            LLVMSetInitializer(offsetsGlobal, ConstArray(i32Type, offsets))
+            LLVMSetInitializer(offsetsGlobal, TypeInfoConstArray(i32Type, offsets))
             LLVMSetLinkage(offsetsGlobal, LLVMLinkageValue(LLVMLinkage.Private))
             addAttribute(offsetsGlobal, CJTI_OFFSETS_ATTR)
             LLVMSetGlobalConstant(offsetsGlobal, 1)
@@ -1412,7 +1403,7 @@ private func SubstituteGenericFieldType(ty: Type, genericParams: ArrayList<Gener
     return ty
 }
 
-private func ConstArray(elementType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
+func TypeInfoConstArray(elementType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
     if (values.isEmpty()) {
         return unsafe { LLVMConstArray(elementType, CPointer<LLVMValueRef>(), 0u32) }
     }
@@ -1529,7 +1520,7 @@ private func IsWeakRefClass(classTy: ClassType): Bool {
     return packageName == REF_PACKAGE_NAME && def.GetSrcCodeIdentifier() == STD_LIB_WEAK_REF
 }
 
-private func IsEqualOrInstantiatedTypeOf(actualTy: Type, genericRelatedTy: Type): Bool {
+func IsEqualOrInstantiatedTypeOf(actualTy: Type, genericRelatedTy: Type): Bool {
     if (actualTy.IsEqual(genericRelatedTy)) {
         return true
     }
@@ -1582,76 +1573,51 @@ private func InheritedClassNumBase(cgMod: CGModule, chirTy: Type): UInt64 {
 
 private func GenExtensionDefPtrOfTypeInfo(cgMod: CGModule, chirTy: Type,
     extensionDefPtrPtrType: LLVMTypeRef): LLVMValueRef {
-    if (let Some(startIdx) <- cgMod.GetExtensionDefStart(chirTy)) {
-        let defs = if (IsExternalDefinedType(chirTy)) {
-            cgMod.GetExternalExtensionDefs()
-        } else {
-            cgMod.GetNonExternalExtensionDefs()
-        }
-        if (!defs.isEmpty()) {
-            if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
-                let tableName = if (IsExternalDefinedType(chirTy)) {
-                    "ExternalExtensionDefs"
-                } else {
-                    "NonExternalExtensionDefs"
-                }
-                try (nameCString = unsafe { LibC.mallocCString(tableName) }.asResource()) {
-                    let table = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, nameCString.value) }
-                    if (!table.isNull()) {
-                        let arrayType = unsafe { LLVMGlobalGetValueType(table) }
-                        let i32Type = unsafe { LLVMInt32TypeInContext(cgMod.GetLLVMContext().raw) }
-                        let zero = unsafe { LLVMConstInt(i32Type, 0u64, 0) }
-                        let index = unsafe { LLVMConstInt(i32Type, UInt64(startIdx), 0) }
-                        return TypeInfoConstInBoundsGEP2(arrayType, table, zero, index)
-                    }
-                }
-            }
-        }
-    }
-    return unsafe { LLVMConstNull(extensionDefPtrPtrType) }
+    let external = IsExternalDefinedType(chirTy)
+    let defs = if (external) { cgMod.GetExternalExtensionDefs() } else { cgMod.GetNonExternalExtensionDefs() }
+    if (defs.isEmpty()) { return unsafe { LLVMConstNull(extensionDefPtrPtrType) } }
+    return ExtensionDefPointer(cgMod.GetLLVMModule(), cgMod.GetLLVMContext(), extensionDefPtrPtrType,
+        cgMod.GetExtensionDefStart(chirTy), external)
 }
 
-private func GenMTableOfTypeInfo(cgMod: CGModule, chirTy: Type, i8PtrType: LLVMTypeRef,
-    inheritedClassNum: UInt64): (LLVMValueRef, UInt64) {
-    if ((inheritedClassNum >> 14u64) != 0u64 || cgMod.GetExtensionDefStart(chirTy).isNone()) {
-        return (unsafe { LLVMConstNull(i8PtrType) }, inheritedClassNum)
-    }
-    let extendInterfaces = cgMod.GetExtensionDefInterfaces(chirTy)
-    if (cgMod.GetCGContext().GetCompileOptions().target.Is32BitPointer() ||
-        extendInterfaces.size >= MTABLE_INLINE_BITS_LIMIT) {
-        return (unsafe { LLVMConstNull(i8PtrType) }, inheritedClassNum)
-    }
-    var bitValue = 0u64
-    var bitmapIdx: Int64 = 0
-    var updatedInheritedClassNum = inheritedClassNum
-    if (chirTy.GetTypeArgs().isEmpty()) {
-        while (bitmapIdx < extendInterfaces.size) {
-            bitValue |= 1u64 << UInt64(bitmapIdx)
-            bitmapIdx++
-        }
-    } else {
-        var foundFirstCandidate = false
-        for (interfaceInfo in extendInterfaces) {
-            let matches = if (let Some(candidateTy) <- interfaceInfo.candidateTy) {
-                IsEqualOrInstantiatedTypeOf(chirTy, candidateTy)
-            } else {
-                true
-            }
-            if (matches) {
-                bitValue |= 1u64 << UInt64(bitmapIdx)
-                foundFirstCandidate = true
-            }
-            if (foundFirstCandidate) {
-                bitmapIdx++
-            } else {
-                updatedInheritedClassNum++
+func ExtensionDefPointer(moduleHandle: Option<LLVMModuleHandle>, ctx: LLVMContextHandle, ptr: LLVMTypeRef,
+    start: Option<Int64>, external: Bool): LLVMValueRef {
+    if (let Some(moduleHandle) <- moduleHandle && let Some(start) <- start) {
+        let name = if (external) { "ExternalExtensionDefs" } else { "NonExternalExtensionDefs" }
+        try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+            let table = unsafe { LLVMGetNamedGlobal(moduleHandle.raw, symbol.value) }
+            if (!table.isNull()) {
+                let i32 = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+                return unsafe { TypeInfoConstInBoundsGEP2(LLVMGlobalGetValueType(table), table,
+                    LLVMConstInt(i32, 0, 0), LLVMConstInt(i32, UInt64(start), 0)) }
             }
         }
     }
-    let i64Type = unsafe { LLVMInt64TypeInContext(cgMod.GetLLVMContext().raw) }
-    let inlineBitmap = TYPEINFO_MTABLE_INLINE_FLAG | bitValue
-    return (unsafe { LLVMConstIntToPtr(LLVMConstInt(i64Type, inlineBitmap, 0), i8PtrType) },
-        updatedInheritedClassNum)
+    return unsafe { LLVMConstNull(ptr) }
+}
+
+private func GenMTableOfTypeInfo(cgMod: CGModule, chirTy: Type, ptr: LLVMTypeRef,
+    inherited: UInt64): (LLVMValueRef, UInt64) {
+    let interfaces = cgMod.GetExtensionDefInterfaces(chirTy)
+    return InlineMTable(cgMod.GetLLVMContext(), ptr, inherited, cgMod.GetCGContext().GetCompileOptions().target.Is32BitPointer(),
+        cgMod.GetExtensionDefStart(chirTy), interfaces.size, { i =>
+            chirTy.GetTypeArgs().isEmpty() || (interfaces[i].candidateTy.map({ ty => IsEqualOrInstantiatedTypeOf(chirTy, ty) }) ?? true)
+        })
+}
+
+func InlineMTable(ctx: LLVMContextHandle, ptr: LLVMTypeRef, inherited: UInt64, is32Bit: Bool,
+    start: Option<Int64>, count: Int64, matches: (Int64) -> Bool): (LLVMValueRef, UInt64) {
+    if (inherited >> 14u64 != 0 || start.isNone() || is32Bit || count >= MTABLE_INLINE_BITS_LIMIT) {
+        return (unsafe { LLVMConstNull(ptr) }, inherited)
+    }
+    var first: Int64 = 0
+    while (first < count && !matches(first)) { first++ }
+    var bits = TYPEINFO_MTABLE_INLINE_FLAG
+    for (i in first..count) {
+        if (matches(i)) { bits |= 1u64 << UInt64(i - first) }
+    }
+    let i64 = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+    return (unsafe { LLVMConstIntToPtr(LLVMConstInt(i64, bits, 0), ptr) }, inherited + UInt64(first))
 }
 
 private func GetLayoutMetadataName(cgMod: CGModule, chirTy: Type): String {
@@ -1707,7 +1673,7 @@ private func GenSuperOfTypeInfo(cgMod: CGModule, chirTy: Type, typeInfo: LLVMVal
     return unsafe { LLVMConstNull(typeInfoPtrType) }
 }
 
-private func TypeInfoConstStruct(structType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
+func TypeInfoConstStruct(structType: LLVMTypeRef, values: ArrayList<LLVMValueRef>): LLVMValueRef {
     if (values.isEmpty()) {
         return unsafe { LLVMConstNamedStruct(structType, CPointer<LLVMValueRef>(), 0u32) }
     }

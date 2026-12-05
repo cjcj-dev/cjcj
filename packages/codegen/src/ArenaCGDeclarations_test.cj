@@ -4,8 +4,13 @@ import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::basic.DiagnosticEngine
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
+import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
+
+foreign {
+    func LLVMPrintValueToString(value: LLVMValueRef): CString
+}
 
 private class DeclarationFixture {
     let types = ChirTypeArena()
@@ -77,19 +82,300 @@ class ArenaCGDeclarationsTest {
         return target
     }
 
-    private func SyncedModule(arena: ChirArenaPackage): (Package, CGModule) {
+    private func SyncedModule(arena: ChirArenaPackage, target!: TripleInfo = Target()): (Package, CGModule) {
         let builder = CHIRBuilder(CHIRContext())
         let cold = builder.CreatePackage(arena.name)
         SyncArenaDeclarationsToColdPackage(arena, cold, builder)
         let options = GlobalOptions()
-        options.target = Target()
+        options.target = target
         let context = TestCodeGenContext(CHIRData(builder.context, cold), options, false, DiagnosticEngine(),
             arenaPackage: Some(arena))
-        return (cold, CGModule(SubCHIRPackage(1), context))
+        let split = SubCHIRPackage(1)
+        for (def in cold.GetAllCustomTypeDef()) { split.AddCustomDef(def) }
+        return (cold, CGModule(split, context))
     }
 
     private func Print(ty: LLVMTypeRef): String {
         LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(ty) })
+    }
+
+    private func ValueText(value: LLVMValueRef): String {
+        if (value.isNull()) { return "" }
+        return LLVMConsumeMessage(unsafe { LLVMPrintValueToString(value) })
+    }
+
+    // Compare every emitted auxiliary global as well as the top-level TypeInfo.
+    // Module-local metadata node numbering depends on unrelated module flags.
+    private func LayoutMetadata(context: LLVMContextHandle, gv: LLVMValueRef): Option<String> {
+        let kind = LLVMGetMDKindID(context, GC_TYPE_META_NAME)
+        var result: Option<String> = None
+        try (count = LibC.malloc<UIntNative>().asResource()) {
+            let entries = unsafe { LLVMGlobalCopyAllMetadata(gv, count.value) }
+            for (i in 0..UInt32(unsafe { count.value.read() })) {
+                if (unsafe { LLVMValueMetadataEntriesGetKind(entries, i) } == kind) {
+                    let node = unsafe { LLVMValueMetadataEntriesGetMetadata(entries, i) }
+                    result = LLVMGetMDStringValue(LLVMGetMDNodeOperands(LLVMMetadataToValue(context, node))[0])
+                    break
+                }
+            }
+            unsafe { LLVMDisposeValueMetadataEntries(entries) }
+        }
+        return result
+    }
+
+    private func CompareGlobals(actual: LLVMModuleHandle, expected: LLVMModuleHandle): Unit {
+        var gv = unsafe { LLVMGetFirstGlobal(actual.raw) }
+        while (!gv.isNull()) {
+            let name = LLVMCStringToString(unsafe { LLVMGetValueName(gv) }).getOrThrow()
+            try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+                let other = unsafe { LLVMGetNamedGlobal(expected.raw, symbol.value) }
+                @Assert(!other.isNull())
+                @Expect(Print(unsafe { LLVMGlobalGetValueType(gv) }), Print(unsafe { LLVMGlobalGetValueType(other) }))
+                @Expect(ValueText(unsafe { LLVMGetInitializer(gv) }), ValueText(unsafe { LLVMGetInitializer(other) }))
+                @Expect(unsafe { LLVMGetLinkage(gv) }, unsafe { LLVMGetLinkage(other) })
+                @Expect(LayoutMetadata(actual.context.getOrThrow(), gv), LayoutMetadata(expected.context.getOrThrow(), other))
+                @Expect(unsafe { LLVMGetVisibility(gv) }, unsafe { LLVMGetVisibility(other) })
+            }
+            gv = unsafe { LLVMGetNextGlobal(gv) }
+        }
+        var other = unsafe { LLVMGetFirstGlobal(expected.raw) }
+        while (!other.isNull()) {
+            let name = LLVMCStringToString(unsafe { LLVMGetValueName(other) }).getOrThrow()
+            try (symbol = unsafe { LibC.mallocCString(name) }.asResource()) {
+                @Expect(!unsafe { LLVMGetNamedGlobal(actual.raw, symbol.value) }.isNull(), true)
+            }
+            other = unsafe { LLVMGetNextGlobal(other) }
+        }
+    }
+
+    // LLVM serializes only reachable named types. Retain the storage layouts as
+    // ordinary declarations, as users of these records would in a complete module.
+    private func RetainLayout(mod: LLVMModuleHandle, id: ChirTypeId, layout: LLVMTypeRef): Unit {
+        if (!layout.isNull()) { let _ = GetOrInsertLLVMGlobal(mod, "storage." + id.toString(), layout) }
+    }
+
+    @TestCase
+    func recursiveRecordCallbackMatchesSyncedLLVM(): Unit {
+        let f = DeclarationFixture()
+        let (id, record) = f.Nominal("Callback", CustomDefKind.TYPE_STRUCT)
+        var cFunc = TypeSlot()
+        cFunc.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+        cFunc.flags = 2
+        let fnTy = f.types.InternType(cFunc, [record, f.Ty(TypeKind.TYPE_INT64)])
+        var field = ArenaMemberSlot()
+        field.typeId = fnTy
+        field.owner = id
+        field.name = f.types.strings.Intern("callback")
+        var def = f.types.ReadDefinition(id)
+        let callbackMember = f.types.AddMember(field)
+        var array = TypeSlot()
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+        array.auxBits = 5
+        field.name = f.types.strings.Intern("payload")
+        field.typeId = f.types.InternType(array, [f.Ty(TypeKind.TYPE_INT64)])
+        def.members = f.types.StoreDeclarationIds([callbackMember, f.types.AddMember(field)])
+        f.types.SetDefinition(id, def)
+        let target = Target()
+        try (ctx = LLVMContextHandle.Create(), data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, target)
+            let body = layouts.TryGetLayout(record).getOrThrow()
+            let callback = layouts.TryGetLayout(fnTy).getOrThrow()
+            let (_, module) = SyncedModule(f.pkg)
+            try {
+                let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
+                let expected = CGType.GetOrCreate(module, old.TypeAt(record))
+                @Expect(Print(body.layoutType), Print(expected.GetLayoutType()))
+                @Expect(Print(callback.valueType), Print(CGType.GetOrCreate(module, old.TypeAt(fnTy)).GetLLVMType()))
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
+    func cFunctionSignaturesMatchTargetABI(): Unit {
+        let f = DeclarationFixture()
+        let word = f.Ty(TypeKind.TYPE_UINT64)
+        let flag = f.Ty(TypeKind.TYPE_BOOLEAN)
+        let floatTy = f.Ty(TypeKind.TYPE_FLOAT32)
+        let (_, sse) = f.Nominal("TwoFloats", CustomDefKind.TYPE_STRUCT, fields: [floatTy, floatTy])
+        let (_, mixed) = f.Nominal("Mixed", CustomDefKind.TYPE_STRUCT, fields: [word, floatTy])
+        let (_, memory) = f.Nominal("Large", CustomDefKind.TYPE_STRUCT, fields: [word, word, word])
+        var fn = FuncSlot()
+        fn.packageName = f.types.strings.Intern(f.pkg.name)
+        fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+        var sig = TypeSlot()
+        sig.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+        sig.flags = 2
+        let ids = ArrayList<FuncId>()
+        for (args in [[flag, flag], [word, sse, sse], [mixed, mixed], [memory, memory], [word, word, word, word, word, word, mixed, mixed]]) {
+            fn.name = f.types.strings.Intern("@foreign" + ids.size.toString())
+            fn.signature = f.types.InternType(sig, args)
+            ids.add(f.types.AddFunction(fn))
+        }
+        for ((arch, os) in [(ArchType.X86_64, OSType.LINUX), (ArchType.AARCH64, OSType.LINUX),
+            (ArchType.X86_64, OSType.WINDOWS), (ArchType.WASM32, OSType.WASI)]) {
+            let options = GlobalOptions()
+            options.target.arch = arch
+            options.target.os = os
+            try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("c_abi", ctx),
+                data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+                let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+                let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+                let printed = ids.toArray().map({ id => ValueText(emitter.TryDeclareFunction(id).getOrThrow()) })
+                let (cold, module) = SyncedModule(f.pkg, target: options.target)
+                try {
+                    for (i in 0..ids.size) {
+                        let actual = cold.TryGetGlobalFunc("@foreign" + i.toString()).getOrThrow()
+                        @Expect(printed[i], ValueText(module.GetOrInsertCGFunction(actual).GetRawFunction()))
+                    }
+                } finally { module.Clear() }
+            }
+        }
+    }
+
+    private func ExtensionTable(mod: LLVMModuleHandle, ctx: LLVMContextHandle): LLVMValueRef {
+        let element = CGType.GetOrCreateExtensionDefPtrType(ctx)
+        return GetOrInsertLLVMGlobal(mod, "NonExternalExtensionDefs", unsafe { LLVMArrayType(element, 3) })
+    }
+
+    @TestCase
+    func instantiatedDeclarationsMatchSyncedLLVM(): Unit {
+        let f = DeclarationFixture()
+        let t = f.types
+        let byte = f.Ty(TypeKind.TYPE_UINT8)
+        let word = f.Ty(TypeKind.TYPE_INT64)
+        var binder = TypeSlot()
+        binder.kind = UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))
+        binder.binderId = t.ReserveBinder()
+        binder.nameId = t.strings.Intern("T")
+        binder.auxBits = UInt64(binder.nameId)
+        let generic = t.InternType(binder, [])
+        let (bound, boundTy) = f.Nominal("Bound", CustomDefKind.TYPE_CLASS)
+        var boundDef = t.ReadDefinition(bound)
+        boundDef.isInterface = true
+        t.SetDefinition(bound, boundDef)
+        t.SetTypeAuxiliary(generic, [boundTy])
+        let tuple = f.Ty(TypeKind.TYPE_TUPLE, args: [byte, generic])
+        let (base, baseTy) = f.Nominal("Base", CustomDefKind.TYPE_CLASS, fields: [tuple])
+        let source = t.InternType(t.ReadType(baseTy), [generic])
+        let concrete = t.InternType(t.ReadType(baseTy), [word])
+        var baseDef = t.ReadDefinition(base)
+        baseDef.genericParams = t.StoreDeclarationIds([generic])
+        baseDef.typeId = source
+        baseDef.attrBits = (1u64 << UInt64(AttributeIndex(Attribute.GENERIC))) |
+            (1u64 << UInt64(AttributeIndex(Attribute.VIRTUAL))) | (1u64 << UInt64(AttributeIndex(Attribute.ABSTRACT)))
+        t.SetDefinition(base, baseDef)
+        let (_, middle) = f.Nominal("Middle", CustomDefKind.TYPE_CLASS, fields: [byte], parent: concrete)
+        let (leaf, leafTy) = f.Nominal("Node", CustomDefKind.TYPE_CLASS, parent: middle)
+        let nodeRef = f.Ty(TypeKind.TYPE_REFTYPE, args: [leafTy])
+        var member = ArenaMemberSlot()
+        member.owner = leaf
+        member.name = t.strings.Intern("next")
+        member.typeId = nodeRef
+        var leafDef = t.ReadDefinition(leaf)
+        leafDef.members = t.StoreDeclarationIds([t.AddMember(member)])
+        t.SetDefinition(leaf, leafDef)
+        let box = f.Ty(TypeKind.TYPE_BOXTYPE, args: [word])
+        let pair = f.Ty(TypeKind.TYPE_TUPLE, args: [word, nodeRef])
+        var array = TypeSlot()
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_RAWARRAY))
+        array.auxBits = 3
+        let rawArray = t.InternType(array, [word])
+        let refArray = t.InternType(array, [nodeRef])
+        array.kind = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))
+        let vArray = t.InternType(array, [word])
+        array.auxBits = 70
+        let padding = t.InternType(array, [word])
+        let (_, wide) = f.Nominal("Wide", CustomDefKind.TYPE_CLASS, fields: [padding, nodeRef])
+        let signature = f.Ty(TypeKind.TYPE_FUNC, args: [pair, generic, pair])
+        var fn = FuncSlot()
+        fn.signature = signature
+        fn.name = t.strings.Intern("@apply")
+        fn.packageName = t.strings.Intern(f.pkg.name)
+        fn.owner = leaf
+        fn.attrBits = 1u64 << UInt64(AttributeIndex(Attribute.STATIC))
+        fn.genericParams = t.StoreDeclarationIds([generic])
+        fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL_WEAK))
+        let fid = t.AddFunction(fn)
+        var global = GlobalSlot()
+        global.name = t.strings.Intern("@root")
+        global.typeId = f.Ty(TypeKind.TYPE_REFTYPE, args: [nodeRef])
+        global.packageName = fn.packageName
+        global.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+        let gid = t.AddGlobal(global)
+        f.pkg.globals.add(gid)
+
+        let options = GlobalOptions()
+        options.target = Target()
+        var modalWord = t.ReadType(word)
+        modalWord.modal = 2
+        let localWord = t.InternType(modalWord, [])
+        let localBox = f.Ty(TypeKind.TYPE_BOXTYPE, args: [localWord])
+        let ids = [boundTy, wide, localWord, localBox, generic, tuple, source, concrete, middle, leafTy, nodeRef, box, pair, rawArray, refArray, vArray, signature]
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("declarations", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            mod.SetDataLayout(CGModule.GetDataLayoutString(options.target))
+            let baseBefore = Base().nodeId
+            let typeBefore = Type(TypeKind.TYPE_INVALID).objectId
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let _ = ExtensionTable(mod, ctx)
+            emitter.RegisterExtensions(concrete, 1, [Some(byte), Some(source), None])
+            let actual = ids.map({ id => layouts.TryGetLayout(id).getOrThrow() })
+            for (i in 0..ids.size) { RetainLayout(mod, ids[i], actual[i].layoutType) }
+            let infos = ArrayList<LLVMValueRef>()
+            for (id in ids where id != nodeRef) { infos.add(emitter.GetTypeInfo(id)) }
+            let applied = emitter.TryDeclareFunction(fid).getOrThrow()
+            let root = emitter.TryDeclareGlobal(gid).getOrThrow()
+            @Assert(!root.isNull())
+            let node = emitter.GetTypeInfo(leafTy)
+            let record = unsafe { LLVMGetInitializer(node) }
+            @Assert(!record.isNull())
+            @Expect(ValueText(unsafe { LLVMGetOperand(record, UInt32(TypeInfoLayout.gctibIndex)) }), "%BitMap* null")
+
+            let baseAfter = Base().nodeId
+            let typeAfter = Type(TypeKind.TYPE_INVALID).objectId
+            @Expect(baseAfter - baseBefore - 1, 0)
+            @Expect(typeAfter - typeBefore - 1, 0)
+            let (cold, module) = SyncedModule(f.pkg)
+            try {
+                let coldBases = Base().nodeId - baseAfter - 1
+                let coldTypes = Type(TypeKind.TYPE_INVALID).objectId - typeAfter - 1
+                @Expect(coldBases > 0 && coldTypes > 0, true)
+                let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
+                let table = ExtensionTable(module.GetLLVMModule().getOrThrow(), module.GetLLVMContext())
+                module.AddNonExternalExtensionDef(table)
+                module.RegisterExtensionDefStart(old.TypeAt(concrete), 1)
+                let candidates = ArrayList<MTableInterfaceInfo>([MTableInterfaceInfo(old.TypeAt(concrete), old.TypeAt(byte)),
+                    MTableInterfaceInfo(old.TypeAt(concrete), old.TypeAt(source)), MTableInterfaceInfo(old.TypeAt(concrete), None)])
+                module.RegisterExtensionDefInterfaces(old.TypeAt(concrete), candidates)
+                var infoIndex = 0
+                for (i in 0..ids.size) {
+                    let expected = CGType.GetOrCreate(module, old.TypeAt(ids[i]))
+                    RetainLayout(module.GetLLVMModule().getOrThrow(), ids[i], expected.GetLayoutType())
+                    @Expect(Print(actual[i].valueType), Print(expected.GetLLVMType()))
+                    @Expect(actual[i].layoutType.isNull(), expected.GetLayoutType().isNull())
+                    if (!actual[i].layoutType.isNull()) {
+                        @Expect(Print(actual[i].layoutType), Print(expected.GetLayoutType()))
+                        for (j in 0..unsafe { LLVMCountStructElementTypes(actual[i].layoutType) }) {
+                            @Expect(data.GetOffsetOfElement(actual[i].layoutType, j), module.GetOffsetOfElement(expected.GetLayoutType(), j))
+                        }
+                    }
+                    @Expect(actual[i].knownSize, expected.GetSize())
+                    @Expect(actual[i].knownAlignment, expected.GetAlign())
+                    if (ids[i] != nodeRef) {
+                        let ti = expected.GetOrCreateTypeInfo()
+                        @Expect(LLVMCStringToString(unsafe { LLVMGetValueName(infos[infoIndex]) }), LLVMCStringToString(unsafe { LLVMGetValueName(ti) }))
+                        infoIndex++
+                    }
+                }
+                module.GenTypeInfo()
+                let fn = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@apply").getOrThrow()).GetRawFunction()
+                @Expect(ValueText(applied), ValueText(fn))
+                let gv = module.GetOrInsertGlobalVariable(cold.TryGetGlobalVar("@root").getOrThrow()).GetRawValue()
+                @Expect(ValueText(root), ValueText(gv))
+                CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
+            } finally { module.Clear() }
+        }
     }
 
     @TestCase
@@ -119,6 +405,11 @@ class ArenaCGDeclarationsTest {
             @Assert(data.GetOffsetOfElement(actual.layoutType, 1u32), 1u64)
             let (cold, module) = SyncedModule(f.pkg)
             try {
+                let registered = module.TryGetArenaTypeLayout(outerTy).getOrThrow()
+                let nested = unsafe { LLVMStructGetTypeAtIndex(registered.layoutType, 1) }
+                let rawInner = unsafe { LLVMStructGetTypeAtIndex(nested, 0) }
+                @Expect(module.GetCGContext().GetLLVMTypeAlignment(rawInner), Some(32u32))
+                @Expect(module.GetCGContext().IsGeneratedStructType(STRUCT_TYPE_PREFIX + "decls:Inner"), true)
                 for ((name, layout) in [("_Outer", actual), ("_Inner", innerLayout)]) {
                     let decl = cold.TryGetStructDef(name).getOrThrow()
                     let expected = CGType.GetOrCreate(module, decl.GetType().getOrThrow())
@@ -150,16 +441,21 @@ class ArenaCGDeclarationsTest {
         ]
         let view = ArenaCGDeclarations(f.pkg)
         let target = Target()
-        try (ctx = LLVMContextHandle.Create(),
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("enums", ctx),
             data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(target)).getOrThrow()) {
             let native = ArenaCGTypeLayouts(view, ctx, data, target)
             let layouts = samples.map({ id => native.TryGetLayout(id).getOrThrow() })
+            let options = GlobalOptions()
+            options.target = target
+            let emitter = ArenaCGModuleDeclarations(native, mod, options)
+            for (id in samples) { let _ = emitter.GetTypeInfo(id) }
             let (cold, module) = SyncedModule(f.pkg)
             try {
                 for (i in 0..samples.size) {
                     let def = view.DefinitionOf(samples[i])
                     let restored = cold.TryGetEnumDef(view.Name(def.name)).getOrThrow()
                     let expected = CGType.GetOrCreate(module, restored.GetType().getOrThrow())
+                    let _ = expected.GetOrCreateTypeInfo()
                     @Expect(Print(layouts[i].valueType), Print(expected.GetLLVMType()))
                     @Expect(Print(layouts[i].layoutType), Print(expected.GetLayoutType()))
                     @Expect(layouts[i].size, expected.GetSize().getOrThrow())
@@ -171,6 +467,8 @@ class ArenaCGDeclarationsTest {
                         @Expect(Int64(ctor.payloadTypes.len), info.payloadTypes.size)
                     }
                 }
+                module.GenTypeInfo()
+                CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
             } finally { module.Clear() }
         }
     }
@@ -291,24 +589,137 @@ class ArenaCGDeclarationsTest {
         } finally { module.Clear() }
     }
 
+    private func RoundTrip(pkg: Package): ChirArenaPackage {
+        let buf = ChirArenaSerializer.SerializeLegacyPackage(pkg)
+        try { return ChirArenaPackage.BuildFromWirePackage(ChirArenaDeserializer.Deserialize(buf.GetBufferPointer(), buf.size)) }
+        finally { buf.close() }
+    }
+
+    @TestCase
+    func specializedClosureBaseUsesRuntimeSignature(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("closures")
+        let base = builder.CreateClass(INVALID_LOCATION, "ClosureBase", "ClosureBase", pkg.GetName(), true, false)
+        let formal = builder.context.GetGenericTy("A", "A")
+        let result = builder.context.GetGenericTy("R", "R")
+        base.AddGenericTypeParam(formal)
+        base.AddGenericTypeParam(result)
+        base.EnableAttr(Attribute.ABSTRACT)
+        base.EnableAttr(Attribute.GENERIC)
+        base.Set<IsAutoEnvClass, Bool>(true)
+        base.SetType(builder.context.GetClassTy(base, ArrayList<Type>([formal, result])))
+        let concrete = builder.CreateClass(INVALID_LOCATION, "ClosureInst", "ClosureInst", pkg.GetName(), true, false)
+        concrete.Set<IsAutoEnvClass, Bool>(true)
+        concrete.EnableAttr(Attribute.ABSTRACT)
+        concrete.SetSuperClassTy(builder.context.GetClassTy(base, ArrayList<Type>([builder.context.GetInt64Ty(), builder.context.GetVoidTy()])))
+        concrete.SetType(builder.context.GetClassTy(concrete, ArrayList<Type>()))
+        let arena = RoundTrip(pkg)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("closures", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(arena), ctx, data, options.target)
+            let emitter = ArenaCGModuleDeclarations(layouts, mod, options)
+            let ids = arena.definitions.toArray().map({ id => arena.typeArena.ReadDefinition(id).typeId })
+            let pure = ids.map({ id => layouts.TryGetLayout(id).getOrThrow() })
+            let names = ids.map({ id => LLVMCStringToString(unsafe { LLVMGetValueName(emitter.GetTypeInfo(id)) }).getOrThrow() })
+            @Expect(names.contains("Closure<(Int64)->Unit.Type>.ti"), true)
+            let (_, module) = SyncedModule(arena)
+            try {
+                let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
+                for (i in 0..ids.size) {
+                    let expected = CGType.GetOrCreate(module, old.TypeAt(ids[i]))
+                    @Expect(Print(pure[i].layoutType), Print(expected.GetLayoutType()))
+                    @Expect(names[i], LLVMCStringToString(unsafe { LLVMGetValueName(expected.GetOrCreateTypeInfo()) }).getOrThrow())
+                }
+                module.GenTypeInfo()
+                CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
+    func serializedSymbolAnnotationsOverrideRowLinkage(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("symbols")
+        let word = builder.context.GetInt64Ty()
+        let function = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<Type>(), word), "load",
+            packageName: pkg.GetName())
+        function.SetLinkTypeInfo(BasicLinkage.EXTERNAL_WEAK)
+        let global = builder.CreateGlobalVar(builder.context.GetRefTy(word), "data", packageName: pkg.GetName())
+        global.EnableAttr(Attribute.IMPORTED)
+        global.SetLinkTypeInfo(BasicLinkage.EXTERNAL_WEAK)
+        let arena = RoundTrip(pkg)
+        let gid = arena.globals[0]
+        let fid = 0u32
+        var fn = arena.typeArena.ReadFunction(fid)
+        var gv = arena.typeArena.ReadGlobal(gid)
+        fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+        gv.linkage = fn.linkage
+        arena.typeArena.SetFunction(fid, fn)
+        arena.typeArena.SetGlobal(gid, gv)
+        @Expect(arena.FunctionLinkTypeInfo(fid), BasicLinkage.EXTERNAL_WEAK)
+        @Expect(arena.GlobalLinkTypeInfo(gid), BasicLinkage.EXTERNAL_WEAK)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("symbols", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let native = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(ArenaCGDeclarations(arena), ctx, data, options.target), mod, options)
+            let pureFn = ValueText(native.TryDeclareFunction(fid).getOrThrow())
+            let pureGV = ValueText(native.TryDeclareGlobal(gid).getOrThrow())
+            let (cold, module) = SyncedModule(arena)
+            try {
+                let expectedFn = cold.TryGetGlobalFunc(function.GetIdentifier()).getOrThrow()
+                let expectedGV = cold.TryGetGlobalVar(global.GetIdentifier()).getOrThrow()
+                @Expect(expectedFn.GetLinkTypeInfo(), arena.FunctionLinkTypeInfo(fid))
+                @Expect(expectedGV.GetLinkTypeInfo(), arena.GlobalLinkTypeInfo(gid))
+                @Expect(pureFn, ValueText(module.GetOrInsertCGFunction(expectedFn).GetRawFunction()))
+                @Expect(pureGV, ValueText(module.GetOrInsertGlobalVariable(expectedGV).GetRawValue()))
+            } finally { module.Clear() }
+        }
+    }
+
     @TestCase
     func nominalAnnotationsAffectLLVMWithIdenticalTypeArena(): Unit {
         let builder = CHIRBuilder(CHIRContext())
         let pkg = builder.CreatePackage("sidecar")
-        let def = builder.CreateClass(INVALID_LOCATION, "Env", "Env", pkg.GetName(), true, false)
+        let def = builder.CreateClass(INVALID_LOCATION, "Env", "LocalEnv", pkg.GetName(), true, false)
         def.SetType(builder.context.GetClassTy(def, ArrayList<Type>()))
         def.Set<IsAutoEnvClass, Bool>(true)
+        def.EnableAttr(Attribute.PRIVATE)
+        def.Set<LinkTypeInfo, BasicLinkage>(BasicLinkage.INTERNAL)
         let annotated = BuildArenaPhase5BPackage(pkg)
         let plain = ChirArenaPackage(annotated.typeArena, name: pkg.GetName())
         plain.definitions.add(all: annotated.definitions)
         let counts = ArrayList<UInt32>()
         for (arena in [annotated, plain]) {
-            let (cold, module) = SyncedModule(arena)
-            try {
-                let ty = cold.TryGetClassDef(def.GetIdentifier()).getOrThrow().GetType().getOrThrow()
-                let layout = CGType.GetOrCreate(module, ty).GetLayoutType()
-                counts.add(unsafe { LLVMCountStructElementTypes(layout) })
-            } finally { module.Clear() }
+            let id = arena.definitions[0]
+            let typeId = arena.typeArena.ReadDefinition(id).typeId
+            let target = Target()
+            try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("env", ctx),
+                data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(target)).getOrThrow()) {
+                let native = ArenaCGTypeLayouts(ArenaCGDeclarations(arena), ctx, data, target)
+                let layout = native.TryGetLayout(typeId).getOrThrow()
+                let options = GlobalOptions()
+                options.target = target
+                let emitter = ArenaCGModuleDeclarations(native, mod, options)
+                let info = emitter.GetTypeInfo(typeId)
+                counts.add(unsafe { LLVMCountStructElementTypes(layout.layoutType) })
+                let (cold, module) = SyncedModule(arena)
+                try {
+                    let restored = cold.TryGetClassDef(def.GetIdentifier()).getOrThrow()
+                    @Expect(arena.IsAutoEnvClass(id), restored.Get<IsAutoEnvClass, Bool>())
+                    @Expect(arena.DefinitionLinkTypeInfo(id), restored.Get<LinkTypeInfo, BasicLinkage>())
+                    let expected = CGType.GetOrCreate(module, restored.GetType().getOrThrow())
+                    let expectedInfo = expected.GetOrCreateTypeInfo()
+                    module.GenTypeInfo()
+                    @Expect(LLVMCStringToString(unsafe { LLVMGetValueName(info) }), LLVMCStringToString(unsafe { LLVMGetValueName(expectedInfo) }))
+                    CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
+                    @Expect(Print(layout.layoutType), Print(expected.GetLayoutType()))
+                    @Expect(layout.size, expected.GetSize().getOrThrow())
+                    @Expect(layout.alignment, expected.GetAlign().getOrThrow())
+                } finally { module.Clear() }
+            }
         }
         @Expect(counts.toArray(), [2u32, 0u32])
     }

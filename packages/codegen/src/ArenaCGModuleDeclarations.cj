@@ -1,0 +1,250 @@
+package cjcj::codegen
+
+import std.collection.*
+import cjcj::basic.Linkage as BasicLinkage
+import cjcj::chir.*
+import cjcj::option.GlobalOptions
+
+class ArenaCGFunctionSignature {
+    let layouts: ArenaCGTypeLayouts
+    let signature: ArenaCGTypeUse
+    private let cABI: Option<ArenaCGCFunctionType>
+    let decl: FuncSlot
+    let wrapped: Bool
+    let wrapperEntry: Bool
+    let args = ArrayList<LLVMTypeRef>()
+    let realArgs = ArrayList<UInt32>()
+    let names = ArrayList<(UInt32, String)>()
+    var result = LLVMNullType()
+    var sret = LLVMNullType()
+    var receiverBase = false
+    prop cFunc: Bool { get() { (signature.row.flags & 2) != 0 } }
+    private prop ctx: LLVMContextHandle { get() { layouts.ctx } }
+
+    init(layouts: ArenaCGTypeLayouts, signature: ArenaCGTypeUse, decl!: FuncSlot = FuncSlot(), wrapped!: Bool = false,
+        wrapperEntry!: Bool = false) {
+        this.layouts = layouts
+        this.signature = signature
+        this.decl = decl
+        this.wrapped = wrapped
+        this.wrapperEntry = wrapperEntry
+        cABI = if ((signature.row.flags & 2) != 0) { Some(ArenaCGCFunctionType(layouts)) } else { None }
+    }
+
+    func Build(): Bool {
+        let ret = signature.Arg(signature.row.argLen - 1)
+        let layout = layouts.Resolve(ret) ?? return false
+        result = layout.valueType
+        let kind = unsafe { LLVMGetTypeKind(result) }
+        if (let Some(abi) <- cABI) {
+            if (layout.knownSize.isNone()) { return false }
+            result = abi.ReturnType(ret, layout, args)
+        } else if (kind == 10 || kind == 11 || layout.knownSize.isNone()) {
+            sret = result
+            result = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            args.add(unsafe { LLVMPointerType(sret, if (layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC) { 1 } else { 0 }) })
+        }
+        for (i in 0..signature.row.argLen - 1) {
+            let param = signature.Arg(i)
+            realArgs.add(UInt32(args.size))
+            if (!AddParam(param, i)) { return false }
+        }
+        if (!cFunc) {
+            let d = layouts.declarations
+            for (i in 0..decl.genericParams.len) {
+                let generic = d.types.ReadType(d.types.DeclarationIdAt(decl.genericParams, i))
+                AddTypeInfo("ti." + d.Name(UInt32(generic.auxBits)))
+            }
+            if (decl.owner != ARENA_INVALID_ID) { AddTypeInfo("outerTI") }
+            if (ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)) { AddTypeInfo("thisTI") }
+        }
+        return true
+    }
+
+    private func AddTypeInfo(name: String): Unit {
+        names.add((UInt32(args.size), name))
+        args.add(CGType.GetOrCreateTypeInfoPtrType(ctx))
+    }
+
+    private func HasStructReceiver(): Bool {
+        if (decl.owner == ARENA_INVALID_ID || ArenaDeclAttr(decl.attrBits, decl.attrHigh, Attribute.STATIC)) { return false }
+        let types = layouts.declarations.types
+        let owner = types.ReadDefinition(decl.owner)
+        return owner.kind == UInt8(CustomDefKindIndex(CustomDefKind.TYPE_STRUCT)) ||
+            (owner.extendedType != ARENA_INVALID_ID && types.ReadType(owner.extendedType).typeKind == TypeKind.TYPE_STRUCT)
+    }
+
+    private func AddParam(param: ArenaCGTypeUse, index: UInt32): Bool {
+        let layout = layouts.Resolve(param) ?? return false
+        let raw = layout.valueType
+        var base = param
+        while (base.kind == TypeKind.TYPE_REFTYPE) { base = base.Arg(0) }
+        let receiver = index == 0 && HasStructReceiver()
+        let rawReceiver = receiver && !wrapped
+        if (let Some(abi) <- cABI) {
+            if (layout.knownSize.isNone()) { return false }
+            abi.AddParam(param, layout, args)
+        } else if (rawReceiver && (param.kind == TypeKind.TYPE_STRUCT || wrapperEntry) &&
+            (layouts.Resolve(base) ?? return false).knownSize.isNone()) {
+            args.add(CGType.GetRefType(ctx))
+        } else if (param.kind == TypeKind.TYPE_REFTYPE && (base.kind == TypeKind.TYPE_STRUCT || base.kind == TypeKind.TYPE_TUPLE)) {
+            let pointee = layouts.Resolve(base) ?? return false
+            args.add(unsafe { LLVMPointerType(pointee.valueType, 1) })
+            if (!(rawReceiver && wrapperEntry)) {
+                args.add(CGType.GetRefType(ctx))
+                if (receiver) { receiverBase = true }
+            }
+        } else {
+            let kind = unsafe { LLVMGetTypeKind(raw) }
+            if (kind == 10 || kind == 11 || (layout.knownSize.isNone() && param.kind != TypeKind.TYPE_GENERIC)) {
+                let payloadReceiver = receiver && !wrapperEntry
+                args.add(unsafe { LLVMPointerType(raw, if (layout.knownSize.isNone() && !payloadReceiver) { 1 } else { 0 }) })
+            } else { args.add(raw) }
+        }
+        return true
+    }
+
+    func LLVMType(): LLVMTypeRef {
+        CGType.GetCodeGenFunctionType(ctx, result, args, variadic: (signature.row.flags & 1) != 0)
+    }
+
+    func SetAttributes(fn: LLVMValueRef, declared: ArenaCGTypeUse): Unit {
+        if (let Some(abi) <- cABI) {
+            abi.SetAttributes(fn, signature.Arg(signature.row.argLen - 1))
+            return
+        }
+        if (!sret.isNull()) {
+            AddSRetAttribute(fn, layouts.Resolve(declared.Arg(declared.row.argLen - 1)).getOrThrow().valueType)
+            AddNoAliasAttribute(fn)
+        }
+        for (i in 0..declared.row.argLen - 1 where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
+            AddParamAttr(fn, realArgs[Int64(i)], "readonly")
+            AddParamAttr(fn, realArgs[Int64(i)], "nocapture")
+        }
+        if (receiverBase) {
+            AddFnStringAttr(fn, STRUCT_MUT_FUNC_ATTR)
+            AddFnStringAttr(fn, THIS_PARAM_HAS_BP)
+        }
+        for ((idx, name) in names) {
+            try (text = unsafe { LibC.mallocCString(name) }.asResource()) {
+                unsafe { LLVMSetValueName2(LLVMGetParam(fn, idx), text.value, UIntNative(name.size)) }
+            }
+        }
+    }
+}
+
+// The caller owns the LLVM module and its target data for this declaration pass.
+public class ArenaCGModuleDeclarations {
+    let layouts: ArenaCGTypeLayouts
+    let moduleHandle: LLVMModuleHandle
+    let decls: ArenaCGDeclarations
+    let options: GlobalOptions
+    let parallel: Bool
+    var extensionStarts = HashMap<String, Int64>()
+    var extensionMatches = HashMap<String, Array<Bool>>()
+    private var typeInfos: Option<ArenaCGTypeInfos> = None
+
+    public init(layouts: ArenaCGTypeLayouts, moduleHandle: LLVMModuleHandle, options: GlobalOptions, parallel!: Bool = false) {
+        this.layouts = layouts
+        this.moduleHandle = moduleHandle
+        this.options = options
+        this.parallel = parallel
+        decls = layouts.declarations
+    }
+
+    public func RegisterExtensions(id: ChirTypeId, start: Int64, candidates: Array<Option<ChirTypeId>>): Unit {
+        let ty = ArenaCGTypeUse(decls, id).StripRefs()
+        let key = ty.RuntimeName()
+        extensionStarts[key] = start
+        extensionMatches[key] = candidates.map({ candidate =>
+            ty.row.argLen == 0 || (candidate.map({ c => ty.Matches(ArenaCGTypeUse(decls, c)) }) ?? true)
+        })
+    }
+
+    public func GetTypeInfo(id: ChirTypeId): LLVMValueRef {
+        if (typeInfos.isNone()) { typeInfos = ArenaCGTypeInfos(this) }
+        return typeInfos.getOrThrow().Get(ArenaCGTypeUse(decls, id))
+    }
+
+    public func TryDeclareFunction(id: FuncId, referenceName!: StrId = ARENA_INVALID_ID,
+        forWrapper!: Bool = false, forWithTIWrapper!: Bool = false): Option<LLVMValueRef> {
+        let row = decls.types.ReadFunction(id)
+        if (row.signature == ARENA_INVALID_ID || row.name == ARENA_INVALID_ID) { return None }
+        let declared = ArenaCGTypeUse(decls, row.signature)
+        let ty = if ((declared.row.flags & 2) != 0 || row.sourceSignature == ARENA_INVALID_ID) { row.signature } else { row.sourceSignature }
+        let sig = ArenaCGFunctionSignature(layouts, ArenaCGTypeUse(decls, ty), decl: row,
+            wrapped: decls.pkg.WrappedRawMethod(id).isSome(), wrapperEntry: forWrapper || forWithTIWrapper)
+        if (!sig.Build()) { return None }
+        let name = SymbolName(decls.FunctionName(id, referenceName: referenceName))
+        let fn = GetOrInsertFunctionDeclaration(moduleHandle, name, sig.LLVMType())
+        let linkage = decls.pkg.FunctionLinkTypeInfo(id)
+        if (row.defined) { AddLinkageTypeMetadata(fn, CHIRLinkage2LLVMLinkage(linkage), parallel && !IsCHIRWrapper(name)) }
+        else if (linkage == BasicLinkage.EXTERNAL_WEAK) { unsafe { LLVMSetLinkage(fn, LLVMLinkageValue(LLVMLinkage.ExternalWeak)) } }
+        if (row.defined && sig.cFunc) {
+            SetCFFIStub(row.isCFFIWrapper, decls.Name(row.name), fn)
+        }
+        sig.SetAttributes(fn, declared)
+        if (forWrapper) { AddFnAttr(fn, "wrapper") }
+        if (forWithTIWrapper) { AddFnAttr(fn, THIS_PARAM_HAS_TI_ATTR) }
+        if (ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.NO_INLINE)) {
+            AddFnAttr(fn, "noinline")
+            if (!ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.FOREIGN) &&
+                declared.Arg(declared.row.argLen - 1).kind == TypeKind.TYPE_NOTHING) {
+                AddFnAttr(fn, "noreturn")
+                AddFnAttr(fn, "cold")
+            }
+        }
+        if (ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.NO_SIDE_EFFECT)) {
+            AddFnAttr(fn, "nounwind")
+            AddFnAttr(fn, "readonly")
+            AddFnAttr(fn, "willreturn")
+        }
+        if (!sig.cFunc || (row.defined && !row.isCFFIWrapper)) { SetCangjieGC(fn) }
+        return fn
+    }
+
+    public func TryDeclareGlobal(id: GlobalId, referenceName!: StrId = ARENA_INVALID_ID): Option<LLVMValueRef> {
+        let row = decls.types.ReadGlobal(id)
+        if (row.typeId == ARENA_INVALID_ID || row.name == ARENA_INVALID_ID) { return None }
+        let ty = ArenaCGTypeUse(decls, row.typeId)
+        let storage = layouts.Resolve(GlobalStorage(ty)) ?? return None
+        let name = SymbolName(decls.GlobalName(id, referenceName: referenceName))
+        let gv = GetOrInsertLLVMGlobal(moduleHandle, name, storage.valueType)
+        let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
+        SetGlobalDeclAttributes(gv, decls.pkg.GlobalLinkTypeInfo(id),
+            !attr(Attribute.IMPORTED) || (attr(Attribute.CONST) && attr(Attribute.COMPILER_ADD)),
+            parallel, options, attr(Attribute.NON_RECOMPILE))
+        return gv
+    }
+
+    // CGType.GetPointerElementType uses the first contained CG type where one exists.
+    private func GlobalStorage(ty: ArenaCGTypeUse): ArenaCGTypeUse {
+        match (ty.kind) {
+            case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING => return ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)
+            case TypeKind.TYPE_FUNC =>
+                let ret = ty.Arg(ty.row.argLen - 1)
+                if (ret.kind == TypeKind.TYPE_STRUCT || ret.kind == TypeKind.TYPE_TUPLE ||
+                    ret.kind == TypeKind.TYPE_VARRAY || (ret.kind != TypeKind.TYPE_GENERIC && layouts.Resolve(ret).getOrThrow().knownSize.isNone())) {
+                    return ArenaCGTypeUse(decls, TypeKind.TYPE_REFTYPE, args: [ret])
+                }
+                return ret
+            case TypeKind.TYPE_CLASS | TypeKind.TYPE_STRUCT =>
+                if (ty.IsAutoEnv()) { return ArenaCGTypeUse(decls, TypeKind.TYPE_CPOINTER, args: [ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)]) }
+                let fields = ty.Fields()
+                return if (fields.isEmpty()) { ty } else { fields[0] }
+            case TypeKind.TYPE_ENUM =>
+                let layout = layouts.Resolve(ty).getOrThrow()
+                match (layout.enumKind) {
+                    case CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER => return ArenaCGTypeUse(decls, TypeKind.TYPE_INT32)
+                    case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF => return layout.associated.getOrThrow()
+                    case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF => return ArenaCGTypeUse(decls, TypeKind.TYPE_BOOLEAN)
+                    case _ => return ty
+                }
+            case _ => return if (ty.row.argLen == 0) { ty } else { ty.Arg(0) }
+        }
+    }
+
+    private func SymbolName(name: String): String {
+        if (name.isEmpty()) { "" } else { name[1..] }
+    }
+}

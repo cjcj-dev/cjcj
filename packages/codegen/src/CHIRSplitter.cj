@@ -135,7 +135,10 @@ public class SubCHIRPackage {
     }
 
     public func OwnsCustomDef(def: CustomTypeDef): Bool {
-        let name = def.GetIdentifierWithoutPrefix()
+        return OwnsCustomDefName(def.GetIdentifierWithoutPrefix())
+    }
+
+    func OwnsCustomDefName(name: String): Bool {
         if (ownedCustomDefNames.size == chirCustomDefs.size) {
             return ownedCustomDefNames.contains(name)
         }
