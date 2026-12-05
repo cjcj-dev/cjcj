@@ -292,10 +292,10 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lVa
     let widthShiftBr = irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB)
     irBuilder.AttachColdBranchWeights(widthShiftBr, true)
 
-    // then1: throw ArithmeticException("Overshift: ArenaVal of right operand is greater than or equal to the width of left operand!")
+    // then1: throw ArithmeticException("Overshift: Value of right operand is greater than or equal to the width of left operand!")
     irBuilder.SetInsertPoint(then1BB)
     irBuilder.CreateOverflowOrArithmeticException(
-        "Overshift: ArenaVal of right operand is greater than or equal to the width of left operand!", isOverflow: false)
+        "Overshift: Value of right operand is greater than or equal to the width of left operand!", isOverflow: false)
     irBuilder.CreateUnreachable()
 
     // else1BB: normal shift

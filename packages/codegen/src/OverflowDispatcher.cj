@@ -519,7 +519,7 @@ private func GenerateCheckedShift(irBuilder: IRBuilder2, kind: ExprKind, lhs: Ar
 
     irBuilder.SetInsertPoint(widthBlocks[0])
     irBuilder.CreateOverflowOrArithmeticException(
-        "Overshift: ArenaVal of right operand is greater than or equal to the width of left operand!",
+        "Overshift: Value of right operand is greater than or equal to the width of left operand!",
         isOverflow: false)
 
     irBuilder.SetInsertPoint(widthBlocks[1])

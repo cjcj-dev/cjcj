@@ -520,6 +520,36 @@ private func EmitSplitDiagnostics(): Array<Diagnostic> {
 @Test
 public class ArenaCodeGenTest {
     @TestCase
+    public func overshiftEmitsArithmeticExceptionMessage(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let pkg = b.CreatePackage(fixtureName)
+        let i64 = b.context.GetInt64Ty()
+        let fn = FixtureFunction(b, "overshift", ArrayList<Type>([i64, i64]))
+        let lhs = b.CreateParameter(i64, FixtureLocation(2), fn)
+        let rhs = b.CreateParameter(i64, FixtureLocation(2), fn)
+        let entry = FixtureBody(b, fn).GetEntryBlock().getOrThrow()
+        entry.AppendNonTerminatorExpression(b.CreateBinaryExpression(ExprKind.LSHIFT, i64, lhs, rhs, entry))
+        entry.AppendTerminator(b.CreateExit(None, entry))
+
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let mod = FixtureModule(b, pkg, arena)
+        try {
+            EmitFunctionIR(mod, fn)
+            @Assert(VerifiedFixtureIR(mod).contains("rt$CreateArithmeticException_msg"))
+            let messages = ArrayList<String>()
+            for ((_, message) in mod.GetCGContext().GetCJStringsRef()
+                where message.contains("width of left operand")) {
+                messages.add(message)
+            }
+            @Assert(messages.size, 1)
+            @Expect(messages[0].contains("Overshift: Value of right operand"), true)
+            @Expect(messages[0].contains("ArenaVal"), false)
+        } finally {
+            mod.Clear()
+        }
+    }
+
+    @TestCase
     public func projectedFinalizerFieldAppearsInClassDebugInfo(): Unit {
         let c = CHIRContext()
         let b = CHIRBuilder(c)
