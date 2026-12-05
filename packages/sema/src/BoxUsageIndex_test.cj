@@ -72,6 +72,28 @@ class BoxUsageIndexTest {
     }
 
     @TestCase
+    func usageSnapshotsKeepLaterWorkerRecordsOutOfEarlierPublication(): Unit {
+        let worker = TypeManager()
+        let parent = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let empty = worker.TakeBodyUsage()
+        worker.RecordUsedGenericExtend(integer)
+        let first = worker.TakeBodyUsage()
+        let extension = ExtendDecl()
+        extension.generic = Generic()
+        worker.RecordUsedGenericExtend(boolean, extendDecl: extension)
+        empty(parent)
+        @Expect(parent.GetAllBoxedTys().isEmpty())
+        first(parent)
+        @Expect(parent.GetAllBoxedTys().size, 1)
+        @Expect(refEq(parent.GetAllBoxedTys()[0], integer))
+        @Expect(parent.FindTyUsedExtends(boolean).isNone())
+        worker.TakeBodyUsage()(parent)
+        @Expect(refEq(parent.GetTyUsedExtends(boolean)[0], extension))
+    }
+
+    @TestCase
     func boxedNonGenericDeclIsListedOncePerBody(): Unit {
         let tm = TypeManager()
         let parent = TypeManager()

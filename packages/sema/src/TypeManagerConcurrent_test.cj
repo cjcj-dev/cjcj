@@ -1,6 +1,6 @@
 package cjcj::sema
 
-import cjcj::ast.{Ty, TypeKind, GenericParamDecl, SrcIdentifier, ExtendDecl}
+import cjcj::ast.{ASTMode, ExtendDecl, FuncTy, FuncTyConfig, GenericParamDecl, SrcIdentifier, Ty, TypeKind}
 import cjcj::utils.{TaskQueue, TaskResult}
 import std.collection.*
 import std.unittest.*
@@ -93,4 +93,54 @@ class TypeManagerConcurrentTest {
         let fresh = manager.GetFunctionTy([argument], integer)
         @Expect(fresh.objectId != expected[0], true)
     }
+    @TestCase
+    func wideDescriptorsKeepIdentityAndSlotsAcrossWorkers(): Unit {
+        let manager = TypeManager()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let queue = TaskQueue(16)
+        let pending = ArrayList<TaskResult<(ArrayList<FuncTy>, Bool)>>()
+        for (ordinal in 0..16) {
+            let worker = manager.ForkForBodyLight(UInt64(ordinal))
+            pending.add(queue.AddTask<(ArrayList<FuncTy>, Bool)>({ =>
+                let results = ArrayList<FuncTy>()
+                var setsWereCanonical = true
+                let config = FuncTyConfig()
+                config.paramModes = [ASTMode.FULL, ASTMode.NOT, ASTMode.NOT, ASTMode.NOT]
+                for (dimension in 1..33) {
+                    let array = worker.GetArrayTy(integer, UInt64(dimension))
+                    let parameters: Array<Ty> = [array, boolean, integer, array]
+                    results.add(worker.GetFunctionTy(parameters, integer, cfg: config))
+                    let firstUnion = worker.GetUnionTy([array, boolean, integer, array])
+                    let secondUnion = worker.GetUnionTy([integer, array, array, boolean])
+                    setsWereCanonical = setsWereCanonical && refEq(firstUnion, secondUnion)
+                }
+                (results, setsWereCanonical)
+            }))
+        }
+        queue.RunAndWaitForAllTasksCompleted()
+        let (first, firstSetsWereCanonical) = pending[0].get()
+        @Expect(firstSetsWereCanonical)
+        let ids = HashSet<UInt32>()
+        for (signature in first) {
+            @Expect(ids.add(signature.tyId.raw))
+            @Expect(manager.GetTySlot(signature).returnTyId, integer.tyId.raw)
+            @Expect(manager.GetTyMode(signature, 0), ASTMode.FULL.WireValue())
+            for (i in 0..4) {
+                @Expect(manager.GetTyArgument(signature, i), signature.paramTys[i].tyId)
+            }
+        }
+        for (ordinal in 1..pending.size) {
+            let (observed, setsWereCanonical) = pending[ordinal].get()
+            @Expect(setsWereCanonical)
+            for (i in 0..first.size) { @Expect(refEq(observed[i], first[i])) }
+        }
+        let original = first[0]
+        let parameters = original.paramTys.toArray()
+        original.paramTys[0] = integer
+        let replacement = manager.GetFunctionTy(parameters, integer, cfg: original.CopyConfig())
+        @Expect(!refEq(replacement, original))
+        @Expect(refEq(replacement.paramTys[0], parameters[0]))
+    }
+
 }

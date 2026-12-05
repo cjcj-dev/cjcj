@@ -1,11 +1,12 @@
 package cjcj::sema.GenericInstantiation
 
 import std.collection.*
+import std.sync.AtomicInt64
 import cjcj::ast.*
 import cjcj::sema.*
 import cjcj::sema.Desugar.AfterTypeCheck.IsNeedRuntimeCheck
 import cjcj::sema.Test.TestManager as RealTestManager
-import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, GetRootPackageName, InternalError, ProfileRecorder, TaskQueue, TaskResult}
+import cjcj::utils.{BOX_DECL_PREFIX, CJC_ASSERT, ConcurrencyBudget, GetRootPackageName, InternalError, ProfileRecorder, TaskQueue, TaskResult}
 
 // Mirrors ASTTypeValidator's exact node checks while collecting NEED_AUTO_BOX
 // nodes in a single pass with zero per-desugarExpr Walker allocations.
@@ -761,6 +762,63 @@ internal class InstantiationWalkState {
         this.policy = policy
         promotion = Promotion(typeManager)
         this.localVisits = localVisits
+    }
+}
+
+// Scan and clone are separated by serial AST updates. Reuse the worker slots
+// across both phases, joining all admitted workers before returning to the AST.
+private class InstantiationWaveWorkers {
+    private let parent: TypeManager
+    private let states = ArrayList<InstantiationWalkState>()
+    private let futures = ArrayList<Future<Unit>>()
+    private let nextOrdinal = AtomicInt64(0)
+
+    init(parent: TypeManager) {
+        this.parent = parent
+    }
+
+    func Run(width: Int64, action: (Int64, InstantiationWalkState) -> Unit): Unit {
+        let initialized = states.size
+        for (ordinal in initialized..width) {
+            states.add(InstantiationWalkState(parent.ForkForBodyLight(UInt64(ordinal)),
+                localVisits: true, policy: CurrentInstantiationPolicy().Fork()))
+        }
+        for (ordinal in 0..min(initialized, width)) {
+            let state = states[ordinal]
+            state.typeManager.ResetInstantiationWorker(parent)
+            state.policy.ClearCache()
+        }
+        nextOrdinal.store(0)
+        let work = { =>
+            var ordinal = nextOrdinal.fetchAdd(1)
+            while (ordinal < width) {
+                action(ordinal, states[ordinal])
+                ordinal = nextOrdinal.fetchAdd(1)
+            }
+        }
+        var failure: Option<Exception> = None
+        try {
+            for (_ in 0..width) {
+                let worker = ConcurrencyBudget.Get().SpawnBudgeted(work) ?? break
+                futures.add(worker)
+            }
+            if (futures.isEmpty()) { work() }
+        } catch (e: Exception) {
+            failure = Some(e)
+        }
+        for (worker in futures) {
+            try {
+                worker.get()
+            } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        }
+        futures.clear()
+        if (let Some(e) <- failure) { throw e }
+    }
+
+    func MergeUsage(): Unit {
+        for (state in states) { parent.MergeBodyUsage(state.typeManager) }
     }
 }
 
@@ -1988,6 +2046,7 @@ class GenericInstantiationManagerImpl {
     private func InstantiateReferencedGenericsParallel(pkg: Package, jobs: Int64): Unit {
         if (ci.diag.getOrThrow().GetErrorCount() != 0u64) { return }
         let tm = ci.typeManager
+        let waveWorkers = InstantiationWaveWorkers(tm)
         let initialInstCount = pkg.genericInstantiatedDecls.size
         let moduleName = GetRootPackageName(pkg.fullPackageName)
         let discoveryEdges = HashMap<Int64, ArrayList<Node>>()
@@ -2174,22 +2233,12 @@ class GenericInstantiationManagerImpl {
                         scanOutputs[i] = scanRootForWave(root, ctxOpt, state)
                     }
                 } else {
-                    let queue = TaskQueue(scanWidth)
-                    let workers = ArrayList<TaskResult<TypeManager>>(scanWidth)
-                    let basePolicy = CurrentInstantiationPolicy()
-                    for (ordinal in 0..scanWidth) {
-                        let state = InstantiationWalkState(tm.ForkForBodyLight(UInt64(ordinal)),
-                            localVisits: true, policy: basePolicy.Fork())
-                        workers.add(queue.AddTask<TypeManager>({ =>
-                            for (i in ordinal..count : scanWidth) {
-                                let (root, ctxOpt) = scanFrontier[i]
-                                scanOutputs[i] = scanRootForWave(root, ctxOpt, state)
-                            }
-                            state.typeManager
-                        }))
-                    }
-                    queue.RunAndWaitForAllTasksCompleted()
-                    for (worker in workers) { tm.MergeBodyUsage(worker.get()) }
+                    waveWorkers.Run(scanWidth, { ordinal, state =>
+                        for (i in ordinal..count : scanWidth) {
+                            let (root, ctxOpt) = scanFrontier[i]
+                            scanOutputs[i] = scanRootForWave(root, ctxOpt, state)
+                        }
+                    })
                 }
 
                 // Step 2: Deterministic wave-boundary demand deduplication.
@@ -2231,25 +2280,15 @@ class GenericInstantiationManagerImpl {
                         clonedRegs[k] = regs
                     }
                 } else {
-                    let queue = TaskQueue(cloneWidth)
-                    let workers = ArrayList<TaskResult<TypeManager>>(cloneWidth)
-                    let basePolicy = CurrentInstantiationPolicy()
-                    for (ordinal in 0..cloneWidth) {
-                        let workerTm = tm.ForkForBodyLight(UInt64(ordinal))
-                        let workerPolicy = basePolicy.Fork()
-                        workers.add(queue.AddTask<TypeManager>({ =>
-                            for (k in ordinal..batchSize : cloneWidth) {
-                                let task = waveCloneBatch[k]
-                                let regs = ArrayList<(Decl, Decl)>()
-                                clonedDecls[k] = Some(InstantiateGenericDeclInWorker(
-                                    task.genericDecl, task.subst, pkg, moduleName, workerTm, workerPolicy, regs))
-                                clonedRegs[k] = regs
-                            }
-                            workerTm
-                        }))
-                    }
-                    queue.RunAndWaitForAllTasksCompleted()
-                    for (worker in workers) { tm.MergeBodyUsage(worker.get()) }
+                    waveWorkers.Run(cloneWidth, { ordinal, state =>
+                        for (k in ordinal..batchSize : cloneWidth) {
+                            let task = waveCloneBatch[k]
+                            let regs = ArrayList<(Decl, Decl)>()
+                            clonedDecls[k] = Some(InstantiateGenericDeclInWorker(
+                                task.genericDecl, task.subst, pkg, moduleName, state.typeManager, state.policy, regs))
+                            clonedRegs[k] = regs
+                        }
+                    })
                 }
 
                 // Step 4: Deterministic registration in exact wave order.
@@ -2358,6 +2397,9 @@ class GenericInstantiationManagerImpl {
             }
         }
 
+        // Only the extend recorder feeds discovery within the loop. Its
+        // publication stays at the wave boundary before demands are rechecked.
+        waveWorkers.MergeUsage()
         deferredLocalMembers.clear()
         deferredLocalMembersByParent.clear()
         reorderInstantiatedDeclsDFS(pkg, initialInstCount, discoveryEdges, cloneRecordsByInstId)

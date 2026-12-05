@@ -147,7 +147,7 @@ public class InstCtxScope {
 }
 
 // C++ TypeManager.h:510-537 OverrideOrShadowKey and its pointer-tuple equality.
-private struct OverrideOrShadowKey <: Comparable<OverrideOrShadowKey> {
+private struct OverrideOrShadowKey <: Hashable & Equatable<OverrideOrShadowKey> {
     private let src: Int64
     private let target: Int64
     private let baseTy: Int64
@@ -175,17 +175,9 @@ private struct OverrideOrShadowKey <: Comparable<OverrideOrShadowKey> {
         return !(this == right)
     }
 
-    public func compare(right: OverrideOrShadowKey): Ordering {
-        if (src != right.src) {
-            return src.compare(right.src)
-        }
-        if (target != right.target) {
-            return target.compare(right.target)
-        }
-        if (baseTy != right.baseTy) {
-            return baseTy.compare(right.baseTy)
-        }
-        return expectInstParent.compare(right.expectInstParent)
+    @OverflowWrapping
+    public func hashCode(): Int64 {
+        return ((src * 131 + target) * 131 + baseTy) * 131 + expectInstParent
     }
 }
 
@@ -276,12 +268,17 @@ private struct SubtypeCacheKey <: Hashable & Equatable<SubtypeCacheKey> {
     private let root: Ty
     private let implicitBoxed: Bool
     private let allowOptionBox: Bool
+    private let hash: Int64
 
+    @OverflowWrapping
     public init(leaf: Ty, root: Ty, implicitBoxed!: Bool = true, allowOptionBox!: Bool = true) {
         this.leaf = leaf
         this.root = root
         this.implicitBoxed = implicitBoxed
         this.allowOptionBox = allowOptionBox
+        let types = leaf.hashCode() * 131 + root.hashCode()
+        let boxing = types * 131 + (if (implicitBoxed) { 1 } else { 0 })
+        hash = boxing * 131 + (if (allowOptionBox) { 1 } else { 0 })
     }
 
     public operator func ==(right: SubtypeCacheKey): Bool {
@@ -293,13 +290,7 @@ private struct SubtypeCacheKey <: Hashable & Equatable<SubtypeCacheKey> {
         return !(this == right)
     }
 
-    @OverflowWrapping
-    public func hashCode(): Int64 {
-        var out = leaf.hashCode()
-        out = (out * 131) + root.hashCode()
-        out = (out * 131) + (if (implicitBoxed) { 1 } else { 0 })
-        return (out * 131) + (if (allowOptionBox) { 1 } else { 0 })
-    }
+    public func hashCode(): Int64 { return hash }
 }
 
 internal struct SubtypeIdKey <: Hashable & Equatable<SubtypeIdKey> {
@@ -488,19 +479,36 @@ private func SamePlaceholderSnapshot(left: PlaceholderSnapshot, right: Placehold
     return true
 }
 
-// The lock spans the descriptor probe, object construction and publication.
+private class CanonicalTypeShard {
+    let mutex = Mutex()
+    var arena = TyArena()
+    let heads = HashMap<UInt64, UInt32>(0)
+    let entries = ArrayList<CanonicalTyEntry>(0)
+
+    func Clear(): Unit {
+        heads.clear()
+        entries.clear()
+        arena = TyArena()
+    }
+}
+
+// A shard owns both the lookup chains and the immutable descriptor slots.
+// The store-wide lock is needed only to allocate IDs, intern foreign proxies,
+// or locate slots for inspection. Hits on owned types take only the shard lock.
 private class CanonicalTypeStore {
-    private let mutex = Mutex()
-    private var arena = TyArena()
+    private let shards: Array<CanonicalTypeShard>
+    private let idMutex = Mutex()
+    private var identityArena = TyArena()
     private let publishedOwner: AtomicInt64
-    private let heads = HashMap<UInt64, UInt32>()
-    private let entries = ArrayList<CanonicalTyEntry>(0)
-    private let externalIds = HashMap<Int64, (UInt64, UInt32, PlaceholderSnapshot)>(0)
+    private let locations = ArrayList<(Int64, TyId)>(0)
+    private let externalIds = HashMap<Int64, (UInt64, TyId, PlaceholderSnapshot)>(0)
     private let traces: Option<HashMap<Int64, String>>
     private let publishIds: Bool
 
     public init(validate: Bool, publishIds!: Bool = true) {
-        publishedOwner = AtomicInt64(arena.owner)
+        let shardCount = if (publishIds) { 64 } else { 1 }
+        shards = Array<CanonicalTypeShard>(shardCount, { _ => CanonicalTypeShard() })
+        publishedOwner = AtomicInt64(identityArena.owner)
         traces = if (validate) { Some(HashMap<Int64, String>()) } else { None }
         this.publishIds = publishIds
     }
@@ -508,8 +516,10 @@ private class CanonicalTypeStore {
     public func OwnsId(ty: Ty): Bool { return TyArena.OwnsId(generation, ty) }
     public prop generation: Int64 { get() { publishedOwner.load() } }
 
+    // Called with the descriptor shard held. Foreign proxies share the ID
+    // namespace so an argument has the same ID in every descriptor shard.
     private func IdOf(ty: Ty): TyId {
-        let local = arena.IdOf(ty)
+        let local = identityArena.IdOf(ty)
         let snapshotChildren = !publishIds && ty.HasTypeChildren()
         if (local != TyId.INVALID && !snapshotChildren) { return local }
         let (generation, snapshot) = if ((let Some(gen) <- (ty as GenericsTy)) &&
@@ -520,17 +530,27 @@ private class CanonicalTypeStore {
         } else {
             (0u64, noPlaceholderSnapshot)
         }
-        if ((let Some(proxy) <- externalIds.get(ty.objectId)) && proxy[0] == generation &&
+        if (!publishIds) { return ProxyId(ty.objectId, generation, snapshot) }
+        synchronized(idMutex) { return ProxyId(ty.objectId, generation, snapshot) }
+    }
+
+    private func ProxyId(objectId: Int64, generation: UInt64, snapshot: PlaceholderSnapshot): TyId {
+        if ((let Some(proxy) <- externalIds.get(objectId)) && proxy[0] == generation &&
             SamePlaceholderSnapshot(proxy[2], snapshot)) {
-            return TyId(proxy[1])
+            return proxy[1]
         }
-        // Public constructors and foreign stores preserve object identity via
-        // local proxies, without retaining the other store in the arena.
-        entries.reserve(1)
-        let id = arena.Append(TySlot(ty.kindIndex, flags: TySlot.EXTERNAL, payload: UInt64(ty.objectId)))
-        entries.add(CanonicalTyEntry(None))
-        externalIds[ty.objectId] = (generation, id.raw, snapshot)
+        let id = AppendLocation(-1, TyId.INVALID)
+        externalIds[objectId] = (generation, id, snapshot)
         return id
+    }
+
+    private func AppendLocation(shard: Int64, slot: TyId): TyId {
+        let raw = TyArena.BuiltinCount() + locations.size
+        if (raw >= Int64(TyId.INVALID.raw)) {
+            throw IllegalStateException("type arena capacity exceeded")
+        }
+        locations.add((shard, slot))
+        return TyId(UInt32(raw))
     }
 
     public func LocalKey(desc: TypeDescriptor): Option<LocalTypeKey> {
@@ -558,27 +578,30 @@ private class CanonicalTypeStore {
     }
 
     @OverflowWrapping
-    private func Hash(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32): UInt64 {
+    private func Hash(desc: TypeDescriptor, argLen: Int64, modeLen: Int64): UInt64 {
+        // Object identity also routes foreign and ephemeral children, before
+        // any shard or proxy lock is acquired.
+        let ret = if (let Some(ty) <- desc.ret) { UInt64(ty.objectId) } else { 0u64 }
         var hash = MixDescriptorHash((UInt64(desc.kindIndex) << 16) | UInt64(desc.flags), desc.payload)
-        hash = MixDescriptorHash(hash, UInt64(ret))
+        hash = MixDescriptorHash(hash, ret)
         hash = MixDescriptorHash(hash, UInt64(argLen))
         if (desc.IsSet()) {
             var sum = 0u64
             for (i in 0..argLen) {
-                let raw = UInt64(IdOf(desc.Argument(i)).raw)
+                let raw = UInt64(desc.Argument(i).objectId)
                 sum += raw * (raw + 0x9e3779b9u64)
             }
             hash = MixDescriptorHash(hash, sum)
         } else {
             for (i in 0..argLen) {
-                hash = MixDescriptorHash(hash, UInt64(IdOf(desc.Argument(i)).raw))
+                hash = MixDescriptorHash(hash, UInt64(desc.Argument(i).objectId))
             }
         }
         for (i in 0..modeLen) { hash = MixDescriptorHash(hash, UInt64(desc.Mode(i))) }
         return hash
     }
 
-    private func MatchSet(desc: TypeDescriptor, slot: TySlot, argLen: Int64): Bool {
+    private func MatchSet(desc: TypeDescriptor, arena: TyArena, slot: TySlot, argLen: Int64): Bool {
         // Preserve multiplicity in the key and insertion order in the stored slice.
         for (i in 0..argLen) {
             let id = IdOf(desc.Argument(i))
@@ -592,7 +615,8 @@ private class CanonicalTypeStore {
         return true
     }
 
-    private func MatchesSlot(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32, slot: TySlot): Bool {
+    private func MatchesSlot(desc: TypeDescriptor, argLen: Int64, modeLen: Int64, ret: UInt32,
+        arena: TyArena, slot: TySlot): Bool {
         if (slot.kind != desc.kindIndex || slot.flags != desc.flags || slot.payload != desc.payload ||
             slot.returnTyId != ret || Int64(slot.argLen) != argLen || Int64(slot.modeLen) != modeLen) {
             return false
@@ -602,7 +626,7 @@ private class CanonicalTypeStore {
         }
         for (i in 0..argLen) {
             if (arena.Argument(slot, i) != IdOf(desc.Argument(i))) {
-                return desc.IsSet() && MatchSet(desc, slot, argLen)
+                return desc.IsSet() && MatchSet(desc, arena, slot, argLen)
             }
         }
         return true
@@ -666,16 +690,19 @@ private class CanonicalTypeStore {
     }
 
     public func Intern(desc: TypeDescriptor): Ty {
-        synchronized(mutex) {
-            let argLen = desc.ArgCount()
-            let modeLen = desc.ModeCount()
+        let argLen = desc.ArgCount()
+        let modeLen = desc.ModeCount()
+        let hash = Hash(desc, argLen, modeLen)
+        let ordinal = Int64((hash ^ (hash >> 16) ^ (hash >> 32)) & UInt64(shards.size - 1))
+        let shard = shards[ordinal]
+        synchronized(shard.mutex) {
+            let arena = shard.arena
             let ret = if (let Some(ty) <- desc.ret) { IdOf(ty).raw } else { TyId.INVALID.raw }
-            let hash = Hash(desc, argLen, modeLen, ret)
-            let head = heads.get(hash) ?? TyId.INVALID.raw
+            let head = shard.heads.get(hash) ?? TyId.INVALID.raw
             var raw = head
             while (raw != TyId.INVALID.raw) {
-                let entry = entries[Int64(raw) - TyArena.BuiltinCount()]
-                if ((let Some(ty) <- entry.ty) && MatchesSlot(desc, argLen, modeLen, ret, arena.Get(TyId(raw))) &&
+                let entry = shard.entries[Int64(raw) - TyArena.BuiltinCount()]
+                if ((let Some(ty) <- entry.ty) && MatchesSlot(desc, argLen, modeLen, ret, arena, arena.Get(TyId(raw))) &&
                     MatchesLive(ty, desc, argLen)) {
                     return ty
                 }
@@ -685,100 +712,141 @@ private class CanonicalTypeStore {
             let ty = desc.Construct()
             // Validation can throw. Finish it before assigning a slot or entry.
             if ((let Some(stacks) <- traces) && ty.Hash() % 16 == 0) {
-                stacks[ty.objectId] = ThreadSnapshot.dumpCurrentThread().toString()
+                let stack = ThreadSnapshot.dumpCurrentThread().toString()
+                synchronized(idMutex) { stacks[ty.objectId] = stack }
             }
-            entries.reserve(1)
+            shard.entries.reserve(1)
             let id = arena.Append(TySlot(desc.kindIndex, flags: desc.flags, returnTyId: ret, payload: desc.payload),
                 argLen: argLen, modeLen: modeLen)
             let slot = arena.Get(id)
-            for (i in 0..argLen) { arena.SetArgument(slot, i, IdOf(desc.Argument(i))) }
-            for (i in 0..modeLen) { arena.SetMode(slot, i, desc.Mode(i)) }
-            if (publishIds) { arena.Attach(ty, id) } else { ty.isEphemeralInterned = true }
-            entries.add(CanonicalTyEntry(Some(ty), next: head))
-            heads[hash] = id.raw
+            try {
+                for (i in 0..argLen) { arena.SetArgument(slot, i, IdOf(desc.Argument(i))) }
+                for (i in 0..modeLen) { arena.SetMode(slot, i, desc.Mode(i)) }
+                if (publishIds) {
+                    synchronized(idMutex) { identityArena.Attach(ty, AppendLocation(ordinal, id)) }
+                } else {
+                    ty.isEphemeralInterned = true
+                }
+            } catch (e: Exception) {
+                // Preserve the correspondence with the arena even if publication fails.
+                shard.entries.add(CanonicalTyEntry(None))
+                throw e
+            }
+            shard.entries.add(CanonicalTyEntry(Some(ty), next: head))
+            shard.heads[hash] = id.raw
             return ty
         }
     }
 
     public func ForgetPlaceholder(placeholder: GenericsTy): Unit {
-        synchronized(mutex) {
-            if (entries.isEmpty()) { return }
+        let shard = shards[0]
+        synchronized(shard.mutex) {
+            if (shard.entries.isEmpty()) { return }
             var retained = false
-            for (i in 0..entries.size) {
-                let entry = entries[i]
+            for (i in 0..shard.entries.size) {
+                let entry = shard.entries[i]
                 let ty = entry.ty ?? continue
                 if (ty.Contains(placeholder)) {
                     // Keep the links and slot indices of live types intact.
-                    entries[i] = CanonicalTyEntry(None, next: entry.next)
+                    shard.entries[i] = CanonicalTyEntry(None, next: entry.next)
                 } else {
                     retained = true
                 }
             }
-            externalIds.remove(placeholder.objectId)
-            if (!retained) { ClearLocked() }
+            if (!retained) {
+                ClearLocked()
+            } else {
+                synchronized(idMutex) { externalIds.remove(placeholder.objectId) }
+            }
+        }
+    }
+
+    private func WithSlot<T>(ty: Ty, read: (TyArena, TySlot) -> T): T {
+        let (ordinal, id) = synchronized(idMutex) {
+            let id = identityArena.IdOf(ty)
+            if (id == TyId.INVALID) { throw IndexOutOfBoundsException("unknown type ID") }
+            if (Int64(id.raw) < TyArena.BuiltinCount()) { return read(identityArena, identityArena.Get(id)) }
+            locations[Int64(id.raw) - TyArena.BuiltinCount()]
+        }
+        let shard = shards[ordinal]
+        synchronized(shard.mutex) {
+            if (!OwnsId(ty)) { throw IndexOutOfBoundsException("unknown type ID") }
+            return read(shard.arena, shard.arena.Get(id))
         }
     }
 
     public func Slot(ty: Ty): TySlot {
-        synchronized(mutex) { return arena.Get(arena.IdOf(ty)) }
+        return WithSlot<TySlot>(ty, { _, slot => slot })
     }
 
     public func Argument(ty: Ty, index: Int64): TyId {
-        synchronized(mutex) { return arena.Argument(arena.Get(arena.IdOf(ty)), index) }
+        return WithSlot<TyId>(ty, { arena, slot => arena.Argument(slot, index) })
     }
 
     public func Mode(ty: Ty, index: Int64): UInt8 {
-        synchronized(mutex) { return arena.Mode(arena.Get(arena.IdOf(ty)), index) }
+        return WithSlot<UInt8>(ty, { arena, slot => arena.Mode(slot, index) })
+    }
+
+    // Take every shard in order before inspecting or clearing the store.
+    // Interning takes at most one shard and always takes it before idMutex.
+    private func WithShardsLocked<T>(index: Int64, action: () -> T): T {
+        if (index == shards.size) { return action() }
+        synchronized(shards[index].mutex) { return WithShardsLocked<T>(index + 1, action) }
     }
 
     public func Validate(): Bool {
-        synchronized(mutex) {
+        return WithShardsLocked<Bool>(0, { =>
             let tysByHash = HashMap<Int64, ArrayList<Ty>>()
             var total: Int64 = 0
             var sampled: Int64 = 0
             var violations: Int64 = 0
-            for (entry in entries) {
-                let ty = entry.ty ?? continue
-                total++
-                let hash = ty.Hash()
-                if (hash % 16 != 0) { continue }
-                sampled++
-                if (let Some(tys) <- tysByHash.get(hash)) {
-                    for (other in tys) {
-                        if (ty == other && ty.objectId != other.objectId) {
-                            violations++
-                            eprintln("TY-INTERN-VIOLATION hash=${hash} left=${other.objectId} right=${ty.objectId}")
-                            eprintln("TY-INTERN-LEFT ${other.String()}")
-                            if (let Some(stacks) <- traces) {
-                                if (let Some(trace) <- stacks.get(other.objectId)) { eprintln(trace) }
-                            }
-                            eprintln("TY-INTERN-RIGHT ${ty.String()}")
-                            if (let Some(stacks) <- traces) {
-                                if (let Some(trace) <- stacks.get(ty.objectId)) { eprintln(trace) }
+            for (shard in shards) {
+                for (entry in shard.entries) {
+                    let ty = entry.ty ?? continue
+                    total++
+                    let hash = ty.Hash()
+                    if (hash % 16 != 0) { continue }
+                    sampled++
+                    if (let Some(tys) <- tysByHash.get(hash)) {
+                        for (other in tys) {
+                            if (ty == other && ty.objectId != other.objectId) {
+                                violations++
+                                eprintln("TY-INTERN-VIOLATION hash=${hash} left=${other.objectId} right=${ty.objectId}")
+                                eprintln("TY-INTERN-LEFT ${other.String()}")
+                                if (let Some(stacks) <- traces) {
+                                    if (let Some(trace) <- stacks.get(other.objectId)) { eprintln(trace) }
+                                }
+                                eprintln("TY-INTERN-RIGHT ${ty.String()}")
+                                if (let Some(stacks) <- traces) {
+                                    if (let Some(trace) <- stacks.get(ty.objectId)) { eprintln(trace) }
+                                }
                             }
                         }
+                        tys.add(ty)
+                    } else {
+                        tysByHash[hash] = ArrayList<Ty>([ty])
                     }
-                    tys.add(ty)
-                } else {
-                    tysByHash[hash] = ArrayList<Ty>([ty])
                 }
             }
             eprintln("TY-INTERN-VALIDATION TOTAL=${total} SAMPLED=${sampled} VIOLATIONS=${violations}")
             return violations == 0
-        }
+        })
     }
 
     public func Clear(): Unit {
-        synchronized(mutex) { ClearLocked() }
+        WithShardsLocked<Unit>(0, { => ClearLocked() })
     }
 
     private func ClearLocked(): Unit {
-        heads.clear()
-        entries.clear()
-        externalIds.clear()
-        if (let Some(stacks) <- traces) { stacks.clear() }
-        arena = TyArena()
-        publishedOwner.store(arena.owner)
+        synchronized(idMutex) {
+            if (!publishIds && shards[0].entries.isEmpty() && externalIds.isEmpty()) { return }
+            for (shard in shards) { shard.Clear() }
+            locations.clear()
+            externalIds.clear()
+            if (let Some(stacks) <- traces) { stacks.clear() }
+            identityArena = TyArena()
+            publishedOwner.store(identityArena.owner)
+        }
     }
 }
 
@@ -798,7 +866,7 @@ public class TypeManager {
 
     private var anyTy: Ty = theAnyTy
     private var ctypeTy: Option<Ty> = None
-    private var overrideCache: TreeMap<OverrideOrShadowKey, Bool> = TreeMap<OverrideOrShadowKey, Bool>()
+    private var overrideCache: HashMap<OverrideOrShadowKey, Bool> = HashMap<OverrideOrShadowKey, Bool>()
     private var boxUsedExtends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
     private var boxedNonGenericDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
     private var boxedTys: ArrayList<Ty> = ArrayList<Ty>()
@@ -904,9 +972,7 @@ public class TypeManager {
         ctypeTy = parent.ctypeTy
         compileTestsOnly = parent.compileTestsOnly
         tyVarScopes.add(TyVarScope())
-        for (entry in parent.constraints.entries) {
-            constraints.entries.add(ConstraintEntry(entry.tyVar, bounds: entry.bounds.Clone()))
-        }
+        CopyBodyConstraints(parent)
         enumConstructorsFrozen = parent.enumConstructorsFrozen
         if (light) { return }
         for (entry in parent.builtinTyToExtendMap) {
@@ -964,41 +1030,103 @@ public class TypeManager {
         return TypeManager(this, ordinal, light: true)
     }
 
-    public func MergeBodyUsage(body: TypeManager): Unit {
-        MergeBodyUsageLists(body.boxUsedExtends, body.boxedNonGenericDecls, body.boxedTys,
-            body.tyUsedExtends, body.checkedTyExtendRelation)
-    }
-
-    private func MergeBodyUsageLists(used: ArrayList<ExtendDecl>, decls: ArrayList<InheritableDecl>,
-        tys: ArrayList<Ty>, extends: ArrayList<TyUsedExtendsEntry>, relations: ArrayList<CheckedTyExtendRelation>): Unit {
-        addBoxUsedExtends(used)
-        for (decl in decls) { addBoxedNonGenericDecl(decl) }
-        for (ty in tys) { addBoxedTy(ty) }
-        for (entry in extends) { addTyUsedExtends(entry.ty, entry.extends) }
-        for (entry in relations) {
-            if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { addCheckedTyExtendRelation(entry) }
+    private func CopyBodyConstraints(parent: TypeManager): Unit {
+        for (entry in parent.constraints.entries) {
+            constraints.entries.add(ConstraintEntry(entry.tyVar, bounds: entry.bounds.Clone()))
         }
     }
 
-    // Move the publication lists out of the worker before it checks another body.
+    internal func ResetInstantiationWorker(parent: TypeManager): Unit {
+        // Serial registration can change the AST and extend tables between
+        // phases. Keep the descriptor cache, which validates each live hit.
+        if (!overrideCache.isEmpty()) { overrideCache.clear() }
+        if (!tyExtendInterfaceTyMap.isEmpty()) { tyExtendInterfaceTyMap.clear() }
+        if (!tyToSuperTysMap.isEmpty()) { tyToSuperTysMap.clear() }
+        if (!noSubstSuperTys.isEmpty()) { noSubstSuperTys.clear() }
+        if (!noSubstSuperTysWithExtended.isEmpty()) { noSubstSuperTysWithExtended.clear() }
+        if (!subtypeCache.isEmpty()) { subtypeCache.clear() }
+        if (!subtypeIdCache.isEmpty()) { subtypeIdCache.clear() }
+        if (!declInstantiationStatus.isEmpty()) { declInstantiationStatus.clear() }
+        if (!constraints.entries.isEmpty()) { constraints.Clear() }
+        CopyBodyConstraints(parent)
+        if (!tyVarPool.isEmpty()) { tyVarPool.clear() }
+        if (!dummyGenDecls.isEmpty()) { dummyGenDecls.clear() }
+        if (!tyVarScopeDepth.isEmpty() || tyVarScopes.size != 1) {
+            tyVarScopeDepth.clear()
+            tyVarScopes.clear()
+            tyVarScopes.add(TyVarScope())
+        }
+        if (!instCtxScopes.isEmpty()) { instCtxScopes.clear() }
+        if (!unsolvedTyVars.isEmpty()) { unsolvedTyVars.clear() }
+        ephemeralTypes.Clear()
+        nextUniqId = 0u64
+    }
+
+    public func MergeBodyUsage(body: TypeManager): Unit {
+        MergeBodyUsageLists(Some(body.boxUsedExtends), Some(body.boxedNonGenericDecls), Some(body.boxedTys),
+            Some(body.tyUsedExtends), Some(body.checkedTyExtendRelation))
+    }
+
+    private func MergeBodyUsageLists(used: Option<ArrayList<ExtendDecl>>, decls: Option<ArrayList<InheritableDecl>>,
+        tys: Option<ArrayList<Ty>>, extends: Option<ArrayList<TyUsedExtendsEntry>>,
+        relations: Option<ArrayList<CheckedTyExtendRelation>>): Unit {
+        if (let Some(values) <- used) { addBoxUsedExtends(values) }
+        if (let Some(values) <- decls) {
+            for (decl in values) { addBoxedNonGenericDecl(decl) }
+        }
+        if (let Some(values) <- tys) {
+            for (ty in values) { addBoxedTy(ty) }
+        }
+        if (let Some(values) <- extends) {
+            for (entry in values) { addTyUsedExtends(entry.ty, entry.extends) }
+        }
+        if (let Some(values) <- relations) {
+            for (entry in values) {
+                if (!hasCheckedTyExtendRelation(entry.child, entry.interfaceTy)) { addCheckedTyExtendRelation(entry) }
+            }
+        }
+    }
+
+    private static let noBodyUsage: (TypeManager) -> Unit = { _ => () }
+
+    // Only detach lists with entries. An empty list remains owned by the worker.
     public func TakeBodyUsage(): (TypeManager) -> Unit {
-        let used = boxUsedExtends
-        let decls = boxedNonGenericDecls
-        let tys = boxedTys
-        let extends = tyUsedExtends
-        let relations = checkedTyExtendRelation
-        boxUsedExtends = ArrayList<ExtendDecl>()
-        boxedNonGenericDecls = ArrayList<InheritableDecl>()
-        boxedTys = ArrayList<Ty>()
-        boxUsedExtendIds.clear()
-        boxedNonGenericDeclIds.clear()
-        boxedTyIds.clear()
-        tyUsedExtends = ArrayList<TyUsedExtendsEntry>()
-        checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>()
-        checkedTyExtendRelationIds.clear()
-        tyUsedExtendsIndex.clear()
-        tyUsedExtendsByKind.clear()
-        tyUsedExtendsAnyLike.clear()
+        if (boxUsedExtends.isEmpty() && boxedNonGenericDecls.isEmpty() && boxedTys.isEmpty() &&
+            tyUsedExtends.isEmpty() && checkedTyExtendRelation.isEmpty()) {
+            return noBodyUsage
+        }
+        let used: Option<ArrayList<ExtendDecl>> = if (boxUsedExtends.isEmpty()) { None } else {
+            let values = boxUsedExtends
+            boxUsedExtends = ArrayList<ExtendDecl>(0)
+            boxUsedExtendIds.clear()
+            Some(values)
+        }
+        let decls: Option<ArrayList<InheritableDecl>> = if (boxedNonGenericDecls.isEmpty()) { None } else {
+            let values = boxedNonGenericDecls
+            boxedNonGenericDecls = ArrayList<InheritableDecl>(0)
+            boxedNonGenericDeclIds.clear()
+            Some(values)
+        }
+        let tys: Option<ArrayList<Ty>> = if (boxedTys.isEmpty()) { None } else {
+            let values = boxedTys
+            boxedTys = ArrayList<Ty>(0)
+            boxedTyIds.clear()
+            Some(values)
+        }
+        let extends: Option<ArrayList<TyUsedExtendsEntry>> = if (tyUsedExtends.isEmpty()) { None } else {
+            let values = tyUsedExtends
+            tyUsedExtends = ArrayList<TyUsedExtendsEntry>(0)
+            tyUsedExtendsIndex.clear()
+            tyUsedExtendsByKind.clear()
+            tyUsedExtendsAnyLike.clear()
+            Some(values)
+        }
+        let relations: Option<ArrayList<CheckedTyExtendRelation>> = if (checkedTyExtendRelation.isEmpty()) { None } else {
+            let values = checkedTyExtendRelation
+            checkedTyExtendRelation = ArrayList<CheckedTyExtendRelation>(0)
+            checkedTyExtendRelationIds.clear()
+            Some(values)
+        }
         return { parent: TypeManager => parent.MergeBodyUsageLists(used, decls, tys, extends, relations) }
     }
 
@@ -1931,13 +2059,18 @@ public class TypeManager {
         if (root.IsNothing()) {
             return false
         }
-        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
+        let idKey = subtypeKey(leaf, root, implicitBoxed, allowOptionBox)
+        let generation = subtypeGeneration
+        let structuralKey: Option<SubtypeCacheKey>
+        if (let Some(key) <- idKey) {
             if (let Some(cached) <- subtypeIdCache.get(key)) { return cached }
             subtypeIdCache[key] = false
+            structuralKey = None
         } else {
             let key = SubtypeCacheKey(leaf, root, implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)
             if (let Some(cached) <- subtypeCache.get(key)) { return cached }
             subtypeCache[key] = false
+            structuralKey = Some(key)
         }
         var result = false
         if (isCommonAndSpecificRelation(leaf, root)) {
@@ -1970,13 +2103,15 @@ public class TypeManager {
                 result = true
             }
         }
-        // Placeholder-dependent answers must not outlive this query. Storing the result
-        // and then removing the same key left the cache exactly as a bare remove does,
-        // so skip the redundant key rebuild and hash insert on the inference hot path.
-        if (leaf.HasPlaceholder() || root.HasPlaceholder()) {
-            removeSubtypeCache(leaf, root, implicitBoxed, allowOptionBox)
-        } else {
-            setSubtypeCache(leaf, root, implicitBoxed, allowOptionBox, result)
+        // Publish into the same row that guarded recursion, even if inference
+        // changed the live types. A parent Clear can invalidate the whole namespace.
+        if (generation == canonicalTypes.generation) {
+            let transient = leaf.HasPlaceholder() || root.HasPlaceholder()
+            if (let Some(key) <- idKey) {
+                if (transient) { subtypeIdCache.remove(key) } else if (result) { subtypeIdCache[key] = true }
+            } else if (let Some(key) <- structuralKey) {
+                if (transient) { subtypeCache.remove(key) } else if (result) { subtypeCache[key] = true }
+            }
         }
         return result
     }
@@ -2580,9 +2715,7 @@ public class TypeManager {
     public func AddOverrideCache(src: FuncDecl, target: FuncDecl, baseTy: Option<Ty>, expectInstParent: Option<Ty>,
         value: Bool): Unit {
         let key = OverrideOrShadowKey(src, target, baseTy, expectInstParent)
-        if (!overrideCache.contains(key)) {
-            overrideCache.add(key, value)
-        }
+        let _ = overrideCache.addIfAbsent(key, value)
     }
 
     public func AddDeclExtendsEntry(entry: DeclExtendsEntry): Unit {
@@ -2783,7 +2916,7 @@ public class TypeManager {
     }
 
     public func ReleaseSemaQueryCaches(): Unit {
-        overrideCache = TreeMap<OverrideOrShadowKey, Bool>()
+        overrideCache = HashMap<OverrideOrShadowKey, Bool>()
         tyExtendInterfaceTyMap = HashMap<Int64, TySet>()
         tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
         noSubstSuperTys = HashMap<Int64, TySet>()
@@ -3671,24 +3804,6 @@ public class TypeManager {
         return Some(SubtypeIdKey(leaf.tyId, root.tyId, leafArg0Id, rootArg0Id, implicitBoxed, allowOptionBox))
     }
 
-    private func setSubtypeCache(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool, value: Bool): Unit {
-        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
-            subtypeIdCache[key] = value
-            return
-        }
-        subtypeCache[SubtypeCacheKey(leaf, root,
-            implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox)] = value
-    }
-
-    private func removeSubtypeCache(leaf: Ty, root: Ty, implicitBoxed: Bool, allowOptionBox: Bool): Unit {
-        if (let Some(key) <- subtypeKey(leaf, root, implicitBoxed, allowOptionBox)) {
-            subtypeIdCache.remove(key)
-            return
-        }
-        subtypeCache.remove(SubtypeCacheKey(leaf, root,
-            implicitBoxed: implicitBoxed, allowOptionBox: allowOptionBox))
-    }
-
     private func isPlaceholderSubtype(leaf: Ty, root: Ty): Bool {
         if (leaf.IsPlaceholder() || root.IsPlaceholder()) {
             return LocalTypeArgumentSynthesis.Unify(this, constraints, leaf, root)
@@ -4449,6 +4564,7 @@ public class TypeManager {
     }
 
     private func findTyUsedExtendsEntry(ty: Ty): Option<TyUsedExtendsEntry> {
+        if (tyUsedExtends.isEmpty()) { return None }
         let key = ty.objectId
         let currentMiss = -tyUsedExtends.size - 1
         if (let Some(pos) <- tyUsedExtendsIndex.get(key)) {
