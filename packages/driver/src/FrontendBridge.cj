@@ -15,7 +15,7 @@ func ShouldUseInProcessBackend(opts: DriverOptions): Bool {
     let arch = opts.target.arch
     let supported = arch == ArchType.X86_64 || arch == ArchType.AARCH64 || arch == ArchType.ARM64 ||
         arch == ArchType.ARM32
-    return (getVariable("CJCJ_INPROCESS_BACKEND") ?? "1") != "0" && !opts.IsLTOEnabled() && !opts.saveTemps &&
+    return (getVariable("CJCJ_INPROCESS_BACKEND") ?? "0") == "1" && !opts.IsLTOEnabled() && !opts.saveTemps &&
         !opts.NeedDumpIRToScreen() && !opts.target.IsWasm() && !opts.enIncrementalCompilation &&
         opts.optArg.isEmpty() && opts.llcArg.isEmpty() && !opts.enablePgoInstrGen && !opts.enablePgoInstrUse &&
         !opts.IsObfuscationEnabled() && opts.outputMode != OutputMode.CJO && opts.outputMode != OutputMode.CHIR &&

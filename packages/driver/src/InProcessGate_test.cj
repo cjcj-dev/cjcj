@@ -18,9 +18,11 @@ class InProcessGateTest {
             removeVariable(key)
             let base = DriverOptions()
             base.target.arch = ArchType.X86_64
-            @Expect(ShouldUseInProcessBackend(base))
-            setVariable(key, "0")
             @Expect(!ShouldUseInProcessBackend(base))
+            for (value in ["0", "true"]) {
+                setVariable(key, value)
+                @Expect(!ShouldUseInProcessBackend(base))
+            }
             setVariable(key, "1")
             for (arch in [ArchType.X86_64, ArchType.AARCH64, ArchType.ARM64, ArchType.ARM32]) {
                 base.target.arch = arch
