@@ -13,8 +13,8 @@ func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (
             let target = if (accessor) { unsafe { LLVMGetNamedGlobal(module.raw, name.value) } }
                 else { unsafe { LLVMGetNamedFunction(module.raw, name.value) } }
             if (target.isNull()) { continue }
-            if (binding.kind == "import") {
-                AddFnStringAttr(target, "wasm-import-module", attrValue: "cangjie_js")
+            if (binding.kind == "import" || binding.kind == "env-import") {
+                AddFnStringAttr(target, "wasm-import-module", attrValue: if (binding.kind == "import") { "cangjie_js" } else { "env" })
                 AddFnStringAttr(target, "wasm-import-name", attrValue: binding.symbol)
                 continue
             }

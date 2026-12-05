@@ -31,26 +31,31 @@ private func conversion(name: String, arg: Expr): Expr {
 // contents before returning to managed code or permitting a GC safepoint.
 class JsValueBridges {
     let adapters = HashMap<FuncDecl, FuncDecl>()
+    let rawImports = HashSet<Decl>()
+    let releases = ArrayList<FuncDecl>()
+
     func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
         for (index in 0..pkg.files.size) {
             let file = pkg.files[index]
             let generated = ArrayList<Decl>()
             let helpers = HashSet<String>()
             let suffix = "_" + index.toString()
-            func register(t: String): Unit {
-                if (!helpers.add(t)) { return }
-                if (t.startsWith("Option<") && copiedValue(jsInner(t))) { register(jsInner(t)) }
+            func register(t: String, direction: String): Unit {
+                let name = helperName(direction,t) + suffix
+                if (!helpers.add(name)) { return }
+                if (t.startsWith("Option<") && copiedValue(jsInner(t))) { register(jsInner(t), direction) }
                 let source = descriptorFunctions(t, suffix)
                 let parsed = Parser(source, diag, sources, pos: file.begin).SetCurFile(file).ParseTopLevel()
-                generated.add(all: parsed.decls)
+                for (decl in parsed.decls where decl.identifier.Val() == name) { generated.add(decl) }
             }
-            for (d in file.decls where d is FuncDecl && (d.TestAttr(Attribute.JS_EXPORT) ||
+            for (d in file.decls where d is FuncDecl && (d.TestAnyAttr(Attribute.JS_EXPORT, Attribute.JS_IMPORT) ||
                 d.identifier.Val().startsWith("$wasmjs_") || d.identifier.Val().startsWith("$js_struct_") ||
                 d.identifier.Val().startsWith("$js_value_entry_"))) {
                 let f = (d as FuncDecl).getOrThrow()
                 let body = f.funcBody.getOrThrow()
                 let ret = body.retType ?? continue
                 let rt = ret.ToString()
+                let imported = d.TestAttr(Attribute.JS_IMPORT)
                 var needed = copiedValue(rt)
                 let params = ArrayList<FuncParam>()
                 let args = ArrayList<FuncArg>()
@@ -62,12 +67,21 @@ class JsValueBridges {
                     let v = CreateRefExpr(p.identifier.Val())
                     params.add(CreateFuncParam(p.identifier.Val(), if (copied) { rawType() }
                         else { (ASTCloner.Clone(node) as Type).getOrThrow() }, None, None))
-                    if (copied) { register(t) }
+                    if (copied) {
+                        register(t, if (imported) { "write" } else { "read" })
+                        if (imported) { register(t, "free") }
+                    }
                     args.add(CreateFuncArg(if (copied) { conversion(helperName("read", t) + suffix, v) } else { v }))
                 }
                 if (!needed) { continue }
+                if (copiedValue(rt)) { register(rt, if (imported) { "read" } else { "write" }) }
+                if (d.TestAttr(Attribute.JS_IMPORT)) {
+                    if (d.TestAttr(Attribute.FOREIGN)) {
+                        importBridge(f, suffix, params, generated, diag, sources, file)
+                    }
+                    continue
+                }
                 let call = CreateCallExpr(CreateRefExpr(f.identifier.Val()), args)
-                if (copiedValue(rt)) { register(rt) }
                 let adapter = bridgeFunction("$js_transport_" + adapters.size.toString(), f, params,
                     if (copiedValue(rt)) { rawType() } else { (ASTCloner.Clone(ret) as Type).getOrThrow() },
                     if (copiedValue(rt)) { conversion(helperName("write", rt) + suffix, call) } else { call })
@@ -77,10 +91,70 @@ class JsValueBridges {
             for (d in generated) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
         }
     }
+    private func importBridge(f: FuncDecl, suffix: String, params: ArrayList<FuncParam>, generated: ArrayList<Decl>,
+        diag: DiagnosticEngine, sources: SourceManager, file: File): Unit {
+        let body = f.funcBody.getOrThrow()
+        let ret = body.retType.getOrThrow()
+        let rt = ret.ToString()
+        let name = "__cj_wasm_import_" + adapters.size.toString() + suffix
+        let signature = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]),
+            if (copiedValue(rt)) { rawType() } else { (ASTCloner.Clone(ret) as Type).getOrThrow() }, None, None)
+        let raw = CreateFuncDecl(name, signature, None)
+        CopyBasicInfo(f, raw)
+        for (attr in [Attribute.GLOBAL, Attribute.FOREIGN, Attribute.C, Attribute.JS_IMPORT]) { raw.EnableAttr(attr) }
+        signature.EnableAttr(Attribute.C)
+        adapters.add(f, raw)
+        rawImports.add(raw)
+        generated.add(raw)
+        let args = ArrayList<String>()
+        let prefix = StringBuilder()
+        let cleanup = ArrayList<String>()
+        for (i in 0..body.paramLists[0].params.size) {
+            let p = body.paramLists[0].params[i]
+            let t = p.typeNode.getOrThrow().ToString()
+            let variable = p.identifier.Val()
+            if (copiedValue(t)) {
+                let tmp = "__cj_arg_" + i.toString()
+                prefix.append("let " + tmp + " = " + helperName("write",t) + suffix + "(" + variable + ")\ntry {\n")
+                args.add(tmp)
+                cleanup.add("} finally { " + helperName("free",t) + suffix + "(" + tmp + ") }\n")
+            } else { args.add(variable) }
+        }
+        let call = name + "(" + String.join(args.toArray(), delimiter: ",") + ")"
+        let release = name + "_release"
+        let result = if (copiedValue(rt)) {
+            "let result = " + call + "\ntry { " + helperName("read",rt) + suffix + "(result) } finally { " +
+                release + "(result) }\n"
+        } else { call + "\n" }
+        var i = cleanup.size
+        let source = StringBuilder("private func __cj_wrapper(): " + rt + " { unsafe {\n" + prefix.toString() + result)
+        while (i > 0) { i--; source.append(cleanup[i]) }
+        source.append("} }")
+        if (copiedValue(rt)) { source.append("\nforeign func " + release + "(p: " + rawPtr + "): Unit") }
+        let parsed = Parser(source.toString(), diag, sources, pos: f.end).ParseTopLevel()
+        body.body = (parsed.decls[0] as FuncDecl).getOrThrow().funcBody.getOrThrow().body
+        attachJsDecl(f, file, f.fullPackageName)
+        makeManaged(f)
+        body.DisableAttr(Attribute.C)
+        if (copiedValue(rt)) {
+            let free = (parsed.decls[1] as FuncDecl).getOrThrow()
+            free.EnableAttr(Attribute.C)
+            free.EnableAttr(Attribute.JS_IMPORT)
+            free.funcBody.getOrThrow().EnableAttr(Attribute.C)
+            rawImports.add(free)
+            generated.add(free)
+            releases.add(free)
+        }
+    }
 }
 
 private func descriptorFunctions(t: String, suffix: String): String {
-    let read = "private func " + helperName("read", t) + suffix + "(p: " + rawPtr + "): " + t + " { unsafe {\n"
+    let release = "private func " + helperName("free", t) + suffix + "(p: " + rawPtr + "): Unit { unsafe {\n" +
+        (if (t.startsWith("Option<") && copiedValue(jsInner(t))) {
+            "if (!p.isNull() && p.read() != 0u8) { " + helperName("free", jsInner(t)) + suffix +
+                "(CPointer<" + rawPtr + ">(p + 8).read()) }\n"
+        } else { "" }) + "LibC.free(p)\n} }\n"
+    let read = release + "private func " + helperName("read", t) + suffix + "(p: " + rawPtr + "): " + t + " { unsafe {\n"
     let write = "private func " + helperName("write", t) + suffix + "(v: " + t + "): " + rawPtr + " { unsafe {\n"
     if (t.startsWith("Option<")) {
         let item = jsInner(t)

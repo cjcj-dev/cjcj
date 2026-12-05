@@ -461,10 +461,10 @@ private let jsAdapterImports = """
 // guest stub has copied it and calls cjw_import_release(pointer). Reference results
 // instead transfer one host-table reference, released via cjw_host_release.
 const transports = new Map();
-function importedResult(t,v) {
+function importedResult(t,v,copied = false) {
   const clean = [];
   try {
-    const raw = lower(t,v,clean);
+    const raw = lower(t,v,clean,copied);
     if (clean.length && ['Option','Array','String'].includes(outer(t))) {
       const release = () => { transports.delete(raw); owned.delete(release); unwind(clean); };
       transports.set(raw,release); owned.add(release);
@@ -479,12 +479,12 @@ function hostBinding(f,call,receiverType) {
     const result = receiverType ? call(receiver,...values) : call(...values);
     if (outer(f.result) === 'Async') {
       return Promise.resolve(result).then(v => {
-        check(wasm,'Instance closed during suspended import'); return importedResult(inner(f.result),v);
+        check(wasm,'Instance closed during suspended import'); return importedResult(inner(f.result),v,copiedTransports.has(f.symbol));
       }).catch(e => marshall(e,f.symbol));
     }
     if (result && typeof result.then === 'function' && outer(f.result) !== 'JSPromise')
       throw new TypeError('Unexpected Promise from synchronous import ' + f.symbol);
-    return f.result === 'Unit' ? undefined : importedResult(f.result,result);
+    return f.result === 'Unit' ? undefined : importedResult(f.result,result,copiedTransports.has(f.symbol));
   };
   const fn = (...raw) => {
     ++depth;

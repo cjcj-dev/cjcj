@@ -13,7 +13,7 @@ struct JsProviderEntry {
 private let tokenProperty = "__cj_wasm_js_handle"
 private let tokenField = "__cj_wasm_js_token"
 
-private func makeManaged(d: Decl): Unit {
+func makeManaged(d: Decl): Unit {
     d.DisableAttr(Attribute.FOREIGN)
     d.DisableAttr(Attribute.C)
     d.DisableAttr(Attribute.ABSTRACT)

@@ -114,13 +114,16 @@ public class WasmJsSurface {
                 packages.add(pkg.fullPackageName)
                 for (file in pkg.files) {
                     for (d in file.decls where d.TestAnyAttr(Attribute.JS_IMPORT, Attribute.JS_EXPORT)) {
-                        if (foreignClasses.isGenerated(d)) { continue }
+                        if (foreignClasses.isGenerated(d) || values.rawImports.contains(d)) { continue }
                         current = d
                         project(pkg.fullPackageName, d)
                     }
                 }
             }
-            for (b in pending where b.kind == "func" && (copiedValue(b.result) || b.parameters.any(copiedValue))) {
+            for (release in values.releases) {
+                pending.add(PendingBinding("env-import", release, "cjw_import_release", "Unit", ["CPointer<UInt8>"]))
+            }
+            for (b in pending where (b.kind == "func" || b.kind == "import") && (copiedValue(b.result) || b.parameters.any(copiedValue))) {
                 row(["copy-transport", b.symbol])
             }
             for (group in groups) { row(["overload-group", group]) }
@@ -229,17 +232,17 @@ public class WasmJsSurface {
             for (entry in imports) {
                 let ty = (entry.function.GetTy().getOrThrow() as FuncTy).getOrThrow()
                 let params = Array<String>(ty.paramTys.size, { i =>
-                    if (entry.objectParams[i]) { "JSObject" } else { ty.paramTys[i].String() }
+                    if (entry.objectParams[i]) { "JSObject" } else { boundaryType(ty.paramTys[i]) }
                 })
-                let result = if (entry.objectResult) { "JSObject" } else { ty.retTy.String() }
-                jsRequire(coreScalar(result) || entry.objectResult, "unsupported provider result " + result)
+                let result = if (entry.objectResult) { "JSObject" } else { boundaryType(ty.retTy) }
+                jsRequire(coreScalar(result) || copiedValue(result) || entry.objectResult, "unsupported provider result " + result)
                 let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
                     String.join(params.map(symbolPart), delimiter: "")
                 let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
                     if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
                 let list = entry.function.funcBody.getOrThrow().paramLists[0].params
                 for (i in 0..params.size) {
-                    jsRequire(coreScalar(params[i]) || entry.objectParams[i], "unsupported provider parameter " + params[i])
+                    jsRequire(coreScalar(params[i]) || copiedValue(params[i]) || entry.objectParams[i], "unsupported provider parameter " + params[i])
                     fields.add(list[i].identifier.Val())
                     fields.add(params[i])
                 }
@@ -282,7 +285,7 @@ public class WasmJsSurface {
             let result = boundaryType(ty.retTy)
             let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
             if (imported) {
-                jsRequire(coreScalar(result) && !params.any { t => !coreScalar(t) }, "unsupported managed provider signature in " + cj)
+                jsRequire((coreScalar(result) || copiedValue(result)) && !params.any { t => !coreScalar(t) && !copiedValue(t) }, "unsupported managed provider signature in " + cj)
             }
             let signature = StringBuilder()
             for (t in params) { signature.append(symbolPart(t)) }
