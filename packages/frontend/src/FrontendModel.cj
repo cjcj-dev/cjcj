@@ -8,7 +8,7 @@ public import cjcj::basic.{
 public import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.StringConvertor
-import cjcj::flatbuffers.{FlatBufferString, Offset, Vector, VerifierTemplate}
+import cjcj::flatbuffers.{Vector, VerifierTemplate}
 import cjcj::basic.Diagnostic as BasicDiagnostic
 import cjcj::basic.DiagFormat as BasicDiagFormat
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
@@ -23,10 +23,10 @@ import cjcj::modules.SemaCjoManager
 import cjcj::modules.SemaImportManager
 import cjcj::modules.MacroHostImportManager
 import cjcj::option.OutputMode
-import cjcj::modules.{GetPackage, PackageFormat_Anno, PackageFormat_Constraint,
+import cjcj::modules.{PackageFormat_Anno, PackageFormat_Constraint,
     PackageFormat_Decl, PackageFormat_Expr, PackageFormat_FullId,
     PackageFormat_FuncParamList,
-    PackageFormat_FuncTyInfo, PackageFormat_Generic, PackageFormat_Package,
+    PackageFormat_FuncTyInfo, PackageFormat_Generic,
     PackageFormat_Pattern, PackageFormat_Position, PackageFormat_SemaTy,
     MF_DECL_KIND_CLASS_DECL, MF_DECL_KIND_ENUM_DECL, MF_DECL_KIND_EXTEND_DECL, MF_DECL_KIND_FUNC_DECL,
     MF_DECL_KIND_FUNC_PARAM, MF_DECL_KIND_INTERFACE_DECL, MF_DECL_KIND_PROP_DECL, MF_DECL_KIND_STRUCT_DECL,
@@ -63,12 +63,6 @@ import std.fs.OpenMode
 
 foreign {
     func CJOFVerifyPackageBuffer(data: CPointer<UInt8>, size: UIntNative): Int32
-    func CJOFPackageViewOpen(data: CPointer<UInt8>, size: UIntNative): CPointer<Unit>
-    func CJOFPackageViewClose(view: CPointer<Unit>): Unit
-    func CJOFPackageViewGetFullPkgName(view: CPointer<Unit>, length: CPointer<UIntNative>): CPointer<UInt8>
-    func CJOFPackageViewGetDependencyCount(view: CPointer<Unit>): UIntNative
-    func CJOFPackageViewGetDependencyName(view: CPointer<Unit>, index: UIntNative,
-        length: CPointer<UIntNative>): CPointer<UInt8>
 }
 
 public class DiagnosticEngine <: Resource {
@@ -655,19 +649,6 @@ func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): U
     }
 }
 
-// One immutable (package table, vector view) pair; published as a single reference.
-class CjoTableVectorCache {
-    let owner: PackageFormat_Package
-    let vector: Vector<Offset<Any>>
-
-    init(owner: PackageFormat_Package, vector: Vector<Offset<Any>>) {
-        this.owner = owner
-        this.vector = vector
-    }
-
-    func IsFor(table: PackageFormat_Package): Bool { return refEq(owner, table) }
-}
-
 class CjoFlatBuffer {
     public let data: Array<UInt8>
 
@@ -907,160 +888,6 @@ class CjoFlatBuffer {
     }
 }
 
-public class CjoPackageHeader {
-    public let fullPkgName: String
-    public let dependencyPackageNames: Array<String>
-
-    public init(fullPkgName: String, dependencyPackageNames: ArrayList<String>) {
-        this.fullPkgName = fullPkgName
-        this.dependencyPackageNames = dependencyPackageNames.toArray()
-    }
-}
-
-// Owns the immutable C++ copy of a verified CJO buffer. Strings returned by the
-// shim are borrowed (pointer, length) pairs valid only until close(); each getter
-// below copies those bytes into a Cangjie String before the borrowed view expires.
-public class OfficialCjoPackageView <: Resource {
-    private let raw: CPointer<Unit>
-    private var closed: Bool = false
-
-    private init(raw: CPointer<Unit>) {
-        this.raw = raw
-    }
-
-    public static func Open(data: Array<UInt8>): Option<OfficialCjoPackageView> {
-        if (data.isEmpty()) {
-            return None
-        }
-        var rawView = CPointer<Unit>()
-        try (buffer = LibC.malloc<UInt8>(count: data.size).asResource()) {
-            if (buffer.value.isNull()) {
-                return None
-            }
-            unsafe {
-                var idx: Int64 = 0
-                while (idx < data.size) {
-                    (buffer.value + idx).write(data[idx])
-                    idx++
-                }
-                rawView = CJOFPackageViewOpen(buffer.value, UIntNative(data.size))
-            }
-        }
-        return if (rawView.isNull()) { None } else { Some(OfficialCjoPackageView(rawView)) }
-    }
-
-    public func GetFullPkgName(): Option<String> {
-        if (closed) {
-            return None
-        }
-        var result: Option<String> = None
-        try (length = LibC.malloc<UIntNative>().asResource()) {
-            if (!length.value.isNull()) {
-                unsafe { length.value.write(0) }
-                let bytes = unsafe { CJOFPackageViewGetFullPkgName(raw, length.value) }
-                result = CopyBorrowedOfficialString(bytes, unsafe { length.value.read() })
-            }
-        }
-        return result
-    }
-
-    public func GetDependencyCount(): UIntNative {
-        return if (closed) { 0 } else { unsafe { CJOFPackageViewGetDependencyCount(raw) } }
-    }
-
-    public func GetDependencyName(index: UIntNative): Option<String> {
-        if (closed) {
-            return None
-        }
-        var result: Option<String> = None
-        try (length = LibC.malloc<UIntNative>().asResource()) {
-            if (!length.value.isNull()) {
-                unsafe { length.value.write(0) }
-                let bytes = unsafe { CJOFPackageViewGetDependencyName(raw, index, length.value) }
-                result = CopyBorrowedOfficialString(bytes, unsafe { length.value.read() })
-            }
-        }
-        return result
-    }
-
-    public func close(): Unit {
-        if (!closed) {
-            unsafe { CJOFPackageViewClose(raw) }
-            closed = true
-        }
-    }
-
-    public func isClosed(): Bool { return closed }
-}
-
-private func CopyBorrowedOfficialString(bytes: CPointer<UInt8>, length: UIntNative): Option<String> {
-    if (bytes.isNull()) {
-        return None
-    }
-    let copied = Array<UInt8>(Int64(length), repeat: 0u8)
-    var idx: Int64 = 0
-    unsafe {
-        while (idx < copied.size) {
-            copied[idx] = (bytes + idx).read()
-            idx++
-        }
-    }
-    return Some(unsafe { String.fromUtf8Unchecked(copied) })
-}
-
-// Parallel read entry for the official generated C++ accessors. It intentionally
-// does not replace any existing CjoFlatBuffer call site.
-public func ReadCjoPackageHeaderViaOfficialFFI(data: Array<UInt8>): Option<CjoPackageHeader> {
-    let opened = OfficialCjoPackageView.Open(data) ?? return None
-    var result: Option<CjoPackageHeader> = None
-    try (view = opened) {
-        if (let Some(fullPkgName) <- view.GetFullPkgName()) {
-            let dependencies = ArrayList<String>()
-            let count = view.GetDependencyCount()
-            var idx: UIntNative = 0
-            var valid = true
-            while (idx < count) {
-                if (let Some(name) <- view.GetDependencyName(idx)) {
-                    dependencies.add(name)
-                } else {
-                    valid = false
-                    break
-                }
-                idx++
-            }
-            if (valid) {
-                result = Some(CjoPackageHeader(fullPkgName, dependencies))
-            }
-        }
-    }
-    return result
-}
-
-// Test/probe entry matching the still-live handwritten reader for byte-for-byte
-// comparisons during the staged replacement.
-public func ReadCjoPackageHeaderManually(data: Array<UInt8>): Option<CjoPackageHeader> {
-    let reader = CjoFlatBuffer(data)
-    if (!reader.VerifyPackageBuffer()) {
-        return None
-    }
-    let root = reader.RootTable()
-    if (root < 0) {
-        return None
-    }
-    let fullPkgName = reader.StringField(root, 8)
-    let dependencies = ArrayList<String>()
-    let imports = reader.VectorField(root, 12)
-    var idx: Int64 = 0
-    while (idx < reader.VectorLength(imports)) {
-        let name = reader.StringAt(reader.VectorOffsetElement(imports, idx))
-        if (name != fullPkgName) {
-            dependencies.add(name)
-        }
-        idx++
-    }
-    return Some(CjoPackageHeader(fullPkgName, dependencies))
-}
-
 private struct CjoFlatDecl {
     let index: UInt32
     let table: Int64
@@ -1073,67 +900,9 @@ private struct CjoFlatDecl {
     }
 }
 
-private class CjoFullId {
-    public let pkgId: Int64
-    public let decl: String
-    public let index: UInt32
-
-    public init(pkgId: Int64, decl: String, index: UInt32) {
-        this.pkgId = pkgId
-        this.decl = decl
-        this.index = index
-    }
-}
-
 // Bumped whenever an export map loses entries or the maps are cleared; export maps otherwise only
 // gain entries, so an imported reference resolved under the current value still resolves the same.
 private let CJO_EXPORT_EPOCH: AtomicInt64 = AtomicInt64(0)
-
-// An imported FullId that resolved through its package's export map, remembered by the raw decl
-// bytes so that later references to the same decl are answered without decoding the string.
-private class CjoResolvedImport {
-    let source: CjoFlatBuffer
-    let pkgId: Int64
-    let start: Int64
-    let len: Int64
-    let epoch: Int64
-    let decl: Decl
-
-    init(source: CjoFlatBuffer, pkgId: Int64, start: Int64, len: Int64, epoch: Int64, decl: Decl) {
-        this.source = source
-        this.pkgId = pkgId
-        this.start = start
-        this.len = len
-        this.epoch = epoch
-        this.decl = decl
-    }
-
-    func Matches(other: CjoFlatBuffer, otherPkgId: Int64, otherStart: Int64, otherLen: Int64): Bool {
-        if (!refEq(source, other) || pkgId != otherPkgId || len != otherLen ||
-            epoch != CJO_EXPORT_EPOCH.load()) {
-            return false
-        }
-        if (start == otherStart) {
-            return true
-        }
-        let bytes = other.data
-        for (i in 0..len) {
-            if (bytes[start + i] != bytes[otherStart + i]) {
-                return false
-            }
-        }
-        return true
-    }
-}
-
-@OverflowWrapping
-private func CjoImportedRefHash(bytes: Array<UInt8>, pkgId: Int64, start: Int64, len: Int64): UInt64 {
-    var hash = 5381u64 + UInt64(pkgId)
-    for (i in start..start + len) {
-        hash = hash * 33u64 + UInt64(bytes[i])
-    }
-    return hash
-}
 
 // ReferenceLoader.cpp:25-35 SetFuncParentReference.
 private func SetFuncParentReference(funcDecl: FuncDecl, parentDecl: Decl): Unit {
@@ -1308,9 +1077,6 @@ public class CjoSignatureMaterializer {
     private var allFileIds: Array<UInt64> = Array<UInt64>()
     private var idToFileMap: HashMap<UInt64, File>
     private let importedPackages: ArrayList<Package>
-    private let importedFullPackageNames: ArrayList<String> = ArrayList<String>()
-    private var importedExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
-    private var importedExportMapsEpoch: Int64 = -1
     private let packageDecls: HashMap<String, PackageDecl>
     private let exportIdDeclMaps: HashMap<String, HashMap<String, Decl>>
     var peerLoaders: Option<HashMap<String, CjoSignatureMaterializer>> = None
@@ -1323,16 +1089,9 @@ public class CjoSignatureMaterializer {
     private var flatImportNames: Array<Option<String>> = Array<Option<String>>()
     private var flatImportExportMaps: Array<Option<HashMap<String, Decl>>> = Array<Option<HashMap<String, Decl>>>()
     private var flatImportExportMapsEpoch: Int64 = -1
-    private let resolvedImports = HashMap<UInt64, CjoResolvedImport>()
     private var data: Option<Array<UInt8>> = None
-    private var packageTable: Option<PackageFormat_Package> = None
-    // Vector views of packageTable.allTypes/allExprs; refEq on the owner drops them when packageTable is replaced.
-    private var typeTablesCache: Option<CjoTableVectorCache> = None
-    private var exprTablesCache: Option<CjoTableVectorCache> = None
-    private var allTypes: Array<Option<Ty>> = Array<Option<Ty>>()
+    private var typeCache: Array<Option<Ty>> = []
     private let typeManager: FaithfulSemaTypeManager
-    private let tyLoaderMap: HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit> =
-        HashMap<UInt16, (UInt32, PackageFormat_SemaTy) -> Unit>()
     var packageIndex: Option<CjoPackageIndex> = None
     // Worker-side verify/index result for the buffer being loaded; consumed at most once.
     private var prebuiltArtifacts: Option<PrebuiltCjoArtifacts> = None
@@ -1347,7 +1106,6 @@ public class CjoSignatureMaterializer {
     private var nextExprRef: Int64 = 0
     private var selective = false
     private var decodeFailed = false
-    private let flatTypeCache: HashMap<UInt32, Ty> = HashMap<UInt32, Ty>()
     private let flatGenericParamDecls: HashMap<UInt32, GenericParamDecl> = HashMap<UInt32, GenericParamDecl>()
     private let allLoadedDecls: HashMap<UInt32, Decl> = HashMap<UInt32, Decl>()
     private let allLoadedExprs: HashMap<UInt32, Expr> = HashMap<UInt32, Expr>()
@@ -1391,7 +1149,6 @@ public class CjoSignatureMaterializer {
         if (!this.exportIdDeclMaps.contains(packageName)) {
             this.exportIdDeclMaps[packageName] = HashMap<String, Decl>()
         }
-        InitializeTypeLoader()
     }
 
     func SetOwnedData(bytes: Array<UInt8>): Unit {
@@ -1444,31 +1201,14 @@ public class CjoSignatureMaterializer {
     }
 
     private func LoadOwnedPackageDependenciesImpl(newData: Array<UInt8>): Bool {
-        let previousData = data
-        let previousTable = packageTable
+        let reader = CjoFlatBuffer(newData)
+        if (!PrebuiltVerified(newData.size) && !VerifyForData(reader, "ast")) { return false }
+        if (!CheckCjoVersion(reader)) { return false }
         data = Some(newData)
-        if (!PrebuiltVerified(newData.size) && !VerifyForData("ast")) { data = previousData; return false }
-        packageTable = Some(GetPackage(newData))
-        if (!CheckCjoVersion()) {
-            data = previousData
-            packageTable = previousTable
-            return false
-        }
-        let (newFilesByIndex, newIdToFileMap) = MaterializeCjoFiles(newData, pkg)
+        let (newFilesByIndex, newIdToFileMap) = MaterializeCjoFiles(reader, pkg)
         filesByIndex = newFilesByIndex
         idToFileMap = newIdToFileMap
-        let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
-        allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
-        importedFullPackageNames.clear()
-        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
-        let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
-        var importIndex: UInt32 = 0u32
-        while (importIndex < importTables.size()) {
-            importedFullPackageNames.add(
-                FlatBufferString(newData, importTables.GetOffset(importIndex)).str())
-            importIndex++
-        }
-        PreLoadImportedPackageNode(newData)
+        PreLoadImportedPackageNode(reader)
         return BuildDeclIndex() && flatAllTypes >= 0 && flatAllDecls >= 0
     }
 
@@ -1481,7 +1221,6 @@ public class CjoSignatureMaterializer {
             CompletePendingDecls()
             return
         }
-        let _ = packageTable.getOrThrow()
         for ((index, decl) in allLoadedDecls) {
             let declObj = GetFormatDeclByIndex(index)
             LoadDeclRefs(declObj, decl)
@@ -1529,14 +1268,17 @@ public class CjoSignatureMaterializer {
     }
 
     private func ReadCjoVersion(): (CjoVersionTriplet, Bool) {
+        let reader = flat ?? return (CjoVersionTriplet(), false)
+        return ReadCjoVersion(reader)
+    }
+
+    private func ReadCjoVersion(reader: CjoFlatBuffer): (CjoVersionTriplet, Bool) {
         var result = CjoVersionTriplet()
-        if (packageTable.isNone()) { return (result, false) }
-        let cjoVer = packageTable.getOrThrow().GetCjoVersion()
-        if (cjoVer.isNone()) { return (result, false) }
-        let version = cjoVer.getOrThrow()
-        result.major = version.GetMajorNum()
-        result.minor = version.GetMinorNum()
-        result.patch = version.GetPatchNum()
+        let version = reader.TableField(reader.RootTable(), 6)
+        if (version < 0 || version > reader.data.size - 3) { return (result, false) }
+        result.major = reader.data[version]
+        result.minor = reader.data[version + 1]
+        result.patch = reader.data[version + 2]
         return (result, true)
     }
 
@@ -1544,47 +1286,39 @@ public class CjoSignatureMaterializer {
         cjoPath = path
     }
 
-    // ASTLoader.cpp:352-390, called after verification and package assignment.
-    private func CheckCjoVersion(diagnose!: Bool = true): Bool {
-        let cjoVer = packageTable.getOrThrow().GetCjoVersion()
-        if (cjoVer.isNone()) {
-            if (diagnose) { DiagnoseVersionMismatch() }
-            return false
-        }
-        let ver = cjoVer.getOrThrow()
-        let compat = CheckCjoVersionCompat(ver.GetMajorNum(), ver.GetMinorNum())
-        if (let CjoVersionCompat.COMPATIBLE <- compat) {
+    // ASTLoader.cpp:352-390, called after verification.
+    private func CheckCjoVersion(reader: CjoFlatBuffer, diagnose!: Bool = true): Bool {
+        let (version, present) = ReadCjoVersion(reader)
+        if (present && (let CjoVersionCompat.COMPATIBLE <- CheckCjoVersionCompat(version.major, version.minor))) {
             return true
         }
-        if (diagnose) { DiagnoseVersionMismatch() }
+        if (diagnose) {
+            let root = reader.RootTable()
+            let producerVer = if (reader.TableField(root, 4) >= 0) { reader.StringField(root, 4) } else { "unknown" }
+            let fullPackageName = if (reader.TableField(root, 8) >= 0) {
+                reader.StringField(root, 8)
+            } else { "unknown package name" }
+            diag.DiagnoseRefactor(DiagKindRefactor.module_version_not_identical, DEFAULT_POSITION,
+                arguments: [cjoPath, fullPackageName, producerVer, CANGJIE_VERSION])
+        }
         return false
-    }
-
-    private func DiagnoseVersionMismatch(): Unit {
-        let table = packageTable.getOrThrow()
-        let producerVer = if (let Some(ver) <- table.GetVersion()) { ver.str() } else { "unknown" }
-        let fullPackageName = if (let Some(name) <- table.GetFullPkgName()) {
-            name.str()
-        } else { "unknown package name" }
-        diag.DiagnoseRefactor(DiagKindRefactor.module_version_not_identical, DEFAULT_POSITION,
-            arguments: [cjoPath, fullPackageName, producerVer, CANGJIE_VERSION])
     }
 
     // ASTLoader.cpp:416-426: dep-info is a header-only loader entry.
     public func LoadPackageDepInfo(): String {
-        if (!VerifyForData("ast")) { return "" }
-        packageTable = Some(GetPackage(data.getOrThrow()))
-        if (!CheckCjoVersion()) { return "" }
-        return packageTable.getOrThrow().GetPkgDepInfo().getOrThrow().str()
+        let reader = CjoFlatBuffer(data ?? [])
+        if (!VerifyForData(reader, "ast")) { return "" }
+        flat = Some(reader)
+        if (!CheckCjoVersion(reader)) { return "" }
+        return reader.StringField(reader.RootTable(), 10)
     }
 
     // ASTLoader.cpp:367-389 (ed8c7bc5) VerifyForData.
-    private func VerifyForData(id: String): Bool {
-        let rawData = data ?? Array<UInt8>()
-        if (!CjoFlatBuffer(rawData).VerifyPackageBuffer()) {
+    private func VerifyForData(reader: CjoFlatBuffer, id: String): Bool {
+        if (!reader.VerifyPackageBuffer()) {
             var diagnosticPackageName = if (packageName.isEmpty()) { cjoPath } else { packageName }
             if (diagnosticPackageName.isEmpty()) { diagnosticPackageName = "unknown package" }
-            let producerVersion = ReadPackageVersionForDiagnostic(rawData)
+            let producerVersion = ReadPackageVersionForDiagnostic(reader.data)
             if (producerVersion.isEmpty() || producerVersion == CANGJIE_VERSION) {
                 diag.DiagnoseRefactor(DiagKindRefactor.module_loaded_ast_failed, DEFAULT_POSITION,
                     arguments: [id, diagnosticPackageName, CANGJIE_VERSION])
@@ -1693,17 +1427,9 @@ public class CjoSignatureMaterializer {
     }
 
     // IncrementalLoader.cpp:100-114 PrepareForLoadTypeCache.
-    private func PrepareForLoadTypeCache(sourcePackage: Package): Unit {
-        let cachedPackage = packageTable.getOrThrow()
-        let imports = cachedPackage.GetImports().getOrThrow()
-        var importIndex: UInt32 = 0u32
-        while (importIndex < imports.size()) {
-            importedFullPackageNames.add(FlatBufferString(data.getOrThrow(),
-                imports.GetOffset(importIndex)).str())
-            importIndex++
-        }
+    private func PrepareForLoadTypeCache(sourcePackage: Package, reader: CjoFlatBuffer): Unit {
         var fileCount = sourcePackage.files.size
-        let cachedFileCount = Int64(cachedPackage.GetAllFiles().getOrThrow().size())
+        let cachedFileCount = reader.VectorLength(reader.VectorField(reader.RootTable(), 14))
         if (cachedFileCount > fileCount) {
             fileCount = cachedFileCount
         }
@@ -1889,26 +1615,15 @@ public class CjoSignatureMaterializer {
     // IncrementalLoader.cpp:266-344 LoadCachedTypeForPackage.
     public func LoadCachedTypeForPackage(sourcePackage: Package,
         mangledName2DeclMap: HashMap<String, Decl>): HashSet<String> {
-        if (!VerifyForData("cached type")) {
+        let reader = CjoFlatBuffer(data ?? [])
+        if (!VerifyForData(reader, "cached type") || !CheckCjoVersion(reader, diagnose: false)) {
             return HashSet<String>()
         }
         try {
-            let rawData = data.getOrThrow()
-            packageTable = Some(GetPackage(rawData))
-            if (!CheckCjoVersion(diagnose: false)) { return HashSet<String>() }
             isLoadCache = true
-            flat = Some(CjoFlatBuffer(rawData))
-            let reader = flat.getOrThrow()
-            let root = reader.RootTable()
-            flatAllTypes = reader.VectorField(root, 18)
-            flatAllDecls = reader.VectorField(root, 20)
-            flatAllExprs = reader.VectorField(root, 22)
-            flatImports = reader.VectorField(root, 12)
-            flatImportNames = Array<Option<String>>()
-            flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
-            resolvedImports.clear()
+            SetFlatPackage(reader)
             if (!BuildDeclIndex()) { return HashSet<String>() }
-            PrepareForLoadTypeCache(sourcePackage)
+            PrepareForLoadTypeCache(sourcePackage, reader)
             let logger = IncrementalCompilationLogger.GetInstance()
             logger.LogLn(
                 "[LoadCachedTypeForPackage] begin collect some unfounded for incr compile to remove:")
@@ -1973,8 +1688,6 @@ public class CjoSignatureMaterializer {
             for (genericIndex in genericIndexes) {
                 allLoadedDecls.remove(genericIndex)
             }
-            allTypes = Array<Option<Ty>>(
-                Int64(packageTable.getOrThrow().GetAllTypes().getOrThrow().size()), repeat: None)
             LoadRefs()
             return unfounded
         } catch (error: Exception) {
@@ -1988,26 +1701,6 @@ public class CjoSignatureMaterializer {
 
     // ReferenceLoader.cpp:210-214 ASTLoader::SetIsChirNow.
     public func SetIsChirNow(value!: Bool = false): Unit { isChirNow = value }
-
-    // ReferenceLoader.cpp:216-232 InitializeTypeLoader.
-    private func InitializeTypeLoader(): Unit {
-        tyLoaderMap.clear()
-        let setType = {tyIndex: UInt32, typeObj: PackageFormat_SemaTy => SetTypeTy(tyIndex, typeObj)}
-        tyLoaderMap[MF_TYPE_KIND_C_POINTER] = setType
-        tyLoaderMap[MF_TYPE_KIND_ARRAY] = setType
-        tyLoaderMap[MF_TYPE_KIND_V_ARRAY] = setType
-        tyLoaderMap[MF_TYPE_KIND_C_STRING] = setType
-        tyLoaderMap[MF_TYPE_KIND_STRUCT] = setType
-        tyLoaderMap[MF_TYPE_KIND_ENUM] = setType
-        tyLoaderMap[MF_TYPE_KIND_INTERFACE] = setType
-        tyLoaderMap[MF_TYPE_KIND_CLASS] = setType
-        tyLoaderMap[MF_TYPE_KIND_TYPE] = setType
-        tyLoaderMap[MF_TYPE_KIND_TUPLE] = setType
-        tyLoaderMap[MF_TYPE_KIND_FUNC] = setType
-        tyLoaderMap[MF_TYPE_KIND_GENERIC] = {tyIndex: UInt32, typeObj: PackageFormat_SemaTy =>
-            SetGenericTy(tyIndex, typeObj)
-        }
-    }
 
     // ASTLoaderImpl.h:184-189: serialized declIndex is vector offset plus 1.
     private func GetFormatDeclByIndexImpl(declIndex: UInt32): Option<CjoFlatDecl> {
@@ -2024,32 +1717,11 @@ public class CjoSignatureMaterializer {
         return PackageFormat_Decl(data.getOrThrow(), row.table)
     }
 
-    // LoadType/GetFormatExprByIndex run once per referenced type/expr; reuse the
-    // root-table vtable walk instead of re-resolving allTypes/allExprs each call.
-    private func AllTypeTables(): Vector<Offset<Any>> {
-        let table = packageTable.getOrThrow()
-        if (let Some(cache) <- typeTablesCache) {
-            if (cache.IsFor(table)) { return cache.vector }
-        }
-        let vector = table.GetAllTypes().getOrThrow()
-        typeTablesCache = Some(CjoTableVectorCache(table, vector))
-        return vector
-    }
-
-    private func AllExprTables(): Vector<Offset<Any>> {
-        let table = packageTable.getOrThrow()
-        if (let Some(cache) <- exprTablesCache) {
-            if (cache.IsFor(table)) { return cache.vector }
-        }
-        let vector = table.GetAllExprs().getOrThrow()
-        exprTablesCache = Some(CjoTableVectorCache(table, vector))
-        return vector
-    }
-
     // ASTLoaderImpl.h:191-196 GetFormatExprByIndex.
     private func GetFormatExprByIndex(exprIndex: UInt32): PackageFormat_Expr {
         CJC_ASSERT(exprIndex != 0u32)
-        return PackageFormat_Expr(data.getOrThrow(), AllExprTables().GetOffset(exprIndex - 1u32))
+        let reader = flat.getOrThrow()
+        return PackageFormat_Expr(reader.data, reader.VectorOffsetElement(flatAllExprs, Int64(exprIndex) - 1))
     }
 
     // ASTLoaderImpl.h:347-351 GetExprByIndex.
@@ -2065,8 +1737,7 @@ public class CjoSignatureMaterializer {
         if (pkgIndex == 0u32) {
             fileId = if (fileIndex == 0u32) { 0u64 } else { allFileIds[Int64(fileIndex - 1u32)] }
         } else {
-            CJC_ASSERT(Int64(pkgIndex - 1u32) < importedFullPackageNames.size)
-            let fullPackageName = importedFullPackageNames[Int64(pkgIndex - 1u32)]
+            let fullPackageName = FlatImportName(flat.getOrThrow(), Int64(pkgIndex) - 1)
             if (let Some(selfFileId) <- CommonPartSelfPackageFileId(fullPackageName, fileIndex)) {
                 return Position(selfFileId, Int64(line), Int64(column))
             }
@@ -2078,24 +1749,6 @@ public class CjoSignatureMaterializer {
             }
         }
         return Position(fileId, Int64(line), Int64(column))
-    }
-
-    // Same per-slot reuse as FlatImportExportMap, for FullIds read through the generated bindings.
-    // Sized from `importedFullPackageNames`, so appended slots start empty; reset wherever that
-    // list is cleared.
-    private func ImportedExportMap(slot: Int64, fullPackageName: String): Option<HashMap<String, Decl>> {
-        let epoch = CJO_EXPORT_EPOCH.load()
-        if (importedExportMaps.size != importedFullPackageNames.size || importedExportMapsEpoch != epoch) {
-            importedExportMaps = Array<Option<HashMap<String, Decl>>>(importedFullPackageNames.size, repeat: None)
-            importedExportMapsEpoch = epoch
-        }
-        let cached = importedExportMaps[slot]
-        if (cached.isSome()) {
-            return cached
-        }
-        let found = exportIdDeclMaps.get(fullPackageName)
-        importedExportMaps[slot] = found
-        return found
     }
 
     // ASTLoader.cpp:543-578 GetDeclFromIndex.
@@ -2111,9 +1764,11 @@ public class CjoSignatureMaterializer {
         } else if (pkgIndex == CURRENT_PKG_INDEX) {
             return if (selective && !isLoadCache) { LoadDecl(id.GetIndex()) } else { allLoadedDecls.get(id.GetIndex()) }
         }
-        let fullPackageName = importedFullPackageNames[Int64(pkgIndex)]
+        let reader = flat.getOrThrow()
+        let slot = Int64(pkgIndex)
+        let fullPackageName = FlatImportName(reader, slot)
         let exportId = id.GetDecl().getOrThrow().str()
-        if (let Some(exportIdDeclMap) <- ImportedExportMap(Int64(pkgIndex), fullPackageName)) {
+        if (let Some(exportIdDeclMap) <- FlatImportExportMap(reader, slot, fullPackageName)) {
             if (let Some(decl) <- exportIdDeclMap.get(exportId)) { return Some(decl) }
         }
         if (let Some(found) <- ReservePeerExport(fullPackageName, exportId)) { return Some(found) }
@@ -2149,29 +1804,35 @@ public class CjoSignatureMaterializer {
     // ReferenceLoader.cpp:269-291 LoadType.
     public func LoadType(tyIndex: UInt32): Ty {
         if (tyIndex == 0u32) { return FaithfulSemaTypeManager.GetInvalidTy() }
-        CheckCjoTypeIndex(tyIndex, allTypes.size)
+        CheckCjoTypeIndex(tyIndex, typeCache.size)
         let index = tyIndex - 1u32
-        if (let Some(ty) <- allTypes[Int64(index)]) { return ty }
-        let typeObj = PackageFormat_SemaTy(data.getOrThrow(), AllTypeTables().GetOffset(index))
-        if (GetPrimitiveTy(index, typeObj)) { return allTypes[Int64(index)].getOrThrow() }
+        if (let Some(ty) <- typeCache[Int64(index)]) { return ty }
+        let reader = flat.getOrThrow()
+        let typeObj = PackageFormat_SemaTy(reader.data, reader.VectorOffsetElement(flatAllTypes, Int64(index)))
+        if (GetPrimitiveTy(index, typeObj)) { return typeCache[Int64(index)].getOrThrow() }
         let kind = typeObj.GetKind()
         if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
-        if (let Some(handler) <- tyLoaderMap.get(kind)) {
-            handler(index, typeObj)
+        if (kind == MF_TYPE_KIND_GENERIC) {
+            SetGenericTy(index, typeObj)
+        } else if (kind == MF_TYPE_KIND_C_POINTER || kind == MF_TYPE_KIND_ARRAY || kind == MF_TYPE_KIND_V_ARRAY ||
+            kind == MF_TYPE_KIND_C_STRING || kind == MF_TYPE_KIND_STRUCT || kind == MF_TYPE_KIND_ENUM ||
+            kind == MF_TYPE_KIND_INTERFACE || kind == MF_TYPE_KIND_CLASS || kind == MF_TYPE_KIND_TYPE ||
+            kind == MF_TYPE_KIND_TUPLE || kind == MF_TYPE_KIND_FUNC) {
+            SetTypeTy(index, typeObj)
         } else {
             CacheType(index, FaithfulSemaTypeManager.GetInvalidTy())
         }
-        return allTypes[Int64(index)] ?? FaithfulSemaTypeManager.GetInvalidTy()
+        return typeCache[Int64(index)] ?? FaithfulSemaTypeManager.GetInvalidTy()
     }
 
     private func CacheType(index: UInt32, ty: Ty): Unit {
-        let slot = (allTypes, Int64(index))
+        let slot = (typeCache, Int64(index))
         if (isLoadCache || !pendingDecls.isEmpty()) {
             pendingTypes.add(slot)
         } else if (let Some(peers) <- peerLoaders) {
             for ((_, peer) in peers where !peer.pendingDecls.isEmpty()) { peer.pendingTypes.add(slot) }
         }
-        allTypes[Int64(index)] = Some(ty)
+        typeCache[Int64(index)] = Some(ty)
     }
 
     // ReferenceLoader.cpp:293-304 GetPrimitiveTy.
@@ -2662,48 +2323,10 @@ public class CjoSignatureMaterializer {
     }
 
     public func PreloadCommonPartOfPackage(targetPkg: Package, opts: GlobalOptions): Bool {
-        if (!VerifyForData("ast")) {
-            return false
-        }
-        let rawData = data.getOrThrow()
-        packageTable = Some(GetPackage(rawData))
-        if (!CheckCjoVersion()) { return false }
-        let allTypeTables = packageTable.getOrThrow().GetAllTypes().getOrThrow()
-        allTypes = Array<Option<Ty>>(Int64(allTypeTables.size()), repeat: None)
-        importedFullPackageNames.clear()
-        importedExportMaps = Array<Option<HashMap<String, Decl>>>()
-        let importTables = packageTable.getOrThrow().GetImports().getOrThrow()
-        var importIndex: UInt32 = 0u32
-        while (importIndex < importTables.size()) {
-            importedFullPackageNames.add(
-                FlatBufferString(rawData, importTables.GetOffset(importIndex)).str())
-            importIndex++
-        }
-        flat = Some(CjoFlatBuffer(rawData))
-        flatAllDecls = -1
-        flatAllTypes = -1
-        flatAllExprs = -1
-        flatImports = -1
-        flatImportNames = Array<Option<String>>()
-        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
-        resolvedImports.clear()
-        packageIndex = None
-        publishedWire.clear()
-        ClearPending()
-        selective = false
-        decodeFailed = false
-        flatTypeCache.clear()
-        flatGenericParamDecls.clear()
-        allLoadedDecls.clear()
-        allLoadedExprs.clear()
-        allDummyExprs.clear()
-        importNonGenericSrcFuncDecls.clear()
-        allFileIds = Array<UInt64>()
-        let reader = flat.getOrThrow()
+        let reader = CjoFlatBuffer(data ?? [])
+        if (!VerifyForData(reader, "ast") || !CheckCjoVersion(reader)) { return false }
+        ResetImportedPackage(reader)
         let root = reader.RootTable()
-        if (root < 0) {
-            return false
-        }
         let deserializedPackageName = reader.StringField(root, 8)
         if (targetPkg.fullPackageName != deserializedPackageName) {
             ReportPackageMismatch(targetPkg, targetPkg.fullPackageName, deserializedPackageName)
@@ -2712,13 +2335,6 @@ public class CjoSignatureMaterializer {
         pkg = targetPkg
         filesByIndex = HashMap<UInt32, File>()
         idToFileMap = HashMap<UInt64, File>()
-        flatAllTypes = reader.VectorField(root, 18)
-        flatAllDecls = reader.VectorField(root, 20)
-        flatAllExprs = reader.VectorField(root, 22)
-        flatImports = reader.VectorField(root, 12)
-        flatImportNames = Array<Option<String>>()
-        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
-        resolvedImports.clear()
         let specificFeatures = CollectFeaturesFromPackage(targetPkg)
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
@@ -2900,10 +2516,9 @@ public class CjoSignatureMaterializer {
         }
     }
 
-    private func MaterializeCjoFiles(data: Array<UInt8>, pkg: Package): (HashMap<UInt32, File>, HashMap<UInt64, File>) {
+    private func MaterializeCjoFiles(reader: CjoFlatBuffer, pkg: Package): (HashMap<UInt32, File>, HashMap<UInt64, File>) {
         let filesByIndex = HashMap<UInt32, File>()
         let idToFileMap = HashMap<UInt64, File>()
-        let reader = CjoFlatBuffer(data)
         let root = reader.RootTable()
         let filesVec = if (root >= 0) { reader.VectorField(root, 14) } else { -1 }
         if (filesVec >= 0) {
@@ -2935,32 +2550,36 @@ public class CjoSignatureMaterializer {
         return file
     }
 
-    private func PreLoadImportedPackageNode(data: Array<UInt8>): Unit {
-        flat = Some(CjoFlatBuffer(data))
-        flatAllDecls = -1
-        flatAllTypes = -1
-        flatAllExprs = -1
-        flatImports = -1
-        flatImportNames = Array<Option<String>>()
-        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
-        resolvedImports.clear()
+    private func SetFlatPackage(reader: CjoFlatBuffer): Unit {
+        flat = Some(reader)
+        let root = reader.RootTable()
+        flatAllTypes = reader.VectorField(root, 18)
+        flatAllDecls = reader.VectorField(root, 20)
+        flatAllExprs = reader.VectorField(root, 22)
+        flatImports = reader.VectorField(root, 12)
+        typeCache = Array<Option<Ty>>(reader.VectorLength(flatAllTypes), repeat: None)
+        flatImportNames = []
+        flatImportExportMaps = []
+    }
+
+    private func ResetImportedPackage(reader: CjoFlatBuffer): Unit {
+        SetFlatPackage(reader)
         packageIndex = None
         publishedWire.clear()
         ClearPending()
         selective = false
         decodeFailed = false
-        flatTypeCache.clear()
         flatGenericParamDecls.clear()
         allLoadedDecls.clear()
         allLoadedExprs.clear()
         allDummyExprs.clear()
         importNonGenericSrcFuncDecls.clear()
-        allFileIds = Array<UInt64>()
-        let reader = flat.getOrThrow()
+        allFileIds = []
+    }
+
+    private func PreLoadImportedPackageNode(reader: CjoFlatBuffer): Unit {
+        ResetImportedPackage(reader)
         let root = reader.RootTable()
-        if (root < 0) {
-            return
-        }
         pkg.fullPackageName = reader.StringField(root, 8)
         pkg.EnableAttr(Attribute.IMPORTED)
         pkg.isMacroPackage = reader.U8Field(root, 26, 0u8) != 0u8
@@ -2972,13 +2591,6 @@ public class CjoSignatureMaterializer {
         } else {
             AccessLevel.INTERNAL
         }
-        flatAllTypes = reader.VectorField(root, 18)
-        flatAllDecls = reader.VectorField(root, 20)
-        flatAllExprs = reader.VectorField(root, 22)
-        flatImports = reader.VectorField(root, 12)
-        flatImportNames = Array<Option<String>>()
-        flatImportExportMaps = Array<Option<HashMap<String, Decl>>>()
-        resolvedImports.clear()
         let filesVec = reader.VectorField(root, 14)
         let fileSize = reader.VectorLength(filesVec)
         allFileIds = Array<UInt64>(fileSize, repeat: 0u64)
@@ -2997,83 +2609,6 @@ public class CjoSignatureMaterializer {
                     pkg.AddDependentStdPkg(depStdPkg)
                 }
                 depIdx++
-            }
-        }
-    }
-
-    private func LoadFlatPatternRefs(reader: CjoFlatBuffer, patternTable: Int64, pattern: Pattern): Unit {
-        if (patternTable < 0) {
-            throw IllegalStateException("FlatBuffer Pattern table is missing")
-        }
-        let types = reader.VectorField(patternTable, 12)
-        if (types < 0 || reader.VectorLength(types) < 1) {
-            throw IllegalStateException("FlatBuffer Pattern has no type")
-        }
-        pattern.SetTy(LoadFlatTypeOrInvalid(reader.VectorU32(types, 0)))
-        let kind = reader.U8Field(patternTable, 4, 0u8)
-        if (kind == FLAT_PATTERN_KIND_TUPLE) {
-            let tuplePattern = (pattern as TuplePattern).getOrThrow()
-            let children = reader.VectorField(patternTable, 10)
-            if (children < 0 || reader.VectorLength(children) != tuplePattern.patterns.size) {
-                throw IllegalStateException("FlatBuffer TuplePattern children do not match loaded patterns")
-            }
-            var idx: Int64 = 0
-            let count = reader.VectorLength(children)
-            while (idx < count) {
-                LoadFlatPatternRefs(reader, reader.VectorOffsetElement(children, idx), tuplePattern.patterns[idx])
-                idx++
-            }
-        } else if (kind == FLAT_PATTERN_KIND_TYPE) {
-            let typePattern = (pattern as TypePattern).getOrThrow()
-            let children2 = reader.VectorField(patternTable, 10)
-            if (children2 < 0 || reader.VectorLength(children2) < 1) {
-                throw IllegalStateException("FlatBuffer TypePattern child is missing")
-            }
-            LoadFlatPatternRefs(reader, reader.VectorOffsetElement(children2, 0),
-                typePattern.pattern.getOrThrow())
-            typePattern.typeNode = Some(UpdateFlatTypeNode(typePattern.typeNode,
-                TypeNodeForTy(pattern.GetTy() ?? FaithfulSemaTypeManager.GetInvalidTy())))
-        } else if (kind == FLAT_PATTERN_KIND_ENUM) {
-            let enumPattern = (pattern as EnumPattern).getOrThrow()
-            let children3 = reader.VectorField(patternTable, 10)
-            if (children3 < 0 || reader.VectorLength(children3) != enumPattern.patterns.size) {
-                throw IllegalStateException("FlatBuffer EnumPattern children do not match loaded patterns")
-            }
-            var idx2: Int64 = 0
-            let count2 = reader.VectorLength(children3)
-            while (idx2 < count2) {
-                LoadFlatPatternRefs(reader, reader.VectorOffsetElement(children3, idx2), enumPattern.patterns[idx2])
-                idx2++
-            }
-        } else if (kind == FLAT_PATTERN_KIND_EXCEPT_TYPE) {
-            let exceptPattern = (pattern as ExceptTypePattern).getOrThrow()
-            let children4 = reader.VectorField(patternTable, 10)
-            if (children4 < 0 || reader.VectorLength(children4) < 1) {
-                throw IllegalStateException("FlatBuffer ExceptTypePattern child is missing")
-            }
-            LoadFlatPatternRefs(reader, reader.VectorOffsetElement(children4, 0),
-                exceptPattern.pattern.getOrThrow())
-            exceptPattern.types.clear()
-            var idx3: Int64 = 1
-            let count3 = reader.VectorLength(types)
-            while (idx3 < count3) {
-                exceptPattern.types.add(TypeNodeForTy(LoadFlatTypeOrInvalid(reader.VectorU32(types, idx3))))
-                idx3++
-            }
-        } else if (kind == FLAT_PATTERN_KIND_COMMAND_TYPE) {
-            let commandPattern = (pattern as CommandTypePattern).getOrThrow()
-            let children5 = reader.VectorField(patternTable, 10)
-            if (children5 < 0 || reader.VectorLength(children5) < 1) {
-                throw IllegalStateException("FlatBuffer CommandTypePattern child is missing")
-            }
-            LoadFlatPatternRefs(reader, reader.VectorOffsetElement(children5, 0),
-                commandPattern.pattern.getOrThrow())
-            commandPattern.types.clear()
-            var idx4: Int64 = 1
-            let count4 = reader.VectorLength(types)
-            while (idx4 < count4) {
-                commandPattern.types.add(TypeNodeForTy(LoadFlatTypeOrInvalid(reader.VectorU32(types, idx4))))
-                idx4++
             }
         }
     }
@@ -5615,249 +5150,6 @@ public class CjoSignatureMaterializer {
         throw IllegalArgumentException("unsupported FlatBuffer CaptureKind ${kind}")
     }
 
-    private func LoadFlatType(index: UInt32): Option<Ty> {
-        if (index == 0u32) {
-            return None
-        }
-        if (let Some(cached) <- flatTypeCache.get(index)) {
-            return Some(cached)
-        }
-        if (let None <- flat) {
-            return None
-        }
-        let reader = flat.getOrThrow()
-        if (flatAllTypes < 0) {
-            return None
-        }
-        let typeIdx = Int64(index) - 1
-        if (typeIdx < 0 || typeIdx >= reader.VectorLength(flatAllTypes)) {
-            return None
-        }
-        let typeTable = reader.VectorOffsetElement(flatAllTypes, typeIdx)
-        if (typeTable < 0) {
-            return None
-        }
-        let kind = reader.U16Field(typeTable, 4, 1u16)
-        if (kind == MF_TYPE_KIND_TYPE) { mayContainAliases = true }
-        if (kind == 29u16) {
-            if (let Some(genericTy) <- LoadFlatGenericTy(reader, typeTable)) {
-                flatTypeCache[index] = genericTy
-                if (let Some(value) <- (genericTy as GenericsTy)) {
-                    LoadFlatGenericUpperBounds(reader, typeTable, value)
-                }
-                return Some(genericTy)
-            }
-            return Some(FaithfulSemaTypeManager.GetInvalidTy())
-        }
-        let loaded = CreateFlatType(reader, typeTable)
-        if (let Some(ty) <- loaded) {
-            flatTypeCache[index] = ty
-        }
-        return loaded
-    }
-
-    private func LoadFlatTypeOrInvalid(index: UInt32): Ty {
-        return LoadFlatType(index) ?? FaithfulSemaTypeManager.GetInvalidTy()
-    }
-
-    private func CreateFlatType(reader: CjoFlatBuffer, typeTable: Int64): Option<Ty> {
-        let kind = reader.U16Field(typeTable, 4, 1u16)
-        let typeArgs = LoadFlatTypeArgs(reader, typeTable)
-        if (let Some(primitiveKind) <- FlatPrimitiveTypeKind(kind)) {
-            return Some(FaithfulSemaTypeManager.GetPrimitiveTy(primitiveKind))
-        }
-        if (kind == 18u16) {
-            return Some(typeManager.GetTupleTy(typeArgs.toArray()))
-        }
-        if (kind == 20u16) {
-            let infoTable = reader.OffsetField(typeTable, 10)
-            let retTy = if (infoTable >= 0) {
-                LoadFlatType(reader.U32Field(infoTable, 4, 0u32)) ??
-                    FaithfulSemaTypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-            } else {
-                FaithfulSemaTypeManager.GetPrimitiveTy(TypeKind.TYPE_UNIT)
-            }
-            let cfg = FuncTyConfig()
-            if (infoTable >= 0) {
-                ReadFunctionModes(cfg, PackageFormat_FuncTyInfo(reader.data, infoTable))
-                cfg.isC = reader.U8Field(infoTable, 6, 0u8) != 0u8
-                cfg.hasVariableLenArg = reader.U8Field(infoTable, 8, 0u8) != 0u8
-            }
-            return Some(typeManager.GetFunctionTy(typeArgs.toArray(), retTy, cfg: cfg))
-        }
-        if (kind == 22u16) {
-            let elemTy = if (typeArgs.isEmpty()) { typeManager.GetAnyTy() } else { typeArgs[0] }
-            let infoTable2 = reader.OffsetField(typeTable, 10)
-            let dims = if (infoTable2 >= 0) { UInt64(reader.I64Field(infoTable2, 4, 1)) } else { 1u64 }
-            return Some(typeManager.GetArrayTy(elemTy, dims))
-        }
-        if (kind == 23u16) {
-            let elemTy2 = if (typeArgs.isEmpty()) { typeManager.GetAnyTy() } else { typeArgs[0] }
-            let infoTable3 = reader.OffsetField(typeTable, 10)
-            let size = if (infoTable3 >= 0) { reader.I64Field(infoTable3, 4, 0) } else { 0 }
-            return Some(typeManager.GetVArrayTy(elemTy2, size))
-        }
-        if (kind == 24u16) {
-            let elemTy3 = if (typeArgs.isEmpty()) { typeManager.GetAnyTy() } else { typeArgs[0] }
-            return Some(typeManager.GetPointerTy(elemTy3))
-        }
-        if (kind == 25u16) {
-            return Some(FaithfulSemaTypeManager.GetCStringTy())
-        }
-        if (kind == 29u16) {
-            return LoadFlatGenericTy(reader, typeTable)
-        }
-        if (kind == 19u16 || kind == 21u16 || kind == 26u16 || kind == 27u16 || kind == 28u16) {
-            return LoadFlatCompositeTy(reader, typeTable, kind, typeArgs)
-        }
-        return Some(FaithfulSemaTypeManager.GetInvalidTy())
-    }
-
-    private func LoadFlatTypeArgs(reader: CjoFlatBuffer, typeTable: Int64): ArrayList<Ty> {
-        let args = ArrayList<Ty>()
-        let argVec = reader.VectorField(typeTable, 6)
-        if (argVec < 0) {
-            return args
-        }
-        var idx: Int64 = 0
-        let count = reader.VectorLength(argVec)
-        while (idx < count) {
-            if (let Some(argTy) <- LoadFlatType(reader.VectorU32(argVec, idx))) {
-                args.add(argTy)
-            }
-            idx++
-        }
-        return args
-    }
-
-    private func LoadFlatCompositeTy(reader: CjoFlatBuffer, typeTable: Int64, kind: UInt16,
-        typeArgs: ArrayList<Ty>): Option<Ty> {
-        let declOpt = LoadFlatTypeDecl(reader, typeTable)
-        if (let None <- declOpt) {
-            return Some(FaithfulSemaTypeManager.GetInvalidTy())
-        }
-        let decl = declOpt.getOrThrow()
-        if (kind == 19u16) {
-            if (let Some(enumDecl) <- (decl as EnumDecl)) {
-                return Some(typeManager.GetEnumTy(enumDecl, typeArgs: typeArgs.toArray()))
-            }
-        } else if (kind == 21u16) {
-            if (let Some(structDecl) <- (decl as StructDecl)) {
-                return Some(typeManager.GetStructTy(structDecl, typeArgs.toArray()))
-            }
-        } else if (kind == 26u16) {
-            if (let Some(classDecl) <- (decl as ClassDecl)) {
-                let infoTable = reader.OffsetField(typeTable, 10)
-                let isThisTy = infoTable >= 0 && reader.U8Field(infoTable, 6, 0u8) != 0u8
-                if (isThisTy) {
-                    return Some(typeManager.GetClassThisTy(classDecl, typeArgs.toArray()))
-                }
-                return Some(typeManager.GetClassTy(classDecl, typeArgs.toArray()))
-            }
-        } else if (kind == 27u16) {
-            if (let Some(interfaceDecl) <- (decl as InterfaceDecl)) {
-                return Some(typeManager.GetInterfaceTy(interfaceDecl, typeArgs.toArray()))
-            }
-        } else if (kind == 28u16) {
-            if (let Some(aliasDecl) <- (decl as TypeAliasDecl)) {
-                return Some(typeManager.GetTypeAliasTy(aliasDecl, typeArgs.toArray()))
-            }
-        }
-        return Some(FaithfulSemaTypeManager.GetInvalidTy())
-    }
-
-    private func LoadFlatTypeDecl(reader: CjoFlatBuffer, typeTable: Int64): Option<Decl> {
-        let infoTable = reader.OffsetField(typeTable, 10)
-        if (infoTable < 0) {
-            return None
-        }
-        let fullIdTable = reader.OffsetField(infoTable, 4)
-        return ResolveFlatFullId(reader, fullIdTable)
-    }
-
-    private func LoadFlatGenericTy(reader: CjoFlatBuffer, typeTable: Int64): Option<Ty> {
-        let declOpt = LoadFlatTypeDecl(reader, typeTable)
-        if (let Some(decl) <- declOpt) {
-            if (let Some(paramDecl) <- (decl as GenericParamDecl)) {
-                let ty = paramDecl.GetTy() ?? typeManager.GetGenericsTy(paramDecl)
-                if (let None <- paramDecl.GetTy()) {
-                    paramDecl.SetTy(ty)
-                }
-                return Some(ty)
-            }
-        }
-        return Some(FaithfulSemaTypeManager.GetInvalidTy())
-    }
-
-    private func LoadFlatGenericUpperBounds(reader: CjoFlatBuffer, typeTable: Int64, genericTy: GenericsTy): Unit {
-        let infoTable = reader.OffsetField(typeTable, 10)
-        if (infoTable < 0) {
-            return
-        }
-        let uppers = reader.VectorField(infoTable, 6)
-        if (uppers < 0) {
-            return
-        }
-        var idx: Int64 = 0
-        let count = reader.VectorLength(uppers)
-        while (idx < count) {
-            if (let Some(upperTy) <- LoadFlatType(reader.VectorU32(uppers, idx))) {
-                if (!HasFlatGenericUpperBound(genericTy, upperTy)) {
-                    genericTy.upperBounds.add(upperTy)
-                }
-            }
-            idx++
-        }
-    }
-
-    private func HasFlatGenericUpperBound(genericTy: GenericsTy, upperTy: Ty): Bool {
-        for (existing in genericTy.upperBounds) {
-            if (existing.String() == upperTy.String()) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func ResolveFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64): Option<Decl> {
-        if (fullIdTable < 0) {
-            return None
-        }
-        // Same-package references (-2) never read the decl string; decode it only for
-        // package (-3) and imported (>= 0) references so the hot local path stays allocation-free.
-        let pkgId = reader.I32Field(fullIdTable, 4, 0)
-        if (pkgId == -1) {
-            return None
-        }
-        if (pkgId == -2) {
-            let index = reader.U32Field(fullIdTable, 8, 0u32)
-            return if (selective) { LoadDecl(index) } else { allLoadedDecls.get(index) }
-        }
-        if (pkgId == -3) {
-            return FindImportedPackageDecl(ReadFlatFullId(reader, fullIdTable, pkgId).decl)
-        }
-        // A reference that already resolved through its package's export map is answered from the
-        // raw decl bytes; anything else takes the decoding path below unchanged.
-        var start: Int64 = 0
-        var len: Int64 = 0
-        var key: UInt64 = 0
-        let namePos = reader.OffsetField(fullIdTable, 6)
-        if (pkgId >= 0 && namePos >= 0 && namePos + 4 <= reader.data.size) {
-            let nameLen = Int64(reader.U32At(namePos))
-            if (nameLen > 0 && namePos + 4 + nameLen <= reader.data.size) {
-                start = namePos + 4
-                len = nameLen
-                key = CjoImportedRefHash(reader.data, pkgId, start, len)
-                if (let Some(entry) <- resolvedImports.get(key)) {
-                    if (entry.Matches(reader, pkgId, start, len)) {
-                        return Some(entry.decl)
-                    }
-                }
-            }
-        }
-        return ResolveImportedFullId(ReadFlatFullId(reader, fullIdTable, pkgId), reader, key, start, len)
-    }
-
     private func LoadFlatLocalDeclFromFullId(reader: CjoFlatBuffer, fullIdTable: Int64): Option<Decl> {
         if (fullIdTable < 0) {
             return None
@@ -5874,14 +5166,6 @@ public class CjoSignatureMaterializer {
             return EnsureFlatDecl(record)
         }
         return None
-    }
-
-    private func ReadFlatFullId(reader: CjoFlatBuffer, fullIdTable: Int64, pkgId: Int64): CjoFullId {
-        return CjoFullId(
-            pkgId,
-            reader.StringField(fullIdTable, 6),
-            reader.U32Field(fullIdTable, 8, 0u32)
-        )
     }
 
     // Every imported reference names its package by import slot; decode each slot's UTF-8 once
@@ -5919,39 +5203,6 @@ public class CjoSignatureMaterializer {
         return found
     }
 
-    private func ResolveImportedFullId(id: CjoFullId, source: CjoFlatBuffer, key: UInt64, start: Int64,
-        len: Int64): Option<Decl> {
-        let importIdx = id.pkgId
-        if (flatImports < 0 || importIdx < 0 || (let None <- flat)) {
-            return None
-        }
-        let reader = flat.getOrThrow()
-        if (importIdx >= reader.VectorLength(flatImports)) {
-            return None
-        }
-        let packageName = FlatImportName(reader, importIdx)
-        if (packageName.isEmpty()) {
-            return None
-        }
-        if (!id.decl.isEmpty()) {
-            if (let Some(exportIdDeclMap) <- FlatImportExportMap(reader, importIdx, packageName)) {
-                if (let Some(found) <- exportIdDeclMap.get(id.decl)) {
-                    if (len > 0) {
-                        resolvedImports[key] = CjoResolvedImport(source, importIdx, start, len,
-                            CJO_EXPORT_EPOCH.load(), found)
-                    }
-                    return Some(found)
-                }
-            }
-        }
-        if (let Some(found) <- ReservePeerExport(packageName, id.decl)) { return Some(found) }
-        if (!HasPackageDecl(packageName) && !isLoadCache) {
-            diag.DiagnoseRefactor(DiagKindRefactor.package_invalid_cjo_dependency, DEFAULT_POSITION,
-                arguments: [this.packageName, packageName])
-        }
-        return None
-    }
-
     private func ReservePeerExport(name: String, exportId: String): Option<Decl> {
         let peers = peerLoaders ?? return None
         let loader = peers.get(name) ?? return None
@@ -5968,28 +5219,6 @@ public class CjoSignatureMaterializer {
         if (wire == 0) { return None }
         loader.ReserveDecls(ArrayList<UInt32>([wire]))
         return loader.allLoadedDecls.get(wire)
-    }
-
-    private func FindImportedPackageDecl(fullPackageName: String): Option<Decl> {
-        if (let Some(existing) <- packageDecls.get(fullPackageName)) {
-            return Some(existing)
-        }
-        var packageValue: Option<Package> = None
-        if (fullPackageName == packageName) {
-            packageValue = Some(pkg)
-        }
-        if (let None <- packageValue) {
-            for (importedPackage in importedPackages) {
-                if (importedPackage.fullPackageName == fullPackageName) {
-                    packageValue = Some(importedPackage)
-                    break
-                }
-            }
-        }
-        let targetPackage = packageValue ?? return None
-        let packageDecl = PackageDecl(targetPackage)
-        packageDecls[fullPackageName] = packageDecl
-        return Some(packageDecl)
     }
 
     private func FlatPrimitiveTypeKind(kind: UInt16): Option<TypeKind> {
@@ -6063,13 +5292,6 @@ public class CjoSignatureMaterializer {
         return false
     }
 
-    private func HasPackageDecl(fullPackageName: String): Bool {
-        if (packageDecls.contains(fullPackageName) || fullPackageName == packageName) {
-            return true
-        }
-        return FindImportedPackage(fullPackageName).isSome()
-    }
-
     private func AddMember(parent: Decl, member: Decl, prepend!: Bool = false): Unit {
         if (let Some(structDecl) <- (parent as StructDecl)) {
             if (let Some(body) <- structDecl.body) { AddDeclToMembers(body.decls, member, prepend: prepend) }
@@ -6100,104 +5322,6 @@ public class CjoSignatureMaterializer {
         }
     }
 
-    private func TypeNodeForTy(ty: Ty): Type {
-        var hasTypeAlias = false
-        if (TypeKindIndex(ty.kind) <= TypeKindIndex(TypeKind.TYPE_BOOLEAN) && ty.kind != TypeKind.TYPE_NOTHING) {
-            let primitive = PrimitiveType()
-            primitive.str = ty.String()
-            primitive.kind = ty.kind
-            primitive.SetTy(ty)
-            MarkFlatWrappedType(primitive)
-            return primitive
-        } else if (let Some(funcTy) <- (ty as FuncTy)) {
-            let funcType = FuncType()
-            for (paramTy in funcTy.paramTys) {
-                let paramType = TypeNodeForTy(paramTy)
-                funcType.paramTypes.add(paramType)
-                hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(paramType.aliasTy)
-            }
-            funcType.SetTy(ty)
-            let retType = TypeNodeForTy(funcTy.retTy)
-            funcType.retType = Some(retType)
-            hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(retType.aliasTy)
-            MarkFlatWrappedType(funcType)
-            if (hasTypeAlias) {
-                funcType.aliasTy = ty
-            }
-            return funcType
-        } else if (let Some(tupleTy) <- (ty as TupleTy)) {
-            let tupleType = TupleType()
-            for (argTy in tupleTy.typeArgs) {
-                let fieldType = TypeNodeForTy(argTy)
-                tupleType.fieldTypes.add(fieldType)
-                hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(fieldType.aliasTy)
-            }
-            tupleType.SetTy(ty)
-            MarkFlatWrappedType(tupleType)
-            if (hasTypeAlias) {
-                tupleType.aliasTy = ty
-            }
-            return tupleType
-        }
-        return RefTypeForTy(ty)
-    }
-
-    private func RefTypeForTy(ty: Ty): RefType {
-        if (!CanWrapFlatRefType(ty.kind)) {
-            throw IllegalStateException("FlatBuffer cannot wrap semantic type as RefType: ${ty.String()}")
-        }
-        var hasTypeAlias = ty.kind == TypeKind.TYPE
-        let refType = RefType(ty.name)
-        for (argTy in ty.typeArgs) {
-            let typeArg = TypeNodeForTy(argTy)
-            refType.typeArguments.add(typeArg)
-            hasTypeAlias = hasTypeAlias || !Ty.IsInitialTy(typeArg.aliasTy)
-        }
-        refType.SetTy(ty)
-        if (let Some(decl) <- Ty.GetDeclPtrOfTy(Some(ty))) {
-            refType.ref.target = decl
-            if ((ty as ClassThisTy).isSome()) {
-                refType.ref.identifier = SrcIdentifier("This")
-            } else {
-                refType.ref.identifier = decl.identifier
-            }
-        }
-        if (hasTypeAlias) {
-            refType.aliasTy = ty
-        }
-        MarkFlatWrappedType(refType)
-        return refType
-    }
-
-    private func CanWrapFlatRefType(kind: TypeKind): Bool {
-        return kind == TypeKind.TYPE_ENUM || kind == TypeKind.TYPE_STRUCT || kind == TypeKind.TYPE_ARRAY ||
-            kind == TypeKind.TYPE_VARRAY || kind == TypeKind.TYPE_POINTER || kind == TypeKind.TYPE_CSTRING ||
-            kind == TypeKind.TYPE_CLASS || kind == TypeKind.TYPE_INTERFACE || kind == TypeKind.TYPE ||
-            kind == TypeKind.TYPE_GENERICS || kind == TypeKind.TYPE_NOTHING || kind == TypeKind.TYPE_INVALID
-    }
-
-    private func MarkFlatWrappedType(typeNode: Type): Unit {
-        typeNode.EnableAttr(Attribute.IMPORTED)
-        typeNode.EnableAttr(Attribute.COMPILER_ADD)
-        typeNode.EnableAttr(Attribute.IS_CHECK_VISITED)
-    }
-
-    private func UpdateFlatTypeNode(astType: Option<Type>, loadedType: Type): Type {
-        if (let None <- astType) {
-            return loadedType
-        }
-        let existing = astType.getOrThrow()
-        if (Ty.IsTyCorrect(loadedType.GetTy())) {
-            existing.SetTy(loadedType.GetTy().getOrThrow())
-            existing.EnableAttr(Attribute.IS_CHECK_VISITED)
-            if (let Some(refType) <- (existing as RefType)) {
-                refType.ref.target = loadedType.GetTarget()
-            } else if (let Some(qualifiedType) <- (existing as QualifiedType)) {
-                qualifiedType.target = loadedType.GetTarget()
-            }
-        }
-        return existing
-    }
 
     private func RootPackageName(fullPackageName: String): String {
         var idx: Int64 = 0
