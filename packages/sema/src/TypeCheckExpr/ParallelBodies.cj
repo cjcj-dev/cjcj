@@ -490,7 +490,7 @@ extend TypeChecker {
         buffer: DiagnosticEngine, walkerScratch: BodyWalkerScratch, trace: Bool,
         deferAfterCheck: Option<(FuncDecl) -> Bool>): Bool {
         let ast = BodyTypeckResults(item.decl, item.baseId, item.count, Int32(item.slot), ownerSlotByNodeId,
-            walkerScratch: walkerScratch, persistent: true)
+            walkerScratch: walkerScratch)
         let trash = ArrayList<(File, Node)>()
         SetBodyTrashBuffer(Some(trash))
         currentBodyResults = Some(ast)

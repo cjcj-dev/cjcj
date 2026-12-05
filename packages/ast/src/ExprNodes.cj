@@ -46,13 +46,16 @@ public open class Expr <: Node {
         get() { return bodyExpectedLocalMode.Read(this, storedExpectedLocalMode) }
         set(value) { if (!bodyExpectedLocalMode.Write(this, this, value)) { storedExpectedLocalMode = value } }
     }
-    private static let bodyDesugarExpr = BodyTypedField<Option<Expr>>(bodyDesugarExprBit,
-        { edits => edits.desugarExpr }, same: SameBodyReference<Expr>,
-        sema: ({ table, node => table.FindDesugarExpr(node) }, { table, node, value => table.SetDesugarExpr(node, value) }))
     private var storedDesugarExpr: Option<Expr> = None
     public mut prop desugarExpr: Option<Expr> {
-        get() { return bodyDesugarExpr.Read(this, storedDesugarExpr) }
-        set(value) { if (!bodyDesugarExpr.Write(this, storedDesugarExpr, value)) { storedDesugarExpr = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindDesugarExpr(this) ?? storedDesugarExpr }
+            return storedDesugarExpr
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetDesugarExpr(this, value) }
+            else { storedDesugarExpr = value }
+        }
     }
     private static let bodySourceExpr = BodyField<Expr, Option<Expr>>(
         { node, value => node.storedSourceExpr = value }, index: 15)
@@ -61,17 +64,16 @@ public open class Expr <: Node {
         get() { return bodySourceExpr.Read(this, storedSourceExpr) }
         set(value) { if (!bodySourceExpr.Write(this, this, value)) { storedSourceExpr = value } }
     }
-    private static let bodyMapExpr = BodyTypedField<Option<Expr>>(bodyMapExprBit,
-        { edits => edits.mapExpr }, same: SameBodyReference<Expr>,
-        sema: ({ table, node => table.FindMapExpr(node) }, { table, node, value => table.SetMapExpr(node, value) }))
     private var storedMapExpr: Option<Expr> = None
     public mut prop mapExpr: Option<Expr> {
-        get() { return bodyMapExpr.Read(this, storedMapExpr) }
-        set(value) { if (!bodyMapExpr.Write(this, storedMapExpr, value)) { storedMapExpr = value } }
-    }
-    func ApplyExprBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
-        if (row.Has(bodyDesugarExprBit)) { storedDesugarExpr = edits.desugarExpr[row.offset] }
-        if (row.Has(bodyMapExprBit)) { storedMapExpr = edits.mapExpr[row.offset] }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindMapExpr(this) ?? storedMapExpr }
+            return storedMapExpr
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetMapExpr(this, value) }
+            else { storedMapExpr = value }
+        }
     }
     func SetStoredDesugarExpr(value: Option<Expr>): Unit { storedDesugarExpr = value }
     func SetStoredMapExpr(value: Option<Expr>): Unit { storedMapExpr = value }
@@ -1372,8 +1374,6 @@ public class CallExpr <: Expr {
     public let args: ArrayList<FuncArg> = ArrayList<FuncArg>(0)
     public var rightParenPos: Position = INVALID_POSITION
     public var modal: Option<ASTModalInfo> = None
-    private static let bodyResolvedFunction = BodyTypedField<Option<FuncDecl>>(bodyResolvedFunctionBit,
-        { edits => edits.resolvedFunction }, same: SameBodyReference<FuncDecl>)
     private var storedResolvedFunction: Option<FuncDecl> = None
     public mut prop resolvedFunction: Option<FuncDecl> {
         get() {
@@ -1381,17 +1381,15 @@ public class CallExpr <: Expr {
                 if (table.CanRead(this) && (let Some(info) <- table.GetCallInfo(this))) { return info.resolvedFunction }
                 return storedResolvedFunction
             }
-            return bodyResolvedFunction.Read(this, storedResolvedFunction)
+            return storedResolvedFunction
         }
         set(value) {
             if (let Some(table) <- semaStorage) {
                 table.CheckWrite(this)
                 table.SetCallInfo(this, CallResolution(value, callKind))
-            } else if (!bodyResolvedFunction.Write(this, storedResolvedFunction, value)) { storedResolvedFunction = value }
+            } else { storedResolvedFunction = value }
         }
     }
-    private static let bodyCallKind = BodyTypedField<CallKind>(bodyCallKindBit,
-        { edits => edits.callKind }, same: { left, right => left == right })
     private var storedCallKind: CallKind = CallKind.CALL_INVALID
     public mut prop callKind: CallKind {
         get() {
@@ -1399,18 +1397,14 @@ public class CallExpr <: Expr {
                 if (table.CanRead(this) && (let Some(info) <- table.GetCallInfo(this))) { return info.callKind }
                 return storedCallKind
             }
-            return bodyCallKind.Read(this, storedCallKind)
+            return storedCallKind
         }
         set(value) {
             if (let Some(table) <- semaStorage) {
                 table.CheckWrite(this)
                 table.SetCallInfo(this, CallResolution(resolvedFunction, value))
-            } else if (!bodyCallKind.Write(this, storedCallKind, value)) { storedCallKind = value }
+            } else { storedCallKind = value }
         }
-    }
-    func ApplyCallBodyFields(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
-        if (row.Has(bodyResolvedFunctionBit)) { storedResolvedFunction = edits.resolvedFunction[row.offset] }
-        if (row.Has(bodyCallKindBit)) { storedCallKind = edits.callKind[row.offset] }
     }
     func SetStoredCallInfo(info: CallResolution): Unit {
         storedResolvedFunction = info.resolvedFunction
@@ -1579,7 +1573,6 @@ public open class NameReferenceExpr <: Expr {
     }
 
     public var rightAnglePos: Position = INVALID_POSITION
-    private static let bodyInstantiationTypes = BodyTypedField<Option<ArrayList<Ty>>>(bodyInstantiationTypesBit, { edits => edits.instantiationTypes })
     private let storedInstantiationTypes = AtomicOptionReference<ArrayList<Ty>>(None)
     private func EditNameRef(table: PackageSemaTable): NameRefResolution {
         table.CheckWrite(this)
@@ -1604,19 +1597,6 @@ public open class NameReferenceExpr <: Expr {
                     }
                     table.SetNameRefInfo(this, info.WithTypes(Some(types)))
                     return types
-                }
-            } else if (let Some(results) <- CurrentBodyResults()) {
-                let offset = results.WriteOffset(this)
-                if (offset >= 0) {
-                    let edited = results.typed.instantiationTypes.get(Int32(offset))
-                    if ((let Some(value) <- edited) && (let Some(list) <- value)) { return list }
-                    let list = if (edited.isSome()) {
-                        ArrayList<Ty>(0)
-                    } else {
-                        synchronized(LazyFieldLock()) { CopyBodyList(storedInstantiationTypes.load()).getOrThrow() }
-                    }
-                    bodyInstantiationTypes.SetAt(results, this, offset, Some(list))
-                    return list
                 }
             }
             if (let Some(value) <- storedInstantiationTypes.load()) {
@@ -1650,8 +1630,6 @@ public open class NameReferenceExpr <: Expr {
             }
             return storedInstantiationTypes.load()
         }
-        if ((let Some(results) <- CurrentBodyResults()) &&
-            (let Some(value) <- bodyInstantiationTypes.Find(results, this))) { return value }
         return storedInstantiationTypes.load()
     }
 
@@ -1666,28 +1644,10 @@ public open class NameReferenceExpr <: Expr {
             table.SetNameRefInfo(this, info.WithTypes(None, cleared: true))
             return
         }
-        if (let Some(results) <- CurrentBodyResults()) {
-            let offset = results.WriteOffset(this)
-            if (offset >= 0) {
-                if (let Some(value) <- results.typed.instantiationTypes.get(Int32(offset))) {
-                    ClearBodyList(value)
-                }
-                bodyInstantiationTypes.SetAt(results, this, offset, None)
-                results.editedMask[offset] |= bodyClearInstantiationTypesBit
-                return
-            }
-        }
         synchronized(LazyFieldLock()) {
             let old = storedInstantiationTypes.load()
             storedInstantiationTypes.store(None)
             ClearBodyList(old)
-        }
-    }
-
-    func ApplyInstantiationTypes(row: BodyNodeEdit, edits: BodyTypedEdits): Unit {
-        synchronized(LazyFieldLock()) {
-            storedInstantiationTypes.store(ApplyBodyList(storedInstantiationTypes.load(),
-                edits.instantiationTypes[row.offset], row.Has(bodyClearInstantiationTypesBit)))
         }
     }
 
@@ -1875,8 +1835,14 @@ public class MemberAccess <: NameReferenceExpr {
     private var storedTarget: Option<Decl> = None
     func SetStoredTarget(value: Option<Decl>): Unit { storedTarget = value }
     public mut prop target: Option<Decl> {
-        get() { return bodyTargetField.Read(this, storedTarget) }
-        set(value) { if (!bodyTargetField.Write(this, storedTarget, value)) { storedTarget = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindTarget(this) ?? storedTarget }
+            return storedTarget
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetTarget(this, value) }
+            else { storedTarget = value }
+        }
     }
     private static let bodyFoundUpperBoundMap = BodyField<MemberAccess, Option<ArrayList<(Decl, ArrayList<Ty>)>>>(
         { node, value, cleared =>

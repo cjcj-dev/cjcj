@@ -164,7 +164,7 @@ public func CheckFuncAccessLevelValidity(fd: FuncDecl, diag: BasicDiagnosticEngi
 
 public func CheckPatternVarAccessLevelValidity(pattern: Pattern, diag: BasicDiagnosticEngine): Unit {
     let limitedDecls = ArrayList<(Node, Decl)>()
-    let walker = Walker(pattern, visitPre: { node: Node =>
+    let walker = Walker(pattern, localVisits: true, visitPre: { node: Node =>
         if (let Some(vd) <- (node as VarDecl)) {
             let (inDecl, accessible) = IsAccessible(vd.GetTy(), GetAccessLevel(vd))
             if (!accessible) {

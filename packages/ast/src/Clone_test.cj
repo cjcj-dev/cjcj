@@ -19,14 +19,17 @@ class CloneTest {
         expr.curFile = Some(File())
         ctx.AssignNodeId(expr)
         ctx.AssignNodeId(typeArg)
-        let results = BodyTypeckResults(expr, 0, 1, 0, [0i32, 1i32])
+        let slots = [0i32, 1i32]
+        let nodes: Array<Node> = [expr, typeArg]
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 2)
+        let results = BodyTypeckResults(expr, 0, 1, 0, slots)
         let mark = expr.visitedByWalkerID
         let typeMark = typeArg.visitedByWalkerID
         let checked = PrimitiveTy(TypeKind.TYPE_INT32)
         let completed = [false]
 
-        WithParallelBodySema({ =>
-            try {
+        table.RunBodyWorkers({ =>
+            try (guard = table.BeginSlotWrite(0)) {
                 results.Run<Unit>({ =>
                     expr.SetTy(checked)
                     let cloned = (ASTCloner.Clone(expr, SetIsClonedSourceCode) as RefExpr).getOrThrow()
@@ -42,7 +45,8 @@ class CloneTest {
                     clonedType.typeArguments.add(PrimitiveType())
                     completed[0] = true
                 })
-            } catch (_: BodySemaCloneException) { () }
+                table.ClearRange(0, 0, 1, nodes)
+            }
         })
 
         @Expect(completed[0])

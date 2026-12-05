@@ -747,19 +747,13 @@ private func CheckAccessLevelByFile(pkg: Package, diag: BasicDiagnosticEngine, t
     }
     let roots = ArrayList<Node>(pkg.files.size)
     for (file in pkg.files) { roots.add(file) }
-    // Pattern access checks use an ordinary Walker. An empty body overlay gives those walks
-    // private visitation marks and zero ownership of existing AST nodes.
-    WithParallelBodySema({ =>
-        ReplayLegalityDiagnostics(diag, roots, threadNum, { root, worker =>
-            let file = (root as File).getOrThrow()
-            BodyTypeckResults(file, 0, 0, 0i32, []).Run<Unit>({ =>
-                for (decl in file.decls) {
-                    if (!decl.TestAttr(Attribute.PRIVATE) && !decl.TestAttr(Attribute.FROM_COMMON_PART)) {
-                        CheckNonPrivateDeclAccessLevelValidity(decl, worker)
-                    }
-                }
-            })
-        })
+    ReplayLegalityDiagnostics(diag, roots, threadNum, { root, worker =>
+        let file = (root as File).getOrThrow()
+        for (decl in file.decls) {
+            if (!decl.TestAttr(Attribute.PRIVATE) && !decl.TestAttr(Attribute.FROM_COMMON_PART)) {
+                CheckNonPrivateDeclAccessLevelValidity(decl, worker)
+            }
+        }
     })
 }
 

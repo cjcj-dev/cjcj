@@ -181,17 +181,21 @@ public class BodyTypeckResultsTest {
         slots[Int64(ctx.GetNodeId(foreignNode).raw)] = 1
         // Include the foreign node in the numeric range deliberately. The
         // slot entry still makes it ineligible for this worker's writes.
+        let nodes = ctx.GetPackageSemaNodes(pkg)
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 2)
         let results = BodyTypeckResults(own, base, 2, 0, slots)
         let rejected = [false]
-        WithParallelBodySema({ =>
-            results.Run<Unit>({ =>
-                own.EnableAttr(Attribute.IS_CAPTURE)
-                try {
-                    foreignNode.EnableAttr(Attribute.IS_CAPTURE)
-                } catch (_: ForeignBodyWriteException) {
-                    rejected[0] = true
-                }
-            })
+        table.RunBodyWorkers({ =>
+            try (guard = table.BeginSlotWrite(0)) {
+                results.Run<Unit>({ =>
+                    own.EnableAttr(Attribute.IS_CAPTURE)
+                    try {
+                        foreignNode.EnableAttr(Attribute.IS_CAPTURE)
+                    } catch (_: ForeignBodyWriteException) {
+                        rejected[0] = true
+                    }
+                })
+            }
         })
         @Expect(rejected[0] && !foreignNode.TestAttr(Attribute.IS_CAPTURE))
     }

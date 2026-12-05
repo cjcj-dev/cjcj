@@ -8,7 +8,7 @@ import std.unittest.testmacro.*
 @Test
 public class BodyTypeckResultsStorageTest {
     @TestCase
-    public func clearingSubrangeDropsDenseAndSparseEdits(): Unit {
+    public func discardingColdEditsPreservesBackingListsAndWalkerMarks(): Unit {
         let pkg = Package("storage")
         let file = File()
         let root = VarDecl()
@@ -24,28 +24,13 @@ public class BodyTypeckResultsStorageTest {
         let slots = Array<Int32>(ctx.GetAssignedNodeCount(), repeat: 0)
         let result = BodyTypeckResults(root, base, child - base + 1, 0, slots)
         let mark = parsed.visitedByWalkerID
-        let ty = PrimitiveTy(TypeKind.TYPE_INT64)
         WithParallelBodySema({ =>
             result.Run<Unit>({ =>
-                root.EnableAttr(Attribute.IS_CHECK_VISITED)
-                parsed.EnableAttr(Attribute.IS_CAPTURE)
-                parsed.SetTy(ty)
-                parsed.ref.target = Some(root)
                 parsed.ref.targets.clear()
                 let _ = Walker(parsed).Walk()
-                @Expect(parsed.TestAttr(Attribute.IS_CAPTURE) && parsed.ref.target.isSome())
                 @Expect(parsed.ref.targets.isEmpty())
-                @Expect(parsed.TyKind(), TypeKind.TYPE_INT64)
-                result.ClearRange(child, child + 1)
-                @Expect(!parsed.TestAttr(Attribute.IS_CAPTURE) && parsed.ref.target.isNone())
-                @Expect(parsed.ref.targets.size, 1)
-                @Expect(parsed.TyKind(), TypeKind.TYPE_INITIAL)
             })
         })
-        @Expect(!root.TestAttr(Attribute.IS_CHECK_VISITED))
-        result.ApplyToAST()
-        @Expect(root.TestAttr(Attribute.IS_CHECK_VISITED))
-        @Expect(!parsed.TestAttr(Attribute.IS_CAPTURE) && parsed.ref.target.isNone())
         @Expect(parsed.ref.targets.size, 1)
         @Expect(parsed.visitedByWalkerID, mark)
     }
@@ -142,29 +127,29 @@ public class BodyTypeckResultsStorageTest {
         let ctx = ASTContext(Package("publication"))
         let expr = RefExpr()
         ctx.AssignNodeId(expr)
-        let original = expr.instTys
-        original.add(PrimitiveTy(TypeKind.TYPE_INT32))
-        let replacement = PrimitiveTy(TypeKind.TYPE_INT64)
+        let original = expr.ref.targets
+        original.add(None)
+        let replacement = VarDecl()
         let slots: Array<Int32> = [0]
         let results = BodyTypeckResults(expr, 0, 1, 0, slots)
         WithParallelBodySema({ =>
             results.Run<Unit>({ =>
-                expr.ClearInstantiationTypes()
-                expr.instTys.add(replacement)
+                expr.ref.ClearTargets()
+                expr.ref.targets.add(Some(replacement))
             })
         })
         let delta = results.Seal()
         delta.ApplyToAST()
-        let installed = expr.instTys
+        let installed = expr.ref.targets
         @Expect(original.isEmpty())
         @Expect(!refEq(original, installed))
 
         var rejected = false
         try { delta.ApplyToAST() } catch (_: IllegalStateException) { rejected = true }
         @Expect(rejected)
-        @Expect(refEq(installed, expr.instTys))
+        @Expect(refEq(installed, expr.ref.targets))
         @Assert(installed.size, 1)
-        @Expect(refEq(installed[0], replacement))
+        @Expect(refEq(installed[0].getOrThrow(), replacement))
     }
 
     @TestCase
@@ -183,6 +168,8 @@ public class BodyTypeckResultsStorageTest {
             oldTargets[i].add(None)
         }
         let slots: Array<Int32> = [0, 1]
+        let nodes: Array<Node> = [left, right]
+        let table = ctx.AttachPackageSemaTable(nodes, slots, 2)
         let staged = Barrier(3)
         let release = Barrier(3)
         let privateViewsCleared = [false, false]
@@ -214,27 +201,32 @@ public class BodyTypeckResultsStorageTest {
             })
         }
 
-        WithParallelBodySema({ =>
+        table.RunBodyWorkers({ =>
             let first = spawn {
                 let results = BodyTypeckResults(left, 0, 1, 0, slots)
-                runWorker(0, results)
+                try (guard = table.BeginSlotWrite(0)) { runWorker(0, results) }
                 results.Seal()
             }
             let second = spawn {
                 let results = BodyTypeckResults(right, 1, 1, 1, slots)
-                try {
-                    runWorker(1, results)
-                    false
-                } catch (_: ForeignBodyWriteException) {
-                    true
+                var rejected = false
+                try (guard = table.BeginSlotWrite(1)) {
+                    try {
+                        runWorker(1, results)
+                    } catch (_: ForeignBodyWriteException) {
+                        table.ClearRange(1, 1, 1, nodes, nodeOffset: 1)
+                        rejected = true
+                    }
                 }
+                rejected
             }
             staged.wait()
             try {
                 observedBacking[0] = oldTypes[0].size == 1 && oldTypes[1].size == 1 &&
                     refEq(oldTypes[0][0], integer) && refEq(oldTypes[1][0], integer) &&
                     oldTargets[0].size == 1 && oldTargets[1].size == 1 &&
-                    refEq(left.instTys, oldTypes[0]) && refEq(right.instTys, oldTypes[1])
+                    refEq(left.GetInstantiationTypesOrNone().getOrThrow(), oldTypes[0]) &&
+                    refEq(right.GetInstantiationTypesOrNone().getOrThrow(), oldTypes[1])
                 try { unpublished.ApplyToAST() } catch (_: IllegalStateException) { rejectedPublication[0] = true }
                 try { sealed.ApplyToAST() } catch (_: IllegalStateException) { rejectedPublication[1] = true }
             } finally {

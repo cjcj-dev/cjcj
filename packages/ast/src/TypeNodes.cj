@@ -335,8 +335,14 @@ public class QualifiedType <: Type {
     private var storedTarget: Option<Decl> = None
     func SetStoredTarget(value: Option<Decl>): Unit { storedTarget = value }
     public mut prop target: Option<Decl> {
-        get() { return bodyTargetField.Read(this, storedTarget) }
-        set(value) { if (!bodyTargetField.Write(this, storedTarget, value)) { storedTarget = value } }
+        get() {
+            if (let Some(table) <- ReadSemaTable()) { return table.FindTarget(this) ?? storedTarget }
+            return storedTarget
+        }
+        set(value) {
+            if (let Some(table) <- semaStorage) { table.SetTarget(this, value) }
+            else { storedTarget = value }
+        }
     }
 
     public init() {
