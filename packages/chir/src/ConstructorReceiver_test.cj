@@ -40,7 +40,7 @@ class ConstructorReceiverTest {
         let pkg = builder.CreatePackage("receiver_abi")
         let ctor = MakeConstructor(builder)
         pkg.SetPackageLiteralInitFunc(ctor)
-        let bytes = CHIRSerializer.Serialize(pkg)
+        let bytes = ChirArenaSerializer.SerializeLegacyPackage(pkg)
         try {
             let restored = CHIRBuilder(CHIRContext())
             @Assert(CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, restored))

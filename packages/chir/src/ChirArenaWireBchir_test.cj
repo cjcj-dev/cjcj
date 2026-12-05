@@ -74,7 +74,7 @@ private class WireFixture {
     }
 
     func Decode(): ChirArenaWirePackage {
-        return CHIRDeserializer.DeserializeArena(WireBytes(CHIRSerializer.Serialize(pkg)))
+        return CHIRDeserializer.DeserializeArena(WireBytes(ChirArenaSerializer.SerializeLegacyPackage(pkg)))
     }
 
     func Native(): ChirArenaWirePackage {
@@ -91,7 +91,7 @@ private class WireFixture {
 
     func Back(decoded: ChirArenaWirePackage): Package {
         let b = CHIRBuilder(CHIRContext())
-        let bytes = CHIRSerializer.Serialize(decoded)
+        let bytes = ChirArenaSerializer.Serialize(decoded)
         try {
             if (!CHIRDeserializer.Deserialize(bytes.GetBufferPointer(), bytes.size, b)) {
                 throw IllegalStateException("legacy CR01 reader failed")
@@ -100,19 +100,19 @@ private class WireFixture {
         return b.context.GetCurPackage().getOrThrow()
     }
 
-    // Re-emit both reconstructed packages with the same legacy writer. Its
-    // traversal assigns canonical wire IDs independent of arena allocation.
+    // Compare the legacy reader directly with the arena decode/re-encode path.
+    // Re-emit both reconstructed packages to compare their wire representations.
     func Differential(decoded: ChirArenaWirePackage): Package {
         let restored = Back(decoded)
-        let input = CHIRSerializer.Serialize(pkg)
+        let input = ChirArenaSerializer.SerializeLegacyPackage(pkg)
         let control = CHIRBuilder(CHIRContext())
         try {
             if (!CHIRDeserializer.Deserialize(input.GetBufferPointer(), input.size, control)) {
                 throw IllegalStateException("legacy control decode failed")
             }
         } finally { input.close() }
-        let expected = WireBytes(CHIRSerializer.Serialize(control.context.GetCurPackage().getOrThrow()))
-        let actual = WireBytes(CHIRSerializer.Serialize(restored))
+        let expected = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(control.context.GetCurPackage().getOrThrow()))
+        let actual = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(restored))
         @Expect(actual == expected, true)
         return restored
     }
@@ -165,9 +165,9 @@ class ChirArenaWireBchirTest {
         }
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
         let native = f.Native()
-        let fromLegacy = f.Decode()
+        let fromShells = f.Decode()
         let fromArena = ChirArenaDeserializer.Deserialize(WireBytes(ChirArenaSerializer.Serialize(native)))
-        for (pkg in [fromLegacy, native, fromArena]) {
+        for (pkg in [fromShells, native, fromArena]) {
             let types = pkg.types
             @Assert(pkg.definitions.size, 3)
             for (id in pkg.definitions) {
@@ -337,7 +337,7 @@ class ChirArenaWireBchirTest {
         f.pkg.SetPackageLiteralInitFunc(second)
         let path = "chir-arena-file-and-distinct-roots.cr01"
         try {
-            CHIRSerializer.Serialize(f.Native(), path)
+            ChirArenaSerializer.Serialize(f.Native(), path)
             let restored = f.Back(CHIRDeserializer.DeserializeArena(path))
             @Expect(restored.GetPackageInitFunc().getOrThrow().GetIdentifier(), "@run")
             @Expect(restored.GetPackageLiteralInitFunc().getOrThrow().GetIdentifier(), "@literal")
@@ -348,7 +348,7 @@ class ChirArenaWireBchirTest {
     func IncorrectIdentifierRejected(): Unit {
         let f = WireFixture()
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         bytes[4] = 0
         @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
@@ -357,7 +357,7 @@ class ChirArenaWireBchirTest {
     func InvalidRootOffsetRejected(): Unit {
         let f = WireFixture()
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         for (i in 0..4) { bytes[i] = 0xffu8 }
         @Expect(ArenaThrows<IllegalArgumentException>({ => let _ = ChirArenaDeserializer.Deserialize(bytes) }))
     }
@@ -367,7 +367,7 @@ class ChirArenaWireBchirTest {
         let f = WireFixture()
         f.entry.Set<MatchCaseId, Option<Int64>>(Some(321))
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         let pkg = GetCHIRPackage(bytes)
         let block = PackageFormat_Block(bytes, WireValuePos(pkg, CHIRFB_VALUE_ELEM_BLOCK))
         let base = block.GetBase().getOrThrow().GetBase().getOrThrow()
@@ -387,16 +387,29 @@ class ChirArenaWireBchirTest {
     @TestCase
     func InvalidGlobalInitializerMatchCaseIdRejected(): Unit {
         let f = WireFixture()
-        let literal = f.b.CreateLiteralValue(IntLiteral(42), f.intTy)
+        let literal = IntLiteral(42)
         literal.Set<MatchCaseId, Option<Int64>>(Some(321))
+        f.entry.AppendExpression(f.b.CreateConstant(f.intTy, literal, f.entry))
         let global = f.b.CreateGlobalVar(f.b.context.GetRefTy(f.intTy), "answer", packageName: "wire")
-        global.SetInitializer(literal)
+        global.SetInitializer(f.b.CreateLiteralValue(IntLiteral(43), f.intTy))
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
-        let pos = WireValuePos(GetCHIRPackage(bytes), CHIRFB_VALUE_ELEM_INT_LITERAL)
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
+        let wire = GetCHIRPackage(bytes)
+        let exprPos = (wire.GetExprs().getOrThrow().Get(0) as Int64).getOrThrow()
+        let constant = PackageFormat_Expression(bytes, exprPos)
+        let literalId = constant.GetOperands().getOrThrow().Get(0, 0u32)
+        let pos = (wire.GetValues().getOrThrow().Get(literalId - 1) as Int64).getOrThrow()
         let value = PackageFormat_IntLiteral(bytes, pos).GetBase().getOrThrow().GetBase().getOrThrow()
         let base = value.GetBase().getOrThrow()
         @Assert(base.GetAnnos_type().getOrThrow().Get(0, 0u8), CHIRFB_ANNOTATION_MATCH_CASE_ID)
+        // Global initializer constants carry no annotations in the arena writer.
+        // Point the initializer at the annotated body literal to exercise that wire input.
+        let globalPos = WireValuePos(wire, CHIRFB_VALUE_ELEM_GLOBAL_VAR)
+        let raw = PackageFormat_GlobalVar(bytes, globalPos)
+        let initializerField = globalPos + Int64(raw.GetOptionalFieldOffset(CHIRFB_GLOBAL_VAR_VT_INITIALIZER))
+        for (i in 0..4) { bytes[initializerField + i] = UInt8((literalId >> UInt32(8 * i)) & 0xffu32) }
+        @Assert(raw.GetInitializer(), literalId)
+        @Expect(ChirArenaDeserializer.Deserialize(bytes).globals.size, 1)
         let anno = (base.GetAnnos().getOrThrow().Get(0) as Int64).getOrThrow()
         // Clear only this annotation's vtable offset.
         for (i in 0..4) { bytes[anno + i] = 0 }
@@ -409,7 +422,7 @@ class ChirArenaWireBchirTest {
         let def = f.b.CreateStruct(INVALID_LOCATION, "S", "S", "wire", false)
         def.SetType(f.b.context.GetStructTy(def, ArrayList<Type>()))
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         let pkg = GetCHIRPackage(bytes)
         for (tags in [pkg.GetTypes_type().getOrThrow(), pkg.GetDefs_type().getOrThrow()]) {
             let unknown = bytes.clone()
@@ -422,7 +435,7 @@ class ChirArenaWireBchirTest {
     func InvalidFunctionTypeArgumentsRejected(): Unit {
         let f = WireFixture()
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         let pkg = GetCHIRPackage(bytes)
         let tags = pkg.GetTypes_type().getOrThrow()
         for (i in 0..tags.size()) {
@@ -450,11 +463,14 @@ class ChirArenaWireBchirTest {
         let condition = f.b.CreateConstant(f.b.context.GetBoolTy(), BoolLiteral(true), f.entry)
         f.entry.AppendExpression(condition)
         f.entry.AppendExpression(f.b.CreateBranch(condition.GetResult().getOrThrow(), left, right, f.entry))
-        // Insert the edges in the opposite order from the block directory.
         right.AppendExpression(f.b.CreateGoTo(join, right))
         left.AppendExpression(f.b.CreateGoTo(join, left))
         join.AppendExpression(f.b.CreateExit(None, join))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        // Encode predecessors in the opposite order from the block directory.
+        let wire = f.Native()
+        let key = (UInt64(wire.functions[0].FunctionId()) << 32) | 3u64
+        wire.metadata.predecessorOrder[key] = [2u32, 1u32]
+        let bytes = WireBytes(ChirArenaSerializer.Serialize(wire))
         let decoded = ChirArenaDeserializer.Deserialize(bytes)
         let reencoded = WireBytes(ChirArenaSerializer.Serialize(decoded))
         for (data in [bytes, reencoded]) {
@@ -485,7 +501,7 @@ class ChirArenaWireBchirTest {
         inner.AppendExpression(f.b.CreateExit(None, inner))
         f.entry.AppendExpression(lambda)
         f.entry.AppendExpression(f.b.CreateExit(None, f.entry))
-        let bytes = WireBytes(CHIRSerializer.Serialize(f.pkg))
+        let bytes = WireBytes(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         ChirArenaDeserializer.Deserialize(bytes)
         let pkg = GetCHIRPackage(bytes)
         let paramPos = WireValuePos(pkg, CHIRFB_VALUE_ELEM_PARAMETER)

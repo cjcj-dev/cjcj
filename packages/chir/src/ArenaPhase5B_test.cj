@@ -2251,7 +2251,7 @@ public class ArenaPhase5BTest {
     @TestCase
     public func cleanupImportedFunctionWithDefaultHelperRemapsHostParamAcrossCR01(): Unit {
         let (f, _) = ImportedDefaultHostFixture()
-        let decoded = Phase5BDecode(CHIRSerializer.Serialize(f.pkg))
+        let decoded = Phase5BDecode(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         ExpectDetachedDefaultHostLinks(ChirArenaPackage.BuildFromWirePackage(decoded))
     }
 
@@ -2392,9 +2392,8 @@ public class ArenaPhase5BTest {
         raw.SetOriginalLambdaInfo(FuncSigInfo(signature, funcName: "sourceLambda",
             genericTypeParams: ArrayList<GenericType>([original])))
         f.Exit(block)
-        let pkg = BuildArenaPhase5BPackage(f.pkg)
-        let expected = Phase5BDecode(CHIRSerializer.Serialize(f.pkg))
-        for (wire in [expected, Phase5BRoundTrip(ArenaPhase5BWirePackage(pkg))]) {
+        let before = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(f.pkg))
+        for (wire in [before, Phase5BRoundTrip(before)]) {
             let id = Phase5BFunctionNamed(wire, name).FunctionId()
             let extra = wire.metadata.funcs[id]
             @Expect(wire.types.ReadString(extra.originalName), "sourceLambda")

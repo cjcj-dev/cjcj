@@ -690,7 +690,7 @@ class ArenaClosureConversionTest {
         let wire = f.pkg.ToWirePackage()
         // Hand the same converted fixture to the native codegen verifier when requested.
         if (let Some(path) <- getVariable("CJCJ_CHIR_NATIVE_TEST_FIXTURE")) {
-            CHIRSerializer.Serialize(wire, path)
+            ChirArenaSerializer.Serialize(wire, path)
         }
         let code = BCHIR()
         CHIR2BCHIR.CompilePackage(wire, code, BasicSourceManager())

@@ -392,7 +392,7 @@ class ArenaDeclarationSyncTest {
         helper.SetParamDftValHostParam(first)
         let anno = CustomAnnoInstance("LaterParam", ArrayList<String>(), INVALID_LOCATION)
         second.SetAnnoInfo(AnnoInfo("none", ArrayList<CustomAnnoInstance>([anno])))
-        try (buffer = CHIRSerializer.Serialize(f.cold)) {
+        try (buffer = ChirArenaSerializer.SerializeLegacyPackage(f.cold)) {
             let bytes = Array<UInt8>(buffer.size, { i => unsafe { buffer.GetBufferPointer().read(i) } })
             let arena = ChirArenaPackage.BuildFromWirePackage(CHIRDeserializer.DeserializeArena(bytes))
             let fresh = ColdSyncFixture()

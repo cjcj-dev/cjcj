@@ -12,6 +12,7 @@ main(): Int64 {
     let pkg = builder.CreatePackage("unreachable_serialization")
     let host = builder.CreateFunction(context.GetFuncTy(ArrayList<Type>(), context.GetUnitTy()),
         "host", srcCodeIdentifier: "host", packageName: "unreachable_serialization")
+    pkg.SetPackageLiteralInitFunc(host)
     let body = builder.CreateBlockGroup(host)
     host.InitBody(body)
     let entry = builder.CreateBlock(body)
@@ -33,7 +34,8 @@ main(): Int64 {
     tableBlock.Set<MatchCaseId, Option<Int64>>(Some(7))
     tableBlock.AppendExpression(table)
     end.AppendExpression(builder.CreateExit(None, end))
-    CHIRSerializer.Serialize(pkg, "unreachable-serialization.chir", ToCHIRPhase.RAW)
+    let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
+    ChirArenaSerializer.Serialize(wire, "unreachable-serialization.chir")
 
     let restoredContext = CHIRContext()
     let restoredBuilder = CHIRBuilder(restoredContext)

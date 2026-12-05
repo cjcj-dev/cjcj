@@ -769,9 +769,12 @@ class ArenaPhase5CTest {
             a.AppendExpression(f.b.CreateGoTo(join, a))
             f.Exit(join)
             f.Exit(ok)
-            // The producer connected B before A. Decoding visits the blocks in
-            // A,B order and retains B,A in its separate CR01 metadata.
-            let pkg = f.Decode(CHIRSerializer.Serialize(f.pkg))
+            // Encode B,A explicitly. Decoding visits blocks in A,B order and
+            // retains B,A in the CR01 metadata until an edit invalidates it.
+            let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(f.pkg))
+            let key = (UInt64(wire.functions[0].FunctionId()) << 32) | 3u64
+            wire.metadata.predecessorOrder[key] = [2u32, 1u32]
+            let pkg = f.Decode(ChirArenaSerializer.Serialize(wire))
             @Assert(pkg.wireMetadata.predecessorOrder.size, 1)
             let body = pkg.GetBody(0).getOrThrow()
             body.Unfreeze()
@@ -779,7 +782,7 @@ class ArenaPhase5CTest {
                 else { ArenaLocalOptRunner.RunOnPackage(pkg, 2) }
             @Expect(changes, 1)
             @Expect(pkg.wireMetadata.predecessorOrder.size, 0)
-            let copy = f.Decode(CHIRSerializer.Serialize(pkg.ToWirePackage())).GetBody(0).getOrThrow()
+            let copy = f.Decode(ChirArenaSerializer.Serialize(pkg.ToWirePackage())).GetBody(0).getOrThrow()
             @Assert(copy.ReadBlock(3).predLen, 1u32)
             @Expect(copy.Predecessor(3, 0), 1u32)
         }
@@ -789,7 +792,7 @@ class ArenaPhase5CTest {
         for (skip in [true, false]) {
             let f = Phase5Fixture()
             AddBranch(f, skip)
-            let pkg = f.Decode(CHIRSerializer.Serialize(f.pkg))
+            let pkg = f.Decode(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
             let diag = f.Diag()
             ArenaRulesChecking(diag).RunOnPackage(pkg, 2)
             let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
@@ -809,7 +812,7 @@ class ArenaPhase5CTest {
         ctor.SetDebugLocation(f.Location(4))
         ctor.SetDebugLocationInfoForWarning(f.Location(8))
         f.Exit(entry)
-        let native = f.Decode(CHIRSerializer.Serialize(f.pkg))
+        let native = f.Decode(ChirArenaSerializer.SerializeLegacyPackage(f.pkg))
         let diag = f.Diag()
         ArenaRulesChecking(diag).RunOnPackage(native, 2)
         let reports = diag.GetCategoryDiagnostic(DiagCategory.CHIR)
