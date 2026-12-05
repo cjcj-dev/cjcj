@@ -555,8 +555,10 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                 }
                 @Assert(functions.size, 1)
                 let ir = functions[0]
-                @Expect(ir.contains("%TypeInfo* %ti.T") && ir.contains("%TypeInfo* %ti.R"))
-                @Expect(!ir.contains("%TypeInfo* null"))
+                let typeInfoPtr = if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { "ptr" } else { "%TypeInfo*" }
+                @Expect(ir.contains(typeInfoPtr + " %ti.T") && ir.contains(typeInfoPtr + " %ti.R"))
+                let nullArgs = ir.split("\n").filter({ line => line.contains(typeInfoPtr + " null") }).toArray()
+                @Expect(nullArgs, Array<String>())
             } finally {
                 ClearPackageModules(modules)
             }
