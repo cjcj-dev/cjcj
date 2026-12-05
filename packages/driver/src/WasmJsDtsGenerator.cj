@@ -92,6 +92,7 @@ private class JsDeclarations {
                     match (f.op) {
                         case "ctor" => hasCtor = true; out.append("  constructor" + params(f) + ";\n")
                         case "method" => out.append("  " + f.name + params(f) + ": " + ts(f.result) + ";\n")
+                        case "static-method" => out.append("  static " + f.name + params(f) + ": " + ts(f.result) + ";\n")
                         case "field" => out.append("  " + f.name + ": " + ts(f.result) + ";\n")
                         case "get" =>
                             var mutable = false
@@ -104,7 +105,7 @@ private class JsDeclarations {
                 }
                 if (concrete) {
                     if (!hasCtor) { out.append("  private constructor();\n") }
-                    out.append("  release(): void;\n")
+                    out.append("  release(): void;\n  dispose(): void;\n")
                 }
                 out.append("}\n")
                 if (!concrete) {

@@ -204,7 +204,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     jsRequire(r.size >= 7, "invalid function")
                     operations.add(JsOperation(r, "func", "", r[3]))
                 case "member" =>
-                    jsRequire(r.size >= 7 && ["ctor","method","get","set","field"].contains(r[2]), "invalid member")
+                    jsRequire(r.size >= 7 && ["ctor","method","static-method","get","set","field"].contains(r[2]), "invalid member")
                     let excluded = r.size % 2 == 0 && r[r.size-1] == "Invisible"
                     let member = JsOperation(if (excluded) { r[..r.size-1] } else { r }, r[2], r[1], r[3])
                     if (!excluded) { operations.add(member) }
@@ -315,7 +315,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
         for (f in operations) {
             let result = resolveType(f.result)
             jsRequire(!result.contains("<Async<") && !(jsOuter(result) == "Async" &&
-                !["func","method","import"].contains(f.op)), "invalid suspending signature " + f.name)
+                !["func","method","static-method","import"].contains(f.op)), "invalid suspending signature " + f.name)
             jsRequire(!(jsOuter(result) == "Future" && ["import","callback"].contains(f.op)), "Future is a guest result")
             for (t in f.params) {
                 let param = resolveType(t)
@@ -338,7 +338,8 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                 let owner = types.get(f.owner) ?? throw IllegalArgumentException("unknown member owner " + f.owner)
                 jsRequire(owner[0].startsWith("export-"), "invalid member owner")
                 if (owner[0] == "export-class") {
-                    jsRequire(f.name != "release" && f.op != "field" && (f.name == "constructor") == (f.op == "ctor"),
+                    jsRequire(f.name != "release" && f.name != "dispose" && f.op != "field" &&
+                        !(f.op == "static-method" && ["name","length","prototype","caller","arguments"].contains(f.name)) && (f.name == "constructor") == (f.op == "ctor"),
                         "invalid class member " + key)
                 } else if (owner[0] == "export-struct") {
                     jsRequire(f.op == "field", "invalid struct field " + key)
@@ -352,7 +353,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
             let previous = grouped.get(key) ?? ArrayList<JsOperation>()
             for (p in previous) {
                 if ((p.op == "get" && f.op == "set") || (p.op == "set" && f.op == "get")) { continue }
-                jsRequire(groups.contains(key) && p.op == f.op && ["func","method","ctor"].contains(f.op) &&
+                jsRequire(groups.contains(key) && p.op == f.op && ["func","method","static-method","ctor"].contains(f.op) &&
                     f.row[0] != "export-var" && p.row[0] != "export-var" && f.symbol != p.symbol, "duplicate export " + key)
                 var disjoint = p.params.size != f.params.size
                 if (!disjoint) {

@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, Ty, VarDecl, WasmJsAnnotationInfo}
 import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -33,6 +33,62 @@ public class WasmJsSurface {
     private let groups = HashSet<String>()
     private var asyncCalls = false
     private var manifest = ""
+    private let classes = JsClassBridges()
+    private let classNames = HashSet<String>()
+
+    public func Prepare(pkg: Package): Unit {
+        PrepareWasmJsGlobals(pkg)
+        classes.prepare(pkg)
+    }
+
+    private func boundaryType(t: Ty): String {
+        if (let Some(d) <- (t as ClassTy).flatMap({ cl => cl.declPtr })) {
+            if (d.TestAttr(Attribute.JS_EXPORT)) {
+                let name = annotation(d).name ?? d.identifier.Val()
+                classNames.add(name)
+                return name
+            }
+        }
+        return t.String()
+    }
+
+    private func boundaryValue(t: String): Bool { return coreScalar(t) || classNames.contains(t) }
+
+    private func classMembers(pkg: String, d: ClassDecl, owner: String, stem: String): Unit {
+        let release = stem + "_release"
+        let identity = stem + "_identity"
+        classNames.add(owner)
+        row(["export-class",pkg,d.identifier.Val(),owner,release,identity])
+        for (entry in classes.entries[d]) {
+            let f = entry.function
+            if (entry.kind == "identity") {
+                pending.add(PendingBinding("identity", f, identity, "UInt32", [owner]))
+                pending.add(PendingBinding("release", f, release, "Unit", [owner]))
+                continue
+            }
+            let info = annotation(entry.member)
+            let ctor = entry.kind == "ctor"
+            let name = if (ctor) { "constructor" } else { info.name ?? entry.member.identifier.Val() }
+            let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
+            let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
+            let offset = if (ctor || entry.kind == "static-method") { 0 } else { 1 }
+            let result = boundaryType(ty.retTy)
+            let symbol = stem + "_" + entry.kind + symbolPart(name) + String.join(params.map(symbolPart), delimiter: "")
+            let fields = ArrayList<String>(["member",owner,entry.kind,name,symbol,
+                if (info.isAsync) { "Async<" + result + ">" } else { result },(params.size-offset).toString()])
+            jsRequire(boundaryValue(result), "unsupported boundary type " + result + " in " + name)
+            let list = f.funcBody.getOrThrow().paramLists[0].params
+            for (i in offset..params.size) {
+                jsRequire(boundaryValue(params[i]), "unsupported boundary type " + params[i] + " in " + name)
+                fields.add(list[i].identifier.Val())
+                fields.add(params[i])
+            }
+            if (ctor || entry.kind == "method" || entry.kind == "static-method") { addCallable(owner + "." + name) }
+            row(fields.toArray())
+            asyncCalls = asyncCalls || info.isAsync
+            pending.add(PendingBinding("func", f, symbol, result, params))
+        }
+    }
 
     public func Resolve(pkgs: ArrayList<Package>, opts: GlobalOptions, diag: DiagnosticEngine): Unit {
         var current: ?Decl = None
@@ -65,7 +121,7 @@ public class WasmJsSurface {
             let b = pending[i]
             WasmJsBinding(b.kind, b.decl.mangledName, b.symbol, b.result, b.parameters)
         })
-        return WasmJsInterop(manifest, packages.toArray(), bindings)
+        return WasmJsInterop(manifest, packages.toArray(), bindings, classTypes: classNames.toArray())
     }
 
     private func row(fields: Array<String>): Unit {
@@ -103,13 +159,13 @@ public class WasmJsSurface {
             jsRequire(!member.TestAttr(Attribute.STATIC), "unsupported static interface member " + name)
             if (let Some(f) <- (member as FuncDecl)) {
                 let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
-                let params = Array<String>(ty.paramTys.size, { i => ty.paramTys[i].String() })
+                let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
                 let symbol = stem + "_method" + String.join(params.map(symbolPart), delimiter: "")
-                let result = ty.retTy.String()
+                let result = boundaryType(ty.retTy)
                 let fields = ArrayList<String>(["member",owner,"method",name,symbol,
                     if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
                 appendParameters(f, ty, params, fields)
-                jsRequire(coreScalar(result), "unsupported boundary type " + result + " in " + name)
+                jsRequire(boundaryValue(result), "unsupported boundary type " + result + " in " + name)
                 row(fields.toArray())
                 addCallable(owner + "." + name)
                 asyncCalls = asyncCalls || info.isAsync
@@ -132,7 +188,7 @@ public class WasmJsSurface {
             jsRequire(!param.isNamedParam && param.assignment.isNone() && ty.ParamMode(i) == ASTMode.NOT, "expected positional value parameter in " + cj)
             fields.add(param.identifier.Val())
             fields.add(params[i])
-            jsRequire(coreScalar(params[i]), "unsupported boundary type " + params[i] + " in " + cj)
+            jsRequire(boundaryValue(params[i]), "unsupported boundary type " + params[i] + " in " + cj)
         }
     }
 
@@ -143,13 +199,19 @@ public class WasmJsSurface {
         let imported = d.TestAttr(Attribute.JS_IMPORT)
         jsRequire(d.GetGeneric().isNone(), "generic boundary declaration " + cj)
         let prefix = "cjw_" + symbolPart(pkg) + symbolPart(cj)
-        if (!imported && (let Some(intf) <- (d as InterfaceDecl))) {
+        if (!imported && (let Some(owner) <- (d as ClassDecl))) {
+            jsRequire(!info.isAsync, "async requires a function or method")
+            classMembers(pkg, owner, name, prefix)
+        } else if (!imported && (let Some(intf) <- (d as InterfaceDecl))) {
             jsRequire(!info.isAsync, "async requires a function or method")
             interfaceMembers(pkg, intf, name)
         } else if (let Some(f) <- (d as FuncDecl)) {
             let ty = (d.GetTy().getOrThrow() as FuncTy).getOrThrow()
-            let result = ty.retTy.String()
-            let params = Array<String>(ty.paramTys.size, { i => ty.paramTys[i].String() })
+            let result = boundaryType(ty.retTy)
+            let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
+            if (imported) {
+                jsRequire(coreScalar(result) && params.all { t => coreScalar(t) }, "unsupported managed provider signature in " + cj)
+            }
             let signature = StringBuilder()
             for (t in params) { signature.append(symbolPart(t)) }
             let symbol = prefix + signature.toString()
@@ -164,7 +226,7 @@ public class WasmJsSurface {
             fields.add(projected)
             fields.add(params.size.toString())
             appendParameters(f, ty, params, fields)
-            jsRequire(coreScalar(result), "unsupported boundary type " + result + " in " + cj)
+            jsRequire(boundaryValue(result), "unsupported boundary type " + result + " in " + cj)
             row(fields.toArray())
             asyncCalls = asyncCalls || info.isAsync
             pending.add(PendingBinding(if (imported) { "import" } else { "func" }, d, symbol, result, params))

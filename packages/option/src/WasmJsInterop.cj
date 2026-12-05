@@ -9,5 +9,5 @@ public struct WasmJsBinding {
 
 public class WasmJsInterop {
     public WasmJsInterop(public let manifest: String, public let packages: Array<String>,
-        public let bindings: Array<WasmJsBinding>) {}
+        public let bindings: Array<WasmJsBinding>, public let classTypes!: Array<String> = []) {}
 }

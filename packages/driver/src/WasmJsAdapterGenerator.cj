@@ -373,6 +373,7 @@ function expose() {
     const fs = members(name);
     const cls = class {
       constructor(...args) { ready(); return dispatch(fs.filter(f => f.op === 'ctor'),args); }
+      dispose() { this.release(); }
       release() {
         if (phase === 'disposed' || phase === 'failed') return;
         const item = wrapped.get(this);
@@ -381,6 +382,11 @@ function expose() {
       }
     };
     for (const f of fs) {
+      if (f.op === 'static-method') {
+        if (!Object.hasOwn(cls,f.name)) Object.defineProperty(cls,f.name,{value:(...args) =>
+          dispatch(fs.filter(g => g.op === 'static-method' && g.name === f.name),args)});
+        continue;
+      }
       if (f.op === 'ctor' || Object.hasOwn(cls.prototype,f.name)) continue;
       const group = fs.filter(g => g.name === f.name);
       const getter = group.find(g => g.op === 'get'), setter = group.find(g => g.op === 'set');

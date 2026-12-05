@@ -1,6 +1,6 @@
 package cjcj::frontend
 
-import cjcj::sema.NativeFFI.WasmJS.{PrepareWasmJsGlobals, WasmJsSurface}
+import cjcj::sema.NativeFFI.WasmJS.WasmJsSurface
 import cjcj::option.OSType as WasmTargetOS
 
 import cjcj::ast.PackageDecl as RealASTPackageDecl
@@ -742,8 +742,9 @@ public class CompilerInstance {
     private func RunRealSema(): Bool {
         if (srcPkgs.isEmpty()) { return true }
         let compatibleSDKVersion = invocation.globalOptions.passedWhenKeyValue.get("APILevel_level") ?? ""
+        if (invocation.globalOptions.target.os == WasmTargetOS.JS) { wasmJsSurface = Some(WasmJsSurface()) }
         for (pkg in srcPkgs) {
-            if (invocation.globalOptions.target.os == WasmTargetOS.JS) { PrepareWasmJsGlobals(pkg) }
+            if (let Some(surface) <- wasmJsSurface) { surface.Prepare(pkg) }
             FaithfulDesugarBeforeTypeCheck(pkg,
                 desugarMacrocall: invocation.globalOptions.enableMacroInLSP,
                 compatibleSDKVersion: compatibleSDKVersion)
@@ -769,10 +770,8 @@ public class CompilerInstance {
         SeedFaithfulSemaResolvedImports(semaInstance)
         let checker = FaithfulSemaTypeChecker(Some(semaInstance))
         checker.TypeCheckForPackages(srcPkgs)
-        if (invocation.globalOptions.target.os == WasmTargetOS.JS && diag.GetErrorCount() == 0) {
-            let surface = WasmJsSurface()
+        if (diag.GetErrorCount() == 0 && (let Some(surface) <- wasmJsSurface)) {
             surface.Resolve(srcPkgs, invocation.globalOptions, diag.AsBasicDiagnosticEngine())
-            wasmJsSurface = Some(surface)
         }
         semaInstance.typeManager.ReleaseSemaQueryCaches()
         for (pkg in srcPkgs) {

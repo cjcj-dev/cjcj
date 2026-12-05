@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+import std.collection.ArrayList
 import cjcj::option.{WasmJsBinding, WasmJsInterop}
 
 // Imports can appear in several split modules. Only an owning definition
@@ -24,7 +25,9 @@ func EmitWasmJsInterop(module: LLVMModuleHandle, model: WasmJsInterop, retain: (
                 label = unsafe { LibC.mallocCString("") }.asResource()) {
                 let entry = if (accessor) {
                     EmitWasmJsAccessor(module, ir.raw, target, binding.kind == "get", symbol.value, label.value)
-                } else { EmitWasmJsFunction(module, ir.raw, target, binding, symbol.value, label.value) }
+                } else if (binding.kind == "identity" || binding.kind == "release") {
+                    EmitWasmJsLifecycle(module, ir.raw, binding, symbol.value, label.value)
+                } else { EmitWasmJsFunction(module, ir.raw, target, binding, model.classTypes, symbol.value, label.value) }
                 AddFnStringAttr(entry, "wasm-export-name", attrValue: binding.symbol)
                 retain(binding.symbol)
             }
@@ -40,7 +43,7 @@ private unsafe func StartWasmJsEntry(module: LLVMModuleHandle, ir: LLVMBuilderRe
 }
 
 private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, target: LLVMValueRef,
-    binding: WasmJsBinding, symbol: CString, label: CString): LLVMValueRef {
+    binding: WasmJsBinding, classes: Array<String>, symbol: CString, label: CString): LLVMValueRef {
     let managed = unsafe { LLVMGlobalGetValueType(target) }
     let unit = binding.result == "Unit"
     let slot = GetTypeAttributeValueAtIndex(target, 1u32, "sret")
@@ -54,15 +57,30 @@ private func EmitWasmJsFunction(module: LLVMModuleHandle, ir: LLVMBuilderRef, ta
     try (buffer = LibC.malloc<LLVMTypeRef>(count: count + 1).asResource()) {
         unsafe {
             LLVMGetParamTypes(managed, buffer.value)
+            let i32 = LLVMInt32TypeInContext(LLVMGetModuleContext(module.raw))
+            for (i in offset..count where classes.contains(binding.parameters[i-offset])) {
+                (buffer.value + i).write(i32)
+            }
             let result = if (unit) { LLVMVoidTypeInContext(LLVMGetModuleContext(module.raw)) }
-                else { LLVMGetReturnType(managed) }
+                else if (classes.contains(binding.result)) { i32 } else { LLVMGetReturnType(managed) }
             let abi = LLVMFunctionType(result, buffer.value + offset, UInt32(count - offset), 0)
             entry = StartWasmJsEntry(module, ir, abi, symbol, label)
             if (offset == 1) { buffer.value.write(LLVMBuildAlloca(ir, slot.getOrThrow(), label)) }
-            for (i in offset..count) { (buffer.value + i).write(LLVMGetParam(entry, UInt32(i - offset))) }
+            for (i in offset..count) {
+                let arg = LLVMGetParam(entry, UInt32(i-offset))
+                let typeName = binding.parameters[i-offset]
+                let value = if (classes.contains(typeName)) {
+                    let obj = WasmJsHandleCall(module, ir, "deref", typeName, arg, label)
+                    LLVMBuildPointerCast(ir, obj, LLVMTypeOf(LLVMGetParam(target,UInt32(i))), label)
+                } else { arg }
+                (buffer.value + i).write(value)
+            }
             let call = LLVMBuildCall2(ir, managed, target, buffer.value, UInt32(count), label)
             if (offset == 1) { AddSRetAttribute(call, slot.getOrThrow()) }
-            if (unit) { LLVMBuildRetVoid(ir) } else { LLVMBuildRet(ir, call) }
+            if (unit) { LLVMBuildRetVoid(ir) }
+            else if (classes.contains(binding.result)) {
+                LLVMBuildRet(ir, WasmJsHandleCall(module, ir, "acquire", binding.result, call, label))
+            } else { LLVMBuildRet(ir, call) }
         }
     }
     return entry
@@ -87,4 +105,52 @@ private func EmitWasmJsAccessor(module: LLVMModuleHandle, ir: LLVMBuilderRef, gl
         }
     }
     return entry
+}
+
+// The address of a link-once byte distinguishes class kinds across packages
+// and codegen partitions without a hash collision or process-global registry.
+private unsafe func WasmJsHandleCall(module: LLVMModuleHandle, ir: LLVMBuilderRef, op: String,
+    owner: String, value: LLVMValueRef, label: CString): LLVMValueRef {
+    let context = module.context.getOrThrow()
+    let byte = LLVMInt8TypeInContext(context.raw)
+    let ptr = LLVMPointerType(byte, 0u32)
+    let i32 = LLVMInt32TypeInContext(context.raw)
+    let result = match (op) {
+        case "deref" => ptr
+        case "release" => LLVMVoidTypeInContext(context.raw)
+        case _ => i32
+    }
+    let ty = CGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([
+        if (op == "acquire") { ptr } else { i32 }, i32]))
+    try (name = LibC.mallocCString("cjw_handle_" + op).asResource(),
+        tag = LibC.mallocCString("cjw_class_kind_" + owner).asResource(),
+        args = LibC.malloc<LLVMValueRef>(count: 2).asResource()) {
+        var fn = LLVMGetNamedFunction(module.raw, name.value)
+        if (fn.isNull()) { fn = LLVMAddFunction(module.raw, name.value, ty) }
+        var kind = LLVMGetNamedGlobal(module.raw, tag.value)
+        if (kind.isNull()) {
+            kind = LLVMAddGlobal(module.raw, byte, tag.value)
+            LLVMSetLinkage(kind, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
+            LLVMSetInitializer(kind, LLVMConstNull(byte))
+        }
+        args.value.write(if (op == "acquire") { LLVMBuildPointerCast(ir, value, ptr, label) } else { value })
+        (args.value + 1).write(LLVMBuildPtrToInt(ir, kind, i32, label))
+        return LLVMBuildCall2(ir, ty, fn, args.value, 2u32, label)
+    }
+}
+
+private func EmitWasmJsLifecycle(module: LLVMModuleHandle, ir: LLVMBuilderRef, b: WasmJsBinding,
+    symbol: CString, label: CString): LLVMValueRef {
+    let context = module.context.getOrThrow()
+    unsafe {
+        let i32 = LLVMInt32TypeInContext(context.raw)
+        let release = b.kind == "release"
+        let result = if (release) { LLVMVoidTypeInContext(context.raw) } else { i32 }
+        let ty = CGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([i32]))
+        let entry = StartWasmJsEntry(module, ir, ty, symbol, label)
+        let object = WasmJsHandleCall(module, ir, if (release) { "release" } else { "deref" },
+            b.parameters[0], LLVMGetParam(entry, 0u32), label)
+        if (release) { LLVMBuildRetVoid(ir) } else { LLVMBuildRet(ir, LLVMBuildPtrToInt(ir, object, i32, label)) }
+        return entry
+    }
 }
