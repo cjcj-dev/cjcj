@@ -70,7 +70,6 @@ class JsForeignBridges {
                     } else {
                         for (m in holder.GetMemberDecls()) {
                             m.outerDecl = target
-                            if (m.TestAttr(Attribute.CONSTRUCTOR)) { m.identifier = target.identifier }
                             target.GetMemberDecls().add(m)
                         }
                     }
@@ -87,18 +86,18 @@ class JsForeignBridges {
                             } else { "method" }
                             install(pkg, d, f, op, if (ctor) { annotation(owner).name ?? name } else { m.identifier.Val() },
                                 proxies, members, added)
-                        } else if (let Some(prop) <- (m as PropDecl)) {
-                            InsertPropGetterSignature(prop, Attribute.COMPILER_ADD)
-                            let get = prop.getters[0]
-                            get.funcBody.getOrThrow().retType = ASTCloner.Clone(prop.typeNode.getOrThrow()) as Type
-                            install(pkg, d, get, "get-property", prop.identifier.Val(), proxies, members, added)
-                            if (prop.isVar) {
-                                InsertPropSetterSignature(prop, Attribute.COMPILER_ADD)
-                                let set = prop.setters[0]
+                        } else if (let Some(propertyDecl) <- (m as PropDecl)) {
+                            InsertPropGetterSignature(propertyDecl, Attribute.COMPILER_ADD)
+                            let get = propertyDecl.getters[0]
+                            get.funcBody.getOrThrow().retType = ASTCloner.Clone(propertyDecl.typeNode.getOrThrow()) as Type
+                            install(pkg, d, get, "get-property", propertyDecl.identifier.Val(), proxies, members, added)
+                            if (propertyDecl.isVar) {
+                                InsertPropSetterSignature(propertyDecl, Attribute.COMPILER_ADD)
+                                let set = propertyDecl.setters[0]
                                 let value = set.funcBody.getOrThrow().paramLists[0].params[0]
-                                value.typeNode = ASTCloner.Clone(prop.typeNode.getOrThrow()) as Type
+                                value.typeNode = ASTCloner.Clone(propertyDecl.typeNode.getOrThrow()) as Type
                                 value.identifier = SrcIdentifier("value")
-                                install(pkg, d, set, "set-property", prop.identifier.Val(), proxies, members, added)
+                                install(pkg, d, set, "set-property", propertyDecl.identifier.Val(), proxies, members, added)
                             }
                         }
                     }
