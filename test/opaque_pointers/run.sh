@@ -14,6 +14,8 @@ for mode in native full; do
     if [[ $mode == full ]]; then flags+=(--lto=full); fi
     "$compiler" "$src/main.cj" -O2 --verbose --save-temps="$dest/temps" "${flags[@]}" \
         --link-options "$out/pair.o" -o "$dest/main" > "$dest/compile.log" 2>&1
+    "${CANGJIE_HOME:?}/third_party/llvm/bin/llvm-dis" "$dest/temps/main.bc" -o "$dest/main.ll"
+    grep -Fq 'declare ptr addrspace(1) @llvm.cj.malloc.object(' "$dest/main.ll"
     "$dest/main" > "$dest/run.log"
     grep -Fx 'opaque pointer smoke passed' "$dest/run.log"
 done
