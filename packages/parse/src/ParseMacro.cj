@@ -236,7 +236,7 @@ extend ParserImpl {
             if (IsBuiltinMacro(invocation.macroCallDiagInfo.identifier)) {
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_macro_call_illegal_with_builtin,
-                    lookahead,
+                    lookView,
                     invocation.macroCallDiagInfo.identifier).Emit()
             }
             invocation.hasAttr = true

@@ -101,6 +101,36 @@ class MangleExportIdsTest {
     }
 
     @TestCase
+    func RefreshKeepsPreparedIdsAndUpdatesNewOrEmptyMembers(): Unit {
+        for (jobs in [1i64, 16i64]) {
+            let (pkg, declarations) = ExportIdFixture()
+            let owner = (declarations[0] as StructDecl).getOrThrow()
+            let stable = declarations[1]
+            let missing = declarations[2]
+            let cloned = VarDecl()
+            cloned.identifier = SrcIdentifier("newField")
+            cloned.fullPackageName = pkg.fullPackageName
+            cloned.curFile = stable.curFile
+            cloned.outerDecl = owner
+            cloned.SetTy(Ty(TypeKind.TYPE_INT64))
+            let prepared = HashMap<Decl, String>()
+            let mangler = BaseMangler()
+            mangler.MangleExportIds(pkg, threadNum: jobs, prepared: Some(prepared))
+            let expectedMissing = missing.exportId
+            cloned.exportId = stable.exportId
+            stable.exportId = "$prepared"
+            missing.exportId = ""
+            owner.body.getOrThrow().decls.add(cloned)
+
+            mangler.RefreshExportIds(pkg, prepared, threadNum: jobs)
+
+            @Expect(stable.exportId, "$prepared")
+            @Expect(missing.exportId, expectedMissing)
+            @Expect(cloned.exportId, mangler.MangleExportId(cloned))
+        }
+    }
+
+    @TestCase
     func ParallelExportFailureKeepsSourceOrderAndDrainsIndependentWork(): Unit {
         let pkg = Package("failed_export_ids")
         pkg.files.add(File())

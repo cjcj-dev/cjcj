@@ -166,6 +166,8 @@ public class ASTWriter <: Resource {
 
     private var currentPackageName: String = ""
     private var exportIdsPreparedFor: Option<Package> = None
+    private let preparedExportDecls = HashMap<Decl, String>()
+    private var exportIdsNeedRefresh = false
     private let packageFileIndexes = HashMap<Node, HashMap<Node, UInt32>>()
     private let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     private let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
@@ -234,6 +236,8 @@ public class ASTWriter <: Resource {
     // until the end of the pipeline, so retaining these maps only inflates peak RSS.
     private func ReleaseTransientTables(): Unit {
         exportIdsPreparedFor = None
+        preparedExportDecls.clear()
+        exportIdsNeedRefresh = false
         hasLastFileIdHit = false
         packageFileIndexes.clear()
         packageNameToIndex.clear()
@@ -259,6 +263,8 @@ public class ASTWriter <: Resource {
     // ASTWriter.cpp:559-627 ASTWriterImpl::PreSaveFullExportDecls.
     public func PreSaveFullExportDecls(pkg: Package): Unit {
         exportIdsPreparedFor = None
+        preparedExportDecls.clear()
+        exportIdsNeedRefresh = false
         currentPackageName = pkg.fullPackageName
         for (file in pkg.files) {
             if (let Some(packageSpec) <- file.packageSpec) {
@@ -320,7 +326,7 @@ public class ASTWriter <: Resource {
         if (fullExportDecls.isEmpty()) {
             return
         }
-        MangleExportId(pkg)
+        mangler.MangleExportIds(pkg, threadNum: mangleJobs, prepared: Some(preparedExportDecls))
         exportIdsPreparedFor = Some(pkg)
         for (decl in fullExportDecls) {
             let _ = GetDeclIndex(decl)
@@ -400,13 +406,18 @@ public class ASTWriter <: Resource {
     // ASTWriter.cpp:719-752 ASTWriterImpl::ExportAST.
     public func ExportAST(pkg: Package, reusePreparedExportIds!: Bool = false): Unit {
         exportFuncBody = false
-        let idsAreCurrent = reusePreparedExportIds &&
-            exportIdsPreparedFor.map({ prepared => refEq(pkg, prepared) }).getOrDefault({ => false })
-        if (!idsAreCurrent) {
+        let prepared = exportIdsPreparedFor.map({ previous => refEq(pkg, previous) }).getOrDefault({ => false })
+        if (!prepared || !reusePreparedExportIds || exportIdsNeedRefresh) {
             packageFileIndexes.clear()
-            MangleExportId(pkg)
+            if (prepared) {
+                mangler.RefreshExportIds(pkg, preparedExportDecls, threadNum: mangleJobs)
+            } else {
+                mangler.MangleExportIds(pkg, threadNum: mangleJobs)
+            }
         }
         exportIdsPreparedFor = None
+        preparedExportDecls.clear()
+        exportIdsNeedRefresh = false
         let topLevelDeclsOrdered = ArrayList<Decl>()
         let alreadyVisitedFiles = HashSet<Node>()
         // ASTWriter.cpp:731-739 also gathers usedTys and runs CollectInstantiationRecursively, but the
@@ -662,11 +673,6 @@ public class ASTWriter <: Resource {
         }
     }
 
-    // ASTWriter.cpp:177-181 MangleExportId.
-    private func MangleExportId(pkg: Package): Unit {
-        mangler.MangleExportIds(pkg, threadNum: mangleJobs)
-    }
-
     // Mirror C++ ASTWriter AppendDecl (Modules/ASTSerialization/ASTWriter.cpp:99-120): a MainDecl/MacroDecl is exported
     // through its desugared FuncDecl; a VarWithPatternDecl is exported as the VarDecls of its pattern; the synthesized
     // `$mainInvoke` function is not exported; everything else is exported as-is.
@@ -720,7 +726,7 @@ public class ASTWriter <: Resource {
     private func GetDeclIndex(decl: Decl): UInt32 {
         if (decl.fullPackageName.isEmpty()) {
             decl.fullPackageName = currentPackageName
-            exportIdsPreparedFor = None
+            exportIdsNeedRefresh = true
         }
         let key: Node = decl
         if (let Some(existing) <- declKeyToIndex.get(key)) {
@@ -1144,13 +1150,13 @@ public class ASTWriter <: Resource {
         for (param in paramList.params) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
-                exportIdsPreparedFor = None
+                exportIdsNeedRefresh = true
             }
             params.add(GetDeclIndex(param))
             if (let Some(desugar) <- param.desugarDecl) {
                 if (desugar.fullPackageName.isEmpty()) {
                     desugar.fullPackageName = currentPackageName
-                    exportIdsPreparedFor = None
+                    exportIdsNeedRefresh = true
                 }
                 desugars.add(GetDeclIndex(desugar))
             } else {
@@ -2501,7 +2507,7 @@ public class ASTWriter <: Resource {
         for (param in generic.typeParameters) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
-                exportIdsPreparedFor = None
+                exportIdsNeedRefresh = true
             }
             var declToSave: Decl = param
             if (let Some(paramTy) <- param.GetTy()) {

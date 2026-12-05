@@ -956,7 +956,7 @@ extend ParserImpl {
         ret.backarrowPos = lastView.Begin()
         if (AtTerminator()) {
             ParseDiagnoseRefactor(
-                DiagKindRefactor.parse_expected_expression, lastView.End(), ConvertToken(lastToken),
+                DiagKindRefactor.parse_expected_expression, lastView.End(), ConvertToken(lastView),
                 ConvertToken(Peek())).Emit()
             let invalid = InvalidExpr(PeekView().Begin())
             ret.initializer = invalid
@@ -1007,7 +1007,7 @@ extend ParserImpl {
         }
         let arg = ParseFuncArg()
         if (arg.name.Empty()) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_arg_no_name, lookahead).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_ifavailable_arg_no_name, lookView).Emit()
             bad = true
         }
         if (!Skip(TokenKind.COMMA)) {
@@ -1135,8 +1135,8 @@ extend ParserImpl {
                     let node = ParseExprOrDecl(scopeKind)
                     result.body.add(node)
                 } else {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expr_or_decl_in, lookahead,
-                        ConvertToken(lookahead)).Emit()
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expr_or_decl_in, lookView,
+                        ConvertToken(lookView)).Emit()
                     ConsumeUntilAny([TokenKind.RCURL, TokenKind.NL], targetTokenConsumed: false)
                 }
             }
@@ -1155,7 +1155,7 @@ extend ParserImpl {
                 DiagExpectedRightDelimiter("{", block.begin)
                 return true
             } else {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_unmatched_right_delimiter, lookahead,
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_unmatched_right_delimiter, lookView,
                     lookView.Value()).Emit()
             }
         } else {
@@ -1166,8 +1166,8 @@ extend ParserImpl {
 
     public func ParseBlock(scopeKind: ScopeKind): Block {
         if (!Skip(TokenKind.LCURL)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                ConvertToken(lookView)).Emit()
             let block = Block()
             block.begin = lookView.Begin()
             block.end = lookView.Begin()
@@ -1278,7 +1278,7 @@ extend ParserImpl {
 
         if (!Skip(TokenKind.RPAREN)) {
             if ((let Some(_) <- (cond as LetPatternDestructor)) && Skip(TokenKind.WHERE)) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_if_let_andand, lastToken).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_if_let_andand, lastView).Emit()
             } else {
                 DiagExpectedRightDelimiter("(", ret.leftParenPos)
             }
@@ -1324,8 +1324,8 @@ extend ParserImpl {
             if (Seeing([TokenKind.LCURL, TokenKind.CASE])) {
                 ParseMatchNoSelector(ret)
                 if (ret.matchCaseOthers.isEmpty()) {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_case, lookahead,
-                        ConvertToken(lookahead)).Emit()
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_case, lookView,
+                        ConvertToken(lookView)).Emit()
                 }
             } else {
                 ret.matchMode = true
@@ -1344,8 +1344,8 @@ extend ParserImpl {
                 }
                 if (!Skip(TokenKind.LCURL)) {
                     if (!ret.TestAttr(Attribute.HAS_BROKEN)) {
-                        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                            ConvertToken(lookahead)).Emit()
+                        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                            ConvertToken(lookView)).Emit()
                         ret.EnableAttr(Attribute.HAS_BROKEN)
                     }
                 } else {
@@ -1357,8 +1357,8 @@ extend ParserImpl {
                 }
                 ParseMatchCases(ret)
                 if (ret.matchCases.isEmpty()) {
-                    let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_case, lookahead,
-                        ConvertToken(lookahead))
+                    let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_case, lookView,
+                        ConvertToken(lookView))
                     builder.AddHint(MakeRange(ret.begin, "match"))
                     builder.Emit()
                 }
@@ -1404,7 +1404,7 @@ extend ParserImpl {
                 }
                 if (!Skip(TokenKind.DOUBLE_ARROW) && !SkipCombinedDoubleArrow()) {
                     let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_double_arrow_in_case,
-                        lookahead, ConvertToken(lookahead))
+                        lookView, ConvertToken(lookView))
                     builder.AddHint(MakeRange(matchCase.begin, "case"))
                     builder.Emit()
                     ConsumeUntilAny(consumeTarget, targetTokenConsumed: false)
@@ -1452,7 +1452,7 @@ extend ParserImpl {
             }
             if (!Skip(TokenKind.DOUBLE_ARROW) && !SkipCombinedDoubleArrow()) {
                 let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_double_arrow_in_case,
-                    lookahead, ConvertToken(lookahead))
+                    lookView, ConvertToken(lookView))
                 builder.AddHint(MakeRange(matchCase.begin, "case"))
                 builder.Emit()
                 ConsumeUntilAny(consumeTarget, targetTokenConsumed: false)
@@ -1767,8 +1767,8 @@ extend ParserImpl {
         ret.whilePos = token.Begin()
         ret.begin = token.Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
+                ConvertToken(lookView)).Emit()
         } else {
             ret.leftParenPos = lastView.Begin()
         }
@@ -1780,7 +1780,7 @@ extend ParserImpl {
 
         if (!Skip(TokenKind.RPAREN) && !ret.leftParenPos.IsZero()) {
             if ((let Some(_) <- (cond as LetPatternDestructor)) && Skip(TokenKind.WHERE)) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_if_let_andand, lastToken).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_if_let_andand, lastView).Emit()
             } else {
                 DiagExpectedRightDelimiter("(", ret.leftParenPos)
             }
@@ -1806,8 +1806,8 @@ extend ParserImpl {
         ret.begin = token.Begin()
         ret.body = ParseBlock(ScopeKind.FUNC_BODY)
         if (!Skip(TokenKind.WHILE)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_while_in_do_while, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_while_in_do_while, lookView,
+                ConvertToken(lookView)).Emit()
             ConsumeUntilAny([TokenKind.NL, TokenKind.WHILE])
             if (!Skip(TokenKind.WHILE)) {
                 ret.EnableAttr(Attribute.IS_BROKEN)
@@ -1817,8 +1817,8 @@ extend ParserImpl {
         }
         ret.whilePos = lookView.Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
+                ConvertToken(lookView)).Emit()
         } else {
             ret.leftParenPos = lastView.Begin()
         }
@@ -1839,8 +1839,8 @@ extend ParserImpl {
         let token = ExpectView(TokenKind.FOR, "expected 'for'")
         ret.begin = token.Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
+                ConvertToken(lookView)).Emit()
             ConsumeUntilIfExprEnd()
             ret.EnableAttr(Attribute.IS_BROKEN)
             ret.end = lastView.End()
@@ -1849,8 +1849,8 @@ extend ParserImpl {
         ret.leftParenPos = lastView.Begin()
         ret.pattern = ParsePattern(ArrayList<Attribute>(), false, true)
         if (!Skip(TokenKind.IN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_in_forin_expression, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_in_forin_expression, lookView,
+                ConvertToken(lookView)).Emit()
             ConsumeUntilIfExprEnd()
             ret.EnableAttr(Attribute.IS_BROKEN)
             ret.end = lastView.End()
@@ -1958,7 +1958,7 @@ extend ParserImpl {
         let token = ExpectView(TokenKind.SPAWN, "expected 'spawn'")
         ret.spawnPos = token.Begin()
         ret.begin = token.Begin()
-        let firstTaskToken = lookahead
+        let firstTaskToken = lookView
         if (Seeing(TokenKind.LPAREN)) {
             if (newlineSkipped) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_newline_not_allowed_between_spawn_and_argument,
@@ -1987,7 +1987,7 @@ extend ParserImpl {
         if (let Some(task) <- ret.task) {
             if (task.astKind != ASTKind.LAMBDA_EXPR) {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, firstTaskToken,
-                    ConvertToken(lookahead)).Emit()
+                    ConvertToken(lookView)).Emit()
                 ret.isBroken = true
             }
             if (let Some(lambda) <- (task as LambdaExpr)) {
@@ -2009,8 +2009,8 @@ extend ParserImpl {
         ret.syncPos = token.Begin()
         ret.begin = token.Begin()
         if (!Skip(TokenKind.LPAREN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
+                ConvertToken(lookView)).Emit()
             ret.EnableAttr(Attribute.HAS_BROKEN)
         }
         ret.leftParenPos = lastView.Begin()

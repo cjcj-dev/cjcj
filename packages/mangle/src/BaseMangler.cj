@@ -1003,68 +1003,98 @@ public open class BaseMangler {
     }
 
     public func CollectLocalDecls(ctx: ManglerContext, pkg: Package): Unit {
-        let functionScopes = HashMap<Node, ArrayList<Node>>()
-        Walker(pkg, localVisits: ctx.localVisits, visitPre: { node: Node =>
-            if (let Some(ed) <- (node as ExtendDecl)) { ctx.SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
-            if (let Some(vpd) <- (node as VarWithPatternDecl)) {
-                if (vpd.TestAttr(Attribute.GLOBAL)) { ctx.SaveGlobalWildcardVar(vpd.curFile.getOrThrow(), vpd) }
-            }
-            let isGlobal = node is VarDeclAbstract && node.TestAttr(Attribute.GLOBAL)
-            var isCompositeType = false
-            if (let Some(vda) <- (node as VarDeclAbstract)) {
-                if (let Some(outer) <- vda.outerDecl) {
-                    isCompositeType = outer.astKind == ASTKind.CLASS_DECL || outer.astKind == ASTKind.INTERFACE_DECL ||
-                        outer.astKind == ASTKind.STRUCT_DECL || outer.astKind == ASTKind.ENUM_DECL
-                }
-            }
-            if (node is FuncDecl || node is LambdaExpr || isGlobal || isCompositeType) {
-                ctx.SaveLocalScope(node)
-                ctx.SaveFunc2CurDecl(node, functionScopes)
-            }
-            VisitAction.WALK_CHILDREN
-        }).Walk()
+        ctx.CollectLocalDecls(pkg)
     }
 
-    public func MangleExportIds(pkg: Package, threadNum!: Int64 = 1): Unit {
+    public func MangleExportIds(pkg: Package, threadNum!: Int64 = 1,
+        prepared!: Option<HashMap<Decl, String>> = None): Unit {
         let ctx = PrepareContextForPackage(pkg)
-        CollectLocalDecls(ctx, pkg)
-        exportIdMode = true
         let roots = ArrayList<Decl>()
+        ctx.CollectLocalDecls(pkg, visitExportRoot: { decl => roots.add(decl) })
+        exportIdMode = true
+        RunExportIdWork(roots, threadNum, prepared, None)
+    }
+
+    // Preparation runs before the rest of the frontend is done with the package.
+    // Check both global roots and the members/accessors/generic parameters they write.
+    public func RefreshExportIds(pkg: Package, prepared: HashMap<Decl, String>, threadNum!: Int64 = 1): Unit {
+        let roots = ArrayList<Decl>()
+        let dirty = HashSet<Decl>()
+        let touches = HashSet<Decl>()
+        let seen = HashSet<Decl>()
         Walker(pkg, localVisits: true, visitPre: { node: Node =>
-            if (let Some(decl) <- (node as Decl)) {
-                if (Ty.IsTyCorrect(decl.GetTy()) && decl.TestAttr(Attribute.GLOBAL)) {
-                    roots.add(decl)
+            if ((let Some(decl) <- (node as Decl)) && decl.TestAttr(Attribute.GLOBAL) &&
+                Ty.IsTyCorrect(decl.GetTy())) {
+                touches.clear()
+                seen.clear()
+                CollectExportIdTouches(decl, touches, seen)
+                var stale = false
+                for (target in touches) {
+                    if (ExportIdNeedsRefresh(target, prepared)) {
+                        dirty.add(target)
+                        stale = true
+                    }
                 }
+                if (stale) { roots.add(decl) }
             }
             VisitAction.WALK_CHILDREN
         }).Walk()
+        if (roots.isEmpty()) { return }
+        CollectLocalDecls(PrepareContextForPackage(pkg), pkg)
+        exportIdMode = true
+        RunExportIdWork(roots, threadNum, None, Some(dirty))
+    }
+
+    private func ExportIdNeedsRefresh(decl: Decl, prepared: HashMap<Decl, String>): Bool {
+        if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL) { return false }
+        if (decl.exportId.isEmpty() || prepared.get(decl) != Some(decl.fullPackageName)) { return true }
+        // The later mangling stage fills mangledName, which MangleFunctionDecl uses
+        // in preference to regenerating a function's name.
+        return decl.astKind == ASTKind.FUNC_DECL && !decl.TestAttr(Attribute.NO_MANGLE) &&
+            !decl.mangledName.isEmpty() && decl.exportId != decl.mangledName
+    }
+
+    private func RunExportIdWork(roots: ArrayList<Decl>, threadNum: Int64, prepared: Option<HashMap<Decl, String>>,
+        dirty: Option<HashSet<Decl>>): Unit {
         if (threadNum <= 1 || roots.size <= 1) {
-            for (decl in roots) { decl.exportId = MangleExportId(decl) }
+            if (let Some(snapshot) <- prepared) {
+                let seen = HashSet<Decl>()
+                let targets = HashSet<Decl>()
+                for (decl in roots) { CollectExportIdTouches(decl, targets, seen) }
+                for (target in targets) { snapshot[target] = target.fullPackageName }
+            }
+            for (decl in roots) { decl.exportId = ComputeExportId(decl, dirty) }
             return
         }
-        let work = PartitionExportIdWork(roots)
-        let queue = TaskQueue(threadNum)
-        let results = ArrayList<TaskResult<Unit>>()
-        for (group in work) {
-            // The table itself is worker-local; its contexts are frozen after collection.
-            let worker = BaseMangler(moduleDelimiter)
-            worker.exportIdMode = true
-            for ((name, context) in manglerCtxTable) { worker.manglerCtxTable[name] = context }
+        let work = PartitionExportIdWork(roots, prepared)
+        let workerCount = if (threadNum < work.size) { threadNum } else { work.size }
+        let queue = TaskQueue(workerCount)
+        let results = ArrayList<TaskResult<Unit>>(workerCount)
+        let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
+        for (stride in 0..workerCount) {
             results.add(queue.AddTask<Unit>({ =>
-                let trace = (getVariable("CJCJ_BACKEND_CONCURRENCY_TRACE") ?? "") == "1"
+                // The table itself is worker-local; its contexts are read-only here.
+                let worker = BaseMangler(moduleDelimiter)
+                worker.exportIdMode = true
+                for ((name, context) in manglerCtxTable) { worker.manglerCtxTable[name] = context }
                 let id = Thread.currentThread.id
-                let first = group.entries[0][0]
-                if (trace) { eprintln("export-id-worker begin group=${first} thread=${id}") }
-                try {
-                    for ((index, decl) in group.entries) {
-                        try { decl.exportId = worker.MangleExportId(decl) } catch (e: Exception) {
-                            group.failedIndex = index
-                            group.error = Some(e)
-                            break
+                var groupIndex = stride
+                while (groupIndex < work.size) {
+                    let group = work[groupIndex]
+                    let first = group.entries[0][0]
+                    if (trace) { eprintln("export-id-worker begin group=${first} thread=${id}") }
+                    try {
+                        for ((index, decl) in group.entries) {
+                            try { decl.exportId = worker.ComputeExportId(decl, dirty) } catch (e: Exception) {
+                                group.failedIndex = index
+                                group.error = Some(e)
+                                break
+                            }
                         }
+                    } finally {
+                        if (trace) { eprintln("export-id-worker end group=${first} thread=${id}") }
                     }
-                } finally {
-                    if (trace) { eprintln("export-id-worker end group=${first} thread=${id}") }
+                    groupIndex += workerCount
                 }
             }))
         }
@@ -1121,7 +1151,7 @@ public open class BaseMangler {
         }
     }
 
-    private func PartitionExportIdWork(roots: ArrayList<Decl>): ArrayList<ExportIdWork> {
+    private func PartitionExportIdWork(roots: ArrayList<Decl>, prepared: Option<HashMap<Decl, String>>): ArrayList<ExportIdWork> {
         let parents = ArrayList<Int64>()
         for (index in 0..roots.size) { parents.add(index) }
         func rootOf(index: Int64): Int64 {
@@ -1140,6 +1170,7 @@ public open class BaseMangler {
             let touches = HashSet<Decl>()
             CollectExportIdTouches(roots[index], touches, HashSet<Decl>())
             for (decl in touches) {
+                if (let Some(snapshot) <- prepared) { snapshot[decl] = decl.fullPackageName }
                 if (let Some(previous) <- owner.get(decl)) {
                     let left = rootOf(index)
                     let right = rootOf(previous)
@@ -1162,38 +1193,48 @@ public open class BaseMangler {
     }
 
     public func MangleExportId(decl: Decl): String {
+        return ComputeExportId(decl, None)
+    }
+
+    private func NeedsExportId(decl: Decl, dirty: Option<HashSet<Decl>>): Bool {
+        if (let Some(targets) <- dirty) { return targets.contains(decl) }
+        return true
+    }
+
+    private func ComputeExportId(decl: Decl, dirty: Option<HashSet<Decl>>): String {
+        let writeId = NeedsExportId(decl, dirty)
         if (decl.TestAttr(Attribute.NO_MANGLE)) {
-            return decl.identifier.Val()
+            return if (writeId) { decl.identifier.Val() } else { decl.exportId }
         }
         if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL) {
             return ""
         }
         if (decl.astKind == ASTKind.FUNC_DECL) {
-            decl.exportId = Mangle(decl)
+            if (writeId) { decl.exportId = Mangle(decl) }
             if (decl.TestAttr(Attribute.DEFAULT)) {
                 if (let Some(outer) <- decl.outerDecl) {
                     if (outer.astKind == ASTKind.INTERFACE_DECL) {
-                        MangleExportIdForGenericParamDecl(decl)
+                        MangleExportIdForGenericParamDecl(decl, dirty)
                     }
                 }
             }
             return decl.exportId
         }
-        if (decl.astKind == ASTKind.PROP_DECL) {
-            for (getter in (decl as PropDecl).getOrThrow().getters) {
-                getter.exportId = Mangle(getter)
+        if (let Some(propertyDecl) <- (decl as PropDecl)) {
+            for (getter in propertyDecl.getters) {
+                if (NeedsExportId(getter, dirty)) { getter.exportId = Mangle(getter) }
             }
-            for (setter in (decl as PropDecl).getOrThrow().setters) {
-                setter.exportId = Mangle(setter)
+            for (setter in propertyDecl.setters) {
+                if (NeedsExportId(setter, dirty)) { setter.exportId = Mangle(setter) }
             }
-            return Mangle(decl) + MangleTypeMode(PropertyMode((decl as PropDecl).getOrThrow()))
+            return if (writeId) { Mangle(decl) + MangleTypeMode(PropertyMode(propertyDecl)) } else { decl.exportId }
         }
-        decl.exportId = Mangle(decl)
+        if (writeId) { decl.exportId = Mangle(decl) }
         for (member in decl.GetMemberDeclPtrs()) {
-            member.exportId = MangleExportId(member)
+            member.exportId = ComputeExportId(member, dirty)
         }
         if (decl.astKind == ASTKind.INTERFACE_DECL && decl.TestAttr(Attribute.GENERIC)) {
-            MangleExportIdForGenericParamDecl(decl)
+            MangleExportIdForGenericParamDecl(decl, dirty)
         }
         return decl.exportId
     }
@@ -1296,7 +1337,7 @@ public open class BaseMangler {
         }
     }
 
-    private func MangleExportIdForGenericParamDecl(decl: Decl): Unit {
+    private func MangleExportIdForGenericParamDecl(decl: Decl, dirty: Option<HashSet<Decl>>): Unit {
         if (let Some(generic) <- decl.GetGeneric()) {
             for (gpd in generic.typeParameters) {
                 let outer = if (let Some(value) <- gpd.outerDecl) {
@@ -1304,6 +1345,7 @@ public open class BaseMangler {
                 } else {
                     throw IllegalArgumentException("Generic parameter has no outer declaration: " + gpd.identifier.Val())
                 }
+                if (!NeedsExportId(gpd, dirty) && !NeedsExportId(outer, dirty)) { continue }
                 let ty = if (let Some(value) <- gpd.GetTy()) {
                     value
                 } else {

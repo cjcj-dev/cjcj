@@ -304,6 +304,11 @@ private class MangleIndex<T> where T <: Node {
     }
 }
 
+private class LocalScopeEntries {
+    let declarations = ArrayList<Node>(0)
+    let functions = ArrayList<Node>(0)
+}
+
 public class ManglerContext {
     internal let localVisits: Bool
 
@@ -374,10 +379,10 @@ public class ManglerContext {
     }
 
     public func SaveFunc2CurDecl(node: Node): Unit {
-        SaveFunc2CurDecl(node, HashMap<Node, ArrayList<Node>>())
+        SaveFunctions(node, HashMap<Node, LocalScopeEntries>(), collectExports: false)
     }
 
-    internal func SaveFunc2CurDecl(node: Node, scopes: HashMap<Node, ArrayList<Node>>): Unit {
+    private func SaveFunctions(node: Node, bodies: HashMap<Node, LocalScopeEntries>, collectExports!: Bool): Unit {
         if (let Some(fd) <- (node as FuncDecl)) {
             if (fd.TestAttr(Attribute.GENERIC_INSTANTIATED) && !fd.TestAttr(Attribute.GLOBAL)) {
                 if (let Some(outer) <- fd.outerDecl) {
@@ -389,42 +394,100 @@ public class ManglerContext {
                 }
             }
         }
-        if (let Some(key) <- GetDeclKey(node)) {
-            let entries = FunctionScopeEntries(key, scopes, cache: false)
-            if (entries.isEmpty()) { return }
-            let seen = HashSet<Node>()
-            seen.add(key)
-            ReplayFunctions(key, entries, scopes, seen)
+        if (let Some(root) <- GetDeclKey(node)) {
+            VisitScopeEntries(root, bodies, collectExports, functionsOnly: true, visit: { entry =>
+                if (let Some(fd) <- (entry as FuncDecl)) { functions.Add(root, fd.identifier.Val(), fd) }
+            })
         }
     }
 
-    // Nested bodies still contribute to the legacy ordinal of a later same-named function.
-    // Cache their ordered function/body entries and replay those in place of walking their AST.
-    private func FunctionScopeEntries(scope: Node, scopes: HashMap<Node, ArrayList<Node>>,
-        cache!: Bool): ArrayList<Node> {
-        if (let Some(cached) <- scopes.get(scope)) { return cached }
-        let collected = ArrayList<Node>(0)
-        Walker(scope, localVisits: localVisits, visitPre: { child: Node =>
-            if (child != scope && (child is FuncBody || child is FuncDecl)) {
-                collected.add(child)
-                if (child is FuncBody) { return VisitAction.SKIP_CHILDREN }
+    // Each function body is scanned once. Suspend the surrounding scan at a body
+    // boundary and retain only the nodes that can affect mangling. The package
+    // and each function scope replay those boundaries with independent visitation
+    // so shared desugared nodes have the same first occurrence as in a full walk.
+    private func ScanScope(root: Node, collectExports: Bool): LocalScopeEntries {
+        let entries = LocalScopeEntries()
+        Walker(root, localVisits: localVisits, visitPre: { node: Node =>
+            if (node != root) {
+                if (node is FuncBody) {
+                    entries.declarations.add(node)
+                    entries.functions.add(node)
+                    return VisitAction.SKIP_CHILDREN
+                }
+                let isFunction = node is FuncDecl
+                if (isFunction || node is VarDeclAbstract || node is LambdaExpr || node is ExtendDecl ||
+                    (collectExports && node is Decl && node.TestAttr(Attribute.GLOBAL))) {
+                    entries.declarations.add(node)
+                }
+                if (isFunction) { entries.functions.add(node) }
             }
             VisitAction.WALK_CHILDREN
         }).Walk()
-        if (cache) { scopes[scope] = collected }
-        return collected
+        return entries
     }
 
-    private func ReplayFunctions(root: Node, entries: ArrayList<Node>,
-        scopes: HashMap<Node, ArrayList<Node>>, seen: HashSet<Node>): Unit {
-        for (entry in entries) {
-            if (!seen.add(entry)) { continue }
-            if (let Some(fd) <- (entry as FuncDecl)) {
-                functions.Add(root, fd.identifier.Val(), fd)
+    private func GetScopeEntries(root: Node, bodies: HashMap<Node, LocalScopeEntries>,
+        collectExports: Bool): LocalScopeEntries {
+        if (let Some(entries) <- bodies.get(root)) { return entries }
+        let entries = ScanScope(root, collectExports)
+        if (root is FuncBody || root is VarDeclAbstract) { bodies[root] = entries }
+        return entries
+    }
+
+    private func VisitScopeEntries(root: Node, bodies: HashMap<Node, LocalScopeEntries>, collectExports: Bool,
+        functionsOnly!: Bool = false, visit!: (Node) -> Unit): Unit {
+        let first = GetScopeEntries(root, bodies, collectExports)
+        let initial = if (functionsOnly) { first.functions } else { first.declarations }
+        if (initial.isEmpty()) { return }
+        let seen = HashSet<Node>()
+        seen.add(root)
+        let stack = ArrayList<(ArrayList<Node>, Int64)>()
+        stack.add((initial, 0))
+        while (!stack.isEmpty()) {
+            let top = stack.size - 1
+            let (entries, index) = stack[top]
+            if (index == entries.size) {
+                stack.remove(at: top)
+                continue
+            }
+            stack[top] = (entries, index + 1)
+            let node = entries[index]
+            if (!seen.add(node)) { continue }
+            if (node is FuncBody) {
+                let nested = GetScopeEntries(node, bodies, collectExports)
+                let children = if (functionsOnly) { nested.functions } else { nested.declarations }
+                if (!children.isEmpty()) { stack.add((children, 0)) }
             } else {
-                ReplayFunctions(root, FunctionScopeEntries(entry, scopes, cache: true), scopes, seen)
+                visit(node)
             }
         }
+    }
+
+    internal func CollectLocalDecls(pkg: Package, visitExportRoot!: Option<(Decl) -> Unit> = None): Unit {
+        let bodies = HashMap<Node, LocalScopeEntries>()
+        let collectExports = visitExportRoot.isSome()
+        VisitScopeEntries(pkg, bodies, collectExports, visit: { node =>
+            if (let Some(ed) <- (node as ExtendDecl)) { SaveExtend2CurFile(ed.curFile.getOrThrow(), ed) }
+            if (let Some(vpd) <- (node as VarWithPatternDecl)) {
+                if (vpd.TestAttr(Attribute.GLOBAL)) { SaveGlobalWildcardVar(vpd.curFile.getOrThrow(), vpd) }
+            }
+            let hasVariableScope = if (let Some(vda) <- (node as VarDeclAbstract)) { HasLambdaScope(vda) } else { false }
+            if (node is FuncDecl || node is LambdaExpr || hasVariableScope) {
+                let root = GetDeclKey(node).getOrThrow()
+                let locals = !(root is VarDeclAbstract) || root.TestAttr(Attribute.GLOBAL)
+                for (child in GetScopeEntries(root, bodies, collectExports).declarations) {
+                    SaveLocalEntry(root, child, locals, locals, true)
+                }
+                if ((let Some(decl) <- (node as Decl)) && (let Some(array) <- decl.annotationsArray)) {
+                    CollectLocalScope(array, collectLambdas: true)
+                }
+                SaveFunctions(node, bodies, collectExports: collectExports)
+            }
+            if ((let Some(visit) <- visitExportRoot) && (let Some(decl) <- (node as Decl)) &&
+                decl.TestAttr(Attribute.GLOBAL) && Ty.IsTyCorrect(decl.GetTy())) {
+                visit(decl)
+            }
+        })
     }
 
     public func SaveLocalWildcardVar2Decl(node: Node): Unit {
@@ -451,17 +514,8 @@ public class ManglerContext {
     }
 
     public func SaveLambda2CurDecl(node: Node): Unit {
-        SaveScope(node, collectLocals: false)
-    }
-
-    internal func SaveLocalScope(node: Node): Unit {
-        SaveScope(node, collectLocals: true)
-    }
-
-    private func SaveScope(node: Node, collectLocals!: Bool): Unit {
         if (let Some(lambda) <- (node as LambdaExpr)) {
-            CollectLocalScope(lambda.funcBody.getOrThrow(), collectVariables: collectLocals,
-                collectWildcards: collectLocals, collectLambdas: true)
+            CollectLocalScope(lambda.funcBody.getOrThrow(), collectLambdas: true)
             return
         }
         let decl = if (let Some(d) <- (node as Decl)) { d } else { return }
@@ -469,9 +523,7 @@ public class ManglerContext {
             else if (let Some(ctor) <- (decl as PrimaryCtorDecl)) { ctor.funcBody.getOrThrow() }
             else if ((let Some(vda) <- (decl as VarDeclAbstract)) && HasLambdaScope(vda)) { node }
             else { return }
-        // Member variables have a lambda scope but only global variables have a local variable scope.
-        let locals = collectLocals && (!(root is VarDeclAbstract) || root.TestAttr(Attribute.GLOBAL))
-        CollectLocalScope(root, collectVariables: locals, collectWildcards: locals, collectLambdas: true)
+        CollectLocalScope(root, collectLambdas: true)
         if (let Some(array) <- decl.annotationsArray) {
             CollectLocalScope(array, collectLambdas: true)
         }
@@ -484,16 +536,21 @@ public class ManglerContext {
         Walker(root, localVisits: localVisits, visitPre: { child: Node =>
             if (child.objectId == root.objectId) { return VisitAction.WALK_CHILDREN }
             if (child is FuncBody) { return VisitAction.SKIP_CHILDREN }
-            if ((collectVariables || collectWildcards) && (let Some(vda) <- (child as VarDeclAbstract))) {
-                if (collectVariables) { variables.Add(root, vda.identifier.Val(), vda) }
-                if (collectWildcards && (let Some(vpd) <- (vda as VarWithPatternDecl))) {
-                    localWildcards.Add(root, "", vpd)
-                }
-            } else if (collectLambdas && (let Some(lambda) <- (child as LambdaExpr))) {
-                lambdas.Add(root, "", lambda)
-            }
+            SaveLocalEntry(root, child, collectVariables, collectWildcards, collectLambdas)
             VisitAction.WALK_CHILDREN
         }).Walk()
+    }
+
+    private func SaveLocalEntry(root: Node, child: Node, collectVariables: Bool, collectWildcards: Bool,
+        collectLambdas: Bool): Unit {
+        if ((collectVariables || collectWildcards) && (let Some(vda) <- (child as VarDeclAbstract))) {
+            if (collectVariables) { variables.Add(root, vda.identifier.Val(), vda) }
+            if (collectWildcards && (let Some(vpd) <- (vda as VarWithPatternDecl))) {
+                localWildcards.Add(root, "", vpd)
+            }
+        } else if (collectLambdas && (let Some(lambda) <- (child as LambdaExpr))) {
+            lambdas.Add(root, "", lambda)
+        }
     }
 
     public func SaveExtend2CurFile(file: File, node: ExtendDecl): Unit {

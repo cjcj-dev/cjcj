@@ -42,9 +42,9 @@ extend ParserImpl {
                 lastView.Value())
             builder.AddMainHintArguments(lastView.Value())
             builder.Emit()
-            tokens.add(lastToken)
+            tokens.add(lastView.materialize())
         } else {
-            tokens.add(lastToken)
+            tokens.add(lastView.materialize())
         }
     }
 
@@ -115,7 +115,7 @@ extend ParserImpl {
                     ParseDiagnoseRefactor(DiagKindRefactor.parse_expect_escape_dollar_token, PeekView().Begin()).Emit()
                 }
                 if (SkipAmbiguousToken() || SkipCombinedDoubleArrow()) {
-                    tokens.add(lastToken)
+                    tokens.add(lastView.materialize())
                     if (Seeing(TokenKind.RPAREN)) {
                         depth--
                     }
@@ -138,7 +138,7 @@ extend ParserImpl {
         ret.quotePos = lastView.Begin()
         skipNL = false
         if (Skip(TokenKind.NL) || newlineSkipped) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_line_break, lastToken).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_line_break, lastView).Emit()
             ret.hasBroken = true
         }
         SkipBlank(TokenKind.NL)

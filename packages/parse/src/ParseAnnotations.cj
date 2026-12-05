@@ -129,7 +129,7 @@ extend ParserImpl {
                     break
                 }
                 let builder = if (lookView.kind == TokenKind.NL) {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken, "[")
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView, "[")
                 } else {
                     ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView.End(), "[")
                 }

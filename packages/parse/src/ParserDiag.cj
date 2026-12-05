@@ -231,7 +231,7 @@ extend ParserImpl {
     }
 
     public func DiagExpectedIdentifier(range: BasicRange, expectedName: String, afterName: String, callHelp: Bool): Unit {
-        let foundName = ConvertToken(lookahead)
+        let foundName = ConvertToken(lookView)
         var expectedMsg = expectedName
         var otherHintMsg = afterName
         var otherHintRange = range
@@ -247,10 +247,10 @@ extend ParserImpl {
             }
         }
         let builder = ParseDiagnoseRefactor(
-            DiagKindRefactor.parse_expected_name, lookahead, expectedMsg, afterName, foundName)
+            DiagKindRefactor.parse_expected_name, lookView, expectedMsg, afterName, foundName)
         builder.AddMainHintArguments(expectedMsg)
         builder.AddHint(otherHintRange, arguments: [otherHintMsg])
-        if (IsKeyWord(lookahead) && callHelp) {
+        if (IsKeyWord(lookView.kind) && callHelp) {
             let help = DiagHelp("you could escape keyword as " + expectedName + " using '`'")
             help.AddSubstitution(MakeRange(lookView.Begin(), lookView.End()), "`" + lookView.Value() + "`")
             builder.AddHelp(help)
@@ -407,7 +407,7 @@ extend ParserImpl {
     }
 
     public func DiagRawIdentifierNotAllowed(str: String): Unit {
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_not_allowed_raw_identifier, lastToken, str).Emit()
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_not_allowed_raw_identifier, lastView, str).Emit()
     }
 
     public func DiagExpectedIdentifierGenericConstraint(node: Node): Unit {
@@ -443,8 +443,8 @@ extend ParserImpl {
                     "after keyword 'enum'")
             } else if (enumDecl.constructors.isEmpty()) {
                 if (lastView.kind == TokenKind.ELLIPSIS) {
-                    let db = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lastToken, "an enum name",
-                        "at beginning of enum body", ConvertToken(lastToken))
+                    let db = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lastView, "an enum name",
+                        "at beginning of enum body", ConvertToken(lastView))
                     db.AddMainHintArguments("an enum constructor name")
                     db.AddNote("ellipse cannot be the only constructor of an enum decl")
                     db.Emit()
@@ -495,12 +495,12 @@ extend ParserImpl {
     }
 
     public func DiagExpectedExpression(): Unit {
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expression, lookahead, ConvertToken(lastToken),
-            ConvertToken(lookahead)).Emit()
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expression, lookView, ConvertToken(lastView),
+            ConvertToken(lookView)).Emit()
     }
 
     public func DiagExpectedDeclaration(scopeKind: ScopeKind): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookahead, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookView, ConvertToken(lookView))
         if (scopeKind == ScopeKind.TOPLEVEL) {
             builder.AddNote("only declarations or macro expressions can be used in the top-level")
         }
@@ -799,16 +799,16 @@ extend ParserImpl {
         if (tok.kind != TokenKind.AS && tok.kind != TokenKind.IS) {
             return
         }
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookahead, ConvertToken(tok),
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookView, ConvertToken(tok),
+            ConvertToken(lookView))
         builder.AddHint(MakeRange(tok.Begin(), tok.End()), arguments: [ConvertToken(tok)])
         builder.Emit()
     }
 
     public func DiagExpectedTypeName(): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookahead, ConvertToken(lastToken),
-            ConvertToken(lookahead))
-        builder.AddHint(MakeRange(lastView.Begin(), lastView.End()), arguments: [ConvertToken(lastToken)])
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_type, lookView, ConvertToken(lastView),
+            ConvertToken(lookView))
+        builder.AddHint(MakeRange(lastView.Begin(), lastView.End()), arguments: [ConvertToken(lastView)])
         builder.Emit()
     }
 
@@ -857,7 +857,7 @@ extend ParserImpl {
 
     public func DiagExpectedRightDelimiter(del: String, pos: Position): Unit {
         let builder = if (lookView.kind == TokenKind.NL) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastToken, del)
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView, del)
         } else {
             ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_right_delimiter, lastView.End(), del)
         }
@@ -875,7 +875,7 @@ extend ParserImpl {
 
     public func DiagInvalidIncreExpr(expr: Expr): Unit {
         let name = if (lookView.kind == TokenKind.INCR) { "increment" } else { "decrement" }
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_incre_expr, lookahead, name)
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_incre_expr, lookView, name)
         builder.AddHint(MakeRange(expr.begin, expr.end))
         builder.Emit()
     }
@@ -910,7 +910,7 @@ extend ParserImpl {
     }
 
     public func DiagExpecetedOpeOrEnd(): Unit {
-        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_operator_or_end, lookahead, ConvertToken(lookahead)).Emit()
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_operator_or_end, lookView, ConvertToken(lookView)).Emit()
     }
 
     public func DiagExpectedNoNewLine(): Unit {
@@ -962,7 +962,7 @@ extend ParserImpl {
 
     public func DiagExpectMacroParamType(ty: Type): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_macro_illegal_ret_type, ty)
-        builder.AddMainHintArguments(ConvertToken(lastToken))
+        builder.AddMainHintArguments(ConvertToken(lastView))
         builder.Emit()
     }
 
@@ -981,7 +981,7 @@ extend ParserImpl {
     }
 
     public func DiagParseExpectedParenthis(postType: Type): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_parentheses, lastToken)
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_parentheses, lastView)
         let help = DiagHelp("should be surrounded by '(' and ')'")
         help.AddSubstitution(MakeRange(postType.begin, postType.end), "(" + lastView.Value() + ")")
         builder.AddHelp(help)
@@ -1013,7 +1013,7 @@ extend ParserImpl {
     }
 
     public func DiagThisTypeNotAllow(): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_this_type_not_allow, lastToken)
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_this_type_not_allow, lastView)
         let note = SubDiagnostic("'This' type can only be used as the return type of an instance member function in class")
         builder.AddNote(note)
         builder.Emit()
@@ -1033,7 +1033,7 @@ extend ParserImpl {
     }
 
     public func DiagExpectedLiteral(subPos: Position): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_literal, lookahead, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_literal, lookView, ConvertToken(lookView))
         builder.AddHint(subPos)
         builder.Emit()
     }
@@ -1048,15 +1048,15 @@ extend ParserImpl {
     }
 
     public func DiagExpectedLeftParenAfter(pos: Position, str: String): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren_after, lookahead, str,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren_after, lookView, str,
+            ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, str))
         builder.Emit()
     }
 
     public func DiagMatchCaseExpectedExprOrDecl(): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expr_or_decl_in, lookahead,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_expr_or_decl_in, lookView,
+            ConvertToken(lookView))
         DiagMatchCase(builder)
         builder.Emit()
     }
@@ -1087,15 +1087,15 @@ extend ParserImpl {
         } else {
             DiagKindRefactor.parse_expected_catch_or_finally_in_try
         }
-        let builder = ParseDiagnoseRefactor(diagKind, lookahead, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(diagKind, lookView, ConvertToken(lookView))
         let tryBlock = te.tryBlock.getOrThrow()
         builder.AddHint(MakeRange(te.begin, tryBlock.end))
         builder.Emit()
     }
 
     public func DiagExpectedSelectorOrMatchExprBody(pos: Position): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_selector_or_match_expression_body, lookahead,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_selector_or_match_expression_body, lookView,
+            ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, "match"))
         builder.Emit()
     }
@@ -1117,8 +1117,8 @@ extend ParserImpl {
     }
 
     public func DiagExpectCharacter(expectStr: String, noteStr!: String = ""): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookahead, expectStr,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookView, expectStr,
+            ConvertToken(lookView))
         builder.AddMainHintArguments(expectStr)
         if (!noteStr.isEmpty()) {
             builder.AddNote(noteStr)
@@ -1128,7 +1128,7 @@ extend ParserImpl {
 
     public func DiagExpectCharacter(pos: Position, expectStr: String, noteStr!: String = ""): Unit {
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, pos, expectStr,
-            ConvertToken(lookahead))
+            ConvertToken(lookView))
         builder.AddMainHintArguments(expectStr)
         if (!noteStr.isEmpty()) {
             builder.AddNote(noteStr)
@@ -1141,14 +1141,14 @@ extend ParserImpl {
     }
 
     public func DiagRedundantArrowAfterFunc(ty: Type): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_redundant_arrow_after_func_type, lookahead)
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_redundant_arrow_after_func_type, lookView)
         builder.AddHint(MakeRange(ty.begin, ty.end), arguments: ["function type"])
         builder.Emit()
     }
 
     public func DiagInvalidOverloadedOperator(): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_overloaded_operator, lookahead,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_invalid_overloaded_operator, lookView,
+            ConvertToken(lookView))
         let note = SubDiagnostic("only operator '+', '-', ... can be overloaded")
         builder.AddNote(note)
         builder.Emit()
@@ -1159,7 +1159,7 @@ extend ParserImpl {
         minLevDis: UInt64,
         scopeKind: ScopeKind
     ): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookahead, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookView, ConvertToken(lookView))
         if (scopeKind == ScopeKind.TOPLEVEL) {
             let note = SubDiagnostic("only declarations or macro expressions can be used in the top-level")
             builder.AddNote(note)
@@ -1213,16 +1213,16 @@ extend ParserImpl {
     public func DiagExpectedIdentifierOrPattern(isVar: Bool, pos: Position, isConst: Bool): Unit {
         if (isConst) {
             let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_one_of_identifier_or_pattern,
-                lookahead, "const", ConvertToken(lookahead))
+                lookView, "const", ConvertToken(lookView))
             builder.AddHint(MakeRange(pos, "const"))
             builder.Emit()
             return
         }
         let s = if (isVar) { "var" } else { "let" }
         let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_one_of_identifier_or_pattern,
-            lookahead, s, ConvertToken(lookahead))
+            lookView, s, ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, s))
-        if (IsKeyWord(lookahead)) {
+        if (IsKeyWord(lookView.kind)) {
             let helpMes = "escape the keyword `" + lookView.Value() + "` to use it as an identifier"
             let help = DiagHelp(helpMes)
             help.AddSubstitution(MakeRange(lookView.Begin(), lookView.End()), "`" + lookView.Value() + "`")
@@ -1232,14 +1232,14 @@ extend ParserImpl {
     }
 
     public func DiagExpectedGetOrSetInProp(pos: Position): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_get_or_set_in_prop, lookahead,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_get_or_set_in_prop, lookView,
+            ConvertToken(lookView))
         builder.AddHint(MakeRange(pos, "prop"))
         builder.Emit()
     }
 
     public func DiagDuplicatedGetOrSet(node: Node, pd: PropDecl): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_get_or_set, lookahead,
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_duplicated_get_or_set, lookView,
             lookView.Value())
         builder.AddMainHintArguments(lookView.Value())
         builder.AddHint(MakeRange(node.begin, node.end))
@@ -1248,14 +1248,14 @@ extend ParserImpl {
     }
 
     public func DiagUnknownPrimaryConstructor(str: String): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookahead, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_decl, lookView, ConvertToken(lookView))
         builder.AddHelp(DiagHelp("probably you want a primary constructor name: '" + str + "'"))
         builder.Emit()
     }
 
     public func DiagExpectedName(str: String, afterName: String): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lookahead, str + " name",
-            afterName, ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_name, lookView, str + " name",
+            afterName, ConvertToken(lookView))
         builder.AddMainHintArguments(str + " name")
         builder.Emit()
     }
@@ -1280,7 +1280,11 @@ extend ParserImpl {
     }
 
     public func DiagUnexpectedWhere(token: Token): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_where, token)
+        DiagUnexpectedWhere(MakeRange(token.Begin(), token.End()))
+    }
+
+    func DiagUnexpectedWhere(range: BasicRange): Unit {
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_where, range)
         var idx = chainedAST.size - 1
         while (idx >= 0) {
             let node = chainedAST[idx]
@@ -1319,7 +1323,7 @@ extend ParserImpl {
     }
 
     public func DiagUnexpectedColonInRange(re: RangeExpr): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_colon_in_range, lookahead)
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_unexpected_colon_in_range, lookView)
         builder.AddHint(MakeRange(re.begin, re.end))
         builder.AddNote("range expression in index access cannot have step if it is without start or end")
         builder.Emit()
@@ -1377,8 +1381,8 @@ extend ParserImpl {
     }
 
     public func DiagExpectedLsquareAfter(node: Node, aName: String, note: String): Unit {
-        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_lsquare_after, lookahead, aName,
-            ConvertToken(lookahead))
+        let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_lsquare_after, lookView, aName,
+            ConvertToken(lookView))
         builder.AddNote(note)
         builder.AddHint(MakeRange(node.begin, node.end))
         builder.Emit()

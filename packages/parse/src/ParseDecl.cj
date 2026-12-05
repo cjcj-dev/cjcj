@@ -13,7 +13,7 @@ import cjcj::ast.Walker
 import cjcj::ast.ConstructorCall
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, FileUtil}
 import std.collection.*
-import cjcj::lex.TokenView
+import cjcj::lex.{TokenId, TokenView}
 
 extend ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1913-1921
@@ -758,7 +758,7 @@ extend ParserImpl {
                 if (let Some(paramType) <- param.typeNode) {
                     CheckMacroParamType(macroDecl, paramType, false)
                 } else {
-                    ParseDiagnoseRefactor(DiagKindRefactor.parse_macro_illegal_param_type, lookahead).Emit()
+                    ParseDiagnoseRefactor(DiagKindRefactor.parse_macro_illegal_param_type, lookView).Emit()
                     macroDecl.EnableAttr(Attribute.HAS_BROKEN)
                 }
                 if (param.isNamedParam) {
@@ -1440,7 +1440,7 @@ extend ParserImpl {
     }
 
     public func ExpectOperatorIdentifier(ret: FuncDecl): SrcIdentifier {
-        let operatorToken = SkipAndReturnOverloadingOperator()
+        let operatorToken = SkipOverloadingOperatorView()
         if (operatorToken.kind == TokenKind.ILLEGAL) {
             DiagInvalidOverloadedOperator()
             Next()
@@ -1455,38 +1455,45 @@ extend ParserImpl {
     }
 
     public func SkipAndReturnOverloadingOperator(): Token {
+        let token = SkipOverloadingOperatorView()
+        return if (token.kind == TokenKind.ILLEGAL) { Token(TokenKind.ILLEGAL) } else { token.materialize() }
+    }
+
+    private func SkipOverloadingOperatorView(): TokenView {
         if (Skip(TokenKind.RSHIFT)) {
-            return lastToken
+            return lastView
         }
         if (Skip(TokenKind.GE)) {
-            return lastToken
+            return lastView
         }
         if (SeeingCombinator([TokenKind.GT, TokenKind.GT])) {
             let start = PeekView().Begin()
             SkipCombinator([TokenKind.GT, TokenKind.GT])
-            return Token(TokenKind.RSHIFT, ">>", start, lastView.End())
+            return lexer.stream.synthetic(TokenKind.RSHIFT, ">>", start, lastView.End())
         }
         if (SeeingCombinator([TokenKind.GT, TokenKind.ASSIGN])) {
             let start = PeekView().Begin()
             SkipCombinator([TokenKind.GT, TokenKind.ASSIGN])
-            return Token(TokenKind.GE, ">=", start, lastView.End())
+            return lexer.stream.synthetic(TokenKind.GE, ">=", start, lastView.End())
         }
         if (Seeing([TokenKind.LSQUARE, TokenKind.RSQUARE])) {
             let start = PeekView().Begin()
             Skip(TokenKind.LSQUARE)
             Skip(TokenKind.RSQUARE)
-            return Token(TokenKind.LSQUARE, "[]", start, lastView.End())
+            return lexer.stream.synthetic(TokenKind.LSQUARE, "[]", start, lastView.End())
         }
         if (Seeing([TokenKind.LPAREN, TokenKind.RPAREN])) {
             let start = PeekView().Begin()
             Skip(TokenKind.LPAREN)
             Skip(TokenKind.RPAREN)
-            return Token(TokenKind.LPAREN, "()", start, lastView.End())
+            return lexer.stream.synthetic(TokenKind.LPAREN, "()", start, lastView.End())
         }
         if (SkipOperator()) {
-            return lastToken
+            return lastView
         }
-        return Token(TokenKind.ILLEGAL)
+        var invalid = lexer.stream.view(TokenId())
+        invalid.kind = TokenKind.ILLEGAL
+        return invalid
     }
 
     public func SkipOperator(): Bool {
@@ -1547,15 +1554,15 @@ extend ParserImpl {
     public func ParseFuncGenericConstraints(fb: FuncBody): Unit {
         if (Skip(TokenKind.WHERE)) {
             if (let None <- fb.generic) {
-                DiagUnexpectedWhere(lastToken)
+                DiagUnexpectedWhere(MakeRange(lastView.Begin(), lastView.End()))
             } else if (let Some(generic) <- fb.generic) {
                 for (constraint in ParseGenericConstraints()) {
                     generic.genericConstraints.add(constraint)
                 }
             }
         } else if (fb.generic.isSome() && Seeing(TokenKind.IDENTIFIER)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_where_brace, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_where_brace, lookView,
+                ConvertToken(lookView)).Emit()
         }
     }
 
@@ -1589,8 +1596,8 @@ extend ParserImpl {
 
     public func ParseParameterList(scopeKind: ScopeKind): FuncParamList {
         if (!Skip(TokenKind.LPAREN)) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_paren, lookView,
+                ConvertToken(lookView)).Emit()
             let invalid = FuncParamList()
             invalid.EnableAttr(Attribute.IS_BROKEN)
             invalid.begin = lookView.Begin()
@@ -1700,8 +1707,8 @@ extend ParserImpl {
             if (!isPrimaryConstructor) {
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_expected_parameter_rp,
-                    lastToken,
-                    ConvertToken(lastToken)).Emit()
+                    lastView,
+                    ConvertToken(lastView)).Emit()
             } else {
                 fp.isMemberParam = true
                 fp.isVar = lastView.kind == TokenKind.VAR
@@ -1739,7 +1746,7 @@ extend ParserImpl {
         }
         if (Skip(TokenKind.WILDCARD)) {
             if (param.hasLetOrVar) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_wildcard_can_not_be_used_as_member_name, lastToken).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_wildcard_can_not_be_used_as_member_name, lastView).Emit()
                 param.EnableAttr(Attribute.IS_BROKEN)
             }
             param.identifier = SrcIdentifier("_", "_", lastView.Begin(), lastView.End(), false)
@@ -1761,7 +1768,7 @@ extend ParserImpl {
             if (param.identifier.Val() == "_") {
                 let builder = ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_expected_character,
-                    lastToken,
+                    lastView,
                     "':'",
                     lastView.Value())
                 builder.AddMainHintArguments("':'")
@@ -1791,7 +1798,7 @@ extend ParserImpl {
         }
         if (Skip(TokenKind.ASSIGN)) {
             if (!param.isNamedParam) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_dot_lparen, lastToken, ConvertToken(lastToken)).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_dot_lparen, lastView, ConvertToken(lastView)).Emit()
                 param.EnableAttr(Attribute.IS_BROKEN)
             }
             param.assignPos = lastView.Begin()
@@ -2154,8 +2161,8 @@ extend ParserImpl {
                 ParseConstraints(ret)
             }
             if (!Skip(TokenKind.LCURL)) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                    ConvertToken(lookahead)).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                    ConvertToken(lookView)).Emit()
                 ConsumeUntilDeclOrNL(TokenKind.LCURL)
                 if (!Skip(TokenKind.LCURL)) {
                     ret.EnableAttr(Attribute.IS_BROKEN)
@@ -2339,7 +2346,7 @@ extend ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParseDecl.cpp:1282-1289
     public func ParseConstraints(decl: Decl): Unit {
         if (let None <- decl.generic) {
-            DiagUnexpectedWhere(lastToken)
+            DiagUnexpectedWhere(MakeRange(lastView.Begin(), lastView.End()))
         } else if (let Some(generic) <- decl.generic) {
             for (constraint in ParseGenericConstraints()) {
                 generic.genericConstraints.add(constraint)
@@ -2354,8 +2361,8 @@ extend ParserImpl {
             ret.generic = ParseGeneric()
         }
         if (SeeingAny([TokenKind.IDENTIFIER, TokenKind.COLON]) || SeeingContextualKeyword()) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_lt_brace, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_lt_brace, lookView,
+                ConvertToken(lookView)).Emit()
             ConsumeUntilDecl(TokenKind.LCURL)
         }
         if (Skip(TokenKind.UPPERBOUND)) {
@@ -2414,8 +2421,8 @@ extend ParserImpl {
         let ret = ClassBody()
         let brokenHeader = !Skip(TokenKind.LCURL)
         if (brokenHeader) {
-            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                ConvertToken(lookahead)).Emit()
+            ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                ConvertToken(lookView)).Emit()
             ConsumeUntilDecl(TokenKind.LCURL)
             if (!Skip(TokenKind.LCURL)) {
                 ret.EnableAttr(Attribute.HAS_BROKEN)
@@ -2475,16 +2482,16 @@ extend ParserImpl {
     public func ParseClassLikeBody(ret: InheritableDecl, scopeKind: ScopeKind): Unit {
         if (!Skip(TokenKind.LCURL)) {
             if (let Some(interfaceDecl) <- (ret as InterfaceDecl)) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                    ConvertToken(lookahead)).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                    ConvertToken(lookView)).Emit()
                 let body = InterfaceBody()
                 body.EnableAttr(Attribute.IS_BROKEN)
                 body.begin = lastView.End()
                 body.end = lastView.End()
                 interfaceDecl.body = body
             } else if (let Some(structDecl) <- (ret as StructDecl)) {
-                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookahead,
-                    ConvertToken(lookahead)).Emit()
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_left_brace, lookView,
+                    ConvertToken(lookView)).Emit()
                 let body = StructBody()
                 body.EnableAttr(Attribute.IS_BROKEN)
                 body.begin = lastView.End()
@@ -2748,7 +2755,7 @@ extend ParserImpl {
                 ret.assignPos = lookView.Begin()
             } else {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_assignment,
-                    lookahead, ConvertToken(lookahead)).Emit()
+                    lookView, ConvertToken(lookView)).Emit()
                 ConsumeUntilDecl()
             }
             ret.typeNode = ParseType()

@@ -341,8 +341,8 @@ public class ParserImpl {
         let token = PeekView()
         if (!Skip(kind)) {
             let expectStr = "'" + TokenKindLiteral(kind) + "'"
-            let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookahead, expectStr,
-                ConvertToken(lookahead))
+            let builder = ParseDiagnoseRefactor(DiagKindRefactor.parse_expected_character, lookView, expectStr,
+                ConvertToken(lookView))
             builder.AddMainHintArguments(expectStr)
             builder.Emit()
         }
@@ -456,13 +456,12 @@ public class ParserImpl {
         token: Token,
         arguments!: Array<String> = Array<String>()
     ): BasicDiagnosticBuilder {
-        let node = Node()
-        node.begin = token.Begin()
-        node.end = token.End()
-        if (let Some(macroCall) <- curMacroCall) {
-            node.curMacroCall = macroCall
-        }
-        return ParseDiagnoseRefactor(kind, node, MakeRange(token.Begin(), token.End()), arguments: arguments)
+        return ParseDiagnoseRefactor(kind, MakeRange(token.Begin(), token.End()), arguments: arguments)
+    }
+
+    func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: TokenView,
+        arguments: Array<String>): BasicDiagnosticBuilder {
+        return ParseDiagnoseRefactor(kind, MakeRange(token.Begin(), token.End()), arguments: arguments)
     }
 
     public func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: Token, argument: String): BasicDiagnosticBuilder {
