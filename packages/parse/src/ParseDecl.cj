@@ -138,6 +138,10 @@ extend ParserImpl {
     private func ParseTopLevelDecl(file: File, annos: ArrayList<Annotation>): Unit {
         let modifiers = ArrayList<Modifier>()
         ParseModifiers(modifiers)
+        if (SeeingWasmJsAnnotation() && OnlyWasmJsVisibilityModifiers(modifiers)) {
+            ParseAnnotations(annos)
+            ParseModifiers(modifiers)
+        }
         if (HasModifier(modifiers, TokenKind.FOREIGN)) {
             let decls = ParseForeignDecls(modifiers, annos)
             if (!decls.isEmpty()) {
@@ -178,6 +182,14 @@ extend ParserImpl {
         }
         CheckNoDeprecatedAnno(annos, "foreign block")
         ArkTSParserImpl(this).CheckForeignBlockAnnotations(annos)
+        let blockAnnotations = ArrayList<Annotation>()
+        for (anno in annos) {
+            if (IsWasmJsAnnotationKind(anno.kind)) {
+                DiagnoseWasmJsPlacement(anno, "an individual declaration")
+            } else {
+                blockAnnotations.add(anno)
+            }
+        }
         let leftCurlPos = lastView.Begin()
         SkipBlank(TokenKind.SEMI)
         SetForeignBlockModifiers(modifiers)
@@ -190,7 +202,7 @@ extend ParserImpl {
                 break
             }
             let clonedModifiers = CloneModifiers(modifiers)
-            let clonedAnnos = ParseInheritedAnnotations(annos)
+            let clonedAnnos = ParseInheritedAnnotations(blockAnnotations)
             ret.add(ParseDecl(ScopeKind.TOPLEVEL, clonedModifiers, clonedAnnos))
             SkipBlank(TokenKind.SEMI)
         }
@@ -345,7 +357,8 @@ extend ParserImpl {
     }
 
     public func ParseDecl(scopeKind: ScopeKind, modifiers: ArrayList<Modifier>, annos: ArrayList<Annotation>): Decl {
-        if (SeeingBuiltinAnnotation() && !modifiers.isEmpty() && annos.isEmpty()) {
+        if (SeeingBuiltinAnnotation() && !modifiers.isEmpty() && annos.isEmpty() &&
+            !(SeeingWasmJsAnnotation() && OnlyWasmJsVisibilityModifiers(modifiers))) {
             DiagExpectNoModifierBefore(SortModifierByPos(modifiers)[0], "annotation")
         }
         if ((newlineSkipped && Seeing(TokenKind.NL)) || Seeing(TokenKind.SEMI)) {
@@ -355,6 +368,7 @@ extend ParserImpl {
         ParseModifiers(modifiers)
         CheckOverflowAnnotation(annos, scopeKind)
         FFIParserImpl(this).CheckAnnotations(annos, scopeKind)
+        CheckWasmJsAnnotations(annos, scopeKind, modifiers)
         CheckAnnotationAnno(annos, modifiers)
         if (SeeingEnumConstructor(scopeKind)) {
             return ParseEnumConstructor(modifiers, annos)
@@ -583,13 +597,14 @@ extend ParserImpl {
                 funcScopeKind = ScopeKind.INTERFACE_BODY
             }
             let arktsAnnotated = HasAnnotation(annos, AnnotationKind.ARKTS)
-            if (arktsAnnotated && ScopeKindEquals(funcScopeKind, ScopeKind.TOPLEVEL) &&
+            let wasmJsImported = wasmJsInteropEnabled && HasAnnotation(annos, AnnotationKind.JS)
+            if ((arktsAnnotated || wasmJsImported) && ScopeKindEquals(funcScopeKind, ScopeKind.TOPLEVEL) &&
                 HasModifier(modifiers, TokenKind.FOREIGN)) {
                 // Preserve source identity even when another modifier fails validation.
                 ret.EnableAttr(Attribute.FOREIGN)
             }
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, funcScopeKind, DefKind.FUNC,
-                arktsAnnotated: arktsAnnotated))
+                arktsAnnotated: arktsAnnotated, wasmJsImported: wasmJsImported))
             if (ret.TestAttr(Attribute.OPERATOR)) {
                 ret.identifier = ExpectOperatorIdentifier(ret)
             } else {
@@ -612,7 +627,8 @@ extend ParserImpl {
                 ParseDiagnoseRefactor(DiagKindRefactor.parse_specific_function_must_have_return_type, ret).Emit()
             }
             if (HasModifier(modifiers, TokenKind.UNSAFE) ||
-                (HasModifier(modifiers, TokenKind.FOREIGN) && !HasAnnotation(annos, AnnotationKind.OBJ_C))) {
+                (HasModifier(modifiers, TokenKind.FOREIGN) && !wasmJsImported &&
+                    !HasAnnotation(annos, AnnotationKind.OBJ_C))) {
                 SetUnsafe(ret, modifiers: modifiers)
             }
             let ffiParser = FFIParserImpl(this)
@@ -686,7 +702,7 @@ extend ParserImpl {
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.MACRO))
             ret.EnableAttr(Attribute.MACRO_FUNC)
             ret.identifier = ExpectIdentifierWithPos(ret)
-            if (IsBuiltinAnnotation(moduleName, ret.identifier.Val(), arktsAnnotationNamesEnabled) || IsBuiltinMacroDeclName(ret.identifier.Val())) {
+            if (IsBuiltinAnnotationName(ret.identifier.Val()) || IsBuiltinMacroDeclName(ret.identifier.Val())) {
                 let builtinKind = if (IsBuiltinMacroDeclName(ret.identifier.Val())) { "macro" } else { "annotation" }
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_macro_define_conflicted_with_builtin,
@@ -837,6 +853,7 @@ extend ParserImpl {
                     DiagKindRefactor.parse_expected_left_brace, body.paramLists[1].begin, "(").Emit()
             }
             for (anno in annos) {
+                if (IsWasmJsAnnotationKind(anno.kind)) { continue }
                 if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
                 if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.NUMERIC_OVERFLOW &&
                     anno.kind != AnnotationKind.C) {
@@ -954,7 +971,10 @@ extend ParserImpl {
 
     private func CheckInitCtorDeclBody(ctor: FuncDecl): Unit {
         if (let Some(owner) <- ctor.outerDecl && owner.IsClassLikeDecl() &&
-            owner.TestAttr(Attribute.FOREIGN) && owner.HasAnno(AnnotationKind.ARKTS)) { return }
+            owner.TestAttr(Attribute.FOREIGN) &&
+            (owner.HasAnno(AnnotationKind.ARKTS) || (wasmJsInteropEnabled && owner.HasAnno(AnnotationKind.JS)))) {
+            return
+        }
         let missingBody = match (ctor.funcBody) {
             case Some(funcBody) => funcBody.body.isNone()
             case None => true
@@ -1748,6 +1768,11 @@ extend ParserImpl {
         let param = FuncParam()
         try (cs = ChainScope(this, param)) {
             ParseAnnotations(param.annotations)
+            for (anno in param.annotations) {
+                if (IsWasmJsAnnotationKind(anno.kind)) {
+                    DiagnoseWasmJsPlacement(anno, "a JavaScript import or export declaration")
+                }
+            }
             let mods = ArrayList<Modifier>()
             ParseModifiers(mods)
             for (modifier in mods) { param.modifiers.add(modifier) }
@@ -1946,7 +1971,8 @@ extend ParserImpl {
             CheckDeclarationInScope(scopeKind, DefKind.VARIABLE)
             decl.identifier = ExpectIdentifierWithPos(decl)
             ParseTypeAndExpr(decl)
-            EnableModifierAttrs(decl, CheckDeclModifiers(modifiers, scopeKind, DefKind.VARIABLE))
+            EnableModifierAttrs(decl, CheckDeclModifiers(modifiers, scopeKind, DefKind.VARIABLE,
+                wasmJsImported: wasmJsInteropEnabled && decl.HasAnno(AnnotationKind.JS)))
             if (decl.HasAnno(AnnotationKind.ARKTS)) { decl.EnableAttr(Attribute.ARKTS) }
             CheckVarDeclModifiers(modifiers, decl, scopeKind, key)
             if ((ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) || ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY)) &&
@@ -2048,7 +2074,8 @@ extend ParserImpl {
         scopeKind: ScopeKind,
         keyToken: TokenView
     ): Unit {
-        if (HasModifier(modifiers, TokenKind.UNSAFE) || HasModifier(modifiers, TokenKind.FOREIGN)) {
+        if (HasModifier(modifiers, TokenKind.UNSAFE) ||
+            (HasModifier(modifiers, TokenKind.FOREIGN) && !(wasmJsInteropEnabled && varDecl.HasAnno(AnnotationKind.JS)))) {
             SetUnsafe(varDecl, modifiers: modifiers)
         }
         if (!varDecl.isConst && HasModifier(modifiers, TokenKind.CONST)) {
@@ -2355,6 +2382,7 @@ extend ParserImpl {
                 DiagExpectNoModifier(firstMod)
             }
             for (anno in decl.annotations) {
+                if (IsWasmJsAnnotationKind(anno.kind)) { continue }
                 if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
                 if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.DEPRECATED &&
                     anno.kind != AnnotationKind.ARKTS_RAW_VALUE) {
@@ -2995,14 +3023,20 @@ extend ParserImpl {
     private func CheckGetterAnnotations(annos: ArrayList<Annotation>, getter: Node): Unit {
         for (anno in annos) {
             if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
-            DiagUnexpectedAnnoOn(anno, getter.begin, anno.identifier.Val(), "get")
+            if (IsWasmJsAnnotationKind(anno.kind)) {
+                DiagnoseWasmJsPlacement(anno, "a JavaScript import or export declaration")
+            } else {
+                DiagUnexpectedAnnoOn(anno, getter.begin, anno.identifier.Val(), "get")
+            }
         }
     }
 
     private func CheckSetterAnnotations(annos: ArrayList<Annotation>, setter: Node): Unit {
         for (anno in annos) {
             if (!compileOptions.experimentalMode && IsArkTSOnlyAnnotationKind(anno.kind)) { continue }
-            if (anno.kind != AnnotationKind.DEPRECATED) {
+            if (IsWasmJsAnnotationKind(anno.kind)) {
+                DiagnoseWasmJsPlacement(anno, "a JavaScript import or export declaration")
+            } else if (anno.kind != AnnotationKind.DEPRECATED) {
                 DiagUnexpectedAnnoOn(anno, setter.begin, anno.identifier.Val(), "set")
             }
         }

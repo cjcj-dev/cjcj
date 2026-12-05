@@ -5,7 +5,8 @@ import std.collection.*
 public let CONFLICTED_FFI_ANNOS: Array<AnnotationKind> = [
     AnnotationKind.JAVA_MIRROR, AnnotationKind.JAVA_IMPL,
     AnnotationKind.OBJ_C_IMPL, AnnotationKind.OBJ_C_MIRROR,
-    AnnotationKind.C, AnnotationKind.JAVA, AnnotationKind.OBJ_C, AnnotationKind.ARKTS
+    AnnotationKind.C, AnnotationKind.JAVA, AnnotationKind.OBJ_C, AnnotationKind.ARKTS,
+    AnnotationKind.JS, AnnotationKind.JS_EXPORT
 ]
 
 public open class FFIParserImpl {

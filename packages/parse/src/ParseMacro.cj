@@ -39,7 +39,7 @@ extend ParserImpl {
             (idx < TokenKindIndex(TokenKind.PUBLIC) || idx > TokenKindIndex(TokenKind.OPEN))) {
             return false
         }
-        return !IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
+        return !IsBuiltinAnnotationName(ahead[0].Value())
     }
 
     public func SeeingMacroCallDecl(): Bool {
@@ -53,7 +53,7 @@ extend ParserImpl {
             (idx < TokenKindIndex(TokenKind.PUBLIC) || idx > TokenKindIndex(TokenKind.OPEN))) {
             return false
         }
-        return !IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
+        return !IsBuiltinAnnotationName(ahead[0].Value())
     }
 
     public func ParseAnnotationLambdaExpr(): LambdaExpr {
@@ -72,6 +72,8 @@ extend ParserImpl {
                 expr.overflowStrategy = anno.overflowStrategy
             } else if (anno.kind == AnnotationKind.ENSURE_PREPARED_TO_MOCK) {
                 expr.EnableAttr(Attribute.MOCK_SUPPORTED)
+            } else if (IsWasmJsAnnotationKind(anno.kind)) {
+                DiagnoseWasmJsPlacement(anno, "a JavaScript import or export declaration")
             } else {
                 DiagExpectedDeclaration(expr.begin, "lambda expression")
             }

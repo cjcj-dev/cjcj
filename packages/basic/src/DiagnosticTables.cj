@@ -1144,6 +1144,17 @@ public enum DiagKindRefactor {
     | sema_arkts_has_this_type_unsupported
     | sema_arkts_decl_cannot_be_extended
     | sema_arkts_foreign_runtime_unavailable
+    | parse_wasm_js_annotation_syntax
+    | parse_wasm_js_unknown_option
+    | parse_wasm_js_duplicate_option
+    | parse_wasm_js_option_type
+    | parse_wasm_js_empty_option
+    | parse_wasm_js_option_conflict
+    | parse_wasm_js_annotation_placement
+    | parse_wasm_js_requires_target
+    | parse_wasm_js_foreign_definition
+    | parse_wasm_js_invalid_export_name
+    | parse_wasm_js_reserved_export_name
 }
 
 public class ErrorData {
@@ -3134,6 +3145,17 @@ public let errorData: Array<ErrorData> = [
     ErrorData(message: "type argument '%s' of '@HasThis' is not an ArkTS-compatible object type", mainHint: "", otherHints: []),
     ErrorData(message: "'@ArkTS' declaration '%s' cannot be extended", mainHint: "", otherHints: []),
     ErrorData(message: "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support", mainHint: "", otherHints: []),
+    ErrorData(message: "malformed '%s' annotation: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "unknown option '%s' in '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "duplicate option '%s' in '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "option '%s' in '%s' requires %s", mainHint: "", otherHints: []),
+    ErrorData(message: "option '%s' in '%s' must be a nonempty string without NUL characters", mainHint: "", otherHints: []),
+    ErrorData(message: "options '%s' and '%s' cannot be combined in '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "'%s' is only allowed on %s", mainHint: "", otherHints: []),
+    ErrorData(message: "'%s' requires the wasm32-js target", mainHint: "", otherHints: []),
+    ErrorData(message: "a JavaScript import must declare %s", mainHint: "", otherHints: []),
+    ErrorData(message: "'%s' is not a valid JavaScript export binding identifier", mainHint: "", otherHints: []),
+    ErrorData(message: "'%s' is reserved for the generated JavaScript module", mainHint: "", otherHints: []),
 ]
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
@@ -3945,6 +3967,17 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
 ]
 
 public let rWarnGroups: Array<WarnGroup> = [
@@ -4685,6 +4718,17 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.UNEXPECTED_CFG,
     WarnGroup.DEPRECATED,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
@@ -5582,8 +5626,19 @@ public let RE_DIAG_KIND_STR: Array<String> = [
     "sema_arkts_has_this_type_unsupported",
     "sema_arkts_decl_cannot_be_extended",
     "sema_arkts_foreign_runtime_unavailable",
+    "parse_wasm_js_annotation_syntax",
+    "parse_wasm_js_unknown_option",
+    "parse_wasm_js_duplicate_option",
+    "parse_wasm_js_option_type",
+    "parse_wasm_js_empty_option",
+    "parse_wasm_js_option_conflict",
+    "parse_wasm_js_annotation_placement",
+    "parse_wasm_js_requires_target",
+    "parse_wasm_js_foreign_definition",
+    "parse_wasm_js_invalid_export_name",
+    "parse_wasm_js_reserved_export_name",
 ]
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 808
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 819
 
 public func DiagKindIndex(kind: DiagKind): Int64 {
     return match (kind) {
@@ -6688,6 +6743,17 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 805
         case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 806
         case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 807
+        case DiagKindRefactor.parse_wasm_js_annotation_syntax => 808
+        case DiagKindRefactor.parse_wasm_js_unknown_option => 809
+        case DiagKindRefactor.parse_wasm_js_duplicate_option => 810
+        case DiagKindRefactor.parse_wasm_js_option_type => 811
+        case DiagKindRefactor.parse_wasm_js_empty_option => 812
+        case DiagKindRefactor.parse_wasm_js_option_conflict => 813
+        case DiagKindRefactor.parse_wasm_js_annotation_placement => 814
+        case DiagKindRefactor.parse_wasm_js_requires_target => 815
+        case DiagKindRefactor.parse_wasm_js_foreign_definition => 816
+        case DiagKindRefactor.parse_wasm_js_invalid_export_name => 817
+        case DiagKindRefactor.parse_wasm_js_reserved_export_name => 818
     }
 }
 
@@ -6739,6 +6805,8 @@ public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
         idx <= DiagKindRefactorIndex(DiagKindRefactor.sema_arkts_foreign_runtime_unavailable)) { return DiagCategory.SEMA }
     if (idx >= DiagKindRefactorIndex(DiagKindRefactor.parse_foreign_name_on_arkts_constructor) &&
         idx <= DiagKindRefactorIndex(DiagKindRefactor.parse_rest_param_function_has_named_params)) { return DiagCategory.PARSE }
+    if (idx >= DiagKindRefactorIndex(DiagKindRefactor.parse_wasm_js_annotation_syntax) &&
+        idx <= DiagKindRefactorIndex(DiagKindRefactor.parse_wasm_js_reserved_export_name)) { return DiagCategory.PARSE }
     if (idx > DiagKindRefactorIndex(DiagKindRefactor.lex_diag_begin) &&
         idx < DiagKindRefactorIndex(DiagKindRefactor.lex_diag_end)) { return DiagCategory.LEX }
     if (idx > DiagKindRefactorIndex(DiagKindRefactor.parse_diag_begin) &&

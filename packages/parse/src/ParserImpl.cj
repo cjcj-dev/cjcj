@@ -37,6 +37,7 @@ public class ParserImpl {
     public var enableThis: Bool = false
     public var deadlocked: Bool = false
     var arktsAnnotationNamesEnabled: Bool = false
+    var wasmJsInteropEnabled: Bool = false
     public var enableCustomAnno: Bool = false
     public var forImport: Bool = false
     public var foreignBlockModifiers: ArrayList<Modifier> = ArrayList<Modifier>()
@@ -167,6 +168,14 @@ public class ParserImpl {
         enableEH = opts.enableEH
         calculateLineNum = opts.enableTimer || opts.enableMemoryCollect
         lexer.SetEHEnabled(opts.enableEH)
+    }
+
+    public func SetWasmJsInteropEnabled(enabled: Bool): Unit {
+        wasmJsInteropEnabled = enabled
+    }
+
+    func IsBuiltinAnnotationName(name: String): Bool {
+        return IsBuiltinAnnotation(moduleName, name, arktsAnnotationNamesEnabled, wasmJsEnabled: wasmJsInteropEnabled)
     }
 
     public func GetDiagnosticEngine(): BasicDiagnosticEngine {
@@ -596,12 +605,14 @@ public func IsBuiltinAnnotation(moduleName: String, identifier: String): Bool {
     return IsBuiltinAnnotation(moduleName, identifier, false)
 }
 
-public func IsBuiltinAnnotation(moduleName: String, identifier: String, arktsEnabled: Bool): Bool {
+public func IsBuiltinAnnotation(moduleName: String, identifier: String, arktsEnabled: Bool,
+    wasmJsEnabled!: Bool = false): Bool {
     if (identifier == "ConstSafe") {
         return moduleName == "std"
     }
     let kind = NameToAnnotationKind(identifier)
-    return kind != AnnotationKind.CUSTOM && (arktsEnabled || !IsArkTSOnlyAnnotationKind(kind))
+    return kind != AnnotationKind.CUSTOM && (arktsEnabled || !IsArkTSOnlyAnnotationKind(kind)) &&
+        (wasmJsEnabled || !IsWasmJsAnnotationKind(kind))
 }
 
 public func AnnotationKindToString(kind: AnnotationKind): String {
@@ -611,6 +622,8 @@ public func AnnotationKindToString(kind: AnnotationKind): String {
         case AnnotationKind.ARKTS_WRITE_ONLY => "WriteOnly"
         case AnnotationKind.ARKTS_RAW_VALUE => "RawValue"
         case AnnotationKind.ARKTS_HAS_THIS => "HasThis"
+        case AnnotationKind.JS => "JS"
+        case AnnotationKind.JS_EXPORT => "JSExport"
         case AnnotationKind.JAVA_MIRROR => "JavaMirror"
         case AnnotationKind.JAVA_IMPL => "JavaImpl"
         case AnnotationKind.JAVA_HAS_DEFAULT => "JavaHasDefault"
@@ -652,6 +665,8 @@ public func NameToAnnotationKind(name: String): AnnotationKind {
     if (name == "WriteOnly") { return AnnotationKind.ARKTS_WRITE_ONLY }
     if (name == "RawValue") { return AnnotationKind.ARKTS_RAW_VALUE }
     if (name == "HasThis") { return AnnotationKind.ARKTS_HAS_THIS }
+    if (name == "JS") { return AnnotationKind.JS }
+    if (name == "JSExport") { return AnnotationKind.JS_EXPORT }
     if (name == "Java") { return AnnotationKind.JAVA }
     if (name == "ObjC") { return AnnotationKind.OBJ_C }
     if (name == "JavaMirror") { return AnnotationKind.JAVA_MIRROR }

@@ -5,7 +5,7 @@ import std.collection.*
 
 extend ParserImpl {
     public func CheckDeclModifiers(modifiers: ArrayList<Modifier>, scopeKind: ScopeKind, defKind: DefKind,
-        arktsAnnotated!: Bool = false): ArrayList<Attribute> {
+        arktsAnnotated!: Bool = false, wasmJsImported!: Bool = false): ArrayList<Attribute> {
         let attrs = ArrayList<Attribute>()
         if (ScopeKindEquals(scopeKind, ScopeKind.UNKNOWN_SCOPE)) {
             for (modifier in modifiers) {
@@ -32,7 +32,7 @@ extend ParserImpl {
         if (!MPParserImpl(this).CheckCJMPModifiers(modifiers)) {
             return attrs
         }
-        return GetModifierAttrs(defKind, scopeKind, modifiersVec, arktsAnnotated)
+        return GetModifierAttrs(defKind, scopeKind, modifiersVec, arktsAnnotated, wasmJsImported)
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseModifiers.cpp:85-132
@@ -40,7 +40,8 @@ extend ParserImpl {
         defKind: DefKind,
         scopeKind: ScopeKind,
         modifiersVec: ArrayList<Modifier>,
-        arktsAnnotated: Bool
+        arktsAnnotated: Bool,
+        wasmJsImported: Bool
     ): ArrayList<Attribute> {
         let traversedModifiers = ArrayList<Modifier>()
         let attrs = ArrayList<Attribute>()
@@ -59,7 +60,8 @@ extend ParserImpl {
             var hasCollision = false
             let conflicts = GetConflictingModifiers(defKind, scopeKind, modifier.modifier)
             for (conflict in conflicts.data) {
-                if (arktsAnnotated && RelaxArkTSAccessConflict(defKind, modifier.modifier, conflict)) {
+                if ((arktsAnnotated && RelaxArkTSAccessConflict(defKind, modifier.modifier, conflict)) ||
+                    (wasmJsImported && IsWasmJsForeignVisibilityPair(modifier.modifier, conflict))) {
                     continue
                 }
                 var previousModifier: Option<Modifier> = None

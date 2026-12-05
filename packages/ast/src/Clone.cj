@@ -2620,6 +2620,7 @@ public class ASTCloner {
                 dst.target = src.target
                 dst.runtimeVisible = src.runtimeVisible
                 dst.baseExpr = cloneExpr(src.baseExpr, visitFunc)
+                dst.wasmJsInfo = src.wasmJsInfo
             }
         }
     }

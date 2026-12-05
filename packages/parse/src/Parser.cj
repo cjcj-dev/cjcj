@@ -120,6 +120,12 @@ public class Parser {
     }
 
     public func SetCompileOptions(opts: GlobalOptions): Unit { impl.SetCompileOptions(opts) }
+
+    // Target selection can enable this before the first call to parse source or macro tokens.
+    public func SetWasmJsInteropEnabled(enabled: Bool): Parser {
+        impl.SetWasmJsInteropEnabled(enabled)
+        return this
+    }
     public func GetDiagnosticEngine(): BasicDiagnosticEngine { return impl.GetDiagnosticEngine() }
     public func GetLexerDiagnosticEngine(): BasicDiagnosticEngine { return impl.GetLexerDiagnosticEngine() }
     public func GetCommentsMap(): TokenVecMap { return impl.commentsMap }

@@ -1088,6 +1088,7 @@ private class ASTHasherImpl {
             case AnnotationKind.NUMERIC_OVERFLOW | AnnotationKind.FASTNATIVE | AnnotationKind.ANNOTATION |
                 AnnotationKind.ARKTS | AnnotationKind.ARKTS_REST_PARAM | AnnotationKind.ARKTS_WRITE_ONLY |
                 AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_HAS_THIS |
+                AnnotationKind.JS | AnnotationKind.JS_EXPORT |
                 AnnotationKind.CUSTOM | AnnotationKind.DEPRECATED | AnnotationKind.FROZEN |
                 AnnotationKind.NO_HEAP_ALLOC | AnnotationKind.NO_WRITE_BARRIER |
                 AnnotationKind.NO_WRITE_BARRIER_REC | AnnotationKind.NO_STACK_GROW |
@@ -1326,7 +1327,7 @@ private class ASTHasherImpl {
     public func SrcUseHashAnnotations(annos: ArrayList<Annotation>): Unit {
         let cons = ArrayList<Annotation>()
         for (anno in annos) {
-            if (anno.kind == AnnotationKind.ANNOTATION) {
+            if (anno.kind == AnnotationKind.ANNOTATION || IsWasmJsAnnotationKind(anno.kind)) {
                 cons.add(anno)
             }
         }

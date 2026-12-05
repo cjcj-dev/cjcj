@@ -1027,6 +1027,7 @@ extend ParserImpl {
     }
 
     public func FinalizeDeclTree(decl: Decl): Unit {
+        FinalizeWasmJsDecl(decl)
         if (let Some(macroDecl) <- (decl as MacroExpandDecl)) {
             if (let Some(inputDecl) <- macroDecl.invocation.decl) {
                 FinalizeDeclTree(inputDecl)

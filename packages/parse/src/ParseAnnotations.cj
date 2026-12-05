@@ -20,7 +20,7 @@ extend ParserImpl {
         if (ahead.isEmpty()) {
             return false
         }
-        return ahead[0].kind == TokenKind.IDENTIFIER && IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
+        return ahead[0].kind == TokenKind.IDENTIFIER && IsBuiltinAnnotationName(ahead[0].Value())
     }
 
     public func SeeingAtWhen(): Bool {
@@ -68,6 +68,8 @@ extend ParserImpl {
                 ParseOverflowAnnotation(anno)
             } else if (anno.kind == AnnotationKind.WHEN) {
                 ParseWhenAnnotation(anno)
+            } else if (IsWasmJsAnnotationKind(anno.kind)) {
+                ParseWasmJsAnnotation(anno)
             } else {
                 ParseAnnotationArguments(anno)
                 if (anno.kind == AnnotationKind.DEPRECATED) {

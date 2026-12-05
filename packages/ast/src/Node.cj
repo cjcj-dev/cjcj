@@ -714,6 +714,8 @@ public enum AnnotationKind {
     | ARKTS_WRITE_ONLY
     | ARKTS_RAW_VALUE
     | ARKTS_HAS_THIS
+    | JS
+    | JS_EXPORT
 }
 
 public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
@@ -755,6 +757,8 @@ public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
         case AnnotationKind.ARKTS_WRITE_ONLY => 34
         case AnnotationKind.ARKTS_RAW_VALUE => 35
         case AnnotationKind.ARKTS_HAS_THIS => 36
+        case AnnotationKind.JS => 37
+        case AnnotationKind.JS_EXPORT => 38
     }
 }
 
@@ -819,6 +823,7 @@ public class Annotation <: Node {
     public var target: UInt16 = 0u16
     public var runtimeVisible: Bool = false
     public var baseExpr: Option<Expr> = None
+    public var wasmJsInfo: Option<WasmJsAnnotationInfo> = None
 
     public init() {
         super(ASTKind.ANNOTATION)
