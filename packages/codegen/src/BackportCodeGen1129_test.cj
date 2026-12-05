@@ -3,6 +3,7 @@ package cjcj::codegen
 import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, TripleInfo}
+import cjcj::utils.OverflowStrategy
 import std.collection.*
 import std.core.Box as CoreBox
 import std.unittest.*
@@ -28,6 +29,39 @@ class BackportCodeGen1129Test {
             }
         }
         return functionType
+    }
+
+    @TestCase
+    func throwingFloatCastAcceptsModalTypes(): Unit {
+        let module = NewModule(CHIRBuilder(CHIRContext()))
+        try (ir = IRBuilder2(module)) {
+            let modal = ModalInfo(CHIRMode.MAYBE)
+            let source = FloatType(TypeKind.TYPE_FLOAT64, modal: modal)
+            let target = IntType(TypeKind.TYPE_INT64, modal: modal)
+            let sourceType = CGType.GetOrCreate(module, source).GetLLVMType()
+            let targetType = CGType.GetOrCreate(module, target).GetLLVMType()
+            let fn = module.GetOrInsertFunction("checked_cast", OneParamFunction(targetType, sourceType))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            var emissionError = ""
+            try {
+                let result = CastValueToType(ir, unsafe { LLVMGetParam(fn, 0u32) }, source, target, targetType,
+                    overflowStrategy: OverflowStrategy.THROWING)
+                ir.CreateRet(result)
+            } catch (e: Exception) {
+                emissionError = e.message
+            }
+            @Assert(emissionError, "")
+            let llvm = module.GetLLVMModule().getOrThrow().PrintToString()
+            @Expect(llvm.contains("f2i.lt.min"), true)
+            @Expect(llvm.contains("f2i.gt.max"), true)
+            for (message in ["The result would be less than Int64.Min.", "The result would be greater than Int64.Max."]) {
+                @Expect(module.GetCGContext().GetCJString(GetCjStringLiteralName(message)), Some(message))
+            }
+            @Expect(module.Verify(), true)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
     }
 
     @TestCase

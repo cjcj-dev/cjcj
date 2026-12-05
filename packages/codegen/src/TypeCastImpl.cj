@@ -2,7 +2,7 @@ package cjcj::codegen
 
 import cjcj::chir.*
 import std.collection.*
-import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, OverflowStrategy, StaticCast}
+import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, InternalError, OverflowStrategy, StaticCast}
 import cjcj::option.ArchType
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
@@ -43,17 +43,28 @@ private func StringIntX(archType: ArchType, intTy: IntType): String {
         } else if (intTy.IsUIntNative()) {
             return "UInt64"
         }
-        return intTy.ToString()
+        return TypeKindName(intTy.kind)
     } else if ((archType == ArchType.ARM32 || archType == ArchType.WASM32)) {
         if (intTy.IsIntNative()) {
             return "Int32"
         } else if (intTy.IsUIntNative()) {
             return "UInt32"
         }
-        return intTy.ToString()
+        return TypeKindName(intTy.kind)
     }
     CJC_ASSERT_WITH_MSG(false, "Unsupported ArchType.")
-    return intTy.ToString()
+    return TypeKindName(intTy.kind)
+}
+
+private func GetFloat2IntBound(irBuilder: IRBuilder2, sourceTy: FloatType, targetTy: IntType): (UInt64, UInt64) {
+    let archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType()
+    let key = TypeKindName(sourceTy.kind) + StringIntX(archType, targetTy)
+    if (let Some(bounds) <- G_FLOAT2INT_BOUND_MAP.get(key)) {
+        return bounds
+    }
+    InternalError("No float-to-int bound for the conversion from " + sourceTy.ToString() + " to " +
+        targetTy.ToString() + " (map key: " + key + ").")
+    return (0u64, 0u64)
 }
 
 private func GenerateIntegerToFloatConvExpr(irBuilder: IRBuilder2, sourceValue: LLVMValueRef,
@@ -706,8 +717,7 @@ private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: CGTy
 private func GenerateCondCheckLowerBound(irBuilder: IRBuilder2, targetType: CGType,
     sourceValue: LLVMValueRef, sourceTy: FloatType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
-    let archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType()
-    let lowerBound = G_FLOAT2INT_BOUND_MAP[sourceTy.ToString() + StringIntX(archType, targetTy)][0]
+    let lowerBound = GetFloat2IntBound(irBuilder, sourceTy, targetTy)[0]
     if (lowerBound == 0u64) {
         return irBuilder.GetTrue()
     }
@@ -782,8 +792,7 @@ private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGTy
 private func GenerateCondCheckUpperBound(irBuilder: IRBuilder2, targetType: CGType,
     sourceValue: LLVMValueRef, sourceTy: FloatType): LLVMValueRef {
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
-    let archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType()
-    let upperBound = G_FLOAT2INT_BOUND_MAP[sourceTy.ToString() + StringIntX(archType, targetTy)][1]
+    let upperBound = GetFloat2IntBound(irBuilder, sourceTy, targetTy)[1]
     if (upperBound == 0u64) {
         return irBuilder.GetTrue()
     }
@@ -806,7 +815,7 @@ private func GenerateFloatToIntegerConvExpr(irBuilder: IRBuilder2, strategy: Ove
             }
         }
         return GenerateOverflowThrowingBasicBlock(irBuilder, Some(checkInfOrNaN), checkLowerBound, checkUpperBound,
-            typecast, targetType.GetOriginal().ToString())
+            typecast, TypeKindName(targetType.GetOriginal().kind))
     }
     let targetTy = StaticCast<IntType>(targetType.GetOriginal())
     return irBuilder.CallIntrinsicFloatToIntegerSat(targetType.GetLLVMType(), sourceValue, targetTy.IsSigned())
@@ -871,7 +880,7 @@ private func GenerateIntegerConversionExpr(irBuilder: IRBuilder2, strategy: Over
         return GenerateOverflowSaturatingBasicBlock(irBuilder, targetType, checkLowerBound, checkUpperBound, typecast)
     } else if (strategy == OverflowStrategy.THROWING) {
         return GenerateOverflowThrowingBasicBlock(irBuilder, None, checkLowerBound, checkUpperBound, typecast,
-            targetType.GetOriginal().ToString())
+            TypeKindName(targetType.GetOriginal().kind))
     }
     return typecast(irBuilder)
 }
