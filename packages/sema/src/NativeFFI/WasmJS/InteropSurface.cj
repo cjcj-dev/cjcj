@@ -95,8 +95,8 @@ public class WasmJsSurface {
 
     private func interfaceMembers(pkg: String, decl: InterfaceDecl, owner: String): Unit {
         row(["export-interface",pkg,decl.identifier.Val(),owner])
-        for (member in decl.GetMemberDecls() where !member.TestAnyAttr(Attribute.JS_EXPORT_IGNORE,
-            Attribute.COMPILER_ADD, Attribute.PRIVATE, Attribute.PROTECTED)) {
+        for (member in decl.GetMemberDecls() where !member.TestAttr(Attribute.JS_EXPORT_IGNORE) &&
+            !member.TestAnyAttr(Attribute.COMPILER_ADD, Attribute.PRIVATE, Attribute.PROTECTED)) {
             let info = annotation(member)
             let name = info.name ?? member.identifier.Val()
             let stem = "cjw_interface_" + symbolPart(pkg) + symbolPart(owner) + symbolPart(name)

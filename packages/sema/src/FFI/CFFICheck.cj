@@ -576,7 +576,8 @@ public func CheckUnsafeInvoke(
         }
         if (IsGatedArkTSDecl(resolved)) { return }
         if (resolved.TestAttr(Attribute.JS_IMPORT) && !resolved.TestAttr(Attribute.UNSAFE) &&
-            !resolved.GetTy().getOrThrow().String().contains("CPointer<")) { return }
+            (let Some(sig) <- (resolved.GetTy().getOrThrow() as FuncTy)) &&
+            !sig.retTy.IsPointer() && !sig.paramTys.any { t => t.IsPointer() }) { return }
         var isUnsafe = resolved.TestAttr(Attribute.UNSAFE) || IsExternalForeign(resolved)
         if (let Some(funcTy) <- (resolved.GetTy().getOrThrow() as FuncTy)) {
             isUnsafe = isUnsafe || funcTy.isC

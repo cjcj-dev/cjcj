@@ -140,7 +140,8 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     }
     let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
     if (options.target.os == OSType.JS && (let Some(surface) <- options.wasmJsInterop)) {
-        EmitWasmJsInterop(cgMod, surface)
+        EmitWasmJsInterop(cgMod.GetLLVMModule().getOrThrow(), surface,
+            { symbol => cgMod.GetCGContext().AddLLVMUsedVars(symbol) })
     }
 }
 

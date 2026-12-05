@@ -369,6 +369,19 @@ cat "$CANGJIE_HOME/modules/${tuple}/current" > "$3/release/bin/cjc"
   assert.equal(fs.readFileSync(sdk+'/tools/bin/native-only','utf8'),'native');
 });
 
+test('JS-only SDK overlay ships the wasm-ld executable',linux,t=>{
+  const dir=fixture(t),sdk=dir+'/sdk',cross=dir+'/cross',tuple='wasm32_js_cjnative';
+  for(const name of ['LICENSE','envsetup.sh','libexec/compiler/cjcj-stage1','third_party/llvm/bin/lldb'])put(sdk+'/'+name);
+  const linker='#!/bin/sh\necho wasm-linker-fixture\n';
+  put(sdk+'/third_party/llvm/bin/lld',linker,0o755);
+  for(const name of ['modules/'+tuple+'/std/std.core.cjo','lib/'+tuple+'/std.a','runtime/lib/'+tuple+'/rt.a'])put(cross+'/'+name);
+  cli('package-sdk',['--sdk',sdk,'--cross-dir',cross,'--platform','linux-x64','--version','1.0.0','--out',dir+'/dist']);
+  cli('setup',['unpack','--archive',dir+'/dist/cjcj-1.0.0-linux-x64.tar.gz','--dir',dir+'/fresh']);
+  const run=spawnSync(dir+'/fresh/cangjie/third_party/llvm/bin/wasm-ld',[],{encoding:'utf8'});
+  assert.equal(run.status,0,run.error?.message);
+  assert.equal(run.stdout,'wasm-linker-fixture\n');
+});
+
 function stdlibFixture(t,tuple,suffix,withAst=false){
   const dir=fixture(t),src=dir+'/src',sdk=dir+'/sdk',rt=dir+'/R',out=dir+'/out';
   const lib='lib/'+tuple,run='runtime/'+lib,bounds='libboundscheck'+suffix;
