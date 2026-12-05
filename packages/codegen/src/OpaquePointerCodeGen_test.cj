@@ -263,8 +263,14 @@ class OpaquePointerCodeGenTest {
         stringDef.AddInstanceVar(MemberVarInfo("start", c.GetUInt32Ty()))
         stringDef.AddInstanceVar(MemberVarInfo("length", c.GetUInt32Ty()))
         pkg.AddStruct(stringDef)
+        let objectDef = b.CreateClassDef("std.core", "Object")
+        let objectTy = c.GetClassTy(objectDef, ArrayList<Type>())
+        objectDef.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        let objects = c.GetVArrayTy(c.GetRefTy(objectTy), 4u64)
         let numbers = c.GetVArrayTy(c.GetInt64Ty(), 3u64)
         let strings = c.GetVArrayTy(stringTy, 3u64)
+        let emptyStrings = c.GetVArrayTy(stringTy, 0u64)
         let format = ArrayTestEnum(b, pkg, "FormatType", [[c.GetInt64Ty()], [c.GetRuneTy()], []])
         let option = ArrayTestEnum(b, pkg, "MaybeString", [[stringTy], []])
         let boxed = ArrayTestEnum(b, pkg, "StringOrInt", [[stringTy], [c.GetInt64Ty()]])
@@ -278,7 +284,8 @@ class OpaquePointerCodeGenTest {
             let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
             for ((name, elem, hasRef, scalar) in [
                 ("format", format, false, false), ("numbers", numbers, false, false),
-                ("strings", strings, true, false), ("option", option, true, false),
+                ("strings", strings, true, false), ("objects", objects, true, false),
+                ("empty_strings", emptyStrings, false, false), ("option", option, true, false),
                 ("boxed", boxed, true, true), ("nested", nested, true, true)
             ]) {
                 let ty = CGType.GetOrCreate(module, elem)
@@ -288,8 +295,9 @@ class OpaquePointerCodeGenTest {
                 if (name == "format") {
                     @Expect(LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(storage) }), "[12 x i8]")
                 }
-                if (scalar) { @Assert(storage.toUIntNative(), ref.toUIntNative()) }
-                let input = if (scalar) { ref } else { unsafe { LLVMPointerType(storage, 0u32) } }
+                let isBoxed = storage.toUIntNative() == ref.toUIntNative()
+                @Expect(isBoxed, scalar)
+                let input = if (isBoxed) { ref } else { unsafe { LLVMPointerType(storage, 0u32) } }
                 let fn = module.GetOrInsertFunction(name, CGType.GetCodeGenFunctionType(ctx, voidTy,
                     ArrayList<LLVMTypeRef>([ref, word, input])))
                 SetCangjieGC(fn)
@@ -299,7 +307,17 @@ class OpaquePointerCodeGenTest {
                 let arrayTy = c.GetRawArrayTy(elem)
                 ir.CallArrayInit(arr, count, unsafe { LLVMGetParam(fn, 2u32) }, arrayTy)
                 let value = ir.CallArrayIntrinsicGet(arrayTy, arr, ir.GetInt64(0), false)
-                ir.CallArrayIntrinsicSet(arrayTy, arr, ir.GetInt64(1), CGValue(value, ty), false)
+                let write = ir.CallArrayIntrinsicSet(arrayTy, arr, ir.GetInt64(1), CGValue(value, ty), false)
+                if (hasRef && !scalar) {
+                    let node = LLVMGetInstructionMetadata(ctx, write, "AggType").getOrThrow()
+                    let layoutName = LLVMGetMDStringValue(LLVMGetMDNodeOperands(node)[0]).getOrThrow()
+                    try (key = unsafe { LibC.mallocCString(layoutName) }.asResource()) {
+                        let layout = unsafe { LLVMGetTypeByName2(ctx.raw, key.value) }
+                        @Assert(!layout.isNull())
+                        @Expect(ir.IsTypeContainsRef(layout))
+                        @Expect(module.GetTypeSize(layout), module.GetTypeSize(storage))
+                    }
+                }
                 ir.CreateRetVoid()
                 let body = module.GetLLVMModule().getOrThrow().PrintToString()
                     .split("@" + name + "(")[1].split("\n}")[0]

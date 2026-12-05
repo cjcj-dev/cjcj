@@ -4655,7 +4655,8 @@ public class IRBuilder2 <: Resource {
             return CallGCWriteAgg(payload, ArrayList<LLVMValueRef>([base, dest, source, size]))
         }
         let address = MaterializeAggSource(source)
-        if (unsafe { LLVMGetTypeKind(payload) } == LLVM_STRUCT_TYPE_KIND) {
+        let kind = unsafe { LLVMGetTypeKind(payload) }
+        if (kind == LLVM_STRUCT_TYPE_KIND || kind == LLVM_ARRAY_TYPE_KIND) {
             CopyNativeAggregate(payload, address, dest)
             return LLVMNullValue()
         }
@@ -7373,8 +7374,10 @@ public class IRBuilder2 <: Resource {
                 }
                 idx++
             }
-        } else if (kind == LLVM_ARRAY_TYPE_KIND || kind == LLVM_VECTOR_TYPE_KIND ||
-            kind == LLVM_SCALABLE_VECTOR_TYPE_KIND) {
+        } else if (kind == LLVM_ARRAY_TYPE_KIND) {
+            result = unsafe { LLVMGetArrayLength(llvmTy) } != 0u32 &&
+                IsTypeContainsRef(unsafe { LLVMGetElementType(llvmTy) })
+        } else if (kind == LLVM_VECTOR_TYPE_KIND || kind == LLVM_SCALABLE_VECTOR_TYPE_KIND) {
             result = IsTypeContainsRef(unsafe { LLVMGetElementType(llvmTy) })
         }
         cgCtx.SetTypeContainsRef(llvmTy, result)

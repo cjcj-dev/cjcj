@@ -660,7 +660,8 @@ func EnumPayloadContainsRef(llvmTy: LLVMTypeRef): Bool {
         return unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
     }
     if (kind == LLVM_ARRAY_TYPE_KIND) {
-        return EnumPayloadContainsRef(unsafe { LLVMGetElementType(llvmTy) })
+        return unsafe { LLVMGetArrayLength(llvmTy) } != 0u32 &&
+            EnumPayloadContainsRef(unsafe { LLVMGetElementType(llvmTy) })
     }
     if (kind == LLVM_STRUCT_TYPE_KIND) {
         let elementCount = unsafe { LLVMCountStructElementTypes(llvmTy) }
