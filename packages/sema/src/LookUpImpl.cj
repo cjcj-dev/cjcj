@@ -245,14 +245,19 @@ private func containsNode(root: Node, needle: Node): Bool {
     if (root == needle) { return true }
     // Macro expansions and generated nodes can have positions from another source range.
     if (root.curMacroCall.isNone() && needle.curMacroCall.isNone() &&
-        !root.TestAttr(Attribute.IMPLICIT_ADD) && !needle.TestAttr(Attribute.IMPLICIT_ADD)) {
+        !root.TestAnyAttr(Attribute.IMPLICIT_ADD, Attribute.COMPILER_ADD) &&
+        !needle.TestAnyAttr(Attribute.IMPLICIT_ADD, Attribute.COMPILER_ADD)) {
         if (let Some(file) <- root.curFile && let Some(other) <- needle.curFile && !refEq(file, other)) {
             return false
         }
         if (root.begin.line > 0 && root.end.line > 0 && needle.begin.line > 0 &&
             root.begin.fileID == root.end.fileID && root.begin.fileID == needle.begin.fileID &&
             root.begin <= root.end && (needle.begin < root.begin || needle.begin > root.end)) {
-            return false
+            // An annotation argument can precede its declaration's begin position.
+            let hasAnnotations = (root as Decl).map({ decl =>
+                decl.annotationsArray.isSome() || decl.HasNonEmptyAnnotations()
+            }) ?? false
+            if (!hasAnnotations) { return false }
         }
     }
     let found = LookupBoolBox(false)

@@ -3,9 +3,10 @@ package cjcj::sema.resolver_tests
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
-import cjcj::basic.DiagKindRefactor
+import cjcj::basic.{DiagKindRefactor, DiagnosticEngine, SourceManager}
 import cjcj::compiler_unittest.RequireFirstPackage
-import cjcj::sema.ReportUnusedImports
+import cjcj::parse.Parser
+import cjcj::sema.{Lookup, PreCheckPackage, ReportUnusedImports, TypeManager}
 import cjcj::frontend.CompileStage
 import cjcj::sema.Plugin.{PluginCustomAnnoChecker, PluginCustomAnnoInfo}
 
@@ -45,6 +46,33 @@ class SemaHotspotContractsTest {
             """, stage: CompileStage.SEMA)
         @Expect(!result.ok)
         @Expect(result.diag.GetErrorCount() > 0u64)
+    }
+
+    @TestCase
+    func variableIsInvisibleInOwnAnnotation(): Unit {
+        let diag = DiagnosticEngine()
+        // Parse the custom annotation directly so macro provenance cannot mask a range rejection.
+        let file = Parser("""
+            package selfannotation
+            @Mark[x]
+            public const x: Int64 = 1
+            public let other = x
+            """, diag, SourceManager()).EnableCustomAnno().ParseTopLevel()
+        @Assert(diag.GetErrorCount(), 0u64)
+        let decl = (file.decls[0] as VarDecl).getOrThrow()
+        let ref = (decl.annotations[0].args[0].expr.getOrThrow() as RefExpr).getOrThrow()
+        @Assert(ref.begin < decl.begin)
+        let pkg = Package("selfannotation")
+        pkg.files.add(file)
+        let ctx = ASTContext(pkg)
+        let tm = TypeManager()
+        @Assert(PreCheckPackage(ctx, pkg, typeManager: tm))
+        let other = (file.decls[1] as VarDecl).getOrThrow()
+        let outside = other.initializer.getOrThrow()
+        let visible = Lookup(tm, ctx, "x", TOPLEVEL_SCOPE_NAME, outside)
+        @Assert(visible.size, 1)
+        @Assert(visible[0] == decl)
+        @Expect(Lookup(tm, ctx, "x", TOPLEVEL_SCOPE_NAME, ref).isEmpty())
     }
 
     @TestCase

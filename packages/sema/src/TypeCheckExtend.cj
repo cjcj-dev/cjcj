@@ -325,6 +325,7 @@ public func TypeCheckExtendUpdateExtendMap(tm: TypeManager, extends: ArrayList<E
             extendTy = tm.GetTyForExtendMap(extendTy)
             if (let Some(entry) <- TypeCheckExtendFindBuiltinEntry(tm, extendTy)) {
                 entry.extends.add(extendDecl)
+                entry.lookupOrder = None
             } else {
                 let entry = TyExtendsEntry(extendTy)
                 entry.extends.add(extendDecl)
@@ -336,6 +337,7 @@ public func TypeCheckExtendUpdateExtendMap(tm: TypeManager, extends: ArrayList<E
             if (let Some(inheritableDecl) <- (extendDeclPtr as InheritableDecl)) {
                 if (let Some(entry) <- TypeCheckExtendFindDeclEntry(tm, inheritableDecl)) {
                     entry.extends.add(extendDecl)
+                    entry.lookupOrder = None
                 } else {
                     let entry = DeclExtendsEntry(inheritableDecl)
                     entry.extends.add(extendDecl)
