@@ -16,7 +16,9 @@ class JsClassBridges {
         for (file in pkg.files) {
             let generated = ArrayList<Decl>()
             for (d in file.decls where d.TestAttr(Attribute.JS_EXPORT)) {
-                let owner = (d as ClassDecl) ?? continue
+                let owner = d
+                let boxed = needsStructReceiver(d)
+                if (!(owner is ClassDecl) && !boxed) { continue }
                 if (owner.GetGeneric().isSome()) { continue }
                 let members = ArrayList<JsClassEntry>()
                 entries.add(owner, members)
@@ -35,19 +37,24 @@ class JsClassBridges {
                     generated.add(f)
                 }
                 let own = owner.identifier.Val()
-                func receiver(): ArrayList<FuncParam> {
-                    return ArrayList<FuncParam>([CreateFuncParam("$self", CreateRefType(own), None, None)])
+                let storage = if (boxed) { structBox(own) } else { own }
+                func self(): Expr {
+                    let ref = CreateRefExpr("$self")
+                    return if (boxed) { CreateMemberAccess(ref, "value") } else { ref }
                 }
-                bridge("identity", owner, receiver(), CreateRefType(own), CreateRefExpr("$self"))
+                func receiver(): ArrayList<FuncParam> {
+                    return ArrayList<FuncParam>([CreateFuncParam("$self", CreateRefType(storage), None, None)])
+                }
+                bridge("identity", owner, receiver(), CreateRefType(storage), CreateRefExpr("$self"))
                 func property(member: VarDecl) {
                     let t = member.typeNode ?? return
                     let name = member.identifier.Val()
-                    bridge("get", member, receiver(), cloneType(t), CreateMemberAccess(CreateRefExpr("$self"), name))
+                    bridge("get", member, receiver(), cloneType(t), CreateMemberAccess(self(), name))
                     if (member.isVar) {
                         let params = receiver()
                         params.add(CreateFuncParam("value", cloneType(t), None, None))
                         bridge("set", member, params, PrimitiveType("Unit"),
-                            CreateAssignExpr(CreateMemberAccess(CreateRefExpr("$self"), name), CreateRefExpr("value")))
+                            CreateAssignExpr(CreateMemberAccess(self(), name), CreateRefExpr("value")))
                     }
                 }
                 let hasCtor = owner.GetMemberDecls().toArray().any { m =>
@@ -80,7 +87,7 @@ class JsClassBridges {
                             args.add(CreateFuncArg(CreateRefExpr(label), if (p.isNamedParam) { label } else { "" }))
                         }
                         let callee: Expr = if (ctor) { CreateRefExpr(own) } else {
-                            CreateMemberAccess(CreateRefExpr(if (stat) { own } else { "$self" }), name)
+                            CreateMemberAccess(if (stat) { CreateRefExpr(own) } else { self() }, name)
                         }
                         let result: ?Type = if (ctor) { Some(CreateRefType(own)) } else { body.retType.map(cloneType) }
                         bridge(if (ctor) { "ctor" } else if (stat) { "static-method" } else { "method" },

@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassLikeTy, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, ClassLikeTy, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
 import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -81,7 +81,7 @@ public class WasmJsSurface {
 
     private func boundaryValue(t: String): Bool { return t == "JSObject" || coreScalar(t) || classNames.contains(t) || copiedValue(t) }
 
-    private func classMembers(pkg: String, d: ClassDecl, owner: String, stem: String): Unit {
+    private func classMembers(pkg: String, d: Decl, owner: String, stem: String): Unit {
         let release = stem + "_release"
         let identity = stem + "_identity"
         classNames.add(owner)
@@ -99,6 +99,7 @@ public class WasmJsSurface {
             let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
             let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
             let offset = if (ctor || entry.kind == "static-method") { 0 } else { 1 }
+            if (offset == 1) { params[0] = owner }
             let result = boundaryType(ty.retTy)
             let symbol = stem + "_" + entry.kind + symbolPart(name) + String.join(params.map(symbolPart), delimiter: "")
             let fields = ArrayList<String>(["member",owner,entry.kind,name,symbol,
@@ -277,9 +278,9 @@ public class WasmJsSurface {
             asyncCalls = asyncCalls || info.isAsync
             return
         }
-        if (!imported && (let Some(owner) <- (d as ClassDecl))) {
+        if (!imported && classes.entries.contains(d)) {
             jsRequire(!info.isAsync, "async requires a function or method")
-            classMembers(pkg, owner, name, prefix)
+            classMembers(pkg, d, name, prefix)
         } else if (!imported && (let Some(st) <- (d as StructDecl))) {
             jsRequire(!info.isAsync, "async requires a function or method")
             classNames.add(name)

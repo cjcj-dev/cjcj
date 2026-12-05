@@ -5,7 +5,33 @@ import cjcj::basic.{DiagnosticEngine, SourceManager}
 import cjcj::parse.Parser
 import std.collection.*
 
-private func structBox(name: String): String { return "__cj_wasm_value_" + name }
+func structBox(name: String): String { return "__cj_wasm_value_" + name }
+
+// Plain records use W6's structural constructor. A struct with observable
+// behaviour needs a persistent box so mutations survive successive JS calls.
+func needsStructReceiver(d: Decl): Bool {
+    if (!(d is StructDecl)) { return false }
+    let fields = ArrayList<String>()
+    let ctors = ArrayList<FuncBody>()
+    for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED, Attribute.JS_EXPORT_IGNORE)) {
+        if (m.TestAttr(Attribute.COMPILER_ADD)) { continue }
+        if (m is PropDecl) { return true }
+        if (let Some(f) <- (m as FuncDecl)) {
+            if (!f.TestAttr(Attribute.CONSTRUCTOR)) { return true }
+            if (let Some(body) <- f.funcBody) { ctors.add(body) }
+        } else if (let Some(primary) <- (m as PrimaryCtorDecl)) {
+            if (let Some(body) <- primary.funcBody) {
+                ctors.add(body)
+                for (p in body.paramLists[0].params where p.isMemberParam) { fields.add(p.identifier.Val()) }
+            }
+        } else if (let Some(v) <- (m as VarDecl)) { fields.add(v.identifier.Val()) }
+    }
+    if (ctors.size != 1) { return true }
+    let params = ctors[0].paramLists[0].params
+    if (params.size != fields.size) { return true }
+    for (i in 0..params.size where params[i].identifier.Val() != fields[i]) { return true }
+    return false
+}
 
 private func argumentCall(name: String, value: Expr): CallExpr {
     return CreateCallExpr(CreateRefExpr(name), ArrayList<FuncArg>([CreateFuncArg(value)]))
@@ -37,9 +63,10 @@ class JsStructBridges {
                 let box = structBox(name)
                 let members = ArrayList<JsClassEntry>()
                 entries.add(d, members)
-                let body = "class " + box + " { public let value: " + name + "\npublic init(v: " + name + ") { value = v } }"
+                let body = "class " + box + " { public var value: " + name + "\npublic init(v: " + name + ") { value = v } }"
                 let holder = Parser(body, diag, sources, pos: d.begin).SetCurFile(file).ParseTopLevel()
                 added.add(all: holder.decls)
+                if (needsStructReceiver(d)) { continue }
                 let fields = ArrayList<VarDecl>()
                 for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED,
                     Attribute.STATIC) && !m.TestAnyAttr(Attribute.COMPILER_ADD, Attribute.JS_EXPORT_IGNORE)) {
