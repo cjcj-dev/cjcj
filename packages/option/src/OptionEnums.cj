@@ -64,6 +64,7 @@ public enum ID {
     | RUNTIME_CONFIG | APC_SPLIT_NUM | DISABLE_MANGLING_CONCURRENCY
     | CJCJ_DISABLE_PARSE_CONCURRENCY | CJCJ_DISABLE_CODEGEN_CONCURRENCY | CJCJ_DISABLE_LOWERING_CONCURRENCY | CJCJ_DISABLE_GENERIC_CONCURRENCY
     | ENABLE_LOCAL_MODE
+    | WASM_THREADS | WASM_TAIL_CALL | WASM_RELAXED_SIMD | WASM_JS_ASSET
 }
 
 
@@ -74,7 +75,7 @@ public enum DiagFormat { | JSON | NO_COLOR | DEFAULT }
 public enum MockMode { | ON | OFF | RUNTIME_ERROR | DEFAULT }
 public enum BackendType { | CJNATIVE | UNKNOWN }
 public enum ArchType { | X86_64 | AARCH64 | ARM64 | ARM32 | WASM32 | UNKNOWN }
-public enum OSType { | WINDOWS | LINUX | DARWIN | IOS | WASI | UNKNOWN }
+public enum OSType { | WINDOWS | LINUX | DARWIN | IOS | WASI | JS | UNKNOWN }
 public enum Vendor { | PC | APPLE | UNKNOWN }
 public enum EnvironmentType { | OHOS | GNU | ANDROID | SIMULATOR | NOT_AVAILABLE }
 public enum OptimizationLevel { | O0 | O1 | O2 | O3 | Os | Oz }
@@ -348,6 +349,10 @@ public func IDIndex(value: ID): Int64 {
         case ID.CJCJ_DISABLE_LOWERING_CONCURRENCY => 174
         case ID.CJCJ_DISABLE_GENERIC_CONCURRENCY => 175
         case ID.ENABLE_LOCAL_MODE => 176
+        case ID.WASM_THREADS => 177
+        case ID.WASM_TAIL_CALL => 178
+        case ID.WASM_RELAXED_SIMD => 179
+        case ID.WASM_JS_ASSET => 180
     }
 }
 
@@ -406,6 +411,7 @@ public func OSTypeIndex(value: OSType): Int64 {
         case OSType.IOS => 3
         case OSType.UNKNOWN => 4
         case OSType.WASI => 5
+        case OSType.JS => 6
     }
 }
 extend OSType <: Equatable<OSType> {

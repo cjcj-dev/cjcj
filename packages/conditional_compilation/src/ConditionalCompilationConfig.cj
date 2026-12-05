@@ -116,7 +116,7 @@ public class ConditionalCompilationConfig {
 
 private func IsLSPCfgFileBuiltinCondition(key: String): Bool {
     return key == "os" || key == "backend" || key == "arch" || key == "debug" ||
-        key == "cjc_version" || key == "test"
+        key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" || key == "wasm32_js"
 }
 
 private func IsLSPEscaped(input: String, index: Int64): Bool {

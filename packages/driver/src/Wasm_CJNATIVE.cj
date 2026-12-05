@@ -2,20 +2,15 @@ package cjcj::driver
 
 import std.collection.*
 
-// wasm32-wasi (WASI preview1 command modules), staged subset (M0).
-// Everything is linked statically by the bundled wasm-ld into one `.wasm`:
-// the Cangjie objects, the std archives built for wasi_wasm32_cjnative, the
-// wasm runtime archive (runtime/lib/wasi_wasm32_cjnative/libcangjie-runtime.a)
-// and wasi-libc from the pinned sysroot (third_party/wasi-sysroot).
-// Partitions are merged by `wasm-ld -r` + llvm-objcopy like Gnu; there is no crtbegin/crtend, no pthread/dl and no
-// dynamic library output.
+// Commands, reactors and JS modules are statically linked core Wasm products.
 public class Wasm_CJNATIVE <: Gnu {
     public init(driver: Driver, driverOptions: DriverOptions, backendCmds: ArrayList<ToolBatch>) {
         super(driver, driverOptions, backendCmds)
     }
 
     private func WasiSysrootLibPath(): String {
-        return FileUtil.JoinPath(driver.cangjieHome, "third_party/wasi-sysroot/lib/wasm32-wasi")
+        let abi = if (driverOptions.wasmThreads) { "wasm32-wasi-threads" } else { "wasm32-wasi" }
+        return FileUtil.JoinPath(driver.cangjieHome, "third_party/wasi-sysroot/lib/" + abi)
     }
 
     private func CangjieLibPath(): String {
@@ -24,12 +19,8 @@ public class Wasm_CJNATIVE <: Gnu {
     }
 
     public override func PrepareDependencyPath(): Bool {
-        if (driverOptions.outputMode == OutputMode.SHARED_LIB) {
-            eprintln("error: the wasm32-wasi target does not support dynamic libraries (--output-type=dylib)")
-            return false
-        }
         if (driverOptions.IsLTOEnabled()) {
-            eprintln("error: the wasm32-wasi target does not support --lto yet")
+            eprintln("error: Wasm targets do not support --lto")
             return false
         }
         let bundledTools = ArrayList<String>()
@@ -39,12 +30,13 @@ public class Wasm_CJNATIVE <: Gnu {
         objcopyPath = FindToolPath(ToolName(ToolID.LLVM_OBJCOPY), bundledTools)
         ldPath = FindToolPath(ToolName(ToolID.WASM_LD), bundledTools)
         if (ldPath.isEmpty() || llvmArPath.isEmpty()) {
-            eprintln("error: the wasm32-wasi target needs " + ToolName(ToolID.WASM_LD) + " and " +
+            eprintln("error: Wasm targets need " + ToolName(ToolID.WASM_LD) + " and " +
                 ToolName(ToolID.LLVM_AR) + " in " +
                 FileUtil.JoinPath(driver.cangjieHome, "third_party/llvm/bin"))
             return false
         }
-        if (driverOptions.outputMode == OutputMode.EXECUTABLE &&
+        if (driverOptions.target.os == OSType.WASI &&
+            (driverOptions.outputMode == OutputMode.EXECUTABLE || driverOptions.outputMode == OutputMode.SHARED_LIB) &&
             !FileUtil.FileExist(FileUtil.JoinPath(WasiSysrootLibPath(), "libc.a"))) {
             eprintln("error: the wasm32-wasi target needs the pinned WASI sysroot in " + WasiSysrootLibPath())
             return false
@@ -70,9 +62,30 @@ public class Wasm_CJNATIVE <: Gnu {
         // Compressing relocations changes code offsets used by DWARF. Keep debug links uncompressed.
         tool.AppendArgIf(!driverOptions.enableCompileDebug || driverOptions.stripSymbolTable, "--strip-all")
         tool.AppendArgIf(!driverOptions.enableCompileDebug, "--compress-relocations")
-        // Command module: wasi-libc crt1-command.o provides `_start`, which runs
-        // `__main_argc_argv` (wasm runtime) -> Cangjie `main` -> proc_exit(rc).
-        tool.AppendArg(FileUtil.JoinPath(WasiSysrootLibPath(), "crt1-command.o"))
+        let js = driverOptions.target.os == OSType.JS
+        if (js || driverOptions.outputMode == OutputMode.SHARED_LIB) {
+            // W4's runtime archive supplies _initialize, including constructors and package init.
+            tool.AppendArg("--no-entry")
+            tool.AppendArg("--export=_initialize")
+            tool.AppendArg("--export-dynamic")
+        } else {
+            tool.AppendArg(FileUtil.JoinPath(WasiSysrootLibPath(), "crt1-command.o"))
+        }
+        if (js) {
+            // LLVM 15 exports defined memory by default. Threaded adapters own the imported memory.
+            tool.AppendArg("--export=__wasm_call_ctors")
+            tool.AppendArg("--export=CJ_MRT_CjRuntimeInit")
+            tool.AppendArg("--export=CJ_MRT_PreInitializePackage")
+            tool.AppendArg("--export=malloc")
+            tool.AppendArg("--export=free")
+            tool.AppendArgIf(driverOptions.outputMode == OutputMode.EXECUTABLE, "--export=cj_main")
+        }
+        if (driverOptions.wasmThreads) {
+            tool.AppendArg("--shared-memory")
+            tool.AppendArg("--import-memory")
+            tool.AppendArg("--max-memory=33554432")
+            tool.AppendArg("--export=wasi_thread_start")
+        }
         tool.AppendArg("-z")
         tool.AppendArg("stack-size=1048576")
         // Stack below the data segments: an exhausted linear-memory stack wraps past address 0
@@ -87,18 +100,23 @@ public class Wasm_CJNATIVE <: Gnu {
         SortInputlibraryFileAndAppend(tool, objFiles)
         let missing = ArrayList<String>()
         let stdArchives = ArrayList<String>()
-        for (pkg in WasmStdLinkClosure(driverOptions.directBuiltinDependencies, driverOptions.indirectBuiltinDependencies)) {
+        // Older WASI std.env archives use std.process's native PID helper. The profile-specific
+        // std.env is self-contained and its SDK can omit std.process entirely.
+        let legacyEnv = !js && FileUtil.FileExist(FileUtil.JoinPath(cangjieLibPath, "libcangjie-std-process.a"))
+        for (pkg in WasmStdLinkClosure(driverOptions.directBuiltinDependencies,
+            driverOptions.indirectBuiltinDependencies, legacyEnv: legacyEnv)) {
             AddWasmStdArchive(pkg, cangjieLibPath, stdArchives, missing)
         }
         if (!missing.isEmpty()) {
             for (pkg in missing) {
-                eprintln("error: std package '" + pkg + "' is not available for the wasm32-wasi target yet")
+                eprintln("error: std package '" + pkg + "' is unavailable in " + cangjieLibPath)
             }
             return false
         }
         AppendSortedLinkOrderedSet(tool, stdArchives)
+        // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
         tool.AppendArg(runtimeLib)
-        tool.AppendArg("-L" + WasiSysrootLibPath())
+        if (!js) { tool.AppendArg("-L" + WasiSysrootLibPath()) }
         tool.AppendArg("-lc")
         backendCmds.add(MakeSingleToolBatch(tool))
         return true
@@ -145,10 +163,11 @@ func WasmStdDependencyPackage(dep: String): String {
  * frontend recorded are kept as given; each package the table adds is appended by its full
  * package name, which LibCangjieFormat maps to the same archive as its .cjo path would.
  */
-func WasmStdLinkClosure(direct: Collection<String>, indirect: Collection<String>): HashSet<String> {
+func WasmStdLinkClosure(direct: Collection<String>, indirect: Collection<String>, legacyEnv!: Bool = true): HashSet<String> {
     let deps = HashSet<String>()
     deps.add(all: direct)
     deps.add(all: indirect)
+    if (!legacyEnv) { return deps }
     let pkgs = HashSet<String>()
     for (dep in deps) {
         pkgs.add(WasmStdDependencyPackage(dep))

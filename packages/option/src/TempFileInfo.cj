@@ -29,7 +29,8 @@ public func TempFileKindSuffix(kind: TempFileKind, options: GlobalOptions): Stri
         case TempFileKind.O_BCHIR => ".bchir"
         case TempFileKind.T_BC => ".bc"
         case TempFileKind.O_BC => ".bc"
-        case TempFileKind.O_EXE => if (options.target.os == OSType.WINDOWS) { ".exe" } else { "" }
+        case TempFileKind.O_EXE => if (options.target.IsWasm()) { ".wasm" }
+            else if (options.target.os == OSType.WINDOWS) { ".exe" } else { "" }
         case TempFileKind.O_DYLIB => GetDylibSuffix(options.target.os)
         case TempFileKind.O_STATICLIB => ".a"
         case TempFileKind.O_MACRO => GetDylibSuffix(options.target.os)
@@ -50,7 +51,7 @@ public func GetDylibSuffix(os: OSType): String {
         case OSType.DARWIN => ".dylib"
         case OSType.IOS => ".dylib"
         case OSType.LINUX => ".so"
-        case OSType.WASI => ".a"
+        case OSType.WASI | OSType.JS => ".wasm"
         case OSType.UNKNOWN => ".so"
     }
 }

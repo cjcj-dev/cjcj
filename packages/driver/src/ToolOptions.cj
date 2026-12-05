@@ -36,6 +36,14 @@ public func SetOptionIf(setOptionHandler: (String) -> Unit, condition: Bool, str
 public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {
     let canSetMtriple = driverOptions.IsCrossCompiling() || driverOptions.target.IsMinGW()
     SetOptionIf(setOptionHandler, canSetMtriple, "--mtriple=" + driverOptions.target.GetEffectiveTripleString())
+    if (driverOptions.target.IsWasm()) {
+        var features = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+            "+multivalue,+reference-types,+extended-const,+exception-handling"
+        if (driverOptions.wasmThreads) { features += ",+atomics" }
+        if (driverOptions.wasmTailCall) { features += ",+tail-call" }
+        if (driverOptions.wasmRelaxedSimd) { features += ",+relaxed-simd" }
+        setOptionHandler("-mattr=" + features)
+    }
 }
 
 public func OPTSetOptimizationLevelOptions(setOptionHandler: (String) -> Unit, driverOptions: DriverOptions): Unit {

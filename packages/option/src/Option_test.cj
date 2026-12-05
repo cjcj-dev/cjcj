@@ -93,6 +93,47 @@ class OptionTest {
     }
 
     @TestCase
+    func WasmTargetAliasesAndLayouts(): Unit {
+        for (spelling in ["wasm32-wasi", "wasm32-wasip1", "wasm32-unknown-wasi", "wasm32-unknown-wasip1",
+            "wasm32-js", "wasm32-unknown-js"]) {
+            let opts = GlobalOptions()
+            @Assert(ParseTargetTriple(opts, spelling))
+            let js = spelling.endsWith("-js")
+            let os = if (js) { "js" } else { "wasi" }
+            let llvm = if (js) { "wasm32-unknown-unknown" } else { "wasm32-unknown-wasi" }
+            @Expect(opts.target.OSToString(), os)
+            @Expect(opts.target.GetEffectiveTripleString(), llvm)
+            @Expect(opts.target.ToFullTripleString(), llvm)
+            @Expect(opts.GetCangjieLibTargetPathName(), "wasm32_" + os + "_cjnative")
+            @Expect(TempFileKindSuffix(TempFileKind.O_DYLIB, opts), ".wasm")
+            @Expect(TempFileKindSuffix(TempFileKind.O_STATICLIB, opts), ".a")
+        }
+        @Expect(ParseTargetTriple(GlobalOptions(), "wasm32-apple-js"), false)
+    }
+
+    @TestCase
+    func WasmFeatureOptionsAndProviderAssets(): Unit {
+        for (target in ["wasm32-wasi", "wasm32-js", "x86_64-unknown-linux-gnu"]) {
+            for (flag in ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd"]) {
+                let parsed = parseArgs(iosLtoArgs(srcFile, [flag, "--target", target]))
+                @Assert(parsed[0])
+                let opts = GlobalOptions()
+                @Expect(opts.ParseFromArgs(parsed[1]), target.startsWith("wasm"))
+            }
+            let parsed = parseArgs(iosLtoArgs(srcFile, ["--wasm-js-asset", "first.mjs",
+                "--target", target, "--wasm-js-asset", "data/second.json"]))
+            @Assert(parsed[0])
+            let opts = GlobalOptions()
+            @Expect(opts.ParseFromArgs(parsed[1]), target == "wasm32-js")
+            if (target == "wasm32-js") {
+                let serialized = GlobalOptions(opts).ToSerialized()
+                @Expect(serialized[serialized.size - 2], "wasm-js-asset=first.mjs")
+                @Expect(serialized[serialized.size - 1], "wasm-js-asset=data/second.json")
+            }
+        }
+    }
+
+    @TestCase
     func GlobalOptionParseFromArgsTest(): Unit {
         let parsed = parseArgs(["cjc", "--no-prelude", "--output-type", "staticlib", srcFile])
         @Expect(parsed[0], true)

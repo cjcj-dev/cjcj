@@ -12,7 +12,7 @@ public class CJNATIVEBackend <: Backend {
     }
 
     protected override func GenerateToolChain(): Bool {
-        if (driverOptions.target.os == OSType.WASI) {
+        if (driverOptions.target.IsWasm()) {
             TC = Wasm_CJNATIVE(driver, driverOptions, backendCmds)
             return true
         }

@@ -3,7 +3,7 @@ package cjcj::codegen
 import cjcj::basic.{Diagnostic, DiagnosticEngine}
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::chir.*
-import cjcj::option.{ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
+import cjcj::option.{ParseTargetTriple, ArchType, GlobalOptions, MaybeUInt64, OptimizationLevel, OutputMode, TripleInfo}
 import cjcj::utils.{HAS_INITED_IDENT, OverflowStrategy}
 import std.collection.ArrayList
 import std.ref.{CleanupPolicy, WeakRef}
@@ -717,6 +717,38 @@ public class ArenaCodeGenTest {
             @Assert(emitted, defined.size)
             return mod.PrintToString()
         } finally { ClearPackageModules(modules) }
+    }
+
+    @TestCase
+    public func WasmPackageMetadata(): Unit {
+        for (target in ["wasm32-wasi", "wasm32-js", "x86_64-unknown-linux-gnu"]) {
+            let b = CHIRBuilder(CHIRContext())
+            let pkg = b.CreatePackage(fixtureName)
+            BuildPackageInitFixture(b, pkg)
+            let record = b.CreateStructDef(fixtureName, "MetadataRecord")
+            record.AddInstanceVar(MemberVarInfo("value", b.context.GetInt64Ty()))
+            record.SetType(b.context.GetStructTy(record, ArrayList<Type>()))
+            pkg.AddStruct(record)
+            let ty = b.context.GetRefTy(b.context.GetAnyTy().getOrThrow())
+            let root = b.CreateGlobalVar(b.context.GetRefTy(ty), "retained_root", srcCodeIdentifier: "retained_root")
+            root.SetLinkTypeInfo(BasicLinkage.EXTERNAL)
+            root.SetInitFunc(pkg.GetPackageInitFunc().getOrThrow())
+            let options = GlobalOptions()
+            @Assert(ParseTargetTriple(options, target))
+            options.outputMode = OutputMode.STATIC_LIB
+            let modules = TestGenPackageModules(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
+            try {
+                @Assert(modules.size, 1)
+                let ir = modules[0].PrintToString()
+                let wasm = target.startsWith("wasm")
+                @Expect(ir.contains("section \"cjmetadata_globalinitfunc\""), wasm)
+                @Expect(ir.contains("section \"cjmetadata_gcroots\""), wasm)
+                @Expect(ir.contains("section \"cjmetadata_typeinfo\""), wasm)
+                @Expect(ir.contains("section \"cjmetadata_type_fields\""), wasm)
+                @Expect(ir.contains("@retained_root"))
+                @Expect(VerifyModule(modules[0]).ok)
+            } finally { ClearPackageModules(modules) }
+        }
     }
 
     private func BuildPackageInitFixture(b: CHIRBuilder, pkg: Package): Unit {

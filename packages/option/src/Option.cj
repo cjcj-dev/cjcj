@@ -266,6 +266,10 @@ public open class GlobalOptions <: Option {
     public var frontendMode: Bool = false
     public let environment: EnvironmentOptions = EnvironmentOptions()
     public var host: TripleInfo = TripleInfo()
+    public var wasmThreads: Bool = false
+    public var wasmTailCall: Bool = false
+    public var wasmRelaxedSimd: Bool = false
+    public let wasmJsAssets: ArrayList<String> = ArrayList<String>()
     public var target: TripleInfo = TripleInfo()
     public let passedWhenKeyValue: HashMap<String, String> = HashMap<String, String>()
     public let passedWhenCfgPaths: ArrayList<String> = ArrayList<String>()
@@ -461,6 +465,10 @@ public open class GlobalOptions <: Option {
         target.os = other.target.os
         target.env = other.target.env
         target.apiLevel = other.target.apiLevel
+        wasmThreads = other.wasmThreads
+        wasmTailCall = other.wasmTailCall
+        wasmRelaxedSimd = other.wasmRelaxedSimd
+        wasmJsAssets.add(all: other.wasmJsAssets)
         for ((key, value) in other.passedWhenKeyValue) { passedWhenKeyValue.add(key, value) }
         for (value in other.passedWhenCfgPaths) { passedWhenCfgPaths.add(value) }
         for (name in other.expectedWhenNames) { expectedWhenNames.add(name) }
@@ -898,6 +906,9 @@ public open class GlobalOptions <: Option {
     }
 
     public func GetCangjieLibTargetPathName(): String {
+        if (target.IsWasm()) {
+            return target.ArchToString() + "_" + target.OSToString() + "_" + BackendToString(backend)
+        }
         var name = target.OSToString()
         if (target.env != EnvironmentType.GNU && target.env != EnvironmentType.NOT_AVAILABLE) {
             var envName = target.EnvironmentToString()
@@ -1124,7 +1135,7 @@ public open class GlobalOptions <: Option {
             case OSType.DARWIN => ".dylib"
             case OSType.IOS => ".dylib"
             case OSType.LINUX => ".so"
-            case OSType.WASI => ".a"
+            case OSType.WASI | OSType.JS => ".a"
             case OSType.UNKNOWN => ".so"
         }
     }
@@ -1335,6 +1346,16 @@ public open class GlobalOptions <: Option {
     }
 
     protected open func PerformPostActions(): Bool {
+        if (!target.IsWasm() && (wasmThreads || wasmTailCall || wasmRelaxedSimd)) {
+            let flag = if (wasmThreads) { "--wasm-threads" } else if (wasmTailCall) { "--wasm-tail-call" }
+                else { "--wasm-relaxed-simd" }
+            Errorln("Option '" + flag + "' requires a Wasm target.")
+            return false
+        }
+        if (!wasmJsAssets.isEmpty() && target.os != OSType.JS) {
+            Errorln("Option '--wasm-js-asset' requires the wasm32-js target.")
+            return false
+        }
         if (enableLocalMode && (backend != BackendType.CJNATIVE || interpreter ||
             enIncrementalCompilation || compileCjd || !commonPartChirs.isEmpty() ||
             IsEmitCHIREnable())) {
@@ -1763,7 +1784,7 @@ public open class GlobalOptions <: Option {
     }
 
     public func ToSerialized(): Array<String> {
-        return [
+        let compileArgs = [
             BoolToSerializedString(enableCompileDebug),
             target.ToFullTripleString(),
             PassedWhenKeyValueToSerializedString(),
@@ -1806,6 +1827,13 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
+        if (!target.IsWasm()) { return compileArgs }
+        let args = ArrayList<String>(compileArgs)
+        args.add("wasm-threads=" + BoolToSerializedString(wasmThreads))
+        args.add("wasm-tail-call=" + BoolToSerializedString(wasmTailCall))
+        args.add("wasm-relaxed-simd=" + BoolToSerializedString(wasmRelaxedSimd))
+        for (asset in wasmJsAssets) { args.add("wasm-js-asset=" + asset) }
+        return args.toArray()
     }
 
     // The partition count decides how many modules codegen caches and which cached objects the driver refreshes.

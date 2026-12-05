@@ -17,6 +17,9 @@ let BACKEND_STR: String = "backend"
 let ARCH_STR: String = "arch"
 let OS_STR: String = "os"
 let CJC_VERSION_STR: String = "cjc_version"
+let WASM_STR: String = "wasm"
+let WASI_STR: String = "wasm32_wasi"
+let JS_STR: String = "wasm32_js"
 let DEBUG_STR: String = "debug"
 let TEST_STR: String = "test"
 let ENV_STR: String = "env"
@@ -97,6 +100,9 @@ class ConditionalCompilationImpl {
         builtinConditionCache.add(ENV_STR, GetEnv())
         builtinConditionCache.add(TEST_STR, GetTest())
         builtinConditionCache.add(OS_STR, GetOSType())
+        builtinConditionCache.add(WASM_STR, if (triple.IsWasm()) { "1" } else { "0" })
+        builtinConditionCache.add(WASI_STR, if (triple.os == OSType.WASI) { "1" } else { "0" })
+        builtinConditionCache.add(JS_STR, if (triple.os == OSType.JS) { "1" } else { "0" })
     }
 
     private func GetBackendType(): String {
@@ -121,6 +127,7 @@ class ConditionalCompilationImpl {
             case OSType.WINDOWS => return "Windows"
             case OSType.LINUX => return "Linux"
             case OSType.WASI => return "WASI"
+            case OSType.JS => return "JS"
             case OSType.UNKNOWN => return triple.OSToString()
         }
     }
@@ -360,9 +367,9 @@ class ConditionalCompilationImpl {
         return false
     }
 
-    private func GetDebugOrTestRelatedInfo(re: RefExpr, diagnosePos: Position): Option<String> {
+    private func GetBooleanCondition(re: RefExpr, diagnosePos: Position): Option<String> {
         let name = re.ref.identifier.Val()
-        if (name != DEBUG_STR && name != TEST_STR) {
+        if (!IsTargetCondition(name) || ConditionSupportsOp(name, TokenKind.EQUAL)) {
             diag.DiagnoseRefactor(
                 BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, diagnosePos).Emit()
             return None
@@ -380,14 +387,14 @@ class ConditionalCompilationImpl {
             return None
         }
         let conditionExpr = (ue.expr.getOrThrow() as RefExpr).getOrThrow()
-        let relatedInfo = GetDebugOrTestRelatedInfo(conditionExpr, ue.begin)
+        let relatedInfo = GetBooleanCondition(conditionExpr, ue.begin)
         if (relatedInfo.isNone()) {
             return None
         }
         if (ue.op != TokenKind.NOT) {
             let builder = diag.DiagnoseRefactor(
                 BasicDiagKindRefactor.conditional_compilation_invalid_condition_expr, ue.begin)
-            builder.AddNote("debug and test builtin conditions only support the logic ! operator")
+            builder.AddNote("boolean builtin conditions only support the logic ! operator")
             builder.Emit()
             return None
         }
@@ -395,7 +402,7 @@ class ConditionalCompilationImpl {
     }
 
     private func CheckRefExpr(re: RefExpr): Bool {
-        return GetDebugOrTestRelatedInfo(re, re.begin).isSome()
+        return GetBooleanCondition(re, re.begin).isSome()
     }
 
     private func EvalUnaryExpr(ue: UnaryExpr): Bool {
@@ -406,7 +413,7 @@ class ConditionalCompilationImpl {
     }
 
     private func EvalRefExpr(re: RefExpr): Bool {
-        if (let Some(relatedInfo) <- GetDebugOrTestRelatedInfo(re, re.begin)) {
+        if (let Some(relatedInfo) <- GetBooleanCondition(re, re.begin)) {
             return relatedInfo == CONDITION_TRUE
         }
         return false

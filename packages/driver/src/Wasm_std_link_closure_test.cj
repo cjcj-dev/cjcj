@@ -6,13 +6,15 @@ import cjcj::option.TempFileInfo as WasmTempFileInfo
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
 import std.collection.*
+@When[os == "Linux"]
+import std.process.execute
 import std.unittest.*
 import std.unittest.testmacro.*
 
 // Builtin dependencies arrive in the forms the frontend actually produces: resolved .cjo
 // paths from ImportManager (CompilerInstance.ModularizeCompilation) and bare "<package>.cjo"
 // names from object-only inputs (FrontendTool.ProcessObjectOnlyFrontendInputs).
-let WASM_TEST_MODULES: String = "/sdk/modules/wasi_wasm32_cjnative/"
+let WASM_TEST_MODULES: String = "/sdk/modules/wasm32_wasi_cjnative/"
 
 func WasmClosurePackages(direct: Array<String>, indirect: Array<String>): HashSet<String> {
     let pkgs = HashSet<String>()
@@ -126,5 +128,95 @@ class WasmFinalLinkTest {
     @TestCase
     func DebugHonorsExplicitStrip(): Unit {
         checkFlags(true, true, ["--strip-all"])
+    }
+}
+
+
+// Exercise target dispatch, dependency preparation and both LLVM stages through Backend.Generate.
+@When[os == "Linux"]
+@Test
+class WasmProductDriverTest {
+    private func checkProduct(target: String, product: String, features: Bool): Unit {
+        let root = FSDirectory.createTemp(".").toString()
+        let manager = TempFileManager.Instance()
+        try (diag = DiagnosticEngine()) {
+            let bin = root + "/third_party/llvm/bin/"
+            @Assert(FileUtil.CreateDirs(bin), 0)
+            for (name in ["opt", "llc", "llvm-ar", "llvm-objcopy", "wasm-ld"]) {
+                @Assert(execute("ln", ["-s", "/bin/true", bin + name]), 0)
+            }
+            let js = target == "wasm32-js"
+            let sysLib = root + "/third_party/wasi-sysroot/lib/wasm32-wasi" +
+                if (features) { "-threads" } else { "" }
+            if (!js) {
+                @Assert(FileUtil.CreateDirs(sysLib + "/"), 0)
+                @Assert(FileUtil.WriteToFile(sysLib + "/libc.a", ""))
+            }
+            let source = root + "/input.cj"
+            @Assert(FileUtil.WriteToFile(source, ""))
+            let args = ArrayList<String>(["cjc", "--target", target, "--output-type", product, "-o", root + "/app.wasm"])
+            if (features) { args.add(all: ["--wasm-threads", "--wasm-tail-call", "--wasm-relaxed-simd"]) }
+            args.add(source)
+            let driver = Driver(args.toArray(), diag)
+            @Assert(driver.ParseArgs())
+            driver.cangjieHome = root
+            let options = driver.driverOptions
+            options.environment.cangjieHome = MaybeString(root)
+            options.frontendOutputFiles.add(WasmTempFileInfo(fileName: "input", filePath: root + "/input.bc",
+                isFrontendOutput: true))
+            @Assert(manager.Init(options, false))
+            let layout = if (js) { "wasm32_js_cjnative" } else { "wasm32_wasi_cjnative" }
+            let envArchive = root + "/lib/" + layout + "/libcangjie-std-env.a"
+            @Assert(FileUtil.WriteToFile(envArchive, ""))
+            options.directBuiltinDependencies.add("std.env.cjo")
+            let backend = CJNATIVEBackend(Job(), options, driver)
+            @Assert(backend.Generate())
+            let commands = backend.GetBackendCmds()
+            let opt = commands[0][0]
+            let llc = opt.successors[0]
+            let link = commands[commands.size - 1][0]
+            @Expect(FileUtil.GetFileName(opt.name), "opt")
+            @Expect(FileUtil.GetFileName(llc.name), "llc")
+            @Expect(FileUtil.GetFileName(link.name), "wasm-ld")
+            let baseline = "-mattr=+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
+                "+multivalue,+reference-types,+extended-const,+exception-handling"
+            for (tool in [opt, llc]) {
+                @Expect(tool.GetArgs().contains(baseline + if (features) { ",+atomics,+tail-call,+relaxed-simd" } else { "" }))
+                @Expect(tool.GetArgs().contains("--mtriple=wasm32-unknown-" + if (js) { "unknown" } else { "wasi" }))
+            }
+            let ld = link.GetArgs()
+            let reactor = js || product == "dylib"
+            @Expect(ld.contains("--no-entry"), reactor)
+            @Expect(ld.contains("--export=_initialize"), reactor)
+            @Expect(ld.contains("--export-dynamic"), reactor)
+            @Expect(ld.contains("--export=cj_main"), js && product == "exe")
+            @Expect(ld.contains(sysLib + "/crt1-command.o"), !reactor)
+            @Expect(ld.contains("-L" + sysLib), !js)
+            @Expect(ld.contains("--shared-memory"), features)
+            @Expect(ld.contains("--import-memory"), features)
+            @Expect(ld.contains("--max-memory=33554432"), features)
+            @Expect(ld.contains(envArchive))
+            @Expect(ld.contains(root + "/runtime/lib/" + layout + "/libcangjie-runtime.a"))
+        } finally {
+            manager.DeleteTempFiles()
+            let _ = removeIfExists(root, recursive: true)
+        }
+    }
+
+    @TestCase
+    func WasiCommand(): Unit { checkProduct("wasm32-wasi", "exe", false) }
+
+    @TestCase
+    func WasiReactor(): Unit { checkProduct("wasm32-wasi", "dylib", false) }
+
+    @TestCase
+    func JsApplication(): Unit { checkProduct("wasm32-js", "exe", false) }
+
+    @TestCase
+    func JsLibrary(): Unit { checkProduct("wasm32-js", "dylib", false) }
+
+    @TestCase
+    func ThreadedProducts(): Unit {
+        for (target in ["wasm32-js", "wasm32-wasi"]) { checkProduct(target, "dylib", true) }
     }
 }

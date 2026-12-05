@@ -60,6 +60,7 @@ public class TripleInfo {
             case OSType.DARWIN => "darwin"
             case OSType.IOS => "ios"
             case OSType.WASI => "wasi"
+            case OSType.JS => "js"
             case OSType.UNKNOWN => "unknown"
         }
     }
@@ -90,6 +91,7 @@ public class TripleInfo {
     public func ToTripleString(): String {
         // WASI has neither a vendor nor an environment component; LLVM spells it
         // wasm32-unknown-wasi (WASI preview1 core modules).
+        if (os == OSType.JS) { return "wasm32-unknown-unknown" }
         if (os == OSType.WASI) { return ArchToString() + "-unknown-wasi" }
         if (vendor == Vendor.APPLE) {
             var triple = ArchToString() + "-" + VendorToString() + "-" + OSToString()
@@ -101,6 +103,7 @@ public class TripleInfo {
     }
 
     public func ToFullTripleString(): String {
+        if (IsWasm()) { return ToTripleString() }
         var systemStr = OSToString()
         let envStr = EnvironmentToString()
         if (systemStr != "unknown" && envStr != "unknown") {
@@ -160,7 +163,7 @@ public func GetSharedLibraryExtension(osType: OSType): String {
         case OSType.DARWIN => ".dylib"
         case OSType.IOS => ".dylib"
         case OSType.LINUX => ".so"
-        case OSType.WASI => ".a"
+        case OSType.WASI | OSType.JS => ".a"
         case OSType.UNKNOWN => ".so"
     }
 }

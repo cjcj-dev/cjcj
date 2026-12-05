@@ -9,7 +9,10 @@ let TARGET_CONDITION: Array<String> = [
     CJC_VERSION_STR,
     DEBUG_STR,
     TEST_STR,
-    ENV_STR
+    ENV_STR,
+    WASM_STR,
+    WASI_STR,
+    JS_STR
 ]
 
 let CONDITION_OP: Array<(String, Array<TokenKind>)> = [
@@ -26,13 +29,16 @@ let CONDITION_OP: Array<(String, Array<TokenKind>)> = [
     ]),
     (DEBUG_STR, []),
     (TEST_STR, []),
+    (WASM_STR, []),
+    (WASI_STR, []),
+    (JS_STR, []),
     (ENV_STR, [TokenKind.EQUAL, TokenKind.NOTEQ])
 ]
 
 let CONDITION_VALUES: Array<(String, Array<String>)> = [
     (BACKEND_STR, ["cjnative"]),
-    (ARCH_STR, ["x86_64", "aarch64", "arm"]),
-    (OS_STR, ["Windows", "Linux", "macOS", "iOS"]),
+    (ARCH_STR, ["x86_64", "aarch64", "arm", "wasm32"]),
+    (OS_STR, ["Windows", "Linux", "macOS", "iOS", "WASI", "JS"]),
     (ENV_STR, ["", "gnu", "ohos", "simulator", "android"])
 ]
 

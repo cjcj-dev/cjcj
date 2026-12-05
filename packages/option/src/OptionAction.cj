@@ -188,6 +188,10 @@ public func ParseAction(opts: GlobalOptions, arg: OptionArgInstance): ActionResu
     if (id == ID.PROFILE_COMPILE_TIME) { opts.enableTimer = true; return handled() }
     if (id == ID.PROFILE_COMPILE_MEMORY) { opts.enableMemoryCollect = true; return handled() }
     if (id == ID.ENABLE_EFFECTS) { opts.enableEH = true; return handled() }
+    if (id == ID.WASM_THREADS) { opts.wasmThreads = true; return handled() }
+    if (id == ID.WASM_TAIL_CALL) { opts.wasmTailCall = true; return handled() }
+    if (id == ID.WASM_RELAXED_SIMD) { opts.wasmRelaxedSimd = true; return handled() }
+    if (id == ID.WASM_JS_ASSET) { opts.wasmJsAssets.add(arg.value); return handled() }
     if (id == ID.ENABLE_LOCAL_MODE) {
         opts.enableLocalMode = true
         return handled()
@@ -640,7 +644,7 @@ private func isCfgPathMode(value: String): Bool {
 
 private func isBuiltinCondition(key: String): Bool {
     return key == "os" || key == "backend" || key == "arch" || key == "debug" ||
-        key == "cjc_version" || key == "test"
+        key == "cjc_version" || key == "test" || key == "wasm" || key == "wasm32_wasi" || key == "wasm32_js"
 }
 
 private func checkCfgIdentifier(rawKey: String): Bool {
@@ -1020,17 +1024,18 @@ private func parseJobs(opts: GlobalOptions, arg: OptionArgInstance, aggressive: 
     return handled()
 }
 
-// wasm32 WASI preview1: wasm32-wasi | wasm32-wasip1 | wasm32-unknown-wasi | wasm32-unknown-wasip1.
+// Both host profiles accept an optional unknown vendor.
 private func ParseWasmTargetTriple(opts: GlobalOptions, parts: Array<String>): Bool {
     let sys = parts[parts.size - 1]
     let vendorOk = parts.size == 2 || (parts.size == 3 && parts[1] == "unknown")
-    if (!vendorOk || (sys != "wasi" && sys != "wasip1")) {
-        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1.")
+    if (!vendorOk || (sys != "wasi" && sys != "wasip1" && sys != "js")) {
+        Errorln("The wasm32 target must be one of wasm32-wasi, wasm32-wasip1, wasm32-unknown-wasi, wasm32-unknown-wasip1, wasm32-js, wasm32-unknown-js.")
         return false
     }
     opts.target.arch = ArchType.WASM32
     opts.target.vendor = Vendor.UNKNOWN
-    opts.target.os = OSType.WASI
+    opts.target.os = if (sys == "js") { OSType.JS } else { OSType.WASI }
+    opts.target.apiLevel = ""
     opts.target.env = EnvironmentType.NOT_AVAILABLE
     return true
 }

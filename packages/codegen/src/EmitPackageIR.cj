@@ -299,9 +299,6 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
         let streamPaths = ArrayList<String>()
         let stream = PlanFinalizedModuleStream(cgPkgContext, writer.isSome(), streamPaths)
         FinalizeSplitModules(cgPkgContext, localizedSymbols, writer, stream, streamPaths)
-        if (options.target.IsWasm()) {
-            EmitWasmRoots(cgModules, localizedSymbols ?? cgPkgContext.GetLocalizedSymbols())
-        }
         if (options.NeedDumpIRToScreen()) {
             for (cgModule in cgModules) {
                 DumpIR(cgModule.GetLLVMModule().getOrThrow(), "")
@@ -400,6 +397,12 @@ private func FinalizeModuleLinkage(module: CGModule): ArrayList<String> {
 private func FinalizeSplitModule(module: CGModule, streamed: Bool, path: String,
     cfg: Option<InProcessBackendConfig>): (ArrayList<String>, Bool) {
     let names = FinalizeModuleLinkage(module)
+    if (module.GetCGContext().GetCompileOptions().target.IsWasm()) {
+        // Root slots depend on final linkage. Finish them before a split writer consumes the module.
+        EmitWasmRoots(ArrayList<CGModule>([module]), module.GetCGContext().GetCGPkgContext().GetLocalizedSymbols())
+        let roots = GetNamedGlobal(module.GetLLVMModule().getOrThrow(), ".cj.wasm.static_roots")
+        if (!roots.isNull()) { SetWasmMetadataSection(roots, "gcroots") }
+    }
     let saved = if (streamed) { StreamFinalizedModule(module, path, cfg) } else { true }
     return (names, saved)
 }
@@ -1303,9 +1306,39 @@ private func SpecifyPackageInitFunc(cgMod: CGModule): Unit {
         let initFuncName = GetCodeGenGlobalName(initFn)
         if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
             LLVMAddNamedMetadataStringOperand(moduleHandle, PKG_INIT_FUNC_METADATA, initFuncName)
+            if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
+                EmitWasmPackageInitSlot(cgMod, cgMod.GetOrInsertCGFunction(initFn).GetRawFunction())
+            }
         }
         cgMod.GetCGContext().AddLLVMUsedVars(initFuncName)
     }
+}
+
+// CjWasmReactor calls each table entry through a C void(void) function pointer.
+private func EmitWasmPackageInitSlot(cgMod: CGModule, initializer: LLVMValueRef): Unit {
+    let context = cgMod.GetLLVMContext()
+    let abi = CGType.GetCodeGenFunctionType(context, unsafe { LLVMVoidTypeInContext(context.raw) })
+    let callback = cgMod.GetOrInsertFunction(".cj.wasm.package_init", abi)
+    unsafe { LLVMSetLinkage(callback, LLVMLinkageValue(LLVMLinkage.Private)) }
+    try (ir = IRBuilder2(cgMod)) {
+        ir.SetInsertPoint(ir.CreateBasicBlockAtEnd(callback, "entry"))
+        let args = ArrayList<LLVMValueRef>()
+        if (unsafe { LLVMCountParams(initializer) } != 0u32) {
+            args.add(ir.CreateEntryAlloca(CGType.GetUnitType(context)))
+        }
+        let _ = ir.CreateCallOrInvoke(initializer, args)
+        ir.CreateRetVoid()
+    }
+    let name = ".cj.wasm.package_init_slot"
+    let slot = GetOrInsertCodeGenGlobal(cgMod, name, unsafe { LLVMTypeOf(callback) })
+    unsafe {
+        LLVMSetInitializer(slot, callback)
+        LLVMSetLinkage(slot, LLVMLinkageValue(LLVMLinkage.Private))
+        LLVMSetGlobalConstant(slot, 1)
+        LLVMSetAlignment(slot, 4u32)
+    }
+    SetWasmMetadataSection(slot, "globalinitfunc")
+    cgMod.GetCGContext().AddLLVMUsedVars(name)
 }
 
 private func GetResetNotifyType(cgMod: CGModule): LLVMTypeRef {
@@ -1806,11 +1839,51 @@ private func KeepSomeTypesManually(cgMod: CGModule): Unit {
     }
 }
 
+// LLVM's native metadata printer is disabled on Wasm. Its global attributes still
+// identify the data records; W4's CFileTable and wasm-ld use these segment names.
+private let WASM_METADATA_ATTRIBUTES: Array<(String, String)> = [
+    (GC_KLASS_ATTR, "typeinfo"), (TYPE_TEMPLATE_ATTR, "typetemplate"),
+    (GC_MTABLE_ATTR, "mtable"), (GC_TI_EXT_ATTR, "type_ext"), ("CFileGCTib", "gctib"),
+    (GENERIC_TYPEINFO_ATTR, "reflect_generic_ti"), ("CFileStaticGenericTI", "static_generic_ti"),
+    ("InnerTypeExtensions", "innerty_eds"), ("OuterTypeExtensions", "outerty_eds"),
+    (CJTYPE_NAME_ATTR, "type_fields"), (CJTI_OFFSETS_ATTR, "type_fields"),
+    (CJTI_TYPE_ARGS_ATTR, "type_fields"), (CJTI_FIELDS_ATTR, "type_fields"),
+    (CJTT_FIELDS_FNS_ATTR, "type_fields"), (CJTI_UPPER_BOUNDS_ATTR, "type_fields"),
+    (CJED_FUNC_TABLE_ATTR, "type_fields"), ("CFileReflect", "reflect_gv")
+]
+
+private func SetWasmMetadataSection(global: LLVMValueRef, suffix: String): Unit {
+    try (section = unsafe { LibC.mallocCString("cjmetadata_" + suffix) }.asResource()) {
+        unsafe { LLVMSetSection(global, section.value) }
+    }
+}
+
+private func PlaceWasmMetadata(module: LLVMModuleHandle, used: ArrayList<LLVMValueRef>): Unit {
+    for ((attribute, suffix) in WASM_METADATA_ATTRIBUTES) {
+        try (key = unsafe { LibC.mallocCString(attribute) }.asResource()) {
+            var global = unsafe { LLVMGetFirstGlobal(module.raw) }
+            while (!global.isNull()) {
+                if (unsafe { LLVMIsDeclaration(global) == 0 &&
+                    LLVMSelfhostGlobalObjectHasEmptySection(global) != 0 &&
+                    LLVMSelfhostGlobalVariableHasAttribute(global, key.value, UInt32(attribute.size)) != 0 }) {
+                    let pkgInfo = attribute == "CFileReflect" &&
+                        (LLVMCStringToString(unsafe { LLVMGetValueName(global) }) ?? "").endsWith(".packageInfo")
+                    SetWasmMetadataSection(global, if (pkgInfo) { "reflect_pkginfo" } else { suffix })
+                    used.add(global)
+                }
+                global = unsafe { LLVMGetNextGlobal(global) }
+            }
+        }
+    }
+}
+
 private func EmitStaticGenericTIsAndLLVMUsed(cgMod: CGModule): Unit {
     if (let Some(moduleHandle) <- cgMod.GetLLVMModule()) {
         let usedValues = ArrayList<LLVMValueRef>()
         let staticGITable = EmitStaticGenericTITable(cgMod)
-        if (!staticGITable.isNull()) {
+        if (cgMod.GetCGContext().GetCompileOptions().target.IsWasm()) {
+            PlaceWasmMetadata(moduleHandle, usedValues)
+        } else if (!staticGITable.isNull()) {
             usedValues.add(staticGITable)
         }
         let llvmContext = cgMod.GetLLVMContext().raw
