@@ -723,7 +723,16 @@ private class MonoCollector {
     private func CollectMember(ref: NameReferenceExpr, target: Decl, ctx: MonoBindings, matched: Option<Ty>,
         receiver: Option<Ty>): Unit {
         if ((let Some(outer) <- GetOuterStructDecl(target)) && outer.GetGeneric().isSome()) {
-            let base = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) { matched } else { receiver }
+            var base = if (Ty.IsTyCorrect(matched) && !matched.getOrThrow().HasGeneric()) { matched } else { receiver }
+            if (IsClassOrEnumConstructor(target)) {
+                // A constructor reference inside Box<A> can construct Box<B>. Its
+                // result is in the caller's scope and determines the callee's owner.
+                let result: Option<Ty> = ref.callOrPattern.flatMap({ n => n as CallExpr }).flatMap({ c => c.GetTy() }) ??
+                    ref.GetTy().map({ ty: Ty => if (let Some(fn) <- (ty as FuncTy)) { fn.retTy } else { ty } })
+                if (Ty.GetDeclPtrOfTy(result) == Some(outer)) {
+                    base = result.map({ ty => ConcreteTy(ty, ctx) })
+                }
+            }
             let selected = base ?? return ()
             let start = steps.size
             let parent = CollectOwner(outer, selected) ?? return ()
