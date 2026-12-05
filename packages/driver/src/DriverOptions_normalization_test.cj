@@ -10,6 +10,18 @@ import std.unittest.testmacro.*
 @Test
 class DriverOptionsNormalizationTest {
     @TestCase
+    func ltoPreservesDefaultPointerMode(): Unit {
+        for (mode in [LTOMode.FULL_LTO, LTOMode.THIN_LTO]) {
+            let options = DriverOptions()
+            options.ltoMod = mode
+            let args = ArrayList<String>()
+            LLDSetLTOOptions({ arg => args.add(arg) }, options)
+            @Expect(args.contains("--cj-lto-opt"))
+            @Expect(!args.any({ arg => arg.contains("opaque-pointers") }))
+        }
+    }
+
+    @TestCase
     func ApcObfuscationNormalization(): Unit {
         let source = (getVariable("PROJECT_SOURCE_DIR") ?? ".") + "/packages/option/testdata/main.cj"
         for (target in ["x86_64-unknown-linux-gnu", "x86_64-w64-mingw32", "aarch64-apple-darwin", "aarch64-apple-ios"]) {

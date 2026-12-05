@@ -4,7 +4,6 @@ import cjcj::basic.DiagnosticEngine
 import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, OSType, TripleInfo}
 import std.collection.*
-import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -16,9 +15,7 @@ class OpaquePointerCodeGenTest {
         options.target.arch = ArchType.X86_64
         options.target.os = OSType.LINUX
         let context = TestCodeGenContext(CHIRData(b.context, pkg), options, false, DiagnosticEngine())
-        let raw = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(raw, 1) }
-        return CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle(raw))
+        return CGModule(SubCHIRPackage(1), context)
     }
 
     private func VerifiedIR(module: CGModule): String {
@@ -30,18 +27,31 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
-    func contextSwitchAndPointerComparison(): Unit {
+    func defaultContextEmitsOpaquePointerIR(): Unit {
+        try (context = LLVMContextHandle.Create(),
+            module = LLVMModuleHandle.Create("default_pointers", context),
+            name = unsafe { LibC.mallocCString("slot") }.asResource()) {
+            let byte = unsafe { LLVMInt8TypeInContext(context.raw) }
+            let pointer = unsafe { LLVMPointerType(byte, 0u32) }
+            unsafe { LLVMAddGlobal(module.raw, pointer, name.value) }
+            let declaration = module.PrintToString().split("\n").filter({ line => line.startsWith("@slot =") }).toArray()
+            @Assert(declaration.size, 1)
+            @Expect(declaration[0], "@slot = external global ptr")
+        }
+    }
+
+    @TestCase
+    func opaquePointerComparison(): Unit {
         try (context = LLVMContextHandle.Create()) {
             let i8 = unsafe { LLVMInt8TypeInContext(context.raw) }
             let i64 = unsafe { LLVMInt64TypeInContext(context.raw) }
             let left = unsafe { LLVMPointerType(i8, 0u32) }
             let right = unsafe { LLVMPointerType(i64, 0u32) }
             let managed = unsafe { LLVMPointerType(i8, 1u32) }
-            let opaque = getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")
-            @Expect(unsafe { LLVMPointerTypeIsOpaque(left) } != 0, opaque)
-            @Expect(SameLLVMType(left, right), opaque)
+            @Expect(unsafe { LLVMPointerTypeIsOpaque(left) } != 0)
+            @Expect(SameLLVMType(left, right))
             @Expect(SameLLVMType(left, managed), false)
-            @Expect(SameLLVMType(unsafe { LLVMArrayType(left, 2u32) }, unsafe { LLVMArrayType(right, 2u32) }), opaque)
+            @Expect(SameLLVMType(unsafe { LLVMArrayType(left, 2u32) }, unsafe { LLVMArrayType(right, 2u32) }))
         }
     }
 

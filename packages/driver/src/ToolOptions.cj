@@ -255,7 +255,6 @@ public func LLDSetLTOOptions(setOptionHandler: (String) -> Unit, driverOptions: 
     setOptionHandler("--mllvm")
     setOptionHandler("--cj-lto-opt")
     setOptionHandler("--allow-multiple-definition")
-    setOptionHandler("--plugin-opt=no-opaque-pointers")
     // C++: src/Driver/ToolOptions.cpp:309-320
     // Linux dylib LTO and iOS native LTO staticlib both need --visible-pkgs.
     let shouldSetVisiblePkgs = (driverOptions.outputMode == OutputMode.SHARED_LIB &&

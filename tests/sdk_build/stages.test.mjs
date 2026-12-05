@@ -31,7 +31,7 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'7898ad287d95922040658fde6e5c48fee377ce92');
+  assert.equal(pins.repos.llvm.sha,'669970603a4ab95fe13bd5761267cfa03fa83763');
 });
 
 test('Lombok pin identifies the annotation processor jar',()=>{

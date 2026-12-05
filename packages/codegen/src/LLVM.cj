@@ -1,7 +1,6 @@
 package cjcj::codegen
 
 import std.collection.HashMap
-import std.env.getVariable
 import std.sync.{AtomicReference, Mutex}
 
 public type LLVMContextRef = CPointer<Unit>
@@ -958,7 +957,7 @@ public class LLVMContextHandle <: Resource {
 
     public static func Create(): LLVMContextHandle {
         let context = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(context, if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { 1 } else { 0 }) }
+        unsafe { LLVMContextSetOpaquePointers(context, 1) }
         return LLVMContextHandle(context)
     }
 
