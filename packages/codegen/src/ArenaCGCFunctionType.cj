@@ -17,6 +17,7 @@ class ArenaCGCFunctionType {
     private var floatRegs = 8
     private var indirectResult: Option<ArenaCGTypeLayout> = None
     private let sysV: Bool
+    private let wasm: Bool
     private let windows: Bool
     private let apple: Bool
 
@@ -24,10 +25,11 @@ class ArenaCGCFunctionType {
         this.layouts = layouts
         ctx = layouts.ctx
         target = layouts.target
+        wasm = target.arch == ArchType.WASM32
         windows = target.arch == ArchType.X86_64 && target.os == OSType.WINDOWS
         apple = IsAppleABI(target)
         sysV = !windows && !apple && !(target.arch == ArchType.AARCH64 && target.os == OSType.LINUX) &&
-            target.arch != ArchType.WASM32 && target.arch != ArchType.ARM32
+            !wasm && target.arch != ArchType.ARM32
     }
 
     @When[os == "macOS"]
@@ -77,7 +79,7 @@ class ArenaCGCFunctionType {
         }
         if (info.IsIndirect() || (sysV && (gpr > integerRegs || sse > floatRegs))) {
             args.add(unsafe { LLVMPointerType(layout.valueType, 0) })
-            if (sysV) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
+            if (sysV || wasm) { byVal.add((index, layout.valueType, UInt64(layout.alignment))) }
             return
         }
         if (sysV) {
@@ -101,7 +103,10 @@ class ArenaCGCFunctionType {
             if (size != 1 && size != 2 && size != 4 && size != 8) { return ABIArgInfo.GetIndirect() }
             return ABIArgInfo.GetDirect(IntType(size))
         }
-        if (target.arch == ArchType.WASM32 || target.arch == ArchType.ARM32) {
+        if (wasm) {
+            return ClassifyWasmAggregate(layouts.data, layout.valueType, UInt64(layout.size), UInt64(layout.alignment))
+        }
+        if (target.arch == ArchType.ARM32) {
             if (!param) {
                 return if (size > 4) { ABIArgInfo.GetIndirect() } else { ABIArgInfo.GetDirect(IntType(4)) }
             }
@@ -207,6 +212,9 @@ class ArenaCGCFunctionType {
             for (idx in 0..unsafe { LLVMCountParams(fn) }) {
                 if (IsBool(unsafe { LLVMTypeOf(LLVMGetParam(fn, idx)) })) { AddParamAttr(fn, idx, "zeroext") }
             }
+        } else if (wasm) {
+            AddWasmScalarExtension(fn, 0, ret.kind)
+            for ((idx, ty) in integers) { AddWasmScalarExtension(fn, idx + 1, ty.kind) }
         } else if (apple) {
             for ((idx, ty) in integers) {
                 if (!IsInteger(ty)) { continue }

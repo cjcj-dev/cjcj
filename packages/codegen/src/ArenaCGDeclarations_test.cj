@@ -54,6 +54,18 @@ private class DeclarationFixture {
         types.SetDefinition(id, def)
         return (id, def.typeId)
     }
+    func Foreign(name: String, args: Array<ChirTypeId>): FuncId {
+        var sig = TypeSlot()
+        sig.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
+        sig.flags = 2
+        var fn = FuncSlot()
+        fn.name = types.strings.Intern(name)
+        fn.packageName = types.strings.Intern(pkg.name)
+        fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
+        fn.signature = types.InternType(sig, args)
+        return types.AddFunction(fn)
+    }
+
     func EnumCase(name: String, exhaustive: Bool, cases: Array<Array<ChirTypeId>>): ChirTypeId {
         let (id, ty) = Nominal(name, CustomDefKind.TYPE_ENUM)
         var def = types.ReadDefinition(id)
@@ -82,7 +94,7 @@ class ArenaCGDeclarationsTest {
         return target
     }
 
-    private func SyncedModule(arena: ChirArenaPackage, target!: TripleInfo = Target()): (Package, CGModule) {
+    private func SyncedModule(arena: ChirArenaPackage, target!: TripleInfo = Target(), ownedDef!: Option<String> = None): (Package, CGModule) {
         let builder = CHIRBuilder(CHIRContext())
         let cold = builder.CreatePackage(arena.name)
         SyncArenaDeclarationsToColdPackage(arena, cold, builder)
@@ -91,7 +103,9 @@ class ArenaCGDeclarationsTest {
         let context = TestCodeGenContext(CHIRData(builder.context, cold), options, false, DiagnosticEngine(),
             arenaPackage: Some(arena))
         let split = SubCHIRPackage(1)
-        for (def in cold.GetAllCustomTypeDef()) { split.AddCustomDef(def) }
+        for (def in cold.GetAllCustomTypeDef() where ownedDef.isNone() || ownedDef == Some(def.GetIdentifier())) {
+            split.AddCustomDef(def)
+        }
         return (cold, CGModule(split, context))
     }
 
@@ -180,6 +194,8 @@ class ArenaCGDeclarationsTest {
             let layouts = ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, target)
             let body = layouts.TryGetLayout(record).getOrThrow()
             let callback = layouts.TryGetLayout(fnTy).getOrThrow()
+            @Expect(callback.incompleteCFunc, false)
+            @Expect(!callback.layoutType.isNull())
             let (_, module) = SyncedModule(f.pkg)
             try {
                 let old = module.GetCGContext().GetCGPkgContext().arenaSymbols
@@ -199,17 +215,9 @@ class ArenaCGDeclarationsTest {
         let (_, sse) = f.Nominal("TwoFloats", CustomDefKind.TYPE_STRUCT, fields: [floatTy, floatTy])
         let (_, mixed) = f.Nominal("Mixed", CustomDefKind.TYPE_STRUCT, fields: [word, floatTy])
         let (_, memory) = f.Nominal("Large", CustomDefKind.TYPE_STRUCT, fields: [word, word, word])
-        var fn = FuncSlot()
-        fn.packageName = f.types.strings.Intern(f.pkg.name)
-        fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL))
-        var sig = TypeSlot()
-        sig.kind = UInt8(TypeKindIndex(TypeKind.TYPE_FUNC))
-        sig.flags = 2
         let ids = ArrayList<FuncId>()
         for (args in [[flag, flag], [word, sse, sse], [mixed, mixed], [memory, memory], [word, word, word, word, word, word, mixed, mixed]]) {
-            fn.name = f.types.strings.Intern("@foreign" + ids.size.toString())
-            fn.signature = f.types.InternType(sig, args)
-            ids.add(f.types.AddFunction(fn))
+            ids.add(f.Foreign("@foreign" + ids.size.toString(), args))
         }
         for ((arch, os) in [(ArchType.X86_64, OSType.LINUX), (ArchType.AARCH64, OSType.LINUX),
             (ArchType.X86_64, OSType.WINDOWS), (ArchType.WASM32, OSType.WASI)]) {
@@ -229,6 +237,98 @@ class ArenaCGDeclarationsTest {
                     }
                 } finally { module.Clear() }
             }
+        }
+    }
+
+    @TestCase
+    func wasmSmallScalarsAndStructsMatchSyncedABI(): Unit {
+        let f = DeclarationFixture()
+        let byte = f.Ty(TypeKind.TYPE_INT8)
+        let (_, single) = f.Nominal("Single", CustomDefKind.TYPE_STRUCT, fields: [byte])
+        let (_, pair) = f.Nominal("Pair", CustomDefKind.TYPE_STRUCT, fields: [byte, byte])
+        let options = GlobalOptions()
+        options.target.arch = ArchType.WASM32
+        options.target.os = OSType.WASI
+        let kinds = [TypeKind.TYPE_INT8, TypeKind.TYPE_UINT8, TypeKind.TYPE_INT16, TypeKind.TYPE_UINT16]
+        let ids = kinds.map({ kind =>
+            let scalar = f.Ty(kind)
+            f.Foreign("@narrow" + TypeKindName(kind), [single, pair, scalar, scalar])
+        })
+        let aggregate = f.Foreign("@aggregate", [byte, single, pair, pair])
+        let singleton = f.Foreign("@singleton", [single, single])
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("narrow", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(ArenaCGDeclarations(f.pkg), ctx, data, options.target), mod, options)
+            let narrow = ids.map({ id => emitter.TryDeclareFunction(id).getOrThrow() })
+            let indirect = emitter.TryDeclareFunction(aggregate).getOrThrow()
+            let direct = emitter.TryDeclareFunction(singleton).getOrThrow()
+            let (cold, module) = SyncedModule(f.pkg, target: options.target)
+            try {
+                for (i in 0..ids.size) {
+                    let fn = narrow[i]
+                    let expected = cold.TryGetGlobalFunc("@narrow" + TypeKindName(kinds[i])).getOrThrow()
+                    @Expect(ValueText(fn), ValueText(module.GetOrInsertCGFunction(expected).GetRawFunction()))
+                    @Assert(unsafe { LLVMCountParams(fn) }, 3u32)
+                    @Expect(Print(unsafe { LLVMTypeOf(LLVMGetParam(fn, 0)) }), "i8")
+                    @Expect(HasAttributeAtIndex(fn, 2u32, "byval"))
+                    for (attr in ["signext", "zeroext"]) {
+                        let signed = kinds[i] == TypeKind.TYPE_INT8 || kinds[i] == TypeKind.TYPE_INT16
+                        let extended = attr == (if (signed) { "signext" } else { "zeroext" })
+                        @Expect(HasAttributeAtIndex(fn, 0u32, attr), extended)
+                        @Expect(HasAttributeAtIndex(fn, 1u32, attr), false)
+                        @Expect(HasAttributeAtIndex(fn, 3u32, attr), extended)
+                    }
+                }
+                let expected = cold.TryGetGlobalFunc("@aggregate").getOrThrow()
+                @Expect(ValueText(indirect), ValueText(module.GetOrInsertCGFunction(expected).GetRawFunction()))
+                @Expect(HasAttributeAtIndex(indirect, 1u32, "sret"))
+                @Expect(HasAttributeAtIndex(indirect, 2u32, "signext"))
+                @Expect(HasAttributeAtIndex(indirect, 4u32, "byval"))
+                let singleFn = cold.TryGetGlobalFunc("@singleton").getOrThrow()
+                @Expect(ValueText(direct), ValueText(module.GetOrInsertCGFunction(singleFn).GetRawFunction()))
+                @Expect(Print(unsafe { LLVMGetReturnType(LLVMGlobalGetValueType(direct)) }), "i8")
+                @Expect(!HasAttributeAtIndex(direct, 0u32, "signext"))
+                @Expect(!HasAttributeAtIndex(direct, 0u32, "zeroext"))
+            } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
+    func functionAttributesMatchSyncedDeclarations(): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("attributes")
+        let signature = builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetInt32Ty(), isCFunc: true)
+        let fast = builder.CreateFunction(signature, "fast", packageName: pkg.GetName())
+        fast.EnableAttr(Attribute.FAST_NATIVE)
+        fast.EnableAttr(Attribute.FOREIGN)
+        let foreignFn = builder.CreateFunction(signature, "external", packageName: pkg.GetName())
+        foreignFn.EnableAttr(Attribute.FOREIGN)
+        foreignFn.EnableAttr(Attribute.DOES_NOT_THROW)
+        let leaf = builder.CreateFunction(signature, "leaf", packageName: pkg.GetName())
+        leaf.EnableAttr(Attribute.NO_STACK_GROW)
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let options = GlobalOptions()
+        options.target = Target()
+        try (ctx = LLVMContextHandle.Create(), mod = LLVMModuleHandle.Create("attributes", ctx),
+            data = LLVMTargetDataHandle.Create(CGModule.GetDataLayoutString(options.target)).getOrThrow()) {
+            let emitter = ArenaCGModuleDeclarations(ArenaCGTypeLayouts(ArenaCGDeclarations(arena), ctx, data, options.target), mod, options)
+            let (cold, module) = SyncedModule(arena)
+            try {
+                // Both FAST_NATIVE and NO_STACK_GROW currently lower to gc-leaf-function.
+                // Exercise each flag in isolation and FAST_NATIVE's precedence over FOREIGN.
+                for ((original, leafAttr, cj2c, nounwind) in [(fast, FAST_NATIVE_ATTR, false, false),
+                    (foreignFn, "", true, true), (leaf, NO_STACK_GROW_ATTR, false, false)]) {
+                    let id = arena.typeArena.ImportFunctionDecl(original)
+                    let fn = emitter.TryDeclareFunction(id).getOrThrow()
+                    let synced = cold.TryGetGlobalFunc(original.GetIdentifier()).getOrThrow()
+                    let oracle = module.GetOrInsertCGFunction(synced).GetRawFunction()
+                    for ((attr, enabled) in [(FAST_NATIVE_ATTR, leafAttr == FAST_NATIVE_ATTR),
+                        (NO_STACK_GROW_ATTR, leafAttr == NO_STACK_GROW_ATTR), (CJ2C_ATTR, cj2c), ("nounwind", nounwind)]) {
+                        @Expect(HasAttributeAtIndex(oracle, UInt32.Max, attr), enabled)
+                        @Expect(HasAttributeAtIndex(fn, UInt32.Max, attr), enabled)
+                    }
+                }
+            } finally { module.Clear() }
         }
     }
 
@@ -296,6 +396,9 @@ class ArenaCGDeclarationsTest {
         fn.genericParams = t.StoreDeclarationIds([generic])
         fn.linkage = UInt8(LinkageToInt(Linkage.EXTERNAL_WEAK))
         let fid = t.AddFunction(fn)
+        fn.name = t.strings.Intern("@override")
+        fn.sourceSignature = f.Ty(TypeKind.TYPE_FUNC, args: [pair, generic, tuple])
+        let overrideId = t.AddFunction(fn)
         var global = GlobalSlot()
         global.name = t.strings.Intern("@root")
         global.typeId = f.Ty(TypeKind.TYPE_REFTYPE, args: [nodeRef])
@@ -325,12 +428,15 @@ class ArenaCGDeclarationsTest {
             let infos = ArrayList<LLVMValueRef>()
             for (id in ids where id != nodeRef) { infos.add(emitter.GetTypeInfo(id)) }
             let applied = emitter.TryDeclareFunction(fid).getOrThrow()
+            let overridden = emitter.TryDeclareFunction(overrideId).getOrThrow()
+            @Expect(Print(GetTypeAttributeValueAtIndex(overridden, 1u32, "sret").getOrThrow()), "i8")
             let root = emitter.TryDeclareGlobal(gid).getOrThrow()
             @Assert(!root.isNull())
             let node = emitter.GetTypeInfo(leafTy)
             let record = unsafe { LLVMGetInitializer(node) }
             @Assert(!record.isNull())
-            @Expect(ValueText(unsafe { LLVMGetOperand(record, UInt32(TypeInfoLayout.gctibIndex)) }), "%BitMap* null")
+            let gctib = ValueText(unsafe { LLVMGetOperand(record, UInt32(TypeInfoLayout.gctibIndex)) })
+            @Expect(gctib, "ptr null")
 
             let baseAfter = Base().nodeId
             let typeAfter = Type(TypeKind.TYPE_INVALID).objectId
@@ -369,8 +475,12 @@ class ArenaCGDeclarationsTest {
                     }
                 }
                 module.GenTypeInfo()
+                let syncedNode = CGType.GetOrCreate(module, old.TypeAt(leafTy)).GetOrCreateTypeInfo()
+                @Expect(ValueText(unsafe { LLVMGetOperand(LLVMGetInitializer(syncedNode), UInt32(TypeInfoLayout.gctibIndex)) }), gctib)
                 let fn = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@apply").getOrThrow()).GetRawFunction()
                 @Expect(ValueText(applied), ValueText(fn))
+                let overrideFn = module.GetOrInsertCGFunction(cold.TryGetGlobalFunc("@override").getOrThrow())
+                @Expect(ValueText(overridden), ValueText(overrideFn.GetRawFunction()))
                 let gv = module.GetOrInsertGlobalVariable(cold.TryGetGlobalVar("@root").getOrThrow()).GetRawValue()
                 @Expect(ValueText(root), ValueText(gv))
                 CompareGlobals(mod, module.GetLLVMModule().getOrThrow())
@@ -676,6 +786,29 @@ class ArenaCGDeclarationsTest {
                 @Expect(pureFn, ValueText(module.GetOrInsertCGFunction(expectedFn).GetRawFunction()))
                 @Expect(pureGV, ValueText(module.GetOrInsertGlobalVariable(expectedGV).GetRawValue()))
             } finally { module.Clear() }
+        }
+    }
+
+    @TestCase
+    func concreteTypeInfoFollowsGenericDeclarationOwnership(): Unit {
+        let f = DeclarationFixture()
+        let (source, _) = f.Nominal("Source", CustomDefKind.TYPE_STRUCT)
+        let (instance, ty) = f.Nominal("Instance", CustomDefKind.TYPE_STRUCT)
+        var def = f.types.ReadDefinition(instance)
+        def.genericDecl = source
+        f.types.SetDefinition(instance, def)
+        let splits: Array<Option<String>> = [Some("_Source"), Some("_Instance"), None]
+        for (owner in splits) {
+            let (_, native) = SyncedModule(f.pkg, ownedDef: owner)
+            let (cold, module) = SyncedModule(f.pkg, ownedDef: owner)
+            try {
+                let info = native.GetArenaLLVMDeclarations().GetTypeInfo(ty)
+                let instanceTy = cold.TryGetStructDef("_Instance").getOrThrow().GetType().getOrThrow()
+                let expected = CGType.GetOrCreate(module, instanceTy).GetOrCreateTypeInfo()
+                module.GenTypeInfo()
+                @Expect(!unsafe { LLVMGetInitializer(expected) }.isNull(), owner.isNone())
+                @Expect(ValueText(unsafe { LLVMGetInitializer(info) }), ValueText(unsafe { LLVMGetInitializer(expected) }))
+            } finally { native.Clear(); module.Clear() }
         }
     }
 

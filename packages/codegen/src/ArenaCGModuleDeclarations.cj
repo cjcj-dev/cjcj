@@ -40,9 +40,10 @@ class ArenaCGFunctionSignature {
             if (layout.knownSize.isNone()) { return false }
             result = abi.ReturnType(ret, layout, args)
         } else if (kind == 10 || kind == 11 || layout.knownSize.isNone()) {
-            sret = result
+            let unsized = layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC
+            sret = if (unsized) { unsafe { LLVMInt8TypeInContext(ctx.raw) } } else { result }
+            args.add(unsafe { LLVMPointerType(result, if (unsized) { 1 } else { 0 }) })
             result = unsafe { LLVMVoidTypeInContext(ctx.raw) }
-            args.add(unsafe { LLVMPointerType(sret, if (layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC) { 1 } else { 0 }) })
         }
         for (i in 0..signature.row.argLen - 1) {
             let param = signature.Arg(i)
@@ -114,7 +115,7 @@ class ArenaCGFunctionSignature {
             return
         }
         if (!sret.isNull()) {
-            AddSRetAttribute(fn, layouts.Resolve(declared.Arg(declared.row.argLen - 1)).getOrThrow().valueType)
+            AddSRetAttribute(fn, sret)
             AddNoAliasAttribute(fn)
         }
         for (i in 0..declared.row.argLen - 1 where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
@@ -186,15 +187,23 @@ public class ArenaCGModuleDeclarations {
         sig.SetAttributes(fn, declared)
         if (forWrapper) { AddFnAttr(fn, "wrapper") }
         if (forWithTIWrapper) { AddFnAttr(fn, THIS_PARAM_HAS_TI_ATTR) }
-        if (ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.NO_INLINE)) {
+        let attr = { a: Attribute => ArenaDeclAttr(row.attrBits, row.attrHigh, a) }
+        if (attr(Attribute.FAST_NATIVE)) {
+            AddFnAttr(fn, FAST_NATIVE_ATTR)
+        } else if (attr(Attribute.FOREIGN)) {
+            AddFnAttr(fn, CJ2C_ATTR)
+        }
+        if (attr(Attribute.DOES_NOT_THROW)) { AddFnAttr(fn, "nounwind") }
+        if (attr(Attribute.NO_STACK_GROW)) { AddFnAttr(fn, NO_STACK_GROW_ATTR) }
+        if (attr(Attribute.NO_INLINE)) {
             AddFnAttr(fn, "noinline")
-            if (!ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.FOREIGN) &&
+            if (!attr(Attribute.FOREIGN) &&
                 declared.Arg(declared.row.argLen - 1).kind == TypeKind.TYPE_NOTHING) {
                 AddFnAttr(fn, "noreturn")
                 AddFnAttr(fn, "cold")
             }
         }
-        if (ArenaDeclAttr(row.attrBits, row.attrHigh, Attribute.NO_SIDE_EFFECT)) {
+        if (attr(Attribute.NO_SIDE_EFFECT)) {
             AddFnAttr(fn, "nounwind")
             AddFnAttr(fn, "readonly")
             AddFnAttr(fn, "willreturn")
@@ -217,7 +226,7 @@ public class ArenaCGModuleDeclarations {
         return gv
     }
 
-    // CGType.GetPointerElementType uses the first contained CG type where one exists.
+    // CGType.GetPointeeCGType uses the first contained CG type where one exists.
     private func GlobalStorage(ty: ArenaCGTypeUse): ArenaCGTypeUse {
         match (ty.kind) {
             case TypeKind.TYPE_CPOINTER | TypeKind.TYPE_CSTRING => return ArenaCGTypeUse(decls, TypeKind.TYPE_INT8)

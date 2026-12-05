@@ -134,6 +134,12 @@ class ArenaCGTypeInfos {
                 }
                 return
             }
+            // The synced TypeInfo drain checks concrete ownership above. Its
+            // initializer also checks the generic declaration's split.
+            if (def.genericDecl != ARENA_INVALID_ID && let Some(owner) <- layouts.owner) {
+                let genericDecl = decls.types.ReadDefinition(def.genericDecl)
+                if (!owner.GetSubCHIRPackage().OwnsCustomDefName(ty.NominalIdentifier(genericDecl))) { return }
+            }
         }
 
         let values = ArrayList<LLVMValueRef>(TypeInfoLayout.FieldCount, { i =>

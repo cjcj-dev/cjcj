@@ -1913,7 +1913,7 @@ public class Wasm32CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
             AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, ret))
             paramIndex++
         } else {
-            AddScalarExtension(llvmFunc, 0u32, ret)
+            AddWasmScalarExtension(llvmFunc, 0u32, ret.GetTypeKind())
         }
         let params = chirFuncTy.GetParamTypes()
         for (index in 0..params.size) {
@@ -1925,7 +1925,7 @@ public class Wasm32CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
             if (kind == ProcessKind.INDIRECT) {
                 AddByValAttribute(llvmFunc, paramIndex, GetLLVMType(param), align: GetTypeAlignment(cgMod, param))
             } else if (kind == ProcessKind.NO_PROCESS) {
-                AddScalarExtension(llvmFunc, paramIndex + 1u32, param)
+                AddWasmScalarExtension(llvmFunc, paramIndex + 1u32, param.GetTypeKind())
             }
             paramIndex++
         }
@@ -1970,54 +1970,57 @@ public class Wasm32CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         return sret
     }
 
-    private func AddScalarExtension(fn: LLVMValueRef, index: UInt32, ty: Type): Unit {
-        match (ty.GetTypeKind()) {
-            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => AddAttributeAtIndex(fn, index, "signext")
-            case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 =>
-                AddAttributeAtIndex(fn, index, "zeroext")
-            case _ => ()
-        }
-    }
-
     private func ClassifyAggregate(ty: Type): ABIArgInfo {
         if (let Some(info) <- FindABIArgInfo(typeMap, ty)) {
             return info
         }
-        let scalar = FindSingletonScalar(GetLLVMType(ty))
-        let info = if (!scalar.isNull() && GetTypeSize(cgMod, ty) == GetTypeSize(cgMod, scalar) &&
-            GetTypeAlignment(cgMod, ty) <= GetTypeAlignment(cgMod, scalar)) {
-            ABIArgInfo.GetDirect(scalar)
-        } else {
-            ABIArgInfo.GetIndirect()
-        }
+        let info = ClassifyWasmAggregate(cgMod.GetModuleTargetData(), GetLLVMType(ty),
+            GetTypeSize(cgMod, ty), GetTypeAlignment(cgMod, ty))
         return SetABIArgInfo(typeMap, ty, info)
-    }
-
-    private func FindSingletonScalar(ty: LLVMTypeRef): LLVMTypeRef {
-        if (isStructTy(ty)) {
-            var scalar = LLVMNullType()
-            for (field in GetStructElements(ty)) {
-                if (GetTypeSize(cgMod, field) == 0u64) {
-                    continue
-                }
-                if (!scalar.isNull()) {
-                    return LLVMNullType()
-                }
-                scalar = FindSingletonScalar(field)
-                if (scalar.isNull()) {
-                    return scalar
-                }
-            }
-            return scalar
-        }
-        if (isArrayTy(ty) && unsafe { LLVMGetArrayLength(ty) } == 1u32) {
-            return FindSingletonScalar(unsafe { LLVMGetElementType(ty) })
-        }
-        return if (isIntOrPtrTy(ty) || isFloatTy(ty) || isDoubleTy(ty)) { ty } else { LLVMNullType() }
     }
 
     private func ScalarAddress(address: LLVMValueRef, scalar: LLVMTypeRef, builder: IRBuilder2): LLVMValueRef {
         let space = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(address)) }
         return builder.CreateBitCast(address, unsafe { LLVMPointerType(scalar, space) })
     }
+}
+
+func AddWasmScalarExtension(fn: LLVMValueRef, index: UInt32, kind: TypeKind): Unit {
+    match (kind) {
+        case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => AddAttributeAtIndex(fn, index, "signext")
+        case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 =>
+            AddAttributeAtIndex(fn, index, "zeroext")
+        case _ => ()
+    }
+}
+
+func ClassifyWasmAggregate(data: LLVMTargetDataHandle, raw: LLVMTypeRef, size: UInt64, alignment: UInt64): ABIArgInfo {
+    let scalar = FindWasmSingletonScalar(data, raw)
+    if (!scalar.isNull() && size == data.GetTypeAllocSize(scalar) && alignment <= UInt64(data.GetABITypeAlignment(scalar))) {
+        return ABIArgInfo.GetDirect(scalar)
+    }
+    return ABIArgInfo.GetIndirect()
+}
+
+private func FindWasmSingletonScalar(data: LLVMTargetDataHandle, ty: LLVMTypeRef): LLVMTypeRef {
+    if (isStructTy(ty)) {
+        var scalar = LLVMNullType()
+        for (field in GetStructElements(ty)) {
+            if (data.GetTypeAllocSize(field) == 0u64) {
+                continue
+            }
+            if (!scalar.isNull()) {
+                return LLVMNullType()
+            }
+            scalar = FindWasmSingletonScalar(data, field)
+            if (scalar.isNull()) {
+                return scalar
+            }
+        }
+        return scalar
+    }
+    if (isArrayTy(ty) && unsafe { LLVMGetArrayLength(ty) } == 1u32) {
+        return FindWasmSingletonScalar(data, unsafe { LLVMGetElementType(ty) })
+    }
+    return if (isIntOrPtrTy(ty) || isFloatTy(ty) || isDoubleTy(ty)) { ty } else { LLVMNullType() }
 }

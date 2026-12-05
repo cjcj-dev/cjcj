@@ -11,6 +11,7 @@ public struct ArenaCGTypeLayout {
     public let valueType: LLVMTypeRef
     public let layoutType: LLVMTypeRef
     let enumKind: CGEnumTypeKind
+    let incompleteCFunc: Bool
     let associated: Option<ArenaCGTypeUse>
     public let knownSize: Option<Int64>
     public let knownAlignment: Option<Int64>
@@ -18,11 +19,13 @@ public struct ArenaCGTypeLayout {
     public prop alignment: Int64 { get() { knownAlignment.getOrThrow() } }
 
     init(valueType: LLVMTypeRef, layoutType: LLVMTypeRef, size: Option<Int64>, alignment: Option<Int64>,
-        enumKind!: CGEnumTypeKind = CGEnumTypeKind.UNKNOWN, associated!: Option<ArenaCGTypeUse> = None) {
+        enumKind!: CGEnumTypeKind = CGEnumTypeKind.UNKNOWN, associated!: Option<ArenaCGTypeUse> = None,
+        incompleteCFunc!: Bool = false) {
         this.valueType = valueType
         this.layoutType = layoutType
         this.enumKind = enumKind
         this.associated = associated
+        this.incompleteCFunc = incompleteCFunc
         knownSize = size
         knownAlignment = alignment
     }
@@ -78,7 +81,7 @@ public class ArenaCGTypeLayouts {
         resolving[index] = true
         try {
             let layout = Register(Build(ArenaCGTypeUse(declarations, id)))
-            if (let Some(value) <- layout && !value.valueType.isNull() && !IsLitStructPtrType(value.valueType)) {
+            if (let Some(value) <- layout && !value.valueType.isNull() && !value.incompleteCFunc) {
                 slots[index] = layout
             }
             return layout
@@ -192,11 +195,12 @@ public class ArenaCGTypeLayouts {
 
     private func IncompleteCFunction(): ArenaCGTypeLayout {
         let raw = unsafe { LLVMPointerType(LLVMStructTypeInContext(ctx.raw, CPointer<LLVMTypeRef>(), 0, 0), 0) }
-        return ScalarLayout(raw)
+        return ScalarLayout(raw, incompleteCFunc: true)
     }
 
-    private func ScalarLayout(raw: LLVMTypeRef, layout!: LLVMTypeRef = LLVMNullType()): ArenaCGTypeLayout {
-        ArenaCGTypeLayout(raw, layout, Int64(data.GetTypeAllocSize(raw)), Int64(data.GetABITypeAlignment(raw)))
+    private func ScalarLayout(raw: LLVMTypeRef, layout!: LLVMTypeRef = LLVMNullType(), incompleteCFunc!: Bool = false): ArenaCGTypeLayout {
+        ArenaCGTypeLayout(raw, layout, Int64(data.GetTypeAllocSize(raw)), Int64(data.GetABITypeAlignment(raw)),
+            incompleteCFunc: incompleteCFunc)
     }
 
     private func NamedBody(name: String, fields: Array<LLVMTypeRef>, packed!: Bool = false): LLVMTypeRef {
@@ -335,7 +339,7 @@ public class ArenaCGTypeLayouts {
         for (member in members) {
             let field = Resolve(member) ?? return None
             if (field.knownSize.isNone()) { return ArenaCGTypeLayout(byte, LLVMNullType(), None, None) }
-            if (ty.kind == TypeKind.TYPE_STRUCT && member.kind == TypeKind.TYPE_FUNC && IsLitStructPtrType(field.valueType)) {
+            if (ty.kind == TypeKind.TYPE_STRUCT && field.incompleteCFunc) {
                 callbacks.add(fields.size)
             }
             fields.add(if (ty.kind == TypeKind.TYPE_STRUCT) {
