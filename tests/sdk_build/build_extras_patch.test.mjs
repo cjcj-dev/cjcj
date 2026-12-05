@@ -18,7 +18,7 @@ function put(file,content='fixture'){
   fs.writeFileSync(file,content);
 }
 
-// Upstream cjcj-tools@c06e13cf9851:packages/cjpm/build/build.mjs:52-57,69
+// Upstream cjcj-tools@a281997857ed:packages/cjpm/build/build.mjs:52-57,69
 const CJPM_BUILD_ORIG=[
   "  const common=['-j'+jobs,'--trimpath='+build,'--import-path',path.join(build,'bin')];",
   "  if(o['build-type']==='debug')common.push('-g');",
@@ -38,7 +38,7 @@ const CJPM_BUILD_EXPECTED=[
 ].join('\n');
 
 test('tools pin matches the cjcj-tools revision patched by patchCjpmReleaseOpt',()=>{
-  assert.equal(loadPins().repos.tools.sha,'c06e13cf9851d7a662280c761215a67170372ef5');
+  assert.equal(loadPins().repos.tools.sha,'a281997857edca6c367fdc294454d9e951f5d726');
 });
 
 test('patchCjpmReleaseOpt patches upstream cjpm build.mjs (LF, CRLF, and indentation) idempotently',t=>{

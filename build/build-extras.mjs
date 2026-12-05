@@ -7,7 +7,7 @@ const CJPM_DEBUG_ONLY_LINE=/^([ \t]*)if\(o\['build-type'\]==='debug'\)common\.pu
 const CJPM_RELEASE_OPT_PATCHED="common.push(o['build-type']==='debug'?'-g':'-O2');";
 const CJPM_RELEASE_OPT_GUARD=/^[ \t]*(?:common\.push\(\s*o\['build-type'\]\s*===\s*'debug'\s*\?\s*'-g'\s*:\s*'-O2'\s*\)|(?:else\s+|if\([^;\r\n]*\)\s*)common\.push\(\s*'-O2'\s*\))/m;
 
-// cjcj-tools@c06e13cf9851 packages/cjpm/build/build.mjs:52-57,69 adds -g for debug
+// cjcj-tools@a281997857ed packages/cjpm/build/build.mjs:52-57,69 adds -g for debug
 // but omits -O2 for release when compiling the six cjpm staticlib packages (only
 // passing -O2 to the final src/ binary link), leaving cjpm.implement at -O0 where
 // AArch64 llc fails with "fixup value out of range".

@@ -6,7 +6,6 @@ import cjcj::chir.*
 import cjcj::option.{ArchType, GlobalOptions, OSType, OutputMode, TripleInfo}
 import cjcj::utils.CFFI_FUNC_SUFFIX
 import std.collection.ArrayList
-import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -28,10 +27,7 @@ private class WasmCABIFixture {
         options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
         options.outputMode = mode
         let context = TestCodeGenContext(CHIRData(c, pkg), options, false, DiagnosticEngine(), arenaPackage: arena)
-        let raw = unsafe { LLVMContextCreate() }
-        let opaque = getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")
-        unsafe { LLVMContextSetOpaquePointers(raw, if (opaque) { 1 } else { 0 }) }
-        let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle(raw))
+        let module = CGModule(SubCHIRPackage(1), context, llvmContext: LLVMContextHandle.Create())
         context.AddCGModule(module)
         return module
     }
@@ -99,8 +95,7 @@ class WasmCABITest {
             ("i32", c.GetInt32Ty(), "i32", ""), ("u32", c.GetUInt32Ty(), "i32", ""),
             ("i64", c.GetInt64Ty(), "i64", ""), ("u64", c.GetUInt64Ty(), "i64", ""),
             ("f32", c.GetFloat32Ty(), "float", ""), ("f64", c.GetFloat64Ty(), "double", ""),
-            // CPointer uses the byte-pointer representation in typed LLVM IR.
-            ("ptr", pointer, if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { "ptr" } else { "i8*" }, "")
+            ("ptr", pointer, "ptr", "")
         ]
         let declarations = ArrayList<Function>()
         for ((name, ty, _, _) in scalars) {
@@ -251,8 +246,7 @@ class WasmCABITest {
         try {
             for (fn in functions) { EmitFunctionIR(module, fn) }
             let ir = VerifyWasmABIIR(module)
-            let ptr = if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { "ptr" } else { "i8*" }
-            @Expect(ir.contains("call " + ptr + " @single_ptr("))
+            @Expect(ir.contains("call ptr @single_ptr("))
             let pairCalls = ir.split("\n").filter({ line => line.contains("call void") && line.contains("sret(") }).toArray()
             @Expect(pairCalls.size, 3)
             for (line in pairCalls) { @Expect(line.contains("byval(")) }
