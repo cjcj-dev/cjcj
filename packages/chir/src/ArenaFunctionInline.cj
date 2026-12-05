@@ -430,7 +430,11 @@ public class ArenaFunctionInline {
         let callerName = if (rawCaller.isEmpty()) { "fn" + callerId.toString() } else { rawCaller }
         let packageName = if (!pkg.name.isEmpty()) { pkg.name } else { ArenaSymbolName(types, callerRow.packageName) }
         let (bname, _) = body.ValueNames(body.ReadBlock(block).value)
-        let blockId = if (bname != ARENA_INVALID_ID) { types.ReadString(bname) } else { "#" + block.toString() }
+        let blockId = if (bname != ARENA_INVALID_ID) {
+            types.ReadString(bname).replace("#", "block.")
+        } else {
+            "block." + block.toString()
+        }
         let helperBase = callerName + ".throw." + packageName + "." + blockId
         var helperRow = FuncSlot()
         helperRow.signature = helperSig
