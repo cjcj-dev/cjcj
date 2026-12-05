@@ -218,7 +218,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     operations.add(JsOperation(r, "callback", r[1], r[1]))
                 case "export-class" | "export-struct" | "export-interface" =>
                     let size: Int64 = if (r[0] == "export-interface") { 4 } else { 5 }
-                    jsRequire(r.size == size || (r[0] == "export-class" && r.size == 6), "invalid " + r[0])
+                    jsRequire(r.size == size || (r[0] != "export-interface" && r.size == 6), "invalid " + r[0])
                     addType(r[3], r)
                 case "export-var" =>
                     jsRequire(r.size == 6 || r.size == 7, "invalid global")

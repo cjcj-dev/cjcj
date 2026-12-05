@@ -1,0 +1,111 @@
+package cjcj::sema.NativeFFI.WasmJS
+
+import cjcj::ast.*
+import cjcj::basic.{DiagnosticEngine, SourceManager}
+import cjcj::parse.Parser
+import std.collection.*
+
+private func structBox(name: String): String { return "__cj_wasm_value_" + name }
+
+private func argumentCall(name: String, value: Expr): CallExpr {
+    return CreateCallExpr(CreateRefExpr(name), ArrayList<FuncArg>([CreateFuncArg(value)]))
+}
+
+// A structural JS value has no persistent identity. A temporary W4 root owns
+// the boxed Cangjie value while fields are being copied across the boundary.
+class JsStructBridges {
+    let entries = HashMap<Decl, ArrayList<JsClassEntry>>()
+    let adapters = HashMap<Decl, FuncDecl>()
+    private let types = HashSet<String>()
+
+    func prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+        for (file in pkg.files) {
+            for (d in file.decls where d is StructDecl && d.TestAttr(Attribute.JS_EXPORT)) {
+                types.add(d.identifier.Val())
+            }
+        }
+        if (types.isEmpty()) { return }
+        for (file in pkg.files) {
+            let added = ArrayList<Decl>()
+            for (d in file.decls where d is StructDecl && d.TestAttr(Attribute.JS_EXPORT) && d.GetGeneric().isNone()) {
+                let name = d.identifier.Val()
+                let box = structBox(name)
+                let members = ArrayList<JsClassEntry>()
+                entries.add(d, members)
+                let body = "class " + box + " { public let value: " + name + "\npublic init(v: " + name + ") { value = v } }"
+                let holder = Parser(body, diag, sources, pos: d.begin).SetCurFile(file).ParseTopLevel()
+                added.add(all: holder.decls)
+                let fields = ArrayList<VarDecl>()
+                for (m in d.GetMemberDecls() where !m.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED,
+                    Attribute.STATIC, Attribute.COMPILER_ADD, Attribute.JS_EXPORT_IGNORE)) {
+                    if (let Some(v) <- (m as VarDecl)) { fields.add(v) }
+                    if (let Some(c) <- (m as PrimaryCtorDecl)) {
+                        for (p in c.funcBody.getOrThrow().paramLists[0].params where p.isMemberParam &&
+                            !p.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED, Attribute.JS_EXPORT_IGNORE)) { fields.add(p) }
+                    }
+                }
+                func build(kind: String, member: Decl, params: ArrayList<FuncParam>, ret: Type, value: Expr): Unit {
+                    let f = bridgeFunction("$js_struct_" + name + "_" + members.size.toString(), member, params, ret, value)
+                    members.add(JsClassEntry(kind, member, f))
+                    added.add(f)
+                }
+                let params = ArrayList<FuncParam>()
+                let args = ArrayList<FuncArg>()
+                for (field in fields) {
+                    let nm = field.identifier.Val()
+                    let t = field.typeNode ?? continue
+                    params.add(CreateFuncParam(nm, cloneStructType(t), None, None))
+                    let named = (field as FuncParam).map({ p => p.isNamedParam }) ?? false
+                    args.add(CreateFuncArg(CreateRefExpr(nm), if (named) { nm } else { "" }))
+                    build("field", field, ArrayList<FuncParam>([CreateFuncParam("box", CreateRefType(box), None, None)]),
+                        cloneStructType(t), CreateMemberAccess(CreateMemberAccess(CreateRefExpr("box"), "value"), nm))
+                }
+                build("construct", d, params, CreateRefType(box),
+                    argumentCall(box, CreateCallExpr(CreateRefExpr(name), args)))
+            }
+            for (d in added) { AddCurFile(d, file: file); file.decls.add(d) }
+            added.clear()
+            for (d in file.decls where d is FuncDecl &&
+                (d.TestAttr(Attribute.JS_EXPORT) || d.identifier.Val().startsWith("$wasmjs_") ||
+                 d.identifier.Val().startsWith("$js_struct_"))) {
+                let f = (d as FuncDecl).getOrThrow()
+                let body = f.funcBody.getOrThrow()
+                let ret = body.retType ?? continue
+                let params = ArrayList<FuncParam>()
+                let args = ArrayList<FuncArg>()
+                var wrapped = types.contains(ret.ToString())
+                for (p in body.paramLists[0].params) {
+                    let t = p.typeNode.getOrThrow()
+                    let st = types.contains(t.ToString())
+                    wrapped = wrapped || st
+                    params.add(CreateFuncParam(p.identifier.Val(), if (st) { CreateRefType(structBox(t.ToString())) }
+                        else { cloneStructType(t) }, None, None))
+                    let v = CreateRefExpr(p.identifier.Val())
+                    args.add(CreateFuncArg(if (st) { CreateMemberAccess(v, "value") } else { v }))
+                }
+                if (!wrapped) { continue }
+                let result = types.contains(ret.ToString())
+                let call = CreateCallExpr(CreateRefExpr(f.identifier.Val()), args)
+                let adapter = bridgeFunction("$js_value_entry_" + adapters.size.toString(), f, params,
+                    if (result) { CreateRefType(structBox(ret.ToString())) } else { cloneStructType(ret) },
+                    if (result) { argumentCall(structBox(ret.ToString()), call) } else { call })
+                adapters.add(f, adapter)
+                added.add(adapter)
+            }
+            for (d in added) { AddCurFile(d, file: file); file.decls.add(d) }
+        }
+    }
+}
+
+private func cloneStructType(t: Type): Type { return (ASTCloner.Clone(t) as Type).getOrThrow() }
+
+func bridgeFunction(name: String, origin: Decl, params: ArrayList<FuncParam>, ret: Type, expr: Expr): FuncDecl {
+    let body = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(params)]), ret,
+        CreateBlock(ArrayList<Node>([expr])), None)
+    let f = CreateFuncDecl(name, body, None)
+    CopyBasicInfo(origin, f)
+    f.fullPackageName = origin.fullPackageName
+    f.EnableAttr(Attribute.GLOBAL)
+    f.EnableAttr(Attribute.PRIVATE)
+    return f
+}

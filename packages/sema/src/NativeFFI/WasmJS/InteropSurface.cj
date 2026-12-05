@@ -1,6 +1,6 @@
 package cjcj::sema.NativeFFI.WasmJS
 
-import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, Ty, VarDecl, WasmJsAnnotationInfo}
+import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, StructDecl, StructTy, Ty, VarDecl, WasmJsAnnotationInfo}
 import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
@@ -35,16 +35,25 @@ public class WasmJsSurface {
     private var manifest = ""
     private let foreignClasses = JsForeignBridges()
     private let classes = JsClassBridges()
+    private let structs = JsStructBridges()
     private let classNames = HashSet<String>()
 
     public func Prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
         foreignClasses.prepare(pkg, diag, sources)
         PrepareWasmJsGlobals(pkg)
         classes.prepare(pkg)
+        structs.prepare(pkg, diag, sources)
     }
 
     private func boundaryType(t: Ty): String {
         if (let Some(d) <- (t as ClassTy).flatMap({ cl => cl.declPtr })) {
+            if (d.TestAttr(Attribute.JS_EXPORT)) {
+                let name = annotation(d).name ?? d.identifier.Val()
+                classNames.add(name)
+                return name
+            }
+        }
+        if (let Some(d) <- (t as StructTy).flatMap({ st => st.declPtr })) {
             if (d.TestAttr(Attribute.JS_EXPORT)) {
                 let name = annotation(d).name ?? d.identifier.Val()
                 classNames.add(name)
@@ -122,7 +131,7 @@ public class WasmJsSurface {
     public func BindMangledNames(): WasmJsInterop {
         let bindings = Array<WasmJsBinding>(pending.size, { i =>
             let b = pending[i]
-            WasmJsBinding(b.kind, b.decl.mangledName, b.symbol, b.result, b.parameters)
+            WasmJsBinding(b.kind, (structs.adapters.get(b.decl).map({ f => f.mangledName }) ?? b.decl.mangledName), b.symbol, b.result, b.parameters)
         })
         return WasmJsInterop(manifest, packages.toArray(), bindings, classTypes: classNames.toArray())
     }
@@ -231,6 +240,27 @@ public class WasmJsSurface {
         if (!imported && (let Some(owner) <- (d as ClassDecl))) {
             jsRequire(!info.isAsync, "async requires a function or method")
             classMembers(pkg, owner, name, prefix)
+        } else if (!imported && (let Some(st) <- (d as StructDecl))) {
+            jsRequire(!info.isAsync, "async requires a function or method")
+            classNames.add(name)
+            row(["export-struct",pkg,cj,name,prefix + "_construct",prefix + "_release"])
+            for (entry in structs.entries[st]) {
+                let f = entry.function
+                let ty = (f.GetTy().getOrThrow() as FuncTy).getOrThrow()
+                if (entry.kind == "construct") {
+                    let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
+                    for (t in params) { jsRequire(boundaryValue(t), "unsupported struct field type " + t) }
+                    pending.add(PendingBinding("func", f, prefix + "_construct", name, params))
+                    pending.add(PendingBinding("release", f, prefix + "_release", "Unit", [name]))
+                } else {
+                    let field = annotation(entry.member).name ?? entry.member.identifier.Val()
+                    let t = boundaryType(ty.retTy)
+                    jsRequire(boundaryValue(t), "unsupported struct field type " + t)
+                    let symbol = prefix + "_field" + symbolPart(field)
+                    row(["member",name,"field",field,symbol,t,"0"])
+                    pending.add(PendingBinding("func", f, symbol, t, [name]))
+                }
+            }
         } else if (!imported && (let Some(intf) <- (d as InterfaceDecl))) {
             jsRequire(!info.isAsync, "async requires a function or method")
             interfaceMembers(pkg, intf, name)

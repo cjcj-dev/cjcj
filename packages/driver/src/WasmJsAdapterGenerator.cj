@@ -262,7 +262,9 @@ function lower(t, v, clean) {
         check(f.name in v, 'Missing field ' + t + '.' + f.name);
         return lower(f.result,v[f.name],fields);
       });
-      return exact(desc[4])(...values);
+      const token = exact(desc[4])(...values);
+      if (desc[5]) clean.push(() => exact(desc[5])(token));
+      return token;
     } finally { unwind(fields); }
   }
   if (desc?.[0] === 'export-interface') {
@@ -301,7 +303,8 @@ function lift(t, v) {
   if (!r) return v;
   if (r[0] === 'export-interface') return lookup(v,t);
   if (r[0] === 'export-struct') {
-    return Object.fromEntries(members(t).map(f => [f.name,lift(f.result,exact(f.symbol)(v))]));
+    try { return Object.fromEntries(members(t).map(f => [f.name,lift(f.result,exact(f.symbol)(v))])); }
+    finally { if (r[5]) exact(r[5])(v); }
   }
   return guestWrapper(t,v);
 }
@@ -787,7 +790,7 @@ async function initialize(options) {
   }
   for (const [,r] of types) {
     if (['export-class','export-struct'].includes(r[0])) exact(r[4]);
-    if (r[0] === 'export-class' && r.length === 6) exact(r[5]);
+    if (r.length === 6 && ['export-class','export-struct'].includes(r[0])) exact(r[5]);
   }
   if (mode === 'exe') {
     try { exitCode = (jspi ? await WebAssembly.promising(exact(entry))() : exact(entry)()) ?? 0; }
