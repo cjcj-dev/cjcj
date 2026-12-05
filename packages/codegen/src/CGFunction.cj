@@ -12,10 +12,6 @@ private let LLVM_STORE_OPCODE: Int32 = 28
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
 
-foreign {
-    func LLVMGetAllocatedType(alloca: LLVMValueRef): LLVMTypeRef
-}
-
 // !2316: declare the headered entry while the payload entry is still being
 // constructed. The temporary CHIR mapping selects this body during emission;
 // GetOrInsertCGFunction installs the outer entry after its constructor returns.
@@ -180,11 +176,7 @@ private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionTyp
     }
     let wrapperF = cgMod.GetOrInsertFunction(wrapperFName, wrapperFType)
     if (cgType.HasSRet()) {
-        if (let Some(sretType) <- GetTypeAttributeValueAtIndex(function, 1u32, "sret")) {
-            AddSRetAttribute(wrapperF, sretType)
-        } else {
-            AddSRetAttribute(wrapperF)
-        }
+        AddSRetAttribute(wrapperF, GetTypeAttributeValueAtIndex(function, 1u32, "sret").getOrThrow())
         AddNoAliasAttribute(wrapperF)
     }
     AddLinkageTypeMetadata(wrapperF, GetLinkageTypeOfGlobalObject(function), cgCtx.IsCGParallelEnabled())
@@ -211,7 +203,7 @@ public class CGFunction <: CGValue {
         cgFunctionType = cgType as CGFunctionType
         if (let Some(functionType) <- cgFunctionType) {
             if (functionType.HasSRet()) {
-                let retCGType = functionType.GetContainedTypeAt(0u64).GetPointerElementType().getOrThrow()
+                let retCGType = functionType.GetContainedTypeAt(0u64).GetPointeeCGType().getOrThrow()
                 let sretType = if (retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()) {
                     unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
                 } else {
@@ -364,9 +356,8 @@ public class CGFunction <: CGValue {
         var inst = unsafe { LLVMGetFirstInstruction(entryBlock) }
         while (!inst.isNull()) {
             if (unsafe { LLVMGetInstructionOpcode(inst) } == LLVM_ALLOCA_OPCODE) {
-                let instType = unsafe { LLVMTypeOf(inst) }
-                if (IsStructPtrType(instType)) {
-                    let elementType = GetPointerElementType(instType)
+                let elementType = unsafe { LLVMGetAllocatedType(inst) }
+                if (unsafe { LLVMGetTypeKind(elementType) } == LLVM_STRUCT_TYPE_KIND) {
                     let typeName = LLVMCStringToString(unsafe { LLVMGetStructName(elementType) }) ?? ""
                     if (typeName == UNIT_TYPE_STR) {
                         unnamedAllocas.add(inst)

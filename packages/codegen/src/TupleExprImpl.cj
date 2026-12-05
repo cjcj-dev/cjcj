@@ -396,7 +396,8 @@ private func FindForwardableSRetDestination(irBuilder: IRBuilder2, chirExpr: Are
         return None
     }
     let llvmFunc = cgFunc.GetRawFunction()
-    if (!HasAttributeAtIndex(llvmFunc, 1u32, "sret")) {
+    let sretType = GetTypeAttributeValueAtIndex(llvmFunc, 1u32, "sret") ?? return None
+    if (sretType.toUIntNative() != unsafe { LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw) }.toUIntNative()) {
         return None
     }
     let retSlot = cgMod.GetMappedValue(retValue) ?? return None

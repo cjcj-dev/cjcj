@@ -183,12 +183,14 @@ public class CGFunctionType <: CGType {
         }
         layoutType = funcLayout
         if (funcTy.IsCFunc()) {
+            incompleteCFunc = true
             llvmType = unsafe {
                 LLVMPointerType(LLVMStructTypeInContext(cgCtx.GetLLVMContext().raw, CPointer<LLVMTypeRef>(), 0u32, 0),
                     0u32)
             }
             let rawCFuncType = cgMod.GetCGCFFI().GetCFuncType(funcTy)
             if (!rawCFuncType.isNull()) {
+                incompleteCFunc = false
                 llvmFunctionType = rawCFuncType
                 llvmType = unsafe { LLVMPointerType(rawCFuncType, 0u32) }
             }

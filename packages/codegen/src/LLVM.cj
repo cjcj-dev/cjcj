@@ -1,6 +1,7 @@
 package cjcj::codegen
 
 import std.collection.HashMap
+import std.env.getVariable
 import std.sync.{AtomicReference, Mutex}
 
 public type LLVMContextRef = CPointer<Unit>
@@ -227,6 +228,9 @@ foreign {
     func LLVMGetArrayLength(arrayTy: LLVMTypeRef): UInt32
 
     @FastNative
+    func LLVMGetAllocatedType(alloca: LLVMValueRef): LLVMTypeRef
+    func LLVMGetGEPSourceElementType(gep: LLVMValueRef): LLVMTypeRef
+    func LLVMPointerTypeIsOpaque(ty: LLVMTypeRef): Int32
     func LLVMGetElementType(valueType: LLVMTypeRef): LLVMTypeRef
     @FastNative
     func LLVMGetReturnType(functionType: LLVMTypeRef): LLVMTypeRef
@@ -954,7 +958,7 @@ public class LLVMContextHandle <: Resource {
 
     public static func Create(): LLVMContextHandle {
         let context = unsafe { LLVMContextCreate() }
-        unsafe { LLVMContextSetOpaquePointers(context, 0) }
+        unsafe { LLVMContextSetOpaquePointers(context, if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { 1 } else { 0 }) }
         return LLVMContextHandle(context)
     }
 

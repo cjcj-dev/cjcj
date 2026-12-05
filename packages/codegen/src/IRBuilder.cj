@@ -677,8 +677,8 @@ public class IRBuilder2 <: Resource {
         let capturedTy = (operandTy as ClassType).getOrThrow().GetClassDef().GetDirectInstanceVar(0).ty
         let capturedCGType = CGType.GetOrCreate(cgMod, capturedTy)
         let load = CreateLoad(cgValue)
-        let eleType = cgValue.GetCGType().getOrThrow().GetPointerElementType().getOrThrow()
-            .GetPointerElementType().getOrThrow()
+        let eleType = cgValue.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow()
+            .GetPointeeCGType().getOrThrow()
         var ret = GetPayloadFromObject(load)
         let layoutType = (eleType as CGClassType).getOrThrow().GetLayoutType()
         ret = CreateBitCast(ret, unsafe { LLVMPointerType(layoutType, 1u32) })
@@ -702,7 +702,7 @@ public class IRBuilder2 <: Resource {
     }
 
     public func HandleArgPointerType(argType: CGType): LLVMTypeRef {
-        let elementType = argType.GetPointerElementType().getOrThrow().GetLLVMType()
+        let elementType = argType.GetPointeeCGType().getOrThrow().GetLLVMType()
         return unsafe { LLVMPointerType(elementType, if (argType.IsRefType()) { 1u32 } else { 0u32 }) }
     }
 
@@ -796,7 +796,10 @@ public class IRBuilder2 <: Resource {
                 FixedCGTypeOfFuncArg(cgMod, operand, loadInst)
             }
             if (let Some((pointerType, boxedValue)) <- cgMod.GetBoxedValuesToLoad(operand)) {
-                let elementType = unsafe { LLVMGetElementType(pointerType) }
+                let operandType = operand.GetType().getOrThrow()
+                let storageType = if (let Some(refType) <- (operandType as RefType)) { refType.GetBaseType() }
+                    else { operandType }
+                let elementType = CGType.GetOrCreate(cgMod, storageType).GetLLVMType()
                 let managedPointerType = unsafe { LLVMPointerType(elementType, 1u32) }
                 if (chirExpression.Kind() == ExprKind.STORE_ELEMENT_REF &&
                     chirExpression.Operand(1) == operand) {
@@ -1107,11 +1110,13 @@ public class IRBuilder2 <: Resource {
     }
 
     public func GetAddressAlignment(address: LLVMValueRef): UInt32 {
-        if (!unsafe { LLVMIsAAllocaInst(address) }.isNull() ||
-            !unsafe { LLVMIsAGlobalVariable(address) }.isNull()) {
+        let isAlloca = !unsafe { LLVMIsAAllocaInst(address) }.isNull()
+        if (isAlloca || !unsafe { LLVMIsAGlobalVariable(address) }.isNull()) {
             let explicitAlign = unsafe { LLVMGetAlignment(address) }
             if (explicitAlign != 0u32) { return explicitAlign }
-            return cgMod.GetABITypeAlignment(unsafe { LLVMGetElementType(LLVMTypeOf(address)) })
+            let storageType = if (isAlloca) { unsafe { LLVMGetAllocatedType(address) } }
+                else { unsafe { LLVMGlobalGetValueType(address) } }
+            return cgMod.GetABITypeAlignment(storageType)
         }
         if (!unsafe { LLVMIsABitCastInst(address) }.isNull() ||
             !unsafe { LLVMIsAAddrSpaceCastInst(address) }.isNull()) {
@@ -1121,7 +1126,7 @@ public class IRBuilder2 <: Resource {
             let base = unsafe { LLVMGetOperand(address, 0u32) }
             var alignment = GetAddressAlignment(base)
             if (alignment == 1u32) { return alignment }
-            var element = unsafe { LLVMGetElementType(LLVMTypeOf(base)) }
+            var element = unsafe { LLVMGetGEPSourceElementType(address) }
             let count = UInt32(unsafe { LLVMGetNumOperands(address) })
             var index = 1u32
             while (index < count) {
@@ -1133,7 +1138,12 @@ public class IRBuilder2 <: Resource {
                     alignment = AlignmentAtOffset(alignment, cgMod.GetOffsetOfElement(element, field))
                     element = unsafe { LLVMStructGetTypeAtIndex(element, field) }
                 } else {
-                    if (index > 1u32) { element = unsafe { LLVMGetElementType(element) } }
+                    if (index > 1u32) {
+                        let kind = unsafe { LLVMGetTypeKind(element) }
+                        CJC_ASSERT(kind == LLVM_ARRAY_TYPE_KIND || kind == LLVM_VECTOR_TYPE_KIND ||
+                            kind == LLVM_SCALABLE_VECTOR_TYPE_KIND)
+                        element = unsafe { LLVMGetElementType(element) }
+                    }
                     let stride = cgMod.GetTypeSize(element)
                     // Only the low alignment bits matter; avoid overflow for
                     // negative indices represented as unsigned LLVM constants.
@@ -1166,6 +1176,21 @@ public class IRBuilder2 <: Resource {
         }
         SetMemoryAlignment(loadResult, rawAddr)
         return loadResult
+    }
+
+    // A native byte payload is copied directly. A native reference slot
+    // contains the managed pointer to pass to generic assignment.
+    private func IsNativeBytePayload(address: LLVMValueRef, elementType: LLVMTypeRef): Bool {
+        if (GetPointerAddressSpace(address) != Some(0u32)) { return false }
+        let storageType = if (!unsafe { LLVMIsAAllocaInst(address) }.isNull()) {
+            unsafe { LLVMGetAllocatedType(address) }
+        } else if (!unsafe { LLVMIsAGlobalVariable(address) }.isNull()) {
+            unsafe { LLVMGlobalGetValueType(address) }
+        } else {
+            let gepType = unsafe { LLVMSelfhostGetGEPResultElementType(address) }
+            if (gepType.isNull()) { elementType } else { gepType }
+        }
+        return storageType.toUIntNative() == unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }.toUIntNative()
     }
 
     public func CreateLoad(elementType: LLVMTypeRef, addr: LLVMValueRef, name!: String = ""): LLVMValueRef {
@@ -1290,9 +1315,7 @@ public class IRBuilder2 <: Resource {
                         if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
                             CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
                         } else {
-                            let addrType = unsafe { LLVMTypeOf(addr) }
-                            let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
-                            if (addrType.toUIntNative() == i8PtrTy.toUIntNative()) {
+                            if (IsNativeBytePayload(addr, elementType)) {
                                 CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
                             } else {
                                 let i8PtrTy1 = unsafe {
@@ -1317,9 +1340,7 @@ public class IRBuilder2 <: Resource {
                     if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
                         CallGCReadGeneric(valueVal, baseObject, addr, typeInfoSize)
                     } else {
-                        let addrType = unsafe { LLVMTypeOf(addr) }
-                        let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 0u32) }
-                        if (addrType.toUIntNative() == i8PtrTy.toUIntNative()) {
+                        if (IsNativeBytePayload(addr, elementType)) {
                             CallGCWriteGenericPayload(valueVal, addr, typeInfoSize)
                         } else {
                             let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
@@ -1381,7 +1402,7 @@ public class IRBuilder2 <: Resource {
 
     public func CreateLoad(cgVal: CGValue, name!: String = ""): LLVMValueRef {
         let pointerCGType = cgVal.GetCGType().getOrThrow()
-        let elementCGType = pointerCGType.GetPointerElementType().getOrThrow()
+        let elementCGType = pointerCGType.GetPointeeCGType().getOrThrow()
         let elementType = elementCGType.GetLLVMType()
         let originalType = elementCGType.GetOriginal()
         if (elementCGType.GetSize().isNone() && !originalType.IsGeneric()) {
@@ -1451,7 +1472,7 @@ public class IRBuilder2 <: Resource {
         strength!: GCWriteStrength = GCWriteStrength.UNKNOWN, writeKind!: ModalWriteKind = ModalWriteKind.ORDINARY): Option<LLVMValueRef> {
         let valueCGType = value.GetCGType() ?? return None
         let destCGType = dest.GetCGType() ?? return None
-        let destElementCGType = destCGType.GetPointerElementType() ?? return None
+        let destElementCGType = destCGType.GetPointeeCGType() ?? return None
         if (!(valueCGType.GetOriginal().IsGeneric() && valueCGType.GetSize().isNone() &&
             destElementCGType.GetOriginal().IsGeneric() && destElementCGType.GetSize().isNone())) {
             return None
@@ -1907,7 +1928,7 @@ public class IRBuilder2 <: Resource {
         let baseObject = GetTrackedManagedBase(dest.GetRawValue()) ?? return None
         let valueCGType = value.GetCGType() ?? return None
         let destCGType = dest.GetCGType() ?? return None
-        let destElementCGType = destCGType.GetPointerElementType() ?? return None
+        let destElementCGType = destCGType.GetPointeeCGType() ?? return None
         if (destElementCGType.GetSize().isNone()) {
             return Some(StoreUnknownSizeManagedMemberValue(baseObject, dest.GetRawValue(), value, valueCGType,
                 destElementCGType, strength, writeKind: writeKind))
@@ -1952,7 +1973,7 @@ public class IRBuilder2 <: Resource {
 
     private func StoreStructManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
         valueCGType: CGType): LLVMValueRef {
-        let structCGType = valueCGType.GetPointerElementType() ?? return CreateStore(value.GetRawValue(), dest)
+        let structCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let structType = structCGType.GetLLVMType()
         let size = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
@@ -1967,7 +1988,7 @@ public class IRBuilder2 <: Resource {
 
     private func StoreVArrayManagedMemberValue(baseObject: LLVMValueRef, dest: LLVMValueRef, value: CGValue,
         valueCGType: CGType): LLVMValueRef {
-        let varrayCGType = valueCGType.GetPointerElementType() ?? return CreateStore(value.GetRawValue(), dest)
+        let varrayCGType = valueCGType.GetPointeeCGType() ?? return CreateStore(value.GetRawValue(), dest)
         let varrayType = varrayCGType.GetLLVMType()
         let size = unsafe {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(varrayType), 0)
@@ -1994,7 +2015,7 @@ public class IRBuilder2 <: Resource {
         if (!cgType.IsPointerType()) {
             return false
         }
-        let elementType = cgType.GetPointerElementType() ?? return false
+        let elementType = cgType.GetPointeeCGType() ?? return false
         return elementType.IsVArrayType()
     }
 
@@ -2858,7 +2879,10 @@ public class IRBuilder2 <: Resource {
         if (unsafe { LLVMTypeOf(callerSRetArg) }.toUIntNative() != calleeSRetArgTy.toUIntNative()) {
             return false
         }
-        return IsTailPositionApply(cgMod, applyWrapper)
+        let callerStorage = GetTypeAttributeValueAtIndex(GetInsertFunction(), 1u32, "sret") ?? return false
+        let calleeRet = (calleeType.GetOriginal() as FuncType).getOrThrow().GetReturnType()
+        let calleeStorage = GetSRetAttributeType(calleeRet, CGType.GetOrCreate(cgMod, calleeRet))
+        return callerStorage.toUIntNative() == calleeStorage.toUIntNative() && IsTailPositionApply(cgMod, applyWrapper)
     }
 
     private func TransformFuncArgs(calleeType: CGFunctionType, args: ArrayList<CGValue>,
@@ -3707,7 +3731,7 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CallVArrayIntrinsicIndexCheck(arrayPtr: CGValue, indices: ArrayList<LLVMValueRef>): Unit {
-        var arrayType = arrayPtr.GetCGType().getOrThrow().GetPointerElementType().getOrThrow().GetLLVMType()
+        var arrayType = arrayPtr.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
         for (index in indices) {
             CJC_ASSERT(unsafe { LLVMGetTypeKind(arrayType) } == LLVM_ARRAY_TYPE_KIND)
             let len = unsafe {
@@ -3742,7 +3766,7 @@ public class IRBuilder2 <: Resource {
         }
         if (isBaseObjStruct) {
             if (IsGlobalVariableBasePtr(place) && valueCGType.IsPointerType() &&
-                IsTypeContainsRef(valueCGType.GetPointerElementType().getOrThrow().GetLLVMType())) {
+                IsTypeContainsRef(valueCGType.GetPointeeCGType().getOrThrow().GetLLVMType())) {
                 CreateWriteBarrierForGlobalVariable(cgValue, CGValue(place, valueCGType))
                 return
             }
@@ -3761,7 +3785,7 @@ public class IRBuilder2 <: Resource {
             }
         }
         if (valueCGType.IsStructPtrType()) {
-            let structType = valueCGType.GetPointerElementType().getOrThrow().GetLLVMType()
+            let structType = valueCGType.GetPointeeCGType().getOrThrow().GetLLVMType()
             let size = unsafe {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
@@ -3774,7 +3798,7 @@ public class IRBuilder2 <: Resource {
                 CreateMemCpy(place, align, value, align, size)
             }
         } else if (isDstAddrspace1 && valueCGType.IsVArrayPtrType()) {
-            let valueType = valueCGType.GetPointerElementType().getOrThrow()
+            let valueType = valueCGType.GetPointeeCGType().getOrThrow()
             let size = GetInt64(Int64(cgMod.GetTypeSize(valueType.GetLLVMType())))
             CallGCWriteAgg(valueType.GetLayoutType(), ArrayList<LLVMValueRef>([base, place, value, size]))
         } else if (isDstAddrspace1 && valueCGType.IsRefType()) {
@@ -3972,12 +3996,12 @@ public class IRBuilder2 <: Resource {
         for (parameter in parameters) {
             let valueCGType = parameter.GetCGType().getOrThrow()
             var paramType = unsafe { LLVMTypeOf(parameter.GetRawValue()) }
-            if (IsStructPtrType(paramType) && !valueCGType.IsCGTI()) {
+            if (!valueCGType.IsCGTI() && valueCGType.IsStructPtrType()) {
                 if (!IsReflectIntrinsicFunctionName(name)) {
                     parameterTypes.add(CGType.GetRefType(GetLLVMContext()))
                 }
                 if (unsafe { LLVMGetPointerAddressSpace(paramType) } != 1u32) {
-                    let elementCGType = valueCGType.GetPointerElementType().getOrThrow()
+                    let elementCGType = valueCGType.GetPointeeCGType().getOrThrow()
                     paramType = unsafe { LLVMPointerType(elementCGType.GetLLVMType(), 1u32) }
                 }
             }
@@ -4033,13 +4057,13 @@ public class IRBuilder2 <: Resource {
             let valueCGType = parameter.GetCGType().getOrThrow()
             var llvmVal = parameter.GetRawValue()
             let llvmValType = unsafe { LLVMTypeOf(llvmVal) }
-            if (IsStructPtrType(llvmValType) && !valueCGType.IsCGTI()) {
+            if (!valueCGType.IsCGTI() && valueCGType.IsStructPtrType()) {
                 if (!IsReflectIntrinsicFunctionName(name)) {
                     callArgs.add(GetTrackedBasePtr(llvmVal) ??
                         unsafe { LLVMConstNull(CGType.GetRefType(GetLLVMContext())) })
                 }
                 if (unsafe { LLVMGetPointerAddressSpace(llvmValType) } != 1u32) {
-                    let elementCGType = valueCGType.GetPointerElementType().getOrThrow()
+                    let elementCGType = valueCGType.GetPointeeCGType().getOrThrow()
                     llvmVal = CreateAddrSpaceCast(llvmVal,
                         unsafe { LLVMPointerType(elementCGType.GetLLVMType(), 1u32) })
                 }
@@ -4076,10 +4100,12 @@ public class IRBuilder2 <: Resource {
     private func CallAtomicIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>, typeArgs: ArrayList<Type>,
         resultType: Option<Type>): LLVMValueRef {
         CJC_ASSERT(!args.isEmpty())
-        let fieldPtr = CreateGEP(args[0], ArrayList<UInt64>([0u64]), name: "atomic.field").GetRawValue()
+        let field = CreateGEP(args[0], ArrayList<UInt64>([0u64]), name: "atomic.field")
+        let fieldPtr = field.GetRawValue()
         CJC_ASSERT(typeArgs.size == 2)
         if (typeArgs[1].IsPrimitive()) {
-            return CallAtomicPrimitiveIntrinsics(kind, args, fieldPtr)
+            let fieldType = field.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
+            return CallAtomicPrimitiveIntrinsics(kind, args, fieldPtr, fieldType)
         }
         let parameters = ArrayList<LLVMValueRef>()
         let isCompareAndSwap = kind == IntrinsicKind.ATOMIC_COMPARE_AND_SWAP
@@ -4138,12 +4164,8 @@ public class IRBuilder2 <: Resource {
     // Colour ABI: atomic fieldPtr is a GEP off an AS1 object base; peel before
     // bare cmpxchg/rmw/store/load (same UncolorIfGCPtr as CreateStore/CreateLoad).
     private func CallAtomicPrimitiveIntrinsics(kind: IntrinsicKind, args: ArrayList<CGValue>,
-        fieldPtr: LLVMValueRef): LLVMValueRef {
+        fieldPtr: LLVMValueRef, fieldType: LLVMTypeRef): LLVMValueRef {
         let plainFieldPtr = fieldPtr
-        var fieldType = unsafe { LLVMSelfhostGetGEPResultElementType(fieldPtr) }
-        if (fieldType.isNull()) {
-            fieldType = GetPointerElementType(unsafe { LLVMTypeOf(fieldPtr) })
-        }
         if (kind == IntrinsicKind.ATOMIC_COMPARE_AND_SWAP) {
             let cas = unsafe {
                 LLVMSelfhostCreateAtomicCmpXchg(builder.raw, plainFieldPtr, args[1].GetRawValue(),
@@ -4383,7 +4405,7 @@ public class IRBuilder2 <: Resource {
         let valueType = value.GetCGType().getOrThrow()
         var inst = LLVMNullValue()
         if (valueType.IsStructPtrType()) {
-            let structType = valueType.GetPointerElementType().getOrThrow().GetLLVMType()
+            let structType = valueType.GetPointeeCGType().getOrThrow().GetLLVMType()
             let size = unsafe {
                 LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(structType), 0)
             }
@@ -4808,7 +4830,7 @@ public class IRBuilder2 <: Resource {
     public func CreateGEP(cgVal: CGValue, idxList: ArrayList<UInt64>, name!: String = ""): CGValue {
         var ret = cgVal.GetRawValue()
         let pointerCGType = cgVal.GetCGType() ?? throw IllegalArgumentException("expected CGValue with CGType")
-        var eleType = pointerCGType.GetPointerElementType() ?? throw IllegalArgumentException("expected pointer CGType")
+        var eleType = pointerCGType.GetPointeeCGType() ?? throw IllegalArgumentException("expected pointer CGType")
         var basePtr = GetTrackedBasePtr(ret)
         var hasSkippedTypeInfo = basePtr.isSome() && !eleType.IsReference()
         var provenHeapSlot = GetCGContext().IsProvenHeapSlot(ret) &&
@@ -5463,7 +5485,7 @@ public class IRBuilder2 <: Resource {
     public func CreateVArrayGEP(varrayPtr: CGValue, indices: ArrayList<LLVMValueRef>,
         name!: String = ""): LLVMValueRef {
         indices.add(GetInt64(0), at: 0)
-        let elementType = varrayPtr.GetCGType().getOrThrow().GetPointerElementType().getOrThrow().GetLLVMType()
+        let elementType = varrayPtr.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
         let varrayType = if (!elementType.isNull() &&
             unsafe { LLVMGetTypeKind(elementType) } == LLVM_ARRAY_TYPE_KIND) {
             elementType
@@ -7004,10 +7026,14 @@ public class IRBuilder2 <: Resource {
             }
         }
 
-        let typeInfoPtrPtrType = unsafe { LLVMPointerType(typeInfoPtrType, 0u32) }
         if (!result.isNull() && !unsafe { LLVMIsAGlobalVariable(result) }.isNull() &&
-            unsafe { LLVMTypeOf(result) }.toUIntNative() == typeInfoPtrPtrType.toUIntNative()) {
+            unsafe { LLVMGlobalGetValueType(result) }.toUIntNative() == typeInfoPtrType.toUIntNative()) {
+            if (!canChangeBB) { return CreateLoad(typeInfoPtrType, result) }
+            let currentBlock = GetInsertBlock()
+            let currentInsertPoint = unsafe { LLVMSelfhostGetInsertPointInstruction(builder.raw) }
+            SetInsertPointForPreparingTypeInfo()
             result = CreateLoad(typeInfoPtrType, result)
+            RestoreInsertPoint(currentBlock, currentInsertPoint)
         }
         cacheMap[baseTy.objectId] = result
         return result

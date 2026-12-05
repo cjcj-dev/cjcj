@@ -14,7 +14,7 @@ public class CGArrayType <: CGType {
     }
 
     public func GetElementCGType(): Option<CGType> {
-        return GetPointerElementType()
+        return GetPointeeCGType()
     }
 
     public static func GenerateArrayLayoutTypeInfo(cgCtx: CGContext, layoutName: String,

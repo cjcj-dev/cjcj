@@ -154,27 +154,6 @@ public func SetStructTypeBody(structType: LLVMTypeRef, body: ArrayList<LLVMTypeR
     }
 }
 
-public func GetPointerElementType(llvmType: LLVMTypeRef): LLVMTypeRef {
-    return unsafe { LLVMGetElementType(llvmType) }
-}
-
-public func IsStructPtrType(llvmType: LLVMTypeRef): Bool {
-    if (llvmType.isNull() || unsafe { LLVMGetTypeKind(llvmType) } != 12) {
-        return false
-    }
-    let elementType = GetPointerElementType(llvmType)
-    return !elementType.isNull() && unsafe { LLVMGetTypeKind(elementType) } == 10
-}
-
-public func IsLitStructPtrType(llvmType: LLVMTypeRef): Bool {
-    if (llvmType.isNull() || unsafe { LLVMGetTypeKind(llvmType) } != 12) {
-        return false
-    }
-    let elementType = GetPointerElementType(llvmType)
-    return !elementType.isNull() && unsafe { LLVMGetTypeKind(elementType) } == 10 &&
-        unsafe { LLVMIsLiteralStruct(elementType) } != 0
-}
-
 public func IsCommonStruct(chirTy: Type): Bool {
     return chirTy.IsStruct() && !chirTy.IsCPointer() && !chirTy.IsCString()
 }

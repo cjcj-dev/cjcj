@@ -39,12 +39,9 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
                     if (UInt32(typeAlignment) > preferredAlignment) { preferredAlignment = UInt32(typeAlignment) }
                 }
             }
-            let rawGlobalType = unsafe { LLVMTypeOf(rawGlobal) }
-            if (!rawGlobalType.isNull() && unsafe { LLVMGetTypeKind(rawGlobalType) } == 12) {
-                if (let Some(typeAlignment) <- cgMod.GetCGContext().GetLLVMTypeAlignment(
-                    GetPointerElementType(rawGlobalType))) {
-                    if (typeAlignment > preferredAlignment) { preferredAlignment = typeAlignment }
-                }
+            if (let Some(typeAlignment) <- cgMod.GetCGContext().GetLLVMTypeAlignment(
+                unsafe { LLVMGlobalGetValueType(rawGlobal) })) {
+                if (typeAlignment > preferredAlignment) { preferredAlignment = typeAlignment }
             }
             if (preferredAlignment != 0u32) {
                 unsafe { LLVMSetAlignment(rawGlobal, preferredAlignment) }
@@ -72,7 +69,7 @@ private class GlobalVariableGeneratorImpl <: IRGeneratorImpl {
                 let globalType = globalValue.GetCGType() ??
                     throw IllegalStateException("global variable emission produced no CG type: " +
                         chirGV.GetIdentifierWithoutPrefix())
-                let elementType = globalType.GetPointerElementType() ??
+                let elementType = globalType.GetPointeeCGType() ??
                     throw IllegalStateException("global variable emission expected ref type: " +
                         chirGV.GetIdentifierWithoutPrefix())
                 unsafe { LLVMSetInitializer(rawGlobal, LLVMConstNull(elementType.GetLLVMType())) }

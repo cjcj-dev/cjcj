@@ -123,7 +123,7 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
     let arrayType = CGArrayType.GenerateArrayLayoutType(cgMod, arrTy)
     let elementCGType = CGType.GetOrCreate(cgMod, arrTy.GetElementType())
     let elemType = if (elementCGType.IsStructPtrType()) {
-        elementCGType.GetPointerElementType().getOrThrow()
+        elementCGType.GetPointeeCGType().getOrThrow()
     } else {
         elementCGType
     }
@@ -291,9 +291,9 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
     }
     if (let Some(valueCGType) <- value.GetCGType()) {
         let addrCGType = addr.GetCGType().getOrThrow()
-        let destCGType = addrCGType.GetPointerElementType().getOrThrow()
+        let destCGType = addrCGType.GetPointeeCGType().getOrThrow()
         if (!destCGType.GetOriginal().IsRef() && valueCGType.GetOriginal().IsRef()) {
-            let valueElementCGType = valueCGType.GetPointerElementType().getOrThrow()
+            let valueElementCGType = valueCGType.GetPointeeCGType().getOrThrow()
             if (valueElementCGType.GetSize().isSome()) {
                 if (destCGType.GetSize().isNone()) {
                     let dataPtr = irBuilder.GetPayloadFromObject(addr.GetRawValue())
@@ -323,7 +323,7 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
     if (let Some(valueCGType) <- value.GetCGType()) {
         if (let Some(addrCGType) <- addr.GetCGType()) {
             if (valueCGType.IsVArrayPtrType() && addrCGType.IsVArrayPtrType()) {
-                let valueType = valueCGType.GetPointerElementType().getOrThrow().GetLLVMType()
+                let valueType = valueCGType.GetPointeeCGType().getOrThrow().GetLLVMType()
                 if (!irBuilder.IsTypeContainsRef(valueType)) {
                     irBuilder.CopyNativeAggregate(valueType, value.GetRawValue(), addr.GetRawValue())
                     return LLVMNullValue()
@@ -365,13 +365,13 @@ private func ShouldUseGCStaticWriteBarrier(irBuilder: IRBuilder2, addr: CGValue)
         return false
     }
     let addrCGType = addr.GetCGType() ?? return false
-    let destCGType = addrCGType.GetPointerElementType() ?? return false
+    let destCGType = addrCGType.GetPointeeCGType() ?? return false
     return irBuilder.IsTypeContainsRef(destCGType.GetLLVMType())
 }
 
 private func ShouldUseGCStaticRefWriteBarrier(addr: CGValue): Bool {
     let addrCGType = addr.GetCGType() ?? return false
-    let destCGType = addrCGType.GetPointerElementType() ?? return false
+    let destCGType = addrCGType.GetPointeeCGType() ?? return false
     return IsBareGCRefLLVMType(destCGType.GetLLVMType())
 }
 
@@ -387,7 +387,7 @@ private func StoreValueForAddress(irBuilder: IRBuilder2, value: CGValue, addr: C
         }
     }
     if (let Some(addrCGType) <- addr.GetCGType()) {
-        if (let Some(destCGType) <- addrCGType.GetPointerElementType()) {
+        if (let Some(destCGType) <- addrCGType.GetPointeeCGType()) {
             let destTy = destCGType.GetLLVMType()
             let valueCGType = value.GetCGType() ?? return raw
             if (ShouldLoadInlineValueForAddressStore(valueCGType, destCGType)) {
@@ -424,7 +424,7 @@ private func ShouldLoadInlineValueForAddressStore(valueCGType: CGType, destCGTyp
     if (destTy.IsCPointer() || destTy.IsCString() || destTy.IsCFunc()) {
         return false
     }
-    let valueElementCGType = valueCGType.GetPointerElementType() ?? return false
+    let valueElementCGType = valueCGType.GetPointeeCGType() ?? return false
     let valueElementTy = valueElementCGType.GetOriginal().StripAllRefs()
     if (valueElementTy.IsCPointer() || valueElementTy.IsCString() || valueElementTy.IsCFunc()) {
         return false
@@ -437,7 +437,7 @@ private func ShouldLoadInlineObjectPayloadForAddressStore(valueCGType: CGType): 
     if (valueTy.IsRawArray() || valueTy.IsClass() || valueTy.IsBox() || valueTy.IsString()) {
         return true
     }
-    let valueElementCGType = valueCGType.GetPointerElementType() ?? return false
+    let valueElementCGType = valueCGType.GetPointeeCGType() ?? return false
     return !(valueElementCGType.IsStructType() || valueElementCGType.IsVArrayType())
 }
 
@@ -449,7 +449,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
     }
     let valueCGType = value.GetCGType() ?? return None
     let addrCGType = addr.GetCGType() ?? return None
-    let destCGType = addrCGType.GetPointerElementType() ?? return None
+    let destCGType = addrCGType.GetPointeeCGType() ?? return None
     if (!destCGType.IsStructType()) {
         return None
     }
@@ -498,7 +498,7 @@ private func TryStoreStaticAggregateValueForAddress(irBuilder: IRBuilder2, store
         return None
     }
     let addrCGType = addr.GetCGType() ?? return None
-    let destCGType = addrCGType.GetPointerElementType() ?? return None
+    let destCGType = addrCGType.GetPointeeCGType() ?? return None
     let storedType = unsafe { LLVMTypeOf(storedValue) }
     var source = storedValue
     if (!IsPointerLLVMType(storedType)) {
@@ -685,7 +685,7 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr):
             // zBarrierSet.inline.hpp:329-346 oop_copy_one).
             irBuilder.CallGCWriteGenericPayloadFromSrc(tmp, copySource, size, typeInfoOfSrc)
             let destAddr = irBuilder.CreateGEP(storePlace, path)
-            let destElementType = destAddr.GetCGType().getOrThrow().GetPointerElementType().getOrThrow()
+            let destElementType = destAddr.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow()
             return irBuilder.CreateStore(CGValue(tmp, destElementType), destAddr)
         }
         if (ShouldSkipNoOpElementStore(rhs, lhs)) {
@@ -787,7 +787,7 @@ private func IsPointerBackedRawArrayAggregateValue(valueCGType: CGType, elementC
     if (!valueCGType.IsReference()) {
         return false
     }
-    let valueElementCGType = valueCGType.GetPointerElementType() ?? return false
+    let valueElementCGType = valueCGType.GetPointeeCGType() ?? return false
     return valueElementCGType.GetOriginal().StripAllRefs().IsEqual(elementCGType.GetOriginal().StripAllRefs())
 }
 
@@ -795,7 +795,7 @@ private func IsVArrayPtrValue(cgType: CGType): Bool {
     if (!cgType.IsPointerType()) {
         return false
     }
-    let elementType = cgType.GetPointerElementType() ?? return false
+    let elementType = cgType.GetPointeeCGType() ?? return false
     return elementType.IsVArrayType()
 }
 
@@ -899,7 +899,7 @@ private func CreateElementAddress(irBuilder: IRBuilder2, baseValue: CGValue, ind
         return baseValue.GetRawValue()
     }
     if (let Some(baseType) <- baseValue.GetCGType()) {
-        if (let Some(elementType) <- baseType.GetPointerElementType()) {
+        if (let Some(elementType) <- baseType.GetPointeeCGType()) {
             if (let Some(rawArrayTy) <- (baseType.GetOriginal().StripAllRefs() as RawArrayType)) {
                 let layoutType = CGArrayType.GenerateArrayLayoutType(irBuilder.GetCGModule(), rawArrayTy)
                 let payload = irBuilder.GetPayloadFromObject(baseValue.GetRawValue())

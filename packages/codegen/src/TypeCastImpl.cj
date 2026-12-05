@@ -139,7 +139,7 @@ private func EmitBoxExpression(irBuilder: IRBuilder2, boxExpr: ArenaExpr): LLVMV
         let objectValue = irBuilder.CallClassIntrinsicAlloc(DeRef(sourceTy))
         let payloadPtr = irBuilder.GetPayloadFromObject(objectValue)
         let payloadElementType = if (sourceTy.IsRef()) {
-            sourceCGType.GetPointerElementType().getOrThrow().GetLLVMType()
+            sourceCGType.GetPointeeCGType().getOrThrow().GetLLVMType()
         } else {
             sourceCGType.GetLLVMType()
         }
@@ -256,7 +256,7 @@ private func EmitCastToGenericExpression(irBuilder: IRBuilder2, transformExpr: A
     let boxedValue = irBuilder.CallClassIntrinsicAlloc(sourceTy.StripAllRefs())
     let payloadPtr = irBuilder.GetPayloadFromObject(boxedValue)
     let elemLLVMType = if (sourceTy.IsRef()) {
-        (srcCGType.GetPointerElementType() ?? srcCGType).GetLLVMType()
+        (srcCGType.GetPointeeCGType() ?? srcCGType).GetLLVMType()
     } else {
         srcCGType.GetLLVMType()
     }
@@ -308,7 +308,7 @@ private func EmitCastToConcreteExpression(irBuilder: IRBuilder2,
             irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(sourceTI), handleRefBB, handleNonRefBB)
 
             irBuilder.SetInsertPoint(handleRefBB)
-            sourceCGType = sourceCGType.GetPointerElementType().getOrThrow()
+            sourceCGType = sourceCGType.GetPointeeCGType().getOrThrow()
             let refValue = irBuilder.CreateLoad(sourceCGType.GetLLVMType(), cgValue.GetRawValue())
             irBuilder.CreateBr(handleEndBB)
 
@@ -329,7 +329,7 @@ private func EmitCastToConcreteExpression(irBuilder: IRBuilder2,
             cgValue = CGValue(phi, sourceCGType)
         } else {
             sourceTy = sourceTy.GetTypeArgs()[0]
-            sourceCGType = sourceCGType.GetPointerElementType().getOrThrow()
+            sourceCGType = sourceCGType.GetPointeeCGType().getOrThrow()
             cgValue = CGValue(irBuilder.CreateLoad(sourceCGType.GetLLVMType(), cgValue.GetRawValue()), sourceCGType)
         }
     }

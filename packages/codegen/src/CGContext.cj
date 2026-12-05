@@ -106,10 +106,11 @@ public class CGContext {
     public let genericParamsSizeBlockLevelCacheMap: HashMap<UIntNative, HashMap<UIntNative, LLVMValueRef>> =
         HashMap<UIntNative, HashMap<UIntNative, LLVMValueRef>>()
 
-    public init(subCHIRPackage: SubCHIRPackage, cgPkgContext: CGPkgContext) {
+    public init(subCHIRPackage: SubCHIRPackage, cgPkgContext: CGPkgContext,
+        llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()) {
         this.subCHIRPackage = subCHIRPackage
         this.cgPkgContext = cgPkgContext
-        llvmContext = LLVMContextHandle.Create()
+        this.llvmContext = llvmContext
     }
 
     public func Clear(): Unit {
@@ -609,13 +610,13 @@ public class CGContext {
             CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
         }
         if (let Some(cached) <- impl.FindDefaultCGType(normalizedTy)) {
-            if (!cached.IsLiteralStructPointer()) {
+            if (!cached.HasIncompleteCFuncType()) {
                 return cached
             }
         }
         let defaultExtraInfo = TypeExtraInfo()
         if (let Some(cached) <- impl.FindCGType(defaultExtraInfo, normalizedTy)) {
-            if (!cached.IsLiteralStructPointer()) {
+            if (!cached.HasIncompleteCFuncType()) {
                 impl.SetDefaultCGType(normalizedTy, cached)
                 return cached
             }
@@ -636,7 +637,7 @@ public class CGContext {
             CJC_ASSERT(IsAutoEnvBaseType(normalizedTy) && !normalizedTy.GetTypeArgs().isEmpty())
         }
         if (let Some(cached) <- impl.FindCGType(extraInfo, normalizedTy)) {
-            if (!cached.IsLiteralStructPointer()) {
+            if (!cached.HasIncompleteCFuncType()) {
                 return cached
             }
         }

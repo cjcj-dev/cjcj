@@ -180,8 +180,9 @@ public class CGModule {
     // queued when their globals are first declared and drained before TypeInfo generation.
     private let delayGenTypeTemplate: ArrayList<CGType> = ArrayList<CGType>()
 
-    public init(subCHIRPackage: SubCHIRPackage, cgPkgCtx: CGPkgContext) {
-        cgCtx = CGContext(subCHIRPackage, cgPkgCtx)
+    public init(subCHIRPackage: SubCHIRPackage, cgPkgCtx: CGPkgContext,
+        llvmContext!: LLVMContextHandle = LLVMContextHandle.Create()) {
+        cgCtx = CGContext(subCHIRPackage, cgPkgCtx, llvmContext: llvmContext)
         try {
         let moduleName = "${subCHIRPackage.subCHIRPackageIdx}-" + cgPkgCtx.GetCurrentPkgName()
         let moduleHandle = LLVMModuleHandle.Create(moduleName, cgCtx.GetLLVMContext())
@@ -882,23 +883,9 @@ public class CGModule {
                 if (let Some(funcType) <- (chirType as FuncType)) {
                     if (funcType.IsCFunc()) {
                         GetCGCFFI().AddFunctionAttr(funcType, rawFunction)
-                        return
                     }
                 }
             }
-            if (!functionCGType.HasSRet()) {
-                return
-            }
-            if (let Some(chirType) <- chirValue.GetType()) {
-                if (let Some(funcType) <- (chirType as FuncType)) {
-                    let retCGType = CGType.GetOrCreate(this, funcType.GetReturnType())
-                    AddSRetAttribute(rawFunction, retCGType.GetLLVMType())
-                    AddNoAliasAttribute(rawFunction)
-                    return
-                }
-            }
-            AddSRetAttribute(rawFunction)
-            AddNoAliasAttribute(rawFunction)
         }
     }
 
@@ -913,7 +900,7 @@ public class CGModule {
             throw IllegalArgumentException("global variable has no CHIR type: " + name)
         }
         let cgType = CGType.GetOrCreate(this, chirType)
-        let globalType = if (let Some(elementType) <- cgType.GetPointerElementType()) {
+        let globalType = if (let Some(elementType) <- cgType.GetPointeeCGType()) {
             elementType.GetLLVMType()
         } else {
             cgType.GetLLVMType()

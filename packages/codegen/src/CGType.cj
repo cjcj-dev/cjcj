@@ -154,19 +154,9 @@ public open class CGType {
     protected let cgCtx: CGContext
     protected let chirType: Type
     protected var llvmType: Option<LLVMTypeRef> = None
-    private var classifiedType = LLVMNullType()
-    private var literalStructPointer: Bool = false
-
-    func IsLiteralStructPointer(): Bool {
-        // Recursive completion can replace llvmType. Literal vs. identified is
-        // immutable for any one LLVM struct, including an opaque named struct.
-        let raw = llvmType ?? LLVMNullType()
-        if (raw.toUIntNative() != classifiedType.toUIntNative()) {
-            literalStructPointer = IsLitStructPtrType(raw)
-            classifiedType = raw
-        }
-        return literalStructPointer
-    }
+    // Recursive C function signatures may temporarily use an empty struct pointer.
+    protected var incompleteCFunc: Bool = false
+    func HasIncompleteCFuncType(): Bool { return incompleteCFunc }
     protected var layoutType: Option<LLVMTypeRef> = None
     protected let containedCGTypes: ArrayList<CGType> = ArrayList<CGType>()
     protected var cgTypeKind: CGTypeKind
@@ -233,7 +223,7 @@ public open class CGType {
         if (!IsPointerType()) {
             return false
         }
-        let elementType = GetPointerElementType().getOrThrow().GetLLVMType()
+        let elementType = GetPointeeCGType().getOrThrow().GetLLVMType()
         CJC_ASSERT(!elementType.isNull())
         return unsafe { LLVMGetTypeKind(elementType) } == LLVM_STRUCT_TYPE_KIND
     }
@@ -274,7 +264,7 @@ public open class CGType {
         if (!IsPointerType()) {
             return false
         }
-        let elementType = GetPointerElementType().getOrThrow().GetLLVMType()
+        let elementType = GetPointeeCGType().getOrThrow().GetLLVMType()
         CJC_ASSERT(!elementType.isNull())
         return unsafe { LLVMGetTypeKind(elementType) } == LLVM_FUNCTION_TYPE_KIND
     }
@@ -299,13 +289,13 @@ public open class CGType {
     }
     public func IsLoadableCPointer(): Bool {
         let rawTy = GetLLVMType()
-        return !rawTy.isNull() && IsPointerType() && GetPointerElementType().getOrThrow().IsPointerType()
+        return !rawTy.isNull() && IsPointerType() && GetPointeeCGType().getOrThrow().IsPointerType()
     }
     public func IsVArrayPtrType(): Bool {
         if (!IsPointerType()) {
             return false
         }
-        let elementType = GetPointerElementType().getOrThrow().GetLLVMType()
+        let elementType = GetPointeeCGType().getOrThrow().GetLLVMType()
         CJC_ASSERT(!elementType.isNull())
         return unsafe { LLVMGetTypeKind(elementType) } == LLVM_ARRAY_TYPE_KIND
     }
@@ -330,7 +320,7 @@ public open class CGType {
         return out
     }
 
-    public func GetPointerElementType(): Option<CGType> {
+    public func GetPointeeCGType(): Option<CGType> {
         if (chirType.IsGeneric()) {
             return Some(this)
         }

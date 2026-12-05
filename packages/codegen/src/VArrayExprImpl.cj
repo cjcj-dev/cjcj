@@ -6,7 +6,6 @@ import cjcj::utils.CJC_ASSERT
 
 private func GenerateConstantVArray(irBuilder: IRBuilder2, varray: ArenaExpr, serialized: String): LLVMValueRef {
     let varrayType = (varray.ResultType().getOrThrow() as VArrayType).getOrThrow()
-    let varrayCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), varrayType)
     let constants = ArrayList<LLVMValueRef>()
     var idx: Int64 = 0
     while (idx < varray.OperandCount()) {
@@ -18,7 +17,7 @@ private func GenerateConstantVArray(irBuilder: IRBuilder2, varray: ArenaExpr, se
         }
         idx++
     }
-    let elementType = GetPointerElementType(varrayCGType.GetLLVMType())
+    let elementType = CGType.GetOrCreate(irBuilder.GetCGModule(), varrayType.GetElementType()).GetLLVMType()
     var constantValue = LLVMNullValue()
     if (constants.isEmpty()) {
         constantValue = unsafe { LLVMConstArray(elementType, CPointer<LLVMValueRef>(), 0u32) }

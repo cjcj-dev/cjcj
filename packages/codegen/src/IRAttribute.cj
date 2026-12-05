@@ -2,7 +2,6 @@ package cjcj::codegen
 
 import cjcj::chir.ConstructorReturnsReceiver
 import cjcj::chir.FuncKind
-import cjcj::chir.FuncType
 import cjcj::chir.Function
 
 private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
@@ -241,11 +240,6 @@ public func RemoveFnAttr(fn: LLVMValueRef, attrName: String): Unit {
     RemoveAttributeAtIndex(fn, UInt32.Max, attrName)
 }
 
-public func AddSRetAttribute(value: LLVMValueRef): Unit {
-    let sretType = GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(value, 0u32)) })
-    AddSRetAttribute(value, sretType)
-}
-
 public func AddSRetAttribute(value: LLVMValueRef, sretType: LLVMTypeRef): Unit {
     AddTypeAttributeAtIndex(value, 1u32, "sret", sretType)
 }
@@ -324,20 +318,10 @@ public func ShouldReturnVoid(fn: Function): Bool {
         kind == FuncKind.GLOBALVAR_INIT || kind == FuncKind.FINALIZER
 }
 
-public func SetSRetAttrForStructReturnType(chirFuncTy: FuncType, llvmFunc: LLVMValueRef): Unit {
-    var shouldSetSRet = false
-    if (chirFuncTy.IsCFunc()) {
-        // IRAttribute.h:152 shouldSetSRet = llvmFunc.hasStructRetAttr()
-        shouldSetSRet = unsafe { LLVMSelfhostFunctionHasStructRetAttr(llvmFunc) } != 0
-    } else {
-        let llvmFuncTy = unsafe { LLVMGlobalGetValueType(llvmFunc) }
-        let llvmRetTy = unsafe { LLVMGetReturnType(llvmFuncTy) }
-        shouldSetSRet = !llvmRetTy.isNull() && unsafe { LLVMGetTypeKind(llvmRetTy) } == 0
-    }
-
-    if (unsafe { LLVMCountParams(llvmFunc) } > 0u32 && shouldSetSRet) {
-        let sretArgType = GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(llvmFunc, 0u32)) })
+// CGFunction and the target C ABI attach the typed sret attribute when
+// constructing the declaration. Complete its parameter attributes for emission.
+public func SetSRetNoAlias(llvmFunc: LLVMValueRef): Unit {
+    if (HasAttributeAtIndex(llvmFunc, 1u32, "sret")) {
         AddNoAliasAttribute(llvmFunc)
-        AddSRetAttribute(llvmFunc, sretArgType)
     }
 }

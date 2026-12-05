@@ -5,7 +5,6 @@ import std.collection.*
 import cjcj::utils.CJC_ASSERT
 
 private let IS_SUBTYPE_INTRINSIC_NAME: String = "llvm.cj.is.subtype"
-private let LLVM_ARRAY_TYPE_KIND_FOR_INTRINSICS: Int32 = 11
 private let LLVM_POINTER_TYPE_KIND_FOR_INTRINSICS: Int32 = 12
 
 public func GenerateIntrinsic(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -769,14 +768,6 @@ private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: 
     return irBuilder.CreateLoad(resultCGType.GetLLVMType(), addr, name: "ptr.read")
 }
 
-private func IsVArrayPtrType(llvmType: LLVMTypeRef): Bool {
-    if (llvmType.isNull() || unsafe { LLVMGetTypeKind(llvmType) } != LLVM_POINTER_TYPE_KIND_FOR_INTRINSICS) {
-        return false
-    }
-    let elementType = GetPointerElementType(llvmType)
-    return !elementType.isNull() && unsafe { LLVMGetTypeKind(elementType) } == LLVM_ARRAY_TYPE_KIND_FOR_INTRINSICS
-}
-
 private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
     typeArgs: ArrayList<Type>): LLVMValueRef {
     CJC_ASSERT(args.size == 3)
@@ -800,19 +791,17 @@ private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
     let rawValueType = unsafe { LLVMTypeOf(rawValue) }
     let pointerType = unsafe { LLVMTypeOf(pointerValue) }
     let pointerAddrSpace = unsafe { LLVMGetPointerAddressSpace(pointerType) }
-    let isAggregatePtr = IsStructPtrType(rawValueType) || IsVArrayPtrType(rawValueType)
-    let paramType = if (isAggregatePtr) {
-        unsafe { LLVMPointerType(GetPointerElementType(rawValueType), pointerAddrSpace) }
-    } else {
-        unsafe { LLVMPointerType(rawValueType, 0u32) }
-    }
-    let typedPtr = irBuilder.CreateBitCast(pointerValue, paramType, name: "ptr.write.cast")
+    let valueCGType = value.GetCGType().getOrThrow()
+    let isAggregatePtr = valueCGType.IsStructPtrType() || valueCGType.IsVArrayPtrType()
+    let elementType = if (isAggregatePtr) { valueCGType.GetPointeeCGType().getOrThrow().GetLLVMType() }
+        else { rawValueType }
+    let typedPtr = irBuilder.CreateBitCast(pointerValue, unsafe { LLVMPointerType(elementType, pointerAddrSpace) },
+        name: "ptr.write.cast")
     let indices = ArrayList<LLVMValueRef>([indexValue])
-    let addr = irBuilder.CreateInBoundsGEP(GetPointerElementType(paramType), typedPtr, indices,
+    let addr = irBuilder.CreateInBoundsGEP(elementType, typedPtr, indices,
         name: "ptr.write.addr")
     InsertAsanInstrument(irBuilder, typeArgs, addr, "CJ_MCC_AsanWrite")
     if (isAggregatePtr) {
-        let elementType = GetPointerElementType(rawValueType)
         irBuilder.CopyNativeAggregate(elementType, rawValue, addr)
     } else {
         irBuilder.CreateStore(rawValue, addr)

@@ -177,13 +177,13 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
     AddFnAttr(function, CJ2C_ATTR)
     if (sret) {
         AddParamAttr(callInst, 0u32, "noalias")
-        AddSRetAttribute(function, GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(function, 0u32)) }))
-        AddSRetAttribute(callInst, GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(function, 0u32)) }))
+        let sretType = CGType.GetOrCreate(cgMod, chirFuncTy.GetReturnType()).GetLLVMType()
+        AddSRetAttribute(function, sretType)
+        AddSRetAttribute(callInst, sretType)
         AddAlignAttributeAtIndex(function, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
         AddAlignAttributeAtIndex(callInst, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
         if (cgMod.GetCGContext().GetCompileOptions().target.os == OSType.WINDOWS) {
-            let sretParamType = GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(function, 0u32)) })
-            let align = GetTypeAlignment(cgMod, sretParamType)
+            let align = GetTypeAlignment(cgMod, sretType)
             var alignKind: UInt32 = 0u32
             try (attrCString = unsafe { LibC.mallocCString("align") }.asResource()) {
                 alignKind = unsafe { LLVMGetEnumAttributeKindForName(attrCString.value, UIntNative(5)) }
@@ -224,9 +224,8 @@ private func AddAttributeForWrapper(cgMod: CGModule, function: LLVMValueRef, cal
             idx++
             continue
         }
-        let paramType = unsafe { LLVMTypeOf(LLVMGetParam(function, UInt32(paramIdx + 1))) }
-        if (IsCommonStruct(chirParamTy) && !IsLitStructPtrType(paramType) && IsStructPtrType(paramType)) {
-            let byValType = GetPointerElementType(paramType)
+        if (IsCommonStruct(chirParamTy) && cgMod.GetCGCFFI().IsIndirectParam(chirFuncTy, idx)) {
+            let byValType = CGType.GetOrCreate(cgMod, chirParamTy).GetLLVMType()
             let align = GetTypeAlignment(cgMod, chirParamTy)
             AddByValAttribute(function, UInt32(paramIdx + 1), byValType, align: align)
             AddByValAttribute(callInst, UInt32(paramIdx), byValType, align: align)
@@ -266,18 +265,9 @@ private func GenerateWrapperFuncBody(cgMod: CGModule, irBuilder: IRBuilder2, fun
     irBuilder.SetInsertPoint(oldBlock)
 }
 
-private func GetIndirectCFuncCallWrapper(cgMod: CGModule, irBuilder: IRBuilder2, callee: CGValue,
+private func GetIndirectCFuncCallWrapper(cgMod: CGModule, irBuilder: IRBuilder2,
     funcTy: FuncType): LLVMValueRef {
-    let funcPtrType = unsafe { LLVMTypeOf(callee.GetRawValue()) }
-    var funcType = LLVMNullType()
-    if (IsLitStructPtrType(funcPtrType)) {
-        if (let Some(rawCFuncType) <- (CGType.GetOrCreate(cgMod, funcTy) as CGFunctionType)) {
-            funcType = rawCFuncType.GetLLVMFunctionType()
-        }
-        CJC_ASSERT(!funcType.isNull())
-    } else {
-        funcType = GetPointerElementType(funcPtrType)
-    }
+    let funcType = cgMod.GetCGCFFI().GetCFuncType(funcTy)
     let chirRetTy = funcTy.GetReturnType()
     let isSRet = IsCommonStruct(chirRetTy) && !IsZeroSizedTypeInC(cgMod, chirRetTy) &&
         unsafe { LLVMGetTypeKind(LLVMGetReturnType(funcType)) } == 0
@@ -329,14 +319,10 @@ private func GetIndirectCFuncCallWrapper(cgMod: CGModule, irBuilder: IRBuilder2,
 private func UpdateCFuncCalleeAndArgs(cgMod: CGModule, irBuilder: IRBuilder2, callee: CGValue,
     args: ArrayList<CGValue>, funcTy: FuncType): LLVMValueRef {
     if (unsafe { LLVMIsAFunction(callee.GetRawValue()) }.isNull()) {
-        let wrapper = GetIndirectCFuncCallWrapper(cgMod, irBuilder, callee, funcTy)
+        let wrapper = GetIndirectCFuncCallWrapper(cgMod, irBuilder, funcTy)
         let cfuncType = CGType.GetOrCreate(cgMod, funcTy)
-        let insertedValue = if (IsLitStructPtrType(unsafe { LLVMTypeOf(callee.GetRawValue()) })) {
-            let castCallee = irBuilder.CreateBitCast(callee.GetRawValue(), cfuncType.GetLLVMType())
-            cgMod.CreateGhostCFuncArgValue(castCallee, cfuncType)
-        } else {
-            cgMod.CreateGhostCFuncArgValue(callee.GetRawValue(), callee.GetCGType().getOrThrow())
-        }
+        let castCallee = irBuilder.CreateBitCast(callee.GetRawValue(), cfuncType.GetLLVMType())
+        let insertedValue = cgMod.CreateGhostCFuncArgValue(castCallee, cfuncType)
         let oldArgs = ArrayList<CGValue>()
         for (arg in args) {
             oldArgs.add(arg)
@@ -381,9 +367,8 @@ private func CopyCalleeDeclAttrsToCallSite(cgMod: CGModule, callee: LLVMValueRef
     if (cgMod.GetCGContext().GetCompileOptions().target.arch != ArchType.AARCH64) {
         var index = 0u32
         while (index < unsafe { LLVMCountParams(callee) }) {
-            if (HasAttributeAtIndex(callee, index + 1u32, "byval")) {
-                AddTypeAttributeAtIndex(call, index + 1u32, "byval",
-                    GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(callee, index)) }))
+            if (let Some(byValType) <- GetTypeAttributeValueAtIndex(callee, index + 1u32, "byval")) {
+                AddTypeAttributeAtIndex(call, index + 1u32, "byval", byValType)
                 let alignment = GetAttributeAtIndex(callee, index + 1u32, "align")
                 if (!alignment.isNull()) {
                     unsafe { LLVMAddCallSiteAttribute(call, index + 1u32, alignment) }
@@ -444,7 +429,7 @@ private func CreateCFuncCallOrInvoke(cgMod: CGModule, irBuilder: IRBuilder2, cal
     if (isSRet) {
         let ret = llvmArgs[0]
         AddParamAttr(callRet, 0u32, "noalias")
-        AddSRetAttribute(callRet, GetPointerElementType(unsafe { LLVMTypeOf(ret) }))
+        AddSRetAttribute(callRet, CGType.GetOrCreate(cgMod, retTy).GetLLVMType())
         return ret
     }
     return callRet

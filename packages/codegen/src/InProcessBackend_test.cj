@@ -72,6 +72,9 @@ class InProcessBackendTest {
     func gcObjectMatchesOptAndLlc(): Unit {
         WithBackend({ root =>
             let input = root + "/probe.ll"
+            let pointerMode = if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) {
+                "-opaque-pointers=1"
+            } else { "-opaque-pointers=0" }
             File.writeTo(input, BACKEND_GC_IR.toArray())
             for (level in [0i32, 2i32]) {
                 let cfg = Config(level)
@@ -85,9 +88,9 @@ class InProcessBackendTest {
                 @Expect(sections.contains(".cjmetadata.methodinfo "))
                 let bc = root + "/reference.bc"
                 let refObj = root + "/reference.o"
-                Tool("opt", ["--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
+                Tool("opt", [pointerMode, "--cangjie-pipeline", "-passes=" + cfg.passes, "-function-sections", input, "-o", bc])
                 @Expect(Tool("llvm-dis", [bc, "-o", "-"]).contains("call cangjiegccc token (...) @llvm.cj.gc.statepoint"))
-                Tool("llc", ["--cangjie-pipeline", "-O${level}", "-function-sections", "--frame-pointer=non-leaf",
+                Tool("llc", [pointerMode, "--cangjie-pipeline", "-O${level}", "-function-sections", "--frame-pointer=non-leaf",
                     "--relocation-model=pic", "-filetype=obj", bc, "-o", refObj])
                 let symbols = Tool("llvm-nm", ["-a", "-S", obj])
                 @Expect(symbols.contains(" T gc_probe"))

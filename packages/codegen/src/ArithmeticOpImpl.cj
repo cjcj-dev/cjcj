@@ -23,7 +23,7 @@ internal func GetTypeName(cgType: CGType): String {
     } else {
         name = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(llvmType) })
         if (llvmKind == 12 && !cgType.IsCGFunction()) {
-            let baseType = cgType.GetPointerElementType().getOrThrow().GetLLVMType()
+            let baseType = cgType.GetPointeeCGType().getOrThrow().GetLLVMType()
             if (unsafe { LLVMGetTypeKind(baseType) } == 10) {
                 name = GetCodeGenTypeName(baseType)
             }

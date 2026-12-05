@@ -95,7 +95,7 @@ private func CreateRetFromSlot(irBuilder: IRBuilder2, parentFunc: Function, retA
     }
     let curLLVMFunc = cgFunc.GetRawFunction()
     if (HasAttributeAtIndex(curLLVMFunc, UInt32.Max, CFUNC_ATTR)) {
-        let retVal = cgMod.GetCGCFFI().ProcessRetValue(llvmRetType, retAddr, irBuilder)
+        let retVal = cgMod.GetCGCFFI().ProcessRetValue(llvmRetType, retType, retAddr, irBuilder)
         return irBuilder.CreateRet(retVal)
     }
     if (parentFunc.GetOverrideSrcFuncType().isSome() && !HasAttributeAtIndex(curLLVMFunc, 1u32, "sret")) {

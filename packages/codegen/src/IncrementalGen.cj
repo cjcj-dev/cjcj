@@ -335,8 +335,9 @@ public class IncrementalGen {
             }
             var injectedGv = getNamedGlobal(injected, gvName)
             if (!injectedGv.isNull() &&
-                (unsafe { LLVMTypeOf(injectedGv) }.toUIntNative() !=
-                    unsafe { LLVMTypeOf(gv) }.toUIntNative() ||
+                (unsafe { LLVMGlobalGetValueType(injectedGv) }.toUIntNative() !=
+                    unsafe { LLVMGlobalGetValueType(gv) }.toUIntNative() ||
+                unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(injectedGv)) != LLVMGetPointerAddressSpace(LLVMTypeOf(gv)) } ||
                 (unsafe { LLVMIsGlobalConstant(injectedGv) } != unsafe { LLVMIsGlobalConstant(gv) } &&
                 unsafe { LLVMIsDeclaration(gv) } == 0))) {
                 setName(injectedGv, gvName + "$useless$")

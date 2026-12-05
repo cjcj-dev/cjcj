@@ -261,13 +261,13 @@ public class CodeGenHotPathPerfTest {
             @Expect(tupleType.GetContainedTypes().size, 2)
             @Expect(tupleType.GetContainedTypeAt(1).GetLLVMType().toUIntNative(), booleanType)
             let tuplePtr = CGType.GetOrCreate(module, context.GetRefTy(tuple))
-            @Expect(tuplePtr.GetPointerElementType().getOrThrow().GetLLVMType().toUIntNative(),
+            @Expect(tuplePtr.GetPointeeCGType().getOrThrow().GetLLVMType().toUIntNative(),
                 tupleType.GetLLVMType().toUIntNative())
             @Expect(tuplePtr.IsStructPtrType())
             @Expect(!tuplePtr.IsLoadablePtrType())
             let intPtr = CGType.GetOrCreate(module, context.GetRefTy(context.GetInt64Ty()))
             @Expect(intPtr.IsLoadablePtrType())
-            @Expect(CGType.GetInt64CGType(module).GetPointerElementType().isNone())
+            @Expect(CGType.GetInt64CGType(module).GetPointeeCGType().isNone())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()
@@ -293,16 +293,21 @@ public class CodeGenHotPathPerfTest {
             @Assert(module.Verify())
             let text = module.GetLLVMModule().getOrThrow().PrintToString()
             @Expect(text.split("call void @llvm.cj.memset").size - 1, 2)
-            @Expect(text.contains("@llvm.cj.memset.p0i8(i8* align 1 "))
-            @Expect(text.contains("@llvm.cj.memset.p0i8(i8* align 8 "))
+            let opaque = unsafe { LLVMPointerTypeIsOpaque(LLVMTypeOf(plain)) } != 0
+            let memsetSignature = if (opaque) { "@llvm.cj.memset.p0(ptr" } else { "@llvm.cj.memset.p0i8(i8*" }
+            @Expect(text.contains(memsetSignature + " align 1 "))
+            @Expect(text.contains(memsetSignature + " align 8 "))
             @Expect(text.contains("store %RootSlot zeroinitializer"))
             @Expect(text.contains("store volatile %RootSlot zeroinitializer"))
-            let cast = unsafe { LLVMGetNextInstruction(plain) }
-            @Assert(!cast.isNull() && !unsafe { LLVMIsABitCastInst(cast) }.isNull())
-            let clear = unsafe { LLVMGetNextInstruction(cast) }
+            var dest = plain
+            if (!opaque) {
+                dest = unsafe { LLVMGetNextInstruction(plain) }
+                @Assert(!unsafe { LLVMIsABitCastInst(dest) }.isNull())
+                @Expect(unsafe { LLVMGetOperand(dest, 0u32) }.toUIntNative(), plain.toUIntNative())
+            }
+            let clear = unsafe { LLVMGetNextInstruction(dest) }
             @Assert(!clear.isNull() && !unsafe { LLVMIsACallInst(clear) }.isNull())
-            @Expect(unsafe { LLVMGetOperand(cast, 0u32) }.toUIntNative(), plain.toUIntNative())
-            @Expect(unsafe { LLVMSelfhostCallBaseGetArgOperand(clear, 0u32) }.toUIntNative(), cast.toUIntNative())
+            @Expect(unsafe { LLVMSelfhostCallBaseGetArgOperand(clear, 0u32) }.toUIntNative(), dest.toUIntNative())
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

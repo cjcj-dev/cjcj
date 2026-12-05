@@ -468,22 +468,22 @@ public class CodeGenFinalizationPerfTest {
             let rawCtx = mod.GetLLVMContext().raw
             let i8Ty = unsafe { LLVMInt8TypeInContext(rawCtx) }
             let i8PtrTy = unsafe { LLVMPointerType(i8Ty, 0u32) }
-            let i32PtrTy = unsafe { LLVMPointerType(LLVMInt32TypeInContext(rawCtx), 0u32) }
+            let managedPtr = unsafe { LLVMPointerType(i8Ty, 1u32) }
 
             let deadInternal = GetOrInsertCodeGenGlobal(mod, "dead_internal_ti", i8Ty)
             unsafe {
                 LLVMSetInitializer(deadInternal, LLVMConstNull(i8Ty))
                 LLVMSetLinkage(deadInternal, LLVMLinkageValue(LLVMLinkage.Internal))
             }
-            // Attach a dead constexpr user (bitcast with zero users of its own).
-            let _ = unsafe { LLVMConstBitCast(deadInternal, i32PtrTy) }
+            // Attach a dead constexpr user (address-space cast with zero users of its own).
+            let _ = unsafe { LLVMConstAddrSpaceCast(deadInternal, managedPtr) }
 
             let deadLinkOnce = GetOrInsertCodeGenGlobal(mod, "dead_linkonce_ti", i8Ty)
             unsafe {
                 LLVMSetInitializer(deadLinkOnce, LLVMConstNull(i8Ty))
                 LLVMSetLinkage(deadLinkOnce, LLVMLinkageValue(LLVMLinkage.LinkOnceODR))
             }
-            let _ = unsafe { LLVMConstBitCast(deadLinkOnce, i32PtrTy) }
+            let _ = unsafe { LLVMConstAddrSpaceCast(deadLinkOnce, managedPtr) }
 
             // Positive control: a live static generic TI referenced by an exported global must still be emitted.
             let liveInternal = GetOrInsertCodeGenGlobal(mod, "live_internal_ti", i8Ty)

@@ -30,7 +30,7 @@ private class FunctionGeneratorImpl {
         if (let Some(body) <- arena) {
             cgMod.MapFunctionParameters(chirFunc, cgFunc)
             if (!ShouldReturnVoid(chirFunc)) {
-                SetSRetAttrForStructReturnType(chirFunc.GetFuncType().getOrThrow(), rawFunction)
+                SetSRetNoAlias(rawFunction)
             }
             if (body.Root().entry != ARENA_INVALID_ID) {
                 EmitArenaBasicBlocks(cgMod, body, cgFunc)

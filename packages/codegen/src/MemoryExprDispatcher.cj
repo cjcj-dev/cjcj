@@ -42,7 +42,7 @@ public func HandleLoadExpr(irBuilder: IRBuilder2, load: ArenaExpr): LLVMValueRef
     irBuilder.EmitLocation(load)
     let value = irBuilder.GetCGModule().GetMappedCGValue(load.Operand(0))
     CJC_ASSERT(value.GetCGType().getOrThrow().GetOriginal().IsRef())
-    let elementType = value.GetCGType().getOrThrow().GetPointerElementType().getOrThrow().GetLLVMType()
+    let elementType = value.GetCGType().getOrThrow().GetPointeeCGType().getOrThrow().GetLLVMType()
     if (elementType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative() &&
         IsWeakReferentLoad(irBuilder, load.Operand(0), load)) {
         let addr = value.GetRawValue()

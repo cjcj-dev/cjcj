@@ -886,7 +886,8 @@ public class PerfWave1CodeGenTest {
             let directAlloca = ir.CreateAddrSpaceCast(ir.CreateEntryAlloca(i8Ty, name: "dir.alloca"), refLLVM,
                 name: "dir.alloca.as1")
             let nullRef = unsafe { LLVMConstNull(refLLVM) }
-            let intPtrRef = ir.CreateIntToPtr(ir.GetInt64(4096), refLLVM, name: "inttoptr.as1")
+            // Supply a deliberately untracked IR constant to the provenance classifier.
+            let intPtrRef = unsafe { LLVMConstIntToPtr(ir.GetInt64(4096), refLLVM) }
             let opaqueRef = ir.CreateCall(opaqueCallee, ZeroParamFunction(refLLVM), ArrayList<LLVMValueRef>(),
                 name: "opaque.ref")
             var globalRaw = LLVMNullValue()
@@ -1680,7 +1681,8 @@ public class PerfWave1CodeGenTest {
             @Assert(module.Verify())
             let text = module.GetLLVMModule().getOrThrow().PrintToString()
             let checked = ExtractFunctionIR(text, "checked_array")
-            @Expect(CountOccurrences(ExtractFunctionIR(text, "checked_address"), "getelementptr i8*, "), 1)
+            let pointerSpelling = if (unsafe { LLVMPointerTypeIsOpaque(refTy) } != 0) { "ptr" } else { "i8*" }
+            @Expect(CountOccurrences(ExtractFunctionIR(text, "checked_address"), "getelementptr ${pointerSpelling}, "), 1)
             @Expect(CountOccurrences(checked, "icmp "), 1)
             @Expect(checked.contains("icmp uge i64"))
             @Expect(checked.contains("!range"))

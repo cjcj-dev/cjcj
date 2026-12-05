@@ -170,6 +170,8 @@ public open class CGCFFI {
         return false
     }
 
+    public open func IsIndirectParam(_: FuncType, _: Int64): Bool { return false }
+
     public open func GetLoweredParamCount(_: FuncType, _: Int64): Int64 {
         CJC_ASSERT(false)
         return 0
@@ -196,7 +198,7 @@ public open class CGCFFI {
         return sret
     }
 
-    public open func ProcessRetValue(_: LLVMTypeRef, _: LLVMValueRef, _: IRBuilder2): LLVMValueRef {
+    public open func ProcessRetValue(_: LLVMTypeRef, _: LLVMTypeRef, _: LLVMValueRef, _: IRBuilder2): LLVMValueRef {
         CJC_ASSERT(false)
         return LLVMNullValue()
     }
@@ -259,6 +261,10 @@ public open class LinuxCJNativeCGCFFI <: CGCFFI {
         }
         let kinds = found.kinds
         return idx < kinds.size && (kinds[idx] == ProcessKind.DIRECT || kinds[idx] == ProcessKind.EXPAND)
+    }
+
+    public override func IsIndirectParam(chirFuncTy: FuncType, idx: Int64): Bool {
+        return FindCFuncInfo(chirFuncTy).getOrThrow().kinds[idx] == ProcessKind.INDIRECT
     }
 
     public override func GetLoweredParamCount(chirFuncTy: FuncType, idx: Int64): Int64 {
@@ -366,7 +372,7 @@ public class LinuxAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         var argIdx: UInt32 = 0u32
         if (let Some(foundRet) <- FindABIArgInfo(typeMap, chirFuncTy.GetReturnType())) {
             if (foundRet.IsIndirect()) {
-                AddSRetAttribute(llvmFunc, GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(llvmFunc, 0u32)) }))
+                AddSRetAttribute(llvmFunc, GetLLVMType(chirFuncTy.GetReturnType()))
                 AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
                 argIdx++
             } else if (isIntegerTy(unsafe { LLVMGetReturnType(found.llvmFunctionType) }, 1u32)) {
@@ -397,8 +403,7 @@ public class LinuxAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
                 continue
             }
             if (kinds[kindIdx] == ProcessKind.INDIRECT) {
-                CJC_ASSERT(IsStructPtrTy(argType))
-                AddByValAttribute(llvmFunc, argIdx, GetPointerElementType(argType),
+                AddByValAttribute(llvmFunc, argIdx, GetLLVMType(chirFuncTy.GetParamType(kindIdx)),
                     align: GetTypeAlignment(cgMod, chirFuncTy.GetParamTypes()[kindIdx]))
             }
             kindIdx++
@@ -434,7 +439,8 @@ public class LinuxAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         }
     }
 
-    public override func ProcessRetValue(retType: LLVMTypeRef, value: LLVMValueRef, builder: IRBuilder2): LLVMValueRef {
+    public override func ProcessRetValue(retType: LLVMTypeRef, sourceType: LLVMTypeRef, value: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
         CJC_ASSERT(!isVoidTy(retType))
         if (isStructTy(retType) && unsafe { LLVMIsLiteralStruct(retType) } != 0) {
             let tmpVal = builder.CreateBitCast(value, unsafe { LLVMPointerType(retType, 0u32) })
@@ -445,7 +451,7 @@ public class LinuxAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
             return loadResult
         }
         var castRes = value
-        if (!isStructTy(retType) && IsStructPtrTy(unsafe { LLVMTypeOf(value) })) {
+        if (!isStructTy(retType) && isStructTy(sourceType)) {
             castRes = builder.CreateBitCast(value, unsafe { LLVMPointerType(retType, 0u32) })
         }
         var loadResult = LLVMNullValue()
@@ -866,7 +872,7 @@ public open class LinuxAarch64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         }
         if (let Some(foundRet) <- FindABIArgInfo(typeMap, chirFuncTy.GetReturnType())) {
             if (foundRet.IsIndirect()) {
-                AddSRetAttribute(llvmFunc, GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(llvmFunc, 0u32)) }))
+                AddSRetAttribute(llvmFunc, GetLLVMType(chirFuncTy.GetReturnType()))
                 AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
             }
         }
@@ -892,9 +898,9 @@ public open class LinuxAarch64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         CJC_ASSERT(!argInfo.IsExpand())
     }
 
-    public override func ProcessRetValue(retType: LLVMTypeRef, value: LLVMValueRef, builder: IRBuilder2): LLVMValueRef {
+    public override func ProcessRetValue(retType: LLVMTypeRef, sourceType: LLVMTypeRef, value: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
         CJC_ASSERT(!isVoidTy(retType))
-        let sourceType = GetPointerElementType(unsafe { LLVMTypeOf(value) })
         return LoadAarch64Coercion(retType, value, GetTypeSize(cgMod, sourceType), builder)
     }
 
@@ -974,7 +980,7 @@ public open class LinuxAarch64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         } else if (isArrayTy(llvmType)) {
             let count = UInt64(unsafe { LLVMGetArrayLength(llvmType) })
             if (count == 0u64 || count > 4u64) { return false }
-            let element = GetPointerElementType(llvmType)
+            let element = unsafe { LLVMGetElementType(llvmType) }
             let elementMembers = UInt64Box(0u64)
             if (!IsHomogeneousAggregate(element, baseBox, elementMembers)) { return false }
             // Bound before multiplication, including nested arrays of structs.
@@ -1111,7 +1117,7 @@ public class MacAArch64CJNativeCGCFFI <: LinuxAarch64CJNativeCGCFFI {
         var argIdx: UInt32 = 0u32
         if (let Some(foundRet) <- FindABIArgInfo(typeMap, chirFuncTy.GetReturnType())) {
             if (foundRet.IsIndirect()) {
-                AddSRetAttribute(llvmFunc, GetPointerElementType(unsafe { LLVMTypeOf(LLVMGetParam(llvmFunc, 0u32)) }))
+                AddSRetAttribute(llvmFunc, GetLLVMType(chirFuncTy.GetReturnType()))
                 AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
                 argIdx++
             }
@@ -1296,8 +1302,7 @@ public class WindowsAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
             AddRetAttr(llvmFunc, "zeroext")
         } else if (let Some(foundRet) <- FindABIArgInfo(typeMap, retTy)) {
             if (foundRet.IsIndirect()) {
-                let sretArgType = unsafe { LLVMTypeOf(LLVMGetParam(llvmFunc, 0u32)) }
-                AddSRetAttribute(llvmFunc, GetPointerElementType(sretArgType))
+                AddSRetAttribute(llvmFunc, GetLLVMType(retTy))
                 AddNoAliasAttribute(llvmFunc)
                 AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, chirFuncTy.GetReturnType()))
             }
@@ -1332,10 +1337,11 @@ public class WindowsAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
         CJC_ASSERT(!argInfo.IsExpand())
     }
 
-    public override func ProcessRetValue(retType: LLVMTypeRef, value: LLVMValueRef, builder: IRBuilder2): LLVMValueRef {
+    public override func ProcessRetValue(retType: LLVMTypeRef, sourceType: LLVMTypeRef, value: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
         CJC_ASSERT(!isVoidTy(retType))
         var castRes = value
-        if (!isStructTy(retType) && IsStructPtrTy(unsafe { LLVMTypeOf(value) })) {
+        if (!isStructTy(retType) && isStructTy(sourceType)) {
             castRes = builder.CreateBitCast(value, unsafe { LLVMPointerType(retType, 0u32) })
         }
         return builder.CreateLoad(retType, castRes)
@@ -1355,7 +1361,7 @@ public class WindowsAmd64CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
             CJC_ASSERT(info.IsIndirect())
             let arg = args[argIdx.value]
             let argCGType = arg.GetCGType().getOrThrow()
-            let copy = builder.CreateEntryAlloca(argCGType.GetPointerElementType().getOrThrow(), name: "arg.copy")
+            let copy = builder.CreateEntryAlloca(argCGType.GetPointeeCGType().getOrThrow(), name: "arg.copy")
             let align = UInt32(GetTypeAlignment(cgMod, arg.GetLLVMType()))
             builder.CreateMemCpy(copy, align, arg.GetRawValue(), align, SizeValue(builder, GetTypeSize(cgMod, chirParamTy)))
             args[argIdx.value] = cgMod.CreateGhostCFuncArgValue(copy, argCGType)
@@ -1578,10 +1584,6 @@ private func SetABIArgInfo(map: ArrayList<(Type, ABIArgInfo)>, chirTy: Type, inf
     }
     map.add((chirTy, info))
     return info
-}
-
-private func IsStructPtrTy(llvmType: LLVMTypeRef): Bool {
-    return IsStructPtrType(llvmType)
 }
 
 private func IsMetCType(chirTy: Type): Bool {
@@ -1815,7 +1817,7 @@ private func GetStructElements(llvmType: LLVMTypeRef): ArrayList<LLVMTypeRef> {
     return out
 }
 
-private func SameLLVMType(left: LLVMTypeRef, right: LLVMTypeRef): Bool {
+func SameLLVMType(left: LLVMTypeRef, right: LLVMTypeRef): Bool {
     if (left.isNull() || right.isNull()) {
         return left.isNull() && right.isNull()
     }
@@ -1826,12 +1828,15 @@ private func SameLLVMType(left: LLVMTypeRef, right: LLVMTypeRef): Bool {
         return unsafe { LLVMGetIntTypeWidth(left) } == unsafe { LLVMGetIntTypeWidth(right) }
     }
     if (isPointerTy(left)) {
-        return unsafe { LLVMGetPointerAddressSpace(left) } == unsafe { LLVMGetPointerAddressSpace(right) } &&
-            SameLLVMType(GetPointerElementType(left), GetPointerElementType(right))
+        if (unsafe { LLVMGetPointerAddressSpace(left) != LLVMGetPointerAddressSpace(right) }) { return false }
+        if (unsafe { LLVMPointerTypeIsOpaque(left) != 0 || LLVMPointerTypeIsOpaque(right) != 0 }) {
+            return unsafe { LLVMPointerTypeIsOpaque(left) == LLVMPointerTypeIsOpaque(right) }
+        }
+        return SameLLVMType(unsafe { LLVMGetElementType(left) }, unsafe { LLVMGetElementType(right) })
     }
     if (isArrayTy(left)) {
         return unsafe { LLVMGetArrayLength(left) } == unsafe { LLVMGetArrayLength(right) } &&
-            SameLLVMType(GetPointerElementType(left), GetPointerElementType(right))
+            SameLLVMType(unsafe { LLVMGetElementType(left) }, unsafe { LLVMGetElementType(right) })
     }
     return left.toUIntNative() == right.toUIntNative()
 }

@@ -616,7 +616,7 @@ public class ArenaCodeGenTest {
         @Expect(ir.contains("invoke"), true)
         @Expect(ir.contains("landingpad"), true)
         @Expect(ir.contains("!DILocation"), true)
-        @Expect(ir.contains("store i64 %sum, i64* %sum.debug"), true)
+        @Expect(ir.contains("store i64 %sum, i64* %sum.debug") || ir.contains("store i64 %sum, ptr %sum.debug"))
         @Expect(ir.contains("@heap_method"), true)
         @Expect(ir.contains("@local_method"), true)
     }
@@ -1144,7 +1144,7 @@ public class ArenaCodeGenTest {
     public func arenaTupleEmissionReadsFlatUsersWithoutValueUsers(): Unit {
         let ir = EmitSomeReturn()
         @Expect(ir.contains("sret("), true)
-        @Expect(ir.contains("call i8 addrspace(1)* @llvm.cj.alloca.generic"), false)
+        @Expect(ir.split("\n").any({ line => line.contains("call ") && line.contains("@llvm.cj.alloca.generic") }), false)
     }
 
     @TestCase
