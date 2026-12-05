@@ -1808,7 +1808,7 @@ private func getPrimitiveSizeInBits(llvmType: LLVMTypeRef): UInt64 {
     return unsafe { LLVMSelfhostGetPrimitiveSizeInBits(llvmType) }
 }
 
-private func GetStructElements(llvmType: LLVMTypeRef): ArrayList<LLVMTypeRef> {
+func GetStructElements(llvmType: LLVMTypeRef): ArrayList<LLVMTypeRef> {
     let out = ArrayList<LLVMTypeRef>()
     let count = unsafe { LLVMCountStructElementTypes(llvmType) }
     if (count == 0u32) {

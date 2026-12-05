@@ -12,8 +12,9 @@ import std.unittest.testmacro.*
 
 @Test
 class OpaquePointerCodeGenTest {
-    private func Module(b: CHIRBuilder, pkg: Package): CGModule {
+    private func Module(b: CHIRBuilder, pkg: Package, debug!: Bool = false): CGModule {
         let options = GlobalOptions()
+        options.enableCompileDebug = debug
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         options.target.os = OSType.LINUX
@@ -149,6 +150,125 @@ class OpaquePointerCodeGenTest {
             for (suffix in ["p0", "p1"]) {
                 @Expect(text.contains("call i1 @llvm.cj.is.tupletype.of." + suffix + "("))
             }
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    private func CheckManagedAggregateStore(rawArray: Bool): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("opaque_barriers")
+        let array = b.CreateStructDef(pkg.GetName(), "Array")
+        let t = c.GetGenericTy("T")
+        array.AddGenericTypeParam(t)
+        array.SetType(c.GetStructTy(array, ArrayList<Type>([t])))
+        array.AddInstanceVar(MemberVarInfo("data", c.GetRefTy(c.GetRawArrayTy(t))))
+        pkg.AddStruct(array)
+        let bytes = c.GetStructTy(array, ArrayList<Type>([c.GetUInt8Ty()]))
+        let handle = b.CreateStructDef(pkg.GetName(), "CPointerHandle")
+        let handleTy = c.GetStructTy(handle, ArrayList<Type>())
+        handle.SetType(handleTy)
+        handle.AddInstanceVar(MemberVarInfo("ptr", c.GetCPointerTy(c.GetUInt8Ty())))
+        handle.AddInstanceVar(MemberVarInfo("array", bytes))
+        pkg.AddStruct(handle)
+        let payload = if (rawArray) { bytes } else { handleTy }
+        let object = b.CreateClassDef("std.core", "Object", "Object")
+        let objectTy = c.GetClassTy(object, ArrayList<Type>())
+        object.SetType(objectTy)
+        c.SetObjectTy(Some(objectTy))
+        let holder = b.CreateClassDef(pkg.GetName(), "Holder")
+        holder.SetSuperClassTy(objectTy)
+        let holderTy = c.GetClassTy(holder, ArrayList<Type>())
+        holder.SetType(holderTy)
+        holder.AddInstanceVar(MemberVarInfo("value", payload))
+        pkg.AddClass(holder)
+        let srcTy = c.GetRefTy(holderTy)
+        let dstTy = if (rawArray) { c.GetRefTy(c.GetRawArrayTy(payload)) } else { srcTy }
+        let fn = b.CreateFunction(c.GetFuncTy(ArrayList<Type>([srcTy, dstTy]), c.GetVoidTy()), "store_payload")
+        let src = b.CreateParameter(srcTy, INVALID_LOCATION, fn)
+        let dest = b.CreateParameter(dstTy, INVALID_LOCATION, fn)
+        let group = b.CreateBlockGroup(fn)
+        fn.InitBody(group)
+        let bb = b.CreateBlock(group)
+        group.SetEntryBlock(bb)
+        let field = ArrayList<UInt64>([0])
+        let address = b.CreateGetElementRef(c.GetRefTy(payload), src, field, bb)
+        bb.AppendNonTerminatorExpression(address)
+        let value = address.GetResult().getOrThrow()
+        if (rawArray) {
+            bb.AppendNonTerminatorExpression(b.CreateRawArrayLiteralInit(c.GetUnitTy(), dest, ArrayList<Value>([value]), bb))
+        } else {
+            bb.AppendNonTerminatorExpression(b.CreateStoreElementRef(value, dest, field, bb))
+        }
+        bb.AppendTerminator(b.CreateExit(None, bb))
+        let module = Module(b, pkg, debug: !rawArray)
+        let dir = Directory.createTemp(".").toString()
+        try {
+            EmitFunctionIR(module, fn)
+            module.Opt()
+            let ir = VerifiedIR(module)
+            let layout = CGType.GetOrCreate(module, payload).GetLLVMType()
+            let name = LLVMCStringToString(unsafe { LLVMGetStructName(layout) }).getOrThrow()
+            for (intrinsic in ["gcread.struct", "gcwrite.struct"]) {
+                let calls = ir.split("\n").filter({ line => line.contains("call void @llvm.cj." + intrinsic) }).toArray()
+                @Assert(!calls.isEmpty())
+                for (call in calls) {
+                    let node = call.split("!AggType ")[1].split(",")[0]
+                    @Expect(ir.contains(node + ' = !{!"' + name + '"}'))
+                }
+            }
+            let path = dir + "/barriers.bc"
+            @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
+            let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
+            let (rc, _, err) = executeWithOutput(opt,
+                [path, "-passes=default<O2>", "--cangjie-pipeline", "--only-verify-out", "-disable-output"])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
+    func rawArrayLiteralReadsAndWritesGenericAggregate(): Unit { CheckManagedAggregateStore(true) }
+
+    @TestCase
+    func debugMemberCopyReadsAndWritesNestedAggregate(): Unit { CheckManagedAggregateStore(false) }
+
+    @TestCase
+    func unnamedBarrierLayoutsResolveToSizedStructs(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("unnamed_barriers"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let literal = ir.CreateAnonymousStructType(ArrayList<LLVMTypeRef>([word, CGType.GetRefType(ctx)]))
+            let array = unsafe { LLVMArrayType(literal, 3u32) }
+            let fn = module.GetOrInsertFunction("store",
+                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) },
+                    ArrayList<LLVMTypeRef>([CGType.GetRefType(ctx)])))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            let dest = unsafe { LLVMGetParam(fn, 0u32) }
+            for (ty in [literal, array]) {
+                let size = ir.GetInt64(Int64(module.GetTypeSize(ty)))
+                let call = ir.CallGCWriteAgg(ty, ArrayList<LLVMValueRef>([dest, dest, ir.CreateEntryAlloca(ty), size]))
+                let node = LLVMGetInstructionMetadata(ctx, call, "AggType").getOrThrow()
+                let name = LLVMGetMDStringValue(LLVMGetMDNodeOperands(node)[0]).getOrThrow()
+                try (key = unsafe { LibC.mallocCString(name) }.asResource()) {
+                    let layout = unsafe { LLVMGetTypeByName2(ctx.raw, key.value) }
+                    @Assert(!layout.isNull())
+                    @Expect(module.GetTypeSize(layout), module.GetTypeSize(ty))
+                    @Expect(module.GetCGContext().IsGeneratedStructType(name))
+                    let first = unsafe { LLVMStructGetTypeAtIndex(layout, 0u32) }
+                    let expected = if (ty.toUIntNative() == literal.toUIntNative()) { word } else { array }
+                    @Expect(first.toUIntNative(), expected.toUIntNative())
+                }
+            }
+            ir.CreateRetVoid()
         } finally {
             module.Clear()
             module.GetCGContext().GetCGPkgContext().Clear()

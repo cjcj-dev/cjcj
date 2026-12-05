@@ -211,6 +211,8 @@ foreign {
     func LLVMSelfhostSetStructBodyForCJ(structTy: LLVMTypeRef, elementTypes: CPointer<LLVMTypeRef>, elementCount: UInt32,
         packed: Int32): Unit
     @FastNative
+    func LLVMIsPackedStruct(structTy: LLVMTypeRef): Int32
+    @FastNative
     func LLVMIsLiteralStruct(structTy: LLVMTypeRef): Int32
     @FastNative
     func LLVMIsOpaqueStruct(structTy: LLVMTypeRef): Int32

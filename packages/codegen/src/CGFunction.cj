@@ -9,7 +9,6 @@ import cjcj::utils.CJC_ASSERT
 
 private let LLVM_ALLOCA_OPCODE: Int32 = 26
 private let LLVM_STORE_OPCODE: Int32 = 28
-private let LLVM_INTEGER_TYPE_KIND: Int32 = 8
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
 
 // !2316: declare the headered entry while the payload entry is still being
@@ -59,8 +58,8 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
         try (nameCString = unsafe { LibC.mallocCString("this.withTI") }.asResource()) {
             unsafe { LLVMSetValueName2(thisVal, nameCString.value, UIntNative("this.withTI".size)) }
         }
-        let paramDerefType =
-            CGType.GetOrCreate(cgMod, DeRef(cgType.GetParamType(0).GetOriginal())).GetLLVMType()
+        let receiverType = CGType.GetOrCreate(cgMod, DeRef(cgType.GetParamType(0).GetOriginal()))
+        let paramDerefType = receiverType.GetLLVMType()
         let p1This = unsafe { LLVMPointerType(paramDerefType, 1u32) }
         var dataPtr = if (cgType.HasHeaderedValueReceiver()) {
             builder.CreateReceiverCopyFromHeader(thisVal,
@@ -69,18 +68,25 @@ private func CreateFunctionWrapperForNormalCases(function: LLVMValueRef, wrapper
             builder.CreateBitCast(builder.GetPayloadFromObject(thisVal), p1This)
         }
         if (!cgType.HasHeaderedValueReceiver() && !cgType.ReceiverHasBasePtr()) {
-            let ti = builder.GetTypeInfoFromObject(thisVal)
-            let size = builder.GetSizeFromTypeInfo(ti)
-            CJC_ASSERT(unsafe { LLVMGetTypeKind(paramDerefType) } == LLVM_INTEGER_TYPE_KIND &&
-                unsafe { LLVMGetIntTypeWidth(paramDerefType) } == 8u32)
-            var tmp = LLVMNullValue()
-            try (nameCString = unsafe { LibC.mallocCString("") }.asResource()) {
-                tmp = unsafe { LLVMBuildArrayAlloca(builder.GetBuilder().raw, paramDerefType, size, nameCString.value) }
+            if (let Some(size) <- receiverType.GetSize()) {
+                // A specialized wrapper copies one concrete receiver. A TypeInfo byte
+                // count is not an element count for a typed alloca.
+                let tmp = builder.CreateEntryAlloca(paramDerefType)
+                if (builder.IsTypeContainsRef(paramDerefType)) {
+                    builder.CreateCJMemSetStructWith0(tmp)
+                    builder.CallGCReadStruct(tmp, thisVal, dataPtr, builder.GetInt64(size), paramDerefType)
+                } else {
+                    builder.CallGCReadGenericPayload(tmp, thisVal, builder.GetInt32(size))
+                }
+                dataPtr = tmp
+            } else {
+                let ti = builder.GetTypeInfoFromObject(thisVal)
+                let size = builder.GetSizeFromTypeInfo(ti)
+                let byte = unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
+                let tmp = unsafe { LLVMBuildArrayAlloca(builder.GetBuilder().raw, byte, size, EMPTY_CSTRING) }
+                builder.CallGCReadGenericPayload(tmp, thisVal, size)
+                dataPtr = tmp
             }
-            // The payload layout is only known through this object's TypeInfo.
-            // A synthetic byte aggregate has no reference map and skips load barriers.
-            builder.CallGCReadGenericPayload(tmp, thisVal, size)
-            dataPtr = tmp
         }
 
         let callArgs = ArrayList<LLVMValueRef>()

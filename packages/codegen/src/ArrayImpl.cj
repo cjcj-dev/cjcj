@@ -297,13 +297,15 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
             if (valueElementCGType.GetSize().isSome()) {
                 if (destCGType.GetSize().isNone()) {
                     let dataPtr = irBuilder.GetPayloadFromObject(addr.GetRawValue())
-                    let size = irBuilder.GetLayoutSize32(valueCGType.GetOriginal(), valueCGType)
+                    let layout = valueElementCGType.GetLayoutType()
+                    let payload = if (layout.isNull()) { valueElementCGType.GetLLVMType() } else { layout }
+                    let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(payload)))
                     let args = ArrayList<LLVMValueRef>()
                     args.add(addr.GetRawValue())
                     args.add(dataPtr)
                     args.add(value.GetRawValue())
                     args.add(size)
-                    return irBuilder.CallGCWriteAgg(valueCGType.GetLayoutType(), args)
+                    return irBuilder.CallGCWriteAgg(payload, args)
                 }
             } else {
                 CJC_ASSERT(destCGType.GetSize().isNone())
@@ -478,7 +480,7 @@ private func TryStoreStructPtrValueForAddress(irBuilder: IRBuilder2, value: CGVa
         !irBuilder.IsPlainLocalReferenceAddress(addr.GetRawValue()) &&
         irBuilder.IsTypeContainsRef(destCGType.GetLLVMType())) {
         return Some(irBuilder.CallGCWriteStruct(addr.GetRawValue(), addr.GetRawValue(), source, fieldSizeValue,
-            destCGType.GetOriginal().ToString()))
+            destCGType.GetLLVMType()))
     }
     if (fieldSize == 0) {
         return Some(LLVMNullValue())
@@ -521,23 +523,14 @@ private func TryStoreStaticAggregateValueForAddress(irBuilder: IRBuilder2, store
 
 private func CallGCWriteStaticStruct(irBuilder: IRBuilder2, dest: LLVMValueRef, source: LLVMValueRef,
     size: LLVMValueRef, aggType: LLVMTypeRef): LLVMValueRef {
-    CJC_ASSERT(!aggType.isNull() && unsafe { LLVMGetTypeKind(aggType) } == LLVM_STRUCT_TYPE_KIND)
     let sizeType = unsafe { LLVMTypeOf(size) }
     if (!sizeType.isNull() && unsafe { LLVMGetTypeKind(sizeType) } == 8 &&
         unsafe { LLVMIsAInstruction(size) }.isNull() && unsafe { LLVMIsAArgument(size) }.isNull() &&
         unsafe { LLVMConstIntGetZExtValue(size) } == 0u64) {
         return LLVMNullValue()
     }
-    let moduleHandle = irBuilder.GetCGModule().GetLLVMModule() ?? return LLVMNullValue()
     irBuilder.CheckNoWriteBarrierRec()
-    let call = unsafe {
-        LLVMSelfhostCreateGCWriteStaticAgg(irBuilder.GetBuilder().raw, moduleHandle.raw, aggType, dest, source, size,
-            irBuilder.GetSizetLLVMType())
-    }
-    let aggTypeName = LLVMCStringToString(unsafe { LLVMGetStructName(aggType) }) ?? ""
-    let metadata = LLVMCreateMDTupleFromString(irBuilder.GetLLVMContext(), aggTypeName)
-    LLVMSetInstructionMetadata(irBuilder.GetLLVMContext(), call, "AggType", metadata)
-    return call
+    return irBuilder.CallGCWriteStaticAgg(aggType, ArrayList<LLVMValueRef>([dest, source, size]))
 }
 
 public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
@@ -758,7 +751,7 @@ private func StoreRawArrayAggregateElement(irBuilder: IRBuilder2, rawArrayValue:
     if (irBuilder.IsTypeContainsRef(elementCGType.GetLLVMType())) {
         let source = ReadManagedAggregateSourceIfNeeded(irBuilder, rawElementValue, elementCGType, sizeValue)
         return irBuilder.CallGCWriteStruct(rawArrayValue, elementPtr, source, sizeValue,
-            elementCGType.GetOriginal().ToString())
+            elementCGType.GetLLVMType())
     }
     let align = irBuilder.GetCGModule().GetABITypeAlignment(elementCGType.GetLLVMType())
     let source = ReadManagedAggregateSourceIfNeeded(irBuilder, rawElementValue, elementCGType, sizeValue)
@@ -772,7 +765,7 @@ private func ReadManagedAggregateSourceIfNeeded(irBuilder: IRBuilder2, source: L
     }
     let sourceBase = irBuilder.GetTrackedManagedBase(source) ?? source
     let temp = irBuilder.CreateEntryAlloca(sourceCGType.GetLLVMType(), name: "rawarray.store.tmp")
-    irBuilder.CallGCReadStruct(temp, sourceBase, source, size, sourceCGType.GetOriginal().ToString())
+    irBuilder.CallGCReadStruct(temp, sourceBase, source, size, sourceCGType.GetLLVMType())
     return temp
 }
 

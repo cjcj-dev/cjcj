@@ -478,7 +478,7 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
         }
     } else if (elemKind == LLVM_ARRAY_TYPE_KIND) {
         let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(elemType)))
-        irBuilder.CallGCWriteAgg(arrayType, ArrayList<LLVMValueRef>([arrPtr, elemPtr, value, size]))
+        irBuilder.CallGCWriteAgg(elemType, ArrayList<LLVMValueRef>([arrPtr, elemPtr, value, size]))
     } else if (elemType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative()) {
         irBuilder.CallGCWrite(value, arrPtr, elemPtr, GCWriteStrength.STRONG, writeKind: writeKind)
     } else {
@@ -1219,12 +1219,7 @@ public class IRBuilder2 <: Resource {
                 let size = unsafe {
                     LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
                 }
-                let aggregateType = if (elementKind == LLVM_STRUCT_TYPE_KIND) {
-                    elementType
-                } else {
-                    CreateAnonymousStructType(ArrayList<LLVMTypeRef>([elementType]))
-                }
-                CallGCReadStaticAgg(aggregateType, ArrayList<LLVMValueRef>([tempVal, addr, size]))
+                CallGCReadStaticAgg(elementType, ArrayList<LLVMValueRef>([tempVal, addr, size]))
                 return tempVal
             }
             return CallGCReadStaticRef(addr)
@@ -1243,12 +1238,7 @@ public class IRBuilder2 <: Resource {
             }
             if (let Some(baseObject) <- GetTrackedManagedBase(addr)) {
                 if (IsTypeContainsRef(elementType)) {
-                    let aggregateType = if (elementKind == LLVM_STRUCT_TYPE_KIND) {
-                        elementType
-                    } else {
-                        CreateAnonymousStructType(ArrayList<LLVMTypeRef>([elementType]))
-                    }
-                    CallGCReadAgg(aggregateType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
+                    CallGCReadAgg(elementType, ArrayList<LLVMValueRef>([tempVal, baseObject, addr, size]))
                 } else {
                     CopyNoRefOrMemCpy(elementType, tempVal, addr, size)
                 }
@@ -1994,7 +1984,7 @@ public class IRBuilder2 <: Resource {
             LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(varrayType), 0)
         }
         if (IsTypeContainsRef(varrayType)) {
-            return CallGCWriteStruct(baseObject, dest, value.GetRawValue(), size, varrayCGType.GetOriginal().ToString())
+            return CallGCWriteStruct(baseObject, dest, value.GetRawValue(), size, varrayCGType.GetLayoutType())
         }
         CopyNativeAggregate(varrayType, value.GetRawValue(), dest)
         return LLVMNullValue()
@@ -2007,7 +1997,7 @@ public class IRBuilder2 <: Resource {
         }
         let sourceBase = GetTrackedManagedBase(source) ?? source
         let temp = CreateEntryAlloca(sourceCGType.GetLLVMType(), name: "gcwrite.agg.tmp")
-        CallGCReadStruct(temp, sourceBase, source, size, sourceCGType.GetOriginal().ToString())
+        CallGCReadStruct(temp, sourceBase, source, size, sourceCGType.GetLLVMType())
         return temp
     }
 
@@ -4316,6 +4306,36 @@ public class IRBuilder2 <: Resource {
         return CreateIntrinsicCallNoInvoke(GCWRITE_STATIC_REF_INTRINSIC_NAME, ArrayList<LLVMTypeRef>(), args)
     }
 
+    private func SetAggTypeMetadata(call: LLVMValueRef, aggregateType: LLVMTypeRef,
+        layoutPrefix!: String = "cjcj.aggregate."): Unit {
+        if (call.isNull()) { return }
+        if (aggregateType.isNull() || unsafe { LLVMTypeIsSized(aggregateType) } == 0) {
+            InternalError("struct barrier requires a sized LLVM aggregate")
+            return
+        }
+        let kind = unsafe { LLVMGetTypeKind(aggregateType) }
+        var layout = aggregateType
+        if (kind != LLVM_STRUCT_TYPE_KIND || unsafe { LLVMGetStructName(layout) }.isNull()) {
+            // AggType is a name lookup after bitcode readback. Give literal layouts an
+            // identified equivalent, preserving packed fields and array element counts.
+            let spelling = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(aggregateType) })
+            layout = GetOrCreateNamedStructType(GetLLVMContext(), layoutPrefix + spelling)
+            if (unsafe { LLVMIsOpaqueStruct(layout) } != 0) {
+                if (kind == LLVM_STRUCT_TYPE_KIND) {
+                    SetStructTypeBody(layout, GetStructElements(aggregateType),
+                        packed: unsafe { LLVMIsPackedStruct(aggregateType) } != 0)
+                } else {
+                    SetStructTypeBody(layout, ArrayList<LLVMTypeRef>([aggregateType]))
+                }
+            }
+        }
+        let name = LLVMCStringToString(unsafe { LLVMGetStructName(layout) }).getOrThrow()
+        // KeepSomeTypesManually retains the layout even when opaque pointers and
+        // the metadata string are its only uses in this submodule.
+        GetCGContext().AddGeneratedStructType(name)
+        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", LLVMCreateMDTupleFromString(GetLLVMContext(), name))
+    }
+
     public func CallGCWriteStaticAgg(structType: LLVMTypeRef,
         args: ArrayList<LLVMValueRef>): LLVMValueRef {
         CJC_ASSERT(args.size == 3)
@@ -4326,17 +4346,7 @@ public class IRBuilder2 <: Resource {
                     args[2], GetSizetLLVMType())
             }
         }
-        if (call.isNull()) {
-            return call
-        }
-        let aggTypeName = if (!structType.isNull() &&
-            unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
-            LLVMCStringToString(unsafe { LLVMGetStructName(structType) }) ?? ""
-        } else {
-            ""
-        }
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
@@ -4359,36 +4369,7 @@ public class IRBuilder2 <: Resource {
             CopyNativeAggregate(aggregateType, source, dest)
             return LLVMNullValue()
         }
-        let kind = unsafe { LLVMGetTypeKind(aggregateType) }
-        let copyType = if (kind == LLVM_ARRAY_TYPE_KIND) {
-            // copy.no.ref.struct requires a named struct for its verifier-visible
-            // provenance. A one-field wrapper preserves the array's size, layout,
-            // and recursively checked element type without emitting a raw AS1 copy.
-            let arrayTypeName = LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(aggregateType) })
-            let wrapperType = GetOrCreateNamedStructType(
-                GetLLVMContext(), "cjcj.copy.no.ref.array." + arrayTypeName)
-            if (unsafe { LLVMIsOpaqueStruct(wrapperType) } != 0) {
-                SetStructTypeBody(wrapperType, ArrayList<LLVMTypeRef>([aggregateType]))
-            }
-            wrapperType
-        } else {
-            aggregateType
-        }
-        let copyDest = if (kind == LLVM_ARRAY_TYPE_KIND) {
-            let destAddressSpace = GetPointerAddressSpace(dest) ?? 0u32
-            CreatePointerCast(dest, unsafe { LLVMPointerType(copyType, destAddressSpace) },
-                name: "copy.no.ref.array.dest")
-        } else {
-            dest
-        }
-        let copySource = if (kind == LLVM_ARRAY_TYPE_KIND) {
-            let sourceAddressSpace = GetPointerAddressSpace(source) ?? 0u32
-            CreatePointerCast(source, unsafe { LLVMPointerType(copyType, sourceAddressSpace) },
-                name: "copy.no.ref.array.source")
-        } else {
-            source
-        }
-        let call = CallCopyNoRefStruct(copyType, copyDest, copySource, size)
+        let call = CallCopyNoRefStruct(aggregateType, dest, source, size)
         if (call.isNull()) {
             InternalError("llvm.cj.copy.no.ref.struct emission returned null")
         }
@@ -4407,17 +4388,7 @@ public class IRBuilder2 <: Resource {
         if (call.isNull()) {
             InternalError("llvm.cj.copy.no.ref.struct call is null")
         }
-        let aggTypeName = if (!structType.isNull() &&
-            unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
-            LLVMCStringToString(unsafe { LLVMGetStructName(structType) }) ?? ""
-        } else {
-            ""
-        }
-        if (aggTypeName.size == 0) {
-            InternalError("llvm.cj.copy.no.ref.struct AggType must name one struct")
-        }
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType, layoutPrefix: "cjcj.copy.no.ref.array.")
         return call
     }
 
@@ -4564,13 +4535,7 @@ public class IRBuilder2 <: Resource {
                     GetSizetLLVMType())
             }
         }
-        let aggTypeName = if (!structType.isNull() && unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
-            LLVMCStringToString(unsafe { LLVMGetStructName(structType) }) ?? ""
-        } else {
-            ""
-        }
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
@@ -4653,7 +4618,7 @@ public class IRBuilder2 <: Resource {
     }
 
     public func CallGCWriteStruct(baseObject: LLVMValueRef, dest: LLVMValueRef, rawSource: LLVMValueRef,
-        size: LLVMValueRef, aggTypeName: String): LLVMValueRef {
+        size: LLVMValueRef, structType: LLVMTypeRef): LLVMValueRef {
         let source = MaterializeAggSource(rawSource)
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destPtrTy = unsafe { LLVMPointerType(i8Type, 1u32) }
@@ -4675,8 +4640,7 @@ public class IRBuilder2 <: Resource {
         args.add(size)
         CheckNoWriteBarrierRec()
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, args)
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
@@ -4728,18 +4692,12 @@ public class IRBuilder2 <: Resource {
         fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcwrite.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(sizeValue, i64Type, name: "gcwrite.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcwrite.struct", overloadedTypes, fixedArgs)
-        let aggTypeName = if (!structType.isNull() && unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
-            LLVMCStringToString(unsafe { LLVMGetStructName(structType) }) ?? ""
-        } else {
-            ""
-        }
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
     public func CallGCReadStruct(dest: LLVMValueRef, baseObject: LLVMValueRef, source: LLVMValueRef,
-        size: LLVMValueRef, aggTypeName: String): LLVMValueRef {
+        size: LLVMValueRef, structType: LLVMTypeRef): LLVMValueRef {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
         let destRawTy = unsafe { LLVMTypeOf(dest) }
         let destAddrSpace = if (!destRawTy.isNull() && unsafe { LLVMGetTypeKind(destRawTy) } == 12) {
@@ -4758,8 +4716,7 @@ public class IRBuilder2 <: Resource {
         args.add(CreatePointerCast(source, sourcePtrTy, name: "gcread.struct.source"))
         args.add(size)
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, args)
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
@@ -4790,13 +4747,7 @@ public class IRBuilder2 <: Resource {
         fixedArgs.add(CreatePointerCast(args[2], sourcePtrTy, name: "gcread.agg.source"))
         fixedArgs.add(CreateZExtOrTrunc(args[3], i64Type, name: "gcread.agg.size"))
         let call = CreateIntrinsicCallNoInvoke("llvm.cj.gcread.struct", overloadedTypes, fixedArgs)
-        let aggTypeName = if (!structType.isNull() && unsafe { LLVMGetTypeKind(structType) } == LLVM_STRUCT_TYPE_KIND) {
-            LLVMCStringToString(unsafe { LLVMGetStructName(structType) }) ?? ""
-        } else {
-            ""
-        }
-        let metadata = LLVMCreateMDTupleFromString(GetLLVMContext(), aggTypeName)
-        LLVMSetInstructionMetadata(GetLLVMContext(), call, "AggType", metadata)
+        SetAggTypeMetadata(call, structType)
         return call
     }
 
