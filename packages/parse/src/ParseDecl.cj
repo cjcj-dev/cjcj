@@ -177,6 +177,7 @@ extend ParserImpl {
             return ret
         }
         CheckNoDeprecatedAnno(annos, "foreign block")
+        ArkTSParserImpl(this).CheckForeignBlockAnnotations(annos)
         let leftCurlPos = lastView.Begin()
         SkipBlank(TokenKind.SEMI)
         SetForeignBlockModifiers(modifiers)
@@ -189,8 +190,7 @@ extend ParserImpl {
                 break
             }
             let clonedModifiers = CloneModifiers(modifiers)
-            let clonedAnnos = CloneAnnotations(annos)
-            ParseAnnotations(clonedAnnos)
+            let clonedAnnos = ParseInheritedAnnotations(annos)
             ret.add(ParseDecl(ScopeKind.TOPLEVEL, clonedModifiers, clonedAnnos))
             SkipBlank(TokenKind.SEMI)
         }
@@ -208,14 +208,16 @@ extend ParserImpl {
         return ret
     }
 
-    private func CloneAnnotations(annos: ArrayList<Annotation>): ArrayList<Annotation> {
-        let ret = ArrayList<Annotation>()
+    private func ParseInheritedAnnotations(annos: ArrayList<Annotation>): ArrayList<Annotation> {
+        let defaults = ArrayList<Annotation>()
+        let members = ArrayList<Annotation>()
         for (anno in annos) {
-            if (let Some(cloned) <- (ASTCloner.Clone(anno) as Annotation)) {
-                ret.add(cloned)
-            }
+            let cloned = (ASTCloner.Clone(anno) as Annotation).getOrThrow()
+            if (anno.kind == AnnotationKind.ARKTS) { defaults.add(cloned) } else { members.add(cloned) }
         }
-        return ret
+        ParseAnnotations(members)
+        defaults.add(all: members)
+        return defaults
     }
 
     private func CheckNoDeprecatedAnno(annos: ArrayList<Annotation>, invalidTarget: String): Unit {
@@ -580,7 +582,8 @@ extend ParserImpl {
                 HasModifier(modifiers, TokenKind.MUT)) {
                 funcScopeKind = ScopeKind.INTERFACE_BODY
             }
-            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, funcScopeKind, DefKind.FUNC))
+            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, funcScopeKind, DefKind.FUNC,
+                arktsAnnotated: HasAnnotation(annos, AnnotationKind.ARKTS)))
             if (ret.TestAttr(Attribute.OPERATOR)) {
                 ret.identifier = ExpectOperatorIdentifier(ret)
             } else {
@@ -607,7 +610,7 @@ extend ParserImpl {
                 SetUnsafe(ret, modifiers: modifiers)
             }
             let ffiParser = FFIParserImpl(this)
-            ffiParser.CheckFuncSignature(ret, annos)
+            ffiParser.CheckFuncSignature(ret, annos, funcScopeKind)
             ParseFuncDeclAnnos(annos, ret)
             CheckFuncBody(funcScopeKind, ret)
             if (let Some(funcBody) <- ret.funcBody) {
@@ -636,7 +639,9 @@ extend ParserImpl {
         decl.annotations.clear()
         for (anno in annos) {
             decl.annotations.add(anno)
-            if (anno.kind == AnnotationKind.INTRINSIC) {
+            if (anno.kind == AnnotationKind.ARKTS) {
+                decl.EnableAttr(Attribute.ARKTS)
+            } else if (anno.kind == AnnotationKind.INTRINSIC) {
                 decl.EnableAttr(Attribute.INTRINSIC)
             } else if (anno.kind == AnnotationKind.NUMERIC_OVERFLOW) {
                 decl.EnableAttr(Attribute.NUMERIC_OVERFLOW)
@@ -675,7 +680,7 @@ extend ParserImpl {
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.MACRO))
             ret.EnableAttr(Attribute.MACRO_FUNC)
             ret.identifier = ExpectIdentifierWithPos(ret)
-            if (IsBuiltinAnnotation(moduleName, ret.identifier.Val()) || IsBuiltinMacroDeclName(ret.identifier.Val())) {
+            if (IsBuiltinAnnotation(moduleName, ret.identifier.Val(), arktsAnnotationNamesEnabled) || IsBuiltinMacroDeclName(ret.identifier.Val())) {
                 let builtinKind = if (IsBuiltinMacroDeclName(ret.identifier.Val())) { "macro" } else { "annotation" }
                 ParseDiagnoseRefactor(
                     DiagKindRefactor.parse_macro_define_conflicted_with_builtin,
@@ -941,6 +946,8 @@ extend ParserImpl {
     }
 
     private func CheckInitCtorDeclBody(ctor: FuncDecl): Unit {
+        if (let Some(owner) <- ctor.outerDecl && owner.IsClassLikeDecl() &&
+            owner.TestAttr(Attribute.FOREIGN) && owner.HasAnno(AnnotationKind.ARKTS)) { return }
         let missingBody = match (ctor.funcBody) {
             case Some(funcBody) => funcBody.body.isNone()
             case None => true
@@ -1933,6 +1940,7 @@ extend ParserImpl {
             decl.identifier = ExpectIdentifierWithPos(decl)
             ParseTypeAndExpr(decl)
             EnableModifierAttrs(decl, CheckDeclModifiers(modifiers, scopeKind, DefKind.VARIABLE))
+            if (decl.HasAnno(AnnotationKind.ARKTS)) { decl.EnableAttr(Attribute.ARKTS) }
             CheckVarDeclModifiers(modifiers, decl, scopeKind, key)
             if ((ScopeKindEquals(scopeKind, ScopeKind.CLASS_BODY) || ScopeKindEquals(scopeKind, ScopeKind.STRUCT_BODY)) &&
                 !HasModifier(modifiers, TokenKind.STATIC)) {
@@ -2075,13 +2083,15 @@ extend ParserImpl {
         let ret = ClassDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
+            if (ret.HasAnno(AnnotationKind.ARKTS)) { ret.EnableAttr(Attribute.ARKTS) }
             let key = ExpectView(TokenKind.CLASS, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             ret.identifier = ExpectIdentifierWithPos(ret)
             ParseInterfaceDeclOrClassDeclGeneric(ret)
             CheckDeclarationInScope(scopeKind, DefKind.CLASS)
-            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.CLASS))
+            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.CLASS,
+                arktsAnnotated: HasAnnotation(annos, AnnotationKind.ARKTS)))
             FFIParserImpl(this).CheckClassLikeSignature(ret, annos)
             SetPrimaryDecl(ret.identifier.Val(), isRawId: ret.identifier.IsRaw())
             ret.body = ParseClassBody(ret)
@@ -2095,13 +2105,15 @@ extend ParserImpl {
         let ret = InterfaceDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
+            if (ret.HasAnno(AnnotationKind.ARKTS)) { ret.EnableAttr(Attribute.ARKTS) }
             let key = ExpectView(TokenKind.INTERFACE, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
             ret.identifier = ExpectIdentifierWithPos(ret)
             ParseInterfaceDeclOrClassDeclGeneric(ret)
             CheckDeclarationInScope(scopeKind, DefKind.INTERFACE)
-            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.INTERFACE))
+            EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.INTERFACE,
+                arktsAnnotated: HasAnnotation(annos, AnnotationKind.ARKTS)))
             FFIParserImpl(this).CheckClassLikeSignature(ret, annos)
             ParseClassLikeBody(ret, ScopeKind.INTERFACE_BODY)
             ret.end = lastView.End()
@@ -2144,6 +2156,7 @@ extend ParserImpl {
         let ret = EnumDecl()
         try (cs = ChainScope(this, ret)) {
             ApplyModifiersAndAnnotations(ret, modifiers, annos)
+            if (ret.HasAnno(AnnotationKind.ARKTS)) { ret.EnableAttr(Attribute.ARKTS) }
             let key = ExpectView(TokenKind.ENUM, "expected declaration keyword")
             ret.keywordPos = key.Begin()
             ret.begin = key.Begin()
@@ -2335,7 +2348,8 @@ extend ParserImpl {
                 DiagExpectNoModifier(firstMod)
             }
             for (anno in decl.annotations) {
-                if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.DEPRECATED) {
+                if (anno.kind != AnnotationKind.WHEN && anno.kind != AnnotationKind.DEPRECATED &&
+                    anno.kind != AnnotationKind.ARKTS_RAW_VALUE) {
                     DiagUnexpectedAnnoOn(anno, identifier.Begin(), anno.identifier.Val(), identifier.Val())
                 }
             }
@@ -3069,11 +3083,9 @@ extend ParserImpl {
                 DiagExpectNoModifier(firstModifier)
                 ret.begin = SortModifierByPos(modifiers)[0].begin
             }
-            if (!isGetter) {
-                ret.funcBody = ParseFuncBody(ScopeKind.PROP_MEMBER_SETTER_BODY)
-            } else {
-                ret.funcBody = ParseFuncBody(ScopeKind.PROP_MEMBER_GETTER_BODY)
-            }
+            let scope = if (isGetter) { ScopeKind.PROP_MEMBER_GETTER_BODY } else { ScopeKind.PROP_MEMBER_SETTER_BODY }
+            ret.funcBody = ParseFuncBody(scope)
+            ArkTSParserImpl(this).CheckRestParamPlacement(ret, ret.funcBody, ret.annotations, scope)
             if (let Some(funcBody) <- ret.funcBody) {
                 if (let None <- funcBody.body) {
                     DiagMissingBody(if (!ret.identifier.Valid()) { "" } else { "function" },
@@ -3126,6 +3138,7 @@ extend ParserImpl {
             CheckDeclarationInScope(scopeKind, DefKind.CONSTRUCTOR)
             ret.funcBody = ParseFuncBody(scopeKind)
             if (let Some(body) <- ret.funcBody) { ret.end = body.end }
+            ArkTSParserImpl(this).CheckRestParamPlacement(ret, ret.funcBody, annos, scopeKind)
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.CONSTRUCTOR))
             CheckVariableParams(ret)
             if (ret.TestAttr(Attribute.STATIC)) {
@@ -3209,6 +3222,7 @@ extend ParserImpl {
             }
             ret.funcBody = ParseFuncBody(bodyScope)
             // C++: Parse/ParseDecl.cpp:1051-1057 ParserImpl::ParsePrimaryConstructor.
+            ArkTSParserImpl(this).CheckRestParamPlacement(ret, ret.funcBody, annos, scopeKind)
             CheckVariableParams(ret)
             ret.EnableAttr(Attribute.CONSTRUCTOR)
             EnableModifierAttrs(ret, CheckDeclModifiers(modifiers, scopeKind, DefKind.PRIMARY_CONSTRUCTOR))

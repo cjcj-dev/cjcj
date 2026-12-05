@@ -5,6 +5,7 @@ import cjcj::basic.GetLineTerminator
 import cjcj::basic.DiagCategory as EvalParsedDiagCategory
 import cjcj::basic.DiagnosticEngine as EvalParsedDiagnosticEngine
 import cjcj::lex.{Lexer as RealLexer, StringPartKind}
+import cjcj::parse.IsArkTSInteropAnnotationEnabled
 import cjcj::parse.IsBuiltinAnnotation as ParseIsBuiltinAnnotation
 import cjcj::parse.Parser as EvalParser
 import cjcj::parse.ScopeKind as EvalParsedScopeKind
@@ -75,14 +76,14 @@ private func isEscapedAt(pos: Position, escapePosVec: ArrayList<Position>): Bool
 }
 
 private func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token>, curIndex: Int64,
-    escapePosVec: ArrayList<Position>, requireAdjacent: Bool): Bool {
+    escapePosVec: ArrayList<Position>, requireAdjacent: Bool, arktsEnabled: Bool): Bool {
     if (curIndex >= inputTokens.size - 1 || inputTokens[curIndex].Value() != "@") {
         return false
     }
     if (isEscapedAt(inputTokens[curIndex].Begin(), escapePosVec)) {
         return false
     }
-    if (ParseIsBuiltinAnnotation(moduleName, inputTokens[curIndex + 1].Value())) {
+    if (ParseIsBuiltinAnnotation(moduleName, inputTokens[curIndex + 1].Value(), arktsEnabled)) {
         return false
     }
     return !isModalAfterAt(inputTokens, curIndex, requireAdjacent) &&
@@ -103,12 +104,13 @@ private func hasChildMacroCall(macCall: MacroCall): Bool {
     return false
 }
 
-private func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String): Bool {
+private func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String,
+    arktsEnabled: Bool): Bool {
     var idx: Int64 = 0
     while (idx + 1 < tokens.size) {
         if (tokens[idx].Value() == "@" && !isModalAfterAt(tokens, idx, false) &&
             IsIdentifierOrContextualKeyword(tokens[idx + 1].kind) &&
-            !ParseIsBuiltinAnnotation(moduleName, tokens[idx + 1].Value()) &&
+            !ParseIsBuiltinAnnotation(moduleName, tokens[idx + 1].Value(), arktsEnabled) &&
             tokens[idx + 1].Value() != currentIdentifier) {
             return true
         }
@@ -1177,7 +1179,8 @@ public class MacroEvaluation {
         let invocation = macCall.RequireInvocation()
         if (invocation.macroCallDiagInfo.isCustom) {
             let moduleName = moduleNameForMacroCall(macCall)
-            if (hasMacroCallInTokens(invocation.newTokens, moduleName, invocation.macroCallDiagInfo.identifier)) {
+            if (hasMacroCallInTokens(invocation.newTokens, moduleName, invocation.macroCallDiagInfo.identifier,
+                IsArkTSInteropAnnotationEnabled(ci.GetGlobalOptions()))) {
                 return true
             }
             macCall.status = MacroEvalStatus.FINISH
@@ -1232,6 +1235,7 @@ public class MacroEvaluation {
         }
         var startIndex = Box<Int64>(tokenStartOffset)
         var curIndex = Box<Int64>(tokenStartOffset)
+        let arktsEnabled = IsArkTSInteropAnnotationEnabled(ci.GetGlobalOptions())
         let moduleName = moduleNameForMacroCall(macCall)
         while (curIndex.value < inputTokens.size) {
             let currentToken = inputTokens[curIndex.value]
@@ -1251,7 +1255,7 @@ public class MacroEvaluation {
                 startIndex.value = curIndex.value
                 continue
             }
-            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec, !reEval)) {
+            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec, !reEval, arktsEnabled)) {
                 curIndex.value++
                 continue
             }

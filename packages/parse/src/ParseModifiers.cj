@@ -37,3 +37,10 @@ extend ParserImpl {
         }
     }
 }
+
+func RelaxArkTSAccessConflict(kind: DefKind, first: TokenKind, second: TokenKind): Bool {
+    if (first != TokenKind.FOREIGN && second != TokenKind.FOREIGN) { return false }
+    let access = if (first == TokenKind.FOREIGN) { second } else { first }
+    return access == TokenKind.PUBLIC || access == TokenKind.PROTECTED || access == TokenKind.INTERNAL ||
+        (kind != DefKind.FUNC && access == TokenKind.PRIVATE)
+}

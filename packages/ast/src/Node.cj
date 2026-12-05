@@ -709,6 +709,11 @@ public enum AnnotationKind {
     | NO_STACK_GROW
     | SYSTEM_STACK
     | OBJ_C
+    | ARKTS
+    | ARKTS_REST_PARAM
+    | ARKTS_WRITE_ONLY
+    | ARKTS_RAW_VALUE
+    | ARKTS_HAS_THIS
 }
 
 public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
@@ -745,6 +750,11 @@ public func AnnotationKindIndex(kind: AnnotationKind): Int64 {
         case AnnotationKind.NO_WRITE_BARRIER => 29
         case AnnotationKind.SYSTEM_STACK => 30
         case AnnotationKind.OBJ_C => 31
+        case AnnotationKind.ARKTS => 32
+        case AnnotationKind.ARKTS_REST_PARAM => 33
+        case AnnotationKind.ARKTS_WRITE_ONLY => 34
+        case AnnotationKind.ARKTS_RAW_VALUE => 35
+        case AnnotationKind.ARKTS_HAS_THIS => 36
     }
 }
 

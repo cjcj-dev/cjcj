@@ -5,7 +5,7 @@ import std.collection.*
 public let CONFLICTED_FFI_ANNOS: Array<AnnotationKind> = [
     AnnotationKind.JAVA_MIRROR, AnnotationKind.JAVA_IMPL,
     AnnotationKind.OBJ_C_IMPL, AnnotationKind.OBJ_C_MIRROR,
-    AnnotationKind.C, AnnotationKind.JAVA, AnnotationKind.OBJ_C
+    AnnotationKind.C, AnnotationKind.JAVA, AnnotationKind.OBJ_C, AnnotationKind.ARKTS
 ]
 
 public open class FFIParserImpl {
@@ -59,6 +59,11 @@ public open class FFIParserImpl {
                 DiagDeprecatedAnnotation(anno)
             } else if (anno.kind == AnnotationKind.JAVA || anno.kind == AnnotationKind.JAVA_HAS_DEFAULT) {
                 java.CheckAnnotation(anno)
+            } else if (anno.kind == AnnotationKind.ARKTS_WRITE_ONLY) {
+                CheckNoArgAnnotation(anno, "@WriteOnly")
+            } else if (anno.kind == AnnotationKind.ARKTS_REST_PARAM) {
+                parser.DiagUnexpectedAnnoOn(anno, parser.lookView.Begin(), anno.identifier.Val(), parser.lookView.Value())
+                anno.EnableAttr(Attribute.IS_BROKEN)
             } else if (anno.kind == AnnotationKind.FOREIGN_NAME) {
                 CheckForeignNameAnnoArgs(anno)
                 CheckForeignNameAnnoTarget(anno)
@@ -86,6 +91,13 @@ public open class FFIParserImpl {
                 continue
             }
             if (let Some(outer) <- decl.outerDecl) {
+                if (outer.TestAttr(Attribute.FOREIGN) && outer.HasAnno(AnnotationKind.ARKTS)) {
+                    if (decl.TestAttr(Attribute.CONSTRUCTOR)) {
+                        parser.ParseDiagnoseRefactor(DiagKindRefactor.parse_foreign_name_on_arkts_constructor, decl).Emit()
+                        decl.EnableAttr(Attribute.IS_BROKEN)
+                    }
+                    return
+                }
                 if (outer.TestAnyAttr(Attribute.JAVA_FOREIGN, Attribute.JAVA_EXPORT) ||
                     outer.TestAnyAttr(Attribute.OBJ_C_FOREIGN, Attribute.OBJ_C_EXPORT)) {
                     return
@@ -109,6 +121,7 @@ public open class FFIParserImpl {
     public func CheckNoArgAnnotation(anno: Annotation, annotationName: String): Unit {
         if (!anno.args.isEmpty()) {
             parser.DiagAnnotationShouldNotHaveArgs(anno, annotationName)
+            anno.EnableAttr(Attribute.IS_BROKEN)
         }
     }
 
@@ -141,7 +154,8 @@ public open class FFIParserImpl {
         }
     }
 
-    public func CheckFuncSignature(decl: FuncDecl, annos: ArrayList<Annotation>): Unit {
+    public func CheckFuncSignature(decl: FuncDecl, annos: ArrayList<Annotation>, scopeKind: ScopeKind): Unit {
+        ArkTSParserImpl(parser).CheckRestParamPlacement(decl, decl.funcBody, annos, scopeKind)
         let objc = ObjC()
         for (anno in annos) {
             if (anno.kind == AnnotationKind.OBJ_C_MIRROR || anno.kind == AnnotationKind.OBJ_C) {
@@ -164,6 +178,7 @@ public open class FFIParserImpl {
     private func CheckForeignNameAnnoArgs(anno: Annotation): Unit {
         if (anno.args.size != 1 || !IsLitStringArg(anno.args[0])) {
             parser.DiagAnnotationExpectsOneArgument(anno, "@ForeignName", "'String' literal")
+            anno.EnableAttr(Attribute.IS_BROKEN)
         }
     }
 

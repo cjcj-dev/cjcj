@@ -36,6 +36,7 @@ public class ParserImpl {
     // C++ anchor: cangjie_compiler/src/Parse/ParserImpl.h:140-144
     public var enableThis: Bool = false
     public var deadlocked: Bool = false
+    var arktsAnnotationNamesEnabled: Bool = false
     public var enableCustomAnno: Bool = false
     public var forImport: Bool = false
     public var foreignBlockModifiers: ArrayList<Modifier> = ArrayList<Modifier>()
@@ -161,6 +162,7 @@ public class ParserImpl {
 
     public func SetCompileOptions(opts: GlobalOptions): Unit {
         compileOptions = opts
+        arktsAnnotationNamesEnabled = IsArkTSInteropAnnotationEnabled(opts)
         scanDepPkg = opts.scanDepPkg
         enableEH = opts.enableEH
         calculateLineNum = opts.enableTimer || opts.enableMemoryCollect
@@ -591,14 +593,28 @@ public class ParserScope {
 }
 
 public func IsBuiltinAnnotation(moduleName: String, identifier: String): Bool {
+    return IsBuiltinAnnotation(moduleName, identifier, false)
+}
+
+public func IsBuiltinAnnotation(moduleName: String, identifier: String, arktsEnabled: Bool): Bool {
     if (identifier == "ConstSafe") {
         return moduleName == "std"
     }
-    return NameToAnnotationKind(identifier) != AnnotationKind.CUSTOM
+    return match (NameToAnnotationKind(identifier)) {
+        case AnnotationKind.ARKTS | AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_REST_PARAM |
+            AnnotationKind.ARKTS_WRITE_ONLY | AnnotationKind.ARKTS_HAS_THIS => arktsEnabled
+        case AnnotationKind.CUSTOM => false
+        case _ => true
+    }
 }
 
 public func AnnotationKindToString(kind: AnnotationKind): String {
     return match (kind) {
+        case AnnotationKind.ARKTS => "ArkTS"
+        case AnnotationKind.ARKTS_REST_PARAM => "RestParam"
+        case AnnotationKind.ARKTS_WRITE_ONLY => "WriteOnly"
+        case AnnotationKind.ARKTS_RAW_VALUE => "RawValue"
+        case AnnotationKind.ARKTS_HAS_THIS => "HasThis"
         case AnnotationKind.JAVA_MIRROR => "JavaMirror"
         case AnnotationKind.JAVA_IMPL => "JavaImpl"
         case AnnotationKind.JAVA_HAS_DEFAULT => "JavaHasDefault"
@@ -635,6 +651,11 @@ public func AnnotationKindToString(kind: AnnotationKind): String {
 }
 
 public func NameToAnnotationKind(name: String): AnnotationKind {
+    if (name == "ArkTS") { return AnnotationKind.ARKTS }
+    if (name == "RestParam") { return AnnotationKind.ARKTS_REST_PARAM }
+    if (name == "WriteOnly") { return AnnotationKind.ARKTS_WRITE_ONLY }
+    if (name == "RawValue") { return AnnotationKind.ARKTS_RAW_VALUE }
+    if (name == "HasThis") { return AnnotationKind.ARKTS_HAS_THIS }
     if (name == "Java") { return AnnotationKind.JAVA }
     if (name == "ObjC") { return AnnotationKind.OBJ_C }
     if (name == "JavaMirror") { return AnnotationKind.JAVA_MIRROR }

@@ -3,6 +3,14 @@ package cjcj::parse
 import cjcj::utils.{StringToOverflowStrategy, StrToLower}
 import std.collection.*
 
+private func IsHasThisTypeReference(expr: Option<Expr>): Bool {
+    if (let Some(node) <- expr) {
+        if (let Some(access) <- (node as MemberAccess)) { return IsHasThisTypeReference(access.baseExpr) }
+        return node.astKind == ASTKind.REF_EXPR
+    }
+    return false
+}
+
 extend ParserImpl {
     public func SeeingBuiltinAnnotation(): Bool {
         if (!Seeing(TokenKind.AT)) {
@@ -12,7 +20,7 @@ extend ParserImpl {
         if (ahead.isEmpty()) {
             return false
         }
-        return ahead[0].kind == TokenKind.IDENTIFIER && IsBuiltinAnnotation(moduleName, ahead[0].Value())
+        return ahead[0].kind == TokenKind.IDENTIFIER && IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
     }
 
     public func SeeingAtWhen(): Bool {
@@ -64,11 +72,32 @@ extend ParserImpl {
                 ParseAnnotationArguments(anno)
                 if (anno.kind == AnnotationKind.DEPRECATED) {
                     CheckDeprecatedAnnotation(anno)
+                } else if (anno.kind == AnnotationKind.ARKTS_RAW_VALUE || anno.kind == AnnotationKind.ARKTS_HAS_THIS) {
+                    CheckArkTSLiteralOrType(anno)
                 }
             }
             anno.end = if (!anno.rsquarePos.IsZero()) { anno.rsquarePos + 1 } else { anno.identifier.End() }
         }
         return anno
+    }
+
+    private func CheckArkTSLiteralOrType(anno: Annotation): Unit {
+        if (anno.args.size != 1) {
+            DiagAnnotationExpectsOneArgument(anno, "@" + anno.identifier.Val())
+            return
+        }
+        let arg = anno.args[0]
+        if (anno.kind == AnnotationKind.ARKTS_HAS_THIS) {
+            if (!arg.name.Empty() || !IsHasThisTypeReference(arg.expr)) {
+                ParseDiagnoseRefactor(DiagKindRefactor.parse_has_this_invalid_argument, arg).Emit()
+            }
+            return
+        }
+        if (arg.name.Empty() && (let Some(expr) <- arg.expr) && (let Some(literal) <- (expr as LitConstExpr))) {
+            if (literal.kind == LitConstKind.INTEGER || literal.kind == LitConstKind.FLOAT ||
+                literal.kind == LitConstKind.STRING || literal.kind == LitConstKind.BOOL) { return }
+        }
+        ParseDiagnoseRefactor(DiagKindRefactor.parse_raw_value_not_literal, arg).Emit()
     }
 
     public func ParseCustomAnnotation(): Annotation {

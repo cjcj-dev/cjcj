@@ -4,7 +4,12 @@ import cjcj::basic.DiagKindRefactor as BasicDiagKindRefactor
 import cjcj::basic.DiagnosticBuilder as BasicDiagnosticBuilder
 import cjcj::basic.DiagnosticEngine as BasicDiagnosticEngine
 import cjcj::basic.Range as BasicRange
+import cjcj::option.EnvironmentType
 import std.collection.*
+
+public func IsArkTSInteropAnnotationEnabled(opts: GlobalOptions): Bool {
+    return opts.enableArktsInterop && opts.experimentalMode && opts.target.env == EnvironmentType.OHOS
+}
 
 public class Parser {
     private let impl: ParserImpl

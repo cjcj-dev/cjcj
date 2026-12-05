@@ -39,7 +39,7 @@ extend ParserImpl {
             (idx < TokenKindIndex(TokenKind.PUBLIC) || idx > TokenKindIndex(TokenKind.OPEN))) {
             return false
         }
-        return !IsBuiltinAnnotation(moduleName, ahead[0].Value())
+        return !IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
     }
 
     public func SeeingMacroCallDecl(): Bool {
@@ -53,7 +53,7 @@ extend ParserImpl {
             (idx < TokenKindIndex(TokenKind.PUBLIC) || idx > TokenKindIndex(TokenKind.OPEN))) {
             return false
         }
-        return !IsBuiltinAnnotation(moduleName, ahead[0].Value())
+        return !IsBuiltinAnnotation(moduleName, ahead[0].Value(), arktsAnnotationNamesEnabled)
     }
 
     public func ParseAnnotationLambdaExpr(): LambdaExpr {

@@ -159,7 +159,7 @@ private func TopLevelFuncRule(modifier: TokenKind): Option<Array<TokenKind>> {
     if (modifier == TokenKind.FOREIGN) {
         return [
             TokenKind.CONST, TokenKind.PUBLIC, TokenKind.PRIVATE, TokenKind.INTERNAL, TokenKind.PROTECTED,
-            TokenKind.UNSAFE, TokenKind.COMMON
+            TokenKind.UNSAFE, TokenKind.COMMON, TokenKind.EXCLAVE
         ]
     }
     if (modifier == TokenKind.UNSAFE) { return [TokenKind.FOREIGN] }
@@ -382,6 +382,9 @@ private func EmptyScopeRule(defKind: DefKind, scopeKind: ScopeKind): Bool {
 }
 
 private func FindRule(defKind: DefKind, scopeKind: ScopeKind, modifier: TokenKind): Option<Array<TokenKind>> {
+    if (modifier == TokenKind.EXCLAVE && defKind == DefKind.FUNC && ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)) {
+        return [TokenKind.FOREIGN, TokenKind.ABSTRACT]
+    }
     if (modifier == TokenKind.EXCLAVE && (defKind == DefKind.FUNC || defKind == DefKind.CONSTRUCTOR)) {
         return NoConflicts()
     }
@@ -426,6 +429,7 @@ private func FindRule(defKind: DefKind, scopeKind: ScopeKind, modifier: TokenKin
         return None
     }
     if (defKind == DefKind.ENUM) {
+        if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL) && modifier == TokenKind.FOREIGN) { return NoConflicts() }
         if (ScopeKindEquals(scopeKind, ScopeKind.TOPLEVEL)) { return TopLevelEnumStructRule(modifier) }
         return None
     }

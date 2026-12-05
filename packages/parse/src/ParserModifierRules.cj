@@ -4,7 +4,8 @@ import cjcj::ast.SortModifierByPos
 import std.collection.*
 
 extend ParserImpl {
-    public func CheckDeclModifiers(modifiers: ArrayList<Modifier>, scopeKind: ScopeKind, defKind: DefKind): ArrayList<Attribute> {
+    public func CheckDeclModifiers(modifiers: ArrayList<Modifier>, scopeKind: ScopeKind, defKind: DefKind,
+        arktsAnnotated!: Bool = false): ArrayList<Attribute> {
         let attrs = ArrayList<Attribute>()
         if (ScopeKindEquals(scopeKind, ScopeKind.UNKNOWN_SCOPE)) {
             for (modifier in modifiers) {
@@ -31,14 +32,15 @@ extend ParserImpl {
         if (!MPParserImpl(this).CheckCJMPModifiers(modifiers)) {
             return attrs
         }
-        return GetModifierAttrs(defKind, scopeKind, modifiersVec)
+        return GetModifierAttrs(defKind, scopeKind, modifiersVec, arktsAnnotated)
     }
 
     // C++ anchor: cangjie_compiler/src/Parse/ParseModifiers.cpp:85-132
     private func GetModifierAttrs(
         defKind: DefKind,
         scopeKind: ScopeKind,
-        modifiersVec: ArrayList<Modifier>
+        modifiersVec: ArrayList<Modifier>,
+        arktsAnnotated: Bool
     ): ArrayList<Attribute> {
         let traversedModifiers = ArrayList<Modifier>()
         let attrs = ArrayList<Attribute>()
@@ -57,6 +59,9 @@ extend ParserImpl {
             var hasCollision = false
             let conflicts = GetConflictingModifiers(defKind, scopeKind, modifier.modifier)
             for (conflict in conflicts.data) {
+                if (arktsAnnotated && RelaxArkTSAccessConflict(defKind, modifier.modifier, conflict)) {
+                    continue
+                }
                 var previousModifier: Option<Modifier> = None
                 for (traversedModifier in traversedModifiers) {
                     if (traversedModifier.modifier == conflict) {

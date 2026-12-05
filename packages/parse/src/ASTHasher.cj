@@ -1,5 +1,6 @@
 package cjcj::parse
 
+import cjcj::ast.AnnotationKindIndex
 import cjcj::ast.{LitConstKindIndex, OverloadableExpr, PointerExpr, TypeKindIndex}
 import cjcj::utils.{CJC_ASSERT, FileUtil, OverflowStrategyIndex, SipHash}
 import std.collection.*
@@ -172,41 +173,7 @@ private class ASTHasherImpl {
     }
 
     public func CombineHash(kind: AnnotationKind): Unit {
-        let value = match (kind) {
-            case AnnotationKind.JAVA => 0
-            case AnnotationKind.CALLING_CONV => 1
-            case AnnotationKind.C => 2
-            case AnnotationKind.JAVA_MIRROR => 3
-            case AnnotationKind.JAVA_IMPL => 4
-            case AnnotationKind.JAVA_HAS_DEFAULT => 5
-            case AnnotationKind.OBJ_C_MIRROR => 6
-            case AnnotationKind.OBJ_C_IMPL => 7
-            case AnnotationKind.OBJ_C_INIT => 8
-            case AnnotationKind.OBJ_C_OPTIONAL => 9
-            case AnnotationKind.FOREIGN_NAME => 10
-            case AnnotationKind.FOREIGN_GETTER_NAME => 11
-            case AnnotationKind.FOREIGN_SETTER_NAME => 12
-            case AnnotationKind.ATTRIBUTE => 13
-            case AnnotationKind.NUMERIC_OVERFLOW => 14
-            case AnnotationKind.INTRINSIC => 15
-            case AnnotationKind.WHEN => 16
-            case AnnotationKind.FASTNATIVE => 17
-            case AnnotationKind.ANNOTATION => 18
-            case AnnotationKind.CUSTOM => 19
-            case AnnotationKind.CONSTSAFE => 20
-            case AnnotationKind.DEPRECATED => 21
-            case AnnotationKind.FROZEN => 22
-            case AnnotationKind.ENSURE_PREPARED_TO_MOCK => 23
-            case AnnotationKind.NON_PRODUCT => 24
-            case AnnotationKind.UNKNOWN => 25
-            case AnnotationKind.NO_HEAP_ALLOC => 26
-            case AnnotationKind.NO_WRITE_BARRIER_REC => 27
-            case AnnotationKind.NO_STACK_GROW => 28
-            case AnnotationKind.NO_WRITE_BARRIER => 29
-            case AnnotationKind.SYSTEM_STACK => 30
-            case AnnotationKind.OBJ_C => 31
-        }
-        CombineHash(Int64(value))
+        CombineHash(AnnotationKindIndex(kind))
     }
 
     public func CombineHash(kind: ImportKind): Unit {
@@ -1119,6 +1086,8 @@ private class ASTHasherImpl {
         match (anno.kind) {
             case AnnotationKind.ATTRIBUTE => return false
             case AnnotationKind.NUMERIC_OVERFLOW | AnnotationKind.FASTNATIVE | AnnotationKind.ANNOTATION |
+                AnnotationKind.ARKTS | AnnotationKind.ARKTS_REST_PARAM | AnnotationKind.ARKTS_WRITE_ONLY |
+                AnnotationKind.ARKTS_RAW_VALUE | AnnotationKind.ARKTS_HAS_THIS |
                 AnnotationKind.CUSTOM | AnnotationKind.DEPRECATED | AnnotationKind.FROZEN |
                 AnnotationKind.NO_HEAP_ALLOC | AnnotationKind.NO_WRITE_BARRIER |
                 AnnotationKind.NO_WRITE_BARRIER_REC | AnnotationKind.NO_STACK_GROW |
@@ -1289,6 +1258,13 @@ private class ASTHasherImpl {
         for (param in funcBody.paramLists[0].params) {
             if (!param.isNamedParam && !param.hasLetOrVar) {
                 CombineHash(param.identifier.Val())
+            }
+            if (let Some(annotations) <- param.GetAnnotationsOrNone()) {
+                let considered = ArrayList<Annotation>()
+                for (anno in annotations) {
+                    if (ASTHasherImpl.IsConsideredInBodyHash(anno)) { considered.add(anno) }
+                }
+                HashAnnotationsNoOrder(considered)
             }
             if (srcInfo[0] || srcInfo[1]) {
                 let _ = CombineTwoHashes(Hash(param.assignment, whatTypeToHash: ALL))
