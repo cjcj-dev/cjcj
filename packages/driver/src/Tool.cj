@@ -245,6 +245,7 @@ public class Tool {
     private let deferredArgMap: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let deferredDirArgs: ArrayList<DeferredDirArgs> = ArrayList<DeferredDirArgs>()
     private var ldLibraryPath: String = ""
+    private var internalAction: Option<() -> Bool> = None
     // Started by Job after this tool succeeds, inside the same command batch.
     public let successors: ArrayList<Tool> = ArrayList<Tool>()
 
@@ -255,6 +256,11 @@ public class Tool {
         for ((key, value) in environmentVars) {
             this.environmentVars[key] = value
         }
+    }
+
+    public init(name: String, environment: HashMap<String, String>, action: () -> Bool) {
+        this(name, ToolType.INTERNAL_IMPLEMENTED, environment)
+        internalAction = Some(action)
     }
 
     public func GetArgs(): Array<String> {
@@ -549,6 +555,7 @@ public class Tool {
     }
 
     private func InternalImplementedCommandExec(): Bool {
+        if (let Some(action) <- internalAction) { return action() }
         if (toolType == ToolType.INTERNAL_IMPLEMENTED && name == "RemoveFile") {
             let full = GetFullArgs()
             return !FileUtil.FileExist(full[1]) || FileUtil.Remove(full[1])

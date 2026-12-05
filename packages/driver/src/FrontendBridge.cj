@@ -139,6 +139,7 @@ public func ExecuteFrontendPhase(driver: Driver): Bool {
     if (driver.driverOptions.enableVerbose) {
         PrintFrontendCommand(driver.cangjieHome, driver.driverOptions.GenerateFrontendOptions())
     }
+    if (opts.target.os == OSType.JS) { opts.wasmJsInterop = compilerInvocation.globalOptions.wasmJsInterop }
     ApplyFrontendOutputs(driver.driverOptions, frontendOptions)
     let published = PublishFrontendCjoOutputs(driver.driverOptions)
     return published

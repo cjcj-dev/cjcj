@@ -3,41 +3,6 @@ package cjcj::driver
 import std.collection.*
 import std.fs.*
 
-func jsRelative(path: String): String {
-    jsRequire(!path.isEmpty() && !path.startsWith("/") && !path.contains("\\") && !path.contains(":") &&
-        !path.toArray().any { b => b < 32 || b == 127 }, "unsafe provider path " + path)
-    let components = ArrayList<String>()
-    for (part in path.split("/")) {
-        if (part.isEmpty() || part == ".") { continue }
-        if (part == "..") {
-            jsRequire(!components.isEmpty(), "provider escapes package root: " + path)
-            components.remove(at: components.size - 1)
-        } else {
-            components.add(part)
-        }
-    }
-    jsRequire(!components.isEmpty(), "expected a provider file: " + path)
-    return String.join(components.toArray(), delimiter: "/")
-}
-
-func jsValidateSpecifier(s: String): Unit {
-    if (s.startsWith("./") || s.startsWith("../")) { jsRelative(s); return }
-    // Host module namespaces (node:fs, bun:sqlite) pass to the host resolver.
-    // A drive prefix, file URL or embedded source is not a host module identifier.
-    var bare = s
-    if (let Some(i) <- s.indexOf(":")) {
-        let scheme = s[..i]
-        jsRequire(scheme.size > 1 && jsIdentifier(scheme) &&
-            !["file","data","javascript"].contains(scheme.toAsciiLower()), "unsafe module specifier " + s)
-        bare = s[i+1..]
-    }
-    jsRequire(!bare.isEmpty() && !bare.startsWith(".") && !bare.startsWith("/") && !bare.contains(":") &&
-        !bare.contains("\\") && !bare.contains("%") && !bare.contains("?") && !bare.contains("#"), "unsafe module specifier " + s)
-    for (part in bare.split("/", removeEmpty: false)) {
-        jsRequire(!part.isEmpty() && part != ".." && part != ".", "invalid module specifier " + s)
-    }
-}
-
 private func jsHex(b: UInt8): String {
     let digits = "0123456789ABCDEF"
     let hi = Int64(b / 16)

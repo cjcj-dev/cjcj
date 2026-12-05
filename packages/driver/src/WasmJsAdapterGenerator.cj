@@ -515,7 +515,18 @@ function invocationImports(options) {
       view.setUint32(4*i,ptr,true); ptr += b.length;
     }); return 0;
   }
+  const sharedBytes = bytes => typeof SharedArrayBuffer !== 'undefined' && bytes.buffer instanceof SharedArrayBuffer;
   return {
+    fd_close(fd) { return fd >= 0 && fd <= 2 ? 0 : 8; },
+    fd_fdstat_get(fd,out) {
+      if (fd < 0 || fd > 2) return 8;
+      const stat = region(out >>> 0,24);
+      new Uint8Array(stat.buffer,stat.byteOffset,24).fill(0);
+      stat.setUint8(0,2); // character device
+      stat.setBigUint64(8,fd === 0 ? 2n : 64n,true); // FD_READ or FD_WRITE
+      return 0;
+    },
+    fd_seek(fd,offset,whence,out) { return fd >= 0 && fd <= 2 ? 70 : 8; },
     args_sizes_get: (n,s) => sizes(argv,n,s), args_get: (t,p) => write(argv,t,p),
     environ_sizes_get: (n,s) => sizes(environ,n,s), environ_get: (t,p) => write(environ,t,p),
     fd_write(fd,iov,n,out) {
@@ -525,7 +536,7 @@ function invocationImports(options) {
         const start=vec.getUint32(i*8,true), len=vec.getUint32(i*8+4,true);
         region(start,len); const bytes = new Uint8Array(memory.buffer,start,len);
         if (node) (fd === 1 ? process.stdout : process.stderr).write(bytes);
-        else (fd === 1 ? console.log : console.error)(decoder.decode(bytes));
+        else (fd === 1 ? console.log : console.error)(decoder.decode(sharedBytes(bytes) ? bytes.slice() : bytes));
         total += len;
       }
       region(out >>> 0,4).setUint32(0,total,true); return 0;
@@ -542,8 +553,11 @@ function invocationImports(options) {
     random_get(p,n) {
       if (!globalThis.crypto) return 52;
       region(p >>> 0,n >>> 0);
-      for (let i=0;i<(n>>>0);i+=65536)
-        crypto.getRandomValues(new Uint8Array(memory.buffer,(p>>>0)+i,Math.min(65536,(n>>>0)-i)));
+      for (let i=0;i<(n>>>0);i+=65536) {
+        const bytes = new Uint8Array(memory.buffer,(p>>>0)+i,Math.min(65536,(n>>>0)-i));
+        if (sharedBytes(bytes)) bytes.set(crypto.getRandomValues(new Uint8Array(bytes.length)));
+        else crypto.getRandomValues(bytes);
+      }
       return 0;
     },
     proc_exit(code) { throw new CommandExit(code); }

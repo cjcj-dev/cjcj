@@ -266,6 +266,7 @@ public open class GlobalOptions <: Option {
     public var frontendMode: Bool = false
     public let environment: EnvironmentOptions = EnvironmentOptions()
     public var host: TripleInfo = TripleInfo()
+    public var wasmJsInterop: CoreOption<WasmJsInterop> = None
     public var wasmThreads: Bool = false
     public var wasmTailCall: Bool = false
     public var wasmRelaxedSimd: Bool = false
@@ -465,6 +466,7 @@ public open class GlobalOptions <: Option {
         target.os = other.target.os
         target.env = other.target.env
         target.apiLevel = other.target.apiLevel
+        wasmJsInterop = other.wasmJsInterop
         wasmThreads = other.wasmThreads
         wasmTailCall = other.wasmTailCall
         wasmRelaxedSimd = other.wasmRelaxedSimd

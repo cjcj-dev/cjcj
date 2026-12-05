@@ -14,6 +14,7 @@
   package-configuration = {}
 
 [dependencies]
+  "cjcj::sema" = { path = "../sema" }
   "cjcj::basic" = { path = "../basic" }
   "cjcj::frontend" = { path = "../frontend" }
   "cjcj::frontend_tool" = { path = "../frontend_tool" }

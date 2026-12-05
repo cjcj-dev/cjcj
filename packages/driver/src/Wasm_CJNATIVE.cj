@@ -1,6 +1,7 @@
 package cjcj::driver
 
 import std.collection.*
+import std.fs.File as ManifestFile
 
 // Commands, reactors and JS modules are statically linked core Wasm products.
 public class Wasm_CJNATIVE <: Gnu {
@@ -123,8 +124,34 @@ public class Wasm_CJNATIVE <: Gnu {
         } else {
             tool.AppendArg("-lc")
         }
+        if (js) {
+            tool.successors.add(Tool("EmitWasmJsBundle", driverOptions.environment.allVariables, { =>
+                PublishJsBundle(output)
+            }))
+        }
         backendCmds.add(MakeSingleToolBatch(tool))
         return true
+    }
+
+    private func PublishJsBundle(output: String): Bool {
+        let mode = if (driverOptions.outputMode == OutputMode.EXECUTABLE) { "exe" } else { "dylib" }
+        let api = driverOptions.wasmJsInterop
+        let source = api.map({ m => m.manifest }) ?? wasmJsHeader
+        let assets = driverOptions.wasmJsAssets.toArray()
+        let packages = ArrayList<WasmJsAssetPackage>()
+        let identities = api.map({ m => m.packages }) ?? [driverOptions.moduleName]
+        for (id in identities) {
+            packages.add(WasmJsAssetPackage(if (id.isEmpty()) { "default" } else { id }, ".", assets: assets))
+        }
+        try {
+            WasmJsBundleEmitter.EmitBundle(output, source, packages.toArray(), threads: driverOptions.wasmThreads,
+                mode: mode)
+            ManifestFile.writeTo(output + ".wasm-js-exports", source.toArray())
+            return true
+        } catch (e: Exception) {
+            eprintln("error: cannot publish JavaScript bundle for " + output + ": " + e.message)
+            return false
+        }
     }
 
     private func AddWasmStdArchive(pkg: String, cangjieLibPath: String, archives: ArrayList<String>,

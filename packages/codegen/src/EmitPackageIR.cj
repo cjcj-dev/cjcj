@@ -138,6 +138,10 @@ internal func GenSubCHIRPackage(cgMod: CGModule): Unit {
     for (chirFunc in subCHIRPackage.chirImportedCFuncs) {
         EmitImportedCFuncIR(cgMod, chirFunc)
     }
+    let options = cgMod.GetCGContext().GetCGPkgContext().GetGlobalOptions()
+    if (options.target.os == OSType.JS && (let Some(surface) <- options.wasmJsInterop)) {
+        EmitWasmJsInterop(cgMod, surface)
+    }
 }
 
 // Reset generation follows declarations into other split modules. It must finish

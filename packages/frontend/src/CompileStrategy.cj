@@ -4,6 +4,7 @@ import cjcj::ast.AddCurFile
 import cjcj::ast.TokenKind
 import cjcj::conditional_compilation.ConditionalCompilation
 import cjcj::lex.TokenVecMap
+import cjcj::option.OSType
 import cjcj::parse.Parser as RealParser
 import cjcj::basic.DiagCategory
 import cjcj::macro_pkg.MacroExpansion
@@ -54,7 +55,8 @@ func ParseAndMergeCjd(ci: CompilerInstance, cjdInfo: (String, String)): Unit {
         sourceManager.AddSource(cjoPath, sourceCode[1], packageName: Some(cjdInfo[0]), isCjmpFile: isCjmpFile)
     }
     let fileAst = RealParser(fileId, sourceCode[1], ci.diag.AsBasicDiagnosticEngine(),
-        ci.diag.GetSourceManager(), parseDeclFile: true).ParseTopLevel()
+        ci.diag.GetSourceManager(), parseDeclFile: true)
+        .SetWasmJsInteropEnabled(ci.invocation.globalOptions.target.os == OSType.JS).ParseTopLevel()
     let pkg = Package(cjdInfo[0])
     fileAst.curPackage = Some(pkg)
     pkg.files.add(fileAst)
@@ -427,6 +429,7 @@ private class FullCompileStrategyImpl {
         let options = s.ci.invocation.globalOptions
         return RealParser(curFile[1], curFile[0], s.ci.diag.AsBasicDiagnosticEngine(), s.ci.GetSourceManager(),
             attachComment: options.enableAddCommentToAst, parseDeclFile: options.compileCjd)
+            .SetWasmJsInteropEnabled(options.target.os == OSType.JS)
     }
 
     public func DeleteFileInPackage(pkg: Package, filePath: String): Unit {

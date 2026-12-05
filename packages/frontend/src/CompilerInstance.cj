@@ -1,5 +1,8 @@
 package cjcj::frontend
 
+import cjcj::sema.NativeFFI.WasmJS.WasmJsSurface
+import cjcj::option.OSType as WasmTargetOS
+
 import cjcj::ast.PackageDecl as RealASTPackageDecl
 import cjcj::ast.StructTy as RealASTStructTy
 import cjcj::ast.{ASTCloner, PrintNode}
@@ -716,12 +719,18 @@ public class CompilerInstance {
         return true
     }
 
+    private var wasmJsSurface: ?WasmJsSurface = None
+
     public func PerformMangling(): Bool {
         mangler = RealCHIRMangler(invocation.globalOptions.enableCompileTest)
         PrepareManglerContexts(mangler)
         for ((_, ctx) in mangler.manglerCtxTable) { ctx.Freeze() }
         mangler.lambdaCounter = Int64(cachedInfo.lambdaCounter)
         ManglingHelpFunction(mangler)
+        if (let Some(surface) <- wasmJsSurface) {
+            invocation.globalOptions.wasmJsInterop = Some(surface.BindMangledNames())
+            wasmJsSurface = None
+        }
         cachedInfo.lambdaCounter = UInt64(mangler.lambdaCounter)
         mangler.ClearManglerCtxTable()
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpAST()) {
@@ -759,6 +768,11 @@ public class CompilerInstance {
         SeedFaithfulSemaResolvedImports(semaInstance)
         let checker = FaithfulSemaTypeChecker(Some(semaInstance))
         checker.TypeCheckForPackages(srcPkgs)
+        if (invocation.globalOptions.target.os == WasmTargetOS.JS && diag.GetErrorCount() == 0) {
+            let surface = WasmJsSurface()
+            surface.Resolve(srcPkgs, invocation.globalOptions, diag.AsBasicDiagnosticEngine())
+            wasmJsSurface = Some(surface)
+        }
         semaInstance.typeManager.ReleaseSemaQueryCaches()
         for (pkg in srcPkgs) {
             if (let Some(ctx) <- semaInstance.GetASTContextByPackage(Some(pkg))) {

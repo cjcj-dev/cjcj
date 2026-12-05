@@ -431,7 +431,7 @@ public func PreCheckAnnoForCFFI(decl: Decl, diag: BasicDiagnosticEngine): Unit {
         }
     }
     if (let Some(funcDecl) <- (decl as FuncDecl)) {
-        if (IsExternalForeign(decl) && !IsArkTSDecl(decl)) {
+        if (IsExternalForeign(decl) && !IsArkTSDecl(decl) && !decl.TestAttr(Attribute.JS_IMPORT)) {
             decl.EnableAttr(Attribute.NO_MANGLE)
             funcDecl.linkage = Linkage.INTERNAL
         }
@@ -575,6 +575,8 @@ public func CheckUnsafeInvoke(
             return
         }
         if (IsGatedArkTSDecl(resolved)) { return }
+        if (resolved.TestAttr(Attribute.JS_IMPORT) && !resolved.TestAttr(Attribute.UNSAFE) &&
+            !resolved.GetTy().getOrThrow().String().contains("CPointer<")) { return }
         var isUnsafe = resolved.TestAttr(Attribute.UNSAFE) || IsExternalForeign(resolved)
         if (let Some(funcTy) <- (resolved.GetTy().getOrThrow() as FuncTy)) {
             isUnsafe = isUnsafe || funcTy.isC

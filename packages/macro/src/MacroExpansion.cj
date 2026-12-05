@@ -1,5 +1,7 @@
 package cjcj::macro_pkg
 
+import cjcj::option.OSType
+
 import std.collection.*
 import std.sort.*
 import cjcj::ast.{AddCurFile, Diagnose, DiagnoseRefactor}
@@ -526,6 +528,7 @@ public class MacroExpansion {
             let newParser = GeneratedParser(debugFileID, newBuffer, ci.GetDiag(), ci.GetDiag().GetSourceManager(),
                 attachComment: ci.GetGlobalOptions().enableAddCommentToAst)
             newParser.SetCompileOptions(ci.GetGlobalOptions())
+            newParser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
             let names = SplitQualifiedName(file.curPackage.getOrThrow().fullPackageName)
             let moduleName = if (names.size > 1) { names[0] } else { "" }
             newParser.SetModuleName(moduleName).EnableCustomAnno()
@@ -550,6 +553,7 @@ public class MacroExpansion {
                 attachComment: ci.GetGlobalOptions().enableAddCommentToAst,
                 parseDeclFile: ci.GetGlobalOptions().compileCjd)
             generatedParser.SetCompileOptions(ci.GetGlobalOptions())
+            generatedParser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
             generatedParser.SetPrimaryDecl(macCall.RequireInvocation().outerDeclIdent)
             generatedParser.EnableCustomAnno()
             let parsedNodes = if (let Some(scopeKind) <- invocation.scopeKind) {

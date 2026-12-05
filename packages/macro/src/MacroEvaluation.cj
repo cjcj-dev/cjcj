@@ -5,6 +5,7 @@ import cjcj::basic.GetLineTerminator
 import cjcj::basic.DiagCategory as EvalParsedDiagCategory
 import cjcj::basic.DiagnosticEngine as EvalParsedDiagnosticEngine
 import cjcj::lex.{Lexer as RealLexer, StringPartKind}
+import cjcj::option.OSType
 import cjcj::parse.IsArkTSInteropAnnotationEnabled
 import cjcj::parse.IsBuiltinAnnotation as ParseIsBuiltinAnnotation
 import cjcj::parse.Parser as EvalParser
@@ -76,14 +77,14 @@ private func isEscapedAt(pos: Position, escapePosVec: ArrayList<Position>): Bool
 }
 
 private func hasMacroCallToEval(moduleName: String, inputTokens: ArrayList<Token>, curIndex: Int64,
-    escapePosVec: ArrayList<Position>, requireAdjacent: Bool, arktsEnabled: Bool): Bool {
+    escapePosVec: ArrayList<Position>, requireAdjacent: Bool, arktsEnabled: Bool, wasmJsEnabled: Bool): Bool {
     if (curIndex >= inputTokens.size - 1 || inputTokens[curIndex].Value() != "@") {
         return false
     }
     if (isEscapedAt(inputTokens[curIndex].Begin(), escapePosVec)) {
         return false
     }
-    if (ParseIsBuiltinAnnotation(moduleName, inputTokens[curIndex + 1].Value(), arktsEnabled)) {
+    if (ParseIsBuiltinAnnotation(moduleName, inputTokens[curIndex + 1].Value(), arktsEnabled, wasmJsEnabled: wasmJsEnabled)) {
         return false
     }
     return !isModalAfterAt(inputTokens, curIndex, requireAdjacent) &&
@@ -105,12 +106,12 @@ private func hasChildMacroCall(macCall: MacroCall): Bool {
 }
 
 private func hasMacroCallInTokens(tokens: ArrayList<Token>, moduleName: String, currentIdentifier: String,
-    arktsEnabled: Bool): Bool {
+    arktsEnabled: Bool, wasmJsEnabled: Bool): Bool {
     var idx: Int64 = 0
     while (idx + 1 < tokens.size) {
         if (tokens[idx].Value() == "@" && !isModalAfterAt(tokens, idx, false) &&
             IsIdentifierOrContextualKeyword(tokens[idx + 1].kind) &&
-            !ParseIsBuiltinAnnotation(moduleName, tokens[idx + 1].Value(), arktsEnabled) &&
+            !ParseIsBuiltinAnnotation(moduleName, tokens[idx + 1].Value(), arktsEnabled, wasmJsEnabled: wasmJsEnabled) &&
             tokens[idx + 1].Value() != currentIdentifier) {
             return true
         }
@@ -432,7 +433,7 @@ private func forwardEvaluationParserDiagnostics(parserDiag: EvalParsedDiagnostic
     }
 }
 
-private func CheckMacroCallArgs(macCall: MacroCall, diag: DiagnosticEngine, compileCjd: Bool): Unit {
+private func CheckMacroCallArgs(macCall: MacroCall, diag: DiagnosticEngine, opts: CompilerGlobalOptions): Unit {
     if (macCall.status != MacroEvalStatus.READY) {
         return
     }
@@ -443,7 +444,8 @@ private func CheckMacroCallArgs(macCall: MacroCall, diag: DiagnosticEngine, comp
     let parsePos = macCall.GetBeginPos() + macCall.GetIdentifier().size
     let refreshedTokens = refreshTokensPosForMacroArgCheck(invocation.args, parsePos, diag.GetSourceManager())
     let parserDiag = EvalParsedDiagnosticEngine()
-    let parser = EvalParser(refreshedTokens.toArray(), parserDiag, diag.GetSourceManager(), parseDeclFile: compileCjd)
+    let parser = EvalParser(refreshedTokens.toArray(), parserDiag, diag.GetSourceManager(), parseDeclFile: opts.compileCjd)
+    parser.SetWasmJsInteropEnabled(opts.target.os == OSType.JS)
     parser.SetPrimaryDecl(getPrimaryName(invocation))
     if (let Some(macroFile) <- macCall.RequireNode().curFile) {
         parser.SetCurFile(macroFile)
@@ -507,7 +509,7 @@ private func extractDeprecatedAnnotationArgs(anno: Annotation): (String, String,
     return (message, since, strict)
 }
 
-private func IsMacroCallReadyForEval(macCall: MacroCall, diag: DiagnosticEngine, compileCjd: Bool): Bool {
+private func IsMacroCallReadyForEval(macCall: MacroCall, diag: DiagnosticEngine, opts: CompilerGlobalOptions): Bool {
     if (HandleBeforeMacroCallEval(macCall, diag)) {
         return false
     }
@@ -526,7 +528,7 @@ private func IsMacroCallReadyForEval(macCall: MacroCall, diag: DiagnosticEngine,
             refreshMacroCallArgs(macCall, diag)
         }
     }
-    CheckMacroCallArgs(macCall, diag, compileCjd)
+    CheckMacroCallArgs(macCall, diag, opts)
     if (macCall.status == MacroEvalStatus.READY) {
         macCall.status = MacroEvalStatus.EVAL
         return true
@@ -1110,6 +1112,7 @@ public class MacroEvaluation {
         }
         parser.SetForeignBlockModifiers(macCall.GetModifiers())
         parser.SetCompileOptions(ci.GetGlobalOptions())
+        parser.SetWasmJsInteropEnabled(ci.GetGlobalOptions().target.os == OSType.JS)
         let decl = parser.ParseDecl(toEvaluationParsedScopeKind(scopeKind))
         if (!decl.IsMacroCallNode()) {
             curIndex.value++
@@ -1180,7 +1183,7 @@ public class MacroEvaluation {
         if (invocation.macroCallDiagInfo.isCustom) {
             let moduleName = moduleNameForMacroCall(macCall)
             if (hasMacroCallInTokens(invocation.newTokens, moduleName, invocation.macroCallDiagInfo.identifier,
-                IsArkTSInteropAnnotationEnabled(ci.GetGlobalOptions()))) {
+                IsArkTSInteropAnnotationEnabled(ci.GetGlobalOptions()), ci.GetGlobalOptions().target.os == OSType.JS)) {
                 return true
             }
             macCall.status = MacroEvalStatus.FINISH
@@ -1236,6 +1239,7 @@ public class MacroEvaluation {
         var startIndex = Box<Int64>(tokenStartOffset)
         var curIndex = Box<Int64>(tokenStartOffset)
         let arktsEnabled = IsArkTSInteropAnnotationEnabled(ci.GetGlobalOptions())
+        let wasmJsEnabled = ci.GetGlobalOptions().target.os == OSType.JS
         let moduleName = moduleNameForMacroCall(macCall)
         while (curIndex.value < inputTokens.size) {
             let currentToken = inputTokens[curIndex.value]
@@ -1255,7 +1259,7 @@ public class MacroEvaluation {
                 startIndex.value = curIndex.value
                 continue
             }
-            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec, !reEval, arktsEnabled)) {
+            if (!hasMacroCallToEval(moduleName, inputTokens, curIndex.value, escapePosVec, !reEval, arktsEnabled, wasmJsEnabled)) {
                 curIndex.value++
                 continue
             }
@@ -1306,7 +1310,7 @@ public class MacroEvaluation {
         while (progress) {
             progress = false
             for (macCall in pMacroCalls) {
-                if (IsMacroCallReadyForEval(macCall, ci.GetDiag(), ci.GetGlobalOptions().compileCjd)) {
+                if (IsMacroCallReadyForEval(macCall, ci.GetDiag(), ci.GetGlobalOptions())) {
                     EvalOneMacroCall(macCall)
                     SetMacroCallEvalResult(macCall, ci.GetDiag())
                     progress = true
@@ -1322,7 +1326,7 @@ public class MacroEvaluation {
         while (true) {
             let ready = ArrayList<MacroCall>()
             for (macCall in pMacroCalls) {
-                if (IsMacroCallReadyForEval(macCall, ci.GetDiag(), ci.GetGlobalOptions().compileCjd)) {
+                if (IsMacroCallReadyForEval(macCall, ci.GetDiag(), ci.GetGlobalOptions())) {
                     ready.add(macCall)
                 }
             }
