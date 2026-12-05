@@ -10,7 +10,7 @@ const SYSROOT_DIR='third_party/wasi-sysroot';
 
 const target = '--target=wasm32-wasi';
 export const WASM_LOCAL_MODE_CJC_ARGS = Object.freeze([
-  '--experimental', '--enable-local-mode', '--cfg', 'local_mode_api=off',
+  '--experimental', '--enable-local-mode', '--cfg', 'local_mode_api=off', '--cfg', 'arkts_interop=off',
 ]);
 const cSources = dir => fs.readdirSync(dir).filter(name => name.endsWith('.c')).sort();
 
@@ -235,7 +235,7 @@ export function buildWasmStdFull({sdk, stdlibSource, boundscheckSource, pcre2Sou
   const failed = new Set();
   let pcre2;
   for (const name of order) {
-    if (only && !only.includes(name)) continue;
+    if (name === 'std.interop.arkts' || (only && !only.includes(name))) continue;
     const pkg = pkgs.get(name);
     const rec = {name, deps: pkg.deps, files: pkg.files.length, archive: archiveName(name), cjo: `${name}.cjo`, native: [], status: 'BUILT'};
     results.push(rec);
@@ -475,6 +475,7 @@ export function stdlibBuildType(stage,cross){
   return cross||stage==='stage3-std'?'release':'relwithdebinfo';
 }
 export function stdlibBuildFlags(stage,cross){
+  if(cross?.startsWith('ohos-'))return ['--build-args=--cfg=arkts_interop=on'];
   return !cross&&(stage==='std-bootstrap'||stage==='stage1-std')
     ? ['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'] : [];
 }
@@ -484,6 +485,7 @@ export function requiredStdOutputs({stage,cross,tuple,shared,os,include}){
   return [modules+'std.core.cjo','lib/'+tuple+'/libcangjie-std-core.a','runtime/lib/'+tuple+'/libcangjie-std-core'+suffix,
     ...(!cross?['lib/libstdFFI'+shared]:[]),
     ...(!cross&&os==='linux'&&stage==='stage3-std'?[modules+'libstd.core.bc']:[]),
+    ...(cross?.startsWith('ohos-')?[modules+'std.interop.arkts.cjo','lib/'+tuple+'/libcangjie-std-interop.arkts.a']:[]),
     ...(include?[modules+'std.ast.cjo']:[])];
 }
 export function stdlibCmakePath(value,os){

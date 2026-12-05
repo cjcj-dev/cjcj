@@ -1,6 +1,6 @@
 package cjcj::modules
 
-import cjcj::flatbuffers.ReadScalar
+import cjcj::flatbuffers.{ReadScalar, VerifierTemplate}
 
 // ModuleFormat FlatBuffer bindings root and file identifier.
 // ModuleFormat.fbs:14 (file_identifier "CJOF"); ModuleFormat_generated.h:6717-6720
@@ -561,6 +561,7 @@ const MF_PATTERN_VT_VALUES_TYPE: UInt16 = 16u16
 const MF_PATTERN_VT_VALUES: UInt16 = 18u16
 const MF_PATTERN_VT_MATCHBEFORERUNTIME: UInt16 = 20u16
 const MF_PATTERN_VT_NEEDRUNTIMETYPECHECK: UInt16 = 22u16
+const MF_PATTERN_VT_TYMODES: UInt16 = 24u16
 
 // FuncTyInfo. ModuleFormat_generated.h:5818-5820.
 const MF_FUNC_TY_INFO_VT_RETTYPE: UInt16 = 4u16
@@ -601,6 +602,9 @@ const MF_IMPORT_SPEC_VT_HASDOUBLECOLON: UInt16 = 18u16
 const MF_IMPORT_SPEC_VT_WITHIMPLICITEXPORT: UInt16 = 20u16
 // CjoFormat.fbs@abef90c2: optional bool appended at field 9; old data defaults false.
 const MF_IMPORT_SPEC_VT_ISIMPLICITADD: UInt16 = 22u16
+const MF_IMPORT_SPEC_VT_ISCOMPILERINJECTED: UInt16 = 24u16
+const MF_IMPORT_SPEC_VT_HIDESFROMNAMELOOKUP: UInt16 = 26u16
+const MF_IMPORT_SPEC_VT_IMPLICITDEPENDENCY: UInt16 = 28u16
 
 // The native verifier may use the pre-C12 schema and skip this appended field.
 // Validate its presence separately from its value: an absent slot is valid,
@@ -611,13 +615,23 @@ public func VerifyImportSpecImplicitAdd(data: Array<UInt8>, table: Int64): Bool 
     if (vtable < 0 || vtable + 4 > data.size) { return false }
     let vtableSize = Int64(ReadScalar(data, vtable, 0u16))
     if (vtableSize < 4 || vtableSize % 2 != 0 || vtable + vtableSize > data.size) { return false }
-    let slot = Int64(MF_IMPORT_SPEC_VT_ISIMPLICITADD)
-    if (slot >= vtableSize) { return true }
-    let offset = Int64(ReadScalar(data, vtable + slot, 0u16))
-    if (offset == 0) { return true }
     let objectSize = Int64(ReadScalar(data, vtable + 2, 0u16))
-    if (offset < 4 || offset >= objectSize || table + objectSize > data.size) { return false }
-    return data[table + offset] <= 1u8
+    for (field in [MF_IMPORT_SPEC_VT_ISIMPLICITADD, MF_IMPORT_SPEC_VT_ISCOMPILERINJECTED,
+        MF_IMPORT_SPEC_VT_HIDESFROMNAMELOOKUP, MF_IMPORT_SPEC_VT_IMPLICITDEPENDENCY]) {
+        let slot = Int64(field)
+        if (slot >= vtableSize) { break }
+        let offset = Int64(ReadScalar(data, vtable + slot, 0u16))
+        if (offset == 0) { continue }
+        if (offset < 4 || offset >= objectSize || table + objectSize > data.size) { return false }
+        let pos = table + offset
+        if (field == MF_IMPORT_SPEC_VT_IMPLICITDEPENDENCY) {
+            let verifier = VerifierTemplate(data)
+            if (offset + 4 > objectSize || verifier.VerifyOffset(pos) == 0) { return false }
+            let target = pos + Int64(ReadScalar(data, pos, 0u32))
+            if (!verifier.VerifyString(Some(target))) { return false }
+        } else if (data[pos] > 1u8) { return false }
+    }
+    return true
 }
 
 // Imports. ModuleFormat_generated.h:6305.

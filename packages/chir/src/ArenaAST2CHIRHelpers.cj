@@ -1,7 +1,9 @@
 package cjcj::chir
 
+import cjcj::ast.IsExternalForeign
+
 import std.collection.*
-import cjcj::ast.{AttributePack as AstAttributePack, Attribute as AstAttribute, Decl as AstDecl,
+import cjcj::ast.{Attribute as AstAttribute, Decl as AstDecl,
     HasLocalModifier, TokenKind as SourceTokenKind, VarDecl as AstVarDecl}
 import cjcj::ast.Position as AstPosition
 
@@ -31,11 +33,12 @@ public class ElementList {
     }
 }
 
-private func BuildAttr(attrs: AstAttributePack): AttributeInfo {
+func BuildAttr(decl: AstDecl): AttributeInfo {
+    let attrs = decl.GetAttrs()
     let attrInfo = AttributeInfo()
     if (attrs.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) { attrInfo.Enable(Attribute.GENERIC_INSTANTIATED) }
     if (attrs.TestAttr(AstAttribute.STATIC)) { attrInfo.Enable(Attribute.STATIC) }
-    if (attrs.TestAttr(AstAttribute.FOREIGN)) { attrInfo.Enable(Attribute.FOREIGN) }
+    if (IsExternalForeign(decl)) { attrInfo.Enable(Attribute.FOREIGN) }
     if (attrs.TestAttr(AstAttribute.MUT)) { attrInfo.Enable(Attribute.MUT) }
     if (attrs.TestAttr(AstAttribute.INTERNAL)) { attrInfo.Enable(Attribute.INTERNAL) }
     if (attrs.TestAttr(AstAttribute.PUBLIC)) { attrInfo.Enable(Attribute.PUBLIC) }
@@ -63,7 +66,7 @@ private func BuildAttr(attrs: AstAttributePack): AttributeInfo {
 }
 
 func BuildVarDeclAttr(decl: AstVarDecl): AttributeInfo {
-    let attrInfo = BuildAttr(decl.GetAttrs())
+    let attrInfo = BuildAttr(decl)
     if (HasLocalModifier(decl, SourceTokenKind.DEMODE)) { attrInfo.Enable(Attribute.DEMODE) }
     if (!decl.isVar) {
         attrInfo.Enable(Attribute.READONLY)

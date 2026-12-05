@@ -11,6 +11,7 @@ import cjcj::mangle.ASTMangler
 import cjcj::mangle.BaseMangler as RealBaseMangler
 import cjcj::flatbuffers.{FlatBufferBuilder, FlatBufferOffset}
 import cjcj::modules.{INVALID_FORMAT_INDEX, SemaCjoManager, CJO_MAJOR_VERSION, CJO_MINOR_VERSION, CJO_PATCH_VERSION}
+import cjcj::modules.{MF_ANNO_KIND_ARKTS, MF_ANNO_KIND_RAW_VALUE, MF_ANNO_KIND_HAS_THIS}
 import cjcj::modules.CreateFuncTyInfo
 import cjcj::modules.CreateFullId as CreateModuleFullId
 import cjcj::modules.CreateFeatureId as CreateModuleFeatureId
@@ -569,7 +570,13 @@ public class ASTWriter <: Resource {
         let alias = builder.CreateString(content.aliasName.Val())
         let begin = PositionBytes(importSpec.begin)
         let end = PositionBytes(importSpec.end)
-        builder.StartTable(10)
+        let dependency = if (importSpec.implicitDependencyPackage.isEmpty()) { 0u32 } else {
+            builder.CreateString(importSpec.implicitDependencyPackage)
+        }
+        builder.StartTable(13)
+        builder.AddOffset(12, dependency)
+        builder.AddBool(11, importSpec.hidesFromNameLookup)
+        builder.AddBool(10, importSpec.isCompilerInjectedImport)
         builder.AddBool(9, importSpec.TestAttr(Attribute.IMPLICIT_ADD), defaultValue: false)
         builder.AddBool(8, importSpec.withImplicitExport, defaultValue: true)
         builder.AddBool(7, content.hasDoubleColon)
@@ -840,6 +847,7 @@ public class ASTWriter <: Resource {
                 attrs.SetAttr(Attribute.SPECIFIC, false)
             }
         }
+        attrs.SetAttr(Attribute.ARKTS, false)
         let attributes = builder.CreateVectorU64(SaveAttributes(attrs))
         let annotations = SaveAnnotations(decl)
         let typeIndex = if (attrs.TestAttr(Attribute.UNREACHABLE)) {
@@ -2102,7 +2110,7 @@ public class ASTWriter <: Resource {
             types.add(SaveType(typeManager.ObtainsAliasType(Some(typeNode)).getOrThrow()))
         }
         let typesVec = builder.CreateVectorU32(types)
-        return SavePatternTable(7u8, etp, patterns: patternsVec, types: typesVec)
+        return SavePatternTable(7u8, etp, patterns: patternsVec, types: typesVec, additionalTypes: etp.types.toArray())
     }
 
     // Mirrors ExprWriter.cpp:846-863 SaveCommandTypePattern.
@@ -2116,7 +2124,7 @@ public class ASTWriter <: Resource {
             types.add(SaveType(typeManager.ObtainsAliasType(Some(typeNode)).getOrThrow()))
         }
         let typesVec = builder.CreateVectorU32(types)
-        return SavePatternTable(8u8, ctp, patterns: patternsVec, types: typesVec)
+        return SavePatternTable(8u8, ctp, patterns: patternsVec, types: typesVec, additionalTypes: ctp.types.toArray())
     }
 
     private func SavePatternTypeVector(pattern: Pattern): FlatBufferOffset {
@@ -2134,10 +2142,17 @@ public class ASTWriter <: Resource {
 
     private func SavePatternTable(kind: UInt8, pattern: Pattern, patterns!: FlatBufferOffset = 0u32,
         types!: FlatBufferOffset = 0u32, exprs!: FlatBufferOffset = 0u32, matchBeforeRuntime!: Bool = false,
-        needRuntimeTypeCheck!: Bool = false): FlatBufferOffset {
+        needRuntimeTypeCheck!: Bool = false, additionalTypes!: Array<Type> = []): FlatBufferOffset {
         let nodeInfo = PackNodeInfo(pattern)
+        var tyModes = 0u32
+        if (nodeInfo.mode != 0u32 || additionalTypes.any({ t => t.resolvedMode != ASTMode.NOT })) {
+            let modes = ArrayList<FlatBufferOffset>()
+            modes.add(if (nodeInfo.mode != 0u32) { nodeInfo.mode } else { SaveMode(ASTMode.NOT) })
+            for (typeNode in additionalTypes) { modes.add(SaveMode(typeNode.resolvedMode)) }
+            tyModes = builder.CreateVectorOffsets(modes)
+        }
         return CreatePattern(builder, Int64(kind), nodeInfo.begin, nodeInfo.end, patterns, types, exprs, 0u32, 0u32,
-            matchBeforeRuntime, needRuntimeTypeCheck)
+            matchBeforeRuntime, needRuntimeTypeCheck, tyModes: tyModes)
     }
 
     // Mirrors ExprWriter.cpp:136-157 SaveExpression(MemberAccess), using ReferenceInfo from
@@ -2230,8 +2245,20 @@ public class ASTWriter <: Resource {
     // does for every built-in kind; only AnnoKind_Custom carries a target there.
     private func SaveAnnotations(decl: Decl): FlatBufferOffset {
         let annotations = ArrayList<FlatBufferOffset>()
+        var hasArkTSOptions = false
         for (annotation in decl.annotations) {
             match (annotation.kind) {
+                case AstAnnotationKind.ARKTS =>
+                    if (decl.TestAttr(Attribute.ARKTS) && !annotation.args.isEmpty()) {
+                        annotations.add(SaveAnno(annotation, MF_ANNO_KIND_ARKTS, true))
+                        hasArkTSOptions = true
+                    }
+                case AstAnnotationKind.ARKTS_RAW_VALUE =>
+                    annotations.add(SaveAnno(annotation, MF_ANNO_KIND_RAW_VALUE, true))
+                case AstAnnotationKind.ARKTS_HAS_THIS =>
+                    if (!annotation.TestAttr(Attribute.IS_BROKEN)) {
+                        annotations.add(SaveAnno(annotation, MF_ANNO_KIND_HAS_THIS, true))
+                    }
                 case AstAnnotationKind.DEPRECATED =>
                     annotations.add(SaveAnno(annotation, 0u16, true))
                 case AstAnnotationKind.ATTRIBUTE =>
@@ -2275,6 +2302,12 @@ public class ASTWriter <: Resource {
                     }
                 case _ => ()
             }
+        }
+        if (decl.TestAttr(Attribute.ARKTS) && !hasArkTSOptions) {
+            let marker = Annotation()
+            marker.identifier = Identifier("ArkTS")
+            marker.kind = AstAnnotationKind.ARKTS
+            annotations.add(SaveAnno(marker, MF_ANNO_KIND_ARKTS, false))
         }
         return builder.CreateVectorOffsets(annotations)
     }
@@ -2320,7 +2353,14 @@ public class ASTWriter <: Resource {
     private func SaveAnnotationArgs(annotation: Annotation): FlatBufferOffset {
         let args = ArrayList<FlatBufferOffset>()
         for (arg in annotation.args) {
-            let expr = arg.expr.getOrThrow()
+            var expr = arg.expr ?? continue
+            if (annotation.kind == AstAnnotationKind.ARKTS_HAS_THIS && (expr as LitConstExpr).isNone()) {
+                let spelling = CreateLitConstExpr(LitConstKind.STRING, expr.ToString())
+                spelling.begin = expr.begin
+                spelling.end = expr.end
+                spelling.curFile = expr.curFile
+                expr = spelling
+            }
             if (annotation.kind != AstAnnotationKind.ANNOTATION &&
                 (let None <- (expr as LitConstExpr))) {
                 continue

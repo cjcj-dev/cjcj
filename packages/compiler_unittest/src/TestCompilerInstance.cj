@@ -5,7 +5,7 @@ import std.env.*
 import cjcj::ast.*
 import cjcj::driver.HostTripleInfo
 import cjcj::frontend.*
-import cjcj::option.{MockMode, OutputMode}
+import cjcj::option.{EnvironmentType, MockMode, OutputMode}
 import cjcj::utils.{FileUtil, GenerateRandomHexString}
 
 private let DEFAULT_TEST_CANGJIE_HOME: String = "/root/.cjv/toolchains/nightly-1.2.0-alpha.20260619020029"
@@ -68,14 +68,22 @@ private func ConfigureInvocation(invocation: CompilerInvocation, sourcePath: Str
 }
 
 public func CompileSource(code: String, stage!: CompileStage = CompileStage.GENERIC_INSTANTIATION,
-    mockOn!: Bool = false, localMode!: Bool = false): TestCompileResult {
+    mockOn!: Bool = false, localMode!: Bool = false, arkTS!: Bool = false, importDir!: String = ""): TestCompileResult {
     let sourcePath = NewTestSourcePath()
     let _ = FileUtil.WriteToFile(sourcePath, code)
     let diag = DiagnosticEngine()
     let invocation = CompilerInvocation()
     ConfigureInvocation(invocation, sourcePath, mockOn)
+    if (!importDir.isEmpty()) { invocation.globalOptions.importPaths.add(importDir) }
     invocation.globalOptions.enableLocalMode = localMode
+    let hostModules = FileUtil.JoinPath(invocation.globalOptions.cangjieHome + "/modules",
+        invocation.globalOptions.GetCangjieLibTargetPathName())
+    if (arkTS) {
+        invocation.globalOptions.target.env = EnvironmentType.OHOS
+        invocation.globalOptions.experimentalMode = true
+    }
     let instance = CompilerInstance(invocation, diag)
+    if (arkTS) { instance.cangjieModules = hostModules }
     instance.buildTrie = false
     let ok = instance.Compile(stage: stage)
     return TestCompileResult(ok, diag, instance, instance.GetSourcePackages(), sourcePath)

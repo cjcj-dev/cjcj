@@ -925,6 +925,12 @@ public class PackageFormat_Pattern <: Table {
     public func GetTypes(): Option<Vector<UInt32>> {
         return if (let Some(p) <- GetPointer(MF_PATTERN_VT_TYPES)) { Some(Vector<UInt32>(data, p)) } else { None }
     }
+    public func GetTypeMode(index: UInt32): UInt8 {
+        let ptr = GetPointer(MF_PATTERN_VT_TYMODES) ?? return 0u8
+        let modes = Vector<Offset<Any>>(data, ptr)
+        if (index >= modes.size()) { return 0u8 }
+        return PackageFormat_Mode(data, modes.GetOffset(index)).Local()
+    }
     func Verify(verifier: VerifierTemplate): Bool {
         return VerifyTableStart(verifier) &&
             VerifyField<Int8>(verifier, MF_PATTERN_VT_KIND, 1) &&
@@ -945,6 +951,10 @@ public class PackageFormat_Pattern <: Table {
             VerifyConstValueVector(data, verifier, GetPointer(MF_PATTERN_VT_VALUES), GetPointer(MF_PATTERN_VT_VALUES_TYPE)) &&
             VerifyField<Bool>(verifier, MF_PATTERN_VT_MATCHBEFORERUNTIME, 1) &&
             VerifyField<Bool>(verifier, MF_PATTERN_VT_NEEDRUNTIMETYPECHECK, 1) &&
+            VerifyOffset(verifier, MF_PATTERN_VT_TYMODES) &&
+            verifier.VerifyVector(GetPointer(MF_PATTERN_VT_TYMODES), 4) &&
+            verifier.VerifyVectorOfTables(GetPointer(MF_PATTERN_VT_TYMODES),
+                {p: Int64, v: VerifierTemplate => PackageFormat_Mode(data, p).Verify(v)}) &&
             verifier.EndTable()
     }
 }

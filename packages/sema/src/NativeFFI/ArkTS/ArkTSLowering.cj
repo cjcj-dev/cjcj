@@ -228,7 +228,8 @@ public func AttachEnumMembers(desc: ArkTSTypeDesc, classify: (Option<Type>) -> A
         if (!enumTables.contains(ed) && ed.TestAttr(Attribute.IMPORTED) && let Some(mgr) <- imports) {
             let pkg = ed.curFile?.curPackage ?? None
             let (major, minor) = mgr.GetCjoManager().GetPackageCjoVersion(pkg?.fullPackageName ?? "")
-            if (major == CJO_MAJOR_VERSION && minor >= 3 && let Some(table) <- BuildEnum(ed, None, true)) { enumTables[ed] = table }
+            // CJO 2.2 introduced RawValue records in this compiler.
+            if (major == CJO_MAJOR_VERSION && minor >= 2 && let Some(table) <- BuildEnum(ed, None, true)) { enumTables[ed] = table }
         }
         if (let Some(table) <- enumTables.get(ed)) {
             desc.enumMembers.clear()

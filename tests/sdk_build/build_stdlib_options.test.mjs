@@ -75,7 +75,7 @@ function toggleArgs(args){
 }
 
 test('runtime pin supplies the stdlib build switches',()=>{
-  assert.equal(loadPins().repos.runtime.sha,'cfec4a866e25f9b97b7f79f886e738fd57b83bd4');
+  assert.equal(loadPins().repos.runtime.sha,'1aa200268b0c211204703abbb8beb43cc9a344eb');
 });
 
 for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags],['stage3-std',[]]]){
@@ -115,14 +115,16 @@ for(const cross of Object.keys(crossTuples)){
     const tuple=crossTuples[cross],modules=`modules/${tuple}/std`;
     const shared=cross.startsWith('ios-')?'.dylib':'.so';
     const outputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a`,
-      `runtime/lib/${tuple}/libcangjie-std-core${shared}`,`${modules}/std.ast.cjo`];
+      `runtime/lib/${tuple}/libcangjie-std-core${shared}`,
+      ...(cross.startsWith('ohos-')?[`${modules}/std.interop.arkts.cjo`,`lib/${tuple}/libcangjie-std-interop.arkts.a`]:[]),
+      `${modules}/std.ast.cjo`];
     if(cross==='android-aarch64'&&process.platform==='linux'){
       const {child,buildArgs}=runStd(t,'stage1-std',outputs,{cross,include:true});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),[]);
     }
     for(const stage of [undefined,'std-bootstrap','stage1-std','stage3-std']){
-      assert.deepEqual(stdlibBuildFlags(stage,cross),[]);
+      assert.deepEqual(stdlibBuildFlags(stage,cross),cross.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]);
     }
     // WASI uses its own producer. Windows/Linux release overlays come from prebuilt SDKs.
     if(!['wasm32-wasi','windows-x64','linux-x64'].includes(cross)){

@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::ast.IsExternalForeign
+
 import std.collection.*
 import std.sort.*
 import cjcj::utils.OverflowStrategyIndex
@@ -983,7 +985,7 @@ class Translator {
     }
 
     public func Visit(funcDecl: AstFuncDecl): Option<IrVal> {
-        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT, AstAttribute.FOREIGN)) {
+        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT) || IsExternalForeign(funcDecl)) {
             return None
         }
         if (AstIsCommonWithoutDefault(funcDecl)) {
@@ -2811,7 +2813,7 @@ class Translator {
             return false
         }
         return IsOverflowOperator(funcDecl.identifier.Val(),
-            TranslatorAST.RequireFuncType(TranslateType(funcDecl)))
+            TranslatorAST.RequireFuncType(TranslateType(FunctionSignatureNode(funcDecl))))
     }
 
     private func LocalDeclaredTypes(value: IrVal): ArrayList<Type> {
@@ -3461,7 +3463,7 @@ class Translator {
     }
 
     private func TranslateNestedFunc(funcDecl: AstFuncDecl, item!: Option<MonoItem> = None): Option<IrVal> {
-        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT, AstAttribute.FOREIGN)) {
+        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT) || IsExternalForeign(funcDecl)) {
             return None
         }
         let funcBody = funcDecl.funcBody ??
@@ -3470,7 +3472,7 @@ class Translator {
             throw IllegalStateException("faithful AST2CHIR nested FuncDecl has no body")
         let lambdaTrans = SetupContextForLambda(astBody, item.map({ found => found.subst }) ?? subst)
         if (funcDecl.overflowStrategy != OverflowStrategy.NA) { lambdaTrans.scopeOverflow = funcDecl.overflowStrategy }
-        let funcTy = TranslatorAST.RequireFuncType(lambdaTrans.TranslateType(funcDecl))
+        let funcTy = TranslatorAST.RequireFuncType(lambdaTrans.TranslateType(FunctionSignatureNode(funcDecl)))
         let body = emit.CreateBlockGroup()
         let genericTys = ArrayList<GenericType>()
         if (let Some(generic) <- funcBody.generic) {

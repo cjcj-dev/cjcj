@@ -1,5 +1,6 @@
 package cjcj::chir
 
+import cjcj::ast.{IsExternalForeign, Node as AstNode, FuncTy as AstFuncTy}
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::ast.{GetReceiverMode, HasLocalModifier, MonoItem}
 import cjcj::ast.TokenKind as SourceTokenKind
@@ -9,7 +10,6 @@ import std.collection.*
 import cjcj::ast.ASTKind
 import cjcj::ast.ASTKindName
 import cjcj::ast.AnnotationKind as AstAnnotationKind
-import cjcj::ast.AttributePack as AstAttributePack
 import cjcj::ast.Attribute as AstAttribute
 import cjcj::ast.ClassDecl as AstClassDecl
 import cjcj::ast.ClassLikeTy as AstClassLikeTy
@@ -51,36 +51,16 @@ private let ARENA_MANGLE_CFUNC_PREFIX: String = "FC"
 private let ARENA_MANGLE_DOT_PREFIX: String = "."
 private let ARENA_MANGLE_AT_PREFIX: String = "@"
 private let ARENA_MANGLE_WILDCARD_PREFIX: String = "_"
-private func ArenaBuildAttr(attrs: AstAttributePack): AttributeInfo {
-    let attrInfo = AttributeInfo()
-    if (attrs.TestAttr(AstAttribute.GENERIC_INSTANTIATED)) { attrInfo.Enable(Attribute.GENERIC_INSTANTIATED) }
-    if (attrs.TestAttr(AstAttribute.STATIC)) { attrInfo.Enable(Attribute.STATIC) }
-    if (attrs.TestAttr(AstAttribute.FOREIGN)) { attrInfo.Enable(Attribute.FOREIGN) }
-    if (attrs.TestAttr(AstAttribute.MUT)) { attrInfo.Enable(Attribute.MUT) }
-    if (attrs.TestAttr(AstAttribute.INTERNAL)) { attrInfo.Enable(Attribute.INTERNAL) }
-    if (attrs.TestAttr(AstAttribute.PUBLIC)) { attrInfo.Enable(Attribute.PUBLIC) }
-    if (attrs.TestAttr(AstAttribute.PRIVATE)) { attrInfo.Enable(Attribute.PRIVATE) }
-    if (attrs.TestAttr(AstAttribute.PROTECTED)) { attrInfo.Enable(Attribute.PROTECTED) }
-    if (attrs.TestAttr(AstAttribute.ABSTRACT)) { attrInfo.Enable(Attribute.ABSTRACT) }
-    if (attrs.TestAttr(AstAttribute.OPEN)) { attrInfo.Enable(Attribute.VIRTUAL) }
-    if (attrs.TestAttr(AstAttribute.OVERRIDE)) { attrInfo.Enable(Attribute.OVERRIDE) }
-    if (attrs.TestAttr(AstAttribute.REDEF)) { attrInfo.Enable(Attribute.REDEF) }
-    if (attrs.TestAttr(AstAttribute.SEALED)) { attrInfo.Enable(Attribute.SEALED) }
-    if (attrs.TestAttr(AstAttribute.OPERATOR)) { attrInfo.Enable(Attribute.OPERATOR) }
-    if (attrs.TestAttr(AstAttribute.COMPILER_ADD)) { attrInfo.Enable(Attribute.COMPILER_ADD) }
-    if (attrs.TestAttr(AstAttribute.IMPLICIT_ADD)) { attrInfo.Enable(Attribute.NO_DEBUG_INFO) }
-    if (attrs.TestAttr(AstAttribute.GENERIC)) { attrInfo.Enable(Attribute.GENERIC) }
-    if (attrs.TestAttr(AstAttribute.IMPORTED)) { attrInfo.Enable(Attribute.IMPORTED) }
-    if (attrs.TestAttr(AstAttribute.NO_REFLECT_INFO)) { attrInfo.Enable(Attribute.NO_REFLECT_INFO) }
-    if (attrs.TestAttr(AstAttribute.COMMON)) { attrInfo.Enable(Attribute.COMMON) }
-    if (attrs.TestAttr(AstAttribute.SPECIFIC)) { attrInfo.Enable(Attribute.SPECIFIC) }
-    if (attrs.TestAttr(AstAttribute.JAVA_FOREIGN)) { attrInfo.Enable(Attribute.JAVA_FOREIGN) }
-    if (attrs.TestAttr(AstAttribute.OBJ_C_FOREIGN)) { attrInfo.Enable(Attribute.OBJ_C_FOREIGN) }
-    if (attrs.TestAttr(AstAttribute.UNSAFE)) { attrInfo.Enable(Attribute.UNSAFE) }
-    if (attrs.TestAttr(AstAttribute.DOES_NOT_THROW)) { attrInfo.Enable(Attribute.DOES_NOT_THROW) }
-    if (attrs.TestAttr(AstAttribute.OBJ_C_EXPORT)) { attrInfo.Enable(Attribute.OBJ_C_EXPORT) }
-    return attrInfo
+// Sema may use the declaration type for HasThis name lookup. The checked
+// body carries the wrapper's callable signature and its locality mode.
+func FunctionSignatureNode(decl: AstFuncDecl): AstNode {
+    if (decl.TestAttr(AstAttribute.ARKTS_HAS_THIS) && let Some(body) <- decl.funcBody &&
+        let Some(ty) <- body.GetTy() && (ty as AstFuncTy).isSome() && !ty.HasInvalidTy()) {
+        return body
+    }
+    return decl
 }
+
 private func ArenaGetFuncLinkage(opts: GlobalOptions, funcDecl: AstFuncDecl): BasicLinkage {
     if (funcDecl.TestAttr(AstAttribute.IMPORTED)) {
         return funcDecl.linkage
@@ -268,7 +248,7 @@ struct DeclTranslator {
     }
 
     private func SetFuncAttributeAndLinkageType(funcDecl: AstFuncDecl, fn: Function): Unit {
-        fn.AppendAttributeInfo(ArenaBuildAttr(funcDecl.GetAttrs()))
+        fn.AppendAttributeInfo(BuildAttr(funcDecl))
         if (HasLocalModifier(funcDecl, SourceTokenKind.EXCLAVE)) { fn.EnableAttr(Attribute.EXCLAVE) }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_HEAP_ALLOC)) { fn.EnableAttr(Attribute.NO_HEAP_ALLOC) }
         if (funcDecl.HasAnno(AstAnnotationKind.NO_WRITE_BARRIER)) { fn.EnableAttr(Attribute.NO_WRITE_BARRIER) }
@@ -300,7 +280,7 @@ struct DeclTranslator {
             ArenaStartsWith(funcDecl.mangledName, "rt$")) {
             fn.EnableAttr(Attribute.NO_INLINE)
         }
-        if (funcDecl.TestAttr(AstAttribute.FOREIGN)) {
+        if (IsExternalForeign(funcDecl)) {
             fn.EnableAttr(Attribute.IMPORTED)
         }
         fn.SetLinkTypeInfo(ArenaGetFuncLinkage(driver.opts, funcDecl))
@@ -349,7 +329,7 @@ struct DeclTranslator {
             }
             return
         }
-        let funcTy = AdjustFuncType(funcDecl, driver.RequireFuncType(driver.chirType.TranslateType(funcDecl)))
+        let funcTy = TranslateFuncSignature(funcDecl)
         var mangledName = EffectiveFunctionIdentifier(funcDecl)
         if (funcDecl.TestAttr(AstAttribute.NO_MANGLE) && funcTy.IsCFunc()) {
             mangledName += CFFI_FUNC_SUFFIX
@@ -380,7 +360,7 @@ struct DeclTranslator {
     }
 
     private func CreatePseudoImportedFuncSignatureAndSetGlobalCache(funcDecl: AstFuncDecl): Unit {
-        let funcTy = AdjustFuncType(funcDecl, driver.RequireFuncType(driver.chirType.TranslateType(funcDecl)))
+        let funcTy = TranslateFuncSignature(funcDecl)
         let fn = driver.builder.CreateFunction(funcTy, funcDecl.mangledName, srcCodeIdentifier: funcDecl.identifier.Val(),
             rawMangledName: funcDecl.rawMangleName, packageName: funcDecl.fullPackageName)
         driver.AttachFunctionGenericParams(funcDecl, fn)
@@ -416,7 +396,7 @@ struct DeclTranslator {
         if (funcDecl.TestAttr(AstAttribute.GENERIC)) {
             TranslateFunctionGenericUpperBounds(funcDecl)
         }
-        let funcTy = AdjustFuncType(funcDecl, driver.RequireFuncType(driver.chirType.TranslateType(funcDecl)))
+        let funcTy = TranslateFuncSignature(funcDecl)
         let fn = driver.builder.CreateFunction(funcTy, EffectiveMangledName(funcDecl),
             srcCodeIdentifier: funcDecl.identifier.Val(), rawMangledName: EffectiveRawMangledName(funcDecl),
             packageName: EffectivePackageName(funcDecl))
@@ -445,7 +425,7 @@ struct DeclTranslator {
     }
 
     private func ConvertImportedFunctionType(fn: Function, funcDecl: AstFuncDecl): Unit {
-        let funcTy = AdjustFuncType(funcDecl, driver.RequireFuncType(driver.chirType.TranslateType(funcDecl)))
+        let funcTy = TranslateFuncSignature(funcDecl)
         if (fn.GetFuncType().getOrThrow() == funcTy) {
             return
         }
@@ -669,6 +649,11 @@ struct DeclTranslator {
         }
     }
 
+    private func TranslateFuncSignature(decl: AstFuncDecl): FuncType {
+        let ty = driver.chirType.TranslateType(FunctionSignatureNode(decl))
+        return AdjustFuncType(decl, driver.RequireFuncType(ty))
+    }
+
     private func AdjustFuncType(funcDecl: AstFuncDecl, funcTy: FuncType, receiver!: Option<Type> = None): FuncType {
         if (!HasImplicitThisParam(funcDecl)) {
             return funcTy
@@ -696,7 +681,7 @@ struct DeclTranslator {
         } else {
             funcTy.GetReturnType()
         }
-        return driver.builder.context.GetFuncTy(params, retTy)
+        return driver.builder.context.GetFuncTy(params, retTy, modal: funcTy.GetModalInfo())
     }
 
     private func HasImplicitThisParam(funcDecl: AstFuncDecl): Bool {
@@ -762,7 +747,7 @@ struct DeclTranslator {
     }
 
     private func ApplyDeclAttrs(target: Base, decl: AstDecl): Unit {
-        target.AppendAttributeInfo(ArenaBuildAttr(decl.GetAttrs()))
+        target.AppendAttributeInfo(BuildAttr(decl))
         if (decl.TestAttr(AstAttribute.C)) {
             if (let Some(structDef) <- (target as StructDef)) {
                 structDef.SetCStruct(true)

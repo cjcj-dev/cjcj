@@ -663,15 +663,32 @@ private class ArenaInitializerValue {
     @OverflowWrapping
     func Scalar(ty: ChirTypeId, val: InterpreterValue): Option<ConstId> {
         let kind = ArenaWireTypeKind(types.ReadType(ty).kind)
+        // Bytecode imported from a CJO must agree with the declared width and signedness.
+        let numericKind = match (kind) {
+            case TypeKind.TYPE_INT8 => InterpreterValueKind.IINT8
+            case TypeKind.TYPE_INT16 => InterpreterValueKind.IINT16
+            case TypeKind.TYPE_INT32 => InterpreterValueKind.IINT32
+            case TypeKind.TYPE_INT64 => InterpreterValueKind.IINT64
+            case TypeKind.TYPE_INT_NATIVE => InterpreterValueKind.IINTNAT
+            case TypeKind.TYPE_UINT8 => InterpreterValueKind.IUINT8
+            case TypeKind.TYPE_UINT16 => InterpreterValueKind.IUINT16
+            case TypeKind.TYPE_UINT32 => InterpreterValueKind.IUINT32
+            case TypeKind.TYPE_UINT64 => InterpreterValueKind.IUINT64
+            case TypeKind.TYPE_UINT_NATIVE => InterpreterValueKind.IUINTNAT
+            case TypeKind.TYPE_FLOAT16 => InterpreterValueKind.IFLOAT16
+            case TypeKind.TYPE_FLOAT32 => InterpreterValueKind.IFLOAT32
+            case TypeKind.TYPE_FLOAT64 => InterpreterValueKind.IFLOAT64
+            case _ => InterpreterValueKind.IINVALID
+        }
+        if (numericKind != InterpreterValueKind.IINVALID) {
+            if (val.kind != numericKind) { return None }
+            return if (val.IsIntLike()) {
+                Some(ArenaScalarConstant(types, ty, LiteralKind.INT, UInt64(val.GetInt())))
+            } else {
+                Some(ArenaScalarConstant(types, ty, LiteralKind.FLOAT, val.GetFloat().toBits()))
+            }
+        }
         return match (kind) {
-            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 | TypeKind.TYPE_INT32 | TypeKind.TYPE_INT64 |
-                TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 | TypeKind.TYPE_UINT32 |
-                TypeKind.TYPE_UINT64 | TypeKind.TYPE_UINT_NATIVE =>
-                if (val.IsIntLike()) { Some(ArenaScalarConstant(types, ty, LiteralKind.INT, UInt64(val.GetInt()))) }
-                else { None }
-            case TypeKind.TYPE_FLOAT16 | TypeKind.TYPE_FLOAT32 | TypeKind.TYPE_FLOAT64 =>
-                if (val.IsFloatLike()) { Some(ArenaScalarConstant(types, ty, LiteralKind.FLOAT, val.GetFloat().toBits())) }
-                else { None }
             case TypeKind.TYPE_RUNE =>
                 if (val.kind == InterpreterValueKind.IRUNE) {
                     Some(ArenaScalarConstant(types, ty, LiteralKind.RUNE, UInt64(val.GetInt())))
@@ -681,7 +698,9 @@ private class ArenaInitializerValue {
                     Some(ArenaScalarConstant(types, ty, LiteralKind.BOOL, if (val.GetBool()) { 1 } else { 0 }))
                 } else { None }
             case _ =>
-                if (val.kind == InterpreterValueKind.INULLPTR) { Some(ArenaScalarConstant(types, ty, LiteralKind.NULL, 0)) }
+                if (val.kind == InterpreterValueKind.INULLPTR) {
+                    Some(ArenaScalarConstant(types, ty, LiteralKind.NULL, 0))
+                }
                 else { None }
         }
     }
@@ -730,7 +749,8 @@ private class ArenaInitializerValue {
     private func StringValue(ty: ChirTypeId, val: InterpreterValue): Option<ValId> {
         if (val.kind != InterpreterValueKind.ITUPLE) { return None }
         let fields = val.GetElementsRef()
-        if (fields.size < 3 || !fields[1].IsIntLike() || !fields[2].IsIntLike() || fields[1].GetInt() != 0) {
+        if (fields.size < 3 || fields[1].kind != InterpreterValueKind.IUINT32 ||
+            fields[2].kind != InterpreterValueKind.IUINT32 || fields[1].GetInt() != 0) {
             return None
         }
         let array = interpreter.DereferenceValue(fields[0]) ?? return None
@@ -740,7 +760,7 @@ private class ArenaInitializerValue {
         if (size < 0 || size >= data.size) { return None }
         let bytes = Array<UInt8>(size, repeat: 0)
         for (i in 0..size) {
-            if (!data[i + 1].IsIntLike()) { return None }
+            if (data[i + 1].kind != InterpreterValueKind.IUINT8) { return None }
             bytes[i] = UInt8(data[i + 1].GetInt())
         }
         let text = unsafe { String.fromUtf8Unchecked(bytes) }
@@ -793,8 +813,8 @@ private class ArenaInitializerValue {
             else { return None }
         if (items.isEmpty()) { return None }
         let tag = items[0]
-        let index = if (tag.kind == InterpreterValueKind.IBOOL) { if (tag.GetBool()) { 1i64 } else { 0i64 } }
-            else if (tag.IsIntLike()) { tag.GetInt() } else { return None }
+        let index = if (option && !trivial && tag.kind == InterpreterValueKind.IBOOL) { if (tag.GetBool()) { 1i64 } else { 0i64 } }
+            else if ((!option || trivial) && tag.kind == InterpreterValueKind.IUINT32) { tag.GetInt() } else { return None }
         if (index < 0 || index >= Int64(def.constructors.len)) { return None }
         let selector = ArenaConstant(body, block, ArenaScalarConstant(types, tagType,
             if (option) { LiteralKind.BOOL } else { LiteralKind.INT }, UInt64(index)))

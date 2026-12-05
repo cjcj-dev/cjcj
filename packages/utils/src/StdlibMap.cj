@@ -21,6 +21,7 @@ public let STANDARD_LIBS: HashMap<String, String> = { =>
     values.add("std.argopt", "argopt")
     values.add("std.ast", "ast")
     values.add("std.interop", "interop")
+    values.add("std.interop.arkts", "interop.arkts")
     values.add("std.time", "time")
     values.add("std.sync", "sync")
     values.add("std.collection.concurrent", "collection.concurrent")

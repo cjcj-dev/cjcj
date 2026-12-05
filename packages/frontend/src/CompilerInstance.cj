@@ -1072,6 +1072,7 @@ public class CompilerInstance {
         AddSourceToMember()
         if (invocation.globalOptions.scanDepPkg) {
             importManager.getOrThrow().UpdateSearchPath(cangjieModules)
+            importManager.getOrThrow().AddArkTSSupportImports(pkgs, sources: Some(GetSourceManager()))
             depPackageInfo.clear()
             let generated = if (!invocation.globalOptions.inputCjoFile.isEmpty()) {
                 importManager.getOrThrow().GeneratePkgDepInfoByCjo(invocation.globalOptions.inputCjoFile)

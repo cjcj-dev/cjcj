@@ -19,6 +19,9 @@ import cjcj::chir.CHIRContext as RealCHIRContext
 import cjcj::chir.Package as RealCHIRPackage
 import cjcj::modules.{CheckCjoVersionCompat, CjoVersionCompat, CjoVersionTriplet,
     VersionAtLeast, VersionAtMost, VersionExactly, ReadPackageVersionForDiagnostic, VerifyImportSpecImplicitAdd}
+import cjcj::parse.IsArkTSInteropAnnotationEnabled
+import cjcj::sema.NativeFFI.ArkTS.AddArkTSInteropImports
+import cjcj::modules.{MF_ANNO_KIND_ARKTS, MF_ANNO_KIND_RAW_VALUE, MF_ANNO_KIND_HAS_THIS}
 import cjcj::modules.SemaCjoManager
 import cjcj::modules.SemaImportManager
 import cjcj::modules.MacroHostImportManager
@@ -2035,6 +2038,7 @@ public class CjoSignatureMaterializer {
                 funcBody.retType = Some(UpdateType(funcBody.retType, loadedType))
             }
             funcBody.SetTy(funcDecl.GetTy().getOrThrow())
+            funcBody.resolvedMode = funcDecl.resolvedMode
         }
         if (let Some(extendDecl) <- (astDecl as ExtendDecl)) {
             extendDecl.extendedType = Some(UpdateType(
@@ -2069,13 +2073,21 @@ public class CjoSignatureMaterializer {
         astDecl.SetTy(LoadType(declObj.GetType()))
         if (!Ty.IsTyCorrect(astDecl.GetTy()) && isLoadCache) { return }
         LoadGenericConstraintsRef(declObj.GetGeneric(), astDecl.GetGeneric())
-        let rawAnnotations = declObj.GetAnnotations().getOrThrow()
-        CJC_ASSERT(Int64(rawAnnotations.size()) == astDecl.annotations.size)
-        var annotationIndex: UInt32 = 0u32
-        while (annotationIndex < rawAnnotations.size()) {
-            LoadAnnotationBaseExpr(PackageFormat_Anno(data.getOrThrow(),
-                rawAnnotations.GetOffset(annotationIndex)), astDecl.annotations[Int64(annotationIndex)])
-            annotationIndex++
+        if (let Some(rawAnnotations) <- declObj.GetAnnotations()) {
+            let reader = flat.getOrThrow()
+            let nodes = astDecl.annotations.iterator()
+            for (index in 0..Int64(rawAnnotations.size())) {
+                let table = rawAnnotations.GetOffset(UInt32(index))
+                if (reader.U16Field(table, 4, 0u16) != 3u16) { continue }
+                var node = nodes.next()
+                while (let Some(anno) <- node && (anno.kind != AstAnnotationKind.CUSTOM ||
+                    (!anno.isCompileTimeVisible && !astDecl.TestAnyAttr(Attribute.COMMON, Attribute.SPECIFIC)))) {
+                    node = nodes.next()
+                }
+                let annotation = node ?? break
+                if (annotation.identifier.Val() != reader.StringField(table, 6)) { break }
+                LoadAnnotationBaseExpr(PackageFormat_Anno(reader.data, table), annotation)
+            }
         }
         let kind = declObj.GetKind()
         if (kind == MF_DECL_KIND_FUNC_DECL || kind == MF_DECL_KIND_STRUCT_DECL ||
@@ -2249,6 +2261,7 @@ public class CjoSignatureMaterializer {
         let types = patternObj.GetTypes().getOrThrow()
         CJC_ASSERT(types.size() >= 1u32)
         pattern.SetTy(LoadType(types.GetUInt32(0u32)))
+        pattern.resolvedMode = ASTMode.FromWire(patternObj.GetTypeMode(0u32))
         let kind = patternObj.GetKind()
         if (kind == MF_PATTERN_KIND_TUPLE_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
@@ -2265,6 +2278,7 @@ public class CjoSignatureMaterializer {
             LoadPatternRefs(PackageFormat_Pattern(data.getOrThrow(),
                 subPatterns.GetOffset(0u32)), typePattern.pattern.getOrThrow())
             typePattern.typeNode = WrapType(pattern.GetTy())
+            typePattern.typeNode.getOrThrow().resolvedMode = pattern.resolvedMode
         } else if (kind == MF_PATTERN_KIND_ENUM_PATTERN) {
             let subPatterns = patternObj.GetPatterns().getOrThrow()
             let enumPattern = (pattern as EnumPattern).getOrThrow()
@@ -2282,8 +2296,9 @@ public class CjoSignatureMaterializer {
             exceptPattern.types.clear()
             var index: UInt32 = 1u32
             while (index < types.size()) {
-                exceptPattern.types.add(WrapType(Some(LoadType(
-                    types.GetUInt32(index)))).getOrThrow())
+                let typeNode = WrapType(Some(LoadType(types.GetUInt32(index)))).getOrThrow()
+                typeNode.resolvedMode = ASTMode.FromWire(patternObj.GetTypeMode(index))
+                exceptPattern.types.add(typeNode)
                 index++
             }
         } else if (kind == MF_PATTERN_KIND_COMMAND_TYPE_PATTERN) {
@@ -2294,8 +2309,9 @@ public class CjoSignatureMaterializer {
             commandPattern.types.clear()
             var index: UInt32 = 1u32
             while (index < types.size()) {
-                commandPattern.types.add(WrapType(Some(LoadType(
-                    types.GetUInt32(index)))).getOrThrow())
+                let typeNode = WrapType(Some(LoadType(types.GetUInt32(index)))).getOrThrow()
+                typeNode.resolvedMode = ASTMode.FromWire(patternObj.GetTypeMode(index))
+                commandPattern.types.add(typeNode)
                 index++
             }
         }
@@ -2700,6 +2716,9 @@ public class CjoSignatureMaterializer {
         if (reader.U8Field(importTable, 22, 0u8) != 0u8) {
             importSpec.EnableAttr(Attribute.IMPLICIT_ADD)
         }
+        importSpec.isCompilerInjectedImport = reader.U8Field(importTable, 24, 0u8) != 0u8
+        importSpec.hidesFromNameLookup = reader.U8Field(importTable, 26, 0u8) != 0u8
+        importSpec.implicitDependencyPackage = reader.StringField(importTable, 28)
         SetFlatImportAccessLevel(importSpec, FlatImportAccessLevel(reader.U8Field(importTable, 14, 0u8)))
         importSpec.EnableAttr(Attribute.IMPORTED)
         importSpec.curFile = Some(targetFile)
@@ -3073,6 +3092,7 @@ public class CjoSignatureMaterializer {
     // and LoadAnnotation/LoadAnnotationArgs (ASTLoader.cpp:641-708). Bounded faithful slice:
     // built-in annotation kinds plus literal (LitConstExpr) args, matching the writer slice.
     private func ApplyFlatAnnotations(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
+        decl.DisableAttr(Attribute.ARKTS)
         let annos = reader.VectorField(record.table, 24)
         if (annos < 0) {
             return
@@ -3083,7 +3103,11 @@ public class CjoSignatureMaterializer {
             let annoTable = reader.VectorOffsetElement(annos, idx)
             if (annoTable >= 0) {
                 if (let Some(annotation) <- LoadFlatAnnotation(reader, annoTable)) {
-                    decl.annotations.add(annotation)
+                    if (annotation.kind == AstAnnotationKind.ARKTS) { decl.EnableAttr(Attribute.ARKTS) }
+                    if (annotation.kind == AstAnnotationKind.ARKTS_HAS_THIS) { decl.EnableAttr(Attribute.ARKTS_HAS_THIS) }
+                    if (annotation.kind != AstAnnotationKind.ARKTS || !annotation.args.isEmpty()) {
+                        decl.annotations.add(annotation)
+                    }
                 }
             }
             idx++
@@ -3114,35 +3138,40 @@ public class CjoSignatureMaterializer {
             case 9u16 => annotation.kind = AstAnnotationKind.JAVA_HAS_DEFAULT
             case 10u16 => annotation.kind = AstAnnotationKind.ANNOTATION
             case 11u16 => annotation.kind = AstAnnotationKind.JAVA
+            case kind where kind == MF_ANNO_KIND_ARKTS => annotation.kind = AstAnnotationKind.ARKTS
+            case kind where kind == MF_ANNO_KIND_RAW_VALUE => annotation.kind = AstAnnotationKind.ARKTS_RAW_VALUE
+            case kind where kind == MF_ANNO_KIND_HAS_THIS => annotation.kind = AstAnnotationKind.ARKTS_HAS_THIS
             case 12u16 => annotation.kind = AstAnnotationKind.OBJ_C
-            case _ => return None
+            case _ => return UnreadableAnnotation()
         }
+        if (reader.OffsetField(annoTable, 6) < 0) { return UnreadableAnnotation() }
         annotation.identifier = Identifier(reader.StringField(annoTable, 6))
-        LoadFlatAnnotationArgs(reader, annoTable, annotation)
+        if (!LoadFlatAnnotationArgs(reader, annoTable, annotation)) { return UnreadableAnnotation() }
         return annotation
     }
 
     // Mirrors ASTLoader::ASTLoaderImpl::LoadAnnotationArgs (ASTLoader.cpp:694-708). AnnoArg
     // (schema/ModuleFormat.fbs:328-331): field 0 name (slot 4), 1 expr index (slot 6).
     // Reuses LoadFlatExpr (LitConstExpr-only) for the arg expr.
-    private func LoadFlatAnnotationArgs(reader: CjoFlatBuffer, annoTable: Int64, annotation: Annotation): Unit {
+    private func LoadFlatAnnotationArgs(reader: CjoFlatBuffer, annoTable: Int64, annotation: Annotation): Bool {
         let args = reader.VectorField(annoTable, 8)
-        if (args < 0) {
-            return
-        }
-        var idx: Int64 = 0
-        let count = reader.VectorLength(args)
-        while (idx < count) {
+        if (args < 0) { return annotation.kind == AstAnnotationKind.ARKTS }
+        for (idx in 0..reader.VectorLength(args)) {
             let argTable = reader.VectorOffsetElement(args, idx)
-            if (argTable >= 0) {
-                let arg = FuncArg()
-                arg.name = SrcIdentifier(reader.StringField(argTable, 4))
-                let exprIndex = reader.U32Field(argTable, 6, 0u32)
-                arg.expr = LoadFlatExpr(reader, exprIndex)
-                annotation.args.add(arg)
-            }
-            idx++
+            if (argTable < 0 || reader.OffsetField(argTable, 4) < 0) { return false }
+            let expr = LoadFlatExpr(reader, reader.U32Field(argTable, 6, 0u32)) ?? return false
+            if (annotation.kind != AstAnnotationKind.ANNOTATION && !(expr is LitConstExpr)) { return false }
+            let arg = FuncArg()
+            arg.name = SrcIdentifier(reader.StringField(argTable, 4))
+            arg.expr = expr
+            annotation.args.add(arg)
         }
+        return true
+    }
+
+    private func UnreadableAnnotation(): Option<Annotation> {
+        diag.DiagnoseRefactor(DiagKindRefactor.package_unsupported_load, DEFAULT_POSITION, arguments: ["annotation"])
+        return None
     }
 
     private func ApplyFlatDeclHash(reader: CjoFlatBuffer, record: CjoFlatDecl, decl: Decl): Unit {
@@ -3282,6 +3311,12 @@ public class CjoSignatureMaterializer {
             case 94 => Some(Attribute.DOES_NOT_THROW)
             case 95 => Some(Attribute.OBJ_C_EXPORT_REGISTRY_COMPANION)
             case 96 => Some(Attribute.OBJ_C_EXPORT_MOVED_MEMBER_PROXY)
+            case 99 => Some(Attribute.ARKTS_FUNCTION_WRAPPER)
+            case 100 => Some(Attribute.ARKTS_CLASS_WRAPPER)
+            case 101 => Some(Attribute.ARKTS_WRITE_ONLY_PROP)
+            case 102 => Some(Attribute.ARKTS_INTERFACE_WRAPPER)
+            case 103 => Some(Attribute.ARKTS_LOWERED)
+            case 104 => Some(Attribute.ARKTS_HAS_THIS)
             case _ => None
         }
     }
@@ -5827,6 +5862,12 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         }
     }
 
+    func AddArkTSSupportImports(pkgs: ArrayList<Package>, sources!: Option<SourceManager> = None): Unit {
+        AddArkTSInteropImports(pkgs, IsArkTSInteropAnnotationEnabled(globalOptions), diag.AsBasicDiagnosticEngine(),
+            sources, { name => cjoFilePaths.contains(name) ||
+                !FileUtil.FindSerializationFile(name, SERIALIZED_FILE_EXTENSION, searchPath.toArray()).isEmpty() })
+    }
+
     public func GetSearchPath(): ArrayList<String> {
         return searchPath
     }
@@ -5851,10 +5892,11 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         var isProduct = true
         for (file in pkg.files) {
             for (importSpec in file.imports) {
-                if (importSpec.IsImportMulti() || importSpec.TestAttr(Attribute.IMPLICIT_ADD)) {
-                    continue
+                if (importSpec.IsImportMulti() || (importSpec.TestAttr(Attribute.IMPLICIT_ADD) &&
+                    importSpec.implicitDependencyPackage.isEmpty())) { continue }
+                let names = if (importSpec.implicitDependencyPackage.isEmpty()) { GetPossibleCjoNames(importSpec) } else {
+                    ArrayList<String>([importSpec.implicitDependencyPackage])
                 }
-                let names = GetPossibleCjoNames(importSpec)
                 if (names.isEmpty()) {
                     continue
                 }
@@ -6077,6 +6119,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         } else {
             ClearCachesForRebuild()
         }
+        AddArkTSSupportImports(pkgs)
         canInlineImportedSource = CanInlineImportedSource(opts)
         importedPackages.clear()
         packageDecls.clear()
@@ -6387,6 +6430,13 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
     // ImportManager.h:364: the live manager owns the diagnostic engine.
     public func GetDiagnosticEngine(): BasicDiagnosticEngine {
         return diag.AsBasicDiagnosticEngine()
+    }
+
+    public func GetPackageCjoVersion(fullPackageName: String): (UInt8, UInt8) {
+        let info = GetPackageInfo(fullPackageName) ?? return (0u8, 0u8)
+        let loader = info.loader ?? return (0u8, 0u8)
+        let version = loader.GetCjoVersion()
+        return (version.major, version.minor)
     }
 
     public func GetCjoManager(): SemaCjoManager {
@@ -6879,6 +6929,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
 
     private func AddImportedDeclsForFile(pkg: Package, file: File): Unit {
         for (importSpec in file.imports) {
+            if (importSpec.IsImportMulti() || importSpec.hidesFromNameLookup) { continue }
             let declMap = if (importSpec.IsReExport()) { importedDeclsMap } else {
                 GetFileImportedDeclMap(file.fileHash)
             }
@@ -7430,7 +7481,7 @@ public class ImportManager <: SemaImportManager & SemaCjoManager & MacroHostImpo
         let fileImportNamePos = HashMap<File, HashMap<String, BasicRange>>()
         for (file in pkg.files) {
             for (importSpec in file.imports) {
-                if (importSpec.IsImportMulti() || importSpec.IsImportAll()) {
+                if (importSpec.IsImportMulti() || importSpec.IsImportAll() || importSpec.isCompilerInjectedImport) {
                     continue
                 }
                 let im = importSpec.content

@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::ast.IsExternalForeign
+
 import std.collection.*
 import cjcj::ast.ASTKind
 import cjcj::ast.Attribute as AstAttribute
@@ -1000,7 +1002,7 @@ public func CheckCustomTypeDefIsExpected(def: CustomTypeDef, packageName: String
 // Foreign entry points and value-type constructors retain their own ABI.
 public func ConstructorReturnsReceiver(decl: AstFuncDecl): Bool {
     if (!decl.TestAttr(AstAttribute.CONSTRUCTOR) ||
-        decl.TestAnyAttr(AstAttribute.STATIC, AstAttribute.FOREIGN)) {
+        decl.TestAttr(AstAttribute.STATIC) || IsExternalForeign(decl)) {
         return false
     }
     let owner = decl.outerDecl ?? return false

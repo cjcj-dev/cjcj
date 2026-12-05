@@ -231,8 +231,10 @@ public func CreateExpr(builder: FlatBufferBuilder, kind: UInt16, begin: ArrayLis
 // ModuleFormat_generated.h (CreatePattern). values is [ConstValue], kind is int8.
 public func CreatePattern(builder: FlatBufferBuilder, kind: Int64, begin: ArrayList<UInt8>, end: ArrayList<UInt8>,
     patterns: FlatBufferOffset, types: FlatBufferOffset, exprs: FlatBufferOffset, valuesType: FlatBufferOffset,
-    values: FlatBufferOffset, matchBeforeRuntime: Bool, needRuntimeTypeCheck: Bool): FlatBufferOffset {
-    builder.StartTable(10)
+    values: FlatBufferOffset, matchBeforeRuntime: Bool, needRuntimeTypeCheck: Bool,
+    tyModes!: FlatBufferOffset = 0u32): FlatBufferOffset {
+    builder.StartTable(11)
+    builder.AddOffset(10, tyModes)
     builder.AddOffset(7, values)
     builder.AddOffset(6, valuesType)
     builder.AddOffset(5, exprs)

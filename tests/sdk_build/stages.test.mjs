@@ -22,7 +22,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'cfec4a866e25f9b97b7f79f886e738fd57b83bd4');
+  assert.equal(pins.repos.runtime.sha,'1aa200268b0c211204703abbb8beb43cc9a344eb');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -379,6 +379,7 @@ function stdlibFixture(t,tuple,suffix,withAst=false){
     run+'/libcangjie-std-core'+suffix,'lib/libstdFFI'+suffix,lib+'/'+bounds,run+'/'+bounds,lib+'/libcangjie-ast-support.a',
     'schema/old','include/old','third_party/flatbuffers/bin/old','third_party/python/old','third_party/flatbuffers/modules/current'];
   if(withAst)files.push('modules/'+tuple+'/std/std.ast.cjo');
+  if(tuple.startsWith('linux_ohos_'))files.push('modules/'+tuple+'/std/std.interop.arkts.cjo',lib+'/libcangjie-std-interop.arkts.a');
   put(src+'/runtime/stdlib/build.py',`import json, os, pathlib, sys
 with open('calls.jsonl','a') as f: print(json.dumps(sys.argv[1:]),file=f)
 if sys.argv[1]=='build': pathlib.Path('build.heap').write_text(os.environ.get('cjHeapSize', ''))
@@ -1146,6 +1147,7 @@ for(const row of crossRows){
     assert.equal(child.status,0,child.stderr+child.stdout);
     assert.deepEqual(calls.map(args=>args[0]),['clean','build','install']);
     const build=calls[1];
+    assert.equal(build.includes('--build-args=--cfg=arkts_interop=on'),target.startsWith('ohos-'));
     assert.equal(build[build.indexOf('--jobs')+1],'3');
     assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'4096MB');
     assert.deepEqual(build.filter(v=>v.startsWith('--include=')),['--include='+include]);

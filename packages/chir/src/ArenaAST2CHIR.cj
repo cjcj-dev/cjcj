@@ -1,5 +1,7 @@
 package cjcj::chir
 
+import cjcj::ast.IsExternalForeign
+
 import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.DiagArgument as BasicDiagArgument
 import cjcj::basic.DiagKind as BasicDiagKind
@@ -1542,7 +1544,7 @@ public class ArenaAST2CHIR {
         if (funcDecl.TestAttr(AstAttribute.INTRINSIC)) {
             return
         }
-        if (funcDecl.TestAttr(AstAttribute.FOREIGN)) {
+        if (IsExternalForeign(funcDecl)) {
             CollectDeclToList(funcDecl, foreignFuncs, foreignFuncSet)
             return
         }
@@ -2474,7 +2476,7 @@ public class ArenaAST2CHIR {
         if (!MaybeDeserialized(decl)) {
             return None
         }
-        let key = if (decl.TestAttr(AstAttribute.FOREIGN) && decl.IsFunc()) {
+        let key = if (IsExternalForeign(decl) && decl.IsFunc()) {
             decl.rawMangleName
         } else {
             GLOBAL_VALUE_PREFIX + decl.mangledName
@@ -3613,7 +3615,7 @@ public class ArenaAST2CHIR {
     }
 
     private func IsFuncOrVarCandidate(decl: AstDecl, candidateSet: ArenaInitDeclSet): Bool {
-        if (decl.TestAnyAttr(AstAttribute.FOREIGN, AstAttribute.INTRINSIC, AstAttribute.ENUM_CONSTRUCTOR)) {
+        if (IsExternalForeign(decl) || decl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ENUM_CONSTRUCTOR)) {
             return false
         }
         if (decl.TestAttr(AstAttribute.IMPORTED) && !decl.TestAttr(AstAttribute.SRC_IMPORTED)) {

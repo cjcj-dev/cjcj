@@ -31,7 +31,7 @@ private class WrapperImports <: SemaImportManager & SemaCjoManager {
     private let diag = DiagnosticEngine()
     let packageDecls = HashMap<String, PackageDecl>()
     let members = HashMap<String, HashMap<String, ArrayList<Decl>>>()
-    public func GetPackageCjoVersion(_: String): (UInt8, UInt8) { return (2, 3) }
+    public func GetPackageCjoVersion(_: String): (UInt8, UInt8) { return (2, 2) }
     public func GetPackageNameByImport(spec: ImportSpec): String { return spec.content.GetImportedPackageName() }
     public func GetPackageMembers(pkg: String): HashMap<String, ArrayList<Decl>> {
         return members.get(pkg) ?? HashMap<String, ArrayList<Decl>>()

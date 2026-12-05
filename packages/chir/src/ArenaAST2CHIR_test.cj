@@ -4,7 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.{
-    Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
+    ASTMode, Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
     CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
     CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, ExclaveExpr, Expr,
@@ -196,6 +196,34 @@ func ArenaASTExecute(f: ArenaASTFixture, pkg: ChirArenaPackage, name: String): I
 
 @Test
 class ArenaAST2CHIRTest {
+    @TestCase
+    func preparedArkTSWrapperExecutesAsManagedFunction(): Unit {
+        let f = ArenaASTFixture()
+        let wrapper = f.Add("wrapper", [f.Integer(42)], f.intTy)
+        wrapper.EnableAttr(AstAttr.FOREIGN)
+        wrapper.EnableAttr(AstAttr.ARKTS_FUNCTION_WRAPPER)
+        f.Add("caller", [f.Call(wrapper, f.intTy, [])], f.intTy)
+        let (arena, _, _) = f.Arena()
+        @Expect(wrapper.TestAttr(AstAttr.FOREIGN), true)
+        @Expect(ArenaASTExecute(f, arena, "caller"), 42)
+    }
+
+    @TestCase
+    func hasThisWrapperUsesCheckedBodySignature(): Unit {
+        let f = ArenaASTFixture()
+        let wrapper = f.Add("withThis", [f.Integer(7)], f.intTy)
+        wrapper.EnableAttr(AstAttr.ARKTS_HAS_THIS)
+        wrapper.SetTy(f.boolTy)
+        wrapper.funcBody.getOrThrow().resolvedMode = ASTMode.FULL
+        let builder = CHIRBuilder(CHIRContext())
+        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache(), localSlots: true), f.sources, chirWFC: true)
+        let arena = lower.BuildArenaPackage(f.ast)
+        let symbol = (lower.GetGlobalCache().Get(wrapper) as Function).getOrThrow()
+        @Expect(symbol.GetFuncType().getOrThrow().GetModalInfo().local, CHIRMode.MUST)
+        @Expect(wrapper.GetTy().getOrThrow(), f.boolTy)
+        @Expect(ArenaASTExecute(f, arena, "withThis"), 7)
+    }
+
     private func Shape(f: ArenaASTFixture, name: String): Unit {
         let (native, _, _) = f.Arena()
         let legacy = f.IncrementalArena()

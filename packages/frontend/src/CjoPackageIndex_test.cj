@@ -4,7 +4,9 @@ import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::basic.DiagCategory
 import cjcj::mangle.BaseMangler
-import cjcj::option.{MaybeString, OutputMode}
+import cjcj::option.{EnvironmentType, MaybeString, OutputMode}
+import cjcj::sema.NativeFFI.ArkTS.{ArkTSClassifyType, AttachEnumMembers}
+import cjcj::sema.NativeFFI.ArkTS.Utils.ArkTSTypeDesc
 import cjcj::sema.NativeFFI.IsJArray
 import cjcj::sema.NativeFFI.Java.JavaInteropManager
 import cjcj::utils.FileUtil
@@ -109,6 +111,67 @@ private class IndexFixture {
 
 @Test
 class CjoPackageIndexTest {
+    @TestCase
+    func arkTSHasThisContractSurvivesCjoImport(): Unit {
+        let f = IndexFixture()
+        try {
+            let pkg = f.producer.GetSourcePackages()[0]
+            let fn = pkg.files[0].decls.toArray().filter({ d => d.identifier.Val() == "unused" })[0]
+            fn.EnableAttr(Attribute.ARKTS)
+            fn.EnableAttr(Attribute.FOREIGN)
+            fn.EnableAttr(Attribute.ARKTS_FUNCTION_WRAPPER)
+            fn.resolvedMode = ASTMode.FULL
+            let anno = Annotation()
+            anno.kind = AstAnnotationKind.ARKTS_HAS_THIS
+            anno.identifier = Identifier("HasThis")
+            anno.args.add(CreateFuncArg(CreateRefExpr("Left")))
+            fn.annotations.add(anno)
+            let bytes = f.producer.ExportAST(false, pkg)
+            let loader = f.Loader()
+            @Assert(loader.LoadPackageDependencies(bytes))
+            let imported = (loader.MaterializeByName("unused")[0] as FuncDecl).getOrThrow()
+            @Expect(imported.TestAttr(Attribute.ARKTS), true)
+            @Expect(IsArkTSPrepared(imported), true)
+            @Expect(IsExternalForeign(imported), false)
+            @Assert(imported.TestAttr(Attribute.ARKTS_HAS_THIS))
+            @Assert(imported.annotations.size, 1)
+            let arg = imported.annotations[0].args[0].expr.getOrThrow()
+            @Expect((arg as LitConstExpr).getOrThrow().stringValue, "Left")
+            @Expect(imported.funcBody.getOrThrow().resolvedMode, ASTMode.FULL)
+            @Expect((imported.funcBody.getOrThrow().GetTy().getOrThrow() as FuncTy).isSome(), true)
+            @Expect((anno.args[0].expr.getOrThrow() as RefExpr).isSome(), true)
+        } finally { f.Close() }
+    }
+
+    @TestCase
+    func importedArkTSEnumRebuildsRawValuesFromProducerCjo(): Unit {
+        let root = Directory.createTemp(".").toString()
+        try {
+            let lib = IndexCompiler(root, "code.cj", #"package codes
+@ArkTS public foreign enum Code { @RawValue[7] First | Next }"#)
+            let opts = lib.invocation.globalOptions
+            lib.cangjieModules = opts.cangjieHome + "/modules/" + opts.GetCangjieLibTargetPathName()
+            opts.experimentalMode = true
+            opts.target.env = EnvironmentType.OHOS
+            @Assert(lib.Compile(stage: CompileStage.MANGLING))
+            let pkg = lib.GetSourcePackages()[0]
+            SourceFile.writeTo(root + "/codes.cjo", lib.ExportAST(false, pkg))
+            let consumer = IndexCompiler(root, "use.cj", "package client\nimport codes.Code")
+            @Assert(consumer.Compile(stage: CompileStage.IMPORT_PACKAGE))
+            let imports = consumer.importManager.getOrThrow()
+            let ed = imports.GetImportedDecl<EnumDecl>("codes", "Code").getOrThrow()
+            @Expect(ed.TestAttr(Attribute.ARKTS_LOWERED))
+            let desc = ArkTSClassifyType(ed.GetTy())
+            AttachEnumMembers(desc, { _ => ArkTSTypeDesc() }, { _ => ArkTSTypeDesc() }, Some(imports))
+            @Assert(desc.enumMembers.size, 2)
+            @Expect(desc.enumMembers[0].value, "7")
+            @Expect(desc.enumMembers[1].value, "8")
+            let file = ed.curFile.getOrThrow()
+            @Expect(file.imports.toArray().any({ spec => spec.isCompilerInjectedImport &&
+                spec.hidesFromNameLookup && spec.implicitDependencyPackage == "std.core" }))
+        } finally { let _ = removeIfExists(root, recursive: true) }
+    }
+
     @TestCase
     func PreparedExportIdsAndSharedStringsRoundTrip(): Unit {
         let f = IndexFixture(extraSource: "public const func body(): Int64 { 42 }")
