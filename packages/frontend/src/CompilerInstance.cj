@@ -32,13 +32,10 @@ import cjcj::utils.IncrementalCompilationLogger
 import cjcj::utils.InternalError
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{TaskQueue, TaskResult}
-import cjcj::chir.CHIRBuilder as ChirBuilder
-import cjcj::chir.CHIRDeserializer as ChirDeserializer
-import cjcj::chir.CHIRPrinter as ChirPrinter
-import cjcj::chir.ToCHIRPhase as ChirToCHIRPhase
+import cjcj::chir.{ChirArenaDeserializer, ChirArenaPrinter}
 import std.collection.*
+import std.fs.File as FSFile
 import std.sync.AtomicInt64
-import std.core.Box as CoreBox
 
 // Faithful port of C++ RegisterMacroCallDiagInfos (Frontend/CompilerInstance.cpp:935-947).
 func RegisterMacroCallDiagInfos(diag: DiagnosticEngine, pkg: Package): Unit {
@@ -1217,13 +1214,14 @@ public class CompilerInstance {
     }
 
     public func DeserializeCHIR(): Bool {
-        let chirBuilder = ChirBuilder(chirData.getOrThrow().GetRealCHIRContext())
-        let phase = CoreBox<ChirToCHIRPhase>(ChirToCHIRPhase.RAW)
-        ChirDeserializer.Deserialize(invocation.frontendOptions.chirDeserializePath, chirBuilder, phase)
-        ChirPrinter.PrintCHIRSerializeInfo(phase.value, "deserialized.chir")
-        ChirPrinter.PrintPackage(chirData.getOrThrow().GetRealCHIRContext().GetCurPackage().getOrThrow(),
-            "deserialized.chir")
-        return true
+        try {
+            let pkg = ChirArenaDeserializer.Deserialize(invocation.frontendOptions.chirDeserializePath)
+            FSFile.writeTo("deserialized.chir", ChirArenaPrinter.PrintPackage(pkg).toArray())
+            return true
+        } catch (e: Exception) {
+            eprintln("failed to dump CHIR: " + e.message)
+            return false
+        }
     }
 
     public func RefreshASTContexts(): Unit {

@@ -82,7 +82,6 @@ public func ValueIdVecToString(prefix: String, values: ArrayList<Value>, suffix:
         }
     }
     // C++ ToStringUtils.h:56-62 — CJC_ASSERT(ids.size() >= 2), not a thrown exception.
-    // A throw here was swallowed by CHIRPrinter as "open file failed" (silent dump death).
     if (hasExceptionBranch) {
         CJC_ASSERT(ids.size >= 2)
         if (ids.size >= 2) {
