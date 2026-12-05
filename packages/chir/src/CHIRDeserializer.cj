@@ -16,6 +16,8 @@ public class CHIRDeserializer {
         return ChirArenaDeserializer.Deserialize(fileName)
     }
 
+    // ArenaAST2CHIR still needs mutable declaration objects for its specific-part
+    // translation. Its arena cutover can load all files with LoadCommonChirArena.
     public static func Deserialize(fileName: String, chirBuilder: CHIRBuilder, phase: CoreBox<ToCHIRPhase>,
         compilePlatform!: Bool = false): Bool {
         if (FileUtil.IsDir(fileName)) {

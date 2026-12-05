@@ -17,13 +17,46 @@ public class ChirArenaDeserializer {
     }
 
     public static func Deserialize(data: Array<UInt8>): ChirArenaWirePackage {
+        return Decode(data, None)
+    }
+
+    // Each CR01 directory numbers its own declarations from one. Intern the
+    // directories before decoding types or bodies so cross-file references use
+    // stable IDs. A failed input never publishes a partially loaded package.
+    public static func LoadCommonChirArena(files: ArrayList<String>): ChirArenaPackage {
+        ArenaRequire(!files.isEmpty(), "missing common CHIR file")
+        let common = CommonArenaDirectory()
+        let bodies = ArrayList<ChirFuncArena>()
+        var first: Option<ChirArenaWirePackage> = None
+        var last: Option<ChirArenaWirePackage> = None
+        for (file in files) {
+            let (ok, bytes, reason) = FileUtil.ReadBinaryFileToBuffer(file)
+            if (!ok) { throw IllegalArgumentException(reason) }
+            let part = Decode(bytes, Some(common))
+            ArenaRequire(part.literalInit != ARENA_INVALID_ID, "missing common CHIR literal initializer")
+            if (first.isNone()) { first = Some(part) }
+            last = Some(part)
+            bodies.add(all: part.functions)
+        }
+        let header = first.getOrThrow()
+        let tail = last.getOrThrow()
+        let types = common.types
+        let wire = ChirArenaWirePackage(header.name, types, bodies.toArray(), access: header.access,
+            phase: tail.phase, path: header.path, initFunc: tail.initFunc, literalInit: tail.literalInit,
+            globals: Array<GlobalId>(Int64(types.GlobalCount()), { i => UInt32(i) }),
+            definitions: Array<DefId>(Int64(types.DefinitionCount()), { i => UInt32(i) }))
+        wire.metadata = common.metadata
+        return BuildPackage(wire)
+    }
+
+    private static func Decode(data: Array<UInt8>, common: Option<CommonArenaDirectory>): ChirArenaWirePackage {
         ArenaRequire(HasCurrentConstructorABI(data), "invalid CR01 file identifier")
         var options = VerifierOptions()
         options.maxTables = UInt32.Max
         let verifier = VerifierTemplate(data, opts: options)
         ArenaRequire(verifier.VerifyBuffer({ p, v => PackageFormat_CHIRPackage(data, p).Verify(v) }),
             "invalid CR01 FlatBuffer")
-        return ArenaWireDecoder(data, GetCHIRPackage(data), options).Run()
+        return ArenaWireDecoder(data, GetCHIRPackage(data), options, common).Run()
     }
 
     public static func DeserializePackage(data: CPointer<UInt8>, size: Int64): ChirArenaPackage {
@@ -35,16 +68,7 @@ public class ChirArenaDeserializer {
         for (body in wire.functions) {
             let id = body.FunctionId()
             let fn = wire.types.ReadFunction(id)
-            if (!fn.defined) {
-                let params = ArrayList<WireParameter>()
-                for (i in 0..body.ValueCount()) {
-                    let value = body.ValueIdAt(i)
-                    if (ArenaValueTag(value) == ARENA_PARAMETER) {
-                        params.add(WireParameter(wire.types, body, value, wire.metadata))
-                    }
-                }
-                wire.metadata.declarationParams[id] = params.toArray()
-            }
+            if (!fn.defined) { CaptureDeclarationParams(pkg, body) }
             if (fn.defined && ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.IMPORTED)) {
                 pkg.srcCodeImportedFuncs.add(id)
             }
@@ -56,6 +80,17 @@ public class ChirArenaDeserializer {
             }
         }
         return pkg
+    }
+
+    private static func CaptureDeclarationParams(pkg: ChirArenaPackage, body: ChirFuncArena): Unit {
+        let params = ArrayList<WireParameter>()
+        for (i in 0..body.ValueCount()) {
+            let value = body.ValueIdAt(i)
+            if (ArenaValueTag(value) == ARENA_PARAMETER) {
+                params.add(WireParameter(pkg.typeArena, body, value, pkg.wireMetadata))
+            }
+        }
+        pkg.wireMetadata.declarationParams[body.FunctionId()] = params.toArray()
     }
 
     // The downstream frontend still needs cold declaration shells. Publish them
@@ -81,6 +116,84 @@ public class ChirArenaDeserializer {
             })
         })
         return builder.context.GetCurPackage().getOrThrow()
+    }
+
+    // Bindings and selected method IDs belong to the loaded package. Update the
+    // selected methods' private types and every operand naming a changed function.
+    public static func ConvertCommonPrivateTypes(pkg: ChirArenaPackage, methods: HashSet<FuncId>,
+        bindings: HashMap<ChirTypeId, ChirTypeId>): Unit {
+        if (methods.isEmpty() || bindings.isEmpty()) { return }
+        let types = pkg.typeArena
+        let convert = { ty: ChirTypeId => ArenaOptSubstitute(types, ty, bindings) }
+        for (id in methods) {
+            var row = types.ReadFunction(id)
+            row.signature = convert(row.signature)
+            row.sourceSignature = convert(row.sourceSignature)
+            let params = row.genericParams
+            row.genericParams = types.StoreDeclarationIds(Array<ChirTypeId>(Int64(params.len),
+                { i => convert(types.DeclarationIdAt(params, UInt32(i))) }))
+            types.SetFunction(id, row)
+            if (let Some(extra) <- pkg.wireMetadata.funcs.get(id)) {
+                for (i in 0..extra.annotations.len) {
+                    let at = extra.annotations.start + i
+                    let annotation = pkg.wireMetadata.annotations[at]
+                    if (annotation.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && annotation.present) {
+                        pkg.wireMetadata.annotations[at] = ArenaAnnotationSlot(annotation.kind, UInt64(row.sourceSignature))
+                    }
+                }
+            }
+        }
+        for (id in 0..pkg.FunctionCount()) {
+            let body = pkg.GetBody(id) ?? continue
+            let selected = methods.contains(id)
+            body.Unfreeze()
+            for (i in 0..body.ValueCount()) {
+                let value = body.ValueIdAt(i)
+                let slot = body.ReadValue(value)
+                let tag = ArenaValueTag(value)
+                if (tag == ARENA_FUNCTION && methods.contains(slot.meta)) {
+                    body.UpdateValueType(value, types.ReadFunction(slot.meta).signature)
+                } else if (selected && (tag == ARENA_LOCAL || tag == ARENA_PARAMETER || tag == ARENA_LITERAL)) {
+                    body.UpdateValueType(value, convert(slot.typeId))
+                }
+            }
+            if (selected) {
+                for (block in 0..body.BlockCount()) {
+                    let span = body.CatchTypes(block)
+                    if (span.len != 0) {
+                        body.SetCatchTypes(block, Array<ChirTypeId>(Int64(span.len), { i => convert(body.IdAt(span, UInt32(i))) }))
+                    }
+                }
+                for (expr in 0..body.ExprCount() where !body.IsDeleted(expr)) {
+                    ConvertPayload(body, expr, convert)
+                }
+                if (!types.ReadFunction(id).defined) { CaptureDeclarationParams(pkg, body) }
+            }
+            body.Freeze()
+        }
+    }
+
+    private static func ConvertPayload(body: ChirFuncArena, expr: ExprId, convert: (ChirTypeId) -> ChirTypeId): Unit {
+        let span = body.Payload(expr)
+        if (span.len == 0) { return }
+        let kind = ArenaExprKind(body.ReadExpr(expr).kind)
+        let words = Array<UInt64>(Int64(span.len), { i => body.WordAt(span, UInt32(i)) })
+        let convertList = { index: Int64 =>
+            let list = ArenaSpan.Unpack(words[index])
+            words[index] = body.StoreIds(Array<UInt32>(Int64(list.len), { i => convert(body.IdAt(list, UInt32(i))) })).Pack()
+        }
+        match (ArenaOpcodePayload(kind)) {
+            case ArenaPayloadFormat.Type => words[0] = UInt64(convert(UInt32(words[0])))
+            case ArenaPayloadFormat.Lambda =>
+                words[0] = UInt64(convert(UInt32(words[0])))
+                convertList(4)
+            case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
+                convertList(0)
+                words[1] = UInt64(convert(UInt32(words[1])))
+            case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation => convertList(0)
+            case _ => return
+        }
+        body.SetExprPayload(expr, words)
     }
 
     // Compatibility conversion for callers that still consume a legacy package.
@@ -185,11 +298,24 @@ private func WireLocation(raw: Option<PackageFormat_DebugLocation>): DebugLocati
     return INVALID_LOCATION
 }
 
+private class CommonArenaDirectory {
+    let types = ChirTypeArena()
+    let metadata = WireMetadata()
+    let functions = HashMap<StrId, FuncId>()
+    let globals = HashMap<StrId, GlobalId>()
+    let definitions = HashMap<UInt64, DefId>()
+    let binders = HashMap<StrId, UInt32>()
+}
+
 private class ArenaWireDecoder {
     let data: Array<UInt8>
     let verifier: VerifierTemplate
-    let types = ChirTypeArena()
-    let metadata = WireMetadata()
+    let types: ChirTypeArena
+    var metadata: WireMetadata
+    let common: Option<CommonArenaDirectory>
+    private var defIds: Array<DefId> = []
+    private let previousDefs = HashSet<UInt32>()
+    private let previousValues = HashSet<UInt32>()
     let values: WireDirectory
     let exprs: WireDirectory
     private let defs: WireDirectory
@@ -205,7 +331,11 @@ private class ArenaWireDecoder {
     private let pendingHosts = HashMap<FuncId, UInt32>()
     let parameters = HashMap<UInt32, (FuncId, ValId)>()
 
-    init(data: Array<UInt8>, pkg: PackageFormat_CHIRPackage, options: VerifierOptions) {
+    init(data: Array<UInt8>, pkg: PackageFormat_CHIRPackage, options: VerifierOptions,
+        common: Option<CommonArenaDirectory>) {
+        this.common = common
+        types = common.map({ c => c.types }) ?? ChirTypeArena()
+        metadata = common.map({ c => c.metadata }) ?? WireMetadata()
         this.pkg = pkg
         this.data = data
         verifier = VerifierTemplate(data, opts: options)
@@ -218,14 +348,14 @@ private class ArenaWireDecoder {
     func Run(): ChirArenaWirePackage {
         let bodies = ArrayList<ChirFuncArena>()
         let globals = ArrayList<GlobalId>()
-        let defIds = Array<DefId>(Int64(defs.count), { _ => types.ReserveDefinition(DefSlot()) })
+        defIds = Array<DefId>(Int64(defs.count), { i => ReserveDefinition(UInt32(i) + 1) })
         for (i in 0..values.count) {
             let id = i + 1
             let kind = values.Kind(id)
             VerifyWireAnnotations(ValueBase(id).GetBase().getOrThrow())
-            if (kind == CHIRFB_VALUE_ELEM_FUNCTION) { funcIds[id] = types.AddFunction(FuncSlot()) }
+            if (kind == CHIRFB_VALUE_ELEM_FUNCTION) { funcIds[id] = ReserveValue(id, true) }
             if (kind == CHIRFB_VALUE_ELEM_GLOBAL_VAR) {
-                globalIds[id] = types.AddGlobal(GlobalSlot())
+                globalIds[id] = ReserveValue(id, false)
                 globals.add(globalIds[id])
             }
         }
@@ -237,15 +367,26 @@ private class ArenaWireDecoder {
                 types.SetTypeAuxiliary(T(id), WireIds(raw.GetUpperBounds()).map({ t => T(t) }))
             }
         }
-        for (i in 0..defs.count) { Definition(i + 1) }
+        for (i in 0..defs.count where !previousDefs.contains(i + 1)) { Definition(i + 1) }
         for (i in 0..values.count) {
             let id = i + 1
+            if (previousValues.contains(id)) { continue }
             if (funcIds.contains(id)) { FunctionDecl(id) }
             if (globalIds.contains(id)) { Global(id) }
         }
         for (i in 0..values.count) {
             let id = i + 1
-            if (funcIds.contains(id)) { bodies.add(WireBodyDecoder(this, id).Run()) }
+            if (!funcIds.contains(id)) { continue }
+            if (previousValues.contains(id)) {
+                // Validate duplicate bodies and their references without replacing
+                // the first definition or its per-parameter/debug metadata.
+                let retained = metadata
+                metadata = WireMetadata()
+                WireBodyDecoder(this, id).Run()
+                metadata = retained
+            } else {
+                bodies.add(WireBodyDecoder(this, id).Run())
+            }
         }
         for (i in 0..values.count) {
             let id = i + 1
@@ -272,6 +413,51 @@ private class ArenaWireDecoder {
         return result
     }
 
+    private func ReserveDefinition(id: UInt32): DefId {
+        if (let Some(c) <- common) {
+            let base = PackageFormat_CustomTypeDef(data, Parent(defs.Pos(id)))
+            let key = (UInt64(defs.Kind(id)) << 32) | UInt64(S(base.GetIdentifier()))
+            if (let Some(existing) <- c.definitions.get(key)) {
+                previousDefs.add(id)
+                var row = types.ReadDefinition(existing)
+                row.attrBits = row.attrBits | ArenaAttr(Attribute.PREVIOUSLY_DESERIALIZED)
+                types.SetDefinition(existing, row)
+                return existing
+            }
+            let slot = types.ReserveDefinition(DefSlot())
+            c.definitions[key] = slot
+            return slot
+        }
+        return types.ReserveDefinition(DefSlot())
+    }
+
+    private func ReserveValue(id: UInt32, function: Bool): UInt32 {
+        let allocate = { => if (function) { types.AddFunction(FuncSlot()) } else { types.AddGlobal(GlobalSlot()) } }
+        let c = common ?? return allocate()
+        let name = S(ValueBase(id).GetIdentifier())
+        let index = if (function) { c.functions } else { c.globals }
+        if (let Some(existing) <- index.get(name)) {
+            previousValues.add(id)
+            if (function) {
+                var row = types.ReadFunction(existing)
+                row.attrBits = row.attrBits | ArenaAttr(Attribute.PREVIOUSLY_DESERIALIZED)
+                types.SetFunction(existing, row)
+            } else {
+                var row = types.ReadGlobal(existing)
+                row.attrBits = row.attrBits | ArenaAttr(Attribute.PREVIOUSLY_DESERIALIZED)
+                types.SetGlobal(existing, row)
+            }
+            return existing
+        }
+        let slot = allocate()
+        index[name] = slot
+        return slot
+    }
+
+    private func LoadedAttributes(bits: UInt64): UInt64 {
+        if (common.isSome()) { bits | ArenaAttr(Attribute.DESERIALIZED) } else { bits }
+    }
+
     func S(raw: Option<FlatBufferString>): StrId {
         return if (let Some(s) <- raw) { types.strings.Intern(s.str()) } else { ARENA_INVALID_ID }
     }
@@ -279,7 +465,7 @@ private class ArenaWireDecoder {
     func G(id: UInt32): GlobalId { if (id == 0) { ARENA_INVALID_ID } else { globalIds[id] } }
     func D(id: UInt32): DefId {
         ArenaRequire(id <= defs.count, "invalid CR01 definition ID")
-        return if (id == 0) { ARENA_INVALID_ID } else { id - 1 }
+        return if (id == 0) { ARENA_INVALID_ID } else { defIds[Int64(id - 1)] }
     }
     func Parent(pos: Int64): Int64 { WireTable(data, pos).GetPointer(4).getOrThrow() }
     func OptionalType(id: UInt32): ChirTypeId {
@@ -318,8 +504,11 @@ private class ArenaWireDecoder {
             row.defId = D(def)
         } else if (tag == CHIRFB_TYPE_ELEM_GENERIC_TYPE) {
             let g = PackageFormat_GenericType(data, pos)
-            row.binderId = types.ReserveBinder()
             row.nameId = S(g.GetIdentifier())
+            if (let Some(c) <- common) {
+                row.binderId = c.binders.get(row.nameId) ?? types.ReserveBinder()
+                c.binders[row.nameId] = row.binderId
+            } else { row.binderId = types.ReserveBinder() }
             row.auxBits = UInt64(S(g.GetSrcCodeIdentifier()))
         } else if (tag == CHIRFB_TYPE_ELEM_FUNC_TYPE) {
             let fn = PackageFormat_FuncType(data, pos)
@@ -456,7 +645,7 @@ private class ArenaWireDecoder {
         row.linkageName = S(base.GetRawMangledName())
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
-        row.attrBits = val.GetBase().getOrThrow().GetAttributes()
+        row.attrBits = LoadedAttributes(val.GetBase().getOrThrow().GetAttributes())
         row.defined = fn.GetBody() != 0
         row.kind = fn.GetFuncKind()
         row.isCFFIWrapper = fn.GetIsCFFIWrapper()
@@ -501,7 +690,7 @@ private class ArenaWireDecoder {
         row.linkageName = S(base.GetRawMangledName())
         row.packageName = S(base.GetPackageName())
         row.owner = D(base.GetField(CHIRFB_GLOBAL_VALUE_VT_DECLAREDPARENT, 0u32))
-        row.attrBits = v.GetBase().getOrThrow().GetAttributes()
+        row.attrBits = LoadedAttributes(v.GetBase().getOrThrow().GetAttributes())
         let initId = raw.GetInitializer()
         if (initId != 0) {
             let fn = funcIds.contains(initId)
@@ -527,7 +716,7 @@ private class ArenaWireDecoder {
         row.sourceName = S(base.GetSrcCodeIdentifier())
         row.packageName = S(base.GetPackageName())
         row.typeId = OptionalType(base.GetType())
-        row.attrBits = base.GetBase().getOrThrow().GetAttributes()
+        row.attrBits = LoadedAttributes(base.GetBase().getOrThrow().GetAttributes())
         row.genericDecl = D(base.GetGenericDecl())
         row.methods = types.StoreDeclarationIds(WireIds(base.GetMethods()).map({ f => F(f) }))
         row.staticMembers = types.StoreDeclarationIds(WireIds(base.GetStaticMemberVars()).map({ g => G(g) }))
@@ -538,7 +727,7 @@ private class ArenaWireDecoder {
             member.name = S(raw.GetName())
             member.linkageName = S(raw.GetRawMangledName())
             member.typeId = T(raw.GetType())
-            member.attrBits = raw.GetAttributes()
+            member.attrBits = LoadedAttributes(raw.GetAttributes())
             member.initializer = F(raw.GetInitializerFunc())
             member.owner = D(raw.GetOuterDef())
             var m = Extra(raw.GetAnnoInfo())
@@ -609,7 +798,7 @@ private class ArenaWireDecoder {
                     let parent = types.ReadType(row.superClass)
                     ArenaRequire(ArenaWireTypeKind(parent.kind) == TypeKind.TYPE_CLASS, "invalid CR01 superclass type")
                     // T validated the class definition ID. Its arena row may still be pending.
-                    ArenaRequire(PackageFormat_ClassDef(data, defs.Pos(parent.defId + 1)).GetIsClass(),
+                    ArenaRequire(PackageFormat_ClassDef(data, defs.Pos(PackageFormat_CustomType(data, wireTypes.Pos(sup)).GetCustomTypeDef())).GetIsClass(),
                         "CR01 superclass is an interface")
                     parents.add(row.superClass)
                 }
