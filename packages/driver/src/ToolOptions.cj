@@ -37,8 +37,11 @@ public func SetMtripleOption(setOptionHandler: (String) -> Unit, driverOptions: 
     let canSetMtriple = driverOptions.IsCrossCompiling() || driverOptions.target.IsMinGW()
     SetOptionIf(setOptionHandler, canSetMtriple, "--mtriple=" + driverOptions.target.GetEffectiveTripleString())
     if (driverOptions.target.IsWasm()) {
+        // LLVM 15 lowers i128 libcalls to multiple results with +multivalue.
+        // The JS runtime's compiler-rt uses the conventional hidden result pointer.
+        let multi = if (driverOptions.target.os == OSType.JS) { "-multivalue" } else { "+multivalue" }
         var features = "+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+simd128," +
-            "+multivalue,+reference-types,+extended-const,+exception-handling"
+            multi + ",+reference-types,+extended-const,+exception-handling"
         if (driverOptions.wasmThreads) { features += ",+atomics" }
         if (driverOptions.wasmTailCall) { features += ",+tail-call" }
         if (driverOptions.wasmRelaxedSimd) { features += ",+relaxed-simd" }

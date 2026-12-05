@@ -6917,7 +6917,7 @@ public class IRBuilder2 <: Resource {
                 throw IllegalStateException("ThisType is used outside a method")
             }
             let rawFunction = currentFunction.GetRawFunction()
-            let thisArgIndex: UInt32 = if (unsafe { LLVMSelfhostFunctionHasStructRetAttr(rawFunction) } != 0) {
+            let thisArgIndex: UInt32 = if (currentFunction.IsSRet() || unsafe { LLVMSelfhostFunctionHasStructRetAttr(rawFunction) } != 0) {
                 1u32
             } else {
                 0u32

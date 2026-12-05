@@ -63,8 +63,9 @@ private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: A
         return None
     }
 
-    let llvmFunc = irBuilder.GetCGModule().GetOrInsertCGFunction(parentFunc).GetRawFunction()
-    if (unsafe { LLVMSelfhostFunctionHasStructRetAttr(llvmFunc) } != 0) {
+    let function = irBuilder.GetCGModule().GetOrInsertCGFunction(parentFunc)
+    let llvmFunc = function.GetRawFunction()
+    if (function.IsSRet() || unsafe { LLVMSelfhostFunctionHasStructRetAttr(llvmFunc) } != 0) {
         return Some(unsafe { LLVMGetParam(llvmFunc, 0u32) })
     }
 
