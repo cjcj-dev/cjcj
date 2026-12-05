@@ -13,6 +13,11 @@ extend<Y> EnumTest<Y> {
 func identity<T>(value: T): T { value }
 func first<X, Y>(x: X, _: Y): X { x }
 
+// This template is emitted even when no concrete caller collects its lambda's callee.
+public func deferredIdentity<T>(_: T): () -> Int16 {
+    { => identity<Int16>(41) }
+}
+
 main(): Int64 {
     let y = EnumTest<Int64>.Item(17)
     let nested = identity(first(y, y)).transform(y)

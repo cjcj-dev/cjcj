@@ -1899,6 +1899,7 @@ class Translator {
         }
         trans.currentBlock = currentBlock
         trans.currentFunc = currentFunc
+        trans.currentAstFuncDecl = currentAstFuncDecl
         for ((nodeId, value) in exprValueTable) {
             trans.exprValueTable[nodeId] = value
         }
