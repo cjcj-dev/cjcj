@@ -122,6 +122,7 @@ private unsafe func WasmJsHandleCall(module: LLVMModuleHandle, ir: LLVMBuilderRe
     }
     let ty = CGType.GetCodeGenFunctionType(context, result, ArrayList<LLVMTypeRef>([
         if (op == "acquire") { ptr } else { i32 }, i32]))
+    var call = LLVMNullValue()
     try (name = LibC.mallocCString("cjw_handle_" + op).asResource(),
         tag = LibC.mallocCString("cjw_class_kind_" + owner).asResource(),
         args = LibC.malloc<LLVMValueRef>(count: 2).asResource()) {
@@ -135,8 +136,9 @@ private unsafe func WasmJsHandleCall(module: LLVMModuleHandle, ir: LLVMBuilderRe
         }
         args.value.write(if (op == "acquire") { LLVMBuildPointerCast(ir, value, ptr, label) } else { value })
         (args.value + 1).write(LLVMBuildPtrToInt(ir, kind, i32, label))
-        return LLVMBuildCall2(ir, ty, fn, args.value, 2u32, label)
+        call = LLVMBuildCall2(ir, ty, fn, args.value, 2u32, label)
     }
+    return call
 }
 
 private func EmitWasmJsLifecycle(module: LLVMModuleHandle, ir: LLVMBuilderRef, b: WasmJsBinding,

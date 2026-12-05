@@ -5,12 +5,12 @@ import std.fs.*
 
 // Preserve each struct's field order. The archive's module mode belongs to its
 // build, while JSPI and the other ABI requirements follow its exported API.
-func MergeWasmJsRecords(main: WasmJsExportRecord, dependencies: Array<WasmJsExportRecord>): WasmJsExportRecord {
+func MergeWasmJsRecords(primary: WasmJsExportRecord, dependencies: Array<WasmJsExportRecord>): WasmJsExportRecord {
     let lines = ArrayList<String>([wasmJsHeader])
     let flags = HashSet<String>()
     let declarations = HashMap<String, String>()
     let seen = HashSet<String>()
-    for (record in [main].concat(dependencies)) {
+    for (record in [primary].concat(dependencies)) {
         // Compare the complete declaration, including overloads and ordered
         // fields. Deduplicating individual rows can silently combine two APIs.
         let locals = HashMap<String, ArrayList<String>>()
@@ -27,7 +27,7 @@ func MergeWasmJsRecords(main: WasmJsExportRecord, dependencies: Array<WasmJsExpo
             locals.add(name, values)
         }
         for ((name, values) in locals) {
-            let declaration = String.join(values, delimiter: "\n")
+            let declaration = String.join(values.toArray(), delimiter: "\n")
             if (let Some(old) <- declarations.get(name)) {
                 jsRequire(old == declaration, "conflicting JavaScript export " + name)
             } else { declarations.add(name, declaration) }
@@ -39,7 +39,7 @@ func MergeWasmJsRecords(main: WasmJsExportRecord, dependencies: Array<WasmJsExpo
             if (seen.add(line)) { lines.add(line) }
         }
     }
-    for (row in main.rows where row[0] == "module") { lines.add(String.join(row, delimiter: "\t")) }
+    for (row in primary.rows where row[0] == "module") { lines.add(String.join(row, delimiter: "\t")) }
     if (!flags.isEmpty()) { lines.add("features\t" + String.join(flags.toArray(), delimiter: "\t")) }
     return WasmJsExportRecord.Parse(String.join(lines.toArray(), delimiter: "\n"))
 }

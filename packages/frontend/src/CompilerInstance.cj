@@ -744,7 +744,7 @@ public class CompilerInstance {
         let compatibleSDKVersion = invocation.globalOptions.passedWhenKeyValue.get("APILevel_level") ?? ""
         if (invocation.globalOptions.target.os == WasmTargetOS.JS) { wasmJsSurface = Some(WasmJsSurface()) }
         for (pkg in srcPkgs) {
-            if (let Some(surface) <- wasmJsSurface) { surface.Prepare(pkg) }
+            if (let Some(surface) <- wasmJsSurface) { surface.Prepare(pkg, diag.AsBasicDiagnosticEngine(), GetSourceManager()) }
             FaithfulDesugarBeforeTypeCheck(pkg,
                 desugarMacrocall: invocation.globalOptions.enableMacroInLSP,
                 compatibleSDKVersion: compatibleSDKVersion)

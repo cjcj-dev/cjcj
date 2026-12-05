@@ -644,6 +644,11 @@ async function importsFor(options) {
       const label = p[1] + ' ' + p[2] + ' ' + f.name;
       let fn;
       if (kind === 'method') fn = (obj,...args) => obj[f.name](...args);
+      else if (kind.startsWith('static-method:')) {
+        const cls = m[kind.slice('static-method:'.length)];
+        check(typeof cls?.[f.name] === 'function','Missing static method ' + label);
+        fn = cls[f.name].bind(cls);
+      }
       else if (kind === 'get-property') fn = obj => obj[f.name];
       else if (kind === 'set-property') fn = (obj,v) => { obj[f.name] = v; };
       else {

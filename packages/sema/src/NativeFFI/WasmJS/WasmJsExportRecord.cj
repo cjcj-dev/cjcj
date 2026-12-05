@@ -119,7 +119,8 @@ public class JsOperation {
         var width = row.size
         if (op == "import" && row[width-1].startsWith("as=")) {
             let binding = row[width-1].removePrefix("as=")
-            jsRequire(["construct","read","get","set","method","get-property","set-property"].contains(binding),
+            jsRequire(["construct","read","get","set","method","get-property","set-property"].contains(binding) ||
+                (binding.startsWith("static-method:") && jsIdentifier(binding.removePrefix("static-method:"))),
                 "invalid provider operation " + binding)
             width--
             if (["read","get"].contains(binding)) { jsRequire(count == 0, "getter takes arguments") }

@@ -20,7 +20,7 @@ class JsClassBridges {
                 if (owner.GetGeneric().isSome()) { continue }
                 let members = ArrayList<JsClassEntry>()
                 entries.add(owner, members)
-                func bridge(kind: String, member: Decl, parameters: ArrayList<FuncParam>, result: Type,
+                func bridge(kind: String, member: Decl, parameters: ArrayList<FuncParam>, result: ?Type,
                     value: Expr): Unit {
                     let body = CreateFuncBody(ArrayList<FuncParamList>([CreateFuncParamList(parameters)]),
                         result, CreateBlock(ArrayList<Node>([value])), None)
@@ -39,18 +39,42 @@ class JsClassBridges {
                     return ArrayList<FuncParam>([CreateFuncParam("$self", CreateRefType(own), None, None)])
                 }
                 bridge("identity", owner, receiver(), CreateRefType(own), CreateRefExpr("$self"))
+                func property(member: VarDecl) {
+                    let t = member.typeNode ?? return
+                    let name = member.identifier.Val()
+                    bridge("get", member, receiver(), cloneType(t), CreateMemberAccess(CreateRefExpr("$self"), name))
+                    if (member.isVar) {
+                        let params = receiver()
+                        params.add(CreateFuncParam("value", cloneType(t), None, None))
+                        bridge("set", member, params, PrimitiveType("Unit"),
+                            CreateAssignExpr(CreateMemberAccess(CreateRefExpr("$self"), name), CreateRefExpr("value")))
+                    }
+                }
+                let hasCtor = owner.GetMemberDecls().toArray().any { m =>
+                    m.TestAnyAttr(Attribute.CONSTRUCTOR, Attribute.PRIMARY_CONSTRUCTOR) || m is PrimaryCtorDecl
+                }
+                if (!hasCtor && !owner.TestAttr(Attribute.ABSTRACT)) {
+                    bridge("ctor", owner, ArrayList<FuncParam>(), CreateRefType(own),
+                        CreateCallExpr(CreateRefExpr(own), ArrayList<FuncArg>()))
+                }
                 for (member in owner.GetMemberDecls() where
                     !member.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED, Attribute.JS_EXPORT_IGNORE) &&
                     (!member.TestAttr(Attribute.COMPILER_ADD) || member.TestAttr(Attribute.PRIMARY_CONSTRUCTOR))) {
                     let name = member.identifier.Val()
-                    if (let Some(method) <- (member as FuncDecl)) {
-                        if (method.IsFinalizer() || method.GetGeneric().isSome()) { continue }
-                        let ctor = method.TestAttr(Attribute.CONSTRUCTOR) || method.TestAttr(Attribute.PRIMARY_CONSTRUCTOR)
-                        let stat = method.TestAttr(Attribute.STATIC)
+                    let bodyOpt = if (let Some(f) <- (member as FuncDecl)) {
+                        if (f.IsFinalizer() || f.GetGeneric().isSome()) { continue }
+                        f.funcBody
+                    } else { (member as PrimaryCtorDecl).flatMap({ f => f.funcBody }) }
+                    if (let Some(body) <- bodyOpt) {
+                        let ctor = member.TestAttr(Attribute.CONSTRUCTOR) || member is PrimaryCtorDecl
+                        if (ctor && owner.TestAttr(Attribute.ABSTRACT)) { continue }
+                        let stat = member.TestAttr(Attribute.STATIC)
                         let params = if (ctor || stat) { ArrayList<FuncParam>() } else { receiver() }
                         let args = ArrayList<FuncArg>()
-                        let body = method.funcBody.getOrThrow()
                         for (p in body.paramLists[0].params) {
+                            if (p.isMemberParam && !p.TestAnyAttr(Attribute.PRIVATE, Attribute.PROTECTED, Attribute.JS_EXPORT_IGNORE)) {
+                                property(p)
+                            }
                             let label = p.identifier.Val()
                             params.add(CreateFuncParam(label, cloneType(p.typeNode.getOrThrow()), None, None))
                             args.add(CreateFuncArg(CreateRefExpr(label), if (p.isNamedParam) { label } else { "" }))
@@ -58,21 +82,11 @@ class JsClassBridges {
                         let callee: Expr = if (ctor) { CreateRefExpr(own) } else {
                             CreateMemberAccess(CreateRefExpr(if (stat) { own } else { "$self" }), name)
                         }
-                        let result: Type = if (ctor) { CreateRefType(own) } else {
-                            body.retType.map(cloneType) ?? PrimitiveType("Unit")
-                        }
+                        let result: ?Type = if (ctor) { Some(CreateRefType(own)) } else { body.retType.map(cloneType) }
                         bridge(if (ctor) { "ctor" } else if (stat) { "static-method" } else { "method" },
-                            method, params, result, CreateCallExpr(callee, args))
+                            member, params, result, CreateCallExpr(callee, args))
                     } else if (let Some(field) <- (member as VarDecl)) {
-                        if (field.typeNode.isNone() || field.TestAttr(Attribute.STATIC)) { continue }
-                        let t = field.typeNode.getOrThrow()
-                        bridge("get", field, receiver(), cloneType(t), CreateMemberAccess(CreateRefExpr("$self"), name))
-                        if (field.isVar) {
-                            let params = receiver()
-                            params.add(CreateFuncParam("value", cloneType(t), None, None))
-                            bridge("set", field, params, PrimitiveType("Unit"),
-                                CreateAssignExpr(CreateMemberAccess(CreateRefExpr("$self"), name), CreateRefExpr("value")))
-                        }
+                        if (!field.TestAttr(Attribute.STATIC)) { property(field) }
                     }
                 }
             }

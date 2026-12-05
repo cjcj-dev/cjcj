@@ -146,8 +146,9 @@ public class Wasm_CJNATIVE <: Gnu {
                 eprintln("error: cannot collect JavaScript dependencies for " + output + ": " + e.message)
                 return false
             }
+            let merged = source
             tool.successors.add(Tool("EmitWasmJsBundle", driverOptions.environment.allVariables, { =>
-                PublishJsBundle(output, source, deps.packages.toArray())
+                PublishJsBundle(output, merged, deps.packages.toArray())
             }))
         }
         backendCmds.add(MakeSingleToolBatch(tool))

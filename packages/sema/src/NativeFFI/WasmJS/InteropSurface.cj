@@ -1,11 +1,11 @@
 package cjcj::sema.NativeFFI.WasmJS
 
 import cjcj::ast.{ASTMode, Attribute, ClassDecl, ClassTy, Decl, Diagnose, FuncDecl, FuncTy, InterfaceDecl, Package, PropDecl, Ty, VarDecl, WasmJsAnnotationInfo}
-import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine}
+import cjcj::basic.{DiagArgument, DiagKind, DiagnosticEngine, SourceManager}
 import cjcj::option.{GlobalOptions, OutputMode, WasmJsBinding, WasmJsInterop}
 import std.collection.*
 
-private func annotation(d: Decl): WasmJsAnnotationInfo {
+func annotation(d: Decl): WasmJsAnnotationInfo {
     for (a in d.annotations) {
         if (let Some(info) <- a.wasmJsInfo) { return info }
     }
@@ -33,10 +33,12 @@ public class WasmJsSurface {
     private let groups = HashSet<String>()
     private var asyncCalls = false
     private var manifest = ""
+    private let foreignClasses = JsForeignBridges()
     private let classes = JsClassBridges()
     private let classNames = HashSet<String>()
 
-    public func Prepare(pkg: Package): Unit {
+    public func Prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
+        foreignClasses.prepare(pkg, diag, sources)
         PrepareWasmJsGlobals(pkg)
         classes.prepare(pkg)
     }
@@ -97,6 +99,7 @@ public class WasmJsSurface {
                 packages.add(pkg.fullPackageName)
                 for (file in pkg.files) {
                     for (d in file.decls where d.TestAnyAttr(Attribute.JS_IMPORT, Attribute.JS_EXPORT)) {
+                        if (foreignClasses.isGenerated(d)) { continue }
                         current = d
                         project(pkg.fullPackageName, d)
                     }
@@ -199,6 +202,32 @@ public class WasmJsSurface {
         let imported = d.TestAttr(Attribute.JS_IMPORT)
         jsRequire(d.GetGeneric().isNone(), "generic boundary declaration " + cj)
         let prefix = "cjw_" + symbolPart(pkg) + symbolPart(cj)
+        if (let Some(imports) <- foreignClasses.entries.get(d)) {
+            let id = provider(pkg, info)
+            for (entry in imports) {
+                let ty = (entry.function.GetTy().getOrThrow() as FuncTy).getOrThrow()
+                let params = Array<String>(ty.paramTys.size, { i =>
+                    if (entry.objectParams[i]) { "JSObject" } else { ty.paramTys[i].String() }
+                })
+                let result = if (entry.objectResult) { "JSObject" } else { ty.retTy.String() }
+                jsRequire(coreScalar(result) || entry.objectResult, "unsupported provider result " + result)
+                let symbol = prefix + "_" + symbolPart(entry.operation) + symbolPart(entry.name) +
+                    String.join(params.map(symbolPart), delimiter: "")
+                let fields = ArrayList<String>(["import",id,entry.name,"cangjie_js",symbol,
+                    if (info.isAsync) { "Async<" + result + ">" } else { result },params.size.toString()])
+                let list = entry.function.funcBody.getOrThrow().paramLists[0].params
+                for (i in 0..params.size) {
+                    jsRequire(coreScalar(params[i]) || entry.objectParams[i], "unsupported provider parameter " + params[i])
+                    fields.add(list[i].identifier.Val())
+                    fields.add(params[i])
+                }
+                if (entry.operation != "call") { fields.add("as=" + entry.operation) }
+                row(fields.toArray())
+                pending.add(PendingBinding("import", entry.function, symbol, result, params))
+            }
+            asyncCalls = asyncCalls || info.isAsync
+            return
+        }
         if (!imported && (let Some(owner) <- (d as ClassDecl))) {
             jsRequire(!info.isAsync, "async requires a function or method")
             classMembers(pkg, owner, name, prefix)
@@ -210,7 +239,7 @@ public class WasmJsSurface {
             let result = boundaryType(ty.retTy)
             let params = Array<String>(ty.paramTys.size, { i => boundaryType(ty.paramTys[i]) })
             if (imported) {
-                jsRequire(coreScalar(result) && params.all { t => coreScalar(t) }, "unsupported managed provider signature in " + cj)
+                jsRequire(coreScalar(result) && !params.any { t => !coreScalar(t) }, "unsupported managed provider signature in " + cj)
             }
             let signature = StringBuilder()
             for (t in params) { signature.append(symbolPart(t)) }
