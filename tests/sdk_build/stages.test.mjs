@@ -22,7 +22,7 @@ test('source pins use full commit SHAs and select the expected tools revision',(
 
 test('source pins select the expected runtime revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.runtime.sha,'2dc55974839028aade8b35f5dbdaf28272caf6c5');
+  assert.equal(pins.repos.runtime.sha,'18b6f3abb17f936f8fdb8068d17d580dea8c1b0d');
 });
 
 test('source pins select Darwin cross stdx',()=>{
@@ -31,7 +31,14 @@ test('source pins select Darwin cross stdx',()=>{
 
 test('source pins select the expected LLVM revision',()=>{
   const pins=loadPins();
-  assert.equal(pins.repos.llvm.sha,'fd978d1de1cad9efbcadcb8c0ec490d7ca4836fd');
+  assert.equal(pins.repos.llvm.sha,'884f2542cfececb00bb286c5b08bbc6c9b5d8a80');
+});
+
+test('WASI sysroot pin selects the 21.0 release archive',()=>{
+  const pin=loadPins().crossSdks.wasiSysroot;
+  assert.equal(pin.version,'21.0');
+  assert.equal(pin.url,'https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-21/wasi-sysroot-21.0.tar.gz');
+  assert.equal(pin.sha256,'6aac42fc29474f052ac8fb92f45658a9fedf196857eba2493e14216667fff524');
 });
 
 test('Lombok pin identifies the annotation processor jar',()=>{

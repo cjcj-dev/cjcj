@@ -3,11 +3,11 @@
   "repos": {
     "llvm": {
       "url": "https://github.com/cjcj-dev/cjcj-llvm.git",
-      "sha": "fd978d1de1cad9efbcadcb8c0ec490d7ca4836fd"
+      "sha": "884f2542cfececb00bb286c5b08bbc6c9b5d8a80"
     },
     "runtime": {
       "url": "https://github.com/cjcj-dev/cangjie-runtime.git",
-      "sha": "2dc55974839028aade8b35f5dbdaf28272caf6c5"
+      "sha": "18b6f3abb17f936f8fdb8068d17d580dea8c1b0d"
     },
     "compiler": {
       "url": "https://github.com/cjcj-dev/cangjie-compiler.git",
@@ -96,11 +96,11 @@
       }
     },
     "wasiSysroot": {
-      "version": "17.0",
+      "version": "21.0",
       "llvmMajor": 15,
       "nodeMinMajor": 20,
-      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-17/wasi-sysroot-17.0.tar.gz",
-      "sha256": "454cf7c45119a337c9a11fa34f97951c5ca55bb2fe4049ee58e09dfef5a04bd4"
+      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-21/wasi-sysroot-21.0.tar.gz",
+      "sha256": "6aac42fc29474f052ac8fb92f45658a9fedf196857eba2493e14216667fff524"
     }
   },
   "toolchains": {
