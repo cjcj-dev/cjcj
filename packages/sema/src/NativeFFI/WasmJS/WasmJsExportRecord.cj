@@ -158,6 +158,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
     public let providers = HashMap<String, Array<String>>()
     public let groups = HashSet<String>()
     public let copiedTransports = HashSet<String>()
+    public let futureResults = HashMap<String,Array<String>>()
     public let features = HashSet<String>()
     public let rows: Array<Array<String>>
     public var mode = "dylib"
@@ -196,6 +197,9 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     jsRequire(features.contains("threads") || !features.any { k => k.startsWith("memory=") },
                         "shared-memory limits require threads")
                     featuresSeen = true
+                case "future-result" =>
+                    jsRequire(r.size == 5 && !futureResults.contains(r[1]), "invalid future observer record")
+                    futureResults.add(r[1], r)
                 case "copy-transport" =>
                     jsRequire(r.size == 2 && copiedTransports.add(r[1]), "invalid copy transport")
                 case "provider" =>
@@ -377,6 +381,10 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     g.op == "get" && resolveType(g.result) == resolveType(f.params[0])
                 }, "setter without matching getter " + key)
             }
+        }
+        for ((symbol, _) in futureResults) {
+            jsRequire(operations.any { f => f.symbol == symbol && resolveType(f.result).contains("Future<") },
+                "unknown future producer " + symbol)
         }
         for (key in groups) { jsRequire(usedGroups.contains(key), "unused overload group " + key) }
     }

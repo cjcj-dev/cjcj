@@ -72,7 +72,7 @@ class JsStructBridges {
             added.clear()
             for (d in file.decls where d is FuncDecl &&
                 (d.TestAttr(Attribute.JS_EXPORT) || d.identifier.Val().startsWith("$wasmjs_") ||
-                 d.identifier.Val().startsWith("$js_struct_"))) {
+                 d.identifier.Val().startsWith("$js_future_") || d.identifier.Val().startsWith("$js_struct_"))) {
                 let f = (d as FuncDecl).getOrThrow()
                 let body = f.funcBody.getOrThrow()
                 let ret = body.retType ?? continue

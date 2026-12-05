@@ -94,6 +94,7 @@ class WasmJsDependencies {
         for ((_, row) in api.types where ["export-class","export-struct"].contains(row[0])) {
             for (symbol in row[4..]) { exports.add(symbol) }
         }
+        for ((_, row) in api.futureResults) { exports.add(all: row[2..]) }
         let owners = HashSet<String>()
         for ((_, row) in api.providers where owners.add(row[2])) {
             let root = Path(path + ".providers").join(jsPackageKey(row[2]))

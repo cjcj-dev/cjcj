@@ -145,7 +145,9 @@ public class Wasm_CJNATIVE <: Gnu {
             var source = ownManifest()
             try {
                 deps.Collect(tool.GetArgs())
-                source = MergeWasmJsRecords(WasmJsExportRecord.Parse(source), deps.records.toArray()).Serialize()
+                let record = MergeWasmJsRecords(WasmJsExportRecord.Parse(source), deps.records.toArray())
+                source = record.Serialize()
+                tool.AppendArgIf(!record.futureResults.isEmpty(), "--export=cjw_sched_drain_one")
                 for (symbol in deps.exports) { tool.AppendArg("--export=" + symbol) }
             } catch (e: Exception) {
                 eprintln("error: cannot collect JavaScript dependencies for " + output + ": " + e.message)

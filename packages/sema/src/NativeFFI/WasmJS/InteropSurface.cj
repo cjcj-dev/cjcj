@@ -37,12 +37,14 @@ public class WasmJsSurface {
     private let classes = JsClassBridges()
     private let structs = JsStructBridges()
     private let values = JsValueBridges()
+    private let futures = JsFutureResults()
     private let classNames = HashSet<String>()
 
     public func Prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
         foreignClasses.prepare(pkg, diag, sources)
         PrepareWasmJsGlobals(pkg)
         classes.prepare(pkg)
+        futures.prepare(pkg)
         structs.prepare(pkg, diag, sources)
         values.prepare(pkg, diag, sources)
     }
@@ -56,6 +58,11 @@ public class WasmJsSurface {
             return (if (t.IsCoreOptionType()) { "Option" } else { "Array" }) + "<" + boundaryType(t.TypeArgAt(0)) + ">"
         }
         if (let Some(d) <- (t as ClassTy).flatMap({ cl => cl.declPtr })) {
+            if (d.identifier.Val() == "Future" && t.TypeArgCount() == 1 && d.fullPackageName == "std.core") {
+                let future = "Future<" + boundaryType(t.TypeArgAt(0)) + ">"
+                classNames.add(future)
+                return future
+            }
             if (d.TestAttr(Attribute.JS_EXPORT)) {
                 let name = annotation(d).name ?? d.identifier.Val()
                 classNames.add(name)
@@ -122,6 +129,16 @@ public class WasmJsSurface {
                         project(pkg.fullPackageName, d)
                     }
                 }
+            }
+            for (b in pending.toArray() where b.kind == "func" && b.result.startsWith("Future<")) {
+                let (ready, get) = futures.observers.get(b.decl) ??
+                    throw IllegalArgumentException("wasm32-js: expected explicit Future result for " + b.symbol)
+                let result = jsInner(b.result)
+                jsRequire(boundaryValue(result), "unsupported Future result " + result)
+                row(["future-result", b.symbol, b.symbol + "_ready", b.symbol + "_get", b.symbol + "_release"])
+                pending.add(PendingBinding("func", ready, b.symbol + "_ready", "Bool", [b.result]))
+                pending.add(PendingBinding("func", get, b.symbol + "_get", result, [b.result]))
+                pending.add(PendingBinding("release", ready, b.symbol + "_release", "Unit", [b.result]))
             }
             for ((f, symbol) in foreignClasses.handleImports) {
                 pending.add(PendingBinding("env-import", f, symbol,

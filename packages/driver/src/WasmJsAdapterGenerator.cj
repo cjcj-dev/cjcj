@@ -341,6 +341,7 @@ function freeTransport(t,p) {
   } finally { exact('free')(p); }
 }
 function exportResult(symbol,t,v) {
+  if (outer(t) === 'Future' && futureResults.has(symbol)) return pollFuture(futureResults.get(symbol),v,inner(t));
   try { return lift(t,v); }
   finally { if (copiedTransports.has(symbol)) freeTransport(t,v); }
 }
@@ -504,6 +505,27 @@ function scheduleTurn() {
     try { if (guestAction(() => exact('cjw_sched_drain_one')())) scheduleTurn(); }
     catch (e) { phase = 'failed'; close(e); }
   },0);
+}
+function pollFuture(row,token,type) {
+  const id = ++listenerId;
+  return new Promise((resolve,reject) => {
+    let timer;
+    const cancel = () => {
+      clearTimeout(timer);
+      if (futureListeners.delete(id) && wasm) exact(row[4])(token);
+    };
+    const poll = () => {
+      try {
+        guestAction(() => exact('cjw_sched_drain_one')());
+        if (!guestAction(() => exact(row[2])(token))) { timer = setTimeout(step,0); return; }
+        resolve(guestAction(() => exportResult(row[3],type,exact(row[3])(token))));
+      } catch (e) { reject(e); }
+      finally { if (timer === undefined) cancel(); }
+    };
+    futureListeners.set(id,{cancel});
+    const step = () => { timer = undefined; poll(); };
+    timer = setTimeout(step,0);
+  });
 }
 function observeFuture(token,type) {
   const id = ++listenerId;
@@ -853,6 +875,9 @@ public class WasmJsAdapterGenerator {
         out.append("const nativeEH = " + api.features.contains("eh").toString() + ";\n")
         out.append("const initialPages = ${api.initialPages}, maximumPages = ${api.maximumPages};\n")
         out.append("const copiedTransports = new Set(" + jsStrings(api.copiedTransports.toArray()) + ");\n")
+        out.append("const futureResults = new Map([")
+        for ((symbol, row) in api.futureResults) { out.append("[" + jsQuote(symbol) + "," + jsStrings(row) + "],") }
+        out.append("]);\n")
         var suspends = api.features.contains("jspi")
         let ops = ArrayList<String>()
         for (f in api.operations) {
