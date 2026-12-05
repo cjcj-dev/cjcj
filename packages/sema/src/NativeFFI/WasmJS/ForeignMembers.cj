@@ -74,7 +74,7 @@ class JsForeignBridges {
                         tokenField + " } }\npublic init(raw: UInt32, _: Unit) { this." + tokenField + " = raw }\n" +
                         "public func " + disposeName + "(): Unit { let h = " + tokenField +
                         "\nif (h != 0u32) { " + tokenField + " = 0u32; unsafe { __cj_wasm_host_release(h) } } }\n" +
-                        "~init() { " + disposeName + "() }\n}"
+                        "~init() { if (" + tokenField + " != 0u32) { unsafe { __cj_wasm_host_release(" + tokenField + ") } } }\n}"
                     let parsed = Parser(support, diag, sources, pos: owner.begin).SetCurFile(file).ParseTopLevel()
                     if (parsed.decls.isEmpty()) { continue }
                     let holder = (parsed.decls[0] as ClassDecl).getOrThrow()
