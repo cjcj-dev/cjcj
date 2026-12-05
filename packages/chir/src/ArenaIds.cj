@@ -13,6 +13,25 @@ public type ConstId = UInt32
 
 public let ARENA_INVALID_ID: UInt32 = 0xFFFF_FFFFu32
 
+// Optional fields use all ones. Tagged ValIds occupy a different ID domain.
+public let ARENA_PROVISIONAL_BIT: UInt32 = 0x80000000u32
+
+public func ArenaIsProvisionalId(id: UInt32): Bool {
+    id != ARENA_INVALID_ID && (id & ARENA_PROVISIONAL_BIT) != 0
+}
+
+public func ArenaProvisionalIndex(id: UInt32): Int64 {
+    ArenaRequire(ArenaIsProvisionalId(id), "expected provisional arena ID")
+    return Int64(id ^ ARENA_PROVISIONAL_BIT)
+}
+
+func ArenaRemapId(id: UInt32, mapping: Array<UInt32>): UInt32 {
+    if (!ArenaIsProvisionalId(id)) { return id }
+    let mapped = mapping[ArenaProvisionalIndex(id)]
+    ArenaRequire(mapped < ARENA_PROVISIONAL_BIT, "expected committed arena ID")
+    return mapped
+}
+
 public let ARENA_LOCAL: UInt8 = 0
 public let ARENA_PARAMETER: UInt8 = 1
 public let ARENA_LITERAL: UInt8 = 2

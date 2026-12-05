@@ -150,6 +150,17 @@ class ArenaLocationTable {
         return (2u64 << 62) | UInt64(fullLocations.Add(row))
     }
 
+    func PatchPaths(mapping: Array<StrId>): Unit {
+        if (let Some(paths) <- filePaths) {
+            for (file in paths.keys().toArray()) { paths[file] = ArenaRemapId(paths[file], mapping) }
+        }
+        for (i in 0..fullLocations.size) {
+            var row = fullLocations[i]
+            row.path = ArenaRemapId(row.path, mapping)
+            fullLocations[i] = row
+        }
+    }
+
     private func CompactPath(file: UInt32): StrId {
         let path = SparseGet(filePaths, file)
         ArenaRequire(path.isSome(), "unregistered compact arena location file")
@@ -198,6 +209,23 @@ public class ChirFuncArena <: ChirArenaEditor {
     private let typeArena: ChirTypeArena
     private let functionId: FuncId
     private var root: GroupId = ARENA_INVALID_ID
+    private var provisional = false
+    public mut prop hasProvisionalIds: Bool {
+        get() { provisional }
+        set(value) {
+            Mutable()
+            ArenaRequire(value || !provisional, "only patching can clear pending arena IDs")
+            provisional = value
+        }
+    }
+    // Payloads and their spans can be replaced, shared or orphaned by edits.
+    // Record physical offsets while their opcode still identifies the ID domain.
+    private var wordFixups: Option<ArrayList<(UInt32, Bool)>> = None
+    // Offsets in an untyped StoreIds span acquire their domain from the
+    // consuming opcode. Typed stores can also be patched before consumption.
+    private var spanFixups: Option<HashMap<UInt32, Option<Bool>>> = None
+    private var receiverUpdates: Option<HashMap<UInt32, ArrayList<ChirTypeId>>> = None
+    private var literalRetypes: Option<HashSet<UInt32>> = None
     private var frozen = false
     private var verified = false
     private let globalUsesDirtyFlag = AtomicOptionReference<AtomicBool>()
@@ -344,13 +372,21 @@ public class ChirFuncArena <: ChirArenaEditor {
         annotations[ArenaSpanIndex(span, index, annotations.size)]
     }
 
+    private func StoreAnnotations(entries: Array<ArenaAnnotationSlot>): ArenaSpan {
+        for (row in entries) {
+            if (row.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE && row.bits <= UInt64(UInt32.Max) &&
+                ArenaIsProvisionalId(UInt32(row.bits))) { provisional = true }
+        }
+        return annotations.Append(entries)
+    }
+
     public func SetExprAnnotations(id: ExprId, entries: Array<ArenaAnnotationSlot>): Unit {
         Mutable()
         Active(id)
         if (entries.isEmpty() && exprAnnotationSpans.isNone()) { return }
         let table = exprAnnotationSpans ?? HashMap<UInt32, UInt64>()
         if (entries.isEmpty()) { table.remove(id) }
-        else { table[id] = annotations.Append(entries).Pack() }
+        else { table[id] = StoreAnnotations(entries).Pack() }
         exprAnnotationSpans = Some(table)
     }
 
@@ -360,7 +396,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         if (entries.isEmpty() && annotationSpans.isNone()) { return }
         let table = annotationSpans ?? HashMap<UInt32, UInt64>()
         if (entries.isEmpty()) { table.remove(id) }
-        else { table[id] = annotations.Append(entries).Pack() }
+        else { table[id] = StoreAnnotations(entries).Pack() }
         annotationSpans = Some(table)
     }
 
@@ -392,7 +428,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         return ARENA_INVALID_ID
     }
 
-    private func LambdaGroup(id: ExprId): GroupId {
+    func LambdaGroup(id: ExprId): GroupId {
         ArenaRequire(ArenaExprKind(Active(id).kind) == ExprKind.LAMBDA, "expected an arena lambda")
         let children = OwnedGroups(id)
         return if (children.len == 0) { ARENA_INVALID_ID } else { IdAt(children, 0) }
@@ -493,10 +529,12 @@ public class ChirFuncArena <: ChirArenaEditor {
     public func CreateValue(tag: UInt8, typeId: ChirTypeId, meta!: UInt32 = ARENA_INVALID_ID): ValId {
         Mutable()
         ArenaRequire(tag <= ARENA_GROUP && vals.size < ARENA_VALUE_LIMIT, "invalid arena value tag or capacity")
-        if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
+        if (ArenaIsProvisionalId(typeId)) { provisional = true }
+        else if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
         var row = ValSlot()
         row.typeId = typeId
         row.meta = meta
+        if (tag == ARENA_LITERAL && ArenaIsProvisionalId(meta)) { provisional = true }
         let index = vals.Add(row)
         tags.Add(tag)
         return ValueIdAt(index)
@@ -612,10 +650,23 @@ public class ChirFuncArena <: ChirArenaEditor {
             value.meta = 0
             vals[i] = value
         }
+        // Keep the capacity header used by AppendArenaEntry when a translator
+        // adds another parameter after installing an initial parameter list.
+        if (!parameters.isEmpty()) { idPool.Add(UInt32(parameters.size)) }
         let span = idPool.Append(parameters)
         row.paramStart = span.start
         row.paramLen = span.len
         row.returnValue = returnValue
+        groups[group] = row
+    }
+
+    func AppendGroupParameter(group: GroupId, param: ValId): Unit {
+        Mutable()
+        var row = LiveGroup(group)
+        ArenaRequire(ArenaValueTag(param) == ARENA_PARAMETER && ReadValue(param).meta == row.paramLen,
+            "invalid arena parameter ordinal")
+        row.paramStart = AppendArenaEntry(idPool, row.paramStart, row.paramLen, param)
+        row.paramLen++
         groups[group] = row
     }
 
@@ -676,6 +727,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         }
         if (name != ARENA_INVALID_ID || sourceName != ARENA_INVALID_ID || valueNames.isSome()) {
             let table = valueNames ?? HashMap<ValId, UInt64>()
+            if (ArenaIsProvisionalId(sourceName) || ArenaIsProvisionalId(name)) { provisional = true }
             table[id] = (UInt64(sourceName) << 32) | UInt64(name)
             valueNames = Some(table)
         }
@@ -707,11 +759,19 @@ public class ChirFuncArena <: ChirArenaEditor {
     private func RetypeValue(id: ValId, old: ValSlot, typeId: ChirTypeId): ValSlot {
         var row = old
         if (ArenaValueTag(id) == ARENA_GROUP) { LiveGroup(row.meta) }
-        if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
+        if (ArenaIsProvisionalId(typeId)) { provisional = true }
+        else if (typeId != ARENA_INVALID_ID) { typeArena.ReadType(typeId) }
         if (ArenaValueTag(id) == ARENA_LITERAL && row.typeId != typeId) {
-            var literal = typeArena.ReadConstant(row.meta)
-            literal.typeId = typeId
-            row.meta = typeArena.InternConstant(literal)
+            if (ArenaIsProvisionalId(typeId) || ArenaIsProvisionalId(row.meta) || typeArena.IsReadOnly()) {
+                let deferred = literalRetypes ?? HashSet<UInt32>()
+                deferred.add(ArenaValueIndex(id))
+                literalRetypes = Some(deferred)
+                provisional = true
+            } else {
+                var literal = typeArena.ReadConstant(row.meta)
+                literal.typeId = typeId
+                row.meta = typeArena.InternConstant(literal)
+            }
         }
         row.typeId = typeId
         return row
@@ -757,19 +817,35 @@ public class ChirFuncArena <: ChirArenaEditor {
         var row = blocks[block]
         ArenaRequire(row.group != ARENA_INVALID_ID, "block is detached")
         ArenaRequire(landingPad || types.isEmpty(), "ordinary blocks cannot have catch types")
-        for (ty in types) { typeArena.ReadType(ty) }
+        for (ty in types) {
+            if (ArenaIsProvisionalId(ty)) { provisional = true } else { typeArena.ReadType(ty) }
+        }
         if (landingPad) { row.flags |= ARENA_LANDING_PAD } else { row.flags &= UInt16.Max ^ ARENA_LANDING_PAD }
         if (!types.isEmpty() || catches.isSome()) {
             let table = catches ?? HashMap<BlockId, UInt64>()
-            table[block] = idPool.Append(types).Pack()
+            table[block] = StoreTypedIds(types, Some(false)).Pack()
             catches = Some(table)
         }
         blocks[block] = row
     }
 
-    public func StoreIds(ids: Array<UInt32>): ArenaSpan {
+    public func StoreIds(ids: Array<UInt32>): ArenaSpan { StoreTypedIds(ids, None) }
+
+    public func StoreTypeIds(ids: Array<ChirTypeId>): ArenaSpan { StoreTypedIds(ids, Some(false)) }
+    public func StoreStringIds(ids: Array<StrId>): ArenaSpan { StoreTypedIds(ids, Some(true)) }
+
+    private func StoreTypedIds(ids: Array<UInt32>, stringIds: Option<Bool>): ArenaSpan {
         Mutable()
-        return idPool.Append(ids)
+        let span = idPool.Append(ids)
+        for (i in 0..ids.size) {
+            if (ArenaIsProvisionalId(ids[i])) {
+                let fixups = spanFixups ?? HashMap<UInt32, Option<Bool>>()
+                fixups[span.start + UInt32(i)] = stringIds
+                spanFixups = Some(fixups)
+                provisional = true
+            }
+        }
+        return span
     }
 
     public func RegisterFilePath(file: UInt32, path: String): Unit {
@@ -784,6 +860,7 @@ public class ChirFuncArena <: ChirArenaEditor {
 
     func EncodeLocationWithPath(loc: DebugLocation, path: StrId): UInt64 {
         Mutable()
+        if (ArenaIsProvisionalId(path)) { provisional = true }
         return locations.Encode(loc, internedPath: Some(path))
     }
 
@@ -1003,6 +1080,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         if (wide) { row.flags |= ARENA_WIDE }
         row.payloadIdx = StorePayload(payload, wide, count, first)
         let id = exprs.Add(row)
+        TrackPayload(kind, Payload(id))
         if (kind == ExprKind.EXCLAVE) { mayHaveNestedExclave = true }
         links.Add(ExprLink())
         Attach(id, block, before)
@@ -1033,7 +1111,18 @@ public class ChirFuncArena <: ChirArenaEditor {
             if (payload.len >= 2) {
                 let oldType = UInt32(WordAt(payload, 1))
                 let replacement = ReadValue(value).typeId
-                if (typeArena.ShouldUpdateInvokeType(oldType, replacement)) { extraData[payload.start + 1] = UInt64(replacement) }
+                let offset = payload.start + 1
+                if (ArenaIsProvisionalId(oldType) || ArenaIsProvisionalId(replacement) ||
+                    SparseGet(receiverUpdates, offset).isSome()) {
+                    let updates = receiverUpdates ?? HashMap<UInt32, ArrayList<ChirTypeId>>()
+                    let queue = updates.get(offset) ?? ArrayList<ChirTypeId>()
+                    queue.add(replacement)
+                    updates[offset] = queue
+                    receiverUpdates = Some(updates)
+                    provisional = true
+                } else if (typeArena.ShouldUpdateInvokeType(oldType, replacement)) {
+                    extraData[offset] = UInt64(replacement)
+                }
             }
         }
     }
@@ -1047,6 +1136,129 @@ public class ChirFuncArena <: ChirArenaEditor {
         let first = FirstSuccessor(id)
         row.payloadIdx = StorePayload(payload, wide, count, first)
         exprs[id] = row
+        TrackPayload(ArenaExprKind(row.kind), Payload(id))
+    }
+
+    private func TrackWord(words: ArenaSpan, i: UInt32, stringId: Bool): Unit {
+        if (i >= words.len) { return }
+        let offset = words.start + i
+        let word = extraData[offset]
+        if (word > UInt64(UInt32.Max) || !ArenaIsProvisionalId(UInt32(word))) { return }
+        let fixups = wordFixups ?? ArrayList<(UInt32, Bool)>()
+        fixups.add((offset, stringId))
+        wordFixups = Some(fixups)
+        provisional = true
+    }
+
+    private func TrackSpan(words: ArenaSpan, i: UInt32, stringIds: Bool): Unit {
+        if (i >= words.len || spanFixups.isNone()) { return }
+        let fixups = spanFixups.getOrThrow()
+        let span = ArenaSpan.Unpack(extraData[words.start + i])
+        if (UInt64(span.start) + UInt64(span.len) > UInt64(idPool.size)) { return }
+        // A raw span can be shared by two payloads. If their ID domains
+        // differ, give the new payload its own copy before either is patched.
+        for (j in 0..span.len) {
+            if (let Some(Some(previous)) <- fixups.get(span.start + j) && previous != stringIds) {
+                let copy = StoreTypedIds(Array<UInt32>(Int64(span.len), { k => IdAt(span, UInt32(k)) }), Some(stringIds))
+                extraData[words.start + i] = copy.Pack()
+                return
+            }
+        }
+        for (j in 0..span.len) {
+            let idx = span.start + j
+            if (ArenaIsProvisionalId(idPool[idx])) { fixups[idx] = Some(stringIds) }
+        }
+    }
+
+    private func TrackPayload(kind: ExprKind, words: ArenaSpan): Unit {
+        if (words.len == 0) { return }
+        match (ArenaOpcodePayload(kind)) {
+            case ArenaPayloadFormat.Type => TrackWord(words, 0, false)
+            case ArenaPayloadFormat.NamePath => TrackSpan(words, 0, true)
+            case ArenaPayloadFormat.Apply | ArenaPayloadFormat.Dispatch =>
+                TrackSpan(words, 0, false)
+                TrackWord(words, 1, false)
+            case ArenaPayloadFormat.Intrinsic | ArenaPayloadFormat.Instantiation => TrackSpan(words, 0, false)
+            case ArenaPayloadFormat.Debug => TrackWord(words, 0, true)
+            case ArenaPayloadFormat.Spawn => TrackWord(words, 1, true)
+            case ArenaPayloadFormat.Lambda =>
+                TrackWord(words, 0, false)
+                TrackWord(words, 1, true)
+                TrackWord(words, 2, true)
+                TrackSpan(words, 4, false)
+            case ArenaPayloadFormat.Empty | ArenaPayloadFormat.IndexPath | ArenaPayloadFormat.Overflow |
+                ArenaPayloadFormat.Branch | ArenaPayloadFormat.Switch => ()
+        }
+    }
+
+    public func PatchProvisionalIds(strMap: Array<StrId>, typeMap: Array<ChirTypeId>, constMap: Array<ConstId>): Unit {
+        if (!provisional) { return }
+        Mutable()
+        if (let Some(fixups) <- spanFixups) {
+            for ((_, domain) in fixups) {
+                ArenaRequire(domain.isSome(), "provisional ID span has no payload domain")
+            }
+        }
+        for (i in 0..vals.size) {
+            var row = vals[i]
+            row.typeId = ArenaRemapId(row.typeId, typeMap)
+            if (tags[i] == ARENA_LITERAL) { row.meta = ArenaRemapId(row.meta, constMap) }
+            vals[i] = row
+        }
+        if (let Some(indices) <- literalRetypes) {
+            for (i in indices) {
+                var row = vals[i]
+                var literal = typeArena.ReadConstant(row.meta)
+                literal.typeId = row.typeId
+                row.meta = typeArena.InternConstant(literal)
+                vals[i] = row
+            }
+            literalRetypes = None
+        }
+        if (let Some(names) <- valueNames) {
+            for (id in names.keys().toArray()) {
+                let (name, source) = ValueNames(id)
+                names[id] = UInt64(ArenaRemapId(name, strMap)) | (UInt64(ArenaRemapId(source, strMap)) << 32)
+            }
+        }
+        for (i in 0..groups.size) {
+            var row = groups[i]
+            row.name = ArenaRemapId(row.name, strMap)
+            groups[i] = row
+        }
+        locations.PatchPaths(strMap)
+        for (i in 0..annotations.size) {
+            let row = annotations[i]
+            if (row.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE) {
+                annotations[i] = ArenaAnnotationSlot(row.kind, UInt64(ArenaRemapId(UInt32(row.bits), typeMap)),
+                    present: row.present)
+            }
+        }
+        if (let Some(fixups) <- wordFixups) {
+            for ((idx, isString) in fixups) {
+                extraData[idx] = UInt64(ArenaRemapId(UInt32(extraData[idx]), if (isString) { strMap } else { typeMap }))
+            }
+        }
+        if (let Some(fixups) <- spanFixups) {
+            for ((idx, domain) in fixups) {
+                let isString = domain.getOrThrow()
+                idPool[idx] = ArenaRemapId(idPool[idx], if (isString) { strMap } else { typeMap })
+            }
+        }
+        if (let Some(updates) <- receiverUpdates) {
+            for ((offset, queue) in updates) {
+                var receiver = UInt32(extraData[offset])
+                for (candidate in queue) {
+                    let replacement = ArenaRemapId(candidate, typeMap)
+                    if (typeArena.ShouldUpdateInvokeType(receiver, replacement)) { receiver = replacement }
+                }
+                extraData[offset] = UInt64(receiver)
+            }
+            receiverUpdates = None
+        }
+        wordFixups = None
+        spanFixups = None
+        provisional = false
     }
 
     private func StorePayload(payload: Array<UInt64>, wide: Bool, count: UInt32, first: UInt32): UInt32 {
@@ -1075,6 +1287,7 @@ public class ChirFuncArena <: ChirArenaEditor {
         ArenaRequire(kind == ExprKind.APPLY || kind == ExprKind.TRY_APPLY, "expected an arena apply")
         let payload = Payload(expr)
         extraData[payload.start + 1] = UInt64(typeId)
+        TrackWord(payload, 1, false)
     }
 
     private func CheckReplacement(expr: ExprId, old: ValId, value: ValId): Unit {
@@ -1246,6 +1459,7 @@ public class ChirFuncArena <: ChirArenaEditor {
     }
 
     public func Freeze(verify!: Bool): ChirBodyReader {
+        ArenaRequire(!provisional, "uncommitted provisional IDs in arena body")
         if (verify && !verified) {
             ChirArenaVerifier.Verify(this)
             verified = true

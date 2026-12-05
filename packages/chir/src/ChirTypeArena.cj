@@ -47,7 +47,7 @@ public class ChirStringTable {
         synchronized(mutex) {
             ArenaRequire(!phase.readOnly, "cannot intern a string during read-only traversal")
             if (let Some(id) <- ids.get(value)) { return id }
-            ArenaRequire(strings.size < Int64(ARENA_INVALID_ID), "arena string table exhausted")
+            ArenaRequire(strings.size < Int64(ARENA_PROVISIONAL_BIT), "arena string table exhausted")
             let id = UInt32(strings.size)
             strings.add(value)
             ids[value] = id
@@ -58,6 +58,11 @@ public class ChirStringTable {
     // The package importer calls this only while the string table is read-only.
     func PreparedId(value: String): StrId {
         ids.get(value) ?? throw IllegalArgumentException("unprepared arena string: " + value)
+    }
+
+    func Lookup(value: String): Option<StrId> {
+        if (phase.readOnly) { return ids.get(value) }
+        synchronized(mutex) { ids.get(value) }
     }
 
     public func Read(id: StrId): String {
@@ -422,24 +427,13 @@ public class ChirTypeArena <: ChirTypeReader {
     // until the writable phase.
     func ResolveOptType(descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
         if (!readOnly) { return InternType(descriptor, args) }
-        let head = typeHeads.get(TypeHash(descriptor, args)) ?? ARENA_INVALID_ID
-        let id = FindType(head, descriptor, args)
+        let id = LookupTypeImpl(descriptor, args)
         if (id == ARENA_INVALID_ID) { throw ArenaOptTypeNotPrepared() }
         return id
     }
 
     private func TypeHash(descriptor: TypeSlot, args: Array<ChirTypeId>): Int64 {
-        var hash = HashCombine(Int64(descriptor.kind), Int64(descriptor.modal))
-        hash = HashCombine(hash, Int64(descriptor.flags))
-        hash = HashCombine(hash, descriptor.auxBits.hashCode())
-        hash = HashCombine(hash, Int64(descriptor.defId))
-        hash = HashCombine(hash, Int64(descriptor.binderId))
-        hash = HashCombine(hash, Int64(descriptor.nameId))
-        for (arg in args) {
-            ArenaIndex(arg, types.size)
-            hash = HashCombine(hash, Int64(arg))
-        }
-        return hash
+        return ArenaTypeHash(descriptor, args, limit: types.size)
     }
 
     private func FindType(head: ChirTypeId, descriptor: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
@@ -462,6 +456,7 @@ public class ChirTypeArena <: ChirTypeReader {
         row.argLen = span.len
         row.auxStart = 0
         row.auxLen = 0
+        ArenaRequire(types.size < ARENA_PROVISIONAL_BIT, "arena type table exhausted")
         let id = types.Add(row)
         typeNext.Add(head)
         typeHeads[hash] = id
@@ -469,10 +464,7 @@ public class ChirTypeArena <: ChirTypeReader {
     }
 
     private func SameTypeKey(a: TypeSlot, b: TypeSlot, args: Array<ChirTypeId>): Bool {
-        if (a.kind != b.kind || a.modal != b.modal || a.flags != b.flags || a.auxBits != b.auxBits ||
-            a.defId != b.defId || a.binderId != b.binderId || a.nameId != b.nameId || Int64(a.argLen) != args.size) {
-            return false
-        }
+        if (!ArenaSameTypeDescriptor(a, b) || Int64(a.argLen) != args.size) { return false }
         for (i in 0..args.size) {
             if (arguments[a.argStart + UInt32(i)] != args[i]) { return false }
         }
@@ -495,20 +487,28 @@ public class ChirTypeArena <: ChirTypeReader {
         types[id] = row
     }
 
+    // Workers have already resolved the descriptor and ordered arguments.
+    // Reuse their snapshot and bind its CHIRContext identity at the serial join.
+    func CommitBodyType(ty: Type, descriptor: TypeSlot, args: Array<ChirTypeId>): (ChirTypeId, Bool) {
+        synchronized(mutex) {
+            RequireWritable()
+            if (let Some(id) <- typeIds.get(ty.objectId)) { return (id, false) }
+            var row = descriptor
+            let generic = ty is GenericType
+            if (generic) { row.binderId = ReserveBinderLocked() }
+            let id = InternTypeLocked(row, args)
+            typeIds[ty.objectId] = id
+            return (id, generic)
+        }
+    }
+
     public func ImportType(ty: Type): ChirTypeId {
         synchronized(mutex) { RequireWritable(); ImportTypeLocked(ty) }
     }
 
     private func ImportTypeLocked(ty: Type): ChirTypeId {
         if (let Some(id) <- typeIds.get(ty.objectId)) { return id }
-        var row = TypeSlot()
-        row.kind = UInt8(TypeKindIndex(ty.GetTypeKind()))
-        row.modal = UInt8(ty.GetModalInfo().HashIndex())
-        if (let Some(fn) <- (ty as FuncType)) {
-            row.flags = (if (fn.HasVarArg()) { 1u16 } else { 0u16 }) | (if (fn.IsCFunc()) { 2u16 } else { 0u16 })
-        }
-        if (let Some(array) <- (ty as RawArrayType)) { row.auxBits = array.GetDims() }
-        if (let Some(array) <- (ty as VArrayType)) { row.auxBits = array.GetSize() }
+        var row = ArenaTypeDescriptor(ty)
         if (let Some(generic) <- (ty as GenericType)) {
             row.binderId = ReserveBinderLocked()
             row.nameId = strings.Intern(generic.GetIdentifier())
@@ -601,14 +601,7 @@ public class ChirTypeArena <: ChirTypeReader {
         var row = ConstSlot()
         row.typeId = ImportOptionalTypeLocked(literal.GetType())
         row.kind = UInt8(LiteralKindIndex(literal.literalKind))
-        row.bits = match (literal) {
-            case value: BoolLiteral => if (value.GetVal()) { 1u64 } else { 0u64 }
-            case value: IntLiteral => value.GetUnsignedVal()
-            case value: FloatLiteral => value.GetVal().toBits()
-            case value: RuneLiteral => UInt64(UInt32(value.GetVal()))
-            case value: StringLiteral => UInt64(strings.Intern(value.GetVal()))
-            case _ => 0u64
-        }
+        row.bits = ArenaLiteralBits(literal, { value => strings.Intern(value) })
         let id = InternConstantLocked(row)
         constIds[literal.nodeId] = id
         return id
@@ -619,18 +612,38 @@ public class ChirTypeArena <: ChirTypeReader {
     }
 
     private func InternConstantLocked(row: ConstSlot): ConstId {
-        let hash = HashCombine(HashCombine(Int64(row.kind), Int64(row.typeId)), row.bits.hashCode())
+        let hash = ArenaConstantHash(row)
         let head = constantHeads.get(hash) ?? ARENA_INVALID_ID
-        var id = head
-        while (id != ARENA_INVALID_ID) {
-            let existing = constants[id]
-            if (existing.kind == row.kind && existing.typeId == row.typeId && existing.bits == row.bits) { return id }
-            id = constantNext[id]
-        }
-        id = constants.Add(row)
+        let existing = FindConstant(row, head)
+        if (existing != ARENA_INVALID_ID) { return existing }
+        ArenaRequire(constants.size < ARENA_PROVISIONAL_BIT, "arena constant table exhausted")
+        let id = constants.Add(row)
         constantNext.Add(head)
         constantHeads[hash] = id
         return id
+    }
+
+    func LookupConstant(row: ConstSlot): ConstId {
+        if (readOnly) { return FindConstant(row, constantHeads.get(ArenaConstantHash(row)) ?? ARENA_INVALID_ID) }
+        synchronized(mutex) { FindConstant(row, constantHeads.get(ArenaConstantHash(row)) ?? ARENA_INVALID_ID) }
+    }
+
+    private func FindConstant(row: ConstSlot, head: ConstId): ConstId {
+        var id = head
+        while (id != ARENA_INVALID_ID) {
+            if (ArenaSameConstant(constants[id], row)) { return id }
+            id = constantNext[id]
+        }
+        return ARENA_INVALID_ID
+    }
+
+    func LookupType(row: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        if (!readOnly) { synchronized(mutex) { return LookupTypeImpl(row, args) } }
+        return LookupTypeImpl(row, args)
+    }
+
+    private func LookupTypeImpl(row: TypeSlot, args: Array<ChirTypeId>): ChirTypeId {
+        return FindType(typeHeads.get(TypeHash(row, args)) ?? ARENA_INVALID_ID, row, args)
     }
 
     private func SymbolKey(pkg: String, name: String, linkageName: String): UInt64 {
@@ -1014,4 +1027,54 @@ public class ChirTypeArena <: ChirTypeReader {
         row.genericParams = ImportGenericParams(method.GetGenericTypeParams())
         return virtualMethods.Add(row)
     }
+}
+
+func ArenaTypeDescriptor(ty: Type): TypeSlot {
+    var row = TypeSlot()
+    row.kind = UInt8(TypeKindIndex(ty.GetTypeKind()))
+    row.modal = UInt8(ty.GetModalInfo().HashIndex())
+    if (let Some(fn) <- (ty as FuncType)) {
+        row.flags = (if (fn.HasVarArg()) { 1u16 } else { 0u16 }) | (if (fn.IsCFunc()) { 2u16 } else { 0u16 })
+    }
+    if (let Some(array) <- (ty as RawArrayType)) { row.auxBits = array.GetDims() }
+    if (let Some(array) <- (ty as VArrayType)) { row.auxBits = array.GetSize() }
+    return row
+}
+
+func ArenaLiteralBits(literal: LiteralValue, intern: (String) -> StrId): UInt64 {
+    return match (literal) {
+        case value: BoolLiteral => if (value.GetVal()) { 1u64 } else { 0u64 }
+        case value: IntLiteral => value.GetUnsignedVal()
+        case value: FloatLiteral => value.GetVal().toBits()
+        case value: RuneLiteral => UInt64(UInt32(value.GetVal()))
+        case value: StringLiteral => UInt64(intern(value.GetVal()))
+        case _ => 0u64
+    }
+}
+
+func ArenaConstantHash(row: ConstSlot): Int64 {
+    HashCombine(HashCombine(Int64(row.kind), Int64(row.typeId)), row.bits.hashCode())
+}
+
+func ArenaSameConstant(a: ConstSlot, b: ConstSlot): Bool {
+    a.kind == b.kind && a.typeId == b.typeId && a.bits == b.bits
+}
+
+func ArenaTypeHash(descriptor: TypeSlot, args: Array<ChirTypeId>, limit!: UInt32 = ARENA_INVALID_ID): Int64 {
+    var hash = HashCombine(Int64(descriptor.kind), Int64(descriptor.modal))
+    hash = HashCombine(hash, Int64(descriptor.flags))
+    hash = HashCombine(hash, descriptor.auxBits.hashCode())
+    hash = HashCombine(hash, Int64(descriptor.defId))
+    hash = HashCombine(hash, Int64(descriptor.binderId))
+    hash = HashCombine(hash, Int64(descriptor.nameId))
+    for (arg in args) {
+        ArenaIndex(arg, limit)
+        hash = HashCombine(hash, Int64(arg))
+    }
+    return hash
+}
+
+func ArenaSameTypeDescriptor(a: TypeSlot, b: TypeSlot): Bool {
+    a.kind == b.kind && a.modal == b.modal && a.flags == b.flags && a.auxBits == b.auxBits &&
+        a.defId == b.defId && a.binderId == b.binderId && a.nameId == b.nameId
 }

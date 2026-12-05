@@ -1117,8 +1117,8 @@ public class BoxType <: Type {
 public class GenericType <: Type & Equatable<GenericType> {
     public let name: String
     private var srcCodeIdentifier: String
-    private let boundsMutex = Mutex()
-    private var upperBounds: ArrayList<Type> = ArrayList<Type>(0)
+    // SetUpperBounds publishes a fresh sorted list. A reader can retain its snapshot.
+    private let upperBounds = AtomicReference<ArrayList<Type>>(ArrayList<Type>(0))
 
     public init(name: String) {
         this(name, name)
@@ -1151,12 +1151,12 @@ public class GenericType <: Type & Equatable<GenericType> {
     }
 
     func SaveUpperBounds(): () -> Unit {
-        let saved = synchronized(boundsMutex) { upperBounds }
-        return { => synchronized(boundsMutex) { upperBounds = saved } }
+        let saved = upperBounds.load()
+        return { => upperBounds.store(saved) }
     }
 
     public func GetUpperBounds(): ArrayList<Type> {
-        synchronized(boundsMutex) { return upperBounds.clone() }
+        return upperBounds.load().clone()
     }
 
     public func SetUpperBounds(bounds: ArrayList<Type>): Unit {
@@ -1176,7 +1176,7 @@ public class GenericType <: Type & Equatable<GenericType> {
                 Ordering.EQ
             }
         }, stable: true)
-        synchronized(boundsMutex) { upperBounds = updated }
+        upperBounds.store(updated)
     }
 
     public func GetInstMap(instMap: HashMap<Int64, (GenericType, Type)>, builder: CHIRBuilder): Unit {

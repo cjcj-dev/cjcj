@@ -10,6 +10,9 @@ public class ChirArenaVerifier {
     }
 
     public static func Verify(arena: ChirBodyReader): Unit {
+        if (let Some(body) <- (arena as ChirFuncArena)) {
+            ArenaRequire(!body.hasProvisionalIds, "uncommitted provisional IDs in arena body")
+        }
         let state = ChirArenaVerification(arena)
         state.Run()
     }
@@ -109,6 +112,7 @@ private class ChirArenaVerification {
 
     private func VerifyGroup(id: GroupId): Unit {
         let row = arena.ReadGroup(id)
+        VerifyOptionalString(UInt64(row.name))
         ArenaRequire(ArenaValueTag(row.value) == ARENA_GROUP && arena.ReadValue(row.value).meta == id,
             "group value backlink differs")
         let blocks = ArenaSpan(start: row.blockStart, len: row.blockLen)
@@ -202,6 +206,7 @@ private class ChirArenaVerification {
         let children = arena.OwnedGroups(id)
         let payload = arena.Payload(id)
         if (payload.len != 0) { arena.WordAt(payload, payload.len - 1) }
+        VerifyCommittedAnnotations(arena.ExprAnnotations(id))
         VerifyShape(id, kind, first, count - first, payload, children)
         for (i in 0..Int64(children.len)) { QueueGroup(arena.IdAt(children, UInt32(i)), id) }
     }
@@ -372,9 +377,20 @@ private class ChirArenaVerification {
         }
     }
 
+    private func VerifyCommittedAnnotations(span: ArenaSpan): Unit {
+        for (i in 0..span.len) {
+            let row = arena.ReadAnnotation(span, i)
+            if (row.kind == CHIRFB_ANNOTATION_OVERRIDE_SRC_FUNC_TYPE) { VerifyOptionalType(row.bits) }
+        }
+    }
+
     private func VerifyValue(index: UInt32): Unit {
         let id = arena.ValueIdAt(index)
         let row = arena.ReadValue(id)
+        let (name, source) = arena.ValueNames(id)
+        VerifyOptionalString(UInt64(name))
+        VerifyOptionalString(UInt64(source))
+        VerifyCommittedAnnotations(arena.ValueAnnotations(id))
         if (row.typeId != ARENA_INVALID_ID) { arena.Types().ReadType(row.typeId) }
         if (row.defExpr != ARENA_INVALID_ID) {
             ArenaRequire(ArenaValueTag(id) == ARENA_LOCAL && !arena.IsDeleted(row.defExpr) &&
