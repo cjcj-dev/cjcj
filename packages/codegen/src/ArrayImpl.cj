@@ -299,13 +299,7 @@ public func CreateTypedStoreForAddress(irBuilder: IRBuilder2, value: CGValue, ad
                     let dataPtr = irBuilder.GetPayloadFromObject(addr.GetRawValue())
                     let layout = valueElementCGType.GetLayoutType()
                     let payload = if (layout.isNull()) { valueElementCGType.GetLLVMType() } else { layout }
-                    let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(payload)))
-                    let args = ArrayList<LLVMValueRef>()
-                    args.add(addr.GetRawValue())
-                    args.add(dataPtr)
-                    args.add(value.GetRawValue())
-                    args.add(size)
-                    return irBuilder.CallGCWriteAgg(payload, args)
+                    return irBuilder.StoreHeapPayload(payload, addr.GetRawValue(), dataPtr, value.GetRawValue())
                 }
             } else {
                 CJC_ASSERT(destCGType.GetSize().isNone())

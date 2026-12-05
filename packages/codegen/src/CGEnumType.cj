@@ -11,6 +11,7 @@ import cjcj::utils.CJC_ASSERT
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 private let LLVM_STRUCT_TYPE_KIND: Int32 = 10
+private let LLVM_ARRAY_TYPE_KIND: Int32 = 11
 
 public class AssociatedNonRefLayout {
     public let offsets: ArrayList<UInt32> = ArrayList<UInt32>()
@@ -657,6 +658,9 @@ func EnumPayloadContainsRef(llvmTy: LLVMTypeRef): Bool {
     let kind = unsafe { LLVMGetTypeKind(llvmTy) }
     if (kind == LLVM_POINTER_TYPE_KIND) {
         return unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
+    }
+    if (kind == LLVM_ARRAY_TYPE_KIND) {
+        return EnumPayloadContainsRef(unsafe { LLVMGetElementType(llvmTy) })
     }
     if (kind == LLVM_STRUCT_TYPE_KIND) {
         let elementCount = unsafe { LLVMCountStructElementTypes(llvmTy) }

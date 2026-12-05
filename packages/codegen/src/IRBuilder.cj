@@ -469,16 +469,8 @@ private func InitArrayData(irBuilder: IRBuilder2, arrPtr: LLVMValueRef, arrayLen
         irBuilder.GetCGContext().MarkProvenHeapSlot(elemPtr)
     }
     let elemKind = unsafe { LLVMGetTypeKind(elemType) }
-    if (elemKind == LLVM_STRUCT_TYPE_KIND) {
-        let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(elemType)))
-        if (irBuilder.IsTypeContainsRef(elemType)) {
-            irBuilder.CallGCWriteAgg(elemType, ArrayList<LLVMValueRef>([arrPtr, elemPtr, value, size]))
-        } else {
-            irBuilder.CopyNativeAggregate(elemType, value, elemPtr)
-        }
-    } else if (elemKind == LLVM_ARRAY_TYPE_KIND) {
-        let size = irBuilder.GetInt64(Int64(irBuilder.GetCGModule().GetTypeSize(elemType)))
-        irBuilder.CallGCWriteAgg(elemType, ArrayList<LLVMValueRef>([arrPtr, elemPtr, value, size]))
+    if (elemKind == LLVM_STRUCT_TYPE_KIND || elemKind == LLVM_ARRAY_TYPE_KIND) {
+        irBuilder.StoreHeapPayload(elemType, arrPtr, elemPtr, value)
     } else if (elemType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative()) {
         irBuilder.CallGCWrite(value, arrPtr, elemPtr, GCWriteStrength.STRONG, writeKind: writeKind)
     } else {
@@ -3809,8 +3801,7 @@ public class IRBuilder2 <: Resource {
             }
         } else if (isDstAddrspace1 && valueCGType.IsVArrayPtrType()) {
             let valueType = valueCGType.GetPointeeCGType().getOrThrow()
-            let size = GetInt64(Int64(cgMod.GetTypeSize(valueType.GetLLVMType())))
-            CallGCWriteAgg(valueType.GetLayoutType(), ArrayList<LLVMValueRef>([base, place, value, size]))
+            StoreHeapPayload(valueType.GetLLVMType(), base, place, value)
         } else if (isDstAddrspace1 && valueCGType.IsRefType()) {
             CallGCWrite(value, base, place, GCWriteStrength.UNKNOWN)
         } else {
@@ -4655,6 +4646,23 @@ public class IRBuilder2 <: Resource {
         return slot
     }
 
+    // Classify the storage being copied. A byte-backed enum and a VArray of
+    // managed references both have LLVM array type.
+    func StoreHeapPayload(payload: LLVMTypeRef, base: LLVMValueRef, dest: LLVMValueRef,
+        source: LLVMValueRef): LLVMValueRef {
+        let size = GetInt64(Int64(cgMod.GetTypeSize(payload)))
+        if (IsTypeContainsRef(payload)) {
+            return CallGCWriteAgg(payload, ArrayList<LLVMValueRef>([base, dest, source, size]))
+        }
+        let address = MaterializeAggSource(source)
+        if (unsafe { LLVMGetTypeKind(payload) } == LLVM_STRUCT_TYPE_KIND) {
+            CopyNativeAggregate(payload, address, dest)
+            return LLVMNullValue()
+        }
+        let align = cgMod.GetABITypeAlignment(payload)
+        return CreateMemCpy(dest, align, address, align, size)
+    }
+
     public func CallGCWriteAgg(structType: LLVMTypeRef, args: ArrayList<LLVMValueRef>): LLVMValueRef {
         CJC_ASSERT(args.size == 4)
         let sizeValue = args[3]
@@ -5334,24 +5342,9 @@ public class IRBuilder2 <: Resource {
         }
         let rawValue = elementValue.GetRawValue()
         let elementPtr = GetArrayElementAddr(rawArrayTy, array, index, isChecked)
-        if (unsafe { LLVMGetTypeKind(elementType) } == LLVM_STRUCT_TYPE_KIND) {
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw),
-                    cgMod.GetTypeSize(elementType), 0)
-            }
-            if (IsTypeContainsRef(elementType)) {
-                return CallGCWriteAgg(elementType,
-                    ArrayList<LLVMValueRef>([array, elementPtr, rawValue, size]))
-            } else {
-                CopyNativeAggregate(elementType, rawValue, elementPtr)
-                return LLVMNullValue()
-            }
-        } else if (unsafe { LLVMGetTypeKind(elementType) } == LLVM_ARRAY_TYPE_KIND) {
-            let size = unsafe {
-                LLVMConstInt(LLVMInt64TypeInContext(GetLLVMContext().raw), cgMod.GetTypeSize(elementType), 0)
-            }
-            return CallGCWriteAgg(elementCGType.GetLayoutType(),
-                ArrayList<LLVMValueRef>([array, elementPtr, rawValue, size]))
+        let kind = unsafe { LLVMGetTypeKind(elementType) }
+        if (kind == LLVM_STRUCT_TYPE_KIND || kind == LLVM_ARRAY_TYPE_KIND) {
+            return StoreHeapPayload(elementType, array, elementPtr, rawValue)
         } else if (elementType.toUIntNative() == CGType.GetRefType(GetLLVMContext()).toUIntNative()) {
             return CallGCWrite(rawValue, array, elementPtr, GCWriteStrength.STRONG, writeKind: RegionWriteKind(rawArrayTy))
         } else {

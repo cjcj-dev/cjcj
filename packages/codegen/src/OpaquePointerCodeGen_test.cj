@@ -239,6 +239,93 @@ class OpaquePointerCodeGenTest {
     @TestCase
     func debugMemberCopyReadsAndWritesNestedAggregate(): Unit { CheckManagedAggregateStore(false) }
 
+    private func ArrayTestEnum(b: CHIRBuilder, pkg: Package, name: String, variants: Array<Array<Type>>): Type {
+        let def = b.CreateEnumDef(pkg.GetName(), name)
+        let ty = b.context.GetEnumTy(def, ArrayList<Type>())
+        def.SetType(ty)
+        for (i in 0..variants.size) {
+            let args = ArrayList<Type>(variants[i])
+            def.AddCtor(EnumCtorInfo("Case${i}", args, funcType: b.context.GetFuncTy(args, ty)))
+        }
+        pkg.AddEnum(def)
+        return ty
+    }
+
+    @TestCase
+    func heapArrayInitSetGetUseElementReferenceLayout(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let c = b.context
+        let pkg = b.CreatePackage("array_barriers")
+        let stringDef = b.CreateStructDef("std.core", "String")
+        let stringTy = c.GetStructTy(stringDef, ArrayList<Type>())
+        stringDef.SetType(stringTy)
+        stringDef.AddInstanceVar(MemberVarInfo("myData", c.GetRefTy(c.GetRawArrayTy(c.GetUInt8Ty()))))
+        stringDef.AddInstanceVar(MemberVarInfo("start", c.GetUInt32Ty()))
+        stringDef.AddInstanceVar(MemberVarInfo("length", c.GetUInt32Ty()))
+        pkg.AddStruct(stringDef)
+        let numbers = c.GetVArrayTy(c.GetInt64Ty(), 3u64)
+        let strings = c.GetVArrayTy(stringTy, 3u64)
+        let format = ArrayTestEnum(b, pkg, "FormatType", [[c.GetInt64Ty()], [c.GetRuneTy()], []])
+        let option = ArrayTestEnum(b, pkg, "MaybeString", [[stringTy], []])
+        let boxed = ArrayTestEnum(b, pkg, "StringOrInt", [[stringTy], [c.GetInt64Ty()]])
+        let nested = ArrayTestEnum(b, pkg, "StringsOrInt", [[strings], [c.GetInt64Ty()]])
+        let module = Module(b, pkg)
+        let dir = Directory.createTemp(".").toString()
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ref = CGType.GetRefType(ctx)
+            let word = unsafe { LLVMInt64TypeInContext(ctx.raw) }
+            let voidTy = unsafe { LLVMVoidTypeInContext(ctx.raw) }
+            for ((name, elem, hasRef, scalar) in [
+                ("format", format, false, false), ("numbers", numbers, false, false),
+                ("strings", strings, true, false), ("option", option, true, false),
+                ("boxed", boxed, true, true), ("nested", nested, true, true)
+            ]) {
+                let ty = CGType.GetOrCreate(module, elem)
+                let storage = ty.GetLLVMType()
+                @Expect(ir.IsTypeContainsRef(storage), hasRef)
+                @Expect(ir.IsTypeContainsRef(ty.GetLayoutType()), hasRef)
+                if (name == "format") {
+                    @Expect(LLVMConsumeMessage(unsafe { LLVMPrintTypeToString(storage) }), "[12 x i8]")
+                }
+                if (scalar) { @Assert(storage.toUIntNative(), ref.toUIntNative()) }
+                let input = if (scalar) { ref } else { unsafe { LLVMPointerType(storage, 0u32) } }
+                let fn = module.GetOrInsertFunction(name, CGType.GetCodeGenFunctionType(ctx, voidTy,
+                    ArrayList<LLVMTypeRef>([ref, word, input])))
+                SetCangjieGC(fn)
+                ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+                let arr = unsafe { LLVMGetParam(fn, 0u32) }
+                let count = unsafe { LLVMGetParam(fn, 1u32) }
+                let arrayTy = c.GetRawArrayTy(elem)
+                ir.CallArrayInit(arr, count, unsafe { LLVMGetParam(fn, 2u32) }, arrayTy)
+                let value = ir.CallArrayIntrinsicGet(arrayTy, arr, ir.GetInt64(0), false)
+                ir.CallArrayIntrinsicSet(arrayTy, arr, ir.GetInt64(1), CGValue(value, ty), false)
+                ir.CreateRetVoid()
+                let body = module.GetLLVMModule().getOrThrow().PrintToString()
+                    .split("@" + name + "(")[1].split("\n}")[0]
+                for ((op, countExpected) in [("gcwrite", 2), ("gcread", 1)]) {
+                    let calls = body.split("\n").filter({ line => line.contains("call ") &&
+                        line.contains("@llvm.cj." + op + ".struct.") }).toArray()
+                    @Expect(calls.size, if (hasRef && !scalar) { countExpected } else { 0 })
+                    for (call in calls) { @Expect(call.contains("!AggType ")) }
+                    if (scalar) { @Expect(body.contains("@llvm.cj." + op + ".ref")) }
+                }
+            }
+            let _ = VerifiedIR(module)
+            let path = dir + "/array.bc"
+            @Assert(LLVMWriteBitcodeToFileChecked(module.GetLLVMModule().getOrThrow(), path).ok)
+            let opt = getVariable("CANGJIE_HOME").getOrThrow() + "/third_party/llvm/bin/opt"
+            let (rc, _, err) = executeWithOutput(opt, [path, "-passes=default<O2>", "--cangjie-pipeline",
+                "--only-verify-out", "-disable-output"])
+            if (rc != 0) { println(String.fromUtf8(err)) }
+            @Expect(rc, 0)
+        } finally {
+            let _ = removeIfExists(dir, recursive: true)
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
     @TestCase
     func unnamedBarrierLayoutsResolveToSizedStructs(): Unit {
         let b = CHIRBuilder(CHIRContext())
