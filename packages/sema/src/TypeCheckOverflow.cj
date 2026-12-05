@@ -356,25 +356,33 @@ public func SetOverflowStrategyForPackages(
     optionStrategy: OverflowStrategy,
     jobs!: Int64 = 1
 ): Unit {
-    let setStrategy = !IsNoOverflowStrategy(optionStrategy)
     for (pkg in pkgs) {
-        if (jobs > 1) {
-            if (let Some(partitions) <- BuildDisjointPackagePartitions(pkg, jobs)) {
-                let width = if (partitions.size < jobs) { partitions.size } else { jobs }
-                let queue = TaskQueue(width)
-                for (part in partitions) {
-                    let targetPart = part
-                    var weight = part.genericInstantiatedDecls.size + part.srcImportedNonGenericDecls.size
-                    for (file in part.files) { weight += file.decls.size }
-                    let _ = queue.AddTask<Unit>({ =>
-                        WalkOverflowSubtree(targetPart, OverflowStrategy.NA, optionStrategy, setStrategy, true,
-                            GetNextWalkerID())
-                    }, priority: UInt64(weight))
-                }
-                queue.RunAndWaitForAllTasksCompleted()
-                continue
-            }
-        }
-        WalkOverflowSubtree(pkg, OverflowStrategy.NA, optionStrategy, setStrategy, true, GetNextWalkerID())
+        SetPackageOverflow(pkg, optionStrategy, jobs, !IsNoOverflowStrategy(optionStrategy), true)
     }
+}
+
+public func SetInitOverflowStrategyForPackage(pkg: Package, optionStrategy: OverflowStrategy, jobs: Int64): Unit {
+    SetPackageOverflow(pkg, optionStrategy, jobs, true, false)
+}
+
+private func SetPackageOverflow(pkg: Package, optionStrategy: OverflowStrategy, jobs: Int64,
+    setStrategy: Bool, setFlags: Bool): Unit {
+    if (jobs > 1) {
+        if (let Some(partitions) <- BuildDisjointPackagePartitions(pkg, jobs)) {
+            let width = if (partitions.size < jobs) { partitions.size } else { jobs }
+            let queue = TaskQueue(width)
+            for (part in partitions) {
+                let targetPart = part
+                var weight = part.genericInstantiatedDecls.size + part.srcImportedNonGenericDecls.size
+                for (file in part.files) { weight += file.decls.size }
+                let _ = queue.AddTask<Unit>({ =>
+                    WalkOverflowSubtree(targetPart, OverflowStrategy.NA, optionStrategy, setStrategy, setFlags,
+                        GetNextWalkerID())
+                }, priority: UInt64(weight))
+            }
+            queue.RunAndWaitForAllTasksCompleted()
+            return
+        }
+    }
+    WalkOverflowSubtree(pkg, OverflowStrategy.NA, optionStrategy, setStrategy, setFlags, GetNextWalkerID())
 }

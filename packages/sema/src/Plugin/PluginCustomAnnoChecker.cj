@@ -292,6 +292,7 @@ public class PluginCustomAnnoChecker {
     private var typeManager: Option<TypeManager> = None
     private var globalOptions: OptionGlobalOptions = OptionGlobalOptions()
     private var curModuleName: String = ""
+    private let emptyAnnoInfo = PluginCustomAnnoInfo(syscap: "")
     private let levelCache: HashMap<Decl, PluginCustomAnnoInfo> = HashMap<Decl, PluginCustomAnnoInfo>()
     private var globalLevel: APILevelVersion = APILevelVersion()
     private var optionWithLevel: Bool = false
@@ -568,8 +569,7 @@ public class PluginCustomAnnoChecker {
             return true
         }
         let scopeLevel = if (!scopeAnnoInfo.since.IsZero()) { scopeAnnoInfo.since } else { globalLevel }
-        let targetAnnoInfo = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-        Parse(target, targetAnnoInfo)
+        let targetAnnoInfo = ReadDeclInfo(target)
         if (targetAnnoInfo.since > scopeLevel) {
             if (reportDiag && !message.isEmpty() && !node.begin.IsZero()) {
                 Emit(diag, BasicDiagKindRefactor.sema_apilevel_ref_higher, node,
@@ -585,8 +585,7 @@ public class PluginCustomAnnoChecker {
         if (!optionWithSyscap) {
             return true
         }
-        let targetAnnoInfo = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-        Parse(target, targetAnnoInfo)
+        let targetAnnoInfo = ReadDeclInfo(target)
         let targetSyscap = targetAnnoInfo.syscap
         if (targetSyscap.isEmpty()) {
             return true
@@ -624,8 +623,7 @@ public class PluginCustomAnnoChecker {
     }
 
     public func CheckCheckingHide(target: Decl, node: Node, message!: String = "", reportDiag!: Bool = true): Bool {
-        let targetAnnoInfo = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-        Parse(target, targetAnnoInfo)
+        let targetAnnoInfo = ReadDeclInfo(target)
         if (let Some(hasHide) <- targetAnnoInfo.hasHideAnno) {
             if (hasHide && curModuleName != GetModuleName(target.GetFullPackageName())) {
                 if (reportDiag && !message.isEmpty()) {
@@ -639,7 +637,15 @@ public class PluginCustomAnnoChecker {
 
     public func MarkClassLikeMembersAsExternalWeakIfNeeded(target: Decl,
         scopeAnnoInfo: PluginCustomAnnoInfo): Unit {
-        if (!target.IsClassLikeDecl() || !target.TestAttr(Attribute.IMPORTED)) {
+        if ((!optionWithLevel && !optionWithSyscap) || !target.IsClassLikeDecl() ||
+            !target.TestAttr(Attribute.IMPORTED)) {
+            return
+        }
+        MarkClassLikeMembers(target, scopeAnnoInfo, HashSet<Decl>())
+    }
+
+    private func MarkClassLikeMembers(target: Decl, scopeAnnoInfo: PluginCustomAnnoInfo, visited: HashSet<Decl>): Unit {
+        if (!target.TestAttr(Attribute.IMPORTED) || !visited.add(target)) {
             return
         }
         if (target.astKind == ASTKind.CLASS_DECL && !target.TestAnyAttr(Attribute.ABSTRACT, Attribute.OPEN)) {
@@ -663,7 +669,7 @@ public class PluginCustomAnnoChecker {
             }
             for (superDecl in classLikeDecl.GetAllSuperDecls()) {
                 if (!SameDecl(superDecl, classLikeDecl)) {
-                    MarkClassLikeMembersAsExternalWeakIfNeeded(superDecl, scopeAnnoInfo)
+                    MarkClassLikeMembers(superDecl, scopeAnnoInfo, visited)
                 }
             }
         }
@@ -683,6 +689,14 @@ public class PluginCustomAnnoChecker {
             return true
         }
         let target = targetOpt.getOrThrow()
+        if (!optionWithLevel && !optionWithSyscap) {
+            if (let Some(outer) <- target.outerDecl && (ReadDeclInfo(outer).hasHideAnno ?? false)) {
+                let name = if (outer.identifier.Empty()) { target.identifier.Val() } else { outer.identifier.Val() }
+                if (!CheckCheckingHide(outer, node, message: name, reportDiag: reportDiag)) { return false }
+            }
+            if (!(ReadDeclInfo(target).hasHideAnno ?? false)) { return true }
+            return CheckCheckingHide(target, node, message: target.identifier.Val(), reportDiag: reportDiag)
+        }
         var checkResult = true
         if (let Some(outer) <- target.outerDecl) {
             var identifier = outer.identifier.Val()
@@ -987,13 +1001,13 @@ public class PluginCustomAnnoChecker {
         let fd = (decl as FuncDecl).getOrThrow()
         var functionWithHide = annoInfo.hasHideAnno
         if (let None <- functionWithHide) {
-            let outerInfo = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-            Parse(decl.outerDecl.getOrThrow(), outerInfo)
+            let outerInfo = ReadDeclInfo(decl.outerDecl.getOrThrow())
             if (let Some(outerHide) <- outerInfo.hasHideAnno) {
                 functionWithHide = Some(outerHide)
             }
         }
 
+        if (functionWithHide.isNone()) { return }
         let manager = typeManager.getOrThrow()
         let overriddenFdOpt = manager.GetTopOverriddenFuncDecl(Some(fd))
         if (let None <- overriddenFdOpt) {
@@ -1065,6 +1079,20 @@ public class PluginCustomAnnoChecker {
         }
     }
 
+    private func ReadDeclInfo(decl: Decl): PluginCustomAnnoInfo {
+        if (let Some(info) <- levelCache.get(decl)) { return info }
+        let annotations = decl.GetAnnotationsOrNone()
+        if (annotations.isNone() || annotations.getOrThrow().isEmpty()) {
+            levelCache[decl] = emptyAnnoInfo
+            CheckHideOfExtendDecl(decl, emptyAnnoInfo)
+            CheckHideOfOverrideFunction(decl, emptyAnnoInfo)
+            return emptyAnnoInfo
+        }
+        let info = PluginCustomAnnoInfo(syscap: "")
+        Parse(decl, info)
+        return info
+    }
+
     public func Parse(decl: Decl, annoInfo: PluginCustomAnnoInfo): Unit {
         if (let Some(cached) <- levelCache.get(decl)) {
             PluginCustomAnnoChecker.MergeCachedAnnoInfo(cached, annoInfo)
@@ -1085,27 +1113,38 @@ public class PluginCustomAnnoChecker {
         ctx = ci.getOrThrow().GetASTContextByPackage(Some(pkg))
         curModuleName = GetModuleName(pkg.fullPackageName)
         CheckAnnoBeforeMacro(pkg)
-        let scopeDecl = ArrayList<Decl>()
+        // Frames summarize MergeCachedAnnoInfo in its original inner-to-outer order.
+        // A zero level resets all levels seen inside that scope.
+        let scopes = ArrayList<(Decl, PluginCustomAnnoInfo, Bool)>()
         let walker = Walker(pkg, visitPre: { node: Node =>
             if (let Some(decl) <- (node as Decl)) {
                 if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL) {
                     return VisitAction.SKIP_CHILDREN
                 }
-                let info = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-                Parse(decl, info)
-                scopeDecl.add(decl)
+                let own = ReadDeclInfo(decl)
+                var effective = own
+                var containsZero = own.since.IsZero()
+                if (!scopes.isEmpty()) {
+                    let (_, outer, outerContainsZero) = scopes[scopes.size - 1]
+                    let useOwnLevel = !outerContainsZero && !containsZero && own.since < outer.since
+                    if (!useOwnLevel && (outer.hasHideAnno.isSome() || own.hasHideAnno.isNone())) {
+                        effective = outer
+                    } else {
+                        effective = PluginCustomAnnoInfo(since: if (useOwnLevel) { own.since } else { outer.since },
+                            syscap: outer.syscap, hasHideAnno: if (outer.hasHideAnno.isSome()) {
+                                outer.hasHideAnno
+                            } else { own.hasHideAnno })
+                    }
+                    containsZero = containsZero || outerContainsZero
+                }
+                scopes.add((decl, effective, containsZero))
                 return VisitAction.WALK_CHILDREN
             }
-            let scopeAnnoInfo = PluginCustomAnnoInfo(since: APILevelVersion(), syscap: "", hasHideAnno: None)
-            for (offset in 0..scopeDecl.size) {
-                let scopeIdx = scopeDecl.size - 1 - offset
-                Parse(scopeDecl[scopeIdx], scopeAnnoInfo)
-            }
+            let scopeAnnoInfo = if (scopes.isEmpty()) { emptyAnnoInfo } else { scopes[scopes.size - 1][1] }
             if (let Some(ifAvailable) <- (node as IfAvailableExpr)) {
-                if (scopeAnnoInfo.since.IsZero()) {
-                    scopeAnnoInfo.since = globalLevel
-                }
-                CheckIfAvailableExpr(ifAvailable, scopeAnnoInfo)
+                let branchInfo = CopyAnnoInfo(scopeAnnoInfo)
+                if (branchInfo.since.IsZero()) { branchInfo.since = globalLevel }
+                CheckIfAvailableExpr(ifAvailable, branchInfo)
                 return VisitAction.SKIP_CHILDREN
             }
             if (!CheckNode(node, scopeAnnoInfo)) {
@@ -1114,8 +1153,8 @@ public class PluginCustomAnnoChecker {
             return VisitAction.WALK_CHILDREN
         }, visitPost: { node: Node =>
             if (let Some(decl) <- (node as Decl)) {
-                if (!scopeDecl.isEmpty() && SameDecl(scopeDecl[scopeDecl.size - 1], decl)) {
-                    scopeDecl.remove(at: scopeDecl.size - 1)
+                if (!scopes.isEmpty() && SameDecl(scopes[scopes.size - 1][0], decl)) {
+                    scopes.remove(at: scopes.size - 1)
                 }
             }
             return VisitAction.KEEP_DECISION

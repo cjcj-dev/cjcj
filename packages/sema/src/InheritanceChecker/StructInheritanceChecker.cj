@@ -1,6 +1,7 @@
 package cjcj::sema.InheritanceChecker
 
 import std.collection.*
+import std.sort.sort
 import cjcj::ast.*
 import cjcj::basic.{DiagnosticEngine, DiagArgument, DiagKind, DiagKindRefactor, MakeRange, SubDiagnostic}
 import cjcj::basic.Range as BasicRange
@@ -76,77 +77,50 @@ private func DeclKindText(decl: Decl): String {
     return DeclKindToString(decl)
 }
 
-private func HasExtend(values: ArrayList<ExtendDecl>, decl: ExtendDecl): Bool {
-    for (value in values) {
-        if (SameDecl(value, decl)) {
-            return true
-        }
+private func OrderedUniqueDecls<T>(values: ArrayList<T>): ArrayList<T> where T <: Decl {
+    if (values.size < 2) { return values }
+    let seen = HashSet<Decl>()
+    let ordered = ArrayList<T>(values.size)
+    for (decl in values) {
+        if (seen.add(decl)) { ordered.add(decl) }
     }
-    return false
+    sort(ordered, by: { left: T, right: T =>
+        if (InheritanceDeclLessByPosition(left, right)) { Ordering.LT }
+        else if (InheritanceDeclLessByPosition(right, left)) { Ordering.GT }
+        else { Ordering.EQ }
+    }, stable: true)
+    return ordered
 }
 
-private func AddExtendUniqueByPosition(values: ArrayList<ExtendDecl>, decl: ExtendDecl): Unit {
-    if (HasExtend(values, decl)) {
-        return
-    }
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (InheritanceDeclLessByPosition(decl, values[idx])) {
-            values.add(decl, at: idx)
-            return
+private func OrderedUniqueTypes(values: ArrayList<Ty>): ArrayList<Ty> {
+    if (values.size < 2) { return values }
+    let ordered = ArrayList<Ty>(values.size)
+    // SameTy also recognizes structurally equal types created outside the canonical type table.
+    let buckets = HashMap<String, ArrayList<Ty>>()
+    for (ty in values) {
+        let key = if (ty.IsAny()) { "Any" } else if (ty.IsNominal()) { ty.name } else { ty.kindIndex.toString() }
+        if (let Some(bucket) <- buckets.get(key)) {
+            if (bucket.any({ other => SameTy(ty, other) })) { continue }
+            bucket.add(ty)
+        } else {
+            buckets[key] = ArrayList<Ty>([ty])
         }
-        idx++
+        ordered.add(ty)
     }
-    values.add(decl)
-}
-
-private func AddInheritableUniqueByPosition(values: ArrayList<InheritableDecl>, decl: InheritableDecl): Unit {
-    for (value in values) {
-        if (SameDecl(value, decl)) {
-            return
-        }
-    }
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (InheritanceDeclLessByPosition(decl, values[idx])) {
-            values.add(decl, at: idx)
-            return
-        }
-        idx++
-    }
-    values.add(decl)
-}
-
-private func AddTyUniqueByName(values: ArrayList<Ty>, ty: Ty): Unit {
-    for (value in values) {
-        if (SameTy(value, ty)) {
-            return
-        }
-    }
-    var idx: Int64 = 0
-    while (idx < values.size) {
-        if (CompTyByNames(Some(ty), Some(values[idx]))) {
-            values.add(ty, at: idx)
-            return
-        }
-        idx++
-    }
-    values.add(ty)
-}
-
-private func AddTyUniqueByNameSkipping(values: ArrayList<Ty>, ty: Ty, skipTy: Option<Ty>): Unit {
-    if (SameTy(Some(ty), skipTy)) {
-        return
-    }
-    AddTyUniqueByName(values, ty)
+    sort(ordered, by: { left: Ty, right: Ty =>
+        if (CompTyByNames(left, right)) { Ordering.LT }
+        else if (CompTyByNames(right, left)) { Ordering.GT }
+        else { Ordering.EQ }
+    }, stable: true)
+    return ordered
 }
 
 private func StringifyInconsistentTypes(inconsistentTypes: TySet, childTy!: Option<Ty> = None): String {
-    let sortedTys = ArrayList<Ty>()
+    let types = ArrayList<Ty>()
     for (ty in inconsistentTypes.values) {
-        AddTyUniqueByNameSkipping(sortedTys, ty, childTy)
+        if (!SameTy(Some(ty), childTy)) { types.add(ty) }
     }
-    return "'" + Ty.GetTypesToStableStr(sortedTys, "', '") + "'"
+    return "'" + Ty.GetTypesToStableStr(OrderedUniqueTypes(types), "', '") + "'"
 }
 
 private func IsAstVisibleInRelation(node: Node, relation: PackageRelation): Bool {
@@ -639,13 +613,13 @@ public class StructInheritanceChecker {
                 if (let Some(baseDecl) <- Ty.GetInheritableDeclPtrOfTy(inheritedTy)) {
                     if (baseDecl.astKind == ASTKind.INTERFACE_DECL && !baseDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
                         CheckMembersWithInheritedDecls(baseDecl)
-                        AddTyUniqueByName(interfaceTys, inheritedTy)
+                        interfaceTys.add(inheritedTy)
                     }
                 }
             }
         }
         let members = MemberMap()
-        for (interfaceTy in interfaceTys) {
+        for (interfaceTy in OrderedUniqueTypes(interfaceTys)) {
             if (let Some(interfaceDecl) <- Ty.GetInheritableDeclPtrOfTy(interfaceTy)) {
                 MergeInheritedMembers(members, GetStoredMembersForDecl(interfaceDecl), interfaceTy, inheritedInterfaces: true)
             }
@@ -742,12 +716,12 @@ public class StructInheritanceChecker {
     private func CollectExtendsForDecl(decl: InheritableDecl, baseTy: Ty): ArrayList<ExtendDecl> {
         let out = ArrayList<ExtendDecl>()
         for (extendDecl in typeManager.GetDeclExtends(decl)) {
-            AddExtendUniqueByPosition(out, extendDecl)
+            out.add(extendDecl)
         }
         for (extendDecl in typeManager.GetAllExtendsByTy(baseTy)) {
-            AddExtendUniqueByPosition(out, extendDecl)
+            out.add(extendDecl)
         }
-        return out
+        return OrderedUniqueDecls(out)
     }
 
     private func AllExtendsImportedFromSamePackage(extends: ArrayList<ExtendDecl>): Bool {
@@ -776,31 +750,23 @@ public class StructInheritanceChecker {
         }
         for (extendDecl in extends) {
             if (extendDecl.TestAttr(Attribute.PUBLIC)) {
-                AddExtendUniqueByPosition(out, extendDecl)
+                out.add(extendDecl)
             }
         }
     }
 
     private func GetAllNeedCheckExtended(): ArrayList<ExtendDecl> {
         let out = ArrayList<ExtendDecl>()
-        let extendedDecls = ArrayList<InheritableDecl>()
-        for (decl in typeManager.GetAllExtendedDecls()) {
-            AddInheritableUniqueByPosition(extendedDecls, decl)
-        }
-        for (decl in extendedDecls) {
+        for (decl in OrderedUniqueDecls(typeManager.GetAllExtendedDecls())) {
             if (decl.TestAttr(Attribute.IMPORTED) && decl.TestAttr(Attribute.PUBLIC)) {
                 CollectPublicNeedCheckExtends(typeManager.GetDeclExtends(decl), out)
             }
         }
 
-        let extendedBuiltInTys = ArrayList<Ty>()
-        for (ty in typeManager.GetAllExtendedBuiltIn().values) {
-            AddTyUniqueByName(extendedBuiltInTys, ty)
-        }
-        for (ty in extendedBuiltInTys) {
+        for (ty in OrderedUniqueTypes(typeManager.GetAllExtendedBuiltIn().values)) {
             CollectPublicNeedCheckExtends(typeManager.GetBuiltinTyExtends(ty), out)
         }
-        return out
+        return OrderedUniqueDecls(out)
     }
 
     private func CollectExtendByInterfaceInherit(
@@ -818,17 +784,17 @@ public class StructInheritanceChecker {
             if (otherExtend.fullPackageName != curDecl.fullPackageName && !areAllFromOtherPkg) {
                 if (let Some(curFile) <- curDecl.curFile) {
                     if (importManager.IsExtendAccessible(curFile, otherExtend, None)) {
-                        AddExtendUniqueByPosition(ordered, otherExtend)
+                        ordered.add(otherExtend)
                     }
                 }
                 continue
             }
             let skipExtend = DeterminingSkipExtendByInheritanceRelationship(curDecl, otherExtend, extendedDecl)
             if ((let None <- skipExtend) || !skipExtend.getOrThrow()) {
-                AddExtendUniqueByPosition(ordered, otherExtend)
+                ordered.add(otherExtend)
             }
         }
-        return ordered
+        return OrderedUniqueDecls(ordered)
     }
 
     private func GetOrderingExtendedDecl(curDecl: ExtendDecl): Option<Decl> {
@@ -1118,14 +1084,14 @@ public class StructInheritanceChecker {
     private func CollectExtendsForTy(ty: Ty): ArrayList<ExtendDecl> {
         let out = ArrayList<ExtendDecl>()
         for (extendDecl in typeManager.GetAllExtendsByTy(ty)) {
-            AddExtendUniqueByPosition(out, extendDecl)
+            out.add(extendDecl)
         }
         if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) {
             for (extendDecl in typeManager.GetDeclExtends(decl)) {
-                AddExtendUniqueByPosition(out, extendDecl)
+                out.add(extendDecl)
             }
         }
-        return out
+        return OrderedUniqueDecls(out)
     }
 
     private func RemoveAbstractMembers(members: MemberMap): Unit {

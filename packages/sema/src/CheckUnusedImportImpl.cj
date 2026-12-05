@@ -265,6 +265,14 @@ private class CheckUnusedImportImpl {
 
     private func AddUsedTargetWithIdentifier(node: Node, identifier: String, target: Decl): Unit {
         let packageName = target.GetFullPackageName()
+        // A local extension can still account for imported bounds, interfaces and its extended type.
+        if (packageName == pkg.fullPackageName) {
+            if (let Some(outer) <- target.outerDecl) {
+                if (!(outer is ExtendDecl) && outer.GetFullPackageName() == packageName) { return }
+            } else {
+                return
+            }
+        }
         AddTargetToMap(usedPackageInAST, packageName, identifier, target)
         if (let Some(outerDecl) <- target.outerDecl) {
             AddTargetToMap(usedPackageInAST, packageName, outerDecl.identifier.Val(), outerDecl)

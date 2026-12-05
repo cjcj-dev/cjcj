@@ -245,6 +245,11 @@ private func CheckArgsWithParamName(typeManager: TypeManager, diag: Option<Basic
         return false
     }
     let params = BodyParamList(fd).getOrThrow().params
+    if (ce.args.size == params.size) {
+        var i = 0
+        while (i < params.size && !params[i].isNamedParam && GetArgName(fd, ce.args[i]).isEmpty()) { i++ }
+        if (i == params.size) { return true }
+    }
     let hasTy = ArrayList<Bool>()
     let marks = ArrayList<Bool>()
     for (param in params) {

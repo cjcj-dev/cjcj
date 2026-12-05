@@ -1,6 +1,7 @@
 package cjcj::sema
 
 import std.collection.*
+import std.sort.sort
 import cjcj::ast.*
 import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::option.GlobalOptions as OptionGlobalOptions
@@ -267,17 +268,11 @@ private func CompNodeByPos(n1: Option<Node>, n2: Option<Node>): Bool {
 }
 
 private func SortInlineFuncDecls(values: ArrayList<FuncDecl>): Unit {
-    var idx: Int64 = 1
-    while (idx < values.size) {
-        let current = values[idx]
-        var prev = idx - 1
-        while (prev >= 0 && CompNodeByPos(Some(current), Some(values[prev]))) {
-            values[prev + 1] = values[prev]
-            prev--
-        }
-        values[prev + 1] = current
-        idx++
-    }
+    sort(values, by: { left: FuncDecl, right: FuncDecl =>
+        if (CompNodeByPos(left, right)) { Ordering.LT }
+        else if (CompNodeByPos(right, left)) { Ordering.GT }
+        else { Ordering.EQ }
+    }, stable: true)
 }
 
 public func CheckInlineFunctionsForPackages(pkgs: ArrayList<Package>, opts: OptionGlobalOptions): Unit {

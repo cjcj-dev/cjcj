@@ -193,8 +193,15 @@ class SemaMemoryPerfTest {
         }
         @Expect(worker.SemaQueryCacheSize() > 4096, true)
 
+        let child = FuncDecl()
+        let parentMethod = FuncDecl()
+        worker.AddOverrideCache(child, parentMethod, None, None, true)
+        let retained = worker.SemaQueryCacheSize()
         worker.BeginBodySlot(1)
-        @Expect(worker.SemaQueryCacheSize(), 0)
+        @Expect(worker.SemaQueryCacheSize(), retained)
+        worker.TrimWorkerCachesIfLarge(limit: 4096)
+        @Expect(worker.SemaQueryCacheSize() < retained, true)
+        @Expect(worker.GetOverrideCache(child, parentMethod, None, None), Some(true))
         @Expect(worker.IsSubtype(structTys[0], structTys[0]), true)
         @Expect(worker.IsSubtype(structTys[0], structTys[1]), false)
         @Expect(worker.SemaQueryCacheSize() > 0, true)

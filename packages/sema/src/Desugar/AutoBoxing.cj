@@ -14,6 +14,11 @@ private func NeedBoxOption(typeManager: TypeManager, child: Ty, target: Ty): Boo
     if (child.kind == TypeKind.TYPE_NOTHING || Ty.IsInitialTy(Some(child)) || refEq(child, target)) {
         return false
     }
+    // Only an Option or an inference/special type can match this concrete enum without boxing.
+    if (!child.IsCoreOptionType() && !child.IsGeneric() && !child.HasGeneric() && !child.IsAny() && !child.IsQuest() &&
+        !target.HasPlaceholder() && !Ty.GetDeclPtrOfTy(target).getOrThrow().TestAttr(Attribute.SPECIFIC)) {
+        return true
+    }
     let leftLevel = CountOptionNestedLevel(child)
     let rightLevel = CountOptionNestedLevel(target)
     if (leftLevel == rightLevel && child.HasGeneric()) {

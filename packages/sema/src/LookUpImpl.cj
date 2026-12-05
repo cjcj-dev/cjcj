@@ -131,7 +131,7 @@ private class LookUpImpl {
     public func FieldLookup(idTy: InterfaceTy, fieldName: String, results: ArrayList<Decl>, info: LookupInfo): Unit {
         let id = (GetSpecificDecl(idTy.declPtr.getOrThrow()) as InterfaceDecl).getOrThrow()
         if (let Some(body) <- id.body) {
-            for (decl in body.decls) {
+            for (decl in typeManager.MembersForLookup(id, body.decls, fieldName)) {
                 if (decl.identifier != fieldName) {
                     continue
                 }
@@ -242,6 +242,19 @@ private func isDefinedAfter(target: Decl, ref: Node): Bool {
 }
 
 private func containsNode(root: Node, needle: Node): Bool {
+    if (root == needle) { return true }
+    // Macro expansions and generated nodes can have positions from another source range.
+    if (root.curMacroCall.isNone() && needle.curMacroCall.isNone() &&
+        !root.TestAttr(Attribute.IMPLICIT_ADD) && !needle.TestAttr(Attribute.IMPLICIT_ADD)) {
+        if (let Some(file) <- root.curFile && let Some(other) <- needle.curFile && !refEq(file, other)) {
+            return false
+        }
+        if (root.begin.line > 0 && root.end.line > 0 && needle.begin.line > 0 &&
+            root.begin.fileID == root.end.fileID && root.begin.fileID == needle.begin.fileID &&
+            root.begin <= root.end && (needle.begin < root.begin || needle.begin > root.end)) {
+            return false
+        }
+    }
     let found = LookupBoolBox(false)
     let walker = Walker(root, visitPre: { node: Node =>
         if (node == needle) {
@@ -412,51 +425,45 @@ private func addMemberIfValidForLookup(results: ArrayList<Decl>, typeManager: Ty
     addDeclUnique(results, decl)
 }
 
+func SortLookupExtends(decls: ArrayList<ExtendDecl>): ArrayList<ExtendDecl> {
+    if (decls.size < 2) { return decls }
+    let ordered = ArrayList<ExtendDecl>(decls)
+    sort(ordered, by: { left: ExtendDecl, right: ExtendDecl =>
+        if (left.begin < right.begin) { Ordering.LT }
+        else if (right.begin < left.begin) { Ordering.GT }
+        else { Ordering.EQ }
+    }, stable: true)
+    return ordered
+}
+
 private func FieldLookupExtend(lookUpImpl: LookUpImpl, typeManager: TypeManager, ty: Ty, fieldName: String,
     results: ArrayList<Decl>, info: LookupInfo): Unit {
-    let extendDecls = ArrayList<Decl>()
-    for (extendDecl in typeManager.GetAllExtendsByTy(ty)) {
-        extendDecls.add(extendDecl)
-    }
-    let orderedExtends = sortedDecls(extendDecls)
-    for (decl in orderedExtends) {
-        if (let Some(extendDecl) <- (decl as ExtendDecl)) {
-            let isAccessible = if (let Some(manager) <- lookUpImpl.importManager) {
-                manager.IsExtendAccessible(info.file.getOrThrow(), extendDecl, None)
-            } else {
-                extendAccessibleForLookup(typeManager, info, extendDecl)
-            }
-            if (!isAccessible) {
-                continue
-            }
-            for (member in extendDecl.members) {
-                if (member.identifier == fieldName && !ignoredMember(member)) {
-                    addDeclUnique(results, member)
-                }
-            }
+    let ordered = typeManager.GetOrderedLookupExtends(ty)
+    if (ordered.isEmpty()) { return }
+    let inherited = ArrayList<ExtendDecl>(0)
+    for (extendDecl in ordered) {
+        let accessible = if (let Some(manager) <- lookUpImpl.importManager) {
+            manager.IsExtendAccessible(info.file.getOrThrow(), extendDecl, None)
+        } else {
+            extendAccessibleForLookup(typeManager, info, extendDecl)
         }
+        if (!accessible) { continue }
+        for (member in typeManager.MembersForLookup(extendDecl, extendDecl.members, fieldName)) {
+            if (member.identifier == fieldName && !ignoredMember(member)) { addDeclUnique(results, member) }
+        }
+        if (!extendDecl.inheritedTypes.isEmpty()) { inherited.add(extendDecl) }
     }
-    for (decl in orderedExtends) {
-        if (let Some(extendDecl) <- (decl as ExtendDecl)) {
-            let isAccessible = if (let Some(manager) <- lookUpImpl.importManager) {
-                manager.IsExtendAccessible(info.file.getOrThrow(), extendDecl, None)
-            } else {
-                extendAccessibleForLookup(typeManager, info, extendDecl)
-            }
-            if (!isAccessible) {
-                continue
-            }
-            for (inheritedType in extendDecl.inheritedTypes) {
-                if (let Some(interfaceDecl) <- Ty.GetDeclPtrOfTy(inheritedType.GetTy())) {
-                    if (interfaceDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
-                        continue
-                    }
-                    if (let Some(inheritedTy) <- inheritedType.GetTy()) {
-                        let mapping = GenerateTypeMappingByTy(extendDecl.GetTy(), Some(ty))
-                        let instantiatedTy = typeManager.GetInstantiatedTy(inheritedTy, mapping)
-                        if (let Some(interfaceTy) <- (instantiatedTy as InterfaceTy)) {
-                            lookUpImpl.FieldLookup(interfaceTy, fieldName, results, info)
-                        }
+    for (extendDecl in inherited) {
+        for (inheritedType in extendDecl.inheritedTypes) {
+            if (let Some(interfaceDecl) <- Ty.GetDeclPtrOfTy(inheritedType.GetTy())) {
+                if (interfaceDecl.TestAttr(Attribute.IN_REFERENCE_CYCLE)) {
+                    continue
+                }
+                if (let Some(inheritedTy) <- inheritedType.GetTy()) {
+                    let mapping = GenerateTypeMappingByTy(extendDecl.GetTy(), Some(ty))
+                    let instantiatedTy = typeManager.GetInstantiatedTy(inheritedTy, mapping)
+                    if (let Some(interfaceTy) <- (instantiatedTy as InterfaceTy)) {
+                        lookUpImpl.FieldLookup(interfaceTy, fieldName, results, info)
                     }
                 }
             }
@@ -467,7 +474,7 @@ private func FieldLookupExtend(lookUpImpl: LookUpImpl, typeManager: TypeManager,
 private func fieldLookupClass(lookUpImpl: LookUpImpl, typeManager: TypeManager, cd: ClassDecl, fieldName: String,
     results: ArrayList<Decl>, info: LookupInfo): Unit {
     if (let Some(body) <- cd.body) {
-        for (member in body.decls) {
+        for (member in typeManager.MembersForLookup(cd, body.decls, fieldName)) {
             if (member.identifier == fieldName && !ignoredMember(member)) {
                 var foundTy = info.baseTy
                 if (!member.IsClassLikeDecl() && member.TestAttr(Attribute.STATIC)) {
@@ -510,12 +517,12 @@ private func fieldLookupClass(lookUpImpl: LookUpImpl, typeManager: TypeManager, 
 private func fieldLookupEnum(lookUpImpl: LookUpImpl, typeManager: TypeManager, ed: EnumDecl, fieldName: String,
     info: LookupInfo): ArrayList<Decl> {
     let results = ArrayList<Decl>()
-    for (ctor in ed.constructors) {
+    for (ctor in typeManager.MembersForLookup(ed, ed.constructors, fieldName, constructors: true)) {
         if (ctor.identifier == fieldName && !ignoredMember(ctor)) {
             addDeclUnique(results, ctor)
         }
     }
-    for (member in ed.members) {
+    for (member in typeManager.MembersForLookup(ed, ed.members, fieldName)) {
         if (member.identifier == fieldName && !ignoredMember(member)) {
             addDeclUnique(results, member)
         }
@@ -543,7 +550,7 @@ private func fieldLookupStruct(lookUpImpl: LookUpImpl, typeManager: TypeManager,
     info: LookupInfo): ArrayList<Decl> {
     let results = ArrayList<Decl>()
     if (let Some(body) <- sd.body) {
-        for (member in body.decls) {
+        for (member in typeManager.MembersForLookup(sd, body.decls, fieldName)) {
             if (member.identifier == fieldName && !ignoredMember(member)) {
                 addDeclUnique(results, member)
             }

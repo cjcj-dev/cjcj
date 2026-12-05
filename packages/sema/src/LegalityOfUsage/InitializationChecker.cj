@@ -407,20 +407,13 @@ private func FromCommonPart(decl: Decl): Bool {
     return false
 }
 
-private func GetUnInitsInExpr(node: Node, unInitedNodes: HashSet<Decl>): Unit {
-    let walker = Walker(node, visitPre: { current: Node =>
-        if (let Some(expr) <- (current as Expr)) {
-            if (expr.IsReferenceExpr()) {
-                if (let Some(target) <- expr.GetTarget()) {
-                    if (!target.TestAttr(Attribute.INITIALIZED)) {
-                        unInitedNodes.add(target)
-                    }
-                }
-            }
+private func VisitInitReferences(node: Node, localVisits: Bool, visit: (Decl) -> Unit): Unit {
+    Walker(node, localVisits: localVisits, visitPre: { current: Node =>
+        if (let Some(expr) <- (current as Expr) && expr.IsReferenceExpr() && let Some(target) <- expr.GetTarget()) {
+            visit(target)
         }
         VisitAction.WALK_CHILDREN
-    })
-    walker.Walk()
+    }).Walk()
 }
 
 private func CollectPatternVars(pattern: Pattern, out: ArrayList<VarDecl>): Unit {
@@ -496,6 +489,36 @@ public class InitializationChecker {
     // Saved states borrow these sets until the checker next records an assignment.
     private var assignmentsShared = false
 
+    private let referenceTargets = HashMap<Node, ArrayList<Decl>>()
+
+    // Reference resolution is finished. Gather targets concurrently, but read INITIALIZED
+    // at each flow point in the original traversal, including visits to other files' bases.
+    private func PrepareReferenceTargets(pkg: Package, jobs: Int64): Unit {
+        RunLegalityChecks<(Node, ArrayList<Decl>), File>(pkg.files, jobs, { file, out =>
+            Walker(file, localVisits: true, visitPre: { node =>
+                if (node is FuncBody) {
+                    let targets = ArrayList<Decl>(0)
+                    VisitInitReferences(node, true, { target => targets.add(target) })
+                    out.add((node, targets))
+                    return VisitAction.SKIP_CHILDREN
+                }
+                VisitAction.WALK_CHILDREN
+            }).Walk()
+        }, { entry => referenceTargets[entry[0]] = entry[1] })
+    }
+
+    private func GetUnInitsInExpr(node: Node, decls: HashSet<Decl>): Unit {
+        if (let Some(targets) <- referenceTargets.get(node)) {
+            for (target in targets) {
+                if (!target.TestAttr(Attribute.INITIALIZED)) { decls.add(target) }
+            }
+        } else {
+            VisitInitReferences(node, false, { target =>
+                if (!target.TestAttr(Attribute.INITIALIZED)) { decls.add(target) }
+            })
+        }
+    }
+
     private func TrackFlowDecls(node: Node): Unit {
         GetUnInitsInExpr(node, flowDecls)
     }
@@ -564,8 +587,18 @@ public class InitializationChecker {
     public func Check(root: Node): Unit {
         // The later overflow pass marks operations, but the same annotation and
         // option resolver is needed now to construct their exceptional exits.
-        SetOverflowStrategyForNode(root, OverflowStrategy.NA, opts.overflowStrategy)
-        CheckInitialization(root)
+        let jobs = if (opts.codegenDebugMode) { 1 } else { min(16, Int64(opts.GetJobs())) }
+        if (jobs > 1 && let Some(pkg) <- (root as Package) && pkg.files.size > 1) {
+            SetInitOverflowStrategyForPackage(pkg, opts.overflowStrategy, jobs)
+            PrepareReferenceTargets(pkg, jobs)
+        } else {
+            SetOverflowStrategyForNode(root, OverflowStrategy.NA, opts.overflowStrategy)
+        }
+        try {
+            CheckInitialization(root)
+        } finally {
+            referenceTargets.clear()
+        }
     }
 
     private func ClearScopeStatus(scopeName: String): Unit {
@@ -2207,9 +2240,13 @@ public class InitializationChecker {
         }
         TrackFlowDecls(binary)
         var result = CheckExprOption(binary.leftExpr)
-        let left = SaveFlow()
-        result = CheckExprOption(binary.rightExpr) && result
-        if (binary.op == TokenKind.COALESCING) { RestoreFlow(MergeFlow(left, SaveFlow())) }
+        if (binary.op == TokenKind.COALESCING) {
+            let left = SaveFlow()
+            result = CheckExprOption(binary.rightExpr) && result
+            RestoreFlow(MergeFlow(left, SaveFlow()))
+        } else {
+            result = CheckExprOption(binary.rightExpr) && result
+        }
         return result
     }
 

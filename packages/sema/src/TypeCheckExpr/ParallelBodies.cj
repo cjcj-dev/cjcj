@@ -466,7 +466,6 @@ extend TypeChecker {
                         worker = NewBodyWorker(UInt64(ordinal), buffer)
                     } else {
                         workerCtx.searcher.TrimCacheIfLarge(limit: 256)
-                        worker.impl.typeManager.TrimWorkerCachesIfLarge(limit: 1024)
                     }
                 }
                 worker.impl.typeManager.ReleaseWorkerCaches()

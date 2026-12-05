@@ -331,7 +331,7 @@ private func CheckStaticMembersInGenericDecl(decl: Decl, out: ArrayList<StaticMe
 }
 
 // Results, including diagnostics, are private to each read-only checker until the ordered join.
-private func RunLegalityChecks<T, Root>(roots: ArrayList<Root>, threadNum: Int64,
+func RunLegalityChecks<T, Root>(roots: ArrayList<Root>, threadNum: Int64,
     check: (Root, ArrayList<T>) -> Unit, replay: (T) -> Unit): Unit {
     let run = { root: Root =>
         let emissions = ArrayList<T>()
@@ -795,7 +795,7 @@ private func RunByFileWithTypeManager(
                         failure = Some(e)
                     }
                     outputs[index] = Some((workerDiag.TakeBodyEmissions(), workerTm.TakeBodyUsage(), failure))
-                    workerTm.TrimWorkerCachesIfLarge(limit: 1024)
+                    workerTm.TrimWorkerCachesIfLarge()
                 }
             } finally {
                 workerTm.ReleaseWorkerCaches()

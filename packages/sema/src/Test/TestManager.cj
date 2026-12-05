@@ -505,6 +505,7 @@ public class TestManager {
 
     // C++: Sema/Test/TestManager.cpp:354-371.
     public func HandleEnsurePreparedToMock(pkg: Package): Unit {
+        if (!NeedsMockWalk(pkg, importManager, mockMode == MockMode.ON)) { return }
         let inLambdaExprs = ArrayList<Expr>()
         let walker = Walker(pkg, visitPre: { node: Node =>
             if (!node.IsSamePackage(pkg)) {

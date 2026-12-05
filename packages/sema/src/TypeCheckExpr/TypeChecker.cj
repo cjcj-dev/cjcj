@@ -727,7 +727,7 @@ extend TypeChecker {
                             outputs[idx] = Some((workerDiag.TakeBodyEmissions(), deferredMarks,
                                 workerTm.TakeBodyUsage(), failure))
                             workerCtx.searcher.TrimCacheIfLarge(limit: 256)
-                            workerTm.TrimWorkerCachesIfLarge(limit: 1024)
+                            workerTm.TrimWorkerCachesIfLarge()
                         }
                     } finally {
                         workerTm.ReleaseWorkerCaches()
@@ -1218,13 +1218,18 @@ extend TypeChecker {
     }
 
     public func TypeCheckForPackages(pkgs: ArrayList<Package>): Unit {
-        let activeContexts = PreTypeCheck(pkgs)
-        for (ctx in activeContexts) {
-            if (let Some(pkg) <- contextPackage(ctx)) {
-                DoTypeCheck(ctx, pkg)
+        let activeContexts = try {
+            let prepared = PreTypeCheck(pkgs)
+            for (ctx in prepared) {
+                if (let Some(pkg) <- contextPackage(ctx)) {
+                    DoTypeCheck(ctx, pkg)
+                }
             }
+            prepared
+        } finally {
+            impl.typeManager.EndMemberLookupIndex()
         }
-        impl.typeManager.ReleaseSemaQueryCaches()
+        impl.typeManager.ReleasePairQueryCaches()
         FreeIdleMemoryToOS(phase: "post-body-sema")
         PostTypeCheck(activeContexts)
         if ((let Some(instance) <- impl.ci) && instance.globalOptions.IsLocalModeAnalysis() &&
@@ -1272,7 +1277,7 @@ extend TypeChecker {
             }
         } finally {
             EndTyVarScope(tyVarScope)
-            impl.typeManager.ReleaseSemaQueryCaches()
+            impl.typeManager.ReleasePairQueryCaches()
             FreeIdleMemoryToOS(phase: "post-desugar")
         }
     }
@@ -1332,6 +1337,7 @@ extend TypeChecker {
         for (ctx in contexts) {
             BuildCurrentPackageExtendMap(ctx)
         }
+        impl.typeManager.PrepareExtendLookupOrder()
         for (ctx in contexts) {
             mpImpl.UpdateSpecificMemberGenericTy(ctx,
                 { currentCtx: ASTContext, kind: ASTKind => impl.GetSymsByASTKind(currentCtx, kind) })
@@ -2562,6 +2568,7 @@ extend TypeChecker {
                 if (IsTypeDeclKind(top.astKind)) {
                     allTops.add(top)
                 }
+                if (let Some(owner) <- (top as InheritableDecl)) { impl.typeManager.IndexLookupMembers(owner) }
                 for (member in top.GetMemberDecls()) {
                     if (!IsMemberDeclKind(member.astKind)) {
                         continue

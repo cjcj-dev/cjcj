@@ -196,9 +196,32 @@ private struct OverrideOrShadowKey <: Hashable & Equatable<OverrideOrShadowKey> 
     }
 }
 
+private class MemberNameIndex {
+    let members: ArrayList<Decl>
+    let count: Int64
+    let names = HashMap<String, ArrayList<Decl>>()
+
+    init(members: ArrayList<Decl>) {
+        this.members = members
+        count = members.size
+        for (member in members) {
+            let name = member.identifier.Val()
+            if (let Some(overloads) <- names.get(name)) {
+                overloads.add(member)
+            } else {
+                names[name] = ArrayList<Decl>([member])
+            }
+        }
+    }
+}
+
+private let emptyLookupMembers = ArrayList<Decl>(0)
+
 public class DeclExtendsEntry {
     public var decl: InheritableDecl
     public let extends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
+
+    var lookupOrder: Option<ArrayList<ExtendDecl>> = None
 
     public init(decl: InheritableDecl) {
         this.decl = decl
@@ -208,6 +231,8 @@ public class DeclExtendsEntry {
 public class TyExtendsEntry {
     public var ty: Ty
     public let extends: ArrayList<ExtendDecl> = ArrayList<ExtendDecl>()
+
+    var lookupOrder: Option<ArrayList<ExtendDecl>> = None
 
     public init(ty: Ty) {
         this.ty = ty
@@ -941,6 +966,8 @@ public class TypeManager {
     private var validateTypeManagerInterning: Bool = false
     private let unsolvedTyVars: ArrayList<GenericsTy> = ArrayList<GenericsTy>()
     private let tyVarScopes: ArrayList<TyVarScope> = ArrayList<TyVarScope>()
+    private var memberNames = HashMap<Decl, MemberNameIndex>()
+    private var constructorNames = HashMap<Decl, MemberNameIndex>()
     private let declToExtendIndex: HashMap<Int64, DeclExtendsEntry>
     private let tyVarScopeDepth: HashMap<Int64, Int64> = HashMap<Int64, Int64>()
     private let instCtxScopes: ArrayList<InstCtxScope> = ArrayList<InstCtxScope>()
@@ -995,7 +1022,11 @@ public class TypeManager {
         tyVarScopes.add(TyVarScope())
         CopyBodyConstraints(parent)
         enumConstructorsFrozen = parent.enumConstructorsFrozen
-        if (light) { return }
+        if (light) {
+            memberNames = parent.memberNames
+            constructorNames = parent.constructorNames
+            return
+        }
         for (entry in parent.builtinTyToExtendMap) {
             let copy = TyExtendsEntry(entry.ty)
             copy.extends.add(all: entry.extends)
@@ -2739,12 +2770,63 @@ public class TypeManager {
 
     public func UpdateDeclExtend(decl: InheritableDecl, ed: ExtendDecl): Unit {
         if (let Some(entry) <- declToExtendIndex.get(decl.objectId)) {
-            if (!containsExtend(entry.extends, ed)) { entry.extends.add(ed) }
+            if (!containsExtend(entry.extends, ed)) {
+                entry.extends.add(ed)
+                entry.lookupOrder = None
+            }
             return
         }
         let entry = DeclExtendsEntry(decl)
         entry.extends.add(ed)
         AddDeclExtendsEntry(entry)
+    }
+
+    // Built after PreCheck and shared read-only with body workers. Preserve declaration order
+    // within each overload set. Short member lists cost less to scan directly.
+    public func IndexLookupMembers(owner: InheritableDecl): Unit {
+        let members = owner.GetMemberDecls()
+        if (members.size >= 8) { memberNames[owner] = MemberNameIndex(members) }
+        if (let Some(ed) <- (owner as EnumDecl) && ed.constructors.size >= 8) {
+            constructorNames[owner] = MemberNameIndex(ed.constructors)
+        }
+    }
+
+    public func EndMemberLookupIndex(): Unit {
+        memberNames.clear()
+        constructorNames.clear()
+    }
+
+    func MembersForLookup(owner: InheritableDecl, source: ArrayList<Decl>, name: String,
+        constructors!: Bool = false): ArrayList<Decl> {
+        if (source.size >= 8) {
+            let indices = if (constructors) { constructorNames } else { memberNames }
+            if (let Some(index) <- indices.get(owner) && refEq(source, index.members) && source.size == index.count) {
+                return index.names.get(name) ?? emptyLookupMembers
+            }
+        }
+        return source
+    }
+
+    public func PrepareExtendLookupOrder(): Unit {
+        for (entry in declToExtendMap) { entry.lookupOrder = SortLookupExtends(entry.extends) }
+        for (entry in builtinTyToExtendMap) { entry.lookupOrder = SortLookupExtends(entry.extends) }
+    }
+
+    func GetOrderedLookupExtends(ty: Ty): ArrayList<ExtendDecl> {
+        if (let Some(decl) <- Ty.GetInheritableDeclPtrOfTy(ty)) {
+            if (let Some(entry) <- declToExtendIndex.get(decl.objectId)) {
+                return entry.lookupOrder ?? SortLookupExtends(entry.extends)
+            }
+            return ArrayList<ExtendDecl>(0)
+        }
+        let builtin = GetTyForExtendMap(ty)
+        if (!builtin.IsIdeal()) {
+            for (entry in builtinTyToExtendMap) {
+                if (SameTy(entry.ty, builtin)) { return entry.lookupOrder ?? SortLookupExtends(entry.extends) }
+            }
+            return ArrayList<ExtendDecl>(0)
+        }
+        return SortLookupExtends(GetBuiltinTyExtends(builtin))
     }
 
     public func GetAllExtendsByTy(ty: Ty): ArrayList<ExtendDecl> {
@@ -2773,7 +2855,10 @@ public class TypeManager {
     public func UpdateBuiltInTyExtendDecl(builtinTy: Ty, ed: ExtendDecl): Unit {
         for (entry in builtinTyToExtendMap) {
             if (SameTy(entry.ty, builtinTy)) {
-                if (!containsExtend(entry.extends, ed)) { entry.extends.add(ed) }
+                if (!containsExtend(entry.extends, ed)) {
+                    entry.extends.add(ed)
+                    entry.lookupOrder = None
+                }
                 return
             }
         }
@@ -2899,9 +2984,9 @@ public class TypeManager {
             subtypeIdCache.size + subtypeCache.size + declInstantiationStatus.size
     }
 
-    public func TrimWorkerCachesIfLarge(limit!: Int64 = 1024): Unit {
-        if (SemaQueryCacheSize() > limit) {
-            ReleaseSemaQueryCaches()
+    public func TrimWorkerCachesIfLarge(limit!: Int64 = 16384): Unit {
+        if (subtypeIdCache.size + subtypeCache.size + tyToSuperTysMap.size > limit) {
+            ReleasePairQueryCaches()
         }
         if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
             ephemeralTypes.Clear()
@@ -2922,14 +3007,18 @@ public class TypeManager {
         }
     }
 
+    public func ReleasePairQueryCaches(): Unit {
+        subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
+        subtypeCache = HashMap<SubtypeCacheKey, Bool>()
+        tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
+    }
+
     public func ReleaseSemaQueryCaches(): Unit {
+        ReleasePairQueryCaches()
         overrideCache = HashMap<OverrideOrShadowKey, Bool>()
         tyExtendInterfaceTyMap = HashMap<Int64, TySet>()
-        tyToSuperTysMap = HashMap<SubstitutionCacheKey, TySet>()
         noSubstSuperTys = HashMap<Int64, TySet>()
         noSubstSuperTysWithExtended = HashMap<Int64, TySet>()
-        subtypeCache = HashMap<SubtypeCacheKey, Bool>()
-        subtypeIdCache = HashMap<SubtypeIdKey, Bool>()
         declInstantiationStatus = HashMap<Decl, ArrayList<DeclInstantiationStatusEntry>>()
         if (unsolvedTyVars.isEmpty() && instCtxScopes.isEmpty() && tyVarScopeDepth.isEmpty()) {
             ephemeralTypes.Clear()
