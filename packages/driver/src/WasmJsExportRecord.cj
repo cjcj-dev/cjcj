@@ -1,7 +1,7 @@
 package cjcj::driver
 
 public import cjcj::sema.NativeFFI.WasmJS.WasmJsExportRecord
-internal import cjcj::sema.NativeFFI.WasmJS.{JsOperation, jsAccessor, jsIdentifier, jsInner, jsOuter, jsRelative,
+internal import cjcj::sema.NativeFFI.WasmJS.{JsOperation, jsAccessor, jsInner, jsOuter, jsRelative,
     jsRequire, jsReserved, wasmJsHeader}
 
 func jsQuote(value: String): String {

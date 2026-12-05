@@ -80,7 +80,9 @@ public class Wasm_CJNATIVE <: Gnu {
         if (js || driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("--no-entry")
             tool.AppendArgIf(driverOptions.outputMode == OutputMode.SHARED_LIB, "--export=_initialize")
-            tool.AppendArg("--export-dynamic")
+            // JS entry points carry explicit wasm-export-name attributes. Exporting
+            // every visible stdlib symbol pulls unrelated native dependencies.
+            tool.AppendArgIf(!js, "--export-dynamic")
         } else {
             tool.AppendArg(FileUtil.JoinPath(WasiSysrootLibPath(), "crt1-command.o"))
         }
@@ -126,6 +128,8 @@ public class Wasm_CJNATIVE <: Gnu {
             }
             return false
         }
+        let bounds = FileUtil.JoinPath(cangjieLibPath, "libboundscheck.a")
+        if (FileUtil.FileExist(bounds)) { AddLinkOrderedSetValue(stdArchives, bounds) }
         AppendSortedLinkOrderedSet(tool, stdArchives)
         // W4 installs the CJW_THREADS build under the same archive name in its threaded SDK.
         tool.AppendArg(runtimeLib)
@@ -189,6 +193,10 @@ public class Wasm_CJNATIVE <: Gnu {
             let path = FileUtil.JoinPath(cangjieLibPath, staticLib)
             if (FileUtil.FileExist(path)) {
                 AddLinkOrderedSetValue(archives, path)
+                if (let Some(ffi) <- LTOCStdFFILib(staticLib)) {
+                    let native = FileUtil.JoinPath(cangjieLibPath, ffi)
+                    if (FileUtil.FileExist(native)) { AddLinkOrderedSetValue(archives, native) }
+                }
             } else {
                 missing.add(pkg)
             }

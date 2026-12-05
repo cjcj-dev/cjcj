@@ -63,7 +63,7 @@ class JsStructBridges {
                 build("construct", d, params, CreateRefType(box),
                     argumentCall(box, CreateCallExpr(CreateRefExpr(name), args)))
             }
-            for (d in added) { AddCurFile(d, file: file); file.decls.add(d) }
+            for (d in added) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
             added.clear()
             for (d in file.decls where d is FuncDecl &&
                 (d.TestAttr(Attribute.JS_EXPORT) || d.identifier.Val().startsWith("$wasmjs_") ||
@@ -92,7 +92,7 @@ class JsStructBridges {
                 adapters.add(f, adapter)
                 added.add(adapter)
             }
-            for (d in added) { AddCurFile(d, file: file); file.decls.add(d) }
+            for (d in added) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
         }
     }
 }

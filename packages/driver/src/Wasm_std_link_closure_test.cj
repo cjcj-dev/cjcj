@@ -196,7 +196,7 @@ class WasmProductDriverTest {
             let reactor = js || product == "dylib"
             @Expect(ld.contains("--no-entry"), reactor)
             @Expect(ld.contains("--export=_initialize"), product == "dylib")
-            @Expect(ld.contains("--export-dynamic"), reactor)
+            @Expect(ld.contains("--export-dynamic"), reactor && !js)
             @Expect(ld.contains("--export=_start"), js && product == "exe")
             @Expect(ld.contains(sysLib + "/crt1-command.o"), !reactor)
             @Expect(ld.contains("-L" + sysLib), !js)

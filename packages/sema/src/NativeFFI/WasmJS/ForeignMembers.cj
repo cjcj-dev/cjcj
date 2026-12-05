@@ -102,7 +102,7 @@ class JsForeignBridges {
                         }
                     }
                     makeManaged(owner)
-                    AddCurFile(owner, file: file)
+                    attachJsDecl(owner, file, pkg.fullPackageName)
                     entries.add(owner, members)
                 } else if (let Some(f) <- (d as FuncDecl)) {
                     let body = f.funcBody.getOrThrow()
@@ -114,7 +114,7 @@ class JsForeignBridges {
                     entries.add(d, members)
                 }
             }
-            for (decl in added) { file.decls.add(decl); AddCurFile(decl, file: file) }
+            for (decl in added) { file.decls.add(decl); attachJsDecl(decl, file, pkg.fullPackageName) }
         }
     }
 

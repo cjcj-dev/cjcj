@@ -304,7 +304,7 @@ public open class ToolChain {
         return None
     }
 
-    private func LTOCStdFFILib(staticLib: String): Option<String> {
+    protected func LTOCStdFFILib(staticLib: String): Option<String> {
         return match (staticLib) {
             case "libcangjie-std-core.a" => "libcangjie-std-coreFFI.a"
             case "libcangjie-std-ast.a" => "libcangjie-std-astFFI.a"

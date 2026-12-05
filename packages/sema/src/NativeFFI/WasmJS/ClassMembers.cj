@@ -96,3 +96,13 @@ class JsClassBridges {
 }
 
 private func cloneType(t: Type): Type { return (ASTCloner.Clone(t) as Type).getOrThrow() }
+
+// ParseTopLevel gives synthesized declarations a temporary File. Resolve all
+// references through the original file's imports and package visibility.
+func attachJsDecl(d: Decl, file: File, pkg: String): Unit {
+    Walker(d, visitPre: { node =>
+        node.curFile = file
+        if (let Some(member) <- (node as Decl)) { member.fullPackageName = pkg }
+        VisitAction.WALK_CHILDREN
+    }).Walk()
+}

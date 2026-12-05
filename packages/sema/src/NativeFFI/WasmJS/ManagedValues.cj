@@ -74,7 +74,7 @@ class JsValueBridges {
                 adapters.add(f, adapter)
                 generated.add(adapter)
             }
-            for (d in generated) { AddCurFile(d, file: file); file.decls.add(d) }
+            for (d in generated) { attachJsDecl(d, file, pkg.fullPackageName); file.decls.add(d) }
         }
     }
 }
