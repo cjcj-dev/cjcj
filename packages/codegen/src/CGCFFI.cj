@@ -1864,12 +1864,160 @@ public func AddAlignAttributeAtIndex(value: LLVMValueRef, idx: UInt32, align: UI
     }
 }
 
-// wasm32-wasi C ABI. Scalars and pointers are passed directly with the same
-// 32-bit widths as the base classifier (i64 is a native wasm type).
-// Known gap (explicit, tracked for M2): struct-by-value C FFI follows the
-// wasm BasicCABI (aggregates indirect), which this class does not model yet.
-public class Wasm32CJNativeCGCFFI <: LinuxOhosArm32CJNativeCGCFFI {
+public class Wasm32CJNativeCGCFFI <: LinuxCJNativeCGCFFI {
     public init(cgMod: CGModule) {
         super(cgMod)
+    }
+
+    public override func GetCFuncType(chirFuncTy: FuncType): LLVMTypeRef {
+        if (let Some(found) <- FindCFuncInfo(chirFuncTy)) {
+            return found.llvmFunctionType
+        }
+        CJC_ASSERT(chirFuncTy.IsCFunc())
+        let params = ArrayList<LLVMTypeRef>()
+        let kinds = ArrayList<ProcessKind>()
+        let ret = GetReturnType(chirFuncTy.GetReturnType(), params)
+        if (ret.isNull()) {
+            return ret
+        }
+        for (param in chirFuncTy.GetParamTypes()) {
+            CJC_ASSERT(IsMetCType(param))
+            if (IsUnsizedStructTy(param)) {
+                return LLVMNullType()
+            }
+            if (IsZeroSizedTypeInC(cgMod, param)) {
+                kinds.add(ProcessKind.SKIP)
+            } else if (param.IsStruct()) {
+                let info = ClassifyAggregate(param)
+                if (info.IsDirect()) {
+                    params.add(info[0])
+                    kinds.add(ProcessKind.DIRECT)
+                } else {
+                    params.add(unsafe { LLVMPointerType(GetLLVMType(param), 0u32) })
+                    kinds.add(ProcessKind.INDIRECT)
+                }
+            } else {
+                params.add(if (param.IsVArray()) { Int8PtrType(ctx) } else { GetLLVMType(param) })
+                kinds.add(ProcessKind.NO_PROCESS)
+            }
+        }
+        return SetCFuncInfo(chirFuncTy, CreateFunctionType(ret, params, chirFuncTy.HasVarArg()), kinds)
+    }
+
+    public override func AddFunctionAttr(chirFuncTy: FuncType, llvmFunc: LLVMValueRef): Unit {
+        let signature = FindCFuncInfo(chirFuncTy) ?? return
+        let ret = chirFuncTy.GetReturnType()
+        var paramIndex = 0u32
+        if (let Some(info) <- FindABIArgInfo(typeMap, ret) && info.IsIndirect()) {
+            AddSRetAttribute(llvmFunc, GetLLVMType(ret))
+            AddAlignAttributeAtIndex(llvmFunc, 1u32, GetTypeAlignment(cgMod, ret))
+            paramIndex++
+        } else {
+            AddScalarExtension(llvmFunc, 0u32, ret)
+        }
+        let params = chirFuncTy.GetParamTypes()
+        for (index in 0..params.size) {
+            let kind = signature.kinds[index]
+            let param = params[index]
+            if (kind == ProcessKind.SKIP) {
+                continue
+            }
+            if (kind == ProcessKind.INDIRECT) {
+                AddByValAttribute(llvmFunc, paramIndex, GetLLVMType(param), align: GetTypeAlignment(cgMod, param))
+            } else if (kind == ProcessKind.NO_PROCESS) {
+                AddScalarExtension(llvmFunc, paramIndex + 1u32, param)
+            }
+            paramIndex++
+        }
+        AddFnAttr(llvmFunc, CFUNC_ATTR)
+    }
+
+    protected override func GetStructReturnType(chirTy: StructType, params: ArrayList<LLVMTypeRef>): LLVMTypeRef {
+        // The Basic C ABI omits zero-sized aggregates in both directions.
+        if (!IsZeroSizedTypeInC(cgMod, chirTy)) {
+            let info = ClassifyAggregate(chirTy)
+            if (info.IsDirect()) {
+                return info[0]
+            }
+            params.add(unsafe { LLVMPointerType(GetLLVMType(chirTy), 0u32) })
+        }
+        return unsafe { LLVMVoidTypeInContext(ctx.GetLLVMContext().raw) }
+    }
+
+    public override func ProcessParam(_: Type, arg: LLVMFuncArgIt, place: LLVMValueRef, builder: IRBuilder2): Unit {
+        builder.CreateStore(arg.GetValue(), ScalarAddress(place, arg.GetType(), builder))
+    }
+
+    protected override func ProcessInvocationArg(chirParamTy: StructType, kind: ProcessKind, argIdx: Int64Box,
+        args: ArrayList<CGValue>, builder: IRBuilder2): Unit {
+        if (kind == ProcessKind.DIRECT) {
+            let scalar = ClassifyAggregate(chirParamTy)[0]
+            let value = builder.CreateLoad(scalar, ScalarAddress(args[argIdx.value].GetRawValue(), scalar, builder))
+            // Keep the aggregate's CHIR type so call emission applies scalar
+            // extension only to parameters declared as scalars.
+            args[argIdx.value] = cgMod.CreateGhostCFuncArgValue(value, CGType.GetOrCreate(cgMod, chirParamTy))
+        }
+    }
+
+    public override func ProcessRetValue(retType: LLVMTypeRef, _: LLVMTypeRef, value: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
+        return builder.CreateLoad(retType, ScalarAddress(value, retType, builder))
+    }
+
+    public override func ProcessCallRet(_: Type, ret: LLVMValueRef, sret: LLVMValueRef,
+        builder: IRBuilder2): LLVMValueRef {
+        builder.CreateStore(ret, ScalarAddress(sret, unsafe { LLVMTypeOf(ret) }, builder))
+        return sret
+    }
+
+    private func AddScalarExtension(fn: LLVMValueRef, index: UInt32, ty: Type): Unit {
+        match (ty.GetTypeKind()) {
+            case TypeKind.TYPE_INT8 | TypeKind.TYPE_INT16 => AddAttributeAtIndex(fn, index, "signext")
+            case TypeKind.TYPE_BOOLEAN | TypeKind.TYPE_UINT8 | TypeKind.TYPE_UINT16 =>
+                AddAttributeAtIndex(fn, index, "zeroext")
+            case _ => ()
+        }
+    }
+
+    private func ClassifyAggregate(ty: Type): ABIArgInfo {
+        if (let Some(info) <- FindABIArgInfo(typeMap, ty)) {
+            return info
+        }
+        let scalar = FindSingletonScalar(GetLLVMType(ty))
+        let info = if (!scalar.isNull() && GetTypeSize(cgMod, ty) == GetTypeSize(cgMod, scalar) &&
+            GetTypeAlignment(cgMod, ty) <= GetTypeAlignment(cgMod, scalar)) {
+            ABIArgInfo.GetDirect(scalar)
+        } else {
+            ABIArgInfo.GetIndirect()
+        }
+        return SetABIArgInfo(typeMap, ty, info)
+    }
+
+    private func FindSingletonScalar(ty: LLVMTypeRef): LLVMTypeRef {
+        if (isStructTy(ty)) {
+            var scalar = LLVMNullType()
+            for (field in GetStructElements(ty)) {
+                if (GetTypeSize(cgMod, field) == 0u64) {
+                    continue
+                }
+                if (!scalar.isNull()) {
+                    return LLVMNullType()
+                }
+                scalar = FindSingletonScalar(field)
+                if (scalar.isNull()) {
+                    return scalar
+                }
+            }
+            return scalar
+        }
+        if (isArrayTy(ty) && unsafe { LLVMGetArrayLength(ty) } == 1u32) {
+            return FindSingletonScalar(unsafe { LLVMGetElementType(ty) })
+        }
+        return if (isIntOrPtrTy(ty) || isFloatTy(ty) || isDoubleTy(ty)) { ty } else { LLVMNullType() }
+    }
+
+    private func ScalarAddress(address: LLVMValueRef, scalar: LLVMTypeRef, builder: IRBuilder2): LLVMValueRef {
+        let space = unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(address)) }
+        return builder.CreateBitCast(address, unsafe { LLVMPointerType(scalar, space) })
     }
 }

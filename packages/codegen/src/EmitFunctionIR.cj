@@ -1,8 +1,9 @@
 package cjcj::codegen
 
+import cjcj::basic.Linkage
 import cjcj::chir.{Attribute, ARENA_INVALID_ID}
 import cjcj::chir.Function
-import cjcj::option.MockMode
+import cjcj::option.{ArchType, MockMode, OutputMode}
 
 private class FunctionGeneratorImpl {
     private let cgMod: CGModule
@@ -33,6 +34,17 @@ private class FunctionGeneratorImpl {
                 SetSRetNoAlias(rawFunction)
             }
             if (body.Root().entry != ARENA_INVALID_ID) {
+                if (options.target.arch == ArchType.WASM32 && options.outputMode == OutputMode.SHARED_LIB &&
+                    chirFunc.IsCFunc() && chirFunc.GetLinkTypeInfo() == Linkage.EXTERNAL &&
+                    !chirFunc.TestAttr(Attribute.FOREIGN) && !chirFunc.TestAttr(Attribute.PRIVATE) &&
+                    !chirFunc.TestAttr(Attribute.IMPORTED) && !chirFunc.IsLambda()) {
+                    let name = GetCodeGenGlobalName(chirFunc)
+                    // The C entry has the source name. Wrappers for private and
+                    // foreign functions carry a package-qualified name.
+                    if (name == chirFunc.GetSrcCodeIdentifier() && !name.contains(":")) {
+                        AddFnStringAttr(rawFunction, "wasm-export-name", attrValue: name)
+                    }
+                }
                 EmitArenaBasicBlocks(cgMod, body, cgFunc)
                 EmitCjStringInitializationCalls(cgMod, chirFunc)
             }
