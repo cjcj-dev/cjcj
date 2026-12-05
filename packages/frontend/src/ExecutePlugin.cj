@@ -1,14 +1,10 @@
 package cjcj::frontend
 
-import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaDeserializer,
-    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, Function, GetBuiltinTypeWithVTable, GlobalVar}
-import cjcj::chir.Block as CHIRBlock
+import cjcj::chir.{BuiltinType, CHIRBuilder, ChirArenaPackage, ChirArenaDeserializer,
+    ChirArenaSerializer, ChirArenaWirePackage, CustomDefKind, CustomType, GetBuiltinTypeWithVTable}
 import cjcj::chir.Attribute as ChirAttribute
-import cjcj::chir.Package as PluginCHIRPackage
-import cjcj::chir.Expression as CHIRExpression
 import cjcj::macro_pkg.{CloseSymbolTable, GetMethodPointer, OpenSymbolTableSafely, RuntimeHandle}
 import cjcj::utils.CJC_ASSERT
-import std.collection.*
 import cjcj::flatbuffers.DetachedBuffer
 
 @C
@@ -25,19 +21,9 @@ struct PluginResult {
 }
 
 class ExecutePlugin <: Resource {
-    private let builder: CHIRBuilder
     private var handle: RuntimeHandle = RuntimeHandle()
     private var serializedData: DetachedBuffer = DetachedBuffer()
     private var pluginResult: PluginResult = PluginResult()
-
-    private let srcCodeImportedFuncNames: HashSet<String> = HashSet<String>()
-    private let srcCodeImportedVarNames: HashSet<String> = HashSet<String>()
-    private let initFuncsForConstVarNames: ArrayList<String> = ArrayList<String>()
-    private let unreachableBlockNames: HashMap<String, (String, String)> = HashMap<String, (String, String)>()
-
-    init(builder: CHIRBuilder) {
-        this.builder = builder
-    }
 
     ~init() {
         if (handle.opened) {
@@ -58,10 +44,6 @@ class ExecutePlugin <: Resource {
             pluginResult = PluginResult()
             serializedData.close()
         }
-    }
-
-    func SerializePackage(pkg: PluginCHIRPackage): Bool {
-        return SetSerializedData(ChirArenaSerializer.SerializeLegacyPackage(pkg))
     }
 
     func SerializePackage(pkg: ChirArenaWirePackage): Bool {
@@ -94,142 +76,12 @@ class ExecutePlugin <: Resource {
         return pluginResult.success
     }
 
-    func DeserializePluginResult(): Option<ChirArenaWirePackage> {
+    func DeserializePluginResult(): Option<ChirArenaPackage> {
         if (!pluginResult.success) { return None }
         try {
-            return Some(ChirArenaDeserializer.Deserialize(pluginResult.data, pluginResult.size))
+            return Some(ChirArenaDeserializer.DeserializePackage(pluginResult.data, pluginResult.size))
         } catch (_: Exception) {
             return None
-        }
-    }
-
-    func DeserializePluginResult(
-        srcCodeImportedFuncs: ArrayList<Function>,
-        srcCodeImportedVars: ArrayList<GlobalVar>,
-        initFuncsForConstVar: ArrayList<Function>,
-        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>,
-        validateRebind!: (CHIRBuilder) -> Unit = { _ => () }
-    ): Option<PluginCHIRPackage> {
-        let pkg = DeserializePluginResult()
-        if (pkg.isNone()) { return None }
-        let restoredFuncs = ArrayList<Function>()
-        let restoredVars = ArrayList<GlobalVar>()
-        let restoredInits = ArrayList<Function>()
-        let restoredUnreachable = HashMap<CHIRBlock, CHIRExpression>()
-        try {
-            CHIRPtrToString(srcCodeImportedFuncs, srcCodeImportedVars, initFuncsForConstVar, maybeUnreachable)
-            if (!ChirArenaDeserializer.RestoreLegacyPackage(pkg.getOrThrow(), builder, rebind: { target =>
-                StringToCHIRPtr(target, restoredFuncs, restoredVars, restoredInits, restoredUnreachable)
-                validateRebind(target)
-            })) {
-                return None
-            }
-        } catch (_: Exception) {
-            return None
-        }
-
-        srcCodeImportedFuncs.clear()
-        srcCodeImportedFuncs.add(all: restoredFuncs)
-        srcCodeImportedVars.clear()
-        srcCodeImportedVars.add(all: restoredVars)
-        initFuncsForConstVar.clear()
-        initFuncsForConstVar.add(all: restoredInits)
-        maybeUnreachable.clear()
-        for ((block, terminator) in restoredUnreachable) { maybeUnreachable[block] = terminator }
-        return builder.GetChirContext().GetCurPackage()
-    }
-
-    private func CHIRPtrToString(
-        srcCodeImportedFuncs: ArrayList<Function>,
-        srcCodeImportedVars: ArrayList<GlobalVar>,
-        initFuncsForConstVar: ArrayList<Function>,
-        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
-    ): Unit {
-        srcCodeImportedFuncNames.clear()
-        srcCodeImportedVarNames.clear()
-        initFuncsForConstVarNames.clear()
-        unreachableBlockNames.clear()
-        for (function in srcCodeImportedFuncs) {
-            srcCodeImportedFuncNames.add(function.GetIdentifierWithoutPrefix())
-        }
-        for (variable in srcCodeImportedVars) {
-            srcCodeImportedVarNames.add(variable.GetIdentifierWithoutPrefix())
-        }
-        for (function in initFuncsForConstVar) {
-            initFuncsForConstVarNames.add(function.GetIdentifierWithoutPrefix())
-        }
-        for ((block, terminator) in maybeUnreachable) {
-            let functionName = block.GetTopLevelFunc().getOrThrow().GetIdentifierWithoutPrefix()
-            let blockName = block.GetIdentifierWithoutPrefix()
-            if (let Some(parentBlock) <- terminator.GetParentBlock()) {
-                let terminatorName = parentBlock.GetIdentifierWithoutPrefix()
-                unreachableBlockNames[functionName] = (blockName, terminatorName)
-            }
-        }
-    }
-
-    private func StringToCHIRPtr(
-        builder: CHIRBuilder,
-        srcCodeImportedFuncs: ArrayList<Function>,
-        srcCodeImportedVars: ArrayList<GlobalVar>,
-        initFuncsForConstVar: ArrayList<Function>,
-        maybeUnreachable: HashMap<CHIRBlock, CHIRExpression>
-    ): Unit {
-        let chirPkg = builder.GetChirContext().GetCurPackage().getOrThrow()
-        PrepareRestoredPluginPackage(builder)
-
-        for (name in srcCodeImportedFuncNames) {
-            for (function in chirPkg.GetGlobalFuncsWithBody()) {
-                if (function.GetIdentifierWithoutPrefix() == name) {
-                    srcCodeImportedFuncs.add(function)
-                    break
-                }
-            }
-        }
-
-        for (name in srcCodeImportedVarNames) {
-            for (variable in chirPkg.GetGlobalVarsWithInit()) {
-                if (variable.GetIdentifierWithoutPrefix() == name) {
-                    srcCodeImportedVars.add(variable)
-                    break
-                }
-            }
-        }
-
-        for (name in initFuncsForConstVarNames) {
-            for (function in chirPkg.GetGlobalFunctions()) {
-                if (function.GetIdentifierWithoutPrefix() == name) {
-                    initFuncsForConstVar.add(function)
-                    break
-                }
-            }
-        }
-
-        for ((functionName, blockNames) in unreachableBlockNames) {
-            for (function in chirPkg.GetGlobalFuncsWithBody()) {
-                if (function.GetIdentifierWithoutPrefix() != functionName) {
-                    continue
-                }
-                let allBlocks = function.GetBody().getOrThrow().GetAllBlocks()
-                var unreachableBlock: Option<CHIRBlock> = None
-                var terminator: Option<CHIRExpression> = None
-                for (block in allBlocks) {
-                    if (unreachableBlock.isSome() && terminator.isSome()) {
-                        break
-                    }
-                    if (block.GetIdentifierWithoutPrefix() == blockNames[0]) {
-                        unreachableBlock = block
-                    }
-                    if (block.GetIdentifierWithoutPrefix() == blockNames[1]) {
-                        terminator = block.GetTerminator()
-                    }
-                }
-                if (let Some(block) <- unreachableBlock) {
-                    if (let Some(value) <- terminator) {
-                        maybeUnreachable[block] = value
-                    }
-                }
-            }
         }
     }
 

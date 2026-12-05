@@ -1,21 +1,17 @@
 package cjcj::frontend
 
 import cjcj::ast.Package as ASTPackage
-import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, CHIRDeserializer, CHIRSerializer,
-    ChirArenaDeserializer, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena, DebugLocation, ToCHIRPhase,
+import cjcj::chir.{ArenaPhase5BWirePackage, BuildArenaPhase5BPackage, CHIRBuilder, CHIRDeserializer,
+    ChirArenaDeserializer, ChirArenaPackage, ChirArenaSerializer, ChirArenaWirePackage, ChirTypeArena, DebugLocation, ToCHIRPhase,
     ToCHIRPhaseIndex}
 import cjcj::chir.Attribute as ChirAttribute
-import cjcj::chir.Block as CHIRBlock
 import cjcj::chir.CHIRContext as PluginCHIRContext
-import cjcj::chir.Expression as CHIRExpression
-import cjcj::chir.Function as PluginCHIRFunction
-import cjcj::chir.GlobalVar as PluginCHIRGlobal
 import cjcj::chir.Package as PluginCHIRPackage
 import cjcj::chir.Parameter as PluginCHIRParameter
 import cjcj::chir.Position as ChirPosition
 import cjcj::chir.Type as PluginCHIRType
 import cjcj::option.{CandidateEmitCHIRPhase, TempFileManager}
-import std.collection.{ArrayList, HashMap}
+import std.collection.{ArrayList}
 import std.fs.{Directory, removeIfExists}
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -204,11 +200,14 @@ class ExecutePluginTest {
 
         let previous = builder.context.GetCurPackage().getOrThrow()
         let previousExtension = int.GetExtends()[0]
-        @ExpectThrows[IllegalStateException](ChirArenaDeserializer.RestoreLegacyPackage(wire, builder,
-            rebind: { target =>
+        let rejected = try {
+            ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: { target =>
                 PrepareRestoredPluginPackage(target)
                 if (refEq(target, builder)) { throw IllegalStateException("injected active rebind failure") }
-            }))
+            })
+            false
+        } catch (_: IllegalStateException) { true }
+        @Expect(rejected)
         @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), previous))
         @Assert(int.GetExtends().size, 1)
         @Expect(refEq(int.GetExtends()[0], previousExtension))
@@ -216,141 +215,53 @@ class ExecutePluginTest {
 
     @TestCase
     func pluginCanReplaceArenaPackage(): Unit {
-        let builder = CHIRBuilder(PluginCHIRContext())
         let input = ChirArenaWirePackage("before", ChirTypeArena(), [])
         let replacement = ChirArenaWirePackage("after", ChirTypeArena(), [])
-        try (plugin = ExecutePlugin(builder), bytes = ChirArenaSerializer.Serialize(replacement)) {
+        try (plugin = ExecutePlugin(), bytes = ChirArenaSerializer.Serialize(replacement)) {
             @Assert(plugin.SerializePackage(input))
             @Assert(plugin.Execute({ data, size =>
                 @Expect(ChirArenaDeserializer.Deserialize(data, size).name, "before")
                 PluginResult(data: bytes.GetBufferPointer(), size: bytes.size, success: true)
             }))
-            @Expect(plugin.DeserializePluginResult().getOrThrow().name, "after")
+            let result = plugin.DeserializePluginResult().getOrThrow()
+            bytes.close()
+            @Expect(result.name, "after")
+            let builder = CHIRBuilder(PluginCHIRContext())
+            let original = builder.CreatePackage("before")
+            let rejected = try {
+                ChirArenaDeserializer.ProjectPluginDeclarations(result, builder)
+                false
+            } catch (_: IllegalArgumentException) { true }
+            @Expect(rejected)
+            @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), original))
+            @Assert(plugin.Execute({ data, _ => PluginResult(data: data, size: 3, success: true) }))
+            @Expect(plugin.DeserializePluginResult().isNone())
         }
     }
 
     @TestCase
-    func legacyRestoreFailureKeepsOriginalPackageAndReferences(): Unit {
+    func responseOwnsImportedBodyAfterPluginCloses(): Unit {
         let builder = CHIRBuilder(PluginCHIRContext())
-        let pkg = builder.CreatePackage("before")
-        let unit = builder.context.GetUnitTy()
-        let signature = builder.context.GetFuncTy(ArrayList<PluginCHIRType>(), unit)
-        let fn = builder.CreateFunction(signature, "run", packageName: pkg.GetName())
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let start = builder.CreateBlock(group)
-        let end = builder.CreateBlock(group)
-        group.SetEntryBlock(start)
-        let jump = builder.CreateGoTo(end, start)
-        start.AppendExpression(jump)
-        end.AppendExpression(builder.CreateExit(None, end))
-        pkg.SetPackageLiteralInitFunc(fn)
-        let global = builder.CreateGlobalVar(builder.context.GetRefTy(unit), "state", packageName: pkg.GetName())
+        let pkg = MakePackageWithInit(builder)
+        let fn = pkg.GetPackageInitFunc().getOrThrow()
+        fn.EnableAttr(ChirAttribute.IMPORTED)
+        let global = builder.CreateGlobalVar(builder.context.GetRefTy(builder.context.GetInt64Ty()), "state")
+        global.EnableAttr(ChirAttribute.IMPORTED)
         global.SetInitFunc(fn)
-        let importedFuncs = ArrayList<PluginCHIRFunction>([fn])
-        let importedVars = ArrayList<PluginCHIRGlobal>([global])
-        let initFuncs = ArrayList<PluginCHIRFunction>([fn])
-        let unreachable = HashMap<CHIRBlock, CHIRExpression>([(end, jump)])
-
-        let replacementBuilder = CHIRBuilder(PluginCHIRContext())
-        let replacement = replacementBuilder.CreatePackage("after")
-        let replacementContext = replacementBuilder.context
-        replacement.SetPackageLiteralInitFunc(replacementBuilder.CreateFunction(
-            replacementContext.GetFuncTy(ArrayList<PluginCHIRType>(), replacementContext.GetUnitTy()), "init"))
-        replacementBuilder.CreateGlobalVar(replacementContext.GetInt64Ty(), "non_ref_global")
-        try (plugin = ExecutePlugin(builder), response = ChirArenaSerializer.SerializeLegacyPackage(replacement)) {
-            @Assert(plugin.SerializePackage(pkg))
-            @Assert(plugin.Execute({ _, _ =>
-                PluginResult(data: response.GetBufferPointer(), size: response.size, success: true)
-            }))
-            @Assert(plugin.DeserializePluginResult().getOrThrow().name, "after")
-            @Expect(plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable).isNone())
-            @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), pkg))
-            @Assert(importedFuncs.size, 1)
-            @Assert(importedVars.size, 1)
-            @Assert(initFuncs.size, 1)
-            @Assert(unreachable.size, 1)
-            @Expect(refEq(importedFuncs[0], fn))
-            @Expect(refEq(importedVars[0], global))
-            @Expect(refEq(initFuncs[0], fn))
-            @Expect(refEq(unreachable[end], jump))
-        }
-    }
-
-    @TestCase
-    func lateRebindFailureRestoresOriginalPackageAndReferences(): Unit {
-        let builder = CHIRBuilder(PluginCHIRContext())
-        let context = builder.context
-        let pkg = builder.CreatePackage("before")
-        let unit = context.GetUnitTy()
-        let signature = context.GetFuncTy(ArrayList<PluginCHIRType>(), unit)
-        let fn = builder.CreateFunction(signature, "run", packageName: pkg.GetName())
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let start = builder.CreateBlock(group)
-        let end = builder.CreateBlock(group)
-        group.SetEntryBlock(start)
-        let jump = builder.CreateGoTo(end, start)
-        start.AppendExpression(jump)
-        end.AppendExpression(builder.CreateExit(None, end))
-        pkg.SetPackageLiteralInitFunc(fn)
-        let global = builder.CreateGlobalVar(context.GetRefTy(unit), "state", packageName: pkg.GetName())
-        global.SetInitFunc(fn)
-        builder.MergeAllocatedInstance()
-        let pending = builder.CreateFunction(signature, "pending", packageName: pkg.GetName())
-        let allocations = context.GetAllocatedValues()
-        let pendingAllocations = builder.GetUnpublishedValues()
-        let nodeCount = context.GetAllNodesNum()
-        let types = context.dynamicAllocatedTys
-        let typeCount = context.GetTypesNum()
-        let sourceFiles = context.GetFileNameMap()
-        context.RegisterSourceFileName(1u32, "original.cj")
-        let importedFuncs = ArrayList<PluginCHIRFunction>([fn])
-        let importedVars = ArrayList<PluginCHIRGlobal>([global])
-        let initFuncs = ArrayList<PluginCHIRFunction>([fn])
-        let unreachable = HashMap<CHIRBlock, CHIRExpression>([(end, jump)])
-        let rebindCount = [0]
-        let activeRebound = Box<Bool>(false)
-        try (plugin = ExecutePlugin(builder)) {
-            @Assert(plugin.SerializePackage(pkg))
+        let wire = ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))
+        let result = Box<Option<ChirArenaPackage>>(None)
+        try (plugin = ExecutePlugin()) {
+            @Assert(plugin.SerializePackage(wire))
             @Assert(plugin.Execute({ data, size => PluginResult(data: data, size: size, success: true) }))
-            let result = plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable,
-                validateRebind: { target =>
-                    rebindCount[0]++
-                    if (refEq(target, builder)) {
-                        let replayed = context.GetCurPackage().getOrThrow()
-                        activeRebound.value = !refEq(replayed, pkg) && replayed.TryGetGlobalFunc(fn.GetIdentifier()).isSome()
-                        context.RegisterSourceFileName(1u32, "replacement.cj")
-                        let _ = context.GetVArrayTy(unit, 7u64)
-                        throw IllegalStateException("injected active rebind failure")
-                    }
-                })
-            @Expect(rebindCount[0], 1)
-            @Expect(activeRebound.value)
-            @Expect(result.isNone())
-            @Expect(refEq(context.GetCurPackage().getOrThrow(), pkg))
-            @Expect(refEq(pkg.GetPackageLiteralInitFunc().getOrThrow(), fn))
-            @Expect(refEq(context.GetAllocatedValues(), allocations))
-            @Assert(allocations.size, 2)
-            @Expect(refEq(allocations[0], fn))
-            @Expect(refEq(allocations[1], global))
-            @Expect(context.GetAllNodesNum(), nodeCount)
-            @Expect(refEq(builder.GetUnpublishedValues(), pendingAllocations))
-            @Assert(pendingAllocations.size, 1)
-            @Expect(refEq(pendingAllocations[0], pending))
-            @Expect(refEq(context.dynamicAllocatedTys, types))
-            @Expect(context.GetTypesNum(), typeCount)
-            @Expect(refEq(context.GetFileNameMap(), sourceFiles))
-            @Expect(context.GetSourceFileName(1u32), "original.cj")
-            @Assert(importedFuncs.size, 1)
-            @Assert(importedVars.size, 1)
-            @Assert(initFuncs.size, 1)
-            @Assert(unreachable.size, 1)
-            @Expect(refEq(importedFuncs[0], fn))
-            @Expect(refEq(importedVars[0], global))
-            @Expect(refEq(initFuncs[0], fn))
-            @Expect(refEq(unreachable[end], jump))
+            result.value = plugin.DeserializePluginResult()
         }
+        let updated = result.value.getOrThrow()
+        @Expect(updated.srcCodeImportedFuncs.toArray(), [updated.initFunc])
+        @Expect(updated.srcCodeImportedVars.size, 1)
+        @Expect(updated.GetBody(updated.initFunc).getOrThrow().ExprCount(), 1u32)
+        let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder)
+        @Expect(cold.GetPackageInitFunc().getOrThrow().GetBody().isNone())
+        @Expect(updated.GetBody(updated.initFunc).getOrThrow().ExprCount(), 1u32)
     }
 
     @TestCase
@@ -371,8 +282,8 @@ class ExecutePluginTest {
         right.SetIdentifier("%right_arg")
         right.SetSrcCodeIdentifier("right")
 
-        try (plugin = ExecutePlugin(builder)) {
-            @Assert(plugin.SerializePackage(pkg))
+        try (plugin = ExecutePlugin()) {
+            @Assert(plugin.SerializePackage(ArenaPhase5BWirePackage(BuildArenaPhase5BPackage(pkg))))
             @Assert(plugin.Execute({ data, size =>
                 let reader = CHIRBuilder(PluginCHIRContext())
                 @Assert(CHIRDeserializer.Deserialize(data, size, reader))
@@ -380,8 +291,8 @@ class ExecutePluginTest {
                     signatureOnly.GetIdentifier())
                 PluginResult(data: data, size: size, success: true)
             }))
-            let restored = plugin.DeserializePluginResult(ArrayList<PluginCHIRFunction>(), ArrayList<PluginCHIRGlobal>(),
-                ArrayList<PluginCHIRFunction>(), HashMap<CHIRBlock, CHIRExpression>()).getOrThrow()
+            let decoded = plugin.DeserializePluginResult().getOrThrow()
+            let restored = ChirArenaDeserializer.ProjectPluginDeclarations(decoded, builder)
             CheckDeclarationParams(restored, named.GetIdentifier(), signatureOnly.GetIdentifier())
         }
     }
@@ -396,61 +307,4 @@ class ExecutePluginTest {
         @Expect(pkg.TryGetGlobalFunc(signatureOnly).getOrThrow().GetParams().size, 0)
     }
 
-    @TestCase
-    func pluginRoundTripRebindsLegacyReferences(): Unit {
-        let builder = CHIRBuilder(PluginCHIRContext())
-        let pkg = builder.CreatePackage("legacy_plugin")
-        let fn = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<PluginCHIRType>(), builder.context.GetUnitTy()),
-            "run", packageName: pkg.GetName())
-        let group = builder.CreateBlockGroup(fn)
-        fn.InitBody(group)
-        let start = builder.CreateBlock(group)
-        let end = builder.CreateBlock(group)
-        group.SetEntryBlock(start)
-        let jump = builder.CreateGoTo(end, start)
-        start.AppendExpression(jump)
-        end.AppendExpression(builder.CreateExit(None, end))
-        pkg.SetPackageInitFunc(fn)
-        pkg.SetPackageLiteralInitFunc(fn)
-        let global = builder.CreateGlobalVar(builder.context.GetRefTy(builder.context.GetUnitTy()), "state",
-            packageName: pkg.GetName())
-        global.SetInitFunc(fn)
-        fn.AddFeature("function_feature")
-        global.AddFeature("global_feature")
-        let importedFuncs = ArrayList<PluginCHIRFunction>()
-        importedFuncs.add(fn)
-        let importedVars = ArrayList<PluginCHIRGlobal>()
-        importedVars.add(global)
-        let initFuncs = ArrayList<PluginCHIRFunction>()
-        initFuncs.add(fn)
-        let unreachable = HashMap<CHIRBlock, CHIRExpression>([(end, jump)])
-        try (plugin = ExecutePlugin(builder), response = CHIRSerializer.Serialize(pkg)) {
-            @Assert(plugin.SerializePackage(pkg))
-            @Assert(plugin.Execute({ _, _ => PluginResult(success: true) }))
-            @Expect(plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable).isNone())
-            @Expect(refEq(builder.context.GetCurPackage().getOrThrow(), pkg))
-            @Expect(importedFuncs.size, 1)
-
-            @Assert(plugin.Execute({ data, size =>
-                let reader = CHIRBuilder(PluginCHIRContext())
-                @Assert(CHIRDeserializer.Deserialize(data, size, reader))
-                let outgoing = reader.context.GetCurPackage().getOrThrow()
-                @Expect(outgoing.GetName(), "legacy_plugin")
-                @Expect(outgoing.GetPackageInitFunc().getOrThrow().GetFeatures().toArray(), ["function_feature"])
-                @Expect(outgoing.GetGlobalVarsWithInit()[0].GetFeatures().toArray(), ["global_feature"])
-                PluginResult(data: response.GetBufferPointer(), size: response.size, success: true)
-            }))
-            let result = plugin.DeserializePluginResult(importedFuncs, importedVars, initFuncs, unreachable).getOrThrow()
-            let restored = result.GetPackageInitFunc().getOrThrow()
-            @Expect(refEq(result.GetPackageLiteralInitFunc().getOrThrow(), restored))
-            @Expect(!refEq(restored, fn))
-            @Expect(restored.GetFeatures().toArray(), ["function_feature"])
-            @Expect(refEq(importedFuncs[0], restored))
-            @Expect(refEq(initFuncs[0], restored))
-            @Expect(refEq(importedVars[0], result.GetGlobalVarsWithInit()[0]))
-            @Expect(importedVars[0].GetFeatures().toArray(), ["global_feature"])
-            let blocks = restored.GetBody().getOrThrow().GetAllBlocks()
-            @Expect(refEq(unreachable[blocks[1]], blocks[0].GetTerminator().getOrThrow()))
-        }
-    }
 }

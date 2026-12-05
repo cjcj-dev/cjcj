@@ -26,6 +26,63 @@ public class ChirArenaDeserializer {
         return ArenaWireDecoder(data, GetCHIRPackage(data), options).Run()
     }
 
+    public static func DeserializePackage(data: CPointer<UInt8>, size: Int64): ChirArenaPackage {
+        return BuildPackage(Deserialize(data, size))
+    }
+
+    private static func BuildPackage(wire: ChirArenaWirePackage): ChirArenaPackage {
+        let pkg = ChirArenaPackage.BuildFromWirePackage(wire)
+        for (body in wire.functions) {
+            let id = body.FunctionId()
+            let fn = wire.types.ReadFunction(id)
+            if (!fn.defined) {
+                let params = ArrayList<WireParameter>()
+                for (i in 0..body.ValueCount()) {
+                    let value = body.ValueIdAt(i)
+                    if (ArenaValueTag(value) == ARENA_PARAMETER) {
+                        params.add(WireParameter(wire.types, body, value, wire.metadata))
+                    }
+                }
+                wire.metadata.declarationParams[id] = params.toArray()
+            }
+            if (fn.defined && ArenaHasAttr((fn.attrBits, fn.attrHigh), Attribute.IMPORTED)) {
+                pkg.srcCodeImportedFuncs.add(id)
+            }
+        }
+        for (id in wire.globals) {
+            let global = wire.types.ReadGlobal(id)
+            if (global.initializer != ARENA_INVALID_ID && ArenaHasAttr((global.attrBits, global.attrHigh), Attribute.IMPORTED)) {
+                pkg.srcCodeImportedVars.add(id)
+            }
+        }
+        return pkg
+    }
+
+    // The downstream frontend still needs cold declaration shells. Publish them
+    // transactionally after decoding the response, keeping executable bodies in the arena.
+    public static func ProjectPluginDeclarations(pkg: ChirArenaPackage, builder: CHIRBuilder): Package {
+        ArenaRequire(pkg.literalInit != ARENA_INVALID_ID, "missing CHIR plugin literal initializer")
+        builder.WithReplacementAllocations({ =>
+            builder.context.WithPackageReplacement({ =>
+                let cold = builder.CreatePackage(pkg.name)
+                SyncArenaDeclarationsToColdPackage(pkg, cold, builder)
+                // Signature-only declarations may carry fewer explicit parameter rows.
+                for (fn in cold.GetGlobalFunctionsRef()) {
+                    let id = pkg.typeArena.BoundFunction(fn) ?? continue
+                    let stored = pkg.wireMetadata.declarationParams.get(id) ?? continue
+                    if (stored.size < fn.GetNumOfParams()) {
+                        let params = fn.GetParams()
+                        fn.RemoveParams()
+                        for (i in 0..stored.size) { fn.AddParam(params[i]) }
+                    }
+                }
+                builder.UpdateTypeInCorePackage()
+                true
+            })
+        })
+        return builder.context.GetCurPackage().getOrThrow()
+    }
+
     // Compatibility conversion for callers that still consume a legacy package.
     public static func RestoreLegacyPackage(pkg: ChirArenaWirePackage, builder: CHIRBuilder,
         rebind!: (CHIRBuilder) -> Unit = { _ => () }): Bool {

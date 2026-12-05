@@ -425,32 +425,30 @@ class ToCHIR {
         let recorder = ProfileRecorder("CHIR", "PerformPlugin")
         try {
             let wire = ArenaPhase5BWirePackage(arena)
-            let restore: (ChirArenaWirePackage) -> Bool = { input =>
-                ChirArenaDeserializer.RestoreLegacyPackage(input, builder, rebind: PrepareRestoredPluginPackage)
-            }
             if (instance.metaTransformPluginBuilder.IsCppPlugin()) {
-                if (!restore(wire) ||
+                // Registered native transforms operate on mutable Package and Function objects.
+                if (!ChirArenaDeserializer.RestoreLegacyPackage(wire, builder, rebind: PrepareRestoredPluginPackage) ||
                     !TryRunCHIRMetaTransforms(instance.metaTransformPluginBuilder, builder,
                         builder.context.GetCurPackage().getOrThrow())) {
                     throw IllegalStateException("CHIR plugin failed")
                 }
-            } else {
-                try (plugin = ExecutePlugin(builder)) {
-                    if (!plugin.SerializePackage(wire) ||
-                        !plugin.Execute(instance.invocation.globalOptions.pluginPaths[0])) {
-                        throw IllegalStateException("CHIR plugin failed")
-                    }
-                    let transformed = plugin.DeserializePluginResult()
-                    let released = plugin.FreeCachedData()
-                    if (!released || transformed.isNone() || !restore(transformed.getOrThrow())) {
-                        throw IllegalStateException("invalid CHIR plugin result")
-                    }
-                }
+                let cold = builder.context.GetCurPackage().getOrThrow()
+                let updated = BuildArenaPhase5BPackage(cold, jobs: jobs, detachLegacy: true,
+                    context: Some(builder.context))
+                RebindArenaPipelineMetadata(arena, updated, declarations)
+                return Some((updated, cold))
             }
-            let cold = builder.context.GetCurPackage().getOrThrow()
-            let updated = BuildArenaPhase5BPackage(cold, jobs: jobs, detachLegacy: true,
-                context: Some(builder.context))
+            let updated: ChirArenaPackage
+            try (plugin = ExecutePlugin()) {
+                if (!plugin.SerializePackage(wire) || !plugin.Execute(instance.invocation.globalOptions.pluginPaths[0])) {
+                    throw IllegalStateException("CHIR plugin failed")
+                }
+                let transformed = plugin.DeserializePluginResult()
+                if (!plugin.FreeCachedData()) { throw IllegalStateException("failed to release CHIR plugin result") }
+                updated = transformed ?? throw IllegalStateException("invalid CHIR plugin result")
+            }
             RebindArenaPipelineMetadata(arena, updated, declarations)
+            let cold = ChirArenaDeserializer.ProjectPluginDeclarations(updated, builder)
             return Some((updated, cold))
         } catch (_: Exception) {
             instance.diag.DiagnoseRefactor(DiagKindRefactor.plugin_throws_exception, DEFAULT_POSITION)
