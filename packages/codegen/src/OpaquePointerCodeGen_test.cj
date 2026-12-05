@@ -156,6 +156,26 @@ class OpaquePointerCodeGenTest {
     }
 
     @TestCase
+    func nativeCopyUsesSizeOverload(): Unit {
+        let b = CHIRBuilder(CHIRContext())
+        let module = Module(b, b.CreatePackage("opaque_copy"))
+        try (ir = IRBuilder2(module)) {
+            let ctx = module.GetLLVMContext()
+            let ty = GetOrCreateNamedStructType(ctx, "Payload")
+            SetStructTypeBody(ty, ArrayList<LLVMTypeRef>([unsafe { LLVMInt64TypeInContext(ctx.raw) }]))
+            let fn = module.GetOrInsertFunction("copy",
+                CGType.GetCodeGenFunctionType(ctx, unsafe { LLVMVoidTypeInContext(ctx.raw) }))
+            ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
+            ir.CallCopyNoRefStruct(ty, ir.CreateEntryAlloca(ty), ir.CreateEntryAlloca(ty), ir.GetInt64(8))
+            ir.CreateRetVoid()
+            @Expect(VerifiedIR(module).contains("call void @llvm.cj.copy.no.ref.struct.i64("))
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func sysvStructCallsCarrySRetAndByValTypes(): Unit {
         let b = CHIRBuilder(CHIRContext())
         let c = b.context

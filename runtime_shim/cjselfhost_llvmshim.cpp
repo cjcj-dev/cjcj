@@ -951,13 +951,9 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
     LLVMContext &ctx = module->getContext();
     Type *i8 = Type::getInt8Ty(ctx);
     Type *ptrTy = PointerType::get(i8, 0);
-    FunctionType *fnTy = FunctionType::get(Type::getVoidTy(ctx), {ptrTy, ptrTy, sizeType}, false);
-    FunctionCallee callee = module->getOrInsertFunction("llvm.cj.copy.no.ref.struct", fnTy);
-    if (auto *fn = dyn_cast<Function>(callee.getCallee()); fn && fn->getFunctionType() == fnTy) {
-        fn->setDoesNotThrow();
-        fn->addFnAttr(Attribute::NoUnwind);
-        fn->addFnAttr("gc-leaf-function");
-    }
+    auto *callee = Intrinsic::getDeclaration(module, Intrinsic::cj_copy_no_ref_struct, {sizeType});
+    callee->setDoesNotThrow();
+    callee->addFnAttr("gc-leaf-function");
     auto as0i8 = [&](Value *p) -> Value * {
         unsigned as = p->getType()->getPointerAddressSpace();
         Value *i8p = builder->CreateBitCast(p, PointerType::get(i8, as));
@@ -968,7 +964,7 @@ extern "C" LLVMValueRef LLVMSelfhostCreateCopyNoRefStruct(LLVMBuilderRef Builder
     };
     Value *sizeAdj = builder->CreateZExtOrTrunc(size, sizeType);
     std::vector<Value*> args{as0i8(dest), as0i8(source), sizeAdj};
-    auto *inst = builder->CreateCall(fnTy, callee.getCallee(), args);
+    auto *inst = builder->CreateCall(callee->getFunctionType(), callee, args);
     (void)AggType;
     return wrap(inst);
 }

@@ -450,13 +450,8 @@ public class ArenaFunctionInline {
         let rawCaller = ArenaSymbolName(types, callerRow.name)
         let callerName = if (rawCaller.isEmpty()) { "fn" + callerId.toString() } else { rawCaller }
         let packageName = if (!pkg.name.isEmpty()) { pkg.name } else { ArenaSymbolName(types, callerRow.packageName) }
-        let (bname, _) = body.ValueNames(body.ReadBlock(block).value)
-        let blockId = if (bname != ARENA_INVALID_ID) {
-            types.ReadString(bname).replace("#", "block.")
-        } else {
-            "block." + block.toString()
-        }
-        let helperBase = callerName + ".throw." + packageName + "." + blockId
+        // Inlining preserves source labels, but each block in the caller has a distinct arena ID.
+        let helperBase = callerName + ".throw." + packageName + ".block." + block.toString()
         var helperRow = FuncSlot()
         helperRow.signature = helperSig
         helperRow.sourceSignature = helperSig

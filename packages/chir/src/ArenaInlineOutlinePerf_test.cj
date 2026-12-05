@@ -198,6 +198,43 @@ class ArenaInlineOutlinePerfTest {
     }
 
     @TestCase
+    func outlinedHelpersDistinguishBlocksWithTheSameLabel(): Unit {
+        let f = NamedThrowFixture("duplicate_labels")
+        let msg = f.Nominal("Message", kind: TypeKind.TYPE_STRUCT)
+        let ex = f.Nominal("Failure")
+        let ref = ArenaOptRef(f.types, ex)
+        let ctor = f.Decl("init", [ref, msg], ref, owner: f.types.ReadType(ex).defId, kind: FuncKind.CLASS_CONSTRUCTOR)
+        let caller = f.Fn("caller", params: [f.int, f.int, f.bool])
+        let blocks = [caller.Block(), caller.Block()]
+        caller.body.AppendExpr(caller.entry, ExprKind.BRANCH,
+            [caller.params[2], caller.Target(blocks[0]), caller.Target(blocks[1])], payload: [0u64])
+        for (i in 0..blocks.size) {
+            let block = blocks[i]
+            // Inlined copies keep their source block labels and can capture different values.
+            caller.body.SetValueMetadata(caller.Target(block), ARENA_INVALID_ID, 0, 0, name: f.types.strings.Intern("#6"))
+            let message = caller.Value(msg)
+            let makeMsg = f.Decl("message" + i.toString(), Array<ChirTypeId>(i + 1, repeat: f.int), msg)
+            caller.Apply(block, makeMsg, args: caller.params[0..i + 1], result: message)
+            let allocation = caller.Value(ref)
+            caller.body.AppendExpr(block, ExprKind.ALLOCATE, [], result: allocation, payload: [UInt64(ex)])
+            let error = caller.Value(ref)
+            caller.Apply(block, ctor, args: [allocation, message], result: error)
+            caller.body.AppendExpr(block, ExprKind.RAISE_EXCEPTION, [error])
+        }
+        caller.Verify()
+        let _ = ArenaFunctionInline(f.pkg).RunOnPackage()
+        let names = ArrayList<StrId>()
+        for (i in 0..blocks.size) {
+            let block = blocks[i]
+            let call = caller.body.ReadBlock(block).firstExpr
+            let fn = f.types.ReadFunction(caller.body.ReadValue(caller.body.Operand(call, 0)).meta)
+            @Expect(f.types.ReadType(fn.signature).argLen, UInt32(i + 2))
+            names.add(fn.name)
+        }
+        @Expect(names[0] != names[1])
+    }
+
+    @TestCase
     func outlineThrowConstructionsPreservesLocalHandlersAndAggregateCaptures(): Unit {
         // Local handler on RAISE_EXCEPTION must NOT be outlined.
         let f1 = NamedThrowFixture("outline_ctrl_handler")
