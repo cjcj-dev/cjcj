@@ -109,6 +109,7 @@ private class CGExtensionDef {
     private let gtAccessPathMap: HashMap<Int64, ArrayList<Int64>> = HashMap<Int64, ArrayList<Int64>>()
     private let generatedGenerics: HashMap<String, ArrayList<LLVMValueRef>> =
         HashMap<String, ArrayList<LLVMValueRef>>()
+    private let pendingUpperBoundChecks = ArrayList<(LLVMValueRef, Type)>()
     private let extendInterfaces: ArrayList<MTableInterfaceInfo> = ArrayList<MTableInterfaceInfo>()
 
     public init(cgMod: CGModule, chirDef: CustomTypeDef) {
@@ -250,6 +251,14 @@ private class CGExtensionDef {
             let typeInfos = unsafe { LLVMGetParam(fn, 1u32) }
             innerTypeMap[targetType.objectId] = InnerTiInfo(typeInfos, false)
             var retVal = CreateCompareArgs(entry, typeInfos, targetType.GetTypeArgs(), prefix: "")
+            // A bound can use parameters nested in later arguments. Their
+            // type argument arrays are valid only after all template checks.
+            for ((argTypeInfo, upperBound) in pendingUpperBoundChecks) {
+                HandleShortcutBranch(entry, retVal, "upper_bound")
+                let upperBoundTypeInfo = entry.CreateTypeInfo(upperBound, genericParamsMap, canChangeBB: false)
+                retVal = entry.CallIntrinsicIsSubtype(ArrayList<LLVMValueRef>([argTypeInfo, upperBoundTypeInfo]))
+            }
+            pendingUpperBoundChecks.clear()
             retVal = CheckGenericParams(entry, retVal)
             entry.CreateRet(retVal)
             innerTypeMap.clear()
@@ -295,27 +304,13 @@ private class CGExtensionDef {
                 generatedGenerics[gtName] = ArrayList<LLVMValueRef>()
             }
             generatedGenerics[gtName].add(typeInfo)
-            let fixedUppers = ArrayList<Type>()
             for (upper in gt.GetUpperBounds()) {
                 let upperDerefType = DeRef(upper)
                 if (!upperDerefType.IsCType()) {
-                    fixedUppers.add(upperDerefType)
+                    pendingUpperBoundChecks.add((typeInfo, upperDerefType))
                 }
             }
-            if (fixedUppers.isEmpty()) {
-                return irBuilder.GetTrue()
-            }
-            var res = LLVMNullValue()
-            var idx: Int64 = 0
-            while (idx < fixedUppers.size) {
-                if (idx != 0) {
-                    HandleShortcutBranch(irBuilder, res, prefix + "_cs_" + idx.toString())
-                }
-                let upperBoundTypeInfo = irBuilder.CreateTypeInfo(fixedUppers[idx], genericParamsMap, canChangeBB: false)
-                res = irBuilder.CallIntrinsicIsSubtype(ArrayList<LLVMValueRef>([typeInfo, upperBoundTypeInfo]))
-                idx++
-            }
-            return res
+            return irBuilder.GetTrue()
         }
         let typeInfoType = CGType.GetOrCreateTypeInfoType(cgMod.GetLLVMContext())
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }

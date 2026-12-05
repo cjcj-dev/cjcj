@@ -65,6 +65,86 @@ class BackportCodeGen1129Test {
     }
 
     @TestCase
+    func extensionUpperBoundsFollowBothNestedTemplateChecks(): Unit {
+        let context = CHIRContext()
+        let builder = CHIRBuilder(context)
+        let pkg = builder.CreatePackage("ti_guard")
+        let t = context.GetGenericTy("T")
+        let u = context.GetGenericTy("U")
+        let boxDef = builder.CreateClassDef("ti_guard", "$Box")
+        let boxed = context.GetGenericTy("BoxParam")
+        boxDef.AddGenericTypeParam(boxed)
+        boxDef.SetType(context.GetClassTy(boxDef, ArrayList<Type>([boxed])))
+        pkg.AddClass(boxDef)
+        let boxT = context.GetClassTy(boxDef, ArrayList<Type>([t]))
+        let boxU = context.GetClassTy(boxDef, ArrayList<Type>([u]))
+        let bound = builder.CreateClassDef("ti_guard", "$J", isClass: false)
+        let boundParam = context.GetGenericTy("BoundParam")
+        bound.AddGenericTypeParam(boundParam)
+        bound.SetType(context.GetClassTy(bound, ArrayList<Type>([boundParam])))
+        pkg.AddClass(bound)
+        t.SetUpperBounds(ArrayList<Type>([context.GetClassTy(bound, ArrayList<Type>([boxU]))]))
+        let marker = builder.CreateClassDef("ti_guard", "$Marker", isClass: false)
+        let markerType = context.GetClassTy(marker, ArrayList<Type>())
+        marker.SetType(markerType)
+        pkg.AddClass(marker)
+        let target = context.GetTupleTy(ArrayList<Type>([boxT, boxU]))
+        let extension = builder.CreateExtendDef("ti_guard", "TupleExtension")
+        extension.SetExtendedType(target)
+        extension.AddGenericTypeParam(t)
+        extension.AddGenericTypeParam(u)
+        extension.AddImplementedInterfaceTy(markerType)
+        pkg.AddExtend(extension)
+
+        let module = NewModule(builder, pkg: pkg)
+        try {
+            module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(extension)
+            GenerateInterfaceExtensionDefs(module)
+            let name = GetTypeQualifiedName(target) + "_ed_" + GetTypeQualifiedName(markerType) + "_cs"
+            var predicate = LLVMNullValue()
+            try (cName = unsafe { LibC.mallocCString(name) }.asResource()) {
+                predicate = unsafe { LLVMGetNamedFunction(module.GetLLVMModule().getOrThrow().raw, cName.value) }
+            }
+            @Assert(predicate.isNull(), false)
+            @Assert(module.Verify(), true)
+
+            // Follow the matching edge of each guard to the subtype test for T <: J<Box<U>>.
+            var templateChecks = 0
+            var boundChecks = 0
+            var block = unsafe { LLVMGetFirstBasicBlock(predicate) }
+            while (!block.isNull()) {
+                var instruction = unsafe { LLVMGetFirstInstruction(block) }
+                while (!instruction.isNull()) {
+                    if (!unsafe { LLVMIsACallInst(instruction) }.isNull()) {
+                        let callee = unsafe { LLVMGetCalledValue(instruction) }
+                        let calleeName = LLVMCStringToString(unsafe { LLVMGetValueName(callee) }) ?? ""
+                        if (calleeName.startsWith("llvm.cj.is.subtype")) {
+                            @Expect(templateChecks, 2)
+                            boundChecks++
+                        }
+                    }
+                    instruction = unsafe { LLVMGetNextInstruction(instruction) }
+                }
+                let terminator = unsafe { LLVMGetBasicBlockTerminator(block) }
+                let successors = unsafe { LLVMGetNumSuccessors(terminator) }
+                if (successors == 0u32) {
+                    break
+                }
+                block = unsafe { LLVMGetSuccessor(terminator, 0u32) }
+                let blockName = LLVMCStringToString(unsafe { LLVMGetBasicBlockName(block) }) ?? ""
+                if (blockName.startsWith("_0_tt_true") || blockName.startsWith("_1_tt_true")) {
+                    templateChecks++
+                }
+            }
+            @Expect(templateChecks, 2)
+            @Expect(boundChecks, 1)
+        } finally {
+            module.Clear()
+            module.GetCGContext().GetCGPkgContext().Clear()
+        }
+    }
+
+    @TestCase
     func nestedTypeInfoReadsStayInGuardedBlock(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
