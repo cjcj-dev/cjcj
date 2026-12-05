@@ -1011,6 +1011,7 @@ public open class BaseMangler {
         let ctx = PrepareContextForPackage(pkg)
         let roots = ArrayList<Decl>()
         ctx.CollectLocalDecls(pkg, visitExportRoot: { decl => roots.add(decl) })
+        if (threadNum > 1 && roots.size > 1) { ctx.Freeze() }
         exportIdMode = true
         RunExportIdWork(roots, threadNum, prepared, None)
     }
@@ -1018,6 +1019,13 @@ public open class BaseMangler {
     // Preparation runs before the rest of the frontend is done with the package.
     // Check both global roots and the members/accessors/generic parameters they write.
     public func RefreshExportIds(pkg: Package, prepared: HashMap<Decl, String>, threadNum!: Int64 = 1): Unit {
+        // A package name can contribute to IDs of other declarations, such as functions using this type.
+        for ((decl, oldPackageName) in prepared) {
+            if (oldPackageName != decl.fullPackageName) {
+                MangleExportIds(pkg, threadNum: threadNum)
+                return
+            }
+        }
         let roots = ArrayList<Decl>()
         let currentOrdinals = ManglerContext()
         Walker(pkg, localVisits: true, visitPre: { node: Node =>
@@ -1055,7 +1063,9 @@ public open class BaseMangler {
             if (stale) { dirtyRoots.add(decl) }
         }
         if (dirtyRoots.isEmpty()) { return }
-        CollectLocalDecls(PrepareContextForPackage(pkg), pkg)
+        let ctx = PrepareContextForPackage(pkg)
+        CollectLocalDecls(ctx, pkg)
+        if (threadNum > 1 && dirtyRoots.size > 1) { ctx.Freeze() }
         exportIdMode = true
         RunExportIdWork(dirtyRoots, threadNum, None, Some(dirty))
     }
@@ -1075,7 +1085,7 @@ public open class BaseMangler {
 
     private func ExportIdNeedsRefresh(decl: Decl, prepared: HashMap<Decl, String>): Bool {
         if (decl.astKind == ASTKind.PRIMARY_CTOR_DECL) { return false }
-        if (decl.exportId.isEmpty() || prepared.get(decl) != Some(decl.fullPackageName)) { return true }
+        if (decl.exportId.isEmpty() || !prepared.contains(decl)) { return true }
         // The later mangling stage fills mangledName, which MangleFunctionDecl uses
         // in preference to regenerating a function's name. DeclName does so for test exports.
         if (decl.mangledName.isEmpty() || decl.exportId == decl.mangledName || decl.TestAttr(Attribute.NO_MANGLE)) {

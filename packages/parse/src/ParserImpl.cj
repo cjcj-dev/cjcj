@@ -464,6 +464,24 @@ public class ParserImpl {
         return ParseDiagnoseRefactor(kind, MakeRange(token.Begin(), token.End()), arguments: arguments)
     }
 
+    func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: TokenView): BasicDiagnosticBuilder {
+        return ParseDiagnoseRefactor(kind, token, Array<String>())
+    }
+
+    func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: TokenView, argument: String): BasicDiagnosticBuilder {
+        return ParseDiagnoseRefactor(kind, token, [argument])
+    }
+
+    func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: TokenView,
+        arg0: String, arg1: String): BasicDiagnosticBuilder {
+        return ParseDiagnoseRefactor(kind, token, [arg0, arg1])
+    }
+
+    func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: TokenView,
+        arg0: String, arg1: String, arg2: String): BasicDiagnosticBuilder {
+        return ParseDiagnoseRefactor(kind, token, [arg0, arg1, arg2])
+    }
+
     public func ParseDiagnoseRefactor(kind: BasicDiagKindRefactor, token: Token, argument: String): BasicDiagnosticBuilder {
         return ParseDiagnoseRefactor(kind, token, arguments: [argument])
     }

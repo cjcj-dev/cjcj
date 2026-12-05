@@ -167,6 +167,58 @@ class MangleExportIdsTest {
     }
 
     @TestCase
+    func RefreshUpdatesFunctionAfterParameterTypePackageChanges(): Unit {
+        let pkg = Package("type_package_export_ids")
+        let file = File()
+        file.curPackage = pkg
+        pkg.files.add(file)
+
+        let typeDecl = StructDecl()
+        typeDecl.identifier = SrcIdentifier("C")
+        typeDecl.curFile = file
+        typeDecl.EnableAttr(Attribute.GLOBAL)
+        typeDecl.body = StructBody()
+        let paramType = StructTy("C", typeDecl, Array<Ty>())
+        typeDecl.SetTy(paramType)
+        file.decls.add(typeDecl)
+
+        let function = FuncDecl()
+        function.identifier = SrcIdentifier("f")
+        function.fullPackageName = pkg.fullPackageName
+        function.curFile = file
+        function.EnableAttr(Attribute.GLOBAL)
+        let functionType = FuncTy([paramType], Ty(TypeKind.TYPE_UNIT))
+        function.SetTy(functionType)
+        let param = FuncParam()
+        param.identifier = SrcIdentifier("x")
+        param.fullPackageName = pkg.fullPackageName
+        param.curFile = file
+        param.outerDecl = function
+        param.SetTy(paramType)
+        let params = FuncParamList()
+        params.params.add(param)
+        let body = FuncBody()
+        body.paramLists.add(params)
+        body.SetTy(functionType)
+        function.funcBody = body
+        file.decls.add(function)
+
+        let mangler = BaseMangler()
+        let prepared = HashMap<Decl, String>()
+        mangler.MangleExportIds(pkg, prepared: Some(prepared), threadNum: 16)
+        @Expect(prepared.get(typeDecl), Some(""))
+        @Expect(prepared.get(function), Some(pkg.fullPackageName))
+        let before = function.exportId
+        typeDecl.fullPackageName = pkg.fullPackageName
+
+        mangler.RefreshExportIds(pkg, prepared, threadNum: 16)
+        let refreshed = function.exportId
+        BaseMangler().MangleExportIds(pkg)
+        @Expect(before != function.exportId)
+        @Expect(refreshed, function.exportId)
+    }
+
+    @TestCase
     func ParallelExportFailureKeepsSourceOrderAndDrainsIndependentWork(): Unit {
         let pkg = Package("failed_export_ids")
         pkg.files.add(File())

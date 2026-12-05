@@ -167,7 +167,6 @@ public class ASTWriter <: Resource {
     private var currentPackageName: String = ""
     private var exportIdsPreparedFor: Option<Package> = None
     private let preparedExportDecls = HashMap<Decl, String>()
-    private var exportIdsNeedRefresh = false
     private let packageFileIndexes = HashMap<Node, HashMap<Node, UInt32>>()
     private let packageNameToIndex: HashMap<String, UInt32> = HashMap<String, UInt32>()
     private let packageNameOffsets: ArrayList<FlatBufferOffset> = ArrayList<FlatBufferOffset>()
@@ -237,7 +236,6 @@ public class ASTWriter <: Resource {
     private func ReleaseTransientTables(): Unit {
         exportIdsPreparedFor = None
         preparedExportDecls.clear()
-        exportIdsNeedRefresh = false
         hasLastFileIdHit = false
         packageFileIndexes.clear()
         packageNameToIndex.clear()
@@ -264,7 +262,6 @@ public class ASTWriter <: Resource {
     public func PreSaveFullExportDecls(pkg: Package): Unit {
         exportIdsPreparedFor = None
         preparedExportDecls.clear()
-        exportIdsNeedRefresh = false
         currentPackageName = pkg.fullPackageName
         for (file in pkg.files) {
             if (let Some(packageSpec) <- file.packageSpec) {
@@ -407,7 +404,7 @@ public class ASTWriter <: Resource {
     public func ExportAST(pkg: Package, reusePreparedExportIds!: Bool = false): Unit {
         exportFuncBody = false
         let prepared = exportIdsPreparedFor.map({ previous => refEq(pkg, previous) }).getOrDefault({ => false })
-        if (!prepared || !reusePreparedExportIds || exportIdsNeedRefresh) {
+        if (!prepared || !reusePreparedExportIds) {
             packageFileIndexes.clear()
             if (prepared) {
                 mangler.RefreshExportIds(pkg, preparedExportDecls, threadNum: mangleJobs)
@@ -417,7 +414,6 @@ public class ASTWriter <: Resource {
         }
         exportIdsPreparedFor = None
         preparedExportDecls.clear()
-        exportIdsNeedRefresh = false
         let topLevelDeclsOrdered = ArrayList<Decl>()
         let alreadyVisitedFiles = HashSet<Node>()
         // ASTWriter.cpp:731-739 also gathers usedTys and runs CollectInstantiationRecursively, but the
@@ -726,7 +722,7 @@ public class ASTWriter <: Resource {
     private func GetDeclIndex(decl: Decl): UInt32 {
         if (decl.fullPackageName.isEmpty()) {
             decl.fullPackageName = currentPackageName
-            exportIdsNeedRefresh = true
+            exportIdsPreparedFor = None
         }
         let key: Node = decl
         if (let Some(existing) <- declKeyToIndex.get(key)) {
@@ -1150,13 +1146,13 @@ public class ASTWriter <: Resource {
         for (param in paramList.params) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
-                exportIdsNeedRefresh = true
+                exportIdsPreparedFor = None
             }
             params.add(GetDeclIndex(param))
             if (let Some(desugar) <- param.desugarDecl) {
                 if (desugar.fullPackageName.isEmpty()) {
                     desugar.fullPackageName = currentPackageName
-                    exportIdsNeedRefresh = true
+                    exportIdsPreparedFor = None
                 }
                 desugars.add(GetDeclIndex(desugar))
             } else {
@@ -2507,7 +2503,7 @@ public class ASTWriter <: Resource {
         for (param in generic.typeParameters) {
             if (param.fullPackageName.isEmpty()) {
                 param.fullPackageName = currentPackageName
-                exportIdsNeedRefresh = true
+                exportIdsPreparedFor = None
             }
             var declToSave: Decl = param
             if (let Some(paramTy) <- param.GetTy()) {
