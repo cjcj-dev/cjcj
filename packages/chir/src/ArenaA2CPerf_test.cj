@@ -177,7 +177,7 @@ class ArenaA2CPerfTest {
     }
 
     @TestCase
-    func translateFunctionBodiesMixedDirectAndFallbackIsDeterministicAcrossWorkers(): Unit {
+    func translateFunctionBodiesWithInitialTypeAssignmentsIsDeterministicAcrossWorkers(): Unit {
         let makeFixture = { =>
             let f = ArenaASTFixture()
             for (i in 0..80) {
@@ -203,10 +203,10 @@ class ArenaA2CPerfTest {
         let f8 = makeFixture()
         let (res8, _, _) = f8.Build(workers: 8)
 
-        @Expect(res1.directTranslatedCount, 70)
-        @Expect(res1.fallbackTranslatedCount, 10)
-        @Expect(res8.directTranslatedCount, 70)
-        @Expect(res8.fallbackTranslatedCount, 10)
+        @Expect(res1.directTranslatedCount, 80)
+        @Expect(res1.fallbackTranslatedCount, 0)
+        @Expect(res8.directTranslatedCount, 80)
+        @Expect(res8.fallbackTranslatedCount, 0)
 
         let buf1 = ChirArenaSerializer.Serialize(res1.arena.ToWirePackage())
         let buf8 = ChirArenaSerializer.Serialize(res8.arena.ToWirePackage())
@@ -233,7 +233,7 @@ class ArenaA2CPerfTest {
 
     @TestCase
     func parallelFallbackMultiBatchDeterminismCoversRealConstructs(): Unit {
-        let totalFuncs: Int64 = 280
+        let totalFuncs: Int64 = 540
         let makeFixture = { =>
             let f = ArenaASTFixture()
             // Local package Object (not std.core.Object) leaves context.GetObjectTy()/GetAnyTy() == None,
@@ -365,7 +365,8 @@ class ArenaA2CPerfTest {
         let (res8, _, _) = f8.Build(workers: 8)
 
         // Multi-batch check (> 256 fallback bodies) and exact fallback/direct parity.
-        @Assert(res1.fallbackTranslatedCount >= totalFuncs)
+        @Assert(res1.fallbackTranslatedCount > 256)
+        @Assert(res1.directTranslatedCount >= totalFuncs / 6)
         @Expect(res8.fallbackTranslatedCount, res1.fallbackTranslatedCount)
         @Expect(res8.directTranslatedCount, res1.directTranslatedCount)
 

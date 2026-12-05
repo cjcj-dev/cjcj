@@ -118,12 +118,9 @@ internal class ArenaLastPathId {
     }
 }
 
-// Translators that are prepared but not yet run are the only owners of their
-// prepare-time side tables, so direct lowering prepares and runs a fixed window
-// of items at a time. The window is a constant rather than a function of the
-// worker count: the items, their preparation order and the publish order are the
-// same for every job count.
-let ARENA_A2C_DIRECT_BATCH: Int64 = 1024
+// Each source-order chunk owns one intern pool. Its size also fixes the
+// sequence of provisional IDs independently of the number of scheduled jobs.
+let ARENA_A2C_DIRECT_BATCH: Int64 = 4
 
 // End of the window that starts at `lo`; a non-positive batch still advances.
 func ArenaDirectBatchEnd(lo: Int64, total: Int64, batch: Int64): Int64 {

@@ -1010,7 +1010,7 @@ public class ArenaAST2CHIR {
         this.isComputingAnnos = isComputingAnnos
     }
 
-    // Returns editable arena bodies and leaves the cold declarations in GetPackage().
+    // GetPackage() retains the declaration graph after arena bodies are installed.
     public func BuildArenaPackage(node: AstPackage, workers!: Int64 = 1): ChirArenaPackage {
         return BuildArenaPackageWithStats(node, workers: workers).arena
     }
@@ -1168,10 +1168,6 @@ public class ArenaAST2CHIR {
             CaptureArenaDeclarationMetadata(arena, cold)
         }
         maybeUnreachable.clear()
-        let useWorkers = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C RebuildGlobalUses")) {
-            arena.RebuildGlobalUses(jobs: useWorkers)
-        }
         if (opts.enableTimer) {
             ProfileRecorder.RecordCodeInfo("AST2CHIR direct bodies", directTranslatedCount)
             ProfileRecorder.RecordCodeInfo("AST2CHIR fallback bodies", fallbackTranslatedCount)
@@ -2218,7 +2214,6 @@ public class ArenaAST2CHIR {
     private func TranslateFunctionBodies(arena: ChirArenaPackage,
         bodies: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, workers: Int64): Unit {
         let workerCount = if (opts.disableLoweringConcurrency || opts.codegenDebugMode) { 1 } else { workers }
-        let directPending = ArrayList<ArenaTranslator>()
         let fallbackPending = ArrayList<(AstDecl, Function)>()
         let items = ArrayList<(AstDecl, Function, Option<TypeSubst>)>()
         let scheduled = HashSet<FuncId>()
@@ -2231,12 +2226,8 @@ public class ArenaAST2CHIR {
         }
         let itemCount = items.size
         let seenGenericFuncs = HashSet<Int64>()
-        let tryDirectPreFilter = mono.isNone() && kind != IncreKind.INCR
-        let directOutput = ArrayList<Option<ChirFuncArena>>()
-        var preFilter: Option<Array<Bool>> = None
         if (workerCount > 1 && itemCount > 1) {
             let discovered = Array<Option<ArrayList<AstFuncDecl>>>(itemCount, repeat: None)
-            let canPrepare = Array<Bool>(itemCount, repeat: false)
             let activeWorkers = min(workerCount, itemCount)
             let nextIdx = AtomicInt64(0)
             let tasks = Array<Future<Unit>>(activeWorkers, { _ =>
@@ -2246,12 +2237,9 @@ public class ArenaAST2CHIR {
                         if (start >= itemCount) { break }
                         let end = min(start + 16, itemCount)
                         for (i in start..end) {
-                            let (decl, fn, activeSubst) = items[i]
+                            let (decl, _, activeSubst) = items[i]
                             if (activeSubst.isNone()) {
                                 discovered[i] = DiscoverLoweringGenericBounds(decl, rootIds, localVisits: true)
-                            }
-                            if (tryDirectPreFilter) {
-                                canPrepare[i] = ArenaTranslator.CanPrepare(decl, fn, opts)
                             }
                         }
                     }
@@ -2269,7 +2257,6 @@ public class ArenaAST2CHIR {
                     for (fnDecl in fns) { ApplyLoweringGenericBounds(fnDecl, seenGenericFuncs) }
                 }
             }
-            if (tryDirectPreFilter) { preFilter = Some(canPrepare) }
         } else {
             let sharedSeen = HashSet<Int64>()
             for ((decl, _, activeSubst) in items) {
@@ -2280,24 +2267,51 @@ public class ArenaAST2CHIR {
                 }
             }
         }
-        // Prepare and run one fixed window of items at a time, so only that window's
-        // prepare-time tables are alive at once. Items are still prepared in list order
-        // and every body is published in the single ordered pass below, which keeps
-        // string and declaration interning identical to preparing the whole list first.
-        var lo = 0i64
-        while (true) {
-            let hi = ArenaDirectBatchEnd(lo, itemCount, ARENA_A2C_DIRECT_BATCH)
-            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C Prepare")) {
-                PrepareDirectWindow(arena, items, lo, hi, preFilter, directPending, fallbackPending)
-            }
-            try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
-                arena.typeArena.WithReadOnlyTypes({ => RunDirectBatch(directPending, directOutput, workerCount) })
-            }
-            lo = hi
-            if (lo >= itemCount) { break }
+        if (itemCount == 0) { return }
+        // Chunk boundaries are independent of the scheduling width. Each pool
+        // therefore sees exactly the same sequence of interning requests.
+        let chunkSize = ARENA_A2C_DIRECT_BATCH
+        let chunkCount = (itemCount + chunkSize - 1) / chunkSize
+        let baseExceptionType = ResolveBaseExceptionObjectType()
+        let chunks = Array<ArenaBodyTranslationContext>(chunkCount, { _ =>
+            ArenaBodyTranslationContext(arena.typeArena, chirType.Fork(builder), globalCache, builder.context, baseExceptionType)
+        })
+        let output = Array<Option<(ArenaTranslator, ChirFuncArena)>>(itemCount, repeat: None)
+        builder.context.MergeTypes()
+        arena.typeArena.WithReadOnlyTypes({ =>
+            builder.context.WithFunctionWorkers({ =>
+                ArenaRunSlotWorkers(chunkCount, workerCount, { _ =>
+                    { chunk: Int64 =>
+                        let start = chunk * chunkSize
+                        for (i in start..ArenaDirectBatchEnd(start, itemCount, chunkSize)) {
+                            let (decl, fn, subst) = items[i]
+                            if (subst.isSome() || kind != IncreKind.INCR) {
+                                output[i] = ArenaTranslator.LowerFunction(decl, fn, chunks[chunk], opts, mono, subst)
+                            }
+                        }
+                    }
+                })
+            })
+        })
+        // Diagnose unsupported specializations in source order, before installing bodies.
+        for (i in 0..itemCount) {
+            if (output[i].isSome()) { continue }
+            let (decl, fn, subst) = items[i]
+            if (subst.isSome()) { throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier()) }
+            if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
+            fallbackPending.add((decl, fn))
         }
-        try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C PublishDirect")) {
-            PublishDirect(arena, directPending, directOutput, fallbackPending)
+        for (chunk in chunks) { chirType.MergeFrom(chunk.chirType) }
+        builder.context.MergeTypes()
+        let remaps = Array<ProvisionalIdMaps>(chunkCount, { i => chunks[i].pool.CommitTo(arena.typeArena) })
+        for (i in 0..itemCount) {
+            if (let Some((work, body)) <- output[i]) {
+                body.PatchProvisionalIds(remaps[i / chunkSize])
+                PublishDirectBody(arena, work, body, freeze: true)
+            }
+        }
+        if (opts.enableTimer) {
+            ProfileRecorder.RecordCodeInfo("AST2CHIR user body fallbacks", fallbackPending.size)
         }
         try (recorder = ProfileRecorder("AST to CHIR Translation", "A2C FallbackBodies")) {
             TranslateFallbackBodies(arena, fallbackPending, workerCount)
@@ -2311,7 +2325,6 @@ public class ArenaAST2CHIR {
         for ((decl, fn) in fallbackPending) {
             let id = arena.typeArena.ImportFunctionDecl(fn)
             if (!arena.HasBody(id) && seen.add(id)) {
-                if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
                 filtered.add((decl, fn))
             }
         }
@@ -2577,94 +2590,10 @@ public class ArenaAST2CHIR {
         }
     }
 
-    // Prepares items [lo, hi) in list order. A pre-filter verdict computed by the
-    // parallel pre-pass replaces the translator's own admission check.
-    private func PrepareDirectWindow(arena: ChirArenaPackage,
-        items: ArrayList<(AstDecl, Function, Option<TypeSubst>)>, lo: Int64, hi: Int64,
-        preFilter: Option<Array<Bool>>, directPending: ArrayList<ArenaTranslator>,
-        fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
-        for (i in lo..hi) {
-            let (decl, fn, activeSubst) = items[i]
-            let admitted = match (preFilter) {
-                case Some(flags) => flags[i]
-                case None => true
-            }
-            if ((activeSubst.isSome() || kind != IncreKind.INCR) && admitted &&
-                (let Some(native) <- ArenaTranslator.Prepare(decl, fn, arena.typeArena, chirType,
-                    builder.context, globalCache, opts, mono: mono, activeSubst: activeSubst,
-                    preFiltered: preFilter.isSome()))) {
-                directPending.add(native)
-                continue
-            }
-            if (activeSubst.isSome()) {
-                throw IllegalStateException("cannot prepare arena specialization " + fn.GetIdentifier())
-            }
-            if (let Some(registry) <- mono) { registry.CheckFallbackBody(decl) }
-            fallbackPending.add((decl, fn))
-        }
-    }
-
-    // Runs the translators prepared since the previous call and drops their
-    // prepare-time tables. `output` stays index-aligned with `pending`, so the
-    // publish pass still walks every translator in preparation order.
-    private func RunDirectBatch(pending: ArrayList<ArenaTranslator>,
-        output: ArrayList<Option<ChirFuncArena>>, workerCount: Int64): Unit {
-        let start = output.size
-        let total = pending.size - start
-        if (total <= 0) { return }
-        let results = Array<Option<ChirFuncArena>>(total, repeat: None)
-        let count = min(workerCount, total)
-        if (count <= 1) {
-            for (i in 0..total) {
-                let work = pending[start + i]
-                results[i] = work.Run()
-                work.ReleasePrepared()
-            }
-        } else {
-            let nextIdx = AtomicInt64(0)
-            let workers = Array<Future<Unit>>(count, { _ =>
-                spawn {
-                    while (true) {
-                        let i = nextIdx.fetchAdd(1)
-                        if (i >= total) { break }
-                        let work = pending[start + i]
-                        results[i] = work.Run()
-                        work.ReleasePrepared()
-                    }
-                }
-            })
-            var error: Option<Exception> = None
-            for (worker in workers) {
-                try { worker.get() } catch (e: Exception) {
-                    if (error.isNone()) { error = Some(e) }
-                }
-            }
-            if (let Some(e) <- error) { throw e }
-        }
-        for (result in results) { output.add(result) }
-    }
-
-    private func PublishDirect(arena: ChirArenaPackage, pending: ArrayList<ArenaTranslator>,
-        output: ArrayList<Option<ChirFuncArena>>, fallbackPending: ArrayList<(AstDecl, Function)>): Unit {
-        let total = pending.size
-        for (i in 0..total) {
-            let work = pending[i]
-            if (arena.HasBody(arena.typeArena.PreparedFunction(work.shell))) { continue }
-            if (let Some(body) <- output[i]) {
-                PublishDirectBody(arena, work, body)
-            } else {
-                if (work.activeSubst.isSome()) {
-                    throw IllegalStateException("cannot lower arena specialization " + work.shell.GetIdentifier())
-                }
-                fallbackPending.add((work.decl, work.shell))
-            }
-        }
-        pending.clear()
-        output.clear()
-    }
-
-    private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena): Unit {
+    private func PublishDirectBody(arena: ChirArenaPackage, work: ArenaTranslator, body: ChirFuncArena,
+        freeze!: Bool = false): Unit {
         work.PublishMetadata(arena)
+        if (freeze) { body.Freeze() }
         PublishBody(arena, body)
         directTranslatedCount++
         arena.RecordDefinedDeclaration(body.FunctionId(), work.shell)

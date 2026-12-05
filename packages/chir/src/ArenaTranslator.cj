@@ -7,7 +7,7 @@ import cjcj::basic.Linkage as BasicLinkage
 import cjcj::basic.LinkageToInt as BasicLinkageIndex
 import cjcj::ast.{
     ASTKind, ASTMode, Attribute as AstAttr, ArrayExpr, ArrayLit, ArrayTy, AssignExpr, BinaryExpr, Block as AstBlock, CallExpr,
-    CallKind, ClassThisTy, ClassTy, Decl, DoWhileExpr, EnumDecl, EnumTy, ExceptTypePattern, Expr, ForInExpr, ForInKind,
+    CallKind, ClassThisTy, ClassTy, Decl, DoWhileExpr, EnumDecl, EnumTy, ExceptTypePattern, ExclaveExpr, Expr, ForInExpr, ForInKind,
     FuncDecl, FuncTy, GenericsTy, IfExpr, InterfaceTy, IntersectionTy, IsInstanceConstructor, JumpExpr, LambdaExpr,
     LitConstExpr, LitConstKind, MatchCaseOther, MatchExpr, MemberAccess, MonoCatalog, MonoItem, MonoKey,
     NameReferenceExpr, Node, ParenExpr, Pattern, Position as AstPosition, PositionStatus, RangeExpr, RefEnumTy,
@@ -18,7 +18,7 @@ import cjcj::ast.{
 }
 import cjcj::option.GlobalOptions
 import cjcj::sema.{GenerateTypeMapping, GetRealTarget, TypeManager}
-import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
+import cjcj::utils.{CFFI_FUNC_SUFFIX, OverflowStrategy, OverflowStrategyIndex}
 
 private class ArenaUnsupportedBody <: Exception {
     init() { super("function needs compatibility lowering") }
@@ -32,6 +32,7 @@ private struct ArenaASTNodeInfo {
     var resultType: ChirTypeId = ARENA_INVALID_ID
     var memberBaseType: ChirTypeId = ARENA_INVALID_ID
     var enumTuple: Bool = false
+    var lambdaCFunc: Bool = false
     var symbol: Option<GlobalValue> = None
 }
 
@@ -293,7 +294,9 @@ class ArenaTranslator {
     let decl: Decl
     private let astBody: Option<AstBlock>
     private var initializer: Option<ArenaInitializer> = None
+    private let worker: Option<ArenaBodyTranslationContext>
     private let context: CHIRContext
+    private let emitter: Option<ArenaBodyBuilder>
     private let types: ChirTypeArena
     private let unit: ChirTypeId
     private let bool: ChirTypeId
@@ -303,6 +306,7 @@ class ArenaTranslator {
     private let returnTy: ChirTypeId
     private let returnRef: ChirTypeId
     private var symbols = HashMap<Int64, ValId>()
+    private let bodyLocals = HashSet<Int64>()
     private var metadata = HashMap<Int64, ArenaASTNodeInfo>()
     private var desugared = HashMap<Int64, Expr>()
     private var instantiations = HashMap<Int64, Array<ChirTypeId>>()
@@ -329,7 +333,9 @@ class ArenaTranslator {
     private var translatingFinally: Bool = false
 
     private init(decl: Decl, astBody: Option<AstBlock>, shell: Function, context: CHIRContext, types: ChirTypeArena,
-        mono!: Option<ArenaMonoFunctions> = None, activeSubst!: Option<TypeSubst> = None) {
+        mono!: Option<ArenaMonoFunctions> = None, activeSubst!: Option<TypeSubst> = None,
+        worker!: Option<ArenaBodyTranslationContext> = None) {
+        this.worker = worker
         this.mono = mono
         this.activeSubst = activeSubst
         this.shell = shell
@@ -337,24 +343,30 @@ class ArenaTranslator {
         this.astBody = astBody
         this.context = context
         this.types = types
-        unit = types.ImportType(context.GetUnitTy())
-        bool = types.ImportType(context.GetBoolTy())
-        boolRef = types.ImportType(context.GetRefTy(context.GetBoolTy()))
-        unitConst = InternArenaASTConstant(types, unit, LiteralKind.UNIT, 0)
-        boolConst = [InternArenaASTConstant(types, bool, LiteralKind.BOOL, 0),
-            InternArenaASTConstant(types, bool, LiteralKind.BOOL, 1)]
+        let intern = { ty: Type => if (let Some(w) <- worker) { w.pool.ImportType(ty) } else { types.ImportType(ty) } }
+        let literal = { ty: ChirTypeId, k: LiteralKind, bits: UInt64 =>
+            InternArenaASTConstant(types, ty, k, bits, worker: worker)
+        }
+        unit = intern(context.GetUnitTy())
+        bool = intern(context.GetBoolTy())
+        boolRef = intern(context.GetRefTy(context.GetBoolTy()))
+        unitConst = literal(unit, LiteralKind.UNIT, 0)
+        boolConst = [literal(bool, LiteralKind.BOOL, 0), literal(bool, LiteralKind.BOOL, 1)]
         let result = shell.GetReturnType().getOrThrow()
-        returnTy = types.ImportType(result)
-        returnRef = types.ImportType(context.GetRefTy(result))
-        body = ChirFuncArena(types, functionId: types.ImportFunctionDecl(shell))
+        returnTy = intern(result)
+        returnRef = intern(context.GetRefTy(result))
+        let arenaBody = ChirFuncArena(types, functionId: if (worker.isSome()) { types.PreparedFunction(shell) }
+            else { types.ImportFunctionDecl(shell) })
+        body = arenaBody
+        emitter = worker.map({ w => ArenaBodyBuilder(arenaBody, types, w.pool, context) })
+        if (let Some(b) <- emitter) { b.inConstFunc = shell.TestAttr(Attribute.CONST) }
     }
 
-    // Fast, zero-allocation, read-only structural pre-filter that rejects unsupported AST bodies
-    // before constructing ArenaTranslator / ChirFuncArena / HashMaps or interning symbols.
-    static func CanPrepare(node: Decl, shell: Function, opts: GlobalOptions,
-        activeSubst!: Option<TypeSubst> = None): Bool {
+    // Check the declaration and its lowered signature before allocating body storage.
+    private static func HasBodySignature(node: Decl, shell: Function, opts: GlobalOptions,
+        activeSubst!: Option<TypeSubst> = None, workerBody!: Bool = false): Bool {
         if (opts.enableCompileDebug || opts.enableCoverage ||
-            (activeSubst.isNone() && shell.TestAttr(Attribute.CONST)) || shell.TestAttr(Attribute.SKIP_ANALYSIS) ||
+            (!workerBody && activeSubst.isNone() && shell.TestAttr(Attribute.CONST)) || shell.TestAttr(Attribute.SKIP_ANALYSIS) ||
             shell.TestAttr(Attribute.DESERIALIZED) || shell.GetBody().isNone() ||
             !shell.GetBody().getOrThrow().GetBlocksRef().isEmpty()) { return false }
         let decl = (node as FuncDecl) ?? return false
@@ -363,7 +375,7 @@ class ArenaTranslator {
         }
         if (IsInstanceConstructor(decl) && !CanLowerConstructorBody(decl, shell)) { return false }
         let signature = decl.funcBody ?? return false
-        let astBody = signature.body ?? return false
+        if (signature.body.isNone()) { return false }
         if (signature.paramLists.size != 1) { return false }
         let receiverCount = shell.GetNumOfParams() - signature.paramLists[0].params.size
         if (receiverCount < 0 || receiverCount > 1) { return false }
@@ -375,7 +387,29 @@ class ArenaTranslator {
         for (param in signature.paramLists[0].params) {
             if (Ty.IsInitialTy(param.GetTy())) { return false }
         }
-        return PreFilterNode(astBody, activeSubst.isSome())
+        return true
+    }
+
+    static func CanPrepare(node: Decl, shell: Function, opts: GlobalOptions,
+        activeSubst!: Option<TypeSubst> = None): Bool {
+        if (!HasBodySignature(node, shell, opts, activeSubst: activeSubst)) { return false }
+        let block = (node as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
+        return PreFilterNode(block, activeSubst.isSome())
+    }
+
+    static func LowerFunction(node: Decl, shell: Function, ctx: ArenaBodyTranslationContext, opts: GlobalOptions,
+        mono: Option<ArenaMonoFunctions>, subst: Option<TypeSubst>): Option<(ArenaTranslator, ChirFuncArena)> {
+        if (!HasBodySignature(node, shell, opts, activeSubst: subst, workerBody: true)) { return None }
+        let sig = (node as FuncDecl).getOrThrow().funcBody.getOrThrow()
+        let work = ArenaTranslator(node, sig.body, shell, ctx.context, ctx.pool.types, mono: mono,
+            activeSubst: subst, worker: Some(ctx))
+        for (p in sig.paramLists[0].params) {
+            let ty = work.ResolveTy(p) ?? return None
+            if (!NativeType(ctx.chirType.TranslateType(ty))) { return None }
+        }
+        let body = work.Run() ?? return None
+        work.ReleasePrepared()
+        return Some((work, body))
     }
 
     private static func PreFilterRangeBinding(pattern: Pattern): Option<Option<VarDecl>> {
@@ -948,10 +982,60 @@ class ArenaTranslator {
     }
 
     private func PrepareLocation(pos: AstPosition): Unit {
-        if (sourceFiles.add(pos.fileID)) { types.strings.Intern(context.GetSourceFileName(UInt32(pos.fileID))) }
+        if (worker.isNone() && sourceFiles.add(pos.fileID)) { InternName(context.GetSourceFileName(UInt32(pos.fileID))) }
     }
 
+    // Synthesized initializers prepare their children before the read-only batch.
+    // Function workers inspect each child as they emit it.
     private func PrepareNode(node: Node, chirType: CHIRType, globals: FaithfulAST2CHIRNodeMap,
+        locals: HashSet<Int64>, rangeLatch!: Bool = false): Bool {
+        return worker.isSome() || InspectNode(node, chirType, globals, locals, rangeLatch: rangeLatch)
+    }
+
+    private func NodeInfo(node: Node, rangeLatch!: Bool = false): ArenaASTNodeInfo {
+        if (let Some(info) <- metadata.get(node.objectId)) { return info }
+        let ctx = worker ?? throw ArenaUnsupportedBody()
+        if (!InspectNode(node, ctx.chirType, ctx.globals, bodyLocals, rangeLatch: rangeLatch)) {
+            throw ArenaUnsupportedBody()
+        }
+        return metadata.get(node.objectId) ?? throw ArenaUnsupportedBody()
+    }
+
+    private func InternType(ty: Type): ChirTypeId {
+        if (let Some(w) <- worker) { return w.pool.ImportType(ty) }
+        return types.ImportType(ty)
+    }
+
+    private func ValueType(ty: Type): ChirTypeId {
+        if (let Some(w) <- worker) { return w.pool.ImportType(ty) }
+        return types.PreparedType(ty)
+    }
+
+    private func InternName(name: String): StrId {
+        if (let Some(w) <- worker) { return w.pool.InternString(name) }
+        return types.strings.Intern(name)
+    }
+
+    private func ValueName(name: String): StrId {
+        if (let Some(w) <- worker) { return w.pool.InternString(name) }
+        return types.strings.PreparedId(name)
+    }
+
+    private func ReadType(id: ChirTypeId): TypeSlot {
+        if (let Some(w) <- worker) { return w.pool.ReadType(id) }
+        return types.ReadType(id)
+    }
+
+    private func TypeArgument(id: ChirTypeId, i: UInt32): ChirTypeId {
+        if (let Some(w) <- worker) { return w.pool.TypeArgument(id, i) }
+        return types.TypeArgument(id, i)
+    }
+
+    private func ConstantId(ty: ChirTypeId, kind: LiteralKind, bits: UInt64): ConstId {
+        InternArenaASTConstant(types, ty, kind, bits, worker: worker)
+    }
+
+    private func InspectNode(node: Node, chirType: CHIRType, globals: FaithfulAST2CHIRNodeMap,
         locals: HashSet<Int64>, rangeLatch!: Bool = false): Bool {
         if (node.astKind == ASTKind.WILDCARD_EXPR) { return true }
         if ((node.astKind == ASTKind.MATCH_CASE_OTHER) && (let Some(arm) <- (node as MatchCaseOther))) {
@@ -972,7 +1056,7 @@ class ArenaTranslator {
             }
         }
         let resolvedTy = ResolveTy(node)
-        if (rangeLatch && Ty.IsInitialTy(resolvedTy)) {
+        if ((rangeLatch || (worker.isSome() && node is AssignExpr)) && Ty.IsInitialTy(resolvedTy)) {
             // The range desugar can synthesize an effect-only latch assignment without a Unit type.
             data.ty = unit
         } else if (let Some(astTy) <- resolvedTy) {
@@ -982,16 +1066,22 @@ class ArenaTranslator {
                 return false
             }
             if (!NativeType(ty)) { return false }
-            data.ty = types.ImportType(ty)
+            data.ty = InternType(ty)
             if ((node as VarDecl).isSome() || (node as IfExpr).isSome() || (node as MatchExpr).isSome() || (node as TryExpr).isSome()) {
-                data.refTy = types.ImportType(context.GetRefTy(ty))
+                data.refTy = InternType(context.GetRefTy(ty))
             }
         }
         PrepareLocation(node.begin)
+        if (worker.isSome() && (let Some(exclave) <- (node as ExclaveExpr))) {
+            if (exclave.body.isNone()) { return false }
+            metadata[node.objectId] = data
+            return true
+        }
         let prepareArm = ArenaPrepareArm(node)
         match (prepareArm) {
             case 0 => match (node) {
                 case expr: LitConstExpr =>
+                    if (expr.siExpr.isSome()) { return false }
                     data.constant = PrepareLiteral(expr, data.ty) ?? return false
                 case _ => return false
             }
@@ -1018,7 +1108,7 @@ class ArenaTranslator {
                     if (data.ty == ARENA_INVALID_ID || !targetTy.IsNumeric() || !source.IsNumeric()) {
                         return false
                     }
-                    data.resultType = types.ImportType(source)
+                    data.resultType = InternType(source)
                     if (!PrepareNode(operand, chirType, globals, locals)) { return false }
                 case _ => return false
             }
@@ -1042,14 +1132,14 @@ class ArenaTranslator {
                             metadata[node.objectId] = data
                             return true
                         }
-                        if (reference.HasNonEmptyInstantiationTypes()) { return false }
+                        if (reference.HasNonEmptyTypeArguments() || reference.HasNonEmptyInstantiationTypes()) { return false }
                         // CallExpr prepares its callee separately. Method values need legacy receiver and type substitution.
                         if ((let Some(fn) <- (target as FuncDecl)) && (fn.outerDecl.isSome() ||
                             fn.TestAnyAttr(AstAttr.IN_CLASSLIKE, AstAttr.IN_STRUCT, AstAttr.IN_ENUM) ||
                             fn.TestAttr(AstAttr.IN_EXTEND) || (fn.GetGeneric().map({ g => !g.typeParameters.isEmpty() }) ?? false))) {
                             return false
                         }
-                        if (!locals.contains(target.objectId)) {
+                        if (!locals.contains(target.objectId) && !symbols.contains(target.objectId)) {
                             data.symbol = Some(PrepareSymbol(target, globals) ?? return false)
                         }
                     }
@@ -1124,9 +1214,9 @@ class ArenaTranslator {
                         }
                         let sig = sigOpt ?? return false
                         if (!data.enumTuple || sig.GetNumOfParams() != call.args.size ||
-                            types.ImportType(sig.GetReturnType()) != data.ty) { return false }
+                            InternType(sig.GetReturnType()) != data.ty) { return false }
                         instantiations[call.objectId] = Array<ChirTypeId>(call.args.size, { i =>
-                            types.ImportType(sig.GetParamType(i))
+                            InternType(sig.GetParamType(i))
                         })
                     } else {
                         let specialized = ResolveCalleeFunc(call).RequiredId()
@@ -1156,7 +1246,7 @@ class ArenaTranslator {
                             }
                             if (specialized.isNone() && (let Some(args) <- reference.GetInstantiationTypesOrNone())) {
                                 instantiations[call.objectId] = Array<ChirTypeId>(args.size, { i =>
-                                    types.ImportType(chirType.TranslateType(ApplySubst(args[i])))
+                                    InternType(chirType.TranslateType(ApplySubst(args[i])))
                                 })
                             }
                         }
@@ -1178,11 +1268,12 @@ class ArenaTranslator {
                 case lambda: LambdaExpr =>
                     let lambdaTy = ResolveMemberTypeOpt(lambda, chirType) ?? return false
                     let signature = (lambdaTy as FuncType).getOrThrow()
-                    if (signature.IsCFunc() || lambda.TestAttr(AstAttr.MOCK_SUPPORTED)) { return false }
+                    if (worker.isNone() && (signature.IsCFunc() || lambda.TestAttr(AstAttr.MOCK_SUPPORTED))) { return false }
+                    data.lambdaCFunc = signature.IsCFunc()
                     let ret = signature.GetReturnType()
-                    data.resultType = types.ImportType(ret)
-                    data.refTy = types.ImportType(context.GetRefTy(ret))
-                    types.strings.Intern("$lambda")
+                    data.resultType = InternType(ret)
+                    data.refTy = InternType(context.GetRefTy(ret))
+                    InternName("$lambda")
                     let fnBody = lambda.funcBody ?? return false
                     if (fnBody.paramLists.size != 1 || fnBody.paramLists[0].params.size != signature.GetNumOfParams()) {
                         return false
@@ -1191,8 +1282,8 @@ class ArenaTranslator {
                     for (i in 0..params.size) {
                         let param = params[i]
                         var paramInfo = ArenaASTNodeInfo()
-                        paramInfo.ty = types.ImportType(signature.GetParamType(i))
-                        paramInfo.name = types.strings.Intern(param.identifier.GetRawText())
+                        paramInfo.ty = InternType(signature.GetParamType(i))
+                        paramInfo.name = InternName(param.identifier.GetRawText())
                         metadata[param.objectId] = paramInfo
                         PrepareLocation(param.begin)
                         PrepareLocation(param.identifier.Begin())
@@ -1203,7 +1294,7 @@ class ArenaTranslator {
             }
             case 10 => match (node) {
                 case _: ArrayLit =>
-                    if (types.ReadType(data.ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))) {
+                    if (ReadType(data.ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY))) {
                         return false
                     }
                 case _ => return false
@@ -1241,16 +1332,16 @@ class ArenaTranslator {
                             if ((let Some(cls) <- (bound.StripAllRefs() as ClassType)) &&
                                 cls.GetClassDef().nodeId == def.nodeId && !bound.IsGenericRelated()) {
                                 let concrete = context.WithModal(cls, ASTModal2CHIRModal(base.resolvedMode))
-                                data.memberBaseType = types.ImportType(context.GetRefTy(concrete))
+                                data.memberBaseType = InternType(context.GetRefTy(concrete))
                                 break
                             }
                         }
                         // Inherited bounds and bounds with residual generic arguments need legacy substitution.
                         if (data.memberBaseType == ARENA_INVALID_ID) { return false }
                     }
-                    data.name = types.strings.Intern(target.identifier.Val())
+                    data.name = InternName(target.identifier.Val())
                     let exprTy = ResolveMemberTypeOpt(expr, chirType) ?? return false
-                    data.refTy = types.ImportType(context.GetRefTy(exprTy))
+                    data.refTy = InternType(context.GetRefTy(exprTy))
                 case _ => return false
             }
             case 13 => match (node) {
@@ -1276,9 +1367,9 @@ class ArenaTranslator {
                     if (!ty.IsInteger()) { return false }
                     if (!PrepareNode(start, chirType, globals, locals)) { return false }
                     if (!PrepareNode(stop, chirType, globals, locals)) { return false }
-                    data.resultType = types.ImportType(ty)
-                    data.refTy = types.ImportType(context.GetRefTy(ty))
-                    data.constant = InternArenaASTConstant(types, data.resultType, LiteralKind.INT, 1)
+                    data.resultType = InternType(ty)
+                    data.refTy = InternType(context.GetRefTy(ty))
+                    data.constant = ConstantId(data.resultType, LiteralKind.INT, 1)
                     if (let Some(pattern) <- expr.pattern) {
                         let bindingOpt = RangeBindingOpt(pattern) ?? return false
                         if (let Some(decl) <- bindingOpt) { locals.add(decl.objectId) }
@@ -1296,7 +1387,7 @@ class ArenaTranslator {
             }
             case 16 => match (node) {
                 case expr: MatchExpr =>
-                    if (expr.matchMode || expr.matchCaseOthers.isEmpty() ||
+                    if (expr.matchMode || expr.selector.isSome() || !expr.matchCases.isEmpty() || expr.matchCaseOthers.isEmpty() ||
                         expr.matchCaseOthers[expr.matchCaseOthers.size - 1].matchExpr.getOrThrow().astKind !=
                             ASTKind.WILDCARD_EXPR) { return false }
                 case _ => return false
@@ -1312,7 +1403,7 @@ class ArenaTranslator {
             case _ => return false
         }
         metadata[node.objectId] = data
-        if (ArenaPrepareArmWalksChildren(prepareArm)) {
+        if (worker.isNone() && ArenaPrepareArmWalksChildren(prepareArm)) {
             for (child in node.Children()) {
                 if (!PrepareNode(child, chirType, globals, locals)) { return false }
             }
@@ -1349,7 +1440,7 @@ class ArenaTranslator {
         locals.add(decl.objectId)
         PrepareLocation(decl.begin)
         PrepareLocation(decl.identifier.Begin())
-        info.name = types.strings.Intern(decl.identifier.Val())
+        info.name = InternName(decl.identifier.Val())
         return info
     }
 
@@ -1365,7 +1456,7 @@ class ArenaTranslator {
         if (!NativeType(ty)) { return false }
         if ((let Some(elementTy) <- expected) && ty != elementTy) { return false }
         var data = ArenaASTNodeInfo()
-        data.ty = types.ImportType(ty)
+        data.ty = InternType(ty)
         match (pattern) {
             case tuple: TuplePattern =>
                 let elements = ((ty as TupleType) ?? return false).GetElementTypes()
@@ -1385,7 +1476,7 @@ class ArenaTranslator {
                     data.symbol = Some(PrepareSymbol(v, globals) ?? return false)
                 }
                 else {
-                    data.refTy = types.ImportType(context.GetRefTy(ty))
+                    data.refTy = InternType(context.GetRefTy(ty))
                     metadata[v.objectId] = PrepareLocal(v, data, locals)
                 }
             case _: WildcardPattern => ()
@@ -1407,8 +1498,8 @@ class ArenaTranslator {
             if (owner.constructors[i].objectId != ctor.objectId) { continue }
             if (ctors[i].name != ctor.identifier.Val()) { return None }
             let optionLike = def.IsOptionLike()
-            info.resultType = if (optionLike) { bool } else { types.ImportType(context.GetUInt32Ty()) }
-            info.constant = InternArenaASTConstant(types, info.resultType,
+            info.resultType = if (optionLike) { bool } else { InternType(context.GetUInt32Ty()) }
+            info.constant = ConstantId(info.resultType,
                 if (optionLike) { LiteralKind.BOOL } else { LiteralKind.INT },
                 if (optionLike && i != 0) { 1 } else { UInt64(i) })
             info.enumTuple = owner.hasArguments
@@ -1432,9 +1523,9 @@ class ArenaTranslator {
             (!specialized && !nominal.GetGenericArgs().isEmpty()) ||
             (chirType.TryGetGlobalNominalCache(owner).map({ d => d.nodeId }) ?? -1) != def.nodeId ||
             nominal.GetCustomTypeDef().nodeId != def.nodeId) { return None }
-        info.resultType = types.ImportType(ty)
-        info.refTy = types.ImportType(context.GetRefTy(ty))
-        if (types.ImportType(fn.GetParam(0).GetType().getOrThrow()) != info.refTy) {
+        info.resultType = InternType(ty)
+        info.refTy = InternType(context.GetRefTy(ty))
+        if (InternType(fn.GetParam(0).GetType().getOrThrow()) != info.refTy) {
             return None
         }
         return Some(info)
@@ -1457,7 +1548,7 @@ class ArenaTranslator {
         let expected = fn.GetParam(0).GetType().getOrThrow()
         if (expected != receiverTy) { return None }
         if (!PrepareNode(receiverExpr, chirType, globals, locals)) { return None }
-        return Some(types.ImportType(receiverTy))
+        return Some(InternType(receiverTy))
     }
 
     private func PrepareTry(expr: TryExpr, chirType: CHIRType, globals: FaithfulAST2CHIRNodeMap,
@@ -1465,8 +1556,11 @@ class ArenaTranslator {
         if (!expr.resourceSpec.isEmpty() || !expr.handlers.isEmpty() || expr.TestAttr(AstAttr.MACRO_INVOKE_BODY) ||
             expr.catchBlocks.size != expr.catchPatterns.size ||
             (expr.catchBlocks.isEmpty() && expr.finallyBlock.isNone())) { return false }
-        let base = context.GetObjectTy() ?? context.GetAnyTy() ?? return false
-        let exceptionType = types.ImportType(context.GetRefTy(base))
+        let exceptionRef: Type = if (let Some(w) <- worker) { w.baseExceptionType ?? return false } else {
+            let base = context.GetObjectTy() ?? context.GetAnyTy() ?? return false
+            context.GetRefTy(base)
+        }
+        let exceptionType = InternType(exceptionRef)
         let allClasses = HashMap<String, ChirTypeId>()
         if (!PrepareNode(expr.tryBlock.getOrThrow(), chirType, globals, locals)) { return false }
         let caseList = ArrayList<ArenaCatchPlan>(expr.catchPatterns.size)
@@ -1484,10 +1578,10 @@ class ArenaTranslator {
                 if (let Some(v) <- binding) {
                     locals.add(v.objectId)
                     let vTy = ResolveMemberTypeOpt(v, chirType) ?? return false
-                    bindingType = types.ImportType(vTy)
+                    bindingType = InternType(vTy)
                 }
             } else if ((pattern as WildcardPattern).isSome()) {
-                let ty = ResolveTy(pattern).map({ t => chirType.TranslateType(t) }) ?? context.GetRefTy(base)
+                let ty = ResolveTy(pattern).map({ t => chirType.TranslateType(t) }) ?? exceptionRef
                 targets.add(ty)
             } else { return false }
             if (targets.isEmpty()) { return false }
@@ -1496,9 +1590,9 @@ class ArenaTranslator {
                 let target = targets[j]
                 let cls = (target.StripAllRefs() as ClassType) ?? return false
                 if (ResolveTy(pattern).isSome() || (pattern as ExceptTypePattern).isSome()) {
-                    allClasses[cls.ToString()] = types.ImportType(cls)
+                    allClasses[cls.ToString()] = InternType(cls)
                 }
-                idList.add(types.ImportType(target))
+                idList.add(InternType(target))
             }
             if (!PrepareNode(expr.catchBlocks[i], chirType, globals, locals)) { return false }
             caseList.add(ArenaCatchPlan(idList.toArray(), binding, bindingType))
@@ -1535,7 +1629,7 @@ class ArenaTranslator {
                 match (annotation) {
                     case loc: DebugLocationInfoForWarning =>
                         let location = DebugLocationInfoForWarning.Extract(loc)
-                        types.strings.Intern(location.GetAbsPath())
+                        InternName(location.GetAbsPath())
                         warning = Some(location)
                     case info: LinkTypeInfo => linkage = Some(LinkTypeInfo.Extract(info))
                     case info: SkipCheck => skip = Some(SkipCheck.Extract(info))
@@ -1544,17 +1638,17 @@ class ArenaTranslator {
             }
             symbolAnnotations[symbol.nodeId] = (warning, linkage, skip)
         }
-        types.ImportOptionalType(symbol.GetType())
+        if (let Some(ty) <- symbol.GetType()) { InternType(ty) }
         if (let Some(fn) <- (symbol as Function)) {
-            types.ImportFunctionDecl(fn)
+            if (worker.isNone()) { types.ImportFunctionDecl(fn) }
         } else if (let Some(global) <- (symbol as GlobalVar)) {
-            types.ImportGlobal(global)
+            if (worker.isNone()) { types.ImportGlobal(global) }
         } else {
             return false
         }
-        types.strings.Intern(symbol.GetIdentifier())
-        types.strings.Intern(symbol.GetSrcCodeIdentifier())
-        types.strings.Intern(GetDebugLocation(symbol).GetAbsPath())
+        InternName(symbol.GetIdentifier())
+        InternName(symbol.GetSrcCodeIdentifier())
+        InternName(GetDebugLocation(symbol).GetAbsPath())
         return true
     }
 
@@ -1563,23 +1657,23 @@ class ArenaTranslator {
             case LitConstKind.INTEGER | LitConstKind.RUNE_BYTE => (LiteralKind.INT, expr.GetConstNumValue().map({ n => n.asInt.Uint64() }) ?? 0u64)
             case LitConstKind.FLOAT =>
                 var value = expr.GetConstNumValue().map({ n => n.asFloat.value }) ?? 0.0
-                if (types.ReadType(ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_FLOAT32))) {
+                if (ReadType(ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_FLOAT32))) {
                     try (text = unsafe { LibC.mallocCString(expr.stringValue.replace("_", "")) }.asResource()) {
                         value = unsafe { CJSelfhostStrtoldToFloat32(text.value) }
                     }
                 }
                 (LiteralKind.FLOAT, value.toBits())
             case LitConstKind.STRING | LitConstKind.JSTRING =>
-                if (types.ReadType(ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) {
+                if (ReadType(ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_STRUCT))) {
                     return None
                 }
-                (LiteralKind.STRING, UInt64(types.strings.Intern(expr.stringValue)))
+                (LiteralKind.STRING, UInt64(InternName(expr.stringValue)))
             case LitConstKind.BOOL => (LiteralKind.BOOL, if (expr.stringValue == "true") { 1u64 } else { 0u64 })
             case LitConstKind.UNIT => (LiteralKind.UNIT, 0u64)
             case LitConstKind.RUNE => (LiteralKind.RUNE, UInt64(expr.codepoint[0]))
             case _ => return None
         }
-        return Some(InternArenaASTConstant(types, ty, kind, bits))
+        return Some(ConstantId(ty, kind, bits))
     }
 
     // Run is the last reader of the prepare-time side tables: PublishMetadata
@@ -1603,7 +1697,7 @@ class ArenaTranslator {
         try {
             group = body.CreateGroup()
             body.SetRootGroup(group)
-            current = body.CreateBlock(group)
+            current = NewBlock()
             let entry = current
             body.SetGroupEntry(group, entry)
             let params = if (initializer.isNone()) { BindParameters() } else { Array<ValId>() }
@@ -1619,7 +1713,7 @@ class ArenaTranslator {
                     Store(TypedArg(expr, ty), dest, loc: loc)
                 case Some(StorePattern(expr, pattern)) => TranslateBindingPattern(pattern, Arg(expr))
                 case None =>
-                    let astEntry = body.CreateBlock(group)
+                    let astEntry = NewBlock()
                     Goto(astEntry)
                     current = astEntry
                     let result = TranslateBlock(astBody.getOrThrow())
@@ -1638,19 +1732,21 @@ class ArenaTranslator {
         let offset = count - astParams.size
         return Array<ValId>(count, { i =>
             let param = shell.GetParam(i)
-            let id = body.CreateValue(ARENA_PARAMETER, types.PreparedType(param.GetType().getOrThrow()), meta: UInt32(i))
+            let ty = param.GetType().getOrThrow()
+            let id = if (let Some(b) <- emitter) { b.CreateParameter(ty, GetDebugLocation(param), group).id }
+                else { body.CreateValue(ARENA_PARAMETER, ValueType(ty), meta: UInt32(i)) }
             CopySymbolMetadata(id, param)
             if (i < offset) {
                 receiver = id
                 if (NeedReceiverDebug()) {
-                    EmitValue(ExprKind.DEBUGEXPR, unit, [id], payload: [UInt64(types.strings.PreparedId("this"))])
+                    EmitValue(ExprKind.DEBUGEXPR, unit, [id], payload: [UInt64(ValueName("this"))])
                 }
                 return id
             }
             let ast = astParams[i - offset]
             symbols[ast.objectId] = id
             let debug = EmitValue(ExprKind.DEBUGEXPR, unit, [id],
-                payload: [UInt64(types.strings.PreparedId(ast.identifier.GetRawText()))],
+                payload: [UInt64(ValueName(ast.identifier.GetRawText()))],
                 loc: Encode(TranslateLocationWithoutScope(context, ast.begin, ast.end)))
             Warning(debug, GetDeclLoc(context, ast))
             id
@@ -1671,8 +1767,8 @@ class ArenaTranslator {
         let name = value.GetIdentifier()
         let source = value.GetSrcCodeIdentifier()
         body.SetValueMetadata(id, body.ReadValue(id).typeId, attrs.GetRawAttrs(), attrs.GetHiAttrs(),
-            name: if (name.isEmpty()) { ARENA_INVALID_ID } else { types.strings.PreparedId(name) },
-            sourceName: if (source.isEmpty()) { ARENA_INVALID_ID } else { types.strings.PreparedId(source) },
+            name: if (name.isEmpty()) { ARENA_INVALID_ID } else { ValueName(name) },
+            sourceName: if (source.isEmpty()) { ARENA_INVALID_ID } else { ValueName(source) },
             loc: Encode(GetDebugLocation(value)))
     }
 
@@ -1683,7 +1779,7 @@ class ArenaTranslator {
             case global: GlobalVar => (ARENA_GLOBAL, types.PreparedGlobal(global))
             case _ => throw ArenaUnsupportedBody()
         }
-        let id = body.CreateValue(tag, types.PreparedType(symbol.GetType().getOrThrow()), meta: meta)
+        let id = body.CreateValue(tag, ValueType(symbol.GetType().getOrThrow()), meta: meta)
         CopySymbolMetadata(id, symbol)
         if (let Some((warning, linkage, skip)) <- symbolAnnotations.get(symbol.nodeId)) {
             let annotations = ArrayList<ArenaAnnotationSlot>()
@@ -1703,6 +1799,7 @@ class ArenaTranslator {
     }
 
     private func Encode(loc: DebugLocation): UInt64 {
+        if (let Some(b) <- emitter) { return b.Encode(loc) }
         if (loc == INVALID_LOCATION) { return 0 }
         return body.EncodeLocationWithPath(loc, pathIds.Resolve(loc.GetAbsPath(), types.strings))
     }
@@ -1744,16 +1841,16 @@ class ArenaTranslator {
     }
 
     private func RefBase(ty: ChirTypeId): ChirTypeId {
-        if (types.ReadType(ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
+        if (ReadType(ty).kind != UInt8(TypeKindIndex(TypeKind.TYPE_REFTYPE))) {
             return ARENA_INVALID_ID
         }
-        return types.TypeArgument(ty, 0)
+        return TypeArgument(ty, 0)
     }
 
     private func Load(value: ValId, loc: UInt64): ValId {
         let base = RefBase(body.ReadValue(value).typeId)
         if (base == ARENA_INVALID_ID) { return value }
-        let kind = types.ReadType(base).kind
+        let kind = ReadType(base).kind
         if (kind == UInt8(TypeKindIndex(TypeKind.TYPE_CLASS)) || kind == UInt8(TypeKindIndex(TypeKind.TYPE_RAWARRAY))) {
             return value
         }
@@ -1782,6 +1879,11 @@ class ArenaTranslator {
             payload: [UInt64(SourceExprIndex(source))], loc: loc)
     }
 
+    private func NewBlock(): BlockId {
+        if (let Some(b) <- emitter) { return b.CreateBlock(group) }
+        return body.CreateBlock(group)
+    }
+
     private func SetBlockLocation(block: BlockId, loc: UInt64): Unit {
         let id = body.ReadBlock(block).value
         let attrs = body.ReadValue(id).attrBits
@@ -1789,7 +1891,7 @@ class ArenaTranslator {
     }
 
     private func RecordUnreachable(term: ExprId, loc: UInt64): Unit {
-        current = body.CreateBlock(group)
+        current = NewBlock()
         SetBlockLocation(current, loc)
         unreachable.add((current, term))
     }
@@ -1808,11 +1910,18 @@ class ArenaTranslator {
         return ARENA_INVALID_ID
     }
 
+    private func LoweredExpr(expr: Expr): Expr {
+        if (worker.isNone()) { return desugared.get(expr.objectId) ?? expr }
+        var currentExpr = expr
+        while (let Some(next) <- currentExpr.desugarExpr) { currentExpr = next }
+        return currentExpr
+    }
+
     private func Arg(expr: Expr): ValId {
         let value = Translate(expr)
         if (value != ARENA_INVALID_ID) { return value }
-        let lowered = desugared.get(expr.objectId) ?? expr
-        if (metadata[lowered.objectId].ty == unit) { return Constant(unit, unitConst) }
+        let lowered = LoweredExpr(expr)
+        if (NodeInfo(lowered).ty == unit) { return Constant(unit, unitConst) }
         throw ArenaUnsupportedBody()
     }
 
@@ -1823,20 +1932,26 @@ class ArenaTranslator {
         }
         let target = ResolveRefTarget(expr).getOrThrow()
         if (let Some(id) <- symbols.get(target.objectId)) { return id }
-        return External(metadata[expr.objectId].symbol ?? throw ArenaUnsupportedBody())
+        return External(NodeInfo(expr).symbol ?? throw ArenaUnsupportedBody())
     }
 
-    private func Translate(node: Node): ValId {
-        if (let Some(replacement) <- desugared.get(node.objectId)) {
+    private func Translate(node: Node, rangeLatch!: Bool = false): ValId {
+        let replacementNode = if (worker.isSome()) {
+            (node as Expr).flatMap({ e =>
+                if (e.mapExpr.isSome() || e.TestAttr(AstAttr.UNSAFE)) { throw ArenaUnsupportedBody() }
+                e.desugarExpr
+            })
+        } else { desugared.get(node.objectId) }
+        if (let Some(replacement) <- replacementNode) {
             if (let Some(block) <- (replacement as AstBlock)) {
-                let entry = body.CreateBlock(group)
+                let entry = NewBlock()
                 Goto(entry)
                 current = entry
                 return TranslateBlock(block)
             }
             return Translate(replacement)
         }
-        let data = metadata[node.objectId]
+        let data = NodeInfo(node, rangeLatch: rangeLatch)
         return match (node) {
             case expr: LitConstExpr =>
                 if (data.ty == unit) { ARENA_INVALID_ID } else { Constant(data.ty, data.constant, loc: Location(expr)) }
@@ -1860,7 +1975,7 @@ class ArenaTranslator {
             case expr: TupleLit => TranslateTuple(expr, data.ty)
             case expr: LambdaExpr => TranslateLambda(expr, data)
             case expr: ArrayLit =>
-                let element = types.TypeArgument(data.ty, 0)
+                let element = TypeArgument(data.ty, 0)
                 let args = Array<ValId>(expr.children.size, { i => TypedArg(expr.children[i], element) })
                 EmitValue(ExprKind.VARRAY, data.ty, args)
             case expr: SubscriptExpr => TranslateSubscript(expr, data.ty)
@@ -1869,6 +1984,7 @@ class ArenaTranslator {
             case expr: TryExpr => TranslateTry(expr, data)
             case expr: MemberAccess => TranslateMember(expr, data)
             case expr: SpawnExpr => TranslateSpawn(expr, data.ty)
+            case expr: ExclaveExpr => TranslateExclave(expr)
             case expr: ThrowExpr =>
                 let value = Arg(expr.expr.getOrThrow())
                 let loc = Location(expr)
@@ -1919,9 +2035,9 @@ class ArenaTranslator {
                 let value = Arg(expr.rightExpr.getOrThrow())
                 let left = expr.leftValue.getOrThrow()
                 let loc = Location(expr)
-                if (metadata[left.objectId].constant != ARENA_INVALID_ID) { throw ArenaUnsupportedBody() }
+                if (NodeInfo(left).constant != ARENA_INVALID_ID) { throw ArenaUnsupportedBody() }
                 if (let Some(member) <- (left as MemberAccess)) {
-                    let field = metadata[member.objectId]
+                    let field = NodeInfo(member)
                     let base = MemberBase(member, field)
                     if (RefBase(body.ReadValue(base).typeId) == ARENA_INVALID_ID ||
                         body.ReadValue(value).typeId != field.ty) { throw ArenaUnsupportedBody() }
@@ -1958,7 +2074,7 @@ class ArenaTranslator {
 
     private func MemberBase(expr: MemberAccess, data: ArenaASTNodeInfo): ValId {
         let base = expr.baseExpr.getOrThrow()
-        let lowered = desugared.get(base.objectId) ?? base
+        let lowered = LoweredExpr(base)
         let value = if (let Some(reference) <- (lowered as RefExpr)) {
             let address = Address(reference)
             let element = RefBase(body.ReadValue(address).typeId)
@@ -1968,7 +2084,7 @@ class ArenaTranslator {
         } else { Arg(base) }
         let ty = body.ReadValue(value).typeId
         let element = RefBase(ty)
-        let kind = types.ReadType(if (element == ARENA_INVALID_ID) { ty } else { element }).kind
+        let kind = ReadType(if (element == ARENA_INVALID_ID) { ty } else { element }).kind
         if (kind == UInt8(TypeKindIndex(TypeKind.TYPE_GENERIC))) {
             if (data.memberBaseType == ARENA_INVALID_ID) { throw ArenaUnsupportedBody() }
             return EmitValue(ExprKind.CAST_TO_CONCRETE, data.memberBaseType, [value], loc: Location(expr))
@@ -2058,7 +2174,7 @@ class ArenaTranslator {
     }
 
     private func TranslateBindingPattern(pattern: Pattern, value: ValId): Unit {
-        let data = metadata[pattern.objectId]
+        let data = NodeInfo(pattern)
         if (value != ARENA_INVALID_ID && body.ReadValue(value).typeId != data.ty) {
             throw ArenaUnsupportedBody()
         }
@@ -2067,7 +2183,7 @@ class ArenaTranslator {
                 for (i in 0..tuple.patterns.size) {
                     let child = tuple.patterns[i]
                     let field = if (value == ARENA_INVALID_ID) { value } else {
-                        EmitValue(ExprKind.FIELD, metadata[child.objectId].ty, [value], payload: [UInt64(i)])
+                        EmitValue(ExprKind.FIELD, NodeInfo(child).ty, [value], payload: [UInt64(i)])
                     }
                     TranslateBindingPattern(child, field)
                 }
@@ -2076,7 +2192,7 @@ class ArenaTranslator {
                 if (let Some(global) <- data.symbol) {
                     Store(value, External(global), loc: Location(decl))
                 } else {
-                    let info = metadata[decl.objectId]
+                    let info = NodeInfo(decl)
                     let slot = LocalSlot(decl, info, decl.isVar || value == ARENA_INVALID_ID)
                     BindLocal(decl, info, slot, value)
                 }
@@ -2091,10 +2207,10 @@ class ArenaTranslator {
         let absent = UInt64(ARENA_INVALID_ID)
         let flags = if (shell.TestAttr(Attribute.CONST)) { 3u64 } else { 1u64 }
         let value = EmitValue(ExprKind.LAMBDA, data.ty, [],
-            payload: [UInt64(data.ty), absent, UInt64(types.strings.PreparedId("$lambda")),
+            payload: [UInt64(data.ty), absent, UInt64(ValueName("$lambda")),
                 flags, ArenaSpan().Pack(), absent, absent], loc: Location(expr))
         let owner = body.ReadValue(value).defExpr
-        lambdaNames.add((owner, name))
+        lambdaNames.add((owner, if (data.lambdaCFunc) { name + CFFI_FUNC_SUFFIX } else { name }))
         let savedGroup = group
         let savedBlock = current
         let savedReturn = returnSlot
@@ -2109,13 +2225,16 @@ class ArenaTranslator {
         lambdaCounter = 0
         group = body.CreateGroup()
         body.SetOwnedGroups(owner, [group])
-        current = body.CreateBlock(group)
+        if (expr.TestAttr(AstAttr.MOCK_SUPPORTED)) {
+            body.SetValueMetadata(body.ReadGroup(group).value, ARENA_INVALID_ID, ArenaAttr(Attribute.NO_INLINE), 0)
+        }
+        current = NewBlock()
         body.SetGroupEntry(group, current)
         let fn = expr.funcBody.getOrThrow()
         let astParams = fn.paramLists[0].params
         let params = Array<ValId>(astParams.size, { i =>
             let param = astParams[i]
-            let info = metadata[param.objectId]
+            let info = NodeInfo(param)
             let id = body.CreateValue(ARENA_PARAMETER, info.ty, meta: UInt32(i))
             let loc = Encode(TranslateLocationWithoutScope(context, param.begin, param.end))
             let readonly = 1u64 << UInt64(AttributeIndex(Attribute.READONLY))
@@ -2128,12 +2247,12 @@ class ArenaTranslator {
         })
         returnSlot = EmitValue(ExprKind.ALLOCATE, data.refTy, [], payload: [UInt64(data.resultType)], meta: 1)
         body.SetGroupParameters(group, params, returnValue: returnSlot)
-        let entry = body.CreateBlock(group)
+        let entry = NewBlock()
         Goto(entry)
         current = entry
         let result = TranslateBlock(fn.body.getOrThrow())
         if (result != ARENA_INVALID_ID && data.resultType != unit &&
-            types.ReadType(data.resultType).kind != UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
+            ReadType(data.resultType).kind != UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
             Store(result, returnSlot)
         }
         body.AppendExpr(current, ExprKind.EXIT, [])
@@ -2160,7 +2279,7 @@ class ArenaTranslator {
         let fn = (data.symbol.getOrThrow() as Function).getOrThrow()
         let callee = External(fn)
         let sig = body.ReadValue(callee).typeId
-        let sigRow = types.ReadType(sig)
+        let sigRow = ReadType(sig)
         let formals = types.ReadFunction(types.PreparedFunction(fn)).genericParams
         let substitution = instantiations.get(expr.objectId) ?? Array<ChirTypeId>()
         let construction = data.refTy != ARENA_INVALID_ID
@@ -2168,9 +2287,9 @@ class ArenaTranslator {
         let receiverCount: UInt32 = if (construction || method) { 1 } else { 0 }
         if (sigRow.argLen != UInt32(arguments.size) + receiverCount + 1 ||
             formals.len > UInt32(substitution.size)) { throw ArenaUnsupportedBody() }
-        let resultTy = SubstituteCallType(types.TypeArgument(sig, sigRow.argLen - 1), formals, substitution)
+        let resultTy = SubstituteCallType(TypeArgument(sig, sigRow.argLen - 1), formals, substitution)
         if ((!construction && resultTy != data.ty) ||
-            types.ReadType(resultTy).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
+            ReadType(resultTy).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
             throw ArenaUnsupportedBody()
         }
         let receiver = if (method) {
@@ -2179,7 +2298,7 @@ class ArenaTranslator {
         } else { ARENA_INVALID_ID }
         let args = Array<ValId>(arguments.size, { i =>
             let value = Arg(arguments[i])
-            let expected = SubstituteCallType(types.TypeArgument(sig, UInt32(i) + receiverCount), formals, substitution)
+            let expected = SubstituteCallType(TypeArgument(sig, UInt32(i) + receiverCount), formals, substitution)
             if (body.ReadValue(value).typeId != expected) {
                 throw ArenaUnsupportedBody()
             }
@@ -2221,7 +2340,7 @@ class ArenaTranslator {
 
     private func TranslateTuple(expr: TupleLit, ty: ChirTypeId): ValId {
         let args = Array<ValId>(expr.children.size, { i =>
-            TypedArg(expr.children[i], types.TypeArgument(ty, UInt32(i)))
+            TypedArg(expr.children[i], TypeArgument(ty, UInt32(i)))
         })
         return EmitValue(ExprKind.TUPLE, ty, args, loc: Location(expr))
     }
@@ -2279,7 +2398,7 @@ class ArenaTranslator {
     }
 
     private func IsInteger(ty: ChirTypeId): Bool {
-        let kind = Int64(types.ReadType(ty).kind)
+        let kind = Int64(ReadType(ty).kind)
         return kind >= TypeKindIndex(TypeKind.TYPE_INT8) && kind <= TypeKindIndex(TypeKind.TYPE_UINT_NATIVE)
     }
 
@@ -2305,7 +2424,7 @@ class ArenaTranslator {
         if (landing == ARENA_INVALID_ID || exceptional == ExprKind.INVALID) {
             return EmitValue(kind, ty, args, payload: payload, loc: loc)
         }
-        let next = body.CreateBlock(group)
+        let next = NewBlock()
         let operands = args.concat([body.ReadBlock(next).value, body.ReadBlock(landing).value])
         let result = EmitValue(exceptional, ty, operands, payload: payload, loc: loc)
         current = next
@@ -2326,19 +2445,19 @@ class ArenaTranslator {
     private func TranslateTry(expr: TryExpr, data: ArenaASTNodeInfo): ValId {
         if (landing != ARENA_INVALID_ID || translatingFinally) { throw ArenaUnsupportedBody() }
         let plan = exceptions[expr.objectId]
-        let result = if (data.ty == unit || types.ReadType(data.ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
+        let result = if (data.ty == unit || ReadType(data.ty).kind == UInt8(TypeKindIndex(TypeKind.TYPE_NOTHING))) {
             ARENA_INVALID_ID
         } else { Allocate(data.ty, data.refTy, 0) }
-        let normal = body.CreateBlock(group)
+        let normal = NewBlock()
         SetBlockLocation(normal, Location(expr))
         let finallyBlock = expr.finallyBlock
         translatingFinally = finallyBlock.isSome()
-        let join = if (translatingFinally) { body.CreateBlock(group) } else { normal }
+        let join = if (translatingFinally) { NewBlock() } else { normal }
         scope.add(0)
-        let landingPad = body.CreateBlock(group)
+        let landingPad = NewBlock()
         body.SetCatchTypes(landingPad, plan.landingTypes)
         landing = landingPad
-        let entry = body.CreateBlock(group)
+        let entry = NewBlock()
         let loc = Location(expr)
         Goto(entry, loc: loc)
         current = entry
@@ -2355,14 +2474,14 @@ class ArenaTranslator {
         current = landingPad
         if (!plan.catches.isEmpty()) {
             scope[scope.size - 1]++
-            let rethrow = if (finallyBlock.isSome()) { body.CreateBlock(group) } else { ARENA_INVALID_ID }
+            let rethrow = if (finallyBlock.isSome()) { NewBlock() } else { ARENA_INVALID_ID }
             landing = rethrow
             let exception = BeginCatch(plan.exceptionType)
             for (i in 0..plan.catches.size) {
-                let entry = body.CreateBlock(group)
+                let entry = NewBlock()
                 let clause = plan.catches[i]
                 for (ty in clause.matches) {
-                    let next = body.CreateBlock(group)
+                    let next = NewBlock()
                     let condition = EmitValue(ExprKind.INSTANCEOF, bool, [exception], payload: [UInt64(ty)])
                     Branch(condition, entry, next, SourceExpr.OTHER, 0)
                     current = next
@@ -2373,7 +2492,7 @@ class ArenaTranslator {
                     symbols[v.objectId] = if (plan.exceptionType == clause.bindingType) { exception }
                         else { EmitValue(ExprKind.CLASS_STATIC_CAST, clause.bindingType, [exception]) }
                 }
-                let block = body.CreateBlock(group)
+                let block = NewBlock()
                 Goto(block)
                 current = block
                 TranslateArm(expr.catchBlocks[i], result, Location(expr.catchBlocks[i]))
@@ -2388,16 +2507,16 @@ class ArenaTranslator {
             scope[scope.size - 1]++
             body.SetCatchTypes(current, [])
             let exception = BeginCatch(plan.exceptionType)
-            let errorCleanup = body.CreateBlock(group)
+            let errorCleanup = NewBlock()
             Goto(errorCleanup)
             current = errorCleanup
             TranslateBlock(cleanup)
-            let rethrow = body.CreateBlock(group)
+            let rethrow = NewBlock()
             Goto(rethrow)
             current = rethrow
             Raise(exception, 0)
             current = normal
-            let normalCleanup = body.CreateBlock(group)
+            let normalCleanup = NewBlock()
             Goto(normalCleanup)
             current = normalCleanup
             TranslateBlock(cleanup)
@@ -2417,9 +2536,9 @@ class ArenaTranslator {
 
     private func ShortCircuit(lhs: ValId, rhs: Expr, isAnd: Bool, loc: UInt64, generated: Bool): ValId {
         let dest = Allocate(bool, boolRef, loc)
-        let yes = body.CreateBlock(group)
-        let no = body.CreateBlock(group)
-        let end = body.CreateBlock(group)
+        let yes = NewBlock()
+        let no = NewBlock()
+        let end = NewBlock()
         Branch(lhs, yes, no, SourceExpr.BINARY, loc)
         let rhsLoc = Location(rhs)
         current = yes
@@ -2447,8 +2566,8 @@ class ArenaTranslator {
         let slot = if (data.ty == unit) { ARENA_INVALID_ID } else { Allocate(data.ty, data.refTy, loc) }
         let test = Arg(expr.condExpr.getOrThrow())
         let branch = current
-        let merge = body.CreateBlock(group)
-        let yes = body.CreateBlock(group)
+        let merge = NewBlock()
+        let yes = NewBlock()
         let yesBody = expr.thenBody.getOrThrow()
         current = yes
         TranslateArm(yesBody, slot, loc)
@@ -2456,7 +2575,7 @@ class ArenaTranslator {
         Goto(merge, skipWarning: true)
         var no = merge
         if (let Some(other) <- expr.elseBody) {
-            no = body.CreateBlock(group)
+            no = NewBlock()
             current = no
             TranslateArm(other, slot, loc)
             SetBlockLocation(no, Location(other))
@@ -2477,15 +2596,39 @@ class ArenaTranslator {
         }
     }
 
+    private func TranslateExclave(expr: ExclaveExpr): ValId {
+        let builder = emitter.getOrThrow()
+        let parentGroup = group
+        let subgroup = builder.CreateBlockGroup()
+        let ex = builder.CreateExclave(subgroup, current)
+        let loc = Location(expr)
+        body.SetExprLocation(ex, loc)
+        group = subgroup
+        current = NewBlock()
+        body.SetGroupEntry(group, current)
+        let entry = NewBlock()
+        Goto(entry)
+        current = entry
+        let value = TranslateBlock(expr.body.getOrThrow())
+        if (value != ARENA_INVALID_ID) { Store(value, returnSlot, loc: loc) }
+        let exit = builder.CreateExit(None, current)
+        body.SetExprLocation(exit, loc)
+        MarkSkipWarning(exit)
+        group = parentGroup
+        current = NewBlock()
+        unreachable.add((current, ex))
+        return ARENA_INVALID_ID
+    }
+
     private func TranslateMatch(expr: MatchExpr, data: ArenaASTNodeInfo): ValId {
         let slot = if (data.ty == unit) { ARENA_INVALID_ID } else { Allocate(data.ty, data.refTy, 0) }
-        let end = body.CreateBlock(group)
+        let end = NewBlock()
         var reachable = true
         scope.add(-1)
         for (arm in expr.matchCaseOthers) {
             scope[scope.size - 1] = scope[scope.size - 1] + 1
             let test = current
-            let armBlock = body.CreateBlock(group)
+            let armBlock = NewBlock()
             current = armBlock
             let astBody = arm.exprOrDecls.getOrThrow()
             let loc = if (!astBody.rightCurlPos.IsZero()) { Location(astBody) }
@@ -2502,7 +2645,7 @@ class ArenaTranslator {
                 Goto(armBlock)
                 reachable = false
             } else {
-                let next = body.CreateBlock(group)
+                let next = NewBlock()
                 Branch(Arg(cond), armBlock, next, SourceExpr.OTHER, 0)
                 current = next
             }
@@ -2583,10 +2726,10 @@ class ArenaTranslator {
         let overflow = [UInt64(OverflowStrategyIndex(OverflowStrategy.NA))]
         let first = EmitValue(if (direction == 1) { ExprKind.LE } else { ExprKind.GE }, bool,
             [start, stop], payload: overflow)
-        let loop = body.CreateBlock(group)
-        let check = body.CreateBlock(group)
-        let step = body.CreateBlock(group)
-        let done = body.CreateBlock(group)
+        let loop = NewBlock()
+        let check = NewBlock()
+        let step = NewBlock()
+        let done = NewBlock()
         Branch(first, loop, done, SourceExpr.FOR_IN_EXPR, loc)
         current = loop
         let iter = Load(state, 0)
@@ -2595,7 +2738,7 @@ class ArenaTranslator {
         }
         loops[expr.objectId] = (check, done)
         if (let Some(guard) <- expr.patternGuard) {
-            let enter = body.CreateBlock(group)
+            let enter = NewBlock()
             Branch(Arg(guard), enter, check, SourceExpr.FOR_IN_EXPR, Location(guard))
             current = enter
         }
@@ -2621,10 +2764,10 @@ class ArenaTranslator {
             let value = Translate(range.body[i])
             MarkForInValue(value)
         }
-        let test = body.CreateBlock(group)
-        let loop = body.CreateBlock(group)
-        let update = body.CreateBlock(group)
-        let done = body.CreateBlock(group)
+        let test = NewBlock()
+        let loop = NewBlock()
+        let update = NewBlock()
+        let done = NewBlock()
         Goto(test)
         current = test
         let condition = Arg((range.body[3] as Expr).getOrThrow())
@@ -2637,14 +2780,14 @@ class ArenaTranslator {
             Translate(binding)
         }
         if (let Some(guard) <- expr.patternGuard) {
-            let enter = body.CreateBlock(group)
+            let enter = NewBlock()
             Branch(Arg(guard), enter, update, SourceExpr.FOR_IN_EXPR, Location(guard))
             current = enter
         }
         TranslateBlock(expr.body.getOrThrow())
         Goto(update, skipWarning: true)
         current = update
-        Translate(range.body[2])
+        Translate(range.body[2], rangeLatch: true)
         Goto(test, skipWarning: true)
         loops.remove(expr.objectId)
         current = done
@@ -2662,15 +2805,15 @@ class ArenaTranslator {
     }
 
     private func TranslateWhile(expr: WhileExpr): ValId {
-        let condition = body.CreateBlock(group)
+        let condition = NewBlock()
         Goto(condition)
         current = condition
         scope.add(0)
-        let end = body.CreateBlock(group)
+        let end = NewBlock()
         SetBlockLocation(end, Location(expr))
         let test = Arg(expr.condExpr.getOrThrow())
         let branch = current
-        let loop = body.CreateBlock(group)
+        let loop = NewBlock()
         let loopBody = expr.body.getOrThrow()
         loops[expr.objectId] = (condition, end)
         current = loop
@@ -2688,10 +2831,10 @@ class ArenaTranslator {
     }
 
     private func TranslateDoWhile(expr: DoWhileExpr): ValId {
-        let condition = body.CreateBlock(group)
-        let end = body.CreateBlock(group)
+        let condition = NewBlock()
+        let end = NewBlock()
         SetBlockLocation(end, Location(expr))
-        let loop = body.CreateBlock(group)
+        let loop = NewBlock()
         Goto(loop)
         loops[expr.objectId] = (condition, end)
         current = loop
@@ -2766,11 +2909,13 @@ class ArenaTranslator {
     }
 }
 
-private func InternArenaASTConstant(types: ChirTypeArena, ty: ChirTypeId, kind: LiteralKind, bits: UInt64): ConstId {
+private func InternArenaASTConstant(types: ChirTypeArena, ty: ChirTypeId, kind: LiteralKind, bits: UInt64,
+    worker!: Option<ArenaBodyTranslationContext> = None): ConstId {
     var row = ConstSlot()
     row.typeId = ty
     row.kind = UInt8(LiteralKindIndex(kind))
     row.bits = bits
+    if (let Some(w) <- worker) { return w.pool.InternConstant(row) }
     return types.InternConstant(row)
 }
 

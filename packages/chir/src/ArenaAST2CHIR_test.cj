@@ -7,7 +7,7 @@ import cjcj::ast.{
     Attribute as AstAttr, Block as AstBlock, CallExpr, CallKind, ClassBody, ClassDecl, ClassTy,
     CreateArrayLit, CreateAssignExpr, CreateBinaryExpr, CreateBlock, CreateCallExpr, CreateFuncArg, CreateFuncBody,
     CreateFuncDecl, CreateFuncParam, CreateFuncParamList, CreateIfExpr, CreateLitConstExpr,
-    CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, Expr,
+    CreateRefExpr, CreateRefType, CreateReturnExpr, CreateTupleAccess, CreateTupleLit, Decl, EnumDecl, EnumTy, ExclaveExpr, Expr,
     File as AstFile, ForInExpr, FuncArg, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
     GenericParamDecl, GenericsTy, InterfaceBody, InterfaceDecl, InterfaceTy, JumpExpr, LambdaExpr, LitConstKind,
     MatchCaseOther, MatchExpr, MemberAccess, Node, NothingTy, Package as AstPackage, Position as AstPosition,
@@ -551,7 +551,7 @@ class ArenaAST2CHIRTest {
         CheckRangeSum(f, range)
     }
 
-    private func CheckRangeSum(f: ArenaASTFixture, range: RangeExpr): Unit {
+    private func AddRangeSum(f: ArenaASTFixture, range: RangeExpr): Unit {
         let total = VarDecl()
         total.identifier = SrcIdentifier("total")
         total.isVar = true
@@ -568,6 +568,10 @@ class ArenaAST2CHIRTest {
         let accumulate = CreateAssignExpr(CreateRefExpr(total), next, Some(f.unitTy))
         loop.body = f.Block([accumulate], f.unitTy)
         f.Add("range_sum", [total, loop, CreateRefExpr(total)], f.intTy)
+    }
+
+    private func CheckRangeSum(f: ArenaASTFixture, range: RangeExpr): Unit {
+        AddRangeSum(f, range)
         let (result, _, _) = f.Build()
         @Expect(result.directTranslatedCount, 1)
         @Expect(result.fallbackTranslatedCount, 0)
@@ -575,9 +579,7 @@ class ArenaAST2CHIRTest {
         @Expect(ArenaASTExecute(f, f.Fallback(), "range_sum"), 10)
     }
 
-    @TestCase
-    func tryCatchFinallyHasVerifiedExceptionEdges(): Unit {
-        let f = ArenaASTFixture()
+    private func AddExceptionBodies(f: ArenaASTFixture): Unit {
         let object = ClassDecl()
         object.identifier = SrcIdentifier("Object")
         object.body = ClassBody()
@@ -598,6 +600,68 @@ class ArenaAST2CHIRTest {
         raised.expr = CreateRefExpr(failure)
         raised.SetTy(NothingTy())
         f.Add("raise_error", [raised], f.unitTy, params: [failure])
+    }
+
+    private func MixedFunctionWire(jobs: Int64): Array<UInt8> {
+        let f = ArenaASTFixture()
+        AddGenericCall(f)
+        AddExceptionBodies(f)
+        let range = RangeExpr()
+        range.startExpr = f.Integer(1)
+        range.stopExpr = f.Integer(4)
+        AddRangeSum(f, range)
+        for (i in 0..32) {
+            let param = f.Parameter("n", f.intTy)
+            let sig = FuncTy([f.intTy], f.intTy)
+            let args = CreateFuncParamList(ArrayList<FuncParam>([param]), None)
+            let result = f.Binary(TokenKind.ADD, CreateRefExpr(param), f.Integer(i))
+            let block = f.Block([result], f.intTy)
+            let closure = LambdaExpr(CreateFuncBody(ArrayList<FuncParamList>([args]), None, Some(block), Some(sig)))
+            closure.SetTy(sig)
+            f.Add("constClosure${i}", [closure], sig).isConst = true
+        }
+        let (stats, _, _) = f.Build(workers: jobs)
+        @Expect(stats.fallbackTranslatedCount, 0)
+        @Expect(ArenaASTExecute(f, stats.arena, "range_sum"), 10)
+        @Expect(ArenaASTExecute(f, stats.arena, "instantiate"), 17)
+        let closure = ArenaASTBody(stats.arena, "constClosure0")
+        var constLambdas = 0
+        for (id in 0..closure.ExprCount()) {
+            if (ArenaKind(closure, id) == ExprKind.LAMBDA) {
+                @Expect(closure.WordAt(closure.Payload(id), 3) & 2u64, 2u64)
+                constLambdas++
+            }
+        }
+        @Expect(constLambdas, 1)
+        return ArenaASTBytes(stats.arena)
+    }
+
+    @TestCase
+    func sourceOrderedFunctionWorkersPreserveWireBytes(): Unit {
+        let serial = MixedFunctionWire(1)
+        @Assert(!serial.isEmpty())
+        @Expect(MixedFunctionWire(8) == serial)
+    }
+
+    @TestCase
+    func exclaveOwnsTheReturnRegion(): Unit {
+        let f = ArenaASTFixture()
+        let ex = ExclaveExpr()
+        ex.SetTy(NothingTy())
+        ex.body = f.Block([f.Integer(23)], f.intTy)
+        f.Add("exclaveReturn", [ex], f.intTy)
+        let (stats, _, _) = f.Build()
+        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
+        let body = ArenaASTBody(stats.arena, "exclaveReturn")
+        @Expect(body.GroupCount(), 2)
+        @Expect(ArenaASTShape(body), ArenaASTShape(ArenaASTBody(f.Fallback(), "exclaveReturn")))
+    }
+
+    @TestCase
+    func tryCatchFinallyHasVerifiedExceptionEdges(): Unit {
+        let f = ArenaASTFixture()
+        AddExceptionBodies(f)
         Shape(f, "raise_error")
         let (arena, _, _) = f.Arena()
         let body = ArenaASTBody(arena, "guarded_divide")
@@ -944,7 +1008,7 @@ class ArenaAST2CHIRTest {
     }
 
     @TestCase
-    func standaloneInitialTypeAssignmentFallsBack(): Unit {
+    func standaloneInitialTypeAssignmentLowersDirectly(): Unit {
         let f = ArenaASTFixture()
         let local = VarDecl()
         local.identifier = SrcIdentifier("value")
@@ -956,8 +1020,8 @@ class ArenaAST2CHIRTest {
         f.Add("assign", [local, assign, CreateRefExpr(local)], f.intTy)
 
         let (stats, _, _) = f.Build()
-        @Expect(stats.directTranslatedCount, 0)
-        @Expect(stats.fallbackTranslatedCount, 1)
+        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
         @Expect(ArenaASTExecute(f, stats.arena, "assign"), 42)
     }
 
@@ -980,8 +1044,8 @@ class ArenaAST2CHIRTest {
         f.Add("compatibility", [local, assign, capture, CreateRefExpr(local)], f.intTy)
         f.Add("native", [f.Integer(8)], f.intTy)
         let (stats, cold, context) = f.Build(workers: 8)
-        @Expect(stats.fallbackTranslatedCount, 1)
-        @Expect(stats.directTranslatedCount, 1)
+        @Expect(stats.fallbackTranslatedCount, 0)
+        @Expect(stats.directTranslatedCount, 2)
         for (fn in cold.GetGlobalFunctionsRef()) {
             @Expect(fn.GetBody().isNone(), true)
             @Expect(fn.GetReturnValue().isNone(), true)

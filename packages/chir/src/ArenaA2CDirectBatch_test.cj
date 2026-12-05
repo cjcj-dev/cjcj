@@ -4,7 +4,7 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// Direct lowering prepares and runs its items one fixed window at a time. The
+// Direct lowering divides the source items into fixed chunks. The
 // windows have to tile the item list in order for every batch size, so batching
 // can change neither which items are lowered nor the order they are published in.
 private func DirectBatchWindows(total: Int64, batch: Int64): ArrayList<(Int64, Int64)> {
@@ -43,8 +43,8 @@ class ArenaA2CDirectBatchTest {
     func windowCountMatchesUnbatchedCoverage(): Unit {
         // One window when the batch covers the list, ceil(total / batch) otherwise.
         @Expect(DirectBatchWindows(0, ARENA_A2C_DIRECT_BATCH).size, 1)
-        @Expect(DirectBatchWindows(1024, ARENA_A2C_DIRECT_BATCH).size, 1)
-        @Expect(DirectBatchWindows(1025, ARENA_A2C_DIRECT_BATCH).size, 2)
+        @Expect(DirectBatchWindows(ARENA_A2C_DIRECT_BATCH, ARENA_A2C_DIRECT_BATCH).size, 1)
+        @Expect(DirectBatchWindows(ARENA_A2C_DIRECT_BATCH + 1, ARENA_A2C_DIRECT_BATCH).size, 2)
         @Expect(DirectBatchWindows(7, 2).size, 4)
     }
 
