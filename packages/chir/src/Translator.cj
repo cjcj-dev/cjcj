@@ -151,29 +151,21 @@ private class ArenaTranslateWhileExpr <: ArenaTranslateCondCtrlExpr {
     }
 }
 
-private class ArenaFinallyControlVal {
-    public let finallyBlock: BlockId
-    public let controlFlowBlocks: ArrayList<ArrayList<(BlockId, BlockId)>> = ArrayList<ArrayList<(BlockId, BlockId)>>()
+private struct ArenaLoopTarget {
+    let onContinue: BlockId
+    let onBreak: BlockId
+    let finallyDepth: Int64
 
-    public init(finallyBlock: BlockId) {
-        this.finallyBlock = finallyBlock
-        var index: Int64 = 0
-        while (index < ControlType.MAX_TYPES) {
-            controlFlowBlocks.add(ArrayList<(BlockId, BlockId)>())
-            index++
-        }
+    init(onContinue: BlockId, onBreak: BlockId, finallyDepth: Int64) {
+        this.onContinue = onContinue
+        this.onBreak = onBreak
+        this.finallyDepth = finallyDepth
     }
+}
 
-    public init(other: ArenaFinallyControlVal) {
-        finallyBlock = other.finallyBlock
-        for (blocks in other.controlFlowBlocks) {
-            let copiedBlocks = ArrayList<(BlockId, BlockId)>()
-            for (blockPair in blocks) {
-                copiedBlocks.add(blockPair)
-            }
-            controlFlowBlocks.add(copiedBlocks)
-        }
-    }
+// Each exit remembers how many enclosing finally clauses still surround its destination.
+private class ArenaFinallyContext {
+    let exits = ArrayList<(BlockId, BlockId, Int64)>()
 }
 
 private struct BodyIntrinsicArgs {
@@ -217,11 +209,10 @@ class Translator {
     private var lambdaWrapperCounter: UInt64 = 0u64
     private var delayExitSignal: Option<IrVal> = None
     private let blockGroupStack: ArrayList<GroupId> = ArrayList<GroupId>()
-    private var terminatorSymbolTable: AST2CHIRNodeMap<(BlockId, BlockId)> = AST2CHIRNodeMap<(BlockId, BlockId)>()
+    private var loopTargets = AST2CHIRNodeMap<ArenaLoopTarget>()
     private let tryCatchContext: ArrayList<BlockId> = ArrayList<BlockId>()
     private let tryBodyContext: ArrayList<AstTryExpr> = ArrayList<AstTryExpr>()
-    private let finallyContext: ArrayList<ArenaFinallyControlVal> = ArrayList<ArenaFinallyControlVal>()
-    private let forInExprAST2DebugLocMap: HashMap<Int64, DebugLocation> = HashMap<Int64, DebugLocation>()
+    private let finallyContext: ArrayList<ArenaFinallyContext> = ArrayList<ArenaFinallyContext>()
     private let forInExprReturnMap = HashMap<ValId, IrVal>()
     private let overrideSrcFuncResolver: Option<(AstFuncDecl) -> Option<AstFuncDecl>>
     private let scopeInfo: ArrayList<Int64> = ArrayList<Int64>([0])
@@ -346,10 +337,6 @@ class Translator {
     private func Part(value: IrVal, index: UInt32): GroupId {
         emit.body.IdAt(emit.body.OwnedGroups(emit.DefExpr(value)), index)
     }
-    private func IsForIn(expr: ExprId): Bool {
-        let kind = ArenaKind(emit.body, expr)
-        return kind == ExprKind.FORIN_RANGE || kind == ExprKind.FORIN_ITER || kind == ExprKind.FORIN_CLOSED_RANGE
-    }
     private func Entry(group: GroupId): Option<BlockId> {
         let entry = emit.body.ReadGroup(group).entry
         if (entry == ARENA_INVALID_ID) { None } else { Some(entry) }
@@ -473,7 +460,7 @@ class Translator {
         for (blockGroup in blockGroupStack) {
             copied.blockGroupStack.add(blockGroup)
         }
-        copied.terminatorSymbolTable = AST2CHIRNodeMap<(BlockId, BlockId)>(terminatorSymbolTable)
+        copied.loopTargets = AST2CHIRNodeMap<ArenaLoopTarget>(loopTargets)
         for (tryCatchBlock in tryCatchContext) {
             copied.tryCatchContext.add(tryCatchBlock)
         }
@@ -481,10 +468,7 @@ class Translator {
             copied.tryBodyContext.add(tryExpr)
         }
         for (finallyControl in finallyContext) {
-            copied.finallyContext.add(ArenaFinallyControlVal(finallyControl))
-        }
-        for ((key, value) in forInExprAST2DebugLocMap) {
-            copied.forInExprAST2DebugLocMap[key] = value
+            copied.finallyContext.add(finallyControl)
         }
         for ((key, value) in forInExprReturnMap) {
             copied.forInExprReturnMap[key] = value
@@ -1021,26 +1005,20 @@ class Translator {
         let retExpr = TranslatorAST.RequireExpr(expr.expr, "return expression")
         let value = TranslateExprArg(retExpr)
         StoreReturnExprValueIfNeeded(expr, value)
-        UpdateDelayExitSignalForReturnIfNeeded()
-        var terminator: Option<ExprId> = None
-        if (finallyContext.isEmpty()) {
-            let exit = emit.CreateExit(None, CurrentBlock())
-            SetExpressionLocation(exit, loc)
-            if (expr.TestAttr(AstAttribute.COMPILER_ADD)) {
-                SetSkipCheck(exit, SkipKind.SKIP_DCE_WARNING)
-            }
-            terminator = Some(exit)
-        } else {
-            let prevBlock = CurrentBlock()
-            currentBlock = CreateBlock()
-            let exit = emit.CreateExit(None, CurrentBlock())
-            SetExpressionLocation(exit, loc)
-            terminator = Some(exit)
-            CurrentFinallyContext().controlFlowBlocks[ControlType.RETURN].add((prevBlock, CurrentBlock()))
+        if (!finallyContext.isEmpty()) {
+            let resume = CreateBlock()
+            RouteControlExit(CurrentBlock(), resume, 0)
+            currentBlock = resume
         }
+        // A finally clause can replace this return, including by entering another loop.
+        // Set its unwind signal only on the path that actually resumes the return.
+        UpdateDelayExitSignalForReturnIfNeeded()
+        let terminator = emit.CreateExit(None, CurrentBlock())
+        SetExpressionLocation(terminator, loc)
+        if (expr.TestAttr(AstAttribute.COMPILER_ADD)) { SetSkipCheck(terminator, SkipKind.SKIP_DCE_WARNING) }
         currentBlock = CreateBlock()
         SetBlockLocation(CurrentBlock(), loc)
-        emit.maybeUnreachable.add((CurrentBlock(), terminator.getOrThrow()))
+        emit.maybeUnreachable.add((CurrentBlock(), terminator))
         return None
     }
 
@@ -1098,20 +1076,14 @@ class Translator {
         }
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let targetBlock = match (exceptionBlock) {
-                case Some(exceptBlock) => exceptBlock
-                case None => errorBlock
-            }
             let binary = emit.CreateTryBinaryExpression(resultTy, binaryKind, lhs, rhs, successBlock,
-                targetBlock, CurrentBlock())
+                errorBlock, CurrentBlock())
 
             emit.body.SetExprPayload(emit.DefExpr(binary), [UInt64(OverflowStrategyIndex(expr.overflowStrategy))])
             SetExpressionLocation(binary, loc)
             SetWarning(binary, locForWarning)
-            let result = binary
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return binary
         }
         let binary = emit.CreateBinaryExpression(binaryKind, resultTy, lhs, rhs, CurrentBlock(),
             overflowStrategy: expr.overflowStrategy)
@@ -1139,20 +1111,14 @@ class Translator {
         let locForWarning = GetOperatorLoc(expr)
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let targetBlock = match (exceptionBlock) {
-                case Some(exceptBlock) => exceptBlock
-                case None => errorBlock
-            }
             let unary = emit.CreateTryUnaryExpression(resultTy, kind, operand, successBlock,
-                targetBlock, CurrentBlock())
+                errorBlock, CurrentBlock())
 
             emit.body.SetExprPayload(emit.DefExpr(unary), [UInt64(OverflowStrategyIndex(overflowStrategy))])
             SetExpressionLocation(unary, loc)
             SetWarning(unary, locForWarning)
-            let result = unary
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return unary
         }
         let unary = emit.CreateUnaryExpression(kind, resultTy, operand, CurrentBlock(),
             overflowStrategy: overflowStrategy)
@@ -2590,7 +2556,8 @@ class Translator {
 
     private func TranslateTrueBlock(impl: ArenaTranslateWhileExpr): BlockId {
         CJC_ASSERT(impl.bodyBlock.isNone())
-        terminatorSymbolTable.Set(impl.e, (impl.conditionBlock.getOrThrow(), impl.endBlock.getOrThrow()))
+        loopTargets.Set(impl.e, ArenaLoopTarget(impl.conditionBlock.getOrThrow(), impl.endBlock.getOrThrow(),
+            finallyContext.size))
         try (context = ScopeContext(scopeInfo)) {
             if (impl.e.TestAttr(AstAttribute.IMPLICIT_ADD)) {
                 context.close()
@@ -2606,7 +2573,7 @@ class Translator {
         let branch = CreateGoto(impl.conditionBlock.getOrThrow(), bodyBlockEnd)
         SetExpressionLocation(branch, TranslateLocation(TranslatorAST.RequireExpr(impl.e.condExpr, "while condition")))
         SetSkipCheck(branch, SkipKind.SKIP_DCE_WARNING)
-        terminatorSymbolTable.Erase(impl.e)
+        loopTargets.Erase(impl.e)
         return impl.bodyBlock.getOrThrow()
     }
 
@@ -2647,7 +2614,7 @@ class Translator {
         let conditionBlock = CreateBlock()
         let endBlock = CreateBlock()
         SetBlockLocation(endBlock, TranslateLocation(expr))
-        terminatorSymbolTable.Set(expr, (conditionBlock, endBlock))
+        loopTargets.Set(expr, ArenaLoopTarget(conditionBlock, endBlock, finallyContext.size))
         try (context = ScopeContext(scopeInfo)) {
             context.ScopePlus()
             let whileLoc = TranslateLocation(TranslatorAST.RequireExpr(expr.condExpr, "do-while condition"))
@@ -2683,38 +2650,31 @@ class Translator {
     public func Visit(expr: AstJumpExpr): Option<IrVal> {
         let loc = TranslateLocation(expr)
         let refLoop = expr.refLoop.getOrThrow()
+        let loop = loopTargets.Get(refLoop)
+        let depth = loop.finallyDepth
+        let source = CurrentBlock()
         let isForIn = refLoop.astKind == ASTKind.FOR_IN_EXPR && delayExitSignal.isSome()
-        let loopLocInfo = if (isForIn) {
-            forInExprAST2DebugLocMap.get(refLoop.objectId).getOrThrow()
-        } else {
-            BlockLocation(terminatorSymbolTable.Get(refLoop)[1])
-        }
-        if (!finallyContext.isEmpty()) {
-            let tryLocInfo = BlockLocation(CurrentFinallyContext().finallyBlock)
-            if (loopLocInfo.GetScopeInfo().size < tryLocInfo.GetScopeInfo().size) {
-                let controlIndex = if (expr.isBreak) { ControlType.BREAK } else { ControlType.CONTINUE }
-                let prevBlock = CurrentBlock()
-                currentBlock = CreateBlock()
-                SetBlockLocation(CurrentBlock(), loopLocInfo)
-                CurrentFinallyContext().controlFlowBlocks[controlIndex].add((prevBlock, CurrentBlock()))
-            }
-        }
         let terminator = if (isForIn) {
-            UpdateDelayExitSignal(if (expr.isBreak) {
-                CalculateDelayExitLevelForBreak()
-            } else {
-                CalculateDelayExitLevelForContinue()
-            })
-            let createdExit3552 = emit.CreateExit(None, CurrentBlock())
-            createdExit3552
+            // EXIT belongs to the target loop's body, even for a jump out of a nested loop.
+            let group = emit.body.ReadBlock(loop.onContinue).group
+            if (finallyContext.size > depth || emit.body.ReadBlock(source).group != group) {
+                let resume = emit.CreateBlock(group)
+                RouteControlExit(source, resume, depth)
+                currentBlock = resume
+            }
+            UpdateDelayExitSignal(if (expr.isBreak) { 1 } else { 0 })
+            emit.CreateExit(None, CurrentBlock())
         } else {
-            let blocks = terminatorSymbolTable.Get(refLoop)
-            let createdGoTo3555 = emit.CreateGoTo(if (expr.isBreak) { blocks[1] } else { blocks[0] }, CurrentBlock())
-            createdGoTo3555
+            let target = if (expr.isBreak) { loop.onBreak } else { loop.onContinue }
+            if (finallyContext.size > depth) {
+                let resume = CreateBlock()
+                RouteControlExit(source, resume, depth)
+                currentBlock = resume
+            }
+            emit.CreateGoTo(target, CurrentBlock())
         }
         SetExpressionLocation(terminator, loc)
-        let group = emit.body.ReadBlock(CurrentBlock()).group
-        currentBlock = emit.CreateBlock(group)
+        currentBlock = emit.CreateBlock(emit.body.ReadBlock(source).group)
         SetBlockLocation(CurrentBlock(), loc)
         emit.maybeUnreachable.add((CurrentBlock(), terminator))
         return None
@@ -2770,7 +2730,10 @@ class Translator {
         let hasFinally = expr.finallyBlock.isSome()
         var endBlock = emit.CreateBlock(group)
         SetBlockLocation(endBlock, TranslateLocation(expr))
-        CreateFinallyExpr(hasFinally, endBlock)
+        let continuation = if (hasFinally) {
+            finallyContext.add(ArenaFinallyContext())
+            CreateBlock()
+        } else { endBlock }
         try (context = ScopeContext(scopeInfo)) {
             context.ScopePlus()
             let exceptionBlock = emit.CreateBlock(group)
@@ -2815,7 +2778,8 @@ class Translator {
 
             if (hasFinally) {
                 context.ScopePlus()
-                endBlock = TranslateFinally(expr.finallyBlock.getOrThrow(), pendingExceptionBlock ?? exceptionBlock)
+                TranslateFinally(expr.finallyBlock.getOrThrow(), pendingExceptionBlock ?? exceptionBlock, endBlock, continuation)
+                endBlock = continuation
             }
 
             tryBodyContext.remove(at: tryBodyContext.size - 1)
@@ -2869,11 +2833,9 @@ class Translator {
         let thrownValue = Translator.TranslateASTNode(thrownExpr, this) ??
             throw IllegalStateException("faithful AST2CHIR throw operand produced no value")
         let terminator = if (let Some(exceptionBlock) <- CurrentTryCatchBlock()) {
-            let createdRaiseException3686 = emit.CreateRaiseException(thrownValue, exceptionBlock, CurrentBlock())
-            createdRaiseException3686
+            emit.CreateRaiseException(thrownValue, exceptionBlock, CurrentBlock())
         } else {
-            let createdRaiseException3688 = emit.CreateRaiseException(thrownValue, CurrentBlock())
-            createdRaiseException3688
+            emit.CreateRaiseException(thrownValue, CurrentBlock())
         }
         SetExpressionLocation(terminator, loc)
         let group = emit.body.ReadBlock(CurrentBlock()).group
@@ -2982,17 +2944,11 @@ class Translator {
         let mayHaveException = !(targetTy.IsInteger() && overflowStrategy != OverflowStrategy.THROWING)
         if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let targetBlock = match (exceptionBlock) {
-                case Some(exceptBlock) => exceptBlock
-                case None => errorBlock
-            }
-            let typeCast = emit.CreateTryNumericCast(resultTy, operand, successBlock, targetBlock,
+            let typeCast = emit.CreateTryNumericCast(resultTy, operand, successBlock, errorBlock,
                 CurrentBlock())
             SetExpressionLocation(typeCast, loc)
-            let result = typeCast
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return typeCast
         }
         let typeCast = emit.CreateNumericCast(resultTy, operand, CurrentBlock(),
             overflowStrategy: overflowStrategy)
@@ -3226,8 +3182,6 @@ class Translator {
         if (inExpression.body.size < 4) {
             throw IllegalStateException("faithful AST2CHIR range ForInExpr expects desugared block with 4 nodes")
         }
-        let forInExprLoc = TranslateLocation(expr)
-        forInExprAST2DebugLocMap[expr.objectId] = forInExprLoc
         let forInRetValLocation = GenerateForInRetValLocation()
         let inductiveVar = Translator.TranslateASTNode(inExpression.body[0], this) ??
             throw IllegalStateException("faithful AST2CHIR for-in range induction var produced no value")
@@ -3273,8 +3227,6 @@ class Translator {
             throw IllegalStateException("faithful AST2CHIR string ForInExpr expects desugared block with 3 nodes")
         }
         let forInExprBlock = CurrentBlock()
-        let forInExprLoc = TranslateLocation(expr)
-        forInExprAST2DebugLocMap[expr.objectId] = forInExprLoc
         let forInRetValLocation = GenerateForInRetValLocation()
         let _ = Translator.TranslateASTNode(inExpression, this)
         emit.CreateGoTo(GetBlockByAST(inExpression), forInExprBlock)
@@ -3326,8 +3278,6 @@ class Translator {
         if (inExpression.body.size < 2) {
             throw IllegalStateException("faithful AST2CHIR iterator ForInExpr expects desugared block with 2 nodes")
         }
-        let forInExprLoc = TranslateLocation(expr)
-        forInExprAST2DebugLocMap[expr.objectId] = forInExprLoc
         let forInRetValLocation = GenerateForInRetValLocation()
         let inductiveVar = Translator.TranslateASTNode(inExpression.body[0], this) ??
             throw IllegalStateException("faithful AST2CHIR for-in iterator induction var produced no value")
@@ -3362,8 +3312,6 @@ class Translator {
     }
 
     private func TranslateForInClosedRangeOne(expr: AstForInExpr): Option<IrVal> {
-        let forInExprLoc = TranslateLocation(expr)
-        forInExprAST2DebugLocMap[expr.objectId] = forInExprLoc
         let beginValue = TranslateClosedRangeBound(expr, 0)
         let endValue = TranslateClosedRangeBound(expr, 1)
         let isIncrement = TranslatorAST.IsClosedRangeIncrement(expr)
@@ -3421,6 +3369,7 @@ class Translator {
         }
         SetExpressionLocation(forIn, forInLoc)
         let bodyEntryBlock = emit.CreateBlock(bodyBlockGroup)
+        loopTargets.Set(expr, ArenaLoopTarget(bodyEntryBlock, bodyEntryBlock, finallyContext.size))
         let bodyLoc = TranslateLocation(expr.body.getOrThrow())
         SetBlockLocation(bodyEntryBlock, bodyLoc)
         emit.body.SetGroupEntry(bodyBlockGroup, bodyEntryBlock)
@@ -3441,7 +3390,9 @@ class Translator {
         let groups = [bodyBlockGroup, latchBlockGroup, condBlockGroup]
         let resultTy = TranslateType(expr)
         let forIn = emit.CreateForInClosedRange(resultTy, inductiveVar, condVar, groups, CurrentBlock())
-        emit.body.SetGroupEntry(bodyBlockGroup, emit.CreateBlock(bodyBlockGroup))
+        let bodyEntryBlock = emit.CreateBlock(bodyBlockGroup)
+        loopTargets.Set(expr, ArenaLoopTarget(bodyEntryBlock, bodyEntryBlock, finallyContext.size))
+        emit.body.SetGroupEntry(bodyBlockGroup, bodyEntryBlock)
         emit.body.SetGroupEntry(latchBlockGroup, emit.CreateBlock(latchBlockGroup))
         let condEntryBlock = emit.CreateBlock(condBlockGroup)
         SetBlockAnnotation(condEntryBlock, CHIRFB_ANNOTATION_GENERATED_FROM_FOR_IN, 1)
@@ -3737,35 +3688,9 @@ class Translator {
         currentBlock = trueBlock
         DecreaseDelayExitSignal()
         RestoreForInRetValIfNeeded(forIn)
-        if (!tryCatchContext.isEmpty()) {
-            GenerateSignalCheckForThrow()
-        }
         let forInExit = emit.CreateExit(None, CurrentBlock())
         SetSkipCheck(forInExit, SkipKind.SKIP_FORIN_EXIT)
         currentBlock = falseBlock
-    }
-
-    private func GenerateSignalCheckForThrow(): Unit {
-        let constZeroExpr = emit.CreateConstant(builder.context.GetInt64Ty(), IntLiteral(0), CurrentBlock())
-        ForInMark(constZeroExpr)
-        let constZero = constZeroExpr
-        let signalLoad = Load(builder.context.GetInt64Ty(), RequireDelayExitSignal(), CurrentBlock())
-        ForInMark(signalLoad)
-        let signalValue = signalLoad
-        let hasThrow = emit.CreateBinaryExpression(ExprKind.GT, builder.context.GetBoolTy(),
-            signalValue, constZero, CurrentBlock())
-        let parentGroup = emit.body.ReadBlock(CurrentBlock()).group
-        let throwBlock = emit.CreateBlock(parentGroup)
-        let exceptionTy = BaseExceptionObjectType()
-        let exception = emit.CreateGetException(exceptionTy, throwBlock)
-        let beginCatchArgs = ArrayList<IrVal>()
-        beginCatchArgs.add(exception)
-        let beginCatch = emit.CreateIntrinsic(exceptionTy,IntrinsicKind.BEGIN_CATCH, beginCatchArgs.toArray(), [], throwBlock)
-        emit.CreateRaiseException(beginCatch, tryCatchContext[tryCatchContext.size - 1], throwBlock)
-        let returnBlock = emit.CreateBlock(parentGroup)
-        let branch = emit.CreateBranch(hasThrow, throwBlock, returnBlock, CurrentBlock())
-        ForInMark(branch)
-        currentBlock = returnBlock
     }
 
     private func InitializeCondVar(): IrVal {
@@ -3786,7 +3711,7 @@ class Translator {
             let group = blockGroupStack[blockGroupStack.size - 1 - n]
             let owner = emit.body.ReadGroup(group).ownerExpr
             if (owner == ARENA_INVALID_ID || ArenaKind(emit.body, owner) == ExprKind.LAMBDA) { return false }
-            if (IsForIn(owner)) { return true }
+            if (emit.IsForIn(owner)) { return true }
         }
         return false
     }
@@ -3845,44 +3770,12 @@ class Translator {
         }
     }
 
-    private func CreateFinallyExpr(hasFinally: Bool, endBlock: BlockId): Unit {
-        if (hasFinally) {
-            let context = ArenaFinallyControlVal(endBlock)
-            context.controlFlowBlocks[ControlType.NORMAL].add((endBlock, CreateBlock()))
-            finallyContext.add(context)
+    private func RouteControlExit(source: BlockId, target: BlockId, depth: Int64): Unit {
+        if (finallyContext.size > depth) {
+            finallyContext[finallyContext.size - 1].exits.add((source, target, depth))
+        } else {
+            emit.CreateGoTo(target, source)
         }
-    }
-
-    private func PopFinallyContext(): ArenaFinallyControlVal {
-        if (finallyContext.isEmpty()) {
-            throw IllegalStateException("faithful AST2CHIR finally context stack is empty")
-        }
-        let out = finallyContext[finallyContext.size - 1]
-        finallyContext.remove(at: finallyContext.size - 1)
-        return out
-    }
-
-    private func CurrentFinallyContext(): ArenaFinallyControlVal {
-        if (finallyContext.isEmpty()) {
-            throw IllegalStateException("faithful AST2CHIR finally context stack is empty")
-        }
-        return finallyContext[finallyContext.size - 1]
-    }
-
-    private func CalculateDelayExitLevelForBreak(): Int64 {
-        for (group in blockGroupStack) {
-            let owner = emit.body.ReadGroup(group).ownerExpr
-            if (owner != ARENA_INVALID_ID && IsForIn(owner)) { return 1 }
-        }
-        return 0
-    }
-
-    private func CalculateDelayExitLevelForContinue(): Int64 {
-        return CalculateDelayExitLevelForBreak() - 1
-    }
-
-    private func CalculateDelayExitLevelForThrow(): Int64 {
-        return CalculateDelayExitLevelForReturn() + 1
     }
 
     private func CalculateDelayExitLevelForReturn(): Int64 {
@@ -3891,7 +3784,7 @@ class Translator {
             let group = blockGroupStack[blockGroupStack.size - n - 1]
             let owner = emit.body.ReadGroup(group).ownerExpr
             if (owner == ARENA_INVALID_ID || ArenaKind(emit.body, owner) == ExprKind.LAMBDA) { break }
-            if (IsForIn(owner)) { level += 2 }
+            if (emit.IsForIn(owner)) { level += 2 }
         }
         return level
     }
@@ -3942,7 +3835,7 @@ class Translator {
         for (n in 0..blockGroupStack.size) {
             let group = blockGroupStack[blockGroupStack.size - n - 1]
             let owner = emit.body.ReadGroup(group).ownerExpr
-            if (owner != ARENA_INVALID_ID && IsForIn(owner)) {
+            if (owner != ARENA_INVALID_ID && emit.IsForIn(owner)) {
                 if (let Some(result) <- forInExprReturnMap.get(emit.body.ReadExpr(owner).result)) { return result }
             }
         }
@@ -4257,89 +4150,45 @@ class Translator {
         BindPatternValues(pattern, exceptionValue)
     }
 
-    private func TranslateFinally(finallyBlock: AstBlock, exceptionBlock: BlockId): BlockId {
+    private func TranslateFinally(finallyBlock: AstBlock, exceptionBlock: BlockId, normalBlock: BlockId,
+        continuation: BlockId): Unit {
+        let exits = finallyContext.remove(at: finallyContext.size - 1).exits
         currentBlock = exceptionBlock
-        TranslateFinallyRethrowFlows(finallyBlock)
-        let finallyControlInfo = ArenaFinallyControlVal(PopFinallyContext())
-        TranslateFinallyNormalFlows(finallyBlock, finallyControlInfo)
-        let normalInfo = finallyControlInfo.controlFlowBlocks[ControlType.NORMAL]
-        CJC_ASSERT(normalInfo.size == 1)
-        return normalInfo[0][1]
-    }
-
-    private func TranslateFinallyRethrowFlows(finallyBlock: AstBlock): Unit {
-        let exceptionBlock = CurrentBlock()
-        let exceptionTrans = CopyForFork()
-        CJC_ASSERT(!exceptionTrans.finallyContext.isEmpty())
-        for (blocks in exceptionTrans.CurrentFinallyContext().controlFlowBlocks) {
-            blocks.clear()
-        }
-        emit.body.SetCatchTypes(CurrentBlock(), [])
+        emit.body.SetCatchTypes(exceptionBlock, [])
         let exceptionTy = BaseExceptionObjectType()
-        let exception = emit.CreateGetException(exceptionTy, CurrentBlock())
-        let beginCatchArgs = ArrayList<IrVal>()
-        beginCatchArgs.add(exception)
-        let beginCatch = emit.CreateIntrinsic(exceptionTy,IntrinsicKind.BEGIN_CATCH, beginCatchArgs.toArray(), [], CurrentBlock())
-        let existingBlocks = ArenaGroupBlocks(emit.body, exceptionTrans.blockGroupStack[exceptionTrans.blockGroupStack.size - 1])
-                let _ = Translator.TranslateASTNode(finallyBlock, exceptionTrans)
-                for (block in ArenaGroupBlocks(emit.body, exceptionTrans.blockGroupStack[exceptionTrans.blockGroupStack.size - 1])) {
-                    if (!existingBlocks.contains(block)) { SetBlockSkip(block, SkipKind.SKIP_DCE_WARNING) }
-                }
-        let rethrowFinallyBlock = exceptionTrans.GetBlockByAST(finallyBlock)
-        emit.CreateGoTo(rethrowFinallyBlock, exceptionBlock)
-        let endCatchBlock = CreateBlock()
-        emit.CreateGoTo(endCatchBlock, exceptionTrans.CurrentBlock())
-        if (let Some(outerBlock) <- CurrentTryCatchBlock()) {
-            emit.CreateRaiseException(beginCatch, outerBlock, endCatchBlock)
+        let exception = emit.CreateGetException(exceptionTy, exceptionBlock)
+        let caught = emit.CreateIntrinsic(exceptionTy, IntrinsicKind.BEGIN_CATCH, [exception], [], exceptionBlock)
+        let exceptionalEnd = EmitFinallyBody(finallyBlock, exceptionBlock)
+        let rethrow = CreateBlock()
+        emit.CreateGoTo(rethrow, exceptionalEnd)
+        if (let Some(handler) <- CurrentTryCatchBlock()) {
+            emit.CreateRaiseException(caught, handler, rethrow)
         } else {
-            emit.CreateRaiseException(beginCatch, endCatchBlock)
+            emit.CreateRaiseException(caught, rethrow)
         }
-        for (blocks in exceptionTrans.CurrentFinallyContext().controlFlowBlocks) {
-            for ((prevBlock, _) in blocks) {
-                emit.CreateGoTo(endCatchBlock, prevBlock)
-            }
+
+        for ((source, target, depth) in exits) {
+            let end = EmitFinallyBody(finallyBlock, source)
+            SetBlockSkip(source, SkipKind.SKIP_DCE_WARNING)
+            RouteControlExit(end, target, depth)
         }
+        emit.CreateGoTo(continuation, EmitFinallyBody(finallyBlock, normalBlock))
+        SetBlockSkip(normalBlock, SkipKind.SKIP_DCE_WARNING)
     }
 
-    private func TranslateFinallyNormalFlows(finallyBlock: AstBlock,
-        finallyControlInfo: ArenaFinallyControlVal): Unit {
-        var controlIndex: Int64 = 0
-        while (controlIndex < finallyControlInfo.controlFlowBlocks.size) {
-            let blocks = finallyControlInfo.controlFlowBlocks[controlIndex]
-            if (blocks.isEmpty()) {
-                controlIndex++
-                continue
-            }
-            for ((prevBlock, nextBlock) in blocks) {
-                let normalTrans = CopyForFork()
-                let existingBlocks = ArenaGroupBlocks(emit.body, normalTrans.blockGroupStack[normalTrans.blockGroupStack.size - 1])
-                let _ = Translator.TranslateASTNode(finallyBlock, normalTrans)
-                for (block in ArenaGroupBlocks(emit.body, normalTrans.blockGroupStack[normalTrans.blockGroupStack.size - 1])) {
-                    if (!existingBlocks.contains(block)) { SetBlockSkip(block, SkipKind.SKIP_DCE_WARNING) }
-                }
-                let normalFinallyBlock = normalTrans.GetBlockByAST(finallyBlock)
-                emit.CreateGoTo(normalFinallyBlock, prevBlock)
-                SetBlockSkip(prevBlock, SkipKind.SKIP_DCE_WARNING)
-                let isNormalCase = controlIndex == ControlType.NORMAL
-                if (normalTrans.finallyContext.isEmpty() || isNormalCase) {
-                    emit.CreateGoTo(nextBlock, normalTrans.CurrentBlock())
-                } else {
-                    let outerContext = normalTrans.CurrentFinallyContext()
-                    let outerTryScopeLevel = BlockLocation(outerContext.finallyBlock).GetScopeInfo().size
-                    let controlScopeLevel = BlockLocation(nextBlock).GetScopeInfo().size
-                    if (controlIndex == ControlType.RETURN || controlScopeLevel < outerTryScopeLevel) {
-                        outerContext.controlFlowBlocks[controlIndex].add((normalTrans.CurrentBlock(), nextBlock))
-                    } else {
-                        emit.CreateGoTo(nextBlock, normalTrans.CurrentBlock())
-                    }
-                }
-                finallyContext.clear()
-                for (context in normalTrans.finallyContext) {
-                    finallyContext.add(ArenaFinallyControlVal(context))
-                }
-            }
-            controlIndex++
+    private func EmitFinallyBody(finallyBlock: AstBlock, source: BlockId): BlockId {
+        // Fork the AST bindings for each copy. Its abrupt exits belong to the enclosing
+        // finally clauses. Only fall-through resumes the pending return, jump or rethrow.
+        let fork = CopyForFork()
+        let group = blockGroupStack[blockGroupStack.size - 1]
+        let before = emit.body.ReadGroup(group).blockLen
+        let _ = Translator.TranslateASTNode(finallyBlock, fork)
+        let blocks = emit.GroupBlockRange(group)
+        for (i in before..blocks.len) {
+            SetBlockSkip(emit.body.IdAt(blocks, i), SkipKind.SKIP_DCE_WARNING)
         }
+        emit.CreateGoTo(fork.GetBlockByAST(finallyBlock), source)
+        return fork.CurrentBlock()
     }
 
     private func CanOptimizeLetPatternToSwitch(letPattern: AstLetPatternDestructor): Bool {
@@ -4602,11 +4451,12 @@ class Translator {
         }
         TranslateSubExprToLoc(caseBody, retVal, loc)
         let currentBody = GetBlockByAST(caseBody)
-        if (emit.IsBlockReachable(currentBody, CurrentBlock())) {
-            if (TerminatorOf(CurrentBlock()).isNone()) {
-                emit.CreateGoTo(endBlock, CurrentBlock())
-            }
-        } else if (TerminatorOf(CurrentBlock()).isNone()) {
+        if (TerminatorOf(CurrentBlock()).isSome()) { return currentBody }
+        // A handler may be reachable only through an edge that is still waiting for ForIn
+        // flattening. Preserve its fall-through until the complete CFG is available to DCE.
+        if (emit.HasPendingForInSuccessors() || emit.IsBlockReachable(currentBody, CurrentBlock())) {
+            emit.CreateGoTo(endBlock, CurrentBlock())
+        } else {
             let exit = emit.CreateExit(None, CurrentBlock())
             SetExpressionLocation(exit, loc)
             SetSkipCheck(exit, SkipKind.SKIP_DCE_WARNING)
@@ -5892,18 +5742,10 @@ class Translator {
         size: IrVal): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryRawArrayAllocate7199 = emit.CreateTryRawArrayAllocate(resultTy, elementTy, size, successBlock, exceptBlock,
-                    parent)
-                createdTryRawArrayAllocate7199
-            } else {
-                let createdTryRawArrayAllocate7202 = emit.CreateTryRawArrayAllocate(resultTy, elementTy, size, successBlock, errorBlock,
-                    parent)
-                createdTryRawArrayAllocate7202
-            }
+            let term = emit.CreateTryRawArrayAllocate(resultTy, elementTy, size, successBlock, errorBlock,
+                parent)
             SetExpressionLocation(term, loc)
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
+            currentBlock = successBlock
             return term
         }
         let rawArrayAllocate = emit.CreateRawArrayAllocate(resultTy, elementTy, size, parent)
@@ -5915,15 +5757,8 @@ class Translator {
         callContext: ArenaCallContext): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryApply7220 = emit.CreateTryApply(resultTy, callee, callContext, successBlock, exceptBlock, parent)
-                createdTryApply7220
-            } else {
-                let createdTryApply7222 = emit.CreateTryApply(resultTy, callee, callContext, successBlock, errorBlock, parent)
-                createdTryApply7222
-            }
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
+            let term = emit.CreateTryApply(resultTy, callee, callContext, successBlock, errorBlock, parent)
+            currentBlock = successBlock
             return term
         }
         return emit.CreateApply(resultTy, callee, callContext, parent)
@@ -6090,20 +5925,11 @@ class Translator {
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryApply7432 = emit.CreateTryApply(resultTy, callee, callContext, successBlock, exceptBlock,
-                    CurrentBlock())
-                createdTryApply7432
-            } else {
-                let createdTryApply7435 = emit.CreateTryApply(resultTy, callee, callContext, successBlock, errorBlock,
-                    CurrentBlock())
-                createdTryApply7435
-            }
+            let term = emit.CreateTryApply(resultTy, callee, callContext, successBlock, errorBlock,
+                CurrentBlock())
             SetExpressionLocation(term, loc)
-            let result = term
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return term
         }
         let apply = emit.CreateApply(resultTy, callee, callContext, CurrentBlock())
         SetExpressionLocation(apply, loc)
@@ -6143,21 +5969,11 @@ class Translator {
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            if (let Some(exceptBlock) <- exceptionBlock) {
-                let term = emit.CreateTryAllocate(resultTy, allocatedTy, successBlock, exceptBlock,
-                    CurrentBlock())
-                SetExpressionLocation(term, loc)
-                let result = term
-                FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-                return result
-            }
             let term = emit.CreateTryAllocate(resultTy, allocatedTy, successBlock, errorBlock,
                 CurrentBlock())
             SetExpressionLocation(term, loc)
-            let result = term
             currentBlock = successBlock
-            return result
+            return term
         }
         let allocate = emit.CreateAllocate(resultTy, allocatedTy, CurrentBlock())
         SetExpressionLocation(allocate, loc)
@@ -6167,17 +5983,12 @@ class Translator {
     private func CreateSpawnMaybeWithException(resultTy: Type, futureObj: IrVal, spawnArg: Option<IrVal>): Unit {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let targetBlock = match (exceptionBlock) {
-                case Some(exceptBlock) => exceptBlock
-                case None => errorBlock
-            }
             if (let Some(arg) <- spawnArg) {
-                emit.CreateTrySpawn(resultTy, futureObj, arg, successBlock, targetBlock, CurrentBlock())
+                emit.CreateTrySpawn(resultTy, futureObj, arg, successBlock, errorBlock, CurrentBlock())
             } else {
-                emit.CreateTrySpawn(resultTy, futureObj, successBlock, targetBlock, CurrentBlock())
+                emit.CreateTrySpawn(resultTy, futureObj, successBlock, errorBlock, CurrentBlock())
             }
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
+            currentBlock = successBlock
             return
         }
         if (let Some(arg) <- spawnArg) {
@@ -6185,28 +5996,6 @@ class Translator {
         } else {
             emit.CreateSpawn(resultTy, futureObj, CurrentBlock())
         }
-    }
-
-    private func DelayExitExceptionBlock(errorBlock: BlockId): Option<BlockId> {
-        if (delayExitSignal.isNone() || blockGroupStack.isEmpty()) {
-            return None
-        }
-        let errorBlockGroup = emit.body.ReadBlock(errorBlock).group
-        if ((blockGroupStack[blockGroupStack.size - 1] == errorBlockGroup)) {
-            return None
-        }
-        let exceptBlock = CreateBlock()
-        emit.body.SetCatchTypes(exceptBlock, [])
-        return Some(exceptBlock)
-    }
-
-    private func FinishDelayExitExceptionBlock(exceptionBlock: Option<BlockId>, successBlock: BlockId): Unit {
-        if (let Some(exceptBlock) <- exceptionBlock) {
-            currentBlock = exceptBlock
-            UpdateDelayExitSignal(CalculateDelayExitLevelForThrow())
-            emit.CreateExit(None, exceptBlock)
-        }
-        currentBlock = successBlock
     }
 
     internal static func ActiveCallArgs(expr: AstCallExpr): ArrayList<Option<AstFuncArg>> {
@@ -6331,20 +6120,11 @@ class Translator {
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryIntrinsic7657 = emit.CreateTryIntrinsic(resultTy, callContext.kind, callContext.args, callContext.types, successBlock, exceptBlock,
-                    CurrentBlock())
-                createdTryIntrinsic7657
-            } else {
-                let createdTryIntrinsic7660 = emit.CreateTryIntrinsic(resultTy, callContext.kind, callContext.args, callContext.types, successBlock, errorBlock,
-                    CurrentBlock())
-                createdTryIntrinsic7660
-            }
+            let term = emit.CreateTryIntrinsic(resultTy, callContext.kind, callContext.args, callContext.types, successBlock, errorBlock,
+                CurrentBlock())
             SetExpressionLocation(term, loc)
-            let result = term
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return term
         }
         let intrinsic = emit.CreateIntrinsic(resultTy, callContext.kind, callContext.args, callContext.types, CurrentBlock())
         SetExpressionLocation(intrinsic, loc)
@@ -6661,18 +6441,10 @@ class Translator {
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryInvoke8040 = emit.CreateTryInvoke(resultTy, callContext, successBlock, exceptBlock, CurrentBlock())
-                createdTryInvoke8040
-            } else {
-                let createdTryInvoke8042 = emit.CreateTryInvoke(resultTy, callContext, successBlock, errorBlock, CurrentBlock())
-                createdTryInvoke8042
-            }
+            let term = emit.CreateTryInvoke(resultTy, callContext, successBlock, errorBlock, CurrentBlock())
             SetExpressionLocation(term, loc)
-            let result = term
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return term
         }
         let invoke = emit.CreateInvoke(resultTy, callContext, CurrentBlock())
         SetExpressionLocation(invoke, loc)
@@ -6683,20 +6455,11 @@ class Translator {
         loc!: DebugLocation = INVALID_LOCATION): IrVal {
         if (let Some(errorBlock) <- CurrentTryCatchBlock()) {
             let successBlock = CreateBlock()
-            let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-            let term = if (let Some(exceptBlock) <- exceptionBlock) {
-                let createdTryInvokeStatic8060 = emit.CreateTryInvokeStatic(resultTy, callContext, successBlock, exceptBlock,
-                    CurrentBlock())
-                createdTryInvokeStatic8060
-            } else {
-                let createdTryInvokeStatic8063 = emit.CreateTryInvokeStatic(resultTy, callContext, successBlock, errorBlock,
-                    CurrentBlock())
-                createdTryInvokeStatic8063
-            }
+            let term = emit.CreateTryInvokeStatic(resultTy, callContext, successBlock, errorBlock,
+                CurrentBlock())
             SetExpressionLocation(term, loc)
-            let result = term
-            FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
-            return result
+            currentBlock = successBlock
+            return term
         }
         let invoke = emit.CreateInvokeStatic(resultTy, callContext, CurrentBlock())
         SetExpressionLocation(invoke, loc)
@@ -7377,18 +7140,13 @@ class Translator {
             let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(expr, resultTy)
             if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
                 let successBlock = CreateBlock()
-                let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-                let targetBlock = match (exceptionBlock) {
-                    case Some(exceptBlock) => exceptBlock
-                    case None => errorBlock
-                }
                 let opResult = emit.CreateTryBinaryExpression(resultTy, TranslatorAST.ToCHIRCompoundAssignOp(expr.op),
-                    lhsValue, rhsValue, successBlock, targetBlock, CurrentBlock())
+                    lhsValue, rhsValue, successBlock, errorBlock, CurrentBlock())
 
                 emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(expr.overflowStrategy))])
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
-                FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
+                currentBlock = successBlock
             } else {
                 let opResult = emit.CreateBinaryExpression(TranslatorAST.ToCHIRCompoundAssignOp(expr.op), resultTy, lhsValue,
                     rhsValue, CurrentBlock(), overflowStrategy: expr.overflowStrategy)
@@ -7561,18 +7319,13 @@ class Translator {
             let mayHaveException = TranslatorAST.OverloadableExprMayThrowException(assign, resultTy)
             if (let Some(errorBlock) <- CurrentTryCatchBlock() && mayHaveException) {
                 let successBlock = CreateBlock()
-                let exceptionBlock = DelayExitExceptionBlock(errorBlock)
-                let targetBlock = match (exceptionBlock) {
-                    case Some(exceptBlock) => exceptBlock
-                    case None => errorBlock
-                }
                 let opResult = emit.CreateTryBinaryExpression(resultTy, TranslatorAST.ToCHIRCompoundAssignOp(assign.op),
-                    lhsValue, rhsValue, successBlock, targetBlock, CurrentBlock())
+                    lhsValue, rhsValue, successBlock, errorBlock, CurrentBlock())
 
                 emit.body.SetExprPayload(emit.DefExpr(opResult), [UInt64(OverflowStrategyIndex(assign.overflowStrategy))])
                 SetExpressionLocation(opResult, loc)
                 compoundValue = opResult
-                FinishDelayExitExceptionBlock(exceptionBlock, successBlock)
+                currentBlock = successBlock
             } else {
                 let opResult = emit.CreateBinaryExpression(TranslatorAST.ToCHIRCompoundAssignOp(assign.op), resultTy, lhsValue,
                     rhsValue, CurrentBlock(), overflowStrategy: assign.overflowStrategy)

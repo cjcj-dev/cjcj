@@ -78,6 +78,11 @@ public class ArenaFlatForIn {
             (body.Types().ReadFunction(body.FunctionId()).attrBits & ArenaAttr(Attribute.SKIP_ANALYSIS)) != 0) {
             return
         }
+        FlattenBody(body, boolType, markAsCompileTimeValue)
+    }
+
+    // Direct emission completes structured loops even in bodies that later passes skip.
+    func FlattenBody(body: ChirFuncArena, boolType: ChirTypeId, markAsCompileTimeValue: Bool): Unit {
         body.Unfreeze()
         let markConst = markAsCompileTimeValue || (body.FunctionId() != ARENA_INVALID_ID &&
             (body.Types().ReadFunction(body.FunctionId()).attrBits & ArenaAttr(Attribute.CONST)) != 0)

@@ -69,6 +69,7 @@ public class ArenaBodyBuilder {
     public var hasForIn = false
     public var inConstFunc = false
     public let maybeUnreachable = ArrayList<(BlockId, ExprId)>()
+    private let forInSuccessors = ArrayList<(ExprId, BlockId)>()
     private let names: Option<ArenaBodyNames>
     private var nextLocal: Int64 = 0
 
@@ -143,6 +144,8 @@ public class ArenaBodyBuilder {
         return ArenaSpan(start: row.blockStart, len: row.blockLen)
     }
 
+    func HasPendingForInSuccessors(): Bool { !forInSuccessors.isEmpty() }
+
     public func IsBlockReachable(start: BlockId, dest: BlockId): Bool {
         let seen = HashSet<BlockId>([start])
         let queue = ArrayList<BlockId>([start])
@@ -163,7 +166,11 @@ public class ArenaBodyBuilder {
 
     public func FlattenForIn(): Unit {
         if (hasForIn) {
-            ArenaFlatForIn().RunOnFunc(body, pool.ImportType(context.GetBoolTy()), markAsCompileTimeValue: inConstFunc)
+            ArenaFlatForIn().FlattenBody(body, pool.ImportType(context.GetBoolTy()), inConstFunc)
+            for ((term, target) in forInSuccessors) {
+                body.ReplaceOperand(term, body.OperandCount(term) - 1, Target(target))
+            }
+            forInSuccessors.clear()
             hasForIn = false
         }
     }
@@ -235,7 +242,41 @@ public class ArenaBodyBuilder {
         return Emit(ExprKind.CONSTANT, ty, parent, [value])
     }
 
-    public func CreateGoTo(target: BlockId, parent: BlockId): ExprId { ArenaAppendGoto(body, parent, target) }
+    func IsForIn(expr: ExprId): Bool {
+        let kind = ArenaKind(body, expr)
+        return kind == ExprKind.FORIN_RANGE || kind == ExprKind.FORIN_ITER || kind == ExprKind.FORIN_CLOSED_RANGE
+    }
+
+    private func FlattenedGroup(block: BlockId): GroupId {
+        var group = body.ReadBlock(block).group
+        var owner = body.ReadGroup(group).ownerExpr
+        while (owner != ARENA_INVALID_ID && IsForIn(owner)) {
+            group = body.ReadBlock(body.ReadLink(owner).parent).group
+            owner = body.ReadGroup(group).ownerExpr
+        }
+        return group
+    }
+
+    // GOTO, handled RAISE_EXCEPTION and Try* all carry their non-local destination
+    // in the last operand. ForIn groups disappear before the body is published.
+    // Use a local successor until then and follow the terminator ID across block splits.
+    private func AppendControlEdge(kind: ExprKind, parent: BlockId, args: Array<ValId>,
+        result!: ValId = ARENA_INVALID_ID, words!: Array<UInt64> = []): ExprId {
+        if (!hasForIn) { return body.AppendExpr(parent, kind, args, result: result, payload: words) }
+        let target = body.ReadValue(args[args.size - 1]).meta
+        if (body.ReadBlock(parent).group == body.ReadBlock(target).group) {
+            return body.AppendExpr(parent, kind, args, result: result, payload: words)
+        }
+        ArenaRequire(FlattenedGroup(parent) == FlattenedGroup(target), "control flow leaves its function or region")
+        args[args.size - 1] = Target(parent)
+        let term = body.AppendExpr(parent, kind, args, result: result, payload: words)
+        forInSuccessors.add((term, target))
+        return term
+    }
+
+    public func CreateGoTo(target: BlockId, parent: BlockId): ExprId {
+        AppendControlEdge(ExprKind.GOTO, parent, [Target(target)])
+    }
 
     public func CreateBranch(cond: IrVal, yes: BlockId, no: BlockId, parent: BlockId,
         source!: SourceExpr = SourceExpr.OTHER): ExprId {
@@ -259,7 +300,7 @@ public class ArenaBodyBuilder {
     }
 
     public func CreateRaiseException(value: IrVal, handler: BlockId, parent: BlockId): ExprId {
-        body.AppendExpr(parent, ExprKind.RAISE_EXCEPTION, [value.id, Target(handler)])
+        AppendControlEdge(ExprKind.RAISE_EXCEPTION, parent, [value.id, Target(handler)])
     }
 
     public func CreateExclave(group: GroupId, parent: BlockId): ExprId {
@@ -491,69 +532,76 @@ public class ArenaBodyBuilder {
             words: [UInt64(OverflowStrategyIndex(overflowStrategy))])
     }
 
+    private func EmitTry(kind: ExprKind, ty: Type, parent: BlockId, args: Array<ValId>,
+        words!: Array<UInt64>): IrVal {
+        let value = CreateLocalVar(ty)
+        AppendControlEdge(kind, parent, args, result: value.id, words: words)
+        return value
+    }
+
     public func CreateTryAllocate(ty: Type, allocated: Type, success: BlockId, error: BlockId, parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_ALLOCATE, ty, parent, [Target(success), Target(error)],
+        EmitTry(ExprKind.TRY_ALLOCATE, ty, parent, [Target(success), Target(error)],
             words: [UInt64(pool.ImportType(allocated))])
     }
 
     public func CreateTryRawArrayAllocate(ty: Type, element: Type, size: IrVal, success: BlockId,
         error: BlockId, parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_RAW_ARRAY_ALLOCATE, ty, parent, [size.id, Target(success), Target(error)],
+        EmitTry(ExprKind.TRY_RAW_ARRAY_ALLOCATE, ty, parent, [size.id, Target(success), Target(error)],
             words: [UInt64(pool.ImportType(element))])
     }
 
     public func CreateTryApply(ty: Type, callee: IrVal, call: ArenaCallContext, success: BlockId,
         error: BlockId, parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_APPLY, ty, parent, [callee.id].concat(Ids(call.args)).concat([Target(success), Target(error)]),
+        EmitTry(ExprKind.TRY_APPLY, ty, parent, [callee.id].concat(Ids(call.args)).concat([Target(success), Target(error)]),
             words: [TypeSpan(call.instTypeArgs), Receiver(call), 0u64])
     }
 
     public func CreateTryInvoke(ty: Type, ctx: ArenaInvokeContext, success: BlockId, error: BlockId,
         parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_INVOKE, ty, parent, [ctx.method.id, ctx.caller.id].concat(Ids(ctx.call.args)).concat([Target(success), Target(error)]),
+        EmitTry(ExprKind.TRY_INVOKE, ty, parent, [ctx.method.id, ctx.caller.id].concat(Ids(ctx.call.args)).concat([Target(success), Target(error)]),
             words: DispatchWords(ctx))
     }
 
     public func CreateTryInvokeStatic(ty: Type, ctx: ArenaInvokeContext, success: BlockId, error: BlockId,
         parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_INVOKESTATIC, ty, parent, [ctx.method.id, ctx.caller.id].concat(Ids(ctx.call.args)).concat([Target(success), Target(error)]),
+        EmitTry(ExprKind.TRY_INVOKESTATIC, ty, parent, [ctx.method.id, ctx.caller.id].concat(Ids(ctx.call.args)).concat([Target(success), Target(error)]),
             words: DispatchWords(ctx))
     }
 
     public func CreateTryIntrinsic(ty: Type, kind: IntrinsicKind, args: Array<IrVal>, inst: Array<Type>,
         success: BlockId, error: BlockId, parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_INTRINSIC, ty, parent, Ids(args).concat([Target(success), Target(error)]),
+        EmitTry(ExprKind.TRY_INTRINSIC, ty, parent, Ids(args).concat([Target(success), Target(error)]),
             words: [TypeSpan(inst), UInt64(ArenaIntrinsicOrdinal(kind))])
     }
 
     public func CreateTrySpawn(ty: Type, value: IrVal, success: BlockId, error: BlockId, parent: BlockId,
         closure!: Option<Function> = None): IrVal {
-        Emit(ExprKind.TRY_SPAWN, ty, parent, [value.id, Target(success), Target(error)],
+        EmitTry(ExprKind.TRY_SPAWN, ty, parent, [value.id, Target(success), Target(error)],
             words: SpawnWords(closure))
     }
 
     public func CreateTrySpawn(ty: Type, value: IrVal, arg: IrVal, success: BlockId, error: BlockId,
         parent: BlockId,
         closure!: Option<Function> = None): IrVal {
-        Emit(ExprKind.TRY_SPAWN, ty, parent, [value.id, arg.id, Target(success), Target(error)],
+        EmitTry(ExprKind.TRY_SPAWN, ty, parent, [value.id, arg.id, Target(success), Target(error)],
             words: SpawnWords(closure))
     }
 
     public func CreateTryUnaryExpression(ty: Type, kind: ExprKind, operand: IrVal, success: BlockId, error: BlockId,
         parent: BlockId, overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): IrVal {
-        Emit(ToExprKind(ToUnaryExprKind(kind), true), ty, parent, [operand.id, Target(success), Target(error)],
+        EmitTry(ToExprKind(ToUnaryExprKind(kind), true), ty, parent, [operand.id, Target(success), Target(error)],
             words: [UInt64(OverflowStrategyIndex(overflowStrategy))])
     }
 
     public func CreateTryBinaryExpression(ty: Type, kind: ExprKind, left: IrVal, right: IrVal,
         success: BlockId, error: BlockId,
         parent: BlockId, overflowStrategy!: OverflowStrategy = OverflowStrategy.NA): IrVal {
-        Emit(ToExprKind(ToBinaryExprKind(kind), true), ty, parent, [left.id, right.id, Target(success), Target(error)],
+        EmitTry(ToExprKind(ToBinaryExprKind(kind), true), ty, parent, [left.id, right.id, Target(success), Target(error)],
             words: [UInt64(OverflowStrategyIndex(overflowStrategy))])
     }
 
     public func CreateTryNumericCast(ty: Type, value: IrVal, success: BlockId, error: BlockId, parent: BlockId): IrVal {
-        Emit(ExprKind.TRY_NUMERIC_CAST, ty, parent, [value.id, Target(success), Target(error)],
+        EmitTry(ExprKind.TRY_NUMERIC_CAST, ty, parent, [value.id, Target(success), Target(error)],
             words: [UInt64(OverflowStrategyIndex(OverflowStrategy.THROWING))])
     }
 }
