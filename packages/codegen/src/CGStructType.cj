@@ -38,10 +38,6 @@ public class CGStructType <: CGCustomType {
             let memberVarTypes = structType.GetInstantiatedMemberTys(cgMod.GetCGContext().GetCHIRBuilder())
             for (fieldTy in memberVarTypes) {
                 let fieldCGType = CGType.GetOrCreate(cgMod, fieldTy)
-                // A packed parent suppresses placement alignment, not the field type
-                // alignment consumed by TypeInfo. LLVM packed layout still places
-                // this wrapper at the unaligned byte offset.
-                let fieldCGType = CGType.GetOrCreate(cgMod, fieldTy)
                 let fieldType = fieldCGType.GetLLVMType()
                 // A packed parent suppresses placement alignment, not the field type
                 // alignment consumed by TypeInfo. LLVM packed layout still places
@@ -49,8 +45,6 @@ public class CGStructType <: CGCustomType {
                 fieldTypes.add(AlignedStructFieldType(cgCtx.GetLLVMContext(), cgMod.GetModuleTargetData(),
                     fieldType, fieldCGType.GetAlign()))
                 if (fieldTy.IsCFunc() && fieldCGType.HasIncompleteCFuncType()) {
-                    litStructPtrIndices.add(idx)
-                }
                     litStructPtrIndices.add(idx)
                 }
                 idx++
