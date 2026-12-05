@@ -509,6 +509,12 @@ extend ParserImpl {
     }
 
     func CombinedKind(): Option<TokenKind> {
+        // A pending lookahead still belongs to the lexer. Leave its newline and
+        // adjacency checks to SeeingCombinator until the parser has peeked.
+        match (lookView.kind) {
+            case TokenKind.SENTINEL | TokenKind.GT | TokenKind.QUEST => ()
+            case _ => return None
+        }
         if (SeeingCombinator([TokenKind.GT, TokenKind.GT, TokenKind.ASSIGN])) {
             return TokenKind.RSHIFT_ASSIGN
         }

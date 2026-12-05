@@ -120,67 +120,67 @@ public func ReadScalar<T>(data: Array<UInt8>, pos: Int64): T {
 // ReadScalar<T> template instantiations: the third argument selects T at
 // compile time and the generated bindings never enter the generic fallback.
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt8): UInt8 {
-    return EndianScalar(data[pos])
+    return data[pos]
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Int8): Int8 {
-    return EndianScalar(Int8(data[pos]))
+    return Int8(data[pos])
 }
 
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Bool): Bool {
-    return EndianScalar(data[pos] != 0u8)
+    return data[pos] != 0u8
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt16): UInt16 {
-    return EndianScalar(UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8))
+    return UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8)
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Int16): Int16 {
-    return EndianScalar(Int16(ReadScalar(data, pos, 0u16)))
+    return Int16(ReadScalar(data, pos, 0u16))
 }
 
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Float16): Float16 {
-    return EndianScalar(Float16.fromBits(ReadScalar(data, pos, 0u16)))
+    return Float16.fromBits(ReadScalar(data, pos, 0u16))
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt32): UInt32 {
-    return EndianScalar(UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) |
-        (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24))
+    return UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) |
+        (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24)
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Int32): Int32 {
-    return EndianScalar(Int32(ReadScalar(data, pos, 0u32)))
+    return Int32(ReadScalar(data, pos, 0u32))
 }
 
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Float32): Float32 {
-    return EndianScalar(Float32.fromBits(ReadScalar(data, pos, 0u32)))
+    return Float32.fromBits(ReadScalar(data, pos, 0u32))
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Rune): Rune {
-    return EndianScalar(Rune(ReadScalar(data, pos, 0u32)))
+    return Rune(ReadScalar(data, pos, 0u32))
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt64): UInt64 {
-    return EndianScalar(UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) |
+    return UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) |
         (UInt64(data[pos + 2]) << 16) | (UInt64(data[pos + 3]) << 24) |
         (UInt64(data[pos + 4]) << 32) | (UInt64(data[pos + 5]) << 40) |
-        (UInt64(data[pos + 6]) << 48) | (UInt64(data[pos + 7]) << 56))
+        (UInt64(data[pos + 6]) << 48) | (UInt64(data[pos + 7]) << 56)
 }
 
 @OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Int64): Int64 {
-    return EndianScalar(Int64(ReadScalar(data, pos, 0u64)))
+    return Int64(ReadScalar(data, pos, 0u64))
 }
 
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Float64): Float64 {
-    return EndianScalar(Float64.fromBits(ReadScalar(data, pos, 0u64)))
+    return Float64.fromBits(ReadScalar(data, pos, 0u64))
 }
 
 // flatbuffers/buffer.h:28-37. Offset<T> is the four-byte uoffset_t wrapper

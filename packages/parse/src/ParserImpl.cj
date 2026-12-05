@@ -190,8 +190,9 @@ public class ParserImpl {
     public func Peek(): Token { PeekView().materialize() }
 
     func PeekView(): TokenView {
-        if (lookView.kind != TokenKind.SENTINEL) {
-            return lookView
+        match (lookView.kind) {
+            case TokenKind.SENTINEL => ()
+            case _ => return lookView
         }
         deadlocked = false
         var firstNLFlag = true
@@ -294,8 +295,10 @@ public class ParserImpl {
     }
 
     public func SeeingAny(kinds: Array<TokenKind>): Bool {
+        if (kinds.isEmpty()) { return false }
+        let current = PeekView().kind
         for (kind in kinds) {
-            if (Seeing(kind)) {
+            if (current == kind) {
                 return true
             }
         }

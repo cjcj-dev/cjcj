@@ -16,39 +16,33 @@ extend ParserImpl {
     }
 
     public func LookupExprHandler(kind: TokenKind): Option<() -> Expr> {
-        let firstKind = TokenKindIndex(TokenKind.LPAREN)
-        let lastKind = TokenKindIndex(TokenKind.RESUME)
-        let handlers = Array<Option<() -> Expr>>(lastKind - firstKind + 1, repeat: None)
-        handlers[TokenKindIndex(TokenKind.LPAREN) - firstKind] = Some({ => ParseLeftParenExpr() })
-        handlers[TokenKindIndex(TokenKind.LSQUARE) - firstKind] = Some({ => ParseArrayLitExpr() })
-        handlers[TokenKindIndex(TokenKind.LCURL) - firstKind] = Some({ =>
-            Next()
-            ParseLambdaExpr()
-        })
-        handlers[TokenKindIndex(TokenKind.VARRAY) - firstKind] = Some({ => ParseVArrayExpr() })
-        handlers[TokenKindIndex(TokenKind.QUOTE) - firstKind] = Some({ => ParseQuoteExpr() })
-        handlers[TokenKindIndex(TokenKind.THIS) - firstKind] = Some({ => ParseThisOrSuper() })
-        handlers[TokenKindIndex(TokenKind.SUPER) - firstKind] = Some({ => ParseThisOrSuper() })
-        handlers[TokenKindIndex(TokenKind.IF) - firstKind] = Some({ => ParseIfExpr() })
-        handlers[TokenKindIndex(TokenKind.TRY) - firstKind] = Some({ => ParseTryExpr() })
-        handlers[TokenKindIndex(TokenKind.FOR) - firstKind] = Some({ => ParseForInExpr() })
-        handlers[TokenKindIndex(TokenKind.DO) - firstKind] = Some({ => ParseDoWhileExpr() })
-        handlers[TokenKindIndex(TokenKind.WHILE) - firstKind] = Some({ => ParseWhileExpr() })
-        handlers[TokenKindIndex(TokenKind.THROW) - firstKind] = Some({ => ParseThrowExpr() })
-        handlers[TokenKindIndex(TokenKind.RETURN) - firstKind] = Some({ => ParseReturnExpr() })
-        handlers[TokenKindIndex(TokenKind.CONTINUE) - firstKind] = Some({ => ParseContinueJumpExpr() })
-        handlers[TokenKindIndex(TokenKind.BREAK) - firstKind] = Some({ => ParseBreakJumpExpr() })
-        handlers[TokenKindIndex(TokenKind.MATCH) - firstKind] = Some({ => ParseMatchExpr() })
-        handlers[TokenKindIndex(TokenKind.UNSAFE) - firstKind] = Some({ => ParseUnsafeBlock() })
-        handlers[TokenKindIndex(TokenKind.SPAWN) - firstKind] = Some({ => ParseSpawnExpr() })
-        handlers[TokenKindIndex(TokenKind.SYNCHRONIZED) - firstKind] = Some({ => ParseSynchronizedExpr() })
-        handlers[TokenKindIndex(TokenKind.PERFORM) - firstKind] = Some({ => ParsePerformExpr() })
-        handlers[TokenKindIndex(TokenKind.RESUME) - firstKind] = Some({ => ParseResumeExpr() })
-        let index = TokenKindIndex(kind) - firstKind
-        if (index < 0 || index >= handlers.size) {
-            return None
+        return match (kind) {
+            case TokenKind.LPAREN => Some({ => ParseLeftParenExpr() })
+            case TokenKind.LSQUARE => Some({ => ParseArrayLitExpr() })
+            case TokenKind.LCURL => Some({ =>
+                Next()
+                ParseLambdaExpr()
+            })
+            case TokenKind.VARRAY => Some({ => ParseVArrayExpr() })
+            case TokenKind.QUOTE => Some({ => ParseQuoteExpr() })
+            case TokenKind.THIS | TokenKind.SUPER => Some({ => ParseThisOrSuper() })
+            case TokenKind.IF => Some({ => ParseIfExpr() })
+            case TokenKind.TRY => Some({ => ParseTryExpr() })
+            case TokenKind.FOR => Some({ => ParseForInExpr() })
+            case TokenKind.DO => Some({ => ParseDoWhileExpr() })
+            case TokenKind.WHILE => Some({ => ParseWhileExpr() })
+            case TokenKind.THROW => Some({ => ParseThrowExpr() })
+            case TokenKind.RETURN => Some({ => ParseReturnExpr() })
+            case TokenKind.CONTINUE => Some({ => ParseContinueJumpExpr() })
+            case TokenKind.BREAK => Some({ => ParseBreakJumpExpr() })
+            case TokenKind.MATCH => Some({ => ParseMatchExpr() })
+            case TokenKind.UNSAFE => Some({ => ParseUnsafeBlock() })
+            case TokenKind.SPAWN => Some({ => ParseSpawnExpr() })
+            case TokenKind.SYNCHRONIZED => Some({ => ParseSynchronizedExpr() })
+            case TokenKind.PERFORM => Some({ => ParsePerformExpr() })
+            case TokenKind.RESUME => Some({ => ParseResumeExpr() })
+            case _ => None
         }
-        return handlers[index]
     }
 
     public func ParseAtom(ek: ExprKind): Expr {

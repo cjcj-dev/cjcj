@@ -51,6 +51,18 @@ private func ProbeOf(data: Array<UInt8>): CopyProbe {
 @Test
 class FlatBufferBuilderCopyTest {
     @TestCase
+    func vectorCopiesOnlyLiveBytesAfterListShrinks(): Unit {
+        let bytes = ArrayList<UInt8>(64)
+        bytes.add(all: [1u8, 2u8, 3u8, 99u8])
+        bytes.remove(at: 3)
+        let builder = FlatBufferBuilder()
+        builder.Finish(builder.CreateVectorU8(bytes))
+        let data = builder.GetBufferArray()
+        let expected: Array<UInt8> = [4, 0, 0, 0, 3, 0, 0, 0, 1, 2, 3, 0]
+        @Expect(data == expected)
+    }
+
+    @TestCase
     func createStringRoundTripsEmptyAsciiAndMultiByte(): Unit {
         for (text in ["", "ab", "\u{4F60}\u{597D}-\u{1F600}"]) {
             let data = BuildProbe(text, 3)

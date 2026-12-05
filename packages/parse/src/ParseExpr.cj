@@ -826,11 +826,13 @@ extend ParserImpl {
     }
 
     public func IsAssignment(kind: TokenKind): Bool {
-        return kind == TokenKind.ASSIGN || kind == TokenKind.ADD_ASSIGN || kind == TokenKind.SUB_ASSIGN ||
-            kind == TokenKind.MUL_ASSIGN || kind == TokenKind.EXP_ASSIGN || kind == TokenKind.DIV_ASSIGN ||
-            kind == TokenKind.MOD_ASSIGN || kind == TokenKind.AND_ASSIGN || kind == TokenKind.OR_ASSIGN ||
-            kind == TokenKind.BITAND_ASSIGN || kind == TokenKind.BITOR_ASSIGN || kind == TokenKind.BITXOR_ASSIGN ||
-            kind == TokenKind.LSHIFT_ASSIGN || kind == TokenKind.RSHIFT_ASSIGN
+        return match (kind) {
+            case TokenKind.ASSIGN | TokenKind.ADD_ASSIGN | TokenKind.SUB_ASSIGN | TokenKind.MUL_ASSIGN |
+                TokenKind.EXP_ASSIGN | TokenKind.DIV_ASSIGN | TokenKind.MOD_ASSIGN | TokenKind.AND_ASSIGN |
+                TokenKind.OR_ASSIGN | TokenKind.BITAND_ASSIGN | TokenKind.BITOR_ASSIGN | TokenKind.BITXOR_ASSIGN |
+                TokenKind.LSHIFT_ASSIGN | TokenKind.RSHIFT_ASSIGN => true
+            case _ => false
+        }
     }
 
     private func CheckWildcardInExpr(root: Expr): Unit {

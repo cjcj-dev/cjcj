@@ -82,6 +82,10 @@ private class VectorDownward {
             return
         }
         let start = makeSpace(bytes.size)
+        copyAt(start, bytes)
+    }
+
+    private func copyAt(start: Int64, bytes: Array<UInt8>): Unit {
         let handle = unsafe { acquireArrayRawData(bytes) }
         try {
             unsafe { memcpy(storage + start, handle.pointer, UIntNative(bytes.size)) }
@@ -91,46 +95,19 @@ private class VectorDownward {
         }
     }
 
-    // Writes the list directly into native storage: no intermediate Array copy. The
-    // pointer is never taken before makeSpace because growth may reallocate storage.
     public func pushList(bytes: ArrayList<UInt8>): Unit {
-        let count = bytes.size
-        if (count == 0) {
-            return
-        }
-        let start = makeSpace(count)
-        var idx: Int64 = 0
-        while (idx < count) {
-            unsafe { storage.write(start + idx, bytes[idx]) }
-            idx++
-        }
-        let _ = blackBox(this)
+        // The backing array may have spare capacity beyond the list's live bytes.
+        push(unsafe { bytes.getRawArray()[0..bytes.size] })
     }
 
-    // Copies the UTF-8 bytes of a string through its read-only raw view (no toArray copy).
     public func pushString(value: String): Unit {
-        let count = value.size
-        if (count == 0) {
-            return
-        }
-        let bytes = unsafe { value.rawData() }
-        let start = makeSpace(count)
-        var idx: Int64 = 0
-        while (idx < count) {
-            unsafe { storage.write(start + idx, bytes[idx]) }
-            idx++
-        }
-        let _ = blackBox(this)
+        push(unsafe { value.rawData() })
     }
 
-    // Fills [start, start + list.size) of already reserved space with the list bytes.
     public func writeListAt(start: Int64, bytes: ArrayList<UInt8>): Unit {
-        var idx: Int64 = 0
-        while (idx < bytes.size) {
-            unsafe { storage.write(start + idx, bytes[idx]) }
-            idx++
-        }
-        let _ = blackBox(this)
+        let count = bytes.size
+        if (count == 0) { return }
+        copyAt(start, unsafe { bytes.getRawArray()[0..count] })
     }
 
     public func pushSmall(value: UInt8): Unit {
