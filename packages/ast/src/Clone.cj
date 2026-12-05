@@ -1829,6 +1829,9 @@ public class ASTCloner {
                 if (let Some(content) <- (CloneNode(src.content, visitFunc) as ImportContent)) { dst.content = content }
                 for (annotation in src.annotations) { if (let Some(cloned) <- (CloneNode(annotation, visitFunc) as Annotation)) { dst.annotations.add(cloned) } }
                 dst.withImplicitExport = src.withImplicitExport
+                dst.isCompilerInjectedImport = src.isCompilerInjectedImport
+                dst.hidesFromNameLookup = src.hidesFromNameLookup
+                dst.implicitDependencyPackage = src.implicitDependencyPackage
             }
         }
         if (let Some(src) <- (source as PackageSpec)) {

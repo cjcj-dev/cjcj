@@ -8,7 +8,8 @@ package cjcj::modules
 public const CJO_MAJOR_VERSION: UInt8 = 2u8
 // 2.1 appends checked function-slot modes. A 2.0 reader must reject a
 // 2.1 interface before treating local signatures as ordinary functions.
-public const CJO_MINOR_VERSION: UInt8 = 1u8
+// 2.2 appends the ArkTS, RawValue and HasThis annotation tags.
+public const CJO_MINOR_VERSION: UInt8 = 2u8
 public const CJO_PATCH_VERSION: UInt8 = 0u8
 
 public enum CjoVersionCompat {

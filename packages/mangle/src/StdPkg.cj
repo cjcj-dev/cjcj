@@ -2,7 +2,7 @@ package cjcj::mangle
 
 public func StdPackageMangle(pkgName: String): Option<String> {
     // Every key below starts with "std."; reject all other packages (the common case for user
-    // code) with four byte compares instead of falling through the 66-way string match.
+    // code) with four byte compares instead of falling through the 67-way string match.
     if (pkgName.size < 5 || pkgName[0] != b's' || pkgName[1] != b't' || pkgName[2] != b'd' ||
         pkgName[3] != b'.') {
         return None
@@ -74,6 +74,7 @@ public func StdPackageMangle(pkgName: String): Option<String> {
         case "std.math.native" => "cp"
         case "std.math.numeric.native" => "cq"
         case "std.concurrent" => "cr"
+        case "std.interop.arkts" => "cs"
         case _ => None
     }
 }
@@ -89,11 +90,12 @@ public func IsStdPackageMangleCode(code: String): Bool {
         code == "bt" || code == "bu" || code == "bv" || code == "bw" || code == "bx" || code == "by" ||
         code == "ca" || code == "cb" || code == "cc" || code == "cd" || code == "ce" || code == "cf" ||
         code == "cg" || code == "ch" || code == "ci" || code == "cj" || code == "ck" || code == "cl" ||
-        code == "cm" || code == "cn" || code == "co" || code == "cp" || code == "cq" || code == "cr"
+        code == "cm" || code == "cn" || code == "co" || code == "cp" || code == "cq" || code == "cr" ||
+        code == "cs"
 }
 
 // IsStdPackageMangleCode for a code given as its two bytes: "aa".."ay", "ba".."by" without
-// "bp"/"br", and "ca".."cr". Lets the compressor test a position without slicing a String.
+// "bp"/"br", and "ca".."cs". Lets the compressor test a position without slicing a String.
 public func IsStdPackageMangleCodeBytes(first: Byte, second: Byte): Bool {
     if (second < b'a' || second > b'y') {
         return false
@@ -105,7 +107,7 @@ public func IsStdPackageMangleCodeBytes(first: Byte, second: Byte): Bool {
         return second != b'p' && second != b'r'
     }
     if (first == b'c') {
-        return second <= b'r'
+        return second <= b's'
     }
     return false
 }

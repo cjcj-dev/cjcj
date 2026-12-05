@@ -255,10 +255,20 @@ public class StringConvertor {
         return builder.toString()
     }
 
+    public static func RecoverForArkTSSource(str: String): String {
+        return escapeString(str, { byte =>
+            if (byte == b'$') { Some("\\$") } else { escapeForRecover(byte) }
+        })
+    }
+
     public static func EscapeToJsonString(str: String): String {
+        return escapeString(str, escapeForJson)
+    }
+
+    private static func escapeString(str: String, escape: (UInt8) -> Option<String>): String {
         let result = ArrayList<UInt8>()
         for (byte in str.toArray()) {
-            if (let Some(escaped) <- escapeForJson(byte)) {
+            if (let Some(escaped) <- escape(byte)) {
                 for (escapedByte in escaped.toArray()) {
                     result.add(escapedByte)
                 }

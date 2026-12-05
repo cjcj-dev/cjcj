@@ -1064,3 +1064,17 @@ public func InsertSyntheticClassDecl(decl: ClassLikeDecl, file: File): Unit {
     synthetic.moduleName = GetRootPackageName(decl.fullPackageName)
     file.decls.add(synthetic)
 }
+
+public func IsArkTSPrepared(decl: Decl): Bool {
+    return match (decl.astKind) {
+        case ASTKind.FUNC_DECL => decl.TestAttr(Attribute.ARKTS_FUNCTION_WRAPPER)
+        case ASTKind.CLASS_DECL => decl.TestAttr(Attribute.ARKTS_CLASS_WRAPPER) ||
+            decl.TestAttr(Attribute.ARKTS_INTERFACE_WRAPPER)
+        case ASTKind.INTERFACE_DECL => decl.TestAttr(Attribute.ARKTS_INTERFACE_WRAPPER)
+        case _ => false
+    }
+}
+
+public func IsExternalForeign(decl: Decl): Bool {
+    return decl.TestAttr(Attribute.FOREIGN) && !IsArkTSPrepared(decl)
+}

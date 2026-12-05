@@ -12,6 +12,10 @@ import cjcj::ast.Ty as ASTTy
 import cjcj::basic.{DiagnosticBuilder, DiagnosticEngine}
 
 public interface SemaCjoManager {
+    func GetPackageCjoVersion(fullPackageName: String): (UInt8, UInt8) {
+        let _ = fullPackageName
+        return (0u8, 0u8)
+    }
     func GetPackageNameByImport(importSpec: ASTImportSpec): String
     func GetPackageMembers(fullPackageName: String): HashMap<String, ArrayList<ASTDecl>>
     func AddGeneratedDeclToDeclMap(decl: ASTDecl): Unit

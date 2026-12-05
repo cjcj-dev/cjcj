@@ -236,6 +236,9 @@ public class ImportSpec <: Node {
     public var content: ImportContent = ImportContent()
     public let annotations: ArrayList<Annotation> = ArrayList<Annotation>()
     public var withImplicitExport: Bool = true
+    public var isCompilerInjectedImport: Bool = false
+    public var hidesFromNameLookup: Bool = false
+    public var implicitDependencyPackage: String = ""
 
     public init() {
         super(ASTKind.IMPORT_SPEC)

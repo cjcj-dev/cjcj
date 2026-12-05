@@ -32,9 +32,11 @@ class StdPackageManglePrefixGuardTest {
             ("std.ast.native", "cg"), ("std.env.native", "ch"), ("std.process.native", "ci"),
             ("std.time.native", "cj"), ("std.regex.native", "ck"), ("std.posix.native", "cl"),
             ("std.crypto.digest", "cm"), ("std.crypto.cipher", "cn"), ("std.math.numeric", "co"),
-            ("std.math.native", "cp"), ("std.math.numeric.native", "cq"), ("std.concurrent", "cr")
+            ("std.math.native", "cp"), ("std.math.numeric.native", "cq"), ("std.concurrent", "cr"),
+            ("std.interop.arkts", "cs")
         ]
-        @Expect(table.size, 66)
+        @Expect(table.size, 67)
+        @Expect(MANGLE_STDPKG_MAP("cs") ?? "", "std.interop.arkts")
         for ((pkgName, code) in table) {
             @Expect(StdPackageMangle(pkgName) ?? "", code)
         }

@@ -127,7 +127,7 @@ const MF_BUILT_IN_TYPE_C_POINTER: UInt8 = 2u8
 const MF_BUILT_IN_TYPE_C_STRING: UInt8 = 3u8
 const MF_BUILT_IN_TYPE_C_FUNC: UInt8 = 4u8
 
-// AnnoKind enum ordinals. ModuleFormat.fbs:376-388; ModuleFormat_generated.h:763-781.
+// AnnoKind ordinals in cangjie_compiler 0ea00df1, schema/CjoFormat.fbs:322-339.
 const MF_ANNO_KIND_DEPRECATED: UInt16 = 0u16
 const MF_ANNO_KIND_TEST_REGISTRATION: UInt16 = 1u16
 const MF_ANNO_KIND_FROZEN: UInt16 = 2u16
@@ -139,6 +139,11 @@ const MF_ANNO_KIND_OBJC_IMPL: UInt16 = 7u16
 const MF_ANNO_KIND_FOREIGN_NAME: UInt16 = 8u16
 const MF_ANNO_KIND_JAVA_HAS_DEFAULT: UInt16 = 9u16
 const MF_ANNO_KIND_ANNOTATION: UInt16 = 10u16
+public const MF_ANNO_KIND_JAVA: UInt16 = 11u16
+public const MF_ANNO_KIND_OBJ_C: UInt16 = 12u16
+public const MF_ANNO_KIND_ARKTS: UInt16 = 13u16
+public const MF_ANNO_KIND_RAW_VALUE: UInt16 = 14u16
+public const MF_ANNO_KIND_HAS_THIS: UInt16 = 15u16
 
 // ExprKind enum ordinals. ModuleFormat.fbs:404-445; ModuleFormat_generated.h:820-901.
 const MF_EXPR_KIND_INVALID_EXPR: UInt16 = 0u16

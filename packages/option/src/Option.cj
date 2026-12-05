@@ -274,6 +274,7 @@ public open class GlobalOptions <: Option {
     public var cangjieHome: String = ""
     public var output: String = "./"
     public var outputDir: MaybeString = MaybeString()
+    public var enableArktsInterop: Bool = true
     public var outputJavaGenDir: MaybeString = MaybeString()
     public var outputObjCGenDir: String = ""
     public let importPaths: ArrayList<String> = ArrayList<String>()
@@ -468,6 +469,7 @@ public open class GlobalOptions <: Option {
         output = other.output
         outputDir.hasValue = other.outputDir.hasValue
         outputDir.value = other.outputDir.value
+        enableArktsInterop = other.enableArktsInterop
         outputJavaGenDir.hasValue = other.outputJavaGenDir.hasValue
         outputJavaGenDir.value = other.outputJavaGenDir.value
         outputObjCGenDir = other.outputObjCGenDir
@@ -1801,6 +1803,7 @@ public open class GlobalOptions <: Option {
             BoolToSerializedString(disableCodeGen),
             BoolToSerializedString(enableLocalMode),
             BoolToSerializedString(disableDeserializer),
+            BoolToSerializedString(enableArktsInterop),
             AggressiveParallelCompileToSerializedString(),
         ]
     }

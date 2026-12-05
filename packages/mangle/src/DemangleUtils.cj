@@ -68,6 +68,7 @@ func MANGLE_STDPKG_MAP(pkg: String): Option<String> {
         case "cp" => "std.math.native"
         case "cq" => "std.math.numeric.native"
         case "cr" => "std.concurrent"
+        case "cs" => "std.interop.arkts"
         case _ => None
     }
 }

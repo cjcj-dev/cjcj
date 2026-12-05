@@ -1079,6 +1079,71 @@ public enum DiagKindRefactor {
     | parse_local_mode_disabled
     | parse_unexpected_modal_type
     | sema_local_api_disabled
+    | parse_foreign_name_on_arkts_constructor
+    | parse_arkts_rest_param_on_block
+    | parse_arkts_raw_value_on_block
+    | parse_arkts_has_this_on_block
+    | parse_arkts_rest_param_non_foreign_not_supported
+    | parse_raw_value_not_literal
+    | parse_has_this_invalid_argument
+    | parse_rest_param_function_has_named_params
+    | sema_arkts_requires_experimental
+    | sema_arkts_requires_ohos_target
+    | sema_arkts_bridge_pending
+    | sema_arkts_foreign_var_unsupported
+    | sema_arkts_exported_var_unsupported_type
+    | sema_arkts_global_var_not_foreign_func
+    | sema_arkts_global_var_has_params
+    | sema_arkts_global_var_value_invalid
+    | sema_arkts_enum_member
+    | sema_arkts_enum_generic
+    | sema_arkts_enum_super
+    | sema_arkts_enum_non_exhaustive
+    | sema_arkts_enum_payload
+    | sema_arkts_enum_payload_arity
+    | sema_arkts_raw_value_misplaced
+    | sema_arkts_raw_value_payload_ctor
+    | sema_arkts_enum_value_type_mismatch
+    | sema_arkts_foreign_wrapper_unavailable
+    | sema_arkts_foreign_unsupported_signature
+    | sema_arkts_foreign_support_unavailable
+    | sema_arkts_foreign_param_type_unsupported
+    | sema_arkts_foreign_ret_type_unsupported
+    | sema_arkts_foreign_option_invalid
+    | sema_arkts_foreign_option_duplicated
+    | sema_arkts_option_invalid
+    | sema_arkts_option_duplicated
+    | sema_arkts_foreign_module_empty
+    | sema_arkts_foreign_name_empty
+    | sema_arkts_foreign_namespace_empty
+    | sema_arkts_foreign_namespace_invalid
+    | sema_arkts_option_empty
+    | sema_arkts_namespace_invalid
+    | sema_arkts_foreign_rest_type_unsupported
+    | sema_arkts_foreign_named_param_without_default
+    | sema_arkts_foreign_module_path_invalid
+    | sema_arkts_foreign_external_type_deferred
+    | sema_arkts_foreign_class_invalid
+    | sema_arkts_write_only_read
+    | sema_arkts_write_only_placement_invalid
+    | sema_arkts_foreign_interface_invalid
+    | sema_arkts_foreign_interface_impl_invalid
+    | sema_arkts_entry_shape_not_supported
+    | sema_arkts_has_this_not_supported
+    | sema_arkts_entry_name_duplicated
+    | sema_arkts_entry_generated_name_conflict
+    | sema_arkts_option_module_only_foreign
+    | sema_arkts_annotation_placement_invalid
+    | sema_arkts_generic_foreign_unsupported
+    | sema_arkts_foreign_named_param_not_option
+    | sema_arkts_foreign_function_generic
+    | sema_arkts_module_path_invalid
+    | sema_arkts_has_this_placement_invalid
+    | sema_arkts_has_this_global_var_conflict
+    | sema_arkts_has_this_overload_conflict
+    | sema_arkts_has_this_type_unsupported
+    | sema_arkts_decl_cannot_be_extended
+    | sema_arkts_foreign_runtime_unavailable
 }
 
 public class ErrorData {
@@ -3004,6 +3069,71 @@ public let errorData: Array<ErrorData> = [
     ErrorData(message: "local mode is disabled", mainHint: "local mode is not available in this compiler build", otherHints: []),
     ErrorData(message: "unexpected modal type here", mainHint: "this type cannot carry a local-mode suffix", otherHints: []),
     ErrorData(message: "cannot use local API '%s' when local mode is disabled", mainHint: "", otherHints: []),
+    ErrorData(message: "'@ForeignName' cannot be used on an '@ArkTS foreign' constructor", mainHint: "the constructor maps to 'new'", otherHints: []),
+    ErrorData(message: "'@RestParam' cannot be applied to a foreign block; annotate the final parameter of a member function instead", mainHint: "", otherHints: []),
+    ErrorData(message: "'@RawValue' cannot be applied to a foreign block; annotate an enum constructor instead", mainHint: "", otherHints: []),
+    ErrorData(message: "'@HasThis' cannot be applied to a foreign block; annotate one foreign function instead", mainHint: "", otherHints: []),
+    ErrorData(message: "'@RestParam' on a non-foreign '@ArkTS' declaration is not supported yet: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "argument of @RawValue should be a numeric, string or boolean literal", mainHint: "expected a literal value here", otherHints: []),
+    ErrorData(message: "annotation '@HasThis' requires exactly one unnamed type argument, e.g. '@HasThis[TypeName]'", mainHint: "expected a type name here", otherHints: []),
+    ErrorData(message: "a function with a rest parameter must not declare named parameters", mainHint: "rest parameter declared here", otherHints: ["a named parameter is declared here"]),
+    ErrorData(message: "ArkTS interop is an experimental feature and requires the '--experimental' compiler option", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS interop is only available when targeting OHOS; the current target is not OHOS", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS foreign declaration is not supported in this compiler build", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS foreign variable is not supported; declare it as '@ArkTS[globalVar: true] foreign func': %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS exported variable type is not supported: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "@ArkTS[globalVar: true] can only annotate a 'foreign func': %s", mainHint: "", otherHints: []),
+    ErrorData(message: "@ArkTS[globalVar: true] 'foreign func' must have no parameters: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "'globalVar' option of '@ArkTS' requires a boolean literal", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS foreign enum cannot have member functions: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS enum cannot be generic: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS enum cannot have super interfaces: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS enum must be exhaustive: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS enum constructors cannot have payload parameters: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS foreign enum constructor '%s' must have exactly one associated value", mainHint: "", otherHints: []),
+    ErrorData(message: "@RawValue can only annotate a constructor of an '@ArkTS' enum: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "@RawValue cannot annotate a 'foreign enum' constructor with associated values: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "ArkTS enum value type mismatch: expected %s, found %s", mainHint: "", otherHints: []),
+    ErrorData(message: "cannot generate wrapper for '@ArkTS foreign' function: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "@ArkTS foreign function '%s' has a signature that ArkTS interop does not support", mainHint: "", otherHints: []),
+    ErrorData(message: "@ArkTS foreign function '%s' requires ArkTS interop declarations that are not available; check the project's ArkTS interop dependencies", mainHint: "", otherHints: []),
+    ErrorData(message: "parameter '%s' of @ArkTS foreign function '%s' has unsupported type '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "return type '%s' of @ArkTS foreign function '%s' is not supported", mainHint: "", otherHints: []),
+    ErrorData(message: "options of @ArkTS foreign function '%s' must be string literals among 'module', 'namespace' and 'foreignName', or the boolean option 'globalVar'", mainHint: "", otherHints: []),
+    ErrorData(message: "duplicated option '%s' in @ArkTS foreign function '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "options of '@ArkTS' must be string literals among 'module', 'namespace' and 'foreignName', or the boolean option 'globalVar'", mainHint: "", otherHints: []),
+    ErrorData(message: "duplicated option '%s' in '@ArkTS'", mainHint: "", otherHints: []),
+    ErrorData(message: "'module' option of @ArkTS foreign function '%s' must not be an empty string", mainHint: "", otherHints: []),
+    ErrorData(message: "'foreignName' option of @ArkTS foreign function '%s' must not be an empty string", mainHint: "", otherHints: []),
+    ErrorData(message: "'namespace' option of @ArkTS foreign function '%s' must not be an empty string", mainHint: "", otherHints: []),
+    ErrorData(message: "'namespace' option '%s' of @ArkTS foreign function '%s' must be a dot-separated identifier path with no empty segments", mainHint: "", otherHints: []),
+    ErrorData(message: "'%s' option of '@ArkTS' must not be an empty string", mainHint: "", otherHints: []),
+    ErrorData(message: "'namespace' option '%s' of '@ArkTS' must be a dot-separated identifier path with no empty segments", mainHint: "", otherHints: []),
+    ErrorData(message: "rest parameter '%s' of @ArkTS foreign function '%s' must have type 'Array<T>', not '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "named parameter '%s' of @ArkTS foreign declaration '%s' must have a default value", mainHint: "", otherHints: []),
+    ErrorData(message: "'module' option '%s' of @ArkTS foreign function '%s' must be an ArkTS module specifier", mainHint: "", otherHints: []),
+    ErrorData(message: "the reference semantics of the external ArkTS type '%s' is not available in this version", mainHint: "", otherHints: []),
+    ErrorData(message: "invalid @ArkTS foreign class '%s': %s", mainHint: "", otherHints: []),
+    ErrorData(message: "property '%s' is write-only and cannot be read", mainHint: "", otherHints: []),
+    ErrorData(message: "invalid @WriteOnly placement: %s; only a 'mut prop' member of an '@ArkTS' class or interface is allowed", mainHint: "", otherHints: []),
+    ErrorData(message: "invalid @ArkTS foreign interface '%s': %s", mainHint: "", otherHints: []),
+    ErrorData(message: "Cangjie type '%s' cannot implement @ArkTS foreign interface '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "the shape of '@ArkTS' entry '%s' is not supported yet: %s", mainHint: "", otherHints: []),
+    ErrorData(message: "'@HasThis' is not supported: the ArkTS function carrier that the annotation needs is not available", mainHint: "", otherHints: []),
+    ErrorData(message: "duplicate @ArkTS entry name '%s' in package '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "declaration '%s' conflicts with a name reserved for generated ArkTS entry code", mainHint: "", otherHints: []),
+    ErrorData(message: "'module' option is only valid on @ArkTS foreign declarations, not on '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "'@ArkTS' cannot be used on %s '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "generic '@ArkTS foreign' declaration '%s' is not supported", mainHint: "", otherHints: []),
+    ErrorData(message: "named parameter '%s' of @ArkTS foreign declaration '%s' must have type 'Option<T>', not '%s'", mainHint: "", otherHints: []),
+    ErrorData(message: "@ArkTS function '%s' must not be generic", mainHint: "", otherHints: []),
+    ErrorData(message: "'module' option '%s' of @ArkTS %s '%s' must be an ArkTS module specifier - a module name such as '@ohos.util' or 'utils', or a project ETS source path such as 'entry/src/main/ets/Foo' - not a './' or '../' relative path, a backslash spelling, an OS-absolute, drive-absolute or UNC path", mainHint: "", otherHints: []),
+    ErrorData(message: "'@HasThis' can only annotate an '@ArkTS' foreign function, not %s", mainHint: "", otherHints: []),
+    ErrorData(message: "'@HasThis' conflicts with the '@ArkTS' option 'globalVar: true'; remove one of them", mainHint: "", otherHints: []),
+    ErrorData(message: "the '@HasThis' function '%s' cannot be overloaded; a '@HasThis' declaration must have a unique name in its package", mainHint: "", otherHints: []),
+    ErrorData(message: "type argument '%s' of '@HasThis' is not an ArkTS-compatible object type", mainHint: "", otherHints: []),
+    ErrorData(message: "'@ArkTS' declaration '%s' cannot be extended", mainHint: "", otherHints: []),
+    ErrorData(message: "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support", mainHint: "", otherHints: []),
 ]
 
 public let rDiagSeveritys: Array<DiagSeverity> = [
@@ -3750,6 +3880,71 @@ public let rDiagSeveritys: Array<DiagSeverity> = [
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
     DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
+    DiagSeverity.DS_ERROR,
 ]
 
 public let rWarnGroups: Array<WarnGroup> = [
@@ -4490,6 +4685,71 @@ public let rWarnGroups: Array<WarnGroup> = [
     WarnGroup.NONE,
     WarnGroup.UNEXPECTED_CFG,
     WarnGroup.DEPRECATED,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
+    WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
     WarnGroup.NONE,
@@ -5257,8 +5517,73 @@ public let RE_DIAG_KIND_STR: Array<String> = [
     "parse_local_mode_disabled",
     "parse_unexpected_modal_type",
     "sema_local_api_disabled",
+    "parse_foreign_name_on_arkts_constructor",
+    "parse_arkts_rest_param_on_block",
+    "parse_arkts_raw_value_on_block",
+    "parse_arkts_has_this_on_block",
+    "parse_arkts_rest_param_non_foreign_not_supported",
+    "parse_raw_value_not_literal",
+    "parse_has_this_invalid_argument",
+    "parse_rest_param_function_has_named_params",
+    "sema_arkts_requires_experimental",
+    "sema_arkts_requires_ohos_target",
+    "sema_arkts_bridge_pending",
+    "sema_arkts_foreign_var_unsupported",
+    "sema_arkts_exported_var_unsupported_type",
+    "sema_arkts_global_var_not_foreign_func",
+    "sema_arkts_global_var_has_params",
+    "sema_arkts_global_var_value_invalid",
+    "sema_arkts_enum_member",
+    "sema_arkts_enum_generic",
+    "sema_arkts_enum_super",
+    "sema_arkts_enum_non_exhaustive",
+    "sema_arkts_enum_payload",
+    "sema_arkts_enum_payload_arity",
+    "sema_arkts_raw_value_misplaced",
+    "sema_arkts_raw_value_payload_ctor",
+    "sema_arkts_enum_value_type_mismatch",
+    "sema_arkts_foreign_wrapper_unavailable",
+    "sema_arkts_foreign_unsupported_signature",
+    "sema_arkts_foreign_support_unavailable",
+    "sema_arkts_foreign_param_type_unsupported",
+    "sema_arkts_foreign_ret_type_unsupported",
+    "sema_arkts_foreign_option_invalid",
+    "sema_arkts_foreign_option_duplicated",
+    "sema_arkts_option_invalid",
+    "sema_arkts_option_duplicated",
+    "sema_arkts_foreign_module_empty",
+    "sema_arkts_foreign_name_empty",
+    "sema_arkts_foreign_namespace_empty",
+    "sema_arkts_foreign_namespace_invalid",
+    "sema_arkts_option_empty",
+    "sema_arkts_namespace_invalid",
+    "sema_arkts_foreign_rest_type_unsupported",
+    "sema_arkts_foreign_named_param_without_default",
+    "sema_arkts_foreign_module_path_invalid",
+    "sema_arkts_foreign_external_type_deferred",
+    "sema_arkts_foreign_class_invalid",
+    "sema_arkts_write_only_read",
+    "sema_arkts_write_only_placement_invalid",
+    "sema_arkts_foreign_interface_invalid",
+    "sema_arkts_foreign_interface_impl_invalid",
+    "sema_arkts_entry_shape_not_supported",
+    "sema_arkts_has_this_not_supported",
+    "sema_arkts_entry_name_duplicated",
+    "sema_arkts_entry_generated_name_conflict",
+    "sema_arkts_option_module_only_foreign",
+    "sema_arkts_annotation_placement_invalid",
+    "sema_arkts_generic_foreign_unsupported",
+    "sema_arkts_foreign_named_param_not_option",
+    "sema_arkts_foreign_function_generic",
+    "sema_arkts_module_path_invalid",
+    "sema_arkts_has_this_placement_invalid",
+    "sema_arkts_has_this_global_var_conflict",
+    "sema_arkts_has_this_overload_conflict",
+    "sema_arkts_has_this_type_unsupported",
+    "sema_arkts_decl_cannot_be_extended",
+    "sema_arkts_foreign_runtime_unavailable",
 ]
-public let RE_DIAG_KIND_STR_SIZE: Int64 = 743
+public let RE_DIAG_KIND_STR_SIZE: Int64 = 808
 
 public func DiagKindIndex(kind: DiagKind): Int64 {
     return match (kind) {
@@ -6298,6 +6623,71 @@ public func DiagKindRefactorIndex(kind: DiagKindRefactor): Int64 {
         case DiagKindRefactor.parse_local_mode_disabled => 740
         case DiagKindRefactor.parse_unexpected_modal_type => 741
         case DiagKindRefactor.sema_local_api_disabled => 742
+        case DiagKindRefactor.parse_foreign_name_on_arkts_constructor => 743
+        case DiagKindRefactor.parse_arkts_rest_param_on_block => 744
+        case DiagKindRefactor.parse_arkts_raw_value_on_block => 745
+        case DiagKindRefactor.parse_arkts_has_this_on_block => 746
+        case DiagKindRefactor.parse_arkts_rest_param_non_foreign_not_supported => 747
+        case DiagKindRefactor.parse_raw_value_not_literal => 748
+        case DiagKindRefactor.parse_has_this_invalid_argument => 749
+        case DiagKindRefactor.parse_rest_param_function_has_named_params => 750
+        case DiagKindRefactor.sema_arkts_requires_experimental => 751
+        case DiagKindRefactor.sema_arkts_requires_ohos_target => 752
+        case DiagKindRefactor.sema_arkts_bridge_pending => 753
+        case DiagKindRefactor.sema_arkts_foreign_var_unsupported => 754
+        case DiagKindRefactor.sema_arkts_exported_var_unsupported_type => 755
+        case DiagKindRefactor.sema_arkts_global_var_not_foreign_func => 756
+        case DiagKindRefactor.sema_arkts_global_var_has_params => 757
+        case DiagKindRefactor.sema_arkts_global_var_value_invalid => 758
+        case DiagKindRefactor.sema_arkts_enum_member => 759
+        case DiagKindRefactor.sema_arkts_enum_generic => 760
+        case DiagKindRefactor.sema_arkts_enum_super => 761
+        case DiagKindRefactor.sema_arkts_enum_non_exhaustive => 762
+        case DiagKindRefactor.sema_arkts_enum_payload => 763
+        case DiagKindRefactor.sema_arkts_enum_payload_arity => 764
+        case DiagKindRefactor.sema_arkts_raw_value_misplaced => 765
+        case DiagKindRefactor.sema_arkts_raw_value_payload_ctor => 766
+        case DiagKindRefactor.sema_arkts_enum_value_type_mismatch => 767
+        case DiagKindRefactor.sema_arkts_foreign_wrapper_unavailable => 768
+        case DiagKindRefactor.sema_arkts_foreign_unsupported_signature => 769
+        case DiagKindRefactor.sema_arkts_foreign_support_unavailable => 770
+        case DiagKindRefactor.sema_arkts_foreign_param_type_unsupported => 771
+        case DiagKindRefactor.sema_arkts_foreign_ret_type_unsupported => 772
+        case DiagKindRefactor.sema_arkts_foreign_option_invalid => 773
+        case DiagKindRefactor.sema_arkts_foreign_option_duplicated => 774
+        case DiagKindRefactor.sema_arkts_option_invalid => 775
+        case DiagKindRefactor.sema_arkts_option_duplicated => 776
+        case DiagKindRefactor.sema_arkts_foreign_module_empty => 777
+        case DiagKindRefactor.sema_arkts_foreign_name_empty => 778
+        case DiagKindRefactor.sema_arkts_foreign_namespace_empty => 779
+        case DiagKindRefactor.sema_arkts_foreign_namespace_invalid => 780
+        case DiagKindRefactor.sema_arkts_option_empty => 781
+        case DiagKindRefactor.sema_arkts_namespace_invalid => 782
+        case DiagKindRefactor.sema_arkts_foreign_rest_type_unsupported => 783
+        case DiagKindRefactor.sema_arkts_foreign_named_param_without_default => 784
+        case DiagKindRefactor.sema_arkts_foreign_module_path_invalid => 785
+        case DiagKindRefactor.sema_arkts_foreign_external_type_deferred => 786
+        case DiagKindRefactor.sema_arkts_foreign_class_invalid => 787
+        case DiagKindRefactor.sema_arkts_write_only_read => 788
+        case DiagKindRefactor.sema_arkts_write_only_placement_invalid => 789
+        case DiagKindRefactor.sema_arkts_foreign_interface_invalid => 790
+        case DiagKindRefactor.sema_arkts_foreign_interface_impl_invalid => 791
+        case DiagKindRefactor.sema_arkts_entry_shape_not_supported => 792
+        case DiagKindRefactor.sema_arkts_has_this_not_supported => 793
+        case DiagKindRefactor.sema_arkts_entry_name_duplicated => 794
+        case DiagKindRefactor.sema_arkts_entry_generated_name_conflict => 795
+        case DiagKindRefactor.sema_arkts_option_module_only_foreign => 796
+        case DiagKindRefactor.sema_arkts_annotation_placement_invalid => 797
+        case DiagKindRefactor.sema_arkts_generic_foreign_unsupported => 798
+        case DiagKindRefactor.sema_arkts_foreign_named_param_not_option => 799
+        case DiagKindRefactor.sema_arkts_foreign_function_generic => 800
+        case DiagKindRefactor.sema_arkts_module_path_invalid => 801
+        case DiagKindRefactor.sema_arkts_has_this_placement_invalid => 802
+        case DiagKindRefactor.sema_arkts_has_this_global_var_conflict => 803
+        case DiagKindRefactor.sema_arkts_has_this_overload_conflict => 804
+        case DiagKindRefactor.sema_arkts_has_this_type_unsupported => 805
+        case DiagKindRefactor.sema_arkts_decl_cannot_be_extended => 806
+        case DiagKindRefactor.sema_arkts_foreign_runtime_unavailable => 807
     }
 }
 
@@ -6345,6 +6735,10 @@ public func GetDiagnoseCategory(diagKind: DiagKindRefactor): DiagCategory {
         return DiagCategory.CONDITIONAL_COMPILATION
     }
     let idx = DiagKindRefactorIndex(diagKind)
+    if (idx >= DiagKindRefactorIndex(DiagKindRefactor.sema_arkts_requires_experimental) &&
+        idx <= DiagKindRefactorIndex(DiagKindRefactor.sema_arkts_foreign_runtime_unavailable)) { return DiagCategory.SEMA }
+    if (idx >= DiagKindRefactorIndex(DiagKindRefactor.parse_foreign_name_on_arkts_constructor) &&
+        idx <= DiagKindRefactorIndex(DiagKindRefactor.parse_rest_param_function_has_named_params)) { return DiagCategory.PARSE }
     if (idx > DiagKindRefactorIndex(DiagKindRefactor.lex_diag_begin) &&
         idx < DiagKindRefactorIndex(DiagKindRefactor.lex_diag_end)) { return DiagCategory.LEX }
     if (idx > DiagKindRefactorIndex(DiagKindRefactor.parse_diag_begin) &&
