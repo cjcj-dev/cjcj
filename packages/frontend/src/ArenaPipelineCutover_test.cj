@@ -557,8 +557,10 @@ public func store(dst: Box, src: Box): Unit { update(dst, src) }
                 let ir = functions[0]
                 let typeInfoPtr = if (getVariable("CJCJ_OPAQUE_POINTERS") == Some("1")) { "ptr" } else { "%TypeInfo*" }
                 @Expect(ir.contains(typeInfoPtr + " %ti.T") && ir.contains(typeInfoPtr + " %ti.R"))
-                let nullArgs = ir.split("\n").filter({ line => line.contains(typeInfoPtr + " null") }).toArray()
-                @Expect(nullArgs, Array<String>())
+                // Debug declarations can describe an unavailable location with metadata ptr null.
+                for (line in ir.split("\n") where !line.contains("@llvm.dbg.declare(")) {
+                    @Expect(!line.contains(typeInfoPtr + " null"))
+                }
             } finally {
                 ClearPackageModules(modules)
             }
