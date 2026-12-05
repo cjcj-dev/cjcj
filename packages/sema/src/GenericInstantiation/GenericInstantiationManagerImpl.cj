@@ -143,7 +143,6 @@ internal func ValidateAndCollectBoxNodes(pkg: Package): (Bool, ArrayList<Node>) 
 
 // C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
 internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () -> Unit,
-    validatePartition!: Option<(Package) -> Bool> = None,
     validatePartitionFused!: Option<(Package) -> (Bool, ArrayList<Node>)> = None): Unit {
     try (recorder = ProfileRecorder("GenericInstantiatePackage", "ValidateUsedNodesAndUnsetBoxStatus")) {
         if (let Some(fusedCheck) <- validatePartitionFused) {
@@ -154,9 +153,6 @@ internal func ValidateAndUnsetBoxStatus(pkg: Package, jobs: Int64, validate: () 
             if (!valid) { validate() }
             pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
             for (node in marked) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
-            return
-        }
-        if ((let Some(check) <- validatePartition) && jobs > 1 && ValidateBoxPartitions(pkg, jobs, check, validate)) {
             return
         }
         validate()
@@ -178,43 +174,6 @@ private func ValidateBoxPartitionsFused(pkg: Package, jobs: Int64, check: (Packa
     queue.RunAndWaitForAllTasksCompleted()
     var valid = true
     let markedByPartition = ArrayList<ArrayList<Node>>(partitions.size)
-    for (result in results) {
-        let (ok, marked) = result.get()
-        valid = valid && ok
-        markedByPartition.add(marked)
-    }
-    // Replay with the original package root, visit order, and diagnostic
-    // ranges. Successful partitions never publish speculative diagnostics.
-    if (!valid) { replayDiagnostics() }
-    pkg.DisableAttr(Attribute.NEED_AUTO_BOX)
-    for (marked in markedByPartition) {
-        for (node in marked) { node.DisableAttr(Attribute.NEED_AUTO_BOX) }
-    }
-    return true
-}
-
-private func ValidateBoxPartitions(pkg: Package, jobs: Int64, check: (Package) -> Bool,
-    replayDiagnostics: () -> Unit): Bool {
-    let partitions = BuildDisjointPackagePartitions(pkg, jobs) ?? return false
-
-    let queue = TaskQueue(partitions.size)
-    let results = ArrayList<TaskResult<(Bool, ArrayList<Node>)>>(partitions.size)
-    for (part in partitions) {
-        results.add(queue.AddTask<(Bool, ArrayList<Node>)>({ =>
-            let valid = check(part)
-            // The validator prunes generics and stops on an invalid node. Box
-            // cleanup still covers the whole syntax, even in those subtrees.
-            let marked = ArrayList<Node>()
-            Walker(part, visitPre: { node: Node =>
-                if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { marked.add(node) }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
-            (valid, marked)
-        }))
-    }
-    queue.RunAndWaitForAllTasksCompleted()
-    var valid = true
-    let markedByPartition = ArrayList<ArrayList<Node>>()
     for (result in results) {
         let (ok, marked) = result.get()
         valid = valid && ok
@@ -2844,11 +2803,7 @@ class GenericInstantiationManagerImpl {
         // Clones own their syntax. Walk the source files afterward, and keep
         // imported roots from the same file together (inline members may nest).
         RearrangeGroups(IndependentRoots(pkg.genericInstantiatedDecls), jobs)
-        if (pkg.semaTable.isSome()) {
-            for (file in pkg.files) { RearrangeReferencesInNode(file, serial) }
-        } else {
-            RearrangeGroups(IndependentRoots(pkg.files), jobs)
-        }
+        RearrangeGroups(IndependentRoots(pkg.files), jobs)
         let imported = ArrayList<ArrayList<Node>>()
         let byFile = HashMap<Int64, ArrayList<Node>>()
         for (decl in pkg.srcImportedNonGenericDecls) {

@@ -475,19 +475,6 @@ public class NodeFactMap<T> {
             for ((node, value) in values) { this[node] = value }
         }
     }
-
-    func CopyTo(target: NodeFactMap<T>): Unit {
-        // Only full forks copy dense facts. Body deltas have sparse storage.
-        if (!local.isEmpty()) {
-            if (owner != target.owner) { throw IllegalStateException("Cannot copy dense facts between owners") }
-            for (index in 0..local.size) {
-                if (let Some(value) <- local[index]) { target.SetLocal(index, value) }
-            }
-        }
-        if (let Some(values) <- sparse) {
-            for ((node, value) in values) { target[node] = value }
-        }
-    }
 }
 
 public class NodeReachabilityMap {
@@ -583,20 +570,6 @@ public class NodeReachabilityMap {
             for ((node, value) in values) { this[node] = value }
         }
     }
-
-    func CopyTo(target: NodeReachabilityMap): Unit {
-        if (!local.isEmpty()) {
-            if (owner != target.owner) { throw IllegalStateException("Cannot copy dense facts between owners") }
-            for (pair in 0..(local.size / 2)) {
-                let word = pair * 2
-                let present = local[word]
-                if (present != 0) { target.MergeWord(word, present, local[word + 1] & present) }
-            }
-        }
-        if (let Some(values) <- sparse) {
-            for ((node, value) in values) { target[node] = value }
-        }
-    }
 }
 
 public class ASTContext {
@@ -676,130 +649,41 @@ public class ASTContext {
     // Create at the declaration barrier. Body workers install BodyTypeckResults
     // to isolate AST edits along with the local compiler facts below.
     // No Reset() here: constructing a worker must not reset process symbol IDs.
-    private init(parent: ASTContext, overlay!: Bool = false) {
+    private init(parent: ASTContext) {
         nodeIds = parent.nodeIds
-        // A snapshot made before seeding keeps its rows sparse even if the
-        // coordinator later assigns IDs to the same nodes.
-        factOwner = if (overlay || !nodeIds.seeded) { SPARSE_FACT_OWNER } else { parent.factOwner }
+        factOwner = SPARSE_FACT_OWNER
         nodeIdPackage = None
-        invertedIndex = if (overlay) { parent.invertedIndex } else { parent.invertedIndex.Clone() }
+        invertedIndex = parent.invertedIndex
         searcher = Searcher(invertedIndex)
         targetTypeMap = NodeFactMap<Ty>(factOwner)
         bodyLastTargetTypes = NodeFactMap<Ty>(factOwner)
         nodeTypeCheckCache = NodeFactMap<TypeCheckCache>(factOwner)
         bodyFuncArgReachable = NodeReachabilityMap(factOwner)
-        symbolTable = if (overlay) { parent.symbolTable } else { ArrayList<Symbol>() }
-        packageDecls = if (overlay) { parent.packageDecls } else { ArrayList<PackageDecl>() }
-        gcBlames = if (overlay) { parent.gcBlames } else { GCBlames() }
-        resolvedImportedDeclsMap = if (overlay) { parent.resolvedImportedDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
-        resolvedPackageMemberDeclsMap = if (overlay) { parent.resolvedPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
-        resolvedImplicitPackageMemberDeclsMap = if (overlay) { parent.resolvedImplicitPackageMemberDeclsMap } else { HashMap<String, HashMap<String, Decl>>() }
-        resolvedImportPackageNameMap = if (overlay) { parent.resolvedImportPackageNameMap } else { HashMap<Node, (String, Bool)>() }
-        resolvedPackageDeclMap = if (overlay) { parent.resolvedPackageDeclMap } else { HashMap<String, PackageDecl>() }
-        resolvedCjoPackageMemberDeclsMap = if (overlay) { parent.resolvedCjoPackageMemberDeclsMap } else { HashMap<String, HashMap<String, ArrayList<Decl>>>() }
-        resolvedUsedMacroDeclsMap = if (overlay) { parent.resolvedUsedMacroDeclsMap } else { HashMap<UInt64, HashMap<String, ArrayList<Decl>>>() }
-        mem2Decls = if (overlay) { parent.mem2Decls } else { HashMap<MemSig, ArrayList<Decl>>() }
-        subtypeDeclsMap = if (overlay) { parent.subtypeDeclsMap } else { HashMap<Node, ArrayList<Decl>>() }
-        declMap = if (overlay) { parent.declMap } else { HashMap<Names, ArrayList<Decl>>() }
-        enumConstructors = if (overlay) { parent.enumConstructors } else { HashMap<String, HashMap<UInt64, ArrayList<Decl>>>() }
-        varDeclToVarWithPatternDeclMap = if (overlay) { parent.varDeclToVarWithPatternDeclMap } else { ArrayList<OuterVarWithPatternDecl>() }
+        symbolTable = parent.symbolTable
+        packageDecls = parent.packageDecls
+        gcBlames = parent.gcBlames
+        resolvedImportedDeclsMap = parent.resolvedImportedDeclsMap
+        resolvedPackageMemberDeclsMap = parent.resolvedPackageMemberDeclsMap
+        resolvedImplicitPackageMemberDeclsMap = parent.resolvedImplicitPackageMemberDeclsMap
+        resolvedImportPackageNameMap = parent.resolvedImportPackageNameMap
+        resolvedPackageDeclMap = parent.resolvedPackageDeclMap
+        resolvedCjoPackageMemberDeclsMap = parent.resolvedCjoPackageMemberDeclsMap
+        resolvedUsedMacroDeclsMap = parent.resolvedUsedMacroDeclsMap
+        mem2Decls = parent.mem2Decls
+        subtypeDeclsMap = parent.subtypeDeclsMap
+        declMap = parent.declMap
+        enumConstructors = parent.enumConstructors
+        varDeclToVarWithPatternDeclMap = parent.varDeclToVarWithPatternDeclMap
         curPackage = parent.curPackage
         fullPackageName = parent.fullPackageName
         currentScopeLevel = parent.currentScopeLevel
         currentMaxDepth = parent.currentMaxDepth
         currentScopeName = parent.currentScopeName
-        if (overlay) {
-            bodyParent = Some(parent)
-            return
-        }
-        for (symbol in parent.symbolTable) { symbolTable.add(symbol) }
-        for (decl in parent.packageDecls) { packageDecls.add(decl) }
-        parent.targetTypeMap.CopyTo(targetTypeMap)
-        parent.lastTargetTypeMap.CopyTo(lastTargetTypeMap)
-        parent.funcArgReachable.CopyTo(funcArgReachable)
-        for ((key, value) in parent.resolvedImportPackageNameMap) { resolvedImportPackageNameMap[key] = value }
-        for ((key, value) in parent.resolvedPackageDeclMap) { resolvedPackageDeclMap[key] = value }
-        for ((key, values) in parent.resolvedImportedDeclsMap) {
-            let copied = HashMap<String, ArrayList<Decl>>()
-            for ((name, decls) in values) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copied[name] = copiedDecls
-            }
-            resolvedImportedDeclsMap[key] = copied
-        }
-        for ((key, values) in parent.resolvedPackageMemberDeclsMap) {
-            let copied = HashMap<String, ArrayList<Decl>>()
-            for ((name, decls) in values) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copied[name] = copiedDecls
-            }
-            resolvedPackageMemberDeclsMap[key] = copied
-        }
-        for ((key, values) in parent.resolvedCjoPackageMemberDeclsMap) {
-            let copied = HashMap<String, ArrayList<Decl>>()
-            for ((name, decls) in values) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copied[name] = copiedDecls
-            }
-            resolvedCjoPackageMemberDeclsMap[key] = copied
-        }
-        for ((key, values) in parent.resolvedUsedMacroDeclsMap) {
-            let copied = HashMap<String, ArrayList<Decl>>()
-            for ((name, decls) in values) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copied[name] = copiedDecls
-            }
-            resolvedUsedMacroDeclsMap[key] = copied
-        }
-        for ((key, values) in parent.enumConstructors) {
-            let copied = HashMap<UInt64, ArrayList<Decl>>()
-            for ((name, decls) in values) {
-                let copiedDecls = ArrayList<Decl>()
-                for (decl in decls) { copiedDecls.add(decl) }
-                copied[name] = copiedDecls
-            }
-            enumConstructors[key] = copied
-        }
-        for ((key, values) in parent.resolvedImplicitPackageMemberDeclsMap) {
-            let copied = HashMap<String, Decl>()
-            for ((name, decl) in values) { copied[name] = decl }
-            resolvedImplicitPackageMemberDeclsMap[key] = copied
-        }
-        for ((key, decls) in parent.mem2Decls) {
-            let copied = ArrayList<Decl>()
-            for (decl in decls) { copied.add(decl) }
-            mem2Decls[key] = copied
-        }
-        for ((node, decls) in parent.subtypeDeclsMap) {
-            let copied = ArrayList<Decl>()
-            for (decl in decls) { copied.add(decl) }
-            subtypeDeclsMap[node] = copied
-        }
-        for ((key, decls) in parent.declMap) {
-            let copied = ArrayList<Decl>()
-            for (decl in decls) { copied.add(decl) }
-            declMap[key] = copied
-        }
-        for ((ty, blames) in parent.gcBlames) {
-            let copied = HashMap<Ptr<Ty>, HashSet<Node>>()
-            for ((bound, nodes) in blames) {
-                let copiedNodes = HashSet<Node>()
-                for (node in nodes) { copiedNodes.add(node) }
-                copied[bound] = copiedNodes
-            }
-            gcBlames[ty] = copied
-        }
-        for (entry in parent.varDeclToVarWithPatternDeclMap) {
-            varDeclToVarWithPatternDeclMap.add(OuterVarWithPatternDecl(entry.varDecl, entry.patternDecl))
-        }
+        bodyParent = Some(parent)
     }
 
     public func ForkForBodyOverlay(): ASTContext {
-        return ASTContext(this, overlay: true)
+        return ASTContext(this)
     }
 
     private var bodyParent: Option<ASTContext> = None
@@ -876,10 +760,6 @@ public class ASTContext {
         let values = ArrayList<Decl>()
         declMap[names] = values
         return values
-    }
-
-    public func ForkForBody(): ASTContext {
-        return ASTContext(this)
     }
 
     public func Reset(): Unit {

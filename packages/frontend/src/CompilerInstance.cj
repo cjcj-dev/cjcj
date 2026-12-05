@@ -1,6 +1,5 @@
 package cjcj::frontend
 
-import cjcj::ast.Package as RealASTPackage
 import cjcj::ast.PackageDecl as RealASTPackageDecl
 import cjcj::ast.StructTy as RealASTStructTy
 import cjcj::ast.PrintNode
@@ -252,7 +251,6 @@ public class CompilerInstance {
     // Decl/LambdaExpr node); read by MangleFilteredPrefix_test to pin the lazy filter at the production entry.
     let mangleFilteredPrefixCalls: AtomicInt64 = AtomicInt64(0)
     public let srcPkgs: ArrayList<Package> = ArrayList<Package>()
-    public let realASTPkgs: HashMap<Node, RealASTPackage> = HashMap<Node, RealASTPackage>()
     public var chirData: Option<CHIRData> = Some(CHIRData())
     public var faithfulSemaInstance: Option<FaithfulSemaCompilerInstance> = None
     private var faithfulTypeChecker: Option<FaithfulSemaTypeChecker> = None
@@ -351,7 +349,6 @@ public class CompilerInstance {
                 info.srcPkgs.add(pkg)
             }
             srcPkgs.clear()
-            realASTPkgs.clear()
             pkgs.clear()
 
             // 7) ASTContext map
@@ -574,12 +571,7 @@ public class CompilerInstance {
     }
 
     public func PerformImportPackage(): Bool {
-        var ret = getCompileStrategy().ImportPackages()
-        if (ret) {
-            ret = CaptureRealASTPackages()
-        } else {
-            realASTPkgs.clear()
-        }
+        let ret = getCompileStrategy().ImportPackages()
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {
             DumpAST(GetSourcePackages(), invocation.globalOptions.output, "import")
         }
@@ -640,7 +632,8 @@ public class CompilerInstance {
             return false
         }
         let calculator = ASTCacheCalculator(srcPkgs[0],
-            (invocation.globalOptions.enableCompileDebug, invocation.globalOptions.displayLineInfo))
+            (invocation.globalOptions.enableCompileDebug, invocation.globalOptions.displayLineInfo),
+            jobs: Int64(invocation.globalOptions.GetJobs()))
         calculator.Walk()
         rawMangleName2DeclMap = calculator.mangled2Decl
         astCacheInfo = calculator.ret
@@ -741,29 +734,10 @@ public class CompilerInstance {
         return true
     }
 
-    private func CaptureRealASTPackages(): Bool {
-        realASTPkgs.clear()
-        for (pkg in srcPkgs) {
-            realASTPkgs[pkg] = pkg
-        }
-        return true
-    }
-
     private func RunRealSema(): Bool {
-        if (realASTPkgs.isEmpty()) {
-            return true
-        }
-        let pkgs = ArrayList<RealASTPackage>()
-        for (pkg in srcPkgs) {
-            if (let Some(realPkg) <- realASTPkgs.get(pkg)) {
-                pkgs.add(realPkg)
-            }
-        }
-        if (pkgs.isEmpty()) {
-            return true
-        }
+        if (srcPkgs.isEmpty()) { return true }
         let compatibleSDKVersion = invocation.globalOptions.passedWhenKeyValue.get("APILevel_level") ?? ""
-        for (pkg in pkgs) {
+        for (pkg in srcPkgs) {
             FaithfulDesugarBeforeTypeCheck(pkg,
                 desugarMacrocall: invocation.globalOptions.enableMacroInLSP,
                 compatibleSDKVersion: compatibleSDKVersion)
@@ -788,9 +762,9 @@ public class CompilerInstance {
         semaInstance.cacheSemaUsage = Some({ info: SemanticInfo => CacheSemaUsage(info) })
         SeedFaithfulSemaResolvedImports(semaInstance)
         let checker = FaithfulSemaTypeChecker(Some(semaInstance))
-        checker.TypeCheckForPackages(pkgs)
+        checker.TypeCheckForPackages(srcPkgs)
         semaInstance.typeManager.ReleaseSemaQueryCaches()
-        for (pkg in pkgs) {
+        for (pkg in srcPkgs) {
             if (let Some(ctx) <- semaInstance.GetASTContextByPackage(Some(pkg))) {
                 ctx.ReleaseTypeCheckCache()
             }
@@ -884,13 +858,6 @@ public class CompilerInstance {
             return true
         }
         RegisterMacroCallDiagInfos(diag, pkg)
-        let realASTPkg = match (realASTPkgs.get(pkg)) {
-            case Some(value) => value
-            case None =>
-                diag.Diagnose(DiagCategory.CHIR, PackageDiagnosticPosition(pkg),
-                    "missing real AST package for '" + pkg.fullPackageName + "'")
-                return false
-        }
         // CHIR.cpp:1376-1390 releases AST during conversion. Capture frontend
         // result metadata first so neither success nor error handling keeps pkg live.
         let chirPkg = CHIRPackage(pkg.fullPackageName)
@@ -906,7 +873,7 @@ public class CompilerInstance {
         chirPkg.declCount = chirPkg.mangleNames.size
         let packageName = pkg.fullPackageName
         let packagePosition = PackageDiagnosticPosition(pkg)
-        if (let Some(realPkg) <- BuildRealCHIRForASTPackage(this, realASTPkg)) {
+        if (let Some(realPkg) <- BuildRealCHIRForASTPackage(this, pkg)) {
             chirData.getOrThrow().AppendNewRealPackage(realPkg)
             chirInfo.varInitDepMap.clear()
             for ((rawMangledName, initFuncName) in GetVarInitDepMap(realPkg)) {
@@ -964,7 +931,7 @@ public class CompilerInstance {
             let pkg = sourcePackagesCHIR.remove(at: 0)
             ret = ret && GenerateCHIRForPkg(pkg)
         }
-        if (ret && realASTPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
+        if (ret && srcPkgs.size > 1 && invocation.globalOptions.outputMode != OutputMode.CHIR && !isCJLint) {
             try (recorder = ProfileRecorder("AST to CHIR Translation", "ClearASTResources")) {
                 DestroyASTResources()
             }

@@ -230,7 +230,8 @@ public class ASTContextNodeFactsTest {
         other.typeCheckCache[node] = otherCache
         source.typeCheckCache[node] = sourceCache
         source.funcArgReachable[node] = false
-        let snapshot = source.ForkForBody()
+        let overlay = source.ForkForBodyOverlay()
+        overlay.funcArgReachable[node] = false
         source.AssignPackageNodeIds(pkg)
 
         let id = source.GetNodeId(node).raw
@@ -240,7 +241,7 @@ public class ASTContextNodeFactsTest {
         @Expect(refEq(source.typeCheckCache[node], sourceCache), true)
         @Expect(refEq(other.typeCheckCache[node], otherCache), true)
         source.funcArgReachable[node] = true
-        @Expect(snapshot.funcArgReachable[node], false)
+        @Expect(overlay.funcArgReachable[node], false)
         @Expect(source.funcArgReachable[node], true)
         other.typeCheckCache[node] = TypeCheckCache()
         @Expect(source.GetNodeId(node).raw, id)
@@ -459,7 +460,7 @@ public class ASTContextNodeFactsTest {
     }
 
     @TestCase
-    public func fullForkCopiesFactsAndSubtypeLists(): Unit {
+    public func bodyOverlaySharesDeclarationTablesAndKeepsFactsLocal(): Unit {
         let pkg = Package()
         let file = File()
         let decl = VarDecl()
@@ -473,16 +474,15 @@ public class ASTContextNodeFactsTest {
         parent.subtypeDeclsMap[decl] = subtypes
         parent.funcArgReachable[decl] = false
         parent.targetTypeMap[decl] = Ty.GetInitialTy()
-        let fork = parent.ForkForBody()
+        let fork = parent.ForkForBodyOverlay()
         @Expect(fork.resolvedImportPackageNameMap[decl][0], "example")
         @Expect(fork.resolvedImportPackageNameMap[decl][1], false)
-        @Expect(fork.funcArgReachable[decl], false)
-        @Expect(fork.targetTypeMap.contains(decl), true)
-        fork.subtypeDeclsMap[decl].add(VarDecl())
-        @Expect(fork.subtypeDeclsMap[decl].size, 2)
-        @Expect(parent.subtypeDeclsMap[decl].size, 1)
-        fork.resolvedImportPackageNameMap.clear()
-        @Expect(fork.resolvedImportPackageNameMap.contains(decl), false)
-        @Expect(parent.resolvedImportPackageNameMap.contains(decl), true)
+        @Expect(refEq(fork.subtypeDeclsMap[decl], subtypes))
+        @Expect(!fork.targetTypeMap.contains(decl))
+        fork.funcArgReachable[decl] = true
+        @Expect(!parent.funcArgReachable[decl])
+        let replay = fork.TakeBodyEdits()
+        replay(parent)
+        @Expect(parent.funcArgReachable[decl])
     }
 }

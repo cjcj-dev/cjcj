@@ -112,19 +112,21 @@ class InvertedIndexOrderTest {
     }
 
     @TestCase
-    func sparseScopeLevelsAndClonedRegistryStayIndependent(): Unit {
+    func sparseScopeLevelsAndOverlayDeletionStayIndependent(): Unit {
         let ctx = ASTContext(Package())
         let shallow = Symbol("shallow")
         shallow.scopeLevel = 31
-        let deep = Symbol("deep")
+        let node = VarDecl()
+        let deep = Symbol("deep", node: Some(node))
+        node.symbol = Some(deep)
         deep.scopeName = "a_z"
         deep.scopeLevel = UInt32.Max
         ctx.invertedIndex.Index(shallow, withTrie: false)
         ctx.invertedIndex.Index(deep, withTrie: false)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(32, comparator: PositionCompare.LT)).size, 1)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(UInt32.Max, comparator: PositionCompare.LE)).size, 2)
-        let fork = ctx.ForkForBody()
-        fork.invertedIndex.Delete(deep)
+        let fork = ctx.ForkForBodyOverlay()
+        fork.DeleteCurrentInvertedIndexes(node)
         @Expect(fork.searcher.Search(fork, ScopeLevelQuery(UInt32.Max)).size, 0)
         @Expect(ctx.searcher.Search(ctx, ScopeLevelQuery(UInt32.Max)).size, 1)
         @Expect(GetScopeGate(fork, "a_z").isNone())

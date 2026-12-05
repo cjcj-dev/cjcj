@@ -32,9 +32,9 @@ class UnsetBoxStatusTest {
             replaySawBothBoxed[0] = roots[0].TestAttr(Attribute.NEED_AUTO_BOX) &&
                 roots[1].TestAttr(Attribute.NEED_AUTO_BOX)
             ValidateUsedNodes(diag, pkg)
-        }, validatePartition: { part =>
+        }, validatePartitionFused: { part =>
             partitions.fetchAdd(1)
-            ValidateUsedNodes(part)
+            ValidateAndCollectBoxNodes(part)
         })
         @Expect(partitions.load(), 2)
         @Expect(diag.GetErrorCount(), 1u64)

@@ -15,20 +15,19 @@ class SearchTest {
         let node = VarDecl()
         node.scopeName = "a"
         let symbol = Symbol("shared", node: Some(node))
+        node.symbol = Some(symbol)
         parent.symbolTable.add(symbol)
         parent.invertedIndex.Index(symbol)
         let firstId = SymbolApi.NextHashID(0u64)
-        let left = parent.ForkForBody()
-        let right = parent.ForkForBody()
+        let left = parent.ForkForBodyOverlay()
+        let right = parent.ForkForBodyOverlay()
         let secondId = SymbolApi.NextHashID(0u64)
         @Expect(secondId.fieldID, firstId.fieldID + 1u32)
         @Expect(left.searcher.Search(left, "name: shared").size, 1)
         @Expect(right.searcher.Search(right, "name: shared").size, 1)
         let queue = TaskQueue(2)
         let deleted = queue.AddTask<Int64>({ =>
-            left.invertedIndex.Delete(symbol)
-            left.searcher.InvalidateCache()
-            left.invertedIndex.scopeNameTrie.Insert("left-only")
+            left.DeleteCurrentInvertedIndexes(node)
             left.searcher.Search(left, "name: shared").size
         })
         let retained = queue.AddTask<Int64>({ =>
@@ -40,14 +39,9 @@ class SearchTest {
         @Expect(retained.get(), 1)
         @Expect(parent.searcher.Search(parent, "name: shared").size, 1)
         @Expect(parent.invertedIndex.IsDeleted(symbol), false)
-        @Expect(left.invertedIndex.scopeNameTrie.PrefixMatch("left-only").size, 1)
-        @Expect(right.invertedIndex.scopeNameTrie.PrefixMatch("left-only").size, 0)
-        @Expect(parent.invertedIndex.scopeNameTrie.PrefixMatch("left-only").size, 0)
-        parent.invertedIndex.Delete(symbol)
-        parent.searcher.InvalidateCache()
+        let replay = left.TakeBodyEdits()
+        replay(parent)
         @Expect(parent.searcher.Search(parent, "name: shared").size, 0)
-        right.searcher.InvalidateCache()
-        @Expect(right.searcher.Search(right, "name: shared").size, 1)
     }
 
     @TestCase

@@ -526,9 +526,8 @@ class PackageSemaTableTest {
     func bodyForkCannotConstructPackageTable(): Unit {
         let f = SemaFixture(0, 1)
         let slots = Array<Int32>(f.nodes.size, repeat: PackageSemaTable.SERIAL_SLOT)
-        for (fork in [f.ctx.ForkForBodyOverlay(), f.ctx.ForkForBody()]) {
-            @Expect(semaWriteRejected({ => let _ = PackageSemaTable(fork, f.nodes, slots, 0) }))
-        }
+        let fork = f.ctx.ForkForBodyOverlay()
+        @Expect(semaWriteRejected({ => let _ = PackageSemaTable(fork, f.nodes, slots, 0) }))
     }
 
     @TestCase
