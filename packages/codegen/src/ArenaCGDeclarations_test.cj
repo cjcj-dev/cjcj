@@ -297,6 +297,56 @@ class ArenaCGDeclarationsTest {
         }
     }
 
+    private func CheckIndirectReturn(arch: ArchType, fixedSize: Bool): Unit {
+        let builder = CHIRBuilder(CHIRContext())
+        let pkg = builder.CreatePackage("indirect")
+        let ctx = builder.context
+        let word = ctx.GetInt64Ty()
+        let result: Type = if (fixedSize) {
+            let record = builder.CreateStructDef(pkg.GetName(), "Record")
+            pkg.AddStruct(record)
+            record.AddInstanceVar(MemberVarInfo("value", word))
+            let ty = ctx.GetStructTy(record, ArrayList<Type>())
+            record.SetType(ty)
+            ty
+        } else {
+            ctx.GetTupleTy(ArrayList<Type>([word, ctx.GetGenericTy("T")]))
+        }
+        let producer = builder.CreateFunction(ctx.GetFuncTy(ArrayList<Type>(), result), "produce", packageName: pkg.GetName())
+        let arena = BuildArenaPhase5BPackage(pkg)
+        let options = GlobalOptions()
+        options.target.arch = arch
+        options.target.os = if (arch == ArchType.WASM32) { OSType.WASI } else { OSType.LINUX }
+        let context = TestCodeGenContext(CHIRData(ctx, pkg), options, false, DiagnosticEngine(), arenaPackage: Some(arena))
+        let module = CGModule(SubCHIRPackage(1), context)
+        try {
+            let id = arena.typeArena.ImportFunctionDecl(producer)
+            let fn = module.GetArenaLLVMDeclarations().TryDeclareFunction(id).getOrThrow()
+            @Expect(HasAttributeAtIndex(fn, 1u32, "noalias"))
+            let storage = GetTypeAttributeValueAtIndex(fn, 1u32, "sret")
+            if (fixedSize) {
+                @Expect(storage.getOrThrow().toUIntNative(), CGType.GetOrCreate(module, result).GetLLVMType().toUIntNative())
+            } else if (arch == ArchType.X86_64) {
+                @Expect(Print(storage.getOrThrow()), "i8")
+            } else {
+                @Expect(storage.isNone())
+            }
+            let bound = module.GetOrInsertCGFunction(producer)
+            @Expect(module.arenaFunctionCount, 1i64)
+            @Expect(bound.GetRawFunction().toUIntNative(), fn.toUIntNative())
+            @Expect(bound.GetCGFunctionType().getOrThrow().HasSRet())
+        } finally { module.Clear() }
+    }
+
+    @TestCase
+    func wasmUnsizedReturnOmitsSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, false) }
+
+    @TestCase
+    func x86UnsizedReturnKeepsByteSRet(): Unit { CheckIndirectReturn(ArchType.X86_64, false) }
+
+    @TestCase
+    func wasmFixedStructReturnKeepsTypedSRet(): Unit { CheckIndirectReturn(ArchType.WASM32, true) }
+
     @TestCase
     func functionAttributesMatchSyncedDeclarations(): Unit {
         let builder = CHIRBuilder(CHIRContext())

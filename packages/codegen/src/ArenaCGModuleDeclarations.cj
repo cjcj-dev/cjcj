@@ -19,6 +19,7 @@ class ArenaCGFunctionSignature {
     let names = ArrayList<(UInt32, String)>()
     var result = LLVMNullType()
     var sret = LLVMNullType()
+    var unsizedSRet = false
     let baseParams = ArrayList<(UInt32, UInt32)>()
     var receiverBase = false
     prop cFunc: Bool { get() { (signature.row.flags & 2) != 0 } }
@@ -46,6 +47,7 @@ class ArenaCGFunctionSignature {
             result = abi.ReturnType(ret, layout, args)
         } else if (kind == 10 || kind == 11 || layout.knownSize.isNone()) {
             let unsized = layout.knownSize.isNone() && ret.kind != TypeKind.TYPE_GENERIC
+            unsizedSRet = unsized
             sret = if (unsized) { unsafe { LLVMInt8TypeInContext(ctx.raw) } } else { result }
             args.add(unsafe { LLVMPointerType(result, if (unsized) { 1 } else { 0 }) })
             result = unsafe { LLVMVoidTypeInContext(ctx.raw) }
@@ -121,7 +123,7 @@ class ArenaCGFunctionSignature {
             return
         }
         if (!sret.isNull()) {
-            AddSRetAttribute(fn, sret)
+            if (!layouts.target.IsWasm() || !unsizedSRet) { AddSRetAttribute(fn, sret) }
             AddNoAliasAttribute(fn)
         }
         for (i in 0..declared.row.argLen - 1 where declared.Arg(i).kind == TypeKind.TYPE_STRUCT) {
