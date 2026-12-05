@@ -24,7 +24,8 @@ private func checkParity(code: String): MonoCatalog {
     return checkParity(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA))
 }
 
-private func checkParity(result: TestCompileResult): MonoCatalog {
+private func checkParity(result: TestCompileResult,
+    arenaOnlyItem!: (MonoCatalog) -> Option<MonoItem> = { _ => None }): MonoCatalog {
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
     let ci = result.instance.faithfulSemaInstance.getOrThrow()
@@ -60,6 +61,9 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
         @Expect(actual.add(key))
     }
 
+    let arenaOnlySignature = arenaOnlyItem(catalog).map({ item =>
+        monoSignature(item.genericDecl, item.instTy, item.mangledName)
+    })
     let beforeLegacy = Node().objectId
     legacy.GenericInstantiatePackage(pkg)
     let legacyAllocated = Node().objectId - beforeLegacy - 1
@@ -89,8 +93,9 @@ private func checkParity(result: TestCompileResult): MonoCatalog {
         @Expect(actual.contains(entry))
     }
     for (entry in actual) {
-        if (!expected.contains(entry)) { println("absent from legacy: " + entry) }
-        @Expect(expected.contains(entry))
+        let matched = expected.contains(entry) || arenaOnlySignature == Some(entry)
+        if (!matched) { println("absent from legacy: " + entry) }
+        @Expect(matched)
     }
     println("mono items=${actual.size} legacy=${expected.size} newASTNodes=${after - before - 1} " +
         "legacyASTNodes=${legacyAllocated}")
@@ -554,7 +559,12 @@ class MonoCollectorTest {
             VisitAction.WALK_CHILDREN
         }).Walk()
         @Assert(exposed.contains("value") && exposed.contains("project"))
-        let catalog = checkParity(result)
+        // The legacy collector omits the specialization reached through Right.
+        let catalog = checkParity(result, arenaOnlyItem: { found =>
+            let caller = found.funcItems.toArray()
+                .filter({ item => item.genericDecl.identifier.Val() == "projectLeaf" })[0]
+            found.FindCallee(exposed["project"], caller.subst)
+        })
         for (item in catalog.funcItems) {
             let fn = item.genericDecl.identifier.Val()
             if (fn == "read" || fn == "projectLeaf") {
@@ -563,13 +573,14 @@ class MonoCollectorTest {
                 @Expect(impl.outerDecl.getOrThrow().identifier.Val(), if (fn == "read") { "Right" } else { "Leaf" })
             }
         }
-        var projects = 0
+        let projectTypes = ArrayList<TypeKind>()
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "project") {
             @Expect(item.genericDecl.outerDecl.getOrThrow().identifier.Val(), "Leaf")
-            @Expect((item.instTy as FuncTy).getOrThrow().retTy.kind == TypeKind.TYPE_BOOLEAN)
-            projects++
+            projectTypes.add((item.instTy as FuncTy).getOrThrow().retTy.kind)
         }
-        @Expect(projects, 1)
+        @Expect(projectTypes.size, 2)
+        @Expect(projectTypes.contains(TypeKind.TYPE_BOOLEAN))
+        @Expect(projectTypes.contains(TypeKind.TYPE_INT64))
     }
 
     @TestCase
