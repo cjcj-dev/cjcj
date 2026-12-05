@@ -295,8 +295,8 @@ public class DIBuilder {
         unsafe { LLVMSelfhostGlobalVariableAddDebugInfo(typeTemplate, globalVar) }
     }
 
-    // Artificial, line-only subprogram for a compiler-outlined cold helper
-    // (ColdRaiseOutliner.cj). It lives in the parent's file and, like every
+    // Artificial, line-only subprogram for a compiler-outlined cold helper.
+    // It lives in the parent's file and, like every
     // line-info-only subprogram, carries no name and the default function type.
     public func CreateColdHelperSubprogram(helper: LLVMValueRef, parentSubprogram: LLVMMetadataRef,
         line: UInt32): LLVMMetadataRef {

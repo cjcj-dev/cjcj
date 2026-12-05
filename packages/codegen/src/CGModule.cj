@@ -33,6 +33,22 @@ public func SetCangjieGC(rawFunction: LLVMValueRef): Unit {
     unsafe { LLVMSetGC(rawFunction, CANGJIE_GC_CSTRING) }
 }
 
+/**
+ * A CHIR function that returns Nothing cannot return normally. When it is also
+ * NO_INLINE it is a throw boundary, unless it is foreign and keeps its declared
+ * C contract. Such functions receive the cold/noreturn recipe used by callers
+ * to model their exceptional exits.
+ */
+public func IsColdNoReturnSignature(noInline: Bool, isForeign: Bool, returnType: Option<Type>): Bool {
+    if (!noInline || isForeign) {
+        return false
+    }
+    if (let Some(ty) <- returnType) {
+        return ty.IsNothing()
+    }
+    return false
+}
+
 private func SetCFFIStub(fn: Function, rawFunction: LLVMValueRef): Unit {
     CJC_ASSERT(!rawFunction.isNull())
     if (!fn.IsCFFIWrapper()) {

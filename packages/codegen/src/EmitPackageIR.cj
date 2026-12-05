@@ -4,7 +4,6 @@ import std.collection.*
 import std.env.getVariable
 import std.sort.*
 import cjcj::basic.CANGJIE_VERSION
-import cjcj::basic.Linkage as CHIRLinkage
 import cjcj::chir.{ArenaNoHeapAllocChecker, ArenaNoWriteBarrierRecChecker}
 import cjcj::chir.Attribute
 import cjcj::chir.ChirArenaPackage
@@ -287,7 +286,6 @@ internal func GenSubCHIRPackages(cgPkgContext: CGPkgContext, localizedSymbols!: 
             taskQueueFinalize.RunAndWaitForAllTasksCompleted()
             ConsumeModuleGenerationResults(results)
         }
-        PrepareOutlinedHelperNames(cgModules)
         cgPkgContext.CollectCrossModuleReferences()
         // A singleton has no subsequent module to overlap. Keep its direct
         // writer and avoid starting a separate driver worker for it.
@@ -531,43 +529,6 @@ public func GenPackageModules(chirData: CHIRData, options: GlobalOptions, enable
             if (!failed) { throw e }
         }
     }
-}
-
-// llvm-objcopy treats '#' as a comment even in the middle of a symbol-list
-// entry. Outlined throw helpers include the CHIR block identifier (e.g. #3).
-// Rename only non-reflectable internal helpers used by more than one module,
-// while every LLVM use still refers to its function rather than a string.
-private func PrepareOutlinedHelperNames(modules: ArrayList<CGModule>): Unit {
-    if (modules.size <= 1) { return }
-    for (owner in modules) {
-        for (fn in owner.GetCGContext().GetSubCHIRPackage().chirFuncs) {
-            let name = fn.GetIdentifierWithoutPrefix()
-            if (!name.contains("#") || !name.contains(".throw.") || !fn.TestAttr(Attribute.COMPILER_ADD) ||
-                !fn.TestAttr(Attribute.NO_REFLECT_INFO) || fn.GetLinkTypeInfo() != CHIRLinkage.INTERNAL) { continue }
-            let copies = ArrayList<LLVMValueRef>()
-            for (mod in modules) {
-                if (let Some(raw) <- GetNamedFunctionOpt(mod, name)) { copies.add(raw) }
-            }
-            if (copies.size <= 1) { continue }
-            var safeName = name.replace("#", "block.")
-            while (ModuleSymbolExists(modules, safeName)) { safeName += "." }
-            try (cs = unsafe { LibC.mallocCString(safeName) }.asResource()) {
-                for (raw in copies) { unsafe { LLVMSetValueName2(raw, cs.value, UIntNative(safeName.size)) } }
-            }
-        }
-    }
-}
-
-private func ModuleSymbolExists(modules: ArrayList<CGModule>, name: String): Bool {
-    try (cs = unsafe { LibC.mallocCString(name) }.asResource()) {
-        for (mod in modules) {
-            let raw = mod.GetLLVMModule().getOrThrow().raw
-            if (!unsafe { LLVMGetNamedFunction(raw, cs.value) }.isNull() ||
-                !unsafe { LLVMGetNamedGlobal(raw, cs.value) }.isNull() ||
-                !unsafe { LLVMGetNamedGlobalAlias(raw, cs.value, UIntNative(name.size)) }.isNull()) { return true }
-        }
-    }
-    return false
 }
 
 // A linkonce_odr owner with no local uses can disappear during per-module optimization.

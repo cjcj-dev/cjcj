@@ -540,7 +540,8 @@ public class PerfWave1CodeGenTest {
     @TestCase
     public func availableExternallyImportPreservesOwnerExternalLinkageAndLocalizesInternalSymbols(): Unit {
         let (b, _, callers) = ImportFixture(2)
-        let outlined = SplitFunction(b, "helper.throw.split_test.#3", 0)
+        // CHIR's throw outliner emits an objcopy-safe block name.
+        let outlined = SplitFunction(b, "helper.throw.split_test.block.3", 0)
         outlined.SetLinkTypeInfo(BasicLinkage.INTERNAL)
         outlined.EnableAttr(Attribute.NO_INLINE)
         outlined.EnableAttr(Attribute.COMPILER_ADD)
