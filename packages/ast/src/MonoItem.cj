@@ -1,24 +1,26 @@
 package cjcj::ast
 
 import std.collection.*
+import std.sync.Mutex
 
 // TypeManager interns concrete types. SubstitutionCacheKey compares every ordered
 // (parameter, type) identity after hashing, and snapshots keys stored in the map.
 public struct MonoKey <: Equatable<MonoKey> & Hashable {
     private let key: SubstitutionCacheKey
 
-    public init(decl: Decl, subst: TypeSubst) {
-        key = SubstitutionCacheKey(decl.objectId, subst, snapshot: true)
+    public init(decl: Decl, subst: TypeSubst, snapshot!: Bool = true) {
+        key = SubstitutionCacheKey(decl.objectId, subst, snapshot: snapshot)
     }
 
     public func hashCode(): Int64 { return key.hashCode() }
     public operator func ==(right: MonoKey): Bool { return key == right.key }
 }
 
-public class MonoItem {
+public open class MonoItem {
     public let genericDecl: Decl
     public let subst: TypeSubst
-    public let mangledName: String
+    private let name: String
+    public open prop mangledName: String { get() { name } }
     public let instTy: Ty
     public let ownerMono: Option<MonoItem>
     public let isConst: Bool
@@ -26,7 +28,7 @@ public class MonoItem {
     public init(decl: Decl, subst: TypeSubst, name: String, ty: Ty, owner: Option<MonoItem>) {
         genericDecl = decl
         this.subst = subst
-        mangledName = name
+        this.name = name
         instTy = ty
         ownerMono = owner
         isConst = decl.IsConst()
@@ -40,12 +42,41 @@ public class MonoCatalog {
     private let byKey = HashMap<MonoKey, MonoItem>()
 
     private let byDecl = HashMap<Decl, ArrayList<MonoItem>>()
+    private let nameLock = Mutex()
+    private var indexedNames = 0
     private let byName = HashMap<String, MonoItem>()
     public let methodTargets = HashMap<Int64, ArrayList<FuncDecl>>()
     private let resolvedMethods = HashMap<SubstitutionCacheKey, FuncDecl>()
     // Each overload retains its substitution and source identity. Code generation
     // can resolve the duplicate item to the first definition of the symbol.
-    public let aliasMap = HashMap<MonoKey, MonoItem>()
+    private let aliases = HashMap<MonoKey, MonoItem>()
+
+    public func BuildFunctionAliases(): HashMap<MonoKey, MonoItem> {
+        let names = HashMap<String, MonoItem>()
+        let result = HashMap<MonoKey, MonoItem>()
+        for (item in funcItems) {
+            let name = item.mangledName
+            if (let Some(first) <- names.get(name)) { result[MonoKey(item.genericDecl, item.subst)] = first }
+            else { names[name] = item }
+        }
+        return result
+    }
+
+    // Lowering needs only the function index. Build the complete symbol index
+    // on demand for clients querying names of nominal specializations.
+    private func IndexNames(): Unit {
+        while (indexedNames < items.size) {
+            let item = items[indexedNames]
+            let name = item.mangledName
+            if (let Some(first) <- byName.get(name)) { aliases[MonoKey(item.genericDecl, item.subst)] = first }
+            else { byName[name] = item }
+            indexedNames++
+        }
+    }
+
+    public prop aliasMap: HashMap<MonoKey, MonoItem> {
+        get() { synchronized(nameLock) { IndexNames(); return aliases } }
+    }
     public let usedSrcImportedDecls = HashSet<Decl>()
 
     // One source call site can select different overrides in different
@@ -87,14 +118,16 @@ public class MonoCatalog {
         defaultHelpers.get(MonoKey(host.genericDecl, host.subst)).flatMap({ helpers => helpers.get(helper) })
     }
 
-    public func FindByMangledName(name: String): Option<MonoItem> { return byName.get(name) }
+    public func FindByMangledName(name: String): Option<MonoItem> {
+        synchronized(nameLock) { IndexNames(); return byName.get(name) }
+    }
 
     public func FindByGenericDecl(decl: Decl): ArrayList<MonoItem> {
         return byDecl.get(decl) ?? ArrayList<MonoItem>()
     }
 
     public func Find(decl: Decl, subst: TypeSubst): Option<MonoItem> {
-        return byKey.get(MonoKey(decl, subst))
+        return byKey.get(MonoKey(decl, subst, snapshot: false))
     }
 
     public func FindNominal(decl: Decl, subst: TypeSubst): Option<MonoItem> {
@@ -115,8 +148,6 @@ public class MonoCatalog {
             group.add(item)
             byDecl[item.genericDecl] = group
         }
-        if (let Some(first) <- byName.get(item.mangledName)) { aliasMap[key] = first }
-        else { byName[item.mangledName] = item }
         items.add(item)
         if (item.genericDecl is FuncDecl) { funcItems.add(item) }
         else { nominalItems.add(item) }

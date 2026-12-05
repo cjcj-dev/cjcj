@@ -21,34 +21,30 @@ private func runGIWithJobs(code: String, jobs: UInt64): (ArrayList<String>, Int6
     let ci = result.instance.faithfulSemaInstance.getOrThrow()
     ci.globalOptions.optimizationLevel = OptimizationLevel.O2
     ci.globalOptions.jobs = MaybeUInt64(jobs)
-    let manager = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
-    manager.ResetGenericInstantiationStage()
-    manager.GenericInstantiatePackage(pkg)
 
     let mangler = CHIRMangler(false)
     mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
+    let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
+    ValidateAndUnsetBoxStatus(pkg, ci)
     let names = ArrayList<String>()
-    let nonInternalFuncs = [0]
+    let openTypes = [0]
     let remainingBoxed = [0]
-    for (decl in pkg.genericInstantiatedDecls) {
-        if (decl.IsNominalDecl() || decl is FuncDecl) {
-            if (decl.TestAttr(Attribute.GENERIC_INSTANTIATED) && !decl.TestAttr(Attribute.IMPORTED)) {
-                @Expect(decl.fullPackageName, pkg.fullPackageName)
-                @Expect(decl.moduleName, "wave.")
-            }
-            names.add(mangler.Mangle(decl))
+    let checkedBodies = HashSet<Int64>()
+    for (item in catalog.items) {
+        let decl = item.genericDecl
+        names.add(item.mangledName)
+        if (!decl.TestAttr(Attribute.IMPORTED)) {
+            @Expect(decl.fullPackageName, pkg.fullPackageName)
+            @Expect(decl.curFile.getOrThrow().curPackage.getOrThrow().fullPackageName, "wave.determinism")
         }
+        if (item.instTy.HasGeneric()) { openTypes[0]++ }
+        if (!checkedBodies.add(decl.objectId)) { continue }
         Walker(decl, localVisits: true, visitPre: { node: Node =>
-            if ((let Some(fd) <- (node as FuncDecl)) && fd.linkage != Linkage.INTERNAL) {
-                nonInternalFuncs[0]++
-            }
-            if (node.TestAttr(Attribute.NEED_AUTO_BOX)) {
-                remainingBoxed[0]++
-            }
+            if (node.TestAttr(Attribute.NEED_AUTO_BOX)) { remainingBoxed[0]++ }
             VisitAction.WALK_CHILDREN
         }).Walk()
     }
-    return (names, nonInternalFuncs[0], remainingBoxed[0], ci.diag.getOrThrow().GetErrorCount())
+    return (names, openTypes[0], remainingBoxed[0], ci.diag.getOrThrow().GetErrorCount())
 }
 
 @Test
@@ -124,15 +120,15 @@ class WaveFrontierDeterminismTest {
                     invokeScore(b2) + c.count() + r + list.size
             }
             """
-        let (serialNames, serialNonInt, serialBoxed, serialErrs) = runGIWithJobs(code, 1u64)
-        let (parallelNames1, parallelNonInt, parallelBoxed, parallelErrs) = runGIWithJobs(code, 48u64)
+        let (serialNames, serialOpen, serialBoxed, serialErrs) = runGIWithJobs(code, 1u64)
+        let (parallelNames1, parallelOpen, parallelBoxed, parallelErrs) = runGIWithJobs(code, 48u64)
         let (parallelNames2, _, _, parallelErrs2) = runGIWithJobs(code, 48u64)
 
         @Expect(serialErrs, 0u64)
         @Expect(parallelErrs, 0u64)
         @Expect(parallelErrs2, 0u64)
-        @Expect(serialNonInt, 0)
-        @Expect(parallelNonInt, 0)
+        @Expect(serialOpen, 0)
+        @Expect(parallelOpen, 0)
         @Expect(serialBoxed, 0)
         @Expect(parallelBoxed, 0)
         @Assert(serialNames.size > 10)
@@ -186,19 +182,13 @@ class WaveFrontierDeterminismTest {
             let ci = result.instance.faithfulSemaInstance.getOrThrow()
             ci.globalOptions.optimizationLevel = OptimizationLevel.O2
             ci.globalOptions.jobs = MaybeUInt64(jobs)
-            let manager = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
-            manager.ResetGenericInstantiationStage()
-            manager.GenericInstantiatePackage(pkg)
 
             let mangler = CHIRMangler(false)
             mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
 
+            let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
             let pkgOrder = ArrayList<String>()
-            for (decl in pkg.genericInstantiatedDecls) {
-                if (decl.IsNominalDecl() || decl is FuncDecl) {
-                    pkgOrder.add(mangler.Mangle(decl))
-                }
-            }
+            for (item in catalog.items) { pkgOrder.add(item.mangledName) }
 
             var gDecl: Option<Decl> = None
             var wrapDecl: Option<Decl> = None
@@ -210,26 +200,18 @@ class WaveFrontierDeterminismTest {
             let wrap = wrapDecl.getOrThrow()
 
             let gInstOrder = ArrayList<String>()
-            for (d in manager.GetInstantiatedDecls(g)) {
-                gInstOrder.add(mangler.Mangle(d))
-            }
+            for (item in catalog.FindByGenericDecl(g)) { gInstOrder.add(item.mangledName) }
             let gPartialOrder = ArrayList<String>()
-            for (d in PartialInstantiation.GetInstantiatedDecl(g)) {
-                gPartialOrder.add(mangler.Mangle(d))
-            }
+            for (item in catalog.funcItems where SameDecl(item.genericDecl, g)) { gPartialOrder.add(item.mangledName) }
             let wrapReadMemberOrder = ArrayList<String>()
-            for (member in wrap.GetMemberDecls()) {
-                if (member.identifier.Val() == "read") {
-                    for (d in PartialInstantiation.GetInstantiatedDecl(member)) {
-                        wrapReadMemberOrder.add(mangler.Mangle(d))
-                    }
-                }
+            for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "read" &&
+                item.ownerMono.map({ owner => SameDecl(owner.genericDecl, wrap) }) == Some(true)) {
+                wrapReadMemberOrder.add(item.mangledName)
             }
             let allGroupsOrder = ArrayList<String>()
-            for ((genDecl, instList) in manager.GetAllGenericToInsDecls()) {
-                let entry = ArrayList<String>()
-                for (inst in instList) { entry.add(mangler.Mangle(inst)) }
-                allGroupsOrder.add("${genDecl.identifier.Val()}:[${String.join(entry.toArray(), delimiter: ",")}]")
+            let seen = HashSet<Int64>()
+            for (item in catalog.items where seen.add(item.genericDecl.objectId)) {
+                for (instance in catalog.FindByGenericDecl(item.genericDecl)) { allGroupsOrder.add(instance.mangledName) }
             }
             (pkgOrder, gInstOrder, gPartialOrder, wrapReadMemberOrder, allGroupsOrder)
         }

@@ -213,13 +213,3 @@ public func GetImportedDecl(ctx: ASTContext, fullPackageName: String, name: Stri
 public func GetCoreDecl(ctx: ASTContext, name: String): Option<Decl> {
     return GetImportedDecl(ctx, UTILS_CORE_PACKAGE_NAME, name)
 }
-
-public class GenericInfo {
-    public var decl: Option<Decl>
-    public var gTyToTyMap: TypeSubst
-
-    public init(decl: Option<Decl>, map: TypeSubst) {
-        this.decl = decl
-        gTyToTyMap = map
-    }
-}

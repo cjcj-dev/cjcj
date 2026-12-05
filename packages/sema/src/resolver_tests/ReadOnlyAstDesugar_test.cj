@@ -9,7 +9,6 @@ import cjcj::compiler_unittest.{RequireFirstPackage, TestCompileResult}
 import cjcj::frontend.CompileStage
 import cjcj::chir.{ArenaExprKind, ExprKind as ChirExprKind, ValId}
 import cjcj::option.CandidateEmitCHIRPhase
-import cjcj::sema.GenericInstantiation.PartialInstantiation
 
 private let operatorSource = """
     package readonlyoperators
@@ -268,53 +267,33 @@ public class ReadOnlyAstDesugarTest {
 
         @Assert(result.instance.PerformGenericInstantiation())
         let pkg = RequireFirstPackage(result)
-        if (let Some(catalog) <- pkg.monoCatalog) {
-            let items = catalog.FindByGenericDecl(FindResolverDecl(result, "compare"))
-            @Assert(items.size, 1)
-            @Expect(HasChild(source.desugarExpr, boxed))
-            @Expect((boxed.baseFunc.getOrThrow() as RefExpr).getOrThrow().ref.identifier.Val(), "Some")
-            @Expect(boxed.GetTy().getOrThrow().IsCoreOptionType())
-            let ci = result.instance
-            @Assert(ci.PerformOverflowStrategy() && ci.PerformMangling())
-            ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
-            @Assert(ci.PerformCHIRCompilation())
-            let data = ci.chirData.getOrThrow()
-            let arena = data.GetArenaPackage().getOrThrow()
-            let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
-                .filter({ shell => shell.GetIdentifierWithoutPrefix() == items[0].mangledName })[0]
-            let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
-            var equal: Option<ValId> = None
-            var wrapsEqual = false
-            for (i in 0..body.ExprCount()) {
-                let expr = body.ReadExpr(i)
-                if (ArenaExprKind(expr.kind) == ChirExprKind.EQUAL) {
-                    @Expect(equal.isNone())
-                    equal = expr.result
-                }
-                if (ArenaExprKind(expr.kind) == ChirExprKind.TUPLE && body.OperandCount(i) == 2) {
-                    wrapsEqual = wrapsEqual || equal == Some(body.Operand(i, 1))
-                }
+        let items = pkg.monoCatalog.getOrThrow().FindByGenericDecl(FindResolverDecl(result, "compare"))
+        @Assert(items.size, 1)
+        @Expect(HasChild(source.desugarExpr, boxed))
+        @Expect((boxed.baseFunc.getOrThrow() as RefExpr).getOrThrow().ref.identifier.Val(), "Some")
+        @Expect(boxed.GetTy().getOrThrow().IsCoreOptionType())
+        let ci = result.instance
+        @Assert(ci.PerformOverflowStrategy() && ci.PerformMangling())
+        ci.invocation.globalOptions.emitCHIRPhase = CandidateEmitCHIRPhase.RAW
+        @Assert(ci.PerformCHIRCompilation())
+        let data = ci.chirData.getOrThrow()
+        let arena = data.GetArenaPackage().getOrThrow()
+        let fn = data.GetCurrentRealCHIRPackage().getOrThrow().GetGlobalFunctions().toArray()
+            .filter({ shell => shell.GetIdentifierWithoutPrefix() == items[0].mangledName })[0]
+        let body = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        var equal: Option<ValId> = None
+        var wrapsEqual = false
+        for (i in 0..body.ExprCount()) {
+            let expr = body.ReadExpr(i)
+            if (ArenaExprKind(expr.kind) == ChirExprKind.EQUAL) {
+                @Expect(equal.isNone())
+                equal = expr.result
             }
-            @Expect(wrapsEqual)
-            return
+            if (ArenaExprKind(expr.kind) == ChirExprKind.TUPLE && body.OperandCount(i) == 2) {
+                wrapsEqual = wrapsEqual || equal == Some(body.Operand(i, 1))
+            }
         }
-        var matches = 0
-        for (decl in RequireFirstPackage(result).genericInstantiatedDecls) {
-            if (decl.identifier.Val() != "compare") { continue }
-            let binding = ReadBody<VarDecl>((decl as FuncDecl).getOrThrow())
-            let comparison = (binding.initializer.getOrThrow() as BinaryExpr).getOrThrow()
-            let some = comparison.desugarExpr.flatMap({ expr => expr as CallExpr })
-            @Assert(some.isSome())
-            let constructor = some.getOrThrow()
-            let base = (constructor.baseFunc.getOrThrow() as RefExpr).getOrThrow()
-            @Expect(base.ref.identifier.Val(), "Some")
-            @Expect(constructor.GetTy().getOrThrow().IsCoreOptionType())
-            let innerCall = (constructor.args[0].expr.getOrThrow() as CallExpr).getOrThrow()
-            let builtin = (innerCall.desugarExpr.getOrThrow() as BinaryExpr).getOrThrow()
-            @Expect(builtin.op == TokenKind.EQUAL && builtin.TyKind() == TypeKind.TYPE_BOOLEAN)
-            matches++
-        }
-        @Expect(matches, 1)
+        @Expect(wrapsEqual)
     }
 
     @TestCase
@@ -330,42 +309,36 @@ public class ReadOnlyAstDesugarTest {
         let chain = ReadBody<BinaryExpr>(result, "chain")
         @Assert(result.instance.PerformSema())
 
-        let copiers: Array<(String, (Node, (Node, Node) -> Unit) -> Node)> = [
-            ("ASTCloner", { node, visit => ASTCloner.Clone(node, visit) }),
-            ("PartialInstantiation", { node, visit => PartialInstantiation.Instantiate(node, visit) })
-        ]
-        for ((name, copy) in copiers) {
-            let limit = 500
-            let count = [0]
-            let start = MonoTime.now()
-            var cloned: Option<BinaryExpr> = None
-            try {
-                cloned = copy(chain, { _: Node, _: Node =>
-                    count[0]++
-                    // Bound the allocation count even when testing without memoization.
-                    if (count[0] > limit) { throw IllegalStateException("operator chain clone exceeded node budget") }
-                }) as BinaryExpr
-            } catch (error: IllegalStateException) {
-                if (count[0] <= limit) { throw error }
+        let limit = 500
+        let count = [0]
+        let start = MonoTime.now()
+        var cloned: Option<BinaryExpr> = None
+        try {
+            cloned = ASTCloner.Clone(chain, { _: Node, _: Node =>
+                count[0]++
+                // Bound the allocation count even when testing without memoization.
+                if (count[0] > limit) { throw IllegalStateException("operator chain clone exceeded node budget") }
+            }) as BinaryExpr
+        } catch (error: IllegalStateException) {
+            if (count[0] <= limit) { throw error }
+        }
+        let elapsed = (MonoTime.now() - start).toNanoseconds()
+        println("ASTCloner depth=${depth} clonedNodes=${count[0]} elapsedNs=${elapsed}")
+        @Expect(count[0] < limit)
+        @Expect(elapsed < 1_000_000_000)
+        if (let Some(root) <- cloned) {
+            @Expect(root != chain && root != ASTCloner.Clone(chain, DefaultVisitFunc))
+            var current: Expr = root
+            for (_ in 0..depth) {
+                let binary = (current as BinaryExpr).getOrThrow()
+                let call = (binary.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
+                let member = (call.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
+                @Expect(HasChild(call.sourceExpr, binary))
+                @Expect(HasChild(call.args[0].expr, binary.rightExpr.getOrThrow()))
+                current = binary.leftExpr.getOrThrow()
+                @Expect(HasChild(member.baseExpr, current))
             }
-            let elapsed = (MonoTime.now() - start).toNanoseconds()
-            println("${name} depth=${depth} clonedNodes=${count[0]} elapsedNs=${elapsed}")
-            @Expect(count[0] < limit)
-            @Expect(elapsed < 1_000_000_000)
-            if (let Some(root) <- cloned) {
-                @Expect(root != chain && root != copy(chain, DefaultVisitFunc))
-                var current: Expr = root
-                for (_ in 0..depth) {
-                    let binary = (current as BinaryExpr).getOrThrow()
-                    let call = (binary.desugarExpr.getOrThrow() as CallExpr).getOrThrow()
-                    let member = (call.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
-                    @Expect(HasChild(call.sourceExpr, binary))
-                    @Expect(HasChild(call.args[0].expr, binary.rightExpr.getOrThrow()))
-                    current = binary.leftExpr.getOrThrow()
-                    @Expect(HasChild(member.baseExpr, current))
-                }
-                @Expect(current is RefExpr)
-            }
+            @Expect(current is RefExpr)
         }
     }
 

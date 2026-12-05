@@ -139,7 +139,6 @@ internal func ValidateAndCollectBoxNodes(pkg: Package): (Bool, ArrayList<Node>) 
     return (!failed[0], marked)
 }
 
-// C++ src/Sema/GenericInstantiation/GenericInstantiationManagerImpl.cpp:91-97.
 public func ValidateAndUnsetBoxStatus(pkg: Package, ci: CompilerInstance): Unit {
     ValidateAndUnsetBoxStatus(pkg, Int64(ci.globalOptions.GetJobs()),
         { => ValidateUsedNodes(ci.diag.getOrThrow(), pkg) }, validatePartitionFused: ValidateAndCollectBoxNodes)

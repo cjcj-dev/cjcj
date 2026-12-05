@@ -58,12 +58,8 @@ class ParallelTraceConsumersTest {
             @Expect(diag.GetErrorCount(), 0u64)
             @Expect(instance.GetSourcePackages().size, 1)
             let pkg = instance.GetSourcePackages()[0]
-            if (getVariable("CJCJ_LEGACY_CLONE_GI") == Some("1")) {
-                @Expect(!pkg.genericInstantiatedDecls.isEmpty())
-            } else {
-                @Expect(pkg.genericInstantiatedDecls.isEmpty())
-                @Expect(pkg.monoCatalog.getOrThrow().funcItems.any({ item => item.genericDecl.identifier.Val() == "identity" }))
-            }
+            @Expect(pkg.genericInstantiatedDecls.isEmpty())
+            @Expect(pkg.monoCatalog.getOrThrow().funcItems.any({ item => item.genericDecl.identifier.Val() == "identity" }))
             @Expect(!instance.ExportAST(false, instance.GetSourcePackages()[0]).isEmpty())
             passed = true
         } finally {

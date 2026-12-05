@@ -395,8 +395,6 @@ class ToCHIR {
             let source = pkg.getOrThrow()
             let translator = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache(), localSlots: true),
                 instance.GetSourceManager(),
-                clonedDecls: if (source.monoCatalog.isNone()) { source.genericInstantiatedDecls } else { ArrayList<Decl>() },
-                clonesOf: instance.gim.map({ manager => { decl: Decl => manager.GetInstantiatedDecls(decl) } }),
                 monoTypeManager: instance.faithfulSemaInstance.map({ sema => sema.typeManager }),
                 importedPkgs: instance.importManager.getOrThrow().GetAllImportedPackages(),
                 directImportedPkgs: instance.importManager.getOrThrow().GetCurImportedPackages(source.fullPackageName),

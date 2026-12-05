@@ -5,7 +5,6 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::chir.{ChirArenaVerifier, ChirFuncArena, ExprKind, ArenaExprKind}
 import cjcj::ast.ASTCloner
-import cjcj::sema.GenericInstantiation.PartialInstantiation
 import cjcj::option.{MockMode, OptimizationLevel}
 import std.env.getVariable
 import std.fs.Directory as FSDirectory
@@ -41,10 +40,8 @@ class ArenaMonoSourceTest {
         ci.importManager.getOrThrow().SetSourceCodeImportStatus(true)
         @Assert(ci.Compile(stage: CompileStage.DESUGAR_AFTER_SEMA))
         let clones = ASTCloner.GetCloneCount()
-        let nodes = PartialInstantiation.GetClonedNodeCount()
         @Assert(ci.PerformGenericInstantiation())
         @Expect(ASTCloner.GetCloneCount(), clones)
-        @Expect(PartialInstantiation.GetClonedNodeCount(), nodes)
         @Assert(ci.PerformOverflowStrategy())
         @Assert(ci.PerformMangling())
         return ci

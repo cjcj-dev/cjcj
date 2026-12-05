@@ -1,7 +1,7 @@
 package cjcj::compiler_unittest
 
 import std.collection.*
-import std.env.{getVariable, removeVariable, setVariable}
+import std.env.getVariable
 import std.fs.Directory as FSDirectory
 import std.fs.removeIfExists
 import std.unittest.*
@@ -74,13 +74,9 @@ public class ArrayCloneMetadataTest {
         } else {
             FSDirectory.createTemp(getVariable("TMPDIR") ?? ".").toString()
         }
-        let saved = getVariable("CJCJ_LEGACY_CLONE_GI")
         try {
-            setVariable("CJCJ_LEGACY_CLONE_GI", "1")
             checkArrayCloneMetadata(dir)
         } finally {
-            if (let Some(value) <- saved) { setVariable("CJCJ_LEGACY_CLONE_GI", value) }
-            else { removeVariable("CJCJ_LEGACY_CLONE_GI") }
             // Only the default path is owned by this test; retain manual-driver evidence.
             if (explicitRoot.isNone()) { let _ = removeIfExists(dir, recursive: true) }
         }
@@ -108,7 +104,7 @@ public class ArrayCloneMetadataTest {
         let diag = DiagnosticEngine()
         let instance = CompilerInstance(invocation, diag)
         instance.buildTrie = false
-        let ok = instance.Compile(stage: CompileStage.GENERIC_INSTANTIATION)
+        let ok = instance.Compile(stage: CompileStage.DESUGAR_AFTER_SEMA)
         let imported = instance.importManager.getOrThrow().IsSourceCodeImported()
         println("QUALIFY compile=${ok} errors=${diag.GetErrorCount()} sourceImported=${imported}")
         @Assert(ok && diag.GetErrorCount() == 0 && imported)
@@ -127,23 +123,20 @@ public class ArrayCloneMetadataTest {
         println("QUALIFY originalCount=${originals.size}")
         @Assert(originals.size == 1)
         let original = originals[0]
-        let clones = ArrayList<FuncDecl>()
-        for (decl in pkg.genericInstantiatedDecls) {
-            if (let Some(funcDecl) <- (decl as FuncDecl)) {
-                if (let Some(genericDecl) <- funcDecl.genericDecl) {
-                    if (genericDecl.objectId == original.objectId &&
-                        funcDecl.TestAttr(Attribute.GENERIC_INSTANTIATED)) { clones.add(funcDecl) }
-                }
-            }
-        }
-        let sourceArrays = collectArrays(original)
-        println("QUALIFY cloneCount=${clones.size} sourceArrays=${sourceArrays.size} originalId=${original.objectId}")
-        @Assert(clones.size == 1 && sourceArrays.size == 1)
-        let cloneArrays = collectArrays(clones[0])
-        println("QUALIFY cloneArrays=${cloneArrays.size} cloneDeclId=${clones[0].objectId}")
-        @Assert(cloneArrays.size == 1)
-        let source = sourceArrays[0]
-        let clone = cloneArrays[0]
+        let before = collectArrays(original)
+        @Assert(before.size, 1)
+        let comments = allComments(before[0])
+        let rendered = PrintNode(before[0])
+        let positions = [before[0].begin, before[0].end, before[0].leftSquarePos, before[0].rightSquarePos]
+        @Assert(instance.PerformGenericInstantiation())
+        @Assert(diag.GetErrorCount(), 0u64)
+        let items = pkg.monoCatalog.getOrThrow().FindByGenericDecl(original)
+        @Assert(items.size, 1)
+        let item = items[0]
+        let arrays = collectArrays((item.genericDecl as FuncDecl).getOrThrow())
+        @Assert(arrays.size, 1)
+        let source = arrays[0]
+        let tm = instance.faithfulSemaInstance.getOrThrow().typeManager
         var markerCount: Int64 = 0
         var realToken = true
         for (group in source.comments.innerComments) {
@@ -160,29 +153,28 @@ public class ArrayCloneMetadataTest {
         println("QUALIFY templateMarkerCount=${markerCount} realToken=${realToken} comments=${allComments(source)}")
         @Assert(markerCount == 1 && realToken)
         let sourceTy = source.GetTy().getOrThrow()
-        let cloneTy = clone.GetTy().getOrThrow()
-        println("OBSERVE sourceArrayId=${source.objectId} cloneArrayId=${clone.objectId} sourceTy=${sourceTy.String()} cloneTy=${cloneTy.String()}")
+        let concreteTy = tm.GetInstantiatedTy(sourceTy, item.subst)
+        println("OBSERVE sourceArrayId=${source.objectId} sourceTy=${sourceTy.String()} concreteTy=${concreteTy.String()}")
         let failures = ArrayList<String>()
-        recordCloneCheck(failures, "lineage", original.objectId != clones[0].objectId && source.objectId != clone.objectId)
+        recordCloneCheck(failures, "lineage", refEq(original, item.genericDecl) && refEq(before[0], source) &&
+            pkg.genericInstantiatedDecls.isEmpty())
+        recordCloneCheck(failures, "source_positions", samePosition(source.begin, positions[0]) &&
+            samePosition(source.end, positions[1]) && samePosition(source.leftSquarePos, positions[2]) &&
+            samePosition(source.rightSquarePos, positions[3]))
+        recordCloneCheck(failures, "source_comments", allComments(source) == comments && PrintNode(source) == rendered)
         recordCloneCheck(failures, "template_position", source.begin.fileID != 0 &&
             instance.GetSourceManager().GetSource(source.begin.fileID).path == path &&
             source.end.fileID == source.begin.fileID && source.begin.line == 3 && source.begin.column == 12 &&
             source.end.line == 6 && samePosition(source.begin, source.leftSquarePos) &&
             source.rightSquarePos.line == 6 && source.rightSquarePos.column == 5)
-        recordCloneCheck(failures, "clone_position", samePosition(source.begin, clone.begin) && samePosition(source.end, clone.end) &&
-            samePosition(source.leftSquarePos, clone.leftSquarePos) && samePosition(source.rightSquarePos, clone.rightSquarePos))
         recordCloneCheck(failures, "template_type", isCoreArray(sourceTy) && sourceTy.typeArgs.size == 1 &&
             sourceTy.typeArgs[0].kind == TypeKind.TYPE_GENERICS && sourceTy.typeArgs[0].name == "T")
-        recordCloneCheck(failures, "clone_type", isCoreArray(cloneTy) && cloneTy.typeArgs.size == 1 &&
-            cloneTy.typeArgs[0].kind == TypeKind.TYPE_INT64)
-        recordCloneCheck(failures, "children", source.children.size == 1 && clone.children.size == 1 &&
-            clone.children[0].TyKind() == TypeKind.TYPE_INT64 &&
+        recordCloneCheck(failures, "concrete_type", isCoreArray(concreteTy) && concreteTy.typeArgs.size == 1 &&
+            concreteTy.typeArgs[0].kind == TypeKind.TYPE_INT64)
+        recordCloneCheck(failures, "children", source.children.size == 1 &&
+            tm.GetInstantiatedTy(source.children[0].GetTy().getOrThrow(), item.subst).kind == TypeKind.TYPE_INT64 &&
             source.children[0].TyKind() == TypeKind.TYPE_GENERICS)
         recordCloneCheck(failures, "template_marker", PrintNode(source).contains(cloneMarker))
-        recordCloneCheck(failures, "clone_comments", allComments(clone) == allComments(source))
-        let rendered = PrintNode(clone)
-        println("OBSERVE clonePrint=${rendered}")
-        recordCloneCheck(failures, "clone_print_marker", rendered.contains(cloneMarker))
         @Assert(failures.isEmpty())
     }
 }

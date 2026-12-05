@@ -10,41 +10,11 @@ import cjcj::ast.{
     Ty, TypeSubst, VarDecl, VisitAction, Walker
 }
 import cjcj::utils.{OverflowStrategy, OverflowStrategyIndex}
-import cjcj::basic.DiagnosticEngine
+import cjcj::basic.Linkage as BasicLinkage
 import cjcj::mangle.CHIRMangler
-import cjcj::modules.{SemaImportManager, SemaCjoManager}
-import cjcj::basic.DiagnosticBuilder
-import cjcj::ast.{File as AstFile, Package as AstPackage, PackageDecl, ImportSpec, ExtendDecl as AstExtendDecl}
 import cjcj::option.{GlobalOptions, OptimizationLevel}
-import cjcj::sema.{CompilerInstance, TypeManager}
-import cjcj::sema.GenericInstantiation.{CollectPackageMonoItems, GenericInstantiationManager, InstantiationPolicy}
-import cjcj::sema.Test.TestManager
-
-// The legacy manager requires a TestManager even for a package with no imports.
-private class MonoTestImports <: SemaImportManager {
-    let diag: DiagnosticEngine
-    init(diag: DiagnosticEngine) { this.diag = diag }
-    public func GetDiagnosticEngine(): DiagnosticEngine { return diag }
-    public func ExportDeclsWithContent(_: Bool, _: AstPackage): Unit { throw IllegalStateException("unexpected import") }
-    public func GetCjoManager(): SemaCjoManager { throw IllegalStateException("unexpected import") }
-    public func GetAllImportedPackages(_: Bool): ArrayList<PackageDecl> { throw IllegalStateException("unexpected import") }
-    public func GetPackageDecl(_: String): Option<PackageDecl> { return None }
-    public func GetPackage(_: String): Option<AstPackage> { throw IllegalStateException("unexpected import") }
-    public func GetDepPkgCjoPaths(): HashMap<String, String> { throw IllegalStateException("unexpected import") }
-    public func GetImportedDecl<T>(_: String, _: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetAstDecl<T>(_: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetCoreDecl<T>(_: String): Option<T> where T <: Decl { throw IllegalStateException("unexpected import") }
-    public func GetSyncDecl(_: String): Option<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetImportedPackageDecl(_: Node, _: String): (Option<PackageDecl>, Bool) { throw IllegalStateException("unexpected import") }
-    public func GetAllImportedDecls(_: AstFile): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetUsedMacroDecls(_: AstFile): HashMap<String, ArrayList<Decl>> { throw IllegalStateException("unexpected import") }
-    public func GetImportedDeclsByName(_: AstFile, _: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetPackageMembersByName(_: AstPackage, _: String): ArrayList<Decl> { throw IllegalStateException("unexpected import") }
-    public func GetImportsOfDecl(_: String): HashMap<Decl, ArrayList<ImportSpec>> { throw IllegalStateException("unexpected import") }
-    public func IsExtendAccessible(_: AstFile, _: AstExtendDecl, _: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
-    public func IsExtendMemberAccessible(_: AstFile, _: Decl, _: Ty,
-        _: Option<DiagnosticBuilder>): Bool { throw IllegalStateException("unexpected import") }
-}
+import cjcj::sema.TypeManager
+import cjcj::sema.GenericInstantiation.{CollectPackageMonoItems, InstantiationPolicy}
 
 private class MonoFixture {
     let f = ArenaASTFixture()
@@ -203,36 +173,6 @@ private class MonoFixture {
         return CollectPackageMonoItems(f.ast, tm, mangler, policy: InstantiationPolicy(opts))
     }
 
-    func Legacy(): ChirArenaPackage {
-        let ci = CompilerInstance()
-        ci.typeManager = tm
-        ci.globalOptions = opts
-        let diag = DiagnosticEngine()
-        diag.SetSourceManager(f.sources)
-        ci.diag = diag
-        let manager = GenericInstantiationManager(ci, TestManager(MonoTestImports(diag), tm, diag, opts))
-        ci.importedPackageDecls.add(PackageDecl(f.ast))
-        manager.ResetGenericInstantiationStage()
-        manager.GenericInstantiatePackage(f.ast)
-        let names = CHIRMangler(false)
-        names.CollectLocalDecls(names.PrepareContextForPackage(f.ast), f.ast)
-        for (decl in f.ast.genericInstantiatedDecls) {
-            Walker(decl, localVisits: true, visitPre: { node: Node =>
-                if (let Some(d) <- (node as Decl)) {
-                    if (d.TestAttr(AstAttr.GENERIC)) { return VisitAction.SKIP_CHILDREN }
-                    if (d.IsNominalDecl() || d is FuncDecl) {
-                        d.mangledName = names.Mangle(d)
-                        d.rawMangleName = d.mangledName
-                    }
-                }
-                VisitAction.WALK_CHILDREN
-            }).Walk()
-        }
-        let builder = CHIRBuilder(CHIRContext())
-        let lower = ArenaAST2CHIR(builder, CHIRType(builder, CHIRTypeCache()), f.sources, clonedDecls: f.ast.genericInstantiatedDecls,
-            clonesOf: Some({ decl => manager.GetInstantiatedDecls(decl) }), diag: diag)
-        return lower.BuildArenaPackage(f.ast)
-    }
 }
 
 @Test
@@ -494,7 +434,7 @@ class ArenaMonoLoweringTest {
         let before = Node().objectId
         let catalog = m.Collect()
         let (one, _, _) = m.f.Build()
-        let (four, _, _) = m.f.Build(workers: 4)
+        let (four, lowered, _) = m.f.Build(workers: 4)
         let allocated = Node().objectId - before - 1
         @Expect(allocated, 0)
         for ((node, ty, visited) in source) {
@@ -515,6 +455,9 @@ class ArenaMonoLoweringTest {
             ChirArenaVerifier.Verify(body)
             let sig = body.Types().ReadFunction(body.FunctionId())
             @Expect(sig.genericParams.len, 0u32)
+            @Expect(body.Types().ReadString(sig.packageName), item.genericDecl.fullPackageName)
+            let shell = lowered.GetGlobalFunctions().toArray().filter({ f => f.GetIdentifierWithoutPrefix() == item.mangledName })[0]
+            @Expect(shell.GetLinkTypeInfo() == BasicLinkage.INTERNAL)
             if (item.genericDecl.identifier.Val() == "forward") {
                 @Expect(Calls(entry, item.mangledName))
                 let target = (m.f.file.decls[0] as FuncDecl).getOrThrow()
@@ -534,20 +477,12 @@ class ArenaMonoLoweringTest {
             let callee = catalog.FindFunc(id, TypeSubst([(arg, tuple)])).getOrThrow()
             @Expect(Calls(ArenaASTBody(four.arena, item.mangledName), callee.mangledName))
         }
-        let legacy = MonoFixture()
-        legacy.Functions()
-        legacy.Prepare()
-        let old = legacy.Legacy()
-        @Expect(legacy.f.ast.genericInstantiatedDecls.size, 7)
-        let expected = ArenaASTExecute(legacy.f, old, "answer")
-        @Expect(expected, 42)
-        @Expect(ArenaASTExecute(m.f, four.arena, "answer"), expected)
+        @Expect(ArenaASTExecute(m.f, four.arena, "answer"), 42)
         for (name in ["tuple_result", "wrapped"]) {
             let pair = ArenaASTExecuteValue(m.f, four.arena, name).GetElements()
-            let oldPair = ArenaASTExecuteValue(legacy.f, old, name).GetElements()
             @Assert(pair.size, 2)
-            @Expect(pair[0].GetInt(), oldPair[0].GetInt())
-            @Expect(pair[1].GetBool(), oldPair[1].GetBool())
+            @Expect(pair[0].GetInt(), if (name == "tuple_result") { 17 } else { 9 })
+            @Expect(pair[1].GetBool(), name == "wrapped")
         }
     }
 
@@ -572,15 +507,8 @@ class ArenaMonoLoweringTest {
             ChirArenaVerifier.Verify(body)
             @Expect(Calls(ArenaASTBody(stats.arena, "call" + owner), item.mangledName))
         }
-        let legacy = MonoFixture()
-        legacy.Methods(false)
-        legacy.Methods(true)
-        legacy.Prepare()
-        let old = legacy.Legacy()
         for (name in ["runRecord", "runHolder"]) {
-            let expected = ArenaASTExecute(legacy.f, old, name)
-            @Expect(expected, 31)
-            @Expect(ArenaASTExecute(m.f, stats.arena, name), expected)
+            @Expect(ArenaASTExecute(m.f, stats.arena, name), 31)
         }
     }
 }

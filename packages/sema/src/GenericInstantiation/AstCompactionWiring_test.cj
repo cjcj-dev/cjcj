@@ -7,7 +7,7 @@ import std.unittest.testmacro.*
 @Test
 class AstCompactionWiringTest {
     @TestCase
-    func partialInstantiationDeferredBackfillWritesCurrentTargetsAfterVisitorRebuild(): Unit {
+    func cloneDeferredBackfillWritesCurrentTargetsAfterVisitorRebuild(): Unit {
         let owner = ClassDecl()
         let method = FuncDecl()
         method.identifier = SrcIdentifier("f")
@@ -28,7 +28,7 @@ class AstCompactionWiringTest {
         owner.body = body
         let placeholder = FuncDecl()
 
-        let clone = (PartialInstantiation.Instantiate(owner, { from: Node, to: Node =>
+        let clone = (ASTCloner.Clone(owner, { from: Node, to: Node =>
             if (refEq(from, access)) {
                 let clonedAccess = (to as MemberAccess).getOrThrow()
                 clonedAccess.ClearTargets()

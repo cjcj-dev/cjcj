@@ -38,7 +38,6 @@ func CompileResolverSource(code: String, localMode!: Bool = false, importPath!: 
     opts.outputMode = outputMode
     opts.output = if (outputMode == OutputMode.CJO) { directory + "/" } else { directory + "/result.a" }
     opts.disableCodeGen = true
-    // PartialInstantiation.RequireInstantiation uses the real O2 product route.
     opts.optimizationLevel = OptimizationLevel.O2
     opts.SetCompilationCachedPath()
     opts.UpdateCachedDirName("resolver")

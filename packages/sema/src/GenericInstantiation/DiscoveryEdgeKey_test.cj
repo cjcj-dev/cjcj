@@ -1,29 +1,39 @@
 package cjcj::sema.GenericInstantiation
 
 import std.collection.*
+import cjcj::ast.*
+import cjcj::sema.TypeManager
 import std.unittest.*
 import std.unittest.testmacro.*
+
+private func discoveryKey(owner: Int64, ty: Ty, parameter: GenericsTy): SubstitutionCacheKey {
+    return SubstitutionCacheKey(owner, TypeSubst([(parameter, ty)]), snapshot: true)
+}
 
 @Test
 class DiscoveryEdgeKeyTest {
     @TestCase
     func keyEqualityIsOrderedPairEquality(): Unit {
-        let a = DiscoveryEdgeKey(7, 11)
-        let b = DiscoveryEdgeKey(7, 11)
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let x = TypeManager.GetBoolTy()
+        let y = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let a = discoveryKey(7, x, t)
+        let b = discoveryKey(7, x, t)
         @Expect(a == b)
         @Expect(a.hashCode(), b.hashCode())
-        @Expect(!(a == DiscoveryEdgeKey(11, 7)))
-        @Expect(!(a == DiscoveryEdgeKey(7, 12)))
-        @Expect(!(a == DiscoveryEdgeKey(8, 11)))
+        @Expect(!(a == discoveryKey(11, y, t)))
+        @Expect(!(a == discoveryKey(7, y, t)))
+        @Expect(!(a == discoveryKey(8, x, t)))
     }
 
     @TestCase
     func wrappingHashKeepsExtremeIdsDistinct(): Unit {
-        let set = HashSet<DiscoveryEdgeKey>()
-        @Expect(set.add(DiscoveryEdgeKey(Int64.Max, Int64.Max)))
-        @Expect(set.add(DiscoveryEdgeKey(Int64.Min, 0)))
-        @Expect(set.add(DiscoveryEdgeKey(0, Int64.Min)))
-        @Expect(!set.add(DiscoveryEdgeKey(Int64.Max, Int64.Max)))
+        let set = HashSet<SubstitutionCacheKey>()
+        @Expect(set.add(SubstitutionCacheKey(Int64.Max, TypeSubst())))
+        @Expect(set.add(SubstitutionCacheKey(Int64.Min, TypeSubst())))
+        @Expect(set.add(SubstitutionCacheKey(0, TypeSubst())))
+        @Expect(!set.add(SubstitutionCacheKey(Int64.Max, TypeSubst())))
         @Expect(set.size, 3)
     }
 
@@ -51,10 +61,12 @@ class DiscoveryEdgeKeyTest {
             }
             if (seen.add(target)) { legacyAccepted.add((parent, target)) }
         }
-        let flat = HashSet<DiscoveryEdgeKey>()
+        let t = TypeManager().GetGenericsTy(GenericParamDecl())
+        let targets = Array<Ty>(53, { _ => Ty(TypeKind.TYPE_UNIT) })
+        let flat = HashSet<SubstitutionCacheKey>()
         let flatAccepted = ArrayList<(Int64, Int64)>()
         for ((parent, target) in edges) {
-            if (flat.add(DiscoveryEdgeKey(parent, target))) { flatAccepted.add((parent, target)) }
+            if (flat.add(discoveryKey(parent, targets[target], t))) { flatAccepted.add((parent, target)) }
         }
         @Expect(flatAccepted.size, legacyAccepted.size)
         for (i in 0..legacyAccepted.size) {

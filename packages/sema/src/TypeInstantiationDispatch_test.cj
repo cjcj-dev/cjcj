@@ -67,6 +67,7 @@ class TypeInstantiationDispatchTest {
         let intersection = tm.GetIntersectionTy([t, boolean])
         @Expect(!union.HasGeneric())
         @Expect(!intersection.HasGeneric())
+        @Expect(union.MayNeedInstantiation() && intersection.MayNeedInstantiation())
         @Expect(refEq(tm.GetInstantiatedTy(union, mapping), tm.GetUnionTy([integer, boolean])))
         @Expect(refEq(tm.GetInstantiatedTy(intersection, mapping), tm.GetIntersectionTy([integer, boolean])))
         println("TYPE_DISPATCH_ASSERT set_substitution")
@@ -82,7 +83,9 @@ class TypeInstantiationDispatchTest {
         let closed = FuncTy([integer], boolean)
         println("TYPE_DISPATCH_ASSERT closed_identity")
         @Expect(refEq(tm.GetInstantiatedTy(closed, mapping), closed))
+        @Expect(!closed.MayNeedInstantiation())
         let nested = tm.GetTupleTy([tm.GetUnionTy([t, boolean])])
+        @Expect(nested.MayNeedInstantiation())
         @Expect(refEq(tm.GetInstantiatedTy(nested, mapping),
             tm.GetTupleTy([tm.GetUnionTy([integer, boolean])])))
     }
@@ -95,6 +98,7 @@ class TypeInstantiationDispatchTest {
         let raw = ArrayTy(ArrayTy(ArrayTy(integer, 2u64), 3u64), 4u64)
         let tuple = TupleTy([raw])
         let fn = FuncTy([raw], tuple)
+        @Expect(fn.MayNeedInstantiation())
         let actualFunc = (tm.GetInstantiatedTy(fn, mapping) as FuncTy).getOrThrow()
         let actualTuple = (actualFunc.retTy as TupleTy).getOrThrow()
         for (ty in [tm.GetInstantiatedTy(raw, mapping), actualFunc.paramTys[0], actualTuple.typeArgs[0]]) {

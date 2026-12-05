@@ -7,10 +7,8 @@ import cjcj::mangle.BaseMangler as RealBaseMangler
 import cjcj::mangle.CHIRMangler as RealCHIRMangler
 import cjcj::mangle.ManglerContext as RealManglerContext
 import cjcj::sema.CompilerInstance as FaithfulSemaCompilerInstance
-import std.env.getVariable
-import cjcj::sema.GenericInstantiation.{CollectPackageMonoItems, GenericInstantiationManager, InstantiationPolicy, ValidateAndUnsetBoxStatus}
+import cjcj::sema.GenericInstantiation.{CollectPackageMonoItems, InstantiationPolicy, ValidateAndUnsetBoxStatus}
 import cjcj::sema.OverrideFunctionResolver
-import cjcj::sema.GenericInstantiation.PartialInstantiation
 import cjcj::sema.Desugar.DesugarBeforeTypeCheck as FaithfulDesugarBeforeTypeCheck
 import cjcj::sema.TypeCheckExpr.TypeChecker as FaithfulSemaTypeChecker
 import cjcj::sema.TypeCheckReferenceRemoveTargetNotMeetExtendConstraint
@@ -200,7 +198,6 @@ private class ToBeDestroyInfo {
     public var typeChecker: Option<FaithfulSemaTypeChecker> = None
     public var sema: Option<FaithfulSemaCompilerInstance> = None
     public var testManager: Option<TestManager> = None
-    public var gim: Option<GenericInstantiationManager> = None
     public var packageManager: Option<PackageManager> = None
     public var importManager: Option<ImportManager> = None
     public var typeManager: Option<TypeManager> = None
@@ -231,7 +228,6 @@ public class CompilerInstance {
     public var importManager: Option<ImportManager> = None
     public var packageManager: Option<PackageManager> = None
     public var testManager: Option<TestManager> = None
-    public var gim: Option<GenericInstantiationManager> = None
     public var compileOnePackageFromSrcFiles: Bool = false
     public var loadSrcFilesFromCache: Bool = false
     public let bufferCache: HashMap<String, SrcCodeCacheInfo> = HashMap<String, SrcCodeCacheInfo>()
@@ -299,7 +295,6 @@ public class CompilerInstance {
             return
         }
         astResourcesDestroyed = true
-        PartialInstantiation.ResetGlobalMap()
         // GenericInstantiationContext.cpp:35-43 retires the borrowed override cache.
         OverrideFunctionResolver.ClearCache()
         mangler.ClearManglerCtxTable()
@@ -327,8 +322,6 @@ public class CompilerInstance {
             testManager = None
 
             // 4) GIM
-            info.gim = gim
-            gim = None
 
             // 5) PackageManager
             info.packageManager = packageManager
@@ -388,7 +381,6 @@ public class CompilerInstance {
             info.packageManager = None
             info.importManager = None
             info.typeManager = None
-            info.gim = None
             info.srcPkgs.clear()
             info.pkgCtxMap.clear()
             FreeIdleMemoryToOS(phase: "post-ast2chir")
@@ -682,42 +674,21 @@ public class CompilerInstance {
         semaInstance.typeManager.ReleaseSemaQueryCaches()
         let profileGI = invocation.globalOptions.enableTimer
         let beforeClones = if (profileGI) { ASTCloner.GetCloneCount() } else { 0 }
-        let beforePartial = if (profileGI) { PartialInstantiation.GetClonedNodeCount() } else { 0 }
         if (!invocation.globalOptions.enIncrementalCompilation) {
-            if (getVariable("CJCJ_LEGACY_CLONE_GI") == Some("1")) {
-                let genericInstantiationManager = GenericInstantiationManager(semaInstance, testManager.getOrThrow().GetImpl())
-                gim = genericInstantiationManager
-                genericInstantiationManager.ResetGenericInstantiationStage()
-                var resetGlobalState = true
-                for (pkg in srcPkgs) {
-                    let shadow = genericInstantiationManager.CollectShadowCatalog(pkg, semaInstance)
-                    genericInstantiationManager.GenericInstantiatePackage(pkg, resetGlobalState: resetGlobalState)
-                    resetGlobalState = false
-                    if (diag.GetErrorCount() != 0) {
-                        return false
-                    }
-                    if (let Some(catalog) <- shadow) {
-                        genericInstantiationManager.VerifyShadowCatalog(pkg, catalog, semaInstance)
-                    }
-                }
-            } else {
-                gim = None
-                PartialInstantiation.ResetGlobalMap()
-                OverrideFunctionResolver.ClearCache()
-                let giMangler = RealCHIRMangler(invocation.globalOptions.enableCompileTest)
-                giMangler.DeferContexts(ManglerPackageGroups())
-                let policy = InstantiationPolicy(invocation.globalOptions)
-                let collectorNodes = [0]
-                let record: Option<(Int64) -> Unit> = if (profileGI) { Some({ n: Int64 => collectorNodes[0] += n }) } else { None }
-                for (pkg in srcPkgs) {
-                    CollectPackageMonoItems(pkg, semaInstance.typeManager, giMangler, policy: policy,
-                        testManager: testManager.getOrThrow().GetImpl(), recordAllocations: record)
-                    if (diag.GetErrorCount() != 0) { return false }
-                    ValidateAndUnsetBoxStatus(pkg, semaInstance)
-                    if (diag.GetErrorCount() != 0) { return false }
-                }
-                if (profileGI) { ProfileRecorder.RecordCodeInfo("GI collector allocated AST nodes", collectorNodes[0]) }
+            OverrideFunctionResolver.ClearCache()
+            let giMangler = RealCHIRMangler(invocation.globalOptions.enableCompileTest)
+            giMangler.DeferContexts(ManglerPackageGroups())
+            let policy = InstantiationPolicy(invocation.globalOptions)
+            let collectorNodes = [0]
+            let record: Option<(Int64) -> Unit> = if (profileGI) { Some({ n: Int64 => collectorNodes[0] += n }) } else { None }
+            for (pkg in srcPkgs) {
+                CollectPackageMonoItems(pkg, semaInstance.typeManager, giMangler, policy: policy,
+                    testManager: testManager.getOrThrow().GetImpl(), recordAllocations: record)
+                if (diag.GetErrorCount() != 0) { return false }
+                ValidateAndUnsetBoxStatus(pkg, semaInstance)
+                if (diag.GetErrorCount() != 0) { return false }
             }
+            if (profileGI) { ProfileRecorder.RecordCodeInfo("GI collector allocated AST nodes", collectorNodes[0]) }
         }
         let typeChecker = FaithfulSemaTypeChecker(Some(semaInstance))
         for (pkg in srcPkgs) {
@@ -728,7 +699,6 @@ public class CompilerInstance {
             var clones = 0
             for (pkg in srcPkgs) { clones += pkg.genericInstantiatedDecls.size }
             ProfileRecorder.RecordCodeInfo("GI cloned declarations", clones)
-            ProfileRecorder.RecordCodeInfo("GI partial instantiation cloned nodes", PartialInstantiation.GetClonedNodeCount() - beforePartial)
             ProfileRecorder.RecordCodeInfo("GI ASTCloner calls", ASTCloner.GetCloneCount() - beforeClones)
         }
         if (!srcPkgs.isEmpty() && invocation.globalOptions.NeedDumpASTToFile()) {

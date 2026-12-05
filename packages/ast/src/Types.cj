@@ -288,6 +288,7 @@ private let tyKindIndexVARRAY: UInt8 = UInt8(TypeKindIndex(TypeKind.TYPE_VARRAY)
 private let tyFlagIdeal: UInt8 = 1u8
 private let tyFlagQuest: UInt8 = 2u8
 private let tyFlagIntersection: UInt8 = 4u8
+private let tyFlagInstantiation: UInt8 = 8u8
 
 public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
     private static let noArgs: Array<Ty> = []
@@ -336,7 +337,8 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         var aggregateFlags: UInt8 = match (kind) {
             case TypeKind.TYPE_IDEAL_INT | TypeKind.TYPE_IDEAL_FLOAT => tyFlagIdeal
             case TypeKind.TYPE_QUEST => tyFlagQuest
-            case TypeKind.TYPE_INTERSECTION => tyFlagIntersection
+            case TypeKind.TYPE_INTERSECTION => tyFlagIntersection | tyFlagInstantiation
+            case TypeKind.TYPE_GENERICS | TypeKind.TYPE_UNION | TypeKind.TYPE_ARRAY => tyFlagInstantiation
             case _ => 0u8
         }
         if (kind == TypeKind.TYPE_FUNC) {
@@ -363,7 +365,9 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         } else if (kindIndex == tyKindIndexQUEST) {
             tyFlagQuest
         } else if (kindIndex == tyKindIndexINTERSECTION) {
-            tyFlagIntersection
+            tyFlagIntersection | tyFlagInstantiation
+        } else if (IsGeneric() || IsUnion() || IsArray()) {
+            tyFlagInstantiation
         } else {
             0u8
         }
@@ -674,6 +678,13 @@ public open class Ty <: Identifiable & Hashable & Equatable<Ty> {
         if (IsQuest()) { return true }
         if (!HasTypeChildren()) { return false }
         return containsMatch(this, { child: Ty => child.IsQuest() })
+    }
+
+    // Set members live outside typeArgs, and raw arrays may need dimension
+    // folding even without a generic element. Propagate their presence to
+    // enclosing signatures so specialization can skip ordinary closed types.
+    public func MayNeedInstantiation(): Bool {
+        return HasGeneric() || (tyAggregateFlags & tyFlagInstantiation) != 0u8
     }
 
     public func HasGeneric(): Bool {
@@ -1418,7 +1429,7 @@ public class UnionTy <: Ty {
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_UNION)
         tys = ArrayList<Ty>(values.size)
-        var flags: UInt8 = 0u8
+        var flags: UInt8 = tyFlagInstantiation
         for (value in values) {
             tys.add(value)
             flags |= value.tyAggregateFlags
@@ -1472,7 +1483,7 @@ public class IntersectionTy <: Ty {
     public init(values: Array<Ty>) {
         super(TypeKind.TYPE_INTERSECTION)
         tys = ArrayList<Ty>(values.size)
-        var flags: UInt8 = tyFlagIntersection
+        var flags: UInt8 = tyFlagIntersection | tyFlagInstantiation
         for (value in values) {
             tys.add(value)
             flags |= value.tyAggregateFlags

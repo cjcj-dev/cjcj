@@ -971,9 +971,18 @@ class Translator {
         return nodePtr
     }
 
+    private var resolvedTypes: Option<HashMap<Int64, AstTy>> = None
+
     private func ResolveType(ty: AstTy): AstTy {
-        if (let Some(mapping) <- subst) { return mono.getOrThrow().manager.GetInstantiatedTy(ty, mapping) }
-        return ty
+        if (!ty.MayNeedInstantiation()) { return ty }
+        let mapping = subst ?? return ty
+        if (mapping.IsEmpty()) { return ty }
+        let cache = resolvedTypes ?? HashMap<Int64, AstTy>()
+        if (let Some(value) <- cache.get(ty.objectId)) { return value }
+        let value = mono.getOrThrow().manager.GetInstantiatedTy(ty, mapping)
+        cache[ty.objectId] = value
+        resolvedTypes = cache
+        return value
     }
 
     private func TranslateType(ty: AstTy): Type { chirTy.TranslateType(ResolveType(ty)) }

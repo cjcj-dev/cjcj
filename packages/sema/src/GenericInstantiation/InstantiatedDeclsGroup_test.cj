@@ -1,67 +1,33 @@
 package cjcj::sema.GenericInstantiation
 
 import cjcj::ast.*
-import std.collection.*
+import cjcj::sema.TypeManager
 import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
 class InstantiatedDeclsGroupTest {
-    @TestCase
-    func smallGroupDedupsByObjectId(): Unit {
-        let group = InstantiatedDecls()
-        let first = FuncDecl()
-        let second = FuncDecl()
-        @Expect(group.Add(first))
-        @Expect(group.Add(second))
-        @Expect(!group.Add(first))
-        @Expect(!group.Add(second))
-        @Expect(group.values.size, 2)
-        @Expect(refEq(group.values[0], first))
-        @Expect(refEq(group.values[1], second))
+    private func checkGroup(size: Int64): Unit {
+        let catalog = MonoCatalog()
+        let decl = FuncDecl()
+        let t = TypeManager().GetGenericsTy(GenericParamDecl())
+        let items = Array<MonoItem>(size, { i =>
+            let ty = Ty(TypeKind.TYPE_UNIT)
+            MonoItem(decl, TypeSubst([(t, ty)]), "f${i}", ty, None)
+        })
+        for (item in items) { catalog.Add(item) }
+        for (i in 0..size) { catalog.Add(items[size - i - 1]) }
+        let group = catalog.FindByGenericDecl(decl)
+        @Assert(group.size, size)
+        for (i in 0..size) { @Expect(refEq(group[i], items[i])) }
     }
 
     @TestCase
-    func dedupHoldsAcrossScanLimitSwitch(): Unit {
-        let group = InstantiatedDecls()
-        let decls = ArrayList<Decl>()
-        for (_ in 0..INSTANTIATED_DECLS_SCAN_LIMIT) {
-            decls.add(FuncDecl())
-        }
-        for (decl in decls) {
-            @Expect(group.Add(decl))
-        }
-        // Re-adding at exactly the limit still goes through the linear scan.
-        @Expect(!group.Add(decls[0]))
-        let extra = FuncDecl()
-        @Expect(group.Add(extra))
-        // Every decl added before the id set was built must still be rejected.
-        for (decl in decls) {
-            @Expect(!group.Add(decl))
-        }
-        @Expect(!group.Add(extra))
-        @Expect(group.values.size, INSTANTIATED_DECLS_SCAN_LIMIT + 1)
-        @Expect(refEq(group.values[INSTANTIATED_DECLS_SCAN_LIMIT], extra))
-    }
+    func smallGroupDeduplicatesSpecializations(): Unit { checkGroup(2) }
 
     @TestCase
-    func largeGroupKeepsFirstInsertionOrder(): Unit {
-        let group = InstantiatedDecls()
-        let decls = ArrayList<Decl>()
-        for (_ in 0..(INSTANTIATED_DECLS_SCAN_LIMIT * 3)) {
-            decls.add(FuncDecl())
-        }
-        for (decl in decls) {
-            @Expect(group.Add(decl))
-        }
-        var i = decls.size - 1
-        while (i >= 0) {
-            @Expect(!group.Add(decls[i]))
-            i--
-        }
-        @Expect(group.values.size, decls.size)
-        for (j in 0..decls.size) {
-            @Expect(refEq(group.values[j], decls[j]))
-        }
-    }
+    func groupSpanningEightEntriesDeduplicatesSpecializations(): Unit { checkGroup(9) }
+
+    @TestCase
+    func largeGroupKeepsFirstInsertionOrder(): Unit { checkGroup(24) }
 }

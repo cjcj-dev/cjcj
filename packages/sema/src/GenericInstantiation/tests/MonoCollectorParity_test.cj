@@ -1,7 +1,8 @@
 package cjcj::sema.GenericInstantiation.tests
 
 import std.collection.*
-import std.env.{getVariable, removeVariable, setVariable}
+import std.sort.sort
+import std.env.getVariable
 import std.unittest.*
 import std.unittest.testmacro.*
 import cjcj::ast.*
@@ -16,89 +17,56 @@ import cjcj::mangle.CHIRMangler
 import cjcj::option.{OptimizationLevel, OutputMode}
 import cjcj::sema.GenericInstantiation.*
 
-private func monoSignature(source: Decl, ty: Ty, name: String): String {
-    return "${source.objectId} ${source.identifier.Val()} ${ty.objectId} ${ty.String()} ${name}"
+// Snapshot the full sorted multiset of (source name, concrete signature, ABI symbol).
+// Some overloads deliberately share a symbol; duplicates contribute to the digest.
+@OverflowWrapping
+private func catalogFingerprint(entries: ArrayList<String>): UInt64 {
+    sort(entries)
+    var hash = 0xcbf29ce484222325u64
+    for (entry in entries) {
+        for (byte in entry.toArray()) { hash = (hash ^ UInt64(byte)) * 0x100000001b3u64 }
+        hash = (hash ^ 10u64) * 0x100000001b3u64
+    }
+    return hash
 }
 
-private func checkParity(code: String): MonoCatalog {
-    return checkParity(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA))
+private func checkCatalog(code: String, count: Int64, fingerprint: UInt64): MonoCatalog {
+    return checkCatalog(CompileSource(code, stage: CompileStage.DESUGAR_AFTER_SEMA), count, fingerprint)
 }
 
-private func checkParity(result: TestCompileResult,
-    arenaOnlyItem!: (MonoCatalog) -> Option<MonoItem> = { _ => None }): MonoCatalog {
+private func checkCatalog(result: TestCompileResult, count: Int64, fingerprint: UInt64): MonoCatalog {
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
+    for (file in pkg.files where file.fileName != "Inst.cj") { file.fileName = "fixture.cj"; file.fileHash = 42u64 }
     let ci = result.instance.faithfulSemaInstance.getOrThrow()
     ci.globalOptions.optimizationLevel = OptimizationLevel.O2
-    let legacy = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
-    legacy.ResetGenericInstantiationStage()
     let mangler = CHIRMangler(false)
     mangler.CollectLocalDecls(mangler.PrepareContextForPackage(pkg), pkg)
 
-    // Every constructor of Node reserves exactly one ID. This bounds allocations
-    // by both clone implementations without instrumenting either production path.
+    // Every Node constructor reserves exactly one ID, including temporary nodes.
     let before = Node().objectId
-    let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler)
+    let catalog = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
     let after = Node().objectId
     @Expect(after - before - 1, 0)
     @Expect(refEq(pkg.monoCatalog.getOrThrow(), catalog))
     @Expect(pkg.genericInstantiatedDecls.isEmpty())
-    let repeated = CollectPackageMonoItems(pkg, ci.typeManager, mangler)
+    let repeated = CollectPackageMonoItems(pkg, ci.typeManager, mangler, policy: InstantiationPolicy(ci.globalOptions))
     @Expect(Node().objectId - after - 1, 0)
     @Assert(repeated.items.size, catalog.items.size)
     for (i in 0..catalog.items.size) {
         @Expect(repeated.items[i].mangledName, catalog.items[i].mangledName)
         @Expect(refEq(repeated.items[i].genericDecl, catalog.items[i].genericDecl))
     }
-    let actual = HashSet<String>()
+    let actual = ArrayList<String>()
     for (item in catalog.items) {
         @Expect(!item.instTy.HasGeneric())
         @Expect(refEq(catalog.Find(item.genericDecl, item.subst).getOrThrow(), item))
         @Expect(catalog.FindByGenericDecl(item.genericDecl).any({ found => refEq(found, item) }))
         @Expect(catalog.FindByMangledName(item.mangledName).isSome())
-        @Expect(PartialInstantiation.GetInstantiatedDecl(item.genericDecl).isEmpty())
-        let key = monoSignature(item.genericDecl, item.instTy, item.mangledName)
-        @Expect(actual.add(key))
+        actual.add(item.genericDecl.identifier.Val() + "|" + item.instTy.String() + "|" + item.mangledName)
     }
-
-    let arenaOnlySignature = arenaOnlyItem(catalog).map({ item =>
-        monoSignature(item.genericDecl, item.instTy, item.mangledName)
-    })
-    let beforeLegacy = Node().objectId
-    legacy.GenericInstantiatePackage(pkg)
-    let legacyAllocated = Node().objectId - beforeLegacy - 1
-    @Expect(legacyAllocated > 0)
-    let expected = HashSet<String>()
-    let reference = CHIRMangler(false)
-    reference.CollectLocalDecls(reference.PrepareContextForPackage(pkg), pkg)
-    for (root in pkg.genericInstantiatedDecls) {
-        Walker(root, localVisits: true, visitPre: { node: Node =>
-            if (node.TestAttr(Attribute.GENERIC)) { return VisitAction.SKIP_CHILDREN }
-            if ((let Some(decl) <- (node as Decl)) && (decl.IsNominalDecl() || decl is FuncDecl)) {
-                let ty = GetDeclTy(decl).getOrThrow()
-                var original = PartialInstantiation.GetGeneralDecl(decl)
-                // A method or local function may first have been copied as part
-                // of its enclosing specialization and then specialized itself.
-                while (IsInDeclWithAttribute(original, Attribute.GENERIC_INSTANTIATED)) {
-                    original = PartialInstantiation.GetGeneralDecl(original)
-                }
-                expected.add(monoSignature(original, ty, reference.Mangle(decl)))
-            }
-            VisitAction.WALK_CHILDREN
-        }).Walk()
-    }
-    @Expect(!expected.isEmpty())
-    for (entry in expected) {
-        if (!actual.contains(entry)) { println("missing from catalog: " + entry) }
-        @Expect(actual.contains(entry))
-    }
-    for (entry in actual) {
-        let matched = expected.contains(entry) || arenaOnlySignature == Some(entry)
-        if (!matched) { println("absent from legacy: " + entry) }
-        @Expect(matched)
-    }
-    println("mono items=${actual.size} legacy=${expected.size} newASTNodes=${after - before - 1} " +
-        "legacyASTNodes=${legacyAllocated}")
+    @Expect(actual.size, count)
+    @Expect(catalogFingerprint(actual), fingerprint)
     return catalog
 }
 
@@ -151,22 +119,13 @@ private func checkImportedFrozenParity(libCode: String, useCode: String, expecte
     let result = compileImportFixture(useCode, dir, "use")
     @Assert(result.ok)
     let pkg = RequireFirstPackage(result)
-    let ci = result.instance.faithfulSemaInstance.getOrThrow()
-    let legacy = GenericInstantiationManager(ci, result.instance.testManager.getOrThrow().GetImpl())
-    legacy.ResetGenericInstantiationStage()
-    let key = "CJCJ_ZERO_CLONE_GI"
-    let previous = getVariable(key)
-    let catalog = try {
-        setVariable(key, "shadow")
-        legacy.CollectShadowCatalog(pkg, ci).getOrThrow()
-    } finally {
-        if (let Some(value) <- previous) { setVariable(key, value) } else { removeVariable(key) }
-    }
-    @Expect(pkg.monoCatalog.isNone())
+    @Assert(result.instance.PerformGenericInstantiation())
+    let catalog = pkg.monoCatalog.getOrThrow()
+    @Assert(catalog.items.size, 2)
     @Assert(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == expectedFunction &&
         item.genericDecl.fullPackageName == "dep" }))
-    legacy.GenericInstantiatePackage(pkg)
-    legacy.VerifyShadowCatalog(pkg, catalog, ci)
+    @Expect(pkg.genericInstantiatedDecls.isEmpty())
+    for (item in catalog.funcItems) { @Expect(!item.instTy.HasGeneric() && !item.mangledName.isEmpty()) }
 }
 
 private func findMemberAccess(result: TestCompileResult, name: String): MemberAccess {
@@ -185,14 +144,14 @@ private func findMemberAccess(result: TestCompileResult, name: String): MemberAc
 class MonoCollectorTest {
     @TestCase
     func directAndRecursiveFunctions(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             func id<T>(x: T): T { x }
             func again<T>(x: T, stop: Bool): T {
                 if (stop) { x } else { again<T>(x, true) }
             }
             func unused<T>(x: T): T { x }
             main(): Int64 { id<Int64>(again<Int64>(id<Int64>(3), true)) }
-            """)
+            """, 2, 0xbb36b06f93722038u64)
         @Expect(catalog.funcItems.size, 2)
     }
 
@@ -234,13 +193,13 @@ class MonoCollectorTest {
 
     @TestCase
     func nestedLexicalGenericParity(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             func outer<T>(x: T): T {
                 func inner<U>(a: T, b: U): T { a }
                 inner<Int64>(inner<Bool>(x, true), 0)
             }
             main(): Int64 { if (outer<Bool>(true)) { outer<Int64>(7) } else { 0 } }
-            """)
+            """, 6, 0x87ef125e8995e861u64)
         @Expect(catalog.funcItems.size, 6)
         var checked = 0
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "inner") {
@@ -256,7 +215,7 @@ class MonoCollectorTest {
 
     @TestCase
     func indirectLocalGenericOrdinalParity(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             func outer<T>(x: T): T {
                 func inner<U>(a: T, b: U): T { a }
                 func via<V>(a: T, b: V): T { inner<Int64>(a, 0) }
@@ -264,7 +223,7 @@ class MonoCollectorTest {
                 inner<Bool>(y, true)
             }
             main(): Int64 { outer<Int64>(7) }
-            """)
+            """, 4, 0x233010c2e7da481au64)
         @Expect(catalog.funcItems.size, 4)
     }
 
@@ -279,6 +238,8 @@ class MonoCollectorTest {
         @Assert(result.ok)
         let pkg = RequireFirstPackage(result)
         let first = pkg.files[0]
+        first.fileName = "fixture.cj"
+        first.fileHash = 42u64
         let sourceExtends = first.decls.toArray().filter({ decl => decl is ExtendDecl && decl.GetGeneric().isNone() })
         @Assert(sourceExtends.size, 1)
         let ext = (sourceExtends[0] as ExtendDecl).getOrThrow()
@@ -289,7 +250,7 @@ class MonoCollectorTest {
         ci.globalOptions.optimizationLevel = OptimizationLevel.O2
         let unprepared = CollectPackageMonoItems(pkg, ci.typeManager, CHIRMangler(false),
             policy: InstantiationPolicy(ci.globalOptions))
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 4, 0x8f3b3b741097bbd1u64)
         let reference = CHIRMangler(false)
         let ctx = reference.PrepareContextForPackage(pkg)
         reference.CollectLocalDecls(ctx, pkg)
@@ -297,9 +258,8 @@ class MonoCollectorTest {
         @Expect(reference.Mangle(ext), sourceName)
         let items = catalog.nominalItems.toArray().filter({ item => item.genericDecl is ExtendDecl })
         @Assert(items.size, 1)
-        let clone = (PartialInstantiation.GetInstantiatedDecl(items[0].genericDecl)[0] as ExtendDecl).getOrThrow()
-        @Expect(ctx.GetIndexOfExtend(first, clone).getOrThrow(), 1)
-        @Expect(items[0].mangledName, reference.Mangle(clone))
+        @Expect(items[0].mangledName, reference.MangleDeclWithSubst(items[0].genericDecl, items[0].subst,
+            file: first, extendIndex: 1))
         @Expect(items[0].mangledName != sourceName)
         @Expect(unprepared.Find(items[0].genericDecl, items[0].subst).getOrThrow().mangledName, items[0].mangledName)
     }
@@ -331,16 +291,14 @@ class MonoCollectorTest {
             VisitAction.WALK_CHILDREN
         }).Walk()
 
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 4, 0x8f3b3b741097bbd1u64)
         let reference = CHIRMangler(false)
         let ctx = reference.PrepareContextForPackage(pkg)
         reference.CollectLocalDecls(ctx, pkg)
         @Expect(ctx.GetIndexOfExtend(later, ext).getOrThrow(), 0)
         var checked = 0
         for (item in catalog.nominalItems where item.genericDecl is ExtendDecl) {
-            let clone = (PartialInstantiation.GetInstantiatedDecl(item.genericDecl)[0] as ExtendDecl).getOrThrow()
-            @Expect(ctx.GetIndexOfExtend(first, clone).getOrThrow(), 1)
-            @Expect(item.mangledName, reference.Mangle(clone))
+            @Expect(item.mangledName, reference.MangleDeclWithSubst(item.genericDecl, item.subst, file: first, extendIndex: 1))
             checked++
         }
         @Expect(checked, 1)
@@ -348,7 +306,7 @@ class MonoCollectorTest {
 
     @TestCase
     func transitiveGenericParity(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             import std.collection.{HashMap, ArrayList}
             func id<T>(x: T): T { x }
             func tag<T>(): Int64 { 1 }
@@ -357,7 +315,7 @@ class MonoCollectorTest {
                 id<Array<T>>(xs)
             }
             main(): Int64 { wrap<Int64>([2])[0] + wrap<Array<Int64>>([[2]])[0][0] }
-            """)
+            """, 791, 0x56fca5db695247f1u64)
         var found = false
         for (item in catalog.funcItems) {
             if (item.genericDecl.identifier.Val() == "id") { found = true }
@@ -367,7 +325,7 @@ class MonoCollectorTest {
 
     @TestCase
     func nominalMembersAndRecursiveNode(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             struct Box<T> {
                 let value: T
                 init(v: T) { value = v }
@@ -384,7 +342,7 @@ class MonoCollectorTest {
                 let n = Node<Int64>().selfNode()
                 Box<Int64>(3).get() + Box<Bool>(true).project<Int64>(4) + Choice<Int64>.Value(2).number()
             }
-            """)
+            """, 13, 0xd69c5981426373f6u64)
         @Expect(catalog.nominalItems.size >= 3)
         for (item in catalog.funcItems) {
             if (item.genericDecl.identifier.Val() == "selfNode") {
@@ -395,7 +353,7 @@ class MonoCollectorTest {
 
     @TestCase
     func constrainedExtend(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             interface Marker {}
             class Marked <: Marker {}
             class Plain {}
@@ -407,7 +365,7 @@ class MonoCollectorTest {
                 let unused = Holder<Plain>()
                 Holder<Marked>().answer()
             }
-            """)
+            """, 6, 0x8e885c5bca31942du64)
         var extensions = 0
         for (item in catalog.nominalItems) {
             if (item.genericDecl is ExtendDecl) { extensions++ }
@@ -426,7 +384,7 @@ class MonoCollectorTest {
             """, stage: CompileStage.DESUGAR_AFTER_SEMA)
         @Assert(result.ok)
         let call = findMemberAccess(result, "count")
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 5, 0xa8051dc18819b0f1u64)
         let invoke = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "invoke" })[0]
         let impl = catalog.FindResolvedMethod(call, invoke.subst).getOrThrow()
         @Expect(impl.outerDecl.getOrThrow() is ExtendDecl)
@@ -450,7 +408,7 @@ class MonoCollectorTest {
         let call = findMemberAccess(result, "count")
         let target = call.GetTarget().getOrThrow()
         @Assert(!call.isExposedAccess && !target.TestAttr(Attribute.GENERIC) && IsVirtualMember(target))
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 1, 0xfb73cef3df3c8f36u64)
         @Expect(refEq(catalog.FindResolvedMethod(call, TypeSubst()).getOrThrow(), target))
     }
 
@@ -468,7 +426,7 @@ class MonoCollectorTest {
         @Assert(result.ok)
         let call = findMemberAccess(result, "read")
         @Assert(call.matchedParentTy.isSome())
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 2, 0x23f0216cc3e89d3eu64)
         let invocations = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "invoke" })
         @Assert(invocations.size, 2)
         for (item in invocations) {
@@ -482,13 +440,13 @@ class MonoCollectorTest {
 
     @TestCase
     func localDefaultHelperCapturesOuterType(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             func outer<T>(x: T): T {
                 func inner<U>(a: T, b: U, fallback!: ?T = None): T { a }
                 inner<Bool>(x, true)
             }
             main(): Int64 { outer<Int64>(7) }
-            """)
+            """, 10, 0xe99bbaa0d4061bd1u64)
         var helpers = 0
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "fallback.2") {
             let signature = (item.instTy as FuncTy).getOrThrow()
@@ -502,10 +460,10 @@ class MonoCollectorTest {
 
     @TestCase
     func genericDefaultArgument(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             func choose<T>(x: T, fallback!: ?T = None): T { x }
             main(): Int64 { choose<Int64>(7) }
-            """)
+            """, 9, 0x8ccff2c9a27f8f01u64)
         @Expect(catalog.funcItems.size >= 2)
     }
 
@@ -526,7 +484,7 @@ class MonoCollectorTest {
             """, stage: CompileStage.DESUGAR_AFTER_SEMA)
         @Assert(result.ok)
         result.instance.faithfulSemaInstance.getOrThrow().typeManager.ClearRecordUsedExtends()
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 154, 0x8491a5b00999e805u64)
         @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probe" }))
         @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "probePointer" }))
     }
@@ -559,12 +517,9 @@ class MonoCollectorTest {
             VisitAction.WALK_CHILDREN
         }).Walk()
         @Assert(exposed.contains("value") && exposed.contains("project"))
-        // The legacy collector omits the specialization reached through Right.
-        let catalog = checkParity(result, arenaOnlyItem: { found =>
-            let caller = found.funcItems.toArray()
-                .filter({ item => item.genericDecl.identifier.Val() == "projectLeaf" })[0]
-            found.FindCallee(exposed["project"], caller.subst)
-        })
+        let catalog = checkCatalog(result, 4, 0x2e261109e43ce771u64)
+        let caller = catalog.funcItems.toArray().filter({ item => item.genericDecl.identifier.Val() == "projectLeaf" })[0]
+        @Expect(catalog.FindCallee(exposed["project"], caller.subst).isSome())
         for (item in catalog.funcItems) {
             let fn = item.genericDecl.identifier.Val()
             if (fn == "read" || fn == "projectLeaf") {
@@ -585,14 +540,14 @@ class MonoCollectorTest {
 
     @TestCase
     func propertyAccessors(): Unit {
-        let catalog = checkParity("""
+        let catalog = checkCatalog("""
             class Cell<T> {
                 var stored: T
                 init(x: T) { stored = x }
                 public mut prop value: T { get() { stored } set(x) { stored = x } }
             }
             main(): Int64 { let c = Cell<Int64>(1); c.value = 2; c.value }
-            """)
+            """, 4, 0x870671c016cae1aeu64)
         var getters = 0
         var setters = 0
         for (item in catalog.funcItems) {
@@ -647,7 +602,7 @@ class MonoCollectorTest {
         let data = lib.instance.ExportAST(false, RequireFirstPackage(lib))
         @Assert(FileUtil.WriteBufferToASTFile(dir + "/dep.cjo", data))
         let result = compileImportFixture("import dep.*\nmain(): Int64 { read() }", dir, "use")
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 1, 0x3ab15586aed26efcu64)
         @Expect(catalog.funcItems.any({ item => item.genericDecl.identifier.Val() == "id" }))
         @Expect(catalog.usedSrcImportedDecls.any({ decl => decl.TestAttr(Attribute.HAS_INITIAL) }))
         @Expect(catalog.usedSrcImportedDecls.any({ decl => decl.IsConst() }))
@@ -667,7 +622,7 @@ class MonoCollectorTest {
             }
             main() { let a = [1u8]; plain(a); localHandle(a) }
             """, localMode: true, stage: CompileStage.DESUGAR_AFTER_SEMA)
-        let catalog = checkParity(result)
+        let catalog = checkCatalog(result, 142, 0xc306b36b6b0d31a9u64)
         var aliases = 0
         for (item in catalog.funcItems where item.genericDecl.identifier.Val() == "acquireArrayRawData") {
             if (let Some(first) <- catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst))) {
@@ -694,7 +649,7 @@ class MonoCollectorTest {
         first.fileName = "Inst.cj"
         first.curPackage = pkg
         pkg.files.add(first, at: 0)
-        let _ = checkParity(result)
+        let _ = checkCatalog(result, 10, 0x4703188b8bfd7044u64)
     }
 
     @TestCase

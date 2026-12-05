@@ -194,7 +194,7 @@ class UnsetBoxStatusTest {
 }
 
 @Test
-class PartialInstantiationCompactionTest {
+class CloneCompactionTest {
     @TestCase
     func nestedLambdaFixupsAndDesugaredArgumentsReferToClones(): Unit {
         let source = FuncDecl()
@@ -221,7 +221,7 @@ class PartialInstantiationCompactionTest {
         outerBlock.body.add(call)
         outer.body = outerBlock
 
-        let cloned = (PartialInstantiation.Instantiate(source) as FuncDecl).getOrThrow()
+        let cloned = (ASTCloner.Clone(source) as FuncDecl).getOrThrow()
         let clonedOuter = cloned.funcBody.getOrThrow()
         let clonedCall = (clonedOuter.body.getOrThrow().body[0] as CallExpr).getOrThrow()
         let clonedLambda = (clonedCall.args[0].expr.getOrThrow() as LambdaExpr).getOrThrow()
@@ -240,9 +240,9 @@ class PartialInstantiationCompactionTest {
     }
 
     @TestCase
-    func partialInstantiationLeavesReferenceTypeArgumentsUnallocated(): Unit {
+    func cloneLeavesReferenceTypeArgumentsUnallocated(): Unit {
         let source = RefExpr()
-        let copy = (PartialInstantiation.Instantiate(source) as RefExpr).getOrThrow()
+        let copy = (ASTCloner.Clone(source) as RefExpr).getOrThrow()
         @Expect(!source.HasTypeArguments())
         @Expect(!copy.HasTypeArguments())
         @Expect(!source.HasInstantiationTypes() && !copy.HasInstantiationTypes())
@@ -250,13 +250,13 @@ class PartialInstantiationCompactionTest {
     }
 
     @TestCase
-    func partialInstantiationLeavesMemberAndCallCollectionsUnallocated(): Unit {
+    func cloneLeavesMemberAndCallCollectionsUnallocated(): Unit {
         let source = MemberAccess()
         let call = CallExpr()
         call.baseFunc = source
         // A matched call can have desugared arguments without any default arguments.
         call.desugarArgs = Some(ArrayList<Option<FuncArg>>())
-        let copy = (PartialInstantiation.Instantiate(call) as CallExpr).getOrThrow()
+        let copy = (ASTCloner.Clone(call) as CallExpr).getOrThrow()
         let memberCopy = (copy.baseFunc.getOrThrow() as MemberAccess).getOrThrow()
         for (member in [source, memberCopy]) {
             @Expect(!member.HasTypeArguments())
@@ -269,11 +269,11 @@ class PartialInstantiationCompactionTest {
     }
 
     @TestCase
-    func partialInstantiationLeavesTypeAndDeclarationCollectionsUnallocated(): Unit {
+    func cloneLeavesTypeAndDeclarationCollectionsUnallocated(): Unit {
         let refType = RefType()
         let decl = VarDecl()
         decl.typeNode = refType
-        let copy = (PartialInstantiation.Instantiate(decl) as VarDecl).getOrThrow()
+        let copy = (ASTCloner.Clone(decl) as VarDecl).getOrThrow()
         let typeCopy = (copy.typeNode.getOrThrow() as RefType).getOrThrow()
         for (node in [decl, copy]) {
             @Expect(!node.HasModifiers())

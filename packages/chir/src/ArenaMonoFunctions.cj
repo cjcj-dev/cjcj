@@ -73,6 +73,7 @@ class ArenaMonoFunctions {
     let manager: TypeManager
     private let options: GlobalOptions
     let policy: InstantiationPolicy
+    private let aliases: HashMap<MonoKey, MonoItem>
     private let shells: HashMap<MonoKey, Function>
     private let byId: HashMap<FuncId, Function>
 
@@ -80,6 +81,7 @@ class ArenaMonoFunctions {
         this.options = options
         policy = InstantiationPolicy(options)
         this.catalog = catalog
+        aliases = catalog.BuildFunctionAliases()
         this.manager = manager
         shells = HashMap<MonoKey, Function>()
         byId = HashMap<FuncId, Function>()
@@ -91,12 +93,13 @@ class ArenaMonoFunctions {
         options = registry.options
         policy = InstantiationPolicy(options)
         catalog = registry.catalog
+        aliases = registry.aliases
         shells = registry.shells
         byId = registry.byId
         manager = registry.manager.ForkForBodyLight(chunk)
     }
 
-    func IsAlias(item: MonoItem): Bool { catalog.aliasMap.contains(MonoKey(item.genericDecl, item.subst)) }
+    func IsAlias(item: MonoItem): Bool { aliases.contains(MonoKey(item.genericDecl, item.subst, snapshot: false)) }
 
     func IsNestedLambda(item: MonoItem): Bool {
         let decl = item.genericDecl
@@ -146,8 +149,8 @@ class ArenaMonoFunctions {
     func Bind(id: FuncId, fn: Function): Unit { byId[id] = fn }
     func Shell(id: FuncId): Function { return byId[id] }
     func Shell(item: MonoItem): Function {
-        let canonical = catalog.aliasMap.get(MonoKey(item.genericDecl, item.subst)) ?? item
-        return shells[MonoKey(canonical.genericDecl, canonical.subst)]
+        let canonical = aliases.get(MonoKey(item.genericDecl, item.subst, snapshot: false)) ?? item
+        return shells[MonoKey(canonical.genericDecl, canonical.subst, snapshot: false)]
     }
 
     // None means that this reference has no concrete specialization to dispatch to.

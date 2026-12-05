@@ -61,18 +61,9 @@ public class FrozenModalInstantiationTest {
         @Assert(result.ok)
         let names = HashSet<String>()
         let pkg = RequireFirstPackage(result)
-        if (let Some(catalog) <- pkg.monoCatalog) {
-            for (item in catalog.funcItems) {
-                if (let Some(owner) <- item.ownerMono && owner.genericDecl.fullPackageName == "frozenmodals" &&
-                    owner.genericDecl.identifier.Val() == "FrozenBox") { names.add(item.genericDecl.identifier.Val()) }
-            }
-            return names
-        }
-        for (decl in pkg.genericInstantiatedDecls) {
-            if ((let Some(original) <- decl.genericDecl) && original.fullPackageName == "frozenmodals" &&
-                original.identifier.Val() == "FrozenBox") {
-                for (member in decl.GetMemberDecls()) { names.add(member.identifier.Val()) }
-            }
+        for (item in pkg.monoCatalog.getOrThrow().funcItems) {
+            if (let Some(owner) <- item.ownerMono && owner.genericDecl.fullPackageName == "frozenmodals" &&
+                owner.genericDecl.identifier.Val() == "FrozenBox") { names.add(item.genericDecl.identifier.Val()) }
         }
         return names
     }

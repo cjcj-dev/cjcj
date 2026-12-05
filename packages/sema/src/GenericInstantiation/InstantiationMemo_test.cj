@@ -1,6 +1,8 @@
 package cjcj::sema.GenericInstantiation
 
 import cjcj::ast.*
+import cjcj::mangle.BaseMangler
+import cjcj::sema.Desugar.DesugarAfterInstantiation
 import cjcj::basic.DiagnosticEngine
 import cjcj::sema.*
 import std.collection.ArrayList
@@ -25,17 +27,6 @@ private class LayoutProbeTy <: Ty {
     }
 }
 
-private class SubstitutionProbeTy <: Ty {
-    var visits = 0
-
-    init() { super(TypeKind.TYPE_UNIT) }
-
-    public override func TypeArgCount(): Int64 {
-        visits++
-        return super.TypeArgCount()
-    }
-}
-
 private func packageWithTypes(types: Array<Ty>): Package {
     let pkg = Package()
     let file = File()
@@ -49,13 +40,32 @@ private func packageWithTypes(types: Array<Ty>): Package {
     return pkg
 }
 
+// Make each concrete use visible through an ordinary source reference.
+private func collectUses(tm: TypeManager, fn: FuncDecl, args: Array<Ty>): MonoCatalog {
+    let pkg = packageWithTypes([])
+    let file = pkg.files[0]
+    file.decls.add(fn)
+    fn.curFile = file
+    fn.isConst = true
+    fn.EnableAttr(Attribute.GENERIC)
+    fn.EnableAttr(Attribute.NO_MANGLE)
+    for (arg in args) {
+        let use = VarDecl()
+        let ref = CreateRefExpr(fn)
+        ref.instTys.add(arg)
+        ref.SetTy(tm.GetFunctionTy([], arg))
+        use.initializer = ref
+        file.decls.add(use)
+    }
+    return CollectPackageMonoItems(pkg, tm, BaseMangler())
+}
+
 @Test
 class InstantiationMemoTest {
     @TestCase
-    func packageWalkRepeatsLayoutOnlyAfterExtensionUseGrows(): Unit {
+    func packageWalkDeduplicatesLayoutsAndPreservesExtensionUses(): Unit {
         let ci = CompilerInstance()
         ci.diag = DiagnosticEngine()
-        let manager = GenericInstantiationManagerImpl(ci)
         let shared = LayoutProbeTy(TypeKind.TYPE_UNIT)
         let extension = ExtendDecl()
         extension.generic = Generic()
@@ -64,59 +74,70 @@ class InstantiationMemoTest {
         })
         let pkg = packageWithTypes([shared, shared, markUsed, shared, shared])
 
-        manager.GenericInstantiatePackage(pkg)
+        CollectPackageMonoItems(pkg, ci.typeManager, BaseMangler())
         @Expect(markUsed.reads, 1)
         @Assert(ci.typeManager.GetTyUsedExtends(shared).size, 1)
-        @Expect(shared.reads, 2)
+        @Expect(shared.reads, 1)
         @Expect(ci.diag.getOrThrow().GetErrorCount(), 0u64)
 
-        manager.GenericInstantiatePackage(packageWithTypes([shared, shared]))
-        @Expect(shared.reads, 3)
+        CollectPackageMonoItems(packageWithTypes([shared, shared]), ci.typeManager, BaseMangler())
+        @Expect(shared.reads, 2)
     }
 
     @TestCase
-    func cloneSubstitutionSharesNodeAndReferenceResultsWithinEachClone(): Unit {
-        let ci = CompilerInstance()
-        let manager = GenericInstantiationManagerImpl(ci)
-        let pkg = packageWithTypes([])
-        let probe = SubstitutionProbeTy()
+    func substitutionsOfOneTemplateKeepTheirOwnSignaturesAndBindings(): Unit {
+        let tm = TypeManager()
         let param = GenericParamDecl()
-        param.identifier = SrcIdentifier("T")
-        let variable = ci.typeManager.GetGenericsTy(param)
+        let t = tm.GetGenericsTy(param)
+        param.SetTy(t)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("identity")
+        let body = FuncBody()
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        body.generic = generic
+        fn.funcBody = body
+        let signature = tm.GetFunctionTy([t], t)
+        fn.SetTy(signature)
         let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
         let boolean = TypeManager.GetBoolTy()
-        let ref = RefExpr()
-        ref.SetTy(probe)
-        ref.matchedParentTy = probe
-        ref.instTys.add(probe)
-        ref.instTys.add(variable)
-        let source = VarDecl()
-        source.SetTy(variable)
-        source.initializer = ref
-
-        for (target in [integer, boolean]) {
-            let mapping = TypeSubst()
-            mapping.Put(variable, target)
-            let before = probe.visits
-            let copy = (manager.InstantiateGenericDecl(source, mapping, pkg) as VarDecl).getOrThrow()
-            let copyRef = (copy.initializer.getOrThrow() as RefExpr).getOrThrow()
-            @Expect(probe.visits - before, 1)
-            @Expect(refEq(copy.GetTy().getOrThrow(), target))
-            @Expect(refEq(copyRef.GetTy().getOrThrow(), probe))
-            @Expect(refEq(copyRef.matchedParentTy.getOrThrow(), probe))
-            @Assert(copyRef.instTys.size, 2)
-            @Expect(refEq(copyRef.instTys[0], probe))
-            @Expect(refEq(copyRef.instTys[1], target))
+        let catalog = collectUses(tm, fn, [integer, integer, boolean])
+        @Assert(catalog.funcItems.size, 2)
+        for (ty in [integer, boolean]) {
+            let item = catalog.FindFunc(fn, TypeSubst([(t, ty)])).getOrThrow()
+            @Expect(refEq(item.instTy, tm.GetFunctionTy([ty], ty)))
+            @Expect(refEq(item.genericDecl.GetTy().getOrThrow(), signature))
         }
-        @Expect(refEq(ref.instTys[1], variable))
     }
 
     @TestCase
-    func cloneNormalizesGenericFunctionTypesWithOrWithoutDefaultParamRemapping(): Unit {
+    func closedSignatureWithGenericSetMembersUsesConcreteBindings(): Unit {
+        let tm = TypeManager()
+        let param = GenericParamDecl()
+        let t = tm.GetGenericsTy(param)
+        param.SetTy(t)
+        let fn = FuncDecl()
+        fn.identifier = SrcIdentifier("choose")
+        let body = FuncBody()
+        let generic = Generic()
+        generic.typeParameters.add(param)
+        body.generic = generic
+        fn.funcBody = body
+        let boolean = TypeManager.GetBoolTy()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let signature = tm.GetFunctionTy([], tm.GetTupleTy([tm.GetUnionTy([t, boolean])]))
+        fn.SetTy(signature)
+        @Assert(!signature.HasGeneric())
+        let item = collectUses(tm, fn, [integer]).funcItems[0]
+        let expected = tm.GetFunctionTy([], tm.GetTupleTy([tm.GetUnionTy([integer, boolean])]))
+        @Expect(refEq(item.instTy, expected))
+        @Expect(refEq(fn.GetTy().getOrThrow(), signature))
+    }
+
+    @TestCase
+    func specializationNormalizesGenericFunctionAndTupleTypesForDefaultHelper(): Unit {
         let ci = CompilerInstance()
         let tm = ci.typeManager
-        let manager = GenericInstantiationManagerImpl(ci)
-        let pkg = packageWithTypes([])
         let ownerParam = GenericParamDecl()
         ownerParam.identifier = SrcIdentifier("T")
         let ownerTy = tm.GetGenericsTy(ownerParam)
@@ -138,10 +159,10 @@ class InstantiationMemoTest {
         let source = FuncDecl()
         source.funcBody = body
         source.SetTy(tm.GetFunctionTy([tm.GetTupleTy([ownerTy, integer], isClosureTy: true)], ownerTy, cfg: cfg))
-        // GetOriginalTy rebuilds the generic function and tuple with their default configuration.
+        // Specialization rebuilds the function and tuple with their ordinary calling convention.
         let normalized = tm.GetFunctionTy([tm.GetTupleTy([ownerTy, integer])], ownerTy)
         let expected = tm.GetInstantiatedTy(normalized, mapping)
-        let withoutRemapping = manager.InstantiateGenericDecl(source, mapping, pkg).GetTy().getOrThrow()
+        let withoutRemapping = collectUses(tm, source, [integer]).FindFunc(source, mapping).getOrThrow().instTy
 
         let desugarParam = GenericParamDecl()
         desugarParam.identifier = SrcIdentifier("DefaultT")
@@ -154,8 +175,11 @@ class InstantiationMemoTest {
         let desugarDecl = FuncDecl()
         desugarDecl.funcBody = desugarBody
         param.desugarDecl = desugarDecl
-        source.SetTy(tm.GetFunctionTy([tm.GetTupleTy([desugarTy, integer], isClosureTy: true)], desugarTy, cfg: cfg))
-        let withRemapping = manager.InstantiateGenericDecl(source, mapping, pkg).GetTy().getOrThrow()
+        desugarDecl.SetTy(tm.GetFunctionTy([tm.GetTupleTy([desugarTy, integer], isClosureTy: true)], desugarTy, cfg: cfg))
+        desugarDecl.EnableAttr(Attribute.NO_MANGLE)
+        let catalog = collectUses(tm, source, [integer])
+        let host = catalog.FindFunc(source, mapping).getOrThrow()
+        let withRemapping = catalog.DefaultHelper(host, desugarDecl).getOrThrow().instTy
 
         @Assert(refEq(withRemapping, expected))
         @Expect(refEq(withoutRemapping, expected))
@@ -163,27 +187,29 @@ class InstantiationMemoTest {
 
     @TestCase
     func registrationsKeepPairMembershipAndFirstInsertionOrder(): Unit {
-        let original = VarDecl()
-        let alternate = VarDecl()
-        let first = VarDecl()
-        let second = VarDecl()
-        PartialInstantiation.RegisterInstantiation(original, first)
-        PartialInstantiation.RegisterInstantiation(original, second)
-        PartialInstantiation.RegisterInstantiation(alternate, first)
-        PartialInstantiation.RegisterInstantiation(original, first)
-        let instances = PartialInstantiation.GetInstantiatedDecl(original)
+        let catalog = MonoCatalog()
+        let tm = TypeManager()
+        let t = tm.GetGenericsTy(GenericParamDecl())
+        let a = FuncDecl()
+        let b = FuncDecl()
+        let integer = TypeManager.GetPrimitiveTy(TypeKind.TYPE_INT64)
+        let boolean = TypeManager.GetBoolTy()
+        let first = MonoItem(a, TypeSubst([(t, integer)]), "first", integer, None)
+        let second = MonoItem(a, TypeSubst([(t, boolean)]), "second", boolean, None)
+        let alternate = MonoItem(b, first.subst, "first", integer, None)
+        for (item in [first, second, alternate, first]) { catalog.Add(item) }
+        let instances = catalog.FindByGenericDecl(a)
         @Assert(instances.size, 2)
         @Expect(refEq(instances[0], first))
         @Expect(refEq(instances[1], second))
-        @Expect(refEq(PartialInstantiation.GetGeneralDecl(first), alternate))
-        @Expect(refEq(PartialInstantiation.GetInstantiatedDecl(alternate)[0], first))
+        @Expect(refEq(catalog.aliasMap.get(MonoKey(b, first.subst)).getOrThrow(), first))
+        @Expect(refEq(catalog.FindByGenericDecl(b)[0], alternate))
     }
 
     @TestCase
     func packageCompactionKeepsConstDeclarationsInOrder(): Unit {
         let ci = CompilerInstance()
         ci.diag = DiagnosticEngine()
-        let manager = GenericInstantiationManagerImpl(ci)
         let pkg = packageWithTypes([])
         let first = FuncDecl()
         let last = FuncDecl()
@@ -197,7 +223,8 @@ class InstantiationMemoTest {
             pkg.srcImportedNonGenericDecls.add(decl)
             pkg.inlineFuncDecls.add(decl)
         }
-        manager.GenericInstantiatePackage(pkg)
+        CollectPackageMonoItems(pkg, ci.typeManager, BaseMangler())
+        DesugarAfterInstantiation(ci.typeManager, ArrayList<PackageDecl>(), pkg, implicitUsedDecls: ArrayList<Decl>())
         @Assert(pkg.srcImportedNonGenericDecls.size, 2)
         @Assert(pkg.inlineFuncDecls.size, 2)
         @Expect(refEq(pkg.srcImportedNonGenericDecls[0], first))
@@ -236,8 +263,7 @@ class InstantiationMemoTest {
     }
 
     @TestCase
-    func partialInstantiationSkipsLocalVarAndFuncParamGlobalRegistrations(): Unit {
-        PartialInstantiation.ResetGlobalMap()
+    func catalogIndexesOnlySpecializedDeclarations(): Unit {
         let owner = ClassDecl()
         let field = VarDecl()
         field.outerDecl = owner
@@ -264,12 +290,19 @@ class InstantiationMemoTest {
         classBody.decls.add(method)
         owner.body = classBody
 
-        let _ = PartialInstantiation.Instantiate(owner)
-        @Expect(PartialInstantiation.GetInstantiatedDecl(owner).size, 1)
-        @Expect(PartialInstantiation.GetInstantiatedDecl(field).size, 1)
-        @Expect(PartialInstantiation.GetInstantiatedDecl(method).size, 1)
-        @Expect(PartialInstantiation.GetInstantiatedDecl(memberParam).size, 1)
-        @Expect(PartialInstantiation.GetInstantiatedDecl(param).isEmpty())
-        @Expect(PartialInstantiation.GetInstantiatedDecl(localVar).isEmpty())
+        let tm = TypeManager()
+        let formal = GenericParamDecl()
+        let t = tm.GetGenericsTy(formal)
+        formal.SetTy(t)
+        let generic = Generic()
+        generic.typeParameters.add(formal)
+        funcBody.generic = generic
+        method.SetTy(tm.GetFunctionTy([], t))
+        // Reach the method as a generic function of a non-generic owner.
+        let catalog = collectUses(tm, method, [TypeManager.GetBoolTy()])
+        @Assert(catalog.FindByGenericDecl(method).size, 1)
+        for (decl in [field, memberParam, param, localVar]) {
+            @Expect(catalog.FindByGenericDecl(decl).isEmpty())
+        }
     }
 }

@@ -6,28 +6,6 @@ import cjcj::ast.AnnotationKind as AstAnnotationKind
 import cjcj::option.{GlobalOptions, OptimizationLevel, OutputMode, enumIndex}
 import cjcj::sema.*
 
-private var currentPolicy = InstantiationPolicy()
-
-public func SetOptLevel(opts: GlobalOptions): Unit {
-    currentPolicy = InstantiationPolicy(opts)
-}
-
-internal func ResetInstantiationPolicyCache(): Unit {
-    currentPolicy.ClearCache()
-}
-
-public func GetOptLevel(): OptimizationLevel { return currentPolicy.optimizationLevel }
-
-public func RequireInstantiation(decl: Decl, eager!: Bool = false): Bool {
-    return currentPolicy.RequireInstantiation(decl, eager: eager)
-}
-
-func IsDeferredLocalFrozenMember(decl: Decl): Bool {
-    return currentPolicy.IsDeferredLocalFrozenMember(decl)
-}
-
-func CurrentInstantiationPolicy(): InstantiationPolicy { return currentPolicy }
-
 private func IsCPointerFrozenMember(decl: Decl): Bool {
     if (decl.fullPackageName != "std.core" || decl.astKind != ASTKind.FUNC_DECL ||
         !decl.HasAnno(AstAnnotationKind.FROZEN)) {
@@ -45,7 +23,7 @@ private func IsCPointerFrozenMember(decl: Decl): Bool {
     return false
 }
 
-// One compilation's reachability rules, shared by the worklist and clone paths.
+// One compilation's reachability rules, for the monomorphization worklist.
 public struct InstantiationPolicy {
     let optimizationLevel: OptimizationLevel
     private let outputMode: OutputMode
@@ -66,22 +44,6 @@ public struct InstantiationPolicy {
         outputMode = opts.outputMode
         enableLocalMode = opts.enableLocalMode
         cache = HashMap<Int64, UInt8>()
-    }
-
-    private init(optimizationLevel: OptimizationLevel, outputMode: OutputMode, enableLocalMode: Bool) {
-        this.optimizationLevel = optimizationLevel
-        this.outputMode = outputMode
-        this.enableLocalMode = enableLocalMode
-        this.cache = HashMap<Int64, UInt8>()
-    }
-
-    // Create a thread-local copy with an independent cache for parallel workers.
-    internal func Fork(): InstantiationPolicy {
-        return InstantiationPolicy(optimizationLevel, outputMode, enableLocalMode)
-    }
-
-    internal func ClearCache(): Unit {
-        cache.clear()
     }
 
     // A non-local compilation does not need unreferenced local-mode overloads.
