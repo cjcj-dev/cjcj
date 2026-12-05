@@ -118,15 +118,15 @@ function bytesInput(v) {
   check(v instanceof Uint8Array || v instanceof ArrayBuffer, 'Expected Uint8Array or ArrayBuffer');
   return v instanceof Uint8Array ? v : new Uint8Array(v);
 }
-function writeBytes(t, v, clean) {
+function writeBytes(t, v, clean, copied) {
   // Snapshot before malloc can grow memory and detach a supplied subview.
   const bytes = t === 'String' ? encoder.encode(v) : bytesInput(v).slice();
   const raw = alloc(16 + bytes.length, clean);
   const d = alloc(t === 'String' ? 12 : 24, clean);
   const info = wasm.cjw_byte_array_typeinfo;
-  check(info !== undefined, 'Missing backing-array type information cjw_byte_array_typeinfo');
+  check(copied || info !== undefined, 'Missing backing-array type information cjw_byte_array_typeinfo');
   const typeInfo = (typeof info === 'function' ? info() : Number(info)) >>> 0;
-  bounds(typeInfo !== 0,'Invalid backing-array type information');
+  bounds(copied || typeInfo !== 0,'Invalid backing-array type information');
   const a = region(raw, 16), h = region(d, t === 'String' ? 12 : 24);
   a.setUint32(0, typeInfo, true);
   a.setUint32(4, 0, true); a.setBigUint64(8, BigInt(bytes.length), true);
@@ -230,7 +230,7 @@ function optionField(t) {
 }
 // An option descriptor is a presence byte and an aligned lowered value at +8.
 // Each level has its own presence tag, including Some(0).
-function lower(t, v, clean) {
+function lower(t, v, clean, copied = false) {
   check(kind(t,v), 'Expected ' + t);
   const base = outer(t);
   switch (base) {
@@ -240,12 +240,12 @@ function lower(t, v, clean) {
       const bits = base === 'Int64' ? BigInt.asIntN : BigInt.asUintN;
       bounds(bits(64,v) === v, 'Value outside ' + t); return v;
     }
-    case 'String': case 'Array': return writeBytes(t,v,clean);
+    case 'String': case 'Array': return writeBytes(t,v,clean,copied);
     case 'Option': {
       const p = alloc(16,clean), arg = inner(t);
       region(p,16).setUint8(0, v == null ? 0 : 1);
       if (v != null) {
-        const value = lower(arg,v,clean);
+        const value = lower(arg,v,clean,copied);
         region(p,16)['set' + optionField(arg)](8,value,true);
       }
       return p;
@@ -260,7 +260,7 @@ function lower(t, v, clean) {
     try {
       const values = members(t).map(f => {
         check(f.name in v, 'Missing field ' + t + '.' + f.name);
-        return lower(f.result,v[f.name],fields);
+        return lower(f.result,v[f.name],fields,copiedTransports.has(desc[4]));
       });
       const token = exact(desc[4])(...values);
       if (desc[5]) clean.push(() => exact(desc[5])(token));
@@ -303,7 +303,7 @@ function lift(t, v) {
   if (!r) return v;
   if (r[0] === 'export-interface') return lookup(v,t);
   if (r[0] === 'export-struct') {
-    try { return Object.fromEntries(members(t).map(f => [f.name,lift(f.result,exact(f.symbol)(v))])); }
+    try { return Object.fromEntries(members(t).map(f => [f.name,exportResult(f.symbol,f.result,exact(f.symbol)(v))])); }
     finally { if (r[5]) exact(r[5])(v); }
   }
   return guestWrapper(t,v);
@@ -332,20 +332,31 @@ function observe(p) {
     Promise.resolve(p).then(v => { pending.delete(reject); resolve(v); }, e => { pending.delete(reject); reject(e); });
   });
 }
+function freeTransport(t,p) {
+  if (!['Option','String','Array'].includes(outer(t))) return;
+  try {
+    if (outer(t) === 'Option' && region(p >>> 0,16).getUint8(0))
+      freeTransport(inner(t),region(p >>> 0,16).getUint32(8,true));
+  } finally { exact('free')(p); }
+}
+function exportResult(symbol,t,v) {
+  try { return lift(t,v); }
+  finally { if (copiedTransports.has(symbol)) freeTransport(t,v); }
+}
 function invoke(f, args, prefix = [], symbol = f.symbol) {
   ready(); check(args.length === f.args.length, 'Incorrect arity for ' + f.name);
   const clean = [];
   let suspended = false;
   ++depth;
   try {
-    const values = args.map((v,i) => lower(f.args[i],v,clean));
+    const values = args.map((v,i) => lower(f.args[i],v,clean,copiedTransports.has(symbol)));
     if (outer(f.result) === 'Async') {
       const raw = functions.get(symbol)(...prefix,...values);
       suspended = true;
-      return observe(raw.then(v => { ready(); return lift(inner(f.result),v); })
+      return observe(raw.then(v => { ready(); return exportResult(symbol,inner(f.result),v); })
         .catch(e => { throw mapped(e); }).finally(() => unwind(clean)));
     }
-    const value = lift(f.result,exact(symbol)(...prefix,...values));
+    const value = exportResult(symbol,f.result,exact(symbol)(...prefix,...values));
     return isAsync(f.result) ? observe(value) : value;
   } catch (e) { throw mapped(e); }
   finally { --depth; if (!suspended) unwind(clean); }
@@ -840,6 +851,7 @@ public class WasmJsAdapterGenerator {
         out.append("const threads = " + api.features.contains("threads").toString() + ";\n")
         out.append("const nativeEH = " + api.features.contains("eh").toString() + ";\n")
         out.append("const initialPages = ${api.initialPages}, maximumPages = ${api.maximumPages};\n")
+        out.append("const copiedTransports = new Set(" + jsStrings(api.copiedTransports.toArray()) + ");\n")
         var suspends = api.features.contains("jspi")
         let ops = ArrayList<String>()
         for (f in api.operations) {

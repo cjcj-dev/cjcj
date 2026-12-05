@@ -36,6 +36,7 @@ public class WasmJsSurface {
     private let foreignClasses = JsForeignBridges()
     private let classes = JsClassBridges()
     private let structs = JsStructBridges()
+    private let values = JsValueBridges()
     private let classNames = HashSet<String>()
 
     public func Prepare(pkg: Package, diag: DiagnosticEngine, sources: SourceManager): Unit {
@@ -43,9 +44,14 @@ public class WasmJsSurface {
         PrepareWasmJsGlobals(pkg)
         classes.prepare(pkg)
         structs.prepare(pkg, diag, sources)
+        values.prepare(pkg, diag, sources)
     }
 
     private func boundaryType(t: Ty): String {
+        if (t.IsString()) { return "String" }
+        if (t.TypeArgCount() == 1 && (t.IsStructArray() || t.IsCoreOptionType())) {
+            return (if (t.IsCoreOptionType()) { "Option" } else { "Array" }) + "<" + boundaryType(t.TypeArgAt(0)) + ">"
+        }
         if (let Some(d) <- (t as ClassTy).flatMap({ cl => cl.declPtr })) {
             if (d.TestAttr(Attribute.JS_EXPORT)) {
                 let name = annotation(d).name ?? d.identifier.Val()
@@ -63,7 +69,7 @@ public class WasmJsSurface {
         return t.String()
     }
 
-    private func boundaryValue(t: String): Bool { return coreScalar(t) || classNames.contains(t) }
+    private func boundaryValue(t: String): Bool { return coreScalar(t) || classNames.contains(t) || copiedValue(t) }
 
     private func classMembers(pkg: String, d: ClassDecl, owner: String, stem: String): Unit {
         let release = stem + "_release"
@@ -114,6 +120,9 @@ public class WasmJsSurface {
                     }
                 }
             }
+            for (b in pending where b.kind == "func" && (copiedValue(b.result) || b.parameters.any(copiedValue))) {
+                row(["copy-transport", b.symbol])
+            }
             for (group in groups) { row(["overload-group", group]) }
             let flags = ArrayList<String>(["features"])
             if (asyncCalls) { flags.add("jspi") }
@@ -131,7 +140,9 @@ public class WasmJsSurface {
     public func BindMangledNames(): WasmJsInterop {
         let bindings = Array<WasmJsBinding>(pending.size, { i =>
             let b = pending[i]
-            WasmJsBinding(b.kind, (structs.adapters.get(b.decl).map({ f => f.mangledName }) ?? b.decl.mangledName), b.symbol, b.result, b.parameters)
+            let f = structs.adapters.get(b.decl) ?? (b.decl as FuncDecl)
+            let target = f.flatMap({ fd => values.adapters.get(fd) }) ?? f
+            WasmJsBinding(b.kind, target.map({ fd => fd.mangledName }) ?? b.decl.mangledName, b.symbol, b.result, b.parameters)
         })
         return WasmJsInterop(manifest, packages.toArray(), bindings, classTypes: classNames.toArray())
     }

@@ -157,6 +157,7 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
     public let types = HashMap<String, Array<String>>()
     public let providers = HashMap<String, Array<String>>()
     public let groups = HashSet<String>()
+    public let copiedTransports = HashSet<String>()
     public let features = HashSet<String>()
     public let rows: Array<Array<String>>
     public var mode = "dylib"
@@ -195,6 +196,8 @@ public class WasmJsExportRecord <: Equatable<WasmJsExportRecord> {
                     jsRequire(features.contains("threads") || !features.any { k => k.startsWith("memory=") },
                         "shared-memory limits require threads")
                     featuresSeen = true
+                case "copy-transport" =>
+                    jsRequire(r.size == 2 && copiedTransports.add(r[1]), "invalid copy transport")
                 case "provider" =>
                     jsRequire(r.size == 4 && jsIdentifier(r[1]) && !providers.contains(r[1]), "invalid provider")
                     jsValidateSpecifier(r[3])
