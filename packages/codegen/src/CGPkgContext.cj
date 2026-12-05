@@ -61,6 +61,7 @@ public class CHIRData {
 public class CGPkgContext {
     private let chirData: CHIRData
     private let options: GlobalOptions
+    public let arenaDeclarations: ArenaCGDeclarations
     let arenaSymbols: ArenaCodeGenSymbols
     let arenaNoHeapAllocChecker: ArenaNoHeapAllocChecker
     let arenaNoWriteBarrierRecChecker: ArenaNoWriteBarrierRecChecker
@@ -85,6 +86,7 @@ public class CGPkgContext {
         localLoweringChecker!: Option<LocalLoweringTargetChecker> = None) {
         this.chirData = chirData
         this.options = options
+        arenaDeclarations = ArenaCGDeclarations(arenaPackage)
         arenaSymbols = ArenaCodeGenSymbols(arenaPackage, chirData.GetCurrentCHIRPackage(), chirData.GetCHIRContext())
         this.localLoweringChecker = localLoweringChecker ??
             LocalLoweringTargetChecker(options.SupportsLocalModeLowering())

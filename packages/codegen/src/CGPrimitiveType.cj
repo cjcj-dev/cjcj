@@ -19,60 +19,10 @@ public class CGPrimitiveType <: CGType {
         if (let Some(existingType) <- llvmType) {
             return existingType
         }
-        let context = cgCtx.GetLLVMContext().raw
-        var generated = LLVMNullType()
-        match (chirType.GetTypeKind()) {
-            case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 =>
-                generated = unsafe { LLVMInt8TypeInContext(context) }
-            case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 =>
-                generated = unsafe { LLVMInt16TypeInContext(context) }
-            case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE =>
-                generated = unsafe { LLVMInt32TypeInContext(context) }
-            case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 =>
-                generated = unsafe { LLVMInt64TypeInContext(context) }
-            case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
-                let archType = cgCtx.GetCompileOptions().target.GetArchType()
-                if (archType == ArchType.X86_64 || archType == ArchType.AARCH64) {
-                    generated = unsafe { LLVMInt64TypeInContext(context) }
-                } else if ((archType == ArchType.ARM32 || archType == ArchType.WASM32)) {
-                    generated = unsafe { LLVMInt32TypeInContext(context) }
-                } else {
-                    CJC_ASSERT_WITH_MSG(false, "Unsupported ArchType.")
-                    return LLVMNullType()
-                }
-            case TypeKind.TYPE_FLOAT16 =>
-                generated = unsafe { LLVMHalfTypeInContext(context) }
-            case TypeKind.TYPE_FLOAT32 =>
-                generated = unsafe { LLVMFloatTypeInContext(context) }
-            case TypeKind.TYPE_FLOAT64 =>
-                generated = unsafe { LLVMDoubleTypeInContext(context) }
-            case TypeKind.TYPE_BOOLEAN =>
-                generated = unsafe { LLVMInt1TypeInContext(context) }
-            case TypeKind.TYPE_UNIT | TypeKind.TYPE_NOTHING =>
-                generated = CGType.GetUnitType(cgCtx.GetLLVMContext())
-            case TypeKind.TYPE_VOID =>
-                generated = unsafe { LLVMVoidTypeInContext(context) }
-                layoutType = CGType.GetUnitType(cgCtx.GetLLVMContext())
-                return generated
-            case _ =>
-                CJC_ASSERT_WITH_MSG(false, "Should not reach here: unsupported chir type")
-                return LLVMNullType()
-        }
-        let layoutName = chirType.ToString() + ".Type"
-        var layout = LLVMNullType()
-        try (layoutNameCString = unsafe { LibC.mallocCString(layoutName) }.asResource()) {
-            layout = unsafe { LLVMGetTypeByName2(context, layoutNameCString.value) }
-            if (layout.isNull()) {
-                layout = unsafe { LLVMStructCreateNamed(context, layoutNameCString.value) }
-                let body = ArrayList<LLVMTypeRef>()
-                if (!chirType.IsUnit()) {
-                    body.add(generated)
-                }
-                SetStructTypeBody(layout, body)
-            }
-        }
+        let (raw, layout) = PrimitiveLLVMLayout(cgCtx.GetLLVMContext(), cgCtx.GetCompileOptions().target.GetArchType(),
+            chirType.GetTypeKind(), chirType.ToString())
         layoutType = layout
-        return generated
+        return raw
     }
 
     protected override func CalculateSizeAndAlign(): Unit {
@@ -94,4 +44,59 @@ public class CGPrimitiveType <: CGType {
             align = None
         }
     }
+}
+
+func PrimitiveLLVMLayout(llvmCtx: LLVMContextHandle, archType: ArchType, kind: TypeKind,
+    typeName: String): (LLVMTypeRef, LLVMTypeRef) {
+    let context = llvmCtx.raw
+    var generated = LLVMNullType()
+    match (kind) {
+        case TypeKind.TYPE_INT8 | TypeKind.TYPE_UINT8 =>
+            generated = unsafe { LLVMInt8TypeInContext(context) }
+        case TypeKind.TYPE_INT16 | TypeKind.TYPE_UINT16 =>
+            generated = unsafe { LLVMInt16TypeInContext(context) }
+        case TypeKind.TYPE_INT32 | TypeKind.TYPE_UINT32 | TypeKind.TYPE_RUNE =>
+            generated = unsafe { LLVMInt32TypeInContext(context) }
+        case TypeKind.TYPE_INT64 | TypeKind.TYPE_UINT64 =>
+            generated = unsafe { LLVMInt64TypeInContext(context) }
+        case TypeKind.TYPE_INT_NATIVE | TypeKind.TYPE_UINT_NATIVE =>
+            if (archType == ArchType.X86_64 || archType == ArchType.AARCH64) {
+                generated = unsafe { LLVMInt64TypeInContext(context) }
+            } else if ((archType == ArchType.ARM32 || archType == ArchType.WASM32)) {
+                generated = unsafe { LLVMInt32TypeInContext(context) }
+            } else {
+                CJC_ASSERT_WITH_MSG(false, "Unsupported ArchType.")
+                return (LLVMNullType(), LLVMNullType())
+            }
+        case TypeKind.TYPE_FLOAT16 =>
+            generated = unsafe { LLVMHalfTypeInContext(context) }
+        case TypeKind.TYPE_FLOAT32 =>
+            generated = unsafe { LLVMFloatTypeInContext(context) }
+        case TypeKind.TYPE_FLOAT64 =>
+            generated = unsafe { LLVMDoubleTypeInContext(context) }
+        case TypeKind.TYPE_BOOLEAN =>
+            generated = unsafe { LLVMInt1TypeInContext(context) }
+        case TypeKind.TYPE_UNIT | TypeKind.TYPE_NOTHING =>
+            generated = CGType.GetUnitType(llvmCtx)
+        case TypeKind.TYPE_VOID =>
+            generated = unsafe { LLVMVoidTypeInContext(context) }
+            return (generated, CGType.GetUnitType(llvmCtx))
+        case _ =>
+            CJC_ASSERT_WITH_MSG(false, "Should not reach here: unsupported chir type")
+            return (LLVMNullType(), LLVMNullType())
+    }
+    let layoutName = typeName + ".Type"
+    var layout = LLVMNullType()
+    try (layoutNameCString = unsafe { LibC.mallocCString(layoutName) }.asResource()) {
+        layout = unsafe { LLVMGetTypeByName2(context, layoutNameCString.value) }
+        if (layout.isNull()) {
+            layout = unsafe { LLVMStructCreateNamed(context, layoutNameCString.value) }
+            let body = ArrayList<LLVMTypeRef>()
+            if (kind != TypeKind.TYPE_UNIT) {
+                body.add(generated)
+            }
+            SetStructTypeBody(layout, body)
+        }
+    }
+    return (generated, layout)
 }

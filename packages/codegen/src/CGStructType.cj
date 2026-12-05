@@ -42,7 +42,8 @@ public class CGStructType <: CGCustomType {
                 // A packed parent suppresses placement alignment, not the field type
                 // alignment consumed by TypeInfo. LLVM packed layout still places
                 // this wrapper at the unaligned byte offset.
-                fieldTypes.add(GetAlignedFieldType(fieldCGType))
+                fieldTypes.add(AlignedStructFieldType(cgCtx.GetLLVMContext(), cgMod.GetModuleTargetData(),
+                    fieldType, fieldCGType.GetAlign()))
                 if (fieldTy.IsCFunc() && IsLitStructPtrType(fieldType)) {
                     litStructPtrIndices.add(idx)
                 }
@@ -57,51 +58,12 @@ public class CGStructType <: CGCustomType {
                 // Query a temporary literal type. DataLayout caches named struct
                 // sizes; querying structLayout before appending padding leaves
                 // arrays and enclosing types consuming the pre-padding size.
-                let rawSize = GetUnpaddedSize(fieldTypes, structDef.IsPacked())
-                let paddedSize = AlignedUpTo(rawSize, UInt64(requestedAlign))
-                if (paddedSize > rawSize) {
-                    fieldTypes.add(unsafe {
-                        LLVMArrayType(LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw), UInt32(paddedSize - rawSize))
-                    })
-                }
+                AppendStructAlignmentPadding(cgCtx.GetLLVMContext(), cgMod.GetModuleTargetData(), fieldTypes,
+                    structDef.IsPacked(), requestedAlign)
             }
             SetStructTypeBody(structLayout, fieldTypes, packed: structDef.IsPacked())
         }
         return structLayout
-    }
-
-    private func GetUnpaddedSize(fieldTypes: ArrayList<LLVMTypeRef>, packed: Bool): UInt64 {
-        var temporary = LLVMNullType()
-        try (fields = LibC.malloc<LLVMTypeRef>(count: fieldTypes.size).asResource()) {
-            for (idx in 0..fieldTypes.size) {
-                unsafe { (fields.value + idx).write(fieldTypes[idx]) }
-            }
-            temporary = unsafe { LLVMStructTypeInContext(cgCtx.GetLLVMContext().raw, fields.value,
-                UInt32(fieldTypes.size), if (packed) { 1 } else { 0 }) }
-        }
-        return cgMod.GetTypeSize(temporary)
-    }
-
-    private func GetAlignedFieldType(fieldCGType: CGType): LLVMTypeRef {
-        let fieldType = fieldCGType.GetLLVMType()
-        let alignment = UInt64(fieldCGType.GetAlign() ?? return fieldType)
-        if (alignment <= UInt64(cgMod.GetABITypeAlignment(fieldType))) {
-            return fieldType
-        }
-        // Keep one LLVM field per source field. The zero-length member imposes
-        // alignment without changing the address or representation of its value.
-        let byteType = unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
-        let alignedType = unsafe { LLVMVectorType(byteType, UInt32(alignment)) }
-        let alignmentMember = unsafe { LLVMArrayType(alignedType, 0u32) }
-        var result = LLVMNullType()
-        try (fields = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
-            unsafe {
-                fields.value.write(fieldType)
-                (fields.value + 1).write(alignmentMember)
-                result = LLVMStructTypeInContext(cgCtx.GetLLVMContext().raw, fields.value, 2u32, 0)
-            }
-        }
-        return result
     }
 
     protected override func GenContainedCGTypes(): Unit {
@@ -124,4 +86,43 @@ public class CGStructType <: CGCustomType {
             }
         }
     }
+}
+
+func AppendStructAlignmentPadding(ctx: LLVMContextHandle, data: LLVMTargetDataHandle, fieldsToPad: ArrayList<LLVMTypeRef>,
+    packed: Bool, alignment: Int64): Unit {
+    var temporary = LLVMNullType()
+    try (fields = LibC.malloc<LLVMTypeRef>(count: fieldsToPad.size).asResource()) {
+        for (idx in 0..fieldsToPad.size) {
+            unsafe { (fields.value + idx).write(fieldsToPad[idx]) }
+        }
+        temporary = unsafe { LLVMStructTypeInContext(ctx.raw, fields.value,
+            UInt32(fieldsToPad.size), if (packed) { 1 } else { 0 }) }
+    }
+    let size = data.GetTypeAllocSize(temporary)
+    let padding = AlignedUpTo(size, UInt64(alignment)) - size
+    if (padding != 0) {
+        fieldsToPad.add(unsafe { LLVMArrayType(LLVMInt8TypeInContext(ctx.raw), UInt32(padding)) })
+    }
+}
+
+func AlignedStructFieldType(ctx: LLVMContextHandle, data: LLVMTargetDataHandle, fieldType: LLVMTypeRef,
+    fieldAlign: Option<Int64>): LLVMTypeRef {
+    let alignment = UInt64(fieldAlign ?? return fieldType)
+    if (alignment <= UInt64(data.GetABITypeAlignment(fieldType))) {
+        return fieldType
+    }
+    // Keep one LLVM field per source field. The zero-length member imposes
+    // alignment without changing the address or representation of its value.
+    let byteType = unsafe { LLVMInt8TypeInContext(ctx.raw) }
+    let alignedType = unsafe { LLVMVectorType(byteType, UInt32(alignment)) }
+    let alignmentMember = unsafe { LLVMArrayType(alignedType, 0u32) }
+    var result = LLVMNullType()
+    try (fields = LibC.malloc<LLVMTypeRef>(count: 2).asResource()) {
+        unsafe {
+            fields.value.write(fieldType)
+            (fields.value + 1).write(alignmentMember)
+            result = LLVMStructTypeInContext(ctx.raw, fields.value, 2u32, 0)
+        }
+    }
+    return result
 }

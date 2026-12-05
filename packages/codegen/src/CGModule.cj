@@ -12,6 +12,7 @@ import cjcj::chir.FuncType
 import cjcj::chir.Function
 import cjcj::chir.FuncId
 import cjcj::chir.GenericType
+import cjcj::chir.ChirTypeId
 import cjcj::chir.ChirFuncArena
 import cjcj::chir.GlobalVar
 import cjcj::chir.Type
@@ -144,6 +145,7 @@ public class MTableInterfaceInfo {
 public class CGModule {
     private let cgCtx: CGContext
     private var module: Option<LLVMModuleHandle> = None
+    private var arenaTypeLayouts: Option<ArenaCGTypeLayouts> = None
     private var cachedTargetData: Option<LLVMTargetDataHandle> = None
     private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
     private let functions: HashMap<UIntNative, CGFunction> = HashMap<UIntNative, CGFunction>()
@@ -202,6 +204,18 @@ public class CGModule {
 
     func ValueFromProducer(rawVal: LLVMValueRef, cgType: CGType, isSRetArg: Bool): CGValue {
         return CGValue(rawVal, cgType, isSRetArg: isSRetArg)
+    }
+
+    public func TryGetArenaTypeLayout(id: ChirTypeId): Option<ArenaCGTypeLayout> {
+        if (arenaTypeLayouts.isNone()) {
+            arenaTypeLayouts = ArenaCGTypeLayouts(cgCtx.GetCGPkgContext().arenaDeclarations, GetLLVMContext(),
+                GetModuleTargetData(), cgCtx.GetCompileOptions().target)
+        }
+        let layout = arenaTypeLayouts.getOrThrow().TryGetLayout(id) ?? return None
+        if (!layout.layoutType.isNull() && UInt32(layout.alignment) > GetABITypeAlignment(layout.layoutType)) {
+            cgCtx.SetLLVMTypeAlignment(layout.layoutType, UInt32(layout.alignment))
+        }
+        return layout
     }
 
     public func GetCGContext(): CGContext { return cgCtx }
@@ -464,6 +478,7 @@ public class CGModule {
         FinalizeDebugInfo()
         let released = module
         module = None
+        arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
         if (let Some(moduleHandle) <- released) {
@@ -477,11 +492,13 @@ public class CGModule {
             oldModule.close()
         }
         module = newModule
+        arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
     }
 
     public func Clear(): Unit {
+        arenaTypeLayouts = None
         cachedTargetData = None
         cachedUnitTypeValue = LLVMNullValue()
         var failure: Option<Exception> = None

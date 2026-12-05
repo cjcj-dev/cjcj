@@ -304,28 +304,19 @@ public class CGEnumType <: CGCustomType {
         if (llvmType.isSome()) {
             return llvmType.getOrThrow()
         }
-        if (cgEnumTypeKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
-            cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED) {
-            return GenTrivialLLVMType()
+        if (let Some((raw, layout)) <- FixedEnumLayout(cgCtx.GetLLVMContext(), cgEnumTypeKind)) {
+            layoutType = layout
+            if (IsOptionLikeRef()) { cgCtx.AddGeneratedStructType(GetEnumTypeName()) }
+            return raw
         }
         if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF) {
             return GenAssociatedNonRefEnumLLVMType()
         }
-        if (cgEnumTypeKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
-            cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
-            return GenCommonEnumLLVMType()
-        }
         if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T) {
             return unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
         }
-        if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
-            return GenOptionLikeRefLLVMType()
-        }
         if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_NONREF) {
             return GenOptionLikeNonRefLLVMType()
-        }
-        if (cgEnumTypeKind == CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE) {
-            return GenZeroSizeEnumLLVMType()
         }
         CJC_ASSERT(false)
         return LLVMNullType()
@@ -356,71 +347,6 @@ public class CGEnumType <: CGCustomType {
         }
         CJC_ASSERT(false)
         return ""
-    }
-
-    private func GenTrivialLLVMType(): LLVMTypeRef {
-        let typeName = GetEnumTypeName()
-        var enumLayout = LLVMNullType()
-        try (nameCString = unsafe { LibC.mallocCString(typeName) }.asResource()) {
-            enumLayout = unsafe { LLVMGetTypeByName2(cgCtx.GetLLVMContext().raw, nameCString.value) }
-            if (enumLayout.isNull()) {
-                enumLayout = unsafe { LLVMStructCreateNamed(cgCtx.GetLLVMContext().raw, nameCString.value) }
-                let body = ArrayList<LLVMTypeRef>()
-                body.add(unsafe { LLVMInt32TypeInContext(cgCtx.GetLLVMContext().raw) })
-                SetStructTypeBody(enumLayout, body)
-            }
-        }
-        layoutType = enumLayout
-        return unsafe { LLVMInt32TypeInContext(cgCtx.GetLLVMContext().raw) }
-    }
-
-    private func GenCommonEnumLLVMType(): LLVMTypeRef {
-        let typeName = GetEnumTypeName()
-        var enumLayout = LLVMNullType()
-        try (nameCString = unsafe { LibC.mallocCString(typeName) }.asResource()) {
-            enumLayout = unsafe { LLVMGetTypeByName2(cgCtx.GetLLVMContext().raw, nameCString.value) }
-            if (enumLayout.isNull()) {
-                enumLayout = unsafe { LLVMStructCreateNamed(cgCtx.GetLLVMContext().raw, nameCString.value) }
-                let body = ArrayList<LLVMTypeRef>()
-                body.add(unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw), 1u32) })
-                SetStructTypeBody(enumLayout, body)
-            }
-        }
-        layoutType = enumLayout
-        return CGType.GetRefType(cgCtx.GetLLVMContext())
-    }
-
-    private func GenZeroSizeEnumLLVMType(): LLVMTypeRef {
-        let typeName = GetEnumTypeName()
-        var enumLayout = LLVMNullType()
-        try (nameCString = unsafe { LibC.mallocCString(typeName) }.asResource()) {
-            enumLayout = unsafe { LLVMGetTypeByName2(cgCtx.GetLLVMContext().raw, nameCString.value) }
-            if (enumLayout.isNull()) {
-                enumLayout = unsafe { LLVMStructCreateNamed(cgCtx.GetLLVMContext().raw, nameCString.value) }
-                SetStructTypeBody(enumLayout, ArrayList<LLVMTypeRef>())
-            }
-        }
-        layoutType = enumLayout
-        return enumLayout
-    }
-
-    private func GenOptionLikeRefLLVMType(): LLVMTypeRef {
-        let typeName = GetEnumTypeName()
-        var enumLayout = LLVMNullType()
-        try (nameCString = unsafe { LibC.mallocCString(typeName) }.asResource()) {
-            enumLayout = unsafe { LLVMGetTypeByName2(cgCtx.GetLLVMContext().raw, nameCString.value) }
-            if (enumLayout.isNull()) {
-                enumLayout = unsafe { LLVMStructCreateNamed(cgCtx.GetLLVMContext().raw, nameCString.value) }
-                let i8Ty = unsafe { LLVMInt8TypeInContext(cgCtx.GetLLVMContext().raw) }
-                let body = ArrayList<LLVMTypeRef>()
-                body.add(unsafe { LLVMPointerType(i8Ty, 1u32) })
-                body.add(unsafe { LLVMArrayType(i8Ty, 0u32) })
-                SetStructTypeBody(enumLayout, body)
-            }
-        }
-        layoutType = enumLayout
-        cgCtx.AddGeneratedStructType(typeName)
-        return CGType.GetRefType(cgCtx.GetLLVMContext())
     }
 
     private func GenOptionLikeNonRefLLVMType(): LLVMTypeRef {
@@ -643,39 +569,9 @@ public class CGEnumType <: CGCustomType {
             if (ContainsActiveEnumType(paramTy)) {
                 return true
             }
-            if (ContainsRefType(CGType.GetOrCreate(cgMod, paramTy).GetLLVMType())) {
+            if (EnumPayloadContainsRef(CGType.GetOrCreate(cgMod, paramTy).GetLLVMType())) {
                 return true
             }
-        }
-        return false
-    }
-
-    private func ContainsRefType(llvmTy: LLVMTypeRef): Bool {
-        if (llvmTy.isNull()) {
-            return false
-        }
-        let kind = unsafe { LLVMGetTypeKind(llvmTy) }
-        if (kind == LLVM_POINTER_TYPE_KIND) {
-            return unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
-        }
-        if (kind == LLVM_STRUCT_TYPE_KIND) {
-            let elementCount = unsafe { LLVMCountStructElementTypes(llvmTy) }
-            if (elementCount == 0u32) {
-                return false
-            }
-            var result = false
-            try (elementPtr = LibC.malloc<LLVMTypeRef>(count: Int64(elementCount)).asResource()) {
-                unsafe { LLVMGetStructElementTypes(llvmTy, elementPtr.value) }
-                var idx: Int64 = 0
-                while (idx < Int64(elementCount)) {
-                    if (ContainsRefType(unsafe { (elementPtr.value + idx).read() })) {
-                        result = true
-                        break
-                    }
-                    idx++
-                }
-            }
-            return result
         }
         return false
     }
@@ -740,4 +636,69 @@ public class CGEnumType <: CGCustomType {
     }
 
 
+}
+
+func EnumPayloadContainsRef(llvmTy: LLVMTypeRef): Bool {
+    if (llvmTy.isNull()) {
+        return false
+    }
+    let kind = unsafe { LLVMGetTypeKind(llvmTy) }
+    if (kind == LLVM_POINTER_TYPE_KIND) {
+        return unsafe { LLVMGetPointerAddressSpace(llvmTy) } == 1u32
+    }
+    if (kind == LLVM_STRUCT_TYPE_KIND) {
+        let elementCount = unsafe { LLVMCountStructElementTypes(llvmTy) }
+        if (elementCount == 0u32) {
+            return false
+        }
+        var result = false
+        try (elementPtr = LibC.malloc<LLVMTypeRef>(count: Int64(elementCount)).asResource()) {
+            unsafe { LLVMGetStructElementTypes(llvmTy, elementPtr.value) }
+            var idx: Int64 = 0
+            while (idx < Int64(elementCount)) {
+                if (EnumPayloadContainsRef(unsafe { (elementPtr.value + idx).read() })) {
+                    result = true
+                    break
+                }
+                idx++
+            }
+        }
+        return result
+    }
+    return false
+}
+
+
+// These representations are shared by every enum of the same storage kind.
+func FixedEnumLayout(ctx: LLVMContextHandle, kind: CGEnumTypeKind): Option<(LLVMTypeRef, LLVMTypeRef)> {
+    var name = ""
+    var raw = LLVMNullType()
+    match (kind) {
+        case CGEnumTypeKind.EXHAUSTIVE_UNASSOCIATED | CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED =>
+            name = "Trivial"
+            raw = unsafe { LLVMInt32TypeInContext(ctx.raw) }
+        case CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED | CGEnumTypeKind.EXHAUSTIVE_OTHER =>
+            name = "Common"
+            raw = CGType.GetRefType(ctx)
+        case CGEnumTypeKind.EXHAUSTIVE_ZERO_SIZE => name = "Empty"
+        case CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF =>
+            name = "OptionLike.Ref"
+            raw = CGType.GetRefType(ctx)
+        case _ => return None
+    }
+    let layoutName = ENUM_TYPE_PREFIX + name
+    var layout = LLVMNullType()
+    try (cName = unsafe { LibC.mallocCString(layoutName) }.asResource()) {
+        layout = unsafe { LLVMGetTypeByName2(ctx.raw, cName.value) }
+        if (layout.isNull()) {
+            layout = unsafe { LLVMStructCreateNamed(ctx.raw, cName.value) }
+            let fields = ArrayList<LLVMTypeRef>()
+            if (!raw.isNull()) { fields.add(raw) }
+            if (kind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_REF) {
+                fields.add(unsafe { LLVMArrayType(LLVMInt8TypeInContext(ctx.raw), 0u32) })
+            }
+            SetStructTypeBody(layout, fields)
+        }
+    }
+    return (if (raw.isNull()) { layout } else { raw }, layout)
 }
