@@ -456,9 +456,6 @@ class InitializerTranslator {
         genericFuncMap = GenericFuncMap(funcMap)
     }
 
-    public func GetGenericFuncMap(): GenericFuncMap {
-        return genericFuncMap
-    }
 
     public func Copy(): InitializerTranslator {
         return InitializerTranslator(builder, chirTy, globalSymbolTable, localConstVars: localConstVars,

@@ -375,41 +375,6 @@ class ArenaTranslator {
         if (let Some(b) <- emitter) { b.inConstFunc = shell.TestAttr(Attribute.CONST) }
     }
 
-    // Check the declaration and its lowered signature before allocating body storage.
-    private static func HasBodySignature(node: Decl, shell: Function, opts: GlobalOptions,
-        activeSubst!: Option<TypeSubst> = None, workerBody!: Bool = false): Bool {
-        if (opts.enableCompileDebug || opts.enableCoverage ||
-            (!workerBody && activeSubst.isNone() && shell.TestAttr(Attribute.CONST)) || shell.TestAttr(Attribute.SKIP_ANALYSIS) ||
-            shell.TestAttr(Attribute.DESERIALIZED) || shell.GetBody().isNone() ||
-            !shell.GetBody().getOrThrow().GetBlocksRef().isEmpty()) { return false }
-        let decl = (node as FuncDecl) ?? return false
-        if (decl.astKind != ASTKind.FUNC_DECL || decl.TestAttr(AstAttr.HAS_INITIAL)) {
-            return false
-        }
-        if (IsInstanceConstructor(decl) && !CanLowerConstructorBody(decl, shell)) { return false }
-        let signature = decl.funcBody ?? return false
-        if (signature.body.isNone()) { return false }
-        if (signature.paramLists.size != 1) { return false }
-        let receiverCount = shell.GetNumOfParams() - signature.paramLists[0].params.size
-        if (receiverCount < 0 || receiverCount > 1) { return false }
-        for (param in shell.GetParams()) {
-            if (param.paramDftValFunc.isSome() || param.GetAnnotations().isSome()) { return false }
-        }
-        let result = shell.GetReturnType() ?? return false
-        if (!NativeType(result)) { return false }
-        for (param in signature.paramLists[0].params) {
-            if (Ty.IsInitialTy(param.GetTy())) { return false }
-        }
-        return true
-    }
-
-    static func CanPrepare(node: Decl, shell: Function, opts: GlobalOptions,
-        activeSubst!: Option<TypeSubst> = None): Bool {
-        if (!HasBodySignature(node, shell, opts, activeSubst: activeSubst)) { return false }
-        let block = (node as FuncDecl).getOrThrow().funcBody.getOrThrow().body.getOrThrow()
-        return PreFilterNode(block, activeSubst.isSome())
-    }
-
     private static func PreFilterRangeBinding(pattern: Pattern): Option<Option<VarDecl>> {
         return match (pattern) {
             case varPattern: VarPattern =>
@@ -819,73 +784,6 @@ class ArenaTranslator {
             }
             case _ => return false
         }
-    }
-
-    static func Prepare(node: Decl, shell: Function, types: ChirTypeArena, chirType: CHIRType,
-        context: CHIRContext, globals: FaithfulAST2CHIRNodeMap, opts: GlobalOptions,
-        mono!: Option<ArenaMonoFunctions> = None, activeSubst!: Option<TypeSubst> = None,
-        preFiltered!: Bool = false): Option<ArenaTranslator> {
-        if (!preFiltered && mono.isNone()) {
-            if (!CanPrepare(node, shell, opts, activeSubst: activeSubst)) { return None }
-        } else if (!preFiltered) {
-            if (opts.enableCompileDebug || opts.enableCoverage ||
-                (activeSubst.isNone() && shell.TestAttr(Attribute.CONST)) || shell.TestAttr(Attribute.SKIP_ANALYSIS) ||
-                shell.TestAttr(Attribute.DESERIALIZED) || shell.GetBody().isNone() ||
-                !shell.GetBody().getOrThrow().GetBlocksRef().isEmpty()) { return None }
-        }
-        let decl = (node as FuncDecl) ?? return None
-        if (!preFiltered && mono.isSome()) {
-            if (decl.astKind != ASTKind.FUNC_DECL || decl.TestAttr(AstAttr.HAS_INITIAL)) {
-                return None
-            }
-            if (IsInstanceConstructor(decl) && !CanLowerConstructorBody(decl, shell)) { return None }
-        }
-        let signature = decl.funcBody ?? return None
-        let astBody = signature.body ?? return None
-        if (!preFiltered && mono.isSome()) {
-            if (signature.paramLists.size != 1) { return None }
-            let receiverCount = shell.GetNumOfParams() - signature.paramLists[0].params.size
-            if (receiverCount < 0 || receiverCount > 1) { return None }
-            for (param in shell.GetParams()) {
-                if (param.paramDftValFunc.isSome() || param.GetAnnotations().isSome()) { return None }
-            }
-            let result = shell.GetReturnType() ?? return None
-            if (!NativeType(result)) { return None }
-        }
-        let receiverCount = shell.GetNumOfParams() - signature.paramLists[0].params.size
-        if (receiverCount == 1) { types.strings.Intern("this") }
-        for (param in shell.GetParams()) {
-            types.ImportOptionalType(param.GetType())
-            types.strings.Intern(param.GetIdentifier())
-            types.strings.Intern(param.GetSrcCodeIdentifier())
-            types.strings.Intern(GetDebugLocation(param).GetAbsPath())
-        }
-        let trans = ArenaTranslator(decl, astBody, shell, context, types, mono: mono, activeSubst: activeSubst)
-        let symbolIds = HashSet<Int64>()
-        for (param in signature.paramLists[0].params) {
-            let ty = trans.ResolveTy(param) ?? return None
-            if (!NativeType(chirType.TranslateType(ty))) { return None }
-            symbolIds.add(param.objectId)
-        }
-        if (!trans.PrepareNode(astBody, chirType, globals, symbolIds)) { return None }
-        for (param in signature.paramLists[0].params) {
-            trans.PrepareLocation(param.begin)
-            trans.PrepareLocation(param.identifier.Begin())
-            trans.types.strings.Intern(param.identifier.GetRawText())
-        }
-        return Some(trans)
-    }
-
-    private static func CanLowerConstructorBody(decl: FuncDecl, shell: Function): Bool {
-        let owner = decl.outerDecl ?? return false
-        let def = shell.GetParentCustomTypeDef() ?? return false
-        if (owner.TestAnyAttr(AstAttr.COMMON, AstAttr.SPECIFIC) ||
-            (def.GetPackageName() == "std.core" && def.GetSrcCodeIdentifier() == "Object")) { return false }
-        for (member in owner.GetMemberDeclPtrs()) {
-            if ((let Some(field) <- (member as VarDecl)) && field.astKind == ASTKind.VAR_DECL &&
-                !field.TestAttr(AstAttr.STATIC) && field.initializer.isSome()) { return false }
-        }
-        return owner.astKind == ASTKind.CLASS_DECL || owner.astKind == ASTKind.STRUCT_DECL
     }
 
     static func PrepareInitializer(decl: Decl, shell: Function, types: ChirTypeArena,
@@ -1672,23 +1570,6 @@ class ArenaTranslator {
             case _ => return None
         }
         return Some(ConstantId(ty, kind, bits))
-    }
-
-    // Run is the last reader of the prepare-time side tables: PublishMetadata
-    // only needs the body plus the lambda, local and unreachable lists.
-    // HashMap.clear() keeps its backing arrays, so fresh tables replace the old ones.
-    func ReleasePrepared(): Unit {
-        symbols = HashMap<Int64, ValId>()
-        metadata = HashMap<Int64, ArenaASTNodeInfo>()
-        desugared = HashMap<Int64, Expr>()
-        instantiations = HashMap<Int64, Array<ChirTypeId>>()
-        callArguments = HashMap<Int64, Array<Expr>>()
-        exceptions = HashMap<Int64, ArenaTryPlan>()
-        sourceFiles = HashSet<UInt64>()
-        external = HashMap<Int64, ValId>()
-        symbolAnnotations = HashMap<Int64, (Option<DebugLocation>, Option<BasicLinkage>, Option<SkipKind>)>()
-        closedRanges = HashMap<Int64, (Expr, Expr, Int64)>()
-        loops = HashMap<Int64, (BlockId, BlockId)>()
     }
 
     func Run(): Option<ChirFuncArena> {

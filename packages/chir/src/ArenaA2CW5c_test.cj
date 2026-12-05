@@ -8,11 +8,26 @@ import cjcj::ast.{
     CreateArrayLit, CreateAssignExpr, CreateFuncBody, CreateFuncDecl,
     CreateFuncParamList, CreateIfExpr, CreateRefExpr, CreateTupleLit, DoWhileExpr,
     Expr as AstExpr, FuncDecl, FuncParam, FuncParamList, FuncTy, Generic,
-    GenericParamDecl, GenericsTy, JumpExpr, MatchCase, MatchCaseOther, MatchExpr, NothingTy,
+    GenericParamDecl, GenericsTy, JumpExpr, LambdaExpr, MatchCase, MatchCaseOther, MatchExpr, NothingTy,
     RefExpr, SrcIdentifier, TokenKind, TryExpr, TupleTy,
     UnaryExpr, VarDecl as AstVarDecl, WhileExpr, WildcardExpr, WildcardPattern
 }
 import cjcj::option.GlobalOptions
+
+// Run synthesized initializer preflight on a closure to retain its parameter bindings.
+func MakeClosureInitializer(decl: FuncDecl, shell: Function, builder: CHIRBuilder,
+    globals: FaithfulAST2CHIRNodeMap): AstVarDecl {
+    let body = decl.funcBody.getOrThrow()
+    let closure = LambdaExpr(body)
+    closure.SetTy(body.GetTy().getOrThrow())
+    let field = AstVarDecl()
+    field.identifier = SrcIdentifier(decl.mangledName + "_closure")
+    field.initializer = closure
+    field.SetTy(body.GetTy().getOrThrow())
+    globals.Set(field, builder.CreateGlobalVar(builder.context.GetRefTy(shell.GetType().getOrThrow()),
+        field.identifier.Val()))
+    return field
+}
 
 @Test
 class ArenaA2CW5cTest {
@@ -22,13 +37,13 @@ class ArenaA2CW5cTest {
         local.isVar = true
         local.SetTy(f.intTy)
         local.initializer = f.Integer(0)
-        // Missing AssignExpr.ty makes CanPrepare return false with zero allocation.
+        // An untyped assignment is rejected by initializer preflight.
         let assign = CreateAssignExpr(CreateRefExpr(local), f.Integer(value))
         return (local, assign)
     }
 
     @TestCase
-    func canPrepareZeroAllocPreFilterMatchesPrepareExactSet(): Unit {
+    func initializerPreflightRejectsUnsupportedBodiesBeforeInterning(): Unit {
         let f = ArenaASTFixture()
         let opts = GlobalOptions()
         let ctx = CHIRContext()
@@ -52,7 +67,7 @@ class ArenaA2CW5cTest {
             shell
         }
 
-        // --- Supported bodies (CanPrepare == true AND Prepare.isSome()) ---
+        // Supported closure initializers.
         let supported = ArrayList<(FuncDecl, Function)>()
 
         let helperDecl = f.Add("sup_helper", [f.Integer(7)], f.intTy)
@@ -130,7 +145,7 @@ class ArenaA2CW5cTest {
         let assignDecl = f.Add("sup_assign", [lv, goodAssign, CreateRefExpr(lv)], f.intTy, params: [pAssign])
         supported.add((assignDecl, registerFn(assignDecl, sig1)))
 
-        // --- Unsupported bodies (CanPrepare == false AND Prepare.isNone()) ---
+        // Unsupported closure initializers.
         let unsupported = ArrayList<(FuncDecl, Function)>()
 
         // 1. Selector MatchExpr (matchMode = true)
@@ -228,16 +243,16 @@ class ArenaA2CW5cTest {
         // Zero-alloc pre-filter must NOT mutate ChirTypeArena (types/strings/constants) on ANY rejected body!
         types.WithReadOnlyTypes({ =>
             for ((decl, shell) in unsupported) {
-                @Expect(ArenaTranslator.CanPrepare(decl, shell, opts), false)
-                let prepared = ArenaTranslator.Prepare(decl, shell, types, chirType, ctx, globals, opts)
+                let field = MakeClosureInitializer(decl, shell, builder, globals)
+                let prepared = ArenaTranslator.PrepareInitializer(field, shell, types, chirType, ctx, globals, opts)
                 @Expect(prepared.isNone(), true)
             }
         })
         @Expect(types.TypeCount(), typesBeforeRejected)
 
         for ((decl, shell) in supported) {
-            @Expect(ArenaTranslator.CanPrepare(decl, shell, opts), true)
-            let prepared = ArenaTranslator.Prepare(decl, shell, types, chirType, ctx, globals, opts, preFiltered: true)
+            let field = MakeClosureInitializer(decl, shell, builder, globals)
+            let prepared = ArenaTranslator.PrepareInitializer(field, shell, types, chirType, ctx, globals, opts)
             @Expect(prepared.isSome(), true)
         }
     }

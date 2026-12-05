@@ -41,7 +41,6 @@ public class CHIRContext {
     private var allocatedEnums: ArrayList<EnumDef> = ArrayList<EnumDef>()
     private var allocatedExtends: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
     private var allocatedPtrInFuncOrLambda: HashMap<Int64, ArrayList<Base>> = HashMap<Int64, ArrayList<Base>>()
-    private var mergedPtrKeySink: Option<ArrayList<Int64>> = None
 
     private let invalidTy: BuiltinType = BuiltinType(TypeKind.TYPE_INVALID)
     private let unitTy: UnitType = UnitType()
@@ -745,30 +744,15 @@ public class CHIRContext {
         }
     }
 
-    internal func SetMergedPtrKeySink(sink: Option<ArrayList<Int64>>): Unit {
-        mergedPtrKeySink = sink
-    }
-
     internal func MergeAllocatedPtrInFuncOrLambdaOwned(input: HashMap<Int64, ArrayList<Base>>): Unit {
         if (input.isEmpty()) { return }
         for ((blockGroupId, ptrs) in input) {
-            if (let Some(sink) <- mergedPtrKeySink) { sink.add(blockGroupId) }
             if (let Some(allocatedPtrs) <- allocatedPtrInFuncOrLambda.get(blockGroupId)) {
                 allocatedPtrs.add(all: ptrs)
             } else {
                 allocatedPtrInFuncOrLambda[blockGroupId] = ptrs
             }
         }
-    }
-
-    internal func TakeAllocatedPtrsByIds(groupIds: ArrayList<Int64>): ArrayList<ArrayList<Base>> {
-        let taken = ArrayList<ArrayList<Base>>()
-        for (id in groupIds) {
-            if (let Some(ptrs) <- allocatedPtrInFuncOrLambda.remove(id)) {
-                taken.add(ptrs)
-            }
-        }
-        return taken
     }
 
     internal static func ClearBlocksAndGroupFast(bg: BlockGroup): Unit {
