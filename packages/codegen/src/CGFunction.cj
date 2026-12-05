@@ -176,7 +176,9 @@ private func CreateFunctionWrapper(function: LLVMValueRef, cgType: CGFunctionTyp
     }
     let wrapperF = cgMod.GetOrInsertFunction(wrapperFName, wrapperFType)
     if (cgType.HasSRet()) {
-        AddSRetAttribute(wrapperF, GetTypeAttributeValueAtIndex(function, 1u32, "sret").getOrThrow())
+        if (let Some(storage) <- GetTypeAttributeValueAtIndex(function, 1u32, "sret")) {
+            AddSRetAttribute(wrapperF, storage)
+        }
         AddNoAliasAttribute(wrapperF)
     }
     AddLinkageTypeMetadata(wrapperF, GetLinkageTypeOfGlobalObject(function), cgCtx.IsCGParallelEnabled())
@@ -205,13 +207,17 @@ public class CGFunction <: CGValue {
             if (!declared) {
                 if (functionType.HasSRet()) {
                     let retCGType = functionType.GetContainedTypeAt(0u64).GetPointeeCGType().getOrThrow()
-                    let sretType = if (retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()) {
+                    let unsized = retCGType.GetSize().isNone() && !retCGType.GetOriginal().IsGeneric()
+                    let sretType = if (unsized) {
                         unsafe { LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw) }
                     } else {
                         retCGType.GetLLVMType()
                     }
                     AddNoAliasAttribute(function)
-                    AddSRetAttribute(function, sretType)
+                    // Wasm passes dynamically sized aggregates in a rooted managed output box.
+                    if (!cgMod.GetCGContext().GetCompileOptions().target.IsWasm() || !unsized) {
+                        AddSRetAttribute(function, sretType)
+                    }
                 }
                 if (!functionType.closureParamIndices.isEmpty()) {
                     LLVMSetGlobalMetadata(cgMod.GetLLVMContext(), function, "ClosureParamIndices",

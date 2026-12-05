@@ -945,10 +945,10 @@ public class IRBuilder2 <: Resource {
 
     public func GetPayloadOffset(): UInt64 {
         let target = GetCGContext().GetCompileOptions().target
-        // wasm32 objects carry one 4-byte TypeInfo* header slot, the same single slot that
-        // GetPayloadFromObject skips; byte-offset paths must agree with that typed path.
+        // W4 traces fields after an eight-byte object header. Its array length
+        // is at +8 and its first element at +16 even on wasm32.
         return if (target.IsWasm()) {
-            GetPtrSize()
+            RuntimeLayout.ObjectHeaderSize
         } else if (target.Is32BitPointer()) {
             GetPtrSize() + 4u64
         } else {
@@ -3386,7 +3386,9 @@ public class IRBuilder2 <: Resource {
         var retValue = callBase
         if (calleeType.HasSRet()) {
             AddNoAliasAttribute(callBase)
-            AddSRetAttribute(callBase, GetSRetAttributeType(returnTy, returnCGType))
+            if (!GetCGContext().GetCompileOptions().target.IsWasm() || returnCGType.GetSize().isSome() || returnTy.IsGeneric()) {
+                AddSRetAttribute(callBase, GetSRetAttributeType(returnTy, returnCGType))
+            }
             retValue = callArgs[0]
             let applyWrapper: Option<ArenaExpr> = if (let Some(expr) <- chirExpr) {
                 expr.AsCall()
@@ -4944,7 +4946,8 @@ public class IRBuilder2 <: Resource {
         // C++: CJNativeIRBuilder.cpp:1976-1983 GetPayloadFromObject; peel the AS1 GEP base with
         // SafepointIRVerifier.cpp:991-1003 uncolorIfGCPtr before deriving the payload address.
         let objectSlot = CreateBitCast(objectValue, objectSlotType, name: AddressTemporaryName("", "obj.payload.slot"))
-        let headerSlots = if (GetCGContext().GetCompileOptions().target.Is32BitPointer()) {
+        let target = GetCGContext().GetCompileOptions().target
+        let headerSlots = if (target.Is32BitPointer() && !target.IsWasm()) {
             1u64
         } else {
             CJC_ASSERT(RuntimeLayout.ObjectHeaderSize % GetPtrSize() == 0u64)

@@ -175,7 +175,7 @@ private func descriptorFunctions(t: String, suffix: String): String {
     return read + "let data = CPointer<" + rawPtr + ">(p).read() + 16 + " + start + "\n" +
         "let count = " + len + "\nlet bytes = Array<UInt8>(count, repeat: 0u8)\n" +
         "let h = acquireArrayRawData(bytes)\nvar i = 0i64\nwhile (i < count) { (h.pointer + i).write((data + i).read()); i++ }\nreleaseArrayRawData(h)\n" +
-        (if (str) { "String.fromUtf8(bytes)" } else { "bytes" }) + "\n} }\n" + write +
+        (if (str) { "String.withRawData(bytes)" } else { "bytes" }) + "\n} }\n" + write +
         "let data = " + (if (str) { "v.rawData()" } else { "v" }) + "\n" +
         "let p = LibC.malloc<UInt8>(count: 40 + data.size)\nif (p.isNull()) { return p }\nlet raw = p + 24\n" +
         "CPointer<" + rawPtr + ">(p).write(raw)\nCPointer<UInt64>(raw).write(0u64)\n" +
