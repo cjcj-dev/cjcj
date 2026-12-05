@@ -11,7 +11,7 @@ import cjcj::option.{BackendType, IsUnsafeBackend}
 import cjcj::option.GlobalOptions as OptionGlobalOptions
 import cjcj::sema.*
 import cjcj::sema.FFI.*
-import cjcj::utils.{TaskQueue, TaskResult}
+import cjcj::utils.{ProfileRecorder, TaskQueue, TaskResult}
 import std.env.getVariable
 import std.sync.AtomicInt64
 
@@ -842,7 +842,9 @@ public func CheckLegalityOfUsage(
     result.globalVarInitializationIssues.clear()
     CheckUnsafeAndInoutByRoot(pkg, diag, opts.backend, DiagnosticJobsForPass(diag, threadNum))
     // C++ src/Sema/LegalityOfUsage/LegalityOfUsage.cpp:90-93.
-    checkInheritance(pkg)
+    try (recorder = ProfileRecorder("Legality stages", "Inheritance")) {
+        checkInheritance(pkg)
+    }
     checkClosures(ctx, pkg)
     CheckAccessLevelByFile(pkg, diag, DiagnosticJobsForPass(diag, threadNum))
     // Invocation checks perform type instantiation and field lookup through isolated worker TypeManagers.

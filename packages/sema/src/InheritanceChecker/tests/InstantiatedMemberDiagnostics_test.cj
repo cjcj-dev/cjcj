@@ -84,7 +84,7 @@ public class InstantiatedMemberDiagnosticsTest {
             "    public func pick(x: Int64): Unit {}\n" +
             "    public func pick(x: B): Unit {}\n" +
             "    public prop extra: Int64 { get() { 0 } }\n" +
-            "}\nfunc use(): Unit {}",
+            "}\nfunc use(): Unit {}\nfunc nextUse(): Unit {}",
             stage: CompileStage.SEMA)
         @Assert(result.ok)
         let pkg = RequireFirstPackage(result)
@@ -115,6 +115,25 @@ public class InstantiatedMemberDiagnosticsTest {
         @Assert(error.subDiags.size, 2)
         @Expect(error.subDiags[0].mainHint.range.begin.line, 2)
         @Expect(error.subDiags[1].mainHint.range.begin.line, 3)
+
+        // The second substitution conflicts only between the two open overloads.
+        let boolean = TypeManager.GetPrimitiveTy(TypeKind.TYPE_BOOLEAN)
+        let nextArgs = ArrayList<Ty>([boolean, boolean])
+        checker.PushInstantiationTrigger(RequireTopLevelFunc(pkg, "nextUse"), decl, nextArgs)
+        CheckInstMemberSignatures(checker, decl, nextArgs)
+        checker.PopInstantiationTrigger()
+        let nextPairs = checker.instantiatedMemberDiagnostics.get(DeclTySeqKey(decl, nextArgs.toArray())).getOrThrow()
+        @Assert(nextPairs.size, 1)
+        @Expect(nextPairs[0].parentDecl.begin.line, 2)
+        @Expect(nextPairs[0].childDecl.begin.line, 4)
+        let allErrors = diag.GetCategoryDiagnostic(DiagCategory.SEMA)
+        @Assert(allErrors.size, 2)
+        // The diagnostic handler returns the most recently saved site first.
+        @Expect(allErrors[1].mainHint.range.begin.line, 7)
+        @Expect(allErrors[0].mainHint.range.begin.line, 8)
+        @Assert(allErrors[0].subDiags.size, 2)
+        @Expect(allErrors[0].subDiags[0].mainHint.range.begin.line, 2)
+        @Expect(allErrors[0].subDiags[1].mainHint.range.begin.line, 4)
     }
 
     @TestCase

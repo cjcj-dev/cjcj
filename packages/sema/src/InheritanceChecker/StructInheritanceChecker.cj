@@ -383,6 +383,9 @@ public class StructInheritanceChecker {
 
     private let structInheritedMembers: HashMap<InheritableDecl, MemberMap> = HashMap<InheritableDecl, MemberMap>()
     private let checkingDecls: ArrayList<InheritableDecl> = ArrayList<InheritableDecl>()
+    private let extendVisibility = HashMap<ExtendDecl, Bool>()
+    internal let visibleInstantiatedExtends = HashMap<DeclTySeqKey, ArrayList<ExtendDecl>>()
+    internal let instantiatedOverloads = HashMap<InheritableDecl, ArrayList<InstantiatedOverloadGroup>>()
     private let instantiatedKeys: HashSet<DeclTySeqKey> = HashSet<DeclTySeqKey>()
     // A completed signature scan (including a visible extend) is independent of AST visitation.
     internal let checkedInstantiatedMemberKeys = HashSet<DeclTySeqKey>()
@@ -411,7 +414,10 @@ public class StructInheritanceChecker {
         if (pkg.files.isEmpty()) {
             return false
         }
-        return importManager.IsExtendAccessible(pkg.files[0], extendDecl, None)
+        if (let Some(visible) <- extendVisibility.get(extendDecl)) { return visible }
+        let visible = importManager.IsExtendAccessible(pkg.files[0], extendDecl, None)
+        extendVisibility[extendDecl] = visible
+        return visible
     }
 
     public func Check(): Unit {

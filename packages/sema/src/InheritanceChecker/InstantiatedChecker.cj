@@ -125,18 +125,20 @@ private func AddVisibleExtendForInstantiation(
 
 private func GetVisibleExtendsForInstantiation(
     checker: StructInheritanceChecker,
-    decl: Decl,
+    key: DeclTySeqKey,
     instTys: ArrayList<Ty>
 ): ArrayList<ExtendDecl> {
+    if (let Some(visible) <- checker.visibleInstantiatedExtends.get(key)) { return visible }
     let out = ArrayList<ExtendDecl>()
-    if (decl.astKind == ASTKind.EXTEND_DECL || !Ty.IsTyCorrect(decl.GetTy())) {
-        return out
-    }
-    if (let Some(declTy) <- decl.GetTy()) {
-        for (extendDecl in checker.typeManager.GetAllExtendsByTy(declTy)) {
-            AddVisibleExtendForInstantiation(checker, out, extendDecl, instTys)
+    let decl = key.decl
+    if (decl.astKind != ASTKind.EXTEND_DECL && Ty.IsTyCorrect(decl.GetTy())) {
+        if (let Some(declTy) <- decl.GetTy()) {
+            for (extendDecl in checker.typeManager.GetAllExtendsByTy(declTy)) {
+                AddVisibleExtendForInstantiation(checker, out, extendDecl, instTys)
+            }
         }
     }
+    checker.visibleInstantiatedExtends[key] = out
     return out
 }
 
@@ -152,20 +154,18 @@ private func MarkUpperBoundIgnored(node: Node, generic: Generic): Unit {
     }
 }
 
-func CheckInstMemberSignatures(
+// Each check compares a substituted function with the closed overloads first,
+// then with earlier substituted overloads of the same name.
+class InstantiatedOverloadGroup {
+    let closed = ArrayList<MemberSignature>()
+    let genericMembers = ArrayList<MemberSignature>()
+}
+
+private func GetInstantiatedOverloads(
     checker: StructInheritanceChecker,
-    decl: InheritableDecl,
-    instTys: ArrayList<Ty>
-): Unit {
-    if (!checker.HasInstantiationTrigger()) {
-        return
-    }
-    let key = DeclTySeqKey(decl, instTys.toArray())
-    if (checker.checkedInstantiatedMemberKeys.contains(key)) {
-        checker.ReplayInstantiatedMemberDiagnostics(key)
-        return
-    }
-    let typeMapping = GenerateTypeMapping(decl, instTys)
+    decl: InheritableDecl
+): ArrayList<InstantiatedOverloadGroup> {
+    if (let Some(groups) <- checker.instantiatedOverloads.get(decl)) { return groups }
     checker.CheckMembersWithInheritedDecls(decl)
     let members = checker.GetStoredMembersForDecl(decl).Clone()
     for (member in decl.GetMemberDecls()) {
@@ -177,49 +177,65 @@ func CheckInstMemberSignatures(
             let _ = checker.UpdateInheritedMemberIfNeeded(members, sig)
         }
     }
-    let genericTyMembers = ArrayList<MemberMapEntry>()
-    members.RemoveEntriesIf({ entry =>
-        let memberSig = entry.signature
-        if (let Some(memberDecl) <- memberSig.decl) {
-            if (memberDecl.TestAttr(Attribute.GENERIC) || memberDecl.astKind != ASTKind.FUNC_DECL) {
-                return true
-            }
-            if (let Some(memberTy) <- memberSig.ty) {
-                if (memberTy.HasGeneric()) {
-                    genericTyMembers.add(entry)
-                    return true
-                }
+    let groups = ArrayList<InstantiatedOverloadGroup>()
+    for (name in members.Names()) {
+        let entries = members.GetEntries(name)
+        if (entries.size < 2) { continue }
+        let group = InstantiatedOverloadGroup()
+        for (entry in entries) {
+            let sig = entry.signature
+            if (let Some(member) <- sig.decl && member.astKind == ASTKind.FUNC_DECL &&
+                !member.TestAttr(Attribute.GENERIC) && let Some(ty) <- sig.ty) {
+                if (ty.HasGeneric()) { group.genericMembers.add(sig) } else { group.closed.add(sig) }
             }
         }
-        return false
-    })
-    if (genericTyMembers.isEmpty()) {
-        checker.checkedInstantiatedMemberKeys.add(key)
+        if (!group.genericMembers.isEmpty() && group.closed.size + group.genericMembers.size >= 2) {
+            groups.add(group)
+        }
+    }
+    checker.instantiatedOverloads[decl] = groups
+    return groups
+}
+
+func CheckInstMemberSignatures(
+    checker: StructInheritanceChecker,
+    decl: InheritableDecl,
+    instTys: ArrayList<Ty>
+): Unit {
+    if (!checker.HasInstantiationTrigger()) { return }
+    let key = DeclTySeqKey(decl, instTys.toArray())
+    if (checker.checkedInstantiatedMemberKeys.contains(key)) {
+        checker.ReplayInstantiatedMemberDiagnostics(key)
         return
     }
-    // These signatures already belong to our private clone of the member map.
-    // Only the substituted function type is used when comparing later overloads.
-    let instantiatedTypes = HashMap<Ptr<Ty>, Ty>()
-    for (entry in genericTyMembers) {
-        let memberSig = entry.signature
-        let ty = memberSig.ty.getOrThrow()
-        let tyKey = Ptr<Ty>(ty)
-        if (let Some(instTy) <- instantiatedTypes.get(tyKey)) {
-            memberSig.ty = instTy
-        } else {
-            let instTy = checker.typeManager.GetInstantiatedTy(ty, typeMapping)
-            instantiatedTypes[tyKey] = instTy
-            memberSig.ty = instTy
-        }
-        for (candidate in members.Get(entry.name)) {
-            if (HasInstantiatedMemberConflict(checker, candidate, memberSig)) {
-                let parentDecl = candidate.decl.getOrThrow()
-                let childDecl = memberSig.decl.getOrThrow()
-                EmitInstantiatedMemberConflictDiagnostic(checker, parentDecl, childDecl)
-                checker.RecordInstantiatedMemberDiagnostic(key, parentDecl, childDecl)
+    let groups = GetInstantiatedOverloads(checker, decl)
+    if (!groups.isEmpty()) {
+        let typeMapping = GenerateTypeMapping(decl, instTys)
+        let instantiatedTypes = HashMap<Ptr<Ty>, Ty>()
+        for (group in groups) {
+            let candidates = ArrayList<MemberSignature>(group.closed)
+            for (member in group.genericMembers) {
+                let ty = member.ty.getOrThrow()
+                let tyKey = Ptr<Ty>(ty)
+                let instTy = if (let Some(cached) <- instantiatedTypes.get(tyKey)) {
+                    cached
+                } else {
+                    let result = checker.typeManager.GetInstantiatedTy(ty, typeMapping)
+                    instantiatedTypes[tyKey] = result
+                    result
+                }
+                let child = MemberSignature(decl: member.decl, ty: instTy)
+                for (candidate in candidates) {
+                    if (HasInstantiatedMemberConflict(checker, candidate, child)) {
+                        let parentDecl = candidate.decl.getOrThrow()
+                        let childDecl = child.decl.getOrThrow()
+                        EmitInstantiatedMemberConflictDiagnostic(checker, parentDecl, childDecl)
+                        checker.RecordInstantiatedMemberDiagnostic(key, parentDecl, childDecl)
+                    }
+                }
+                candidates.add(child)
             }
         }
-        members.Add(entry.name, memberSig)
     }
     checker.checkedInstantiatedMemberKeys.add(key)
 }
@@ -404,7 +420,7 @@ func CheckInstDupFuncsRecursively(checker: StructInheritanceChecker, node: Node)
                 CheckInstMemberSignatures(checker, inheritable, instTys)
             }
             let targetKey = DeclTySeqKey(target, instTys.toArray())
-            for (extendDecl in GetVisibleExtendsForInstantiation(checker, target, instTys)) {
+            for (extendDecl in GetVisibleExtendsForInstantiation(checker, targetKey, instTys)) {
                 CheckInstMemberSignatures(checker, extendDecl, instTys)
                 if (!checker.HasInstantiatedKey(targetKey)) {
                     checker.AddInstantiatedKey(targetKey)
