@@ -227,6 +227,57 @@ console.log('Node '+process.version+' verified library, CLI, Wasm EH, worker spa
 @Test
 class WasmJsGenTest {
     @TestCase
+    func ReservedDeclarationBindings(): Unit {
+        for (name in ["Instance","LoadOptions","CangjieWasmInitOptions","CangjieWasmInput",
+            "ByteView","OwnedByteView","WasmPointer"]) {
+            @Expect(jsFails({ => jsRecords(["func|pkg|f|" + name + "|entry|Unit|0"]); () }, "reserved"), true)
+        }
+    }
+
+    @TestCase
+    func BrowserWasiSharedMemory(): Unit {
+        let root = Directory.createTemp(".")
+        try {
+            let script = root.join("browser.mjs")
+            // Hide the Node global while instantiating the adapter in a browser-like realm.
+            let adapter = WasmJsAdapterGenerator.Generate(jsRecords([]), "app")
+            let check = """
+memory = new WebAssembly.Memory({initial:1,maximum:2,shared:true});
+const sys = invocationImports({});
+const view = new DataView(memory.buffer);
+if (sys.fd_fdstat_get(1,16) !== 0 || view.getUint8(16) !== 2 ||
+    sys.fd_close(42) !== 8 || sys.fd_seek(1,0n,0,48) !== 70) throw Error('libc descriptors');
+view.setUint32(64,100,true); view.setUint32(68,3,true);
+new Uint8Array(memory.buffer,100,3).set([97,98,99]);
+const log = console.log;
+console.log = text => { if (text !== 'abc') throw Error('wrong stdout'); };
+if (sys.fd_write(1,64,1,80) !== 0 || view.getUint32(80,true) !== 3) throw Error('fd_write');
+console.log = log;
+if (sys.random_get(120,3) !== 0 || view.getUint8(122) !== 17) throw Error('random_get');
+"""
+            File.writeTo(script, (adapter + check).toArray())
+            let setup = """
+globalThis.process = undefined;
+const decode = TextDecoder.prototype.decode;
+TextDecoder.prototype.decode = function(bytes) {
+  if (bytes.buffer instanceof SharedArrayBuffer) throw Error('shared TextDecoder input');
+  return decode.call(this,bytes);
+};
+Object.defineProperty(globalThis,'crypto',{value:{getRandomValues(bytes){
+  if (bytes.buffer instanceof SharedArrayBuffer) throw Error('shared crypto input');
+  return bytes.fill(17);
+}}});
+await import('./browser.mjs');
+"""
+            let runner = root.join("run.mjs")
+            File.writeTo(runner, setup.toArray())
+            let (rc, _, stderr) = executeWithOutput("node",[runner.toString()])
+            println(String.fromUtf8(stderr))
+            @Assert(rc,0)
+        } finally { remove(root,recursive:true) }
+    }
+
+    @TestCase
     func RecordRoundTrip(): Unit {
         let api = jsRecords(jsFixture)
         let normalized = api.Serialize()
