@@ -1,11 +1,7 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.ExprKind
-import cjcj::chir.ExprKindIndex
-import cjcj::chir.ExprKindName
-import cjcj::chir.IntType
-import cjcj::chir.TypeKindIndex
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 private func GetCodeGenTypeName(llvmType: LLVMTypeRef): String {
@@ -193,10 +189,10 @@ private func CreateFastPowerCallForInt64PowerUInt64(irBuilder: IRBuilder2, leftV
     return irBuilder.CreateCallOrInvoke(function, args)
 }
 
-private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: CHIRBinaryExprWrapper,
+private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: ArenaExpr,
     srcValue: LLVMValueRef): LLVMValueRef {
-    let leftArg = binOp.GetLHSOperand()
-    let rightArg = binOp.GetRHSOperand()
+    let leftArg = binOp.Operand(0)
+    let rightArg = binOp.Operand(1)
 
     let targetTy = leftArg.GetType().getOrThrow()
     let srcTy = rightArg.GetType().getOrThrow()
@@ -256,10 +252,10 @@ private func GenerateIntegerConvExpr(irBuilder: IRBuilder2, binOp: CHIRBinaryExp
         CGType.GetOrCreate(irBuilder.GetCGModule(), targetTy).GetLLVMType())
 }
 
-private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: CHIRBinaryExprWrapper, lValue: CGValue,
+private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: ArenaExpr, lValue: CGValue,
     rValue: CGValue): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
-    let rightTy = binOp.GetRHSOperand().GetType().getOrThrow()
+    let rightTy = binOp.Operand(1).GetType().getOrThrow()
     // cond: if right value of the right operand is negative
     let zero = unsafe { LLVMConstInt(CGType.GetOrCreate(cgMod, rightTy).GetLLVMType(), 0u64, 0) }
     let cmpResult = irBuilder.CreateICmp(LLVMIntPredicate.SLT, rValue.GetRawValue(), zero,
@@ -296,20 +292,20 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: CHIRBinaryExpr
     let widthShiftBr = irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB)
     irBuilder.AttachColdBranchWeights(widthShiftBr, true)
 
-    // then1: throw ArithmeticException("Overshift: Value of right operand is greater than or equal to the width of left operand!")
+    // then1: throw ArithmeticException("Overshift: ArenaVal of right operand is greater than or equal to the width of left operand!")
     irBuilder.SetInsertPoint(then1BB)
     irBuilder.CreateOverflowOrArithmeticException(
-        "Overshift: Value of right operand is greater than or equal to the width of left operand!", isOverflow: false)
+        "Overshift: ArenaVal of right operand is greater than or equal to the width of left operand!", isOverflow: false)
     irBuilder.CreateUnreachable()
 
     // else1BB: normal shift
     irBuilder.SetInsertPoint(else1BB)
     var ret = LLVMNullValue()
     let rConvValue = GenerateIntegerConvExpr(irBuilder, binOp, rValue.GetRawValue())
-    if (binOp.GetBinaryExprKind() == ExprKind.LSHIFT) {
+    if (binOp.GetOpKind() == ExprKind.LSHIFT) {
         ret = irBuilder.CreateBinaryTyped(ExprKind.LSHIFT, lValue.GetRawValue(), rConvValue, None, None, name: "shl")
-    } else if (binOp.GetBinaryExprKind() == ExprKind.RSHIFT) {
-        let opTy = binOp.expr.GetResult().getOrThrow().GetType().getOrThrow()
+    } else if (binOp.GetOpKind() == ExprKind.RSHIFT) {
+        let opTy = binOp.Result().getOrThrow().GetType().getOrThrow()
         if (opTy.IsInteger() && (opTy as IntType).getOrThrow().IsSigned()) {
             ret = irBuilder.CreateBinaryTyped(ExprKind.RSHIFT, lValue.GetRawValue(), rConvValue, Some(opTy), Some(opTy),
                 name: "ashr")
@@ -327,12 +323,12 @@ private func GenerateOverShiftCheck(irBuilder: IRBuilder2, binOp: CHIRBinaryExpr
     return ret
 }
 
-public func GenerateBitwiseOperation(irBuilder: IRBuilder2, binExpr: CHIRBinaryExprWrapper): LLVMValueRef {
+public func GenerateBitwiseOperation(irBuilder: IRBuilder2, binExpr: ArenaExpr): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
-    let valLeft = cgMod.GetMappedCGValue(binExpr.GetLHSOperand())
-    let valRight = cgMod.GetMappedCGValue(binExpr.GetRHSOperand())
+    let valLeft = cgMod.GetMappedCGValue(binExpr.Operand(0))
+    let valRight = cgMod.GetMappedCGValue(binExpr.Operand(1))
     irBuilder.EmitLocation(binExpr)
-    let kind = binExpr.GetBinaryExprKind()
+    let kind = binExpr.GetOpKind()
     if (kind == ExprKind.BITAND) {
         return irBuilder.CreateBinaryTyped(kind, valLeft.GetRawValue(), valRight.GetRawValue(), None, None, name: "and")
     }
@@ -349,24 +345,24 @@ public func GenerateBitwiseOperation(irBuilder: IRBuilder2, binExpr: CHIRBinaryE
     return LLVMNullValue()
 }
 
-public func GenerateArithmeticOperation(irBuilder: IRBuilder2, chirExpr: CHIRBinaryExprWrapper): LLVMValueRef {
-    if (chirExpr.expr.GetNumOfOperands() < 2) {
+public func GenerateArithmeticOperation(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.OperandCount() < 2) {
         return LLVMNullValue()
     }
-    let leftOperand = chirExpr.GetLHSOperand()
-    let rightOperand = chirExpr.GetRHSOperand()
+    let leftOperand = chirExpr.Operand(0)
+    let rightOperand = chirExpr.Operand(1)
     let leftValue = irBuilder.GetCGModule().GetMappedCGValue(leftOperand)
     let rightValue = irBuilder.GetCGModule().GetMappedCGValue(rightOperand)
     let operandType = leftOperand.GetType()
-    let resultType = chirExpr.expr.GetResultType()
-    let kind = chirExpr.GetBinaryExprKind()
+    let resultType = chirExpr.ResultType()
+    let kind = chirExpr.GetOpKind()
     return irBuilder.CreateBinaryTyped(kind, leftValue.GetRawValue(), rightValue.GetRawValue(), operandType, resultType,
-        name: ExprKindName(chirExpr.GetBinaryExprKind()))
+        name: ExprKindName(chirExpr.GetOpKind()))
 }
 
-public func GenerateBinaryExpOperation(irBuilder: IRBuilder2, chirExpr: CHIRBinaryExprWrapper): LLVMValueRef {
-    let leftArg = chirExpr.GetLHSOperand()
-    let rightArg = chirExpr.GetRHSOperand()
+public func GenerateBinaryExpOperation(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let leftArg = chirExpr.Operand(0)
+    let rightArg = chirExpr.Operand(1)
     let valLeft = irBuilder.GetCGModule().GetMappedCGValue(leftArg)
     let valRight = irBuilder.GetCGModule().GetMappedCGValue(rightArg)
     irBuilder.EmitLocation(chirExpr)

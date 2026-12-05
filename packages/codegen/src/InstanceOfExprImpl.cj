@@ -1,18 +1,17 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Expression
-import cjcj::chir.InstanceOf
 
-public func GenerateInstanceOf(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(instanceOf) <- (chirExpr as InstanceOf)) {
-        let targetTypeInfo = irBuilder.CreateTypeInfo(instanceOf.GetType())
-        let objectTy = if (let Some(operandTy) <- instanceOf.GetObject().GetType()) {
+public func GenerateInstanceOf(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (let Some(instanceOf) <- chirExpr.OfKind(ExprKind.INSTANCEOF)) {
+        let targetTypeInfo = irBuilder.CreateTypeInfo(instanceOf.TypeArg(0))
+        let objectTy = if (let Some(operandTy) <- instanceOf.Operand(0).GetType()) {
             DeRef(operandTy)
         } else {
             return LLVMNullValue()
         }
-        let objectVal = irBuilder.GetCGModule().GetMappedCGValue(instanceOf.GetObject()).GetRawValue()
+        let objectVal = irBuilder.GetCGModule().GetMappedCGValue(instanceOf.Operand(0)).GetRawValue()
         if (objectTy.IsAny() || objectTy.IsGeneric()) {
             let instanceTypeInfo = irBuilder.GetTypeInfoFromObject(objectVal)
             let typeKind = irBuilder.GetTypeKindFromTypeInfo(instanceTypeInfo)

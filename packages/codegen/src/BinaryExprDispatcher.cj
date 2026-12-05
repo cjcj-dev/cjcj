@@ -1,21 +1,20 @@
 package cjcj::codegen
 
-import cjcj::chir.ExprKind
-import cjcj::chir.ExprKindIndex
+import cjcj::chir.*
 import cjcj::utils.{CJC_ASSERT_WITH_MSG, OverflowStrategy}
 
-public func HandleBinaryExpression(irBuilder: IRBuilder2, chirExpr: CHIRBinaryExprWrapper): LLVMValueRef {
-    let kind = chirExpr.GetBinaryExprKind()
+public func HandleBinaryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let kind = chirExpr.GetOpKind()
     if (IsBooleanBinaryExprKind(kind)) {
         return GenerateBooleanOperation(irBuilder, chirExpr)
     }
     let overflowStrategy = chirExpr.GetOverflowStrategy()
     if (ShouldUseOverflowBinary(kind, overflowStrategy)) {
-        if (let Some(resultTy) <- chirExpr.expr.GetResultType()) {
+        if (let Some(resultTy) <- chirExpr.ResultType()) {
             if (resultTy.IsInteger()) {
                 irBuilder.EmitLocation(chirExpr)
-                return GenerateOverflowBinary(irBuilder, overflowStrategy, kind, chirExpr.GetLHSOperand(),
-                    chirExpr.GetRHSOperand(), chirExpr.expr.GetResultType())
+                return GenerateOverflowBinary(irBuilder, overflowStrategy, kind, chirExpr.Operand(0),
+                    chirExpr.Operand(1), chirExpr.ResultType())
             }
         }
     }
@@ -26,8 +25,8 @@ public func HandleBinaryExpression(irBuilder: IRBuilder2, chirExpr: CHIRBinaryEx
 }
 
 private func HandleNonOverflowBinaryExpression(irBuilder: IRBuilder2,
-    chirExpr: CHIRBinaryExprWrapper): LLVMValueRef {
-    let kind = chirExpr.GetBinaryExprKind()
+    chirExpr: ArenaExpr): LLVMValueRef {
+    let kind = chirExpr.GetOpKind()
     if (kind == ExprKind.ADD || kind == ExprKind.SUB || kind == ExprKind.MUL || kind == ExprKind.DIV ||
         kind == ExprKind.MOD) {
         return GenerateArithmeticOperation(irBuilder, chirExpr)

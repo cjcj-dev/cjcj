@@ -1,22 +1,19 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.ClassType
-import cjcj::chir.Function
-import cjcj::chir.SpawnBase
-import cjcj::chir.Value
 
-public func GenerateSpawn(irBuilder: IRBuilder2, spawnInfo: SpawnBase): LLVMValueRef {
-    if (!spawnInfo.IsExecuteClosure()) {
+public func GenerateSpawn(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
+    if (!spawnInfo.GetExecuteClosure().isSome()) {
         return GenerateSpawnWithExecuteFuture(irBuilder, spawnInfo)
     }
     return GenerateSpawnWithExecuteClosure(irBuilder, spawnInfo)
 }
 
-private func GenerateSpawnWithExecuteFuture(irBuilder: IRBuilder2, spawnInfo: SpawnBase): LLVMValueRef {
-    let futureObj = irBuilder.GetCGModule().GetMappedCGValue(spawnInfo.GetObject())
+private func GenerateSpawnWithExecuteFuture(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
+    let futureObj = irBuilder.GetCGModule().GetMappedCGValue(spawnInfo.Operand(0))
     let threadCtx = MaterializeSpawnArg(irBuilder, spawnInfo.GetSpawnArg())
-    if (let Some(executeMethod) <- FindFutureExecuteMethod(spawnInfo.GetObject())) {
+    if (let Some(executeMethod) <- FindFutureExecuteMethod(spawnInfo.Operand(0))) {
         let cgFunc = irBuilder.GetCGModule().GetOrInsertCGFunction(executeMethod)
         let cjThreadHandle = irBuilder.CallSpawnIntrinsic(futureObj, cgFunc, threadCtx, true)
         GenerateCheckSpawnResult(irBuilder, cjThreadHandle)
@@ -26,12 +23,12 @@ private func GenerateSpawnWithExecuteFuture(irBuilder: IRBuilder2, spawnInfo: Sp
     return LLVMNullValue()
 }
 
-private func GenerateSpawnWithExecuteClosure(irBuilder: IRBuilder2, spawnInfo: SpawnBase): LLVMValueRef {
-    let closureObj = irBuilder.GetCGModule().GetMappedCGValue(spawnInfo.GetObject())
+private func GenerateSpawnWithExecuteClosure(irBuilder: IRBuilder2, spawnInfo: ArenaExpr): LLVMValueRef {
+    let closureObj = irBuilder.GetCGModule().GetMappedCGValue(spawnInfo.Operand(0))
     let threadCtx = MaterializeSpawnArg(irBuilder, spawnInfo.GetSpawnArg())
     if (let Some(executeClosureFunc) <- spawnInfo.GetExecuteClosure()) {
         let cgFunc = irBuilder.GetCGModule().GetOrInsertCGFunction(executeClosureFunc)
-        if (let Some(resultTy) <- spawnInfo.GetResultType()) {
+        if (let Some(resultTy) <- spawnInfo.ResultType()) {
             let futureTypeInfo = irBuilder.CreateTypeInfo(resultTy)
             let cjThreadHandle = irBuilder.CallSpawnIntrinsic(closureObj, cgFunc, threadCtx, false,
                 Some(futureTypeInfo))
@@ -42,14 +39,14 @@ private func GenerateSpawnWithExecuteClosure(irBuilder: IRBuilder2, spawnInfo: S
     return LLVMNullValue()
 }
 
-private func MaterializeSpawnArg(irBuilder: IRBuilder2, spawnArg: Option<Value>): Option<CGValue> {
+private func MaterializeSpawnArg(irBuilder: IRBuilder2, spawnArg: Option<ArenaVal>): Option<CGValue> {
     if (let Some(arg) <- spawnArg) {
         return Some(irBuilder.GetCGModule().GetMappedCGValue(arg))
     }
     return None
 }
 
-private func FindFutureExecuteMethod(futureValue: Value): Option<Function> {
+private func FindFutureExecuteMethod(futureValue: ArenaVal): Option<Function> {
     if (let Some(futureTy) <- futureValue.GetType()) {
         let typeArgs = futureTy.GetTypeArgs()
         if (!typeArgs.isEmpty()) {

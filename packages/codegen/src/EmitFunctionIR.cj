@@ -14,7 +14,7 @@ private class FunctionGeneratorImpl {
         this.chirFunc = chirFunc
     }
 
-    func EmitIR(arena: Option<ArenaCodeGenBody>): Unit {
+    func EmitIR(arena: Option<ArenaEmitState>): Unit {
         let cgFunc = cgMod.GetOrInsertCGFunction(chirFunc)
         cgFunction = cgFunc
         let rawFunction = cgFunc.GetRawFunction()

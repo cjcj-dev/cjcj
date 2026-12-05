@@ -1,35 +1,30 @@
 package cjcj::codegen
 
-import cjcj::chir.AllocateBase
-
+import cjcj::chir.*
 import std.collection.ArrayList
-import cjcj::chir.Allocate
-import cjcj::chir.Expression
-import cjcj::chir.ExprKind
-import cjcj::chir.Load
 import cjcj::option.OptimizationLevel
 import cjcj::utils.CJC_ASSERT
 
 private let LLVM_ALLOCA_OPCODE: Int32 = 26
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
-public func HandleMemoryExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let kind = chirExpr.GetExprKind()
+public func HandleMemoryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let kind = chirExpr.Kind()
     if (kind == ExprKind.ALLOCATE || kind == ExprKind.TRY_ALLOCATE) {
-        if (let Some(allocateExpr) <- (chirExpr as Allocate)) {
+        if (let Some(allocateExpr) <- chirExpr.OfKind(ExprKind.ALLOCATE)) {
             if (let Some(retValueStorage) <- TryGetSpecialRetValueStorage(irBuilder, allocateExpr)) {
                 return retValueStorage
             }
-            irBuilder.EmitLocation(CHIRExprWrapper(allocateExpr))
+            irBuilder.EmitLocation(allocateExpr)
         }
-        let result = GenerateAllocate(irBuilder, (chirExpr as AllocateBase).getOrThrow())
-        if (let Some(allocateExpr) <- (chirExpr as Allocate)) {
+        let result = GenerateAllocate(irBuilder, chirExpr)
+        if (let Some(allocateExpr) <- chirExpr.OfKind(ExprKind.ALLOCATE)) {
             TryEmitNullInitForDebugLocalClass(irBuilder, allocateExpr, result)
         }
         return result
     }
     if (kind == ExprKind.LOAD) {
-        return HandleLoadExpr(irBuilder, (chirExpr as Load).getOrThrow())
+        return HandleLoadExpr(irBuilder, chirExpr)
     }
     if (kind == ExprKind.STORE) {
         return GenerateStore(irBuilder, chirExpr)
@@ -43,26 +38,26 @@ public func HandleMemoryExpression(irBuilder: IRBuilder2, chirExpr: Expression):
     return LLVMNullValue()
 }
 
-public func HandleLoadExpr(irBuilder: IRBuilder2, load: Load): LLVMValueRef {
-    irBuilder.EmitLocation(CHIRExprWrapper(load))
-    let value = irBuilder.GetCGModule().GetMappedCGValue(load.GetLocation())
+public func HandleLoadExpr(irBuilder: IRBuilder2, load: ArenaExpr): LLVMValueRef {
+    irBuilder.EmitLocation(load)
+    let value = irBuilder.GetCGModule().GetMappedCGValue(load.Operand(0))
     CJC_ASSERT(value.GetCGType().getOrThrow().GetOriginal().IsRef())
     let elementType = value.GetCGType().getOrThrow().GetPointerElementType().getOrThrow().GetLLVMType()
     if (elementType.toUIntNative() == CGType.GetRefType(irBuilder.GetLLVMContext()).toUIntNative() &&
-        IsWeakReferentLoad(irBuilder, load.GetLocation(), load)) {
+        IsWeakReferentLoad(irBuilder, load.Operand(0), load)) {
         let addr = value.GetRawValue()
         let base = irBuilder.GetTrackedManagedBase(addr).getOrThrow()
         return irBuilder.CallGCReadWeakRef(ArrayList<LLVMValueRef>([base, addr]))
     }
-    if (IsVolatileReferenceAddress(irBuilder, load.GetLocation())) {
+    if (IsVolatileReferenceAddress(irBuilder, load.Operand(0))) {
         return irBuilder.CallReferenceVolatileLoad(value.GetRawValue())
     }
     return irBuilder.CreateLoad(value)
 }
 
-private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: Allocate): Option<LLVMValueRef> {
-    let parentFunc = allocateExpr.GetTopLevelFunc() ?? return None
-    let resultValue = allocateExpr.GetResult() ?? return None
+private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: ArenaExpr): Option<LLVMValueRef> {
+    let parentFunc = allocateExpr.TopLevelFunc()
+    let resultValue = allocateExpr.Result() ?? return None
     let returnValue = irBuilder.GetCGModule().GetCodeGenReturnValue(parentFunc) ?? return None
     if (returnValue != resultValue) {
         return None
@@ -74,7 +69,7 @@ private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: A
     }
 
     let overrideSrcFuncType = parentFunc.GetOverrideSrcFuncType() ?? return None
-    if (!allocateExpr.GetType().StripAllRefs().IsBox()) {
+    if (!allocateExpr.TypeArg(0).StripAllRefs().IsBox()) {
         return None
     }
     let retValueCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), overrideSrcFuncType.GetReturnType())
@@ -84,19 +79,19 @@ private func TryGetSpecialRetValueStorage(irBuilder: IRBuilder2, allocateExpr: A
     return None
 }
 
-private func TryEmitNullInitForDebugLocalClass(irBuilder: IRBuilder2, allocateExpr: Allocate,
+private func TryEmitNullInitForDebugLocalClass(irBuilder: IRBuilder2, allocateExpr: ArenaExpr,
     result: LLVMValueRef): Unit {
     if (irBuilder.GetCGContext().GetCompileOptions().optimizationLevel != OptimizationLevel.O0) {
         return
     }
-    let localVar = match (allocateExpr.GetResult()) {
+    let localVar = match (allocateExpr.Result()) {
         case Some(value) => value
         case None => return
     }
     if (localVar.GetSrcCodeIdentifier().isEmpty()) {
         return
     }
-    let chirType = allocateExpr.GetType().StripAllRefs()
+    let chirType = allocateExpr.TypeArg(0).StripAllRefs()
     if (!chirType.IsClass() || result.isNull() || unsafe { LLVMIsAInstruction(result) }.isNull() ||
         unsafe { LLVMGetInstructionOpcode(result) } != LLVM_ALLOCA_OPCODE) {
         return

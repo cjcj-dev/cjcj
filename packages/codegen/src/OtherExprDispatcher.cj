@@ -1,32 +1,19 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.ArrayList
-import cjcj::chir.SpawnBase
 
-import cjcj::chir.RawArrayAllocateBase
-
-import cjcj::chir.ClassType
-import cjcj::chir.Debug
-import cjcj::chir.Expression
-import cjcj::chir.ExprKind
-import cjcj::chir.GetRTTI
-import cjcj::chir.GetRTTIStatic
-import cjcj::chir.Lambda
-import cjcj::chir.TypeCast
-import cjcj::chir.IsCapturedClass
-import cjcj::chir.`VArray` as CHIRVArray
-
-public func HandleStructedControlFlowExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (chirExpr.GetExprKind() == ExprKind.LAMBDA) {
-        if (let Some(resultTy) <- chirExpr.GetResultType()) {
+public func HandleStructedControlFlowExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.Kind() == ExprKind.LAMBDA) {
+        if (let Some(resultTy) <- chirExpr.ResultType()) {
             return unsafe { LLVMConstNull(CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()) }
         }
     }
     return LLVMNullValue()
 }
 
-public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let kind = chirExpr.GetExprKind()
+public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let kind = chirExpr.Kind()
     if (kind == ExprKind.START_REGION || kind == ExprKind.END_REGION) {
         let name = if (kind == ExprKind.START_REGION) { "CJ_MCC_StartLocalRegion" } else { "CJ_MCC_EndLocalRegion" }
         let call = irBuilder.CallIntrinsicFunction(unsafe { LLVMVoidTypeInContext(irBuilder.GetLLVMContext().raw) },
@@ -35,13 +22,10 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
         return LLVMNullValue()
     }
     if (kind == ExprKind.LAMBDA) {
-        if (let Some(lambdaExpr) <- (chirExpr as Lambda)) {
-            return GenerateLambdaExpression(irBuilder, lambdaExpr)
-        }
-        return LLVMNullValue()
+        return GenerateLambdaExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.GET_INSTANTIATE_VALUE) {
-        if (let Some(resultTy) <- chirExpr.GetResultType()) {
+        if (let Some(resultTy) <- chirExpr.ResultType()) {
             return unsafe { LLVMConstNull(CGType.GetOrCreate(irBuilder.GetCGModule(), resultTy).GetLLVMType()) }
         }
         return LLVMNullValue()
@@ -54,22 +38,22 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
         kind == ExprKind.GET_EXCEPTION || kind == ExprKind.BOX || kind == ExprKind.UNBOX_TO_VALUE ||
         kind == ExprKind.CAST_TO_GENERIC || kind == ExprKind.CAST_TO_CONCRETE ||
         kind == ExprKind.UNBOX_TO_REF || kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC) {
-        irBuilder.EmitLocation(CHIRExprWrapper(chirExpr))
+        irBuilder.EmitLocation(chirExpr)
     }
     if (kind == ExprKind.APPLY) {
-        irBuilder.EmitLocation(CHIRExprWrapper(chirExpr))
+        irBuilder.EmitLocation(chirExpr)
         return EmitCallLikeExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.INVOKE) {
-        irBuilder.EmitLocation(CHIRExprWrapper(chirExpr))
+        irBuilder.EmitLocation(chirExpr)
         return GenerateInvokeExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.INVOKESTATIC) {
-        irBuilder.EmitLocation(CHIRExprWrapper(chirExpr))
+        irBuilder.EmitLocation(chirExpr)
         return GenerateInvokeExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.RAW_ARRAY_ALLOCATE) {
-        return GenerateRawArrayAllocate(irBuilder, (chirExpr as RawArrayAllocateBase).getOrThrow())
+        return GenerateRawArrayAllocate(irBuilder, chirExpr)
     }
     if (kind == ExprKind.RAW_ARRAY_LITERAL_INIT) {
         return GenerateRawArrayLiteralInit(irBuilder, chirExpr)
@@ -81,7 +65,7 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
         return GenerateTupleOrAggregateExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.VARRAY) {
-        return GenerateVArray(irBuilder, (chirExpr as CHIRVArray).getOrThrow())
+        return GenerateVArray(irBuilder, chirExpr)
     }
     if (kind == ExprKind.VARRAY_BUILDER) {
         return GenerateVArrayBuilder(irBuilder, chirExpr)
@@ -89,7 +73,7 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
     if (kind == ExprKind.FIELD || kind == ExprKind.FIELD_BY_NAME) {
         return GenerateFieldExpression(irBuilder, chirExpr)
     }
-    if ((kind == ExprKind.CLASS_STATIC_CAST || kind == ExprKind.NUMERIC_CAST)) {
+    if (kind == ExprKind.CLASS_STATIC_CAST || kind == ExprKind.NUMERIC_CAST) {
         return HandleTypecastExpr(irBuilder, chirExpr)
     }
     if (kind == ExprKind.BOX || kind == ExprKind.UNBOX_TO_VALUE ||
@@ -104,7 +88,7 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
         return irBuilder.CallExceptionIntrinsicGetExceptionValue()
     }
     if (kind == ExprKind.INTRINSIC) {
-        irBuilder.EmitLocation(CHIRExprWrapper(chirExpr))
+        irBuilder.EmitLocation(chirExpr)
         return GenerateIntrinsic(irBuilder, chirExpr)
     }
     if (kind == ExprKind.GET_RTTI || kind == ExprKind.GET_RTTI_STATIC) {
@@ -114,19 +98,19 @@ public func HandleOthersExpression(irBuilder: IRBuilder2, chirExpr: Expression):
         return GenerateInstanceOf(irBuilder, chirExpr)
     }
     if (kind == ExprKind.SPAWN) {
-        return GenerateSpawn(irBuilder, (chirExpr as SpawnBase).getOrThrow())
+        return GenerateSpawn(irBuilder, chirExpr)
     }
     return LLVMNullValue()
 }
 
-public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let debug = (chirExpr as Debug).getOrThrow()
+public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let debug = chirExpr
     let cgMod = irBuilder.GetCGModule()
-    let cgVal = cgMod.GetMappedCGValue(debug.GetValue())
+    let cgVal = cgMod.GetMappedCGValue(debug.Operand(0))
     let rawVal = cgVal.GetRawValue()
     let rawType = unsafe { LLVMTypeOf(rawVal) }
     if (unsafe { LLVMGetTypeKind(rawType) } != 0 && unsafe { LLVMIsAGlobalObject(rawVal) }.isNull()) {
-        let identifier = debug.GetSrcCodeIdentifier()
+        let identifier = debug.DebugName()
         try (nameCString = unsafe { LibC.mallocCString(identifier) }.asResource()) {
             unsafe { LLVMSetValueName2(rawVal, nameCString.value, UIntNative(identifier.size)) }
         }
@@ -134,12 +118,12 @@ public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: Expression): LLVMVa
     if (!irBuilder.GetCGContext().GetCompileOptions().enableCompileDebug) {
         return LLVMNullValue()
     }
-    let ty = DeRef(debug.GetValue().GetType().getOrThrow())
+    let ty = DeRef(debug.Operand(0).GetType().getOrThrow())
     let isBoxClass = ty.IsClass() && IsCapturedClass((ty as ClassType).getOrThrow().GetClassDef())
     let hasSize = CGType.GetOrCreate(cgMod, ty).GetSize().isSome()
     if (!IsReferenceType(ty, cgMod) && hasSize && ty.IsGenericRelated()) {
         irBuilder.CreateBoxedValueForValueType(debug, cgVal)
-    } else if (debug.GetValue().IsParameter()) {
+    } else if (debug.Operand(0).IsParameter()) {
         irBuilder.CreateValuePointer(debug, cgVal)
     } else if (unsafe { LLVMIsAAllocaInst(cgVal.GetRawValue()) }.isNull()) {
         irBuilder.CreateLocalVarPointer(debug, cgVal)
@@ -151,20 +135,20 @@ public func HandleDebugExpr(irBuilder: IRBuilder2, chirExpr: Expression): LLVMVa
     return rawVal
 }
 
-private func HandleTypecastExpr(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let typeCast = (chirExpr as TypeCast).getOrThrow()
+private func HandleTypecastExpr(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let typeCast = chirExpr
     return GenerateTypeCast(irBuilder, typeCast)
 }
 
-private func GenerateRTTIExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
+private func GenerateRTTIExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
     let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(irBuilder.GetLLVMContext())
-    if (let Some(getRTTI) <- (chirExpr as GetRTTI)) {
-        let objectValue = irBuilder.GetCGModule().GetMappedCGValue(getRTTI.GetOperand()).GetRawValue()
+    if (let Some(getRTTI) <- chirExpr.OfKind(ExprKind.GET_RTTI)) {
+        let objectValue = irBuilder.GetCGModule().GetMappedCGValue(getRTTI.Operand(0)).GetRawValue()
         let typeInfo = irBuilder.GetTypeInfoFromObject(objectValue)
         return irBuilder.CreateBitCast(typeInfo, typeInfoPtrType)
     }
-    if (let Some(getRTTIStatic) <- (chirExpr as GetRTTIStatic)) {
-        return irBuilder.CreateBitCast(irBuilder.CreateTypeInfo(getRTTIStatic.GetRTTIType()),
+    if (let Some(getRTTIStatic) <- chirExpr.OfKind(ExprKind.GET_RTTI_STATIC)) {
+        return irBuilder.CreateBitCast(irBuilder.CreateTypeInfo(getRTTIStatic.TypeArg(0)),
             typeInfoPtrType, name: "static.ti")
     }
     return LLVMNullValue()

@@ -1,7 +1,5 @@
 package cjcj::codegen
 
-import cjcj::chir.Block
-
 public class CodeGenBlockScope <: Resource {
     private let irBuilder: IRBuilder2
     private let oldBlock: LLVMBasicBlockRef
@@ -11,22 +9,6 @@ public class CodeGenBlockScope <: Resource {
         this.irBuilder = irBuilder
         oldBlock = irBuilder.GetInsertBlock()
         irBuilder.SetInsertPoint(llvmBlock)
-    }
-
-    public init(irBuilder: IRBuilder2, chirBlock: Block) {
-        this.irBuilder = irBuilder
-        oldBlock = irBuilder.GetInsertBlock()
-        if (let Some(mappedBlock) <- irBuilder.GetCGModule().GetMappedBB(chirBlock)) {
-            irBuilder.SetInsertPoint(mappedBlock)
-        } else {
-            throw IllegalStateException("CHIR basic block is not mapped: " + chirBlock.GetIdentifierWithoutPrefix())
-        }
-        if (let Some(topLevelFunc) <- chirBlock.GetTopLevelFunc()) {
-            irBuilder.SetInsertCGFunction(irBuilder.GetCGModule().GetOrInsertCGFunction(topLevelFunc))
-        } else {
-            throw IllegalStateException("CHIR basic block has no top-level function: " +
-                chirBlock.GetIdentifierWithoutPrefix())
-        }
     }
 
     public func close(): Unit {

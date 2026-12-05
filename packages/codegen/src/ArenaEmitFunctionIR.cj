@@ -15,7 +15,7 @@ func ArenaBlockSuccessors(reader: ChirBodyReader, block: BlockId): ArrayList<Blo
     return blocks
 }
 
-func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, cgFunc: CGFunction): Unit {
+func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaEmitState, cgFunc: CGFunction): Unit {
     let reader = body.reader
     let entry = body.Root().entry
     if (entry == ARENA_INVALID_ID) { return }
@@ -30,14 +30,16 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, cgFunc: CGFun
             if (visited[Int64(id)]) { continue }
             visited[Int64(id)] = true
             order.add(id)
-            let block = body.BlockAt(id)
-            cgMod.CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), block)
-            EmitLandingPad(cgMod, block)
-            let successors = ArenaBlockSuccessors(reader, id)
-            var i = successors.size
-            while (i > 0) {
-                i--
-                pending.add(successors[i])
+            let block = cgMod.CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), id)
+            EmitLandingPad(cgMod, body, id, block)
+            let term = reader.ReadBlock(id).lastExpr
+            if (term != ARENA_INVALID_ID && reader.IsTerminator(term)) {
+                let expr = body.ExpressionAt(term)
+                var i = expr.OperandCount() - expr.FirstSuccessor()
+                while (i > 0) {
+                    i--
+                    pending.add(expr.Successor(i))
+                }
             }
         }
         for (id in order) {
@@ -47,34 +49,35 @@ func EmitArenaBasicBlocks(cgMod: CGModule, body: ArenaCodeGenBody, cgFunc: CGFun
                 if (exprId != ARENA_INVALID_ID) { builder.CreateGenericParaDeclare(cgFunc) }
                 while (exprId != ARENA_INVALID_ID) {
                     let expr = body.ExpressionAt(exprId)
-                    let raw = EmitOneExpression(cgMod, builder, expr, block, body.function, exprId)
+                    let raw = EmitOneExpression(cgMod, builder, expr, block, body.function)
                     let result = reader.ReadExpr(exprId).result
                     if (!raw.isNull() && result != ARENA_INVALID_ID) {
-                        let value = body.ValueAt(result).AsLocalVar().getOrThrow()
+                        let value = body.ValueAt(result)
                         body.mappedValues[Int64(ArenaValueIndex(result))] =
                             Some(GetExpressionResult(cgMod, builder, expr, value, raw))
                     }
-                    exprId = reader.ReadLink(exprId).next
+                    exprId = expr.Next()
                 }
             }
         }
     }
 }
 
-func EmitLandingPad(cgMod: CGModule, block: Block): Unit {
-    if (!block.IsLandingPadBlock()) {
+func EmitLandingPad(cgMod: CGModule, body: ArenaEmitState, id: BlockId, block: LLVMBasicBlockRef): Unit {
+    if ((body.reader.ReadBlock(id).flags & ARENA_LANDING_PAD) == 0) {
         return
     }
     try (irBuilder = IRBuilder2(cgMod), scope = CodeGenBlockScope(irBuilder, block)) {
+        irBuilder.SetInsertCGFunction(cgMod.GetOrInsertCGFunction(body.function))
         let landingPad = irBuilder.CreateLandingPad(irBuilder.GetLandingPadType(), 0u32)
-        let exceptions = block.GetExceptions()
-        if (exceptions.isEmpty()) {
+        let exceptions = body.reader.CatchTypes(id)
+        if (exceptions.len == 0) {
             irBuilder.AddLandingPadCatchAllClause(landingPad)
             return
         }
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
-        for (exceptClass in exceptions) {
-            let typeInfo = irBuilder.CreateTypeInfo(exceptClass)
+        for (i in 0..exceptions.len) {
+            let typeInfo = irBuilder.CreateTypeInfo(body.symbols.TypeAt(body.reader.IdAt(exceptions, i)))
             irBuilder.AddLandingPadClause(landingPad, unsafe { LLVMConstBitCast(typeInfo, i8PtrType) })
         }
     }

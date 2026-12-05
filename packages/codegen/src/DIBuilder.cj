@@ -1,46 +1,13 @@
 package cjcj::codegen
 
+import cjcj::chir.*
+
 import std.collection.*
 import cjcj::basic.SourceManager
-import cjcj::chir.Attribute
-import cjcj::chir.Debug
-import cjcj::chir.DebugLocation
-import cjcj::chir.ExprKind
-import cjcj::chir.Expression
-import cjcj::chir.FuncType
-import cjcj::chir.FuncKind
-import cjcj::chir.Function
-import cjcj::chir.GenericType
-import cjcj::chir.GlobalVar
-import cjcj::chir.Position
-import cjcj::chir.Type
 import cjcj::mangle.MANGLE_CANGJIE_PREFIX
 import cjcj::mangle.MANGLE_FUNC_PARA_INIT_PREFIX
 import cjcj::mangle.MANGLE_GLOBAL_VARIABLE_INIT_PREFIX
 import cjcj::option.MockMode
-import cjcj::chir.ClassType
-import cjcj::chir.BoxType
-import cjcj::chir.CustomType
-import cjcj::chir.CustomTypeDef
-import cjcj::chir.CustomDefKind
-import cjcj::chir.EnumType
-import cjcj::chir.EnumCtorInfo
-import cjcj::chir.ExtendDef
-import cjcj::chir.NumericType
-import cjcj::chir.MemberVarInfo
-import cjcj::chir.CPointerType
-import cjcj::chir.CStringType
-import cjcj::chir.RawArrayType
-import cjcj::chir.RefType
-import cjcj::chir.StructType
-import cjcj::chir.TupleType
-import cjcj::chir.TypeKind
-import cjcj::chir.VArrayType
-import cjcj::chir.GetCustomTypeIdentifier
-import cjcj::chir.GetFuncTypeWithoutThisPtrFromAutoEnvBaseType
-import cjcj::chir.IsClosureConversionEnvClass
-import cjcj::chir.IsCoreObject
-import cjcj::chir.IsCapturedClass
 import cjcj::utils.{CC_DEF_PREFIX, CJC_ASSERT, OBJECT_NAME, StaticCast}
 
 // GAP_TODO(C07-debug-location-parity):
@@ -270,7 +237,7 @@ public class DIBuilder {
         let diFile = GetOrCreateFile(position)
         let isReadOnly = variable.TestAttr(Attribute.READONLY)
         var diType = GetOrCreateType(ty, isReadOnly: isReadOnly)
-        let llvmValue = cgMod.GetMappedCGValue(variable).GetRawValue()
+        let llvmValue = cgMod.GetOrInsertGlobalVariable(variable).GetRawValue()
         let expr = ArrayList<UInt64>()
         if (IsReferenceType(ty, cgMod)) {
             if (IsOptionOrOptionLike(ty)) {
@@ -372,7 +339,7 @@ public class DIBuilder {
         needSubprogram = false
     }
 
-    public func EmitDeclare(debugNode: Debug, curBB: LLVMBasicBlockRef, pointerWrapper!: Bool = false): Unit {
+    public func EmitDeclare(debugNode: ArenaExpr, curBB: LLVMBasicBlockRef, pointerWrapper!: Bool = false): Unit {
         if (raw.isNull()) { return }
         CJC_ASSERT(cgMod.GetCGContext().GetCompileOptions().enableCompileDebug)
         let parent = unsafe { LLVMGetBasicBlockParent(curBB) }
@@ -380,16 +347,16 @@ public class DIBuilder {
         if (subprogram.isNull()) {
             return
         }
-        if (debugNode.GetValue().IsParameter()) {
+        if (debugNode.Operand(0).IsParameter()) {
             CreateParameter(debugNode, curBB, pointerWrapper)
             return
         }
-        let identifier = debugNode.GetSrcCodeIdentifier()
+        let identifier = debugNode.DebugName()
         let position = debugNode.GetDebugLocation()
         let scope = GetOrCreateScope(position, subprogram)
         let diFile = GetOrCreateFile(position)
-        let ty = DeRef(debugNode.GetValue().GetType().getOrThrow())
-        let isReadOnly = debugNode.GetValue().TestAttr(Attribute.READONLY)
+        let ty = DeRef(debugNode.Operand(0).GetType().getOrThrow())
+        let isReadOnly = debugNode.Operand(0).TestAttr(Attribute.READONLY)
         var diType = GetOrCreateType(ty, isReadOnly: isReadOnly)
         let expr = ArrayList<UInt64>()
         var flags = FlagZero
@@ -406,7 +373,7 @@ public class DIBuilder {
         } else if (pointerWrapper) {
             expr.add(DW_OP_deref)
         }
-        let llvmValue = cgMod.GetMappedCGValue(debugNode.GetValue()).GetRawValue()
+        let llvmValue = cgMod.GetMappedCGValue(debugNode.Operand(0)).GetRawValue()
         let begin = position.GetBeginPos()
         let localVariable = createAutoVariable(scope, identifier, diFile, begin.line, diType, true, flags, 0u32)
         let location = unsafe {
@@ -416,7 +383,7 @@ public class DIBuilder {
         insertDeclare(llvmValue, localVariable, createExpression(expr), location, curBB)
     }
 
-    public func EmitUnBoxDeclare(exprNode: Expression, ty: Type, name: String, value: LLVMValueRef,
+    public func EmitUnBoxDeclare(exprNode: ArenaExpr, ty: Type, name: String, value: LLVMValueRef,
         curBB: LLVMBasicBlockRef): Unit {
         if (raw.isNull()) { return }
         let position = exprNode.GetDebugLocation()
@@ -456,9 +423,9 @@ public class DIBuilder {
         insertDeclare(arg, localVariable, createExpression(ArrayList<UInt64>()), location, curBB)
     }
 
-    private func CreateParameter(debugNode: Debug, curBB: LLVMBasicBlockRef, pointerWrapper: Bool): Unit {
-        let isEnv = debugNode.GetSrcCodeIdentifier() == "$env"
-        let paraTy = DeRef(debugNode.GetValue().GetType().getOrThrow())
+    private func CreateParameter(debugNode: ArenaExpr, curBB: LLVMBasicBlockRef, pointerWrapper: Bool): Unit {
+        let isEnv = debugNode.DebugName() == "$env"
+        let paraTy = DeRef(debugNode.Operand(0).GetType().getOrThrow())
         if (isEnv && IsCoreObject((paraTy as ClassType).getOrThrow().GetClassDef())) {
             return
         }
@@ -469,8 +436,8 @@ public class DIBuilder {
         let position = debugNode.GetDebugLocation()
         let file = GetOrCreateFile(position)
         var diType = GetOrCreateType(paraTy, isReadOnly: true)
-        var name = debugNode.GetSrcCodeIdentifier()
-        let llvmValue = cgMod.GetMappedCGValue(debugNode.GetValue()).GetRawValue()
+        var name = debugNode.DebugName()
+        let llvmValue = cgMod.GetMappedCGValue(debugNode.Operand(0)).GetRawValue()
         if (name == "this") {
             let isTrivialEnum = paraTy.IsEnum() &&
                 (paraTy as EnumType).getOrThrow().GetEnumDef().IsAllCtorsTrivial()
@@ -567,13 +534,12 @@ public class DIBuilder {
         return unsafe { LLVMDIBuilderInsertDeclareAtEnd(raw, storage, varInfo, expr, debugLoc, block) }
     }
 
-    public func CreateDILoc(chirNode: CHIRExprWrapper, removable!: Bool = false): LLVMMetadataRef {
+    public func CreateDILoc(chirNode: ArenaExpr, removable!: Bool = false): LLVMMetadataRef {
         if (raw.isNull()) { return LLVMNullMetadata() }
         CJC_ASSERT(enabled || enableLineInfo)
-        let currentBB = chirNode.GetExpression().GetParentBlock() ?? return LLVMNullMetadata()
-        let rawBB = cgMod.GetMappedBB(currentBB) ?? return LLVMNullMetadata()
-        let expr = chirNode.GetExpression()
-        return CreateDILoc(rawBB, expr.GetDebugLocation(), expr.GetExprKind(), chirNode.GetTopLevelFunc(),
+        let currentBB = chirNode.ParentBlock()
+        let rawBB = chirNode.state.mappedBlocks[Int64(currentBB)] ?? return LLVMNullMetadata()
+        return CreateDILoc(rawBB, chirNode.GetDebugLocation(), chirNode.Kind(), Some(chirNode.TopLevelFunc()),
             removable: removable)
     }
 

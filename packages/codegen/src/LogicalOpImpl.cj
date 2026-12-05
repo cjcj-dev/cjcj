@@ -1,15 +1,14 @@
 package cjcj::codegen
 
-import cjcj::chir.ExprKind
-import cjcj::chir.ExprKindName
+import cjcj::chir.*
 
-public func GenerateBooleanOperation(irBuilder: IRBuilder2, chirExpr: CHIRBinaryExprWrapper): LLVMValueRef {
-    if (chirExpr.expr.GetNumOfOperands() < 2) {
+public func GenerateBooleanOperation(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.OperandCount() < 2) {
         return LLVMNullValue()
     }
-    let leftOperand = chirExpr.GetLHSOperand()
-    let rightOperand = chirExpr.GetRHSOperand()
-    let kind = chirExpr.GetBinaryExprKind()
+    let leftOperand = chirExpr.Operand(0)
+    let rightOperand = chirExpr.Operand(1)
+    let kind = chirExpr.GetOpKind()
     if (let Some(leftTy) <- leftOperand.GetType()) {
         if ((leftTy.IsUnit() || leftTy.IsNothing()) && kind == ExprKind.EQUAL) {
             return irBuilder.GetTrue()
@@ -36,7 +35,7 @@ public func GenerateBooleanOperation(irBuilder: IRBuilder2, chirExpr: CHIRBinary
         }
     }
     return irBuilder.CreateBinaryTyped(kind, leftValue.GetRawValue(), rightRawValue, leftOperand.GetType(),
-        chirExpr.expr.GetResultType(), name: ExprKindName(chirExpr.GetBinaryExprKind()))
+        chirExpr.ResultType(), name: ExprKindName(chirExpr.GetOpKind()))
 }
 
 public func IsBooleanBinaryExprKind(kind: ExprKind): Bool {

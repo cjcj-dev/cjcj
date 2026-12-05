@@ -1,27 +1,22 @@
 package cjcj::codegen
 
-import cjcj::chir.ExprId
-import cjcj::chir.Expression
-import cjcj::chir.Function
-import cjcj::chir.LocalVar
-import cjcj::chir.Type
-import cjcj::chir.TypeKind
+import cjcj::chir.*
 
-func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, expr: Expression,
-    block: LLVMBasicBlockRef, fn: Function, id: ExprId): LLVMValueRef {
+func EmitOneExpression(cgMod: CGModule, irBuilder: IRBuilder2, expr: ArenaExpr,
+    block: LLVMBasicBlockRef, fn: Function): LLVMValueRef {
     if (cgMod.GetCGContext().IsLineInfoEnabled() && let Some(di) <- cgMod.GetDIBuilder()) {
-        let loc = di.CreateDILoc(block, expr.GetDebugLocation(), expr.GetExprKind(), Some(fn))
+        let loc = di.CreateDILoc(block, expr.GetDebugLocation(), expr.Kind(), Some(fn))
         unsafe { LLVMSetCurrentDebugLocation2(irBuilder.GetBuilder().raw, loc) }
     }
-    irBuilder.SetArenaExpression(CHIRExprWrapper(expr), id)
+    irBuilder.SetArenaExpression(expr)
     if (cgMod.GetCGContext().GetCompileOptions().enableCompileDebug) {
         irBuilder.CreateLoadInstForParameter(expr)
     }
     return DispatchExpression(irBuilder, expr)
 }
 
-func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expression,
-    resultValue: LocalVar, rawRet: LLVMValueRef): CGValue {
+func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: ArenaExpr,
+    resultValue: ArenaVal, rawRet: LLVMValueRef): CGValue {
     var resultType = if (let Some(valueType) <- resultValue.GetType()) {
         cgMod.GetCGTypeForExpressionResult(valueType, chirExpr)
     } else {
@@ -35,7 +30,7 @@ func GetExpressionResult(cgMod: CGModule, irBuilder: IRBuilder2, chirExpr: Expre
             resultType = CGType.GetOrCreate(cgMod, refTy, extraInfo: TypeExtraInfo(addrspace))
         }
     }
-    let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.nodeId)
+    let sretResult = IsSRetResult(irBuilder, chirExpr, resultValue.id)
     return cgMod.ValueFromProducer(rawRet, resultType, sretResult)
 }
 
@@ -57,16 +52,12 @@ private func IsOptionLikeRefCGType(cgType: CGType): Bool {
     return false
 }
 
-private func IsSRetResult(irBuilder: IRBuilder2, chirExpr: Expression, resultId: Int64): Bool {
+private func IsSRetResult(irBuilder: IRBuilder2, chirExpr: ArenaExpr, resultId: ValId): Bool {
     if (let Some(cgFunc) <- irBuilder.GetInsertCGFunction()) {
         if (!cgFunc.IsSRet()) {
             return false
         }
-        if (let Some(topLevelFunc) <- chirExpr.GetTopLevelFunc()) {
-            if (let Some(returnValue) <- irBuilder.GetCGModule().GetCodeGenReturnValue(topLevelFunc)) {
-                return returnValue.nodeId == resultId
-            }
-        }
+        if (let Some(value) <- chirExpr.state.ReturnValue()) { return value.id == resultId }
     }
     return false
 }

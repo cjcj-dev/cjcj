@@ -1,40 +1,14 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.CheckCustomTypeDefIsExpected
-import cjcj::chir.CHIRBuilder
-import cjcj::chir.ClassDef
-import cjcj::chir.ClassType
-import cjcj::chir.Constant
-import cjcj::chir.CustomType
-import cjcj::chir.EnumType
-import cjcj::chir.ExtendDef
-import cjcj::chir.ExprKind
-import cjcj::chir.Expression
-import cjcj::chir.Function
-import cjcj::chir.FuncType
-import cjcj::chir.GenericType
-import cjcj::chir.GetElementRef
-import cjcj::chir.GetFieldOfType
-import cjcj::chir.IntType
-import cjcj::chir.LocalVar
-import cjcj::chir.Parameter
-import cjcj::chir.RawArrayLiteralInit
-import cjcj::chir.ReplaceRawGenericArgType
-import cjcj::chir.RefType
-import cjcj::chir.Tuple
-import cjcj::chir.Type
-import cjcj::chir.TypeKind
-import cjcj::chir.`VArray` as CHIRVArray
-import cjcj::chir.Value
 import cjcj::mangle.MANGLE_NESTED_PREFIX
 import cjcj::mangle.MANGLE_SUFFIX
 import cjcj::option.OSType
 import cjcj::utils.CJC_ABORT
 import cjcj::utils.{CJC_ASSERT, CORE_PACKAGE_NAME, FileUtil, HashString64, REF_PACKAGE_NAME, STD_LIB_FUTURE, STD_LIB_WAIT_QUEUE, STD_LIB_WEAK_REF, SYNC_PACKAGE_NAME}
-
 // Mirrors CodeGen/Utils/CGUtils.cpp:492-508.
+
 public func ClearOldIRDumpFiles(output: String, pkgName: String): Unit {
     let dumpDir = if (FileUtil.IsDir(output)) {
         FileUtil.JoinPath(output, pkgName + "_IR")
@@ -274,7 +248,7 @@ public func IsZeroSizedTypeInC(cgMod: CGModule, chirTy: Type): Bool {
             GetTypeSize(cgMod, chirTy) == 0u64)
 }
 
-public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: Value, llvmValue: LLVMValueRef): CGType {
+public func FixedCGTypeOfFuncArg(cgMod: CGModule, chirFuncArg: ArenaVal, llvmValue: LLVMValueRef): CGType {
     let chirFuncArgType = chirFuncArg.GetType().getOrThrow()
     var cgType = CGType.GetOrCreate(cgMod, chirFuncArgType)
     let byRef = chirFuncArgType.IsStruct() || chirFuncArgType.IsTuple() || chirFuncArgType.IsVArray() ||
@@ -344,7 +318,7 @@ public class ArrayCopyToInfo {
     }
 }
 
-public func ConstantValueToString(expr: Constant): String {
+public func ConstantValueToString(expr: ArenaExpr): String {
     if (expr.IsBoolLit()) {
         return if (expr.GetBoolLitVal()) { "1" } else { "0" }
     } else if (expr.IsFloatLit()) {
@@ -361,18 +335,19 @@ public func ConstantValueToString(expr: Constant): String {
     }
 }
 
-private func AppendConstantNodeSerialized(args: ArrayList<Value>, sb: StringBuilder): Bool {
+private func AppendConstantNodeSerialized(args: ArenaOperands, sb: StringBuilder): Bool {
     if (args.isEmpty()) {
         return false
     }
-    for (node in args) {
+    for (operandIndex in 0..args.size) {
+        let node = args[operandIndex]
         if (!node.IsLocalVar()) {
             return false
         }
-        let localVar = (node as LocalVar).getOrThrow()
-        let maybeExpr = localVar.GetExpr()
+        let localVar = node.AsLocalVar().getOrThrow()
+        let maybeExpr = localVar.DefExpr()
         if (let Some(localExpr) <- maybeExpr) {
-            if (let Some(constant) <- (localExpr as Constant)) {
+            if (let Some(constant) <- localExpr.OfKind(ExprKind.CONSTANT)) {
                 if (constant.IsBoolLit() || constant.IsIntLit() || constant.IsFloatLit() || constant.IsRuneLit()) {
                     sb.append("{")
                     sb.append(ConstantValueToString(constant))
@@ -383,16 +358,16 @@ private func AppendConstantNodeSerialized(args: ArrayList<Value>, sb: StringBuil
             }
         }
         let localExpr = maybeExpr.getOrThrow()
-        if (localExpr.GetExprKind() == ExprKind.TUPLE && localVar.GetType().getOrThrow().IsTuple()) {
+        if (localExpr.Kind() == ExprKind.TUPLE && localVar.GetType().getOrThrow().IsTuple()) {
             sb.append("{")
-            if (!AppendConstantNodeSerialized((localExpr as Tuple).getOrThrow().GetOperands(), sb)) {
+            if (!AppendConstantNodeSerialized(localExpr.Operands(0), sb)) {
                 return false
             }
             sb.append("Tuple}")
             continue
-        } else if (localExpr.GetExprKind() == ExprKind.VARRAY) {
+        } else if (localExpr.Kind() == ExprKind.VARRAY) {
             sb.append("{")
-            if (!AppendConstantNodeSerialized((localExpr as CHIRVArray).getOrThrow().GetOperands(), sb)) {
+            if (!AppendConstantNodeSerialized(localExpr.Operands(0), sb)) {
                 return false
             }
             sb.append("VArray}")
@@ -404,7 +379,7 @@ private func AppendConstantNodeSerialized(args: ArrayList<Value>, sb: StringBuil
     return true
 }
 
-private func IsAllConstantNode(args: ArrayList<Value>): (Bool, String) {
+private func IsAllConstantNode(args: ArenaOperands): (Bool, String) {
     if (args.isEmpty()) {
         return (false, "")
     }
@@ -415,20 +390,20 @@ private func IsAllConstantNode(args: ArrayList<Value>): (Bool, String) {
     return (true, sb.toString())
 }
 
-public func IsConstantArrayElements(elements: ArrayList<Value>): (Bool, String) {
+public func IsConstantArrayElements(elements: ArenaOperands): (Bool, String) {
     return IsAllConstantNode(elements)
 }
 
-public func IsConstantArray(arrayLiteralInit: RawArrayLiteralInit): (Bool, String) {
-    return IsAllConstantNode(arrayLiteralInit.GetElements())
+public func IsConstantArray(arrayLiteralInit: ArenaExpr): (Bool, String) {
+    return IsAllConstantNode(arrayLiteralInit.Operands(1))
 }
 
-public func IsConstantVArray(varray: CHIRVArray): (Bool, String) {
-    return IsAllConstantNode(varray.GetOperands())
+public func IsConstantVArray(varray: ArenaExpr): (Bool, String) {
+    return IsAllConstantNode(varray.Operands(0))
 }
 
-public func IsConstantTuple(tuple: Tuple): (Bool, String) {
-    return IsAllConstantNode(tuple.GetOperands())
+public func IsConstantTuple(tuple: ArenaExpr): (Bool, String) {
+    return IsAllConstantNode(tuple.Operands(0))
 }
 
 public func IsAllConstantValue(args: ArrayList<CGValue>): Bool {
@@ -468,13 +443,13 @@ public func GetUIntMax(irBuilder: IRBuilder2, ty: IntType): UInt64 {
     }
 }
 
-public func IsGetElementRefOfClass(expr: Expression, builder: CHIRBuilder): Bool {
-    if (expr.GetExprKind() != ExprKind.GET_ELEMENT_REF) {
+public func IsGetElementRefOfClass(expr: ArenaExpr, builder: CHIRBuilder): Bool {
+    if (expr.Kind() != ExprKind.GET_ELEMENT_REF) {
         return false
     }
-    let getElementRef = (expr as GetElementRef).getOrThrow()
-    var baseType = getElementRef.GetLocation().GetType().getOrThrow().GetTypeArgs()[0]
-    let path = getElementRef.GetPath()
+    let getElementRef = expr
+    var baseType = getElementRef.Operand(0).GetType().getOrThrow().GetTypeArgs()[0]
+    let path = getElementRef.IndexPath()
     CJC_ASSERT(!path.isEmpty())
     var index: Int64 = 0
     while (index < path.size - 1) {
@@ -514,19 +489,13 @@ public func GetTypeInnerType(chirTy: Type, gtAndPath: GenericTypeAndPath): Type 
     return result
 }
 
-public func IsThisArgOfStructMethod(cgMod: CGModule, chirValue: Value): Bool {
+public func IsThisArgOfStructMethod(chirValue: ArenaVal): Bool {
     if (!chirValue.IsParameter()) {
         return false
     }
-    let chirParam = (chirValue as Parameter) ?? return false
-    let chirFunc = chirParam.GetTopLevelFunc() ?? return false
-    if (cgMod.GetCodeGenParamCount(chirFunc) == 0 || cgMod.GetCodeGenParameter(chirFunc, 0) != chirParam) {
-        return false
-    }
-    if (chirFunc.TestAttr(Attribute.STATIC) || !chirFunc.IsStructMethod()) {
-        return false
-    }
-    return true
+    let state = chirValue.state
+    return state.Root().paramLen > 0 && state.ParameterAt(0) == chirValue &&
+        !state.function.TestAttr(Attribute.STATIC) && state.function.IsStructMethod()
 }
 
 // Type.cpp:66 IsAutoEnv = kind == CLASS && IsClosureConversionEnvClass(classDef).

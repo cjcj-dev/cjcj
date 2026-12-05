@@ -1,12 +1,10 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.AllocateBase
-import cjcj::chir.ClassType
-import cjcj::chir.Type
 
-public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: AllocateBase): LLVMValueRef {
-    let actualAllocatedTy = chirExpr.GetType()
+public func GenerateAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let actualAllocatedTy = chirExpr.TypeArg(0)
     if (actualAllocatedTy.IsClass()) {
         let obj = irBuilder.CallClassIntrinsicAlloc(actualAllocatedTy)
         if (IsAutoEnvType(actualAllocatedTy)) {

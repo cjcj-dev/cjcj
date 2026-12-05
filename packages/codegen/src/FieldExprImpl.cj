@@ -1,50 +1,43 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.CustomType
-import cjcj::chir.Expression
-import cjcj::chir.Field
-import cjcj::chir.FieldByName
-import cjcj::chir.LocalVar
-import cjcj::chir.Type
-import cjcj::chir.TypeCast
-import cjcj::chir.Value
 
-public func GenerateFieldExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(fieldExpr) <- (chirExpr as Field)) {
-        let _ = irBuilder.GetCGModule().GetMappedCGValue(fieldExpr.GetBase())
-        if (let Some(localBase) <- (fieldExpr.GetBase() as LocalVar)) {
-            if (let Some(ownerExpr) <- localBase.GetExpr()) {
-                if (let Some(typeCastExpr) <- (ownerExpr as TypeCast)) {
-                    if (typeCastExpr.GetSourceValue().GetType().getOrThrow().IsEnum() &&
-                        typeCastExpr.GetTargetType().getOrThrow().IsTuple()) {
+public func GenerateFieldExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (let Some(fieldExpr) <- chirExpr.OfKind(ExprKind.FIELD)) {
+        let _ = irBuilder.GetCGModule().GetMappedCGValue(fieldExpr.Operand(0))
+        if (let Some(localBase) <- fieldExpr.Operand(0).AsLocalVar()) {
+            if (let Some(ownerExpr) <- localBase.DefExpr()) {
+                if (let Some(typeCastExpr) <- ownerExpr.AsTypeCast()) {
+                    if (typeCastExpr.Operand(0).GetType().getOrThrow().IsEnum() &&
+                        typeCastExpr.ResultType().getOrThrow().IsTuple()) {
                         return irBuilder.CreateEnumGEP(fieldExpr)
                     }
                 }
             }
         }
-        if (fieldExpr.GetBase().GetType().getOrThrow().IsEnum()) {
+        if (fieldExpr.Operand(0).GetType().getOrThrow().IsEnum()) {
             return irBuilder.CreateEnumGEP(fieldExpr)
         }
-        return GenerateFieldByPath(irBuilder, fieldExpr.GetBase(), fieldExpr.GetPath(), "field")
+        return GenerateFieldByPath(irBuilder, fieldExpr.Operand(0), fieldExpr.IndexPath(), "field")
     }
-    if (let Some(fieldByNameExpr) <- (chirExpr as FieldByName)) {
+    if (let Some(fieldByNameExpr) <- chirExpr.OfKind(ExprKind.FIELD_BY_NAME)) {
         return GenerateFieldByName(irBuilder, fieldByNameExpr)
     }
     return LLVMNullValue()
 }
 
-private func GenerateFieldByName(irBuilder: IRBuilder2, fieldExpr: FieldByName): LLVMValueRef {
-    let base = fieldExpr.GetBase()
+private func GenerateFieldByName(irBuilder: IRBuilder2, fieldExpr: ArenaExpr): LLVMValueRef {
+    let base = fieldExpr.Operand(0)
     if (let Some(baseTy) <- base.GetType()) {
-        if (let Some(path) <- BuildFieldPathByNames(baseTy, fieldExpr.GetNames())) {
+        if (let Some(path) <- BuildFieldPathByNames(baseTy, fieldExpr.NamePath())) {
             return GenerateFieldByPath(irBuilder, base, path, "field")
         }
     }
     return LLVMNullValue()
 }
 
-private func GenerateFieldByPath(irBuilder: IRBuilder2, base: Value,
+private func GenerateFieldByPath(irBuilder: IRBuilder2, base: ArenaVal,
     path: ArrayList<UInt64>, name: String): LLVMValueRef {
     let baseValue = irBuilder.GetCGModule().GetMappedCGValue(base)
     if (let Some(baseCGType) <- baseValue.GetCGType()) {

@@ -5,20 +5,16 @@ import std.env.getVariable
 import std.sync.{AtomicBool, AtomicInt64}
 import cjcj::basic.Linkage
 import cjcj::chir.Attribute
-import cjcj::chir.Block
+import cjcj::chir.BlockId
 import cjcj::chir.CustomTypeDef
 import cjcj::chir.EnumType
 import cjcj::chir.ExtendDef
 import cjcj::chir.ExprKind
-import cjcj::chir.Expression
 import cjcj::chir.FuncType
 import cjcj::chir.Function
 import cjcj::chir.FuncId
 import cjcj::chir.GenericType
-import cjcj::chir.BlockGroup
 import cjcj::chir.ChirFuncArena
-import cjcj::chir.LocalVar
-import cjcj::chir.Parameter
 import cjcj::chir.GlobalVar
 import cjcj::chir.Type
 import cjcj::chir.Value
@@ -28,7 +24,7 @@ import cjcj::option.ArchType
 import cjcj::option.EnvironmentType
 import cjcj::option.OSType
 import cjcj::option.TripleInfo
-import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG, InternalError}
+import cjcj::utils.{CJC_ASSERT, InternalError}
 
 private let CJ_PERSONALITY_FUNC_NAME: String = "__cj_personality_v0$"
 
@@ -284,15 +280,10 @@ public class CGModule {
     private var cachedUnitTypeValue: LLVMValueRef = LLVMNullValue()
     private let functions: HashMap<UIntNative, CGFunction> = HashMap<UIntNative, CGFunction>()
     private let globalVariables: HashMap<String, CGValue> = HashMap<String, CGValue>()
-    private var arenaBody: Option<ArenaCodeGenBody> = None
+    private var arenaBody: Option<ArenaEmitState> = None
     private let importedArenaBodies = HashMap<FuncId, ChirFuncArena>()
     private let localValueMapping: HashMap<Value, CGValue> = HashMap<Value, CGValue>()
     // Mirrors CodeGen/CGModule.h:309-310.
-    private let valuesToLoad: HashMap<Value, (LLVMTypeRef, LLVMValueRef)> =
-        HashMap<Value, (LLVMTypeRef, LLVMValueRef)>()
-    private let boxedValuesToLoad: HashMap<Value, (LLVMTypeRef, LLVMValueRef)> =
-        HashMap<Value, (LLVMTypeRef, LLVMValueRef)>()
-    private let basicBlocks: HashMap<Int64, LLVMBasicBlockRef> = HashMap<Int64, LLVMBasicBlockRef>()
     private let linkNameUsedInMeta: HashSet<String> = HashSet<String>()
     // Some entry of linkNameUsedInMeta has an embedded NUL byte. Reset with every clear of the set.
     private var linkNameUsedInMetaHasNul: Bool = false
@@ -646,9 +637,6 @@ public class CGModule {
         functions.clear()
         globalVariables.clear()
         localValueMapping.clear()
-        valuesToLoad.clear()
-        boxedValuesToLoad.clear()
-        basicBlocks.clear()
         importedArenaBodies.clear()
         linkNameUsedInMeta.clear()
         linkNameUsedInMetaHasNul = false
@@ -782,7 +770,7 @@ public class CGModule {
             AddFnAttr(rawFunction, "willreturn")
         }
         functions[rawFunction.toUIntNative()] = cgFunc
-        SetOrUpdateMappedCGValue(chirValue, cgFunc)
+        localValueMapping[chirValue] = cgFunc
         return cgFunc
     }
 
@@ -989,7 +977,7 @@ public class CGModule {
             // Landing pads require the personality. Keep the legacy personality
             // on ordinary definitions too, even when they have no handlers.
             let reader = body.reader
-            if (!body.hasLandingPad && !reader.Types().ReadFunction(reader.FunctionId()).defined) { return }
+            if (!reader.Types().ReadFunction(reader.FunctionId()).defined && !body.hasLandingPad) { return }
         } else if (!HasFunctionBody(fn)) { return }
         SetExceptionIntrinsicPersonality(rawFunction)
     }
@@ -1037,7 +1025,7 @@ public class CGModule {
     }
 
     public func GetOrInsertGlobalVariable(chirGV: GlobalVar): CGValue {
-        if (let Some(mappedValue) <- GetMappedValue(chirGV)) {
+        if (let Some(mappedValue) <- localValueMapping.get(chirGV)) {
             return mappedValue
         }
         let name = GetCodeGenGlobalName(chirGV)
@@ -1078,7 +1066,7 @@ public class CGModule {
         }
         let cgValue = CGValue(rawGlobal, cgType)
         globalVariables[name] = cgValue
-        SetOrUpdateMappedCGValue(chirGV, cgValue)
+        localValueMapping[chirGV] = cgValue
         return cgValue
     }
 
@@ -1091,10 +1079,10 @@ public class CGModule {
 
     func ReleaseBorrowedArenaBody(owner: FuncId): Unit { importedArenaBodies.remove(owner) }
 
-    func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaCodeGenBody) -> T): T {
+    func WithArenaBody<T>(fn: Function, reader: ChirFuncArena, emit: (ArenaEmitState) -> T): T {
         let previous = arenaBody
         if (let Some(active) <- previous && active.function.nodeId == fn.nodeId) { return emit(active) }
-        let body = ArenaCodeGenBody(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols)
+        let body = ArenaEmitState(reader, fn, cgCtx.GetCGPkgContext().arenaSymbols)
         arenaBody = Some(body)
         try {
             return emit(body)
@@ -1103,99 +1091,46 @@ public class CGModule {
         }
     }
 
-    private func ActiveArenaBody(fn: Function): Option<ArenaCodeGenBody> {
+    private func ActiveArenaBody(fn: Function): Option<ArenaEmitState> {
         if (let Some(body) <- arenaBody && body.function.nodeId == fn.nodeId) { return body }
         return None
     }
 
-    func GetCodeGenBody(fn: Function): Option<BlockGroup> {
-        if (let Some(body) <- ActiveArenaBody(fn)) { return body.GroupAt(body.reader.RootGroup()) }
-        return None
-    }
-
-    func GetCodeGenReturnValue(fn: Function): Option<LocalVar> {
-        if (let Some(body) <- ActiveArenaBody(fn)) { return body.ReturnValue() }
-        return fn.GetReturnValue()
-    }
-
-    func GetCodeGenParameter(fn: Function, index: Int64): Parameter {
-        if (let Some(body) <- ActiveArenaBody(fn)) { return body.ParameterAt(index) }
-        return fn.GetParam(index)
-    }
-
+    func GetCodeGenBody(fn: Function): ArenaEmitState { ActiveArenaBody(fn).getOrThrow() }
+    func GetCodeGenReturnValue(fn: Function): Option<ArenaVal> { GetCodeGenBody(fn).ReturnValue() }
+    func GetCodeGenParameter(fn: Function, index: Int64): ArenaVal { GetCodeGenBody(fn).ParameterAt(index) }
     func GetCodeGenParamCount(fn: Function): Int64 {
         if (let Some(body) <- ActiveArenaBody(fn)) { return Int64(body.Root().paramLen) }
         return fn.GetNumOfParams()
     }
 
-    public func GetMappedValue(chirValue: Value): Option<CGValue> {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            return body.mappedValues[index]
-        }
-        return localValueMapping.get(chirValue)
+    func GetMappedValue(value: ArenaVal): Option<CGValue> { value.state.mappedValues[value.Index()] }
+    func SetValuesToLoad(value: ArenaVal, ty: LLVMTypeRef, raw: LLVMValueRef): Unit {
+        value.state.SetValueToLoad(value.Index(), (ty, raw))
+    }
+    func GetValuesToLoad(value: ArenaVal): Option<(LLVMTypeRef, LLVMValueRef)> {
+        value.state.ValueToLoad(value.Index())
+    }
+    func SetBoxedValuesToLoad(value: ArenaVal, ty: LLVMTypeRef, raw: LLVMValueRef): Unit {
+        value.state.SetBoxedValueToLoad(value.Index(), (ty, raw))
+    }
+    func GetBoxedValuesToLoad(value: ArenaVal): Option<(LLVMTypeRef, LLVMValueRef)> {
+        value.state.BoxedValueToLoad(value.Index())
+    }
+    func SetOrUpdateMappedCGValue(value: ArenaVal, mapped: CGValue): Unit {
+        value.state.mappedValues[value.Index()] = Some(mapped)
+    }
+    func GetMappedCGValue(value: ArenaVal): CGValue {
+        if (let Some(mapped) <- GetMappedValue(value)) { return mapped }
+        let mapped: CGValue = if (let Some(fn) <- value.AsFunction()) { GetOrInsertCGFunction(fn) }
+            else if (let Some(global) <- value.AsGlobal()) { GetOrInsertGlobalVariable(global) }
+            else { throw IllegalStateException("CHIR value does not dominate all uses") }
+        SetOrUpdateMappedCGValue(value, mapped)
+        return mapped
     }
 
-    // Mirrors CodeGen/CGModule.h:185-188 CGModule::SetValuesToLoad.
-    public func SetValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            body.SetValueToLoad(index, (ty, value))
-            return
-        }
-        valuesToLoad[chirValue] = (ty, value)
-    }
-
-    // Mirrors CodeGen/CGModule.h:190-194 CGModule::GetValuesToLoad.
-    public func GetValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
-        if (let Some(body) <- arenaBody) {
-            // Nothing is recorded for this body or the module: skip the id lookup too.
-            if (!body.hasValuesToLoad && valuesToLoad.isEmpty()) { return None }
-            if (let Some(index) <- body.ValueIndex(chirValue)) { return body.ValueToLoad(index) }
-        }
-        return valuesToLoad.get(chirValue)
-    }
-
-    // Mirrors CodeGen/CGModule.h:196-199 CGModule::SetBoxedValuesToLoad.
-    public func SetBoxedValuesToLoad(chirValue: Value, ty: LLVMTypeRef, value: LLVMValueRef): Unit {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            body.SetBoxedValueToLoad(index, (ty, value))
-            return
-        }
-        boxedValuesToLoad[chirValue] = (ty, value)
-    }
-
-    // Mirrors CodeGen/CGModule.h:201-205 CGModule::GetBoxedValuesToLoad.
-    public func GetBoxedValuesToLoad(chirValue: Value): Option<(LLVMTypeRef, LLVMValueRef)> {
-        if (let Some(body) <- arenaBody) {
-            if (!body.hasBoxedValuesToLoad && boxedValuesToLoad.isEmpty()) { return None }
-            if (let Some(index) <- body.ValueIndex(chirValue)) { return body.BoxedValueToLoad(index) }
-        }
-        return boxedValuesToLoad.get(chirValue)
-    }
-
-    public func SetOrUpdateMappedCGValue(chirValue: Value, value: CGValue): Unit {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.ValueIndex(chirValue)) {
-            body.mappedValues[index] = Some(value)
-            return
-        }
-        localValueMapping[chirValue] = value
-    }
-
-    public func GetMappedCGValue(chirValue: Value): CGValue {
-        if (let Some(mappedValue) <- GetMappedValue(chirValue)) {
-            return mappedValue
-        }
-        if (let Some(functionValue) <- (chirValue as Function)) {
-            return GetOrInsertCGFunction(functionValue)
-        }
-        if (let Some(globalValue) <- (chirValue as GlobalVar)) {
-            return GetOrInsertGlobalVariable(globalValue)
-        }
-        CJC_ASSERT_WITH_MSG(false, "Should not reach here: value not dominate all uses in CHIR.")
-        throw IllegalStateException("Should not reach here: value not dominate all uses in CHIR.")
-    }
-
-    public func GetCGTypeForExpressionResult(valueType: Type, ownerExpr: Expression): CGType {
-        if (ownerExpr.GetExprKind() != ExprKind.TUPLE) {
+    public func GetCGTypeForExpressionResult(valueType: Type, ownerExpr: ArenaExpr): CGType {
+        if (ownerExpr.Kind() != ExprKind.TUPLE) {
             return CGType.GetOrCreate(this, valueType)
         }
         if (ShouldUseRefCGTypeForTupleExpressionResult(valueType)) {
@@ -1204,35 +1139,19 @@ public class CGModule {
         return CGType.GetOrCreate(this, valueType)
     }
 
-    public func SetOrUpdateMappedBB(chirBlock: Block, llvmBlock: LLVMBasicBlockRef): Unit {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.BlockIndex(chirBlock)) {
-            body.mappedBlocks[index] = if (llvmBlock.isNull()) { None } else { Some(llvmBlock) }
-            return
-        }
-        basicBlocks[chirBlock.nodeId] = llvmBlock
+    func SetOrUpdateMappedBB(block: BlockId, raw: LLVMBasicBlockRef): Unit {
+        arenaBody.getOrThrow().mappedBlocks[Int64(block)] = if (raw.isNull()) { None } else { Some(raw) }
     }
 
-    public func GetMappedBB(chirBlock: Block): Option<LLVMBasicBlockRef> {
-        if (let Some(body) <- arenaBody && let Some(index) <- body.BlockIndex(chirBlock)) {
-            return body.mappedBlocks[index]
-        }
-        if (basicBlocks.contains(chirBlock.nodeId)) {
-            let mappedBlock = basicBlocks[chirBlock.nodeId]
-            if (!mappedBlock.isNull()) {
-                return mappedBlock
-            }
-        }
-        return None
-    }
+    func GetMappedBB(block: BlockId): Option<LLVMBasicBlockRef> { arenaBody.getOrThrow().mappedBlocks[Int64(block)] }
 
-    public func CreateOrGetMappedBB(irBuilder: IRBuilder2, functionValue: LLVMValueRef, chirBlock: Block): LLVMBasicBlockRef {
-        if (let Some(mappedBlock) <- GetMappedBB(chirBlock)) {
-            return mappedBlock
-        }
-        let blockName = PREFIX_FOR_BB_NAME + chirBlock.GetIdentifierWithoutPrefix()
-        let createdBlock = irBuilder.CreateBasicBlockAtEnd(functionValue, blockName)
-        SetOrUpdateMappedBB(chirBlock, createdBlock)
-        return createdBlock
+    func CreateOrGetMappedBB(irBuilder: IRBuilder2, functionValue: LLVMValueRef, block: BlockId): LLVMBasicBlockRef {
+        if (let Some(mapped) <- GetMappedBB(block)) { return mapped }
+        let body = arenaBody.getOrThrow()
+        let name = body.ValueAt(body.reader.ReadBlock(block).value).GetIdentifierWithoutPrefix()
+        let raw = irBuilder.CreateBasicBlockAtEnd(functionValue, PREFIX_FOR_BB_NAME + name)
+        SetOrUpdateMappedBB(block, raw)
+        return raw
     }
 
     public func MapFunctionParameters(chirFunc: Function, cgFunc: CGFunction): Unit {
@@ -1256,7 +1175,7 @@ public class CGModule {
                     let withTIBody = HasAttributeAtIndex(cgFunc.GetRawFunction(), UInt32.Max,
                         THIS_PARAM_HAS_TI_ATTR)
                     if (fnType.ReceiverNeedsValueCopy() || (withTIBody && fnType.HasHeaderedValueReceiver())) {
-                        let entry = GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()
+                        let entry = GetCodeGenBody(chirFunc).Root().entry
                         try (builder = IRBuilder2(this)) {
                             builder.SetInsertCGFunction(cgFunc)
                             let block = CreateOrGetMappedBB(builder, cgFunc.GetRawFunction(), entry)
@@ -1338,9 +1257,10 @@ public class CGModule {
         }
         let created = IRBuilder2(this)
         created.SetInsertCGFunction(cgFunc)
-        let chirEntryBB = GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()
-        let entryBB = created.CreateBasicBlockAtEnd(cgFunc.GetRawFunction(),
-            "entry:" + chirEntryBB.GetIdentifierWithoutPrefix())
+        let body = GetCodeGenBody(chirFunc)
+        let chirEntryBB = body.Root().entry
+        let name = body.ValueAt(body.reader.ReadBlock(chirEntryBB).value).GetIdentifierWithoutPrefix()
+        let entryBB = created.CreateBasicBlockAtEnd(cgFunc.GetRawFunction(), "entry:" + name)
         created.SetInsertPoint(entryBB)
         SetOrUpdateMappedBB(chirEntryBB, entryBB)
         return created

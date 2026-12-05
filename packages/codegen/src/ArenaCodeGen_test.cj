@@ -206,9 +206,10 @@ private func EmitSomeReturn(): String {
     try {
         let reader = mod.GetFrozenBody(fn).getOrThrow()
         mod.WithArenaBody(fn, reader, { body =>
-            let projected = body.BlockAt(body.Root().entry).GetExpressionsRef()[2]
-            let result = projected.GetResult().getOrThrow()
-            @Assert(result.GetUsers().isEmpty())
+            let entry = reader.ReadBlock(body.Root().entry)
+            let tuple = body.ExpressionAt(reader.ReadLink(reader.ReadLink(entry.firstExpr).next).next)
+            @Assert(tuple.Kind() == ExprKind.TUPLE)
+            @Assert(tuple.Result().getOrThrow().SoleUser().getOrThrow().Kind() == ExprKind.STORE)
             EmitFunctionIR(mod, fn)
         })
         let llvm = mod.GetLLVMModule().getOrThrow()
@@ -1177,8 +1178,8 @@ public class ArenaCodeGenTest {
             mod.WithArenaBody(fn, mod.GetFrozenBody(fn).getOrThrow(), { body =>
                 let projected = body.ExpressionAt(0)
                 @Expect(projected.GetDebugLocation() == original.GetDebugLocation(), true)
-                @Expect(GetDebugPos(projected)[1], GetDebugPos(original)[1])
-                @Expect(GetDebugPos(projected)[1].begin.line, 40)
+                @Expect(ToRangeIfNotZero(projected.WarningLocation())[1], GetDebugPos(original)[1])
+                @Expect(ToRangeIfNotZero(projected.WarningLocation())[1].begin.line, 40)
             })
         } finally {
             mod.Clear()

@@ -1,41 +1,20 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.ExprKind
-import cjcj::chir.Expression
-import cjcj::chir.Intrinsic
-import cjcj::chir.IntrinsicKind
-import cjcj::chir.IntrinsicKindToString
-import cjcj::chir.TryIntrinsic
-import cjcj::chir.NeedCheckArrayBound
-import cjcj::chir.RawArrayType
-import cjcj::chir.Function
-import cjcj::chir.AllocateBase
-import cjcj::chir.ClassType
-import cjcj::chir.Type
-import cjcj::chir.Value
 import cjcj::utils.CJC_ASSERT
 
 private let IS_SUBTYPE_INTRINSIC_NAME: String = "llvm.cj.is.subtype"
 private let LLVM_ARRAY_TYPE_KIND_FOR_INTRINSICS: Int32 = 11
 private let LLVM_POINTER_TYPE_KIND_FOR_INTRINSICS: Int32 = 12
 
-public func GenerateIntrinsic(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let topLevelFunc = chirExpr.GetTopLevelFunc()
-    if (let Some(intrinsicExpr) <- (chirExpr as Intrinsic)) {
-        return GenerateIntrinsic(irBuilder, intrinsicExpr.GetIntrinsicKind(), intrinsicExpr.GetArgs(),
-            intrinsicExpr.GetInstantiatedTypeArgs(), intrinsicExpr.GetResultType(),
-            chirExpr.Get<NeedCheckArrayBound, Bool>(), topLevelFunc)
-    }
-    if (let Some(tryIntrinsicExpr) <- (chirExpr as TryIntrinsic)) {
-        return GenerateIntrinsic(irBuilder, tryIntrinsicExpr.GetIntrinsicKind(),
-            tryIntrinsicExpr.GetArgs(), tryIntrinsicExpr.GetInstantiatedTypeArgs(),
-            tryIntrinsicExpr.GetResultType(), chirExpr.Get<NeedCheckArrayBound, Bool>(), topLevelFunc)
-    }
-    return LLVMNullValue()
+public func GenerateIntrinsic(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    return GenerateIntrinsic(irBuilder, chirExpr.GetIntrinsicKind(), chirExpr.GetArgs(),
+        chirExpr.GetInstantiatedTypeArgs(), chirExpr.ResultType(), (chirExpr.Annotation(1) ?? 1) != 0,
+        Some(chirExpr.TopLevelFunc()))
 }
 
-private func IsExactNonFinalizableReceiver(receiver: Value): Bool {
+private func IsExactNonFinalizableReceiver(receiver: ArenaVal): Bool {
     if (let Some(classType) <- (receiver.GetType().getOrThrow().StripAllRefs() as ClassType)) {
         let classDef = classType.GetClassDef()
         if (!classDef.CanBeInherited()) {
@@ -43,21 +22,21 @@ private func IsExactNonFinalizableReceiver(receiver: Value): Bool {
         }
     }
     if (let Some(local) <- receiver.AsLocalVar()) {
-        if (let Some(expression) <- local.GetExpr()) {
-            if (let Some(allocation) <- (expression as AllocateBase)) {
-                if (let Some(classType) <- (allocation.GetType() as ClassType)) {
+        if (let Some(expression) <- local.DefExpr()) {
+            if (let Some(allocation) <- expression.AsAllocation()) {
+                if (let Some(classType) <- (allocation.TypeArg(0) as ClassType)) {
                     return classType.GetClassDef().GetFinalizer().isNone()
                 }
             }
-            if (expression.GetExprKind() == ExprKind.CLASS_STATIC_CAST) {
-                return IsExactNonFinalizableReceiver(expression.GetOperand(0))
+            if (expression.Kind() == ExprKind.CLASS_STATIC_CAST) {
+                return IsExactNonFinalizableReceiver(expression.Operand(0))
             }
         }
     }
     return false
 }
 
-private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArrayList<Value>,
+private func GenerateIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
     typeArgs: ArrayList<Type>, resultType: Option<Type>, needArrayBoundCheck: Bool,
     topLevelFunc: Option<Function>): LLVMValueRef {
     if (IsOverflowIntrinsic(kind)) {
@@ -250,9 +229,10 @@ private func IsVectorIntrinsic(kind: IntrinsicKind): Bool {
 }
 
 private func GenerateVectorIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind,
-    args: ArrayList<Value>): LLVMValueRef {
+    args: ArenaOperands): LLVMValueRef {
     let parameters = ArrayList<LLVMValueRef>()
-    for (arg in args) {
+    for (operandIndex in 0..args.size) {
+        let arg = args[operandIndex]
         parameters.add(irBuilder.GetCGModule().GetMappedCGValue(arg).GetRawValue())
     }
     if (kind == IntrinsicKind.VECTOR_COMPARE_32) {
@@ -345,7 +325,7 @@ private func IsRuntimeIntrinsic(kind: IntrinsicKind): Bool {
 }
 
 // CodeGen/Base/IntrinsicsDispatcher.cpp:717-737
-private func GenerateReflectIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArrayList<Value>,
+private func GenerateReflectIntrinsic(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
     typeArgs: ArrayList<Type>, resultType: Option<Type>, topLevelFunc: Option<Function>): LLVMValueRef {
     if (kind == IntrinsicKind.GET_TYPE_BY_MANGLED_NAME) {
         if (typeArgs.isEmpty()) {
@@ -484,7 +464,7 @@ private func GeneratePreInitializeIntrinsics(irBuilder: IRBuilder2): LLVMValueRe
     return irBuilder.CreateIntrinsicCall("llvm.cj.pre.initialize.package", ArrayList<LLVMTypeRef>(), args)
 }
 
-private func GenerateInout(irBuilder: IRBuilder2, args: ArrayList<Value>): LLVMValueRef {
+private func GenerateInout(irBuilder: IRBuilder2, args: ArenaOperands): LLVMValueRef {
     let compileOptions = irBuilder.GetCGModule().GetCGContext().GetCompileOptions()
     if (compileOptions.EnableAsan() || compileOptions.EnableHwAsan()) {
         let function = irBuilder.GetInsertFunction()
@@ -503,15 +483,16 @@ private func GenerateInout(irBuilder: IRBuilder2, args: ArrayList<Value>): LLVMV
     return irBuilder.CreatePointerCast(argVal, i8PtrTy)
 }
 
-private func GenerateFuncRefEq(irBuilder: IRBuilder2, args: ArrayList<Value>): LLVMValueRef {
+private func GenerateFuncRefEq(irBuilder: IRBuilder2, args: ArenaOperands): LLVMValueRef {
     let parameters = ArrayList<CGValue>()
-    for (arg in args) {
+    for (operandIndex in 0..args.size) {
+        let arg = args[operandIndex]
         parameters.add(irBuilder.GetCGModule().GetMappedCGValue(arg))
     }
     return irBuilder.CallIntrinsicFuncRefEq(parameters)
 }
 
-private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArrayList<Value>,
+private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArenaOperands,
     resultType: Option<Type>): LLVMValueRef {
     if (args.size < 2 || resultType.isNone()) {
         return LLVMNullValue()
@@ -524,10 +505,11 @@ private func GenerateExclusiveScope(irBuilder: IRBuilder2, args: ArrayList<Value
         PREFIX_OF_BACKEND_SYMS + "ExclusiveScope", parameters, ArrayList<String>())
 }
 
-private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArrayList<Value>,
+private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
     resultType: Option<Type>, needArrayBoundCheck: Bool): LLVMValueRef {
     let parameters = ArrayList<CGValue>()
-    for (arg in args) {
+    for (operandIndex in 0..args.size) {
+        let arg = args[operandIndex]
         parameters.add(irBuilder.GetCGModule().GetMappedCGValue(arg))
     }
     if (parameters.isEmpty()) {
@@ -566,7 +548,7 @@ private func GenerateVarrayIntrinsics(irBuilder: IRBuilder2, kind: IntrinsicKind
     throw IllegalStateException("unimplemented varray intrinsic")
 }
 
-private func GenerateArraySyscall(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArrayList<Value>,
+private func GenerateArraySyscall(irBuilder: IRBuilder2, kind: IntrinsicKind, args: ArenaOperands,
     resultType: Option<Type>): LLVMValueRef {
     if (args.isEmpty()) {
         return LLVMNullValue()
@@ -618,7 +600,7 @@ private func GenerateArraySyscall(irBuilder: IRBuilder2, kind: IntrinsicKind, ar
     return LLVMNullValue()
 }
 
-private func GenerateArrayIndex(irBuilder: IRBuilder2, args: ArrayList<Value>, isChecked: Bool): LLVMValueRef {
+private func GenerateArrayIndex(irBuilder: IRBuilder2, args: ArenaOperands, isChecked: Bool): LLVMValueRef {
     if (args.size < 2) {
         return LLVMNullValue()
     }
@@ -634,7 +616,7 @@ private func GenerateArrayIndex(irBuilder: IRBuilder2, args: ArrayList<Value>, i
     return LLVMNullValue()
 }
 
-private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArrayList<Value>): LLVMValueRef {
+private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArenaOperands): LLVMValueRef {
     if (args.size != 2) {
         return LLVMNullValue()
     }
@@ -663,7 +645,7 @@ private func GenerateArrayGetElemRef(irBuilder: IRBuilder2, args: ArrayList<Valu
     return LLVMNullValue()
 }
 
-private func GenerateArrayCopyTo(irBuilder: IRBuilder2, args: ArrayList<Value>,
+private func GenerateArrayCopyTo(irBuilder: IRBuilder2, args: ArenaOperands,
     resultType: Option<Type>): LLVMValueRef {
     if (args.size != 5) {
         return LLVMNullValue()
@@ -683,7 +665,7 @@ private func GenerateArrayCopyTo(irBuilder: IRBuilder2, args: ArrayList<Value>,
     return LLVMNullValue()
 }
 
-private func GetRawArrayTypeFromArrayArg(arg: Value): Option<RawArrayType> {
+private func GetRawArrayTypeFromArrayArg(arg: ArenaVal): Option<RawArrayType> {
     if (let Some(argTy) <- arg.GetType()) {
         let typeArgs = argTy.GetTypeArgs()
         if (!typeArgs.isEmpty()) {
@@ -698,7 +680,7 @@ private func GetRawArrayTypeFromArrayArg(arg: Value): Option<RawArrayType> {
     return None
 }
 
-private func CPointerAdd(irBuilder: IRBuilder2, args: ArrayList<Value>,
+private func CPointerAdd(irBuilder: IRBuilder2, args: ArenaOperands,
     resultType: Option<Type>): LLVMValueRef {
     if (args.size < 2 || resultType.isNone()) {
         return LLVMNullValue()
@@ -758,7 +740,7 @@ private func InsertAsanInstrument(irBuilder: IRBuilder2, typeArgs: ArrayList<Typ
     }
 }
 
-private func CPointerRead(irBuilder: IRBuilder2, args: ArrayList<Value>, typeArgs: ArrayList<Type>,
+private func CPointerRead(irBuilder: IRBuilder2, args: ArenaOperands, typeArgs: ArrayList<Type>,
     resultType: Option<Type>): LLVMValueRef {
     CJC_ASSERT(args.size == 2)
     let resultTy = resultType.getOrThrow()
@@ -795,7 +777,7 @@ private func IsVArrayPtrType(llvmType: LLVMTypeRef): Bool {
     return !elementType.isNull() && unsafe { LLVMGetTypeKind(elementType) } == LLVM_ARRAY_TYPE_KIND_FOR_INTRINSICS
 }
 
-private func CPointerWrite(irBuilder: IRBuilder2, args: ArrayList<Value>,
+private func CPointerWrite(irBuilder: IRBuilder2, args: ArenaOperands,
     typeArgs: ArrayList<Type>): LLVMValueRef {
     CJC_ASSERT(args.size == 3)
     let pointerValue = irBuilder.GetCGModule().GetMappedCGValue(args[0]).GetRawValue()

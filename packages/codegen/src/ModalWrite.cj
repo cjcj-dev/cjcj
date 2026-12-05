@@ -1,7 +1,7 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.ArrayList
-import cjcj::chir.{Attribute, CHIRMode, CustomType, GetElementByName, GetElementRef, LocalVar, Type, Value}
 
 public enum ModalWriteKind { | ORDINARY | MAYBE_LOCAL | DEMODE }
 
@@ -9,22 +9,22 @@ func RegionWriteKind(ty: Type): ModalWriteKind {
     return if (ty.IsLocalRegion()) { ModalWriteKind.MAYBE_LOCAL } else { ModalWriteKind.ORDINARY }
 }
 
-func ClassifyAddressWrite(ir: IRBuilder2, address: Value): ModalWriteKind {
-    let local = (address as LocalVar) ?? return ModalWriteKind.ORDINARY
-    let expr = local.GetExpr() ?? return ModalWriteKind.ORDINARY
-    if (let Some(field) <- (expr as GetElementRef)) {
-        return ClassifyMemberWrite(ir, field.GetLocation(), field.GetPath())
+func ClassifyAddressWrite(ir: IRBuilder2, address: ArenaVal): ModalWriteKind {
+    let local = address.AsLocalVar() ?? return ModalWriteKind.ORDINARY
+    let expr = local.DefExpr() ?? return ModalWriteKind.ORDINARY
+    if (let Some(field) <- expr.OfKind(ExprKind.GET_ELEMENT_REF)) {
+        return ClassifyMemberWrite(ir, field.Operand(0), field.IndexPath())
     }
-    if (let Some(field) <- (expr as GetElementByName)) {
-        let base = field.GetLocation()
-        let path = ResolveElementPathByNames(ir.GetCGModule(), base.GetType().getOrThrow(), field.GetNames()) ??
+    if (let Some(field) <- expr.OfKind(ExprKind.GET_ELEMENT_BY_NAME)) {
+        let base = field.Operand(0)
+        let path = ResolveElementPathByNames(ir.GetCGModule(), base.GetType().getOrThrow(), field.NamePath()) ??
             return ModalWriteKind.ORDINARY
         return ClassifyMemberWrite(ir, base, path)
     }
     return ModalWriteKind.ORDINARY
 }
 
-func ClassifyMemberWrite(ir: IRBuilder2, base: Value, path: ArrayList<UInt64>): ModalWriteKind {
+func ClassifyMemberWrite(ir: IRBuilder2, base: ArenaVal, path: ArrayList<UInt64>): ModalWriteKind {
     let locationTy = base.GetType() ?? return ModalWriteKind.ORDINARY
     if (!locationTy.IsRef()) { return ModalWriteKind.ORDINARY }
     var owner = (locationTy.StripAllRefs() as CustomType) ?? return ModalWriteKind.ORDINARY

@@ -1,122 +1,76 @@
 package cjcj::codegen
 
-import cjcj::chir.SpawnBase
-
-import cjcj::chir.RawArrayAllocateBase
-
-import cjcj::chir.AllocateBase
-
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Expression
-import cjcj::chir.Block
-import cjcj::chir.Branch
-import cjcj::chir.Exit
-import cjcj::chir.ExprKind
-import cjcj::chir.Function
-import cjcj::chir.GoTo
-import cjcj::chir.TryBinaryExpression
-import cjcj::chir.TryUnaryExpression
-import cjcj::chir.LocalVar
-import cjcj::chir.MultiBranch
-import cjcj::chir.Type
-import cjcj::chir.TryNumericCast
 import cjcj::utils.CJC_ASSERT
 
-public func HandleTerminatorExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let kind = chirExpr.GetExprKind()
+public func HandleTerminatorExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let kind = chirExpr.Kind()
     if (kind == ExprKind.GOTO) {
-        if (let Some(goTo) <- (chirExpr as GoTo)) {
-            return irBuilder.CreateBr(GetOrCreateTerminatorDest(irBuilder, goTo.GetDestination()))
-        }
-        let successors = GetTerminatorSuccessors(chirExpr)
-        if (!successors.isEmpty()) {
-            return irBuilder.CreateBr(GetOrCreateTerminatorDest(irBuilder, successors[0]))
-        }
-        return irBuilder.CreateRetVoid()
+        return irBuilder.CreateBr(GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(0)))
     }
     if (kind == ExprKind.BRANCH) {
-        if (let Some(branch) <- (chirExpr as Branch)) {
-            let branchCond = irBuilder.GetCGModule().GetMappedCGValue(branch.GetCondition())
-            return irBuilder.CreateCondBr(branchCond.GetRawValue(), GetOrCreateTerminatorDest(irBuilder,
-                branch.GetTrueBlock()), GetOrCreateTerminatorDest(irBuilder, branch.GetFalseBlock()))
-        }
-        let successors = GetTerminatorSuccessors(chirExpr)
-        if (chirExpr.GetNumOfNonSuccessorOperands() > 0 && successors.size >= 2) {
-            let condValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(0))
-            return irBuilder.CreateCondBr(condValue.GetRawValue(), GetOrCreateTerminatorDest(irBuilder, successors[0]),
-                GetOrCreateTerminatorDest(irBuilder, successors[1]))
-        }
-        return LLVMNullValue()
+        let condition = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
+        return irBuilder.CreateCondBr(condition.GetRawValue(), GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(0)),
+            GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(1)))
     }
-    if (kind == ExprKind.MULTIBRANCH) {
-        if (let Some(multiBranch) <- (chirExpr as MultiBranch)) {
-            return HandleMultiBranchTerminator(irBuilder, multiBranch)
-        }
-        return LLVMNullValue()
-    }
+    if (kind == ExprKind.MULTIBRANCH) { return HandleMultiBranchTerminator(irBuilder, chirExpr) }
     if (kind == ExprKind.EXIT) {
-        return HandleExitExpression(irBuilder, (chirExpr as Exit).getOrThrow())
+        return HandleExitExpression(irBuilder, chirExpr)
     }
     if (kind == ExprKind.RAISE_EXCEPTION) {
         return HandleRaiseException(irBuilder, chirExpr)
     }
     if (IsCallLikeWithExceptionKind(kind)) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            if (expr.GetExprKind() == ExprKind.TRY_APPLY) {
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            if (expr.Kind() == ExprKind.TRY_APPLY) {
                 return EmitCallLikeExpression(builder, expr)
             }
             return GenerateInvokeExpression(builder, expr)
         })
     }
-    if (chirExpr.IsTryUnaryExpression() || chirExpr.IsTryBinaryExpression()) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            if (let Some(unary) <- (expr as TryUnaryExpression)) {
-                return GenerateTryUnaryExpression(builder, unary)
-            }
-            if (let Some(binary) <- (expr as TryBinaryExpression)) {
-                return HandleBinaryExpression(builder, CHIRBinaryExprWrapper(binary))
-            }
-            return LLVMNullValue()
+    if (kind == ExprKind.TRY_NEG || chirExpr.IsTryBinary()) {
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            if (kind == ExprKind.TRY_NEG) { GenerateTryUnaryExpression(builder, expr) }
+            else { HandleBinaryExpression(builder, expr) }
         })
     }
     if (kind == ExprKind.TRY_INTRINSIC) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
             GenerateIntrinsic(builder, expr)
         })
     }
     if (kind == ExprKind.TRY_SPAWN) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            GenerateSpawn(builder, (expr as SpawnBase).getOrThrow())
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            GenerateSpawn(builder, expr)
         })
     }
     if (kind == ExprKind.TRY_NUMERIC_CAST) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            let tryNumericCast = (expr as TryNumericCast).getOrThrow()
-            GenerateTypeCast(builder, tryNumericCast)
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            GenerateTypeCast(builder, expr)
         })
     }
     if (kind == ExprKind.TRY_ALLOCATE) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            GenerateAllocate(builder, (expr as AllocateBase).getOrThrow())
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            GenerateAllocate(builder, expr)
         })
     }
     if (kind == ExprKind.TRY_RAW_ARRAY_ALLOCATE) {
-        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: Expression =>
-            GenerateRawArrayAllocate(builder, (expr as RawArrayAllocateBase).getOrThrow())
+        return HandleWithExceptionTerminator(irBuilder, chirExpr, { builder: IRBuilder2, expr: ArenaExpr =>
+            GenerateRawArrayAllocate(builder, expr)
         })
     }
     return LLVMNullValue()
 }
 
-private func HandleExitDebugInfo(irBuilder: IRBuilder2, exitExpr: Exit): Unit {
+private func HandleExitDebugInfo(irBuilder: IRBuilder2, exitExpr: ArenaExpr): Unit {
     let cgMod = irBuilder.GetCGModule()
     let cgCtx = cgMod.GetCGContext()
     if (!cgCtx.debugValue.isNull()) {
         CJC_ASSERT(cgCtx.GetCompileOptions().enableCompileDebug)
         let cgFunc = irBuilder.GetInsertCGFunction().getOrThrow()
         let thisValue = cgFunc.GetArgByIndexFromCHIR(0)
-        let curCHIRFunc = (cgFunc.GetOriginal() as Function).getOrThrow()
-        let thisTy = curCHIRFunc.GetParam(0).GetType().getOrThrow()
+        let thisTy = exitExpr.state.ParameterAt(0).GetType().getOrThrow()
         let cgType = CGType.GetOrCreate(cgMod, thisTy)
         let thisCGValue = CGValue(thisValue, cgType)
         let payload = irBuilder.GetPayloadFromObject(cgCtx.debugValue)
@@ -154,16 +108,16 @@ private func IsVoidLikeReturn(retTy: Type): Bool {
     return retTy.IsUnit() || retTy.IsNothing() || retTy.IsVoid()
 }
 
-private func EmitDirectRet(irBuilder: IRBuilder2, ret: LocalVar): LLVMValueRef {
-    let retExpr = ret.GetExpr().getOrThrow()
-    CJC_ASSERT(retExpr.GetExprKind() == ExprKind.RAW_ARRAY_ALLOCATE)
+private func EmitDirectRet(irBuilder: IRBuilder2, ret: ArenaVal): LLVMValueRef {
+    let retExpr = ret.DefExpr().getOrThrow()
+    CJC_ASSERT(retExpr.Kind() == ExprKind.RAW_ARRAY_ALLOCATE)
     return irBuilder.CreateRet(irBuilder.GetCGModule().GetMappedCGValue(ret).GetRawValue())
 }
 
-private func HandleExitExpression(irBuilder: IRBuilder2, exitExpr: Exit): LLVMValueRef {
+private func HandleExitExpression(irBuilder: IRBuilder2, exitExpr: ArenaExpr): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
     HandleExitDebugInfo(irBuilder, exitExpr)
-    let parentFunc = exitExpr.GetTopLevelFunc().getOrThrow()
+    let parentFunc = exitExpr.TopLevelFunc()
     let retTy = parentFunc.GetReturnType().getOrThrow()
     if (IsVoidLikeReturn(retTy)) {
         return irBuilder.CreateRetVoid()
@@ -172,41 +126,41 @@ private func HandleExitExpression(irBuilder: IRBuilder2, exitExpr: Exit): LLVMVa
     if (retTy.IsRawArray()) {
         return EmitDirectRet(irBuilder, ret)
     }
-    let retExpr = ret.GetExpr().getOrThrow()
-    CJC_ASSERT(retExpr.GetExprKind() == ExprKind.ALLOCATE)
+    let retExpr = ret.DefExpr().getOrThrow()
+    CJC_ASSERT(retExpr.Kind() == ExprKind.ALLOCATE)
     let retAddr = cgMod.GetMappedCGValue(ret).GetRawValue()
     let retType = CGType.GetOrCreate(cgMod, ret.GetType().getOrThrow().GetTypeArgs()[0]).GetLLVMType()
     return CreateRetFromSlot(irBuilder, parentFunc, retAddr, retType)
 }
 
-private func HandleMultiBranchTerminator(irBuilder: IRBuilder2, multiBranch: MultiBranch): LLVMValueRef {
-    if (multiBranch.GetNumOfSuccessor() == 0) {
+private func HandleMultiBranchTerminator(irBuilder: IRBuilder2, multiBranch: ArenaExpr): LLVMValueRef {
+    if ((multiBranch.OperandCount() - multiBranch.FirstSuccessor()) == 0) {
         return LLVMNullValue()
     }
-    let condValue = irBuilder.GetCGModule().GetMappedCGValue(multiBranch.GetCondition()).GetRawValue()
-    let defaultDest = GetOrCreateTerminatorDest(irBuilder, multiBranch.GetDefaultBlock())
-    let caseValues = multiBranch.GetCaseVals()
+    let condValue = irBuilder.GetCGModule().GetMappedCGValue(multiBranch.Operand(0)).GetRawValue()
+    let defaultDest = GetOrCreateTerminatorDest(irBuilder, multiBranch.Successor(0))
+    let caseValues = multiBranch.IndexPath(start: 1)
     let caseCountHint = UInt32(caseValues.size)
     let switchValue = irBuilder.CreateSwitch(condValue, defaultDest, caseCountHint)
     let condType = unsafe { LLVMTypeOf(condValue) }
     var caseIdx: Int64 = 0
-    while (caseIdx < caseValues.size && caseIdx + 1 < multiBranch.GetNumOfSuccessor()) {
+    while (caseIdx < caseValues.size && caseIdx + 1 < (multiBranch.OperandCount() - multiBranch.FirstSuccessor())) {
         let caseValue = unsafe { LLVMConstInt(condType, caseValues[caseIdx], 0) }
         irBuilder.AddSwitchCase(switchValue, caseValue, GetOrCreateTerminatorDest(irBuilder,
-            multiBranch.GetCaseBlockByIndex(caseIdx)))
+            multiBranch.Successor(1 + caseIdx)))
         caseIdx++
     }
     return switchValue
 }
 
-private func HandleRaiseException(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (chirExpr.GetNumOfNonSuccessorOperands() == 0) {
+private func HandleRaiseException(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.FirstSuccessor() == 0) {
         return irBuilder.CreateUnreachable()
     }
-    let successors = GetTerminatorSuccessors(chirExpr)
-    let exceptionValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(0))
-    if (!successors.isEmpty()) {
-        let unwindDest = GetOrCreateTerminatorDest(irBuilder, successors[0])
+    let successors = chirExpr.OperandCount() - chirExpr.FirstSuccessor()
+    let exceptionValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
+    if (successors > 0) {
+        let unwindDest = GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(0))
         try (scope = CodeGenUnwindBlockScope(irBuilder.GetCGModule(), unwindDest)) {
             irBuilder.CallExceptionIntrinsicThrow(exceptionValue.GetRawValue())
         }
@@ -222,14 +176,14 @@ private func IsCallLikeWithExceptionKind(kind: ExprKind): Bool {
         kind == ExprKind.TRY_INVOKESTATIC
 }
 
-private func HandleWithExceptionTerminator(irBuilder: IRBuilder2, chirExpr: Expression,
-    emit: (IRBuilder2, Expression) -> LLVMValueRef): LLVMValueRef {
-    let successors = GetTerminatorSuccessors(chirExpr)
-    if (successors.size < 2) {
+private func HandleWithExceptionTerminator(irBuilder: IRBuilder2, chirExpr: ArenaExpr,
+    emit: (IRBuilder2, ArenaExpr) -> LLVMValueRef): LLVMValueRef {
+    let successors = chirExpr.OperandCount() - chirExpr.FirstSuccessor()
+    if (successors < 2) {
         return emit(irBuilder, chirExpr)
     }
-    let normalDest = GetOrCreateTerminatorDest(irBuilder, successors[0])
-    let unwindDest = GetOrCreateTerminatorDest(irBuilder, successors[1])
+    let normalDest = GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(0))
+    let unwindDest = GetOrCreateTerminatorDest(irBuilder, chirExpr.Successor(1))
     var result = LLVMNullValue()
     try (scope = CodeGenUnwindBlockScope(irBuilder.GetCGModule(), unwindDest)) {
         result = emit(irBuilder, chirExpr)
@@ -240,14 +194,7 @@ private func HandleWithExceptionTerminator(irBuilder: IRBuilder2, chirExpr: Expr
     return result
 }
 
-private func GetTerminatorSuccessors(chirExpr: Expression): ArrayList<Block> {
-    if (let Some(term) <- chirExpr.AsTerminator()) {
-        return term.GetSuccessors()
-    }
-    return ArrayList<Block>()
-}
-
-private func GetOrCreateTerminatorDest(irBuilder: IRBuilder2, block: Block): LLVMBasicBlockRef {
+private func GetOrCreateTerminatorDest(irBuilder: IRBuilder2, block: BlockId): LLVMBasicBlockRef {
     if (let Some(dest) <- irBuilder.GetCGModule().GetMappedBB(block)) {
         return dest
     }

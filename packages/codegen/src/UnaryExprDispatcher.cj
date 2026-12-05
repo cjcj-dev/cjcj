@@ -1,6 +1,6 @@
 package cjcj::codegen
 
-import cjcj::chir.ExprKind
+import cjcj::chir.*
 import cjcj::utils.OverflowStrategy
 
 public func HandleNegExpression(irBuilder: IRBuilder2, value: LLVMValueRef): LLVMValueRef {
@@ -19,25 +19,25 @@ public func HandleNegExpression(irBuilder: IRBuilder2, value: LLVMValueRef): LLV
     return result
 }
 
-public func HandleUnaryExpression(irBuilder: IRBuilder2, chirExpr: CHIRUnaryExprWrapper): LLVMValueRef {
-    if (chirExpr.unaryExpr.GetNumOfOperands() == 0) {
+public func HandleUnaryExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.OperandCount() == 0) {
         return LLVMNullValue()
     }
-    let operand = chirExpr.unaryExpr.GetOperand(0)
+    let operand = chirExpr.Operand(0)
     let cgValue = irBuilder.GetCGModule().GetMappedCGValue(operand)
     let operandType = operand.GetType()
-    let resultType = chirExpr.unaryExpr.GetResultType()
-    let overflowStrategy = chirExpr.unaryExpr.GetOverflowStrategy()
+    let resultType = chirExpr.ResultType()
+    let overflowStrategy = chirExpr.GetOverflowStrategy()
     if ((overflowStrategy == OverflowStrategy.THROWING || overflowStrategy == OverflowStrategy.SATURATING ||
-        overflowStrategy == OverflowStrategy.CHECKED) && chirExpr.unaryExpr.GetExprKind() == ExprKind.NEG) {
+        overflowStrategy == OverflowStrategy.CHECKED) && chirExpr.Kind() == ExprKind.NEG) {
         if (let Some(resultTy) <- resultType) {
             if (resultTy.IsInteger()) {
                 irBuilder.EmitLocation(chirExpr)
-                return GenerateOverflowUnary(irBuilder, overflowStrategy, chirExpr.unaryExpr.GetExprKind(), operand,
+                return GenerateOverflowUnary(irBuilder, overflowStrategy, chirExpr.Kind(), operand,
                     cgValue.GetRawValue(), resultType)
             }
         }
     }
-    return irBuilder.CreateUnaryTyped(chirExpr.unaryExpr.GetExprKind(), cgValue.GetRawValue(),
-        operandType, name: chirExpr.unaryExpr.GetExprKindName())
+    return irBuilder.CreateUnaryTyped(chirExpr.Kind(), cgValue.GetRawValue(),
+        operandType, name: ExprKindName(chirExpr.Kind()))
 }

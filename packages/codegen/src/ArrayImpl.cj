@@ -1,23 +1,7 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.Constant
-import cjcj::chir.CustomType
-import cjcj::chir.Box as ChirBox
-import cjcj::chir.EnumType
-import cjcj::chir.Expression
-import cjcj::chir.GetElementByName
-import cjcj::chir.GetElementRef
-import cjcj::chir.LocalVar
-import cjcj::chir.RawArrayLiteralInit
-import cjcj::chir.RawArrayInitByValue
-import cjcj::chir.RawArrayAllocateBase
-import cjcj::chir.RawArrayType
-import cjcj::chir.StoreElementByName
-import cjcj::chir.StoreElementRef
-import cjcj::chir.Type
-import cjcj::chir.Value
 import cjcj::option.OptimizationLevel
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, CJC_ASSERT_WITH_MSG, IsDebugAssertEnabled}
 
@@ -26,16 +10,16 @@ private let LLVM_ARRAY_TYPE_KIND: Int32 = 11
 private let LLVM_VECTOR_TYPE_KIND: Int32 = 13
 private let LLVM_SCALABLE_VECTOR_TYPE_KIND: Int32 = 17
 
-public func GenerateRawArrayAllocate(irBuilder: IRBuilder2, chirExpr: RawArrayAllocateBase): LLVMValueRef {
-    CJC_ASSERT_WITH_MSG(chirExpr.GetNumOfNonSuccessorOperands() == 1,
+public func GenerateRawArrayAllocate(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    CJC_ASSERT_WITH_MSG(chirExpr.FirstSuccessor() == 1,
         "RawArrayAllocate's argument size is not equal to 1.")
-    let rawArrayTy = FindRawArrayType(chirExpr.GetResultType().getOrThrow()).getOrThrow()
-    let length = chirExpr.GetSize()
+    let rawArrayTy = FindRawArrayType(chirExpr.ResultType().getOrThrow()).getOrThrow()
+    let length = chirExpr.Operand(0)
     let lengthValue = irBuilder.GetCGModule().GetMappedCGValue(length).GetRawValue()
-    if (let Some(lengthLocal) <- (length as LocalVar)) {
-        if (let Some(lengthExpr) <- lengthLocal.GetExpr()) {
-            if (lengthExpr.IsConstant()) {
-                let constExpr = (lengthExpr as Constant).getOrThrow()
+    if (let Some(lengthLocal) <- length.AsLocalVar()) {
+        if (let Some(lengthExpr) <- lengthLocal.DefExpr()) {
+            if (lengthExpr.Kind() == ExprKind.CONSTANT) {
+                let constExpr = lengthExpr
                 if (constExpr.GetSignedIntLitVal() >= 0) {
                     return irBuilder.AllocateArray(rawArrayTy, lengthValue)
                 }
@@ -62,19 +46,19 @@ public func GenerateRawArrayAllocate(irBuilder: IRBuilder2, chirExpr: RawArrayAl
     return irBuilder.AllocateArray(rawArrayTy, lengthValue)
 }
 
-public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(arrayLiteralInit) <- (chirExpr as RawArrayLiteralInit)) {
+public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (let Some(arrayLiteralInit) <- chirExpr.OfKind(ExprKind.RAW_ARRAY_LITERAL_INIT)) {
         return CallArrayIntrinsicInitWithContent(irBuilder, arrayLiteralInit)
     }
-    if (chirExpr.GetNumOfOperands() == 0) {
+    if (chirExpr.OperandCount() == 0) {
         return LLVMNullValue()
     }
-    let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(0))
+    let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
     if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
         let elementCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rawArrayTy.GetElementType())
         var elementIdx: Int64 = 1
-        while (elementIdx < chirExpr.GetNumOfOperands()) {
-            let elementValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(elementIdx))
+        while (elementIdx < chirExpr.OperandCount()) {
+            let elementValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(elementIdx))
             let rawIndex = elementIdx - 1
             let elementPtr = irBuilder.CreateGEP(rawArrayValue, ArrayList<UInt64>([UInt64(rawIndex)]),
                 name: "arr.idx${rawIndex}E").GetRawValue()
@@ -87,15 +71,16 @@ public func GenerateRawArrayLiteralInit(irBuilder: IRBuilder2, chirExpr: Express
 }
 
 private func CallArrayIntrinsicInitWithContent(irBuilder: IRBuilder2,
-    arrayLiteralInit: RawArrayLiteralInit): LLVMValueRef {
-    let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(arrayLiteralInit.GetRawArray())
+    arrayLiteralInit: ArenaExpr): LLVMValueRef {
+    let rawArrayValue = irBuilder.GetCGModule().GetMappedCGValue(arrayLiteralInit.Operand(0))
     CJC_ASSERT(GetRawArrayType(rawArrayValue).isSome())
     if (let Some(rawArrayTy) <- GetRawArrayType(rawArrayValue)) {
-        let elements = arrayLiteralInit.GetElements()
+        let elements = arrayLiteralInit.Operands(1)
         let constantArray = IsConstantArrayElements(elements)
         if (constantArray[0]) {
             let params = ArrayList<CGValue>(elements.size)
-            for (element in elements) {
+            for (operandIndex in 0..elements.size) {
+                let element = elements[operandIndex]
                 params.add(irBuilder.GetCGModule().GetMappedCGValue(element))
             }
             return CallArrayIntrinsicAllocWithConstantContent(irBuilder, rawArrayValue.GetRawValue(), params,
@@ -186,17 +171,17 @@ private func InitArrayFilledWithConstant(irBuilder: IRBuilder2, array: LLVMValue
     return array
 }
 
-public func GenerateRawArrayInitByValue(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    let rawArrayInitByValue = (chirExpr as RawArrayInitByValue).getOrThrow()
+public func GenerateRawArrayInitByValue(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let rawArrayInitByValue = chirExpr
     let cgMod = irBuilder.GetCGModule()
-    let valueOperand = rawArrayInitByValue.GetInitValue()
+    let valueOperand = rawArrayInitByValue.Operand(2)
     let elemValue = cgMod.GetMappedCGValue(valueOperand)
-    let sizeVal = cgMod.GetMappedCGValue(rawArrayInitByValue.GetSize()).GetRawValue()
-    let rawArrayType = rawArrayInitByValue.GetRawArray().GetType().getOrThrow().GetTypeArgs()[0]
+    let sizeVal = cgMod.GetMappedCGValue(rawArrayInitByValue.Operand(1)).GetRawValue()
+    let rawArrayType = rawArrayInitByValue.Operand(0).GetType().getOrThrow().GetTypeArgs()[0]
     let arrTy = (rawArrayType as RawArrayType).getOrThrow()
-    let array = cgMod.GetMappedCGValue(rawArrayInitByValue.GetRawArray()).GetRawValue()
-    let isNullValue = if (let Some(localVar) <- (valueOperand as LocalVar)) {
-        localVar.GetExpr().getOrThrow().IsConstantNull()
+    let array = cgMod.GetMappedCGValue(rawArrayInitByValue.Operand(0)).GetRawValue()
+    let isNullValue = if (let Some(localVar) <- valueOperand.AsLocalVar()) {
+        localVar.DefExpr().getOrThrow().IsConstantNull()
     } else {
         false
     }
@@ -225,18 +210,18 @@ private func GetRawArrayType(rawArrayValue: CGValue): Option<RawArrayType> {
     return None
 }
 
-public func GenerateStore(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (chirExpr.GetNumOfOperands() < 2) {
+public func GenerateStore(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.OperandCount() < 2) {
         return LLVMNullValue()
     }
     // CHIR Store operands are (value, location): operand 0 is the value being stored, operand 1
     // is the destination address (a Ref). See chir Store.GetValue()/GetLocation().
-    let valueOperand = chirExpr.GetOperand(0)
-    let addrOperand = chirExpr.GetOperand(1)
+    let valueOperand = chirExpr.Operand(0)
+    let addrOperand = chirExpr.Operand(1)
     if (ShouldSkipNoOpStore(irBuilder.GetCGModule(), valueOperand, addrOperand)) {
         return LLVMNullValue()
     }
-    irBuilder.EmitLocation(CHIRExprWrapper(chirExpr), removable: true)
+    irBuilder.EmitLocation(chirExpr, removable: true)
     let value = irBuilder.GetCGModule().GetMappedCGValue(valueOperand)
     if (valueOperand.TestAttr(Attribute.FOREIGN)) {
         CJC_ASSERT(!unsafe { LLVMIsAFunction(value.GetRawValue()) }.isNull())
@@ -252,13 +237,13 @@ public func GenerateStore(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValu
         isVolatileReference: IsVolatileReferenceAddress(irBuilder, addrOperand))
 }
 
-private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: Expression, valueOperand: Value,
-    addrOperand: Value, value: CGValue, addr: CGValue): Option<LLVMValueRef> {
-    let addrLocal = (addrOperand as LocalVar) ?? return None
+private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: ArenaExpr, valueOperand: ArenaVal,
+    addrOperand: ArenaVal, value: CGValue, addr: CGValue): Option<LLVMValueRef> {
+    let addrLocal = addrOperand.AsLocalVar() ?? return None
     if (!addrLocal.IsRetValue()) {
         return None
     }
-    let topLevelFunc = chirExpr.GetTopLevelFunc() ?? return None
+    let topLevelFunc = chirExpr.TopLevelFunc()
     let overrideSrcFuncType = topLevelFunc.GetOverrideSrcFuncType() ?? return None
     let addrTy = addrOperand.GetType() ?? return None
     let addrDerefTy = addrTy.StripAllRefs()
@@ -278,10 +263,10 @@ private func TryGenerateBoxRetValueStore(irBuilder: IRBuilder2, chirExpr: Expres
     let storeValCGType = if (overrideSrcRetType.IsGeneric()) { retValueCGType } else { retAddrCGType }
     var valueToStore = value.GetRawValue()
     if (!needBoxExpr) {
-        if (let Some(valueLocal) <- (valueOperand as LocalVar)) {
-            if (let Some(ownerExpr) <- valueLocal.GetExpr()) {
-                if (let Some(boxExpr) <- (ownerExpr as ChirBox)) {
-                    valueToStore = irBuilder.GetCGModule().GetMappedCGValue(boxExpr.GetSourceValue()).GetRawValue()
+        if (let Some(valueLocal) <- valueOperand.AsLocalVar()) {
+            if (let Some(ownerExpr) <- valueLocal.DefExpr()) {
+                if (let Some(boxExpr) <- ownerExpr.OfKind(ExprKind.BOX)) {
+                    valueToStore = irBuilder.GetCGModule().GetMappedCGValue(boxExpr.Operand(0)).GetRawValue()
                 }
             }
         }
@@ -595,18 +580,18 @@ private func CallGCWriteStaticStruct(irBuilder: IRBuilder2, dest: LLVMValueRef, 
     return call
 }
 
-public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (chirExpr.GetNumOfOperands() == 0) {
+public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.OperandCount() == 0) {
         return LLVMNullValue()
     }
-    let baseValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(0))
-    if (let Some(staticElementRef) <- (chirExpr as GetElementRef)) {
-        irBuilder.EmitLocation(CHIRExprWrapper(staticElementRef))
-        let path = staticElementRef.GetPath()
+    let baseValue = irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(0))
+    if (let Some(staticElementRef) <- chirExpr.OfKind(ExprKind.GET_ELEMENT_REF)) {
+        irBuilder.EmitLocation(staticElementRef)
+        let path = staticElementRef.IndexPath()
         if (path.isEmpty()) {
             return LLVMNullValue()
         }
-        let base = staticElementRef.GetLocation()
+        let base = staticElementRef.Operand(0)
         CJC_ASSERT(base.GetType().getOrThrow().IsRef() || base.GetType().getOrThrow().IsGeneric())
         if (let Some(enumType) <- (DeRef(base.GetType().getOrThrow()) as EnumType)) {
             CJC_ASSERT(path[0] == 0u64)
@@ -659,10 +644,10 @@ public func GenerateGetElementRef(irBuilder: IRBuilder2, chirExpr: Expression): 
         }
         return irBuilder.CreateGEP(baseValue, path, name: "gep").GetRawValue()
     }
-    if (let Some(elementByName) <- (chirExpr as GetElementByName)) {
-        if (let Some(locationTy) <- elementByName.GetLocation().GetType()) {
+    if (let Some(elementByName) <- chirExpr.OfKind(ExprKind.GET_ELEMENT_BY_NAME)) {
+        if (let Some(locationTy) <- elementByName.Operand(0).GetType()) {
             if (let Some(path) <- ResolveElementPathByNames(
-                irBuilder.GetCGModule(), locationTy, elementByName.GetNames())) {
+                irBuilder.GetCGModule(), locationTy, elementByName.NamePath())) {
                 if (path.isEmpty()) {
                     return LLVMNullValue()
                 }
@@ -708,17 +693,17 @@ private func GetElementRefOfOptionLikeT(irBuilder: IRBuilder2, chirEnumType: Enu
     return retValue
 }
 
-public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(storeElementRef) <- (chirExpr as StoreElementRef)) {
-        let path = storeElementRef.GetPath()
-        let rhs = storeElementRef.GetValue()
-        let lhs = storeElementRef.GetLocation()
+public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (let Some(storeElementRef) <- chirExpr.OfKind(ExprKind.STORE_ELEMENT_REF)) {
+        let path = storeElementRef.IndexPath()
+        let rhs = storeElementRef.Operand(0)
+        let lhs = storeElementRef.Operand(1)
         let locationTy = lhs.GetType().getOrThrow()
         CJC_ASSERT(locationTy.IsRef() && !path.isEmpty())
         let storeValue = irBuilder.GetCGModule().GetMappedCGValue(rhs)
         let storePlace = irBuilder.GetCGModule().GetMappedCGValue(lhs)
         let srcCGType = CGType.GetOrCreate(irBuilder.GetCGModule(), rhs.GetType().getOrThrow())
-        if (srcCGType.GetSize().isNone() && IsThisArgOfStructMethod(irBuilder.GetCGModule(), rhs)) {
+        if (srcCGType.GetSize().isNone() && IsThisArgOfStructMethod(rhs)) {
             let copySource = if (HasAttributeAtIndex(irBuilder.GetInsertFunction(), UInt32.Max,
                 THIS_PARAM_HAS_TI_ATTR)) {
                 irBuilder.GetPayloadFromObject(storeValue.GetRawValue())
@@ -748,7 +733,7 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: Expression)
         if (ShouldSkipNoOpElementStore(rhs, lhs)) {
             return LLVMNullValue()
         }
-        irBuilder.EmitLocation(CHIRExprWrapper(storeElementRef))
+        irBuilder.EmitLocation(storeElementRef)
         let storeAddr = irBuilder.CreateGEP(storePlace, path, name: "store.elem.addr")
         if (rhs.TestAttr(Attribute.FOREIGN)) {
             AddFnAttr(storeValue.GetRawValue(), CJ2C_ATTR)
@@ -758,23 +743,23 @@ public func GenerateStoreElementRef(irBuilder: IRBuilder2, chirExpr: Expression)
             writeKind: ClassifyMemberWrite(irBuilder, lhs, path),
             isVolatileReference: IsVolatileReferenceMember(irBuilder, lhs, path))
     }
-    if (let Some(storeByName) <- (chirExpr as StoreElementByName)) {
-        if (let Some(locationTy) <- storeByName.GetLocation().GetType()) {
+    if (let Some(storeByName) <- chirExpr.OfKind(ExprKind.STORE_ELEMENT_BY_NAME)) {
+        if (let Some(locationTy) <- storeByName.Operand(1).GetType()) {
             if (let Some(path) <- ResolveElementPathByNames(
-                irBuilder.GetCGModule(), locationTy, storeByName.GetNames())) {
-                if (ShouldSkipNoOpElementStore(storeByName.GetValue(), storeByName.GetLocation())) {
+                irBuilder.GetCGModule(), locationTy, storeByName.NamePath())) {
+                if (ShouldSkipNoOpElementStore(storeByName.Operand(0), storeByName.Operand(1))) {
                     return LLVMNullValue()
                 }
-                let byNameValue = irBuilder.GetCGModule().GetMappedCGValue(storeByName.GetValue())
-                let byNamePlace = irBuilder.GetCGModule().GetMappedCGValue(storeByName.GetLocation())
+                let byNameValue = irBuilder.GetCGModule().GetMappedCGValue(storeByName.Operand(0))
+                let byNamePlace = irBuilder.GetCGModule().GetMappedCGValue(storeByName.Operand(1))
                 let byNameAddr = irBuilder.CreateGEP(byNamePlace, path, name: "store.elem.addr")
                 if (byNameAddr.GetRawValue().isNull()) {
                     return LLVMNullValue()
                 }
                 return CreateTypedStoreForAddress(irBuilder, byNameValue, byNameAddr,
-                    strength: GetMemberStoreStrength(irBuilder, storeByName.GetLocation(), path, chirExpr),
-                    writeKind: ClassifyMemberWrite(irBuilder, storeByName.GetLocation(), path),
-                    isVolatileReference: IsVolatileReferenceMember(irBuilder, storeByName.GetLocation(), path))
+                    strength: GetMemberStoreStrength(irBuilder, storeByName.Operand(1), path, chirExpr),
+                    writeKind: ClassifyMemberWrite(irBuilder, storeByName.Operand(1), path),
+                    isVolatileReference: IsVolatileReferenceMember(irBuilder, storeByName.Operand(1), path))
             }
         }
     }
@@ -856,7 +841,7 @@ private func IsVArrayPtrValue(cgType: CGType): Bool {
     return elementType.IsVArrayType()
 }
 
-private func ShouldSkipNoOpStore(cgMod: CGModule, value: Value, location: Value): Bool {
+private func ShouldSkipNoOpStore(cgMod: CGModule, value: ArenaVal, location: ArenaVal): Bool {
     if (IsConstantNullClassValue(value)) {
         return true
     }
@@ -864,8 +849,8 @@ private func ShouldSkipNoOpStore(cgMod: CGModule, value: Value, location: Value)
 }
 
 // Upstream 1bac07c4 MemoryExprDispatcher.cpp:69, IsNoOpStoreToRet.
-private func IsNoOpStoreToRet(cgMod: CGModule, value: Value, location: Value): Bool {
-    let localLocation = (location as LocalVar) ?? return false
+private func IsNoOpStoreToRet(cgMod: CGModule, value: ArenaVal, location: ArenaVal): Bool {
+    let localLocation = location.AsLocalVar() ?? return false
     if (!localLocation.IsRetValue()) {
         return false
     }
@@ -875,7 +860,7 @@ private func IsNoOpStoreToRet(cgMod: CGModule, value: Value, location: Value): B
     if (cgMod.GetCGContext().GetCompileOptions().optimizationLevel == OptimizationLevel.O0) {
         return false
     }
-    if (!(value is LocalVar)) {
+    if (!(value.IsLocalVar())) {
         return false
     }
     let valueCG = cgMod.GetMappedValue(value) ?? return false
@@ -885,11 +870,11 @@ private func IsNoOpStoreToRet(cgMod: CGModule, value: Value, location: Value): B
 
 // Element stores address a field, not the return slot itself. Upstream
 // MemoryExprDispatcher.cpp:285-290 retains only null-class and unit-ret skips here.
-private func ShouldSkipNoOpElementStore(value: Value, location: Value): Bool {
+private func ShouldSkipNoOpElementStore(value: ArenaVal, location: ArenaVal): Bool {
     if (IsConstantNullClassValue(value)) {
         return true
     }
-    if (let Some(localLocation) <- (location as LocalVar)) {
+    if (let Some(localLocation) <- location.AsLocalVar()) {
         if (localLocation.IsRetValue()) {
             if (let Some(valueTy) <- value.GetType()) {
                 return valueTy.IsUnit()
@@ -899,9 +884,9 @@ private func ShouldSkipNoOpElementStore(value: Value, location: Value): Bool {
     return false
 }
 
-private func IsConstantNullClassValue(value: Value): Bool {
-    if (let Some(localValue) <- (value as LocalVar)) {
-        if (let Some(ownerExpr) <- localValue.GetExpr()) {
+private func IsConstantNullClassValue(value: ArenaVal): Bool {
+    if (let Some(localValue) <- value.AsLocalVar()) {
+        if (let Some(ownerExpr) <- localValue.DefExpr()) {
             if (ownerExpr.IsConstantNull()) {
                 if (let Some(valueTy) <- value.GetType()) {
                     return valueTy.IsClass()
@@ -912,14 +897,14 @@ private func IsConstantNullClassValue(value: Value): Bool {
     return false
 }
 
-private func BuildElementIndices(irBuilder: IRBuilder2, chirExpr: Expression): ArrayList<LLVMValueRef> {
-    if (let Some(staticElementRef) <- (chirExpr as GetElementRef)) {
-        return BuildStaticElementIndices(irBuilder, staticElementRef.GetPath())
+private func BuildElementIndices(irBuilder: IRBuilder2, chirExpr: ArenaExpr): ArrayList<LLVMValueRef> {
+    if (let Some(staticElementRef) <- chirExpr.OfKind(ExprKind.GET_ELEMENT_REF)) {
+        return BuildStaticElementIndices(irBuilder, staticElementRef.IndexPath())
     }
-    if (let Some(elementByName) <- (chirExpr as GetElementByName)) {
-        if (let Some(locationTy) <- elementByName.GetLocation().GetType()) {
+    if (let Some(elementByName) <- chirExpr.OfKind(ExprKind.GET_ELEMENT_BY_NAME)) {
+        if (let Some(locationTy) <- elementByName.Operand(0).GetType()) {
             if (let Some(path) <- ResolveElementPathByNames(
-                irBuilder.GetCGModule(), locationTy, elementByName.GetNames())) {
+                irBuilder.GetCGModule(), locationTy, elementByName.NamePath())) {
                 return BuildStaticElementIndices(irBuilder, path)
             }
         }
@@ -927,8 +912,8 @@ private func BuildElementIndices(irBuilder: IRBuilder2, chirExpr: Expression): A
     }
     let dynamicIndices = ArrayList<LLVMValueRef>()
     var idx: Int64 = 1
-    while (idx < chirExpr.GetNumOfOperands()) {
-        dynamicIndices.add(irBuilder.GetCGModule().GetMappedCGValue(chirExpr.GetOperand(idx)).GetRawValue())
+    while (idx < chirExpr.OperandCount()) {
+        dynamicIndices.add(irBuilder.GetCGModule().GetMappedCGValue(chirExpr.Operand(idx)).GetRawValue())
         idx++
     }
     return dynamicIndices

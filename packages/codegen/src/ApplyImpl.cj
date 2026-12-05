@@ -1,75 +1,44 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.Apply
-import cjcj::chir.TryApply
-import cjcj::chir.CustomType
-import cjcj::chir.Expression
-import cjcj::chir.FuncType
-import cjcj::chir.Function
-import cjcj::chir.Type
-import cjcj::chir.TypeKind
-import cjcj::chir.Value
-import cjcj::chir.MangleType
 import cjcj::option.{ArchType, OSType}
-import cjcj::utils.CJC_ASSERT
+import cjcj::utils.{CJC_ASSERT, CJC_ASSERT_WITH_MSG}
 
 private let LLVM_POINTER_TYPE_KIND: Int32 = 12
 
-public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(applyExpr) <- (chirExpr as Apply)) {
-        let apply = CHIRApplyWrapper(applyExpr)
-        irBuilder.SetCHIRExpr(apply)
-        irBuilder.EmitLocation(apply)
-        let callee = applyExpr.GetCallee()
-        let result = GenerateApply(irBuilder, callee, applyExpr.GetArgs(),
-            thisType: applyExpr.GetThisType(), instTypeArgs: applyExpr.GetInstantiatedTypeArgs())
-        return result
-    }
-    if (let Some(tryApplyExpr) <- (chirExpr as TryApply)) {
-        let apply = CHIRApplyWrapper(tryApplyExpr)
-        irBuilder.SetCHIRExpr(apply)
-        irBuilder.EmitLocation(apply)
-        return GenerateApply(irBuilder, tryApplyExpr.GetCallee(), tryApplyExpr.GetArgs(),
-            thisType: tryApplyExpr.GetThisType(),
-            instTypeArgs: tryApplyExpr.GetInstantiatedTypeArgs())
-    }
-    if (chirExpr.GetNumOfNonSuccessorOperands() == 0) {
-        return LLVMNullValue()
-    }
-    let args = ArrayList<Value>()
-    var idx: Int64 = 1
-    while (idx < chirExpr.GetNumOfNonSuccessorOperands()) {
-        args.add(chirExpr.GetOperand(idx))
-        idx++
-    }
-    return GenerateApply(irBuilder, chirExpr.GetOperand(0), args)
+public func EmitCallLikeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    let expected = chirExpr.Operand(0).AsFunction().map({ fn => fn.GetGenericTypeParamsRef().size }) ?? 0
+    CJC_ASSERT_WITH_MSG(Int64(chirExpr.TypesSpan(0).len) == expected,
+        "Incorrect ApplyExpr from CHIR, type arguments are missing.")
+    irBuilder.EmitLocation(chirExpr)
+    return GenerateApply(irBuilder, chirExpr.Operand(0), chirExpr.GetArgs(), thisType: chirExpr.GetThisType(),
+        instTypeArgs: chirExpr.GetInstantiatedTypeArgs())
 }
 
-public func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList<Value>): LLVMValueRef {
+public func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands): LLVMValueRef {
     return GenerateApply(irBuilder, callee, args, thisType: None)
 }
 
-private func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList<Value>,
+private func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands,
     thisType!: Option<Type>, instTypeArgs!: ArrayList<Type> = ArrayList<Type>()): LLVMValueRef {
     return GenerateApply(irBuilder, callee, args, callType: None, isMethodType: false, isStaticMethodType: false,
         thisType: thisType, instTypeArgs: instTypeArgs)
 }
 
-public func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList<Value>, callType!: Option<FuncType>,
+public func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands, callType!: Option<FuncType>,
     isMethodType!: Bool, isStaticMethodType!: Bool): LLVMValueRef {
     return GenerateApply(irBuilder, callee, args, callType: callType, isMethodType: isMethodType,
         isStaticMethodType: isStaticMethodType, thisType: None)
 }
 
-public func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList<Value>, callType!: Option<FuncType>,
+public func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands, callType!: Option<FuncType>,
     isMethodType!: Bool, isStaticMethodType!: Bool, instTypeArgs!: ArrayList<Type>): LLVMValueRef {
     return GenerateApply(irBuilder, callee, args, callType: callType, isMethodType: isMethodType,
         isStaticMethodType: isStaticMethodType, thisType: None, instTypeArgs: instTypeArgs)
 }
 
-private func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList<Value>, callType!: Option<FuncType>,
+private func GenerateApply(irBuilder: IRBuilder2, callee: ArenaVal, args: ArenaOperands, callType!: Option<FuncType>,
     isMethodType!: Bool, isStaticMethodType!: Bool, thisType!: Option<Type>,
     instTypeArgs!: ArrayList<Type> = ArrayList<Type>()): LLVMValueRef {
     let cgMod = irBuilder.GetCGModule()
@@ -80,7 +49,8 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList
         }
     }
     let argValues = ArrayList<CGValue>()
-    for (arg in args) {
+    for (operandIndex in 0..args.size) {
+        let arg = args[operandIndex]
         argValues.add(irBuilder.GetCGModule().GetMappedCGValue(arg))
     }
     var thisTypeInfoArg: Option<LLVMValueRef> = None
@@ -145,14 +115,14 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList
             var selectedFuncTy = cgFuncTy
             var rawFunction = SelectImportedGenericStructCtorEntry(irBuilder, callee, cgFunctionValue, cgFuncTy)
             var funcPtrType = unsafe { LLVMPointerType(cgFuncTy.GetLLVMFunctionType(), 0u32) }
-            if (!callee.TestAttr(Attribute.STATIC) && !argValues.isEmpty() && IsStructOrExtendMethod(callee)) {
+            if (!callee.TestAttr(Attribute.STATIC) && !argValues.isEmpty() && IsStructOrExtendMethod(callee.AsFunction().getOrThrow())) {
                 let firstArgType = unsafe { LLVMTypeOf(argValues[0].GetRawValue()) }
                 if (!firstArgType.isNull() && unsafe { LLVMGetTypeKind(firstArgType) } == LLVM_POINTER_TYPE_KIND &&
                     unsafe { LLVMGetPointerAddressSpace(firstArgType) } == 1u32 &&
                     cgMod.GetCGContext().GetBasePtrOf(argValues[0].GetRawValue()).isNone()) {
                     let wrapper = cgFunctionValue.GetWrapperFunction()
                     CJC_ASSERT(!wrapper.isNull())
-                    selectedFuncTy = (CGType.GetOrCreateWithNode(cgMod, callee,
+                    selectedFuncTy = (CGType.GetOrCreateWithNode(cgMod, callee.AsFunction().getOrThrow(),
                         allowBasePtr: true, forWrapper: true) as CGFunctionType).getOrThrow()
                     funcPtrType = unsafe { LLVMTypeOf(wrapper) }
                     rawFunction = wrapper
@@ -162,7 +132,7 @@ private func GenerateApply(irBuilder: IRBuilder2, callee: Value, args: ArrayList
             return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(selectedFuncTy, castedCallee,
                 argValues, None, instTypeArgs, thisTypeInfoArg: thisTypeInfoArg, name: "call")
         }
-        let functionType = (CGType.GetOrCreateWithNode(cgMod, callee) as CGFunctionType).getOrThrow()
+        let functionType = (CGType.GetOrCreateWithNode(cgMod, callee.AsFunction().getOrThrow()) as CGFunctionType).getOrThrow()
         let typedCallee = irBuilder.CreateBitCast(cgFunctionValue.GetRawFunction(),
             unsafe { LLVMPointerType(functionType.GetLLVMFunctionType(), 0u32) }, name: "call.callee")
         return irBuilder.CreateCallOrInvokeWithMethodTypeInfo(functionType, typedCallee, argValues,
@@ -524,10 +494,11 @@ private func HandleForeignFuncCall(cgMod: CGModule, irBuilder: IRBuilder2, args:
     return processedArgs
 }
 
-private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Value, calleeValue: CGValue,
-    chirArgs: ArrayList<Value>, funcTy: FuncType): LLVMValueRef {
+private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: ArenaVal, calleeValue: CGValue,
+    chirArgs: ArenaOperands, funcTy: FuncType): LLVMValueRef {
     let args = ArrayList<CGValue>()
-    for (arg in chirArgs) {
+    for (operandIndex in 0..chirArgs.size) {
+        let arg = chirArgs[operandIndex]
         let argTy = arg.GetType().getOrThrow()
         if (IsZeroSizedTypeInC(cgMod, argTy)) {
             continue
@@ -562,7 +533,7 @@ private func HandleApplyCFunc(cgMod: CGModule, irBuilder: IRBuilder2, callee: Va
     return cffi.ProcessCallRet(chirRetTy, ret, sret, irBuilder)
 }
 
-private func SelectImportedGenericStructCtorEntry(irBuilder: IRBuilder2, callee: Value, cgFunctionValue: CGFunction,
+private func SelectImportedGenericStructCtorEntry(irBuilder: IRBuilder2, callee: ArenaVal, cgFunctionValue: CGFunction,
     cgFuncTy: CGFunctionType): LLVMValueRef {
     let fn = callee.AsFunction() ?? return cgFunctionValue.GetRawFunction()
     if (!fn.TestAttr(Attribute.IMPORTED) || !fn.IsConstructor() || !ImportedGenericStructCtorNeedsWithoutTI(fn)) {

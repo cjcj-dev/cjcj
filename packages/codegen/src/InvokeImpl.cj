@@ -1,45 +1,26 @@
 package cjcj::codegen
 
+import cjcj::chir.*
 import std.collection.*
-import cjcj::chir.Attribute
-import cjcj::chir.ClassDef
-import cjcj::chir.ClassType
-import cjcj::chir.Expression
-import cjcj::chir.GetMethodIdxInAutoEnvObject
-import cjcj::chir.GetTypeQualifiedName
-import cjcj::chir.Invoke
-import cjcj::chir.InvokeStatic
-import cjcj::chir.TryInvokeStatic
-import cjcj::chir.TryInvoke
-import cjcj::chir.Type
 import cjcj::option.{OptimizationLevel, enumIndex}
 import cjcj::utils.CJC_ASSERT
 
-public func GenerateInvokeExpression(irBuilder: IRBuilder2, chirExpr: Expression): LLVMValueRef {
-    if (let Some(invokeExpr) <- (chirExpr as Invoke)) {
-        return GenerateInvoke(irBuilder, CHIRInvokeWrapper(invokeExpr))
-    }
-    if (let Some(tryInvokeExpr) <- (chirExpr as TryInvoke)) {
-        return GenerateInvoke(irBuilder, CHIRInvokeWrapper(tryInvokeExpr))
-    }
-    if (let Some(invokeStaticExpr) <- (chirExpr as InvokeStatic)) {
-        return GenerateInvokeStatic(irBuilder, CHIRInvokeStaticWrapper(invokeStaticExpr))
-    }
-    if (let Some(tryInvokeStaticExpr) <- (chirExpr as TryInvokeStatic)) {
-        return GenerateInvokeStatic(irBuilder, CHIRInvokeStaticWrapper(tryInvokeStaticExpr))
-    }
-    return LLVMNullValue()
+public func GenerateInvokeExpression(irBuilder: IRBuilder2, chirExpr: ArenaExpr): LLVMValueRef {
+    if (chirExpr.IsInvoke()) { return GenerateInvoke(irBuilder, chirExpr) }
+    return GenerateInvokeStatic(irBuilder, chirExpr)
 }
 
-private func GenerateInvoke(irBuilder: IRBuilder2, invoke: CHIRInvokeWrapper): LLVMValueRef {
-    irBuilder.SetCHIRExpr(invoke)
+private func GenerateInvoke(irBuilder: IRBuilder2, invoke: ArenaExpr): LLVMValueRef {
+
     let cgMod = irBuilder.GetCGModule()
     let argValues = ArrayList<CGValue>()
-    for (arg in invoke.GetArgs()) {
+    let operands = invoke.GetArgs()
+    for (operandIndex in 0..operands.size) {
+        let arg = operands[operandIndex]
         argValues.add(cgMod.GetMappedCGValue(arg))
     }
-    let objectRawValue = cgMod.GetMappedCGValue(invoke.GetObject()).GetRawValue()
-    let objectType = DeRef(invoke.GetObject().GetType().getOrThrow())
+    let objectRawValue = cgMod.GetMappedCGValue(invoke.Operand(1)).GetRawValue()
+    let objectType = DeRef(invoke.Operand(1).GetType().getOrThrow())
     let instTypeArgs = invoke.GetInstantiatedTypeArgs()
     let typeExtra = TypeExtraInfo(0u32, true, false, true, instTypeArgs)
     let concreteFuncType =
@@ -57,23 +38,23 @@ private func GenerateInvoke(irBuilder: IRBuilder2, invoke: CHIRInvokeWrapper): L
         None, instTypeArgs)
     CJC_ASSERT(!irBuilder.HasFusedOuterTypeInfo())
     GenIRToUnboxResult(irBuilder, objectRawValue,
-        invoke.TestVritualMethodAttr(Attribute.MUT))
+        invoke.Operand(0).TestAttr(Attribute.MUT))
     return result
 }
 
 private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMValueRef,
-    invokeExpr: CHIRInvokeExpr, outerTypeInfoArgNeeded!: Bool = false): LLVMValueRef {
+    invokeExpr: ArenaExpr, outerTypeInfoArgNeeded!: Bool = false): LLVMValueRef {
     let cgCtx = irBuilder.GetCGContext()
     if (VirtualCallCanBeHoisted(irBuilder, invokeExpr)) {
         let prepForVirtualCallBB = irBuilder.CreateAndInsertBasicBlocks(
             ArrayList<String>([GenNameForBB("prepForVirtualCall.bb")]))[0]
-        invokeExpr.SetPrepForVirtualCallBB(prepForVirtualCallBB)
+        invokeExpr.state.prepForVirtualCallBB = prepForVirtualCallBB
         irBuilder.CreateBr(prepForVirtualCallBB)
         irBuilder.SetInsertPoint(prepForVirtualCallBB)
     }
     let introType = (invokeExpr.GetOuterType(cgCtx.GetCHIRBuilder()) as ClassType).getOrThrow()
     let introTi = irBuilder.CreateTypeInfo(introType)
-    let vtableOffset = invokeExpr.GetVirtualMethodOffset(irBuilder.GetCGModule())
+    let vtableOffset = invokeExpr.InvokeMethodOffset()
     let idxOfVFunc = irBuilder.GetInt64(Int64(vtableOffset))
     // The lookup call that carries the objType (VFE) metadata.
     var lookupCall = LLVMNullValue()
@@ -85,7 +66,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
         if (outerTypeInfoArgNeeded && CanFuseOuterTypeInfoLookup(irBuilder, invokeExpr, introType)) {
             let fusedLookup = irBuilder.CallIntrinsicMTableAndOuterType(mtableArgs)
             lookupCall = fusedLookup
-            irBuilder.SetFusedOuterTypeInfo(invokeExpr.GetExpression(), irBuilder.CreateExtractValue(fusedLookup, 1u32))
+            irBuilder.SetFusedOuterTypeInfo(invokeExpr, irBuilder.CreateExtractValue(fusedLookup, 1u32))
             irBuilder.CreateExtractValue(fusedLookup, 0u32)
         } else {
             lookupCall = irBuilder.CallIntrinsicMTable(mtableArgs)
@@ -103,10 +84,10 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
     }
     let ctx = irBuilder.GetLLVMContext()
     LLVMSetInstructionMetadata(ctx, lookupCall, "objType", LLVMCreateMDTuple(ctx, UnwindGenericRelateType(ctx, introType)))
-    let prepForVirtualCallBB = invokeExpr.GetPrepForVirtualCallBB()
+    let prepForVirtualCallBB = invokeExpr.state.prepForVirtualCallBB
     if (!prepForVirtualCallBB.isNull()) {
         cgCtx.AddVirtualCallInfo4LICM(irBuilder.GetInsertCGFunction().getOrThrow(),
-            VirtualCallInfo4LICM(prepForVirtualCallBB, funcPtr, invokeExpr.GetThisType(false).getOrThrow(), introType,
+            VirtualCallInfo4LICM(prepForVirtualCallBB, funcPtr, invokeExpr.GetThisType(fromObj: false).getOrThrow(), introType,
                 vtableOffset))
         let prepForVirtualCallEndBB = irBuilder.CreateAndInsertBasicBlocks(
             ArrayList<String>([GenNameForBB("prepForVirtualCall.end")]))[0]
@@ -123,14 +104,14 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
 // GetObject), the same interface TypeInfo and method offset. InvokeStatic,
 // AutoEnv receivers and LICM-prepared sites keep the original two lookups.
 // Each execution still performs its own runtime lookup; nothing is cached.
-private func CanFuseOuterTypeInfoLookup(irBuilder: IRBuilder2, invokeExpr: CHIRInvokeExpr,
+private func CanFuseOuterTypeInfoLookup(irBuilder: IRBuilder2, invokeExpr: ArenaExpr,
     introType: ClassType): Bool {
-    if (!invokeExpr.GetPrepForVirtualCallBB().isNull()) {
+    if (!invokeExpr.state.prepForVirtualCallBB.isNull()) {
         return false
     }
-    match (invokeExpr as CHIRInvokeWrapper) {
+    match (invokeExpr.AsInvoke()) {
         case Some(invoke) =>
-            if (DeRef(invoke.GetObject().GetType().getOrThrow()).IsAutoEnv()) {
+            if (DeRef(invoke.Operand(1).GetType().getOrThrow()).IsAutoEnv()) {
                 return false
             }
         case None => return false
@@ -138,18 +119,18 @@ private func CanFuseOuterTypeInfoLookup(irBuilder: IRBuilder2, invokeExpr: CHIRI
     return irBuilder.GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(introType)
 }
 
-private func VirtualCallCanBeHoisted(irBuilder: IRBuilder2, callExprWrapper: CHIRCallExpr): Bool {
+private func VirtualCallCanBeHoisted(irBuilder: IRBuilder2, callExprWrapper: ArenaExpr): Bool {
     let options = irBuilder.GetCGContext().GetCompileOptions()
     if (enumIndex(options.optimizationLevel) < enumIndex(OptimizationLevel.O2)) {
         return false
     }
-    return callExprWrapper.GetThisType(false).getOrThrow().IsGeneric()
+    return callExprWrapper.GetThisType(fromObj: false).getOrThrow().IsGeneric()
 }
 
-private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: CHIRInvokeWrapper): LLVMValueRef {
+private func GenerateFuncPtrForAutoEnv(irBuilder: IRBuilder2, invoke: ArenaExpr): LLVMValueRef {
     let i8PtrTy = unsafe { LLVMPointerType(LLVMInt8TypeInContext(irBuilder.GetLLVMContext().raw), 0u32) }
     let methodIdx = GetMethodIdxInAutoEnvObject(invoke.GetMethodName())
-    let objectRawValue = irBuilder.GetCGModule().GetMappedCGValue(invoke.GetObject()).GetRawValue()
+    let objectRawValue = irBuilder.GetCGModule().GetMappedCGValue(invoke.Operand(1)).GetRawValue()
     let payload = irBuilder.GetPayloadFromObject(objectRawValue)
     let typedPayload = irBuilder.CreateBitCast(payload, unsafe { LLVMPointerType(i8PtrTy, 1u32) },
         name: "virtualFPtr")
@@ -202,14 +183,16 @@ private func GetVTableSizeOf(ownerTy: Type): Int64 {
     return 1
 }
 
-private func GenerateInvokeStatic(irBuilder: IRBuilder2, invokeStatic: CHIRInvokeStaticWrapper): LLVMValueRef {
-    irBuilder.SetCHIRExpr(invokeStatic)
+private func GenerateInvokeStatic(irBuilder: IRBuilder2, invokeStatic: ArenaExpr): LLVMValueRef {
+
     let cgMod = irBuilder.GetCGModule()
     let argValues = ArrayList<CGValue>()
-    for (arg in invokeStatic.GetArgs()) {
+    let operands = invokeStatic.GetArgs()
+    for (operandIndex in 0..operands.size) {
+        let arg = operands[operandIndex]
         argValues.add(cgMod.GetMappedCGValue(arg))
     }
-    let thisTI = cgMod.GetMappedCGValue(invokeStatic.GetRTTIValue()).GetRawValue()
+    let thisTI = cgMod.GetMappedCGValue(invokeStatic.Operand(1)).GetRawValue()
     let rawFuncPtr = GenerateFuncPtrForNonAutoEnv(irBuilder, thisTI, invokeStatic)
     let instTypeArgs = invokeStatic.GetInstantiatedTypeArgs()
     let typeExtra = TypeExtraInfo(0u32, true, true, false, instTypeArgs)

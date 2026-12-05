@@ -23,7 +23,7 @@ class ArenaCodeGenPerfTest {
     }
 
     @TestCase
-    func emissionProjectsOnlyLiveValuesAndBlocks(): Unit {
+    func emissionMapsOnlyLiveValuesAndBlocks(): Unit {
         let c = CHIRContext()
         let builder = CHIRBuilder(c)
         let pkg = builder.CreatePackage("arena_bridge_perf")
@@ -71,18 +71,12 @@ class ArenaCodeGenPerfTest {
         let cgMod = CGModule(part, context)
         try {
             cgMod.WithArenaBody(fn, reader, { body =>
-                @Expect(refEq(body.ParameterAt(0).GetOwnerFunc().getOrThrow(), fn))
+                @Expect(refEq(body.ParameterAt(0).state.function, fn))
                 @Expect(body.ParameterAt(0).TestAttr(Attribute.READONLY))
                 @Expect(body.ReturnValue().getOrThrow().IsRetValue())
-                @Expect(refEq(body.ReturnValue().getOrThrow().GetExpr().getOrThrow(), body.ExpressionAt(block.firstExpr)))
-                @Expect(body.BlockAt(root.entry).TestAttr(Attribute.INITIALIZER))
-                @Expect(body.IsValueDecoded(liveLiteral))
-                @Expect(refEq(body.ValueAt(liveLiteral), body.ExpressionAt(literalExpr).GetOperand(0)))
-                var decodedDead = 0
-                for (i in deadStart..reader.ValueCount() where body.IsValueDecoded(reader.ValueIdAt(i))) {
-                    decodedDead++
-                }
-                @Expect(decodedDead, 0)
+                @Expect(body.ReturnValue().getOrThrow().DefExpr().getOrThrow() == body.ExpressionAt(block.firstExpr))
+                @Expect(body.ValueAt(block.value).TestAttr(Attribute.INITIALIZER))
+                @Expect(body.ValueAt(liveLiteral) == body.ExpressionAt(literalExpr).Operand(0))
                 // The load tables stay unallocated until a Debug node writes a slot.
                 let slotOwner = body.ParameterAt(0)
                 @Expect(body.hasValuesToLoad, false)
@@ -92,6 +86,9 @@ class ArenaCodeGenPerfTest {
                 @Expect(body.hasValuesToLoad, false)
                 @Expect(body.hasBoxedValuesToLoad, false)
                 EmitFunctionIR(cgMod, fn)
+                @Expect(body.mappedBlocks[Int64(root.entry)].isSome())
+                @Expect(body.mappedBlocks[Int64(detached)].isNone())
+                for (i in deadStart..reader.ValueCount()) { @Expect(body.mappedValues[Int64(i)].isNone()) }
                 cgMod.SetValuesToLoad(slotOwner, LLVMNullType(), LLVMNullValue())
                 @Expect(body.hasValuesToLoad, true)
                 @Expect(cgMod.GetValuesToLoad(slotOwner).isSome())

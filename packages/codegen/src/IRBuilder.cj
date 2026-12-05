@@ -1,43 +1,8 @@
 package cjcj::codegen
 
+import cjcj::chir.*
+import std.sync.Mutex
 import std.collection.*
-import cjcj::chir.Apply
-import cjcj::chir.TryApply
-import cjcj::chir.Attribute
-import cjcj::chir.BoolLiteral
-import cjcj::chir.BoxType
-import cjcj::chir.ClassType
-import cjcj::chir.CPointerType
-import cjcj::chir.CustomType
-import cjcj::chir.Debug
-import cjcj::chir.EnumType
-import cjcj::chir.Expression
-import cjcj::chir.ExprId
-import cjcj::chir.ExprKind
-import cjcj::chir.Field
-import cjcj::chir.FloatLiteral
-import cjcj::chir.FuncType
-import cjcj::chir.Function
-import cjcj::chir.GetMethodIdxInAutoEnvObject
-import cjcj::chir.IntLiteral
-import cjcj::chir.IntrinsicKind
-import cjcj::chir.IsLocalLoweringSymbol
-import cjcj::chir.LiteralValue
-import cjcj::chir.Load
-import cjcj::chir.LocalVar
-import cjcj::chir.{CHIRMode, ModalInfo, RawArrayType}
-import cjcj::chir.RuneLiteral
-import cjcj::chir.Store
-import cjcj::chir.StringLiteral
-import cjcj::chir.StructType
-import cjcj::chir.TupleType
-import cjcj::chir.Type
-import cjcj::chir.RefType
-import cjcj::chir.TypeCast
-import cjcj::chir.TypeKind
-import cjcj::chir.Value
-import cjcj::chir.VArrayBuilder
-import cjcj::chir.VArrayType
 import cjcj::option.{ArchType, EnvironmentType, OptimizationLevel, enumIndex}
 import cjcj::utils.{CJC_ABORT, CJC_ASSERT, IsDebugAssertEnabled, InternalError, StaticCast}
 
@@ -62,6 +27,9 @@ private let GCWRITE_GENERIC_INTRINSIC_NAME: String = "llvm.cj.gcwrite.generic"
 private let GCWRITE_GENERIC_PAYLOAD_INTRINSIC_NAME: String = "llvm.cj.gcwrite.generic.payload"
 private let GCREAD_GENERIC_PAYLOAD_INTRINSIC_NAME: String = "llvm.cj.gcread.generic.payload"
 internal let MALLOC_OBJECT_INTRINSIC_NAME: String = "llvm.cj.malloc.object"
+private let localDiagnosticMutex = Mutex()
+private let localDiagnosticPosition = Expression(ExprKind.DEBUGEXPR, None)
+
 private let CJ_MEMSET_INTRINSIC_NAME: String = "llvm.cj.memset"
 private let GCWRITE_REF_INTRINSIC_NAME: String = "llvm.cj.gcwrite.ref"
 private let GCREAD_WEAK_REF_INTRINSIC_NAME: String = "llvm.cj.gcread.weakref"
@@ -88,54 +56,37 @@ private let LLVM_VECTOR_TYPE_KIND: Int32 = 13
 private let LLVM_SCALABLE_VECTOR_TYPE_KIND: Int32 = 17
 
 // Upstream 1bac07c4 CJNativeIRBuilder.cpp:27-92.
-private func IsIgnoredExprBetweenTailCallAndExit(expr: Expression, retValue: LocalVar,
-    applyResult: LocalVar): Bool {
-    if (expr.GetExprKind() == ExprKind.DEBUGEXPR) {
+private func IsIgnoredExprBetweenTailCallAndExit(expr: ArenaExpr, retValue: ArenaVal,
+    applyResult: ArenaVal): Bool {
+    if (expr.Kind() == ExprKind.DEBUGEXPR) {
         return true
     }
-    if (expr.GetExprKind() != ExprKind.STORE) {
+    if (expr.Kind() != ExprKind.STORE) {
         return false
     }
-    let store = (expr as Store).getOrThrow()
-    if (store.GetLocation() != retValue) {
+    let store = expr
+    if (store.Operand(1) != retValue) {
         return false
     }
-    let value = store.GetValue()
+    let value = store.Operand(0)
     return value == applyResult || value.GetType().getOrThrow().IsUnit()
 }
 
-private func IsTailPositionApply(cgMod: CGModule, applyWrapper: CHIRCallExpr): Bool {
-    let callerFunc = applyWrapper.GetTopLevelFunc().getOrThrow()
+private func IsTailPositionApply(cgMod: CGModule, applyWrapper: ArenaExpr): Bool {
+    let callerFunc = applyWrapper.TopLevelFunc()
     let retValue = cgMod.GetCodeGenReturnValue(callerFunc) ?? return false
-    let applyExpr = applyWrapper.GetExpression()
-    let applyResult = applyExpr.GetResult().getOrThrow()
-    let parentBlock = applyExpr.GetParentBlock().getOrThrow()
-    let terminator = parentBlock.GetTerminator() ?? return false
-    if (terminator.GetExprKind() != ExprKind.EXIT) {
-        return false
-    }
-    let exprs = parentBlock.GetNonTerminatorExpressions()
-    var applyIndex: Int64 = 0
-    while (applyIndex < exprs.size && exprs[applyIndex] != applyExpr) {
-        applyIndex++
-    }
-    if (applyIndex == exprs.size) {
-        return false
-    }
+    let applyExpr = applyWrapper
+    let applyResult = applyExpr.Result().getOrThrow()
+    var id = applyExpr.Next()
     var seenApplyResultStore = false
-    for (index in applyIndex + 1 .. exprs.size) {
-        let expr = exprs[index]
-        if (!IsIgnoredExprBetweenTailCallAndExit(expr, retValue, applyResult)) {
-            return false
-        }
-        if (let Some(store) <- (expr as Store)) {
-            if (store.GetLocation() == retValue &&
-                (store.GetValue() == applyResult || store.GetValue().GetType().getOrThrow().IsUnit())) {
-                seenApplyResultStore = true
-            }
-        }
+    while (id != ARENA_INVALID_ID) {
+        let expr = applyExpr.state.ExpressionAt(id)
+        if (expr.Kind() == ExprKind.EXIT) { return seenApplyResultStore }
+        if (!IsIgnoredExprBetweenTailCallAndExit(expr, retValue, applyResult)) { return false }
+        if (expr.Kind() == ExprKind.STORE) { seenApplyResultStore = true }
+        id = expr.Next()
     }
-    return seenApplyResultStore
+    return false
 }
 
 private func SignedInt64Bits(value: Int64): UInt64 {
@@ -145,17 +96,17 @@ private func SignedInt64Bits(value: Int64): UInt64 {
     return 0x8000000000000000u64 + UInt64(value - Int64.Min)
 }
 
-private func IsLoadExprForAllocatedGenericRef(chirExpression: Expression): Bool {
-    if (chirExpression.GetExprKind() != ExprKind.LOAD) {
+private func IsLoadExprForAllocatedGenericRef(chirExpression: ArenaExpr): Bool {
+    if (chirExpression.Kind() != ExprKind.LOAD) {
         return false
     }
-    let loadExpression = (chirExpression as Load).getOrThrow()
-    let location = loadExpression.GetLocation()
+    let loadExpression = chirExpression
+    let location = loadExpression.Operand(0)
     if (!location.IsLocalVar() || !IsGenericRef(location.GetType().getOrThrow())) {
         return false
     }
-    let locationExpr = (location as LocalVar).getOrThrow().GetExpr().getOrThrow()
-    let locationExprKind = locationExpr.GetExprKind()
+    let locationExpr = location.AsLocalVar().getOrThrow().DefExpr().getOrThrow()
+    let locationExprKind = locationExpr.Kind()
     return locationExprKind == ExprKind.ALLOCATE || locationExprKind == ExprKind.TRY_ALLOCATE
 }
 
@@ -648,12 +599,11 @@ public class IRBuilder2 <: Resource {
     private let cgMod: CGModule
     private let builder: LLVMBuilderHandle
     private let nameAddressTemporaries: Bool
-    private var chirExpr: Option<CHIRExprWrapper> = None
-    private var arenaExprId: Option<ExprId> = None
+    private var chirExpr: Option<ArenaExpr> = None
     // Outer TypeInfo already produced by a fused interface lookup
     // (llvm.cj.get.mtable.func.outertype) for one Invoke/TryInvoke. It is
     // consumed once, by CreateOuterTypeInfo for that same CHIR expression.
-    private var fusedOuterTypeInfo: Option<(Expression, LLVMValueRef)> = None
+    private var fusedOuterTypeInfo: Option<(ArenaExpr, LLVMValueRef)> = None
     private var cgFunction: Option<CGFunction> = None
     private var closed: Bool = false
     // LLVM copies the arrays synchronously. Between Copy and the native call, helpers must
@@ -683,26 +633,12 @@ public class IRBuilder2 <: Resource {
     }
 
     // The arena body already selected the CGFunction, including its with-TI wrapper.
-    func SetArenaExpression(expr: CHIRExprWrapper, id: ExprId): Unit {
+    func SetArenaExpression(expr: ArenaExpr): Unit {
         chirExpr = Some(expr)
-        arenaExprId = Some(id)
+        expr.state.prepForVirtualCallBB = LLVMNullBasicBlock()
     }
 
-    public func SetCHIRExpr(chirExprWrapper: CHIRExprWrapper, arenaExpr!: Option<ExprId> = None): Unit {
-        // Call and invoke lowering can replace the wrapper for the same expression.
-        if (arenaExpr.isSome()) {
-            arenaExprId = arenaExpr
-        } else if (arenaExprId.isSome() && let Some(previous) <- chirExpr &&
-            previous.GetExpression().nodeId != chirExprWrapper.GetExpression().nodeId) {
-            arenaExprId = None
-        }
-        chirExpr = chirExprWrapper
-        if (let Some(topLevelFunc) <- chirExprWrapper.GetTopLevelFunc()) {
-            cgFunction = cgMod.GetOrInsertCGFunction(topLevelFunc)
-        }
-    }
-
-    public func EmitLocation(debugNode: CHIRExprWrapper, removable!: Bool = false): Unit {
+    public func EmitLocation(debugNode: ArenaExpr, removable!: Bool = false): Unit {
         if (!cgMod.GetCGContext().IsLineInfoEnabled()) {
             return
         }
@@ -712,31 +648,31 @@ public class IRBuilder2 <: Resource {
         }
     }
 
-    public func EmitDeclare(debugNode: Debug, pointerWrapper!: Bool = false): Unit {
+    public func EmitDeclare(debugNode: ArenaExpr, pointerWrapper!: Bool = false): Unit {
         CJC_ASSERT(cgMod.GetCGContext().GetCompileOptions().enableCompileDebug)
         cgMod.GetDIBuilder().getOrThrow().EmitDeclare(debugNode, GetInsertBlock(), pointerWrapper: pointerWrapper)
-        EmitLocation(CHIRExprWrapper(debugNode))
+        EmitLocation(debugNode)
     }
 
-    public func CreateLocalVarPointer(debugNode: Debug, cgValue: CGValue): Unit {
+    public func CreateLocalVarPointer(debugNode: ArenaExpr, cgValue: CGValue): Unit {
         CJC_ASSERT(cgMod.GetCGContext().GetCompileOptions().enableCompileDebug)
         let cgType = cgValue.GetCGType().getOrThrow()
         let arg = cgValue.GetRawValue()
         let argType = unsafe { LLVMTypeOf(arg) }
-        let tmpArg = CreateEntryAlloca(argType, name: debugNode.GetSrcCodeIdentifier() + ".debug")
+        let tmpArg = CreateEntryAlloca(argType, name: debugNode.DebugName() + ".debug")
         let inst = CreateStore(arg, tmpArg)
         unsafe {
             LLVMInstructionSetDebugLoc(tmpArg, LLVMNullMetadata())
             LLVMInstructionSetDebugLoc(inst, LLVMNullMetadata())
         }
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(tmpArg, cgType))
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(tmpArg, cgType))
         EmitDeclare(debugNode)
-        cgMod.SetValuesToLoad(debugNode.GetValue(), argType, tmpArg)
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(arg, cgType))
+        cgMod.SetValuesToLoad(debugNode.Operand(0), argType, tmpArg)
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(arg, cgType))
     }
 
-    public func CreateUnBoxDeclare(debugNode: Debug, cgValue: CGValue): Unit {
-        let operandTy = DeRef(debugNode.GetOperand(0).GetType().getOrThrow())
+    public func CreateUnBoxDeclare(debugNode: ArenaExpr, cgValue: CGValue): Unit {
+        let operandTy = DeRef(debugNode.Operand(0).GetType().getOrThrow())
         CJC_ASSERT(operandTy.IsClass())
         let capturedTy = (operandTy as ClassType).getOrThrow().GetClassDef().GetDirectInstanceVar(0).ty
         let capturedCGType = CGType.GetOrCreate(cgMod, capturedTy)
@@ -750,19 +686,19 @@ public class IRBuilder2 <: Resource {
         CJC_ASSERT(unsafe { LLVMGetTypeKind(LLVMTypeOf(ret)) } == LLVM_POINTER_TYPE_KIND)
         let i8PtrTy1 = unsafe { LLVMPointerType(LLVMInt8TypeInContext(GetLLVMContext().raw), 1u32) }
         let alloca = if (capturedCGType.IsRefType() || capturedCGType.IsStructType()) {
-            let value = CreateEntryAlloca(i8PtrTy1, name: debugNode.GetSrcCodeIdentifier() + ".debug")
+            let value = CreateEntryAlloca(i8PtrTy1, name: debugNode.DebugName() + ".debug")
             let bitCast = CreateBitCast(ret, i8PtrTy1)
             CreateStore(bitCast, value)
             value
         } else {
             let value = CreateEntryAlloca(unsafe { LLVMTypeOf(ret) },
-                name: debugNode.GetSrcCodeIdentifier() + ".debug")
+                name: debugNode.DebugName() + ".debug")
             CreateStore(ret, value)
             value
         }
         cgMod.GetDIBuilder().getOrThrow().EmitUnBoxDeclare(debugNode, DeRef(capturedTy),
-            debugNode.GetSrcCodeIdentifier(), alloca, GetInsertBlock())
-        EmitLocation(CHIRExprWrapper(debugNode))
+            debugNode.DebugName(), alloca, GetInsertBlock())
+        EmitLocation(debugNode)
     }
 
     public func HandleArgPointerType(argType: CGType): LLVMTypeRef {
@@ -770,7 +706,7 @@ public class IRBuilder2 <: Resource {
         return unsafe { LLVMPointerType(elementType, if (argType.IsRefType()) { 1u32 } else { 0u32 }) }
     }
 
-    public func CreateValuePointer(debugNode: Debug, cgValue: CGValue): Unit {
+    public func CreateValuePointer(debugNode: ArenaExpr, cgValue: CGValue): Unit {
         let cgType = cgValue.GetCGType().getOrThrow()
         let isRefType = cgType.IsRefType()
         let arg = cgValue.GetRawValue()
@@ -785,33 +721,33 @@ public class IRBuilder2 <: Resource {
             LLVMInstructionSetDebugLoc(tmpArg, LLVMNullMetadata())
             LLVMInstructionSetDebugLoc(inst, LLVMNullMetadata())
         }
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(tmpArg, cgType))
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(tmpArg, cgType))
         EmitDeclare(debugNode)
         if (!isDeriveType) {
-            cgMod.SetValuesToLoad(debugNode.GetValue(), argType, tmpArg)
+            cgMod.SetValuesToLoad(debugNode.Operand(0), argType, tmpArg)
         }
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(arg, cgType))
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(arg, cgType))
     }
 
-    public func CreateBoxedValueForValueType(debugNode: Debug, cgValue: CGValue): Unit {
+    public func CreateBoxedValueForValueType(debugNode: ArenaExpr, cgValue: CGValue): Unit {
         let curLoc = unsafe { LLVMGetCurrentDebugLocation2(builder.raw) }
         unsafe { LLVMSetCurrentDebugLocation2(builder.raw, LLVMNullMetadata()) }
         let arg = cgValue.GetRawValue()
         let cgType = cgValue.GetCGType().getOrThrow()
-        let payloadSize = GetLayoutSize_32(debugNode.GetValue().GetType().getOrThrow())
+        let payloadSize = GetLayoutSize_32(debugNode.Operand(0).GetType().getOrThrow())
         let argType = unsafe { LLVMTypeOf(arg) }
         let argName = LLVMCStringToString(unsafe { LLVMGetValueName(arg) }) ?? ""
-        let tiValue = CreateTypeInfo(DeRef(debugNode.GetValue().GetType().getOrThrow()))
+        let tiValue = CreateTypeInfo(DeRef(debugNode.Operand(0).GetType().getOrThrow()))
         let thisDebug = CallIntrinsicAllocaGeneric(ArrayList<LLVMValueRef>([tiValue, payloadSize]))
         try (nameCString = unsafe { LibC.mallocCString(argName + ".generic.alloca") }.asResource()) {
             unsafe { LLVMSetValueName2(thisDebug, nameCString.value, UIntNative((argName + ".generic.alloca").size)) }
         }
-        let ty = DeRef(debugNode.GetValue().GetType().getOrThrow())
-        if (debugNode.GetValue().IsParameter()) {
+        let ty = DeRef(debugNode.Operand(0).GetType().getOrThrow())
+        if (debugNode.Operand(0).IsParameter()) {
             let payload = GetPayloadFromObject(thisDebug)
             let castedPtr = CreateBitCast(payload, unsafe { LLVMPointerType(argType, 1u32) })
             let addrType = CGType.GetOrCreate(cgMod,
-                CGType.GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), debugNode.GetValue().GetType().getOrThrow()),
+                CGType.GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), debugNode.Operand(0).GetType().getOrThrow()),
                 extraInfo: TypeExtraInfo(1u32))
             CreateStore(cgValue, CGValue(castedPtr, addrType))
             if (ty.IsStruct()) {
@@ -836,18 +772,20 @@ public class IRBuilder2 <: Resource {
                 unsafe { LLVMSetValueName2(thisDebug, nameCString.value, UIntNative((argName + ".debug").size)) }
             }
         }
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(tempAlloca, cgType))
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(tempAlloca, cgType))
         EmitDeclare(debugNode, pointerWrapper: pointerWrapper)
-        let isStructThis = ty.IsStruct() && debugNode.GetSrcCodeIdentifier() == "this"
-        if (!debugNode.GetValue().IsParameter() || isStructThis) {
-            cgMod.SetBoxedValuesToLoad(debugNode.GetValue(), argType, thisDebug)
+        let isStructThis = ty.IsStruct() && debugNode.DebugName() == "this"
+        if (!debugNode.Operand(0).IsParameter() || isStructThis) {
+            cgMod.SetBoxedValuesToLoad(debugNode.Operand(0), argType, thisDebug)
         }
-        cgMod.SetOrUpdateMappedCGValue(debugNode.GetValue(), CGValue(arg, cgType))
+        cgMod.SetOrUpdateMappedCGValue(debugNode.Operand(0), CGValue(arg, cgType))
         unsafe { LLVMSetCurrentDebugLocation2(builder.raw, curLoc) }
     }
 
-    public func CreateLoadInstForParameter(chirExpression: Expression): Unit {
-        for (operand in chirExpression.GetNonSuccessorOperands()) {
+    public func CreateLoadInstForParameter(chirExpression: ArenaExpr): Unit {
+        let operands = chirExpression.Operands(0)
+        for (operandIndex in 0..operands.size) {
+            let operand = operands[operandIndex]
             if (let Some((elementType, valueToLoad)) <- cgMod.GetValuesToLoad(operand)) {
                 let loadInst = unsafe { LLVMBuildLoad2(builder.raw, elementType, valueToLoad, EMPTY_CSTRING) }
                 SetMemoryAlignment(loadInst, valueToLoad)
@@ -860,8 +798,8 @@ public class IRBuilder2 <: Resource {
             if (let Some((pointerType, boxedValue)) <- cgMod.GetBoxedValuesToLoad(operand)) {
                 let elementType = unsafe { LLVMGetElementType(pointerType) }
                 let managedPointerType = unsafe { LLVMPointerType(elementType, 1u32) }
-                if (chirExpression.GetExprKind() == ExprKind.STORE_ELEMENT_REF &&
-                    chirExpression.GetOperand(1) == operand) {
+                if (chirExpression.Kind() == ExprKind.STORE_ELEMENT_REF &&
+                    chirExpression.Operand(1) == operand) {
                     let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
                     let gep = CreateGEP(i8Type, boxedValue, ArrayList<LLVMValueRef>([GetInt64(Int64(GetPayloadOffset()))]))
                     // The debug box's payload remains in managed memory.
@@ -872,7 +810,7 @@ public class IRBuilder2 <: Resource {
                 }
                 let payload = GetPayloadFromObject(boxedValue)
                 let castedPtr = CreateBitCast(payload, managedPointerType)
-                if (chirExpression.GetExprKind() == ExprKind.STORE && chirExpression.GetOperand(1) == operand) {
+                if (chirExpression.Kind() == ExprKind.STORE && chirExpression.Operand(1) == operand) {
                     FixedCGTypeOfFuncArg(cgMod, operand, castedPtr)
                     continue
                 }
@@ -948,11 +886,15 @@ public class IRBuilder2 <: Resource {
         if (let Some(currentFunction) <- cgFunction) {
             chirFunction = (currentFunction.GetOriginal() as Function)
         }
-        var currentExpression: Option<Expression> = None
-        if (let Some(exprWrapper) <- chirExpr) {
-            currentExpression = Some(exprWrapper.GetExpression())
-        }
-        checker.Check(symbol, chirFunction, currentExpression)
+        if (let Some(expr) <- chirExpr) {
+            // The checker takes a CHIR node solely to read its warning and source positions.
+            // Reuse one detached location carrier across unsupported-target diagnostics.
+            synchronized(localDiagnosticMutex) {
+                localDiagnosticPosition.SetDebugLocation(expr.GetDebugLocation())
+                localDiagnosticPosition.SetDebugLocationInfoForWarning(expr.WarningLocation())
+                checker.Check(symbol, chirFunction, Some(localDiagnosticPosition))
+            }
+        } else { checker.Check(symbol, chirFunction, None) }
     }
 
     public func CheckNoHeapAlloc(operation: String): Unit {
@@ -962,7 +904,7 @@ public class IRBuilder2 <: Resource {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
         let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
-        checker.CheckFunction(id, arenaExprId, operation, body: cgMod.GetFrozenBody(chirFunction))
+        checker.CheckFunction(id, chirExpr.map({ e => e.id }), operation, body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func CheckNoWriteBarrierRec(): Unit {
@@ -972,7 +914,7 @@ public class IRBuilder2 <: Resource {
         let currentFunction = cgFunction ?? return
         let chirFunction = (currentFunction.GetOriginal() as Function) ?? return
         let id = context.arenaSymbols.pkg.FindFunctionId(chirFunction) ?? return ()
-        checker.CheckFunction(id, arenaExprId, body: cgMod.GetFrozenBody(chirFunction))
+        checker.CheckFunction(id, chirExpr.map({ e => e.id }), body: cgMod.GetFrozenBody(chirFunction))
     }
 
     public func GetPtrSize(): UInt64 {
@@ -1313,10 +1255,10 @@ public class IRBuilder2 <: Resource {
             return addr
         }
         if (let Some(currentExpr) <- chirExpr) {
-            let expr = currentExpr.GetExpression()
-            let exprKind = expr.GetExprKind()
+            let expr = currentExpr
+            let exprKind = expr.Kind()
             if (exprKind == ExprKind.INTRINSIC || exprKind == ExprKind.LOAD || exprKind == ExprKind.FIELD) {
-                let elemCHIRType = expr.GetResult().getOrThrow().GetType().getOrThrow()
+                let elemCHIRType = expr.Result().getOrThrow().GetType().getOrThrow()
                 let baseElemTy = DeRef(elemCHIRType)
                 if (baseElemTy.IsGeneric()) {
                     if (IsLoadExprForAllocatedGenericRef(expr)) {
@@ -1402,14 +1344,14 @@ public class IRBuilder2 <: Resource {
             // TerminatorExprDispatcher.cpp:49-66 also returns through a plain slot load.
             var isUntaggedLocalRefLoad = false
             if (let Some(currentExpr) <- chirExpr) {
-                let expression = currentExpr.GetExpression()
-                if (expression.GetExprKind() == ExprKind.EXIT &&
+                let expression = currentExpr
+                if (expression.Kind() == ExprKind.EXIT &&
                     !unsafe { LLVMIsAAllocaInst(addr) }.isNull()) {
                     isUntaggedLocalRefLoad = true
-                } else if (let Some(loadExpr) <- (expression as Load)) {
-                    if (let Some(localVar) <- (loadExpr.GetLocation() as LocalVar)) {
-                        if (let Some(locationExpr) <- localVar.GetExpr()) {
-                            let locationExprKind = locationExpr.GetExprKind()
+                } else if (let Some(loadExpr) <- expression.OfKind(ExprKind.LOAD)) {
+                    if (let Some(localVar) <- loadExpr.Operand(0).AsLocalVar()) {
+                        if (let Some(locationExpr) <- localVar.DefExpr()) {
+                            let locationExprKind = locationExpr.Kind()
                             isUntaggedLocalRefLoad = locationExprKind == ExprKind.ALLOCATE ||
                                 locationExprKind == ExprKind.TRY_ALLOCATE
                         }
@@ -2228,7 +2170,7 @@ public class IRBuilder2 <: Resource {
 
     private func IsCurrentLoadCTypeAggregate(): Bool {
         if (let Some(currentExpr) <- chirExpr) {
-            if (let Some(result) <- currentExpr.GetExpression().GetResult()) {
+            if (let Some(result) <- currentExpr.Result()) {
                 if (let Some(resultType) <- result.GetType()) {
                     return DeRef(resultType).SatisfyCType()
                 }
@@ -2662,6 +2604,23 @@ public class IRBuilder2 <: Resource {
         return unsafe { LLVMConstNull(llvmTy) }
     }
 
+    func CreateLiteralValue(value: ArenaVal, ty: Type): LLVMValueRef {
+        let literal = value.ConstSlot()
+        return match (literal.kind) {
+            case 0 => CreateNullValue(ty)
+            case 1 => if (literal.bits == 0) { GetFalse() } else { GetTrue() }
+            case 2 | 4 =>
+                unsafe { LLVMConstInt(CGType.GetOrCreate(cgMod, ty).GetLLVMType(), literal.bits,
+                    if (literal.kind == 2) { 1 } else { 0 }) }
+            case 3 => unsafe { LLVMConstReal(CGType.GetOrCreate(cgMod, ty).GetLLVMType(), Float64.fromBits(literal.bits)) }
+            case 5 =>
+                let string = value.state.reader.Types().ReadString(UInt32(literal.bits))
+                if (ty.IsMustLocalRegion()) { CreateLocalStringLiteral(string) } else { CreateStringLiteral(string) }
+            case 6 => cgMod.GenerateUnitTypeValue()
+            case _ => throw IllegalStateException("invalid CHIR constant kind")
+        }
+    }
+
     public func CreateLiteralValue(literal: LiteralValue, resultType: Type): LLVMValueRef {
         if (literal.IsUnitLit()) {
             return cgMod.GenerateUnitTypeValue()
@@ -2809,16 +2768,16 @@ public class IRBuilder2 <: Resource {
             let callBase = CreateCallOrInvoke(callee, calleeType.GetLLVMFunctionType(), llvmCallArgs, name: callName)
             if (!unsafe { LLVMIsAFunction(callee) }.isNull() &&
                 HasAttributeAtIndex(callee, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR)) {
-                let currentExpression = chirExpr.getOrThrow().GetExpression()
-                var applyExprWrapper: Option<CHIRApplyWrapper> = None
-                if (let Some(applyExpr) <- (currentExpression as Apply)) {
-                    applyExprWrapper = Some(CHIRApplyWrapper(applyExpr))
-                } else if (let Some(tryApplyExpr) <- (currentExpression as TryApply)) {
-                    applyExprWrapper = Some(CHIRApplyWrapper(tryApplyExpr))
+                let currentExpression = chirExpr.getOrThrow()
+                var applyExprWrapper: Option<ArenaExpr> = None
+                if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
+                    applyExprWrapper = Some(applyExpr)
+                } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
+                    applyExprWrapper = Some(tryApplyExpr)
                 }
                 let applyWrapper = applyExprWrapper.getOrThrow()
-                let caller = cgMod.GetOrInsertCGFunction(applyWrapper.GetTopLevelFunc().getOrThrow())
-                let calleeFunc = cgMod.GetOrInsertCGFunction(applyWrapper.GetCallee())
+                let caller = cgMod.GetOrInsertCGFunction(applyWrapper.TopLevelFunc())
+                let calleeFunc = cgMod.GetOrInsertCGFunction(applyWrapper.Operand(0).AsFunction().getOrThrow())
                 let thisParamType = applyWrapper.GetThisParam().getOrThrow().GetType().getOrThrow()
                 cgMod.GetCGContext().AddCallBaseToReplace(CallBaseToReplaceInfo(callBase, caller, calleeFunc,
                     thisParamType, applyWrapper.IsCalleeStructMutOrCtorMethod()))
@@ -2881,7 +2840,7 @@ public class IRBuilder2 <: Resource {
         return result
     }
 
-    private func ReuseCallerSRetForApply(applyWrapper: CHIRCallExpr, calleeType: CGFunctionType): Bool {
+    private func ReuseCallerSRetForApply(applyWrapper: ArenaExpr, calleeType: CGFunctionType): Bool {
         if (GetCGContext().GetCompileOptions().optimizationLevel == OptimizationLevel.O0) {
             return false
         }
@@ -2902,16 +2861,16 @@ public class IRBuilder2 <: Resource {
         sretTypeInfoArg: Option<LLVMValueRef>, thisTypeInfoArg: Option<LLVMValueRef>,
         name!: String = ""): ArrayList<LLVMValueRef> {
         let callArgs = ArrayList<LLVMValueRef>()
-        var applyExprWrapper: Option<CHIRApplyWrapper> = None
-        var callExprWrapper: Option<CHIRCallExpr> = None
+        var applyExprWrapper: Option<ArenaExpr> = None
+        var callExprWrapper: Option<ArenaExpr> = None
         if (let Some(exprWrapper) <- chirExpr) {
-            let currentExpression = exprWrapper.GetExpression()
-            if (let Some(applyExpr) <- (currentExpression as Apply)) {
-                applyExprWrapper = Some(CHIRApplyWrapper(applyExpr))
-            } else if (let Some(tryApplyExpr) <- (currentExpression as TryApply)) {
-                applyExprWrapper = Some(CHIRApplyWrapper(tryApplyExpr))
+            let currentExpression = exprWrapper
+            if (let Some(applyExpr) <- currentExpression.OfKind(ExprKind.APPLY)) {
+                applyExprWrapper = Some(applyExpr)
+            } else if (let Some(tryApplyExpr) <- currentExpression.OfKind(ExprKind.TRY_APPLY)) {
+                applyExprWrapper = Some(tryApplyExpr)
             }
-            if (let Some(callExpr) <- (exprWrapper as CHIRCallExpr)) {
+            if (let Some(callExpr) <- exprWrapper.AsCall()) {
                 callExprWrapper = Some(callExpr)
             }
         }
@@ -2973,9 +2932,9 @@ public class IRBuilder2 <: Resource {
                 idx++
             }
             if (callExprWrapper.isNone() && chirExpr.isSome() &&
-                chirExpr.getOrThrow().GetExpression().GetExprKind() == ExprKind.VARRAY_BUILDER) {
-                let varrayBuilder = (chirExpr.getOrThrow().GetExpression() as VArrayBuilder).getOrThrow()
-                let autoEnvOfInitFunc = varrayBuilder.GetInitFunc()
+                chirExpr.getOrThrow().Kind() == ExprKind.VARRAY_BUILDER) {
+                let varrayBuilder = chirExpr.getOrThrow()
+                let autoEnvOfInitFunc = varrayBuilder.Operand(2)
                 let autoEnvVal = cgMod.GetMappedCGValue(autoEnvOfInitFunc).GetRawValue()
                 let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
                 let typeInfo = CreateBitCast(GetTypeInfoFromObject(autoEnvVal), typeInfoPtrType)
@@ -3022,22 +2981,22 @@ public class IRBuilder2 <: Resource {
         return callArgs
     }
 
-    private func CreateOuterTypeInfo(callExprWrapper: CHIRCallExpr,
+    private func CreateOuterTypeInfo(callExprWrapper: ArenaExpr,
         thisTypeInfo: Option<LLVMValueRef>): LLVMValueRef {
         let outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().GetCHIRBuilder())
         let typeInfoPtrType = CGType.GetOrCreateTypeInfoPtrType(GetLLVMContext())
 
-        let callExpression = callExprWrapper.GetExpression()
-        if ((callExpression as Apply).isSome() || (callExpression as TryApply).isSome()) {
+        let callExpression = callExprWrapper
+        if (callExpression.OfKind(ExprKind.APPLY).isSome() || callExpression.OfKind(ExprKind.TRY_APPLY).isSome()) {
             return CreateBitCast(CreateTypeInfo(outerCHIRType), typeInfoPtrType)
         }
 
         let outerCHIRClassType = (outerCHIRType as ClassType).getOrThrow()
         if (callExprWrapper.IsCalleeStatic()) {
             if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
-                let invokeStaticWrapper = (callExprWrapper as CHIRInvokeStaticWrapper).getOrThrow()
+                let invokeStaticWrapper = callExprWrapper
                 let backupBB = GetInsertBlock()
-                let prepForVirtualCallBB = invokeStaticWrapper.GetPrepForVirtualCallBB()
+                let prepForVirtualCallBB = invokeStaticWrapper.state.prepForVirtualCallBB
                 if (!prepForVirtualCallBB.isNull()) {
                     SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(prepForVirtualCallBB) })
                 }
@@ -3049,7 +3008,7 @@ public class IRBuilder2 <: Resource {
                 let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
                 methodOuterTypeArgs.add(typeInfo)
                 methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-                methodOuterTypeArgs.add(GetInt64(Int64(invokeStaticWrapper.GetVirtualMethodOffset(cgMod))))
+                methodOuterTypeArgs.add(GetInt64(Int64(invokeStaticWrapper.InvokeMethodOffset())))
                 let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
                 if (!prepForVirtualCallBB.isNull()) {
                     GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB,
@@ -3062,12 +3021,12 @@ public class IRBuilder2 <: Resource {
             }
         }
 
-        let invokeWrapper = (callExprWrapper as CHIRInvokeWrapper).getOrThrow()
-        if (DeRef(invokeWrapper.GetObject().GetType().getOrThrow()).IsAutoEnv()) {
+        let invokeWrapper = callExprWrapper
+        if (DeRef(invokeWrapper.Operand(1).GetType().getOrThrow()).IsAutoEnv()) {
             return GetTypeInfoFromObject(cgMod.GetMappedCGValue(callExprWrapper.GetThisParam().getOrThrow()).GetRawValue())
         } else if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(outerCHIRClassType)) {
             if (let Some((fusedExpr, fusedOuter)) <- fusedOuterTypeInfo) {
-                if (refEq(fusedExpr, callExpression)) {
+                if (fusedExpr == callExpression) {
                     // Same receiver TypeInfo, interface and method offset as the
                     // cj.get.method.outertype call below; already looked up.
                     fusedOuterTypeInfo = None
@@ -3075,7 +3034,7 @@ public class IRBuilder2 <: Resource {
                 }
             }
             let backupBB = GetInsertBlock()
-            let prepForVirtualCallBB = invokeWrapper.GetPrepForVirtualCallBB()
+            let prepForVirtualCallBB = invokeWrapper.state.prepForVirtualCallBB
             if (!prepForVirtualCallBB.isNull()) {
                 SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(prepForVirtualCallBB) })
             }
@@ -3084,7 +3043,7 @@ public class IRBuilder2 <: Resource {
             let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
             methodOuterTypeArgs.add(typeInfo)
             methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-            methodOuterTypeArgs.add(GetInt64(Int64(invokeWrapper.GetVirtualMethodOffset(cgMod))))
+            methodOuterTypeArgs.add(GetInt64(Int64(invokeWrapper.InvokeMethodOffset())))
             let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
             if (!prepForVirtualCallBB.isNull()) {
                 GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB, outerType)
@@ -3275,7 +3234,7 @@ public class IRBuilder2 <: Resource {
 
     private func CurrentExpressionResultType(): Option<Type> {
         if (let Some(exprWrapper) <- chirExpr) {
-            if (let Some(resultTy) <- exprWrapper.GetExpression().GetResultType()) {
+            if (let Some(resultTy) <- exprWrapper.ResultType()) {
                 return Some(resultTy)
             }
         }
@@ -3400,21 +3359,21 @@ public class IRBuilder2 <: Resource {
             AddNoAliasAttribute(callBase)
             AddSRetAttribute(callBase, GetSRetAttributeType(returnTy, returnCGType))
             retValue = callArgs[0]
-            let applyWrapper: Option<CHIRCallExpr> = if (let Some(expr) <- chirExpr) {
-                expr as CHIRCallExpr
+            let applyWrapper: Option<ArenaExpr> = if (let Some(expr) <- chirExpr) {
+                expr.AsCall()
             } else {
                 None
             }
             if (returnCGType.GetSize().isNone() &&
                 (applyWrapper.isNone() || !ReuseCallerSRetForApply(applyWrapper.getOrThrow(), calleeType))) {
-                let expression = chirExpr.getOrThrow().GetExpression()
-                let resultTy = if (expression.GetExprKind() == ExprKind.VARRAY_BUILDER) {
-                    let varrayBuilder = (expression as VArrayBuilder).getOrThrow()
-                    let varrayType = (varrayBuilder.GetResult().getOrThrow().GetType().getOrThrow() as
+                let expression = chirExpr.getOrThrow()
+                let resultTy = if (expression.Kind() == ExprKind.VARRAY_BUILDER) {
+                    let varrayBuilder = expression
+                    let varrayType = (varrayBuilder.Result().getOrThrow().GetType().getOrThrow() as
                         VArrayType).getOrThrow()
                     varrayType.GetElementType()
                 } else {
-                    expression.GetResult().getOrThrow().GetType().getOrThrow()
+                    expression.Result().getOrThrow().GetType().getOrThrow()
                 }
                 let resultCGType = CGType.GetOrCreate(cgMod, resultTy)
                 if (returnTy.IsGeneric()) {
@@ -3538,17 +3497,17 @@ public class IRBuilder2 <: Resource {
         return callInst
     }
 
-    public func CallRuntimeIntrinsics(kind: IntrinsicKind, args: ArrayList<Value>,
+    public func CallRuntimeIntrinsics(kind: IntrinsicKind, args: ArenaOperands,
         resultType: Option<Type>): LLVMValueRef {
         return CallMappedIntrinsic(kind, args, resultType)
     }
 
-    public func CallInteropIntrinsics(kind: IntrinsicKind, args: ArrayList<Value>,
+    public func CallInteropIntrinsics(kind: IntrinsicKind, args: ArenaOperands,
         resultType: Option<Type>): LLVMValueRef {
         return CallMappedIntrinsic(kind, args, resultType)
     }
 
-    public func CallSyncIntrinsics(kind: IntrinsicKind, args: ArrayList<Value>, typeArgs: ArrayList<Type>,
+    public func CallSyncIntrinsics(kind: IntrinsicKind, args: ArenaOperands, typeArgs: ArrayList<Type>,
         resultType: Option<Type>): LLVMValueRef {
         if (IsAtomicIntrinsicKind(kind)) {
             return CallAtomicIntrinsics(kind, MapIntrinsicArguments(args), typeArgs, resultType)
@@ -3556,7 +3515,7 @@ public class IRBuilder2 <: Resource {
         return CallMappedIntrinsic(kind, args, resultType)
     }
 
-    public func CallStackTraceIntrinsic(kind: IntrinsicKind, args: ArrayList<Value>,
+    public func CallStackTraceIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
         resultType: Option<Type>): LLVMValueRef {
         let parameters = MapIntrinsicArguments(args)
         if (kind == IntrinsicKind.FILL_IN_STACK_TRACE) {
@@ -3592,7 +3551,7 @@ public class IRBuilder2 <: Resource {
         throw IllegalStateException("unsupported stack trace intrinsic")
     }
 
-    public func CallThreadInfoIntrinsic(kind: IntrinsicKind, args: ArrayList<Value>,
+    public func CallThreadInfoIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
         resultType: Option<Type>): LLVMValueRef {
         let parameters = MapIntrinsicArguments(args)
         let retTy = resultType.getOrThrow()
@@ -3620,7 +3579,7 @@ public class IRBuilder2 <: Resource {
         throw IllegalStateException("unsupported thread info intrinsic")
     }
 
-    public func CallMathIntrinsics(kind: IntrinsicKind, args: ArrayList<Value>): LLVMValueRef {
+    public func CallMathIntrinsics(kind: IntrinsicKind, args: ArenaOperands): LLVMValueRef {
         let parameters = RawValuesOfCGValues(MapIntrinsicArguments(args))
         CJC_ASSERT(!parameters.isEmpty())
         if (kind == IntrinsicKind.POWI) {
@@ -3690,7 +3649,7 @@ public class IRBuilder2 <: Resource {
         return callInst
     }
 
-    public func CallReferenceRuntime(kind: IntrinsicKind, args: ArrayList<Value>): LLVMValueRef {
+    public func CallReferenceRuntime(kind: IntrinsicKind, args: ArenaOperands): LLVMValueRef {
         let name = match (kind) {
             case IntrinsicKind.REFERENCE_INVOKE_FINALIZE => "CJ_MCC_ReferenceInvokeFinalize"
             case IntrinsicKind.REFERENCE_WAIT_PENDING => "CJ_MCC_ReferenceWaitPending"
@@ -3866,7 +3825,7 @@ public class IRBuilder2 <: Resource {
         return CreateICmp(LLVMIntPredicate.EQ, realUUID0, realUUID1, name: "refeq")
     }
 
-    private func CallMappedIntrinsic(kind: IntrinsicKind, args: ArrayList<Value>,
+    private func CallMappedIntrinsic(kind: IntrinsicKind, args: ArenaOperands,
         resultType: Option<Type>): LLVMValueRef {
         return CallMappedIntrinsicWithCGValues(kind, MapIntrinsicArguments(args), resultType)
     }
@@ -3967,9 +3926,10 @@ public class IRBuilder2 <: Resource {
         throw IllegalStateException("unsupported LLVM intrinsic")
     }
 
-    private func MapIntrinsicArguments(args: ArrayList<Value>): ArrayList<CGValue> {
+    private func MapIntrinsicArguments(args: ArenaOperands): ArrayList<CGValue> {
         let parameters = ArrayList<CGValue>()
-        for (arg in args) {
+        for (operandIndex in 0..args.size) {
+            let arg = args[operandIndex]
             parameters.add(cgMod.GetMappedCGValue(arg))
         }
         return parameters
@@ -4871,15 +4831,10 @@ public class IRBuilder2 <: Resource {
                     let rawFunction = currentFunction.GetRawFunction()
                     if (HasAttributeAtIndex(rawFunction, UInt32.Max, HAS_WITH_TI_WRAPPER_ATTR) ||
                         HasAttributeAtIndex(rawFunction, UInt32.Max, THIS_PARAM_HAS_BP)) {
-                        if (let Some(currentExpr) <- chirExpr) {
-                            if (let Some(topLevelFunc) <- currentExpr.GetTopLevelFunc()) {
-                                if (topLevelFunc.GetNumOfParams() > 0) {
-                                    if (let Some(thisParam) <- cgMod.GetMappedValue(cgMod.GetCodeGenParameter(topLevelFunc, 0))) {
-                                        let rawThisParam = thisParam.GetRawValue()
-                                        skipPayloadOffset = !rawThisParam.isNull() &&
-                                            rawThisParam.toUIntNative() == ret.toUIntNative()
-                                    }
-                                }
+                        if (let Some(expr) <- chirExpr && expr.state.Root().paramLen > 0) {
+                            if (let Some(receiver) <- cgMod.GetMappedValue(expr.state.ParameterAt(0))) {
+                                let raw = receiver.GetRawValue()
+                                skipPayloadOffset = !raw.isNull() && raw.toUIntNative() == ret.toUIntNative()
                             }
                         }
                     }
@@ -4994,14 +4949,14 @@ public class IRBuilder2 <: Resource {
                 UInt64(index), 0) }]), name: name)
     }
 
-    public func CreateEnumGEP(field: Field): LLVMValueRef {
-        CJC_ASSERT(field.GetPath().size == 1)
-        if (field.GetPath()[0] == 0u64) {
+    public func CreateEnumGEP(field: ArenaExpr): LLVMValueRef {
+        CJC_ASSERT(field.IndexPath().size == 1)
+        if (field.IndexPath()[0] == 0u64) {
             return GetEnumTag(field)
         }
         let resultValue = GetEnumAssociatedValue(field)
         if (let Some(enumCGType) <- (CGType.GetOrCreate(cgMod,
-            field.GetResult().getOrThrow().GetType().getOrThrow()) as CGEnumType)) {
+            field.Result().getOrThrow().GetType().getOrThrow()) as CGEnumType)) {
             if (enumCGType.IsOptionLikeRef()) {
                 LLVMSetInstructionMetadata(GetLLVMContext(), resultValue, "untrusted_ref",
                     LLVMCreateMDTuple(GetLLVMContext(), ArrayList<LLVMMetadataRef>()))
@@ -5010,11 +4965,11 @@ public class IRBuilder2 <: Resource {
         return resultValue
     }
 
-    public func GetEnumTag(field: Field): LLVMValueRef {
-        let cgEnum = cgMod.GetMappedValue(field.GetBase()).getOrThrow()
-        CJC_ASSERT(field.GetBase().GetType().getOrThrow().IsEnum())
+    public func GetEnumTag(field: ArenaExpr): LLVMValueRef {
+        let cgEnum = cgMod.GetMappedValue(field.Operand(0)).getOrThrow()
+        CJC_ASSERT(field.Operand(0).GetType().getOrThrow().IsEnum())
         let enumValue = cgEnum.GetRawValue()
-        let chirType = (field.GetBase().GetType().getOrThrow() as EnumType).getOrThrow()
+        let chirType = (field.Operand(0).GetType().getOrThrow() as EnumType).getOrThrow()
         let cgEnumType = (CGType.GetOrCreate(cgMod, chirType) as CGEnumType).getOrThrow()
         let enumKind = cgEnumType.GetCGEnumTypeKind()
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_UNASSOCIATED ||
@@ -5024,11 +4979,11 @@ public class IRBuilder2 <: Resource {
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
             enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
             let payload = GetPayloadFromObject(enumValue)
-            let tagType = CGType.GetOrCreate(cgMod, field.GetResult().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+            let tagType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
             return CreateLoad(tagType, CreateBitCast(payload, unsafe { LLVMPointerType(tagType, 1u32) }))
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_NONREF) {
-            let tagType = CGType.GetOrCreate(cgMod, field.GetResult().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+            let tagType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
             return CreateLoad(tagType, CreateBitCast(enumValue, unsafe { LLVMPointerType(tagType, 0u32) }))
         }
         if (enumKind == CGEnumTypeKind.EXHAUSTIVE_ASSOCIATED_OPTION_LIKE_T) {
@@ -5096,10 +5051,10 @@ public class IRBuilder2 <: Resource {
         return nonRefResult
     }
 
-    private func GetCommonEnumAssociatedValue(field: Field, cgEnum: CGValue): LLVMValueRef {
+    private func GetCommonEnumAssociatedValue(field: ArenaExpr, cgEnum: CGValue): LLVMValueRef {
         let elemTypes = ArrayList<LLVMTypeRef>()
         var isSized = true
-        let args = field.GetBase().GetType().getOrThrow().GetTypeArgs()
+        let args = field.Operand(0).GetType().getOrThrow().GetTypeArgs()
         var argIdx: Int64 = 0
         while (argIdx < args.size) {
             let cgType = CGType.GetOrCreate(cgMod, args[argIdx])
@@ -5112,7 +5067,7 @@ public class IRBuilder2 <: Resource {
             argIdx++
         }
         let enumVal = cgEnum.GetRawValue()
-        let associatedValIdx = UInt32(field.GetPath()[0])
+        let associatedValIdx = UInt32(field.IndexPath()[0])
         if (isSized) {
             let layoutType = CreateAnonymousStructType(elemTypes)
             let castedEnumValPtr = CreateBitCast(GetPayloadFromObject(enumVal),
@@ -5121,17 +5076,17 @@ public class IRBuilder2 <: Resource {
             TrackBasePtr(fieldPtr, enumVal)
             return CreateLoad(elemTypes[Int64(associatedValIdx)], fieldPtr)
         }
-        let typeCastExpr = ((field.GetBase() as LocalVar).getOrThrow().GetExpr().getOrThrow() as TypeCast).getOrThrow()
-        let chirEnumType = (typeCastExpr.GetSourceType().getOrThrow() as EnumType).getOrThrow()
-        CJC_ASSERT(typeCastExpr.GetResult().getOrThrow().GetEnumCaseIndex().isSome())
+        let typeCastExpr = field.Operand(0).DefExpr().getOrThrow()
+        let chirEnumType = (typeCastExpr.Operand(0).GetType().getOrThrow() as EnumType).getOrThrow()
+        CJC_ASSERT(typeCastExpr.Result().getOrThrow().GetEnumCaseIndex().isSome())
         let typeArgs = ArrayList<Type>()
         for (typeArg in GetGenericArgsFromCHIRType(chirEnumType.GetEnumDef().GetType().getOrThrow())) {
-            typeArgs.add(GetTypeInnerType(typeCastExpr.GetSourceValue().GetType().getOrThrow(), typeArg))
+            typeArgs.add(GetTypeInnerType(typeCastExpr.Operand(0).GetType().getOrThrow(), typeArg))
         }
-        let fieldType = field.GetResult().getOrThrow().GetType().getOrThrow()
+        let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
         let fieldAddrType = CGType.GetOrCreate(cgMod, GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
         let enumCaseTT = cgMod.GetOrCreateEnumCtorTIOrTT(chirEnumType,
-            typeCastExpr.GetResult().getOrThrow().GetEnumCaseIndex().getOrThrow())
+            typeCastExpr.Result().getOrThrow().GetEnumCaseIndex().getOrThrow())
         let enumCaseTI = CallIntrinsicGetTypeInfo(ArrayList<LLVMValueRef>(
             [enumCaseTT, GetInt32(typeArgs.size), CreateTypeInfoArray(typeArgs)]))
         var fieldOffset = CallIntrinsicGetFieldOffset(ArrayList<LLVMValueRef>(
@@ -5149,16 +5104,16 @@ public class IRBuilder2 <: Resource {
         return CreateLoad(CGValue(fieldAddr, fieldAddrType))
     }
 
-    private func GetZeroSizeEnumAssociatedValue(field: Field, cgEnum: CGValue): LLVMValueRef {
-        let fieldType = field.GetResult().getOrThrow().GetType().getOrThrow()
+    private func GetZeroSizeEnumAssociatedValue(field: ArenaExpr, cgEnum: CGValue): LLVMValueRef {
+        let fieldType = field.Result().getOrThrow().GetType().getOrThrow()
         let fieldAddrType = CGType.GetOrCreate(cgMod, GetCGContext().GetCHIRBuilder().context.GetRefTy(fieldType))
         return CreateLoad(CGValue(cgEnum.GetRawValue(), fieldAddrType))
     }
 
-    private func GetAssociatedNonRefEnumAssociatedValue(field: Field, cgEnum: CGValue): LLVMValueRef {
+    private func GetAssociatedNonRefEnumAssociatedValue(field: ArenaExpr, cgEnum: CGValue): LLVMValueRef {
         let i8Type = unsafe { LLVMInt8TypeInContext(GetLLVMContext().raw) }
-        let associatedValIdx = UInt32(field.GetPath()[0])
-        let args = field.GetBase().GetType().getOrThrow().GetTypeArgs()
+        let associatedValIdx = UInt32(field.IndexPath()[0])
+        let args = field.Operand(0).GetType().getOrThrow().GetTypeArgs()
         CJC_ASSERT(Int64(associatedValIdx) < args.size)
         let fieldTypes = ArrayList<Type>()
         for (arg in args) {
@@ -5173,18 +5128,18 @@ public class IRBuilder2 <: Resource {
             let casted = CreateBitCast(cgEnum.GetRawValue(), unsafe { LLVMPointerType(i8Type, 0u32) })
             CreateConstGEP1_32(i8Type, casted, layout.offsets[Int64(associatedValIdx)], name: "enum.field.ptr")
         }
-        let retLLVMType = CGType.GetOrCreate(cgMod, field.GetResult().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+        let retLLVMType = CGType.GetOrCreate(cgMod, field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
         return CreateLoad(retLLVMType, CreateBitCast(fieldPtr, unsafe { LLVMPointerType(retLLVMType, 0u32) }))
     }
 
-    public func GetEnumAssociatedValue(field: Field): LLVMValueRef {
-        CJC_ASSERT(field.GetBase().IsLocalVar())
-        let typeCast = ((field.GetBase() as LocalVar).getOrThrow().GetExpr().getOrThrow() as TypeCast).getOrThrow()
+    public func GetEnumAssociatedValue(field: ArenaExpr): LLVMValueRef {
+        CJC_ASSERT(field.Operand(0).IsLocalVar())
+        let typeCast = field.Operand(0).DefExpr().getOrThrow()
         let cgEnumType = (CGType.GetOrCreate(cgMod,
-            typeCast.GetSourceValue().GetType().getOrThrow()) as CGEnumType).getOrThrow()
-        let cgEnum = cgMod.GetMappedValue(field.GetBase()).getOrThrow()
-        CJC_ASSERT(field.GetPath().size == 1)
-        let index = field.GetPath()[0]
+            typeCast.Operand(0).GetType().getOrThrow()) as CGEnumType).getOrThrow()
+        let cgEnum = cgMod.GetMappedValue(field.Operand(0)).getOrThrow()
+        CJC_ASSERT(field.IndexPath().size == 1)
+        let index = field.IndexPath()[0]
         let enumKind = cgEnumType.GetCGEnumTypeKind()
         if (enumKind == CGEnumTypeKind.NON_EXHAUSTIVE_ASSOCIATED ||
             enumKind == CGEnumTypeKind.EXHAUSTIVE_OTHER) {
@@ -5211,7 +5166,7 @@ public class IRBuilder2 <: Resource {
             let refResult = CallGCRead(ArrayList<LLVMValueRef>([enumValue, payload]))
             CreateBr(blocks[2])
             SetInsertPoint(blocks[1])
-            let associatedValueType = field.GetResult().getOrThrow().GetType().getOrThrow()
+            let associatedValueType = field.Result().getOrThrow().GetType().getOrThrow()
             let nonRefResult = GetOptionLikeNonRefAssociatedValue(cgEnum.GetCGType().getOrThrow().GetOriginal(),
                 associatedValueType, enumValue)
             CreateBr(blocks[2])
@@ -5235,10 +5190,10 @@ public class IRBuilder2 <: Resource {
                 let addrSpace = GetPointerAddressSpace(enumVal) ?? 0u32
                 let casted = CreateBitCast(enumVal, unsafe { LLVMPointerType(enumType, addrSpace) })
                 let associatedLLVMType = CGType.GetOrCreate(cgMod,
-                    field.GetResult().getOrThrow().GetType().getOrThrow()).GetLLVMType()
+                    field.Result().getOrThrow().GetType().getOrThrow()).GetLLVMType()
                 return CreateLoad(associatedLLVMType, CreateStructGEP(enumType, casted, 1u32))
             }
-            let associatedValueType = field.GetResult().getOrThrow().GetType().getOrThrow()
+            let associatedValueType = field.Result().getOrThrow().GetType().getOrThrow()
             return GetOptionLikeNonRefAssociatedValue(cgEnum.GetCGType().getOrThrow().GetOriginal(),
                 associatedValueType, cgEnum.GetRawValue())
         }
@@ -5427,9 +5382,10 @@ public class IRBuilder2 <: Resource {
         return LLVMNullValue()
     }
 
-    public func AcquireRawData(args: ArrayList<Value>): LLVMValueRef {
+    public func AcquireRawData(args: ArenaOperands): LLVMValueRef {
         let llvmArgs = ArrayList<LLVMValueRef>()
-        for (arg in args) {
+        for (operandIndex in 0..args.size) {
+            let arg = args[operandIndex]
             llvmArgs.add(cgMod.GetMappedCGValue(arg).GetRawValue())
         }
         CJC_ASSERT(llvmArgs.size == 1)
@@ -5443,9 +5399,10 @@ public class IRBuilder2 <: Resource {
         return CreateIntrinsicCall("llvm.cj.acquire.rawdata", ArrayList<LLVMTypeRef>(), callArgs)
     }
 
-    public func ReleaseRawData(args: ArrayList<Value>): LLVMValueRef {
+    public func ReleaseRawData(args: ArenaOperands): LLVMValueRef {
         let llvmArgs = ArrayList<LLVMValueRef>()
-        for (arg in args) {
+        for (operandIndex in 0..args.size) {
+            let arg = args[operandIndex]
             llvmArgs.add(cgMod.GetMappedCGValue(arg).GetRawValue())
         }
         CJC_ASSERT(llvmArgs.size == 2)
@@ -6503,7 +6460,7 @@ public class IRBuilder2 <: Resource {
         return CreateIntrinsicCallNoInvoke("llvm.cj.get.mtable.func.outertype", ArrayList<LLVMTypeRef>(), args)
     }
 
-    public func SetFusedOuterTypeInfo(expr: Expression, outerTypeInfo: LLVMValueRef): Unit {
+    public func SetFusedOuterTypeInfo(expr: ArenaExpr, outerTypeInfo: LLVMValueRef): Unit {
         CJC_ASSERT(fusedOuterTypeInfo.isNone())
         fusedOuterTypeInfo = Some((expr, outerTypeInfo))
     }

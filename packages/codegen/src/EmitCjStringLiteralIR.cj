@@ -1,5 +1,6 @@
 package cjcj::codegen
 
+import cjcj::chir.ArenaSpan
 import std.collection.*
 import std.sort.*
 import cjcj::chir.{Attribute, Function, RawArrayType}
@@ -264,15 +265,19 @@ public func EmitCjStringInitializationCalls(cgMod: CGModule, chirFunc: Function)
     let ordinaryInit = pkg.GetPackageInitFunc() ?? return
     let isLiteralInit = chirFunc.nodeId == literalInit.nodeId
     if (!isLiteralInit && chirFunc.nodeId != ordinaryInit.nodeId) { return }
-    let entryBlock = cgMod.GetMappedBB(cgMod.GetCodeGenBody(chirFunc).getOrThrow().GetEntryBlock().getOrThrow()).getOrThrow()
+    let entryBlock = cgMod.GetMappedBB(cgMod.GetCodeGenBody(chirFunc).Root().entry).getOrThrow()
     try (irBuilder = IRBuilder2(cgMod)) {
         unsafe { LLVMPositionBuilderBefore(irBuilder.GetBuilder().raw, LLVMGetFirstInstruction(entryBlock)) }
         SetCacheCallLocation(cgMod, irBuilder, entryBlock)
         EmitCjStringCacheCalls(cgMod, irBuilder)
     }
     if (isLiteralInit) { return }
-    for (block in cgMod.GetCodeGenBody(chirFunc).getOrThrow().GetBlocks()) {
-        if (!block.TestAttr(Attribute.INITIALIZER)) { continue }
+    let body = cgMod.GetCodeGenBody(chirFunc)
+    let root = body.Root()
+    let blocks = ArenaSpan(start: root.blockStart, len: root.blockLen)
+    for (i in 0..blocks.len) {
+        let block = body.reader.IdAt(blocks, i)
+        if (!body.ValueAt(body.reader.ReadBlock(block).value).TestAttr(Attribute.INITIALIZER)) { continue }
         let llvmBlock = cgMod.GetMappedBB(block).getOrThrow()
         try (irBuilder = IRBuilder2(cgMod)) {
             unsafe { LLVMPositionBuilderBefore(irBuilder.GetBuilder().raw, LLVMGetFirstInstruction(llvmBlock)) }

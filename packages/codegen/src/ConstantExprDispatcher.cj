@@ -1,11 +1,10 @@
 package cjcj::codegen
 
-import cjcj::chir.Constant
-import cjcj::chir.LiteralValue
+import cjcj::chir.*
 
-public func HandleConstantExpression(irBuilder: IRBuilder2, chirConst: Constant): LLVMValueRef {
-    if (let Some(resultTy) <- chirConst.GetResultType()) {
-        return irBuilder.CreateLiteralValue(chirConst.GetValue(), resultTy)
+public func HandleConstantExpression(irBuilder: IRBuilder2, chirConst: ArenaExpr): LLVMValueRef {
+    if (let Some(resultTy) <- chirConst.ResultType()) {
+        return irBuilder.CreateLiteralValue(chirConst.Operand(0), resultTy)
     }
     return LLVMNullValue()
 }

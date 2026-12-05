@@ -7,9 +7,16 @@ import cjcj::option.{ArchType, GlobalOptions, LTOMode, MaybeUInt64, Optimization
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-
 @Test
+
 public class PerfWave1CodeGenTest {
+    private func FixtureState(builder: CHIRBuilder, fn: Function): ArenaEmitState {
+        let pkg = builder.context.GetCurPackage().getOrThrow()
+        let arena = ChirArenaPackage.BuildFromLegacyPackage(pkg)
+        let reader = arena.GetBody(arena.FindFunctionId(fn).getOrThrow()).getOrThrow()
+        return ArenaEmitState(reader, fn, ArenaCodeGenSymbols(arena, pkg, builder.context))
+    }
+
     private func NewModule(builder: CHIRBuilder, pkgName!: String = "perf_wave1_cg"): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
@@ -87,15 +94,22 @@ public class PerfWave1CodeGenTest {
             entry.AppendNonTerminatorExpression(c)
             elems.add(c.GetResult().getOrThrow())
         }
-        let (isConst, serialized) = IsConstantArrayElements(elems)
+        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
+        let param = builder.CreateParameter(intTy, DebugLocation(), fn)
+        elems.add(param)
+        entry.AppendExpression(builder.CreateTuple(context.GetUnitTy(), elems, entry))
+        entry.AppendTerminator(builder.CreateExit(None, entry))
+        let state = FixtureState(builder, fn)
+        let exit = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).lastExpr)
+        let mixed = state.ExpressionAt(exit.Prev())
+        let constants = state.ExpressionAt(mixed.Prev())
+        let (isConst, serialized) = IsConstantArrayElements(constants.Operands(0))
         @Expect(isConst, true)
         @Expect(serialized.startsWith("{0Int64}{1Int64}{2Int64}{3Int64}"), true)
         @Expect(serialized.endsWith("{2046Int64}{2047Int64}"), true)
 
         // Non-constant element must fail closed immediately.
-        let param = builder.CreateParameter(intTy, DebugLocation(), fn)
-        elems.add(param)
-        let (isConstWithParam, _) = IsConstantArrayElements(elems)
+        let (isConstWithParam, _) = IsConstantArrayElements(mixed.Operands(0))
         @Expect(isConstWithParam, false)
     }
 
@@ -1335,7 +1349,10 @@ public class PerfWave1CodeGenTest {
             block.AppendExpression(ger)
             let load = builder.CreateLoad(nodeRefTy, ger.GetResult().getOrThrow(), block)
             block.AppendExpression(load)
-            @Expect(IsWeakReferentLoad(ir, load.GetLocation(), load), true)
+            block.AppendTerminator(builder.CreateExit(None, block))
+            let state = FixtureState(builder, chirFn)
+            let loadExpr = state.ExpressionAt(state.reader.ReadLink(state.reader.ReadBlock(state.Root().entry).firstExpr).next)
+            @Expect(IsWeakReferentLoad(ir, loadExpr.Operand(0), loadExpr), true)
 
             let llvmCtx = module.GetLLVMContext().raw
             let refLLVM = CGType.GetRefType(module.GetLLVMContext())
@@ -1355,9 +1372,9 @@ public class PerfWave1CodeGenTest {
             @Expect(ir.IsProvenManagedHeapBase(owner), true)
             let referentSlot = ir.CreateGEP(CGValue(owner, CGType.GetOrCreate(module, referenceRefTy)),
                 ArrayList<UInt64>([0u64]), name: "ref.referent.slot")
-            module.SetOrUpdateMappedCGValue(ger.GetResult().getOrThrow(),
+            module.SetOrUpdateMappedCGValue(loadExpr.Operand(0),
                 CGValue(referentSlot.GetRawValue(), CGType.GetOrCreate(module, context.GetRefTy(nodeRefTy))))
-            let weakObj = HandleLoadExpr(ir, load)
+            let weakObj = HandleLoadExpr(ir, loadExpr)
             @Expect(ir.IsProvenManagedHeapBase(weakObj), true)
             let weakField = ir.CreateGEP(CGValue(weakObj, CGType.GetOrCreate(module, nodeRefTy)),
                 ArrayList<UInt64>([0u64]), name: "weak.next")
@@ -1467,7 +1484,14 @@ public class PerfWave1CodeGenTest {
             let chirFn = builder.CreateFunction(signature, "store")
             let destination = builder.CreateParameter(aggregate, INVALID_LOCATION, chirFn)
             let value = builder.CreateParameter(int, INVALID_LOCATION, chirFn)
-            let store = StoreElementRef(value, destination, ArrayList<UInt64>([0u64]), None)
+            let group = builder.CreateBlockGroup(chirFn)
+            chirFn.InitBody(group)
+            let block = builder.CreateBlock(group)
+            group.SetEntryBlock(block)
+            block.AppendExpression(builder.CreateStoreElementRef(value, destination, ArrayList<UInt64>([0u64]), block))
+            block.AppendTerminator(builder.CreateExit(None, block))
+            let state = FixtureState(builder, chirFn)
+            let store = state.ExpressionAt(state.reader.ReadBlock(state.Root().entry).firstExpr)
 
             let ctx = module.GetLLVMContext().raw
             let boxedType = CGType.GetRefType(module.GetLLVMContext())
@@ -1477,9 +1501,9 @@ public class PerfWave1CodeGenTest {
             ir.SetInsertPoint(ir.CreateEntryBasicBlock(fn, "entry"))
             let box = unsafe { LLVMGetParam(fn, 0u32) }
             let layout = CGType.GetOrCreate(module, aggregate).GetLLVMType()
-            module.SetBoxedValuesToLoad(destination, unsafe { LLVMPointerType(layout, 0u32) }, box)
+            module.SetBoxedValuesToLoad(store.Operand(1), unsafe { LLVMPointerType(layout, 0u32) }, box)
             ir.CreateLoadInstForParameter(store)
-            let address = module.GetMappedCGValue(destination).GetRawValue()
+            let address = module.GetMappedCGValue(store.Operand(1)).GetRawValue()
             ir.CreateRetVoid()
 
             @Expect(unsafe { LLVMGetPointerAddressSpace(LLVMTypeOf(address)) }, 1u32)
