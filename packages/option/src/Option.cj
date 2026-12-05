@@ -1632,6 +1632,9 @@ public open class GlobalOptions <: Option {
         } else if (aggressiveParallelCompileSplitNum.hasValue) {
             aggressiveParallelCompile = aggressiveParallelCompileSplitNum
             UtilsSemaphore.Get().SetCount(Int64(jobs.value + 2u64))
+        } else if (target.IsWasm() && wasmThreads) {
+            // The bundled wasm-ld cannot resolve external TLS in a relocatable link.
+            aggressiveParallelCompile = MaybeUInt64(1u64)
         } else if (enumIndex(optimizationLevel) >= enumIndex(OptimizationLevel.O2)) {
             // Keep option normalization compatible with single-partition defaults while allowing
             // CHIRSplitter to adaptively partition very large packages in non-incremental native -O2 builds.

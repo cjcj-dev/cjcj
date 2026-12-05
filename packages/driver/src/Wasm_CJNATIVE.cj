@@ -75,7 +75,8 @@ public class Wasm_CJNATIVE <: Gnu {
         tool.AppendArg("--fatal-warnings")
         // Compressing relocations changes code offsets used by DWARF. Keep debug links uncompressed.
         tool.AppendArgIf(!driverOptions.enableCompileDebug || driverOptions.stripSymbolTable, "--strip-all")
-        tool.AppendArgIf(!driverOptions.enableCompileDebug, "--compress-relocations")
+        // LLVM 15 cannot compress the padded TLS relocations in threaded objects.
+        tool.AppendArgIf(!driverOptions.enableCompileDebug && !driverOptions.wasmThreads, "--compress-relocations")
         let js = driverOptions.target.os == OSType.JS
         if (js || driverOptions.outputMode == OutputMode.SHARED_LIB) {
             tool.AppendArg("--no-entry")
