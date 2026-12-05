@@ -772,24 +772,5 @@ private class ColdDeclarationProjection {
         for (f in Ids(row.methods)) { if (let Some(fn) <- funcs.get(f)) { methods.add(fn) } }
         def.SetMethods(methods)
         def.SetVarInitializationFunc(funcs.get(row.initializer))
-        if (row.vtables.len != 0 || def.GetVTableIfPresent().isSome()) { def.SetVTable(VTables(row.vtables)) }
-    }
-
-    func VTables(span: ArenaSpan): VTableInDef {
-        let result = VTableInDef()
-        for (id in Ids(span)) {
-            let row = types.ReadVTable(id)
-            let methods = ArrayList<VirtualMethodInfo>()
-            for (m in Ids(row.methods)) {
-                let method = types.ReadVirtualMethod(m)
-                let condition = FuncSigInfo(Sig(method.signature), funcName: Name(method.name),
-                    genericTypeParams: Generics(method.genericParams))
-                methods.add(VirtualMethodInfo(condition, funcs.get(method.implementation),
-                    AttributeInfo(AttributeInfoBits(method.attrBits, hi: method.attrHigh)), Sig(method.originalType), Ty(method.parent),
-                    Ty(method.returnType)))
-            }
-            result.AddNewItemToTypeVTable((Ty(row.parent) as ClassType).getOrThrow(), methods)
-        }
-        return result
     }
 }

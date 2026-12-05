@@ -3049,7 +3049,7 @@ public class IRBuilder2 <: Resource {
                 let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
                 methodOuterTypeArgs.add(typeInfo)
                 methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-                methodOuterTypeArgs.add(GetInt64(Int64(invokeStaticWrapper.GetVirtualMethodOffset())))
+                methodOuterTypeArgs.add(GetInt64(Int64(invokeStaticWrapper.GetVirtualMethodOffset(cgMod))))
                 let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
                 if (!prepForVirtualCallBB.isNull()) {
                     GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB,
@@ -3084,7 +3084,7 @@ public class IRBuilder2 <: Resource {
             let methodOuterTypeArgs = ArrayList<LLVMValueRef>()
             methodOuterTypeArgs.add(typeInfo)
             methodOuterTypeArgs.add(CreateTypeInfo(outerCHIRType))
-            methodOuterTypeArgs.add(GetInt64(Int64(invokeWrapper.GetVirtualMethodOffset())))
+            methodOuterTypeArgs.add(GetInt64(Int64(invokeWrapper.GetVirtualMethodOffset(cgMod))))
             let outerType = CallIntrinsicMethodOuterType(methodOuterTypeArgs)
             if (!prepForVirtualCallBB.isNull()) {
                 GetCGContext().SetGetOuterTypeInst(GetInsertCGFunction().getOrThrow(), prepForVirtualCallBB, outerType)

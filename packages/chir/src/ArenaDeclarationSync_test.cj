@@ -110,10 +110,14 @@ class ArenaDeclarationSyncTest {
         @Assert(env.GetDirectInstanceVarNum(), 1)
         @Assert(env.GetDirectInstanceVar(0).ty.GetTypeKind() == TypeKind.TYPE_INT64)
         @Assert(env.GetSuperClassDef().isSome())
-        @Assert(env.GetDefVTable().GetTypeVTables().size, 2)
-        for (table in env.GetDefVTable().GetTypeVTables()) {
-            let method = table.GetVirtualMethods()[0].GetVirtualMethod().getOrThrow()
-            @Assert(refEq(f.cold.TryGetGlobalFunc(method.GetIdentifier()).getOrThrow(), method))
+        @Assert(env.GetVTableIfPresent().isNone())
+        let tables = types.ReadDefinition(types.ImportDefinition(env)).vtables
+        @Assert(tables.len, 2u32)
+        for (i in 0..tables.len) {
+            let table = types.ReadVTable(types.DeclarationIdAt(tables, i))
+            let method = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, 0)).implementation
+            let shell = f.cold.TryGetGlobalFunc(types.ReadString(types.ReadFunction(method).name)).getOrThrow()
+            @Assert(types.ImportFunctionDecl(shell), method)
         }
         let lifted = f.cold.TryGetGlobalFunc("@_CLcapture").getOrThrow()
         @Assert(lifted.IsLambda() && lifted.GetOriginalLambdaType().isSome())

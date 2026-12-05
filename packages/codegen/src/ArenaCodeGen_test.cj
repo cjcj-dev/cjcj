@@ -915,7 +915,7 @@ public class ArenaCodeGenTest {
         @Expect(ProductionFixtureIR(true), attached)
     }
 
-    private func CreateImportedVirtualWrapper(b: CHIRBuilder, arena: ChirArenaPackage): Function {
+    private func CreateImportedVirtualWrapper(b: CHIRBuilder, pkg: Package, arena: ChirArenaPackage): Function {
         let c = b.context
         let base = b.CreateClassDef("imported", "Readable", "Readable", isClass: false)
         let baseTy = c.GetClassTy(base, ArrayList<Type>())
@@ -948,7 +948,19 @@ public class ArenaCodeGenTest {
             arena.typeArena.ImportDefinition(def)
         }
         ArenaVTable(arena, b).CreateWrapperBodies(ArrayList<CustomTypeDef>([base, record]))
-        return record.GetDefVTable().GetTypeVTables()[0].GetVirtualMethods()[0].GetVirtualMethod().getOrThrow()
+        let types = arena.typeArena
+        let tables = types.ReadDefinition(types.ImportDefinition(record)).vtables
+        let table = types.ReadVTable(types.DeclarationIdAt(tables, 0))
+        let slot = types.ReadVirtualMethod(types.DeclarationIdAt(table.methods, 0))
+        let id = slot.implementation
+        let declaration = arena.GetBody(id).getOrThrow()
+        SyncArenaDeclarationsToColdPackage(arena, pkg, b)
+        let wrapper = pkg.TryGetGlobalFunc(types.ReadString(types.ReadFunction(id).name)).getOrThrow()
+        // Exercise an arena containing a bodyless declaration record beside a defined caller.
+        // Declaration sync discards these records when installing the canonical shells.
+        arena.RegisterFunctionId(wrapper, id)
+        arena.AddFunctionBody(id, declaration)
+        return wrapper
     }
 
     @TestCase
@@ -959,15 +971,15 @@ public class ArenaCodeGenTest {
             let pkg = b.CreatePackage(fixtureName)
             BuildPackageInitFixture(b, pkg)
             BuildSpawnExceptionFixture(b)
+            let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
+            let wrapper = CreateImportedVirtualWrapper(b, pkg, arena)
             let cDecl = b.CreateFunction(c.GetFuncTy(ArrayList<Type>(), c.GetUnitTy(), isCFunc: true),
                 "private_foreign", packageName: fixtureName)
             cDecl.EnableAttr(Attribute.PRIVATE)
             cDecl.EnableAttr(Attribute.FOREIGN)
             cDecl.SetLinkTypeInfo(BasicLinkage.EXTERNAL_WEAK)
-            let arena = ChirArenaPackage.BuildFromLegacyPackageParallel(pkg, 1)
             let cId = arena.typeArena.ImportFunctionDecl(cDecl)
             arena.RegisterFunctionId(cDecl, cId)
-            let wrapper = CreateImportedVirtualWrapper(b, arena)
             let wrapperId = arena.FindFunctionId(wrapper).getOrThrow()
             @Assert(wrapper.GetWrappedRawMethod().isSome() && wrapper.TestAttr(Attribute.IMPORTED))
             @Assert(!arena.typeArena.ReadFunction(wrapperId).defined)

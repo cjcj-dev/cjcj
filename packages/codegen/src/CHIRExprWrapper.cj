@@ -201,7 +201,7 @@ public abstract class CHIRInvokeExpr <: CHIRCallExpr {
         super(expr)
     }
 
-    public func GetVirtualMethodOffset(): UInt64
+    public func GetVirtualMethodOffset(module: CGModule): UInt64
 
     public func SetPrepForVirtualCallBB(prepForVirtualCallBB: LLVMBasicBlockRef): Unit {
         this.prepForVirtualCallBB = prepForVirtualCallBB
@@ -289,11 +289,13 @@ public class CHIRInvokeWrapper <: CHIRInvokeExpr {
         return Some(GetObject())
     }
 
-    public override func GetVirtualMethodOffset(): UInt64 {
+    public override func GetVirtualMethodOffset(module: CGModule): UInt64 {
+        let symbols = module.GetCGContext().GetCGPkgContext().arenaSymbols
         if (let Some(invoke) <- (expr as Invoke)) {
-            return invoke.GetVirtualMethodOffset()
+            return invoke.GetStoredVirMethodOffset() ?? symbols.VirtualMethodOffset(invoke.GetCallee(), invoke.GetMethodName())
         }
-        return (expr as TryInvoke).getOrThrow().GetVirtualMethodOffset()
+        let call = (expr as TryInvoke).getOrThrow()
+        return call.GetStoredVirMethodOffset() ?? symbols.VirtualMethodOffset(call.GetCallee(), call.GetMethodName())
     }
 
     public func TestVritualMethodAttr(attr: Attribute): Bool {
@@ -381,10 +383,12 @@ public class CHIRInvokeStaticWrapper <: CHIRInvokeExpr {
         return None
     }
 
-    public override func GetVirtualMethodOffset(): UInt64 {
+    public override func GetVirtualMethodOffset(module: CGModule): UInt64 {
+        let symbols = module.GetCGContext().GetCGPkgContext().arenaSymbols
         if (let Some(invokeStatic) <- (expr as InvokeStatic)) {
-            return invokeStatic.GetVirtualMethodOffset()
+            return invokeStatic.GetStoredVirMethodOffset() ?? symbols.VirtualMethodOffset(invokeStatic.GetCallee(), invokeStatic.GetMethodName())
         }
-        return (expr as TryInvokeStatic).getOrThrow().GetVirtualMethodOffset()
+        let call = (expr as TryInvokeStatic).getOrThrow()
+        return call.GetStoredVirMethodOffset() ?? symbols.VirtualMethodOffset(call.GetCallee(), call.GetMethodName())
     }
 }

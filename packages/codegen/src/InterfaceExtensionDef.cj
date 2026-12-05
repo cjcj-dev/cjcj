@@ -14,8 +14,7 @@ import cjcj::chir.GenericType
 import cjcj::chir.IsAutoEnvClass
 import cjcj::chir.ReplaceRawGenericArgType
 import cjcj::chir.Type
-import cjcj::chir.VirtualMethodInfo
-import cjcj::chir.VTableInType
+import cjcj::chir.{ArenaSpan, ARENA_INVALID_ID, Function}
 import cjcj::chir.GetTypeQualifiedName
 import cjcj::utils.CJC_ASSERT
 
@@ -97,6 +96,7 @@ private class InnerTiInfo {
 
 private class CGExtensionDef {
     private let cgMod: CGModule
+    private let symbols: ArenaCodeGenSymbols
     private let chirDef: CustomTypeDef
     private let targetType: Type
     private let isForExternalType: Bool
@@ -113,6 +113,7 @@ private class CGExtensionDef {
 
     public init(cgMod: CGModule, chirDef: CustomTypeDef) {
         this.cgMod = cgMod
+        symbols = cgMod.GetCGContext().GetCGPkgContext().arenaSymbols
         this.chirDef = chirDef
         targetType = RequireExtensionTargetType(chirDef)
         isForExternalType = IsExternalDefinedType(targetType)
@@ -167,8 +168,8 @@ private class CGExtensionDef {
     }
 
     private func CreateExtensionDefForType(inheritedType: ClassType): Bool {
-        let vTable = chirDef.GetDefVTable().GetExpectedTypeVTable(inheritedType)
-        let funcTableSize = if (vTable.IsEmpty()) { 0 } else { vTable.GetMethodNum() }
+        let methods = symbols.VirtualMethods(chirDef, inheritedType)
+        let funcTableSize = methods.len
         if (funcTableSize == 0 && inheritedType.GetClassDef().IsInterface() &&
             inheritedType == targetType) {
             return false
@@ -186,7 +187,7 @@ private class CGExtensionDef {
                     IsDirectSuperTypeOf(inheritedType, targetType, cgMod.GetCGContext().GetCHIRBuilder())), 0)
         }
         content[6] = GenerateWhereConditionFn()
-        content[7] = GenerateFuncTableForType(inheritedType, vTable)
+        content[7] = GenerateFuncTableForType(methods)
         content[3] = unsafe {
             LLVMConstInt(LLVMInt16TypeInContext(cgMod.GetLLVMContext().raw), UInt64(funcTableSize), 0)
         }
@@ -486,22 +487,19 @@ private class CGExtensionDef {
         }
     }
 
-    private func GenerateOuterTi(funcInfo: VirtualMethodInfo): LLVMValueRef {
+    private func GenerateOuterTi(method: Function, parentType: Type): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        let method = funcInfo.GetVirtualMethod().getOrThrow()
         if (method.IsPureAbstract()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
         }
-        let parentType = funcInfo.GetInstParentType().StripAllRefs()
         if (parentType.GetTypeArgs().isEmpty()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
         }
         return TypeInfoAsI8Ptr(cgMod, parentType, i8PtrType)
     }
 
-    private func GenerateOuterTiFn(funcInfo: VirtualMethodInfo): LLVMValueRef {
+    private func GenerateOuterTiFn(method: Function, parentType: Type): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        let method = funcInfo.GetVirtualMethod().getOrThrow()
         if (method.IsPureAbstract()) {
             return SentinelI8Ptr(cgMod, i8PtrType)
         }
@@ -519,7 +517,7 @@ private class CGExtensionDef {
             let block = entry.CreateEntryBasicBlock(fn, "entry")
             entry.SetInsertPoint(block)
             innerTypeMap[targetType.objectId] = InnerTiInfo(unsafe { LLVMGetParam(fn, 0u32) }, true)
-            let outerTi = entry.CreateTypeInfo(funcInfo.GetInstParentType().StripAllRefs(), genericParamsMap,
+            let outerTi = entry.CreateTypeInfo(parentType, genericParamsMap,
                 canChangeBB: false)
             innerTypeMap.clear()
             entry.CreateRet(entry.CreateBitCast(outerTi, typeInfoPtrType))
@@ -528,21 +526,20 @@ private class CGExtensionDef {
         return unsafe { LLVMConstBitCast(fn, i8PtrType) }
     }
 
-    private func GenerateFuncTableForType(inheritedType: ClassType, vTable: VTableInType): LLVMValueRef {
-        let _ = inheritedType
+    private func GenerateFuncTableForType(methods: ArenaSpan): LLVMValueRef {
         let i8PtrType = unsafe { LLVMPointerType(LLVMInt8TypeInContext(cgMod.GetLLVMContext().raw), 0u32) }
-        if (vTable.IsEmpty()) {
+        if (methods.len == 0) {
             return unsafe { LLVMConstNull(i8PtrType) }
         }
-        let funcTableSize = vTable.GetMethodNum()
-        CJC_ASSERT(funcTableSize != 0)
+        let funcTableSize = methods.len
         let tableType = unsafe { LLVMArrayType(i8PtrType, UInt32(funcTableSize * 2)) }
         let table = GetOrInsertCodeGenGlobal(cgMod, extendDefName + ".ft", tableType)
         if (unsafe { LLVMIsDeclaration(table) } != 0) {
             let values = ArrayList<LLVMValueRef>()
-            let virtualMethods = vTable.GetVirtualMethods()
-            for (funcInfo in virtualMethods) {
-                let method = funcInfo.GetVirtualMethod().getOrThrow()
+            let outerTypes = ArrayList<LLVMValueRef>(Int64(funcTableSize))
+            for (i in 0..funcTableSize) {
+                let slot = symbols.VirtualMethod(methods, i)
+                let method = symbols.FunctionReference(slot.implementation, ARENA_INVALID_ID)
                 if (!method.IsPureAbstract()) {
                     values.add(unsafe {
                         LLVMConstBitCast(cgMod.GetOrInsertCGFunction(method).GetRawFunction(), i8PtrType)
@@ -550,14 +547,14 @@ private class CGExtensionDef {
                 } else {
                     values.add(unsafe { LLVMConstNull(i8PtrType) })
                 }
-            }
-            for (funcInfo2 in virtualMethods) {
-                values.add(if (targetType.GetTypeArgs().isEmpty()) {
-                    GenerateOuterTi(funcInfo2)
+                let parent = symbols.TypeAt(slot.parent).StripAllRefs()
+                outerTypes.add(if (targetType.GetTypeArgs().isEmpty()) {
+                    GenerateOuterTi(method, parent)
                 } else {
-                    GenerateOuterTiFn(funcInfo2)
+                    GenerateOuterTiFn(method, parent)
                 })
             }
+            values.add(all: outerTypes)
             unsafe {
                 LLVMSetInitializer(table, ConstArray(i8PtrType, values))
                 LLVMSetLinkage(table, LLVMLinkageValue(LLVMLinkage.Private))

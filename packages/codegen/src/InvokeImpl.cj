@@ -73,7 +73,7 @@ private func GenerateFuncPtrForNonAutoEnv(irBuilder: IRBuilder2, thisTI: LLVMVal
     }
     let introType = (invokeExpr.GetOuterType(cgCtx.GetCHIRBuilder()) as ClassType).getOrThrow()
     let introTi = irBuilder.CreateTypeInfo(introType)
-    let vtableOffset = invokeExpr.GetVirtualMethodOffset()
+    let vtableOffset = invokeExpr.GetVirtualMethodOffset(irBuilder.GetCGModule())
     let idxOfVFunc = irBuilder.GetInt64(Int64(vtableOffset))
     // The lookup call that carries the objType (VFE) metadata.
     var lookupCall = LLVMNullValue()

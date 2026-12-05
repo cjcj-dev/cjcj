@@ -10,12 +10,12 @@ import std.unittest.testmacro.*
 
 @Test
 class BackportCodeGen1129Test {
-    private func NewModule(builder: CHIRBuilder): CGModule {
+    private func NewModule(builder: CHIRBuilder, pkg!: Option<Package> = None): CGModule {
         let options = GlobalOptions()
         options.target = TripleInfo()
         options.target.arch = ArchType.X86_64
         let diag = DiagnosticEngine()
-        let data = CHIRData(builder.context, builder.CreatePackage("ti_guard"))
+        let data = CHIRData(builder.context, pkg ?? builder.CreatePackage("ti_guard"))
         return CGModule(SubCHIRPackage(1), TestCodeGenContext(data, options, false, diag))
     }
 
@@ -91,21 +91,23 @@ class BackportCodeGen1129Test {
     func repeatedOuterTypeInfoSlotsReferToTheSameHelper(): Unit {
         let context = CHIRContext()
         let builder = CHIRBuilder(context)
-        let module = NewModule(builder)
+        let pkg = builder.CreatePackage("ti_guard")
+        let def = builder.CreateClassDef("ti_guard", "$outer_fixture")
+        let intTy = context.GetInt64Ty()
+        let inst = context.GetClassTy(def, ArrayList<Type>([intTy]))
+        def.SetType(inst)
+        let unitTy = context.GetUnitTy()
+        let sig = context.GetFuncTy(ArrayList<Type>(), unitTy)
+        let dispatch = builder.CreateFunction(sig, "outer_dispatch", packageName: "ti_guard")
+        dispatch.EnableAttr(Attribute.STATIC)
+        let first = VirtualMethodInfo(FuncSigInfo(sig, funcName: "first"), dispatch,
+            AttributeInfo(), sig, inst, unitTy)
+        let second = VirtualMethodInfo(FuncSigInfo(sig, funcName: "second"), dispatch,
+            AttributeInfo(), sig, inst, unitTy)
+        def.GetModifiableDefVTable().AddNewItemToTypeVTable(inst, ArrayList<VirtualMethodInfo>([first, second]))
+        pkg.AddClass(def)
+        let module = NewModule(builder, pkg: pkg)
         try {
-            let def = builder.CreateClassDef("ti_guard", "$outer_fixture")
-            let intTy = context.GetInt64Ty()
-            let inst = context.GetClassTy(def, ArrayList<Type>([intTy]))
-            def.SetType(inst)
-            let unitTy = context.GetUnitTy()
-            let sig = context.GetFuncTy(ArrayList<Type>(), unitTy)
-            let dispatch = builder.CreateFunction(sig, "outer_dispatch", packageName: "ti_guard")
-            dispatch.EnableAttr(Attribute.STATIC)
-            let first = VirtualMethodInfo(FuncSigInfo(sig, funcName: "first"), dispatch,
-                AttributeInfo(), sig, inst, unitTy)
-            let second = VirtualMethodInfo(FuncSigInfo(sig, funcName: "second"), dispatch,
-                AttributeInfo(), sig, inst, unitTy)
-            def.GetModifiableDefVTable().AddNewItemToTypeVTable(inst, ArrayList<VirtualMethodInfo>([first, second]))
             module.GetCGContext().GetSubCHIRPackage().chirCustomDefs.add(def)
 
             GenerateInterfaceExtensionDefs(module)

@@ -8,6 +8,7 @@ import cjcj::chir.*
 class ArenaCodeGenSymbols {
     let pkg: ChirArenaPackage
     private var typeTable: Array<Option<Type>> = Array<Option<Type>>()
+    private let definitionIds = HashMap<Int64, DefId>()
     private let definitions = HashMap<DefId, CustomTypeDef>()
     private let functionReferences = HashMap<UInt64, Function>()
     private let globalReferences = HashMap<UInt64, GlobalVar>()
@@ -114,6 +115,32 @@ class ArenaCodeGenSymbols {
         return Some(TypeAt(id))
     }
 
+    func VirtualMethods(def: CustomTypeDef, parent: Type): ArenaSpan {
+        let arena = pkg.typeArena
+        let tables = arena.ReadDefinition(definitionIds[def.nodeId]).vtables
+        for (i in 0..tables.len) {
+            let table = arena.ReadVTable(arena.DeclarationIdAt(tables, i))
+            if (refEq(TypeAt(table.parent), parent)) { return table.methods }
+        }
+        return ArenaSpan()
+    }
+
+    func VirtualMethod(methods: ArenaSpan, index: UInt32): ArenaVirtualMethodSlot {
+        let arena = pkg.typeArena
+        return arena.ReadVirtualMethod(arena.DeclarationIdAt(methods, index))
+    }
+
+    func VirtualMethodOffset(callee: Function, name: String): UInt64 {
+        let def = callee.GetParentCustomTypeDef().getOrThrow()
+        let methods = VirtualMethods(def, def.GetType().getOrThrow())
+        for (i in 0..methods.len) {
+            let method = VirtualMethod(methods, i)
+            if (method.implementation != ARENA_INVALID_ID && pkg.typeArena.ReadString(method.name) == name &&
+                refEq(FunctionReference(method.implementation, ARENA_INVALID_ID), callee)) { return UInt64(i) }
+        }
+        throw IllegalStateException("missing virtual method offset for ${callee.GetIdentifier()} (${name})")
+    }
+
     func FunctionReference(id: FuncId, name: StrId): Function {
         if (name == ARENA_INVALID_ID) {
             let canonical = pkg.typeArena.ReadFunction(id).name
@@ -206,6 +233,7 @@ class ArenaCodeGenSymbols {
         seenDefs: HashSet<Int64>, seenFuncs: HashSet<Int64>, seenGlobals: HashSet<Int64>): Unit {
         if (!seenDefs.add(def.nodeId)) { return }
         let id = pkg.typeArena.ImportDefinition(def)
+        definitionIds[def.nodeId] = id
         if (definitions.contains(id)) { return }
         definitions[id] = def
         if (let Some(ty) <- def.GetType()) { BindType(ty, types, seenTypes, seenDefs, seenFuncs, seenGlobals) }
