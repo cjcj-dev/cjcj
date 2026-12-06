@@ -13,6 +13,7 @@ const coreOutputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a
   `runtime/lib/${tuple}/libcangjie-std-core.so`,'lib/libstdFFI.so'];
 const bc=`${modules}/libstd.core.bc`,ast=`${modules}/std.ast.cjo`;
 const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'];
+const deprecatedFlag='--build-args=-Woff deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
 function runStd(t,stage,outputs,{include=false,cross}={}){
@@ -84,8 +85,9 @@ for(const [stage,flags] of [['std-bootstrap',fastFlags],['stage1-std',fastFlags]
       const {child,buildArgs}=runStd(t,stage,[...coreOutputs,bc,ast],{include:true});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),flags);
+      assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),[deprecatedFlag]);
     }
-    assert.deepEqual(stdlibBuildFlags(stage),flags);
+    assert.deepEqual(stdlibBuildFlags(stage),[...flags,deprecatedFlag]);
   });
 
   test(`${stage}: validates the expected Linux stdlib outputs`,t=>{
@@ -122,9 +124,11 @@ for(const cross of Object.keys(crossTuples)){
       const {child,buildArgs}=runStd(t,'stage1-std',outputs,{cross,include:true});
       assert.equal(child.status,0,child.stderr);
       assert.deepEqual(toggleArgs(buildArgs),[]);
+      assert.deepEqual(buildArgs.filter(arg=>arg.startsWith('--build-args=')),[deprecatedFlag]);
     }
     for(const stage of [undefined,'std-bootstrap','stage1-std','stage3-std']){
-      assert.deepEqual(stdlibBuildFlags(stage,cross),cross.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]);
+      const interopFlags=cross.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[];
+      assert.deepEqual(stdlibBuildFlags(stage,cross),[...interopFlags,deprecatedFlag]);
     }
     // WASI uses its own producer. Windows/Linux release overlays come from prebuilt SDKs.
     if(!['wasm32-wasi','windows-x64','linux-x64'].includes(cross)){

@@ -108,6 +108,10 @@ class ArenaMonoFunctions {
         return !item.isConst && !decl.TestAttr(AstAttr.GLOBAL) && (owner is FuncDecl || owner is VarDecl)
     }
 
+    func IsLoweredFunction(item: MonoItem): Bool {
+        return !IsAlias(item) && !IsNestedLambda(item) && !item.genericDecl.TestAttr(AstAttr.ENUM_CONSTRUCTOR)
+    }
+
     func MatchesLexicalScope(item: MonoItem, active: Option<TypeSubst>): Bool {
         var outer = item.genericDecl.outerDecl
         while (let Some(scope) <- outer) {
@@ -125,7 +129,7 @@ class ArenaMonoFunctions {
     }
 
     func LinkDefaultParameters(): Unit {
-        for (item in catalog.funcItems where !IsAlias(item) && !IsNestedLambda(item)) {
+        for (item in catalog.funcItems where IsLoweredFunction(item)) {
             let decl = (item.genericDecl as FuncDecl).getOrThrow()
             let body = decl.funcBody ?? continue
             if (body.paramLists.isEmpty()) { continue }

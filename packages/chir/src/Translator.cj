@@ -994,7 +994,8 @@ class Translator {
     }
 
     public func Visit(funcDecl: AstFuncDecl): Option<IrVal> {
-        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT) || IsExternalForeign(funcDecl)) {
+        if (funcDecl.TestAnyAttr(AstAttribute.INTRINSIC, AstAttribute.ABSTRACT, AstAttribute.ENUM_CONSTRUCTOR) ||
+            IsExternalForeign(funcDecl)) {
             return None
         }
         if (AstIsCommonWithoutDefault(funcDecl)) {
@@ -5525,6 +5526,7 @@ class Translator {
         let indexToBodies = TreeMap<UInt64, BlockId>()
         let baseBlock = CurrentBlock()
         let endBlock = CreateBlock()
+        SetBlockLocation(endBlock, TranslateLocation(matchExpr))
         var defaultBlock = endBlock
         var isStillReachable = true
         scopeInfo.add(-1)
@@ -5545,7 +5547,7 @@ class Translator {
             }
             for (pattern in curCase.patterns) {
                 let patternVal = GetJumpablePatternVal(pattern)
-                SetExpressionLocation(currentBody, TranslateLocation(pattern))
+                SetBlockLocation(currentBody, TranslateLocation(pattern))
                 if (indexToBodies.contains(patternVal)) {
                     continue
                 }

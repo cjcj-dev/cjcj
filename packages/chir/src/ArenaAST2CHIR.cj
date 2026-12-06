@@ -999,7 +999,7 @@ public class ArenaAST2CHIR {
 
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
-                if (!registry.IsAlias(item) && !registry.IsNestedLambda(item)) {
+                if (registry.IsLoweredFunction(item)) {
                     registry.Register(item, declarations.CreateMonoFunction(item))
                 }
             }
@@ -1028,7 +1028,7 @@ public class ArenaAST2CHIR {
         for (decl in localConstFuncs.stableOrderValue) { schedule(decl) }
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
-                if (registry.IsAlias(item) || registry.IsNestedLambda(item)) { continue }
+                if (!registry.IsLoweredFunction(item)) { continue }
                 let fn = registry.Shell(item)
                 registry.Bind(types.ImportFunctionDecl(fn), fn)
                 scheduled.add(fn.nodeId)
@@ -1226,7 +1226,8 @@ public class ArenaAST2CHIR {
         if (let Some(registry) <- mono) {
             for (item in registry.catalog.funcItems) {
                 let decl = RequireFuncDecl(item.genericDecl)
-                if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item)) {
+                if (decl.TestAttr(AstAttribute.IMPORTED) && !registry.IsNestedLambda(item) &&
+                    !decl.TestAttr(AstAttribute.ENUM_CONSTRUCTOR)) {
                     CollectImportedFuncDeclAndDesugarParams(decl)
                 }
             }

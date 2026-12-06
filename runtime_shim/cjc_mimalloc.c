@@ -31,7 +31,14 @@ static const int cjc_mimalloc_disabled_stub __attribute__((unused)) = 0;
 #define MI_DEFAULT_ALLOW_THP 1
 #endif
 
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 7)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 #include "third_party/mimalloc/src/static.c"
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 7)
+#pragma GCC diagnostic pop
+#endif
 
 /* Configure compiler-oriented defaults while preserving MIMALLOC_* env var
  * overrides: mi_option_set_default only updates options not set by the env. */

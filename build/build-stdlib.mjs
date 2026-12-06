@@ -475,9 +475,13 @@ export function stdlibBuildType(stage,cross){
   return cross||stage==='stage3-std'?'release':'relwithdebinfo';
 }
 export function stdlibBuildFlags(stage,cross){
-  if(cross?.startsWith('ohos-'))return ['--build-args=--cfg=arkts_interop=on'];
-  return !cross&&(stage==='std-bootstrap'||stage==='stage1-std')
-    ? ['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'] : [];
+  const flags=[];
+  if(cross?.startsWith('ohos-'))flags.push('--build-args=--cfg=arkts_interop=on');
+  if(!cross&&(stage==='std-bootstrap'||stage==='stage1-std')){
+    flags.push('--stdlib-debug-info','off','--stdlib-build-lto-bc','off');
+  }
+  flags.push('--build-args=-Woff deprecated');
+  return flags;
 }
 export function requiredStdOutputs({stage,cross,tuple,shared,os,include}){
   const suffix=cross?(cross.startsWith('ios')?'.dylib':'.so'):shared;
