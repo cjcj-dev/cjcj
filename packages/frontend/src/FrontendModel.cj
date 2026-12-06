@@ -657,6 +657,26 @@ func ForEachCjoWireAttrBit(word: UInt64, base: Int64, visit: (Int64) -> Unit): U
     }
 }
 
+// Keep these loads in the frontend package so optimized CJO reads can inline them.
+// Callers check the full width before reading from the array view.
+extend Array<UInt8> {
+    @OverflowWrapping
+    unsafe func ReadCjoU16Unchecked(pos: Int64): UInt16 {
+        return UInt16(this.getUnchecked(pos)) | (UInt16(this.getUnchecked(pos + 1)) << 8)
+    }
+
+    @OverflowWrapping
+    unsafe func ReadCjoU32Unchecked(pos: Int64): UInt32 {
+        return UInt32(this.getUnchecked(pos)) | (UInt32(this.getUnchecked(pos + 1)) << 8) |
+            (UInt32(this.getUnchecked(pos + 2)) << 16) | (UInt32(this.getUnchecked(pos + 3)) << 24)
+    }
+
+    @OverflowWrapping
+    unsafe func ReadCjoU64Unchecked(pos: Int64): UInt64 {
+        return UInt64(this.ReadCjoU32Unchecked(pos)) | (UInt64(this.ReadCjoU32Unchecked(pos + 4)) << 32)
+    }
+}
+
 class CjoFlatBuffer {
     public let data: Array<UInt8>
 
@@ -739,9 +759,6 @@ class CjoFlatBuffer {
     }
 
     public func VectorLength(vector: Int64): Int64 {
-        if (!IsInBounds(vector, 4)) {
-            return 0
-        }
         return Int64(ReadU32(vector))
     }
 
@@ -781,16 +798,18 @@ class CjoFlatBuffer {
         return ReadI32(pos)
     }
 
+    @OverflowWrapping
     public func StringAt(pos: Int64): String {
         if (!IsInBounds(pos, 4)) {
             return ""
         }
-        let len = Int64(ReadU32(pos))
+        let len = Int64(unsafe { data.ReadCjoU32Unchecked(pos) })
         let start = pos + 4
         if (len == 0 || !IsInBounds(start, len)) {
             return ""
         }
-        return String.fromUtf8(data[start..start + len])
+        // The verifier checks the wire layout, and callers can retain mutable aliases of data.
+        return String.fromUtf8(data.slice(start, len))
     }
 
     public func VerifyPackageBuffer(): Bool {
@@ -839,50 +858,34 @@ class CjoFlatBuffer {
         if (!IsInBounds(pos, 4)) {
             return -1
         }
-        let target = pos + Int64(ReadU32(pos))
+        let target = pos + Int64(unsafe { data.ReadCjoU32Unchecked(pos) })
         return if (IsInBounds(target, 1)) { target } else { -1 }
     }
 
+    @OverflowWrapping
     private func IsInBounds(pos: Int64, width: Int64): Bool {
-        return pos >= 0 && width >= 0 && pos + width <= data.size
+        return pos >= 0 && width >= 0 && pos <= data.size - width
     }
 
-    @OverflowWrapping
     private func ReadU16(pos: Int64): UInt16 {
         if (!IsInBounds(pos, 2)) {
             return 0u16
         }
-        var out = UInt16(data[pos])
-        out = out | (UInt16(data[pos + 1]) << 8)
-        return out
+        return unsafe { data.ReadCjoU16Unchecked(pos) }
     }
 
-    @OverflowWrapping
     private func ReadU32(pos: Int64): UInt32 {
         if (!IsInBounds(pos, 4)) {
             return 0u32
         }
-        var out = UInt32(data[pos])
-        out = out | (UInt32(data[pos + 1]) << 8)
-        out = out | (UInt32(data[pos + 2]) << 16)
-        out = out | (UInt32(data[pos + 3]) << 24)
-        return out
+        return unsafe { data.ReadCjoU32Unchecked(pos) }
     }
 
-    @OverflowWrapping
     private func ReadU64(pos: Int64): UInt64 {
         if (!IsInBounds(pos, 8)) {
             return 0u64
         }
-        var out = UInt64(data[pos])
-        out = out | (UInt64(data[pos + 1]) << 8)
-        out = out | (UInt64(data[pos + 2]) << 16)
-        out = out | (UInt64(data[pos + 3]) << 24)
-        out = out | (UInt64(data[pos + 4]) << 32)
-        out = out | (UInt64(data[pos + 5]) << 40)
-        out = out | (UInt64(data[pos + 6]) << 48)
-        out = out | (UInt64(data[pos + 7]) << 56)
-        return out
+        return unsafe { data.ReadCjoU64Unchecked(pos) }
     }
 
     @OverflowWrapping

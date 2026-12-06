@@ -3,6 +3,35 @@ package cjcj::flatbuffers
 import std.core.Box as CoreBox
 import cjcj::utils.CJC_ASSERT
 
+// Callers must prove that the entire scalar fits in the array view. Byte
+// loads and explicit little-endian assembly work at any alignment.
+extend Array<UInt8> {
+    @OverflowWrapping
+    unsafe func ReadU16Unchecked(pos: Int64): UInt16 {
+        return UInt16(this.getUnchecked(pos)) | (UInt16(this.getUnchecked(pos + 1)) << 8)
+    }
+
+    @OverflowWrapping
+    unsafe func ReadU32Unchecked(pos: Int64): UInt32 {
+        return UInt32(this.getUnchecked(pos)) | (UInt32(this.getUnchecked(pos + 1)) << 8) |
+            (UInt32(this.getUnchecked(pos + 2)) << 16) | (UInt32(this.getUnchecked(pos + 3)) << 24)
+    }
+
+    @OverflowWrapping
+    unsafe func ReadU64Unchecked(pos: Int64): UInt64 {
+        return UInt64(this.ReadU32Unchecked(pos)) | (UInt64(this.ReadU32Unchecked(pos + 4)) << 32)
+    }
+}
+
+@OverflowWrapping
+private func CheckScalarBounds(data: Array<UInt8>, pos: Int64, width: Int64): Unit {
+    if (pos < 0 || pos > data.size - width) {
+        // Report the first invalid index, as the bytewise array reads did.
+        let index = if (pos < 0 || pos >= data.size) { pos } else { data.size }
+        throw IndexOutOfBoundsException("Index out of bounds: index is '${index}', but array size is '${data.size}'.")
+    }
+}
+
 // flatbuffers/base.h:416-422. FlatBuffers wire data and the supported
 // Linux x86_64 target are both little-endian.
 public func EndianScalar<T>(t: T): T {
@@ -20,7 +49,7 @@ public func ReadScalar<T>(data: Array<UInt8>, pos: Int64): T {
     } else if (false is T) {
         return EndianScalar<T>(((data[pos] != 0u8) as T).getOrThrow())
     } else if (UInt16(0) is T || Int16(0) is T || Float16(0.0) is T) {
-        let value = UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8)
+        let value = ReadScalar(data, pos, 0u16)
         if (UInt16(0) is T) {
             return EndianScalar<T>((value as T).getOrThrow())
         } else if (Int16(0) is T) {
@@ -28,8 +57,7 @@ public func ReadScalar<T>(data: Array<UInt8>, pos: Int64): T {
         }
         return EndianScalar<T>((Float16.fromBits(value) as T).getOrThrow())
     } else if (UInt32(0) is T || Int32(0) is T || Float32(0.0) is T || Rune(0) is T) {
-        let value = UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) |
-            (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24)
+        let value = ReadScalar(data, pos, 0u32)
         if (UInt32(0) is T) {
             return EndianScalar<T>((value as T).getOrThrow())
         } else if (Int32(0) is T) {
@@ -39,10 +67,7 @@ public func ReadScalar<T>(data: Array<UInt8>, pos: Int64): T {
         }
         return EndianScalar<T>((Rune(value) as T).getOrThrow())
     } else if (UInt64(0) is T || Int64(0) is T || Float64(0.0) is T) {
-        let value = UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) |
-            (UInt64(data[pos + 2]) << 16) | (UInt64(data[pos + 3]) << 24) |
-            (UInt64(data[pos + 4]) << 32) | (UInt64(data[pos + 5]) << 40) |
-            (UInt64(data[pos + 6]) << 48) | (UInt64(data[pos + 7]) << 56)
+        let value = ReadScalar(data, pos, 0u64)
         if (UInt64(0) is T) {
             return EndianScalar<T>((value as T).getOrThrow())
         } else if (Int64(0) is T) {
@@ -70,9 +95,9 @@ public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Bool): Bool {
     return data[pos] != 0u8
 }
 
-@OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt16): UInt16 {
-    return UInt16(data[pos]) | (UInt16(data[pos + 1]) << 8)
+    CheckScalarBounds(data, pos, 2)
+    return unsafe { data.ReadU16Unchecked(pos) }
 }
 
 @OverflowWrapping
@@ -84,10 +109,9 @@ public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Float16): Float16 {
     return Float16.fromBits(ReadScalar(data, pos, 0u16))
 }
 
-@OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt32): UInt32 {
-    return UInt32(data[pos]) | (UInt32(data[pos + 1]) << 8) |
-        (UInt32(data[pos + 2]) << 16) | (UInt32(data[pos + 3]) << 24)
+    CheckScalarBounds(data, pos, 4)
+    return unsafe { data.ReadU32Unchecked(pos) }
 }
 
 @OverflowWrapping
@@ -104,12 +128,9 @@ public func ReadScalar(data: Array<UInt8>, pos: Int64, _: Rune): Rune {
     return Rune(ReadScalar(data, pos, 0u32))
 }
 
-@OverflowWrapping
 public func ReadScalar(data: Array<UInt8>, pos: Int64, _: UInt64): UInt64 {
-    return UInt64(data[pos]) | (UInt64(data[pos + 1]) << 8) |
-        (UInt64(data[pos + 2]) << 16) | (UInt64(data[pos + 3]) << 24) |
-        (UInt64(data[pos + 4]) << 32) | (UInt64(data[pos + 5]) << 40) |
-        (UInt64(data[pos + 6]) << 48) | (UInt64(data[pos + 7]) << 56)
+    CheckScalarBounds(data, pos, 8)
+    return unsafe { data.ReadU64Unchecked(pos) }
 }
 
 @OverflowWrapping
