@@ -366,7 +366,7 @@ public class ColdRaiseOutlinerTest {
     private func EmitColdRaiseReadingEntryAlloca(ir: IRBuilder2, module: CGModule, name: String,
         initialize: (LLVMValueRef) -> Unit): (LLVMValueRef, LLVMValueRef) {
         let i64 = unsafe { LLVMInt64TypeInContext(ir.GetLLVMContext().raw) }
-        var load = LLVMNullValue()
+        let loadRef = Array<LLVMValueRef>(1, repeat: LLVMNullValue())
         let function = EmitGuardedColdRaiseWithLiveIns(ir, module, name, [i64], 0u32, { fn, entry, ctor, throwFn =>
             let cold = ir.GetInsertBlock()
             ir.SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(entry) })
@@ -375,12 +375,13 @@ public class ColdRaiseOutlinerTest {
             ir.SetInsertPointBefore(unsafe { LLVMGetBasicBlockTerminator(allocaBlock) })
             initialize(slot)
             ir.SetInsertPoint(cold)
-            load = ir.CreateLoad(i64, slot)
+            let load = ir.CreateLoad(i64, slot)
+            loadRef[0] = load
             let _ = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([unsafe { LLVMGetParam(fn, 0u32) }]))
             let exception = ir.CreateCallOrInvoke(ctor, ArrayList<LLVMValueRef>([load]))
             let _ = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exception]))
         })
-        return (function, load)
+        return (function, loadRef[0])
     }
 
     @TestCase
@@ -472,7 +473,7 @@ public class ColdRaiseOutlinerTest {
             let append = module.GetOrInsertFunction("StringBuilder.append", MakeType(voidType, [ref, ref]))
             let toString = module.GetOrInsertFunction("StringBuilder.toString", MakeType(ref, [ref]))
             let newException = module.GetOrInsertFunction("Exception.init", MakeType(ref, [ref]))
-            var throwCall = LLVMNullValue()
+            let throwCallRef = Array<LLVMValueRef>(1, repeat: LLVMNullValue())
             let function = EmitGuardedColdRaiseWithLiveIns(ir, module, "cold.raise.test.string.builder",
                 [i64, ref, refSlot], 0u32, { fn, entry, newBuilder, throwFn =>
                     let index = unsafe { LLVMGetParam(fn, 0u32) }
@@ -492,8 +493,9 @@ public class ColdRaiseOutlinerTest {
                     }
                     let message = ir.CreateCallOrInvoke(toString, ArrayList<LLVMValueRef>([receiver]))
                     let exception = ir.CreateCallOrInvoke(newException, ArrayList<LLVMValueRef>([message]))
-                    throwCall = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exception]))
+                    throwCallRef[0] = ir.CreateCallOrInvoke(throwFn, ArrayList<LLVMValueRef>([exception]))
                 })
+            let throwCall = throwCallRef[0]
             let chirFn = builder.CreateFunction(builder.context.GetFuncTy(ArrayList<Type>(), builder.context.GetUnitTy()),
                 "stringBuilderRaise")
             let position = Position(42u32, 7u32)
