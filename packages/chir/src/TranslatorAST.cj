@@ -36,7 +36,6 @@ import cjcj::ast.MainDecl as AstMainDecl
 import cjcj::ast.MatchExpr as AstMatchExpr
 import cjcj::ast.MemberAccess as AstMemberAccess
 import cjcj::ast.Node as AstNode
-import cjcj::ast.OverloadableExpr as AstOverloadableExpr
 import cjcj::ast.ParenExpr as AstParenExpr
 import cjcj::ast.Pattern as AstPattern
 import cjcj::ast.PointerExpr as AstPointerExpr
@@ -368,10 +367,6 @@ class TranslatorAST {
             return stepExpr.constNumValue.asInt.`Int64`()
         }
         return 1
-    }
-
-    static func OverloadableExprMayThrowException(expr: AstOverloadableExpr, leftValTy: Type): Bool {
-        return OperatorMayThrow(expr.op, expr.overflowStrategy, leftValTy)
     }
 
     static func OperatorMayThrow(op: AstTokenKind, strategy: OverflowStrategy, leftValTy: Type): Bool {

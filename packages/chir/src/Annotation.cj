@@ -777,6 +777,7 @@ public class AnnoInfo {
     private static let instancesMutex = Mutex()
 
     // The wire decoder alone borrows this list while populating its result.
+    @When[test]
     prop annoInstances: ArrayList<CustomAnnoInstance> {
         get() { synchronized(instancesMutex) { return EnsureInstances() } }
     }

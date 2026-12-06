@@ -5763,6 +5763,7 @@ func PrebuildCjoArtifacts(data: Array<UInt8>, source: Bool, buildIndex: Bool): P
 }
 
 // One independent slot per buffer, collected in input order regardless of completion order.
+@When[test]
 func PrebuildCjoArtifactsBatch(buffers: ArrayList<Array<UInt8>>, source: Bool,
     jobs: Int64): ArrayList<PrebuiltCjoArtifacts> {
     let out = ArrayList<PrebuiltCjoArtifacts>()

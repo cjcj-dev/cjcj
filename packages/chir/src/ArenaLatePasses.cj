@@ -357,11 +357,6 @@ private func ArenaCaptureAnnotations(pkg: ChirArenaPackage, declarations: Packag
     ArenaCaptureFunctionAnnotations(pkg, functions)
 }
 
-func ArenaCaptureNewFunctionMetadata(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Unit {
-    ArenaCaptureFunctionAnnotations(pkg, functions)
-    ArenaCaptureFunctionMetadata(pkg, functions, functions)
-}
-
 private func ArenaCaptureFunctionAnnotations(pkg: ChirArenaPackage, functions: Array<(Function, FuncId)>): Unit {
     let types = pkg.typeArena
     let metadata = pkg.wireMetadata

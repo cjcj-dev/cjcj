@@ -549,6 +549,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         op.AddUserOnly(this)
     }
 
+    @When[test]
     internal func RemoveOperand(idx: Int64): Unit {
         if (this.IsTerminator() || (this is Terminator)) {
             throw IllegalArgumentException("RemoveOperand is not supported on Terminator")
@@ -577,6 +578,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
         }
     }
 
+    @When[test]
     internal func HasOperandSpill(): Bool { return extraOps.isSome() }
 
     public func EraseOperands(): Unit {
@@ -769,6 +771,7 @@ public open class Expression <: Base & Hashable & Equatable<Expression> {
     }
 }
 
+@When[test]
 func GetOperands(expression: Expression): ArrayList<Value> {
     let operands = expression.GetOperands()
     if (let Some(constant) <- (expression as Constant)) {

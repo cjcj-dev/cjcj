@@ -385,21 +385,6 @@ public func ForwardNumber(mangled: String, idx!: Int64 = 0): Int64 {
     return idx
 }
 
-func ForwardFileNameNumber(mangled: String, idx: Int64): Int64 {
-    var alphanumeric = true
-    var curIdx = idx
-    while (curIdx < mangled.size) {
-        let ch = mangled[curIdx]
-        curIdx++
-        if (ch == b'$') { return curIdx }
-        alphanumeric = alphanumeric && IsAlnum(ch)
-        if (curIdx - idx == FILE_HASH_LEN) {
-            return if (alphanumeric) { curIdx } else { idx }
-        }
-    }
-    return idx
-}
-
 private func forwardUnitPackageName(mangled: String, idx: Int64, state: ParseState): Int64 {
     var curIdx = idx
     if (isSpecialName(mangled, curIdx, stdPkg: true)) {

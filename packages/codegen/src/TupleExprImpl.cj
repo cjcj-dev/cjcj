@@ -436,8 +436,7 @@ private func IsNonThrowingWithoutRetAccess(cgMod: CGModule, expr: ArenaExpr, ret
     }
     if (kind == ExprKind.ADD || kind == ExprKind.SUB || kind == ExprKind.MUL) {
         // Mirrors BinaryExprDispatcher: NA/WRAPPING add/sub/mul lower without an overflow throw.
-        let binary = (expr as BinaryExpressionBase) ?? return false
-        let strategy = binary.GetOverflowStrategy()
+        let strategy = ArithmeticOverflowStrategy(expr, expr.GetOverflowStrategy())
         return strategy == OverflowStrategy.NA || strategy == OverflowStrategy.WRAPPING
     }
     if (kind == ExprKind.LOAD || kind == ExprKind.FIELD) {

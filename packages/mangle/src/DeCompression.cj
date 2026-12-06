@@ -8,6 +8,21 @@ private let MANGLE_ANONYMOUS_PREFIX: Byte = b'0'
 private let PREFIX_LEN: Int64 = 2
 private let PRIMITIVE_PREFIX_SET: String = "nucbfdasilqhtjmrDv"
 
+func ForwardFileNameNumber(mangled: String, idx: Int64): Int64 {
+    var alphanumeric = true
+    var curIdx = idx
+    while (curIdx < mangled.size) {
+        let ch = mangled[curIdx]
+        curIdx++
+        if (ch == b'$') { return curIdx }
+        alphanumeric = alphanumeric && IsAlnum(ch)
+        if (curIdx - idx == FILE_HASH_LEN) {
+            return if (alphanumeric) { curIdx } else { idx }
+        }
+    }
+    return idx
+}
+
 private func StripCangjieAt(identifier: String, idx: Int64): Int64 {
     if (idx < identifier.size && identifier[idx] == b'@') {
         return idx + MANGLE_CHAR_LEN

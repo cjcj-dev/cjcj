@@ -488,6 +488,7 @@ public class ArenaRangeAnalysis {
     }
     public func IsReachable(block: BlockId): Bool { inputs.reached[Int64(block)] }
     func StructuralOrder(): ArenaBlockOrder { work.order }
+    @When[test]
     func VisitCount(block: BlockId): Int64 { visits[Int64(block)] }
     public func Range(value: ValId): ArenaInterval { state[ArenaIndexOfValue(value)] }
 
