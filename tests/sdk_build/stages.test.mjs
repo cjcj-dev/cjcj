@@ -1180,7 +1180,7 @@ for(const row of crossRows){
     assert.deepEqual(calls.map(args=>args[0]),['clean','build','install']);
     const build=calls[1];
     assert.deepEqual(build.filter(arg=>arg.startsWith('--build-args=')),[
-      ...(target.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]),'--build-args=-Woff deprecated',
+      ...(target.startsWith('ohos-')?['--build-args=--cfg=arkts_interop=on']:[]),'--build-args=--warn-off=deprecated',
     ]);
     assert.equal(build[build.indexOf('--jobs')+1],'3');
     assert.equal(fs.readFileSync(stdlib+'/build.heap','utf8'),'4096MB');

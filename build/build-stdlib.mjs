@@ -480,7 +480,7 @@ export function stdlibBuildFlags(stage,cross){
   if(!cross&&(stage==='std-bootstrap'||stage==='stage1-std')){
     flags.push('--stdlib-debug-info','off','--stdlib-build-lto-bc','off');
   }
-  flags.push('--build-args=-Woff deprecated');
+  flags.push('--build-args=--warn-off=deprecated');
   return flags;
 }
 export function requiredStdOutputs({stage,cross,tuple,shared,os,include}){

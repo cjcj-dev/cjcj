@@ -13,7 +13,7 @@ const coreOutputs=[`${modules}/std.core.cjo`,`lib/${tuple}/libcangjie-std-core.a
   `runtime/lib/${tuple}/libcangjie-std-core.so`,'lib/libstdFFI.so'];
 const bc=`${modules}/libstd.core.bc`,ast=`${modules}/std.ast.cjo`;
 const fastFlags=['--stdlib-debug-info','off','--stdlib-build-lto-bc','off'];
-const deprecatedFlag='--build-args=-Woff deprecated';
+const deprecatedFlag='--build-args=--warn-off=deprecated';
 
 // Run the real build wrapper with a Python stand-in that records argv and installs only the requested fixture files.
 function runStd(t,stage,outputs,{include=false,cross}={}){
